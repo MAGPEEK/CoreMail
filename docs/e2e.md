@@ -288,10 +288,16 @@ non-zero when a check failed.
 Notes:
 - The api-gateway rate limiters (auth: 20 requests / 15 min per IP) are in-memory. When the
   runner hits a 429 it restarts the `api-gateway` program via supervisorctl and retries once
-  (logged as `429 … resetting gateway rate limits`).
+  (logged as `429 … resetting gateway rate limits`). A `429 LOGIN_THROTTLED` (10.8: wait time
+  of one account + client IP pair after failed web logins, kept in Redis) is not reset that
+  way: the runner waits `Retry-After` and repeats the request (`429 LOGIN_THROTTLED … waiting`).
 - Inbound port 25 is greylisted on first contact; the `smtp` step lowers
   `greylistWaitSec` to 60 s through the admin API and retries after 62 s.
-- The `lockout` step clears the `mailauth:*` Redis keys afterwards.
+- The `lockout` step clears the `mailauth:*` Redis keys afterwards. 10.8: it also checks the
+  web login wait time — three wrong web logins of B, then even the correct password gets
+  `429 LOGIN_THROTTLED` with `Retry-After` 1–5; a wrong login of A from the same IP is a plain
+  401 and B's correct login from a helper container (`E2E_IMAGE`, another client IP) is 200;
+  after the wait the correct password works and a single new failure is 401 again.
 - Environment overrides: `E2E_HOST`, `E2E_*_PORT`, `E2E_CONTAINER`, `E2E_DOMAIN`
   (default `e2e.test`), `E2E_ENV_FILE`, `E2E_COMPOSE_PROJECT`, `E2E_STORAGE` (`minio` | `filesystem`),
   `E2E_SCANNERS` (`deployed` default | `absent`), `E2E_IMAGE` (image of the `attack` step's helper container, default `coremail-app:e2e`).

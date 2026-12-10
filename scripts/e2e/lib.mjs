@@ -319,14 +319,38 @@ export async function http(method, path, { token, body, headers = {}, raw = fals
   } else payload = body;
   let res = await fetch(base + path, { method, headers: h, body: payload, redirect: 'manual' });
   if (res.status === 429 && retry429 && base === BASE) {
-    console.log(`  (429 on ${method} ${path} — resetting gateway rate limits)`);
-    await resetGatewayRateLimits();
-    res = await fetch(base + path, { method, headers: h, body: payload, redirect: 'manual' });
+    // 10.8: LOGIN_THROTTLED is the wait time of one (account, IP) pair after failed web
+    // logins, kept in Redis — a gateway restart does not end it. Honour Retry-After and
+    // try again (the refused attempt is not counted, so one wait is normally enough).
+    for (let n = 0; n < 3 && res.status === 429; n++) {
+      const peek = await res.clone().json().catch(() => undefined);
+      if (peek?.code !== 'LOGIN_THROTTLED') break;
+      const ms = retryAfterMs({ headers: res.headers, json: peek });
+      console.log(`  (429 LOGIN_THROTTLED on ${method} ${path} — waiting ${ms} ms)`);
+      await sleep(ms);
+      res = await fetch(base + path, { method, headers: h, body: payload, redirect: 'manual' });
+    }
+    if (res.status === 429 && (await res.clone().json().catch(() => undefined))?.code !== 'LOGIN_THROTTLED') {
+      console.log(`  (429 on ${method} ${path} — resetting gateway rate limits)`);
+      await resetGatewayRateLimits();
+      res = await fetch(base + path, { method, headers: h, body: payload, redirect: 'manual' });
+    }
   }
   if (raw) return res;
   const text = await res.text();
   let json; try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
   return { status: res.status, headers: res.headers, text, json };
+}
+/** 10.8: the web login refuses an (account, IP) pair during its wait time after failures. */
+export const isLoginThrottled = (r) => r.status === 429 && r.json?.code === 'LOGIN_THROTTLED';
+/**
+ * 10.8: how long to wait before the next attempt (Retry-After, else `retryAfter`). The
+ * value comes from a Redis TTL in whole seconds, rounded to the nearest second, so it
+ * can be up to 0.5 s short — the margin covers that.
+ */
+export function retryAfterMs(r) {
+  const sec = Number(r.headers?.get?.('retry-after') ?? r.json?.retryAfter);
+  return (Number.isFinite(sec) && sec > 0 ? sec : 1) * 1000 + 1000;
 }
 /** Claims of an access token (no verification — the harness only reads its own tokens). */
 function jwtClaims(token) {

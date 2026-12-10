@@ -26,6 +26,10 @@
  *   MAIL_AUTH_KNOWN_CLIENT_DAYS (30) — 10.5: how long a successful login keeps its
  *     network (/24, /56) and device "known" for the account; 0 disables the
  *     known-client exception of the account lock.
+ *   MAIL_AUTH_DELAY_AFTER_FAILURES (3)   MAIL_AUTH_DELAY_STEP_SEC (5)   MAIL_AUTH_DELAY_MAX_SEC (30)
+ *     — 10.8: progressive wait time of the web/API login only (sharedLoginLockout('web')):
+ *     from the Nth failure of one (account, client IP) pair the pair waits
+ *     min(MAX, STEP × (N − AFTER + 1)) s before its next attempt; AFTER = 0 disables it.
  *
  * 10.5: every lockout event goes to handleLockoutEvent (attack-protection.ts):
  * security events for the dashboard, admin notifications, repeat offenders.
@@ -76,6 +80,11 @@ function limitsFromEnv(): Partial<MailAuthLimits> {
   // 10.5: 0 is a valid value here (switches the known-client exception off).
   const known = process.env['MAIL_AUTH_KNOWN_CLIENT_DAYS'];
   if (known !== undefined && /^\d+$/.test(known.trim())) out.knownClientTtlSec = parseInt(known, 10) * 86_400;
+  // 10.8: progressive web login wait time — 0 is valid for AFTER (switches it off)
+  const after = process.env['MAIL_AUTH_DELAY_AFTER_FAILURES'];
+  if (after !== undefined && /^\d+$/.test(after.trim())) out.delayAfterFailures = parseInt(after, 10);
+  set('delayStepSec', 'MAIL_AUTH_DELAY_STEP_SEC');
+  set('delayMaxSec', 'MAIL_AUTH_DELAY_MAX_SEC');
   return out;
 }
 
@@ -193,6 +202,8 @@ const lockoutInstances = new Map<LockoutProtocol, { lockout: LoginLockout; redis
  * else globalThis.__authRedis (the auth-module fake), else the shared Redis client.
  * 10.5: `protocol` names the front door in the security events ('web' default,
  * 'mcp' for the admin MCP interface).
+ * 10.8: only the 'web' lockout applies the progressive wait time (check() →
+ * scope 'delay', answered LOGIN_THROTTLED by the login service).
  */
 export function sharedLoginLockout(protocol: LockoutProtocol = 'web'): LoginLockout {
   const auth = (globalThis as { __authRedis?: unknown }).__authRedis;
@@ -211,6 +222,8 @@ export function sharedLoginLockout(protocol: LockoutProtocol = 'web'): LoginLock
         log,
         onLockoutEvent: overrides.onLockoutEvent ?? handleLockoutEvent,
         protocol,
+        // 10.8: the progressive wait time applies to the web/API login only
+        progressiveDelay: protocol === 'web',
       }),
     };
     lockoutInstances.set(protocol, instance);

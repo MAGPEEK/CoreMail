@@ -13,6 +13,10 @@
  * no enumeration, and `mfaRequired` is only ever returned after this check).
  * Only a completed login (tokens issued) resets the account counter; a correct
  * password that leads to an MFA challenge does not.
+ * 10.8: on top of that a growing wait time per (account, client IP) pair after
+ * a few failures (sharedLoginLockout('web') → scope 'delay'): 429
+ * LOGIN_THROTTLED with Retry-After, also before any password / MFA work; the
+ * refused attempt is not counted. Locks keep priority (ACCOUNT_LOCKED).
  *
  * Extension point: `registerAuthenticator()` adds an external first-factor step
  * (LDAP, SSO, …). Steps run in registration order after the local password
@@ -166,6 +170,8 @@ export type LoginOutcome =
   }
   | { kind: 'invalid' }
   | { kind: 'locked'; retryAfterSec: number }
+  /** 10.8: the (account, IP) pair has to wait after recent failures — not a lock. */
+  | { kind: 'throttled'; retryAfterSec: number }
   | { kind: 'maintenance'; message: string }
   | { kind: 'mfa_failed'; exhausted: boolean }
   | { kind: 'mfa_ip_blocked' }
@@ -190,6 +196,11 @@ export function loginOutcomeToHttp(o: LoginOutcome): { status: number; body: Rec
     case 'locked': return {
       status: 429,
       body: { error: 'Too many failed login attempts. Please try again later.', code: 'ACCOUNT_LOCKED', retryAfter: o.retryAfterSec },
+      headers: { 'Retry-After': String(Math.max(1, o.retryAfterSec)) },
+    };
+    case 'throttled': return {
+      status: 429,
+      body: { error: 'Please wait before trying again.', code: 'LOGIN_THROTTLED', retryAfter: o.retryAfterSec },
       headers: { 'Retry-After': String(Math.max(1, o.retryAfterSec)) },
     };
     case 'maintenance': return { status: 503, body: { error: 'maintenance', message: o.message } };
@@ -229,6 +240,10 @@ export async function login(email: string, password: string, client: ClientInfo,
   const hints = { ipTrusted: client.ipTrusted !== false };
   const lock = await lockout.check(normalized, client.ip, hints);
   if (lock.locked) {
+    if (lock.scope === 'delay') {
+      log.warn({ email: normalized, ip: client.ip, retryAfterSec: lock.retryAfterSec }, 'Login refused — wait time after failed attempts');
+      return { kind: 'throttled', retryAfterSec: lock.retryAfterSec };
+    }
     log.warn({ email: normalized, ip: client.ip, scope: lock.scope }, 'Login refused — locked out');
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
   }
@@ -325,6 +340,10 @@ export async function completeMfaLogin(
   const hints = { ipTrusted: client.ipTrusted !== false };
   const lock = await lockout.check(lockEmail, client.ip, hints);
   if (lock.locked) {
+    if (lock.scope === 'delay') {
+      log.warn({ userId: challenge.userId, ip: client.ip, retryAfterSec: lock.retryAfterSec }, 'MFA verify refused — wait time after failed attempts');
+      return { kind: 'throttled', retryAfterSec: lock.retryAfterSec };
+    }
     log.warn({ userId: challenge.userId, ip: client.ip, scope: lock.scope }, 'MFA verify refused — locked out');
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
   }

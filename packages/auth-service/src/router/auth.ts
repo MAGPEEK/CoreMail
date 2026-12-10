@@ -10,7 +10,8 @@
  * v8.1: token-issuing answers go through sendOutcome(): browser clients
  * (`X-CoreMail-Client: web`) get the refresh token only as the HttpOnly cookie
  * cm_rt / cm_rt_bcp (Path=/auth, passed through by the gateway proxy); a locked
- * account answers 429 ACCOUNT_LOCKED with Retry-After.
+ * account answers 429 ACCOUNT_LOCKED with Retry-After; 10.8: a pending wait time
+ * after failed attempts (account + client IP) answers 429 LOGIN_THROTTLED with Retry-After.
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';

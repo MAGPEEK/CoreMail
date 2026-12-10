@@ -6,6 +6,9 @@
  *   POST /auth/login          → { accessToken, refreshToken, expiresIn }
  *                               | { mfaRequired: true, challengeToken, method, methods }
  *                               | 401 invalid credentials | 429 ACCOUNT_LOCKED (v8.1, shared lockout)
+ *                               | 429 LOGIN_THROTTLED { retryAfter } + Retry-After (10.8: wait time per
+ *                                 account + client IP after a few failures; not counted, not a lock;
+ *                                 /auth/mfa/verify answers it the same way)
  *                               | 403 PROTOCOL_DISABLED (9.4: Webmail off, account without admin role)
  *                               | 503 { error: 'maintenance', message }
  *   POST /auth/refresh        → rotates: { accessToken, refreshToken, expiresIn } (old token invalid)

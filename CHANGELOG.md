@@ -13,6 +13,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.8.0] — 2026-12-10 — Wait time after failed web logins
+
+### Added
+
+- **Progressive wait time for the web/API login** (webmail, admin panel, admin CLI; password step and MFA step): failures are counted per pair of account and client IP (IPv6 per /64). From the third failure the pair has to wait before its next attempt — 5, 10, 15 … up to 30 seconds. An attempt during the wait is refused with `429 { code: 'LOGIN_THROTTLED', retryAfter }` and `Retry-After` before any password or MFA work and is not counted; unknown accounts get the same answer. The account and IP locks keep priority (`ACCOUNT_LOCKED` unchanged); a successful login clears the pair. No wait without a usable client IP or from an exempt address, never per account alone. Mail protocols, passkey sign-in and the admin MCP interface are not affected.
+- **Login pages** (webmail DE / EN / ES / IT, admin panel DE / EN): on `LOGIN_THROTTLED` the password step and the MFA step show the remaining seconds with a live countdown and keep the submit button disabled until it ends.
+- **Environment**: `MAIL_AUTH_DELAY_AFTER_FAILURES` (3, `0` = off), `MAIL_AUTH_DELAY_STEP_SEC` (5), `MAIL_AUTH_DELAY_MAX_SEC` (30). Docs: `docs/mail-protocol-limits.md`, `docs/attack-protection.md`.
+
+### Changed
+
+- **e2e**: the `lockout` step checks the wait time; the runner waits out `LOGIN_THROTTLED` answers (`docs/e2e.md`).
+- **Helm chart 3.8.0**: default image 10.8.0.
+
+---
+
 ## [10.7.0] — 2026-11-23 — Webmail in three columns
 
 ### Changed

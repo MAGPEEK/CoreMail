@@ -4,6 +4,9 @@ import { verifyMfaAdmin, verifyMfaAdminWebAuthn, startMfaWebAuthn, type MfaMetho
 import { ApiError } from '../lib/errors.js';
 import { webauthnAuthenticate, webauthnErrorMessage, webauthnSupported } from '../lib/webauthn.js';
 import { useT } from '../i18n/useT.js';
+import { throttleSecondsOf } from '../lib/loginThrottle.js';
+import { useCountdown } from '../hooks/useCountdown.js';
+import { LoginThrottleAlert } from './LoginThrottleAlert.js';
 
 type Mode = 'totp' | 'backup' | 'webauthn';
 
@@ -37,6 +40,9 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
   const [loading, setLoading] = useState(false);
   const [remember, setRemember] = useState(false);
   const rememberOn = remember && (rememberDays ?? 0) > 0;
+  // 10.8: wait time after failed codes (429 LOGIN_THROTTLED) — confirm disabled until 0
+  const throttle = useCountdown();
+  const waiting = throttle.remaining > 0;
   const digitRefs = useRef<(HTMLInputElement | null)[]>([]);
   const backupRef = useRef<HTMLInputElement | null>(null);
 
@@ -49,6 +55,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
   }, [mode]);
 
   const run = async (fn: () => Promise<string>, onFail?: () => void) => {
+    if (waiting) return;
     setError('');
     setLoading(true);
     try {
@@ -56,6 +63,12 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
     } catch (err) {
       if (err instanceof ApiError && err.code === 'MFA_CHALLENGE_EXHAUSTED') {
         onBack(err.message);
+        return;
+      }
+      const wait = throttleSecondsOf(err);
+      if (wait > 0) {
+        throttle.start(wait);
+        onFail?.();
         return;
       }
       setError(err instanceof Error ? err.message : t('auth_mfa_failed'));
@@ -161,7 +174,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
       )}
 
       {mode === 'webauthn' && (
-        <button type="button" onClick={signInWithKey} disabled={loading}
+        <button type="button" onClick={signInWithKey} disabled={loading || waiting}
           className="btn-primary w-full justify-center py-2 disabled:opacity-60">
           <KeyRound size={15} /> {loading ? t('auth_mfa_waiting_key') : t('auth_mfa_sign_in_key')}
         </button>
@@ -174,13 +187,15 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
         </label>
       )}
 
-      {error && (
+      {waiting ? (
+        <LoginThrottleAlert remaining={throttle.remaining} started={throttle.started} center />
+      ) : error && (
         <div role="alert" className="bg-danger-bg border border-danger-line rounded px-3 py-2 text-sm text-danger-fg text-center">{error}</div>
       )}
 
       {mode !== 'webauthn' && (
         <button type="submit"
-          disabled={loading || (mode === 'totp' ? digits.join('').length < 6 : backupCode.trim().length < 6)}
+          disabled={loading || waiting || (mode === 'totp' ? digits.join('').length < 6 : backupCode.trim().length < 6)}
           className="btn-primary w-full justify-center py-2 disabled:opacity-60">
           {loading ? t('auth_verifying') : t('action_confirm')}
         </button>

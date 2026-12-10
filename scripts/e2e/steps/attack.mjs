@@ -18,7 +18,7 @@ const IMAGE = process.env.E2E_IMAGE ?? 'coremail-app:e2e';
 const docker = (args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /** The app container's network that is not the rspamd /29 (the compose network "coremail"). */
-function stackNetwork() {
+export function stackNetwork() {
   const nets = JSON.parse(docker(['inspect', '-f', '{{json .NetworkSettings.Networks}}', CONTAINER]));
   const name = Object.keys(nets).find((n) => n.endsWith('_coremail')) ?? Object.keys(nets)[0];
   return { name, appIp: nets[name].IPAddress };

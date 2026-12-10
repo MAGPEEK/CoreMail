@@ -14,6 +14,9 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 delete process.env['MFA_ENCRYPTION_KEY'];
 process.env['MAIL_AUTH_IP_MAX_FAILURES'] = '12'; // keeps the per-IP test fast (default 50)
 process.env['MAIL_AUTH_EXEMPT_CIDRS'] = '10.0.0.0/8'; // PRIVATE stands for a trusted proxy network (only loopback is exempt by default since v8.1)
+// 10.8: the per-(account, IP) login wait time has its own suite (login-wait.test.ts);
+// these tests count lock thresholds with repeated failures from one client
+process.env['MAIL_AUTH_DELAY_AFTER_FAILURES'] = '0';
 
 const { createFakePrisma, createFakeRedis } = await import('./testing.js');
 const db = createFakePrisma();

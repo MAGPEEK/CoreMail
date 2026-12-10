@@ -66,6 +66,37 @@ clients per address.
 `MAIL_AUTH_LIMIT_PRIVATE_IPS` (pre-9.0) is obsolete and ignored — counting private
 addresses is now the default.
 
+### Wait time after failed web logins (10.8)
+
+On top of the lock, the **web/API login** (webmail, BCP, admin CLI — `POST
+/auth/login` and the MFA step `POST /auth/mfa/verify`) slows down repeated
+guessing: failures are counted per pair of **account and client IP** (IPv4
+address, IPv6 /64) within `MAIL_AUTH_ACCOUNT_WINDOW_SEC`. Failures 1 and 2 cost
+nothing; from failure `MAIL_AUTH_DELAY_AFTER_FAILURES` on the pair has to wait
+`min(MAIL_AUTH_DELAY_MAX_SEC, MAIL_AUTH_DELAY_STEP_SEC × (N − AFTER + 1))`
+seconds before its next attempt — with the defaults 5, 10, 15, 20, 25, 30, 30 … s.
+
+- An attempt during the wait is answered `429 { code: 'LOGIN_THROTTLED',
+  retryAfter }` with `Retry-After`, before any password or MFA work, and is
+  **not** counted (neither the pair nor the account / IP counters). The
+  answer is the same for unknown accounts.
+- The account and IP locks keep priority (`ACCOUNT_LOCKED` at 10 failures as
+  before); a successful login clears the pair.
+- Only pairs with a usable client IP wait: without an IP, or from an exempt
+  address (loopback, `MAIL_AUTH_EXEMPT_CIDRS`, BCP exceptions), there is no
+  wait time — it is never counted per account alone, so a stranger cannot slow
+  the real user down from another address.
+- Mail protocols (SMTP, IMAP, POP3, ActiveSync, CalDAV/CardDAV, JMAP, MAPI,
+  Autodiscover), passkey sign-in and the admin MCP interface have no wait time.
+- No security event and no notification for a wait (a log line only). Without
+  Redis or on a Redis error there is no wait (fails open, like the lock).
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `MAIL_AUTH_DELAY_AFTER_FAILURES` | `3` | Failure of one (account, IP) pair from which the wait time starts; `0` switches the wait time off. |
+| `MAIL_AUTH_DELAY_STEP_SEC` | `5` | Seconds added per further failure. |
+| `MAIL_AUTH_DELAY_MAX_SEC` | `30` | Upper bound of the wait time in seconds. |
+
 ## Outgoing send rate per account (all submission paths, 10.5)
 
 A compromised account must not be able to spam: every client submission path

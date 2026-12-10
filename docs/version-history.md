@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.8.0** — Wait time after failed web logins: from the third failed attempt the login page waits 5, 10 … 30 seconds, counted per account and client address ([release notes](releases/v10.8.0.md)).
 - **v10.7.0** — Webmail in three columns: app rail plus folder, list and content cards, no top bar or ribbon, notifications panel, petrol as default colour ([release notes](releases/v10.7.0.md)).
 - **v10.6.1** — Fix: Let's Encrypt certificates can be ordered again (setup wizard and BCP) ([release notes](releases/v10.6.1.md)).
 - **v10.6.0** — Authentication: MFA policy with per-user exceptions and admin grace, remember device, passkeys, self-service password reset with recovery address, self-registration, Let's Encrypt in the setup wizard ([release notes](releases/v10.6.0.md)).
@@ -39,6 +40,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 | Version | Highlights |
 |---------|-----------|
+| **v10.8.0** | **Wait time after failed web logins.** From the third failure of one account from one client address the next attempt has to wait 5, 10, 15 … up to 30 seconds (webmail and admin panel, password and MFA step); countdown on the login pages; three new `MAIL_AUTH_DELAY_*` settings. Account and IP locks unchanged. |
 | **v10.7.0** | **Webmail in three columns.** App rail with notifications, settings and profile; folder, list and content cards; selection bar, in-card toolbars for calendar and contacts, notifications panel, petrol default colour — [release notes](releases/v10.7.0.md) |
 | **v10.6.1** | **Fix.** Let's Encrypt certificate order works again with passkeys loaded (one copy of the ASN.1 libraries) — [release notes](releases/v10.6.1.md) |
 | **v10.6.0** | **Authentication.** BCP group Authentifizierung, MFA policy (all users / admins / per user, admin grace ≤ 14 days), remember device, passkeys (passwordless, off by default), password reset with recovery address and second factor, self-registration with approval and invite codes, wizard certificate step, attack-protection page fixes — [release notes](releases/v10.6.0.md) |

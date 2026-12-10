@@ -57,6 +57,11 @@
  *  - A successful login records its IP lock id (account + admin flag, 30 days):
  *    the repeat-offender escalation never blocks an address legitimate users share.
  *  - Accounts in events / lock records are safeAccountLabel()s, never raw input.
+ *
+ * 10.8 (docs/mail-protocol-limits.md) — web/API login only (createLoginLockout
+ * with `progressiveDelay`): a growing wait time per (account, IP lock id) pair
+ * after delayAfterFailures failures (5, 10, … delayMaxSec s). No usable IP → no
+ * wait. A refused attempt is not counted; locks keep priority; success clears it.
  */
 import { createHash } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
@@ -144,6 +149,8 @@ export interface MailAuthRedis {
   incr(key: string): Promise<number>;
   expire(key: string, seconds: number): Promise<unknown>;
   ttl(key: string): Promise<number>;
+  /** 10.8: remaining lifetime in ms (optional — the login wait time rounds it UP to whole seconds). */
+  pttl?(key: string): Promise<number>;
   set(key: string, value: string, mode: 'EX', seconds: number): Promise<unknown>;
   del(...keys: string[]): Promise<unknown>;
   /** 10.5 review: reads the known-network failure budget (absent → the budget is not enforced). */
@@ -203,6 +210,17 @@ export interface MailAuthLimits {
    * refused while the account is locked, the pre-10.5 behaviour).
    */
   knownClientTtlSec: number;
+  /**
+   * 10.8: progressive wait time of the web/API login (createLoginLockout with
+   * `progressiveDelay`): from this many failures of one (account, client IP)
+   * pair within accountWindowSec, every further failure makes the pair wait
+   * before its next attempt. 0 disables the wait time.
+   */
+  delayAfterFailures: number;
+  /** 10.8: wait time added per failure from delayAfterFailures on (s). */
+  delayStepSec: number;
+  /** 10.8: upper bound of the wait time (s). */
+  delayMaxSec: number;
 }
 
 export const DEFAULT_MAIL_AUTH_LIMITS: MailAuthLimits = {
@@ -215,6 +233,9 @@ export const DEFAULT_MAIL_AUTH_LIMITS: MailAuthLimits = {
   accountLockBaseSec: 5 * 60,
   accountLockMaxSec: 3600,
   knownClientTtlSec: 30 * 24 * 3600,
+  delayAfterFailures: 3,
+  delayStepSec: 5,
+  delayMaxSec: 30,
 };
 
 /** 10.5: window of the per-IP lock counter used by the repeat-offender escalation. */
@@ -570,6 +591,14 @@ export const LOCKOUT_KEYS = {
    * legitimate users log in from).
    */
   ipOk: (ipId: string, acct: string) => `mailauth:ip:ok:${ipId}:${acct}`,
+  /**
+   * 10.8: failures of one (account, IP lock id) pair of the web/API login in
+   * accountWindowSec — the progressive wait time counts per pair, never per
+   * account alone (a stranger must not be able to slow the real user down).
+   */
+  pairFail: (acct: string, ipId: string) => `mailauth:pair:fail:${acct}:${ipId}`,
+  /** 10.8: the pair has to wait until this key expires (TTL = the wait time). */
+  pairWait: (acct: string, ipId: string) => `mailauth:pair:wait:${acct}:${ipId}`,
 } as const;
 
 /** 10.5 review: how long a successful login keeps its IP "in legitimate use" (no automatic block list entry). */
@@ -829,11 +858,25 @@ export interface LoginLockoutDeps {
   onLockoutEvent?: LockoutEventHook | undefined;
   /** 10.5: the login surface reported in events (default 'web'). */
   protocol?: LockoutProtocol | undefined;
+  /**
+   * 10.8: apply the progressive wait time per (account, client IP) pair
+   * (limits delayAfterFailures / delayStepSec / delayMaxSec). Only the web/API
+   * login sets it (sharedLoginLockout('web')); mail protocols and the admin MCP
+   * interface never wait. Default false.
+   */
+  progressiveDelay?: boolean | undefined;
 }
 
+/**
+ * Result of LoginLockout.check(). `locked` = refuse the attempt before any
+ * password / MFA work. scope 'ip' / 'account' = a lock; 10.8 scope 'delay' =
+ * the (account, IP) pair has to wait `retryAfterSec` after recent failures —
+ * not a lock: answer LOGIN_THROTTLED (never ACCOUNT_LOCKED) and do not count
+ * the refused attempt as a failure.
+ */
 export interface LoginLockState {
   locked: boolean;
-  scope?: 'ip' | 'account';
+  scope?: 'ip' | 'account' | 'delay';
   retryAfterSec: number;
 }
 
@@ -862,13 +905,20 @@ export interface LoginLockout {
    * Lock state of an account (normalised e-mail) and an optional client IP.
    * 10.5: an account lock does not apply to a client known for the account
    * (successful login from its network / device within knownClientTtlSec).
+   * 10.8 (progressiveDelay): without a lock, a pending wait time of the
+   * (account, IP) pair is `{ locked: true, scope: 'delay' }`.
    */
   check(email: string, ip?: string | null, hints?: LoginClientHints): Promise<LoginLockState>;
-  /** Counts one failed attempt for the account and the (non-exempt) IP. */
+  /**
+   * Counts one failed attempt for the account and the (non-exempt) IP.
+   * 10.8 (progressiveDelay): also for the (account, IP) pair — from
+   * delayAfterFailures on the pair has to wait before its next attempt.
+   */
   fail(email: string, ip?: string | null, hints?: LoginClientHints): Promise<void>;
   /**
    * Resets the ACCOUNT counter (never the per-IP counter). 10.5: with the client
    * IP (and device) the client is remembered as known for the account.
+   * 10.8: also clears the failures and the wait time of the (account, IP) pair.
    */
   success(email: string, ip?: string | null, hints?: LoginClientHints): Promise<void>;
   /**
@@ -880,10 +930,25 @@ export interface LoginLockout {
   failIp(ip: string | null | undefined, hints?: LoginClientHints): Promise<void>;
 }
 
+/**
+ * 10.8: wait time (s) after the `failures`-th failure of an (account, IP) pair:
+ * 0 below delayAfterFailures, then delayStepSec, 2 × delayStepSec … capped at
+ * delayMaxSec. Always 0 when delayAfterFailures is 0 (wait time off).
+ */
+export function loginDelayFor(
+  failures: number, limits: Pick<MailAuthLimits, 'delayAfterFailures' | 'delayStepSec' | 'delayMaxSec'>,
+): number {
+  const after = limits.delayAfterFailures;
+  if (!(after > 0) || failures < after) return 0;
+  return Math.max(0, Math.min(limits.delayMaxSec, limits.delayStepSec * (failures - after + 1)));
+}
+
 export function createLoginLockout(deps: LoginLockoutDeps): LoginLockout {
   const isExempt = deps.isExemptIp ?? isLoopbackIp;
   const protocol: LockoutProtocol = deps.protocol ?? 'web';
   const core = lockoutCore(deps);
+  const limits: MailAuthLimits = { ...DEFAULT_MAIL_AUTH_LIMITS, ...(deps.limits ?? {}) };
+  const delayOn = deps.progressiveDelay === true && limits.delayAfterFailures > 0;
   // 10.5 review: IPv6 is counted per /64 (ipLockIdOf); the exemption looks at the address
   const ipKey = (raw: string | null | undefined): string | null => {
     const ip = normalizeIp(raw);
@@ -893,18 +958,73 @@ export function createLoginLockout(deps: LoginLockoutDeps): LoginLockout {
     const ip = normalizeIp(rawIp);
     return { protocol, ip: ip && isIP(ip) !== 0 ? ip : null, account: safeAccountLabel(email), ipTrusted: hints?.ipTrusted !== false };
   };
+  /**
+   * 10.8: remaining wait time (s) of an (account, IP) pair; 0 without a usable
+   * IP (unknown, invalid, exempt — never keyed by the account alone), without
+   * Redis or on a Redis error (fails open, like the lock check).
+   */
+  async function pairWaitFor(acct: string, ipId: string | null): Promise<number> {
+    if (!delayOn || !ipId || !deps.redis) return 0;
+    try {
+      const key = KEY.pairWait(acct, ipId);
+      // TTL rounds to the nearest second: with PTTL the answer is rounded up, so a
+      // client that waits exactly Retry-After is never refused once more
+      if (deps.redis.pttl) {
+        const ms = await deps.redis.pttl(key);
+        return ms > 0 ? Math.ceil(ms / 1000) : 0;
+      }
+      const ttl = await deps.redis.ttl(key);
+      return ttl > 0 ? ttl : 0;
+    } catch (err) {
+      deps.log?.error({ err }, 'mail-auth: Redis error while checking a login wait time — failing open');
+      return 0;
+    }
+  }
+
+  /** 10.8: counts one failure of the pair; from delayAfterFailures on the pair has to wait. */
+  async function countPairFailure(acct: string, ipId: string | null): Promise<void> {
+    const redis = deps.redis;
+    if (!delayOn || !ipId || !redis) return;
+    try {
+      const failKey = KEY.pairFail(acct, ipId);
+      const n = await redis.incr(failKey);
+      if (n === 1) await redis.expire(failKey, limits.accountWindowSec);
+      const waitSec = loginDelayFor(n, limits);
+      if (waitSec > 0) {
+        await redis.set(KEY.pairWait(acct, ipId), String(n), 'EX', waitSec);
+        deps.log?.warn({ protocol, failures: n, waitSec }, 'mail-auth: login wait time');
+      }
+    } catch (err) {
+      deps.log?.error({ err }, 'mail-auth: Redis error while counting a login wait time');
+    }
+  }
+
   return {
     async check(email, rawIp, hints) {
-      const d = await core.decide(ipKey(rawIp), accountId(email), ctxOf(email, rawIp, hints), hints?.deviceId);
-      return d.locked ? { locked: true, scope: d.scope, retryAfterSec: d.retryAfterSec } : { locked: false, retryAfterSec: 0 };
+      const ipId = ipKey(rawIp);
+      const acct = accountId(email);
+      const d = await core.decide(ipId, acct, ctxOf(email, rawIp, hints), hints?.deviceId);
+      if (d.locked) return { locked: true, scope: d.scope, retryAfterSec: d.retryAfterSec };
+      // 10.8: locks keep priority; a pending wait refuses the attempt (the caller does not count it)
+      const waitSec = await pairWaitFor(acct, ipId);
+      return waitSec > 0 ? { locked: true, scope: 'delay', retryAfterSec: waitSec } : { locked: false, retryAfterSec: 0 };
     },
     async fail(email, rawIp, hints) {
-      await core.countLoginFailure(ipKey(rawIp), accountId(email), ctxOf(email, rawIp, hints), 'invalid');
+      const ipId = ipKey(rawIp);
+      const acct = accountId(email);
+      await Promise.all([
+        core.countLoginFailure(ipId, acct, ctxOf(email, rawIp, hints), 'invalid'),
+        countPairFailure(acct, ipId),
+      ]);
     },
     async success(email, rawIp, hints) {
       if (!deps.redis) return;
       const acct = accountId(email);
       try { await deps.redis.del(KEY.fail('acct', acct)); } catch { /* non-critical */ }
+      const pairIp = delayOn ? ipKey(rawIp) : null;
+      if (pairIp) {
+        try { await deps.redis.del(KEY.pairFail(acct, pairIp), KEY.pairWait(acct, pairIp)); } catch { /* non-critical */ }
+      }
       const ip = normalizeIp(rawIp);
       if (ip && isIP(ip) !== 0) {
         await core.rememberClient(acct, ip, hints?.deviceId, {

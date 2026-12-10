@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.8.0** — Wartezeit nach falschen Web-Anmeldungen: ab dem dritten Fehlversuch wartet die Anmeldeseite 5, 10 … 30 Sekunden, gezählt pro Konto und Client-Adresse ([Release-Notes](releases/v10.8.0.md)).
 - **v10.7.0** — Webmail in drei Spalten: Symbolleiste links plus Ordner-, Listen- und Inhaltskarte, ohne Kopfleiste und Ribbon, Benachrichtigungen, Petrol als Standardfarbe ([Release-Notes](releases/v10.7.0.md)).
 - **v10.6.1** — Korrektur: Let's-Encrypt-Zertifikate lassen sich wieder anfordern (Einrichtungs-Assistent und BCP) ([Release-Notes](releases/v10.6.1.md)).
 - **v10.6.0** — Authentifizierung: MFA-Richtlinie mit Ausnahmen pro Benutzer und Frist für Admins, Gerät merken, Passkeys, Passwort-Zurücksetzung mit Wiederherstellungsadresse, Selbstregistrierung, Let's Encrypt im Einrichtungs-Assistenten ([Release-Notes](releases/v10.6.0.md)).
@@ -39,6 +40,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 | Version | Highlights |
 |---------|-----------|
+| **v10.8.0** | **Wartezeit nach falschen Web-Anmeldungen.** Ab dem dritten Fehlversuch eines Kontos von einer Client-Adresse muss der nächste Versuch 5, 10, 15 … bis 30 Sekunden warten (Webmail und Admin-Panel, Passwort- und MFA-Schritt); Countdown auf den Anmeldeseiten; drei neue Einstellungen `MAIL_AUTH_DELAY_*`. Konto- und IP-Sperren unverändert. |
 | **v10.7.0** | **Webmail in drei Spalten.** Symbolleiste mit Benachrichtigungen, Einstellungen und Profil; Ordner-, Listen- und Inhaltskarte; Auswahlleiste, Werkzeugleisten in Kalender und Kontakten, Benachrichtigungen, Standardfarbe Petrol — [Release-Notes](releases/v10.7.0.md) |
 | **v10.6.1** | **Korrektur.** Let's-Encrypt-Zertifikate lassen sich mit geladenen Passkeys wieder anfordern (eine Kopie der ASN.1-Bibliotheken) — [Release-Notes](releases/v10.6.1.md) |
 | **v10.6.0** | **Authentifizierung.** BCP-Gruppe Authentifizierung, MFA-Richtlinie (alle / Admins / pro Benutzer, Admin-Frist ≤ 14 Tage), Gerät merken, Passkeys (ohne Passwort, standardmäßig aus), Passwort-Zurücksetzung mit Wiederherstellungsadresse und zweitem Faktor, Selbstregistrierung mit Freigabe und Einladungscodes, Zertifikatsschritt im Assistenten, Korrekturen am Angriffsschutz — [Release-Notes](releases/v10.6.0.md) |

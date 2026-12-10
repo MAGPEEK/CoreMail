@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   check, assert, http, session, creds, setCred, DOMAIN, clearMailAuthLocks, resetGatewayRateLimits, waitFor,
+  isLoginThrottled, retryAfterMs, sleep,
 } from '../lib.mjs';
 import { SoftAuthenticator } from '../soft-authenticator.mjs';
 import { imapLogin } from './imap.mjs';
@@ -157,14 +158,19 @@ export async function run(state) {
   await check('passkeys: an ACCOUNT lock does not block the passkey sign-in, an IP lock does', async () => {
     clearMailAuthLocks();
     let locked;
+    let waits = 0;
     for (let i = 0; i < 30 && !locked; i++) {
       const r = await http('POST', '/auth/login', { body: { email: EMAIL, password: `wrong-${i}` }, retry429: false });
+      // 10.8: wait time per (account, IP) pair after a few failures — the refused attempt
+      // is not counted, so wait and repeat it (bounded: at most 20 waits of ≤ 30 s)
+      if (isLoginThrottled(r) && waits++ < 20) { await sleep(retryAfterMs(r)); i--; continue; }
       if (r.status === 429 && r.json?.code === 'ACCOUNT_LOCKED') locked = i + 1;
       if (r.status === 429 && !r.json?.code) await resetGatewayRateLimits(); // gateway auth limiter, not the lockout
     }
     assert(locked, 'account not locked after 30 wrong passwords');
     const pw = await http('POST', '/auth/login', { body: { email: EMAIL, password: PW }, retry429: false });
-    assert(pw.status === 429, `correct password while locked → ${pw.status}`);
+    // 10.8: the account lock keeps priority over the pair's wait time
+    assert(pw.status === 429 && pw.json?.code === 'ACCOUNT_LOCKED', `correct password while locked → ${pw.status} ${pw.json?.code}`);
     const ok = await passkeySignIn(auth);
     assert(ok.status === 200, `passkey while the account is locked → ${ok.status} ${ok.text.slice(0, 200)}`);
     // lock the runner's IP with failed passkey attempts (each counts against the IP)

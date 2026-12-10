@@ -2,6 +2,8 @@ import toast from 'react-hot-toast';
 
 /** Error with the machine-readable code of the auth/API error body (e.g. REAUTH_FAILED). */
 export class ApiError extends Error {
+  /** 10.8: `retryAfter` of the error body in seconds (e.g. LOGIN_THROTTLED), undefined when absent. */
+  retryAfterSec: number | undefined = undefined;
   constructor(message: string, readonly code: string | undefined, readonly status: number, readonly errors?: unknown[]) {
     super(message);
     this.name = 'ApiError';
@@ -24,6 +26,8 @@ const CODE_MESSAGES: Record<string, string> = {
   REFRESH_EXPIRED:         'Sitzung abgelaufen',
   REFRESH_REUSED:          'Sitzung abgelaufen',
   REFRESH_INACTIVE:        'Sitzung abgelaufen',
+  // 10.8: wait time after failed sign-ins (the login page shows a translated countdown)
+  LOGIN_THROTTLED:         'Bitte warten Sie, bevor Sie es erneut versuchen.',
 };
 
 /**
@@ -31,7 +35,7 @@ const CODE_MESSAGES: Record<string, string> = {
  * where `error` may itself be a code (e.g. `{ error: 'MFA_INVALID_CODE' }`).
  */
 export function apiErrorFromBody(body: unknown, status: number, fallback = `HTTP ${status}`): ApiError {
-  const b = (body && typeof body === 'object' ? body : {}) as { error?: unknown; code?: unknown; message?: unknown; errors?: unknown };
+  const b = (body && typeof body === 'object' ? body : {}) as { error?: unknown; code?: unknown; message?: unknown; errors?: unknown; retryAfter?: unknown };
   const error = typeof b.error === 'string' ? b.error : undefined;
   const code = typeof b.code === 'string' ? b.code
     : error && /^[A-Z][A-Z0-9_]+$/.test(error) ? error : undefined;
@@ -42,7 +46,9 @@ export function apiErrorFromBody(body: unknown, status: number, fallback = `HTTP
     ?? error
     ?? fallback;
   // per-item errors of a bulk request (e.g. the sender-list CSV import: { line, error }[])
-  return Array.isArray(b.errors) ? new ApiError(message, code, status, b.errors) : new ApiError(message, code, status);
+  const out = Array.isArray(b.errors) ? new ApiError(message, code, status, b.errors) : new ApiError(message, code, status);
+  if (typeof b.retryAfter === 'number' && Number.isFinite(b.retryAfter)) out.retryAfterSec = b.retryAfter;
+  return out;
 }
 
 /** Human-readable message of an unknown error value. */

@@ -13,6 +13,9 @@ import {
 } from '../lib/webauthn.js';
 import { conditionalRenewDelayMs, passkeyBrowserErrorKey, passkeyErrorKey } from '../lib/passkeys.js';
 import { passkeyLoginOptions, passkeyLoginVerify, passkeySignInAvailable } from '../api/passkeys.js';
+import { throttleSecondsOf } from '../lib/loginThrottle.js';
+import { useCountdown } from '../hooks/useCountdown.js';
+import { LoginThrottleAlert } from '../components/LoginThrottleAlert.js';
 
 // Reasons passed by the API client when it sends the admin back to the login page
 const REASON_KEY: Record<string, TranslationKey> = {
@@ -41,6 +44,8 @@ export function LoginPage() {
     return key ? t(key) : '';
   });
   const [loading, setLoading] = useState(false);
+  // 10.8: wait time after failed sign-ins (429 LOGIN_THROTTLED) — submit disabled until 0
+  const throttle = useCountdown();
 
   // 10.6: passkeys — conditional mediation (autofill) + explicit button
   const [passkeyAvailable, setPasskeyAvailable] = useState(false);
@@ -115,6 +120,7 @@ export function LoginPage() {
   // ── Step 1: Email + password ─────────────────────────────────────────────────
   const handleSubmitCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (throttle.remaining > 0) return;
     stopConditional();
     setError('');
     setLoading(true);
@@ -131,6 +137,8 @@ export function LoginPage() {
         navigate('/dashboard');
       }
     } catch (err: unknown) {
+      const wait = throttleSecondsOf(err);
+      if (wait > 0) { throttle.start(wait); return; }
       setError(err instanceof Error ? err.message : t('auth_login_failed'));
     } finally {
       setLoading(false);
@@ -174,10 +182,12 @@ export function LoginPage() {
                   className="input pl-9" placeholder="••••••••" required autoComplete="current-password" />
               </div>
             </div>
-            {error && (
+            {throttle.remaining > 0 ? (
+              <LoginThrottleAlert remaining={throttle.remaining} started={throttle.started} />
+            ) : error && (
               <div role="alert" className="bg-danger-bg border border-danger-line rounded px-3 py-2 text-sm text-danger-fg">{error}</div>
             )}
-            <button type="submit" disabled={loading || passkeyBusy}
+            <button type="submit" disabled={loading || passkeyBusy || throttle.remaining > 0}
               className="btn-primary w-full justify-center py-2 disabled:opacity-60">
               {loading ? t('auth_signing_in') : t('auth_sign_in')}
             </button>

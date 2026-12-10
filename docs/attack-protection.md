@@ -36,6 +36,15 @@ whole /64, counting per address would give an attacker 2^64 fresh budgets
 | `mailauth:acct:known:<acct>:d:<hash>` | `MAIL_AUTH_KNOWN_CLIENT_DAYS` | a known device id of the account |
 | `mailauth:acct:knownfail:<acct>:<hash>` | `MAIL_AUTH_ACCOUNT_WINDOW_SEC` | 10.5 review: failures from that known network (its own budget) |
 | `mailauth:ip:ok:<ip>:<acct>` | 30 days | 10.5 review: a successful login of the account from that IP id (`a` = admin, `u` = user) — read by the repeat-offender escalation |
+| `mailauth:pair:fail:<acct>:<ip>` | `MAIL_AUTH_ACCOUNT_WINDOW_SEC` | 10.8: web/API login failures of that (account, IP id) pair |
+| `mailauth:pair:wait:<acct>:<ip>` | = the wait time | 10.8: the pair has to wait (429 `LOGIN_THROTTLED`) |
+
+**Wait time after failed web logins (10.8):** the web/API login (incl. the MFA
+step) adds a growing wait per (account, IP id) pair from the third failure —
+5, 10, … 30 s (`MAIL_AUTH_DELAY_AFTER_FAILURES` / `_STEP_SEC` / `_MAX_SEC`,
+details in [mail-protocol-limits.md](mail-protocol-limits.md#wait-time-after-failed-web-logins-108)).
+It is not a lock: no security event, no notification, no escalation; a refused
+attempt is not counted, locks keep priority, mail protocols never wait.
 
 **Account labels** (10.5 review): the account text in lock records, security
 events (`attack_events.target`) and admin notices is the normalised login only

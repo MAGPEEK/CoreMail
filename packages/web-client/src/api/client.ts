@@ -327,7 +327,10 @@ export async function login(email: string, password: string): Promise<LoginResul
       throw new Error('Zu viele fehlgeschlagene Anmeldeversuche. Bitte versuchen Sie es später erneut.');
     }
     // 9.4: Webmail off; 10.6: passkey-only account (told only after a correct password)
-    if (body.code === 'PROTOCOL_DISABLED' || body.code === 'PASSWORD_LOGIN_DISABLED') throw apiErrorFromBody(body, res.status);
+    // 10.8: LOGIN_THROTTLED carries `retryAfter` (the login page shows a countdown)
+    if (body.code === 'PROTOCOL_DISABLED' || body.code === 'PASSWORD_LOGIN_DISABLED' || body.code === 'LOGIN_THROTTLED') {
+      throw apiErrorFromBody(body, res.status);
+    }
     throw new Error(body.error);
   }
   const data = await res.json() as LoginResult | { accessToken: string; refreshToken?: string };

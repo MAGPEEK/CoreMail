@@ -10,6 +10,9 @@ process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 delete process.env['MFA_ENCRYPTION_KEY'];
+// 10.8: the per-(account, IP) login wait time has its own suite (login-wait.test.ts);
+// these tests repeat failures from one client on purpose
+process.env['MAIL_AUTH_DELAY_AFTER_FAILURES'] = '0';
 
 const { createFakePrisma, createFakeRedis } = await import('./testing.js');
 const db = createFakePrisma();

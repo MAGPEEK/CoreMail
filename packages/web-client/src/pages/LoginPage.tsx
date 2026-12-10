@@ -17,6 +17,9 @@ import {
 } from '../lib/webauthn.js';
 import { conditionalRenewDelayMs, passkeyBrowserErrorKey, passkeyErrorKey } from '../lib/passkeys.js';
 import { passkeyLoginOptions, passkeyLoginVerify, passkeySignInAvailable, signalPasskeyState } from '../api/passkeys.js';
+import { throttleSecondsOf } from '../lib/loginThrottle.js';
+import { useCountdown } from '../hooks/useCountdown.js';
+import { LoginThrottleAlert } from '../components/LoginThrottleAlert.js';
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -36,6 +39,8 @@ export function LoginPage() {
 
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  // 10.8: wait time after failed sign-ins (429 LOGIN_THROTTLED) — submit disabled until 0
+  const throttle = useCountdown();
 
   // Maintenance mode
   const [maintenanceMode, setMaintenanceMode] = useState(false);
@@ -148,6 +153,7 @@ export function LoginPage() {
   // ── Step 1: Email + password ─────────────────────────────────────────────────
   const handleSubmitCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (throttle.remaining > 0) return;
     stopConditional();
     setError('');
     setLoading(true);
@@ -164,6 +170,8 @@ export function LoginPage() {
         await finalizeLogin(accessToken, refreshToken);
       }
     } catch (err: unknown) {
+      const wait = throttleSecondsOf(err);
+      if (wait > 0) { throttle.start(wait); return; }
       // Handle maintenance mode error explicitly
       const msg = err instanceof Error ? err.message : '';
       if (msg.startsWith('maintenance:')) {
@@ -255,13 +263,15 @@ export function LoginPage() {
               </div>
             </div>
 
-            {error && (
+            {throttle.remaining > 0 ? (
+              <LoginThrottleAlert remaining={throttle.remaining} started={throttle.started} />
+            ) : error && (
               <div role="alert" className="bg-danger-bg border border-danger-line rounded px-3 py-2 text-sm text-danger-fg">
                 {error}
               </div>
             )}
 
-            <button type="submit" disabled={loading || passkeyBusy} className="btn-primary w-full justify-center py-2 disabled:opacity-60">
+            <button type="submit" disabled={loading || passkeyBusy || throttle.remaining > 0} className="btn-primary w-full justify-center py-2 disabled:opacity-60">
               {loading ? t('auth_signing_in') : t('auth_sign_in')}
             </button>
 
