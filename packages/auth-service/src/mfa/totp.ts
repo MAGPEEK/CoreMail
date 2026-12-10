@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { prisma } from '@coremail/storage';
-import { encryptMfaSecret, publishUserAuthChange, verifyUserTotp } from '@coremail/storage/auth';
+import { decryptMfaSecret, encryptMfaSecret, publishUserAuthChange, verifyUserTotp } from '@coremail/storage/auth';
 import { createLogger } from '@coremail/core';
 
 const log = createLogger('auth:totp');
@@ -15,7 +16,12 @@ export async function setupTotp(
   userId: string,
   issuer: string,
   accountName: string,
-): Promise<{ secret: string; otpauthUrl: string; qrCodeDataUrl: string }> {
+): Promise<{ secret: string; otpauthUrl: string; qrCodeDataUrl: string; setupId: string; replacedPending: boolean }> {
+  // 10.8.2: a setup that was started earlier and never confirmed is replaced — an
+  // authenticator entry scanned from its QR code no longer works. The client is
+  // told (replacedPending) so it can ask the user to delete that entry.
+  const before = await prisma.userMfa.findUnique({ where: { userId }, select: { totpSecret: true, totpEnabled: true } });
+  const replacedPending = !!before?.totpSecret && !before.totpEnabled;
   const totp = new OTPAuth.TOTP({
     issuer,
     label: accountName,
@@ -41,15 +47,40 @@ export async function setupTotp(
   // confirmed, and verifyUserTotp() publishes the event when it enables TOTP.
   // Publishing here ended every live mail connection of a user who merely
   // opened (and possibly cancelled) the setup dialog.
-  log.info({ userId }, 'TOTP secret generated (not yet confirmed)');
-  return { secret, otpauthUrl, qrCodeDataUrl };
+  log.info({ userId, replacedPending }, 'TOTP secret generated (not yet confirmed)');
+  return { secret, otpauthUrl, qrCodeDataUrl, setupId: totpSetupId(secret), replacedPending };
 }
 
-/** Confirms the pending secret with a code from the authenticator app and enables TOTP. */
-export async function confirmTotp(userId: string, code: string): Promise<boolean> {
+/**
+ * 10.8.2: identifies one setup (one secret) without revealing it — the client
+ * sends it back with the confirmation, so a QR code that was replaced by a newer
+ * setup (another window, a second start) is reported as such instead of as a
+ * wrong code.
+ */
+export function totpSetupId(secretBase32: string): string {
+  return createHash('sha256').update(`coremail-totp-setup:${secretBase32}`).digest('hex').slice(0, 16);
+}
+
+export type ConfirmTotpResult = 'ok' | 'invalid' | 'replaced' | 'no-setup';
+
+/**
+ * Confirms the pending secret with a code from the authenticator app and enables TOTP.
+ * `setupId` (optional, from the setup response): the setup the user scanned — when
+ * the pending secret is another one, the answer is 'replaced'.
+ */
+export async function confirmTotp(userId: string, code: string, setupId?: string): Promise<ConfirmTotpResult> {
+  const mfa = await prisma.userMfa.findUnique({ where: { userId }, select: { totpSecret: true, totpEnabled: true } });
+  if (!mfa?.totpSecret) return 'no-setup';
+  if (setupId && !mfa.totpEnabled) {
+    const dec = decryptMfaSecret(mfa.totpSecret);
+    if (dec && totpSetupId(dec.secret) !== setupId) {
+      log.warn({ userId }, 'TOTP confirmation for a setup that was replaced by a newer one');
+      return 'replaced';
+    }
+  }
   const ok = await verifyUserTotp(userId, code, { requireEnabled: false });
   if (ok) log.info({ userId }, 'TOTP confirmed and enabled');
-  return ok;
+  return ok ? 'ok' : 'invalid';
 }
 
 /** Verifies a code of the enabled TOTP (with replay protection). */

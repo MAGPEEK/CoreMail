@@ -261,6 +261,27 @@ test('overview HTTPS state: listening without isActiveHttps + trusted served cer
     const off = await call('GET', '/overview', 'srv');
     assert.equal(off.body['https'].active, false, 'not listening → not active');
     assert.ok(codesOf(off.body).includes('mapi:mapi-https'), codesOf(off.body).join(', '));
+    assert.equal(off.body['https'].trust, 'problem', 'not checked publicly yet: the integrated server decides');
+
+    // 10.8.2: behind an ingress the public endpoint presents a valid certificate → no warning
+    const check = await import('../../lib/public-https-check.js');
+    const result = (outcome: 'valid' | 'unverifiable', servedBy: 'upstream' | null) => ({
+      hostname: 'mail.example.test', port: 443, checkedAt: new Date().toISOString(), outcome, reason: null, detail: null,
+      peer: null, servedBy, certId: null, certName: null,
+    });
+    try {
+      check.setPublicHttpsResultForTests(result('valid', 'upstream'));
+      const ingress = await call('GET', '/overview', 'srv');
+      assert.equal(ingress.body['https'].trust, 'ok');
+      assert.equal(ingress.body['https'].publicCheck?.servedBy, 'upstream');
+      assert.ok(!codesOf(ingress.body).includes('mapi:mapi-https'), codesOf(ingress.body).join(', '));
+      check.setPublicHttpsResultForTests(result('unverifiable', null));
+      const unknown = await call('GET', '/overview', 'srv');
+      assert.equal(unknown.body['https'].trust, 'unknown', 'not verifiable from the server: no alarm');
+      assert.ok(!codesOf(unknown.body).includes('mapi:mapi-https'));
+    } finally {
+      check.resetPublicHttpsCache();
+    }
   } finally {
     delete g.__httpsServerState;
     await call('PUT', '', 'srv', { mapi: 'off' });

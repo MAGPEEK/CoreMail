@@ -59,6 +59,21 @@ export interface HttpsState {
   active: boolean;
   port: number;
   cert: { id: string; name: string; trusted: boolean } | null;
+  /**
+   * 10.8.2 (additive): HTTPS for the public host name as clients see it
+   * (lib/public-https-check.ts httpsTrustVerdict) — 'unknown' when it could not be
+   * verified from the server. Absent: the integrated server's view alone decides.
+   */
+  trust?: 'ok' | 'problem' | 'unknown';
+  /** 10.8.2 (additive): the last public check (null: not checked yet). */
+  publicCheck?: {
+    outcome: 'valid' | 'invalid' | 'unverifiable';
+    reason: string | null;
+    servedBy: 'coremail' | 'upstream' | null;
+    issuer: string | null;
+    validTo: string | null;
+    checkedAt: string;
+  } | null;
 }
 
 export interface OverrideEntry {
@@ -205,7 +220,10 @@ export function protocolWarnings(
       out.push({ code: 'port-open-access-off', protocol: row.protocol, ports: row.activePorts });
     }
   }
-  if (row.protocol === 'mapi' && row.enabledAnywhere && !(https.active && https.cert?.trusted === true)) {
+  // 10.8.2: with the public check, warn only when HTTPS is known to be broken for clients
+  // (not when a proxy / ingress in front serves a valid certificate, not when unverifiable).
+  const httpsBroken = https.trust !== undefined ? https.trust === 'problem' : !(https.active && https.cert?.trusted === true);
+  if (row.protocol === 'mapi' && row.enabledAnywhere && httpsBroken) {
     out.push({ code: 'mapi-https', protocol: row.protocol });
   }
   return out;

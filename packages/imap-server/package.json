@@ -1,6 +1,6 @@
 {
   "name": "@coremail/imap-server",
-  "version": "10.8.0",
+  "version": "10.8.2",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

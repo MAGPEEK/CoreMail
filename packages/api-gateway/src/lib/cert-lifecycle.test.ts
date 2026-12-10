@@ -248,6 +248,59 @@ describe('HTTPS proxy certificate selection', () => {
   });
 });
 
+describe('10.8.2: same-name certificates — the one switched on for HTTPS is served', () => {
+  const row = (id: string, names: string[], from: number, to: number, over: Partial<ProxyCertRow> = {}): ProxyCertRow => ({
+    id, name: names[0]!, certPem: makeCert(names, at(from), at(to)), keyPem: KEY_PEM, chainPem: null,
+    domains: names, isActiveHttps: false, createdAt: at(from), ...over,
+  });
+  const HOST = 'mail.example.test';
+  // Let's Encrypt backdates notBefore by one hour: issued minutes after the setup, the
+  // self-signed setup certificate (notBefore = now − 60 s) is the "newer" one.
+  const selfSigned = () => row('self-signed', [HOST], -0.0007, 365, { type: 'SELF_SIGNED', createdAt: at(-0.01) });
+  const le1 = () => row('le-1', [HOST], -0.042, 89, { type: 'LETSENCRYPT', createdAt: at(-0.005) });
+  const le2 = () => row('le-2', [HOST], -0.041, 89, { type: 'LETSENCRYPT', createdAt: at(-0.004) });
+
+  test('the user\'s constellation: self-signed + two CA-issued rows, the first switched on → the first is served', () => {
+    const rows = [selfSigned(), le1(), le2()];
+    rows[1]!.isActiveHttps = true;
+    assert.equal(servedProxyCert(rows, HOST, NOW)?.id, 'le-1');
+    assert.equal(resolveSni(planSni(selectProxyCerts(rows, NOW)), HOST), 'le-1', 'tls-proxy and the check agree');
+    // order does not matter
+    assert.equal(servedProxyCert([...rows].reverse(), HOST, NOW)?.id, 'le-1');
+  });
+
+  test('without an HTTPS switch: CA-issued before self-signed, then newest', () => {
+    assert.equal(servedProxyCert([selfSigned(), le1()], HOST, NOW)?.id, 'le-1', 'CA-issued beats a newer self-signed');
+    assert.equal(servedProxyCert([selfSigned(), le1(), le2()], HOST, NOW)?.id, 'le-2', 'newest CA-issued');
+    assert.equal(servedProxyCert([selfSigned()], HOST, NOW)?.id, 'self-signed', 'alone, the self-signed one is served');
+  });
+
+  test('self-signed detection without a type: issuer = subject in the PEM', () => {
+    const ss = selfSigned();
+    delete ss.type;
+    // makeCert signs with its own key (issuer = subject): an uploaded (CUSTOM) row with such a
+    // PEM ranks as self-signed too → both alike → the newer one; a LETSENCRYPT row never does
+    const ca = le1();
+    ca.type = 'CUSTOM';
+    assert.equal(servedProxyCert([ss, ca], HOST, NOW)?.id, 'self-signed');
+    ca.type = 'LETSENCRYPT';
+    assert.equal(servedProxyCert([ss, ca], HOST, NOW)?.id, 'le-1');
+  });
+
+  test('an explicitly switched-on self-signed certificate is honoured; staging stays behind trusted ones', () => {
+    const ss = selfSigned(); ss.isActiveHttps = true;
+    assert.equal(servedProxyCert([ss, le1()], HOST, NOW)?.id, 'self-signed', 'the admin switched it on');
+    const staging = row('staging', [HOST], -0.0001, 89, { type: 'LETSENCRYPT', acmeStaging: true });
+    assert.equal(servedProxyCert([staging, le1()], HOST, NOW)?.id, 'le-1');
+  });
+
+  test('a switched-on certificate that does not cover the name does not take it (default only)', () => {
+    const other = row('other', ['other.example.test'], -10, 80, { isActiveHttps: true });
+    assert.equal(servedProxyCert([other, le1()], HOST, NOW)?.id, 'le-1');
+    assert.equal(servedProxyCert([other, le1()], 'unknown.example.test', NOW)?.id, 'other');
+  });
+});
+
 describe('9.2.x: staging ordering, full chain, domain coverage', () => {
   const row = (id: string, names: string[], from: number, to: number, over: Partial<ProxyCertRow> = {}): ProxyCertRow => ({
     id, name: id, certPem: makeCert(names, at(from), at(to)), keyPem: KEY_PEM, chainPem: null,

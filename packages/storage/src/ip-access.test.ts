@@ -87,7 +87,7 @@ describe('connect verdict', () => {
     assert.equal(ipAccessVerdict('127.0.0.1'), 'allow');
     assert.equal(ipAccessVerdict('::1'), 'allow');
     assert.equal(ipAccessVerdict('10.9.1.1'), 'allow', 'env exemption');
-    assert.equal(ipAccessVerdict('10.8.1.1'), 'block');
+    assert.equal(ipAccessVerdict('10.8.2.1'), 'block');
     assert.equal(ipAccessVerdict('198.51.100.20'), 'block');
     assert.equal(ipAccessVerdict('203.0.113.1'), 'none');
     assert.equal(connectGuard.isBlocked('198.51.100.20'), true);

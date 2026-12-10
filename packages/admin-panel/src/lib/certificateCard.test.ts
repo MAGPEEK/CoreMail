@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acmeDomains, cardHost, cardVariant, pollOutcome, preflightProblems, runCertificateCard, type CardApi, type CardPhase } from './certificateCard.ts';
+import { acmeDomains, existingOrderId, cardHost, cardVariant, pollOutcome, preflightProblems, runCertificateCard, type CardApi, type CardPhase } from './certificateCard.ts';
 import { isLocalHostname } from './localHostname.ts';
 
 test('10.5: a local / private host name gets "Eigene Domain hinzufügen", never Let\'s Encrypt', () => {
@@ -94,6 +94,34 @@ test('success: preflight → order with the mail services → poll → HTTPS ass
   const lastPoll = calls.map((c) => c[1]).lastIndexOf('/admin/certificates/c1');
   assert.ok(activate > lastPoll, 'HTTPS is assigned only after the certificate is ACTIVE');
   assert.equal(calls.filter((c) => c[1].endsWith('/activate-https')).length, 1);
+});
+
+test('10.8.2: a certificate for these names exists (409) — no second order, the existing one is switched on for HTTPS', async () => {
+  const exists = Object.assign(new Error('exists'), { code: 'CERTIFICATE_EXISTS', status: 409, existingId: 'c-old' });
+  const { api, calls } = fakeApi({
+    'GET /admin/certificates/acme-suggestions': SUGGEST,
+    'POST /admin/certificates/preflight': OK_REPORT,
+    'POST /admin/certificates/letsencrypt': exists,
+    'GET /admin/certificates/c-old': { status: 'ACTIVE' },
+    'POST /admin/certificates/c-old/activate-https': { certId: 'c-old' },
+  });
+  const r = await runCertificateCard(api, { email: 'a@example.com', sleep: noSleep });
+  assert.deepEqual(r, { kind: 'done', certificateId: 'c-old', domains: ['mail.example.com', 'autodiscover.example.com'] });
+  assert.equal(calls.filter((c) => c[1] === '/admin/certificates/letsencrypt').length, 1, 'exactly one order request');
+});
+
+test('10.8.2: an order in progress (409) is waited for; other errors still fail', async () => {
+  const busy = Object.assign(new Error('busy'), { code: 'ORDER_IN_PROGRESS', status: 409, existingId: 'c-run' });
+  const { api } = fakeApi({
+    'GET /admin/certificates/acme-suggestions': SUGGEST,
+    'POST /admin/certificates/preflight': OK_REPORT,
+    'POST /admin/certificates/letsencrypt': busy,
+    'GET /admin/certificates/c-run': (n: number) => ({ status: n < 2 ? 'PENDING' : 'ACTIVE' }),
+    'POST /admin/certificates/c-run/activate-https': { certId: 'c-run' },
+  });
+  assert.equal((await runCertificateCard(api, { email: 'a@example.com', sleep: noSleep })).kind, 'done');
+  assert.equal(existingOrderId(Object.assign(new Error('x'), { code: 'CERTIFICATE_EXISTS' })), null, 'no id → no reuse');
+  assert.equal(existingOrderId(Object.assign(new Error('x'), { code: 'OTHER', existingId: 'c' })), null);
 });
 
 test('preflight problems: nothing ordered, nothing assigned', async () => {

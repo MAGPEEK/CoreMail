@@ -204,6 +204,52 @@ export const authRefreshRateLimit = rateLimit({
   },
 });
 
+/**
+ * 10.8.2: MFA / passkey management of a signed-in account (/auth/mfa/totp/*,
+ * /auth/mfa/backup-codes/*, /auth/mfa/webauthn/register/*, DELETE /auth/mfa/totp,
+ * /auth/passkeys/*) — 60 requests per 15 minutes per ACCOUNT. These routes need a
+ * valid access token, and every change needs the current password or a second
+ * factor (re-authentication failures are limited per account by the auth-service,
+ * REAUTH_LOCKED). Before, they shared the 20-per-IP login budget: behind a
+ * reverse proxy / ingress that does not pass the client address, or with a few
+ * logins from the same office, the confirmation of a correct authenticator code
+ * answered 429 and the enrolment could not be finished.
+ */
+export const MFA_MANAGE_LIMIT = 60;
+const mfaManageLimit = rateLimit({
+  windowMs: 15 * 60 * 1_000,
+  max: MFA_MANAGE_LIMIT,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => (req as Request & { mfaLimitKey?: string }).mfaLimitKey ?? 'user:?',
+  message: { error: 'Too many two-factor changes. Please try again in 15 minutes.', code: 'RATE_LIMITED' },
+  handler(req, res, _next, options) {
+    log.warn({ ip: req.ip, path: req.path }, 'MFA management rate limit exceeded');
+    res.status(options.statusCode).json(options.message);
+  },
+});
+
+/** /auth/mfa paths that are steps of a login (no session yet) — strict per-IP login budget. */
+const MFA_LOGIN_PATHS = new Set(['/verify', '/webauthn/auth/start']);
+
+/**
+ * Limiter for /auth/mfa and /auth/passkeys: GET (status, lists) exempt; the login
+ * steps (/verify, /webauthn/auth/start) and requests without a valid access token
+ * keep the strict per-IP limiter (authRateLimit); the rest counts per account
+ * (mfaManageLimit). `verifyUser` maps an access token to its user id (null = invalid).
+ */
+export function createMfaRateLimit(verifyUser: (token: string) => string | null) {
+  return (req: Request, res: Response, next: NextFunction): unknown => {
+    if (req.method === 'GET') return next();
+    if (MFA_LOGIN_PATHS.has(req.path)) return authRateLimit(req, res, next);
+    const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '');
+    const userId = m ? verifyUser(m[1]!) : null;
+    if (!userId) return authRateLimit(req, res, next);
+    (req as Request & { mfaLimitKey?: string }).mfaLimitKey = `user:${userId}`;
+    return mfaManageLimit(req, res, next);
+  };
+}
+
 /** Paths under /auth that use authRefreshRateLimit instead of the strict login limiter. */
 const REFRESH_PATHS = new Set(['/refresh', '/logout']);
 

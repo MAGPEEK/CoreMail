@@ -26,7 +26,7 @@ import {
   acmeActionLabel, acmeErrorHint, canStartAcme, CHECK_LABELS, parseDomainList,
   type CertStatus, type CheckStatus, type PreflightReport,
 } from '../lib/certStatus.js';
-import { CertServiceChips, ServedCertWarning, useRecheckServedSoon } from '../components/ServedCert.js';
+import { CertServiceChips, PublicHttpsStatus, ServedCertWarning, useRecheckServedSoon } from '../components/ServedCert.js';
 import { Toggle } from '../components/Toggle.js';
 import { hasMailProtocols, mailProtocolHolder, mailServicesFor, MAIL_PROTOCOLS_LABEL } from '../lib/mailProtocols.js';
 import { httpsSwitchLabel, httpsSwitchName, mailSwitchLabel } from '../lib/servedCert.js';
@@ -339,6 +339,7 @@ export function CertificatesPage() {
       {/* 9.3: warnings only when a port (w2b: also HTTPS) serves the wrong certificate; the
           per-service status (incl. "HTTPS aktiv") is the chip in the list */}
       <ServedCertWarning />
+      <PublicHttpsStatus />
 
       {/* Status banners */}
       {certs.some(c => (c.status === 'PENDING' || c.status === 'RENEWING') && !canStartAcme(c)) && (

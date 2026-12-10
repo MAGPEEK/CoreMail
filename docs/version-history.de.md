@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.8.2** — Korrekturen: Zwei-Faktor-Einrichtung hinter gemeinsamer Client-Adresse, HTTPS liefert das dafür eingeschaltete Zertifikat, keine zweite Let's-Encrypt-Bestellung, HTTPS-Warnung prüft den öffentlichen Endpunkt ([Release-Notes](releases/v10.8.2.md)).
 - **v10.8.0** — Wartezeit nach falschen Web-Anmeldungen: ab dem dritten Fehlversuch wartet die Anmeldeseite 5, 10 … 30 Sekunden, gezählt pro Konto und Client-Adresse ([Release-Notes](releases/v10.8.0.md)).
 - **v10.7.0** — Webmail in drei Spalten: Symbolleiste links plus Ordner-, Listen- und Inhaltskarte, ohne Kopfleiste und Ribbon, Benachrichtigungen, Petrol als Standardfarbe ([Release-Notes](releases/v10.7.0.md)).
 - **v10.6.1** — Korrektur: Let's-Encrypt-Zertifikate lassen sich wieder anfordern (Einrichtungs-Assistent und BCP) ([Release-Notes](releases/v10.6.1.md)).
@@ -40,6 +41,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 | Version | Highlights |
 |---------|-----------|
+| **v10.8.2** | **Korrekturen.** Die Zwei-Faktor-Einrichtung scheitert nicht mehr mit „zu viele Versuche“, wenn viele Benutzer eine Client-Adresse teilen; eine ersetzte Einrichtung und ein falscher Code werden erklärt. Bei mehreren Zertifikaten für einen Hostnamen liefert HTTPS das für HTTPS eingeschaltete; das Dashboard bietet Let's Encrypt nicht erneut an, eine zweite Bestellung für abgedeckte Namen wird abgelehnt. Die HTTPS-Warnung prüft, was Clients am öffentlichen Hostnamen erhalten, unabhängig davon, wer TLS beendet. (10.8.1 wurde nicht veröffentlicht.) |
 | **v10.8.0** | **Wartezeit nach falschen Web-Anmeldungen.** Ab dem dritten Fehlversuch eines Kontos von einer Client-Adresse muss der nächste Versuch 5, 10, 15 … bis 30 Sekunden warten (Webmail und Admin-Panel, Passwort- und MFA-Schritt); Countdown auf den Anmeldeseiten; drei neue Einstellungen `MAIL_AUTH_DELAY_*`. Konto- und IP-Sperren unverändert. |
 | **v10.7.0** | **Webmail in drei Spalten.** Symbolleiste mit Benachrichtigungen, Einstellungen und Profil; Ordner-, Listen- und Inhaltskarte; Auswahlleiste, Werkzeugleisten in Kalender und Kontakten, Benachrichtigungen, Standardfarbe Petrol — [Release-Notes](releases/v10.7.0.md) |
 | **v10.6.1** | **Korrektur.** Let's-Encrypt-Zertifikate lassen sich mit geladenen Passkeys wieder anfordern (eine Kopie der ASN.1-Bibliotheken) — [Release-Notes](releases/v10.6.1.md) |

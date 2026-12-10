@@ -150,6 +150,16 @@ test('warning: MAPI on without an active, trusted HTTPS certificate', () => {
   assert.deepEqual(buildProtocolOverview(input({ https: { ...HTTPS_OK, active: false } })).warnings, [], 'MAPI off: no warning');
 });
 
+test('10.8.2: with the public HTTPS check, MAPI warns only when HTTPS is known to be broken for clients', () => {
+  const on = { server: { ...SERVER, mapi: 'on' as const } };
+  // behind an ingress: the pod's own HTTPS server is off / self-signed, the public endpoint is valid
+  const ingress = { ...HTTPS_OK, active: false, cert: { id: 'c2', name: 'self', trusted: false }, trust: 'ok' as const };
+  assert.deepEqual(buildProtocolOverview(input({ https: ingress }, on)).warnings, [], 'no warning about a certificate the public never sees');
+  assert.deepEqual(buildProtocolOverview(input({ https: { ...ingress, trust: 'unknown' as const } }, on)).warnings, [], 'unverifiable: no alarm');
+  assert.deepEqual(buildProtocolOverview(input({ https: { ...HTTPS_OK, trust: 'problem' as const } }, on)).warnings,
+    [{ code: 'mapi-https', protocol: 'mapi' }], 'the public endpoint presents an invalid certificate');
+});
+
 test('protocolWarnings: HTTP-based protocols never get port warnings', () => {
   assert.deepEqual(protocolWarnings({ protocol: 'jmap', transport: 'http', activePorts: [], enabledAnywhere: true }, HTTPS_OK), []);
 });

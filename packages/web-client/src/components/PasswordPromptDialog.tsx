@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Loader2, Lock } from 'lucide-react';
 import { Modal } from './Modal.js';
 
@@ -29,10 +29,14 @@ export function PasswordPromptDialog({ title, description, confirmLabel = 'Best√
   const [kind, setKind] = useState<ReauthKind>('password');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // 10.8.2: a second Enter / click before the re-render must not run the action twice
+  // (e.g. two TOTP setups ‚Äî the second replaces the secret the first one shows)
+  const running = useRef(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!secret) return;
+    if (!secret || running.current) return;
+    running.current = true;
     setBusy(true);
     setError('');
     try {
@@ -41,6 +45,7 @@ export function PasswordPromptDialog({ title, description, confirmLabel = 'Best√
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Aktion fehlgeschlagen');
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };

@@ -19,6 +19,13 @@ export interface CertificateCardInput {
   publicHostname: string | null | undefined;
   /** The certificate the HTTPS server serves for that name is trusted (lib/served-https-cert.ts). */
   servedTrusted: boolean;
+  /**
+   * 10.8.2: a trusted certificate for the name exists (served or not) — ordering another
+   * one would only duplicate it; a serving problem is the SSL/TLS page's warning.
+   */
+  trustedAvailable?: boolean;
+  /** 10.8.2: the public HTTPS check found a valid certificate (also one a proxy / ingress in front serves). */
+  publicHttpsValid?: boolean;
   dismissedAt: Date | null | undefined;
   /** The viewer may manage certificates (area servers, write). */
   canManageCertificates: boolean;
@@ -37,6 +44,6 @@ export function isLocalSetupHostname(hostname: string | null | undefined): boole
 }
 
 export function certificateCardVisible(i: CertificateCardInput): boolean {
-  if (!i.canManageCertificates || i.dismissedAt || i.servedTrusted) return false;
+  if (!i.canManageCertificates || i.dismissedAt || i.servedTrusted || i.trustedAvailable || i.publicHttpsValid) return false;
   return isIssuableHostname(i.publicHostname) || isLocalSetupHostname(i.publicHostname);
 }

@@ -4,6 +4,7 @@ import {
   check, assert, creds, setCred, http, basic, totp, nextTotpWindow, imapCmd, PORTS, LineClient, popCmd,
   smtpOpen, smtpStartTls, smtpAuthPlain, smtpSend, buildMime, rememberTotpSecret,
 } from '../lib.mjs';
+import { decodeQrDataUrl } from '../qr-decode.mjs';
 import { imapLogin } from './imap.mjs';
 import { popLogin } from './pop3.mjs';
 
@@ -42,18 +43,38 @@ export async function run(state) {
       const tok = l0.json.accessToken;
       const noReauth = await http('POST', '/auth/mfa/totp/setup', { token: tok, body: {} });
       assert(noReauth.status === 401 || noReauth.status === 400 || noReauth.status === 403, `setup without re-auth → ${noReauth.status}`);
-      const s = await http('POST', '/auth/mfa/totp/setup', { token: tok, body: { currentPassword: c.userA, accountName: A } });
+      // 10.8.2: a first setup that is never confirmed, then a second one — like a user who
+      // starts again. The second answer must say that the first scanned entry is invalid.
+      // retry429: false — the e2e harness must not hide a 429 on the enrolment of a
+      // signed-in user (it shared the per-IP login budget before 10.8.2).
+      const s1 = await http('POST', '/auth/mfa/totp/setup', { token: tok, body: { currentPassword: c.userA, accountName: A }, retry429: false });
+      assert(s1.status === 200 && s1.json?.secret, `first setup ${s1.status} ${s1.text.slice(0, 200)}`);
+      const s = await http('POST', '/auth/mfa/totp/setup', { token: tok, body: { currentPassword: c.userA, accountName: A }, retry429: false });
       assert(s.status === 200 && s.json?.secret, `${s.status} ${s.text.slice(0, 200)}`);
-      secret = s.json.secret;
+      assert(s.json.replacedPending === true, `second setup must report the replaced pending setup: ${s.json.replacedPending}`);
+      // Do not trust the 'secret' field: what a user scans is the QR code. Decode it and
+      // take the secret from the otpauth:// URI it carries.
+      const qrText = decodeQrDataUrl(s.json.qrCodeDataUrl);
+      assert(qrText === s.json.otpauthUrl, `QR code content differs from otpauthUrl: ${qrText}`);
+      const uri = new URL(qrText);
+      assert(uri.protocol === 'otpauth:' && uri.host === 'totp', `not a TOTP URI: ${qrText}`);
+      const p = uri.searchParams;
+      assert(p.get('algorithm') === 'SHA1' && p.get('digits') === '6' && p.get('period') === '30', `unexpected TOTP parameters: ${uri.search}`);
+      assert(decodeURIComponent(uri.pathname).includes(A), `account name missing in the URI label: ${uri.pathname}`);
+      secret = p.get('secret');
+      assert(secret === s.json.secret, 'secret in the QR code differs from the displayed secret');
+      // a code from the entry scanned from the FIRST QR code is refused as replaced
+      const stale = await http('POST', '/auth/mfa/totp/confirm', { token: tok, body: { code: totp(s1.json.secret), setupId: s1.json.setupId }, retry429: false });
+      assert(stale.status === 409 && stale.json?.code === 'TOTP_SETUP_REPLACED', `stale setup → ${stale.status} ${stale.text.slice(0, 200)}`);
       state.totpSecretA = secret; // test-only secret, kept in the state dir outside the repo
       rememberTotpSecret(A, secret); // lets lib.mjs session() log A in again with the second factor
       // Prime the jmap-server Basic-auth cache with the primary password right
       // before MFA is switched on (v7.1.0: the cache must not outlive the change).
       const primed = await http('GET', '/jmap/session', { headers: { Authorization: basic(A, c.userA) } });
       assert(primed.status === 200, `JMAP primary-password login before MFA → ${primed.status}`);
-      const conf = await http('POST', '/auth/mfa/totp/confirm', { token: tok, body: { code: totp(secret) } });
+      const conf = await http('POST', '/auth/mfa/totp/confirm', { token: tok, body: { code: totp(secret), setupId: s.json.setupId }, retry429: false });
       assert(conf.status === 200, `confirm ${conf.status} ${conf.text}`);
-      return `setup without re-auth → ${noReauth.status}; JMAP primed; confirmed`;
+      return `setup without re-auth → ${noReauth.status}; second setup reports the replaced one; QR decoded (${qrText.length} chars, secret matches); old QR → TOTP_SETUP_REPLACED; JMAP primed; confirmed with the QR secret`;
     });
 
     await check('mfa: JMAP Basic with the primary password → 401 immediately after enabling MFA (no cache window)', async () => {

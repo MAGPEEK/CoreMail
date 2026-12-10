@@ -17,7 +17,7 @@
  */
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { isDefaultHostname, isPemCurrentlyValid } from './cert-lifecycle.js';
+import { isDefaultHostname, isPemCurrentlyValid, parseCertValidity, RENEW_BEFORE_DAYS } from './cert-lifecycle.js';
 import { getChallengeServing, LE_DIRECTORY, publishTlsReload, runAcmeValidationTest } from './cert-acme.js';
 import {
   lookupAddresses, runPreflight, suggestAdditionalSans, type PreflightReport, type SanSuggestion,
@@ -108,7 +108,59 @@ export interface LetsEncryptRequest {
 
 export type LetsEncryptRequestResult =
   | { ok: true; cert: Record<string, unknown> & { id: string } }
-  | { ok: false; error: string; id: string };
+  | { ok: false; error: string; id: string; duplicate?: undefined }
+  /** 10.8.2: no second row for the same names — the existing one is named instead. */
+  | { ok: false; error: string; id: string; duplicate: DuplicateOrder };
+
+/** 10.8.2: why a Let's Encrypt order was not created (HTTP 409 with this code). */
+export type DuplicateOrderCode = 'ORDER_IN_PROGRESS' | 'CERTIFICATE_EXISTS';
+export interface DuplicateOrder { code: DuplicateOrderCode; id: string; name: string }
+
+export interface ExistingAcmeRow {
+  id: string;
+  name: string;
+  domains: string[];
+  status: string;
+  acmeStaging: boolean | null;
+  certPem: string | null;
+}
+
+const nameSet = (domains: readonly string[]): string =>
+  [...new Set(domains.map((d) => d.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))].sort().join(',');
+
+/**
+ * 10.8.2: an order for exactly the names of an existing Let's Encrypt row (same
+ * staging flag) creates no second row:
+ *  - that row is being issued / renewed (PENDING, RENEWING) → ORDER_IN_PROGRESS;
+ *  - it holds a valid certificate with more than RENEW_BEFORE_DAYS left (automatic
+ *    renewal has not started yet) → CERTIFICATE_EXISTS.
+ * A failed (ERROR), expired or soon-expiring row does not block a new order; a
+ * staging test next to a trusted certificate (or the other way round) neither.
+ * Before, a second click (dashboard card shown again, wizard + card) created a
+ * second active certificate for the same host name.
+ */
+export function duplicateLetsEncryptOrder(
+  rows: readonly ExistingAcmeRow[], domains: readonly string[], staging: boolean, now: Date = new Date(),
+): DuplicateOrder | null {
+  const key = nameSet(domains);
+  const same = rows.filter((r) => !!r.acmeStaging === staging && nameSet(r.domains) === key);
+  const busy = same.find((r) => r.status === 'PENDING' || r.status === 'RENEWING');
+  if (busy) return { code: 'ORDER_IN_PROGRESS', id: busy.id, name: busy.name };
+  const minValidTo = now.getTime() + RENEW_BEFORE_DAYS * 86_400_000;
+  const held = same.find((r) => {
+    if (r.status !== 'ACTIVE' && r.status !== 'EXPIRING') return false;
+    const v = parseCertValidity(r.certPem);
+    return !!v && v.validFrom.getTime() <= now.getTime() && v.validTo.getTime() > minValidTo;
+  });
+  return held ? { code: 'CERTIFICATE_EXISTS', id: held.id, name: held.name } : null;
+}
+
+/**
+ * Orders being checked / created right now, per name set: a second concurrent
+ * request waits for the first and then finds its PENDING row (one api-gateway
+ * process — the integrated stack runs one).
+ */
+const ordersInFlight = new Map<string, Promise<unknown>>();
 
 /**
  * Creates the certificate as PENDING (the mail services stay on the current
@@ -116,8 +168,39 @@ export type LetsEncryptRequestResult =
  * the issuance in the background (same code path as retry / renewal: per-cert
  * lock, stored staging flag, ERROR with the CA's problem detail on failure).
  * The caller decides whether staging may hold mail services.
+ * 10.8.2: refuses a duplicate of an existing row (duplicateLetsEncryptOrder).
  */
 export async function requestLetsEncryptCertificate(r: LetsEncryptRequest): Promise<LetsEncryptRequestResult> {
+  const key = `${r.staging ? 'staging' : 'production'}:${nameSet(r.domains)}`;
+  const before = ordersInFlight.get(key) ?? Promise.resolve();
+  const run = before.catch(() => undefined).then(() => checkAndCreate(r));
+  ordersInFlight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (ordersInFlight.get(key) === run) ordersInFlight.delete(key);
+  }
+}
+
+async function checkAndCreate(r: LetsEncryptRequest): Promise<LetsEncryptRequestResult> {
+  const existing = await prisma.certificate.findMany({
+    where: { type: 'LETSENCRYPT' },
+    select: { id: true, name: true, domains: true, status: true, acmeStaging: true, certPem: true },
+  });
+  const duplicate = duplicateLetsEncryptOrder(existing, r.domains, r.staging);
+  if (duplicate) {
+    log.info({ existing: duplicate.id, code: duplicate.code, domains: r.domains }, 'Let\'s Encrypt order refused — a certificate for these names exists');
+    return {
+      ok: false, id: duplicate.id, duplicate,
+      error: duplicate.code === 'ORDER_IN_PROGRESS'
+        ? `A certificate for these names is being issued (${duplicate.name})`
+        : `A valid certificate for these names exists (${duplicate.name})`,
+    };
+  }
+  return await createLetsEncryptOrder(r);
+}
+
+async function createLetsEncryptOrder(r: LetsEncryptRequest): Promise<LetsEncryptRequestResult> {
   // One protocol certificate serves SMTP, IMAP and POP3 together.
   const services = withMailServices(r.services, hasMailService(r.services));
   const cert = await prisma.certificate.create({

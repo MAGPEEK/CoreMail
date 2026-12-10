@@ -46,12 +46,12 @@ const token = (role: string) => core.signAccessToken({
 });
 
 /** A certificate for `cn`, issued by `issuer` (issuer = cn → self-issued). */
-function certRow(id: string, cn: string, issuer: string, over: Row = {}): Row {
+function certRow(id: string, cn: string, issuer: string, over: Row = {}, notBefore = new Date(Date.now() - 60_000)): Row {
   const keys = forge.pki.rsa.generateKeyPair(1024);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   cert.serialNumber = '01';
-  cert.validity.notBefore = new Date(Date.now() - 60_000);
+  cert.validity.notBefore = notBefore;
   cert.validity.notAfter = new Date(Date.now() + 30 * 86_400_000);
   cert.setSubject([{ name: 'commonName', value: cn }]);
   cert.setIssuer([{ name: 'commonName', value: issuer }]);
@@ -135,6 +135,51 @@ test('no certificate, or only self-signed / staging / other names → card shows
 test('a trusted certificate for the public host name hides the card', async () => {
   certs = [certRow('le', 'mail.example.com', 'Test CA')];
   assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com' });
+});
+
+test('10.8.2: a trusted certificate that is not served still hides the card (no second order)', async () => {
+  certs = [
+    certRow('self', 'mail.example.com', 'mail.example.com', { type: 'SELF_SIGNED', isActiveHttps: true }),
+    certRow('le', 'mail.example.com', 'Test CA'),
+  ];
+  assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], false);
+});
+
+test('10.8.2: reported constellation — LE row (HTTPS lock + SMTP/IMAP/POP3), duplicate LE row, newer self-signed setup row → no card', async () => {
+  // Let's Encrypt backdates notBefore by one hour; the setup's self-signed certificate
+  // (notBefore = setup time − 60 s) used to win the host name in the HTTPS server's
+  // selection, so the card offered a second order although a valid LE row was active.
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  const le = certRow('le1', 'mail.example.com', 'Test CA', { isActiveHttps: true, isActiveProtocol: true, services: ['SMTP', 'IMAP', 'POP3'] }, hourAgo);
+  const dup = certRow('le2', 'mail.example.com', 'Test CA', { services: [] }, hourAgo);
+  const self = certRow('self', 'mail.example.com', 'mail.example.com', { type: 'SELF_SIGNED', services: [] });
+  for (const order of [[le, dup, self], [self, dup, le], [dup, self, le]]) {
+    certs = order;
+    const r = await call('GET', '/', 'ORGANIZATION_MANAGEMENT');
+    assert.equal(r.json?.['certificateCard'], false, order.map((c) => c['id']).join(','));
+  }
+  // not only because of the corrected selection: a valid CA-issued row alone keeps the card away
+  assert.equal(certificateCardVisible({ publicHostname: 'mail.example.com', servedTrusted: false, trustedAvailable: true, dismissedAt: null, canManageCertificates: true }), false);
+  // the card only returns when no CA-issued row is usable any more (expired / only self-signed)
+  certs = [self];
+  assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], true);
+});
+
+test('10.8.2: the public endpoint presents a valid certificate (ingress / proxy in front) → no card', async () => {
+  certs = [certRow('self', 'mail.example.com', 'mail.example.com', { type: 'SELF_SIGNED' })];
+  const { setPublicHttpsResultForTests, resetPublicHttpsCache } = await import('../../lib/public-https-check.js');
+  setPublicHttpsResultForTests({
+    hostname: 'mail.example.com', port: 443, checkedAt: new Date().toISOString(), outcome: 'valid', reason: null, detail: null,
+    peer: null, servedBy: 'upstream', certId: null, certName: null,
+  });
+  try {
+    assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], false);
+  } finally {
+    resetPublicHttpsCache();
+  }
+  assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], true, 'without that result the card shows again');
+  assert.equal(certificateCardVisible({ publicHostname: 'mail.example.com', servedTrusted: false, dismissedAt: null, canManageCertificates: true, publicHttpsValid: true }), false);
+  assert.equal(certificateCardVisible({ publicHostname: 'mail.example.com', servedTrusted: false, dismissedAt: null, canManageCertificates: true, trustedAvailable: true }), false);
 });
 
 test('placeholder host name → no card, publicHostname null', async () => {

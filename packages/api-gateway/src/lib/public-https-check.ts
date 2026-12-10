@@ -1,0 +1,361 @@
+/**
+ * 10.8.2: HTTPS check of the PUBLIC endpoint — a real TLS handshake to the configured
+ * public host name on port 443 (SNI = that name), with full chain validation against
+ * the default trust store (Node's bundled roots + the system store), the host name and
+ * the validity dates. It does not matter
+ * who terminates TLS (the integrated HTTPS server, a reverse proxy, a Kubernetes
+ * ingress): the check sees what clients see.
+ *
+ * Outcomes:
+ *  - valid        — trusted chain, name matches, not expired → no warning;
+ *  - invalid      — reachable, but the certificate is self-signed, for another name,
+ *                   expired / not yet valid, or its chain is incomplete / untrusted
+ *                   → warning with the reason and the presented certificate;
+ *  - unverifiable — DNS, timeout, refused, handshake aborted (hairpin NAT, split DNS)
+ *                   → no alarm, "could not be verified from the server".
+ * `servedBy` tells whether the presented certificate is one of CoreMail's rows
+ * (fingerprint) — 'upstream' = TLS is terminated in front of CoreMail.
+ *
+ * No SSRF surface: the only target is ServerSettings.publicHostname, port 443 (the
+ * `port` / `connectHost` / `ca` options exist for the unit tests only and are not
+ * reachable through any API). Short timeout; results are cached and refreshed in
+ * the background (page loads never wait), after certificate / TLS reloads, when the
+ * host name changes, and on "Jetzt prüfen" (POST /admin/certificates/https-check).
+ *
+ * The same result feeds the SSL/TLS page banner, the dashboard warning, the HTTPS
+ * chip of the certificate list, the dashboard card "Zertifikat einrichten" and the
+ * MAPI HTTPS warning of the protocol overview (httpsTrustVerdict).
+ */
+import tls from 'node:tls';
+import { X509Certificate } from 'node:crypto';
+import { prisma } from '@coremail/storage';
+import { createLogger } from '@coremail/core';
+import { describeCert, type ServedCert } from './served-cert.js';
+import { isDefaultHostname } from './cert-lifecycle.js';
+
+const log = createLogger('api:public-https');
+
+export type PublicHttpsOutcome = 'valid' | 'invalid' | 'unverifiable';
+export type PublicHttpsInvalidReason =
+  | 'self-signed' | 'wrong-name' | 'expired' | 'not-yet-valid' | 'incomplete-chain' | 'untrusted-chain';
+export type PublicHttpsUnverifiableReason = 'no-hostname' | 'dns' | 'timeout' | 'refused' | 'unreachable' | 'handshake';
+
+export interface PublicHttpsResult {
+  hostname: string;
+  port: number;
+  /** ISO time of the check. */
+  checkedAt: string;
+  outcome: PublicHttpsOutcome;
+  reason: PublicHttpsInvalidReason | PublicHttpsUnverifiableReason | null;
+  /** Low-level detail (TLS verification code / socket error code), for the tooltip and logs. */
+  detail: string | null;
+  /** The certificate the endpoint presented (null when no handshake happened). */
+  peer: ServedCert | null;
+  /** 'coremail' = one of CoreMail's certificate rows, 'upstream' = another one (TLS terminated in front), null = no handshake. */
+  servedBy: 'coremail' | 'upstream' | null;
+  /** The matching certificate row when servedBy = 'coremail'. */
+  certId: string | null;
+  certName: string | null;
+}
+
+export interface CheckOptions {
+  hostname: string;
+  /** Row fingerprints (sha256, colon hex as X509Certificate.fingerprint256) → row. */
+  knownCerts?: ReadonlyMap<string, { id: string; name: string }>;
+  timeoutMs?: number;
+  now?: Date;
+  /** Tests only: port of a local TLS server (production: always 443). */
+  port?: number;
+  /** Tests only: connect to this address instead of resolving the host name. */
+  connectHost?: string;
+  /** Tests only: additional trusted roots (throwaway CA). */
+  ca?: string[];
+}
+
+const UNVERIFIABLE_CODES: Record<string, PublicHttpsUnverifiableReason> = {
+  ENOTFOUND: 'dns', EAI_AGAIN: 'dns', ENODATA: 'dns', ESERVFAIL: 'dns',
+  ETIMEDOUT: 'timeout', ECONNREFUSED: 'refused',
+  EHOSTUNREACH: 'unreachable', ENETUNREACH: 'unreachable', ECONNRESET: 'unreachable', EPIPE: 'unreachable',
+  EADDRNOTAVAIL: 'unreachable',
+};
+
+/** Pure: TLS verification code (socket.authorizationError) → reason of an invalid certificate. */
+export function invalidReasonOf(code: string | null, peer: ServedCert, now: Date = new Date()): PublicHttpsInvalidReason {
+  if (code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || peer.selfSigned) return 'self-signed';
+  if (code === 'CERT_HAS_EXPIRED' || peer.expired) return 'expired';
+  if (code === 'CERT_NOT_YET_VALID' || new Date(peer.validFrom).getTime() > now.getTime()) return 'not-yet-valid';
+  if (code === 'ERR_TLS_CERT_ALTNAME_INVALID' || !peer.hostnameMatch) return 'wrong-name';
+  if (code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' || code === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' || code === 'UNABLE_TO_GET_ISSUER_CERT') {
+    return 'incomplete-chain';
+  }
+  return 'untrusted-chain';
+}
+
+/** Fingerprints of CoreMail's certificate rows (leaf of certPem). */
+export function rowFingerprints(rows: ReadonlyArray<{ id: string; name: string; certPem: string | null }>): Map<string, { id: string; name: string }> {
+  const out = new Map<string, { id: string; name: string }>();
+  for (const r of rows) {
+    if (!r.certPem) continue;
+    try { out.set(new X509Certificate(r.certPem).fingerprint256, { id: r.id, name: r.name }); } catch { /* unparsable */ }
+  }
+  return out;
+}
+
+/** A host name worth checking: configured, with a dot, not a schema default (mail.local, localhost). */
+export function checkableHostname(hostname: string | null | undefined): string | null {
+  const h = (hostname ?? '').trim().toLowerCase().replace(/\.$/, '');
+  return h && h.includes('.') && !isDefaultHostname(h) ? h : null;
+}
+
+/**
+ * Trusted roots: Node's bundled roots plus the operating system's trust store
+ * (tls.getCACertificates, Node ≥ 22.15) — an operator can add an internal CA to the
+ * image's system store. NODE_EXTRA_CA_CERTS does not help here: Node ignores it for
+ * the app's node binary, which carries the cap_net_bind_service file capability.
+ * undefined = Node's default store (older Node).
+ */
+function trustedRoots(): string[] | undefined {
+  const get = (tls as unknown as { getCACertificates?: (type: string) => string[] }).getCACertificates;
+  if (typeof get !== 'function') return undefined;
+  try {
+    return [...new Set([...get('default'), ...get('system')])];
+  } catch {
+    return undefined;
+  }
+}
+
+/** One handshake to <hostname>:443 (SNI) — never throws. */
+export function checkPublicHttps(o: CheckOptions): Promise<PublicHttpsResult> {
+  const now = o.now ?? new Date();
+  const port = o.port ?? 443;
+  const base = { hostname: o.hostname, port, checkedAt: now.toISOString() };
+  const empty = { peer: null, servedBy: null, certId: null, certName: null } as const;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: PublicHttpsResult) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(r);
+    };
+    const unverifiable = (reason: PublicHttpsUnverifiableReason, detail: string | null) =>
+      finish({ ...base, ...empty, outcome: 'unverifiable', reason, detail });
+
+    const sock = tls.connect({
+      host: o.connectHost ?? o.hostname,
+      port,
+      servername: o.hostname,
+      rejectUnauthorized: false,
+      ...(() => {
+        const roots = trustedRoots();
+        if (o.ca) return { ca: [...(roots ?? tls.rootCertificates), ...o.ca] };
+        return roots ? { ca: roots } : {};
+      })(),
+      ALPNProtocols: ['http/1.1'],
+    });
+    const timer = setTimeout(() => unverifiable('timeout', `no TLS handshake within ${o.timeoutMs ?? 5_000} ms`), o.timeoutMs ?? 5_000);
+    timer.unref?.();
+
+    sock.once('secureConnect', () => {
+      const raw = sock.getPeerCertificate(false)?.raw;
+      if (!raw) { unverifiable('handshake', 'no certificate presented'); return; }
+      let peer: ServedCert;
+      try {
+        peer = describeCert(raw, o.hostname, sock.authorized, sock.authorized ? null : String(sock.authorizationError ?? ''), now);
+      } catch (err) {
+        unverifiable('handshake', err instanceof Error ? err.message : String(err));
+        return;
+      }
+      const row = o.knownCerts?.get(peer.fingerprint256) ?? null;
+      const served = { peer, servedBy: row ? 'coremail' as const : 'upstream' as const, certId: row?.id ?? null, certName: row?.name ?? null };
+      const authError = sock.authorized ? null : String(sock.authorizationError ?? 'UNTRUSTED');
+      // Node verifies chain AND host name (checkServerIdentity) also with rejectUnauthorized:
+      // false; the date / name re-checks guard against a cached session without verification.
+      if (!authError && peer.hostnameMatch && !peer.expired && new Date(peer.validFrom).getTime() <= now.getTime()) {
+        finish({ ...base, ...served, outcome: 'valid', reason: null, detail: null });
+        return;
+      }
+      finish({ ...base, ...served, outcome: 'invalid', reason: invalidReasonOf(authError, peer, now), detail: authError });
+    });
+    sock.once('error', (err: NodeJS.ErrnoException) => {
+      const code = err.code ?? '';
+      const reason = UNVERIFIABLE_CODES[code] ?? 'handshake';
+      unverifiable(reason, code || err.message);
+    });
+  });
+}
+
+// ── cache + background refresh ───────────────────────────────────────────────
+
+/** A valid / invalid result is re-checked after 6 h, an unverifiable one after 15 min. */
+const FRESH_MS = 6 * 60 * 60_000;
+const RETRY_MS = 15 * 60_000;
+/** "Jetzt prüfen" faster than this returns the running / last check. */
+const MIN_INTERVAL_MS = 5_000;
+
+interface CacheState {
+  result: PublicHttpsResult | null;
+  /** servedBy of the last check that completed a handshake — "the integrated server is the public endpoint". */
+  lastServedBy: 'coremail' | 'upstream' | null;
+  inflight: Promise<PublicHttpsResult> | null;
+  recheckTimer: NodeJS.Timeout | null;
+}
+const cache: CacheState = { result: null, lastServedBy: null, inflight: null, recheckTimer: null };
+/** Background refreshes only in the running api-gateway (startPublicHttpsChecks) — never from unit tests. */
+let autoRefresh = false;
+/**
+ * What the integrated HTTPS server currently serves (set by tls-proxy.ts after each
+ * reload) — includes the in-memory self-signed replacement, which is no database row,
+ * so a presented replacement certificate is not mistaken for an upstream proxy.
+ */
+let integratedCerts = new Map<string, { id: string; name: string }>();
+
+/** tls-proxy.ts: the certificates the integrated HTTPS server serves now (empty: not listening). */
+export function setIntegratedServedCerts(certs: ReadonlyArray<{ id: string; name: string; certPem: string }>): void {
+  integratedCerts = rowFingerprints(certs);
+}
+
+/** Test seam: replaces the handshake (globalThis.__publicHttpsCheck). */
+type CheckFn = (o: CheckOptions) => Promise<PublicHttpsResult>;
+const checkFn = (): CheckFn => (globalThis as { __publicHttpsCheck?: CheckFn }).__publicHttpsCheck ?? checkPublicHttps;
+
+function timeoutMs(): number {
+  const v = parseInt(process.env['PUBLIC_HTTPS_CHECK_TIMEOUT_MS'] ?? '5000', 10);
+  return Math.min(Math.max(Number.isFinite(v) ? v : 5_000, 1_000), 15_000);
+}
+
+async function runCheck(): Promise<PublicHttpsResult> {
+  const [settings, rows] = await Promise.all([
+    prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } }).catch(() => null),
+    prisma.certificate.findMany({ select: { id: true, name: true, certPem: true } }).catch(() => []),
+  ]);
+  const raw = (settings?.publicHostname ?? '').trim().toLowerCase();
+  const hostname = checkableHostname(raw);
+  if (!hostname) {
+    return {
+      hostname: raw || 'localhost', port: 443, checkedAt: new Date().toISOString(), outcome: 'unverifiable',
+      reason: 'no-hostname', detail: null, peer: null, servedBy: null, certId: null, certName: null,
+    };
+  }
+  const knownCerts = new Map([...integratedCerts, ...rowFingerprints(rows ?? [])]);
+  const r = await checkFn()({ hostname, knownCerts, timeoutMs: timeoutMs() });
+  if (r.outcome === 'invalid') {
+    log.warn({ hostname, reason: r.reason, detail: r.detail, servedBy: r.servedBy, subject: r.peer?.subject, issuer: r.peer?.issuer },
+      'Public HTTPS endpoint presents an invalid certificate');
+  } else {
+    log.info({ hostname, outcome: r.outcome, reason: r.reason, servedBy: r.servedBy }, 'Public HTTPS endpoint checked');
+  }
+  return r;
+}
+
+/** Runs the check now (concurrent callers share one run; a run younger than 5 s is reused). */
+export function refreshPublicHttpsCheck(): Promise<PublicHttpsResult> {
+  if (cache.inflight) return cache.inflight;
+  if (cache.result && Date.now() - Date.parse(cache.result.checkedAt) < MIN_INTERVAL_MS) return Promise.resolve(cache.result);
+  const run = runCheck().then((r) => {
+    cache.result = r;
+    if (r.servedBy) cache.lastServedBy = r.servedBy;
+    return r;
+  }).finally(() => { cache.inflight = null; });
+  cache.inflight = run;
+  return run;
+}
+
+/**
+ * The last result for `hostname` without waiting (null: not checked yet / another
+ * host name); starts a background refresh when it is missing or stale.
+ */
+export function publicHttpsSnapshot(hostname: string): { result: PublicHttpsResult | null; integratedIsPublic: boolean } {
+  const h = hostname.trim().toLowerCase();
+  const r = cache.result && cache.result.hostname === h ? cache.result : null;
+  const age = r ? Date.now() - Date.parse(r.checkedAt) : Infinity;
+  if (autoRefresh && (!r || age > (r.outcome === 'unverifiable' ? RETRY_MS : FRESH_MS))) void refreshPublicHttpsCheck().catch(() => undefined);
+  return { result: r, integratedIsPublic: r ? (r.servedBy ?? cache.lastServedBy) === 'coremail' : cache.lastServedBy === 'coremail' };
+}
+
+/** Re-check shortly after a certificate / TLS / host name change (debounced). */
+export function schedulePublicHttpsRecheck(delayMs = 3_000): void {
+  if (!autoRefresh) return;
+  if (cache.recheckTimer) clearTimeout(cache.recheckTimer);
+  cache.recheckTimer = setTimeout(() => {
+    cache.recheckTimer = null;
+    cache.result = null; // the next snapshot must not show the outdated state
+    void refreshPublicHttpsCheck().catch(() => undefined);
+  }, delayMs);
+  cache.recheckTimer.unref?.();
+}
+
+/** Periodic check (api-gateway start): first after `firstMs`, then every 6 h. */
+export function startPublicHttpsChecks(firstMs = 15_000): void {
+  autoRefresh = true;
+  const first = setTimeout(() => { void refreshPublicHttpsCheck().catch(() => undefined); }, firstMs);
+  first.unref?.();
+  const every = setInterval(() => { void refreshPublicHttpsCheck().catch(() => undefined); }, FRESH_MS);
+  every.unref?.();
+}
+
+/** Tests: forget the cached state. */
+export function resetPublicHttpsCache(): void {
+  if (cache.recheckTimer) clearTimeout(cache.recheckTimer);
+  Object.assign(cache, { result: null, lastServedBy: null, inflight: null, recheckTimer: null });
+  autoRefresh = false;
+}
+
+/** Tests: put a result into the cache (as if a check had run). */
+export function setPublicHttpsResultForTests(r: PublicHttpsResult | null, lastServedBy: 'coremail' | 'upstream' | null = r?.servedBy ?? null): void {
+  cache.result = r;
+  cache.lastServedBy = lastServedBy;
+}
+
+// ── what the BCP and the overview make of it ─────────────────────────────────
+
+export type HttpsTrust = 'ok' | 'problem' | 'unknown';
+
+/**
+ * Pure: is HTTPS for the public host name trustworthy?
+ *  - the public check decides when it reached the endpoint (valid / invalid);
+ *  - unverifiable: the in-process view (the certificate the integrated server serves)
+ *    counts only when the integrated server is demonstrably the public endpoint (an
+ *    earlier handshake presented one of CoreMail's certificates), else 'unknown';
+ *  - not checked yet (the first check runs ~15 s after the start): the in-process view,
+ *    as before 10.8.2.
+ */
+export function httpsTrustVerdict(
+  publicResult: Pick<PublicHttpsResult, 'outcome'> | null,
+  integratedIsPublic: boolean,
+  inProcess: { listening: boolean; trusted: boolean },
+): HttpsTrust {
+  if (publicResult?.outcome === 'valid') return 'ok';
+  if (publicResult?.outcome === 'invalid') return 'problem';
+  if (publicResult && !integratedIsPublic) return 'unknown';
+  return inProcess.listening && inProcess.trusted ? 'ok' : 'problem';
+}
+
+/** What the HTTPS warning tells the admin to do (topology-fitting). */
+export type HttpsFixHint =
+  /** TLS is terminated in front of CoreMail (reverse proxy / ingress): fix the certificate there. */
+  | 'upstream'
+  /** A trusted certificate for the name exists but is not switched on for HTTPS. */
+  | 'switch-on'
+  /** The certificate switched on for HTTPS covers the name but is not presented yet (reload pending). */
+  | 'not-served-yet'
+  /** The presented certificate IS the trusted-looking one for the name, and it is invalid (chain, dates): replace it. */
+  | 'replace'
+  /** No trusted certificate for the name exists. */
+  | 'order';
+
+/**
+ * Pure: the hint for a problem; `suggested` = the trusted certificate covering the name,
+ * if any; `presentedCertId` = the row the endpoint presented (null: none / unknown).
+ */
+export function httpsFixHint(
+  servedBy: 'coremail' | 'upstream' | null,
+  suggested: { id: string; isActiveHttps: boolean } | null,
+  presentedCertId: string | null = null,
+): HttpsFixHint {
+  if (servedBy === 'upstream') return 'upstream';
+  if (!suggested) return 'order';
+  if (presentedCertId !== null && presentedCertId === suggested.id) return 'replace';
+  return suggested.isActiveHttps ? 'not-served-yet' : 'switch-on';
+}

@@ -175,6 +175,8 @@ export interface ProxyCertRow {
   createdAt?: Date;
   /** Let's Encrypt staging certificate (untrusted) — never preferred over a trusted one. */
   acmeStaging?: boolean;
+  /** Certificate.type (SELF_SIGNED / LETSENCRYPT / CUSTOM); a self-signed one ranks after CA-issued ones. */
+  type?: string | null;
 }
 
 export interface SelectedProxyCert extends ProxyCertRow {
@@ -184,13 +186,30 @@ export interface SelectedProxyCert extends ProxyCertRow {
   validTo: Date;
 }
 
+/** Self-signed: by the row type; for uploaded / unknown rows, issuer = subject in the PEM. */
+function isSelfSignedRow(r: { type?: string | null; certPem: string }): boolean {
+  if (r.type === 'SELF_SIGNED') return true;
+  if (r.type === 'LETSENCRYPT') return false;
+  try {
+    const x = new X509Certificate(r.certPem);
+    return x.issuer === x.subject;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Selects every certificate whose PEM is currently valid — regardless of its
  * DB status (EXPIRING / RENEWING / ERROR with a still-valid PEM keep serving).
- * Result is ordered newest first (notBefore, then createdAt) so the newest
- * certificate wins on a hostname conflict — except that Let's Encrypt staging
- * (test, untrusted) certificates always come after the trusted ones (9.2.x:
- * a staging test must not replace a working certificate in browsers).
+ * Priority order (the first certificate claiming a host name wins it, planSni):
+ *  1. the certificate switched on for HTTPS (isActiveHttps) — 10.8.2: it used to
+ *     be only the default, so a newer certificate for the same name won the name
+ *     (Let's Encrypt backdates notBefore by an hour, so the self-signed setup
+ *     certificate created minutes earlier was "newer" and kept being served);
+ *  2. trusted before Let's Encrypt staging (9.2.x: a staging test must not
+ *     replace a working certificate in browsers);
+ *  3. CA-issued before self-signed;
+ *  4. newest first (notBefore, then createdAt) — a renewal next to the old one.
  */
 export function selectProxyCerts<T extends ProxyCertRow>(rows: T[], now: Date = new Date()): Array<T & SelectedProxyCert> {
   const out: Array<T & SelectedProxyCert> = [];
@@ -202,8 +221,11 @@ export function selectProxyCerts<T extends ProxyCertRow>(rows: T[], now: Date = 
     if (v.validFrom.getTime() > t || v.validTo.getTime() < t) continue;
     out.push({ ...r, certPem: r.certPem, keyPem: r.keyPem, validFrom: v.validFrom, validTo: v.validTo });
   }
+  const selfSigned = new Map(out.map((c) => [c.id, isSelfSignedRow(c)]));
   out.sort((a, b) =>
+    (Number(b.isActiveHttps) - Number(a.isActiveHttps)) ||
     (Number(!!a.acmeStaging) - Number(!!b.acmeStaging)) ||
+    (Number(selfSigned.get(a.id)) - Number(selfSigned.get(b.id))) ||
     (b.validFrom.getTime() - a.validFrom.getTime()) ||
     ((b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0)));
   return out;
@@ -306,12 +328,12 @@ export interface SniPlan {
   exact: Map<string, string>;
   /** wildcard suffix ('.example.com') → cert id, in priority order */
   wildcards: Array<{ suffix: string; certId: string }>;
-  /** default cert id (isActiveHttps, else newest) */
+  /** default cert id (isActiveHttps, else the first in priority order) */
   defaultId: string | null;
 }
 
 /**
- * Builds the SNI assignment from certificates ordered newest first
+ * Builds the SNI assignment from certificates in priority order
  * (see selectProxyCerts): the first certificate claiming a hostname wins.
  */
 export function planSni(certs: Array<Pick<SelectedProxyCert, 'id' | 'certPem' | 'domains' | 'isActiveHttps'>>): SniPlan {

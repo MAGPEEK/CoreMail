@@ -8,13 +8,22 @@
  *   integrated HTTPS server serves a wrong certificate (w2b).
  * CertServiceChips  — w2b: per service a certificate holds (SMTP, IMAP, POP3,
  *   HTTPS) a status chip in the certificate overview; the tooltip lists the ports.
+ * PublicHttpsStatus — 10.8.2: status line of the public HTTPS check + "Jetzt prüfen".
+ * 10.8.2: the HTTPS warning and the HTTPS chip follow the public HTTPS check
+ *   (lib/publicHttps.ts) when the server provides it.
  */
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, CheckCircle2, HelpCircle, Loader2, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, HelpCircle, Loader2, RefreshCw, type LucideIcon } from 'lucide-react';
 import { api } from '../api/client.js';
+import { useT } from '../i18n/useT.js';
+import { useLanguageStore } from '../store/language.js';
+import {
+  httpsProblemView, publicHttpsChip, publicHttpsLine, type HttpsProblemView, type PublicHttpsFields, type PublicHttpsResult,
+  type Translate,
+} from '../lib/publicHttps.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
@@ -24,10 +33,12 @@ import {
 
 export const SERVED_CERT_QUERY_KEY = ['admin-certificates-served'] as const;
 
+type ServedWithPublic = ServedReport & PublicHttpsFields;
+
 export function useServedCert(enabled = true) {
-  return useQuery<ServedReport>({
+  return useQuery<ServedWithPublic>({
     queryKey: SERVED_CERT_QUERY_KEY,
-    queryFn: () => api.get<ServedReport>('/admin/certificates/served'),
+    queryFn: () => api.get<ServedWithPublic>('/admin/certificates/served'),
     refetchInterval: 60_000,
     enabled,
   });
@@ -72,14 +83,74 @@ function UnreadableKeyWarning({ certs, linkToCertificates }: { certs: Unreadable
 export function ServedCertWarning({ linkToCertificates = false }: { linkToCertificates?: boolean }) {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
+  const t = useT() as Translate;
+  const lang = useLanguageStore((s) => s.lang);
   const unreadable = data?.unreadableKeys ?? [];
-  const https = httpsServedProblem(data);
+  // 10.8.2: servers with the public HTTPS check decide by it; older servers by the integrated server's probe
+  const publicView = data?.httpsTrust !== undefined ? httpsProblemView(data, t, lang) : null;
+  const https = data?.httpsTrust === undefined ? httpsServedProblem(data) : null;
   return (
     <>
       {unreadable.length > 0 && <UnreadableKeyWarning certs={unreadable} linkToCertificates={linkToCertificates} />}
       {data?.problem && <ServedPortsWarning data={data} linkToCertificates={linkToCertificates} />}
       {data && https && <HttpsServedWarning data={data} https={https} linkToCertificates={linkToCertificates} />}
+      {publicView && <PublicHttpsWarning view={publicView} linkToCertificates={linkToCertificates} />}
     </>
+  );
+}
+
+/** 10.8.2: the public HTTPS endpoint presents an invalid certificate (reason, presented certificate, what to do). */
+function PublicHttpsWarning({ view, linkToCertificates }: { view: HttpsProblemView; linkToCertificates: boolean }) {
+  return (
+    <div className="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg" role="alert">
+      <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="flex-1 space-y-1">
+        <p><strong>{view.reason}</strong></p>
+        {view.presented && <p className="text-xs">{view.presented}</p>}
+        <p className="text-xs">{view.hint}</p>
+      </div>
+      {linkToCertificates && (
+        <Link to="/certificates" className="btn-secondary text-xs text-center shrink-0">SSL/TLS öffnen</Link>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 10.8.2: status line of the public HTTPS check on the SSL/TLS page (valid, valid via
+ * a proxy / ingress in front, not verifiable, checking) with "Jetzt prüfen". An invalid
+ * result is the warning banner above. Nothing on servers before 10.8.2.
+ */
+export function PublicHttpsStatus() {
+  const { can } = usePermissions();
+  const { data } = useServedCert(can('servers', 'read'));
+  const t = useT() as Translate;
+  const lang = useLanguageStore((s) => s.lang);
+  const qc = useQueryClient();
+  const check = useMutation({
+    mutationFn: () => api.post<PublicHttpsResult>('/admin/certificates/https-check'),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: SERVED_CERT_QUERY_KEY }); },
+    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? t('https_check_failed')),
+  });
+  const line = publicHttpsLine(data, t, lang);
+  if (!line) return null;
+  const Icon = line.kind === 'valid' ? CheckCircle2 : HelpCircle;
+  return (
+    <div className="mb-4 flex items-start gap-2 text-xs">
+      <p role="status" className={`flex-1 flex items-start gap-1.5 ${line.kind === 'valid' ? 'text-success-fg' : 'text-fg-muted'}`}>
+        <Icon size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+        <span>{line.text}</span>
+      </p>
+      <Can area="servers" access="write">
+        <button type="button" className="btn-secondary text-xs flex items-center gap-1 shrink-0 disabled:opacity-40"
+          disabled={check.isPending} onClick={() => check.mutate()}>
+          {check.isPending
+            ? <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+            : <RefreshCw size={12} aria-hidden="true" />}
+          {t('https_check_now')}
+        </button>
+      </Can>
+    </div>
   );
 }
 
@@ -203,7 +274,10 @@ export function CertServiceChips({ cert }: { cert: ChipCert }) {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
   const assign = useAssignSuggested();
-  const chips = certServiceChips(cert, data);
+  const t = useT() as Translate;
+  const lang = useLanguageStore((s) => s.lang);
+  // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one
+  const chips = certServiceChips(cert, data).map((c) => (c.service === 'HTTPS' ? publicHttpsChip(cert.id, data, t, lang) ?? c : c));
   if (chips.length === 0) return <span className="text-xs text-fg-subtle">–</span>;
   const fix = mailFixSuggestion(chips, data);
   return (

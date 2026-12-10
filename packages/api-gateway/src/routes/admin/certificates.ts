@@ -34,6 +34,7 @@ import { lockedUntilText, startRenewal } from '../../lib/cert-renewal.js';
 import {
   acmeSuggestions, activateHttpsCertificate, preflightForServer, requestLetsEncryptCertificate,
 } from '../../lib/acme-order.js';
+import { httpsFixHint, httpsTrustVerdict, publicHttpsSnapshot, refreshPublicHttpsCheck } from '../../lib/public-https-check.js';
 import {
   assignProtocolCert, claimServices, createSelfSignedPem, fallbackToSelfSigned, hasMailService, holdsTrustedPem,
   isStagingCert, MAIL_SERVICES, protocolBlocker, withMailServices, type AssignResult, type ProtocolActor,
@@ -183,7 +184,7 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
   const certs = await prisma.certificate.findMany({
     select: {
       id: true, name: true, type: true, status: true, acmeStaging: true, certPem: true, keyPem: true,
-      isActiveProtocol: true, expiresAt: true,
+      isActiveProtocol: true, isActiveHttps: true, expiresAt: true,
     },
   });
   const byFingerprint = new Map<string, { id: string; name: string }>();
@@ -212,14 +213,48 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     log.warn({ hostname, problems: ports.filter((p) => p.problem).map((p) => ({ port: p.port, problem: p.problem, cn: p.cert?.commonName })) },
       'A mail port serves a self-signed, expired or name-mismatched certificate');
   }
+  const https = httpsResult ? withCertRow(httpsResult) : null;
+
+  // 10.8.2: HTTPS is judged by what the PUBLIC endpoint presents (lib/public-https-check.ts:
+  // cached handshake to <publicHostname>:443, refreshed in the background — never awaited
+  // here). The integrated server's own view counts only when it is the public endpoint.
+  const { result: publicHttps, integratedIsPublic } = publicHttpsSnapshot(hostname);
+  // Not checked yet (first check ~15 s after start) and the integrated server does not
+  // listen: nothing to judge yet — no banner, as before 10.8.2.
+  const httpsTrust = !publicHttps && !(https?.ok)
+    ? 'unknown' as const
+    : httpsTrustVerdict(publicHttps, integratedIsPublic, {
+      listening: https !== null && https.ok, trusted: https !== null && https.ok && https.problem === null && https.cert?.trusted === true,
+    });
+  // The trusted certificate for the name: the one switched on for HTTPS first.
+  const httpsCert = suggestion
+    ? (certs.find((c) => c.isActiveHttps && c.id !== suggestion.id && c.type !== 'SELF_SIGNED' && !isStagingCert(c) && !!c.certPem && !!c.keyPem
+        && c.status !== 'PENDING' && (parseCertValidity(c.certPem)?.validTo.getTime() ?? 0) > Date.now()
+        && uncoveredDomains(c.certPem, [hostname]).length === 0) ?? suggestion)
+    : null;
+  const servedBy = publicHttps?.outcome === 'invalid' ? publicHttps.servedBy : 'coremail';
+  const presentedCertId = publicHttps?.outcome === 'invalid' ? publicHttps.certId : https?.certId ?? null;
   res.json({
     hostname,
     ports,
     problem,
     suggestedCert: suggestion ? { id: suggestion.id, name: suggestion.name } : null,
     unreadableKeys,
-    https: httpsResult ? withCertRow(httpsResult) : null,
+    https,
+    // 10.8.2 (additive)
+    publicHttps,
+    httpsTrust,
+    httpsHint: httpsTrust === 'problem' ? httpsFixHint(servedBy, httpsCert, presentedCertId) : null,
+    httpsSuggestedCert: httpsCert ? { id: httpsCert.id, name: httpsCert.name, isActiveHttps: httpsCert.isActiveHttps } : null,
   });
+});
+
+// ── POST /https-check ─────────────────────────────────────────────────────────
+// 10.8.2: "Jetzt prüfen" — runs the public HTTPS check now (handshake to the
+// configured public host name on port 443 only; no target from the request) and
+// returns its result. Concurrent clicks share one run.
+adminCertificatesRouter.post('/https-check', async (_req: Request, res: Response) => {
+  res.json(await refreshPublicHttpsCheck());
 });
 
 // ── GET /acme-suggestions ─────────────────────────────────────────────────────
@@ -280,6 +315,17 @@ adminCertificatesRouter.post('/letsencrypt', async (req: Request, res: Response)
   // Created as PENDING right away (issuance runs async, same code path as
   // retry/renewal); 10.6: shared with the setup wizard (lib/acme-order.ts).
   const r = await requestLetsEncryptCertificate({ name, domains, email, services: parsed.data.services, autoRenew, staging });
+  if (!r.ok && r.duplicate) {
+    // 10.8.2: no second certificate row for the same names — the existing one is named
+    // (`id`, `name`); the dashboard card continues with it (poll / switch on HTTPS).
+    res.status(409).json({
+      error: r.error, code: r.duplicate.code, id: r.duplicate.id, name: r.duplicate.name,
+      message: r.duplicate.code === 'ORDER_IN_PROGRESS'
+        ? `Für diese Namen wird bereits ein Zertifikat ausgestellt („${r.duplicate.name}“).`
+        : `Für diese Namen gibt es bereits ein gültiges Let's-Encrypt-Zertifikat („${r.duplicate.name}“) — es wird vor Ablauf automatisch erneuert.`,
+    });
+    return;
+  }
   if (!r.ok) { res.status(503).json({ error: r.error, id: r.id }); return; }
 
   res.status(202).json({

@@ -31,6 +31,7 @@ import {
   selectProxyCerts, planSni, matchSni, resolveSni, buildFullChainPem, needsHttpsReplacement, replacementProxyCert,
   type SelectedProxyCert, type SniPlan,
 } from './lib/cert-lifecycle.js';
+import { schedulePublicHttpsRecheck, setIntegratedServedCerts } from './lib/public-https-check.js';
 import { httpHardening, httpsServerOptions, hardenHttpServer } from './lib/http-hardening.js';
 
 const log  = createLogger('tls-proxy');
@@ -60,7 +61,8 @@ export async function startTlsProxy(app: Application): Promise<void> {
   void sub.subscribe(REDIS_CHANNEL);
   sub.on('message', (_channel, _msg) => {
     log.info('TLS hot-reload triggered via Redis');
-    void reloadServer(app).catch(err =>
+    // 10.8.2: certificates changed — check the public endpoint again shortly after
+    void reloadServer(app).then(() => schedulePublicHttpsRecheck()).catch(err =>
       log.error({ err }, 'TLS reload failed'),
     );
   });
@@ -74,15 +76,15 @@ type LoadedCert = SelectedProxyCert;
  * Loads every certificate whose PEM is currently valid (notBefore <= now <=
  * notAfter), independent of its DB status — an EXPIRING, RENEWING or ERROR
  * (failed renewal) cert with a still-valid PEM keeps serving HTTPS.
- * Ordered newest first (notBefore, then createdAt) so the newest cert wins
- * per hostname (see selectProxyCerts / planSni in lib/cert-lifecycle.ts).
+ * Ordered by priority (switched on for HTTPS, trusted, CA-issued, newest) — the
+ * first cert wins per hostname (see selectProxyCerts / planSni in lib/cert-lifecycle.ts).
  */
 async function loadCerts(): Promise<{ certs: LoadedCert[]; unreadableKeys: number }> {
   const rows = await prisma.certificate.findMany({
     where: { certPem: { not: null }, keyPem: { not: null } },
     select: {
       id: true, name: true, certPem: true, keyPem: true, chainPem: true,
-      domains: true, isActiveHttps: true, createdAt: true, acmeStaging: true,
+      domains: true, isActiveHttps: true, createdAt: true, acmeStaging: true, type: true,
     },
     orderBy: { createdAt: 'desc' },
   });
@@ -154,8 +156,8 @@ function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): LoadedCe
     }
   }
 
-  // Hostnames: CN + SANs from the PEM + the DB `domains[]` field; first
-  // (= newest) cert claiming a hostname wins. Default: isActiveHttps, else newest.
+  // Hostnames: CN + SANs from the PEM + the DB `domains[]` field; the first cert
+  // in priority order claiming a hostname wins. Default: isActiveHttps, else the first.
   sniPlan = planSni(usable);
   contextsById = contexts;
   return usable;
@@ -226,6 +228,7 @@ async function reloadServer(app: Application): Promise<void> {
   if (needsHttpsReplacement(certs.length, loaded.unreadableKeys)) {
     certs = buildSniMaps(await replacementCerts(), policy);
   }
+  setIntegratedServedCerts(certs); // 10.8.2: public HTTPS check — "served by CoreMail"
   if (certs.length === 0) {
     log.info('No certificate with a currently valid PEM — HTTPS server not started');
     return;

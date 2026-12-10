@@ -101,11 +101,23 @@ mfaRouter.post('/totp/setup', authed(async (req, res, userId) => {
   res.json(await setupTotp(userId, 'CoreMail', accountName));
 }));
 
+// 10.8.2: the error answers carry a code (additive) so the clients can say what to do:
+// TOTP_INVALID_CODE (check the device time / use the newest entry), TOTP_SETUP_REPLACED
+// (a newer setup replaced the scanned QR code — `setupId` from the setup response,
+// optional), TOTP_NO_SETUP (nothing to confirm — start the setup again).
 mfaRouter.post('/totp/confirm', authed(async (req, res, userId) => {
-  const parsed = z.object({ code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
-  if (!parsed.success) { res.status(400).json({ error: 'Invalid code' }); return; }
-  const ok = await confirmTotp(userId, parsed.data.code);
-  if (!ok) { res.status(400).json({ error: 'Invalid TOTP code' }); return; }
+  const parsed = z.object({
+    code: z.string().trim().regex(/^\d{6}$/),
+    setupId: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+  }).passthrough().safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid code', code: 'TOTP_INVALID_CODE' }); return; }
+  const r = await confirmTotp(userId, parsed.data.code, parsed.data.setupId);
+  if (r === 'replaced') {
+    res.status(409).json({ error: 'This setup was replaced by a newer one — its QR code is no longer valid', code: 'TOTP_SETUP_REPLACED' });
+    return;
+  }
+  if (r === 'no-setup') { res.status(409).json({ error: 'No pending TOTP setup — start the setup again', code: 'TOTP_NO_SETUP' }); return; }
+  if (r === 'invalid') { res.status(400).json({ error: 'Invalid TOTP code', code: 'TOTP_INVALID_CODE' }); return; }
   res.json({ ok: true });
 }));
 

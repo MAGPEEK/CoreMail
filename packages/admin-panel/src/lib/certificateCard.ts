@@ -103,6 +103,13 @@ export interface RunOptions {
   alive?: () => boolean;
 }
 
+/** The existing certificate a refused order names (409 CERTIFICATE_EXISTS / ORDER_IN_PROGRESS), else null. */
+export function existingOrderId(err: unknown): string | null {
+  const e = err as { code?: unknown; existingId?: unknown } | null;
+  if (!e || (e.code !== 'CERTIFICATE_EXISTS' && e.code !== 'ORDER_IN_PROGRESS')) return null;
+  return typeof e.existingId === 'string' && e.existingId ? e.existingId : null;
+}
+
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const message = (err: unknown) => (err instanceof Error && err.message ? err.message : null);
 
@@ -123,10 +130,18 @@ export async function runCertificateCard(api: CardApi, opts: RunOptions): Promis
     if (!report.ok) { phase('failed'); return { kind: 'preflight-failed', problems: preflightProblems(report) }; }
 
     phase('ordering');
-    const cert = await api.post<{ id: string }>('/admin/certificates/letsencrypt', {
-      name: domains[0], domains, email: opts.email, services: sug.preselectServices ?? ['SMTP', 'IMAP', 'POP3'], autoRenew: true,
-    });
-    certificateId = cert.id;
+    try {
+      const cert = await api.post<{ id: string }>('/admin/certificates/letsencrypt', {
+        name: domains[0], domains, email: opts.email, services: sug.preselectServices ?? ['SMTP', 'IMAP', 'POP3'], autoRenew: true,
+      });
+      certificateId = cert.id;
+    } catch (err) {
+      // 10.8.2: a certificate for these names exists or is being issued (409) — no second
+      // order: continue with that one (wait for it, then switch it on for HTTPS).
+      const existing = existingOrderId(err);
+      if (!existing) throw err;
+      certificateId = existing;
+    }
 
     phase('waiting');
     const started = now();

@@ -1238,6 +1238,35 @@ const mfaEnforceUiEn: Record<keyof typeof mfaEnforceUiDe, string> = {
   mfa_enrol_loading:            'Loading…',
 };
 
+// ── TOTP enrolment (10.8.2, SettingsPage SecuritySection, lib/totpSetup.ts) ──
+const totpSetupUiDe = {
+  totp_setup_replaced_pending: 'Sie hatten die Einrichtung schon einmal begonnen. Ein dabei gescannter CoreMail-Eintrag in Ihrer Authenticator-App ist jetzt ungültig – löschen Sie ihn und scannen Sie diesen QR-Code.',
+  totp_confirm_invalid:        'Der Code stimmt nicht. Prüfen Sie, ob Datum und Uhrzeit Ihres Geräts automatisch gestellt sind, und nehmen Sie den Code des neuesten CoreMail-Eintrags (ältere Einträge aus früheren Versuchen löschen). Hilft das nicht, gehen Sie zurück und scannen Sie den QR-Code erneut.',
+  totp_confirm_replaced:       'Diese Einrichtung wurde durch eine neuere ersetzt (z. B. in einem anderen Fenster). Der gescannte Eintrag in Ihrer Authenticator-App ist ungültig – löschen Sie ihn und starten Sie die Einrichtung neu.',
+  totp_confirm_rate_limited:   'Zu viele Anfragen in kurzer Zeit – Ihr Code wurde noch nicht geprüft. Warten Sie einige Minuten und bestätigen Sie dann mit einem neuen Code aus derselben App. Starten Sie die Einrichtung nicht neu, sonst wird der gescannte Eintrag ungültig.',
+} as const;
+
+const totpSetupUiEn: Record<keyof typeof totpSetupUiDe, string> = {
+  totp_setup_replaced_pending: 'You had started the setup before. A CoreMail entry you scanned then in your authenticator app is now invalid – delete it and scan this QR code.',
+  totp_confirm_invalid:        'The code does not match. Check that date and time on your device are set automatically and use the code of the newest CoreMail entry (delete older entries from earlier attempts). If that does not help, go back and scan the QR code again.',
+  totp_confirm_replaced:       'This setup was replaced by a newer one (for example in another window). The entry scanned into your authenticator app is invalid – delete it and start the setup again.',
+  totp_confirm_rate_limited:   'Too many requests in a short time – your code has not been checked yet. Wait a few minutes, then confirm with a new code from the same app. Do not start the setup again, or the scanned entry becomes invalid.',
+};
+
+const totpSetupUiEs: Record<keyof typeof totpSetupUiDe, string> = {
+  totp_setup_replaced_pending: 'Ya había iniciado la configuración antes. Una entrada de CoreMail que escaneó entonces en su app de autenticación ya no es válida: elimínela y escanee este código QR.',
+  totp_confirm_invalid:        'El código no coincide. Compruebe que la fecha y la hora de su dispositivo se ajustan automáticamente y use el código de la entrada de CoreMail más reciente (elimine las entradas antiguas de intentos anteriores). Si no funciona, vuelva atrás y escanee de nuevo el código QR.',
+  totp_confirm_replaced:       'Esta configuración fue sustituida por otra más reciente (por ejemplo, en otra ventana). La entrada escaneada en su app de autenticación no es válida: elimínela e inicie la configuración de nuevo.',
+  totp_confirm_rate_limited:   'Demasiadas solicitudes en poco tiempo: su código aún no se ha comprobado. Espere unos minutos y confirme con un código nuevo de la misma app. No inicie la configuración de nuevo, o la entrada escaneada dejará de ser válida.',
+};
+
+const totpSetupUiIt: Record<keyof typeof totpSetupUiDe, string> = {
+  totp_setup_replaced_pending: 'Aveva già avviato la configurazione. Una voce CoreMail scansionata allora nella sua app di autenticazione non è più valida: la elimini e scansioni questo codice QR.',
+  totp_confirm_invalid:        'Il codice non corrisponde. Verifichi che data e ora del dispositivo siano impostate automaticamente e usi il codice della voce CoreMail più recente (elimini le voci più vecchie dei tentativi precedenti). Se non basta, torni indietro e scansioni di nuovo il codice QR.',
+  totp_confirm_replaced:       'Questa configurazione è stata sostituita da una più recente (ad esempio in un\'altra finestra). La voce scansionata nella sua app di autenticazione non è valida: la elimini e avvii di nuovo la configurazione.',
+  totp_confirm_rate_limited:   'Troppe richieste in poco tempo: il codice non è ancora stato verificato. Attenda qualche minuto e confermi con un nuovo codice della stessa app. Non avvii di nuovo la configurazione, altrimenti la voce scansionata non sarà più valida.',
+};
+
 // ── Self-registration (10.6, pages/RegisterPage.tsx) ─────────────────────────
 const registerUiDe = {
   auth_register_link:            'Konto erstellen',
@@ -2145,6 +2174,7 @@ const de = {
   ...passkeyUiDe,
   ...setupUiDe,
   ...mfaEnforceUiDe,
+  ...totpSetupUiDe,
   ...composeUiDe,
   ...followUpUiDe,
   ...layoutUiDe,
@@ -2527,6 +2557,7 @@ const en: Record<TranslationKey, string> = {
   ...templateUiEn,
   ...searchUiEn,
   ...registerUiEn,
+  ...totpSetupUiEn,
   ...ssprUiEn,
   language:                'Language',
   language_de:             'German',
@@ -2889,6 +2920,7 @@ const es: Record<TranslationKey, string> = {
   ...templateUiEn,
   ...searchUiEn,
   ...registerUiEs,
+  ...totpSetupUiEs,
   ...ssprUiEs,
   language:                'Idioma',
   language_de:             'Alemán',
@@ -3250,6 +3282,7 @@ const it: Record<TranslationKey, string> = {
   ...templateUiEn,
   ...searchUiEn,
   ...registerUiIt,
+  ...totpSetupUiIt,
   ...ssprUiIt,
   language:                'Lingua',
   language_de:             'Tedesco',

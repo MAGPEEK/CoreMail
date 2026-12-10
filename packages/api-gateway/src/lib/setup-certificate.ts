@@ -90,6 +90,12 @@ export async function findSetupCertificate(hostname: string, since: Date): Promi
   return (row as SetupCertificateRow | null) ?? null;
 }
 
+/** 10.8.2: a certificate row by id (the existing order a duplicate request is pointed to). */
+export async function findCertificateRow(id: string): Promise<SetupCertificateRow | null> {
+  const row = await prisma.certificate.findUnique({ where: { id }, select: VIEW_SELECT });
+  return (row as SetupCertificateRow | null) ?? null;
+}
+
 export function viewOf(row: SetupCertificateRow, now: Date = new Date()): SetupCertificateView {
   return {
     id: row.id,

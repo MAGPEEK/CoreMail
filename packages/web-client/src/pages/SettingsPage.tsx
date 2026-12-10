@@ -38,7 +38,8 @@ import {
 } from '../lib/appleProfile.js';
 import { externalClientSections, type ClientProtocols } from '../lib/externalClients.js';
 import { PasswordPromptDialog, type ReauthKind } from '../components/PasswordPromptDialog.js';
-import { apiErrorFromBody } from '../lib/errors.js';
+import { apiErrorFromBody, ApiError } from '../lib/errors.js';
+import { totpConfirmFailure } from '../lib/totpSetup.js';
 import { settingsNavClass, settingsNavIconSize } from '../lib/settingsNav.js';
 import { webauthnRegister, webauthnErrorMessage, webauthnSupported } from '../lib/webauthn.js';
 import { useThemeStore, ACCENT_COLORS, useUiPrefs, type ThemeMode, type Density, type ReadingPane } from '../store/ui.js';
@@ -885,6 +886,10 @@ interface TotpSetupData {
   secret: string;
   otpauthUrl: string;
   qrCodeDataUrl: string;
+  /** 10.8.2: identifies this setup; sent back with the confirmation (absent on older servers). */
+  setupId?: string;
+  /** 10.8.2: an earlier, unconfirmed setup was replaced — its scanned entry is invalid now. */
+  replacedPending?: boolean;
 }
 
 // Auth fetch helper for /auth/* routes (outside /api/v1/) — Bearer header + token refresh
@@ -970,7 +975,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
     mutationFn: (code: string) =>
       authFetch<{ ok: boolean }>('/auth/mfa/totp/confirm', {
         method: 'POST',
-        body: withPassword(setupPasswordRef.current, { code }),
+        body: withPassword(setupPasswordRef.current, { code, ...(setupData?.setupId ? { setupId: setupData.setupId } : {}) }),
       }),
     onSuccess: async () => {
       try {
@@ -988,8 +993,17 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
       invalidateStatus();
     },
     onError: (e: Error) => {
-      setConfirmError(e.message);
+      // 10.8.2: say what to do instead of a bare "Invalid TOTP code" (lib/totpSetup.ts)
+      const failure = e instanceof ApiError ? totpConfirmFailure(e.code, e.status) : { key: null, restart: false };
+      setConfirmError(failure.key ? t(failure.key) : e.message);
       setConfirmDigits(['', '', '', '', '', '']);
+      if (failure.restart) {
+        // the scanned QR code belongs to a replaced setup — back to the start (the message stays)
+        setSetupData(null);
+        setupPasswordRef.current = '';
+        setTotpStep('idle');
+        return;
+      }
       setTimeout(() => digitRefs.current[0]?.focus(), 50);
     },
   });
@@ -1135,8 +1149,13 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
             <p className="text-xs text-fg-subtle">
               Schützen Sie Ihr Konto mit einer Authenticator-App (z.B. eine TOTP-App wie Aegis, FreeOTP oder Authy).
             </p>
+            {confirmError && (
+              <p className="text-xs text-danger-fg flex items-center gap-1">
+                <AlertTriangle size={12} className="shrink-0" /> {confirmError}
+              </p>
+            )}
             <button
-              onClick={startTotpSetup}
+              onClick={() => { setConfirmError(''); startTotpSetup(); }}
               className="btn-primary text-xs flex items-center gap-1.5"
             >
               <ShieldCheck size={13} />
@@ -1148,6 +1167,11 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
         {/* ── Step 1: Show QR code ── */}
         {totpStep === 'setup' && setupData && (
           <div className="space-y-3">
+            {setupData.replacedPending && (
+              <p role="alert" className="text-xs text-warning-fg flex items-center gap-1">
+                <AlertTriangle size={12} className="shrink-0" /> {t('totp_setup_replaced_pending')}
+              </p>
+            )}
             <p className="text-xs text-fg-muted font-medium">
               1. Scannen Sie den QR-Code mit Ihrer Authenticator-App:
             </p>
@@ -1195,8 +1219,8 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
               ))}
             </div>
             {confirmError && (
-              <p className="text-xs text-danger-fg flex items-center gap-1">
-                <AlertTriangle size={12} /> {confirmError}
+              <p role="alert" className="text-xs text-danger-fg flex items-center gap-1">
+                <AlertTriangle size={12} className="shrink-0" /> {confirmError}
               </p>
             )}
             <div className="flex gap-2">

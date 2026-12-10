@@ -25,12 +25,12 @@ import {
   helmetMiddleware,
   suspiciousInputGuard,
   isLoopback,
-  authRateLimit,
   authRouteRateLimit,
   setupRateLimit,
   adminMutationRateLimit,
   ssoRateLimit,
   passkeyRateLimit,
+  createMfaRateLimit,
 } from './middleware/security.js';
 
 import { mailRouter } from './routes/mail.js';
@@ -63,6 +63,7 @@ import { mountAdminRoutes } from './routes/admin/index.js';
 import { adminMeRouter } from './routes/admin/me.js';
 import { startTlsProxy, setTlsUpgradeHandler, httpsRedirectState } from './tls-proxy.js';
 import { startCertRenewalScheduler, repairStaleAcmeStates, scheduleStaleRepairAfterLockTtl } from './lib/cert-renewal.js';
+import { startPublicHttpsChecks } from './lib/public-https-check.js';
 import { reconcileProtocolCertStateLocked } from './lib/protocol-cert-assign.js';
 // auto-letsencrypt removed — admin requests LE manually via BCP → SSL/TLS
 // adminExternalContactsRouter completely removed in v3.18.33
@@ -332,10 +333,12 @@ const authServiceProxy = createProxyMiddleware({
     },
   },
 }) as express.RequestHandler;
-// v7.0.0: /auth/mfa/* (verify, WebAuthn auth start, MFA changes) behind the strict
-// auth limiter; read-only GETs (status) are exempt so the settings page cannot lock users out.
-const mfaRateLimit: express.RequestHandler = (req, res, next) =>
-  req.method === 'GET' ? next() : authRateLimit(req, res, next);
+// v7.0.0: /auth/mfa/* behind the auth limiter; read-only GETs (status) are exempt so the
+// settings page cannot lock users out. 10.8.2: only the login steps (/verify, WebAuthn auth
+// start) and requests without a valid access token use the strict per-IP login budget —
+// the MFA / passkey management of a signed-in account counts per account
+// (middleware/security.ts createMfaRateLimit).
+const mfaRateLimit = createMfaRateLimit((token) => verifyAccessToken(token)?.sub ?? null) as express.RequestHandler;
 app.use('/auth/mfa',           mfaRateLimit, authServiceProxy);
 app.use('/auth/app-passwords', authServiceProxy);
 app.use('/auth/sessions',      authServiceProxy);
@@ -708,6 +711,8 @@ async function start() {
   // EXPIRED) + automatic renewal of Let's Encrypt certs with autoRenew=true
   // (Redis-locked: only one instance renews, never twice per cert).
   startCertRenewalScheduler();
+  // 10.8.2: what the public HTTPS endpoint presents (lib/public-https-check.ts), in the background
+  startPublicHttpsChecks();
 
   // v6.1: scheduled LDAP directory sync (per-domain syncIntervalMinutes,
   // default daily; Redis-locked so only one instance syncs a domain).

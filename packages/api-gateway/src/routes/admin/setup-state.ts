@@ -24,6 +24,7 @@ import { requireArea } from '../../middleware/auth.js';
 import { canAccess } from '../../lib/rbac.js';
 import { certificateCardVisible, isIssuableHostname, isLocalSetupHostname } from '../../lib/setup-state.js';
 import { loadServedHttpsCert } from '../../lib/served-https-cert.js';
+import { publicHttpsSnapshot } from '../../lib/public-https-check.js';
 
 export const adminSetupStateRouter: RouterType = Router();
 adminSetupStateRouter.use(requireArea('servers'));
@@ -56,8 +57,14 @@ async function currentState(req: Request): Promise<SetupState> {
   // Only look at the certificates when the card could show at all.
   if (!certificateCardVisible(base)) return { certificateCard: false, publicHostname, hostname, acmeEmail };
   const served = await loadServedHttpsCert();
+  // 10.8.2: no card (= no second order) while a trusted certificate for the name exists
+  // or the public endpoint already presents a valid one (e.g. a Kubernetes ingress).
+  const publicHttps = publicHttpsSnapshot(served.hostname).result;
   return {
-    certificateCard: certificateCardVisible({ ...base, servedTrusted: served.cert?.trusted === true }),
+    certificateCard: certificateCardVisible({
+      ...base, servedTrusted: served.cert?.trusted === true, trustedAvailable: served.trustedAvailable,
+      publicHttpsValid: publicHttps?.outcome === 'valid',
+    }),
     publicHostname,
     hostname,
     acmeEmail,

@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.8.2] — 2026-12-10 — Fixes: two-factor setup, certificate selection, HTTPS check
+
+10.8.1 was not published.
+
+### Fixed
+
+- **Two-factor setup**: the changes a signed-in user makes to their own second factor (`/auth/mfa/totp/*`, backup codes, security keys, `/auth/passkeys/*`) no longer share the per-IP login budget (20 per 15 min). They count per account (60 per 15 min); the login steps `/auth/mfa/verify` and `/auth/mfa/webauthn/auth/start` and requests without a valid access token keep the per-IP limit. Before, behind a reverse proxy or ingress whose hop is not trusted (all users share one address), confirming a correct authenticator code could answer 429, and the repeated setup left a second, invalid entry in the authenticator app.
+- **Two-factor setup, messages**: `POST /auth/mfa/totp/setup` returns `setupId` and `replacedPending` (additive); `POST /auth/mfa/totp/confirm` accepts `setupId` and answers with codes: `TOTP_INVALID_CODE` (400), `TOTP_SETUP_REPLACED` (409, the scanned QR code was replaced by a newer setup), `TOTP_NO_SETUP` (409, was 400). The webmail says when an entry scanned before is no longer valid and must be deleted, and a wrong code says to check the device time and to use the newest entry (DE / EN / ES / IT). One click starts one setup.
+- **HTTPS certificate selection**: with several certificates covering one host name, the integrated HTTPS server serves the one switched on for HTTPS; then trusted before staging, CA-issued before self-signed, newest first. Before, the newest `notBefore` won, and because Let's Encrypt backdates its certificates by an hour the self-signed setup certificate kept being served although the Let's Encrypt certificate was switched on. All checks use the same order (`selectProxyCerts()`).
+- **Let's Encrypt offered again / duplicate certificate**: the dashboard card "Zertifikat einrichten" stays hidden while a valid CA-issued certificate covering the public host name exists or the public endpoint presents a valid one. An order for exactly the names of an existing Let's Encrypt row is refused with 409 `ORDER_IN_PROGRESS` or `CERTIFICATE_EXISTS` (valid, more than 30 days left) and names the existing row; concurrent orders are serialized. Existing duplicates are not deleted.
+- **HTTPS warning**: the state shown in the dashboard, on the SSL/TLS page, on the certificate list and for MAPI now comes from a TLS handshake to the configured public host name on port 443 (SNI, chain, name, dates), whoever terminates TLS. Valid → no warning, a status line with issuer and expiry, and a note when a proxy or ingress in front serves the certificate. Invalid → the warning with the real reason and the certificate presented; the hint no longer asks to switch on a certificate that is already on. Not reachable from the server → neutral "could not be verified", no alarm. Cached, refreshed in the background and after certificate changes, and on demand with "Jetzt prüfen" (`POST /api/v1/admin/certificates/https-check`; additive fields `publicHttps`, `httpsTrust`, `httpsHint`, `httpsSuggestedCert`). Only the configured host name and port 443 are contacted.
+
+### Changed
+
+- **Image base** pinned to `node:22-alpine3.24` (the PostgreSQL 16 client is not packaged for the newer Alpine release).
+- **e2e**: the `mfa` step decodes the QR code instead of trusting the returned secret (`scripts/e2e/qr-decode.mjs`).
+- **Helm chart 3.8.1**: default image 10.8.2; `infra/k8s/README.md` describes the HTTPS check behind an Ingress.
+
+---
+
 ## [10.8.0] — 2026-12-10 — Wait time after failed web logins
 
 ### Added

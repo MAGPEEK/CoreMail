@@ -29,6 +29,8 @@ export interface ServedHttpsCert {
   /** Public host name (lower case; 'localhost' when none is configured). */
   hostname: string;
   cert: { id: string; name: string; trusted: boolean } | null;
+  /** 10.8.2: a trusted certificate covering the host name exists (served or not). */
+  trustedAvailable: boolean;
 }
 
 export async function loadServedHttpsCert(): Promise<ServedHttpsCert> {
@@ -43,6 +45,11 @@ export async function loadServedHttpsCert(): Promise<ServedHttpsCert> {
     }),
   ]);
   const hostname = (settings?.publicHostname ?? '').trim().toLowerCase() || 'localhost';
-  const cert = servedProxyCert(rows.map(withReadableKey), hostname);
-  return { hostname, cert: cert ? { id: cert.id, name: cert.name, trusted: isTrustedHttpsCert(cert, hostname) } : null };
+  const readable = rows.map(withReadableKey);
+  const cert = servedProxyCert(readable, hostname);
+  return {
+    hostname,
+    cert: cert ? { id: cert.id, name: cert.name, trusted: isTrustedHttpsCert(cert, hostname) } : null,
+    trustedAvailable: readable.some((r) => r.keyPem !== null && isTrustedHttpsCert(r, hostname)),
+  };
 }

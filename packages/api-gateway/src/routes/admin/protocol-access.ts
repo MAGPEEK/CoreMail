@@ -39,6 +39,7 @@ import {
   buildProtocolOverview, redactOverrideNames, submissionPorts, type HttpsState, type ProtocolOverview,
 } from '../../lib/protocol-overview.js';
 import { loadServedHttpsCert } from '../../lib/served-https-cert.js';
+import { httpsTrustVerdict, publicHttpsSnapshot } from '../../lib/public-https-check.js';
 import { httpsServerState } from '../../tls-proxy.js';
 
 const log = createLogger('admin:protocol-access');
@@ -134,8 +135,15 @@ adminProtocolAccessRouter.put('/', serversArea, async (req: Request, res: Respon
  */
 async function loadHttpsState(): Promise<HttpsState> {
   const state = httpsServerState();
-  const { cert } = await loadServedHttpsCert();
-  return { active: state.listening, port: state.port, cert };
+  const { cert, hostname } = await loadServedHttpsCert();
+  // 10.8.2: what the public endpoint presents (cached, never awaited here)
+  const { result, integratedIsPublic } = publicHttpsSnapshot(hostname);
+  const trust = httpsTrustVerdict(result, integratedIsPublic, { listening: state.listening, trusted: cert?.trusted === true });
+  const publicCheck = result ? {
+    outcome: result.outcome, reason: result.reason, servedBy: result.servedBy,
+    issuer: result.peer?.issuer ?? null, validTo: result.peer?.validTo ?? null, checkedAt: result.checkedAt,
+  } : null;
+  return { active: state.listening, port: state.port, cert, trust, publicCheck };
 }
 
 /** Reads ports, switches and the HTTPS state and builds the combined model (lib/protocol-overview.ts). */

@@ -54,6 +54,7 @@ import { MAIL_SERVICES } from '../lib/protocol-cert-assign.js';
 import {
   configuredHostname, defaultContactEmail, findSetupCertificate, isInProgress, isIssued, setupCertificatePlan, viewOf,
   type SetupCertificateRow,
+  findCertificateRow,
 } from '../lib/setup-certificate.js';
 import { isIssuableHostname } from '../lib/setup-state.js';
 
@@ -297,6 +298,23 @@ export function createSetupFollowUpRouter(opts: SetupFollowUpOptions = {}): Rout
       const r = await requestLetsEncryptCertificate({
         name: hostname, domains: plan.domains, email, services: [...MAIL_SERVICES], autoRenew: true, staging: false,
       });
+      if (!r.ok && r.duplicate) {
+        // 10.8.2: a certificate for these names exists already (ordered on the
+        // certificates page / the dashboard card, or by a second request) — use it
+        // instead of a second row: issued → (re)assign HTTPS, in progress → wait for it.
+        const existing = await findCertificateRow(r.duplicate.id);
+        if (existing && isIssued(existing)) {
+          if (!existing.isActiveHttps) await assignHttps(existing.id, actor, hostname);
+          const current = await findCertificateRow(existing.id);
+          res.status(200).json({ certificate: current ? viewOf(current, now()) : null });
+          return;
+        }
+        if (existing) {
+          assignHttpsWhenIssued(existing.id, actor, hostname);
+          res.status(202).json({ certificate: viewOf(existing, now()) });
+          return;
+        }
+      }
       if (!r.ok) {
         auditIssue(false, r.id, {}, r.error);
         res.status(503).json({ error: r.error, code: 'NOT_STARTED' });

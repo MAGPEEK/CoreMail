@@ -1,6 +1,6 @@
 # CoreMail Helm chart
 
-Deploys CoreMail (default: 10.8.0) on Kubernetes the same way as the reference
+Deploys CoreMail (default: 10.8.2) on Kubernetes the same way as the reference
 Docker Compose setup (`infra/docker/docker-compose.yml`): **one app pod**
 running `magpeek/coremail-app` (all services under supervisord), plus
 PostgreSQL, Redis (with authentication), MinIO (`pgsty/minio`, pinned by digest),
@@ -9,8 +9,8 @@ with a PVC) or an external endpoint.
 
 | | |
 |---|---|
-| Chart version | `3.8.0` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
-| App version | `10.8.0` → image `magpeek/coremail-app:10.8.0` |
+| Chart version | `3.8.1` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
+| App version | `10.8.2` → image `magpeek/coremail-app:10.8.2` |
 | Kubernetes | ≥ 1.25 |
 | Chart dependencies | none (installs without access to third-party chart repositories) |
 
@@ -66,6 +66,24 @@ Then:
    `kubectl -n coremail exec -it deploy/coremail -c coremail -- coremail cert letsencrypt --domains mail.example.com --email admin@example.com --services SMTP,IMAP,POP3`.
    The HTTP-01 challenge reaches the app through the Ingress. The Ingress
    certificate (cert-manager) is separate and only covers HTTPS.
+   The dashboard card "Zertifikat einrichten" stays hidden once a trusted
+   certificate for the public host name exists in CoreMail or the public HTTPS
+   endpoint (here: the Ingress) already presents a valid one; ordering a
+   certificate whose names are already covered by a valid Let's Encrypt row is
+   refused (409) instead of creating a duplicate.
+
+HTTPS check: CoreMail checks what clients see on `https://<public host name>`
+(port 443, SNI, full chain, name, dates) from inside the pod, whoever terminates
+TLS. Behind an Ingress the BCP shows "TLS is terminated in front of CoreMail"
+and judges the Ingress certificate; the pod's own (self-signed) HTTPS
+certificate no longer raises a warning. When the pod cannot reach its own public
+name (hairpin NAT, split DNS, egress NetworkPolicy without 443) the result is
+"could not be verified from the server" — no alarm. "Jetzt prüfen" on the
+SSL/TLS page re-runs the check. Only the configured public host name and port
+443 are ever contacted. Trusted roots are Node's bundled roots plus the
+container's system store: with an internal CA on the Ingress, mount that CA as a
+file into `/etc/ssl/certs/` of the app container (`NODE_EXTRA_CA_CERTS` is not
+honoured by the app's node binary, which carries a file capability).
 
 The mail Service defaults to `type: LoadBalancer`. On a cluster without a
 load-balancer controller (kind, minikube without `tunnel`, bare metal without
@@ -330,6 +348,13 @@ controller itself sees real client IPs (e.g. ingress-nginx Service with
 `externalTrafficPolicy: Local` or PROXY protocol) — otherwise rate limits apply
 to the controller's view of the client. The integrated HTTPS proxy (443) never
 honours forwarded headers.
+
+When the controller hop is not trusted, every web client shares the
+controller's IP for the per-IP limits. Since 10.8.2 the changes a signed-in user
+makes to their own two-factor setup (authenticator app, backup codes, passkeys)
+count per account (60 per 15 min), not against the per-IP login budget, so a
+busy shared IP no longer blocks an enrolment between showing the QR code and
+confirming it.
 
 ### Client IPs
 

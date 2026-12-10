@@ -113,6 +113,8 @@ export interface ServiceChip {
   state: ChipState;
   /** Tooltip lines: one per probed port, or why nothing could be checked. */
   details: string[];
+  /** 10.8.2: accessible state text instead of the generic one (chipLabel). */
+  stateText?: string;
 }
 
 /** The fields of a certificate row the chips need. */
@@ -197,7 +199,7 @@ const CHIP_STATE_TEXT: Record<ChipState, string> = {
 
 /** Accessible name of a chip: "IMAP: Warnung". */
 export function chipLabel(chip: ServiceChip): string {
-  return `${chip.service}: ${CHIP_STATE_TEXT[chip.state]}`;
+  return `${chip.service}: ${chip.stateText ?? CHIP_STATE_TEXT[chip.state]}`;
 }
 
 /**

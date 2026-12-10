@@ -122,6 +122,53 @@ test('10.5: enrolment required — /auth/mfa and /auth/sessions stay reachable, 
   }
 });
 
+test('10.8.2: a second setup replaces the pending one — reported (replacedPending), the old QR code is refused as replaced', async () => {
+  const { token } = await userWithSession('dave@example.com');
+  const first = await call('POST', '/auth/mfa/totp/setup', { currentPassword: PW }, token);
+  assert.equal(first.status, 200);
+  assert.equal(first.body['replacedPending'], false, 'first setup replaces nothing');
+  assert.match(String(first.body['setupId']), /^[0-9a-f]{16}$/);
+  // the QR code carries the same secret as the text
+  assert.match(String(first.body['otpauthUrl']), new RegExp(`[?&]secret=${String(first.body['secret'])}(&|$)`));
+  assert.ok(!String(first.body['setupId']).includes(String(first.body['secret']).slice(0, 8)), 'the setup id does not reveal the secret');
+
+  const second = await call('POST', '/auth/mfa/totp/setup', { currentPassword: PW }, token);
+  assert.equal(second.status, 200);
+  assert.equal(second.body['replacedPending'], true, 'the pending secret of the first setup is replaced');
+  assert.notEqual(second.body['setupId'], first.body['setupId']);
+
+  // a code from the entry scanned from the FIRST QR code, sent with its setup id
+  const stale = await call('POST', '/auth/mfa/totp/confirm', { code: sauth.totpCode(String(first.body['secret'])), setupId: first.body['setupId'] }, token);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body['code'], 'TOTP_SETUP_REPLACED');
+  // without a setup id (older clients) it is a plain wrong code — with a code now
+  const staleNoId = await call('POST', '/auth/mfa/totp/confirm', { code: sauth.totpCode(String(first.body['secret'])) }, token);
+  assert.equal(staleNoId.status, 400);
+  assert.equal(staleNoId.body['code'], 'TOTP_INVALID_CODE');
+  assert.equal(db.userMfa.rows[0]!['totpEnabled'], false);
+
+  const wrong = await call('POST', '/auth/mfa/totp/confirm', { code: '000000', setupId: second.body['setupId'] }, token);
+  assert.equal(wrong.status, 400);
+  assert.equal(wrong.body['code'], 'TOTP_INVALID_CODE');
+  const ok = await call('POST', '/auth/mfa/totp/confirm', { code: sauth.totpCode(String(second.body['secret'])), setupId: second.body['setupId'] }, token);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(db.userMfa.rows[0]!['totpEnabled'], true);
+});
+
+test('10.8.2: confirm without a pending setup → TOTP_NO_SETUP; malformed code → TOTP_INVALID_CODE', async () => {
+  const { token } = await userWithSession('erin@example.com');
+  const none = await call('POST', '/auth/mfa/totp/confirm', { code: '123456' }, token);
+  assert.equal(none.status, 409);
+  assert.equal(none.body['code'], 'TOTP_NO_SETUP');
+  const bad = await call('POST', '/auth/mfa/totp/confirm', { code: '12 34' }, token);
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body['code'], 'TOTP_INVALID_CODE');
+  // surrounding blanks (pasted codes) are accepted
+  const setup = await call('POST', '/auth/mfa/totp/setup', { currentPassword: PW }, token);
+  const ok = await call('POST', '/auth/mfa/totp/confirm', { code: ` ${sauth.totpCode(String(setup.body['secret']))} ` }, token);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+});
+
 test('TOTP setup publishes no mfa-change event; the confirmation does (8.0.0)', async () => {
   const { id, token } = await userWithSession('carol@example.com');
   const events: string[] = [];
