@@ -24,7 +24,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── Stage 1: Build all Node.js packages ──────────────────────────────────────
-FROM node:22-alpine AS builder
+FROM node:22-alpine3.24 AS builder
 WORKDIR /app
 # Skip the Prisma engine binary download in the builder (fails under QEMU).
 # Only generate the JS client (for TypeScript types). The real engine is loaded in the runner stage.
@@ -98,7 +98,7 @@ RUN pnpm --filter @coremail/auth-ldap      build \
  && pnpm --filter @coremail/cli            build
 
 # ── Stage 2: Frontend build ───────────────────────────────────────────────────
-FROM node:22-alpine AS frontend-builder
+FROM node:22-alpine3.24 AS frontend-builder
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@11 --activate
 
@@ -121,7 +121,7 @@ RUN VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     pnpm --filter @coremail/admin-panel build
 
 # ── Stage 3: Runtime ──────────────────────────────────────────────────────────
-FROM node:22-alpine AS runner
+FROM node:22-alpine3.24 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
