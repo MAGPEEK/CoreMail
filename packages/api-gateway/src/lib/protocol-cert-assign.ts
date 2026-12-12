@@ -358,8 +358,11 @@ export const PROTOCOL_SWITCH_LOCK_KEY = 'cert:protocol:switch:lock';
 export const PROTOCOL_SWITCH_LOCK_TTL_MS = 2 * 60_000;
 /** How long an admin request waits for a running switch before it gets 409 PROTOCOL_SWITCH_BUSY. */
 export const PROTOCOL_SWITCH_WAIT_MS = 15_000;
-/** How long background work (ACME issuance, startup reconciliation) waits. */
-export const PROTOCOL_SWITCH_BACKGROUND_WAIT_MS = 2 * 60_000;
+/**
+ * How long background work (ACME issuance, startup reconciliation) waits — longer
+ * than the lock TTL, so a lock left by a crashed instance expires while it waits.
+ */
+export const PROTOCOL_SWITCH_BACKGROUND_WAIT_MS = PROTOCOL_SWITCH_LOCK_TTL_MS + 30_000;
 const LOCK_RETRY_MS = 50;
 let defaultWaitMs: number | null = null;
 

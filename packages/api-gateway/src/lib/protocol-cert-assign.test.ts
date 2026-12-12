@@ -904,6 +904,24 @@ test('S1: a route that cannot get the switch lock answers 409 PROTOCOL_SWITCH_BU
   assert.ok(certs.has('a'), 'nothing deleted');
 });
 
+test('busy lock on upload / self-signed: 409 PROTOCOL_SWITCH_BUSY and the new row is removed again', async () => {
+  lockKv.set(pca.PROTOCOL_SWITCH_LOCK_KEY, 'other-instance');
+  pca.setProtocolSwitchWaitForTests(150);
+  try {
+    const before = certs.size;
+    const r = await call('POST', '/self-signed', { name: 'busy', domains: ['busy.heybuddies.de'], https: true });
+    assert.equal(r.status, 409, JSON.stringify(r.json));
+    assert.equal(r.json['code'], 'PROTOCOL_SWITCH_BUSY');
+    assert.equal(certs.size, before, 'no orphan row left for a retry to duplicate');
+  } finally {
+    pca.setProtocolSwitchWaitForTests(null);
+  }
+});
+
+test('background work waits longer than the lock TTL', () => {
+  assert.ok(pca.PROTOCOL_SWITCH_BACKGROUND_WAIT_MS > pca.PROTOCOL_SWITCH_LOCK_TTL_MS);
+});
+
 // ── 10.9 release review S2: switching off / deleting prefers a trusted certificate ──
 
 const PEM_WILDCARD = makeTestCertPem(['*.heybuddies.de']);

@@ -378,7 +378,9 @@ a "trusted" address and could send a forged PROXY header (spoofed client IP
 in lockouts, audit log, GeoIP). The NetworkPolicy is what actually restricts
 port 443 to the Traefik pods, so it must be on (and your CNI must enforce
 NetworkPolicies — k3s does by default; flannel alone does not), and 443 must
-not be published through the mail Service at the same time.
+not be published through the mail Service at the same time. The chart cannot
+check rules you add yourself: an `networkPolicy.extraAppIngress` entry without
+`ports` opens 443 to its peers as well — list explicit ports there.
 
 Keep `ingress.passthrough.proxyProtocolFrom` as narrow as possible: the
 per-node pod range of the nodes running Traefik, or a dedicated IP pool for

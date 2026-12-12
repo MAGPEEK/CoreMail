@@ -477,12 +477,29 @@ adminCertificatesRouter.post('/upload', async (req: Request, res: Response) => {
   await publishTlsReload(cert.id);
 
   // 9.3 / 10.9: switching a protocol on applies the certificate to that server now.
-  const assigned = protocols.length > 0 ? await assignProtocolCert(cert.id, { reason: 'upload', actor: actorOf(req), protocols, httpsOrigin: 'admin' }) : null;
+  const assigned = protocols.length > 0 ? await assignOrDiscard(cert.id, { reason: 'upload', actor: actorOf(req), protocols, httpsOrigin: 'admin' }) : null;
   const stored = assigned ? await prisma.certificate.findUnique({ where: { id: cert.id } }) ?? cert : cert;
 
   log.info({ id: cert.id, name: cert.name, expiresAt, protocols, applied: assigned?.applied ?? false }, 'Custom certificate uploaded');
   res.status(201).json({ ...view(safe(stored as unknown as Record<string, unknown>)), ...protocolOutcome(assigned) });
 });
+
+/**
+ * 10.9 release cross-check: a newly created row whose protocol switch finds the
+ * lock busy is removed again before the 409, so a retry does not store a
+ * duplicate certificate that serves nothing.
+ */
+async function assignOrDiscard(certId: string, opts: Parameters<typeof assignProtocolCert>[1]): ReturnType<typeof assignProtocolCert> {
+  try {
+    return await assignProtocolCert(certId, opts);
+  } catch (err) {
+    if (isProtocolSwitchBusy(err)) {
+      await prisma.certificate.delete({ where: { id: certId } }).catch(() => undefined);
+      await publishTlsReload('');
+    }
+    throw err;
+  }
+}
 
 // ── POST /self-signed ─────────────────────────────────────────────────────────
 adminCertificatesRouter.post('/self-signed', async (req: Request, res: Response) => {
@@ -527,12 +544,13 @@ adminCertificatesRouter.post('/self-signed', async (req: Request, res: Response)
     await publishTlsReload(cert.id);
 
     // 9.3 / 10.9: switching a protocol on applies the certificate to that server now.
-    const assigned = protocols.length > 0 ? await assignProtocolCert(cert.id, { reason: 'self-signed', actor: actorOf(req), protocols, httpsOrigin: 'admin' }) : null;
+    const assigned = protocols.length > 0 ? await assignOrDiscard(cert.id, { reason: 'self-signed', actor: actorOf(req), protocols, httpsOrigin: 'admin' }) : null;
     const stored = assigned ? await prisma.certificate.findUnique({ where: { id: cert.id } }) ?? cert : cert;
 
     log.info({ id: cert.id, domains, days, protocols, applied: assigned?.applied ?? false }, 'Self-signed certificate generated');
     res.status(201).json({ ...view(safe(stored as unknown as Record<string, unknown>)), ...protocolOutcome(assigned) });
   } catch (err) {
+    if (isProtocolSwitchBusy(err)) throw err; // 409 PROTOCOL_SWITCH_BUSY, the new row is already gone
     log.error({ err }, 'Failed to generate self-signed certificate');
     res.status(500).json({ error: 'Failed to generate certificate' });
   }
