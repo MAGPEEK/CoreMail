@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [10.9.0] — 2026-12-12 — One certificate per protocol, reverse-proxy detection, TLS passthrough
+
 ### Added
 
 - **One certificate per protocol (10.9.0, BCP → SSL/TLS)**: every certificate has four separate switches — SMTP, IMAP, POP3 and HTTPS. One certificate can serve all four, or each protocol can use a different one. Exactly one certificate serves a protocol at a time: switching a protocol on for one certificate takes it away from the certificate that had it. Every protocol always keeps a certificate — a protocol that is switched off or whose certificate is deleted falls back to the self-signed default. The servers pick up a change at once, without a restart. The Dienste column, the expanded row and the edit dialog show the state per protocol; the Let's Encrypt, upload and self-signed dialogs offer the same four switches (all four preselected for Let's Encrypt; Let's Encrypt staging only HTTPS).
@@ -46,7 +50,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
-- **Externe Clients (webmail settings) and the Apple profile**: the IMAP and SMTP server shown is `imap.<domain>` / `smtp.<domain>` of the mailbox's domain when that name exists, instead of the configured server name (for example `mail.<domain>`). A name is used only when it has an A record that points to the same server as the configured name (one shared IPv4; not checked when the configured name has no A record) and the certificate the protocol serves (IMAP / SMTP) covers it, so clients get no certificate error. Each protocol is decided on its own; otherwise the configured name stays. DNS is asked through public resolvers first and the result is kept for 5 minutes, so the page follows DNS and certificate changes by itself (`lib/client-mail-hosts.ts`). Autodiscover / Autoconfig are unchanged.
+- **Externe Clients (webmail settings) and the Apple profile**: the IMAP and SMTP server shown is `imap.<domain>` / `smtp.<domain>` of the mailbox's domain when that name exists, instead of the configured server name (for example `mail.<domain>`). A name is used only when it has an A record that points to the same server as the configured name (one shared IPv4; when the configured name has no A record the configured name stays) and the certificate the protocol serves (IMAP / SMTP) covers it, so clients get no certificate error. Each protocol is decided on its own; otherwise the configured name stays. DNS is asked through the server's own resolver and the result is kept for 5 minutes, so the page follows DNS and certificate changes by itself (`lib/client-mail-hosts.ts`). Autodiscover / Autoconfig are unchanged.
 - **Helm chart 3.8.2**: default image 10.8.3.
 
 ---

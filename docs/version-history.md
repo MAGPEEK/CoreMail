@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.9.0** — One certificate per protocol (SMTP, IMAP, POP3, HTTPS) with green/grey switch badges, detection of reverse proxies in front of CoreMail with concrete hints, TLS passthrough with PROXY protocol, Helm `ingress.mode` ([release notes](releases/v10.9.0.md)).
 - **v10.8.3** — External clients show `imap.<domain>` / `smtp.<domain>` of the mailbox's domain when those names point to the server and the certificate covers them ([release notes](releases/v10.8.3.md)).
 - **v10.8.2** — Fixes: two-factor setup behind a shared client address, HTTPS serves the certificate switched on for it, no second Let's Encrypt order, HTTPS warning checks the public endpoint ([release notes](releases/v10.8.2.md)).
 - **v10.8.0** — Wait time after failed web logins: from the third failed attempt the login page waits 5, 10 … 30 seconds, counted per account and client address ([release notes](releases/v10.8.0.md)).

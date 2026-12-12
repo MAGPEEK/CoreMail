@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.9.0** — Ein Zertifikat pro Protokoll (SMTP, IMAP, POP3, HTTPS) mit grün/grauen Schalter-Badges, Erkennung von Reverse-Proxys vor CoreMail mit konkreten Hinweisen, TLS-Passthrough mit PROXY-Protokoll, Helm `ingress.mode` ([Release-Notes](releases/v10.9.0.md)).
 - **v10.8.3** — Externe Clients zeigen `imap.<domain>` / `smtp.<domain>` der Postfach-Domain, wenn diese Namen auf den Server zeigen und das Zertifikat sie abdeckt ([Release-Notes](releases/v10.8.3.md)).
 - **v10.8.2** — Korrekturen: Zwei-Faktor-Einrichtung hinter gemeinsamer Client-Adresse, HTTPS liefert das dafür eingeschaltete Zertifikat, keine zweite Let's-Encrypt-Bestellung, HTTPS-Warnung prüft den öffentlichen Endpunkt ([Release-Notes](releases/v10.8.2.md)).
 - **v10.8.0** — Wartezeit nach falschen Web-Anmeldungen: ab dem dritten Fehlversuch wartet die Anmeldeseite 5, 10 … 30 Sekunden, gezählt pro Konto und Client-Adresse ([Release-Notes](releases/v10.8.0.md)).
