@@ -100,7 +100,28 @@ export function isAttendeeAuthenticated(attendeeEmail: string, auth: SenderAuth 
   return isAlignedWithAny(domain, auth.verifiedDomains ?? []);
 }
 
-const VCAL_RE = /BEGIN:VCALENDAR[\s\S]*?END:VCALENDAR/i;
+/**
+ * Audit F2: calendar parts above this size (decoded characters) are ignored. Real
+ * invitations are a few KB, even with hundreds of attendees and several VTIMEZONEs.
+ */
+export const MAX_CALENDAR_PART_CHARS = 512 * 1024;
+
+const VCAL_BEGIN = /BEGIN:VCALENDAR/i;
+const VCAL_END = /END:VCALENDAR/gi;
+
+/**
+ * Pure: the first "BEGIN:VCALENDAR … END:VCALENDAR" span of `text`, or null. Two
+ * linear scans (audit F2: a lazy `[\s\S]*?` regex retried from every BEGIN was
+ * quadratic on a body of BEGIN lines without END). Retrying from a later BEGIN can
+ * never succeed where the first failed: any END after it is also after the first.
+ */
+export function findVCalendar(text: string): string | null {
+  const begin = VCAL_BEGIN.exec(text);
+  if (!begin) return null;
+  VCAL_END.lastIndex = begin.index + begin[0].length;
+  const end = VCAL_END.exec(text);
+  return end ? text.slice(begin.index, end.index + end[0].length) : null;
+}
 
 function splitHeadBody(part: string): { head: string; body: string } {
   const m = /\r?\n\r?\n/.exec(part);
@@ -124,8 +145,12 @@ function decodeBody(body: string, cte: string): string {
   return body;
 }
 
-/** Pure: all text/calendar (and application/ics) parts of a raw message, decoded. */
+/** Pure: all text/calendar (and application/ics) parts of a raw message, decoded; none above MAX_CALENDAR_PART_CHARS. */
 export function extractCalendarParts(raw: string, depth = 0): string[] {
+  return calendarParts(raw, depth).filter((p) => p.length <= MAX_CALENDAR_PART_CHARS);
+}
+
+function calendarParts(raw: string, depth: number): string[] {
   if (depth > 8) return [];
   const { head, body } = splitHeadBody(raw);
   const ctype = headerValue(head, 'content-type');
@@ -134,13 +159,13 @@ export function extractCalendarParts(raw: string, depth = 0): string[] {
     const b = /boundary="?([^";]+)"?/i.exec(ctype)?.[1];
     if (!b) return [];
     const parts = body.split(new RegExp(`\\r?\\n?--${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:--)?[ \\t]*\\r?\\n?`));
-    return parts.slice(1).flatMap((p) => extractCalendarParts(p, depth + 1));
+    return parts.slice(1).flatMap((p) => calendarParts(p, depth + 1));
   }
   if (lower.startsWith('text/calendar') || lower.startsWith('application/ics')) {
     return [decodeBody(body, headerValue(head, 'content-transfer-encoding'))];
   }
   // single-part message without Content-Type but with an inline VCALENDAR (legacy)
-  if (depth === 0 && !ctype && VCAL_RE.test(body)) return [body];
+  if (depth === 0 && !ctype && findVCalendar(body) !== null) return [body];
   return [];
 }
 
@@ -150,7 +175,7 @@ function mailto(v: string): string {
 
 /** Pure: parse a REPLY from VCALENDAR text. Null when not a usable REPLY. */
 export function parseITipReply(vcalText: string): ParsedReply | null {
-  const vcal = VCAL_RE.exec(vcalText)?.[0];
+  const vcal = findVCalendar(vcalText);
   if (!vcal) return null;
   const root = parseIcal(vcal);
   if (!root || root.name !== 'VCALENDAR') return null;

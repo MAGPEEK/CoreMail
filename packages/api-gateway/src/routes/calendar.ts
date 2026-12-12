@@ -27,7 +27,7 @@ import {
   type AlarmSpec, type ShowAs, type VEventFields,
 } from '@coremail/core/calendar';
 import { excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
-import { expandStoredEvent } from '../lib/recurrence.js';
+import { expandStoredEvent, recurrenceRuleProblem } from '../lib/recurrence.js';
 import { busyForUser, freeBusyDirectory } from '../lib/calendar-busy.js';
 import { isOrganizerCopy } from '../lib/organizer-copy.js';
 import { calendarSchedulingRouter } from './calendar-scheduling.js';
@@ -62,6 +62,17 @@ function resolveEventRange(
   } catch {
     return null;
   }
+}
+
+/**
+ * Audit F1: a rule every expansion would spend seconds of CPU on (FREQ=SECONDLY,
+ * MINUTELY, too many repetitions since DTSTART, never matching) is answered with 400.
+ * True when the rule (or none) may be stored.
+ */
+function recurrenceAllowed(res: Response, rrule: string | null, start: Date): boolean {
+  const problem = rrule ? recurrenceRuleProblem(rrule, start) : null;
+  if (problem) res.status(400).json({ error: `Invalid RRULE: ${problem}` });
+  return problem === null;
 }
 
 /** 9.4: reminder of the stored master VEVENT (owner views only — alarms are private). */
@@ -1016,6 +1027,7 @@ calendarRouter.post('/events', async (req: Request, res: Response) => {
   const range = resolveEventRange(dtStart, dtEnd, allDay);
   if (!range) { res.status(400).json({ error: 'Invalid date range' }); return; }
   const rruleValue = rrule ? rrule.replace(/^RRULE:/i, '').toUpperCase() : null;
+  if (!recurrenceAllowed(res, rruleValue, range.start)) return;
 
   // v3.18.25: UID with hostname suffix for global uniqueness (RFC 5545 §3.8.4.7)
   const settings = await prisma.serverSettings.findUnique({
@@ -1137,6 +1149,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
   const effectiveRrule = rrule === undefined
     ? event.rrule
     : (rrule ? rrule.replace(/^RRULE:/i, '').toUpperCase() : null);
+  if ((rrule !== undefined || datesTouched) && !recurrenceAllowed(res, effectiveRrule, range.start)) return;
 
   const storedAttendees = attendeeEntries(event.attendees);
   const newAttendees: Array<Record<string, unknown>> = attendees

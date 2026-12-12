@@ -14,7 +14,7 @@ import {
   type EventView,
   type IcalComponent,
 } from '@coremail/core/calendar';
-import { eventOverlapsRange, expandCalendarData, limitRecurrenceSet } from '@coremail/core/recurrence';
+import { eventOverlapsRange, expandCalendarData, limitRecurrenceSet, recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { create } from 'xmlbuilder2';
 import {
   DAV_ALLOW,
@@ -656,6 +656,9 @@ export function validateCalendarObject(text: string): Validation {
   }
   const parsed = parseCalendarObject(text);
   if (!parsed) return { ok: false, status: 400, element: 'c:valid-calendar-data', message: 'no valid VEVENT with DTSTART' };
+  // Audit F1: a rule every expansion would spend seconds of CPU on is not stored
+  const ruleProblem = parsed.main.rrule ? recurrenceRuleProblem(parsed.main.rrule, parsed.main.start) : null;
+  if (ruleProblem) return { ok: false, status: 403, element: 'c:valid-calendar-object-resource', message: ruleProblem };
   return { ok: true, uid: parsed.main.uid, parsed };
 }
 

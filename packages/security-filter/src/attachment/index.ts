@@ -1,6 +1,6 @@
 import { createLogger } from '@coremail/core';
 import type { ParsedAttachment } from '@coremail/storage';
-import { normalizeExtension, fileExtension } from '@coremail/storage/file-types';
+import { normalizeExtension, fileExtension, significantFilename } from '@coremail/storage/file-types';
 
 const log = createLogger('security-filter:attachment');
 
@@ -60,7 +60,7 @@ export function checkAttachments(
       return { blocked: true, reason: `Attachment type not allowed: ${att.mimeType}`, filename };
     }
 
-    if (DANGEROUS_DOUBLE_EXT_RE.test(filename.replace(/[\s.]+$/, ''))) {
+    if (DANGEROUS_DOUBLE_EXT_RE.test(significantFilename(filename))) {
       log.warn({ filename }, 'Attachment: dangerous double extension');
       return { blocked: true, reason: `Dangerous file extension: ${filename}`, filename };
     }

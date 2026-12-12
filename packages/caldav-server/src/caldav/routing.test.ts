@@ -407,6 +407,16 @@ test('PUT preconditions: METHOD, several UIDs, VTODO, UID change on update', asy
   assert.match(todo.text, /supported-calendar-component/);
   assert.equal(validateCalendarObject(ICS_TZ).ok, true);
 
+  // Audit F1: SECONDLY from 1900 (and any rule too expensive to expand) is refused
+  const secondly = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:uid-dos', 'DTSTAMP:20260101T000000Z',
+    'DTSTART:19000101T000000Z', 'DTEND:19000101T000001Z', 'RRULE:FREQ=SECONDLY', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  const refused = await dav('PUT', `${CAL}/dos.ics`, { body: secondly, type: 'text/calendar' });
+  assert.equal(refused.status, 403);
+  assert.match(refused.text, /valid-calendar-object-resource/);
+  assert.equal(db.calendarEvent.rows.some((r) => r['id'] === 'dos'), false);
+  const never = validateCalendarObject(secondly.replace('FREQ=SECONDLY', 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'));
+  assert.equal(never.ok, false);
+
   // UID change on update: to a UID used by another resource → 409, to a free one → stored
   const a = await dav('PUT', `${CAL}/u1.ics`, { body: ICS_TZ.replace('uid-tz', 'uid-u1'), type: 'text/calendar' });
   assert.equal(a.status, 201);
