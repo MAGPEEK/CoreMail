@@ -27,7 +27,8 @@ test('an OR of more than MAX_FILTER_CONDITIONS conditions is refused with unsupp
 });
 
 test('the condition budget counts nested operators too', () => {
-  const half = Array.from({ length: 30 }, () => ({ subject: 'a' }));
+  // two OR operators of half the budget each + the AND: over the limit only when operators count
+  const half = Array.from({ length: MAX_FILTER_CONDITIONS / 2 }, () => ({ subject: 'a' }));
   assert.throws(() => filterToWhere({ operator: 'AND', conditions: [
     { operator: 'OR', conditions: half }, { operator: 'OR', conditions: half },
   ] }), isUnsupportedFilter);

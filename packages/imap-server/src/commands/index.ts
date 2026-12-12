@@ -27,7 +27,7 @@ import { registerLiveSession, imapLiveSessions, IMAP_DISABLED } from '../session
 import { maxConnsPerUser, maxSortMessages } from '../server/limits.js';
 import { queueIdleSync } from '../server/idle-push.js';
 import {
-  parseSearch, needsRawHeaders, searchColumns, hasModseq, evaluateSearch, formatEsearch, toSequenceSet,
+  parseSearch, needsBody, needsRawHeaders, searchColumns, hasModseq, evaluateSearch, formatEsearch, toSequenceSet,
   type SearchProgram, type SearchableMessage, type ReturnOption, type SearchKey, type SearchColumn,
 } from './search-parser.js';
 import {
@@ -697,7 +697,9 @@ export async function handleMove(
 // memory against the messages of the session's view (sequence numbers come
 // from the view, never from the database order). Bodies are loaded only for
 // BODY/TEXT, raw headers only for HEADER fields without their own column; rows
-// are read in batches. Like SORT, views above IMAP_SORT_MAX_MESSAGES get NO [LIMIT].
+// are read in batches. Searches that read bodies or raw headers get NO [LIMIT] on views
+// above IMAP_SORT_MAX_MESSAGES (like SORT); flag/date/address searches are bounded by
+// the batching alone, so clients can still sync large archive folders.
 export async function handleSearch(
   session: ImapSession,
   tag: string,
@@ -724,7 +726,8 @@ export async function handleSearch(
     sendNo(session, tag, '[BADCHARSET (UTF-8 US-ASCII)] Unsupported charset');
     return;
   }
-  if (refuseOverLimit(session, tag, view, byUid ? 'UID SEARCH' : 'SEARCH')) {
+  const readsContent = needsBody(program.key) || needsRawHeaders(program.key);
+  if (readsContent && refuseOverLimit(session, tag, view, byUid ? 'UID SEARCH' : 'SEARCH')) {
     if (saving) view.searchRes = [];
     return;
   }

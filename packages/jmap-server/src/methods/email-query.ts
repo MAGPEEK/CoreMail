@@ -49,8 +49,8 @@ function hasKeywordWhere(v: unknown): Where {
   return variants.length === 1 ? { flags: { has: variants[0] } } : { flags: { hasSome: variants } };
 }
 
-/** Most FilterOperator + FilterCondition nodes in one Email/query filter. */
-export const MAX_FILTER_CONDITIONS = 50;
+/** Most FilterOperator + FilterCondition nodes in one Email/query filter (a 10-word search as OR over from/to/subject/body needs ~51). */
+export const MAX_FILTER_CONDITIONS = 200;
 /** Deepest nesting of filter nodes (the top-level filter is depth 1). */
 export const MAX_FILTER_DEPTH = 10;
 

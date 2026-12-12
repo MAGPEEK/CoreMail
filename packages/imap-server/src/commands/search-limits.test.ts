@@ -52,12 +52,24 @@ async function search(program: string): Promise<{ out: string; searchCalls: type
   return { out, searchCalls: calls.filter((c) => c.take !== undefined) };
 }
 
-test('SEARCH above IMAP_SORT_MAX_MESSAGES is refused with NO [LIMIT] without reading messages', async (t: TestContext) => {
+test('content SEARCH (BODY/TEXT/HEADER) above IMAP_SORT_MAX_MESSAGES is refused with NO [LIMIT] without reading messages', async (t: TestContext) => {
   setMaxSortMessages(COUNT - 1);
   t.after(() => setMaxSortMessages(100_000));
-  const { out, searchCalls } = await search('ALL');
-  assert.match(out, /^A1 NO \[LIMIT\] UID SEARCH is limited/m);
-  assert.equal(searchCalls.length, 0);
+  for (const program of ['TEXT needle', 'BODY needle', 'HEADER X-Spam yes']) {
+    const { out, searchCalls } = await search(program);
+    assert.match(out, /^A1 NO \[LIMIT\] UID SEARCH is limited/m, program);
+    assert.equal(searchCalls.length, 0, program);
+  }
+});
+
+test('flag/date/address SEARCH on a large view is not refused (client sync of archive folders)', async (t: TestContext) => {
+  setMaxSortMessages(COUNT - 1);
+  t.after(() => setMaxSortMessages(100_000));
+  for (const program of ['ALL', '1:* NOT DELETED', 'UNSEEN', 'SUBJECT odd']) {
+    const { out } = await search(program);
+    assert.doesNotMatch(out, /NO \[LIMIT\]/, program);
+    assert.match(out, /^A1 OK/m, program);
+  }
 });
 
 test('BODY search reads bodies in batches of at most 500 rows', async () => {
