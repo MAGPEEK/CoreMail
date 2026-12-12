@@ -289,3 +289,16 @@ test('a mail without a REQUEST → Status 2', async () => {
   assert.equal(kid(kid(decodeWbxml(buf), 'Result'), 'Status')?.text, '2');
   assert.equal(queued.length, 0);
 });
+
+test('audit F1: accepting an invite with FREQ=SECONDLY from 1900 → Status 2, no event, no REPLY, request stays', async () => {
+  reset(); queued.length = 0;
+  const dos = ICS.replace('DTSTART:20261120T100000Z', 'DTSTART:19000101T000000Z')
+    .replace('DTEND:20261120T110000Z', 'DTEND:19000101T000001Z')
+    .replace('RRULE:FREQ=WEEKLY;COUNT=3', 'RRULE:FREQ=SECONDLY');
+  const raw = Buffer.from(RAW.toString('utf8').replace(Buffer.from(ICS).toString('base64'), Buffer.from(dos).toString('base64')));
+  const buf = await handleMeetingResponse(decodeWbxml(clientWbxml(request('1'))), 'u1', { ...deps, loadRaw: async () => raw }, '16.0');
+  assert.equal(kid(kid(decodeWbxml(buf), 'Result'), 'Status')?.text, '2');
+  assert.equal(db.tables['calendarEvent']!.length, 0);
+  assert.equal(queued.length, 0);
+  assert.equal(db.tables['message']!.find((m) => m['id'] === 'req1')!['folderId'], 'inbox');
+});

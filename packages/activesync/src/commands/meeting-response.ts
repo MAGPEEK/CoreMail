@@ -20,6 +20,7 @@ import {
   consumeSendRate, type ITipPartstat, type RawSourceMessage, type SendRateDecision,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
+import { recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { encodeWbxml, el, getChild, getText, type WbxmlElement } from '../wbxml.js';
 import { enqueueRawOutbound, type RawOutboundJob } from '../outbound.js';
 
@@ -116,6 +117,12 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
       announceCalendarChange([existing.calendarId], { action: 'delete', ids: [existing.id] });
     }
   } else {
+    // Audit F1: an invite whose rule every expansion would spend seconds of CPU on is not stored
+    const ruleProblem = ev.rrule ? recurrenceRuleProblem(ev.rrule, ev.start) : null;
+    if (ruleProblem) {
+      log.warn({ userId, requestId, uid: ev.uid, ruleProblem }, 'meeting request with an unsafe recurrence rule — refused');
+      return result(MEETING_STATUS.INVALID_REQUEST);
+    }
     const calendar = existing
       ? { id: existing.calendarId }
       : await prisma.calendar.findFirst({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }], select: { id: true } });

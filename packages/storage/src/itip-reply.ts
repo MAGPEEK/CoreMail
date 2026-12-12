@@ -11,7 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { buildVCalendar, parseCalendarObject, patchVEvent, type ParsedVEvent } from '@coremail/core/calendar';
-import { extractCalendarParts } from './itip-inbound.js';
+import { extractCalendarParts, findVCalendar } from './itip-inbound.js';
 
 export type ITipPartstat = 'ACCEPTED' | 'TENTATIVE' | 'DECLINED';
 
@@ -31,7 +31,7 @@ export function findITipRequest(raw: Buffer | string): ITipRequest | null {
     const unfolded = part.replace(/\r?\n[ \t]/g, '');
     const method = /^METHOD:(\S+)/im.exec(unfolded)?.[1]?.toUpperCase();
     if (method !== 'REQUEST') continue;
-    const vcal = /BEGIN:VCALENDAR[\s\S]*?END:VCALENDAR/i.exec(part)?.[0];
+    const vcal = findVCalendar(part);
     if (!vcal) continue;
     const parsed = parseCalendarObject(vcal);
     // RFC 5546 §3.2.2: a REQUEST names its ORGANIZER — the REPLY is addressed to it

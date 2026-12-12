@@ -300,3 +300,72 @@ describe('THREAD=REFERENCES with stored References (RFC 5256 §3, v9.1)', () => 
     assert.deepEqual(msgIds('garbage here'), []);
   });
 });
+
+describe('audit F4: base subject in linear time', () => {
+  /** The pre-F4 regex implementation: the reference the linear one must agree with. */
+  function referenceBaseSubject(subject: string): { base: string; isReplyOrForward: boolean } {
+    const BLOB = String.raw`\[[^\[\]]*\][ \t]*`;
+    const LEADER_REFWD = new RegExp(String.raw`^(?:${BLOB})*(?:re|fwd?)[ \t]*(?:${BLOB})?:`, 'i');
+    const LEADING_BLOB = new RegExp(`^${BLOB}`);
+    const TRAILER = /(?:\(fwd\)|[ \t])$/i;
+    let s = subject.replace(/\r?\n[ \t]*/g, ' ').replace(/[\t ]+/g, ' ');
+    let replyFwd = false;
+    for (;;) {
+      for (let m = TRAILER.exec(s); m; m = TRAILER.exec(s)) {
+        if (m[0] !== ' ' && m[0] !== '\t') replyFwd = true;
+        s = s.slice(0, -m[0].length);
+      }
+      for (let changed = true; changed;) {
+        changed = false;
+        for (;;) {
+          const refwd = LEADER_REFWD.exec(s);
+          if (refwd) { s = s.slice(refwd[0].length); replyFwd = true; changed = true; continue; }
+          if (s.startsWith(' ') || s.startsWith('\t')) { s = s.slice(1); changed = true; continue; }
+          break;
+        }
+        const blob = LEADING_BLOB.exec(s);
+        if (blob && /[^ \t]/.test(s.slice(blob[0].length))) { s = s.slice(blob[0].length); changed = true; }
+      }
+      if (/^\[fwd:/i.test(s) && s.endsWith(']')) { s = s.slice(5, -1); replyFwd = true; continue; }
+      return { base: s, isReplyOrForward: replyFwd };
+    }
+  }
+
+  test('agrees with the regex reference on 20 000 random subjects built from leader fragments', () => {
+    const parts = ['Re', 're', 'RE', 'Fw', 'fwd', 'FWD', ':', ' ', '\t', '\r\n ', '[', ']', '[a]', '[list] ', '[fwd:', '(fwd)',
+      '(FWD)', 'x', 'Hello', 'd', '[2]', ' :', 'é', '🙂'];
+    let seed = 42;
+    const rand = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % n; };
+    for (let i = 0; i < 20_000; i++) {
+      let subject = '';
+      for (let k = rand(12); k >= 0; k--) subject += parts[rand(parts.length)];
+      assert.deepEqual(baseSubject(subject), referenceBaseSubject(subject), JSON.stringify(subject));
+    }
+  });
+
+  test('5 MB adversarial subjects take < 50 ms each; long subjects are cut to MAX_SUBJECT_CHARS', async () => {
+    const { MAX_SUBJECT_CHARS } = await import('./sort-thread.js');
+    const FIVE_MB = 5 * 1024 * 1024;
+    for (const subject of ['[a]'.repeat(FIVE_MB / 3), `${'[a]'.repeat(FIVE_MB / 3)}x`, `${'[a] '.repeat(FIVE_MB / 4)}Re: x`,
+      `x${' (fwd)'.repeat(FIVE_MB / 6)}`, '[fwd:'.repeat(FIVE_MB / 5), `${'[fwd: '.repeat(FIVE_MB / 12)}x${']'.repeat(FIVE_MB / 12)}`]) {
+      const started = performance.now();
+      const { base } = baseSubject(subject);
+      const ms = performance.now() - started;
+      assert.ok(ms < 50, `${subject.slice(0, 12)}…: ${ms} ms`);
+      assert.ok(base.length <= MAX_SUBJECT_CHARS);
+    }
+    assert.deepEqual(baseSubject(`Re: ${'x'.repeat(5000)}`), { base: 'x'.repeat(MAX_SUBJECT_CHARS - 4), isReplyOrForward: true });
+    // a surrogate pair at the cut is not split
+    assert.equal(baseSubject(`${'x'.repeat(MAX_SUBJECT_CHARS - 1)}🙂`).base, 'x'.repeat(MAX_SUBJECT_CHARS - 1));
+  });
+
+  test('THREAD=ORDEREDSUBJECT over 1 000 messages with 150 KB "[a]…" subjects stays fast', () => {
+    const subject = '[a]'.repeat(50_000);
+    const messages = Array.from({ length: 1000 }, (_, i) => msg({ uid: i + 1, subject: i % 2 ? subject : `${subject} (fwd)`, date: day(1 + (i % 28)) }));
+    const started = performance.now();
+    const threads = threadOrderedSubject(messages, (m) => (m as SortMessage & { uid: number }).uid);
+    const ms = performance.now() - started;
+    assert.ok(ms < 500, `${ms} ms`);
+    assert.equal(threads.length, 1);
+  });
+});
