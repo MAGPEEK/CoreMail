@@ -87,3 +87,45 @@ test('instance REQUEST → REPLY carries RECURRENCE-ID; a REQUEST without ORGANI
   assert.equal(parseITipReply(ics)?.recurrenceId?.date.toISOString(), '2026-11-27T09:00:00.000Z');
   assert.equal(findITipRequest(RAW.replace('ORGANIZER;CN=Olga:mailto:olga@ext.test\r\n', '')), null);
 });
+
+// ─── Audit F2: calendar boundaries in linear time, part size capped ─────────
+
+const elapsed = (fn: () => unknown): number => {
+  const started = performance.now();
+  fn();
+  return performance.now() - started;
+};
+const FIVE_MB = 5 * 1024 * 1024;
+
+test('F2: 5 MB of BEGIN:VCALENDAR without END is handled in < 50 ms on every entry point', async () => {
+  const { findVCalendar } = await import('./itip-inbound.js');
+  const flood = 'BEGIN:VCALENDAR\r\n'.repeat(Math.ceil(FIVE_MB / 17));
+  const legacy = `From: x@ext.test\r\n\r\n${flood}`;
+  const typed = `From: x@ext.test\r\nContent-Type: text/calendar; method=REPLY\r\n\r\n${flood}`;
+  for (const [name, fn] of [
+    ['findVCalendar', () => findVCalendar(flood)],
+    ['parseITipReply', () => parseITipReply(flood)],
+    ['extractCalendarParts (legacy inline)', () => extractCalendarParts(legacy)],
+    ['findITipRequest', () => findITipRequest(typed)],
+  ] as const) {
+    let result: unknown;
+    const ms = elapsed(() => { result = fn(); });
+    assert.ok(ms < 50, `${name}: ${ms} ms`);
+    assert.ok(result === null || (Array.isArray(result) && result.length === 0), name);
+  }
+});
+
+test('F2: findVCalendar returns the first complete span (case-insensitive); oversized calendar parts are ignored', async () => {
+  const { findVCalendar, MAX_CALENDAR_PART_CHARS } = await import('./itip-inbound.js');
+  assert.equal(findVCalendar('x begin:vcalendar\r\nA\r\nend:vcalendar y END:VCALENDAR'), 'begin:vcalendar\r\nA\r\nend:vcalendar');
+  assert.equal(findVCalendar('BEGIN:VCALENDAR\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR'), 'BEGIN:VCALENDAR\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR');
+  assert.equal(findVCalendar('END:VCALENDAR BEGIN:VCALENDAR'), null);
+  assert.equal(findVCalendar('no calendar'), null);
+  // called twice: the shared /g regex must not keep state between calls
+  assert.equal(findVCalendar(ICS), findVCalendar(ICS));
+
+  assert.equal(extractCalendarParts(RAW).length, 1);
+  const padded = ICS.replace('SUMMARY:', `X-PAD:${'a'.repeat(MAX_CALENDAR_PART_CHARS)}\r\nSUMMARY:`);
+  assert.deepEqual(extractCalendarParts(`From: olga@ext.test\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n${padded}`), []);
+  assert.deepEqual(extractCalendarParts(`From: olga@ext.test\r\n\r\n${padded}`), []);
+});

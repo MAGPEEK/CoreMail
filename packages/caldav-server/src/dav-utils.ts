@@ -249,6 +249,20 @@ export function sendDavError(res: Response, status: number, element: string, fil
   res.status(status).set('Content-Type', 'application/xml; charset=utf-8').send(xmlResponse(el.up()));
 }
 
+/** Most DAV:href elements one calendar-/addressbook-multiget REPORT may name. */
+export const MAX_MULTIGET_HREFS = 1000;
+
+/**
+ * Refuses a multiget naming more than MAX_MULTIGET_HREFS resources with 403 and
+ * the DAV:number-of-matches-within-limits condition (RFC 5323 §5.17 / RFC 6578);
+ * the client splits the request. True when the response was sent.
+ */
+export function refuseOversizedMultiget(res: Response, report: ReportRequest): boolean {
+  if (report.hrefs.length <= MAX_MULTIGET_HREFS) return false;
+  sendDavError(res, 403, 'd:number-of-matches-within-limits');
+  return true;
+}
+
 export function principalHref(userId: string): string {
   return `/dav/principals/${encodeURIComponent(userId)}/`;
 }

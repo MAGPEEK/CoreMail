@@ -30,6 +30,29 @@ export function normalizeExtensionList(list: readonly string[]): string[] {
   return [...out];
 }
 
+/** Audit F3: characters of a file name that are examined (the usual file-system limit for one name). */
+export const MAX_FILENAME_CHARS = 255;
+
+const NON_ASCII_SPACE = /\s/;
+
+/** Is the UTF-16 unit a dot or `\s` whitespace? ASCII answered without a regex (hot loop). */
+function isDotOrSpace(code: number): boolean {
+  if (code === 0x2e || code === 0x20 || (code >= 0x09 && code <= 0x0d)) return true;
+  return code >= 0x80 && NON_ASCII_SPACE.test(String.fromCharCode(code));
+}
+
+/**
+ * Pure, linear: `filename` without trailing whitespace and dots (Windows ignores them),
+ * cut to its last MAX_FILENAME_CHARS characters — the end carries the extension.
+ * Audit F3: replaces `/[\s.]+$/`, which is quadratic on "a....…x". Trimmed before the
+ * cut, so padding "a.exe" with dots cannot push the extension out of the examined part.
+ */
+export function significantFilename(filename: string): string {
+  let end = filename.length;
+  while (end > 0 && isDotOrSpace(filename.charCodeAt(end - 1))) end--;
+  return filename.slice(Math.max(0, end - MAX_FILENAME_CHARS), end);
+}
+
 /**
  * Extension of a filename after stripping trailing dots/spaces (Windows ignores them: "a.exe. " runs as .exe).
  * Compatibility forms are folded (NFKC: full-width "ｅｘｅ" → "exe") and invisible format / control characters
@@ -37,7 +60,7 @@ export function normalizeExtensionList(list: readonly string[]): string[] {
  * extension that a client or a save dialog may restore.
  */
 export function fileExtension(filename: string): string {
-  const name = filename.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, '').replace(/[\s.]+$/, '');
+  const name = significantFilename(filename.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, ''));
   const dot = name.lastIndexOf('.');
   return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
 }

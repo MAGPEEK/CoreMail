@@ -3,10 +3,11 @@ import express from 'express';
 import { z } from 'zod';
 import { connectDatabase } from '@coremail/storage';
 import {
-  getRedisClient, createLogger, verifyAccessToken,
+  getRedisClient, createLogger,
   installProcessGuards, installAsyncErrorHandling, errorMiddleware, requireInternal, resolveBindHost,
 } from '@coremail/core';
-import { parseLimit, isBackupAdmin, isSafeArchiveKey, canDownloadBackup } from './http-utils.js';
+import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js';
+import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runUserBackup, runFullBackup, runSingleMailboxBackup, startBackupScheduler, runRetentionLocked,
   startScheduleBackup, finishScheduleRun, jobObjectKeys,
@@ -58,29 +59,35 @@ const _origJson = express.response.json;
 
 app.use(express.json());
 
-// Auth middleware
-function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction): void {
-  const header = req.get('Authorization') ?? '';
-  if (!header.startsWith('Bearer ')) { res.status(401).json({ error: 'Authorization required' }); return; }
-  const payload = verifyAccessToken(header.slice(7));
-  if (!payload) { res.status(401).json({ error: 'Invalid token' }); return; }
-  (req as express.Request & { userId: string; role: string }).userId = payload.sub;
-  (req as express.Request & { userId: string; role: string }).role = payload.role;
+// Auth middleware (auth.ts): revoked sessions, deactivated accounts → 401; the
+// role and the admin scope come from the database, not from the token.
+async function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction): Promise<void> {
+  const outcome = await authenticateBackupRequest(req.get('Authorization') ?? '');
+  if (!outcome.ok) {
+    if (outcome.status === 503) res.set('Retry-After', '30');
+    res.status(outcome.status).json(outcome.body);
+    return;
+  }
+  const authed = req as AuthedRequest;
+  authed.userId = outcome.caller.userId;
+  authed.role = outcome.caller.role;
+  authed.scoped = outcome.caller.scoped;
   next();
 }
 
 // v6 RBAC: backups belong to the "servers" area of the api-gateway matrix
-// (ORGANIZATION_MANAGEMENT + SERVER_MANAGEMENT write, VIEW_ONLY_ORG read).
-function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction): void {
-  requireAuth(req, res, () => {
-    if (!isBackupAdmin((req as express.Request & { role: string }).role, req.method, req.path)) {
+// (ORGANIZATION_MANAGEMENT + SERVER_MANAGEMENT write, VIEW_ONLY_ORG read);
+// organisation-wide only — a domain-scoped admin is refused (docs/rbac.md).
+async function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction): Promise<void> {
+  await requireAuth(req, res, () => {
+    if (!mayUseBackupAdmin(req as AuthedRequest, req.method, req.path)) {
       res.status(403).json({ error: 'Admin role required' }); return;
     }
     next();
   });
 }
 
-type AuthedRequest = express.Request & { userId: string; role: string };
+type AuthedRequest = express.Request & { userId: string; role: string; scoped: boolean };
 
 // Health
 app.get('/healthz', (_req, res) => res.json({ ok: true, service: 'backup-service' }));

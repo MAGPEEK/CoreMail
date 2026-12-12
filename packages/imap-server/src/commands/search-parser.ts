@@ -280,15 +280,88 @@ export interface SearchContext {
   headers?: ReadonlyArray<{ name: string; value: string }>;
 }
 
-/** Membership test for a sequence set; "*" stands for `max`. */
-export function inSequenceSet(set: string, n: number, max: number): boolean {
-  for (const part of set.split(',')) {
+/** Inclusive number range of a sequence set. */
+export type SeqRange = readonly [number, number];
+
+/** Sorted, non-overlapping ranges of a sequence set; "*" stands for `max`. */
+export function sequenceRanges(set: string, max: number): SeqRange[] {
+  const ranges: Array<[number, number]> = set.split(',').map((part) => {
     const [a, b] = part.split(':') as [string, string | undefined];
     const start = a === '*' ? max : Number(a);
     const end = b === undefined ? start : b === '*' ? max : Number(b);
-    if (n >= Math.min(start, end) && n <= Math.max(start, end)) return true;
+    return [Math.min(start, end), Math.max(start, end)];
+  });
+  ranges.sort((x, y) => x[0] - y[0]);
+  const merged: Array<[number, number]> = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r[0] <= last[1] + 1) last[1] = Math.max(last[1], r[1]);
+    else merged.push(r);
+  }
+  return merged;
+}
+
+/** Binary search in sorted, non-overlapping ranges. */
+function inRanges(ranges: readonly SeqRange[], n: number): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [start, end] = ranges[mid]!;
+    if (n < start) hi = mid - 1;
+    else if (n > end) lo = mid + 1;
+    else return true;
   }
   return false;
+}
+
+/** Membership test for a sequence set; "*" stands for `max`. */
+export function inSequenceSet(set: string, n: number, max: number): boolean {
+  return inRanges(sequenceRanges(set, max), n);
+}
+
+/**
+ * Ranges of a uid/seq key, parsed once per search: a set of 50 000 parts is
+ * not split again for every message. Keyed by the AST node and the value of "*".
+ */
+const compiledSets = new WeakMap<SearchKey, { max: number; ranges: SeqRange[] }>();
+function keyInSet(key: SearchKey & { set: string }, n: number, max: number): boolean {
+  let compiled = compiledSets.get(key);
+  if (!compiled || compiled.max !== max) {
+    compiled = { max, ranges: sequenceRanges(key.set, max) };
+    compiledSets.set(key, compiled);
+  }
+  return inRanges(compiled.ranges, n);
+}
+
+/** Message columns (besides uid, modSeq, flags) needed to evaluate a key. */
+export type SearchColumn =
+  | 'subject' | 'fromAddr' | 'fromName' | 'toAddrs' | 'ccAddrs' | 'bccAddrs' | 'replyTo' | 'messageId'
+  | 'inReplyTo' | 'date' | 'createdAt' | 'rawSize' | 'bodyText' | 'bodyHtml';
+
+const TEXT_COLUMNS: Record<TextField, SearchColumn[]> = {
+  from: ['fromName', 'fromAddr'], to: ['toAddrs'], cc: ['ccAddrs'], bcc: ['bccAddrs'], subject: ['subject'],
+  body: ['bodyText', 'bodyHtml'],
+  text: ['subject', 'fromName', 'fromAddr', 'toAddrs', 'ccAddrs', 'bodyText', 'bodyHtml'],
+};
+const HEADER_COLUMNS: Record<string, SearchColumn[]> = {
+  subject: ['subject'], from: ['fromName', 'fromAddr'], to: ['toAddrs'], cc: ['ccAddrs'], bcc: ['bccAddrs'],
+  'reply-to': ['replyTo'], 'message-id': ['messageId'], 'in-reply-to': ['inReplyTo'], date: ['date'],
+};
+
+/** The columns evaluateSearch() reads for this key (uid, modSeq and flags are always loaded). */
+export function searchColumns(key: SearchKey, out = new Set<SearchColumn>()): Set<SearchColumn> {
+  switch (key.op) {
+    case 'and': for (const k of key.keys) searchColumns(k, out); break;
+    case 'or': searchColumns(key.left, out); searchColumns(key.right, out); break;
+    case 'not': searchColumns(key.key, out); break;
+    case 'text': for (const c of TEXT_COLUMNS[key.field]) out.add(c); break;
+    case 'header': for (const c of HEADER_COLUMNS[key.name] ?? []) out.add(c); break;
+    case 'date': out.add('date'); if (key.field === 'internal') out.add('createdAt'); break;
+    case 'size': out.add('rawSize'); break;
+    default: break;
+  }
+  return out;
 }
 
 const contains = (haystack: string, needle: string): boolean =>
@@ -360,8 +433,8 @@ export function evaluateSearch(key: SearchKey, msg: SearchableMessage, ctx: Sear
       return day >= key.day;
     }
     case 'size': return key.cmp === 'larger' ? msg.rawSize > key.octets : msg.rawSize < key.octets;
-    case 'uid': return inSequenceSet(key.set, msg.uid, ctx.maxUid);
-    case 'seq': return inSequenceSet(key.set, ctx.seq, ctx.maxSeq);
+    case 'uid': return keyInSet(key, msg.uid, ctx.maxUid);
+    case 'seq': return keyInSet(key, ctx.seq, ctx.maxSeq);
     case 'modseq': return msg.modSeq >= key.value;
     case 'saved': return ctx.saved?.has(msg.uid) ?? false;
   }

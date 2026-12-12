@@ -69,13 +69,11 @@ export function parseCharset(token: Token | undefined): string {
 
 // ─── Base subject (RFC 5256 §2.1) ────────────────────────────────────────────
 
-// subj-blob = "[" *BLOBCHAR "]" *WSP
-const BLOB = String.raw`\[[^\[\]]*\][ \t]*`;
-// subj-refwd = ("re" / ("fw" ["d"])) *WSP [subj-blob] ":"
-// subj-leader = (*subj-blob subj-refwd) / WSP
-const LEADER_REFWD = new RegExp(String.raw`^(?:${BLOB})*(?:re|fwd?)[ \t]*(?:${BLOB})?:`, 'i');
-const LEADING_BLOB = new RegExp(`^${BLOB}`);
-const TRAILER = /(?:\(fwd\)|[ \t])$/i;
+/**
+ * Audit F4: characters of a Subject that the base subject is taken from. Every
+ * leader ("Re:", "[list]", "Fwd:") is at the start; a longer Subject is cut.
+ */
+export const MAX_SUBJECT_CHARS = 1024;
 
 export interface BaseSubject {
   base: string;
@@ -83,36 +81,92 @@ export interface BaseSubject {
   isReplyOrForward: boolean;
 }
 
-/** Extracts the base subject (RFC 5256 §2.1); the input is already decoded (encoded words). */
+const isWsp = (s: string, i: number): boolean => s[i] === ' ' || s[i] === '\t';
+
+/** First MAX_SUBJECT_CHARS characters, without a dangling high surrogate. */
+function capSubject(subject: string): string {
+  if (subject.length <= MAX_SUBJECT_CHARS) return subject;
+  const last = subject.charCodeAt(MAX_SUBJECT_CHARS - 1);
+  return subject.slice(0, last >= 0xd800 && last <= 0xdbff ? MAX_SUBJECT_CHARS - 1 : MAX_SUBJECT_CHARS);
+}
+
+/** subj-blob = "[" *BLOBCHAR "]" *WSP at `i`: the index after it, or -1. */
+function blobAt(s: string, i: number, end: number): number {
+  if (s[i] !== '[') return -1;
+  let j = i + 1;
+  while (j < end && s[j] !== '[' && s[j] !== ']') j++;
+  if (j >= end || s[j] !== ']') return -1;
+  for (j++; j < end && isWsp(s, j);) j++;
+  return j;
+}
+
+/**
+ * subj-leader without WSP = *subj-blob subj-refwd, with
+ * subj-refwd = ("re" / ("fw" ["d"])) *WSP [subj-blob] ":" — at `i`, bounded by `end`.
+ * `after` is the index behind it, or -1; `refwdAt` is where subj-refwd was tried (behind
+ * the blobs). Deterministic: a blob starts with "[", subj-refwd with a letter, so no
+ * other split of the blobs can match.
+ */
+function leaderAt(s: string, i: number, end: number): { after: number; refwdAt: number } {
+  let j = i;
+  for (let b = blobAt(s, j, end); b >= 0; b = blobAt(s, j, end)) j = b;
+  const refwdAt = j;
+  const word = s.slice(j, Math.min(j + 3, end)).toLowerCase();
+  if (word.startsWith('re')) j += 2;
+  else if (word === 'fwd') j += 3;
+  else if (word.startsWith('fw')) j += 2;
+  else return { after: -1, refwdAt };
+  while (j < end && isWsp(s, j)) j++;
+  const b = blobAt(s, j, end);
+  if (b >= 0 && b < end && s[b] === ':') return { after: b + 1, refwdAt };
+  return { after: j < end && s[j] === ':' ? j + 1 : -1, refwdAt };
+}
+
+/**
+ * Extracts the base subject (RFC 5256 §2.1); the input is already decoded (encoded words).
+ * Audit F4: one pass over [start, end) indices — no regex retried on shrinking copies,
+ * which was quadratic on a Subject of "[a]" repeated.
+ */
 export function baseSubject(subject: string): BaseSubject {
   // (1) tabs and line continuations become spaces, runs of spaces collapse.
-  let s = subject.replace(/\r?\n[ \t]*/g, ' ').replace(/[\t ]+/g, ' ');
+  const s = capSubject(subject).replace(/\r?\n[ \t]*/g, ' ').replace(/[\t ]+/g, ' ');
+  let start = 0;
+  let end = s.length;
   let replyFwd = false;
   for (;;) {
     // (2) remove trailing "(fwd)" and whitespace.
-    for (let m = TRAILER.exec(s); m; m = TRAILER.exec(s)) {
-      if (m[0] !== ' ' && m[0] !== '\t') replyFwd = true;
-      s = s.slice(0, -m[0].length);
+    for (;;) {
+      if (end > start && isWsp(s, end - 1)) { end--; continue; }
+      if (end - start >= 5 && s.slice(end - 5, end).toLowerCase() === '(fwd)') { end -= 5; replyFwd = true; continue; }
+      break;
     }
-    // (3)–(5): remove subj-leader text, then one subj-blob if a base remains.
+    // (3)–(5): remove subj-leader text, then one subj-blob if a base remains. A failed
+    // leader search reached `noLeaderUntil` through blobs; removing those blobs one by
+    // one cannot make it succeed, so it is not repeated for them.
+    let noLeaderUntil = -1;
     for (let changed = true; changed;) {
       changed = false;
       for (;;) {
-        const refwd = LEADER_REFWD.exec(s);
-        if (refwd) { s = s.slice(refwd[0].length); replyFwd = true; changed = true; continue; }
-        if (s.startsWith(' ') || s.startsWith('\t')) { s = s.slice(1); changed = true; continue; }
+        if (start > noLeaderUntil) {
+          const leader = leaderAt(s, start, end);
+          if (leader.after >= 0) { start = leader.after; replyFwd = true; changed = true; continue; }
+          noLeaderUntil = leader.refwdAt;
+        }
+        if (start < end && isWsp(s, start)) { start++; changed = true; continue; }
         break;
       }
-      const blob = LEADING_BLOB.exec(s);
-      if (blob && /[^ \t]/.test(s.slice(blob[0].length))) { s = s.slice(blob[0].length); changed = true; }
+      // After (2) the last character is no WSP, so a non-WSP follows the blob iff it ends before `end`.
+      const blob = blobAt(s, start, end);
+      if (blob >= 0 && blob < end) { start = blob; changed = true; }
     }
     // (6) "[fwd: … ]" wrapper.
-    if (/^\[fwd:/i.test(s) && s.endsWith(']')) {
-      s = s.slice(5, -1);
+    if (end - start >= 6 && s.slice(start, start + 5).toLowerCase() === '[fwd:' && s[end - 1] === ']') {
+      start += 5;
+      end -= 1;
       replyFwd = true;
       continue;
     }
-    return { base: s, isReplyOrForward: replyFwd };
+    return { base: s.slice(start, end), isReplyOrForward: replyFwd };
   }
 }
 
@@ -208,9 +262,11 @@ const byDate = (a: SortMessage, b: SortMessage): number => sentTime(a) - sentTim
  */
 export function threadOrderedSubject(messages: SortMessage[], idOf: (m: SortMessage) => number): ThreadNode[] {
   const groups = new Map<string, SortMessage[]>();
-  const sorted = [...messages].sort((a, b) => Buffer.compare(casemapKey(baseSubject(a.subject).base), casemapKey(baseSubject(b.subject).base)) || byDate(a, b));
-  for (const m of sorted) {
-    const key = casemapKey(baseSubject(m.subject).base).toString('latin1');
+  // Audit F4: the base subject is computed once per message, not per comparison.
+  const keyed = messages.map((m) => ({ m, key: casemapKey(baseSubject(m.subject).base) }));
+  keyed.sort((a, b) => Buffer.compare(a.key, b.key) || byDate(a.m, b.m));
+  for (const { m, key: subjectKey } of keyed) {
+    const key = subjectKey.toString('latin1');
     const list = groups.get(key);
     if (list) list.push(m);
     else groups.set(key, [m]);

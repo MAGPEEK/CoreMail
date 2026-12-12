@@ -227,6 +227,15 @@ test('REPORT calendar-multiget returns found resources and 404 entries', async (
   assert.match(res.text, /missing\.ics<\/d:href><d:status>HTTP\/1.1 404 Not Found/);
 });
 
+test('REPORT calendar-multiget with more than 1000 hrefs: 403 DAV:number-of-matches-within-limits', async () => {
+  const hrefs = (n: number) => Array.from({ length: n }, (_, i) => `<d:href>${CAL}/e${i}.ics</d:href>`).join('');
+  const body = (n: number) => `<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop>${hrefs(n)}</c:calendar-multiget>`;
+  const over = await dav('REPORT', CAL, { body: body(1001) });
+  assert.equal(over.status, 403);
+  assert.match(over.text, /<d:error[^>]*><d:number-of-matches-within-limits\/><\/d:error>/);
+  assert.equal((await dav('REPORT', CAL, { body: body(1000) })).status, 207, 'exactly at the limit');
+});
+
 test('REPORT sync-collection: initial full sync, same token = no changes, stale token = 403 valid-sync-token', async () => {
   const body = (tok: string) => `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${tok}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`;
   const initial = await dav('REPORT', CAL, { body: body('') });
@@ -406,6 +415,16 @@ test('PUT preconditions: METHOD, several UIDs, VTODO, UID change on update', asy
   assert.equal(todo.status, 403);
   assert.match(todo.text, /supported-calendar-component/);
   assert.equal(validateCalendarObject(ICS_TZ).ok, true);
+
+  // Audit F1: SECONDLY from 1900 (and any rule too expensive to expand) is refused
+  const secondly = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:uid-dos', 'DTSTAMP:20260101T000000Z',
+    'DTSTART:19000101T000000Z', 'DTEND:19000101T000001Z', 'RRULE:FREQ=SECONDLY', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  const refused = await dav('PUT', `${CAL}/dos.ics`, { body: secondly, type: 'text/calendar' });
+  assert.equal(refused.status, 403);
+  assert.match(refused.text, /valid-calendar-object-resource/);
+  assert.equal(db.calendarEvent.rows.some((r) => r['id'] === 'dos'), false);
+  const never = validateCalendarObject(secondly.replace('FREQ=SECONDLY', 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'));
+  assert.equal(never.ok, false);
 
   // UID change on update: to a UID used by another resource → 409, to a free one → stored
   const a = await dav('PUT', `${CAL}/u1.ics`, { body: ICS_TZ.replace('uid-tz', 'uid-u1'), type: 'text/calendar' });

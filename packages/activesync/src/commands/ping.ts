@@ -17,12 +17,25 @@ export const PING_STATUS = {
   CHANGES: '2',
   MISSING_PARAMETERS: '3',
   BAD_HEARTBEAT: '5',
+  TOO_MANY_FOLDERS: '6',
   FOLDER_HIERARCHY_SYNC: '7',
   SERVER_ERROR: '8',
 } as const;
 
 export const MIN_HEARTBEAT = 60;    // seconds
 export const MAX_HEARTBEAT = 3540;  // 59 minutes
+/** Most folders one Ping may watch; more → Status 6 with MaxFolders ([MS-ASCMD] 2.2.3.97). */
+export const MAX_PING_FOLDERS = 300;
+
+/**
+ * One long poll per user and device: a new Ping ends the one still waiting
+ * (it answers Status 1, the device has already moved on), so a client cannot
+ * pile up parallel Pings that each poll the database.
+ */
+const activePings = new Map<string, () => void>();
+/** Number of Pings currently waiting (tests). */
+export function activePingCount(): number { return activePings.size; }
+
 /** Cached Ping parameters in ActiveSyncDevice.syncKeys (an empty Ping reuses them). */
 const PING_CACHE_KEY = 'ping';
 
@@ -100,14 +113,18 @@ export async function handlePing(
   const hbText = body ? getText(body, 'HeartbeatInterval') : '';
   let heartbeat: number | undefined = cached.heartbeat;
   if (hbText !== '') heartbeat = /^\d{1,6}$/.test(hbText) ? Number(hbText) : Number.NaN;
-  const requested: string[] = [];
+  const requested = new Set<string>();
   const folderList = body ? getChild(body, 'Folders') : undefined;
   for (const child of folderList?.children ?? []) {
     if (typeof child === 'string' || child.name !== 'Folder') continue;
     const id = getText(child, 'Id');
-    if (id && !requested.includes(id)) requested.push(id);
+    if (id) requested.add(id);
+    if (requested.size > MAX_PING_FOLDERS) {
+      send(res, [el('Status', PING_STATUS.TOO_MANY_FOLDERS), el('MaxFolders', String(MAX_PING_FOLDERS))]);
+      return;
+    }
   }
-  const folderIds = requested.length > 0 ? requested : cached.folders ?? [];
+  const folderIds = requested.size > 0 ? [...requested] : (cached.folders ?? []).slice(0, MAX_PING_FOLDERS);
   if (heartbeat === undefined || Number.isNaN(heartbeat) || folderIds.length === 0) {
     send(res, [el('Status', PING_STATUS.MISSING_PARAMETERS)]);
     return;
@@ -209,21 +226,31 @@ export async function handlePing(
     },
   }, auth.authStartedAt);
   res.once('close', () => { aborted = true; unregister(); wake?.(); });
+  // One Ping per user and device (server.ts always passes the DeviceId): end the
+  // one still waiting, register this one.
+  const pingKey = opts.deviceId !== undefined ? `${userId}\0${opts.deviceId}` : null;
+  let superseded = false;
+  const supersede = (): void => { superseded = true; wake?.(); };
+  if (pingKey !== null) {
+    activePings.get(pingKey)?.();
+    activePings.set(pingKey, supersede);
+  }
 
   let changed: string[] = [];
   try {
     changed = revoked ? [] : await changedFolders();
-    while (changed.length === 0 && Date.now() < deadline && !res.writableEnded && !revoked && !aborted) {
+    while (changed.length === 0 && Date.now() < deadline && !res.writableEnded && !revoked && !aborted && !superseded) {
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
         wake = () => { clearTimeout(t); resolve(); };
       });
       wake = null;
-      if (revoked || aborted) break;
+      if (revoked || aborted || superseded) break;
       changed = await changedFolders();
     }
   } finally {
     unregister();
+    if (pingKey !== null && activePings.get(pingKey) === supersede) activePings.delete(pingKey);
   }
 
   if (res.writableEnded || aborted) return;

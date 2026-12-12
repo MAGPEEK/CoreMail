@@ -32,7 +32,7 @@ Provider settings (`OidcProvider`):
 | `requireEmailVerified` | true | `email_verified` must be `true`. Switch off only for IdPs that never send it (Entra ID) and then restrict `forcedDomains` and use a single-tenant discovery URL |
 | `autoProvision` | true | Unknown users are created (authSource OIDC) and their mailbox is provisioned |
 | `allowLinking` | false | Existing LOCAL/LDAP accounts with the same verified address may log in via SSO (the account is not converted). Since v9.0 the account is bound to the IdP subject of its first SSO login; another subject with the same address gets `account_mismatch` |
-| `requireMfa` | false | Users with CoreMail MFA enrolled must enter their code after the IdP |
+| `requireMfa` | false | Users with CoreMail MFA enrolled must enter their code after the IdP (linked LOCAL/LDAP accounts with MFA enrolled always must, unless the IdP reports MFA in `amr` — see [MFA](#mfa)) |
 
 ### Flow and security properties
 
@@ -74,8 +74,11 @@ POST /auth/sso/exchange { code }         → same body as POST /auth/login
 
 ### MFA
 
-Default: the IdP is trusted as the second factor — users are not asked for their
-CoreMail MFA code. The session counts as *MFA verified* (relevant for
+Default: the IdP is trusted as the second factor for OIDC accounts — they are not
+asked for their CoreMail MFA code. **Linked accounts** (`allowLinking`, since the audit fix F13): a
+LOCAL/LDAP account that has CoreMail TOTP or passkeys enrolled always gets the
+CoreMail MFA challenge after the IdP, unless the ID token's `amr` names an MFA
+method — linking an IdP identity never bypasses the account's own second factor. The session counts as *MFA verified* (relevant for
 `requireMfaForAdmins`) only if the ID token's `amr` claim names an MFA method
 (`mfa`, `otp`, `hwk`, `swk`, `sc`, `fpt`, `face`, …). With `requireMfa` on the
 provider, users with CoreMail MFA enrolled get the normal MFA challenge

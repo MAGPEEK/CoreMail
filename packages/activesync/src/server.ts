@@ -29,7 +29,7 @@ import { handleMeetingResponse } from './commands/meeting-response.js';
 import { handleResolveRecipients } from './commands/resolve-recipients.js';
 import { getObjectStream } from '@coremail/storage/minio';
 import { waitForObjectStorage, clearMessageSizeLimitCache, isWebmailPolicyReload, invalidateWebmailPolicyCache } from '@coremail/storage';
-import { easBodyParser } from './body-limit.js';
+import { authenticatedBody } from './body-limit.js';
 
 const log = createLogger('activesync');
 installProcessGuards(log);
@@ -44,10 +44,6 @@ const APP_VERSION = (() => {
     return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? 'unknown';
   } catch { return 'unknown'; }
 })();
-
-// ─── Raw body parser for WBXML ────────────────────────────────────────────────
-// 9.4: the cap follows the configured maximum message size (body-limit.ts)
-app.use('/Microsoft-Server-ActiveSync', easBodyParser());
 
 // ─── OPTIONS — Autodiscover capability negotiation ────────────────────────────
 app.options('/Microsoft-Server-ActiveSync', (_req: Request, res: Response) => {
@@ -76,9 +72,11 @@ const deviceVersionDeps: DeviceVersionDeps = {
 };
 
 // ─── POST — Main command dispatcher ──────────────────────────────────────────
+// Raw WBXML body: read only after authentication (body-limit.ts) — the cap follows
+// the configured maximum message size (9.4).
 app.post(
   '/Microsoft-Server-ActiveSync',
-  requireAuth as express.RequestHandler,
+  ...authenticatedBody(requireAuth as express.RequestHandler),
   async (req: Request, res: Response): Promise<void> => {
     const user = (req as Request & { easUser: EasUser }).easUser;
     res.setHeader('MS-Server-ActiveSync', HIGHEST_EAS_VERSION);

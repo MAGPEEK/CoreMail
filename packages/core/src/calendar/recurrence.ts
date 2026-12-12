@@ -67,18 +67,26 @@ type RuleOptions = ReturnType<typeof RRule.parseString>;
 /** Rule parts of a "simple" rule: its occurrences are DTSTART + i × step, nothing else. */
 const SIMPLE_RULE_PARTS = new Set(['freq', 'interval', 'count', 'until', 'wkst']);
 
+/** Base step of a frequency whose occurrences are evenly spaced in wall-clock time (not MONTHLY/YEARLY). */
+const FIXED_STEP_MS = new Map<number, number>([
+  [RRule.WEEKLY, 7 * DAY_MS],
+  [RRule.DAILY, DAY_MS],
+  [RRule.HOURLY, 3_600_000],
+  [RRule.MINUTELY, 60_000],
+  [RRule.SECONDLY, 1_000],
+]);
+
 /**
  * 9.5: where the rule iteration starts. rrule iterates from DTSTART, so a series that
  * started long ago costs one step per occurrence before the window on every expansion.
- * A simple DAILY / WEEKLY rule (only INTERVAL, COUNT, UNTIL — no BYxxx) has its
+ * A simple WEEKLY … SECONDLY rule (only INTERVAL, COUNT, UNTIL — no BYxxx) has its
  * occurrences at DTSTART + i × step: DTSTART moves to the last occurrence at or before
  * the (wall-clock) window start, COUNT shrinks by the occurrences skipped. Null when
  * COUNT is used up before the window; otherwise the original DTSTART for any other rule.
  */
 function skipToWindow(options: RuleOptions, wallStart: Date, ws: Date): { dtstart: Date; count?: number } | null {
   const parts = Object.entries(options).filter(([, v]) => v !== undefined && v !== null).map(([k]) => k);
-  const days = options.freq === RRule.DAILY ? 1 : options.freq === RRule.WEEKLY ? 7 : 0;
-  const step = days * DAY_MS * Math.max(1, options.interval ?? 1);
+  const step = (FIXED_STEP_MS.get(options.freq!) ?? 0) * Math.max(1, options.interval ?? 1);
   const skipped = step > 0 && parts.every((p) => SIMPLE_RULE_PARTS.has(p))
     ? Math.floor((ws.getTime() - wallStart.getTime()) / step)
     : 0;
@@ -86,6 +94,107 @@ function skipToWindow(options: RuleOptions, wallStart: Date, ws: Date): { dtstar
   const dtstart = new Date(wallStart.getTime() + skipped * step);
   if (typeof options.count !== 'number') return { dtstart };
   return options.count > skipped ? { dtstart, count: options.count - skipped } : null;
+}
+
+/**
+ * DoS guard (audit F1): rule periods (years, weeks, days … seconds) rrule may step
+ * through in one expansion, before the window as well as inside it. A rule whose
+ * BYxxx parts never match (FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30) would otherwise be
+ * stepped through period by period up to the year 9999 (seconds of CPU).
+ */
+export const MAX_RULE_PERIODS = 20_000;
+/** DoS guard (audit F1): instances rrule may produce in one expansion, those before the window included. */
+export const MAX_RULE_INSTANCES = 50_000;
+
+class RuleBudgetExceeded extends Error {}
+
+/**
+ * Makes `rule` throw `RuleBudgetExceeded` after `periods` periods. rrule has no hook
+ * for periods that produce no instance; its iterator reads `options.interval` exactly
+ * twice per period (loop check and `DateTime.add`), so a counting getter is the probe.
+ */
+function limitPeriods(rule: InstanceType<typeof RRule>, periods: number): void {
+  const options = rule.options;
+  let reads = 0;
+  rule.options = Object.defineProperty({ ...options }, 'interval', {
+    enumerable: true,
+    get(): number {
+      reads += 1;
+      if (reads > 2 * periods) throw new RuleBudgetExceeded();
+      return options.interval;
+    },
+  });
+}
+
+interface RuleRun {
+  /** Wall-clock starts in [ws, we], at most `maxInWindow`. */
+  starts: Date[];
+  /** A budget ran out before the rule reached the window end: instances may be missing. */
+  exhausted: boolean;
+}
+
+/** Runs `rule` up to `we` within the period and instance budgets (audit F1). */
+function runRule(rule: InstanceType<typeof RRule>, ws: Date, we: Date, maxInWindow: number): RuleRun {
+  const starts: Date[] = [];
+  let exhausted = false;
+  limitPeriods(rule, MAX_RULE_PERIODS);
+  try {
+    rule.all((d, i) => {
+      if (d > we) return false;
+      if (i >= MAX_RULE_INSTANCES) { exhausted = true; return false; }
+      if (d >= ws) starts.push(d);
+      return starts.length < maxInWindow;
+    });
+  } catch (err) {
+    if (!(err instanceof RuleBudgetExceeded)) throw err;
+    exhausted = true;
+  }
+  return { starts, exhausted };
+}
+
+/**
+ * Parses an RRULE for expansion in wall-clock space, DTSTART moved towards `ws` where
+ * possible. Null when COUNT ends before the window; throws on an unusable rule.
+ */
+function buildRule(rrule: string, wallStart: Date, ws: Date, toWall: (d: Date) => Date, tz: string | null): InstanceType<typeof RRule> | null {
+  const options = RRule.parseString(rrule.replace(/^RRULE:/i, ''));
+  if (options.freq === undefined || options.freq === null) throw new Error('RRULE without FREQ');
+  if (options.until && tz && /UNTIL=\d{8}T\d{6}Z/i.test(rrule)) {
+    // UNTIL is a UTC instant; move it into the same wall-clock space as DTSTART
+    options.until = toWall(options.until);
+  }
+  const start = skipToWindow(options, wallStart, ws);
+  return start === null ? null : new RRule({ ...options, ...start });
+}
+
+/** Frequencies refused at write time: no calendar client creates them, each step is a CPU cost. */
+const REFUSED_FREQUENCIES = new Map<number, string>([[RRule.SECONDLY, 'SECONDLY'], [RRule.MINUTELY, 'MINUTELY']]);
+
+/** How far ahead of today a stored rule must stay expandable within the budgets. */
+const WRITE_CHECK_HORIZON_MS = 366 * DAY_MS;
+
+/**
+ * Write-time check of a recurrence rule (audit F1): the reason to refuse it, or null.
+ * Refused are FREQ=SECONDLY / MINUTELY and any rule that cannot be expanded from
+ * DTSTART to a year from `now` within MAX_RULE_PERIODS / MAX_RULE_INSTANCES — such as
+ * an HOURLY rule with BYxxx parts started decades ago, or a rule that never matches.
+ * Unparseable rules are left to the callers' own validation (expansion treats them as
+ * a single event).
+ */
+export function recurrenceRuleProblem(rrule: string, dtstart: Date, now: Date = new Date()): string | null {
+  let rule: InstanceType<typeof RRule> | null;
+  try {
+    const freq = RRule.parseString(rrule.replace(/^RRULE:/i, '')).freq;
+    const refused = freq === undefined || freq === null ? undefined : REFUSED_FREQUENCIES.get(freq);
+    if (refused) return `FREQ=${refused} is not supported`;
+    rule = buildRule(rrule, dtstart, now, (d) => d, null);
+  } catch {
+    return null;
+  }
+  if (rule === null) return null;
+  return runRule(rule, now, new Date(now.getTime() + WRITE_CHECK_HORIZON_MS), 1).exhausted
+    ? 'recurrence rule is too expensive to expand (too many repetitions or never matches)'
+    : null;
 }
 
 function instanceKey(d: Date, allDay: boolean): string {
@@ -125,14 +234,7 @@ export function expandOccurrences(
 
   let rule: InstanceType<typeof RRule> | null;
   try {
-    const options = RRule.parseString(ev.rrule.replace(/^RRULE:/i, ''));
-    if (options.freq === undefined || options.freq === null) throw new Error('RRULE without FREQ');
-    if (options.until && tz && /UNTIL=\d{8}T\d{6}Z/i.test(ev.rrule)) {
-      // UNTIL is a UTC instant; move it into the same wall-clock space as DTSTART
-      options.until = toWall(options.until);
-    }
-    const start = skipToWindow(options, toWall(ev.start), ws);
-    rule = start === null ? null : new RRule({ ...options, ...start });
+    rule = buildRule(ev.rrule, toWall(ev.start), ws, toWall, tz);
   } catch {
     // Unparseable rule → behave like a single event instead of failing the whole list
     if (overlaps(ev.start, ev.end, windowStart, windowEnd)) out.push({ start: ev.start, end: ev.end, recurrenceId: ev.start });
@@ -145,7 +247,7 @@ export function expandOccurrences(
   ]);
 
   const starts = new Map<string, Date>();
-  (rule?.between(ws, we, true, (_d, i) => i < max * 4) ?? []).forEach((wall) => {
+  (rule ? runRule(rule, ws, we, max * 4).starts : []).forEach((wall) => {
     const real = fromWall(wall);
     starts.set(instanceKey(real, ev.allDay), real);
   });

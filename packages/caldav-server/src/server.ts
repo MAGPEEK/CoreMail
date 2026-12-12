@@ -7,6 +7,7 @@ import {
 } from '@coremail/core';
 import { connectDatabase, startWebmailPolicySubscriber } from '@coremail/storage';
 import { davAuthMiddleware, davFeatureGate } from './auth.js';
+import { davBodyParsers } from './body.js';
 import { caldavRouter } from './caldav/index.js';
 import { caldavTasksRouter } from './caldav/tasks.js';
 import { carddavRouter } from './carddav/index.js';
@@ -29,10 +30,6 @@ async function main() {
 
   const app = express();
 
-  // Parse raw vCard / iCal bodies
-  app.use(express.text({ type: ['text/calendar', 'text/vcard', 'application/xml', 'text/xml'], limit: '10mb' }));
-  app.use(express.json());
-
   app.get('/health', (_req, res) => res.json({ ok: true, service: 'caldav-server' }));
 
   // Well-known URIs (RFC 6764 §5): redirect to the context path, where PROPFIND
@@ -42,7 +39,8 @@ async function main() {
   // Discovery (context path + principals), then CalDAV + CardDAV — one mount, so the
   // credentials are verified once per request (not once per router)
   // 9.5: the task list before the calendars (its path would match a calendar collection)
-  app.use('/dav', davAuthMiddleware, davFeatureGate, principalRouter, caldavTasksRouter, caldavRouter, carddavRouter);
+  // Bodies (XML / iCalendar / vCard) are read only after authentication (body.ts).
+  app.use('/dav', davAuthMiddleware, davFeatureGate, ...davBodyParsers(), principalRouter, caldavTasksRouter, caldavRouter, carddavRouter);
 
   // v6: shared error middleware (registered last)
   app.use(errorMiddleware(log));

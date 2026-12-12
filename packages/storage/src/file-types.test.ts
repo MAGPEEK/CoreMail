@@ -81,3 +81,22 @@ test('candidates: no name, no content → only the declared type', () => {
   assert.ok(candidateExtensions({ filename: '', mimeType: 'text/html' }).has('html'));
   assert.equal(matchExtensionList(candidateExtensions({ filename: 'a.exe. ' }), ['exe']), 'exe');
 });
+
+test('audit F3: significantFilename trims trailing dots / spaces in linear time and keeps the last 255 characters', async () => {
+  const { significantFilename, MAX_FILENAME_CHARS } = await import('./file-types.js');
+  assert.equal(significantFilename('a.exe.  .'), 'a.exe');
+  assert.equal(significantFilename(' . '), '');
+  assert.equal(significantFilename('plain'), 'plain');
+  const long = `${'n'.repeat(1000)}.docx`;
+  assert.equal(significantFilename(long), long.slice(-MAX_FILENAME_CHARS));
+  assert.equal(fileExtension(long), 'docx');
+
+  const FIVE_MB = 5 * 1024 * 1024;
+  for (const name of [`a${'.'.repeat(FIVE_MB)}x`, `a${'.'.repeat(FIVE_MB)}`, `a${'. '.repeat(FIVE_MB / 2)}x`]) {
+    const started = performance.now();
+    fileExtension(name);
+    const ms = performance.now() - started;
+    assert.ok(ms < 50, `${name.length} chars: ${ms} ms`);
+  }
+  assert.equal(fileExtension(`a.exe${'.'.repeat(FIVE_MB)}`), 'exe');
+});

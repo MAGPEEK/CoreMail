@@ -149,6 +149,28 @@ test('POST with rrule persists rrule + recurring; invalid RRULE is rejected', as
   assert.equal(bad.status, 400);
 });
 
+test('audit F1: POST/PUT refuse SECONDLY from 1900 and rules too expensive to expand (400, nothing stored)', async () => {
+  const before = events.length;
+  const secondly = await call('POST', '/events', {
+    calendarId: 'cal1', summary: 'DoS', dtStart: '1900-01-01T00:00:00Z', dtEnd: '1900-01-01T00:00:01Z', rrule: 'FREQ=SECONDLY',
+  });
+  assert.equal(secondly.status, 400);
+  assert.match(String(secondly.json.error), /SECONDLY/);
+  const never = await call('POST', '/events', {
+    calendarId: 'cal1', summary: 'Never', dtStart: '2026-05-04T08:00:00Z', dtEnd: '2026-05-04T09:00:00Z', rrule: 'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30',
+  });
+  assert.equal(never.status, 400);
+  assert.equal(events.length, before);
+
+  const ok = await call('POST', '/events', {
+    calendarId: 'cal1', summary: 'Weekly', dtStart: '2026-05-04T08:00:00Z', dtEnd: '2026-05-04T09:00:00Z', rrule: 'FREQ=WEEKLY;BYDAY=MO',
+  });
+  assert.equal(ok.status, 201);
+  const put = await call('PUT', `/events/${ok.json.id}`, { rrule: 'RRULE:FREQ=MINUTELY' });
+  assert.equal(put.status, 400);
+  assert.equal(events.find((e) => e['id'] === ok.json.id)!['rrule'], 'FREQ=WEEKLY;BYDAY=MO');
+});
+
 let seriesId = '';
 
 test('PUT patches the stored iCal: RRULE, VALARM, VTIMEZONE and TZID written by CalDAV clients survive', async () => {

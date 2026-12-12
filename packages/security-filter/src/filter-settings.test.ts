@@ -227,3 +227,15 @@ test('RSPAMD_ENABLED=false / CLAMAV_ENABLED=false override the BCP settings (min
   const keep = buildPipelineConfig({ ...SEC, rspamdEnabled: false }, null, { RSPAMD_ENABLED: 'true' });
   assert.equal(keep.rspamdEnabled, false);
 });
+
+test('audit F3: a 5 MB "a....…x" file name is checked in < 50 ms; dot padding cannot hide .exe', () => {
+  const a = (filename: string) => ({ filename, size: 10, mimeType: 'application/octet-stream' }) as never;
+  const FIVE_MB = 5 * 1024 * 1024;
+  const started = performance.now();
+  const r = checkAttachments([a(`a${'.'.repeat(FIVE_MB)}x`)], { blockedExtensions: ['exe'] });
+  const ms = performance.now() - started;
+  assert.ok(ms < 50, `${ms} ms`);
+  assert.equal(r.blocked, false);
+  assert.equal(checkAttachments([a(`invoice.pdf.exe${'.'.repeat(FIVE_MB)}`)], { blockedExtensions: [] }).blocked, true);
+  assert.equal(checkAttachments([a(`run.exe${' .'.repeat(FIVE_MB / 2)}`)], { blockedExtensions: ['exe'] }).blocked, true);
+});

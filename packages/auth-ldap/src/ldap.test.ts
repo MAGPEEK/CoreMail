@@ -117,6 +117,9 @@ test('RFC 4515 escaping: special characters are escaped, not stripped', () => {
     '(sAMAccountName=\\2a\\29\\28uid=\\2a)');
   assert.equal(ldap.buildUserFilter('(&(mail={{email}})(dom={{domain}}))', 'a*@x.org'), '(&(mail=a\\2a@x.org)(dom=x.org))');
   assert.equal(ldap.buildUserFilter('uid={{username}}', 'bob@x.org'), '(uid=bob)');
+  // audit F14: `$` patterns in a login stay literal (no String.replace expansion)
+  assert.equal(ldap.buildUserFilter('(uid={{username}})', '$&$`$\'$1$$@x.org'), "(uid=$&$`$'$1$$)");
+  assert.equal(ldap.buildUserFilter('(mail={{email}})', 'a$&@x.org'), '(mail=a$&@x.org)');
   assert.equal(ldap.buildSyncFilter('mail', '(memberOf=cn=mail,dc=x)'), '(&(objectClass=person)(mail=*)(memberOf=cn=mail,dc=x))');
   assert.equal(ldap.buildSyncFilter('mail', null), '(&(objectClass=person)(mail=*))');
 });
