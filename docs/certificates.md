@@ -31,7 +31,10 @@ Rules:
   `changes.protocol` (`SMTP`, `IMAP`, `POP3` or `HTTPS`), from, to and reason.
 - `isActiveProtocol` marks every certificate that serves at least one mail protocol.
   `server_settings.tlsCert` keeps a copy of the SMTP certificate (legacy fallback).
-- No HTTP → HTTPS redirect is switched on while HTTPS uses a self-signed certificate.
+- HTTP → HTTPS redirect: none only while HTTPS is held by the self-signed default that CoreMail
+  assigned automatically (HTTPS switched off, or its certificate deleted, with no trusted
+  certificate to take over). Any certificate an admin assigns for HTTPS — that same self-signed
+  one included — and every install from before 10.9 keep the redirect.
 
 The BCP shows the state per certificate: the **Dienste** column of the certificate list has one
 badge per protocol — **SMTP**, **IMAP**, **POP3**, **HTTPS**, always in this order — and the badges

@@ -361,6 +361,30 @@ redirect, so its `X-Forwarded-For` is not trusted either.
 `mailService.ports.http` / `.https` off in this mode — publishing 443 directly
 as well bypasses Traefik and opens the listener to everyone.
 
+**Enforced rules (chart 3.9):** the chart refuses to render passthrough mode
+unless
+
+1. `networkPolicy.enabled: true` **and** `networkPolicy.httpFrom` is non-empty
+   and selects only the Traefik pods (e.g. the `namespaceSelector` above), and
+2. `mailService.ports.https.enabled` is `false`.
+
+Why: `proxyProtocolFrom` is a pod network CIDR, and pod addresses are not proof
+that a connection came from Traefik. With `externalTrafficPolicy: Cluster`
+(the default for most Services), kube-proxy SNATs connections from the
+internet to an address of the node's pod bridge (k3s: `cni0`, inside
+`10.42.0.0/16`) before forwarding them. Any directly published port of
+CoreMail's 443 — or any other pod in the cluster — would therefore arrive from
+a "trusted" address and could send a forged PROXY header (spoofed client IP
+in lockouts, audit log, GeoIP). The NetworkPolicy is what actually restricts
+port 443 to the Traefik pods, so it must be on (and your CNI must enforce
+NetworkPolicies — k3s does by default; flannel alone does not), and 443 must
+not be published through the mail Service at the same time.
+
+Keep `ingress.passthrough.proxyProtocolFrom` as narrow as possible: the
+per-node pod range of the nodes running Traefik, or a dedicated IP pool for
+the Traefik pods if your CNI supports one, rather than the whole
+`--cluster-cidr`.
+
 ### Mode `none`: CoreMail publishes 80/443 itself
 
 No Ingress objects. HTTP and HTTPS go through the mail Service, so

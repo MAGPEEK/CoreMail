@@ -10,7 +10,7 @@ import type { ProxyHeader } from './proxy-protocol.js';
 setTestEnv(); // @coremail/core validates the environment on import
 const {
   parseProxyHeader, detectConnectionStart, effectiveClientAddress, isTrustedProxySource, loadProxyProtocolTrust,
-  createLogLimiter, PROXY_V2_MAX_PAYLOAD,
+  createLogLimiter, PROXY_V2_MAX_PAYLOAD, PROXY_HEADER_MAX_LENGTH,
 } = await import('./proxy-protocol.js');
 
 const V2_SIG = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a]);
@@ -186,6 +186,29 @@ test('v2 oversize: length above the cap is refused as soon as the fixed part is 
   assert.equal(ok(parseProxyHeader(max)).consumed, 16 + PROXY_V2_MAX_PAYLOAD);
   const huge = Buffer.concat([V2_SIG, Buffer.from([0x21, 0x11, 0xff, 0xff])]);
   assert.ok(isError(parseProxyHeader(huge)));
+});
+
+test('v2 TLVs up to 2 KiB (HAProxy send-proxy-v2-ssl-cn, cloud load balancers): accepted; larger refused', () => {
+  assert.equal(PROXY_V2_MAX_PAYLOAD, 216 + 2048);
+  assert.equal(PROXY_HEADER_MAX_LENGTH, 16 + 216 + 2048);
+  // SSL TLV (0x20) with a ~1.5 KiB client-certificate CN sub-TLV, plus a Unique-ID TLV (0x05)
+  const cn = Buffer.alloc(1_480, 0x61);
+  const sub = Buffer.concat([Buffer.from([0x22, cn.length >> 8, cn.length & 0xff]), cn]);
+  const sslValue = Buffer.concat([Buffer.from([0x01, 0, 0, 0, 0]), sub]);
+  const ssl = Buffer.concat([Buffer.from([0x20, sslValue.length >> 8, sslValue.length & 0xff]), sslValue]);
+  const uid = Buffer.concat([Buffer.from([0x05, 0x00, 0x20]), Buffer.alloc(32, 0x42)]);
+  const tlvs = Buffer.concat([ssl, uid]);
+  assert.ok(tlvs.length > 1_500 && tlvs.length < 1_600, `TLV block of ${tlvs.length} bytes`);
+  const hdr = v2(0x21, 0x11, Buffer.concat([inet([198, 51, 100, 9], [192, 0, 2, 1], 40000, 443), tlvs]));
+  const r = ok(parseProxyHeader(Buffer.concat([hdr, TLS])));
+  assert.equal(r.consumed, hdr.length);
+  assert.equal(r.header.source?.address, '198.51.100.9');
+  // incomplete → needMore (never beyond the bound), complete → parsed
+  assert.deepEqual(parseProxyHeader(hdr.subarray(0, hdr.length - 1)), { needMore: true });
+  // address block + TLVs one byte over 216 + 2048 → refused from the fixed part alone
+  const over = v2(0x21, 0x11, Buffer.concat([inet([198, 51, 100, 9], [192, 0, 2, 1], 40000, 443), Buffer.alloc(PROXY_V2_MAX_PAYLOAD - 12 + 1)]));
+  assert.deepEqual(parseProxyHeader(over.subarray(0, 16)), { error: 'v2 header too large' });
+  assert.ok(isError(parseProxyHeader(over)));
 });
 
 test('v2 malformed: version, command, family, transport, short address block', () => {

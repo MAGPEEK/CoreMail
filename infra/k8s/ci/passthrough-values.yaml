@@ -18,7 +18,13 @@ ingress:
   extraHosts: [autodiscover.example.com, mail.example.org]
   passthrough:
     proxyProtocolFrom: "10.42.0.0/16"
+# Required in passthrough mode (chart refuses otherwise): only the Traefik pods
+# may reach 443, and CoreMail's 443 is not published through the mail Service.
+mailService:
+  ports:
+    https: { enabled: false }
 networkPolicy:
+  enabled: true
   httpFrom:
     - namespaceSelector:
         matchLabels:

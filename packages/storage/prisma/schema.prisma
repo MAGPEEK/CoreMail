@@ -2322,9 +2322,12 @@ model ServerSettings {
   // installations get it together with setupCompletedAt.
   setupWizardFinishedAt DateTime?
 
-  // 10.4: certificate step of the setup wizard ("letsencrypt" | "proxy" | "later").
-  // UNUSED since 10.4.2 (the wizard has no certificate step any more); kept
-  // because schema changes stay additive.
+  // 10.4: certificate step of the setup wizard ("letsencrypt" | "proxy" | "later");
+  // unused by the wizard since 10.4.2 (no certificate step any more). Since 10.9.0
+  // it holds the HTTPS auto-fallback certificate id ("httpsAutoFallbackCertId=<id>":
+  // the self-signed default CoreMail gave HTTPS to automatically — no HTTP → HTTPS
+  // redirect while it holds HTTPS; api-gateway lib/https-auto-fallback.ts). Old
+  // values read as "no marker". Name and type unchanged (additive schema policy).
   setupCertificateChoice          String?
   // 10.4.2: "Später" on the BCP dashboard card "Zertifikat einrichten" (shown
   // while no trusted certificate covers the public host name). Before 10.4.2 it

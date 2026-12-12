@@ -350,3 +350,112 @@ test('front mode keeps the HTTP headersTimeout check (slowloris): incomplete hea
   assert.match(data, /^HTTP\/1\.1 408/);
   assert.ok(Date.now() - start < 2_000);
 });
+
+// ── 10.9 review: large TLV blocks (N3) ────────────────────────────────────────
+
+test('v2 with ~1.5 KiB of TLVs (send-proxy-v2-ssl-cn, cloud LB) passes the front; over 216 + 2048 bytes → closed', async () => {
+  const { port } = await startFront('127.0.0.1');
+  const value = Buffer.alloc(1_500, 0x61);
+  const tlv = Buffer.concat([Buffer.from([0xe0, value.length >> 8, value.length & 0xff]), value]); // custom TLV
+  const seen = await request(port, v2Inet6('2001:db8:5::8', 40006, tlv), 3);
+  assert.equal(seen.ip, '2001:db8:5::8');
+  assert.equal(seen.port, 40006);
+  // address block (36) + TLV = 2265 > 2264
+  const big = Buffer.alloc(2_264 - 36 + 1 - 3, 0x62);
+  const over = Buffer.concat([Buffer.from([0xe0, big.length >> 8, big.length & 0xff]), big]);
+  assert.equal((await expectClosed(port, v2Inet6('2001:db8:5::8', 40007, over))).received, 0);
+});
+
+// ── 10.9 review: per-IP cap per PROXY client (S5) ─────────────────────────────
+
+/** Opens a TLS connection after `preamble` and keeps it open; null when the server closed it first. */
+async function openVia(port: number, preamble: Buffer): Promise<tls.TLSSocket | null> {
+  const raw = net.connect(port, '127.0.0.1');
+  raw.on('error', () => undefined);
+  await new Promise<void>((resolve, reject) => { raw.once('connect', resolve); raw.once('error', reject); });
+  raw.write(preamble);
+  return new Promise((resolve) => {
+    const t = tls.connect({ socket: raw, rejectUnauthorized: false, servername: 'proxy-protocol.test' });
+    t.on('error', () => undefined);
+    t.once('secureConnect', () => resolve(t));
+    t.once('close', () => resolve(null));
+  });
+}
+
+async function waitFor(cond: () => boolean, ms = 3_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('condition not reached');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('front mode: the per-IP cap applies to the PROXY header client, the global count stays one per connection', async () => {
+  const { config } = loadHttpHardeningConfig({ HTTP_MAX_CONNS_PER_IP: '2', HTTP_MAX_CONNS: '50' });
+  const refusals: Array<{ ip: string; reason: string }> = [];
+  const guard = createHttpConnectionGuard(config, { onRefused: (i) => refusals.push({ ip: i.ip, reason: i.reason }) }).guard;
+  const server = slowApp(0);
+  const front = attachHttpsListener(server, loadProxyProtocolTrust({ HTTPS_PROXY_PROTOCOL_FROM: '127.0.0.1' }), { config, guard, stallWatcher: undefined });
+  assert.ok(front);
+  await new Promise<void>((resolve) => front.listen(0, '127.0.0.1', resolve));
+  closers.push(() => { front.close(); server.close(); server.closeAllConnections(); });
+  const port = (front.address() as AddressInfo).port;
+  const via = (src: string, sport: number) => Buffer.from(`PROXY TCP4 ${src} 127.0.0.1 ${sport} 443\r\n`);
+
+  const open: tls.TLSSocket[] = [];
+  for (let i = 0; i < 2; i++) {
+    const s = await openVia(port, via('203.0.113.7', 41000 + i));
+    assert.ok(s, `connection ${i + 1} of 203.0.113.7 admitted`);
+    open.push(s);
+  }
+  assert.equal(guard.count('203.0.113.7'), 2);
+  // N+1 from the same client (same trusted proxy) → refused before the handshake
+  assert.equal(await openVia(port, via('203.0.113.7', 41002)), null);
+  assert.deepEqual(refusals, [{ ip: '203.0.113.7', reason: 'per_ip' }]);
+  // other clients behind the same proxy are not affected
+  for (const src of ['203.0.113.8', '198.51.100.20']) {
+    const s = await openVia(port, via(src, 41003));
+    assert.ok(s, `${src} admitted`);
+    open.push(s);
+  }
+  // a connection without a header (or with a loopback source) stays on the proxy's exempt slot
+  const plain = await openVia(port, Buffer.alloc(0));
+  assert.ok(plain);
+  open.push(plain);
+  await waitFor(() => guard.count() === 5);
+  assert.equal(guard.count('203.0.113.7'), 2);
+  assert.equal(guard.count('203.0.113.8'), 1);
+  assert.equal(guard.count('127.0.0.1'), 1, 'only the header-less connection counts for the proxy');
+
+  for (const s of open) s.destroy();
+  await waitFor(() => guard.count() === 0);
+  for (const ip of ['203.0.113.7', '203.0.113.8', '198.51.100.20', '127.0.0.1']) assert.equal(guard.count(ip), 0, ip);
+  // the client's budget is free again
+  const again = await openVia(port, via('203.0.113.7', 41010));
+  assert.ok(again);
+  again.destroy();
+  await waitFor(() => guard.count() === 0);
+});
+
+test('front mode: a v2 header client is counted under its IPv6 /64 and the /48 prefix cap', async () => {
+  const { config } = loadHttpHardeningConfig({ HTTP_MAX_CONNS_PER_IP: '50', HTTP_MAX_CONNS_PER_V6_48: '2', HTTP_MAX_CONNS_PER_V6_56: '0' });
+  const refusals: string[] = [];
+  const guard = createHttpConnectionGuard(config, { onRefused: (i) => refusals.push(i.reason) }).guard;
+  const server = slowApp(0);
+  const front = attachHttpsListener(server, loadProxyProtocolTrust({ HTTPS_PROXY_PROTOCOL_FROM: '127.0.0.1' }), { config, guard, stallWatcher: undefined });
+  assert.ok(front);
+  await new Promise<void>((resolve) => front.listen(0, '127.0.0.1', resolve));
+  closers.push(() => { front.close(); server.close(); server.closeAllConnections(); });
+  const port = (front.address() as AddressInfo).port;
+
+  const a = await openVia(port, v2Inet6('2001:db8:7:1::1', 1));
+  const b = await openVia(port, v2Inet6('2001:db8:7:2::1', 2));
+  assert.ok(a && b);
+  assert.equal(await openVia(port, v2Inet6('2001:db8:7:3::1', 3)), null, 'third /64 of the same /48 refused');
+  assert.deepEqual(refusals, ['per_prefix']);
+  assert.equal(guard.prefixCount('2001:db8:7::/48'), 2);
+  a.destroy();
+  b.destroy();
+  await waitFor(() => guard.count() === 0);
+  assert.equal(guard.prefixCount('2001:db8:7::/48'), 0);
+});
