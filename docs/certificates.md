@@ -26,7 +26,8 @@ Rules:
   them): switch the protocol on for another certificate instead.
 - **Applied at once, no restart.** SMTP, IMAP and POP3 reload their TLS context on Redis
   `settings:reload`; each server loads the certificate of its own service. HTTPS rebuilds its SNI
-  map on `coremail:tls:reload`.
+  map on `coremail:tls:reload` and swaps it into the running server — port 443 is not closed
+  for a reload (new handshakes get the new certificate, open connections keep theirs).
 - **Audit:** every protocol that moves is written as `certificate.protocol.switch` with
   `changes.protocol` (`SMTP`, `IMAP`, `POP3` or `HTTPS`), from, to and reason.
 - `isActiveProtocol` marks every certificate that serves at least one mail protocol.

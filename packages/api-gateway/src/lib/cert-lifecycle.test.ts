@@ -364,7 +364,7 @@ describe('HTTPS proxy: unreadable private keys (w1)', () => {
   test('tls-proxy wires the replacement after building the SNI map', async () => {
     const { readFileSync } = await import('node:fs');
     const proxy = readFileSync(new URL('../tls-proxy.ts', import.meta.url), 'utf8');
-    assert.match(proxy, /if \(needsHttpsReplacement\(certs\.length, loaded\.unreadableKeys\)\) \{\s*certs = buildSniMaps\(await replacementCerts\(\), policy\);/);
+    assert.match(proxy, /if \(needsHttpsReplacement\(maps\.usable\.length, loaded\.unreadableKeys\)\) \{\s*maps = buildSniMaps\(await replacementCerts\(\), policy\);/);
     assert.match(proxy, /selfSignedReplacement\(\)/);
   });
 });
