@@ -227,6 +227,15 @@ test('REPORT calendar-multiget returns found resources and 404 entries', async (
   assert.match(res.text, /missing\.ics<\/d:href><d:status>HTTP\/1.1 404 Not Found/);
 });
 
+test('REPORT calendar-multiget with more than 1000 hrefs: 403 DAV:number-of-matches-within-limits', async () => {
+  const hrefs = (n: number) => Array.from({ length: n }, (_, i) => `<d:href>${CAL}/e${i}.ics</d:href>`).join('');
+  const body = (n: number) => `<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop>${hrefs(n)}</c:calendar-multiget>`;
+  const over = await dav('REPORT', CAL, { body: body(1001) });
+  assert.equal(over.status, 403);
+  assert.match(over.text, /<d:error[^>]*><d:number-of-matches-within-limits\/><\/d:error>/);
+  assert.equal((await dav('REPORT', CAL, { body: body(1000) })).status, 207, 'exactly at the limit');
+});
+
 test('REPORT sync-collection: initial full sync, same token = no changes, stale token = 403 valid-sync-token', async () => {
   const body = (tok: string) => `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${tok}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`;
   const initial = await dav('REPORT', CAL, { body: body('') });

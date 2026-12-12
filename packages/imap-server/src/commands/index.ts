@@ -16,7 +16,7 @@ import { getRaw, type CachedRaw } from '../fetch/raw-cache.js';
 import { createLogger } from '@coremail/core';
 import {
   type ImapSession,
-  sendOk, sendNo, sendBad, sendUntagged, send, refreshCapabilities,
+  sendOk, sendNo, sendBad, sendUntagged, send, refreshCapabilities, waitForOutputRoom,
 } from '../session/state.js';
 import {
   createView, loadViewRows, seqOf, lastUid, resolveSet, isValidSequenceSet, markReported, reportExpunged,
@@ -27,8 +27,8 @@ import { registerLiveSession, imapLiveSessions, IMAP_DISABLED } from '../session
 import { maxConnsPerUser, maxSortMessages } from '../server/limits.js';
 import { queueIdleSync } from '../server/idle-push.js';
 import {
-  parseSearch, needsBody, needsRawHeaders, hasModseq, evaluateSearch, formatEsearch, toSequenceSet,
-  type SearchProgram, type SearchableMessage, type ReturnOption, type SearchKey,
+  parseSearch, needsRawHeaders, searchColumns, hasModseq, evaluateSearch, formatEsearch, toSequenceSet,
+  type SearchProgram, type SearchableMessage, type ReturnOption, type SearchKey, type SearchColumn,
 } from './search-parser.js';
 import {
   parseSortCriteria, parseCharset, sortMessages, threadOrderedSubject, threadReferences, formatThreads,
@@ -696,7 +696,8 @@ export async function handleMove(
 // The search program is parsed into an AST (search-parser.ts) and evaluated in
 // memory against the messages of the session's view (sequence numbers come
 // from the view, never from the database order). Bodies are loaded only for
-// BODY/TEXT, raw headers only for HEADER fields without their own column.
+// BODY/TEXT, raw headers only for HEADER fields without their own column; rows
+// are read in batches. Like SORT, views above IMAP_SORT_MAX_MESSAGES get NO [LIMIT].
 export async function handleSearch(
   session: ImapSession,
   tag: string,
@@ -721,6 +722,10 @@ export async function handleSearch(
   if (program.charset && program.charset !== 'UTF-8' && program.charset !== 'US-ASCII') {
     if (saving) view.searchRes = [];
     sendNo(session, tag, '[BADCHARSET (UTF-8 US-ASCII)] Unsupported charset');
+    return;
+  }
+  if (refuseOverLimit(session, tag, view, byUid ? 'UID SEARCH' : 'SEARCH')) {
+    if (saving) view.searchRes = [];
     return;
   }
   const withModseq = hasModseq(program.key);
@@ -769,47 +774,82 @@ type MatchedRow = SearchableMessage & { id: string; uid: number; seq: number; mo
  * Evaluates a search key against the messages of the session's view
  * (ascending UID order). Returns null when an error response was sent.
  */
+/** Rows loaded per query while evaluating a search: bodies are never all in memory. */
+const SEARCH_BATCH = 500;
+
+/** Columns SORT/THREAD need on the matching rows (besides the search criteria). */
+const SORT_COLUMNS: SearchColumn[] = [
+  'subject', 'fromAddr', 'fromName', 'toAddrs', 'ccAddrs', 'messageId', 'inReplyTo', 'date', 'createdAt', 'rawSize',
+];
+
+/** Prisma select for a search: id/uid/modSeq/flags plus the given columns. */
+function searchSelect(columns: Iterable<SearchColumn>): Record<string, true> {
+  const select: Record<string, true> = { id: true, uid: true, modSeq: true, flags: true };
+  for (const c of columns) select[c] = true;
+  return select;
+}
+
+/** One batch of messages with uid > afterUid, ascending; full rows when raw headers are needed. */
+function loadSearchBatch(folderId: string, afterUid: number, select: Record<string, true>, withHeaders: boolean) {
+  const where = { folderId, deletedAt: null, uid: { gt: afterUid } };
+  return withHeaders
+    ? prisma.message.findMany({
+      where, orderBy: { uid: 'asc' }, take: SEARCH_BATCH,
+      include: { attachments: { select: { filename: true, mimeType: true, storagePath: true, contentId: true, inline: true } } },
+    })
+    : prisma.message.findMany({ where, orderBy: { uid: 'asc' }, take: SEARCH_BATCH, select });
+}
+
+/**
+ * Evaluates a search key against the messages of the session's view
+ * (ascending UID order). Rows are loaded in batches of SEARCH_BATCH with only
+ * the columns the key needs (plus `extraColumns`); bodies are dropped from the
+ * matching rows. Returns null when an error response was sent.
+ */
 async function matchSearch(
   session: ImapSession, tag: string, view: NonNullable<ImapSession['selected']>, key: SearchKey,
+  extraColumns: readonly SearchColumn[] = [],
 ): Promise<MatchedRow[] | null> {
-  const withBody = needsBody(key);
   const withHeaders = needsRawHeaders(key);
-  const rows = withHeaders
-    ? await loadMessages(view.folderId, view.uids, true)
-    : await prisma.message.findMany({
-      where: { folderId: view.folderId, deletedAt: null },
-      select: {
-        id: true, uid: true, modSeq: true, flags: true, subject: true, fromAddr: true, fromName: true,
-        toAddrs: true, ccAddrs: true, bccAddrs: true, replyTo: true, messageId: true, inReplyTo: true,
-        date: true, createdAt: true, rawSize: true,
-        ...(withBody ? { bodyText: true, bodyHtml: true } : {}),
-      },
-      orderBy: { uid: 'asc' },
-    });
-
+  const select = searchSelect(new Set([...searchColumns(key), ...extraColumns]));
   const maxSeq = view.uids.length;
   const maxUid = lastUid(view);
   const saved = new Set(view.searchRes);
   const matched: MatchedRow[] = [];
-  for (const msg of rows) {
-    const seq = seqOf(view, msg.uid);
-    if (seq === 0) continue; // not announced to the client yet
-    let headers: Array<{ name: string; value: string }> | undefined;
-    if (withHeaders) {
-      try {
-        headers = (await getRaw(session, msg as unknown as RawSourceMessage)).tree().headers;
-      } catch (err) {
-        log.error({ err, uid: msg.uid }, 'IMAP SEARCH: raw message unavailable');
-        sendNo(session, tag, '[UNAVAILABLE] Message content temporarily unavailable');
-        return null;
+  let afterUid = 0;
+  for (;;) {
+    const rows = await loadSearchBatch(view.folderId, afterUid, select, withHeaders) as Array<{ uid: number }>;
+    for (const msg of rows) {
+      const seq = seqOf(view, msg.uid);
+      if (seq === 0) continue; // not announced to the client yet
+      let headers: Array<{ name: string; value: string }> | undefined;
+      if (withHeaders) {
+        try {
+          headers = (await getRaw(session, msg as unknown as RawSourceMessage)).tree().headers;
+        } catch (err) {
+          log.error({ err, uid: msg.uid }, 'IMAP SEARCH: raw message unavailable');
+          sendNo(session, tag, '[UNAVAILABLE] Message content temporarily unavailable');
+          return null;
+        }
+      }
+      const ctx = { seq, maxSeq, maxUid, saved, ...(headers ? { headers } : {}) };
+      if (evaluateSearch(key, msg as SearchableMessage, ctx)) {
+        const { bodyText: _t, bodyHtml: _h, ...row } = msg as unknown as SearchableMessage & { id: string };
+        matched.push({ ...row, seq });
       }
     }
-    const ctx = { seq, maxSeq, maxUid, saved, ...(headers ? { headers } : {}) };
-    if (evaluateSearch(key, msg as SearchableMessage, ctx)) {
-      matched.push({ ...(msg as unknown as SearchableMessage & { id: string }), seq });
-    }
+    const last = rows[rows.length - 1]?.uid;
+    if (rows.length < SEARCH_BATCH || last === undefined || last <= afterUid) break;
+    afterUid = last;
   }
   return matched;
+}
+
+/** NO [LIMIT] for SEARCH/SORT/THREAD on views above IMAP_SORT_MAX_MESSAGES; true when sent. */
+function refuseOverLimit(session: ImapSession, tag: string, view: NonNullable<ImapSession['selected']>, verb: string): boolean {
+  if (view.uids.length <= maxSortMessages()) return false;
+  sendNo(session, tag, `[LIMIT] ${verb} is limited to mailboxes with ${maxSortMessages()} messages`);
+  return true;
 }
 
 // ─────────────────────────────────────────────
@@ -839,12 +879,9 @@ async function sortThreadMatches(
     sendNo(session, tag, '[BADCHARSET (UTF-8 US-ASCII)] Unsupported charset');
     return null;
   }
-  if (view.uids.length > maxSortMessages()) {
-    sendNo(session, tag, `[LIMIT] ${verb} is limited to mailboxes with ${maxSortMessages()} messages`);
-    return null;
-  }
+  if (refuseOverLimit(session, tag, view, verb)) return null;
   if (hasModseq(program.key)) session.condstoreEnabled = true;
-  const rows = await matchSearch(session, tag, view, program.key);
+  const rows = await matchSearch(session, tag, view, program.key, SORT_COLUMNS);
   if (rows === null) return null;
   return { rows, withModseq: hasModseq(program.key) };
 }
@@ -1448,6 +1485,8 @@ export async function handleFetch(
     if (emitted.has('FLAGS')) markReported(view, msg.uid, msg.modSeq);
 
     session.socket.write(toBuffer([`* ${seqNum} FETCH (`, ...joinChunks(parts), ')\r\n']));
+    // A client that does not read its responses must not make us buffer the whole set.
+    await waitForOutputRoom(session);
   }
 
   // RFC 9051 §7.5.1: no EXPUNGE responses during FETCH (UID FETCH may send them).

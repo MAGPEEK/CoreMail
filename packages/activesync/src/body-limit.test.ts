@@ -80,3 +80,33 @@ test('parser: an unreadable limit ends in the error middleware', async () => {
     assert.equal((await post(url, 10)).status, 503);
   });
 });
+
+test('auth before body: an unauthenticated 100 MB POST gets 401 without its body being read', async () => {
+  const net = await import('node:net');
+  const { requireAuth } = await import('./auth.js');
+  const { authenticatedBody } = await import('./body-limit.js');
+  let parsed = 0;
+  const parser = (_req: Request, _res: Response, next: NextFunction): void => { parsed++; next(); };
+  const app = express();
+  app.post('/', ...authenticatedBody(requireAuth as never, parser), (_req, res) => { res.end(); });
+  const server: Server = createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const socket = net.connect((server.address() as AddressInfo).port, '127.0.0.1');
+    let response = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (c: string) => { response += c; });
+    socket.on('error', () => undefined);
+    // Headers announce 100 MB; only 1 KiB is ever sent.
+    socket.write('POST / HTTP/1.1\r\nHost: x\r\nContent-Type: application/vnd.ms-sync.wbxml\r\n'
+      + `Content-Length: ${100 * MB}\r\n\r\n${'a'.repeat(1024)}`);
+    for (let i = 0; i < 200 && !response.includes('\r\n\r\n'); i++) await new Promise((r) => setTimeout(r, 10));
+    socket.destroy();
+    assert.match(response, /^HTTP\/1\.1 401 /);
+    assert.match(response, /WWW-Authenticate: Basic/i);
+    assert.equal(parsed, 0, 'the body parser never ran');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

@@ -33,7 +33,7 @@ import {
   principalHref,
   requireOwnPath,
   resourceIdFromHref,
-  sendDavError,
+  sendDavError, refuseOversizedMultiget,
   sendMultistatus,
   sendReadOnlyProppatch,
   sendUidConflict,
@@ -171,6 +171,7 @@ async function handleTaskListReport(req: Request, res: Response, userId: string)
   };
 
   if (report.kind === 'calendar-multiget') {
+    if (refuseOversizedMultiget(res, report)) return;
     const ids = report.hrefs.map((h) => resourceIdFromHref(h, '.ics'));
     const rows = await prisma.task.findMany({ where: { userId, id: { in: ids } } });
     const byId = new Map(rows.map((t) => [t.id, t]));

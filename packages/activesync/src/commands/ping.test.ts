@@ -24,7 +24,7 @@ const db = installFakeDb({
 });
 db.tables['mailbox']!.push({ id: 'mb2', userId: 'u2', uidNext: 1, highestModSeq: 1n });
 
-const { handlePing } = await import('./ping.js');
+const { handlePing, MAX_PING_FOLDERS, activePingCount } = await import('./ping.js');
 const { decodeWbxml } = await import('../wbxml.js');
 type E = import('../wbxml.js').WbxmlElement;
 
@@ -120,4 +120,32 @@ test('client disconnect stops the polling loop', async () => {
   } finally {
     (db['mailbox'] as { findUnique: unknown }).findUnique = findUnique;
   }
+});
+
+test('more than MAX_PING_FOLDERS folders → Status 6 with MaxFolders; duplicates count once', async () => {
+  const many = Array.from({ length: MAX_PING_FOLDERS + 1 }, (_, i) => `f${i}`);
+  const over = await ping(pingReq('480', many));
+  assert.equal(kid(over.tree!, 'Status')?.text, '6');
+  assert.equal(kid(over.tree!, 'MaxFolders')?.text, String(MAX_PING_FOLDERS));
+  // 10 000 copies of one folder are one folder (Set, no O(n²) de-dup)
+  const dup = await ping(pingReq('480', Array.from({ length: 10_000 }, () => 'deleted-folder')));
+  assert.equal(kid(dup.tree!, 'Status')?.text, '7', 'validated as a single (unknown) folder');
+});
+
+test('one Ping per user and device: a new Ping ends the waiting one with Status 1', async () => {
+  db.tables['activeSyncItem'] = [];
+  db.tables['activeSyncDevice']![0]!['syncKeys'] = { inbox: '99' }; // nothing to report
+  const first = new FakeRes();
+  const firstDone = handlePing(pingReq('480', ['inbox']), 'u1', first as never, {}, { deviceId: 'dev1', pollIntervalMs: 5 });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(activePingCount(), 1);
+  const second = new FakeRes();
+  const secondDone = handlePing(pingReq('480', ['inbox']), 'u1', second as never, {}, { deviceId: 'dev1', pollIntervalMs: 5 });
+  await firstDone;
+  assert.equal(kid(decodeWbxml(first.body!), 'Status')?.text, '1', 'the older Ping ends at once');
+  assert.equal(second.body, null, 'the new one keeps waiting');
+  assert.equal(activePingCount(), 1);
+  second.emit('close');
+  await secondDone;
+  assert.equal(activePingCount(), 0, 'registry cleaned up');
 });

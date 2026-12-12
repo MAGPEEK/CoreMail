@@ -13,6 +13,10 @@ export interface ImapSocket {
   setTimeout(ms: number): unknown;
   readonly remoteAddress?: string | undefined;
   readonly writable: boolean;
+  /** Octets queued for the client (output back-pressure); absent in test fakes. */
+  readonly writableLength?: number;
+  once?(event: 'drain' | 'close', listener: () => void): unknown;
+  off?(event: 'drain' | 'close', listener: () => void): unknown;
 }
 
 export type ImapState = 'NOT_AUTHENTICATED' | 'AUTHENTICATED' | 'SELECTED' | 'LOGOUT';
@@ -192,6 +196,35 @@ export function refreshCapabilities(session: ImapSession): void {
     session.isTls, !session.isTls && session.starttlsAvailable,
     session.state !== 'NOT_AUTHENTICATED', session.compressActive,
   );
+}
+
+/** Queued output above which a session stops processing input until the client reads. */
+export const OUTPUT_HIGH_WATER = 1024 * 1024;
+/** Re-check interval while waiting (a 'drain' may come from a lower layer). */
+const DRAIN_RECHECK_MS = 1000;
+
+/**
+ * Waits while more than OUTPUT_HIGH_WATER octets wait for the client, so a
+ * client that pipelines FETCH BODY[] without reading cannot make the server
+ * buffer every response. The command reader keeps input paused meanwhile;
+ * a client that never reads is cut off by the idle timeout ('close').
+ */
+export async function waitForOutputRoom(session: ImapSession): Promise<void> {
+  for (;;) {
+    const socket = session.socket;
+    if (!socket.writable || !socket.once || !socket.off || (socket.writableLength ?? 0) <= OUTPUT_HIGH_WATER) return;
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        socket.off!('drain', done);
+        socket.off!('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, DRAIN_RECHECK_MS);
+      socket.once!('drain', done);
+      socket.once!('close', done);
+    });
+  }
 }
 
 export function send(session: ImapSession, line: string): void {

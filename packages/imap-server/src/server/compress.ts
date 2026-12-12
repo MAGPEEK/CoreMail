@@ -37,6 +37,24 @@ export class CompressedSocket implements ImapSocket {
   get remoteAddress(): string | undefined { return this.inner.remoteAddress; }
   get writable(): boolean { return !this.ended && this.inner.writable; }
 
+  /** Output not yet sent: uncompressed input of deflate, its compressed output, the transport queue. */
+  get writableLength(): number {
+    return this.deflate.writableLength + this.deflate.readableLength + this.inner.writableLength;
+  }
+
+  /** "drain" fires when deflate or the transport drained (callers re-check writableLength). */
+  once(event: 'drain' | 'close', listener: () => void): this {
+    if (event === 'drain') this.deflate.once('drain', listener);
+    this.inner.once(event, listener);
+    return this;
+  }
+
+  off(event: 'drain' | 'close', listener: () => void): this {
+    if (event === 'drain') this.deflate.off('drain', listener);
+    this.inner.off(event, listener);
+    return this;
+  }
+
   /** Compressed octets received from the client. */
   input(chunk: Buffer): void {
     if (!this.inflate.destroyed) this.inflate.write(chunk);
