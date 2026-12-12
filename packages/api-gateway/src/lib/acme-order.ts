@@ -23,6 +23,8 @@ import {
   lookupAddresses, runPreflight, suggestAdditionalSans, type PreflightReport, type SanSuggestion,
 } from './acme-preflight.js';
 import { startRenewal } from './cert-renewal.js';
+import { httpsProvidedBy, httpsTerminatedByProxy, publicHttpsFront } from './public-https-check.js';
+import type { HttpsProvidedBy } from './proxy-detect.js';
 import {
   assignProtocolCert, CERT_PROTOCOLS, mailServicesOf, PENDING_HTTPS, type ProtocolActor,
 } from './protocol-cert-assign.js';
@@ -36,11 +38,23 @@ export interface AcmeSuggestions {
   domain: string | null;
   sans: SanSuggestion[];
   preselectServices: string[];
+  /** 10.9: a proxy terminates HTTPS in front of CoreMail (then HTTPS is not preselected), else null. */
+  httpsProvidedBy: HttpsProvidedBy | null;
+}
+
+/**
+ * The preselected protocols of a Let's Encrypt order: SMTP, IMAP, POP3 and HTTPS —
+ * 10.9: without HTTPS while a proxy terminates HTTPS in front of CoreMail (its own
+ * HTTPS certificate would never reach a client). Manual selection stays possible.
+ */
+export function preselectedServices(terminatedByProxy: boolean): string[] {
+  return CERT_PROTOCOLS.filter((p) => !(terminatedByProxy && p === 'HTTPS'));
 }
 
 /**
  * 9.3: defaults for a Let's Encrypt order for the public host name — SMTP, IMAP,
- * POP3 and (10.9) HTTPS are preselected, autodiscover.<domain> / autoconfig.<domain> of the
+ * POP3 and (10.9) HTTPS are preselected (HTTPS not while a proxy terminates it),
+ * autodiscover.<domain> / autoconfig.<domain> of the
  * primary domain are offered as additional names (`resolvesHere` when their DNS
  * points to this server).
  */
@@ -49,15 +63,19 @@ export async function acmeSuggestions(): Promise<AcmeSuggestions> {
     where: { id: 'singleton' }, select: { publicHostname: true },
   }).catch(() => null);
   const hostname = (settings?.publicHostname ?? '').trim().toLowerCase();
+  const providedBy = httpsProvidedBy();
   if (!hostname || isDefaultHostname(hostname) || !hostname.includes('.')) {
-    return { publicHostname: null, domain: null, sans: [], preselectServices: [] };
+    return { publicHostname: null, domain: null, sans: [], preselectServices: [], httpsProvidedBy: providedBy };
   }
   const primary = await prisma.domain.findFirst({
     where: { primary: true }, select: { name: true },
   }).catch(() => null);
   const domain = (primary?.name ?? hostname.split('.').slice(1).join('.')).toLowerCase();
   const sans = await suggestAdditionalSans(hostname, domain).catch(() => []);
-  return { publicHostname: hostname, domain, sans, preselectServices: [...CERT_PROTOCOLS] };
+  return {
+    publicHostname: hostname, domain, sans,
+    preselectServices: preselectedServices(httpsTerminatedByProxy()), httpsProvidedBy: providedBy,
+  };
 }
 
 /**
@@ -89,9 +107,11 @@ export async function preflightForServer(domains: string[], opts: { external: bo
     const l = await lookupAddresses(hostname).catch(() => null);
     if (l) serverHost = { hostname, ipv4: l.ipv4 };
   }
+  const front = publicHttpsFront();
   return runPreflight(domains, {
     serving: getChallengeServing({ ttlSeconds: 120 }),
     serverHost,
+    ...(front ? { frontMode: front.mode } : {}),
     ...(opts.external ? { external: (d: string[]) => runAcmeValidationTest(d) } : {}),
   });
 }

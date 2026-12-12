@@ -38,6 +38,7 @@ import {
   buildFullChainPem, deriveCertStatus, extractCertHostnames, isDefaultHostname, isPemCurrentlyValid,
 } from './cert-lifecycle.js';
 import { audit, type AuditEntry } from './audit.js';
+import { httpsTerminatedByProxy } from './public-https-check.js';
 
 const log = createLogger('admin:certificates');
 const generateKeyPairAsync = promisify(generateKeyPair);
@@ -511,7 +512,8 @@ export async function protocolState(): Promise<{
  *     HTTPS claim (PENDING_HTTPS) switches HTTPS to it;
  *   - otherwise, when its domains include ServerSettings.publicHostname, it
  *     takes every mail protocol that still uses the self-signed default — and
- *     HTTPS when no trusted HTTPS certificate is active.
+ *     HTTPS when no trusted HTTPS certificate is active (10.9: and no proxy
+ *     terminates HTTPS in front of CoreMail, httpsTerminatedByProxy).
  */
 export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean }): Promise<'applied' | 'auto-assigned' | 'none'> {
   const cert = await prisma.certificate.findUnique({
@@ -544,12 +546,15 @@ export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean
 
   const httpsHolder = holders.HTTPS;
   const trustedHttps = !!httpsHolder && httpsHolder.type !== 'SELF_SIGNED' && holdsTrustedPem(httpsHolder) && isPemCurrentlyValid(httpsHolder.certPem);
+  // 10.9: a proxy terminates HTTPS in front of CoreMail — its own HTTPS certificate never
+  // reaches a client, so HTTPS is not switched automatically (an admin still can).
+  const takeHttps = !trustedHttps && !httpsTerminatedByProxy();
   const r = await assignProtocolCert(certId, {
     reason: 'acme-auto-assign-public-hostname', keepHostname: true,
-    protocols: [...selfSignedMail, ...(trustedHttps ? [] : ['HTTPS' as const])],
+    protocols: [...selfSignedMail, ...(takeHttps ? ['HTTPS' as const] : [])],
   });
   if (!r.applied) return 'none';
-  if (!trustedHttps) log.info({ certId }, 'Certificate for the public host name also activated for HTTPS (no trusted HTTPS certificate was active)');
+  if (takeHttps) log.info({ certId }, 'Certificate for the public host name also activated for HTTPS (no trusted HTTPS certificate was active)');
   return 'auto-assigned';
 }
 

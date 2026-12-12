@@ -481,6 +481,85 @@ test('ACME completion: a renewal of the protocol cert re-applies it (host name k
   assert.equal(le['isActiveHttps'], false);
 });
 
+// ── 10.9: front modes (standalone / terminated / passthrough) ────────────────
+
+const phc = await import('./public-https-check.js');
+const { preselectedServices } = await import('./acme-order.js');
+const frontPeer = (cn: string, issuer: string) => ({
+  subject: `CN=${cn}`, issuer, commonName: cn, altNames: [cn], validFrom: '2026-01-01T00:00:00.000Z', validTo: '2027-01-01T00:00:00.000Z',
+  fingerprint256: 'AA', selfSigned: false, hostnameMatch: true, trusted: true, trustError: null, expired: false,
+});
+/** Puts a public HTTPS check result for the mode into the cache. */
+function setFrontMode(mode: 'standalone' | 'terminated' | 'passthrough'): void {
+  const r = {
+    hostname: 'mail.heybuddies.de', port: 443, checkedAt: new Date().toISOString(), outcome: 'valid' as const, reason: null, detail: null,
+    peer: frontPeer('mail.heybuddies.de', 'C=US, O=Let\'s Encrypt, CN=R11'),
+    servedBy: mode === 'terminated' ? 'upstream' as const : 'coremail' as const, certId: null, certName: null,
+  };
+  phc.setPublicHttpsResultForTests({ ...r, front: phc.frontOf(r, { deployment: 'kubernetes', proxyProtocolFrom: mode === 'passthrough' ? '10.42.0.0/16' : '' }) });
+}
+
+test('10.9 matrix: terminated skips CoreMail\'s own HTTPS (preselection, auto-assignment); standalone / passthrough do not', async () => {
+  try {
+    for (const mode of ['standalone', 'terminated', 'passthrough'] as const) {
+      certs.clear();
+      setFrontMode(mode);
+      const terminated = mode === 'terminated';
+      assert.equal(phc.httpsTerminatedByProxy(), terminated, mode);
+      assert.deepEqual(preselectedServices(phc.httpsTerminatedByProxy()), terminated ? ['SMTP', 'IMAP', 'POP3'] : ['SMTP', 'IMAP', 'POP3', 'HTTPS'], mode);
+      const self = addCert('self', { type: 'SELF_SIGNED', domains: ['mail.heybuddies.de'], certPem: makeTestCertPem(['mail.heybuddies.de']), services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+      const le = addCert('le', { domains: ['mail.heybuddies.de'] });
+      assert.equal(await pca.afterAcmeIssued('le', { isRenewal: false }), 'auto-assigned', mode);
+      assert.deepEqual(le['services'], ['SMTP', 'IMAP', 'POP3'], `${mode}: mail protocols always`);
+      assert.equal(le['isActiveHttps'], !terminated, `${mode}: HTTPS ${terminated ? 'not ' : ''}auto-assigned`);
+      assert.equal(self['isActiveHttps'], terminated, mode);
+    }
+  } finally {
+    phc.resetPublicHttpsCache();
+  }
+});
+
+test('10.9: an explicit HTTPS claim (manual selection) is still honoured when terminated', async () => {
+  try {
+    setFrontMode('terminated');
+    addCert('self', { type: 'SELF_SIGNED', domains: ['mail.heybuddies.de'], certPem: makeTestCertPem(['mail.heybuddies.de']), isActiveHttps: true });
+    const le = addCert('le', { services: ['SMTP', pca.PENDING_HTTPS] });
+    assert.equal(await pca.afterAcmeIssued('le', { isRenewal: false }), 'applied');
+    assert.equal(le['isActiveHttps'], true);
+  } finally {
+    phc.resetPublicHttpsCache();
+  }
+});
+
+test('10.9 GET /admin/certificates: the HTTPS row carries `front` — https_assigned_but_proxy_answers when terminated', async () => {
+  try {
+    addCert('le', { isActiveHttps: true, services: ['SMTP'] });
+    addCert('other', { domains: ['other.heybuddies.de'] });
+    let list = (await call('GET', '')).json as unknown as Row[];
+    assert.equal(list.find((r) => r['id'] === 'le')?.['front'], null, 'not checked yet');
+    assert.equal('front' in list.find((r) => r['id'] === 'other')!, false, 'only the HTTPS row');
+
+    setFrontMode('terminated');
+    list = (await call('GET', '')).json as unknown as Row[];
+    const f = list.find((r) => r['id'] === 'le')?.['front'] as Row;
+    assert.equal(f['mode'], 'terminated');
+    assert.deepEqual(f['hint'], { key: 'front.https_assigned_but_proxy_answers', params: { proxy: 'unknown', certName: 'le' } });
+
+    setFrontMode('standalone');
+    list = (await call('GET', '')).json as unknown as Row[];
+    assert.deepEqual((list.find((r) => r['id'] === 'le')?.['front'] as Row)['hint'], { key: 'front.standalone', params: {} });
+
+    // the self-signed default holding HTTPS is no admin assignment
+    certs.clear();
+    addCert('self', { type: 'SELF_SIGNED', isActiveHttps: true });
+    setFrontMode('terminated');
+    list = (await call('GET', '')).json as unknown as Row[];
+    assert.equal(((list[0]!['front'] as Row)['hint'] as Row)['key'], 'front.terminated');
+  } finally {
+    phc.resetPublicHttpsCache();
+  }
+});
+
 test('selfSignedHostnameFor: real public host names only (strict, shell-safe)', () => {
   assert.equal(pca.selfSignedHostnameFor('Mail.Example.com'), 'mail.example.com');
   assert.equal(pca.selfSignedHostnameFor('mail.local'), 'mail.localhost');

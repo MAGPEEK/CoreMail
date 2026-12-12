@@ -12,6 +12,7 @@
  * Servers before 10.8.2 (no httpsTrust): the integrated server's probe decides, as before.
  */
 import type { ServedPort, ServedReport, ServiceChip } from './servedCert.ts';
+import { proxyName, renderProxyHint, shortDate, type FrontInfo } from './proxyHints.ts';
 
 export type PublicHttpsOutcome = 'valid' | 'invalid' | 'unverifiable';
 
@@ -34,6 +35,8 @@ export interface PublicHttpsResult {
   servedBy: 'coremail' | 'upstream' | null;
   certId: string | null;
   certName: string | null;
+  /** 10.9: front mode of the public endpoint (absent on older servers). */
+  front?: FrontInfo | null;
 }
 
 export type HttpsFixHint = 'upstream' | 'switch-on' | 'not-served-yet' | 'replace' | 'order';
@@ -44,6 +47,13 @@ export interface PublicHttpsFields {
   httpsTrust?: 'ok' | 'problem' | 'unknown';
   httpsHint?: HttpsFixHint | null;
   httpsSuggestedCert?: { id: string; name: string; isActiveHttps: boolean } | null;
+  /** 10.9: front mode incl. front.https_assigned_but_proxy_answers (absent on older servers). */
+  front?: FrontInfo | null;
+}
+
+/** 10.9: the front of the last public check — top-level `front` first, else publicHttps.front. */
+export function reportFront(report: PublicHttpsFields | null | undefined): FrontInfo | null {
+  return report?.front ?? report?.publicHttps?.front ?? null;
 }
 
 /** Translator: key → text (the BCP's useT()). */
@@ -51,12 +61,7 @@ export type Translate = (key: string) => string;
 
 const fill = (text: string, vars: Record<string, string>) => text.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
 
-/** "15.03.2027" / "15/03/2027" — date only. */
-export function shortDate(iso: string | null | undefined, lang: string): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
-}
+export { shortDate };
 
 /** "CN=…" of a distinguished name (Node prints "CN=x, O=y" or multi-line). */
 export function dnName(dn: string | null | undefined): string {
@@ -108,6 +113,16 @@ export function httpsProblemView(
     })
     : '';
   const suggested = report.httpsSuggestedCert?.name ?? '';
+  // 10.9: a proxy terminates HTTPS — its certificate is what clients see: the problem is the proxy's
+  const front = reportFront(report);
+  if (front?.mode === 'terminated' && pub) {
+    const proxy = proxyName(front.proxy ?? 'unknown', t, 'nom');
+    return {
+      reason: fill(t('front_https_problem_head'), { host, reason: reasonText, proxy }),
+      presented,
+      hint: fill(t('front_https_problem_hint'), { proxy }),
+    };
+  }
   const hintKey = {
     upstream: 'https_hint_upstream',
     'switch-on': 'https_hint_switch_on',
@@ -176,4 +191,29 @@ export function publicHttpsChip(
   return view
     ? { service: 'HTTPS', state: 'warning', stateText: t('https_chip_warning'), details: [view.reason, view.presented, view.hint].filter(Boolean) }
     : null;
+}
+
+export type FrontStatus =
+  | { kind: 'standalone' | 'passthrough'; text: string }
+  | { kind: 'terminated'; text: string; mail: string }
+  | null;
+
+/**
+ * 10.9: what stands in front of CoreMail, for the SSL/TLS page: standalone and
+ * passthrough → one neutral line; terminated → the front.terminated text plus the
+ * note that SMTP / IMAP / POP3 still need a CoreMail certificate; unknown /
+ * older servers → null.
+ */
+export function frontStatus(report: PublicHttpsFields | null | undefined, t: Translate, lang: string): FrontStatus {
+  const front = reportFront(report);
+  if (!front) return null;
+  if (front.mode === 'standalone' || front.mode === 'passthrough') {
+    const text = renderProxyHint(front.hint ?? { key: `front.${front.mode}`, params: front.proxy ? { proxy: front.proxy } : {} }, t, lang);
+    return text ? { kind: front.mode, text } : null;
+  }
+  if (front.mode !== 'terminated') return null;
+  // the top-level front may carry front.https_assigned_but_proxy_answers — the box names the proxy's certificate
+  const hint = [report?.publicHttps?.front?.hint, front.hint].find((h) => h?.key === 'front.terminated')
+    ?? { key: 'front.terminated', params: { proxy: front.proxy ?? 'unknown', issuer: '', expiresAt: '', hosts: [] } };
+  return { kind: 'terminated', text: renderProxyHint(hint, t, lang) ?? '', mail: t('front_mail_direct') };
 }

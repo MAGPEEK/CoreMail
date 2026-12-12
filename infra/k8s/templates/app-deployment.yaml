@@ -181,6 +181,12 @@ spec:
               value: {{ include "coremail.databaseUrl" . | quote }}
             - name: REDIS_URL
               value: {{ include "coremail.redisUrl" . | quote }}
+            {{- if eq (include "coremail.ingressMode" .) "passthrough" }}
+            # PROXY protocol on the integrated HTTPS server: accepted only from
+            # these peers (the Traefik pods); off in every other ingress mode.
+            - name: HTTPS_PROXY_PROTOCOL_FROM
+              value: {{ .Values.ingress.passthrough.proxyProtocolFrom | toString | quote }}
+            {{- end }}
             {{- with $a.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

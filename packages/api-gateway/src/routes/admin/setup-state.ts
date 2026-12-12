@@ -2,7 +2,7 @@
  * Admin API: BCP dashboard card "Zertifikat einrichten" (10.4.2,
  * docs/setup-wizard.md, docs/certificates.md).
  *
- *   GET  /api/v1/admin/setup-state                          { certificateCard, publicHostname, hostname, acmeEmail }
+ *   GET  /api/v1/admin/setup-state                          { certificateCard, publicHostname, hostname, acmeEmail, httpsProvidedBy }
  *   POST /api/v1/admin/setup-state/certificate-hint/dismiss  "Später" — hides the card for everyone
  *
  * Area `servers` (read: GET; write: POST), organisation-wide only (scope
@@ -24,7 +24,8 @@ import { requireArea } from '../../middleware/auth.js';
 import { canAccess } from '../../lib/rbac.js';
 import { certificateCardVisible, isIssuableHostname, isLocalSetupHostname } from '../../lib/setup-state.js';
 import { loadServedHttpsCert } from '../../lib/served-https-cert.js';
-import { publicHttpsSnapshot } from '../../lib/public-https-check.js';
+import { httpsProvidedBy, publicHttpsSnapshot } from '../../lib/public-https-check.js';
+import type { HttpsProvidedBy } from '../../lib/proxy-detect.js';
 
 export const adminSetupStateRouter: RouterType = Router();
 adminSetupStateRouter.use(requireArea('servers'));
@@ -37,6 +38,12 @@ interface SetupState {
   hostname: string | null;
   /** Contact address for the ACME account: ServerSettings.adminEmail, else the viewer's own address. */
   acmeEmail: string | null;
+  /**
+   * 10.9: a proxy terminates HTTPS in front of CoreMail (public HTTPS check, front mode
+   * 'terminated') — who, and the certificate it presents; null otherwise. While set the
+   * card is not offered (CoreMail's own HTTPS certificate would never reach a client).
+   */
+  httpsProvidedBy: HttpsProvidedBy | null;
 }
 
 async function currentState(req: Request): Promise<SetupState> {
@@ -48,14 +55,17 @@ async function currentState(req: Request): Promise<SetupState> {
   const publicHostname = isIssuableHostname(host) ? host : null;
   const hostname = publicHostname ?? (isLocalSetupHostname(host) ? host : null);
   const acmeEmail = (s?.adminEmail ?? '').trim() || req.apiUser?.email || null;
+  const providedBy = httpsProvidedBy();
   const base = {
     publicHostname: host,
     servedTrusted: false,
     dismissedAt: s?.setupCertificateHintDismissedAt ?? null,
     canManageCertificates: canAccess(req.apiUser?.role, 'servers', 'POST'),
   };
-  // Only look at the certificates when the card could show at all.
-  if (!certificateCardVisible(base)) return { certificateCard: false, publicHostname, hostname, acmeEmail };
+  // Only look at the certificates when the card could show at all (10.9: not while a proxy terminates HTTPS).
+  if (providedBy || !certificateCardVisible(base)) {
+    return { certificateCard: false, publicHostname, hostname, acmeEmail, httpsProvidedBy: providedBy };
+  }
   const served = await loadServedHttpsCert();
   // 10.8.2: no card (= no second order) while a trusted certificate for the name exists
   // or the public endpoint already presents a valid one (e.g. a Kubernetes ingress).
@@ -68,6 +78,7 @@ async function currentState(req: Request): Promise<SetupState> {
     publicHostname,
     hostname,
     acmeEmail,
+    httpsProvidedBy: null,
   };
 }
 

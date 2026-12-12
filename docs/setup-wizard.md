@@ -51,7 +51,11 @@ admin step (and after "Secrets sichern" when shown):
   passes is the certificate ordered (production, with SMTP/IMAP/POP3 — the issuance assigns them,
   `afterAcmeIssued`); the wizard shows the phases and polls the order. Once issued the server
   also serves it on HTTPS (`activateHttpsCertificate`, the same as the dashboard card's last
-  step); the step reports done only when HTTPS serves it.
+  step); the step reports done only when HTTPS serves it. 10.9: while a proxy terminates HTTPS in
+  front of CoreMail (status `httpsProvidedBy`), the step says so, the certificate is for
+  SMTP/IMAP/POP3 only, it is not switched to HTTPS and the step is done once it is issued; the
+  pre-flight's proxy hints are shown above the checks
+  ([certificates.md](certificates.md#reverse-proxy-detection)).
 - **Failure**: the reason in plain German (per failed check, or per classified ACME error code such
   as `connection`, `dns`, `caa`, `rate-limited`), the server's message under "Technische
   Details", plus **„Erneut prüfen“** (runs the pre-flight again; a failed order is retried on the

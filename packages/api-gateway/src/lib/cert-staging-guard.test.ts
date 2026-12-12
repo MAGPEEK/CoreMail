@@ -313,6 +313,28 @@ test('public check: connects to the vetted IP with the Host header, Location is 
   assert.equal(calls[0]!.url, 'http://[2606:2800:220:1:248:1893:25c8:1946]/.well-known/acme-challenge/tok');
 });
 
+test('10.9 443 peek: same SSRF guard (private → EPRIVATE, no handshake), vetted IP with SNI; headers returned without Location', async () => {
+  for (const addrs of [['10.0.0.5'], ['127.0.0.1'], ['169.254.169.254'], ['93.184.216.34', '192.168.1.10']]) {
+    let shaken = false;
+    await assert.rejects(
+      acme.peekPublicTls('mail.example.com', { lookup: async () => addrs, handshake: async () => { shaken = true; return { certCn: null, issuerCn: null }; } }),
+      (err: unknown) => (err as { code?: string }).code === 'EPRIVATE',
+      addrs.join(','),
+    );
+    assert.equal(shaken, false, `no handshake for ${addrs.join(',')}`);
+  }
+  const calls: string[] = [];
+  const serving = acme.makeChallengeServing({
+    lookup: async () => ['2606:2800:220:1:248:1893:25c8:1946', '93.184.216.34'],
+    tlsHandshake: async (ip, sni) => { calls.push(`${ip}|${sni}`); return { certCn: 'TRAEFIK DEFAULT CERT', issuerCn: 'TRAEFIK DEFAULT CERT' }; },
+    httpGet: async () => ({ status: 302, body: '', location: 'http://169.254.169.254/', headers: { server: 'nginx' } }),
+  });
+  assert.deepEqual(await serving.peekTls!('mail.example.com'), { certCn: 'TRAEFIK DEFAULT CERT', issuerCn: 'TRAEFIK DEFAULT CERT' });
+  assert.deepEqual(calls, ['93.184.216.34|mail.example.com']);
+  const res = await serving.checkPublic!('mail.example.com', 'tok');
+  assert.deepEqual(res, { status: 302, body: '', headers: { server: 'nginx' } });
+});
+
 test('pre-flight report: a private target is a "skip" with "privat/intern", redirects show no target', async () => {
   const base = makeFakeServing();
   const report = await runPreflight(['mail.example.com'], {

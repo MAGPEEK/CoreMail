@@ -157,3 +157,16 @@ test('status helpers: poll outcome and the state a reloaded wizard resumes', () 
   assert.equal(resumeState(cert({ status: 'ACTIVE', httpsActive: true })), 'done');
   assert.equal(resumeState(cert({ status: 'ERROR' })), 'failed');
 });
+
+test('10.9: a proxy provides HTTPS — done once issued, HTTPS is never waited for or re-requested', async () => {
+  const issued = cert({ status: 'ACTIVE', protocolActive: true });
+  const { api, calls } = fakeApi({ status: [{ certificate: cert() }, { certificate: issued }] });
+  const r = await runSetupCertificate(api, { email: 'admin@firma.de', ...fast, httpsByProxy: true, httpsGracePolls: 1 });
+  assert.deepEqual(r, { kind: 'done', certificate: issued });
+  assert.equal(calls.filter((c) => c.path === CERT_ISSUE_PATH).length, 1, 'no second order for HTTPS');
+  // the poll itself can say so (status ?view=certificate carries httpsProvidedBy)
+  const polled = fakeApi({ status: [{ certificate: issued, httpsProvidedBy: { proxy: 'traefik', issuer: 'R11', expiresAt: null } }] });
+  assert.deepEqual(await waitForCertificate(polled.api, { email: 'a@firma.de', ...fast }), { kind: 'done', certificate: issued });
+  assert.equal(resumeState(issued, true), 'done');
+  assert.equal(resumeState(issued, false), 'running');
+});

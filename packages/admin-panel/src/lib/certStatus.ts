@@ -5,6 +5,8 @@
  * api-gateway lib/acme-errors.ts.
  */
 
+import type { Deployment, ProxyEvidence, ProxyHint, ProxyKind } from './proxyHints.ts';
+
 export type CertStatus = 'PENDING' | 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'ERROR' | 'RENEWING';
 
 /** The server stops every ACME run after 5 minutes; a run older than this is gone. */
@@ -76,9 +78,21 @@ export function acmeErrorHint(code: string | null | undefined): string | null {
 
 export type CheckStatus = 'ok' | 'warn' | 'error' | 'skip';
 
-export interface PreflightCheck { id: string; status: CheckStatus; message: string }
+export interface PreflightCheck {
+  id: string;
+  status: CheckStatus;
+  message: string;
+  /** 10.9 (check 'public'): the proxy in front, its answers on port 80 / 443 and the hint for this domain. */
+  proxy?: ProxyKind;
+  evidence?: ProxyEvidence;
+  evidence443?: ProxyEvidence;
+  hint?: ProxyHint;
+}
 export interface PreflightReport {
   ok: boolean;
+  /** 10.9: where CoreMail runs, and the hints of all domains grouped per (proxy, check). */
+  deployment?: Deployment;
+  hints?: ProxyHint[];
   domains: Array<{ domain: string; ipv4: string[]; ipv6: string[]; checks: PreflightCheck[] }>;
   external: { status: CheckStatus; message: string; code?: string };
 }

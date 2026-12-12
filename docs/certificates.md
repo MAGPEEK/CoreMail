@@ -33,10 +33,25 @@ Rules:
   `server_settings.tlsCert` keeps a copy of the SMTP certificate (legacy fallback).
 - No HTTP → HTTPS redirect is switched on while HTTPS uses a self-signed certificate.
 
-The BCP shows the state per certificate: the **Dienste** column has one chip per protocol (with
-what the ports really serve), the expanded row and the edit dialog have the four switches (the
-switches in the expanded row apply at once). The row's lock icon is a quick HTTPS switch; the
-server icon switches SMTP, IMAP and POP3 together to that certificate.
+The BCP shows the state per certificate: the **Dienste** column of the certificate list has one
+badge per protocol — **SMTP**, **IMAP**, **POP3**, **HTTPS**, always in this order — and the badges
+are the switches:
+
+- **green** = the protocol is assigned to this certificate (amber when a port serves something
+  else, see [What the ports really serve](#what-the-ports-really-serve)); **grey** = not assigned;
+  a protocol claimed by a Let's Encrypt order that is not issued yet is shown as pending.
+- **Click** a grey badge: the protocol moves to this certificate. Click a green badge: the protocol
+  goes back to the self-signed default. A toast names the move (for example
+  `IMAP: jetzt „Let's Encrypt 2027“ (vorher „Upload 2026“)`; switched off:
+`IMAP: zurück auf das selbstsignierte Zertifikat`).
+- The tooltip names the state, the certificate that holds the protocol now and the served ports. A
+  badge that cannot be switched (a protocol of the self-signed default, mail protocols of a staging
+  certificate, a certificate that is neither valid nor pending) is disabled and the tooltip says
+  why — the same rules as the switches. Roles without write access to `servers` see the badges
+  without the switch function.
+
+The expanded row and the edit dialog keep the four switches (the switches in the expanded row apply
+at once).
 
 API: `PUT /api/v1/admin/certificates/:id` with `services` (the mail protocols the certificate
 should hold — omitted = unchanged) and `https` (`true` / `false`, omitted = unchanged). Create
@@ -100,7 +115,9 @@ port-80 checks for every selected name.
 
 When a Let's Encrypt certificate whose domains include the public host name is issued while mail
 protocols still use the self-signed default, it takes those protocols automatically — and HTTPS
-when no trusted HTTPS certificate is active.
+when no trusted HTTPS certificate is active and no proxy terminates HTTPS in front of CoreMail
+([Operating modes](#operating-modes-betriebsarten); there the order form does not preselect HTTPS
+either).
 
 ## Setup wizard (10.5 → 10.6)
 
@@ -121,6 +138,10 @@ shared functions in `packages/api-gateway/src/lib/acme-order.ts` (also used by t
 
 "Später" in the wizard, a failed order or a local host name leave the dashboard card in place.
 
+10.9: while a proxy terminates HTTPS in front of CoreMail, the wizard says so ("HTTPS wird von
+&lt;proxy&gt; bereitgestellt"), orders the certificate for SMTP/IMAP/POP3 only and does not switch
+it to HTTPS; the step is done once the certificate is issued.
+
 **Testing without the real CA**: the repository has no local ACME server (no pebble); the tests use
 the seams `globalThis.__acmeClientFactory` (fake CA, `src/test-support/fake-acme.ts`),
 `__acmeChallengeServing`, `__acmeResolver` and in-memory Redis/Prisma. An issuance from the real
@@ -136,7 +157,8 @@ certificate the integrated HTTPS server serves for that name (`servedProxyCert`,
 wildcard → default) and `isTrustedHttpsCert` (CA-issued, not staging, currently valid, covers
 the name); shared helper `packages/api-gateway/src/lib/served-https-cert.ts`. It is shown only to
 roles that may manage certificates (area `servers`, write) and only for a configured host name
-(not the schema defaults `mail.local` / `mail.localhost` / `localhost`).
+(not the schema defaults `mail.local` / `mail.localhost` / `localhost`). 10.9: the card is hidden
+while a proxy terminates HTTPS in front of CoreMail (`GET /admin/setup-state` → `httpsProvidedBy`).
 
 10.5: for a **local / private host name** (`mail.example.local` from the setup wizard, `.lan`,
 `.internal`, `.home.arpa`, `.test`, `.localdomain`, `.localhost`, single labels, bare IPs —
@@ -175,14 +197,297 @@ the server's own interface addresses are connected to — a listener row with an
 (implicit TLS on `HTTPS_PORT`, handshake only) and reported as `https` — `null` while it does not
 listen; the top-level `problem` flag keeps covering the mail ports only.
 
-In the certificate list of the SSL/TLS page the row that holds a service shows a status chip per
-service (SMTP, IMAP, POP3, HTTPS): **OK** when every reachable port of the service serves this
-certificate, a warning when a port serves another, self-signed, name-mismatched or expired
-certificate (or the HTTPS server does not run) — the chip's tooltip lists the ports. Unreachable
+In the certificate list of the SSL/TLS page the assigned protocol badges of a row show this
+state: **green** when every reachable port of the service serves this certificate, **amber** when
+a port serves another, self-signed, name-mismatched or expired certificate (or the HTTPS server
+does not run) — the badge's tooltip lists the ports. Unreachable
 ports are listed but do not turn a chip into a warning. The SSL/TLS page and the dashboard show a
 warning banner only when a mail port serves a self-signed, name-mismatched or expired certificate,
 with **Jetzt zuweisen** (assigns the newest trusted certificate covering the public host name);
 the same action appears next to a warning chip.
+
+## Operating modes (Betriebsarten)
+
+10.9. How HTTPS reaches clients decides which certificates CoreMail has to manage. SMTP, IMAP and
+POP3 always connect to CoreMail directly — **in every mode they need a CoreMail certificate**
+(Let's Encrypt over HTTP-01 on port 80, or uploaded).
+
+| Mode | Who answers 80 / 443 | HTTPS certificate | Use it when |
+|---|---|---|---|
+| **Standalone** | CoreMail itself | CoreMail (BCP → SSL/TLS) | CoreMail has its own public IP, or the router forwards 80/443 to it. The normal setup. |
+| **Proxy terminates HTTPS** | a reverse proxy (Traefik, ingress-nginx, nginx, Caddy, HAProxy, Cloudflare, DSM …) terminates TLS and forwards HTTP to CoreMail's port 3000 | the proxy's | the proxy already manages certificates for other sites on the same IP and should handle web TLS |
+| **TLS passthrough + PROXY protocol** | a proxy owns 80/443 but passes TLS for the mail names through to CoreMail's port 443 | CoreMail | the proxy shares 443 with other sites, but CoreMail should obtain and serve every certificate itself (one certificate store, ACME from the BCP) |
+
+What CoreMail does in each mode:
+
+- **Standalone** — CoreMail orders and serves every certificate, HTTPS included. The order form
+  preselects all four protocols; a Let's Encrypt certificate for the public host name takes HTTPS
+  automatically; the setup wizard switches it to HTTPS. When port 80 cannot be reached from the
+  internet, the pre-flight names the fix for the deployment (router / NAT / firewall, published
+  container port, Kubernetes Service), see [Reverse proxy detection](#reverse-proxy-detection).
+- **Proxy terminates HTTPS** — recognised from the public HTTPS check (the certificate on port 443
+  of the public host name is none of CoreMail's). The BCP shows **„HTTPS wird von &lt;proxy&gt;
+  bereitgestellt“** with the issuer and expiry of the proxy's certificate. CoreMail does not
+  preselect HTTPS in the order form, does not assign HTTPS automatically after an issuance, hides
+  the dashboard card „Zertifikat einrichten“, and the setup wizard orders for SMTP/IMAP/POP3 only.
+  An admin can still assign HTTPS to a CoreMail certificate; the HTTPS badge then turns amber with
+  „HTTPS ist „…“ zugewiesen, aber Clients erhalten das Zertifikat von &lt;proxy&gt;“. The proxy must
+  still forward port 80 of every mail name to CoreMail (`/.well-known/acme-challenge/`), so the
+  mail certificate can be issued. Set `TRUST_PROXY` for port 3000
+  ([deployment-security.md](deployment-security.md)).
+- **TLS passthrough + PROXY protocol** — clients see CoreMail's own certificate, so CoreMail
+  manages all certificates as in standalone. `HTTPS_PROXY_PROTOCOL_FROM` lists the proxy; the BCP
+  shows „&lt;proxy&gt; reicht TLS an CoreMail durch — CoreMail bedient HTTPS mit eigenem
+  Zertifikat“. Set-up: [TLS passthrough with PROXY protocol](#tls-passthrough-with-proxy-protocol).
+
+The mode is not configured; it is re-evaluated on every check (the scheduled public HTTPS check,
+**Prüfen** on the SSL/TLS page, every pre-flight). Per deployment:
+[deploy.md](deploy.md#operating-modes-betriebsarten),
+[deployment-docker.md](deployment-docker.md#operating-modes-betriebsarten),
+Kubernetes: [infra/k8s/README.md](../infra/k8s/README.md#ingress-modes) (`ingress.mode`).
+
+## Reverse proxy detection
+
+10.9 (`packages/api-gateway/src/lib/proxy-detect.ts`). When a check reaches something other than
+CoreMail, CoreMail names it and says what to change — for the proxy and for where CoreMail runs.
+The server sends a hint key with parameters; the BCP and the setup wizard render it in German or
+English.
+
+**Deployment** (in this order): `COREMAIL_DEPLOYMENT` (`kubernetes`, `docker`, `synology`,
+`bare`) when set — `infra/docker/docker-compose.synology.yml` sets `synology`; else
+`KUBERNETES_SERVICE_HOST` → `kubernetes`; else `/.dockerenv` → `docker`; else `bare`.
+
+**Evidence** — only from the checks CoreMail already runs:
+
+- the pre-flight's request for `http://<name>/.well-known/acme-challenge/<token>` on port 80: status,
+  `Server`, `Via`, `cf-ray`, `Content-Type` and the start of the body. An answer with CoreMail's own
+  security headers is CoreMail (no proxy);
+- when port 80 shows a foreign server or does not answer: the certificate that `<name>:443`
+  presents (subject and issuer CN);
+- the public HTTPS check (TLS handshake to the public host name on 443): when the certificate is
+  none of CoreMail's, one `GET /` over the same connection records the same headers.
+
+**Fingerprints:**
+
+| Proxy | Recognised by |
+|---|---|
+| Cloudflare | a `cf-ray` header or `Server: cloudflare` |
+| Traefik | the certificate `TRAEFIK DEFAULT CERT`; the plain-text answer `404 page not found` without `Server` header; `traefik` in `Server` or `Via` |
+| ingress-nginx | the certificate `Kubernetes Ingress Controller Fake Certificate`; the body `default backend - 404` |
+| Caddy | `Server: Caddy`, or `caddy` in `Via` |
+| HAProxy | `haproxy` in `Server`; HAProxy's own 502 / 503 / 504 error pages |
+| nginx | `Server: nginx` or `openresty`; nginx's own error page |
+| unknown | any other `Server` / `Via` header, or another answer that is not CoreMail's |
+
+**Hints** — a proxy that does not forward a name to CoreMail (`proxy.not_forwarding`); names with
+the same proxy are grouped into one hint:
+
+| Proxy | Deployment | Fix shown |
+|---|---|---|
+| Traefik, ingress-nginx | kubernetes | add the host(s) to `ingress.extraHosts` |
+| Traefik | docker, synology, bare | add the router rule `Host(…) \|\| Host(…)` for the CoreMail container (label `traefik.http.routers.<name>.rule`) |
+| nginx, ingress-nginx outside Kubernetes | any | add `server_name …` and `proxy_pass` to CoreMail |
+| Caddy | any | add a site block for the names with `reverse_proxy` to CoreMail |
+| HAProxy | any | add an `acl` (`hdr(host) -i …`) and `use_backend` to the CoreMail backend in the frontend |
+| Cloudflare | any | set the DNS record(s) to “DNS only” (grey cloud) — mail protocols do not pass through Cloudflare |
+| unknown | any | configure the web server with the `Server` header “…” (or the web server in front) to forward the names to CoreMail |
+
+Nothing answers on port 80 (`standalone.port80_unreachable`, not while a proxy terminates HTTPS):
+
+| Deployment | Fix shown |
+|---|---|
+| bare | forward port 80 (TCP) to CoreMail in the router or firewall (NAT) |
+| docker, synology | publish port 80 of the CoreMail container (`ports "80:80"` — `80:3000` in the shipped Compose files) and forward it to this server in the router |
+| kubernetes | expose port 80 through the mailService (`ports.http` in the Helm chart, service type LoadBalancer) |
+
+Examples (English BCP):
+
+- `Traefik (Docker) does not forward mail.example.com and autodiscover.example.com to CoreMail —
+  add the router rule Host(`mail.example.com`) || Host(`autodiscover.example.com`) for the CoreMail
+  container (label traefik.http.routers.<name>.rule)`
+- `ingress-nginx (Kubernetes ingress) does not forward autodiscover.example.org to CoreMail — add
+  the host to ingress.extraHosts`
+- `Cloudflare does not forward mail.example.com to CoreMail — set the DNS record mail.example.com to
+  “DNS only” (grey cloud) — mail protocols do not pass through Cloudflare`
+- `Port 80 of mail.example.com cannot be reached from the internet — forward port 80 (TCP) to
+  CoreMail in the router or firewall (NAT)`
+- `HTTPS is provided by Traefik (certificate from R11, valid until 01.03.2027)`
+
+The evidence is shown under the hint (`HTTP 404 · Server: nginx · Certificate: TRAEFIK DEFAULT CERT`).
+
+**What is contacted:** nothing beyond the existing checks — the public HTTPS check connects only to
+the configured public host name, the pre-flight only to the names requested for the certificate.
+Names that resolve to private or internal addresses are not fetched. Recorded values are reduced
+to printable ASCII (at most 120 characters); a redirect target (`Location`) and the body of a
+redirect are never recorded.
+
+## TLS passthrough with PROXY protocol
+
+10.9. A proxy that owns ports 80/443 can pass TLS for the mail names through to CoreMail's port 443
+unchanged. CoreMail then serves its own certificates, and the proxy puts a **PROXY protocol**
+header (v1 or v2) in front of the connection that carries the real client address.
+
+```env
+# .env next to the Compose file (deploy/docker-compose.yml passes it to the container)
+HTTPS_PROXY_PROTOCOL_FROM=172.30.0.10        # the proxy's address(es), comma separated; IPv4/IPv6, CIDR allowed
+```
+
+- **Off by default** (empty). Only peers whose socket address is in the list may send a header;
+  a header from any other peer (or while the list is empty) closes the connection. Plain TLS without
+  a header keeps working from every peer.
+- The header's source address becomes the client address for rate limits, the login wait time,
+  the IP block list and the audit log. A loopback or unspecified source in a header is ignored (the
+  proxy's address is used).
+- A connection must send its first bytes (the header or the TLS ClientHello) within 5 seconds.
+- Invalid entries are logged (`HTTPS_PROXY_PROTOCOL_FROM: invalid entries ignored`) and never widen
+  the list. A refused header is logged with the peer's `ip` (`HTTPS: PROXY protocol header refused`)
+  — useful to find the address the proxy really connects from.
+- Only the integrated HTTPS server (port 443) reads PROXY headers. Port 80 and the mail ports never
+  accept them.
+- Every peer in the list can claim any client address: list the proxy only — a fixed address, or a
+  subnet that only the proxy shares with CoreMail — never `0.0.0.0/0`.
+
+For every proxy below: **route port 80 of every mail name to CoreMail's HTTP port (container port
+3000)** — the Let's Encrypt HTTP-01 challenge and the HTTPS redirect are answered there. Do not
+redirect these names from HTTP to HTTPS in the proxy. Do not publish CoreMail's own 80/443 on the
+host; the mail ports stay published as before.
+
+### Traefik (Docker labels)
+
+Labels on the `coremail` service (a Compose override file), Traefik on the same Docker network:
+
+```yaml
+services:
+  coremail:
+    labels:
+      - traefik.enable=true
+      # HTTPS: TLS passthrough to CoreMail's port 443, PROXY protocol v2
+      - traefik.tcp.routers.coremail-tls.rule=HostSNI(`mail.example.com`) || HostSNI(`autodiscover.example.com`)
+      - traefik.tcp.routers.coremail-tls.entrypoints=websecure
+      - traefik.tcp.routers.coremail-tls.tls.passthrough=true
+      - traefik.tcp.routers.coremail-tls.service=coremail-tls
+      - traefik.tcp.services.coremail-tls.loadbalancer.server.port=443
+      - traefik.tcp.services.coremail-tls.loadbalancer.proxyProtocol.version=2
+      # HTTP: ACME HTTP-01 and redirect, answered by CoreMail
+      - traefik.http.routers.coremail-http.rule=Host(`mail.example.com`) || Host(`autodiscover.example.com`)
+      - traefik.http.routers.coremail-http.entrypoints=web
+      - traefik.http.routers.coremail-http.service=coremail-http
+      - traefik.http.services.coremail-http.loadbalancer.server.port=3000
+```
+
+- The labels work with Traefik v2 and v3. From **Traefik v3.5.2** `loadbalancer.proxyProtocol` is
+  deprecated; set PROXY protocol on a TCP servers transport instead and reference it:
+
+  ```yaml
+  # Traefik dynamic configuration (file provider)
+  tcp:
+    serversTransports:
+      proxy-v2:
+        proxyProtocol:
+          version: 2
+  ```
+
+  ```yaml
+      - traefik.tcp.services.coremail-tls.loadbalancer.serversTransport=proxy-v2@file
+  ```
+
+- `HTTPS_PROXY_PROTOCOL_FROM` = Traefik's address on the shared network: give Traefik a fixed
+  `ipv4_address` on a network with a fixed subnet.
+- A global `web` → `websecure` redirect in Traefik must leave the mail names out (HTTP-01).
+- Kubernetes with Traefik: `ingress.mode: passthrough` in the Helm chart renders the same
+  ([infra/k8s/README.md](../infra/k8s/README.md#mode-passthrough-traefik-passes-tls-through)).
+
+### nginx (`stream`)
+
+nginx only in front of CoreMail:
+
+```nginx
+stream {
+    server {
+        listen 443;
+        ssl_preread on;
+        proxy_pass coremail:443;
+        proxy_protocol on;
+    }
+}
+```
+
+nginx also serves other sites on 443: route by SNI with `ssl_preread` and a `map`. `proxy_protocol
+on` applies to every upstream of that `server`, so the other sites must accept the PROXY protocol
+as well:
+
+```nginx
+stream {
+    map $ssl_preread_server_name $tls_backend {
+        mail.example.com          coremail;
+        autodiscover.example.com  coremail;
+        default                   websites;
+    }
+    upstream coremail { server coremail:443; }
+    upstream websites { server 127.0.0.1:8443; }
+
+    server {
+        listen 443;
+        ssl_preread on;
+        proxy_pass $tls_backend;
+        proxy_protocol on;
+    }
+}
+
+http {
+    server {
+        listen 127.0.0.1:8443 ssl proxy_protocol;    # the other sites
+        set_real_ip_from 127.0.0.1;
+        real_ip_header proxy_protocol;
+        server_name www.example.com;
+        # ssl_certificate … as before
+    }
+    server {
+        listen 80;                                    # HTTP-01 + redirect for the mail names
+        server_name mail.example.com autodiscover.example.com;
+        location / { proxy_pass http://coremail:3000; proxy_set_header Host $host; }
+    }
+}
+```
+
+`coremail:443` / `coremail:3000` resolve when nginx runs in a container on CoreMail's network. nginx
+on the host: publish CoreMail's ports on loopback only (`127.0.0.1:4443:443`,
+`127.0.0.1:8080:3000`) and use `127.0.0.1:4443` / `127.0.0.1:8080`; CoreMail then sees the gateway
+of the Compose network as peer (`docker network inspect <project>_coremail`) — that address goes
+into `HTTPS_PROXY_PROTOCOL_FROM`.
+
+### HAProxy
+
+```haproxy
+frontend https-in
+    bind :443
+    mode tcp
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req_ssl_hello_type 1 }
+    use_backend coremail-tls if { req_ssl_sni -i mail.example.com autodiscover.example.com }
+    default_backend websites-tls        # your other sites (omit when HAProxy serves only CoreMail)
+
+backend coremail-tls
+    mode tcp
+    server coremail coremail:443 send-proxy-v2
+
+frontend http-in
+    bind :80
+    mode http
+    use_backend coremail-http if { hdr(host) -i mail.example.com autodiscover.example.com }
+
+backend coremail-http
+    mode http
+    server coremail coremail:3000
+```
+
+`send-proxy` (v1) works as well; a v2 `LOCAL` header (sent by the proxy itself) is accepted and
+the connection keeps the proxy's address. `HTTPS_PROXY_PROTOCOL_FROM` = HAProxy's address. The
+optional e2e step `proxy-protocol` tests this set-up (`mode tcp`, `send-proxy-v2`;
+[e2e.md](e2e.md)).
+
+Caddy (standard build) and Cloudflare terminate TLS — use them in the mode *Proxy terminates
+HTTPS*; with Cloudflare the mail names must be **DNS only** (grey cloud).
 
 ## Private keys at rest
 

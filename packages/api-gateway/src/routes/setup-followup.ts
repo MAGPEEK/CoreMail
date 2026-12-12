@@ -26,6 +26,10 @@
  *   POST /api/v1/setup/certificate/issue      { email, termsAccepted: true } → order with
  *                                             SMTP/IMAP/POP3, HTTPS once issued
  *
+ * 10.9: while a proxy terminates HTTPS in front of CoreMail (lib/public-https-check.ts
+ * httpsTerminatedByProxy) the certificate is not switched to HTTPS — the status carries
+ * `httpsProvidedBy` ({ proxy, issuer, expiresAt } | null) so the wizard can say so.
+ *
  * The admin certificate routes stay behind the admin-MFA rule; these call the
  * same ACME functions (lib/acme-order.ts). Outside the window, and for a local /
  * private host name (409 LOCAL_HOSTNAME), nothing is ordered. Pre-flight, order
@@ -57,6 +61,7 @@ import {
   findCertificateRow,
 } from '../lib/setup-certificate.js';
 import { isIssuableHostname } from '../lib/setup-state.js';
+import { httpsProvidedBy, httpsTerminatedByProxy } from '../lib/public-https-check.js';
 
 export interface SetupLogger {
   info(obj: object, msg?: string): void;
@@ -193,6 +198,12 @@ export function createSetupFollowUpRouter(opts: SetupFollowUpOptions = {}): Rout
   };
 
   const assignHttps = async (certId: string, actor: Actor, hostname: string): Promise<boolean> => {
+    // 10.9: a proxy terminates HTTPS in front of CoreMail — the setup certificate stays on
+    // SMTP/IMAP/POP3; CoreMail's own HTTPS certificate would never reach a client.
+    if (httpsTerminatedByProxy()) {
+      log.info({ certId, providedBy: httpsProvidedBy() }, 'Setup certificate not assigned to HTTPS — a proxy terminates HTTPS in front of CoreMail');
+      return false;
+    }
     const r = await activateHttpsCertificate(certId, { actor, reason: 'setup-certificate' });
     audit({
       ...actor, action: 'setup.certificate.https', targetType: 'certificate', targetId: certId, targetName: hostname,
@@ -210,8 +221,9 @@ export function createSetupFollowUpRouter(opts: SetupFollowUpOptions = {}): Rout
     const existing = isIssuableHostname(host) ? await findSetupCertificate(host, since) : null;
     const certificate = existing ? viewOf(existing, now()) : null;
     // While polling the wizard only needs the order's state (no DNS look-ups).
+    const providedBy = httpsProvidedBy();
     if (req.query['view'] === 'certificate') {
-      res.json({ eligible: isIssuableHostname(host), hostname: host || null, certificate });
+      res.json({ eligible: isIssuableHostname(host), hostname: host || null, certificate, httpsProvidedBy: providedBy });
       return;
     }
     const plan = await setupCertificatePlan();
@@ -227,6 +239,8 @@ export function createSetupFollowUpRouter(opts: SetupFollowUpOptions = {}): Rout
       termsOfServiceUrl: tos ?? LE_REPOSITORY_URL,
       termsOfServiceFromDirectory: tos !== null,
       certificate,
+      // 10.9: a proxy terminates HTTPS (then the certificate is not switched to HTTPS), else null
+      httpsProvidedBy: providedBy,
     });
   });
 

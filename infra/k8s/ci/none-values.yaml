@@ -1,0 +1,22 @@
+# ingress.mode=none (chart 3.9): no Ingress objects; CoreMail's own HTTP (80)
+# and HTTPS (443) through the LoadBalancer mail Service, certificates managed
+# by CoreMail itself.
+# Dummy secrets — never use these values in a real installation.
+secrets:
+  jwtSecret: "ci-jwt-secret-00000000000000000000000000000000000000000000000000"
+  pepper: "ci-pepper-0000000000000000000000000000000000000000000000000000000"
+  mfaEncryptionKey: "abcdef0000000000000000000000000000000000000000000000000000000009"
+  backupEncryptionKey: "abcdef000000000000000000000000000000000000000000000000000000000a"
+  rspamdControllerPassword: ci-rspamd-controller-password
+  postgresPassword: ci-postgres-password
+  redisPassword: ci-redis-password
+  minioRootPassword: ci-minio-password
+ingress:
+  enabled: true
+  mode: none
+mailService:
+  ports:
+    http: { enabled: true, port: 80, targetPort: 3000, nodePort: "" }
+    https: { enabled: true, port: 443, targetPort: 443, nodePort: "" }
+app:
+  publicUrl: https://mail.example.com

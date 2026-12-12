@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  certServiceChips, chipLabel, httpsSwitchLabel, httpsSwitchName, mailFixSuggestion, mailSwitchLabel,
+  certServiceChips, chipLabel, httpsSwitchName, mailFixSuggestion, protocolBadges,
   portLabel, problemPorts, problemText, warningSummary, type ServedReport, type ServedPort,
 } from './servedCert.ts';
 
@@ -145,19 +145,79 @@ test('SSL/TLS page: per-service chips in the overview instead of a separate serv
   const { readFileSync } = await import('node:fs');
   const page = readFileSync(new URL('../pages/CertificatesPage.tsx', import.meta.url), 'utf8');
   const component = readFileSync(new URL('../components/ServedCert.tsx', import.meta.url), 'utf8');
-  assert.match(page, /<CertServiceChips cert=\{cert\} \/>/);
+  assert.match(page, /<CertServiceChips cert=\{cert\} allCerts=\{certs\} \/>/);
   assert.doesNotMatch(page + component, /ServedCertTable|Tatsächlich ausgeliefert/);
-  assert.match(page, /aria-pressed=\{true\} aria-label=\{httpsSwitchLabel\(httpsPort\)\}/, 'HTTPS switch names what it does');
   assert.match(component, /role="tooltip"/);
   assert.match(component, /aria-describedby=\{tipId\}/);
 });
 
-test('switch labels say what each switch does', () => {
+test('httpsSwitchName', () => {
   assert.equal(httpsSwitchName(8443), 'HTTPS (Port 8443)');
-  // 10.9: the HTTPS switch is just "HTTPS"
-  assert.equal(httpsSwitchLabel(443), 'HTTPS: dieses Zertifikat für HTTPS verwenden');
-  assert.equal(mailSwitchLabel(false), 'SMTP, IMAP, POP3: alle sofort auf dieses Zertifikat umstellen');
-  assert.match(mailSwitchLabel(true), /^SMTP, IMAP, POP3: alle verwenden/);
+});
+
+// ── 10.9: protocol badges = the switches of a certificate row ────────────────
+
+const NOW = Date.parse('2026-12-12T00:00:00Z');
+const FUTURE = '2027-03-01T00:00:00Z';
+const PAST = '2026-11-01T00:00:00Z';
+type BadgeCert = Parameters<typeof protocolBadges>[0];
+const row = (over: Partial<BadgeCert>): BadgeCert => ({
+  id: 'x', name: 'x', services: [], isActiveHttps: false, isActiveProtocol: false,
+  type: 'CUSTOM', status: 'ACTIVE', expiresAt: FUTURE, ...over,
+});
+
+test('protocolBadges: always four, fixed order, plain names; assigned/not assigned and who holds it now', () => {
+  const self = row({ id: 'self', name: 'mail.localhost', type: 'SELF_SIGNED', services: ['SMTP', 'POP3'], isActiveProtocol: true });
+  const le = row({ id: 'le', name: 'mail.example.com', type: 'LETSENCRYPT', services: ['IMAP'], isActiveProtocol: true, isActiveHttps: true });
+  const all = [self, le];
+  const badges = protocolBadges(le, all, [], NOW);
+  assert.deepEqual(badges.map((b) => b.protocol), ['SMTP', 'IMAP', 'POP3', 'HTTPS']);
+  assert.deepEqual(badges.map((b) => b.assigned), [false, true, false, true]);
+  assert.deepEqual(badges.map((b) => b.look), ['off', 'ok', 'off', 'ok']);
+  assert.equal(badges[0]!.actionLabel, 'SMTP diesem Zertifikat zuweisen');
+  assert.equal(badges[1]!.actionLabel, 'IMAP von diesem Zertifikat entfernen');
+  assert.ok(badges[0]!.lines.includes('Zurzeit: „mail.localhost“'), 'names the current holder');
+  assert.ok(badges[1]!.lines.includes('Zurzeit: „mail.example.com“'));
+  assert.ok(badges.every((b) => b.lockReason === null), 'a valid certificate can switch everything');
+  // nobody holds HTTPS besides the self-signed default (not listed): fallback wording
+  assert.ok(protocolBadges(self, all, [], NOW)[3]!.lines.includes('Zurzeit: „mail.example.com“'));
+  assert.ok(protocolBadges(self, [self], [], NOW)[3]!.lines.includes('Zurzeit: selbstsigniertes Standard-Zertifikat'));
+});
+
+test('protocolBadges: an assigned protocol keeps the warning colour and details of its served-state chip', () => {
+  const c = row({ id: 'c', services: ['SMTP'], isActiveProtocol: true, isActiveHttps: true });
+  const chips = [
+    { service: 'SMTP' as const, state: 'warning' as const, details: ['SMTP 25 (STARTTLS): liefert ein anderes Zertifikat'] },
+    { service: 'HTTPS' as const, state: 'unknown' as const, details: ['Nicht geprüft'] },
+  ];
+  const [smtp, , , https] = protocolBadges(c, [c], chips, NOW);
+  assert.equal(smtp!.look, 'warning');
+  assert.equal(smtp!.lines[0], 'SMTP: Warnung');
+  assert.ok(smtp!.lines.includes('SMTP 25 (STARTTLS): liefert ein anderes Zertifikat'));
+  assert.equal(https!.look, 'ok', 'not checked is still assigned (green)');
+});
+
+test('protocolBadges: a pending Let\'s Encrypt claim is "pending", still switchable', () => {
+  const pending = row({ id: 'p', name: 'neu', type: 'LETSENCRYPT', status: 'PENDING', expiresAt: null, services: ['IMAP', 'HTTPS'] });
+  const holder = row({ id: 'h', name: 'alt', services: ['IMAP'], isActiveProtocol: true });
+  const badges = protocolBadges(pending, [pending, holder], [], NOW);
+  assert.deepEqual(badges.map((b) => b.look), ['off', 'pending', 'off', 'pending']);
+  assert.equal(badges[1]!.assigned, true);
+  assert.equal(badges[1]!.lines[0], 'IMAP wird nach der Ausstellung zugewiesen');
+  assert.ok(badges[1]!.lines.includes('Zurzeit: „alt“'), 'the old certificate serves until issued');
+  assert.ok(badges.every((b) => b.lockReason === null), 'a pending order can take protocols');
+});
+
+test('protocolBadges: locked where the dialog switch is locked, with the reason in the tooltip', () => {
+  const self = row({ id: 'self', type: 'SELF_SIGNED', services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  assert.ok(protocolBadges(self, [self], [], NOW).every((b) => b.lockReason !== null && b.lines.includes(b.lockReason)),
+    'the self-signed default cannot switch off what it holds');
+  const staging = row({ type: 'LETSENCRYPT', acmeStaging: true });
+  assert.deepEqual(protocolBadges(staging, [], [], NOW).map((b) => b.lockReason !== null), [true, true, true, false],
+    'staging: never mail protocols, HTTPS is allowed');
+  const expired = row({ status: 'EXPIRED', expiresAt: PAST, services: ['SMTP'] });
+  assert.deepEqual(protocolBadges(expired, [], [], NOW).map((b) => b.lockReason !== null), [false, true, true, true],
+    'not usable: cannot take protocols, can give back the one it holds');
 });
 
 test('w2b: a wrong HTTPS certificate raises its own warning line; a matching one or a silent server does not', async () => {
@@ -170,4 +230,26 @@ test('w2b: a wrong HTTPS certificate raises its own warning line; a matching one
   assert.equal(httpsServedProblem({ ...base, https: null }), null, 'not listening is the chip\'s job, not a wrong certificate');
   assert.equal(httpsServedProblem(base), null, 'older servers without the HTTPS probe');
   assert.equal(httpsServedProblem(undefined), null);
+});
+
+test('10.9: a proxy terminates HTTPS — every HTTPS badge names it; the row holding HTTPS warns, still clickable', () => {
+  const holder = row({ id: 'le', name: 'mail.example.com', isActiveHttps: true });
+  const other = row({ id: 'o', name: 'other' });
+  const byProxy = 'HTTPS wird von Traefik bereitgestellt';
+  const warn = 'HTTPS ist „mail.example.com“ zugewiesen, aber Clients erhalten das Zertifikat von Traefik, weil Traefik HTTPS beantwortet';
+  const held = protocolBadges(holder, [holder, other], [], NOW, { byProxy, assignedWarning: warn })[3]!;
+  assert.equal(held.look, 'warning');
+  assert.ok(held.lines.includes(byProxy) && held.lines.includes(warn));
+  assert.equal(held.lockReason, null, 'assigning / removing HTTPS stays allowed');
+  const free = protocolBadges(other, [holder, other], [], NOW, { byProxy })[3]!;
+  assert.equal(free.look, 'off');
+  assert.ok(free.lines.includes(byProxy));
+  // the warning only applies to the row that holds HTTPS; the mail badges are untouched
+  const off = protocolBadges(other, [holder, other], [], NOW, { byProxy, assignedWarning: warn });
+  assert.ok(!off[3]!.lines.includes(warn));
+  assert.ok(off.slice(0, 3).every((b) => !b.lines.includes(byProxy)));
+  // the proxy line replaces the older chip detail ("TLS wird vor CoreMail beendet …")
+  const chips = [{ service: 'HTTPS' as const, state: 'unknown' as const, details: ['TLS wird vor CoreMail beendet'] }];
+  assert.ok(!protocolBadges(holder, [holder], chips, NOW, { byProxy })[3]!.lines.includes('TLS wird vor CoreMail beendet'));
+  assert.ok(protocolBadges(holder, [holder], chips, NOW)[3]!.lines.includes('TLS wird vor CoreMail beendet'));
 });

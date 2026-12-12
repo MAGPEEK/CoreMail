@@ -117,24 +117,24 @@ test('anonymous 401, non-server roles 403, VIEW_ONLY_ORG may read (never sees th
   }
   const ro = await call('GET', '/', 'VIEW_ONLY_ORG');
   assert.equal(ro.status, 200);
-  assert.deepEqual(ro.json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com' });
+  assert.deepEqual(ro.json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com', httpsProvidedBy: null });
   assert.equal((await call('POST', '/certificate-hint/dismiss', 'VIEW_ONLY_ORG')).status, 403);
   assert.equal(settings['setupCertificateHintDismissedAt'], undefined, 'nothing written');
 });
 
 test('no certificate, or only self-signed / staging / other names → card shows', async () => {
-  assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: true, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com' });
+  assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: true, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com', httpsProvidedBy: null });
   certs = [
     certRow('self', 'mail.example.com', 'mail.example.com', { type: 'SELF_SIGNED' }),
     certRow('stage', 'mail.example.com', 'Staging CA', { acmeStaging: true }),
     certRow('other', 'other.example.com', 'Test CA', { isActiveHttps: true }),
   ];
-  assert.deepEqual((await call('GET', '/', 'SERVER_MANAGEMENT')).json, { certificateCard: true, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com' });
+  assert.deepEqual((await call('GET', '/', 'SERVER_MANAGEMENT')).json, { certificateCard: true, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com', httpsProvidedBy: null });
 });
 
 test('a trusted certificate for the public host name hides the card', async () => {
   certs = [certRow('le', 'mail.example.com', 'Test CA')];
-  assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com' });
+  assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com', httpsProvidedBy: null });
 });
 
 test('10.8.2: a trusted certificate that is not served still hides the card (no second order)', async () => {
@@ -182,16 +182,50 @@ test('10.8.2: the public endpoint presents a valid certificate (ingress / proxy 
   assert.equal(certificateCardVisible({ publicHostname: 'mail.example.com', servedTrusted: false, dismissedAt: null, canManageCertificates: true, trustedAvailable: true }), false);
 });
 
+test('10.9 front modes: terminated → no card + httpsProvidedBy; standalone / passthrough / unknown → card as before', async () => {
+  certs = [certRow('self', 'mail.example.com', 'mail.example.com', { type: 'SELF_SIGNED' })];
+  const check = await import('../../lib/public-https-check.js');
+  const peer = (cn: string, issuer: string) => ({
+    subject: `CN=${cn}`, issuer, commonName: cn, altNames: [], validFrom: '2026-01-01T00:00:00.000Z', validTo: '2027-01-01T00:00:00.000Z',
+    fingerprint256: 'AA', selfSigned: cn === issuer.replace(/^CN=/, ''), hostnameMatch: false, trusted: false, trustError: 'DEPTH_ZERO_SELF_SIGNED_CERT', expired: false,
+  });
+  const result = (servedBy: 'coremail' | 'upstream' | null, outcome: 'invalid' | 'unverifiable') => ({
+    hostname: 'mail.example.com', port: 443, checkedAt: new Date().toISOString(), outcome, reason: null, detail: null,
+    peer: outcome === 'unverifiable' ? null : peer('TRAEFIK DEFAULT CERT', 'CN=TRAEFIK DEFAULT CERT'), servedBy, certId: null, certName: null,
+  });
+  try {
+    // terminated: Traefik presents its default certificate — CoreMail's own HTTPS certificate would never reach a client
+    check.setPublicHttpsResultForTests(result('upstream', 'invalid'));
+    assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, {
+      certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com',
+      httpsProvidedBy: { proxy: 'traefik', issuer: 'TRAEFIK DEFAULT CERT', expiresAt: '2027-01-01T00:00:00.000Z' },
+    });
+    // standalone: CoreMail presents its own (self-signed) certificate → card
+    check.setPublicHttpsResultForTests(result('coremail', 'invalid'));
+    assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], true, 'standalone');
+    // passthrough: same, CoreMail's certificate reaches the clients → card
+    const pass = result('coremail', 'invalid');
+    check.setPublicHttpsResultForTests({ ...pass, front: check.frontOf(pass, { proxyProtocolFrom: '10.42.0.0/16' }) });
+    const p = (await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json;
+    assert.deepEqual([p?.['certificateCard'], p?.['httpsProvidedBy']], [true, null], 'passthrough');
+    // unknown (not verifiable from the server) → card as before
+    check.setPublicHttpsResultForTests(result(null, 'unverifiable'));
+    assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], true, 'unknown');
+  } finally {
+    check.resetPublicHttpsCache();
+  }
+});
+
 test('placeholder host name → no card, publicHostname null', async () => {
   settings = { publicHostname: 'mail.local' };
-  assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: false, publicHostname: null, hostname: null, acmeEmail: 'actor-ORGANIZATION_MANAGEMENT@ex.com' }, 'no adminEmail → the own address');
+  assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, { certificateCard: false, publicHostname: null, hostname: null, acmeEmail: 'actor-ORGANIZATION_MANAGEMENT@ex.com', httpsProvidedBy: null }, 'no adminEmail → the own address');
 });
 
 test('10.5: local setup host name (mail.example.local) → card without a Let\'s Encrypt name', async () => {
   settings = { publicHostname: 'mail.example.local', adminEmail: 'admin@example.local' };
   certs = [certRow('self', 'mail.example.local', 'mail.example.local', { type: 'SELF_SIGNED', isActiveHttps: false })];
   assert.deepEqual((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json, {
-    certificateCard: true, publicHostname: null, hostname: 'mail.example.local', acmeEmail: 'admin@example.local',
+    certificateCard: true, publicHostname: null, hostname: 'mail.example.local', acmeEmail: 'admin@example.local', httpsProvidedBy: null,
   });
   assert.equal((await call('GET', '/', 'VIEW_ONLY_ORG')).json?.['certificateCard'], false, 'read-only role');
   const r = await call('POST', '/certificate-hint/dismiss', 'SERVER_MANAGEMENT');
@@ -201,7 +235,7 @@ test('10.5: local setup host name (mail.example.local) → card without a Let\'s
 test('"Später" hides the card for everyone', async () => {
   const r = await call('POST', '/certificate-hint/dismiss', 'SERVER_MANAGEMENT');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com' });
+  assert.deepEqual(r.json, { certificateCard: false, publicHostname: 'mail.example.com', hostname: 'mail.example.com', acmeEmail: 'certs@example.com', httpsProvidedBy: null });
   assert.ok(settings['setupCertificateHintDismissedAt'] instanceof Date);
   assert.equal((await call('GET', '/', 'ORGANIZATION_MANAGEMENT')).json?.['certificateCard'], false);
 });

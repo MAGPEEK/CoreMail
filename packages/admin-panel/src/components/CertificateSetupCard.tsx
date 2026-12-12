@@ -20,6 +20,8 @@ import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { SERVED_CERT_QUERY_KEY } from './ServedCert.js';
 import { cardHost, cardVariant, runCertificateCard, type CardPhase, type CardResult, type SetupState } from '../lib/certificateCard.js';
+import { renderProxyHints, type Translate } from '../lib/proxyHints.js';
+import { useLanguageStore } from '../store/language.js';
 
 const QUERY_KEY = ['admin-setup-state'] as const;
 
@@ -32,12 +34,18 @@ const PHASE_TEXT: Partial<Record<CardPhase, TranslationKey>> = {
 
 function CardFailure({ result }: { result: CardResult }) {
   const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
   if (result.kind === 'done') return null;
+  // 10.9: what stands in front of CoreMail (proxy not forwarding, port 80 unreachable)
+  const hintLines = result.kind === 'preflight-failed' ? renderProxyHints(result.hints, t as Translate, lang) : [];
   return (
     <div role="alert" className="mt-2 rounded-lg border border-danger-line bg-danger-bg px-3 py-2 text-xs text-danger-fg">
       {result.kind === 'preflight-failed' ? (
         <>
           <p className="font-medium">{t('dash_setup_cert_preflight_failed')}</p>
+          {hintLines.length > 0 && (
+            <ul className="mt-1 space-y-0.5">{hintLines.map((l) => <li key={l.text} className="break-words font-medium">{l.text}</li>)}</ul>
+          )}
           <ul className="list-disc pl-5 mt-1 space-y-0.5">{result.problems.map((m) => <li key={m} className="break-words">{m}</li>)}</ul>
         </>
       ) : result.kind === 'timeout' ? (
@@ -105,7 +113,8 @@ export function CertificateSetupCard() {
 
   const busy = phase === 'preflight' || phase === 'ordering' || phase === 'waiting' || phase === 'activating';
   // keep the card while a run is going or its outcome is shown
-  if (!allowed || (!data?.certificateCard && phase === 'idle')) return null;
+  // 10.9: a proxy terminates HTTPS in front of CoreMail — never offer the card then (the server hides it as well)
+  if (!allowed || ((!data?.certificateCard || !!data?.httpsProvidedBy) && phase === 'idle')) return null;
   if (data && phase === 'idle' && cardVariant(data) === 'add-domain') {
     return <AddDomainCard host={cardHost(data)} busy={dismiss.isPending} onLater={() => dismiss.mutate()} />;
   }

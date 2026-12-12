@@ -166,8 +166,23 @@ protocol): `PUT` with `services: ['IMAP']` keeps 993 / 143 on the uploaded certi
 `certificate.protocol.switch` entry per moved protocol (`changes.protocol`), and `https: true` /
 `https: false` moves only HTTPS (off → the self-signed default holds HTTPS); removing the services
 must bring every port back to the self-signed default for `mail.<E2E_DOMAIN>` (one certificate on
-all ports, visible as the SELF_SIGNED protocol certificate). The uploaded certificate is deleted.
+all ports, visible as the SELF_SIGNED protocol certificate). The 10.9 HTTPS switch check switches
+HTTPS to the uploaded certificate, expects plain HTTP on port 3000 to answer 308 while it is on,
+checks that port 443 serves the certificate and that `GET /api/v1/admin/certificates/served` asked
+over HTTPS reports it, and always switches HTTPS back and deletes the certificate in a `finally`
+(see `scripts/e2e/steps/tls.mjs`). The uploaded certificate is deleted.
 See [certificates.md](certificates.md).
+`proxy-protocol` (10.9, opt-in: not part of the default run, named explicitly) needs the overlay
+`infra/docker/docker-compose.e2e-proxy.yml` (`up -d` with `-f docker-compose.yml -f docker-compose.e2e.yml
+-f docker-compose.e2e-proxy.yml`, then `node scripts/e2e/run.mjs setup users proxy-protocol`): it puts
+HAProxy (`haproxy:3.0-alpine`, `mode tcp`, `send-proxy-v2`) on its own /29 (`E2E_PROXY_NET_PREFIX`, default
+`10.253.255`: app `.2`, HAProxy `.3`) in front of the app's port 443, published on
+`127.0.0.1:18444` (`E2E_PROXY_HTTPS_PORT`), and sets `HTTPS_PROXY_PROTOCOL_FROM` to HAProxy's address
+only (the standard stack leaves it empty). Through HAProxy the TLS handshake works, `GET /healthz` answers
+200 and the certificate is the one the app serves directly; a web login of B through HAProxy records
+in `GET /auth/sessions` the client address HAProxy logged, never HAProxy's own; a PROXY v2 header the
+runner sends straight to 18443 (a peer that is not listed) closes the connection without a byte and
+without a TLS handshake; direct TLS without a header still works. Tear down with the same three `-f` files.
 `legacy-clients`: the IMAPS listener refuses a TLS 1.0 client by default, accepts TLS 1.0/1.1 a few
 seconds after „Zusätzlich veraltete TLS-Versionen 1.0/1.1 zulassen (optional)" is switched on (no container restart) and refuses it again
 after switching off; Autodiscover answers 401 Basic first, then IMAP/SMTP with an explicit

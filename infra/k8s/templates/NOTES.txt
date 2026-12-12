@@ -18,8 +18,8 @@ without PEPPER no password works:
      kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "coremail.fullname" . }} -c coremail | grep -i "setup token"
      (or SETUP_TOKEN in secret {{ include "coremail.secretName" . }}, if set)
 {{- end }}
-{{- if .Values.ingress.enabled }}
-   Open {{ ternary "https" "http" .Values.ingress.tls.enabled }}://{{ .Values.ingress.host }}/bcp/
+{{- if has (include "coremail.ingressMode" .) (list "ingress" "passthrough") }}
+   Open {{ ternary "https" "http" (or .Values.ingress.tls.enabled (eq (include "coremail.ingressMode" .) "passthrough")) }}://{{ .Values.ingress.host }}/bcp/
 {{- else }}
    No Ingress configured. Temporarily:
      kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "coremail.fullname" . }} 3000:{{ .Values.service.port }}

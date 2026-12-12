@@ -16,20 +16,24 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, CheckCircle2, HelpCircle, Loader2, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, HelpCircle, Info, Loader2, RefreshCw, type LucideIcon } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import { useLanguageStore } from '../store/language.js';
 import {
-  httpsProblemView, publicHttpsChip, publicHttpsLine, type HttpsProblemView, type PublicHttpsFields, type PublicHttpsResult,
-  type Translate,
+  frontStatus, httpsProblemView, publicHttpsChip, publicHttpsLine, reportFront, type HttpsProblemView, type PublicHttpsFields,
+  type PublicHttpsResult, type Translate,
 } from '../lib/publicHttps.js';
+import { httpsByProxyText, renderProxyHint, type FrontInfo } from '../lib/proxyHints.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
-  certServiceChips, chipLabel, httpsServedProblem, httpsSwitchName, httpsWarningText, mailFixSuggestion, unreadableKeyText,
-  warningSummary, type ChipCert, type ChipState, type ServedPort, type ServedReport, type ServiceChip, type UnreadableKeyCert,
+  certServiceChips, httpsServedProblem, httpsSwitchName, httpsWarningText, mailFixSuggestion, protocolBadges, unreadableKeyText,
+  warningSummary, type BadgeLook, type ProtocolBadge, type ServedPort, type ServedReport, type UnreadableKeyCert,
 } from '../lib/servedCert.js';
+import {
+  protocolBody, protocolHolder, protocolMoveToast, protocolsOf, toggleProtocol, type CertProtocol, type LockableCert,
+} from '../lib/mailProtocols.js';
 
 export const SERVED_CERT_QUERY_KEY = ['admin-certificates-served'] as const;
 
@@ -48,6 +52,36 @@ export function useServedCert(enabled = true) {
 export function useRecheckServedSoon(): () => void {
   const qc = useQueryClient();
   return () => { setTimeout(() => void qc.invalidateQueries({ queryKey: SERVED_CERT_QUERY_KEY }), 2_000); };
+}
+
+export interface ProtocolChange {
+  cert:      { id: string; name: string };
+  /** All protocols of the certificate after the change. */
+  next:      CertProtocol[];
+  changed:   CertProtocol;
+  value:     boolean;
+  /** The certificate that held `changed` before (protocolHolder), for the toast. */
+  previous?: string | null;
+}
+
+/**
+ * 10.9: one protocol switch of a certificate, applied right away (PUT
+ * { services, https }) — shared by the badges in the certificate list and the
+ * switches in the expanded row of the SSL/TLS page.
+ */
+export function useCertProtocolMutation() {
+  const qc = useQueryClient();
+  const recheck = useRecheckServedSoon();
+  return useMutation({
+    mutationFn: ({ cert, next }: ProtocolChange) =>
+      api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${cert.id}`, protocolBody(next)),
+    onSuccess: (res, { cert, changed, value, previous }) => {
+      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
+      recheck();
+      toast.success(protocolMoveToast(changed, value, cert.name, previous ?? null, res?.protocolPending === 'no-pem'));
+    },
+    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? 'Umschalten fehlgeschlagen'),
+  });
 }
 
 function useAssignSuggested() {
@@ -133,14 +167,32 @@ export function PublicHttpsStatus() {
     onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? t('https_check_failed')),
   });
   const line = publicHttpsLine(data, t, lang);
-  if (!line) return null;
-  const Icon = line.kind === 'valid' ? CheckCircle2 : HelpCircle;
+  // 10.9: what stands in front of CoreMail (standalone / passthrough: a neutral line; terminated: an info box
+  // that replaces the "valid" line — the proxy's certificate is what clients see)
+  const front = frontStatus(data, t, lang);
+  if (!line && !front) return null;
+  const showLine = line && !(front?.kind === 'terminated' && line.kind === 'valid');
+  const Icon = line?.kind === 'valid' ? CheckCircle2 : HelpCircle;
   return (
     <div className="mb-4 flex items-start gap-2 text-xs">
-      <p role="status" className={`flex-1 flex items-start gap-1.5 ${line.kind === 'valid' ? 'text-success-fg' : 'text-fg-muted'}`}>
-        <Icon size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-        <span>{line.text}</span>
-      </p>
+      <div className="flex-1 space-y-1">
+        {front?.kind === 'terminated' && (
+          <div role="status" className="px-3 py-2 bg-info-bg border border-info-line rounded-lg flex items-start gap-2 text-info-fg">
+            <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="font-medium">{front.text}</p>
+              <p>{front.mail}</p>
+            </div>
+          </div>
+        )}
+        {showLine && (
+          <p role="status" className={`flex items-start gap-1.5 ${line.kind === 'valid' ? 'text-success-fg' : 'text-fg-muted'}`}>
+            <Icon size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>{line.text}</span>
+          </p>
+        )}
+        {front && front.kind !== 'terminated' && <p className="text-fg-muted">{front.text}</p>}
+      </div>
       <Can area="servers" access="write">
         <button type="button" className="btn-secondary text-xs flex items-center gap-1 shrink-0 disabled:opacity-40"
           disabled={check.isPending} onClick={() => check.mutate()}>
@@ -210,23 +262,32 @@ function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; 
   );
 }
 
-const CHIP_LOOK: Record<ChipState, { Icon: LucideIcon; className: string }> = {
+const BADGE_LOOK: Record<BadgeLook, { Icon: LucideIcon | null; className: string }> = {
   ok:      { Icon: CheckCircle2,  className: 'bg-success-bg text-success-fg border-success-line' },
   warning: { Icon: AlertTriangle, className: 'bg-warning-bg text-warning-fg border-warning-line' },
-  unknown: { Icon: HelpCircle,    className: 'bg-surface-2 text-fg-muted border-line' },
+  off:     { Icon: null,          className: 'bg-surface-2 text-fg-muted border-line' },
+  pending: { Icon: null,          className: 'bg-surface-2 text-fg-muted border-line border-dashed' },
 };
 
 /**
- * One service chip: icon + name (state not by colour alone). The tooltip opens
- * on hover, keyboard focus and click, stays open while hovered, closes with
+ * 10.9: one protocol badge of a certificate row (icon + name, state not by
+ * colour alone). For admins with servers write access it is the switch itself
+ * (aria-pressed = assigned; aria-disabled with the reason in the tooltip where
+ * the dialog switch is locked), for read-only admins a plain badge. The tooltip
+ * opens on hover and keyboard focus, stays open while hovered, closes with
  * Escape; it is positioned fixed so the scrolling table does not clip it.
  */
-function ServiceStatusChip({ chip }: { chip: ServiceChip }) {
+function ProtocolBadgeChip({ badge, interactive, busy, onToggle }: {
+  badge:       ProtocolBadge;
+  interactive: boolean;
+  busy:        boolean;
+  onToggle:    () => void;
+}) {
   const tipId = useId();
-  const chipRef = useRef<HTMLButtonElement>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
   const [pos, setPos] = useState<CSSProperties | null>(null);
   const open = () => {
-    const r = chipRef.current?.getBoundingClientRect();
+    const r = wrapRef.current?.getBoundingClientRect();
     if (r) setPos({ top: r.bottom, left: r.left });
   };
   const close = () => setPos(null);
@@ -243,21 +304,31 @@ function ServiceStatusChip({ chip }: { chip: ServiceChip }) {
     };
   }, [pos]);
 
-  const { Icon, className } = CHIP_LOOK[chip.state];
+  const { Icon, className } = BADGE_LOOK[badge.look];
+  const locked = badge.lockReason !== null;
+  const base = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg ${className}`;
+  const label = <>{Icon && <Icon size={12} aria-hidden="true" />}{badge.protocol}</>;
+  const lines = interactive && !locked ? [...badge.lines, `Klicken: ${badge.actionLabel}`] : badge.lines;
   return (
-    <span className="inline-flex" onMouseEnter={open} onMouseLeave={close}>
-      <button ref={chipRef} type="button" aria-label={chipLabel(chip)} aria-describedby={tipId}
-        onFocus={open} onBlur={close} onClick={open}
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg ${className}`}>
-        <Icon size={12} aria-hidden="true" />
-        {chip.service}
-      </button>
-      {/* pt-1: the gap below the chip belongs to the tooltip, so it stays open while the pointer moves onto it */}
+    <span ref={wrapRef} className="inline-flex" onMouseEnter={open} onMouseLeave={close}>
+      {interactive ? (
+        <button type="button" aria-pressed={badge.assigned} aria-label={badge.actionLabel} aria-describedby={tipId}
+          aria-disabled={locked || busy || undefined} onFocus={open} onBlur={close}
+          onClick={() => { if (!locked && !busy) onToggle(); }}
+          className={`${base} ${locked || busy ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+          {label}
+        </button>
+      ) : (
+        <span tabIndex={0} aria-describedby={tipId} onFocus={open} onBlur={close} className={base}>
+          {label}
+        </span>
+      )}
+      {/* pt-1: the gap below the badge belongs to the tooltip, so it stays open while the pointer moves onto it */}
       <div id={tipId} role="tooltip" hidden={!pos} style={pos ?? undefined} className="fixed z-50 pt-1">
         <div className="max-w-sm px-3 py-2 bg-surface border border-line rounded-lg shadow-lg text-xs text-fg text-left">
-          <p className="font-semibold mb-1">{chipLabel(chip)}</p>
+          <p className="font-semibold mb-1">{lines[0]}</p>
           <ul className="space-y-0.5">
-            {chip.details.map((d) => <li key={d}>{d}</li>)}
+            {lines.slice(1).map((d) => <li key={d}>{d}</li>)}
           </ul>
         </div>
       </div>
@@ -266,23 +337,46 @@ function ServiceStatusChip({ chip }: { chip: ServiceChip }) {
 }
 
 /**
- * The services column of a certificate row: a chip per held service from the
- * served-certificate probe, plus "Jetzt zuweisen" when a mail protocol does not
- * serve a trusted, matching certificate and a suitable one exists.
+ * The services column of a certificate row: 10.9 — four protocol badges
+ * (SMTP, IMAP, POP3, HTTPS) that are the switches of the certificate; an
+ * assigned protocol shows what its ports really serve (served-certificate
+ * probe). Plus "Jetzt zuweisen" when a mail protocol does not serve a trusted,
+ * matching certificate and a suitable one exists.
  */
-export function CertServiceChips({ cert }: { cert: ChipCert }) {
+export function CertServiceChips({ cert, allCerts }: {
+  /** 10.9: `front` only on the row holding HTTPS (GET /admin/certificates) */
+  cert:      LockableCert & { isActiveHttps: boolean; front?: FrontInfo | null };
+  allCerts?: readonly LockableCert[];
+}) {
   const { can } = usePermissions();
+  const canWrite = can('servers', 'write');
   const { data } = useServedCert(can('servers', 'read'));
   const assign = useAssignSuggested();
+  const toggle = useCertProtocolMutation();
   const t = useT() as Translate;
   const lang = useLanguageStore((s) => s.lang);
   // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one
   const chips = certServiceChips(cert, data).map((c) => (c.service === 'HTTPS' ? publicHttpsChip(cert.id, data, t, lang) ?? c : c));
-  if (chips.length === 0) return <span className="text-xs text-fg-subtle">–</span>;
+  // 10.9: a proxy terminates HTTPS — every HTTPS badge names it; the row holding HTTPS warns that clients get the proxy's certificate
+  const rowHint = cert.front?.hint?.key === 'front.https_assigned_but_proxy_answers' ? cert.front.hint : null;
+  const badges = protocolBadges(cert, allCerts, chips, Date.now(), {
+    byProxy: httpsByProxyText(reportFront(data), t),
+    assignedWarning: rowHint ? renderProxyHint(rowHint, t, lang) : null,
+  });
   const fix = mailFixSuggestion(chips, data);
+  const onToggle = (b: ProtocolBadge) => {
+    const value = !b.assigned;
+    toggle.mutate({
+      cert, changed: b.protocol, value,
+      next: toggleProtocol(protocolsOf(cert), b.protocol, value),
+      previous: value ? protocolHolder(allCerts, b.protocol, cert.id) : null,
+    });
+  };
   return (
     <div className="flex flex-wrap items-center gap-1">
-      {chips.map((c) => <ServiceStatusChip key={c.service} chip={c} />)}
+      {badges.map((b) => (
+        <ProtocolBadgeChip key={b.protocol} badge={b} interactive={canWrite} busy={toggle.isPending} onToggle={() => onToggle(b)} />
+      ))}
       {fix && (
         <Can area="servers" access="write">
           <button type="button" className="btn-secondary text-xs flex items-center gap-1 disabled:opacity-40"

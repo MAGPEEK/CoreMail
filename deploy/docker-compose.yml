@@ -143,6 +143,7 @@ services:
       # reverse proxy (e.g. "1" or its CIDR).
       SETUP_TOKEN: ${SETUP_TOKEN:-}
       TRUST_PROXY: ${TRUST_PROXY:-}
+      HTTPS_PROXY_PROTOCOL_FROM: ${HTTPS_PROXY_PROTOCOL_FROM:-}   # PROXY protocol on 443 from these proxies (.env.example)
       BRANDING_NAME:  ${BRANDING_NAME:-}
       BRANDING_COLOR: ${BRANDING_COLOR:-}
 

@@ -35,6 +35,15 @@ spec:
     - ports:
         - { port: 443, protocol: TCP }
     {{- end }}
+    {{- if eq (include "coremail.ingressMode" .) "passthrough" }}
+    # Integrated HTTPS server from the Traefik pods (TLS passthrough + PROXY protocol)
+    - ports:
+        - { port: 443, protocol: TCP }
+      {{- with $np.httpFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
     # HTTP 3000
     - ports:
         - { port: 3000, protocol: TCP }

@@ -1,0 +1,65 @@
+{{- /*
+Chart 3.9: ingress.mode=passthrough — Traefik passes TLS through to CoreMail's
+integrated HTTPS server (443) with a PROXY protocol v2 header (real client IP);
+CoreMail obtains and serves every certificate itself. Plain HTTP (ACME HTTP-01
+challenge, redirect to HTTPS) goes through an IngressRoute on the web entryPoint
+to CoreMail's HTTP listener (container port 3000; Docker publishes it as 80).
+Needs the Traefik CRDs (traefik.io/v1alpha1: Traefik v2.10+ or v3).
+*/}}
+{{- if eq (include "coremail.ingressMode" .) "passthrough" }}
+{{- $pt := .Values.ingress.passthrough }}
+{{- $hosts := include "coremail.ingressHosts" . | fromJsonArray }}
+{{- $sni := list }}
+{{- $host := list }}
+{{- range $hosts }}
+{{- $sni = append $sni (printf "HostSNI(`%s`)" .) }}
+{{- $host = append $host (printf "Host(`%s`)" .) }}
+{{- end }}
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: {{ include "coremail.componentName" (dict "root" . "component" "https") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "coremail.labels" (dict "root" . "component" "app") | nindent 4 }}
+  {{- with $pt.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  entryPoints:
+    {{- toYaml $pt.entryPoints | nindent 4 }}
+  routes:
+    - match: {{ join " || " $sni | quote }}
+      services:
+        - name: {{ include "coremail.fullname" . }}
+          port: https
+          # CoreMail reads the client address from the PROXY header; it only
+          # accepts the header from HTTPS_PROXY_PROTOCOL_FROM (the Traefik pods).
+          proxyProtocol:
+            version: 2
+  tls:
+    passthrough: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ include "coremail.componentName" (dict "root" . "component" "http") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "coremail.labels" (dict "root" . "component" "app") | nindent 4 }}
+  {{- with $pt.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  entryPoints:
+    {{- toYaml $pt.httpEntryPoints | nindent 4 }}
+  routes:
+    # ACME HTTP-01 challenge and the redirect to HTTPS (CoreMail's HTTP listener)
+    - match: {{ join " || " $host | quote }}
+      kind: Rule
+      services:
+        - name: {{ include "coremail.fullname" . }}
+          port: http
+{{- end }}

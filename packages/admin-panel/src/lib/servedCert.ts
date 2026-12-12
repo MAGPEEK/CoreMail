@@ -2,9 +2,12 @@
  * 9.3: the certificate each mail port really serves (GET /admin/certificates/served)
  * — pure helpers for the SSL/TLS page and the dashboard warning (unit-tested).
  * w2b: per-service status chips for the certificate overview (certServiceChips)
- * and the labels of the HTTPS / mail-protocol switches.
+ * and, 10.9, the protocol badges that are the switches of a row (protocolBadges).
  */
-import { MAIL_PROTOCOLS } from './mailProtocols.ts';
+import {
+  CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolLockReason, protocolsOf, type CertProtocol, type LockableCert,
+  type ProtocolCert,
+} from './mailProtocols.ts';
 
 export type ServedProblem = 'self-signed' | 'hostname-mismatch' | 'expired' | null;
 
@@ -232,17 +235,65 @@ export function httpsWarningText(report: ServedReport, https: ServedPort): strin
   return `${httpsSwitchName(https.port)}: ${problemText(https.problem, report.hostname)}${cn}`;
 }
 
-/**
- * Accessible name + tooltip of the HTTPS quick switch in a row (its on/off
- * state is aria-pressed). 10.9: labelled just "HTTPS"; `_port` kept for callers.
- */
-export function httpsSwitchLabel(_port?: number): string {
-  return 'HTTPS: dieses Zertifikat für HTTPS verwenden';
+// ── 10.9: the protocol badges of a certificate row are its switches ──────────
+
+/** ok / warning: assigned (served-state colour); off: not assigned; pending: claimed, not issued yet. */
+export type BadgeLook = 'ok' | 'warning' | 'off' | 'pending';
+
+export interface ProtocolBadge {
+  protocol: CertProtocol;
+  /** Switched on for this certificate (aria-pressed), pending claims included. */
+  assigned: boolean;
+  look: BadgeLook;
+  /** Accessible name of the badge button: what a click does. */
+  actionLabel: string;
+  /** Why the badge cannot be clicked (same rules as the dialog switches); null = clickable. */
+  lockReason: string | null;
+  /** Tooltip lines: state, who holds the protocol now, served-port details, lock reason. */
+  lines: string[];
 }
 
-/** Accessible name + tooltip of the "all mail protocols" quick action in a row. */
-export function mailSwitchLabel(active: boolean): string {
-  return active
-    ? `${MAIL_PROTOCOLS.join(', ')}: alle verwenden dieses Zertifikat`
-    : `${MAIL_PROTOCOLS.join(', ')}: alle sofort auf dieses Zertifikat umstellen`;
+/**
+ * The four badges of a certificate row — SMTP, IMAP, POP3, HTTPS, always in
+ * this order. Assigned protocols take the colour of their served-state chip
+ * (`chips`, from certServiceChips / publicHttpsChip): a warning stays amber,
+ * everything else is green. A protocol claimed by a Let's Encrypt order that
+ * is not issued yet is "pending".
+ *
+ * 10.9 (`https`): while a proxy terminates HTTPS in front of CoreMail, every HTTPS
+ * badge names it (`byProxy`: "HTTPS wird von Traefik bereitgestellt"); the row that
+ * holds HTTPS then (`assignedWarning`: front.https_assigned_but_proxy_answers) shows
+ * the HTTPS badge in the warning look with that text. Assigning HTTPS stays allowed.
+ */
+export function protocolBadges(
+  cert: LockableCert, allCerts: ReadonlyArray<ProtocolCert> | undefined,
+  chips: readonly ServiceChip[] = [], now: number = Date.now(),
+  https: { byProxy?: string | null; assignedWarning?: string | null } = {},
+): ProtocolBadge[] {
+  const on = protocolsOf(cert);
+  return CERT_PROTOCOLS.map((protocol): ProtocolBadge => {
+    const assigned = on.includes(protocol);
+    const pending = assigned && cert.status === 'PENDING';
+    const chip = chips.find((c) => c.service === protocol);
+    const proxyWarning = protocol === 'HTTPS' && assigned && !pending ? https.assignedWarning ?? null : null;
+    const look: BadgeLook = !assigned ? 'off' : pending ? 'pending' : chip?.state === 'warning' || proxyWarning ? 'warning' : 'ok';
+    const byProxy = protocol === 'HTTPS' ? https.byProxy ?? null : null;
+    const holder = assigned && !pending ? cert.name : protocolHolder(allCerts, protocol, cert.id);
+    const lockReason = protocolLockReason(cert, protocol, !!cert.acmeStaging, now);
+    const lines = [
+      look === 'pending' ? `${protocol} wird nach der Ausstellung zugewiesen`
+        : look === 'off' ? `${protocol}: nicht diesem Zertifikat zugewiesen`
+        : chip ? chipLabel(chip) : `${protocol}: diesem Zertifikat zugewiesen`,
+      ...(byProxy ? [byProxy] : []),
+      ...(proxyWarning ? [proxyWarning] : []),
+      holder ? `Zurzeit: „${holder}“` : 'Zurzeit: selbstsigniertes Standard-Zertifikat',
+      // 10.9: the proxy line replaces the older "TLS wird vor CoreMail beendet" detail of the HTTPS chip
+      ...((look === 'ok' || look === 'warning') && !byProxy ? chip?.details ?? [] : []),
+      ...(lockReason ? [lockReason] : []),
+    ];
+    return {
+      protocol, assigned, look, lockReason, lines,
+      actionLabel: assigned ? `${protocol} von diesem Zertifikat entfernen` : `${protocol} diesem Zertifikat zuweisen`,
+    };
+  });
 }

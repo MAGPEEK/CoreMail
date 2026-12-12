@@ -16,7 +16,7 @@ import toast from 'react-hot-toast';
 import {
   ShieldCheck, Plus, RefreshCw, Trash2, Upload,
   ChevronDown, ChevronUp, X, Loader2, AlertCircle,
-  Lock, LockOpen, Server, Pencil,
+  Pencil,
   CheckCircle2, AlertTriangle, XCircle, ListChecks,
 } from 'lucide-react';
 import { api } from '../api/client.js';
@@ -26,15 +26,20 @@ import { Can } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
 import {
   acmeActionLabel, acmeErrorHint, canStartAcme, CHECK_LABELS, parseDomainList,
-  type CertStatus, type CheckStatus, type PreflightReport,
+  type CertStatus, type CheckStatus, type PreflightCheck, type PreflightReport,
 } from '../lib/certStatus.js';
-import { CertServiceChips, PublicHttpsStatus, ServedCertWarning, useRecheckServedSoon } from '../components/ServedCert.js';
+import {
+  evidenceText, hintEvidence, providedByText, renderProxyHint, renderProxyHints, type FrontInfo, type HttpsProvidedBy, type Translate,
+} from '../lib/proxyHints.js';
+import { useLanguageStore } from '../store/language.js';
+import {
+  CertServiceChips, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useRecheckServedSoon,
+} from '../components/ServedCert.js';
 import { Toggle } from '../components/Toggle.js';
 import {
-  CERT_PROTOCOLS, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolLabel, protocolList, protocolsOf, takenFrom,
-  toggleProtocol, type CertProtocol,
+  CERT_PROTOCOLS, isCertUsable, isStagingCert, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolHolder, protocolLabel, protocolList,
+  protocolsOf, protocolSwitchesLocked, takenFrom, toggleProtocol, type CertProtocol,
 } from '../lib/mailProtocols.js';
-import { httpsSwitchLabel, mailSwitchLabel } from '../lib/servedCert.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -62,6 +67,8 @@ interface Certificate {
   lastErrorCode?:   string | null;
   createdAt:        string;
   updatedAt?:       string;
+  /** 10.9: only on the row holding HTTPS — what stands in front of CoreMail (lib/proxyHints.ts) */
+  front?:           FrontInfo | null;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -71,35 +78,7 @@ function daysUntil(dateStr: string | null): number | null {
   return Math.floor((new Date(dateStr).getTime() - Date.now()) / 86_400_000);
 }
 
-/**
- * Usable for HTTPS / protocol activation: the server checks the PEM validity
- * (v6), so an EXPIRING cert or one whose renewal failed (ERROR/RENEWING) but
- * whose PEM is still valid can be activated.
- */
-function isCertUsable(status: CertStatus, expiresAt: string | null): boolean {
-  if (status === 'ACTIVE' || status === 'EXPIRING') return true;
-  if (status === 'ERROR' || status === 'RENEWING') return (daysUntil(expiresAt) ?? -1) >= 0;
-  return false;
-}
-
-function isStagingCert(cert: Pick<Certificate, 'type' | 'acmeStaging'>, staging = !!cert.acmeStaging): boolean {
-  return cert.type === 'LETSENCRYPT' && staging;
-}
-
-/**
- * 10.9: switches that cannot be changed — a protocol the self-signed default
- * serves (switch it on elsewhere instead), mail protocols of a staging
- * certificate, and switching on a certificate that is neither valid nor pending.
- */
-function protocolSwitchesLocked(cert: Certificate, staging = !!cert.acmeStaging): CertProtocol[] {
-  const on = protocolsOf(cert);
-  const usable = isCertUsable(cert.status, cert.expiresAt) || cert.status === 'PENDING';
-  return CERT_PROTOCOLS.filter((p) => {
-    if (on.includes(p)) return cert.type === 'SELF_SIGNED' && (p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
-    if (p !== 'HTTPS' && isStagingCert(cert, staging)) return true;
-    return !usable;
-  });
-}
+// 10.9: isCertUsable / isStagingCert / protocolSwitchesLocked live in lib/mailProtocols.ts
 
 /** Why switches are locked / what happens with a pending certificate (module level, not inline). */
 function ProtocolStateHint({ cert, staging = !!cert.acmeStaging }: { cert: Certificate; staging?: boolean }) {
@@ -144,7 +123,7 @@ function TypeBadge({ type, staging }: { type: CertType; staging?: boolean | unde
  * changed (e.g. mail protocols of a staging certificate).
  */
 function ProtocolSwitches({
-  on, onChange, allCerts, currentCertId, disabled = [], showTaken = true, busy = false,
+  on, onChange, allCerts, currentCertId, disabled = [], showTaken = true, busy = false, httpsNote,
 }: {
   on:             readonly CertProtocol[];
   onChange:       (next: CertProtocol[], changed: CertProtocol, value: boolean) => void;
@@ -153,6 +132,8 @@ function ProtocolSwitches({
   disabled?:      readonly CertProtocol[];
   showTaken?:     boolean;
   busy?:          boolean;
+  /** 10.9: shown under the switches when a proxy provides HTTPS (front.terminated) */
+  httpsNote?:     string;
 }) {
   const t = useT();
   const taken = showTaken ? takenFrom(allCerts, on, currentCertId) : [];
@@ -168,6 +149,9 @@ function ProtocolSwitches({
           </div>
         ))}
       </div>
+      {httpsNote && (
+        <p className="mt-2 text-xs text-info-fg bg-info-bg border border-info-line rounded px-2 py-1">{httpsNote}</p>
+      )}
       {taken.map(({ holder, protocols }) => (
         <p key={holder} className="mt-2 text-xs text-warning-fg bg-warning-bg border border-warning-line rounded px-2 py-1">
           {protocolList(protocols)} {protocols.length === 1 ? 'ist' : 'sind'} aktuell bei „{holder}“ — beim Speichern wechselt {protocols.length === 1 ? 'es' : 'jedes davon'} auf dieses Zertifikat.
@@ -211,7 +195,6 @@ export function CertificatesPage() {
     refetchInterval: 15_000,
   });
   const httpsPort = tlsInfo?.port ?? 443;
-  const recheckServed = useRecheckServedSoon();
 
   const renewMutation = useMutation({
     mutationFn: (id: string) => api.post(`/admin/certificates/${id}/renew`),
@@ -225,57 +208,8 @@ export function CertificatesPage() {
     onError: (err: Error) => toast.error(err.message || 'Löschen fehlgeschlagen'),
   });
 
-  const activateHttpsMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/certificates/${id}/activate-https`),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      recheckServed();
-      toast.success('HTTPS eingeschaltet');
-    },
-    onError: (err: unknown) => {
-      const msg = (err as { message?: string })?.message ?? 'Aktivierung fehlgeschlagen';
-      toast.error(msg);
-    },
-  });
-
-  const activateProtocolMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/certificates/${id}/activate-protocol`),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      recheckServed();
-      toast.success('Zertifikat wird jetzt für SMTP/IMAP/POP3 verwendet');
-    },
-    onError: (err: unknown) => {
-      const msg = (err as { message?: string })?.message ?? 'Aktivierung fehlgeschlagen';
-      toast.error(msg);
-    },
-  });
-
-  const deactivateHttpsMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/certificates/${id}/activate-https`),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      recheckServed();
-      toast.success('HTTPS ausgeschaltet — HTTPS nutzt jetzt das selbstsignierte Standard-Zertifikat; SMTP/IMAP/POP3 sind davon nicht betroffen');
-    },
-    onError: (err: Error) => toast.error(err.message || 'Deaktivierung fehlgeschlagen'),
-  });
-
-  // 10.9: one protocol switch in the expanded row — applied right away (PUT).
-  const protocolMutation = useMutation({
-    mutationFn: ({ cert, next }: { cert: Certificate; next: CertProtocol[]; changed: CertProtocol; value: boolean }) =>
-      api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${cert.id}`, protocolBody(next)),
-    onSuccess: (res, { changed, value }) => {
-      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      recheckServed();
-      toast.success(!value
-        ? `${changed} ausgeschaltet — ${changed} nutzt jetzt das selbstsignierte Standard-Zertifikat`
-        : res?.protocolPending === 'no-pem'
-          ? `${changed} wird verwendet, sobald das Zertifikat ausgestellt ist`
-          : `${changed} verwendet jetzt dieses Zertifikat`);
-    },
-    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? 'Umschalten fehlgeschlagen'),
-  });
+  // 10.9: one protocol switch in the expanded row — applied right away (PUT); shared with the list badges
+  const protocolMutation = useCertProtocolMutation();
 
   function confirmDelete(cert: Certificate) {
     const activeFor = protocolsOf(cert).filter((p) => p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
@@ -312,46 +246,13 @@ export function CertificatesPage() {
     {
       key: 'services', header: t('cert_col_services'),
       // w2b: per service the status of what the ports really serve
-      cell: (cert) => <CertServiceChips cert={cert} />,
+      cell: (cert) => <CertServiceChips cert={cert} allCerts={certs} />,
     },
     {
       key: 'actions', header: t('mbox_col_actions'), srOnlyHeader: true, className: 'text-right',
       cell: (cert) => (
         <Can area="servers" access="write">
           <div className="flex items-center justify-end gap-1">
-                        {/* ── HTTPS switch (integrated HTTPS server; aria-pressed = on) ── */}
-                        {cert.isActiveHttps ? (
-                          <button type="button" aria-pressed={true} aria-label={httpsSwitchLabel(httpsPort)}
-                            onClick={() => deactivateHttpsMutation.mutate(cert.id)}
-                            disabled={deactivateHttpsMutation.isPending}
-                            title={`${httpsSwitchLabel(httpsPort)} — eingeschaltet, klicken zum Ausschalten`}
-                            className="p-1.5 text-success-fg hover:text-fg-subtle hover:bg-surface-2 rounded transition-colors disabled:opacity-40">
-                            <Lock size={14} aria-hidden="true" />
-                          </button>
-                        ) : isCertUsable(cert.status, cert.expiresAt) ? (
-                          <button type="button" aria-pressed={false} aria-label={httpsSwitchLabel(httpsPort)}
-                            onClick={() => activateHttpsMutation.mutate(cert.id)}
-                            disabled={activateHttpsMutation.isPending}
-                            title={`${httpsSwitchLabel(httpsPort)} — ausgeschaltet, klicken zum Einschalten`}
-                            className="p-1.5 text-fg-subtle hover:text-success-fg hover:bg-success-bg rounded transition-colors disabled:opacity-40">
-                            <LockOpen size={14} aria-hidden="true" />
-                          </button>
-                        ) : null}
-                        {/* ── Quick action: SMTP, IMAP and POP3 all to this certificate (each protocol
-                            has its own switch in the expanded row and the edit dialog) ── */}
-                        {cert.isActiveProtocol && MAIL_PROTOCOLS.every((p) => cert.services.includes(p)) ? (
-                          <span title={mailSwitchLabel(true)} role="img" aria-label={mailSwitchLabel(true)} className="p-1.5 text-info-fg cursor-default">
-                            <Server size={14} aria-hidden="true" />
-                          </span>
-                        ) : isCertUsable(cert.status, cert.expiresAt) ? (
-                          <button type="button" aria-label={mailSwitchLabel(false)}
-                            onClick={() => activateProtocolMutation.mutate(cert.id)}
-                            disabled={activateProtocolMutation.isPending || (cert.type === 'LETSENCRYPT' && !!cert.acmeStaging)}
-                            title={cert.type === 'LETSENCRYPT' && cert.acmeStaging ? 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet' : mailSwitchLabel(false)}
-                            className="p-1.5 text-fg-subtle hover:text-info-fg hover:bg-info-bg rounded transition-colors disabled:opacity-40">
-                            <Server size={14} aria-hidden="true" />
-                          </button>
-                        ) : null}
                         {cert.type === 'LETSENCRYPT' && (() => {
                           // 9.2.x: a retry is possible after every failure and for runs left
                           // over by a server restart; never while a live run is in progress.
@@ -484,7 +385,9 @@ export function CertificatesPage() {
                                 showTaken={false}
                                 busy={!canWrite || protocolMutation.isPending}
                                 disabled={protocolSwitchesLocked(cert)}
-                                onChange={(next, changed, value) => protocolMutation.mutate({ cert, next, changed, value })}
+                                onChange={(next, changed, value) => protocolMutation.mutate({
+                                  cert, next, changed, value, previous: value ? protocolHolder(certs, changed, cert.id) : null,
+                                })}
                               />
                               <ProtocolStateHint cert={cert} />
                             </div>
@@ -583,10 +486,14 @@ interface AcmeSuggestions {
   domain: string | null;
   sans: Array<{ name: string; resolvesHere: boolean; message: string }>;
   preselectServices: string[];
+  /** 10.9: a proxy terminates HTTPS in front of CoreMail (HTTPS then not preselected) */
+  httpsProvidedBy?: HttpsProvidedBy | null;
 }
 
 function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts: Certificate[] }) {
   const qc = useQueryClient();
+  const t = useT() as Translate;
+  const lang = useLanguageStore((s) => s.lang);
   const [name, setName]         = useState('');
   const [domains, setDomains]   = useState('');
   const [email, setEmail]       = useState('');
@@ -609,7 +516,8 @@ function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts
     if (!domains.trim()) {
       setDomains(suggest.publicHostname);
       if (!name.trim()) setName(suggest.publicHostname);
-      setProtocols(protocolsOf({ services: suggest.preselectServices }));
+      // 10.9: never HTTPS while a proxy provides it (the server leaves it out as well)
+      setProtocols(protocolsOf({ services: suggest.preselectServices }).filter((p) => p !== 'HTTPS' || !suggest.httpsProvidedBy));
     }
   }, [suggest, prefilled, domains, name]);
   const baseDomains = parseDomainList(domains);
@@ -678,7 +586,7 @@ function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts
         </Field>
         <div>
           <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts}
-            disabled={staging ? MAIL_PROTOCOLS : []} />
+            disabled={staging ? MAIL_PROTOCOLS : []} httpsNote={providedByText(suggest?.httpsProvidedBy, t, lang) || undefined} />
           {staging && protocols.some((p) => p !== 'HTTPS') ? (
             <p className="mt-2 text-xs text-warning-fg">Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — diese Protokolle werden nicht zugewiesen.</p>
           ) : protocols.length > 0 ? (
@@ -737,11 +645,26 @@ function CheckIcon({ status }: { status: CheckStatus }) {
 }
 
 function PreflightResult({ report }: { report: PreflightReport }) {
+  const t = useT() as Translate;
+  const lang = useLanguageStore((s) => s.lang);
+  // 10.9: what stands in front of CoreMail — one line per grouped hint (proxy not forwarding, port 80 unreachable)
+  const hintLines = renderProxyHints(report.hints, t, lang);
   return (
     <div className="border border-line rounded-lg p-3 space-y-3 text-sm" role="status">
       <p className={`font-semibold ${report.ok ? 'text-success-fg' : 'text-danger-fg'}`}>
         {report.ok ? 'Voraussetzungen erfüllt' : 'Voraussetzungen nicht erfüllt'}
       </p>
+      {hintLines.length > 0 && (
+        <ul className="space-y-1">
+          {hintLines.map((l) => (
+            <li key={l.text} className={`flex items-start gap-2 text-xs rounded px-2 py-1.5 border ${
+              l.tone === 'warning' ? 'bg-warning-bg border-warning-line text-warning-fg' : 'bg-surface-2 border-line text-fg-muted'}`}>
+              {l.tone === 'warning' && <AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />}
+              <span className="break-words">{l.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       {report.domains.map(d => (
         <div key={d.domain}>
           <p className="font-mono text-xs text-fg mb-1">{d.domain}</p>
@@ -749,9 +672,7 @@ function PreflightResult({ report }: { report: PreflightReport }) {
             {d.checks.map(c => (
               <li key={c.id} className="flex items-start gap-2 text-xs">
                 <CheckIcon status={c.status} />
-                <span className={CHECK_TONE[c.status]}>
-                  <span className="font-medium">{CHECK_LABELS[c.id] ?? c.id}:</span> {c.message}
-                </span>
+                <PreflightCheckText check={c} t={t} lang={lang} />
               </li>
             ))}
           </ul>
@@ -765,6 +686,22 @@ function PreflightResult({ report }: { report: PreflightReport }) {
         </span>
       </div>
     </div>
+  );
+}
+
+/**
+ * 10.9: one check line. A 'public' check with a proxy hint shows the rendered hint
+ * (the server's English message stays as the tooltip and as the fallback) and the
+ * evidence compactly (status code, Server header, certificate CN).
+ */
+function PreflightCheckText({ check: c, t, lang }: { check: PreflightCheck; t: Translate; lang: string }) {
+  const hinted = c.hint ? renderProxyHint(c.hint, t, lang) : null;
+  const evidence = c.id === 'public' ? evidenceText([c.evidence, c.evidence443, hintEvidence(c.hint)], t) : '';
+  return (
+    <span className={CHECK_TONE[c.status]} title={hinted ? c.message : undefined}>
+      <span className="font-medium">{CHECK_LABELS[c.id] ?? c.id}:</span> {hinted ?? c.message}
+      {evidence && <span className="block text-[11px] text-fg-subtle font-mono break-words">{evidence}</span>}
+    </span>
   );
 }
 

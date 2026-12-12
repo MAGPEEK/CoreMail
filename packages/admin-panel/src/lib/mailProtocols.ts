@@ -101,3 +101,72 @@ export function protocolList(list: readonly string[]): string {
   if (list.length <= 1) return list.join('');
   return `${list.slice(0, -1).join(', ')} und ${list[list.length - 1]}`;
 }
+
+// ── 10.9: which switches can be changed (expanded row, edit dialog, list badges) ──
+
+/** The certificate fields the lock rules need. */
+export interface LockableCert extends ProtocolCert {
+  type: string;
+  status: string;
+  expiresAt: string | null;
+  acmeStaging?: boolean;
+}
+
+/**
+ * Usable for HTTPS / protocol activation: the server checks the PEM validity
+ * (v6), so an EXPIRING cert or one whose renewal failed (ERROR/RENEWING) but
+ * whose PEM is still valid can be activated.
+ */
+export function isCertUsable(status: string, expiresAt: string | null, now: number = Date.now()): boolean {
+  if (status === 'ACTIVE' || status === 'EXPIRING') return true;
+  if (status === 'ERROR' || status === 'RENEWING') {
+    if (!expiresAt) return false;
+    return Math.floor((new Date(expiresAt).getTime() - now) / 86_400_000) >= 0;
+  }
+  return false;
+}
+
+/** A Let's Encrypt staging certificate (never used for SMTP/IMAP/POP3). */
+export function isStagingCert(cert: Pick<LockableCert, 'type' | 'acmeStaging'>, staging = !!cert.acmeStaging): boolean {
+  return cert.type === 'LETSENCRYPT' && staging;
+}
+
+/**
+ * Why the switch of `p` cannot be changed on this certificate, or null: a
+ * protocol the self-signed default serves (switch it on elsewhere instead),
+ * mail protocols of a staging certificate, and switching on a certificate that
+ * is neither valid nor a pending Let's Encrypt order.
+ */
+export function protocolLockReason(
+  cert: LockableCert, p: CertProtocol, staging = !!cert.acmeStaging, now: number = Date.now(),
+): string | null {
+  if (protocolsOf(cert).includes(p)) {
+    const serving = p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol;
+    return cert.type === 'SELF_SIGNED' && serving
+      ? `${p} braucht immer ein Zertifikat — zum Ausschalten bei einem anderen Zertifikat einschalten.`
+      : null;
+  }
+  if (p !== 'HTTPS' && isStagingCert(cert, staging)) return 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet.';
+  if (!isCertUsable(cert.status, cert.expiresAt, now) && cert.status !== 'PENDING') {
+    return 'Zertifikat ist nicht gültig (abgelaufen oder Ausstellung fehlgeschlagen) — kann nicht zugewiesen werden.';
+  }
+  return null;
+}
+
+/** The switches that cannot be changed (see protocolLockReason). */
+export function protocolSwitchesLocked(cert: LockableCert, staging = !!cert.acmeStaging, now: number = Date.now()): CertProtocol[] {
+  return CERT_PROTOCOLS.filter((p) => protocolLockReason(cert, p, staging, now) !== null);
+}
+
+/**
+ * Success toast of one switch: "IMAP: jetzt „X“ (vorher „Y“)",
+ * "IMAP: zurück auf das selbstsignierte Zertifikat", or — Let's Encrypt not
+ * issued yet — "IMAP: wird nach der Ausstellung „X“ zugewiesen".
+ */
+export function protocolMoveToast(
+  p: CertProtocol, value: boolean, certName: string, previous: string | null, pending = false,
+): string {
+  if (!value) return `${p}: zurück auf das selbstsignierte Zertifikat`;
+  if (pending) return `${p}: wird nach der Ausstellung „${certName}“ zugewiesen`;
+  return `${p}: jetzt „${certName}“${previous && previous !== certName ? ` (vorher „${previous}“)` : ''}`;
+}

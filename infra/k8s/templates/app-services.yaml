@@ -18,6 +18,14 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
+    {{- if eq (include "coremail.ingressMode" .) "passthrough" }}
+    # CoreMail's integrated HTTPS server — target of the Traefik IngressRouteTCP
+    # (TLS passthrough + PROXY protocol v2)
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+    {{- end }}
 {{- if .Values.mailService.enabled }}
 {{- $m := .Values.mailService }}
 {{- $ports := include "coremail.enabledMailPorts" . | fromJsonArray }}

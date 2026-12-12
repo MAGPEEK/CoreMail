@@ -109,3 +109,108 @@ test('errors block: missing DNS or a broken local path → external test skipped
   assert.equal(r3.external.code, 'connection');
   assert.equal(r3.ok, false);
 });
+
+// ── 10.9: proxy in front ─────────────────────────────────────────────────────
+
+const COREMAIL_CSP = "default-src 'self';frame-ancestors 'none'";
+const zone2 = resolver({ a: { 'imap.example.com': ['203.0.113.10'], 'pop3.example.com': ['203.0.113.10'] } });
+
+test('10.9 public check: Traefik answers instead of CoreMail → warn with proxy, evidence, hint; names grouped in report.hints', async () => {
+  const base = makeFakeServing();
+  const peeked: string[] = [];
+  const report = await runPreflight(['imap.example.com', 'pop3.example.com'], {
+    resolver: zone2,
+    deployment: 'kubernetes',
+    serving: {
+      ...base.serving,
+      checkPublic: async () => ({ status: 404, body: '404 page not found\n', headers: { 'content-type': 'text/plain; charset=utf-8' } }),
+      peekTls: async (d) => { peeked.push(d); return { certCn: 'TRAEFIK DEFAULT CERT', issuerCn: 'TRAEFIK DEFAULT CERT' }; },
+    },
+  });
+  assert.equal(report.deployment, 'kubernetes');
+  const pub = report.domains[0]!.checks.find((c) => c.id === 'public')!;
+  assert.equal(pub.status, 'warn');
+  assert.equal(pub.proxy, 'traefik');
+  assert.match(pub.message, /Traefik/);
+  assert.match(pub.message, /does not forward imap\.example\.com/);
+  assert.deepEqual(pub.evidence, { port: 80, status: 404, bodySnippet: '404 page not found', server: null, contentType: 'text/plain; charset=utf-8', via: null, cfRay: false, coremail: false });
+  assert.equal(pub.evidence443?.certCn, 'TRAEFIK DEFAULT CERT');
+  assert.equal(pub.hint?.key, 'proxy.not_forwarding');
+  assert.deepEqual(peeked, ['imap.example.com', 'pop3.example.com'], 'only the requested names');
+  assert.deepEqual(report.hints, [{ key: 'proxy.not_forwarding', params: {
+    proxy: 'traefik', deployment: 'kubernetes', hosts: ['imap.example.com', 'pop3.example.com'], check: 'http-01',
+    fix: 'helm_extra_hosts', status: 404,
+  } }]);
+  assert.equal(report.ok, true, 'still only a warning');
+});
+
+test('10.9 public check: CoreMail\'s own answer (another token store) is no proxy; no headers recorded → as before', async () => {
+  const base = makeFakeServing();
+  let peeked = false;
+  const own = await runPreflight(['imap.example.com'], {
+    resolver: zone2, deployment: 'docker',
+    serving: {
+      ...base.serving,
+      checkPublic: async () => ({ status: 404, body: 'Not found', headers: { 'content-security-policy': COREMAIL_CSP, 'content-type': 'text/html' } }),
+      peekTls: async () => { peeked = true; return { certCn: 'TRAEFIK DEFAULT CERT', issuerCn: null }; },
+    },
+  });
+  const pub = own.domains[0]!.checks.find((c) => c.id === 'public')!;
+  assert.equal(pub.proxy, undefined);
+  assert.equal(pub.hint, undefined);
+  assert.equal(pub.evidence?.coremail, true);
+  assert.match(pub.message, /different web server/);
+  assert.equal(peeked, false, 'a CoreMail answered — no 443 peek');
+  assert.deepEqual(own.hints, []);
+
+  const legacy = await runPreflight(['imap.example.com'], { resolver: zone2, deployment: 'docker', serving: makeFakeServing({ public: 404 }).serving });
+  const l = legacy.domains[0]!.checks.find((c) => c.id === 'public')!;
+  assert.equal(l.proxy, undefined);
+  assert.deepEqual(legacy.hints, []);
+});
+
+test('10.9 public check: nothing on port 80 → standalone.port80_unreachable (deployment fix); not when a proxy terminates; 443 names a proxy', async () => {
+  const refused = makeFakeServing({ public: 'refused' }).serving;
+  for (const [deployment, fix] of [['bare', 'nat_port80'], ['docker', 'publish_port80'], ['synology', 'publish_port80'], ['kubernetes', 'service_port80']] as const) {
+    const r = await runPreflight(['imap.example.com', 'pop3.example.com'], { resolver: zone2, deployment, serving: refused });
+    assert.deepEqual(r.hints, [{ key: 'standalone.port80_unreachable', params: { hosts: ['imap.example.com', 'pop3.example.com'], deployment, check: 'http-01', fix } }], deployment);
+    const pub = r.domains[0]!.checks.find((c) => c.id === 'public')!;
+    assert.equal(pub.status, 'warn');
+    assert.equal(pub.hint?.key, 'standalone.port80_unreachable');
+  }
+  const terminated = await runPreflight(['imap.example.com'], { resolver: zone2, deployment: 'bare', frontMode: 'terminated', serving: refused });
+  assert.deepEqual(terminated.hints, []);
+  assert.equal(terminated.domains[0]!.checks.find((c) => c.id === 'public')?.hint, undefined);
+
+  const behind = await runPreflight(['imap.example.com'], {
+    resolver: zone2, deployment: 'kubernetes',
+    serving: { ...refused, peekTls: async () => ({ certCn: 'Kubernetes Ingress Controller Fake Certificate', issuerCn: 'Kubernetes Ingress Controller Fake Certificate' }) },
+  });
+  const pub = behind.domains[0]!.checks.find((c) => c.id === 'public')!;
+  assert.equal(pub.proxy, 'ingress-nginx');
+  assert.match(pub.message, /connection refused/);
+  assert.deepEqual(behind.hints, [{ key: 'proxy.not_forwarding', params: {
+    proxy: 'ingress-nginx', deployment: 'kubernetes', hosts: ['imap.example.com'], check: 'http-01', fix: 'helm_extra_hosts',
+    certCn: 'Kubernetes Ingress Controller Fake Certificate',
+  } }]);
+
+  // a failing 443 peek is never fatal
+  const peekFails = await runPreflight(['imap.example.com'], {
+    resolver: zone2, deployment: 'bare',
+    serving: { ...refused, peekTls: async () => { throw Object.assign(new Error('x'), { code: 'EPRIVATE' }); } },
+  });
+  assert.equal(peekFails.hints[0]?.key, 'standalone.port80_unreachable');
+});
+
+test('10.9 public check: redirect from nginx — proxy named, the redirect target never echoed', async () => {
+  const base = makeFakeServing();
+  const r = await runPreflight(['imap.example.com'], {
+    resolver: zone2, deployment: 'bare',
+    serving: { ...base.serving, checkPublic: async () => ({ status: 301, body: '<a href="http://10.0.0.1/secret">moved</a>', location: 'http://10.0.0.1/secret', headers: { server: 'nginx/1.25.3' } }) },
+  });
+  const pub = r.domains[0]!.checks.find((c) => c.id === 'public')!;
+  assert.equal(pub.proxy, 'nginx');
+  assert.match(pub.message, /HTTP 301 \(redirect\)/);
+  assert.doesNotMatch(JSON.stringify(r), /10\.0\.0\.1|secret/);
+  assert.deepEqual(r.hints[0]?.params['fix'], 'nginx_server_name');
+});

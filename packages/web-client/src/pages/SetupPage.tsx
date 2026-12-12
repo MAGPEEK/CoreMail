@@ -451,7 +451,8 @@ export function SetupPage() {
       if (!info.eligible) { setCertStep(false); setStep('done'); return; }
       setCertInfo(info);
       setForm((f) => (f.acmeEmail ? f : { ...f, acmeEmail: info.contactEmail ?? summary.email }));
-      const state = resumeState(info.certificate);
+      // 10.9: a proxy provides HTTPS — issued is done (the server does not switch it to HTTPS)
+      const state = resumeState(info.certificate, !!info.httpsProvidedBy);
       if (state === 'done') { setCertPhase('done'); return; }
       if (state === 'failed' && info.certificate) {
         setCertPhase('failed');
@@ -462,6 +463,7 @@ export function SetupPage() {
         const run = ++certRun.current;
         const r = await waitForCertificate(api, {
           email: info.contactEmail ?? summary.email,
+          httpsByProxy: !!info.httpsProvidedBy,
           onPhase: (p) => { if (certRun.current === run) setCertPhase(p); },
           alive: () => certRun.current === run,
         });
@@ -596,6 +598,7 @@ export function SetupPage() {
     setCertReport(null);
     const r = await runSetupCertificate(api, {
       email: form.acmeEmail,
+      httpsByProxy: !!certInfo?.httpsProvidedBy,
       onPhase: (p) => { if (alive()) setCertPhase(p); },
       onReport: (rep) => { if (alive()) setCertReport(rep); },
       alive,

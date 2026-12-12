@@ -65,6 +65,11 @@ export interface ChallengeServing {
   checkLocal?(domain: string, token: string): Promise<HttpTextResult>;
   /** Fetch http://<domain>/… from this server — informational (hairpin NAT often missing). */
   checkPublic?(domain: string, token: string): Promise<HttpTextResult>;
+  /**
+   * 10.9: subject / issuer CN of the certificate <domain>:443 presents (pre-flight proxy
+   * evidence only; same SSRF guard as checkPublic, EPRIVATE for private addresses).
+   */
+  peekTls?(domain: string): Promise<{ certCn: string | null; issuerCn: string | null }>;
 }
 
 export type AcmeStep =
@@ -166,7 +171,30 @@ export function configureAcmeHttp(acmeModule: { axios: unknown }): void {
 
 // ── Plain HTTP GET (challenge self-checks) ───────────────────────────────────
 
-export interface HttpTextResult { status: number; body: string; location?: string }
+export interface HttpTextResult {
+  status: number;
+  body: string;
+  location?: string;
+  /**
+   * 10.9: the response headers the front detection reads (lib/proxy-detect.ts), lower-case:
+   * server, via, cf-ray, content-type, content-security-policy — never Location.
+   */
+  headers?: Record<string, string>;
+}
+
+/** Response headers kept in HttpTextResult.headers (proxy fingerprint). */
+export const EVIDENCE_HEADERS = ['server', 'via', 'cf-ray', 'content-type', 'content-security-policy'] as const;
+
+/** The EVIDENCE_HEADERS of a response (each value ≤ 512 chars). */
+export function evidenceHeaders(h: Readonly<Record<string, string | string[] | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of EVIDENCE_HEADERS) {
+    const v = h[name];
+    const s = Array.isArray(v) ? v.join(', ') : v;
+    if (typeof s === 'string') out[name] = s.slice(0, 512);
+  }
+  return out;
+}
 
 /** GET with a hard timeout; body capped at 4 KiB; redirects are not followed. */
 export function httpGetText(url: string, opts: { host?: string; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<HttpTextResult> {
@@ -183,6 +211,7 @@ export function httpGetText(url: string, opts: { host?: string; timeoutMs?: numb
         status: res.statusCode ?? 0,
         body: body.slice(0, 4096),
         ...(typeof res.headers.location === 'string' ? { location: res.headers.location } : {}),
+        headers: evidenceHeaders(res.headers),
       }));
       res.on('error', reject);
     });

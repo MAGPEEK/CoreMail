@@ -3,6 +3,9 @@
  * names of the order, contact e-mail for Let's Encrypt, the CA's terms of
  * service, the pre-flight checks with their status and — on failure — the
  * reason in plain words (the server's technical message under "Technische Details").
+ * 10.9: the pre-flight's proxy hints (lib/proxyHints.ts) above the checks and in the
+ * failure; while a proxy provides HTTPS (httpsProvidedBy) the step says so and the
+ * certificate is only for SMTP, IMAP and POP3.
  * Module-level components only.
  */
 import { Fragment, type ReactNode } from 'react';
@@ -16,6 +19,8 @@ import {
   type PreflightCheck, type PreflightReport,
 } from '../../lib/setupCertificate.js';
 import { Alert, Field, INPUT_CLASS } from './WizardParts.js';
+import { evidenceText, providedByText, renderProxyHint, renderProxyHints, type Translate } from '../../lib/proxyHints.js';
+import { useLanguageStore } from '../../store/language.js';
 
 const CHECK_LABEL: Record<CheckId, TranslationKey> = {
   dns: 'wiz_cert_check_dns',
@@ -91,7 +96,9 @@ function StatusIcon({ status }: { status: CheckStatus }) {
   return <MinusCircle size={15} className={`${cls} text-fg-subtle`} aria-hidden="true" />;
 }
 
-function CheckRow({ domain, label, status, why }: { domain: string; label: string; status: CheckStatus; why: string | null }) {
+function CheckRow({ domain, label, status, why, evidence }: {
+  domain: string; label: string; status: CheckStatus; why: string | null; evidence?: string;
+}) {
   const t = useT();
   return (
     <li className="flex items-start gap-2 text-sm">
@@ -100,27 +107,47 @@ function CheckRow({ domain, label, status, why }: { domain: string; label: strin
         <span className="text-fg">{label}</span>
         <span className="sr-only"> ({domain}): {t(STATUS_TEXT[status])}</span>
         {why && <span className="block text-xs text-fg-muted break-words">{why}</span>}
+        {evidence && <span className="block text-[11px] text-fg-subtle font-mono break-words">{evidence}</span>}
       </span>
     </li>
   );
 }
 
-function whyOf(t: (k: TranslationKey) => string, domain: string, c: PreflightCheck): string | null {
+function whyOf(t: (k: TranslationKey) => string, domain: string, c: PreflightCheck, lang = 'de'): string | null {
   if (c.status === 'ok' || c.status === 'skip') return null;
+  // 10.9: a proxy in front / port 80 unreachable — the rendered hint names the fix
+  const hinted = c.hint ? renderProxyHint(c.hint, t as Translate, lang) : null;
+  if (hinted) return hinted;
   const k = CHECK_WHY[c.id];
   return k ? fmt(t(k), { domain }) : null;
 }
 
+/** 10.9: the grouped proxy hints of the pre-flight, one line each (warning look). */
+function ProxyHintList({ report }: { report: PreflightReport }) {
+  const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
+  const lines = renderProxyHints(report.hints, t as Translate, lang);
+  if (lines.length === 0) return null;
+  return (
+    <Alert tone="warning">
+      <ul className="space-y-1">{lines.map((l) => <li key={l} className="break-words">{l}</li>)}</ul>
+    </Alert>
+  );
+}
+
 function ChecksList({ report }: { report: PreflightReport }) {
   const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
   return (
     <div className="space-y-3">
+      <ProxyHintList report={report} />
       {report.domains.map((d) => (
         <div key={d.domain}>
           <h4 className="text-xs font-semibold text-fg-muted mb-1 break-words">{fmt(t('wiz_cert_checks'), { domain: d.domain })}</h4>
           <ul className="space-y-1">
             {d.checks.map((c) => (
-              <CheckRow key={c.id} domain={d.domain} label={t(CHECK_LABEL[c.id])} status={c.status} why={whyOf(t, d.domain, c)} />
+              <CheckRow key={c.id} domain={d.domain} label={t(CHECK_LABEL[c.id])} status={c.status} why={whyOf(t, d.domain, c, lang)}
+                evidence={c.id === 'public' && c.status !== 'ok' ? evidenceText([c.evidence, c.evidence443], t as Translate) : ''} />
             ))}
           </ul>
         </div>
@@ -152,13 +179,15 @@ function TechnicalDetails({ lines }: { lines: string[] }) {
 
 function Failure({ result }: { result: CertResult }) {
   const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
   let body: ReactNode = null;
   let retryHint = true;
   if (result.kind === 'preflight-failed') {
     const blocking = blockingChecks(result.report);
     const ext = result.report.external;
     const reasons = [
-      ...blocking.map(({ domain, check }) => whyOf(t, domain, check) ?? check.message),
+      ...renderProxyHints(result.report.hints, t as Translate, lang),
+      ...blocking.map(({ domain, check }) => whyOf(t, domain, check, lang) ?? check.message),
       ...(ext.status === 'error' ? [t(codeText(ext.code))] : []),
     ].filter((v, i, a) => a.indexOf(v) === i);
     const tech = [
@@ -212,6 +241,7 @@ export function CertificateStep({ info, loading, form, invalidField, phase, repo
   onChange: (p: Partial<WizardForm>) => void;
 }) {
   const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
   if (loading || !info) {
     return <p className="text-sm text-fg-muted animate-pulse" role="status">{t('wiz_cert_loading')}</p>;
   }
@@ -222,9 +252,17 @@ export function CertificateStep({ info, loading, form, invalidField, phase, repo
   const skipped = info.sans.filter((s) => !s.resolvesHere && !info.domains.includes(s.name));
   const inlineLink = 'underline underline-offset-2 text-accent-fg hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded';
   const termsParts = t('wiz_cert_terms').split(/(\{terms\})/);
+  // 10.9: a proxy provides HTTPS — the certificate is for SMTP, IMAP and POP3 only
+  const byProxy = providedByText(info.httpsProvidedBy, t as Translate, lang);
   return (
     <div className="space-y-4">
       <p className="text-sm text-fg-muted">{fmt(t('wiz_cert_intro'), { host: info.hostname ?? '' })}</p>
+      {byProxy && (
+        <Alert tone="info">
+          <p className="font-medium">{byProxy}</p>
+          <p className="mt-0.5">{t('wiz_front_mail_direct')}</p>
+        </Alert>
+      )}
       <div className="text-sm">
         <p className="text-fg-muted">{t('wiz_cert_names')}</p>
         <ul className="list-disc pl-5 mt-1 text-fg">
@@ -269,7 +307,7 @@ export function CertificateStep({ info, loading, form, invalidField, phase, repo
             <Loader2 size={15} className="animate-spin" aria-hidden="true" />{t(phaseKey)}
           </p>
         )}
-        {done && <Alert tone="success">{t('wiz_cert_done')}</Alert>}
+        {done && <Alert tone="success">{t(byProxy ? 'wiz_cert_done_mail' : 'wiz_cert_done')}</Alert>}
       </div>
       {report && !done && <ChecksList report={report} />}
       {phase === 'failed' && result && <Failure result={result} />}

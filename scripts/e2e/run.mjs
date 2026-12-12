@@ -7,11 +7,13 @@ import { flushResults, loadState, saveState } from './lib.mjs';
 import { resultsFileName } from './results-name.mjs';
 
 const ALL = ['setup', 'users', 'smtp', 'imap', 'pop3', 'jmap', 'dav', 'dav-tasks', 'contacts', 'eas', 'eas-body', 'eas-commands', 'eas-legacy', 'eas-pim', 'rest', 'webmail', 'mailbox-mgmt', 'folder-permissions', 'admin', 'tls', 'legacy-clients', 'backup', 'branding', 'profile-photo', 'mfa', 'live', 'protocols', 'policies', 'scopes', 'mapi', 'passkeys', 'lockout', 'attack', 'restart', 'storage', 'schema-upgrade'];
+// Opt-in steps: run only when named, they need an extra compose overlay (docs/e2e.md).
+const OPTIONAL = ['proxy-protocol'];
 const steps = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 
 const state = loadState();
 for (const name of steps) {
-  if (!ALL.includes(name)) { console.error(`unknown step ${name}`); process.exit(2); }
+  if (!ALL.includes(name) && !OPTIONAL.includes(name)) { console.error(`unknown step ${name}`); process.exit(2); }
   console.log(`\n══ step: ${name} ══`);
   const mod = await import(`./steps/${name}.mjs`);
   try {

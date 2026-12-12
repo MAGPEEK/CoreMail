@@ -38,6 +38,7 @@ services:
     environment:
       NODE_ENV: production
       LOG_LEVEL: info
+      COREMAIL_DEPLOYMENT: synology   # front detection hints (lib/proxy-detect.ts)
 
       # Non-superuser role on fresh installs (synology-setup.sh sets COREMAIL_DB_USER); unset = superuser coremail.
       # Empty DATABASE_URL / REDIS_URL = built by the entrypoint as before 10.4:

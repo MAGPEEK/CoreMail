@@ -9,7 +9,12 @@
  *  - local      this server serves a self-test token under /.well-known/acme-challenge/
  *  - public     the token can be fetched over http://<domain>/ FROM this server —
  *               informational only: many hosts (Docker, NAT) cannot reach their
- *               own public address ("hairpin"), so a failure is a warning
+ *               own public address ("hairpin"), so a failure is a warning.
+ *               10.9: when another server answers, its answer (status, Server / Via /
+ *               cf-ray / content type, a body snippet) and the certificate the name
+ *               presents on 443 fingerprint the proxy in front (lib/proxy-detect.ts) —
+ *               `proxy`, `evidence`, `hint` on the check, grouped `hints` on the report;
+ *               nothing answering on port 80 gives standalone.port80_unreachable
  * plus, when requested and nothing above is an error, the external test: the
  * Let's Encrypt staging environment validates the domains over port 80 (the
  * only check that really runs from the internet).
@@ -20,16 +25,37 @@ import { Resolver } from 'node:dns/promises';
 import { randomBytes } from 'node:crypto';
 import { AcmeProblemError } from './acme-errors.js';
 import { describeFetchError, withTimeout, type ChallengeServing } from './acme-flow.js';
+import {
+  buildProxyHints, currentDeployment, evidenceFromHttp, evidenceFromTls, fingerprintProxy, proxyLabel,
+  type Deployment, type FrontMode, type ProxyEvidence, type ProxyFinding, type ProxyHint, type ProxyKind,
+} from './proxy-detect.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'error' | 'skip';
 export type CheckId = 'dns' | 'ipv6' | 'server-ip' | 'caa' | 'local' | 'public';
 
-export interface PreflightCheck { id: CheckId; status: CheckStatus; message: string }
+export interface PreflightCheck {
+  id: CheckId;
+  status: CheckStatus;
+  /** English (CLI / logs); the BCP renders `hint` when present. */
+  message: string;
+  /** 10.9 (`public` only): the proxy that answered instead of CoreMail. */
+  proxy?: ProxyKind;
+  /** 10.9 (`public` only): the recorded port-80 answer (sanitised, no redirect target). */
+  evidence?: ProxyEvidence;
+  /** 10.9 (`public` only): the certificate <domain>:443 presents (extra fingerprint evidence). */
+  evidence443?: ProxyEvidence;
+  /** 10.9 (`public` only): proxy.not_forwarding / standalone.port80_unreachable for this domain. */
+  hint?: ProxyHint;
+}
 export interface DomainPreflight { domain: string; ipv4: string[]; ipv6: string[]; checks: PreflightCheck[] }
 export interface PreflightReport {
   ok: boolean;
   domains: DomainPreflight[];
   external: { status: CheckStatus; message: string; code?: string };
+  /** 10.9: where CoreMail runs (lib/proxy-detect.ts detectDeployment). */
+  deployment: Deployment;
+  /** 10.9: the hints of all domains, grouped per (proxy, check) — buildProxyHints. */
+  hints: ProxyHint[];
 }
 
 export interface CaaRecordLike { critical?: number; issue?: string; issuewild?: string; iodef?: string; [tag: string]: unknown }
@@ -191,11 +217,48 @@ export interface PreflightDeps {
   fetchTimeoutMs?: number;
   /** External validation (Let's Encrypt staging); omitted = not requested. */
   external?: (domains: string[]) => Promise<{ status: 'ok'; message: string } | { status: 'error'; code: string; message: string }>;
+  /** 10.9: deployment for the hints (default: detected, lib/proxy-detect.ts). */
+  deployment?: Deployment;
+  /**
+   * 10.9: front mode of the public HTTPS check — 'terminated' suppresses the
+   * standalone.port80_unreachable hint (a proxy is in front; nothing answering on 80
+   * is then no NAT question).
+   */
+  frontMode?: FrontMode;
 }
+
+/** Socket errors that mean "nothing answered on port 80" (not DNS, not a private skip). */
+const UNREACHABLE_CODES = new Set(['ETIMEDOUT', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET', 'EPIPE', 'EADDRNOTAVAIL']);
 
 export async function runPreflight(domains: string[], deps: PreflightDeps): Promise<PreflightReport> {
   const resolver = deps.resolver ?? activeResolver();
   const results: DomainPreflight[] = [];
+  const deployment = deps.deployment ?? currentDeployment();
+  const findings: ProxyFinding[] = [];
+  const timeoutMs = deps.fetchTimeoutMs ?? 8_000;
+  /** 10.9: the certificate <domain>:443 presents — extra evidence, never fatal. */
+  const peekTls = async (domain: string): Promise<ProxyEvidence | null> => {
+    if (!deps.serving.peekTls) return null;
+    try {
+      return evidenceFromTls(await withTimeout(deps.serving.peekTls(domain), timeoutMs, 'no TLS handshake'));
+    } catch {
+      return null;
+    }
+  };
+  /** The `public` check for an answer from a proxy, with its hint. */
+  const proxyCheck = (domain: string, proxy: ProxyKind, evidence: ProxyEvidence | null, evidence443: ProxyEvidence | null, what: string): PreflightCheck => {
+    const finding: ProxyFinding = { host: domain, check: 'http-01', proxy, evidence: evidence ?? evidence443 };
+    findings.push(finding);
+    const hint = buildProxyHints([finding], deployment)[0]!;
+    const server = evidence?.server ? ` (Server: ${evidence.server})` : '';
+    const message = proxy === 'unknown'
+      ? `${what} from another web server${server} — port 80 may be forwarded to a different web server.`
+      : `${what} from ${proxyLabel(proxy)}${server} instead of CoreMail — the proxy in front does not forward ${domain} to CoreMail.`;
+    return {
+      id: 'public', status: 'warn', message, proxy, hint,
+      ...(evidence ? { evidence } : {}), ...(evidence443 ? { evidence443 } : {}),
+    };
+  };
 
   for (const domain of domains) {
     const checks: PreflightCheck[] = [];
@@ -242,18 +305,43 @@ export async function runPreflight(domains: string[], deps: PreflightDeps): Prom
         }
       }
       if (deps.serving.checkPublic) {
+        let answer: Awaited<ReturnType<NonNullable<ChallengeServing['checkPublic']>>> | null = null;
+        let failure: unknown = null;
         try {
-          const r = await withTimeout(deps.serving.checkPublic(domain, token), deps.fetchTimeoutMs ?? 8_000, 'no answer within 8 s');
-          checks.push(r.status === 200 && r.body.trim() === keyAuth
-            ? { id: 'public', status: 'ok', message: `http://${domain}/ reaches this server (port 80).` }
-            // 9.2.x review: the redirect target is never echoed (SSRF read-back) — status only.
-            : { id: 'public', status: 'warn', message: `http://${domain}/.well-known/acme-challenge/ answered HTTP ${r.status}${r.status >= 300 && r.status < 400 ? ' (redirect)' : ''} with other content — port 80 may be forwarded to a different web server.` });
+          answer = await withTimeout(deps.serving.checkPublic(domain, token), timeoutMs, 'no answer within 8 s');
         } catch (err) {
-          if ((err as { code?: string })?.code === 'EPRIVATE') {
-            // 9.2.x review: a private / internal address is never fetched.
-            checks.push({ id: 'public', status: 'skip', message: `${domain}: ${describeFetchError(err)} — the name resolves to a private/internal address; the external test decides.` });
+          failure = err;
+        }
+        if (answer && answer.status === 200 && answer.body.trim() === keyAuth) {
+          checks.push({ id: 'public', status: 'ok', message: `http://${domain}/ reaches this server (port 80).` });
+        } else if (answer) {
+          // 9.2.x review: the redirect target is never echoed (SSRF read-back) — status only
+          // (10.9: the evidence keeps no Location and no body of a redirect either).
+          const what = `http://${domain}/.well-known/acme-challenge/ answered HTTP ${answer.status}${answer.status >= 300 && answer.status < 400 ? ' (redirect)' : ''}`;
+          const evidence = evidenceFromHttp(80, { status: answer.status, headers: answer.headers ?? null, body: answer.body });
+          // 10.9: a CoreMail answered (its own headers) — no proxy in the way, only another token store.
+          const evidence443 = evidence.coremail ? null : await peekTls(domain);
+          const proxy = evidence.coremail ? null : fingerprintProxy(evidence443 ? [evidence, evidence443] : [evidence]);
+          checks.push(proxy
+            ? proxyCheck(domain, proxy, evidence, evidence443, what)
+            : { id: 'public', status: 'warn', message: `${what} with other content — port 80 may be forwarded to a different web server.`, evidence });
+        } else if ((failure as { code?: string })?.code === 'EPRIVATE') {
+          // 9.2.x review: a private / internal address is never fetched.
+          checks.push({ id: 'public', status: 'skip', message: `${domain}: ${describeFetchError(failure)} — the name resolves to a private/internal address; the external test decides.` });
+        } else {
+          const message = `Not verifiable from the server itself (${describeFetchError(failure)}). Many servers cannot reach their own public address (Docker, NAT) — the external test decides.`;
+          const unreachable = UNREACHABLE_CODES.has(String((failure as { code?: string })?.code ?? ''));
+          // 10.9: nothing on port 80 — a proxy on 443 (its default certificate) still names the culprit.
+          const evidence443 = unreachable ? await peekTls(domain) : null;
+          const proxy = evidence443 ? fingerprintProxy(evidence443) : null;
+          if (proxy && proxy !== 'unknown') {
+            checks.push({ ...proxyCheck(domain, proxy, null, evidence443, `http://${domain}/ did not answer on port 80; port 443 is answered`), message: `${message} Port 443 of ${domain} is answered by ${proxyLabel(proxy)} — the proxy in front does not forward ${domain} to CoreMail.` });
+          } else if (unreachable && deps.frontMode !== 'terminated') {
+            const finding: ProxyFinding = { host: domain, check: 'http-01', proxy: null, unreachable: true };
+            findings.push(finding);
+            checks.push({ id: 'public', status: 'warn', message, hint: buildProxyHints([finding], deployment)[0]!, ...(evidence443 ? { evidence443 } : {}) });
           } else {
-            checks.push({ id: 'public', status: 'warn', message: `Not verifiable from the server itself (${describeFetchError(err)}). Many servers cannot reach their own public address (Docker, NAT) — the external test decides.` });
+            checks.push({ id: 'public', status: 'warn', message });
           }
         }
       }
@@ -273,5 +361,5 @@ export async function runPreflight(domains: string[], deps: PreflightDeps): Prom
     const r = await deps.external(domains);
     external = r.status === 'ok' ? { status: 'ok', message: r.message } : { status: 'error', message: r.message, code: r.code };
   }
-  return { ok: !hasError && external.status !== 'error', domains: results, external };
+  return { ok: !hasError && external.status !== 'error', domains: results, external, deployment, hints: buildProxyHints(findings, deployment) };
 }

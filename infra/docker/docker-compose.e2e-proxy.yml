@@ -1,0 +1,69 @@
+# ═════════════════════════════════════════════════════════════════════════════
+#  CoreMail — e2e run mode "TLS passthrough + PROXY protocol" (see docs/e2e.md)
+#
+#    docker compose -p coremail-e2e --env-file <e2e.env> \
+#      -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.e2e.yml \
+#      -f infra/docker/docker-compose.e2e-proxy.yml up -d
+#    node scripts/e2e/run.mjs setup users proxy-protocol
+#
+#  Opt-in, for the `proxy-protocol` step only. Adds HAProxy (official image,
+#  mode tcp = TLS passes through) in front of the integrated HTTPS server; it
+#  sends a PROXY protocol v2 header on every connection. The app accepts that
+#  header from HAProxy's fixed address only (HTTPS_PROXY_PROTOCOL_FROM); the
+#  standard e2e stack leaves the variable empty (feature off).
+#
+#  Own /29 network (override the prefix with E2E_PROXY_NET_PREFIX):
+#    .1 gateway   .2 coremail   .3 haproxy (the only trusted PROXY peer)
+#  HAProxy is published on 127.0.0.1:${E2E_PROXY_HTTPS_PORT:-18444}.
+# ═════════════════════════════════════════════════════════════════════════════
+
+services:
+  coremail:
+    environment:
+      HTTPS_PROXY_PROTOCOL_FROM: ${E2E_PROXY_NET_PREFIX:-10.253.255}.3
+    networks:
+      e2e-proxy:
+        ipv4_address: ${E2E_PROXY_NET_PREFIX:-10.253.255}.2
+
+  haproxy:
+    image: haproxy:3.0-alpine
+    container_name: coremail-e2e-haproxy
+    restart: "no"
+    configs:
+      - source: e2e-haproxy-cfg
+        target: /usr/local/etc/haproxy/haproxy.cfg
+    ports:
+      - "127.0.0.1:${E2E_PROXY_HTTPS_PORT:-18444}:8443"
+    depends_on:
+      coremail: { condition: service_started }
+    networks:
+      e2e-proxy:
+        ipv4_address: ${E2E_PROXY_NET_PREFIX:-10.253.255}.3
+
+configs:
+  e2e-haproxy-cfg:
+    # "client=" lines (one per connection, logged at its start) let the step
+    # compare the address HAProxy saw with the one CoreMail recorded.
+    content: |
+      global
+        log stdout format raw local0
+      defaults
+        mode tcp
+        log global
+        option logasap
+        log-format "e2e-haproxy client=%ci:%cp frontend=%ft server=%b/%s"
+        timeout connect 5s
+        timeout client 60s
+        timeout server 60s
+      frontend https_in
+        bind :8443
+        default_backend coremail_https
+      backend coremail_https
+        server coremail ${E2E_PROXY_NET_PREFIX:-10.253.255}.2:443 send-proxy-v2
+
+networks:
+  e2e-proxy:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${E2E_PROXY_NET_PREFIX:-10.253.255}.0/29

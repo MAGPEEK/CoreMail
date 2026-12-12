@@ -34,7 +34,10 @@ import { lockedUntilText, startRenewal } from '../../lib/cert-renewal.js';
 import {
   acmeSuggestions, activateHttpsCertificate, preflightForServer, requestLetsEncryptCertificate,
 } from '../../lib/acme-order.js';
-import { httpsFixHint, httpsTrustVerdict, publicHttpsSnapshot, refreshPublicHttpsCheck } from '../../lib/public-https-check.js';
+import {
+  httpsFixHint, httpsTrustVerdict, publicHttpsFront, publicHttpsSnapshot, refreshPublicHttpsCheck,
+} from '../../lib/public-https-check.js';
+import { withHttpsAssignment, type FrontInfo } from '../../lib/proxy-detect.js';
 import {
   assignProtocolCert, claimServices, createSelfSignedPem, diffProtocols, fallbackToSelfSigned, hasMailService,
   holdsTrustedPem, httpsBlocker, isMailService, isStagingCert, MAIL_SERVICES, mailServicesOf, normalizeProtocols,
@@ -250,6 +253,9 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     : null;
   const servedBy = publicHttps?.outcome === 'invalid' ? publicHttps.servedBy : 'coremail';
   const presentedCertId = publicHttps?.outcome === 'invalid' ? publicHttps.certId : https?.certId ?? null;
+  // 10.9: front mode of the public endpoint, with front.https_assigned_but_proxy_answers
+  // when a CoreMail certificate holds HTTPS while a proxy terminates it.
+  const front = apiFront(publicHttps?.front ?? null, certs.find((c) => c.isActiveHttps) ?? null);
   res.json({
     hostname,
     ports,
@@ -262,15 +268,33 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     httpsTrust,
     httpsHint: httpsTrust === 'problem' ? httpsFixHint(servedBy, httpsCert, presentedCertId) : null,
     httpsSuggestedCert: httpsCert ? { id: httpsCert.id, name: httpsCert.name, isActiveHttps: httpsCert.isActiveHttps } : null,
+    // 10.9 (additive): FrontInfo | null (lib/proxy-detect.ts)
+    front,
   });
 });
+
+/**
+ * 10.9: FrontInfo for the API — terminated while a CoreMail certificate (not the
+ * self-signed default) holds HTTPS → hint front.https_assigned_but_proxy_answers.
+ */
+function apiFront(front: FrontInfo | null, httpsHolder: { name: string; type: string } | null): FrontInfo | null {
+  if (!front) return null;
+  return withHttpsAssignment(front, httpsHolder && httpsHolder.type !== 'SELF_SIGNED' ? httpsHolder.name : null);
+}
+
+async function httpsHolderRow(): Promise<{ name: string; type: string } | null> {
+  return prisma.certificate.findFirst({ where: { isActiveHttps: true }, select: { name: true, type: true } }).catch(() => null);
+}
 
 // ── POST /https-check ─────────────────────────────────────────────────────────
 // 10.8.2: "Jetzt prüfen" — runs the public HTTPS check now (handshake to the
 // configured public host name on port 443 only; no target from the request) and
 // returns its result. Concurrent clicks share one run.
+// 10.9: the result's `front` (FrontInfo) carries front.https_assigned_but_proxy_answers
+// when a CoreMail certificate holds HTTPS while a proxy terminates it.
 adminCertificatesRouter.post('/https-check', async (_req: Request, res: Response) => {
-  res.json(await refreshPublicHttpsCheck());
+  const r = await refreshPublicHttpsCheck();
+  res.json({ ...r, front: apiFront(r.front, await httpsHolderRow()) ?? r.front });
 });
 
 // ── GET /acme-suggestions ─────────────────────────────────────────────────────
@@ -297,7 +321,13 @@ adminCertificatesRouter.get('/', async (_req: Request, res: Response) => {
   });
   // Live status between scheduler runs: ACTIVE/EXPIRING/EXPIRED follow expiresAt.
   const now = new Date();
-  res.json(certs.map(c => view({ ...c, status: recomputeStatus(c.status, c.expiresAt, now) })));
+  // 10.9: the row holding HTTPS carries `front` (FrontInfo | null, cached public check) —
+  // the response stays an array; other rows have no `front`.
+  const front = publicHttpsFront();
+  res.json(certs.map(c => {
+    const row = view({ ...c, status: recomputeStatus(c.status, c.expiresAt, now) });
+    return c.isActiveHttps ? { ...row, front: apiFront(front, c) } : row;
+  }));
 });
 
 // ── GET /:id ──────────────────────────────────────────────────────────────────

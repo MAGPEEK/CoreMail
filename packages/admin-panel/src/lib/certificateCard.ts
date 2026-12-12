@@ -20,6 +20,7 @@
  * (Domains → add → make primary → request a certificate): cardVariant().
  */
 import { isLocalHostname } from './localHostname.ts';
+import type { HttpsProvidedBy, ProxyHint } from './proxyHints.ts';
 
 /** GET /admin/setup-state (fields of newer servers optional). */
 export interface SetupState {
@@ -29,6 +30,8 @@ export interface SetupState {
   /** 10.5: the configured host name the card is about (also a local one). */
   hostname?: string | null;
   acmeEmail: string | null;
+  /** 10.9: a proxy terminates HTTPS in front of CoreMail (certificateCard is then false). */
+  httpsProvidedBy?: HttpsProvidedBy | null;
 }
 
 export type CardVariant = 'letsencrypt' | 'add-domain';
@@ -53,7 +56,7 @@ export type CardPhase = 'idle' | 'preflight' | 'ordering' | 'waiting' | 'activat
 
 export type CardResult =
   | { kind: 'done'; certificateId: string; domains: string[] }
-  | { kind: 'preflight-failed'; problems: string[] }
+  | { kind: 'preflight-failed'; problems: string[]; hints?: ProxyHint[] }
   | { kind: 'issuance-failed'; message: string | null; certificateId: string }
   | { kind: 'timeout'; certificateId: string }
   | { kind: 'error'; message: string | null };
@@ -62,12 +65,16 @@ interface AcmeSuggestions {
   publicHostname: string | null;
   sans?: Array<{ name: string; resolvesHere: boolean }>;
   preselectServices?: string[];
+  /** 10.9: a proxy terminates HTTPS in front of CoreMail — the new certificate is not switched on for HTTPS. */
+  httpsProvidedBy?: HttpsProvidedBy | null;
 }
 interface PreflightCheckLite { status: string; message: string }
 interface PreflightReportLite {
   ok: boolean;
   domains: Array<{ domain: string; checks: PreflightCheckLite[] }>;
   external: { status: string; message: string };
+  /** 10.9: grouped proxy hints (rendered by the card). */
+  hints?: ProxyHint[];
 }
 
 /** Names of the order: the host name plus the suggested names whose DNS points here (as the certificates dialog decides). */
@@ -127,7 +134,10 @@ export async function runCertificateCard(api: CardApi, opts: RunOptions): Promis
     if (!sug.publicHostname) { phase('failed'); return { kind: 'error', message: null }; }
     const domains = acmeDomains(sug.publicHostname, sug.sans ?? []);
     const report = await api.post<PreflightReportLite>('/admin/certificates/preflight', { domains, external: true });
-    if (!report.ok) { phase('failed'); return { kind: 'preflight-failed', problems: preflightProblems(report) }; }
+    if (!report.ok) {
+      phase('failed');
+      return { kind: 'preflight-failed', problems: preflightProblems(report), ...(report.hints?.length ? { hints: report.hints } : {}) };
+    }
 
     phase('ordering');
     try {
@@ -155,7 +165,9 @@ export async function runCertificateCard(api: CardApi, opts: RunOptions): Promis
       if (o === 'done') break;
     }
 
-    // Issued: also serve it on HTTPS (the issuance already took over SMTP/IMAP/POP3).
+    // Issued: also serve it on HTTPS (the issuance already took over SMTP/IMAP/POP3) —
+    // 10.9: not while a proxy terminates HTTPS in front of CoreMail (clients never see it).
+    if (sug.httpsProvidedBy) { phase('done'); return { kind: 'done', certificateId, domains }; }
     phase('activating');
     await api.post(`/admin/certificates/${encodeURIComponent(certificateId)}/activate-https`);
     phase('done');

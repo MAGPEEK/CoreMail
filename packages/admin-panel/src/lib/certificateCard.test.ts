@@ -171,3 +171,30 @@ test('no usable public host name → error before anything is ordered', async ()
   assert.deepEqual(r, { kind: 'error', message: null });
   assert.equal(calls.length, 1);
 });
+
+test('10.9: a proxy terminates HTTPS — the new certificate is not switched on for HTTPS', async () => {
+  const { api, calls } = fakeApi({
+    'GET /admin/certificates/acme-suggestions': { ...SUGGEST, httpsProvidedBy: { proxy: 'traefik', issuer: 'R11', expiresAt: null } },
+    'POST /admin/certificates/preflight': OK_REPORT,
+    'POST /admin/certificates/letsencrypt': { id: 'c9' },
+    'GET /admin/certificates/c9': { status: 'ACTIVE' },
+  });
+  const phases: CardPhase[] = [];
+  const r = await runCertificateCard(api, { email: 'a@example.com', sleep: noSleep, onPhase: (p) => phases.push(p) });
+  assert.deepEqual(r, { kind: 'done', certificateId: 'c9', domains: ['mail.example.com', 'autodiscover.example.com'] });
+  assert.ok(!calls.some((c) => c[1].endsWith('/activate-https')));
+  assert.ok(!phases.includes('activating'));
+});
+
+test('10.9: preflight hints travel with the failure', async () => {
+  const hints = [{ key: 'proxy.not_forwarding', params: { proxy: 'traefik', deployment: 'kubernetes', hosts: ['mail.example.com'], check: 'http-01', fix: 'helm_extra_hosts' } }];
+  const { api } = fakeApi({
+    'GET /admin/certificates/acme-suggestions': SUGGEST,
+    'POST /admin/certificates/preflight': {
+      ok: false, domains: [{ domain: 'mail.example.com', checks: [{ status: 'error', message: 'not forwarded' }] }],
+      external: { status: 'skip', message: '' }, hints,
+    },
+  });
+  const r = await runCertificateCard(api, { email: 'a@example.com', sleep: noSleep });
+  assert.deepEqual(r, { kind: 'preflight-failed', problems: ['mail.example.com: not forwarded'], hints });
+});

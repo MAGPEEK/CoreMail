@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { httpsProblemView, publicHttpsChip, publicHttpsLine, dnName, type PublicHttpsFields, type PublicHttpsResult } from './publicHttps.ts';
+import { frontStatus, httpsProblemView, publicHttpsChip, publicHttpsLine, dnName, type PublicHttpsFields, type PublicHttpsResult } from './publicHttps.ts';
 import type { ServedReport } from './servedCert.ts';
 import { translations } from '../i18n/translations.ts';
 
@@ -116,4 +116,38 @@ test('every text exists in DE and EN; unverifiable reasons all have a text', () 
   }
   assert.equal(dnName('C=XX, O=Test CA, CN=Test Issuing CA'), 'Test Issuing CA');
   assert.equal(dnName('CN=a.example.test\nO=Org'), 'a.example.test');
+});
+
+test('10.9: front status — standalone / passthrough neutral, terminated with the mail note, unknown nothing', () => {
+  const front = (mode: 'standalone' | 'terminated' | 'passthrough' | 'unknown', hint: { key: string; params: Record<string, string | string[]> } | null, proxy: 'traefik' | null = null) =>
+    ({ mode, proxy, deployment: 'kubernetes' as const, hint, evidence: null });
+  assert.deepEqual(frontStatus(report({ front: front('standalone', { key: 'front.standalone', params: {} }) }), tDe, 'de'),
+    { kind: 'standalone', text: 'Kein Proxy — CoreMail bedient HTTPS direkt' });
+  assert.equal(frontStatus(report({ front: front('passthrough', { key: 'front.passthrough', params: { proxy: 'haproxy' } }) }), tDe, 'de')?.text,
+    'HAProxy reicht TLS an CoreMail durch — CoreMail bedient HTTPS mit eigenem Zertifikat');
+  const term = front('terminated', { key: 'front.terminated', params: { proxy: 'traefik', issuer: 'R11', expiresAt: '2027-03-01T12:00:00.000Z', hosts: [HOST] } }, 'traefik');
+  assert.deepEqual(frontStatus(report({ publicHttps: pub({ servedBy: 'upstream', front: term }), front: term }), tDe, 'de'), {
+    kind: 'terminated',
+    text: 'HTTPS wird von Traefik bereitgestellt (Zertifikat von R11, gültig bis 01.03.2027)',
+    mail: 'SMTP, IMAP und POP3 verbinden sich direkt mit CoreMail und brauchen weiterhin ein CoreMail-Zertifikat.',
+  });
+  // top-level front with the assignment hint: the box still names the proxy's certificate (publicHttps.front)
+  const assigned = front('terminated', { key: 'front.https_assigned_but_proxy_answers', params: { proxy: 'traefik', certName: HOST } }, 'traefik');
+  assert.match(frontStatus(report({ publicHttps: pub({ servedBy: 'upstream', front: term }), front: assigned }), tDe, 'de')!.text, /^HTTPS wird von Traefik bereitgestellt \(Zertifikat von R11/);
+  assert.equal(frontStatus(report({ front: assigned }), tEn, 'en')!.text, 'HTTPS is provided by Traefik');
+  assert.equal(frontStatus(report({ front: front('unknown', null) }), tDe, 'de'), null);
+  assert.equal(frontStatus(report({}), tDe, 'de'), null, 'servers before 10.9');
+});
+
+test('10.9: terminated and the proxy certificate is invalid — the warning names the proxy, not CoreMail', () => {
+  const term = { mode: 'terminated' as const, proxy: 'traefik' as const, deployment: 'kubernetes' as const, evidence: null,
+    hint: { key: 'front.terminated', params: { proxy: 'traefik', issuer: 'TRAEFIK DEFAULT CERT', expiresAt: '', hosts: [HOST] } } };
+  const v = httpsProblemView(report({
+    httpsTrust: 'problem', httpsHint: 'upstream',
+    publicHttps: pub({ outcome: 'invalid', reason: 'self-signed', servedBy: 'upstream', certId: null, front: term }), front: term,
+  }), tDe, 'de')!;
+  assert.match(v.reason, /das Traefik über HTTPS/);
+  assert.match(v.reason, /selbstsigniert/);
+  assert.match(v.hint, /liefert Traefik aus, nicht CoreMail/);
+  assert.doesNotMatch(v.hint, /Let’s-Encrypt-Zertifikat anfordern|Schloss-Schalter/);
 });

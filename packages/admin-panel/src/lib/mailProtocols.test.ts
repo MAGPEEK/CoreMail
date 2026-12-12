@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CERT_PROTOCOLS, hasMailProtocols, protocolBody, protocolHolder, protocolLabel, protocolList, protocolsOf, takenFrom,
-  toggleProtocol,
+  CERT_PROTOCOLS, hasMailProtocols, isCertUsable, isStagingCert, protocolBody, protocolHolder, protocolLabel, protocolList,
+  protocolLockReason, protocolMoveToast, protocolsOf, protocolSwitchesLocked, takenFrom, toggleProtocol,
 } from './mailProtocols.ts';
 
 test('10.9: four switches, the HTTPS one labelled just "HTTPS"', () => {
@@ -58,4 +58,57 @@ test('SSL/TLS page: four switches in the expanded row and the edit dialog; no lo
   assert.ok((page.match(/<ProtocolSwitches/g) ?? []).length >= 5, 'expanded row, edit, Let\'s Encrypt, upload, self-signed');
   assert.doesNotMatch(page, /Webmail\/BCP\/ActiveSync\/Autodiscover/);
   assert.doesNotMatch(page, /MailProtocolSwitch|mailServicesFor/);
+});
+
+const NOW = Date.parse('2026-12-12T00:00:00Z');
+const lockable = (over: Partial<Parameters<typeof protocolLockReason>[0]>) => ({
+  id: 'x', name: 'x', services: [] as string[], isActiveHttps: false, isActiveProtocol: false,
+  type: 'CUSTOM', status: 'ACTIVE', expiresAt: '2027-03-01T00:00:00Z', ...over,
+});
+
+test('isCertUsable: valid PEM counts, also while a renewal failed', () => {
+  assert.equal(isCertUsable('ACTIVE', null, NOW), true);
+  assert.equal(isCertUsable('EXPIRING', '2026-12-20T00:00:00Z', NOW), true);
+  assert.equal(isCertUsable('ERROR', '2026-12-20T00:00:00Z', NOW), true);
+  assert.equal(isCertUsable('ERROR', '2026-12-01T00:00:00Z', NOW), false);
+  assert.equal(isCertUsable('RENEWING', null, NOW), false);
+  assert.equal(isCertUsable('EXPIRED', '2027-01-01T00:00:00Z', NOW), false);
+  assert.equal(isCertUsable('PENDING', null, NOW), false);
+  assert.equal(isStagingCert({ type: 'LETSENCRYPT', acmeStaging: true }), true);
+  assert.equal(isStagingCert({ type: 'LETSENCRYPT', acmeStaging: false }, true), true, 'edit dialog override');
+  assert.equal(isStagingCert({ type: 'CUSTOM', acmeStaging: true }), false);
+});
+
+test('protocolLockReason / protocolSwitchesLocked: same rules as the edit dialog', () => {
+  const self = lockable({ type: 'SELF_SIGNED', services: ['SMTP', 'IMAP'], isActiveProtocol: true });
+  assert.deepEqual(protocolSwitchesLocked(self, false, NOW), ['SMTP', 'IMAP'], 'the default cannot switch off what it serves');
+  assert.match(protocolLockReason(self, 'SMTP', false, NOW)!, /^SMTP braucht immer ein Zertifikat/);
+  const idleSelf = lockable({ type: 'SELF_SIGNED', services: ['SMTP'], isActiveProtocol: false });
+  assert.equal(protocolLockReason(idleSelf, 'SMTP', false, NOW), null, 'not serving: may switch off');
+  const staging = lockable({ type: 'LETSENCRYPT', acmeStaging: true, services: ['SMTP'] });
+  assert.deepEqual(protocolSwitchesLocked(staging, true, NOW), ['IMAP', 'POP3'], 'staging can drop SMTP and take HTTPS');
+  assert.match(protocolLockReason(staging, 'IMAP', true, NOW)!, /Staging/);
+  const expired = lockable({ status: 'EXPIRED', expiresAt: '2026-01-01T00:00:00Z', isActiveHttps: true });
+  assert.deepEqual(protocolSwitchesLocked(expired, false, NOW), ['SMTP', 'IMAP', 'POP3']);
+  assert.match(protocolLockReason(expired, 'SMTP', false, NOW)!, /nicht gültig/);
+  const pending = lockable({ type: 'LETSENCRYPT', status: 'PENDING', expiresAt: null });
+  assert.deepEqual(protocolSwitchesLocked(pending, false, NOW), [], 'a pending order can claim protocols');
+});
+
+test('protocolMoveToast names the move', () => {
+  assert.equal(protocolMoveToast('IMAP', true, 'mail.example.com', 'mail.localhost'), 'IMAP: jetzt „mail.example.com“ (vorher „mail.localhost“)');
+  assert.equal(protocolMoveToast('IMAP', true, 'mail.example.com', null), 'IMAP: jetzt „mail.example.com“');
+  assert.equal(protocolMoveToast('HTTPS', false, 'mail.example.com', null), 'HTTPS: zurück auf das selbstsignierte Zertifikat');
+  assert.equal(protocolMoveToast('SMTP', true, 'neu', 'alt', true), 'SMTP: wird nach der Ausstellung „neu“ zugewiesen');
+});
+
+test('certificate list: the protocol badges are the switches; no HTTPS lock / server quick actions', async () => {
+  const { readFileSync } = await import('node:fs');
+  const page = readFileSync(new URL('../pages/CertificatesPage.tsx', import.meta.url), 'utf8');
+  const component = readFileSync(new URL('../components/ServedCert.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(page, /\bLockOpen\b|httpsSwitchLabel|mailSwitchLabel|activate-https|activateProtocolMutation/);
+  assert.match(page, /useCertProtocolMutation\(\)/, 'the expanded row shares the badge mutation');
+  assert.match(component, /aria-pressed=\{badge\.assigned\}/);
+  assert.match(component, /aria-label=\{badge\.actionLabel\}/);
+  assert.match(component, /protocolBadges\(cert, allCerts, chips[,)]/);
 });

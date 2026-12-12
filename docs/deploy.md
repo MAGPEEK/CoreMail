@@ -58,6 +58,54 @@ Behind your own reverse proxy (Traefik, Caddy, nginx) keep only `3000:3000`, rem
 `80:3000` and `443:443`, and set `TRUST_PROXY` in a `.env` next to the Compose file
 ([deployment-security.md](deployment-security.md)).
 
+## Operating modes (Betriebsarten)
+
+10.9. CoreMail runs in one of three modes; it recognises the mode by itself (nothing to configure
+except `HTTPS_PROXY_PROTOCOL_FROM` for passthrough). Details, detection and proxy examples:
+[certificates.md](certificates.md#operating-modes-betriebsarten).
+
+| Mode | Ports on the host | Certificates |
+|---|---|---|
+| **Standalone** (default of this file) | CoreMail publishes 80 and 443 itself | CoreMail manages all of them, HTTPS included |
+| **Proxy terminates HTTPS** | the proxy owns 80/443 and forwards HTTP to CoreMail's port 3000 | the proxy serves HTTPS; CoreMail needs a certificate for SMTP/IMAP/POP3 only and does not order its own HTTPS certificate |
+| **TLS passthrough + PROXY protocol** | the proxy owns 80/443 and passes TLS for the mail names to CoreMail's port 443 | CoreMail manages all of them |
+
+SMTP, IMAP and POP3 never go through a web proxy: publish the mail ports directly in every mode.
+In every mode port 80 of every mail name (host name, `autodiscover.`, server names of further
+domains) must reach CoreMail's port 3000 — Let's Encrypt validates there.
+
+Per deployment:
+
+- **Docker Compose (this file), standalone** — keep `80:3000` and `443:443`. Forward 80, 443 and
+  the mail ports in the router / firewall to the server. Nothing else to set.
+- **Synology / Container Manager** — DSM uses 80/443, so
+  `infra/docker/docker-compose.synology.yml` publishes HTTP on 8080 and DSM's reverse proxy
+  terminates HTTPS (mode *proxy terminates HTTPS*; the file sets `COREMAIL_DEPLOYMENT=synology`,
+  DSM's reverse proxy is recognised as nginx). Add a DSM reverse-proxy rule for HTTP (80) of the mail names to
+  `http://localhost:8080` as well, or upload a certificate for the mail protocols
+  ([deployment-docker.md](deployment-docker.md#synology-nas)).
+- **Traefik in Docker, terminating** — remove `80:3000` / `443:443`, put CoreMail on Traefik's
+  network and give its router a `Host(…)` rule for **every** mail name, for example
+  ``traefik.http.routers.coremail.rule=Host(`mail.example.com`) || Host(`autodiscover.example.com`)``
+  and `traefik.http.services.coremail.loadbalancer.server.port=3000`. Set `TRUST_PROXY` to Traefik's
+  address. A name missing from the rule shows up in the BCP as „Traefik (Docker) leitet … nicht an
+  CoreMail weiter“ with the rule to add.
+- **Traefik in Docker, passthrough** — a TCP router with `HostSNI(…)`, `tls.passthrough=true` and
+  `proxyProtocol` to port 443, plus an HTTP router to port 3000; `HTTPS_PROXY_PROTOCOL_FROM` =
+  Traefik's address. Labels: [certificates.md](certificates.md#traefik-docker-labels).
+- **nginx, Caddy or HAProxy on the host** — publish CoreMail's HTTP (and for passthrough its HTTPS)
+  on loopback only, for example `127.0.0.1:8080:3000` and `127.0.0.1:4443:443`, and point the proxy
+  there. Terminating: one `server_name` / site block / `acl` per mail name, `TRUST_PROXY` set.
+  Passthrough: nginx `stream` with `proxy_protocol on`, or HAProxy `mode tcp` with
+  `send-proxy-v2` ([examples](certificates.md#tls-passthrough-with-proxy-protocol)); Caddy's
+  standard build only terminates.
+- **Cloudflare** — the mail names (`mail.`, `imap.`, `smtp.`, the MX target) must be **DNS only**
+  (grey cloud): Cloudflare's proxy carries no SMTP/IMAP/POP3, and mail clients would get
+  Cloudflare's address instead of CoreMail's. The pre-flight and the HTTPS check name the records
+  to change.
+- **Kubernetes** — `ingress.mode` (`ingress`, `passthrough`, `none`) of the Helm chart:
+  [infra/k8s/README.md](../infra/k8s/README.md#ingress-modes).
+
 ## First start
 
 `docker compose up -d` starts all containers at once; the **coremail** container prepares

@@ -18,11 +18,24 @@
  * Hot reload: the Redis channel "coremail:tls:reload" triggers a rebuild of
  * the SNI map. → No container restart needed when issuing / renewing.
  *
+ * 10.9: PROXY protocol (v1/v2) for a reverse proxy that passes TLS through
+ * (Traefik IngressRouteTCP passthrough, nginx stream, HAProxy mode tcp):
+ *   HTTPS_PROXY_PROTOCOL_FROM  (empty = off)  IPs/CIDRs of those proxies.
+ * Empty (default): the HTTPS server listens itself, exactly as before. Set: the
+ * port is served by a plain TCP listener (createProxyProtocolFront) that
+ * reads the first bytes of every connection before TLS: a TLS record goes to
+ * the HTTPS server unchanged; a PROXY header from a listed peer is removed and
+ * its source address becomes the TLS socket's remoteAddress — i.e. req.ip /
+ * req.socket.remoteAddress for rate limits, login wait time, IP block list and
+ * audit; a PROXY header from any other peer closes the connection. Parsing and
+ * trust: lib/proxy-protocol.ts. Port 80 and the mail ports are not affected.
+ *
  * Usage:
  *   import { startTlsProxy } from './tls-proxy.js';
  *   await startTlsProxy(app);  // after app.listen(HTTP_PORT)
  */
 import https from 'node:https';
+import net from 'node:net';
 import tls from 'node:tls';
 import type { Application } from 'express';
 import { createLogger, getRedisClient, stripForwardedHeaders, tlsProtocolOptions, type TlsProtocolOptions } from '@coremail/core';
@@ -32,13 +45,21 @@ import {
   type SelectedProxyCert, type SniPlan,
 } from './lib/cert-lifecycle.js';
 import { schedulePublicHttpsRecheck, setIntegratedServedCerts } from './lib/public-https-check.js';
-import { httpHardening, httpsServerOptions, hardenHttpServer } from './lib/http-hardening.js';
+import { httpHardening, httpsServerOptions, hardenHttpServer, applyServerTimeouts } from './lib/http-hardening.js';
+import {
+  detectConnectionStart, parseProxyHeader, effectiveClientAddress, loadProxyProtocolTrust, createLogLimiter,
+  PROXY_HEADER_TIMEOUT_MS, type ProxyAddress, type ProxyProtocolTrust,
+} from './lib/proxy-protocol.js';
 
 const log  = createLogger('tls-proxy');
 const PORT = parseInt(process.env['HTTPS_PORT'] ?? '443', 10);
 const REDIS_CHANNEL = 'coremail:tls:reload';
+/** 10.9: reverse proxies allowed to send a PROXY header (HTTPS_PROXY_PROTOCOL_FROM; empty = off). */
+const proxyTrust = loadProxyProtocolTrust();
 
 let activeServer: https.Server | null = null;
+/** 10.9: the TCP listener on PORT in front of activeServer (see createProxyProtocolFront). */
+let activeFront: net.Server | null = null;
 
 /** Hostname → certificate assignment (exact, wildcard, default) — lib/cert-lifecycle.ts planSni. */
 let sniPlan: SniPlan = { exact: new Map(), wildcards: [], defaultId: null };
@@ -53,8 +74,25 @@ let upgradeHandler: UpgradeHandler | null = null;
 export function setTlsUpgradeHandler(h: UpgradeHandler): void { upgradeHandler = h; }
 
 export async function startTlsProxy(app: Application): Promise<void> {
+  if (proxyTrust.invalid.length > 0) {
+    log.error({ invalid: proxyTrust.invalid }, 'HTTPS_PROXY_PROTOCOL_FROM: invalid entries ignored (expected IP addresses or CIDRs)');
+  }
+  if (proxyTrust.entries.length > 0) {
+    log.info({ from: proxyTrust.entries }, 'HTTPS: PROXY protocol accepted from these reverse proxies');
+  }
+  // 10.9: every (re)load goes through one serial runner — reloadServer stops the
+  // old server (up to 5 s) and listens on the same port again, so two overlapping
+  // runs could fail with EADDRINUSE or leave activeServer / activeFront pointing
+  // at the wrong server. One admin action may publish two reloads milliseconds
+  // apart (per-protocol assignment): a burst during a run is coalesced into one
+  // follow-up run. A failed run is logged; the next request still runs.
+  const reloads = createSerialRunner(
+    () => reloadServer(app),
+    (err) => log.error({ err }, 'TLS reload failed'),
+  );
+
   // Initial load
-  await reloadServer(app);
+  await reloads.request();
 
   // Redis subscription for hot reload (own connection, no subscriber conflict)
   const sub = getRedisClient().duplicate();
@@ -62,10 +100,60 @@ export async function startTlsProxy(app: Application): Promise<void> {
   sub.on('message', (_channel, _msg) => {
     log.info('TLS hot-reload triggered via Redis');
     // 10.8.2: certificates changed — check the public endpoint again shortly after
-    void reloadServer(app).then(() => schedulePublicHttpsRecheck()).catch(err =>
-      log.error({ err }, 'TLS reload failed'),
-    );
+    void reloads.request().then(() => schedulePublicHttpsRecheck());
   });
+}
+
+/** Runs requests strictly one after another (see createSerialRunner). */
+export interface SerialRunner {
+  /**
+   * Starts a run when none is running; otherwise marks one follow-up run.
+   * Resolves once a run that started after this request has finished
+   * (never rejects — errors go to onError).
+   */
+  request(): Promise<void>;
+}
+
+/**
+ * Serializes `fn`: never two runs at once. Requests while a run is in progress
+ * set a pending flag; when the run finishes (success or failure) exactly one
+ * more run follows if the flag was set, however many requests arrived. A run
+ * that throws or rejects is passed to `onError` and does not stop the queue.
+ */
+export function createSerialRunner(fn: () => Promise<void>, onError: (err: unknown) => void): SerialRunner {
+  // `busy` (not the promise) marks a run in progress: a run that completes
+  // synchronously (fn throws before its first await) clears it before
+  // request() has stored the promise.
+  let busy = false;
+  let pending = false;
+  let current: Promise<void> = Promise.resolve();
+
+  async function drain(): Promise<void> {
+    try {
+      do {
+        pending = false;
+        try {
+          await fn();
+        } catch (err) {
+          try { onError(err); } catch { /* a failing error handler must not break the queue */ }
+        }
+      } while (pending);
+    } finally {
+      busy = false;
+    }
+  }
+
+  return {
+    request(): Promise<void> {
+      if (busy) {
+        pending = true;
+        return current;
+      }
+      busy = true;
+      current = drain();
+      return current;
+    },
+  };
 }
 
 // ── Cert loading & SNI map construction ──────────────────────────────────────
@@ -218,8 +306,9 @@ async function reloadServer(app: Application): Promise<void> {
   // Stop the running HTTPS server (graceful — max 5 s)
   httpsActive = false;
   if (activeServer) {
-    await stopServer(activeServer);
+    await stopHttpsServer(activeServer, activeFront);
     activeServer = null;
+    activeFront = null;
   }
 
   const legacyTls = await loadHttpsLegacyTls();
@@ -252,6 +341,8 @@ async function reloadServer(app: Application): Promise<void> {
   // 10.5: TLS handshake + header/request/keep-alive timeouts, and the per-IP /
   // global connection cap shared with port 3000 (counted on the raw TCP socket,
   // before the handshake; TRUST_PROXY never applies here) — lib/http-hardening.ts.
+  // 10.9: with HTTPS_PROXY_PROTOCOL_FROM set, the PROXY protocol front applies
+  // the cap instead (attachHttpsListener).
   const hardening = httpHardening();
   const server = https.createServer(
     {
@@ -268,7 +359,9 @@ async function reloadServer(app: Application): Promise<void> {
       app(req, res);
     },
   );
-  hardenHttpServer(server, { kind: 'https', guard: hardening.guard, config: hardening.config, stallWatcher: hardening.stallWatcher });
+  // null = standalone (no PROXY protocol): the HTTPS server listens itself, as before 10.9.
+  const front = attachHttpsListener(server, proxyTrust, hardening);
+  const listener: net.Server = front ?? server;
 
   // v5.7.1: forward WebSocket upgrades (JMAP /jmap/ws) to the gateway handler
   server.on('upgrade', (req, socket, head) => {
@@ -277,7 +370,7 @@ async function reloadServer(app: Application): Promise<void> {
     else socket.destroy();
   });
 
-  server.on('error', (err: NodeJS.ErrnoException) => {
+  const onListenError = (err: NodeJS.ErrnoException) => {
     if (err.code === 'EACCES') {
       log.error(
         { port: PORT },
@@ -289,15 +382,17 @@ async function reloadServer(app: Application): Promise<void> {
     } else {
       log.error({ err }, 'HTTPS server error');
     }
-  });
+  };
+  server.on('error', onListenError);
+  front?.on('error', onListenError);
 
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => reject(err);
-    server.once('error', onError);
-    server.listen(PORT, () => {
-      server.off('error', onError);
+    listener.once('error', onError);
+    listener.listen(PORT, () => {
+      listener.off('error', onError);
       log.info(
-        { port: PORT, defaultCert: fallbackCert.name, defaultId: fallbackCert.id, allowLegacyTls: legacyTls },
+        { port: PORT, defaultCert: fallbackCert.name, defaultId: fallbackCert.id, allowLegacyTls: legacyTls, proxyProtocol: front !== null },
         'HTTPS server started with SNI',
       );
       resolve();
@@ -305,6 +400,7 @@ async function reloadServer(app: Application): Promise<void> {
   });
 
   activeServer = server;
+  activeFront = front;
   // 10.9: HTTPS switched off goes to the self-signed default — never redirect plain
   // HTTP to a self-signed certificate.
   httpsActive = certs.some((c) => c.isActiveHttps && !isSelfSignedRow(c));
@@ -312,17 +408,191 @@ async function reloadServer(app: Application): Promise<void> {
 
 // ── Graceful Shutdown ─────────────────────────────────────────────────────────
 
-function stopServer(server: https.Server): Promise<void> {
+/**
+ * Stops accepting and waits (max `timeoutMs`) until the busy connections are
+ * done; idle keep-alive connections are closed by server.close().
+ * 10.9 front mode: the TCP connections belong to the front (the HTTPS server
+ * never listened — its close() returns at once), so the front's close() is
+ * what waits for them; server.close() still closes the idle ones.
+ */
+export function stopHttpsServer(server: https.Server, front: net.Server | null, timeoutMs = 5_000): Promise<void> {
   return new Promise(resolve => {
     const timer = setTimeout(() => {
-      log.warn('HTTPS server did not close in 5 s — forcing shutdown');
+      log.warn(`HTTPS server did not close in ${Math.round(timeoutMs / 1000)} s — forcing shutdown`);
       resolve();
-    }, 5_000);
-
-    server.close(() => {
+    }, timeoutMs);
+    const stopped = (): void => {
       clearTimeout(timer);
       log.info('HTTPS server stopped');
       resolve();
-    });
+    };
+
+    if (!front) {
+      server.close(stopped);
+      return;
+    }
+    front.close(stopped);
+    server.close();
   });
+}
+
+// ── PROXY protocol front (10.9) ───────────────────────────────────────────────
+
+/**
+ * Connection hardening of the HTTPS server, and the PROXY protocol front when
+ * `trust` lists at least one proxy.
+ *   - No entry (HTTPS_PROXY_PROTOCOL_FROM empty or only invalid): exactly the
+ *     pre-10.9 path — hardenHttpServer() admits on 'connection', the HTTPS
+ *     server listens itself (a PROXY header simply fails the TLS handshake).
+ *     Returns null.
+ *   - Otherwise: timeouts + write-stall watcher as hardenHttpServer() sets them,
+ *     the admission moves to the front (before any byte is read; a listed proxy
+ *     is, like a TRUST_PROXY peer on port 3000, exempt from the per-IP / prefix
+ *     caps only — the global cap applies). Returns the front, which must listen.
+ */
+export function attachHttpsListener(
+  server: https.Server,
+  trust: Pick<ProxyProtocolTrust, 'isTrusted' | 'entries'>,
+  hardening: ReturnType<typeof httpHardening>,
+  headerTimeoutMs?: number,
+): net.Server | null {
+  if (trust.entries.length === 0) {
+    hardenHttpServer(server, { kind: 'https', guard: hardening.guard, config: hardening.config, stallWatcher: hardening.stallWatcher });
+    return null;
+  }
+  applyServerTimeouts(server, hardening.config);
+  const stallWatcher = hardening.stallWatcher;
+  if (stallWatcher) server.on('secureConnection', (socket: net.Socket) => stallWatcher.watch(socket));
+  return createProxyProtocolFront(server, {
+    isTrusted: trust.isTrusted,
+    enabled: true,
+    admit: (socket, trustedPeer) => hardening.guard.admit(socket, 'https', !trustedPeer),
+    ...(headerTimeoutMs !== undefined ? { headerTimeoutMs } : {}),
+  });
+}
+
+export interface ProxyProtocolFrontOptions {
+  /** Socket peers that may send a PROXY header (HTTPS_PROXY_PROTOCOL_FROM). */
+  isTrusted: (socketAddress: string) => boolean;
+  /** true when at least one proxy is configured. */
+  enabled: boolean;
+  /**
+   * Connection admission on the raw socket before anything is read (the
+   * http-hardening guard). Returns false after it has closed the socket.
+   */
+  admit?: (socket: net.Socket, trustedPeer: boolean) => boolean;
+  /** Time for the first bytes / the complete header (default PROXY_HEADER_TIMEOUT_MS; tests). */
+  headerTimeoutMs?: number;
+}
+
+/** One warning per reason and peer per minute (port scanners, misconfigured proxies). */
+const warnLimiter = createLogLimiter();
+
+/**
+ * The TCP listener in front of the HTTPS server. For each connection it reads
+ * the first bytes (within headerTimeoutMs; never more than one socket read
+ * beyond the header size limits) and then:
+ *   - TLS record (0x16) or anything that is not a PROXY signature → hands the
+ *     untouched bytes to the HTTPS server (as before: anything else fails in TLS);
+ *   - PROXY v1/v2 header from a trusted peer → removes it and hands the rest to
+ *     the HTTPS server; the header source becomes the TLS socket's remote address;
+ *   - PROXY header from any other peer, malformed or oversized header, timeout
+ *     → closes the connection.
+ * The returned server must be listened on; `server` itself is not.
+ */
+export function createProxyProtocolFront(server: tls.Server, opts: ProxyProtocolFrontOptions): net.Server {
+  const timeoutMs = opts.headerTimeoutMs ?? PROXY_HEADER_TIMEOUT_MS;
+  /** Raw socket → client address from its PROXY header (until the TLS socket exists). */
+  const clientOf = new WeakMap<net.Socket, ProxyAddress>();
+
+  // Before Node's HTTP connection listener (prepend): the TLS socket reports the
+  // header's client address — req.socket.remoteAddress and req.ip (X-Forwarded-*
+  // are stripped on this server) for every middleware, rate limit and audit entry.
+  server.prependListener('secureConnection', (tlsSocket: tls.TLSSocket) => {
+    // Node keeps the wrapped raw socket in `_parent` (no public accessor). Without
+    // it the client address could silently fall back to the proxy's — fail closed.
+    const parent = (tlsSocket as unknown as { _parent?: unknown })._parent;
+    if (!(parent instanceof net.Socket)) {
+      if (opts.enabled) {
+        log.error('HTTPS: TLS socket without its TCP socket — connection closed (PROXY protocol client address unknown)');
+        tlsSocket.destroy();
+      }
+      return;
+    }
+    const client = clientOf.get(parent);
+    if (!client) return;
+    clientOf.delete(parent);
+    Object.defineProperty(tlsSocket, 'remoteAddress', { value: client.address, configurable: true });
+    Object.defineProperty(tlsSocket, 'remoteFamily', { value: client.family === 6 ? 'IPv6' : 'IPv4', configurable: true });
+    Object.defineProperty(tlsSocket, 'remotePort', { value: client.port, configurable: true });
+  });
+
+  const front = net.createServer((raw) => {
+    const peer = raw.remoteAddress ?? '';
+    const trustedPeer = peer !== '' && opts.isTrusted(peer);
+    if (opts.admit && !opts.admit(raw, trustedPeer)) return;
+
+    let buf: Buffer = Buffer.alloc(0);
+    let done = false;
+    const timer = setTimeout(() => {
+      cleanup();
+      log.debug({ ip: peer, received: buf.length }, 'HTTPS: no TLS handshake / PROXY header in time — connection closed');
+      raw.destroy();
+    }, timeoutMs);
+    function cleanup(): void {
+      done = true;
+      clearTimeout(timer);
+      raw.off('readable', onReadable);
+      raw.off('error', onError);
+      raw.off('close', cleanup);
+    }
+    function onError(): void { cleanup(); raw.destroy(); }
+    function refuse(reason: string): void {
+      cleanup();
+      const suppressed = warnLimiter(`${reason}|${peer}`);
+      if (suppressed !== null) {
+        log.warn({ ip: peer, reason, suppressed }, 'HTTPS: PROXY protocol header refused — connection closed');
+      }
+      raw.destroy();
+    }
+    function handOff(rest: Buffer, client: ProxyAddress | null): void {
+      cleanup();
+      if (raw.destroyed) return;
+      if (client) clientOf.set(raw, client);
+      if (rest.length > 0) raw.unshift(rest);
+      server.emit('connection', raw);
+    }
+    /** true when the connection was decided (handed off or closed). */
+    function decide(): boolean {
+      const start = detectConnectionStart(buf);
+      if (start === 'partial') return false;
+      if (start === 'tls' || start === 'other') { handOff(buf, null); return true; }
+      if (!trustedPeer) {
+        refuse(opts.enabled ? 'PROXY header from a peer not in HTTPS_PROXY_PROTOCOL_FROM' : 'PROXY header while HTTPS_PROXY_PROTOCOL_FROM is empty');
+        return true;
+      }
+      const parsed = parseProxyHeader(buf);
+      if ('needMore' in parsed) return false;
+      if ('error' in parsed) { refuse(parsed.error); return true; }
+      handOff(buf.subarray(parsed.consumed), effectiveClientAddress(parsed.header));
+      return true;
+    }
+    function onReadable(): void {
+      if (done) return;
+      let chunk: Buffer | null;
+      while ((chunk = raw.read() as Buffer | null) !== null) {
+        buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+        if (decide()) return;
+      }
+    }
+    raw.on('error', onError);
+    raw.on('close', cleanup);
+    raw.on('readable', onReadable);
+  });
+  // The HTTPS server never listens itself, but Node starts its connection
+  // tracking on 'listening': the headersTimeout / requestTimeout checks
+  // (slowloris, slow POST) and closeIdleConnections() in server.close() depend
+  // on it — so the front's 'listening' is passed on.
+  front.on('listening', () => { server.emit('listening'); });
+  return front;
 }

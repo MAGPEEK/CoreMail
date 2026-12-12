@@ -135,9 +135,10 @@ Safety rules:
 | Object | Purpose |
 |---|---|
 | Deployment `<release>` | app pod: init container `schema-sync` + container `coremail` |
-| Service `<release>` (ClusterIP :3000) | HTTP backend of the Ingress |
+| Service `<release>` (ClusterIP :3000) | HTTP backend of the Ingress (+ :443 with `ingress.mode: passthrough`) |
 | Service `<release>-mail` (LoadBalancer) | 25, 465, 587, 143, 993, 110, 995 (+ optional 80→3000, 443) |
-| Ingress `<release>` | webmail, admin panel, REST, JMAP (incl. WebSocket), ActiveSync, CalDAV/CardDAV, Autodiscover |
+| Ingress `<release>` | `ingress.mode: ingress` — webmail, admin panel, REST, JMAP (incl. WebSocket), ActiveSync, CalDAV/CardDAV, Autodiscover |
+| IngressRouteTCP `<release>-https`, IngressRoute `<release>-http` | `ingress.mode: passthrough` — Traefik TLS passthrough to CoreMail's HTTPS server, plain HTTP for ACME + redirect ([Ingress modes](#ingress-modes)) |
 | ConfigMap / Secret `<release>` | environment (non-secret / secret) |
 | StatefulSets `<release>-postgresql`, `-redis`, `-minio`, `-rspamd`, `-clamav` | bundled dependencies (each optional) |
 | NetworkPolicies | see [Security](#security) |
@@ -177,10 +178,13 @@ All values are documented in [`values.yaml`](values.yaml). The important ones:
 | `mailService.type` | `LoadBalancer` | or `NodePort` |
 | `mailService.externalTrafficPolicy` | `Local` | keep `Local`, see [Client IPs](#client-ips) |
 | `mailService.ports.<name>.enabled` | mail ports on, `http`/`https` off | e.g. disable POP3 |
-| `ingress.enabled`, `.host`, `.extraHosts`, `.className` | off | `host` required when enabled |
+| `ingress.enabled`, `.host`, `.extraHosts`, `.className` | off | `host` required when enabled (modes `ingress` / `passthrough`) |
+| `ingress.mode` | `ingress` | `ingress` \| `passthrough` \| `none`, see [Ingress modes](#ingress-modes) |
+| `ingress.passthrough.proxyProtocolFrom` | `""` (required in passthrough) | `HTTPS_PROXY_PROTOCOL_FROM`: pod network CIDR(s) of the Traefik pods |
+| `ingress.passthrough.entryPoints`, `.httpEntryPoints`, `.annotations` | `[websecure]`, `[web]`, `{}` | Traefik entryPoints of the TLS and the plain-HTTP route |
 | `ingress.certManager.enabled`, `.issuer`, `.issuerKind` | off | adds `cert-manager.io/(cluster-)issuer` |
 | `networkPolicy.enabled` | `true` | |
-| `networkPolicy.httpFrom` | namespace `ingress-nginx` | who may reach port 3000 — adjust to your controller |
+| `networkPolicy.httpFrom` | namespace `ingress-nginx` | who may reach port 3000 (and 443 in passthrough mode) — adjust to your controller |
 | `objectStorage.driver` | `minio` | `minio` \| `s3` \| `filesystem` (≥ 8.0.0), see [Object storage](#object-storage) |
 | `<dep>.enabled` | `true` | `postgresql`, `redis`, `minio`, `rspamd`, `clamav` |
 | `<dep>.external.*` | | endpoint when `enabled: false` |
@@ -257,6 +261,125 @@ own subdirectories `0750`). With a provisioner that creates root-owned `0755`
 directories, the app cannot write objects — pre-create the volume with
 the right owner or use `objectStorage.filesystem.existingClaim`.
 
+## Ingress modes
+
+Chart 3.9 adds `ingress.mode`. It decides who terminates HTTPS and who manages
+the HTTPS certificate:
+
+| Mode | Objects | HTTPS terminated by | Use it when |
+|---|---|---|---|
+| `ingress` (default) | `Ingress` → Service :3000 | the ingress controller (`ingress.tls`, cert-manager) | you already run an ingress controller with cert-manager and want it to handle web TLS |
+| `passthrough` | Traefik `IngressRouteTCP` (TLS passthrough) + `IngressRoute` (HTTP) | CoreMail's integrated HTTPS server | Traefik owns ports 80/443 of the cluster, but CoreMail should obtain and serve every certificate itself (one certificate store for HTTPS and the mail protocols, ACME from the BCP) |
+| `none` | no Ingress objects; 80/443 on the mail Service | CoreMail's integrated HTTPS server | no ingress controller in front of CoreMail, or a dedicated LoadBalancer IP for CoreMail (80, 443 and the mail ports on one address) |
+
+`ingress.enabled` and `ingress.mode`:
+
+- `enabled: false` keeps its old meaning — no Ingress objects (default mode
+  `ingress`; `mode: none` still checks the mail Service ports below).
+  `mode: passthrough` with `enabled: false` is refused.
+- `enabled: true` renders the objects of the selected mode. `ingress.host` is
+  required for `ingress` and `passthrough`.
+- Existing values files without `mode` render exactly as with chart 3.8.
+
+**SMTP, IMAP and POP3 always need a CoreMail certificate** (BCP → SSL/TLS),
+whatever the mode — the ingress controller only ever sees web traffic.
+
+### Mode `ingress`: proxy terminates HTTPS
+
+The controller terminates TLS with `ingress.tls.secretName` (filled by
+cert-manager with `ingress.certManager.*`) and forwards plain HTTP to port 3000.
+CoreMail recognises this: the admin panel shows "HTTPS wird von Traefik
+bereitgestellt" and does **not** order its
+own HTTPS certificate. Add every web host name of the mail domains — the
+`autodiscover.` names and the server names of further domains — to
+`ingress.extraHosts`, so the Ingress (and the cert-manager certificate) covers
+them:
+
+```yaml
+ingress:
+  enabled: true
+  host: mail.example.com
+  extraHosts: [autodiscover.example.com, mail.example.org, autodiscover.example.org]
+```
+
+### Mode `passthrough`: Traefik passes TLS through
+
+Requirements: **Traefik v2.10+ or v3** with its Kubernetes CRD provider
+(`IngressRouteTCP` / `IngressRoute` of `traefik.io/v1alpha1` installed — the
+Traefik Helm chart installs them; k3s ships them). The chart renders:
+
+- `IngressRouteTCP <release>-https` on `ingress.passthrough.entryPoints`
+  (default `[websecure]`): `HostSNI(…)` for `ingress.host` + `ingress.extraHosts`,
+  `tls.passthrough: true`, service `<release>` port 443 with
+  `proxyProtocol.version: 2` — Traefik prepends a PROXY protocol v2 header
+  with the real client address.
+- `IngressRoute <release>-http` on `ingress.passthrough.httpEntryPoints`
+  (default `[web]`): `Host(…)` for the same names → CoreMail's HTTP listener
+  (service port `http`, container port 3000, the listener Docker publishes as
+  80) for the ACME HTTP-01 challenge and the redirect to HTTPS. Do not let
+  Traefik redirect `web` → `websecure` globally for these hosts, or the
+  HTTP-01 challenge fails.
+- Port 443 on the ClusterIP Service `<release>` (only in this mode).
+- `HTTPS_PROXY_PROTOCOL_FROM` on the app container (only in this mode; in
+  every other mode it is unset and PROXY protocol stays off).
+
+```yaml
+ingress:
+  enabled: true
+  mode: passthrough
+  host: mail.example.com
+  extraHosts: [autodiscover.example.com, mail.example.org]
+  passthrough:
+    # pod network CIDR of the Traefik pods (k3s default: 10.42.0.0/16)
+    proxyProtocolFrom: "10.42.0.0/16"
+    entryPoints: [websecure]
+    httpEntryPoints: [web]
+networkPolicy:
+  httpFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: traefik   # namespace of the Traefik pods
+```
+
+**PROXY protocol trust:** `ingress.passthrough.proxyProtocolFrom` is required
+(no default — nothing is trusted silently). CoreMail accepts a PROXY header on
+its HTTPS listener only from these addresses; any peer in the range can claim
+an arbitrary client address (lockouts, audit log, GeoIP). Set it to the pod
+network CIDR of the Traefik pods (the cluster's `--cluster-cidr`, or narrower
+if your CNI assigns Traefik a dedicated range), never `0.0.0.0/0`. Traefik
+itself must see the real client address (its Service with
+`externalTrafficPolicy: Local`, or PROXY protocol from the load balancer to
+Traefik).
+
+**TRUST_PROXY** (`app.trustProxy: auto`) stays off in this mode: HTTPS reaches
+the 443 listener, which takes the client address from the PROXY header and
+never honours `X-Forwarded-*`; port 3000 only serves the ACME challenge and the
+redirect, so its `X-Forwarded-For` is not trusted either.
+
+**NetworkPolicy:** with `networkPolicy.enabled`, the peers in
+`networkPolicy.httpFrom` (the Traefik pods) may reach 443 and 3000. Keep
+`mailService.ports.http` / `.https` off in this mode — publishing 443 directly
+as well bypasses Traefik and opens the listener to everyone.
+
+### Mode `none`: CoreMail publishes 80/443 itself
+
+No Ingress objects. HTTP and HTTPS go through the mail Service, so
+`mailService.ports.http` (80 → 3000) and `mailService.ports.https` (443) must
+be enabled — the chart refuses to render otherwise. CoreMail manages all
+certificates (BCP → SSL/TLS, ACME HTTP-01 over port 80). PROXY protocol is off;
+`externalTrafficPolicy: Local` keeps the client address. `TRUST_PROXY` stays
+off (`auto`), and the NetworkPolicy opens 80/443 to any source.
+
+```yaml
+ingress:
+  enabled: true      # or false — mode none is honoured either way
+  mode: none
+mailService:
+  ports:
+    http:  { enabled: true, port: 80,  targetPort: 3000, nodePort: "" }
+    https: { enabled: true, port: 443, targetPort: 443,  nodePort: "" }
+```
+
 ## Security
 
 - **Pod Security Standard `restricted`** compatible: every pod runs as non-root
@@ -306,7 +429,8 @@ the right owner or use `objectStorage.filesystem.existingClaim`.
   `enableServiceLinks: false`.
 - **NetworkPolicies** (`networkPolicy.enabled`, default on):
   - app — ingress only on the enabled mail ports (any source), 443 when
-    `mailService.ports.https` is on, and 3000 from `networkPolicy.httpFrom`
+    `mailService.ports.https` is on, 443 from `networkPolicy.httpFrom` with
+    `ingress.mode: passthrough`, and 3000 from `networkPolicy.httpFrom`
     (any source when `mailService.ports.http` is on). Egress open: outbound
     SMTP to any MX, DNS, ACME, DNSBL, LDAP/OIDC, external datastores.
   - postgresql / redis / minio — ingress only from the app pod on their port,
@@ -338,7 +462,8 @@ Port 3000 honours `X-Forwarded-For` only when `TRUST_PROXY` is set. With
 the ingress controller hop) only when all of these hold — i.e. only the ingress
 controller can reach port 3000:
 
-- `ingress.enabled: true`
+- `ingress.enabled: true` and `ingress.mode: ingress` (passthrough and none
+  keep it off, see [Ingress modes](#ingress-modes))
 - `networkPolicy.enabled: true` and `networkPolicy.httpFrom` is non-empty
 - `mailService.ports.http.enabled: false`
 
@@ -500,7 +625,8 @@ bash scripts/helm-check.sh
 Runs, via Docker only (pinned `alpine/helm:3.16.4` and
 `ghcr.io/yannh/kubeconform:v0.6.7`): `helm lint --strict` and `helm template`
 for every `ci/*-values.yaml` (bundled + Ingress/cert-manager; external datastores
-+ existing Secret + LB HTTP/HTTPS + S3 with TLS/CA; filesystem storage + NodePort; the kind profile of `scripts/k8s-e2e.sh`),
++ existing Secret + LB HTTP/HTTPS + S3 with TLS/CA; filesystem storage + NodePort; the kind profile of `scripts/k8s-e2e.sh`;
+`ingress.mode: passthrough` with Traefik routes; `ingress.mode: none`),
 kubeconform `-strict` on the rendered manifests (Kubernetes 1.30 schemas,
 override with `KUBE_VERSION`), a test that rendering without secrets generates
 them (64 hex keys, `resource-policy: keep`) and that `--is-upgrade` without a

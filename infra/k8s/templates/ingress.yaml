@@ -1,4 +1,4 @@
-{{- if .Values.ingress.enabled }}
+{{- if eq (include "coremail.ingressMode" .) "ingress" }}
 {{- $i := .Values.ingress }}
 {{- $hosts := prepend $i.extraHosts $i.host }}
 {{- $tlsSecret := $i.tls.secretName | default (printf "%s-tls" (include "coremail.fullname" .)) }}

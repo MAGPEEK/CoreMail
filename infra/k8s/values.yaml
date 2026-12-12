@@ -86,9 +86,11 @@ app:
   timezone: Europe/Berlin
 
   # TRUST_PROXY for port 3000. "auto" = "1" (trust exactly one hop: the ingress
-  # controller) when ingress.enabled AND networkPolicy.enabled AND
-  # networkPolicy.httpFrom is non-empty AND mailService.ports.http is off —
-  # i.e. only the ingress controller can reach port 3000. Otherwise "" (off).
+  # controller) when ingress.enabled AND ingress.mode is "ingress" AND
+  # networkPolicy.enabled AND networkPolicy.httpFrom is non-empty AND
+  # mailService.ports.http is off — i.e. only the ingress controller can reach
+  # port 3000. Otherwise "" (off) — always off with ingress.mode passthrough or
+  # none (HTTPS goes to the 443 listener, which never trusts forwarded headers).
   # Any other string is passed through verbatim ("", "1", "10.0.0.0/8", …).
   trustProxy: auto
 
@@ -283,17 +285,45 @@ mailService:
     pop3s:      { enabled: true,  port: 995, targetPort: 995, nodePort: "" }
     # Without an Ingress: plain HTTP (Let's Encrypt HTTP-01 + redirect) and the
     # integrated HTTPS proxy (certificate managed in BCP → SSL/TLS).
+    # Both required with ingress.mode: none.
     http:       { enabled: false, port: 80,  targetPort: 3000, nodePort: "" }
     https:      { enabled: false, port: 443, targetPort: 443, nodePort: "" }
 
 # ── Ingress (webmail, admin panel, REST, JMAP, ActiveSync, CalDAV, Autodiscover)
 ingress:
   enabled: false
+  # How web traffic reaches CoreMail (chart 3.9, README → Ingress modes):
+  #   ingress     — Kubernetes Ingress; the controller terminates HTTPS
+  #                 (tls.*/certManager.*) and forwards to port 3000 (default)
+  #   passthrough — Traefik passes TLS through (IngressRouteTCP + PROXY
+  #                 protocol v2) to CoreMail's integrated HTTPS server, plain
+  #                 HTTP via an IngressRoute; CoreMail manages all certificates.
+  #                 Needs the Traefik CRDs and ingress.passthrough.proxyProtocolFrom.
+  #   none        — no Ingress objects; CoreMail's 80/443 are published through
+  #                 mailService (mailService.ports.http and .https must be on)
+  # ingress.enabled=false keeps its old meaning (no Ingress objects) with mode
+  # ingress or none; passthrough needs enabled=true.
+  mode: ingress
   className: ""
-  # Required when enabled
+  # Required with mode ingress / passthrough
   host: ""
-  # Additional host names served by the same backend (e.g. autodiscover.example.com)
+  # Additional host names served by the same backend (e.g. autodiscover.example.com,
+  # the mail host names of further domains); also used for the passthrough routes
   extraHosts: []
+  # Only used with mode passthrough
+  passthrough:
+    # Traefik entryPoints of the IngressRouteTCP (TLS, port 443) and of the
+    # plain-HTTP IngressRoute (port 80: ACME HTTP-01 challenge + HTTPS redirect)
+    entryPoints: [websecure]
+    httpEntryPoints: [web]
+    # REQUIRED in passthrough mode → HTTPS_PROXY_PROTOCOL_FROM: comma-separated
+    # CIDRs allowed to send a PROXY protocol header to CoreMail's HTTPS listener.
+    # Set it to the pod network CIDR of the Traefik pods (e.g. "10.42.0.0/16" on
+    # k3s, your cluster's --cluster-cidr) — never 0.0.0.0/0: any peer in this
+    # range can claim an arbitrary client address. No default on purpose.
+    proxyProtocolFrom: ""
+    # Annotations of the IngressRouteTCP / IngressRoute
+    annotations: {}
   annotations:
     # ingress-nginx: large attachments, ActiveSync Ping long-poll (up to ~60 min
     # heartbeat; 600 s matches the Docker setup) and JMAP WebSocket/EventSource.
@@ -315,7 +345,9 @@ networkPolicy:
   enabled: true
   # Peers allowed to reach the app's HTTP port 3000 (the ingress controller).
   # Empty list = any source. Ignored (any source) when mailService.ports.http
-  # is enabled. Adjust to your controller (traefik, haproxy, …).
+  # is enabled. Adjust to your controller (traefik, haproxy, …). With
+  # ingress.mode passthrough these peers (the Traefik pods) may also reach the
+  # integrated HTTPS server on 443.
   httpFrom:
     - namespaceSelector:
         matchLabels:

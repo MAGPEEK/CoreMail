@@ -151,10 +151,46 @@ app.kubernetes.io/component: {{ .component }}
 {{- define "coremail.trustProxy" -}}
 {{- $v := .Values.app.trustProxy | toString }}
 {{- if eq $v "auto" }}
-{{- if and .Values.ingress.enabled .Values.networkPolicy.enabled (gt (len .Values.networkPolicy.httpFrom) 0) (not .Values.mailService.ports.http.enabled) }}1{{ end }}
+{{- /* Only mode "ingress": the controller terminates HTTPS and forwards to 3000.
+       passthrough: HTTPS reaches the 443 listener (client IP from the PROXY
+       header, forwarded headers always stripped there); 3000 only serves the
+       ACME challenge and the HTTPS redirect, so X-Forwarded-For stays untrusted.
+       none: 80/443 are published directly through mailService. */}}
+{{- if and (eq (include "coremail.ingressMode" .) "ingress") .Values.networkPolicy.enabled (gt (len .Values.networkPolicy.httpFrom) 0) (not .Values.mailService.ports.http.enabled) }}1{{ end }}
 {{- else }}
 {{- $v }}
 {{- end }}
+{{- end }}
+
+{{/*
+Chart 3.9: effective ingress mode (see values.yaml ingress.mode).
+  ingress     — Ingress object, the controller terminates HTTPS (default)
+  passthrough — Traefik IngressRouteTCP (TLS passthrough + PROXY protocol v2)
+                to CoreMail's 443 listener and an IngressRoute (entryPoint web)
+                for plain HTTP; CoreMail manages all certificates
+  none        — no Ingress objects; 80/443 through mailService
+  off         — ingress.enabled=false with mode ingress (unchanged legacy
+                behaviour: no Ingress objects, no further checks)
+*/}}
+{{- define "coremail.ingressMode" -}}
+{{- $mode := .Values.ingress.mode | default "ingress" | toString }}
+{{- if not (has $mode (list "ingress" "passthrough" "none")) }}
+{{- fail (printf "ingress.mode must be ingress, passthrough or none (got %q)" $mode) }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+{{- $mode }}
+{{- else if eq $mode "passthrough" }}
+{{- fail "ingress.mode=passthrough needs ingress.enabled=true (ingress.enabled=false renders no Ingress objects at all)" }}
+{{- else if eq $mode "none" }}
+{{- $mode }}
+{{- else }}
+{{- "off" }}
+{{- end }}
+{{- end }}
+
+{{/* Host names served through the ingress: ingress.host + ingress.extraHosts */}}
+{{- define "coremail.ingressHosts" -}}
+{{- toJson (prepend (.Values.ingress.extraHosts | default list) .Values.ingress.host) }}
 {{- end }}
 
 {{/* Mail ports that are enabled: list of dicts name/port/targetPort/nodePort */}}
@@ -269,7 +305,18 @@ render (Secret, checksums, NOTES) sees the same ones.
 {{- if and (eq $os.driver "filesystem") (gt (int .Values.app.replicaCount) 1) }}{{ fail "objectStorage.driver=filesystem requires app.replicaCount: 1 (the object volume is ReadWriteOnce and not shared between pods)" }}{{ end }}
 {{- if and (eq $os.driver "filesystem") (ne (toString .Values.app.strategy.type) "Recreate") (not (has "ReadWriteMany" $os.filesystem.accessModes)) }}{{ fail "objectStorage.driver=filesystem with a ReadWriteOnce volume requires app.strategy.type: Recreate" }}{{ end }}
 {{- if and $os.caFile.configMap $os.caFile.secret }}{{ fail "objectStorage.caFile: set either configMap or secret, not both" }}{{ end }}
-{{- if and .Values.ingress.enabled (not .Values.ingress.host) }}{{ fail "ingress.host is required when ingress.enabled=true" }}{{ end }}
+{{- $ingressMode := include "coremail.ingressMode" . }}
+{{- if and (has $ingressMode (list "ingress" "passthrough")) (not .Values.ingress.host) }}{{ fail "ingress.host is required when ingress.enabled=true" }}{{ end }}
+{{- if eq $ingressMode "passthrough" }}
+{{- $pt := .Values.ingress.passthrough | default dict }}
+{{- $ppf := required "ingress.passthrough.proxyProtocolFrom is required with ingress.mode=passthrough: the pod network CIDR(s) of the Traefik pods, comma-separated (e.g. \"10.42.0.0/16\") — only these peers may send a PROXY protocol header to CoreMail's HTTPS listener" $pt.proxyProtocolFrom | toString }}
+{{- if not (regexMatch "^[0-9A-Fa-f.:/]+(\\s*,\\s*[0-9A-Fa-f.:/]+)*$" $ppf) }}{{ fail "ingress.passthrough.proxyProtocolFrom must be a comma-separated list of IP addresses / CIDRs (the pod network of the Traefik pods)" }}{{ end }}
+{{- if not $pt.entryPoints }}{{ fail "ingress.passthrough.entryPoints must name at least one Traefik entryPoint (default [websecure])" }}{{ end }}
+{{- if not $pt.httpEntryPoints }}{{ fail "ingress.passthrough.httpEntryPoints must name at least one Traefik entryPoint (default [web]) — CoreMail needs plain HTTP for the ACME HTTP-01 challenge and the HTTPS redirect" }}{{ end }}
+{{- end }}
+{{- if and (eq $ingressMode "none") (not (and .Values.mailService.enabled .Values.mailService.ports.http.enabled .Values.mailService.ports.https.enabled)) }}
+{{- fail "ingress.mode=none publishes CoreMail's own HTTP/HTTPS through the mail Service: set mailService.enabled=true, mailService.ports.http.enabled=true and mailService.ports.https.enabled=true (CoreMail then obtains and serves its certificates itself)" }}
+{{- end }}
 {{- if and .Values.ingress.certManager.enabled (not .Values.ingress.certManager.issuer) }}{{ fail "ingress.certManager.issuer is required when ingress.certManager.enabled=true" }}{{ end }}
 {{- if not (has .Values.mailService.externalTrafficPolicy (list "Local" "Cluster")) }}{{ fail "mailService.externalTrafficPolicy must be Local or Cluster" }}{{ end }}
 {{- if not (has .Values.mailService.type (list "LoadBalancer" "NodePort")) }}{{ fail "mailService.type must be LoadBalancer or NodePort" }}{{ end }}

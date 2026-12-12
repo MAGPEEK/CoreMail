@@ -90,12 +90,88 @@ function setProtocols(cert, wanted) {
   for (const c of certs) c.isActiveProtocol = c.services.length > 0;
 }
 
+// 10.9: what stands in front of CoreMail — MOCK_FRONT=standalone (default) | terminated | passthrough,
+// or ?front=… on a request (e.g. /api/v1/admin/certificates/served?front=terminated).
+const HOST = 'mail.example.test';
+const EXPIRES = new Date(Date.now() + 70 * 86_400_000).toISOString();
+function frontMode(url) {
+  const q = new URLSearchParams(url.split('?')[1] ?? '').get('front');
+  const mode = q ?? process.env['MOCK_FRONT'] ?? 'standalone';
+  return ['standalone', 'terminated', 'passthrough'].includes(mode) ? mode : 'standalone';
+}
+function frontInfo(mode, { assigned = true } = {}) {
+  if (mode === 'terminated') {
+    const holder = certs.find((c) => c.isActiveHttps && c.type !== 'SELF_SIGNED');
+    const hint = assigned && holder
+      ? { key: 'front.https_assigned_but_proxy_answers', params: { proxy: 'traefik', certName: holder.name } }
+      : { key: 'front.terminated', params: { proxy: 'traefik', issuer: 'R11', expiresAt: EXPIRES, hosts: [HOST] } };
+    return { mode, proxy: 'traefik', deployment: 'kubernetes', hint, evidence: { port: 443, status: 200, certCn: HOST, issuerCn: 'R11' } };
+  }
+  if (mode === 'passthrough') return { mode, proxy: 'haproxy', deployment: 'docker', hint: { key: 'front.passthrough', params: { proxy: 'haproxy' } }, evidence: null };
+  return { mode: 'standalone', proxy: null, deployment: 'bare', hint: { key: 'front.standalone', params: {} }, evidence: null };
+}
+function publicHttps(mode) {
+  const terminated = mode === 'terminated';
+  return {
+    hostname: HOST, port: 443, checkedAt: new Date().toISOString(), outcome: 'valid', reason: null, detail: null,
+    peer: { subject: `CN=${HOST}`, issuer: terminated ? 'C=US, O=Let\'s Encrypt, CN=R11' : 'C=US, O=Let\'s Encrypt, CN=E6', commonName: HOST, validTo: EXPIRES, selfSigned: false },
+    servedBy: terminated ? 'upstream' : 'coremail', certId: terminated ? null : 'le', certName: terminated ? null : HOST,
+    front: frontInfo(mode, { assigned: false }),
+  };
+}
+const providedBy = (mode) => (mode === 'terminated' ? { proxy: 'traefik', issuer: 'R11', expiresAt: EXPIRES } : null);
+const PREFLIGHT_HINTS = {
+  terminated: [{ key: 'proxy.not_forwarding', params: { proxy: 'traefik', deployment: 'kubernetes', hosts: ['autodiscover.example.test', 'autoconfig.example.test'], check: 'http-01', fix: 'helm_extra_hosts', status: 404, certCn: 'TRAEFIK DEFAULT CERT' } }],
+  standalone: [{ key: 'standalone.port80_unreachable', params: { hosts: ['autodiscover.example.test'], deployment: 'bare', check: 'http-01', fix: 'nat_port80' } }],
+  passthrough: [],
+};
+function preflight(mode, domains) {
+  const hints = PREFLIGHT_HINTS[mode];
+  const failing = new Set(hints.flatMap((h) => h.params.hosts));
+  return {
+    ok: failing.size === 0, deployment: frontInfo(mode).deployment, hints,
+    domains: (domains ?? [HOST]).map((domain) => ({
+      domain, ipv4: ['192.0.2.10'], ipv6: [],
+      checks: [
+        { id: 'dns', status: 'ok', message: `${domain} resolves to 192.0.2.10` },
+        failing.has(domain)
+          ? { id: 'public', status: 'error', message: `http://${domain}/.well-known/acme-challenge/… is not answered by CoreMail`,
+            ...(mode === 'terminated' ? { proxy: 'traefik', evidence: { port: 80, status: 404, server: null }, evidence443: { port: 443, certCn: 'TRAEFIK DEFAULT CERT' } } : {}),
+            hint: hints.map((h) => ({ ...h, params: { ...h.params, hosts: [domain] } }))[0] }
+          : { id: 'public', status: 'ok', message: `http://${domain}/ reaches CoreMail` },
+      ],
+    })),
+    external: { status: 'skip', message: 'Skipped (mock)' },
+  };
+}
+
 function route(method, url, body) {
   const path = url.split('?')[0];
+  const mode = frontMode(url);
   let m;
-  if (path === '/admin/certificates') return certs.map(certView);
+  if (path === '/admin/certificates') {
+    return certs.map((c) => (c.isActiveHttps ? { ...certView(c), front: frontInfo(mode) } : certView(c)));
+  }
   if (path === '/admin/certificates/tls-proxy-info') return { port: 443, activeCert: null };
-  if (path === '/admin/certificates/served') return { hostname: 'mail.example.test', ports: [], problem: false, suggestedCert: null, unreadableKeys: [], https: undefined };
+  if (path === '/admin/certificates/served') {
+    return {
+      hostname: HOST, ports: [], problem: false, suggestedCert: null, unreadableKeys: [], https: undefined,
+      publicHttps: publicHttps(mode), httpsTrust: 'ok', httpsHint: null, httpsSuggestedCert: null, front: frontInfo(mode),
+    };
+  }
+  if (path === '/admin/certificates/https-check') return { ...publicHttps(mode), front: frontInfo(mode) };
+  if (path === '/admin/certificates/preflight') return preflight(mode, body.domains);
+  if (path === '/admin/certificates/acme-suggestions') {
+    return {
+      publicHostname: HOST, domain: 'example.test',
+      sans: [{ name: 'autodiscover.example.test', resolvesHere: true, message: 'DNS points here' }, { name: 'autoconfig.example.test', resolvesHere: true, message: 'DNS points here' }],
+      preselectServices: mode === 'terminated' ? ['SMTP', 'IMAP', 'POP3'] : ['SMTP', 'IMAP', 'POP3', 'HTTPS'],
+      httpsProvidedBy: providedBy(mode),
+    };
+  }
+  if (path === '/admin/setup-state') {
+    return { certificateCard: mode !== 'terminated', publicHostname: HOST, hostname: HOST, acmeEmail: 'admin@example.test', httpsProvidedBy: providedBy(mode) };
+  }
   if ((m = path.match(/^\/admin\/certificates\/([^/]+)$/)) && method === 'PUT') {
     const c = certs.find((x) => x.id === m[1]);
     if (body.name) c.name = body.name;

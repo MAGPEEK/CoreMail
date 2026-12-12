@@ -8,6 +8,7 @@
  */
 import dns from 'node:dns';
 import { isIP } from 'node:net';
+import tls from 'node:tls';
 import { prisma, encryptPrivateKey, readPrivateKey, PrivateKeyDecryptError } from '@coremail/storage';
 import { decryptMfaSecret, encryptMfaSecret } from '@coremail/storage/auth';
 import { getRedisClient, createLogger, CHANNEL_SETTINGS_RELOAD, isBlockedAddress } from '@coremail/core';
@@ -69,6 +70,8 @@ export interface ChallengeServingOptions {
   lookup?: PublicLookup;
   /** Test seam: the HTTP GET used by the checks. */
   httpGet?: typeof httpGetText;
+  /** Test seam: the TLS handshake of the 443 peek (peekPublicTls). */
+  tlsHandshake?: TlsHandshake;
 }
 
 /**
@@ -93,7 +96,48 @@ export async function checkPublicChallenge(
   const ip = addrs.find((a) => isIP(a) === 4) ?? addrs[0]!;
   const hostPart = isIP(ip) === 6 ? `[${ip}]` : ip;
   const res = await (opts.httpGet ?? httpGetText)(`http://${hostPart}${path}`, { host: domain, timeoutMs: opts.timeoutMs ?? 5_000 });
-  return { status: res.status, body: res.body };
+  // 10.9: the evidence headers (server, via, cf-ray, content-type, CSP) — never Location.
+  return { status: res.status, body: res.body, ...(res.headers ? { headers: res.headers } : {}) };
+}
+
+/** Subject / issuer CN of the certificate a name presents on 443. */
+export interface TlsPeek { certCn: string | null; issuerCn: string | null }
+
+/** Test seam: the TLS handshake of peekPublicTls (vetted address, SNI). */
+export type TlsHandshake = (ip: string, servername: string, timeoutMs: number) => Promise<TlsPeek>;
+
+const systemTlsHandshake: TlsHandshake = (ip, servername, timeoutMs) => new Promise((resolve, reject) => {
+  const sock = tls.connect({ host: ip, port: 443, servername, rejectUnauthorized: false, ALPNProtocols: ['http/1.1'] });
+  const timer = setTimeout(() => sock.destroy(Object.assign(new Error(`no TLS handshake within ${timeoutMs} ms`), { code: 'ETIMEDOUT' })), timeoutMs);
+  timer.unref?.();
+  sock.once('secureConnect', () => {
+    const c = sock.getPeerCertificate(false);
+    clearTimeout(timer);
+    sock.destroy();
+    const cn = (v: unknown): string | null => (Array.isArray(v) ? String(v[0] ?? '') : typeof v === 'string' ? v : '') || null;
+    resolve({ certCn: cn(c?.subject?.CN), issuerCn: cn(c?.issuer?.CN) });
+  });
+  sock.once('error', (err) => { clearTimeout(timer); reject(err); });
+});
+
+/**
+ * 10.9: the certificate <domain>:443 presents (handshake only, no request) — extra
+ * evidence for the proxy fingerprint of the pre-flight ("TRAEFIK DEFAULT CERT",
+ * "Kubernetes Ingress Controller Fake Certificate"). Same SSRF rules as
+ * checkPublicChallenge: only the requested name, resolved once, never a private /
+ * internal address (EPRIVATE), connected by the vetted IP with SNI.
+ */
+export async function peekPublicTls(
+  domain: string,
+  opts: { lookup?: PublicLookup; handshake?: TlsHandshake; timeoutMs?: number } = {},
+): Promise<TlsPeek> {
+  const addrs = await (opts.lookup ?? systemLookup)(domain);
+  if (addrs.length === 0) throw Object.assign(new Error('name does not resolve (ENOTFOUND)'), { code: 'ENOTFOUND' });
+  if (addrs.some((a) => isBlockedAddress(a))) {
+    throw Object.assign(new Error(PRIVATE_TARGET_MESSAGE), { code: 'EPRIVATE' });
+  }
+  const ip = addrs.find((a) => isIP(a) === 4) ?? addrs[0]!;
+  return (opts.handshake ?? systemTlsHandshake)(ip, domain, opts.timeoutMs ?? 4_000);
 }
 
 /**
@@ -112,6 +156,9 @@ export function makeChallengeServing(opts: ChallengeServingOptions = {}): Challe
     ...(opts.publicCheck === false ? {} : {
       checkPublic: (domain: string, token: string) => checkPublicChallenge(domain, path(token), {
         ...(opts.lookup ? { lookup: opts.lookup } : {}), httpGet: get,
+      }),
+      peekTls: (domain: string) => peekPublicTls(domain, {
+        ...(opts.lookup ? { lookup: opts.lookup } : {}), ...(opts.tlsHandshake ? { handshake: opts.tlsHandshake } : {}),
       }),
     }),
   };

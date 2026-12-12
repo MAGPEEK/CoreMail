@@ -410,6 +410,39 @@ test('order: production CA, contact on the account, names, SMTP/IMAP/POP3 then H
   assert.equal(orders.length, 1);
 });
 
+test('10.9: a proxy terminates HTTPS → the setup certificate takes SMTP/IMAP/POP3 only; status names the proxy', async () => {
+  const phc = await import('../lib/public-https-check.js');
+  const peer = {
+    subject: 'CN=mail.example.com', issuer: 'C=US, O=Let\'s Encrypt, CN=R11', commonName: 'mail.example.com', altNames: ['mail.example.com'],
+    validFrom: '2026-11-01T00:00:00.000Z', validTo: '2027-01-30T00:00:00.000Z', fingerprint256: 'AA', selfSigned: false,
+    hostnameMatch: true, trusted: true, trustError: null, expired: false,
+  };
+  phc.setPublicHttpsResultForTests({
+    hostname: 'mail.example.com', port: 443, checkedAt: new Date().toISOString(), outcome: 'valid', reason: null, detail: null,
+    peer, servedBy: 'upstream', certId: null, certName: null,
+  });
+  try {
+    const before = await call('GET', STATUS);
+    assert.deepEqual(before.json['httpsProvidedBy'], { proxy: 'unknown', issuer: 'R11', expiresAt: '2027-01-30T00:00:00.000Z' });
+    const r = await call('POST', ISSUE, { body: GOOD });
+    assert.equal(r.status, 202, JSON.stringify(r.json));
+    const row = certs.get((r.json['certificate'] as { id: string }).id)!;
+    await waitFor(() => row['status'] === 'ACTIVE' && row['isActiveProtocol'] === true);
+    await flush();
+    assert.equal(row['isActiveHttps'], false, 'HTTPS not switched to CoreMail\'s certificate');
+    assert.deepEqual(row['services'], ['SMTP', 'IMAP', 'POP3']);
+    assert.equal(audits.some((a) => a['action'] === 'setup.certificate.https'), false);
+    const polled = await call('GET', `${STATUS}?view=certificate`);
+    assert.equal((polled.json['httpsProvidedBy'] as { proxy: string }).proxy, 'unknown');
+    // idempotent second order: still no HTTPS
+    assert.equal((await call('POST', ISSUE, { body: GOOD })).status, 200);
+    assert.equal(row['isActiveHttps'], false);
+  } finally {
+    phc.resetPublicHttpsCache();
+  }
+  assert.equal((await call('GET', `${STATUS}?view=certificate`)).json['httpsProvidedBy'], null, 'standalone / unknown → null');
+});
+
 test('issuance failure → ERROR with the reason, no HTTPS; the retry reuses the row with the new contact', async () => {
   caOptions = { outcome: () => ({ status: 'invalid', type: 'urn:ietf:params:acme:error:connection', detail: '203.0.113.10: Connection refused' }) };
   const r = await call('POST', ISSUE, { body: GOOD });

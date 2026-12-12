@@ -12,7 +12,13 @@
  * ordered when it fails, HTTPS confirmed before "done") is covered by
  * lib/setupCertificate.test.ts. The server decides the names; the wizard only
  * shows them.
+ *
+ * 10.9: while a proxy terminates HTTPS in front of CoreMail (status `httpsProvidedBy`)
+ * the server does not switch the certificate to HTTPS — the step is done once the
+ * certificate is issued (SMTP/IMAP/POP3). Pre-flight `hints` and the proxy hint of a
+ * check are rendered by lib/proxyHints.ts.
  */
+import type { HttpsProvidedBy, ProxyEvidence, ProxyHint, ProxyKind } from './proxyHints.ts';
 
 export const CERT_STATUS_PATH = '/api/v1/setup/certificate/status';
 export const CERT_PREFLIGHT_PATH = '/api/v1/setup/certificate/preflight';
@@ -21,9 +27,20 @@ export const CERT_ISSUE_PATH = '/api/v1/setup/certificate/issue';
 export type CheckId = 'dns' | 'ipv6' | 'server-ip' | 'caa' | 'local' | 'public';
 export type CheckStatus = 'ok' | 'warn' | 'error' | 'skip';
 
-export interface PreflightCheck { id: CheckId; status: CheckStatus; message: string }
+export interface PreflightCheck {
+  id: CheckId;
+  status: CheckStatus;
+  message: string;
+  /** 10.9 (check 'public'): the proxy in front, its answers on port 80 / 443 and the hint for this name. */
+  proxy?: ProxyKind;
+  evidence?: ProxyEvidence;
+  evidence443?: ProxyEvidence;
+  hint?: ProxyHint;
+}
 export interface PreflightReport {
   ok: boolean;
+  /** 10.9: the hints of all names, grouped per (proxy, check). */
+  hints?: ProxyHint[];
   domains: Array<{ domain: string; checks: PreflightCheck[] }>;
   external: { status: CheckStatus; message: string; code?: string };
 }
@@ -49,6 +66,8 @@ export interface CertificateStepInfo {
   termsOfServiceUrl: string;
   termsOfServiceFromDirectory?: boolean;
   certificate: CertificateView | null;
+  /** 10.9: a proxy terminates HTTPS in front of CoreMail (the certificate is then not switched to HTTPS), else null. */
+  httpsProvidedBy?: HttpsProvidedBy | null;
 }
 
 export interface CertApi {
@@ -106,11 +125,14 @@ export function pollOutcome(status: string): 'issued' | 'failed' | 'waiting' {
   return 'waiting';
 }
 
-/** The order state a reloaded wizard finds: done, still running, failed — or nothing yet. */
-export function resumeState(c: CertificateView | null | undefined): 'none' | 'done' | 'running' | 'failed' {
+/**
+ * The order state a reloaded wizard finds: done, still running, failed — or nothing yet.
+ * `httpsByProxy` (10.9): a proxy provides HTTPS — issued is done (no HTTPS assignment).
+ */
+export function resumeState(c: CertificateView | null | undefined, httpsByProxy = false): 'none' | 'done' | 'running' | 'failed' {
   if (!c) return 'none';
   const o = pollOutcome(c.status);
-  if (o === 'issued') return c.httpsActive ? 'done' : 'running';
+  if (o === 'issued') return c.httpsActive || httpsByProxy ? 'done' : 'running';
   return o === 'failed' ? 'failed' : 'running';
 }
 
@@ -143,6 +165,8 @@ export interface RunOptions {
   pollLimitMs?: number;
   /** Polls after the issuance before the HTTPS assignment is asked for again. */
   httpsGracePolls?: number;
+  /** 10.9: a proxy provides HTTPS (status httpsProvidedBy) — done once issued, HTTPS is never waited for. */
+  httpsByProxy?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   /** false once the step is gone (stop quietly). */
@@ -176,6 +200,8 @@ export async function runSetupCertificate(api: CertApi, opts: RunOptions): Promi
  * served on HTTPS → done; ERROR → the reason. When the issuance is done but
  * HTTPS still is not assigned after a few polls (the server restarted in
  * between), the order is sent again — idempotent, it only assigns HTTPS.
+ * 10.9: while a proxy provides HTTPS (option or the poll's `httpsProvidedBy`),
+ * issued is done.
  */
 export async function waitForCertificate(api: CertApi, opts: RunOptions): Promise<CertResult> {
   const phase = (p: CertPhase) => opts.onPhase?.(p);
@@ -195,7 +221,7 @@ export async function waitForCertificate(api: CertApi, opts: RunOptions): Promis
       if (now() - started >= pollLimitMs) { phase('failed'); return { kind: 'timeout', certificateId }; }
       await sleep(pollMs);
       if (!alive()) return { kind: 'timeout', certificateId };
-      const s = await api.get<{ certificate: CertificateView | null }>(`${CERT_STATUS_PATH}?view=certificate`);
+      const s = await api.get<{ certificate: CertificateView | null; httpsProvidedBy?: HttpsProvidedBy | null }>(`${CERT_STATUS_PATH}?view=certificate`);
       const c = s.certificate;
       if (!c) continue;
       certificateId = c.id;
@@ -206,7 +232,7 @@ export async function waitForCertificate(api: CertApi, opts: RunOptions): Promis
         return { kind: 'issuance-failed', code: c.lastErrorCode, message: c.lastError, certificateId: c.id };
       }
       if (o === 'waiting') continue;
-      if (c.httpsActive) { phase('done'); return { kind: 'done', certificate: c }; }
+      if (c.httpsActive || opts.httpsByProxy || s.httpsProvidedBy) { phase('done'); return { kind: 'done', certificate: c }; }
       phase('activating');
       issuedPolls++;
       if (issuedPolls >= grace && !reassigned) {

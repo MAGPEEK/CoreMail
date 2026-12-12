@@ -15,6 +15,12 @@
  *                   → no alarm, "could not be verified from the server".
  * `servedBy` tells whether the presented certificate is one of CoreMail's rows
  * (fingerprint) — 'upstream' = TLS is terminated in front of CoreMail.
+ * 10.9: `front` (lib/proxy-detect.ts) names the front mode (standalone / terminated /
+ * passthrough / unknown), the proxy and the hint; when a proxy terminates, the scheduled
+ * check also sends one `GET /` over the same connection (Server / Via / cf-ray headers)
+ * — same single target, no new outbound destination. httpsTerminatedByProxy() lets the
+ * certificate code skip CoreMail's own HTTPS certificate (preselection, auto-assignment,
+ * dashboard card, setup wizard); SMTP / IMAP / POP3 are never affected.
  *
  * No SSRF surface: the only target is ServerSettings.publicHostname, port 443 (the
  * `port` / `connectHost` / `ca` options exist for the unit tests only and are not
@@ -32,6 +38,11 @@ import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { describeCert, type ServedCert } from './served-cert.js';
 import { isDefaultHostname } from './cert-lifecycle.js';
+import { evidenceHeaders } from './acme-flow.js';
+import {
+  buildFrontHint, cnOf, currentDeployment, evidenceFromHttp, evidenceFromTls, fingerprintProxy, mergeEvidence,
+  type Deployment, type FrontInfo, type HttpsProvidedBy, type ProxyEvidence,
+} from './proxy-detect.js';
 
 const log = createLogger('api:public-https');
 
@@ -56,6 +67,13 @@ export interface PublicHttpsResult {
   /** The matching certificate row when servedBy = 'coremail'. */
   certId: string | null;
   certName: string | null;
+  /**
+   * 10.9: how HTTPS reaches clients (lib/proxy-detect.ts) — servedBy 'coremail' →
+   * 'passthrough' when HTTPS_PROXY_PROTOCOL_FROM is set, else 'standalone'; 'upstream'
+   * with a completed handshake → 'terminated' (proxy from the presented certificate and
+   * the Server / Via / cf-ray headers of one GET / over the same connection); else 'unknown'.
+   */
+  front: FrontInfo;
 }
 
 export interface CheckOptions {
@@ -70,6 +88,71 @@ export interface CheckOptions {
   connectHost?: string;
   /** Tests only: additional trusted roots (throwaway CA). */
   ca?: string[];
+  /**
+   * 10.9: when a foreign certificate is presented (TLS terminated in front), send one
+   * `GET /` over the same connection and record status, Server / Via / cf-ray /
+   * Content-Type and a body snippet as proxy evidence (≤ 2 s, ≤ 4 KiB read). The
+   * scheduled check sets it; the default (off) keeps a pure handshake.
+   */
+  httpProbe?: boolean;
+  /** 10.9 tests: deployment for `front` (default: detected). */
+  deployment?: Deployment;
+  /** 10.9 tests: value of HTTPS_PROXY_PROTOCOL_FROM (default: the environment). */
+  proxyProtocolFrom?: string | null;
+}
+
+// ── 10.9: front mode ─────────────────────────────────────────────────────────
+
+type CheckCore = Omit<PublicHttpsResult, 'front'>;
+
+/**
+ * Pure: the front mode of a check result. Never 'terminated' without a completed
+ * handshake that presented a certificate which is none of CoreMail's.
+ */
+export function frontOf(
+  r: Pick<PublicHttpsResult, 'hostname' | 'outcome' | 'servedBy' | 'peer'>,
+  o: { deployment?: Deployment; proxyProtocolFrom?: string | null; httpEvidence?: ProxyEvidence | null } = {},
+): FrontInfo {
+  const deployment = o.deployment ?? currentDeployment();
+  const ppFrom = (o.proxyProtocolFrom === undefined ? process.env['HTTPS_PROXY_PROTOCOL_FROM'] : o.proxyProtocolFrom) ?? '';
+  const handshaken = r.outcome !== 'unverifiable' && r.peer !== null;
+  if (handshaken && r.servedBy === 'coremail') {
+    if (ppFrom.trim()) {
+      const proxy = o.httpEvidence ? fingerprintProxy(o.httpEvidence) : null;
+      return { mode: 'passthrough', proxy, deployment, hint: buildFrontHint({ mode: 'passthrough', proxy }), evidence: o.httpEvidence ?? null };
+    }
+    return { mode: 'standalone', proxy: null, deployment, hint: buildFrontHint({ mode: 'standalone', proxy: null }), evidence: null };
+  }
+  if (handshaken && r.servedBy === 'upstream' && r.peer) {
+    const issuerCn = cnOf(r.peer.issuer);
+    const evidence = mergeEvidence(evidenceFromTls({ certCn: r.peer.commonName, issuerCn }), o.httpEvidence ?? null)!;
+    const proxy = fingerprintProxy(evidence) ?? 'unknown';
+    return {
+      mode: 'terminated', proxy, deployment, evidence,
+      hint: buildFrontHint({
+        mode: 'terminated', proxy, server: evidence.server ?? null, issuer: issuerCn ?? r.peer.issuer,
+        expiresAt: r.peer.validTo, hosts: [r.hostname],
+      }),
+    };
+  }
+  return { mode: 'unknown', proxy: null, deployment, hint: null, evidence: null };
+}
+
+/** The status line and headers (+ body start) of a raw HTTP/1.x answer → port-443 evidence; null when it is none. */
+export function httpEvidenceOfRaw(raw: Buffer): ProxyEvidence | null {
+  const text = raw.toString('latin1');
+  const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(text);
+  if (!m) return null;
+  const end = text.indexOf('\r\n\r\n');
+  const head = end >= 0 ? text.slice(0, end) : text;
+  const headers: Record<string, string> = {};
+  for (const line of head.split('\r\n').slice(1)) {
+    const i = line.indexOf(':');
+    if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+  }
+  let body = end >= 0 ? raw.subarray(Buffer.byteLength(text.slice(0, end + 4), 'latin1')).toString('utf8') : '';
+  if (/chunked/i.test(headers['transfer-encoding'] ?? '')) body = body.replace(/^[0-9a-f]+(?:;[^\r\n]*)?\r\n/i, '');
+  return evidenceFromHttp(443, { status: parseInt(m[1]!, 10), headers: evidenceHeaders(headers), body });
 }
 
 const UNVERIFIABLE_CODES: Record<string, PublicHttpsUnverifiableReason> = {
@@ -130,14 +213,41 @@ export function checkPublicHttps(o: CheckOptions): Promise<PublicHttpsResult> {
   const port = o.port ?? 443;
   const base = { hostname: o.hostname, port, checkedAt: now.toISOString() };
   const empty = { peer: null, servedBy: null, certId: null, certName: null } as const;
+  const frontOpts = {
+    ...(o.deployment ? { deployment: o.deployment } : {}),
+    ...(o.proxyProtocolFrom !== undefined ? { proxyProtocolFrom: o.proxyProtocolFrom } : {}),
+  };
   return new Promise((resolve) => {
     let done = false;
-    const finish = (r: PublicHttpsResult) => {
+    /** 10.9: set while the GET / probe runs — a socket error then ends the probe, not the check. */
+    let onProbeEnd: (() => void) | null = null;
+    const finish = (r: CheckCore, httpEvidence: ProxyEvidence | null = null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       sock.destroy();
-      resolve(r);
+      resolve({ ...r, front: frontOf(r, { ...frontOpts, httpEvidence }) });
+    };
+    /** 10.9: one GET / over the established connection — proxy evidence, never fatal. */
+    const probe = (r: CheckCore) => {
+      clearTimeout(timer);
+      let buf = Buffer.alloc(0);
+      const end = () => {
+        if (done) return;
+        clearTimeout(probeTimer);
+        finish(r, buf.length > 0 ? httpEvidenceOfRaw(buf) : null);
+      };
+      onProbeEnd = end;
+      const probeTimer = setTimeout(end, Math.min(2_000, o.timeoutMs ?? 5_000));
+      probeTimer.unref?.();
+      sock.on('data', (d: Buffer) => {
+        buf = Buffer.concat([buf, d]);
+        const headEnd = buf.indexOf('\r\n\r\n');
+        if (buf.length >= 4_096 || (headEnd >= 0 && buf.length - headEnd - 4 >= 256)) end();
+      });
+      sock.once('end', end);
+      sock.once('close', end);
+      sock.write(`GET / HTTP/1.1\r\nHost: ${o.hostname}\r\nUser-Agent: CoreMail-front-check\r\nAccept: */*\r\nConnection: close\r\n\r\n`);
     };
     const unverifiable = (reason: PublicHttpsUnverifiableReason, detail: string | null) =>
       finish({ ...base, ...empty, outcome: 'unverifiable', reason, detail });
@@ -172,13 +282,15 @@ export function checkPublicHttps(o: CheckOptions): Promise<PublicHttpsResult> {
       const authError = sock.authorized ? null : String(sock.authorizationError ?? 'UNTRUSTED');
       // Node verifies chain AND host name (checkServerIdentity) also with rejectUnauthorized:
       // false; the date / name re-checks guard against a cached session without verification.
-      if (!authError && peer.hostnameMatch && !peer.expired && new Date(peer.validFrom).getTime() <= now.getTime()) {
-        finish({ ...base, ...served, outcome: 'valid', reason: null, detail: null });
-        return;
-      }
-      finish({ ...base, ...served, outcome: 'invalid', reason: invalidReasonOf(authError, peer, now), detail: authError });
+      const result: CheckCore = !authError && peer.hostnameMatch && !peer.expired && new Date(peer.validFrom).getTime() <= now.getTime()
+        ? { ...base, ...served, outcome: 'valid', reason: null, detail: null }
+        : { ...base, ...served, outcome: 'invalid', reason: invalidReasonOf(authError, peer, now), detail: authError };
+      // The probe's Host header is the checked name only — never anything but a plain host name.
+      if (o.httpProbe && served.servedBy === 'upstream' && /^[a-z0-9.-]{1,253}$/i.test(o.hostname)) { probe(result); return; }
+      finish(result);
     });
-    sock.once('error', (err: NodeJS.ErrnoException) => {
+    sock.on('error', (err: NodeJS.ErrnoException) => {
+      if (onProbeEnd) { onProbeEnd(); return; }
       const code = err.code ?? '';
       const reason = UNVERIFIABLE_CODES[code] ?? 'handshake';
       unverifiable(reason, code || err.message);
@@ -233,18 +345,21 @@ async function runCheck(): Promise<PublicHttpsResult> {
   const raw = (settings?.publicHostname ?? '').trim().toLowerCase();
   const hostname = checkableHostname(raw);
   if (!hostname) {
-    return {
+    const core: CheckCore = {
       hostname: raw || 'localhost', port: 443, checkedAt: new Date().toISOString(), outcome: 'unverifiable',
       reason: 'no-hostname', detail: null, peer: null, servedBy: null, certId: null, certName: null,
     };
+    return { ...core, front: frontOf(core) };
   }
   const knownCerts = new Map([...integratedCerts, ...rowFingerprints(rows ?? [])]);
-  const r = await checkFn()({ hostname, knownCerts, timeoutMs: timeoutMs() });
+  const checked = await checkFn()({ hostname, knownCerts, timeoutMs: timeoutMs(), httpProbe: true });
+  // A replaced check (test seam) may return no `front` — recomputed from the result then.
+  const r: PublicHttpsResult = checked.front ? checked : { ...checked, front: frontOf(checked) };
   if (r.outcome === 'invalid') {
     log.warn({ hostname, reason: r.reason, detail: r.detail, servedBy: r.servedBy, subject: r.peer?.subject, issuer: r.peer?.issuer },
       'Public HTTPS endpoint presents an invalid certificate');
   } else {
-    log.info({ hostname, outcome: r.outcome, reason: r.reason, servedBy: r.servedBy }, 'Public HTTPS endpoint checked');
+    log.info({ hostname, outcome: r.outcome, reason: r.reason, servedBy: r.servedBy, front: r.front.mode, proxy: r.front.proxy }, 'Public HTTPS endpoint checked');
   }
   return r;
 }
@@ -302,10 +417,42 @@ export function resetPublicHttpsCache(): void {
   autoRefresh = false;
 }
 
-/** Tests: put a result into the cache (as if a check had run). */
-export function setPublicHttpsResultForTests(r: PublicHttpsResult | null, lastServedBy: 'coremail' | 'upstream' | null = r?.servedBy ?? null): void {
-  cache.result = r;
+/** Tests: put a result into the cache (as if a check had run); a missing `front` is derived (frontOf). */
+export function setPublicHttpsResultForTests(
+  r: (CheckCore & { front?: FrontInfo }) | null, lastServedBy: 'coremail' | 'upstream' | null = r?.servedBy ?? null,
+): void {
+  cache.result = r ? { ...r, front: r.front ?? frontOf(r) } : null;
   cache.lastServedBy = lastServedBy;
+}
+
+// ── 10.9: HTTPS terminated in front of CoreMail ──────────────────────────────
+
+/** The front mode of the last check (null: not checked yet). Does not start a check. */
+export function publicHttpsFront(): FrontInfo | null {
+  return cache.result?.front ?? null;
+}
+
+/**
+ * From the cached check: a proxy terminates HTTPS in front of CoreMail — the last check
+ * completed a handshake (valid or invalid certificate) and that certificate is none of
+ * CoreMail's. Then CoreMail's own HTTPS certificate never reaches a client: no HTTPS
+ * preselection, no automatic HTTPS assignment, no "Zertifikat einrichten" card. False in
+ * standalone / passthrough / unknown (and before the first check).
+ */
+export function httpsTerminatedByProxy(): boolean {
+  const r = cache.result;
+  return !!r && r.front.mode === 'terminated' && (r.outcome === 'valid' || r.outcome === 'invalid');
+}
+
+/** Who provides HTTPS when terminated (httpsTerminatedByProxy), else null. */
+export function httpsProvidedBy(): HttpsProvidedBy | null {
+  const r = cache.result;
+  if (!r || !httpsTerminatedByProxy()) return null;
+  return {
+    proxy: r.front.proxy ?? 'unknown',
+    issuer: r.peer ? cnOf(r.peer.issuer) ?? r.peer.issuer : null,
+    expiresAt: r.peer?.validTo ?? null,
+  };
 }
 
 // ── what the BCP and the overview make of it ─────────────────────────────────
