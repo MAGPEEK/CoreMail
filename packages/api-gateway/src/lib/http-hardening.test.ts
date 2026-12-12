@@ -573,3 +573,53 @@ test('HTTPS: handshake timeout, and over-cap connections are destroyed before TL
   });
   assert.equal(third, 'secure');
 });
+
+test('10.9: readmit moves a PROXY protocol connection to its client address — caps per client, global count once, one release', async () => {
+  const { EventEmitter } = await import('node:events');
+  const refused: string[] = [];
+  const g = new hh.HttpConnectionGuard({
+    maxPerIp: 2, maxTotal: 4, maxPerV6_48: 2, isExempt: () => false, bypassAll: () => false,
+    onRefused: (i) => refused.push(`${i.reason}:${i.ip}`),
+  });
+  const sock = (ip: string) => {
+    const e = new EventEmitter() as InstanceType<typeof EventEmitter> & { remoteAddress: string; destroyed: boolean; destroy: () => void };
+    e.remoteAddress = ip;
+    e.destroyed = false;
+    e.destroy = () => { if (e.destroyed) return; e.destroyed = true; e.emit('close'); };
+    return e as unknown as import('node:net').Socket;
+  };
+  const PROXY = '10.0.0.1';
+  const via = (client: string): import('node:net').Socket | null => {
+    const s = sock(PROXY);
+    assert.equal(g.admit(s, 'https', false), true, 'trusted proxy: exempt from the per-IP cap');
+    return g.readmit(s, client, 'https') ? s : null;
+  };
+  const a = via('203.0.113.7');
+  const b = via('203.0.113.7');
+  assert.ok(a && b);
+  assert.equal(g.count(), 2, 'one slot per connection');
+  assert.equal(g.count(PROXY), 0, 'the proxy holds no slot for readmitted connections');
+  assert.equal(g.count('203.0.113.7'), 2);
+  assert.equal(via('203.0.113.7'), null, 'third from the same client → per_ip');
+  assert.equal(g.count(), 2);
+  const c = via('2001:db8:9:1::1');
+  const d = via('2001:db8:9:2::1');
+  assert.ok(c && d);
+  assert.equal(g.count(), 4, 'at the global cap');
+  assert.deepEqual(refused, ['per_ip:203.0.113.7']);
+  // the global cap: a new connection is refused at admit(), never at readmit (its slot is reused)
+  assert.equal(g.admit(sock(PROXY), 'https', false), false);
+  // close: each connection releases exactly one slot, a second close is a no-op
+  for (const s of [a, b, c, d]) { s.destroy(); s.emit('close'); }
+  assert.equal(g.count(), 0);
+  assert.equal(g.count('203.0.113.7'), 0);
+  assert.equal(g.prefixCount('2001:db8:9::/48'), 0);
+  // a socket admit() did not count is left alone; a destroyed socket gets no new slot
+  assert.equal(g.readmit(sock(PROXY), '203.0.113.9', 'https'), true);
+  assert.equal(g.count(), 0);
+  const gone = sock(PROXY);
+  assert.equal(g.admit(gone, 'https', false), true);
+  gone.destroy();
+  assert.equal(g.readmit(gone, '203.0.113.9', 'https'), false);
+  assert.equal(g.count(), 0);
+});

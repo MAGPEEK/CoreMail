@@ -175,6 +175,18 @@ test('first issuance: staging directory, account key stored before the CA call, 
   assert.equal(await isRenewLockHeld(renewRedis, 'c1'), false, 'lock released after the run');
 });
 
+test('10.9 N1: a staging issuance never keeps the pending HTTPS marker — applied while no trusted certificate serves HTTPS', async () => {
+  const row = addCert('c-stg-https', { acmeStaging: true, services: ['HTTPS'] });
+  assert.deepEqual(await startRenewal('c-stg-https', 'issue'), { started: true });
+  await waitFor(settled('c-stg-https'));
+  assert.equal(row['status'], 'ACTIVE', String(row['lastError']));
+  assert.deepEqual(row['services'], [], 'PENDING_HTTPS marker resolved');
+  assert.equal(row['isActiveHttps'], true, 'the claimed HTTPS was applied (staging may serve HTTPS)');
+  assert.equal(row['isActiveProtocol'], false, 'never a mail protocol');
+  assert.equal(settingsUpserts.length, 0, 'protocol TLS untouched');
+  row['isActiveHttps'] = false;
+});
+
 test('CA reports "connection refused" → ERROR with the detail and code; retry restarts as PENDING and succeeds', async () => {
   const row = addCert('c2', { status: 'PENDING' });
   caOptions = { outcome: () => ({ status: 'invalid', type: 'urn:ietf:params:acme:error:connection',

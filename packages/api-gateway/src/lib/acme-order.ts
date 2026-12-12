@@ -288,7 +288,7 @@ export async function activateHttpsCertificate(
   if (!cert.certPem || !cert.keyPem) return { ok: false, reason: 'no-pem', status: cert.status };
   if (!isPemCurrentlyValid(cert.certPem)) return { ok: false, reason: 'invalid', status: cert.status };
   const r = await assignProtocolCert(id, {
-    protocols: ['HTTPS'], reason: opts.reason ?? 'activate-https', ...(opts.actor ? { actor: opts.actor } : {}),
+    protocols: ['HTTPS'], reason: opts.reason ?? 'activate-https', httpsOrigin: 'admin', ...(opts.actor ? { actor: opts.actor } : {}),
   });
   if (!r.applied) return { ok: false, reason: r.blocker === 'not-found' ? 'not-found' : r.blocker === 'no-pem' ? 'no-pem' : 'invalid', status: cert.status };
   log.info({ id, name: cert.name }, 'Certificate activated for HTTPS — SMTP/IMAP/POP3 unchanged');

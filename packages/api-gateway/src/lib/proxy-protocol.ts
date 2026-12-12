@@ -29,8 +29,21 @@ import { createCidrMatcher, normalizeClientIp, type CidrMatcher } from '@coremai
 export const PROXY_V1_MAX_LENGTH = 107;
 /** v2: fixed part (signature, ver/cmd, family, length). */
 export const PROXY_V2_HEADER_LENGTH = 16;
-/** v2: the largest address + TLV block accepted (INET6 addresses = 36, the rest TLVs). Larger → refused. */
-export const PROXY_V2_MAX_PAYLOAD = 216;
+/** v2: the largest address block (AF_UNIX = 216 bytes; INET6 = 36). */
+export const PROXY_V2_MAX_ADDRESS_BLOCK = 216;
+/**
+ * v2: TLVs accepted after the address block — HAProxy `send-proxy-v2-ssl-cn`
+ * (SSL TLV with client CN / cipher / version sub-TLVs), AWS / Azure / GCP load
+ * balancers (VPC endpoint / link ids) and Unique-ID TLVs fit comfortably.
+ */
+export const PROXY_V2_MAX_TLV_BYTES = 2_048;
+/** v2: the largest address + TLV block accepted (216 + 2048 = 2264). Larger → refused. */
+export const PROXY_V2_MAX_PAYLOAD = PROXY_V2_MAX_ADDRESS_BLOCK + PROXY_V2_MAX_TLV_BYTES;
+/**
+ * The longest PROXY header accepted (v2: 16 + 2264 = 2280 bytes; v1 is shorter).
+ * The front never buffers more than this plus one socket read before deciding.
+ */
+export const PROXY_HEADER_MAX_LENGTH = PROXY_V2_HEADER_LENGTH + PROXY_V2_MAX_PAYLOAD;
 /** Time a connection gets to send its first bytes / the complete PROXY header. */
 export const PROXY_HEADER_TIMEOUT_MS = 5_000;
 

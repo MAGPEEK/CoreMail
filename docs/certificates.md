@@ -26,12 +26,16 @@ Rules:
   them): switch the protocol on for another certificate instead.
 - **Applied at once, no restart.** SMTP, IMAP and POP3 reload their TLS context on Redis
   `settings:reload`; each server loads the certificate of its own service. HTTPS rebuilds its SNI
-  map on `coremail:tls:reload`.
+  map on `coremail:tls:reload` and swaps it into the running server — port 443 is not closed
+  for a reload (new handshakes get the new certificate, open connections keep theirs).
 - **Audit:** every protocol that moves is written as `certificate.protocol.switch` with
   `changes.protocol` (`SMTP`, `IMAP`, `POP3` or `HTTPS`), from, to and reason.
 - `isActiveProtocol` marks every certificate that serves at least one mail protocol.
   `server_settings.tlsCert` keeps a copy of the SMTP certificate (legacy fallback).
-- No HTTP → HTTPS redirect is switched on while HTTPS uses a self-signed certificate.
+- HTTP → HTTPS redirect: none only while HTTPS is held by the self-signed default that CoreMail
+  assigned automatically (HTTPS switched off, or its certificate deleted, with no trusted
+  certificate to take over). Any certificate an admin assigns for HTTPS — that same self-signed
+  one included — and every install from before 10.9 keep the redirect.
 
 The BCP shows the state per certificate: the **Dienste** column of the certificate list has one
 badge per protocol — **SMTP**, **IMAP**, **POP3**, **HTTPS**, always in this order — and the badges

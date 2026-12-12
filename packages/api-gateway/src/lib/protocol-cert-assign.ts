@@ -20,14 +20,18 @@
  *     servers; tls reload for HTTPS) — no restart, and
  *   - writes one audit entry `certificate.protocol.switch` per protocol that
  *     moved (changes.protocol names it).
- * Taking a protocol away from its certificate gives it to the self-signed
- * default for the public host name (`fallbackToSelfSigned()`): a protocol
- * always keeps a certificate.
+ * Taking a protocol away from its certificate gives it to a usable trusted
+ * certificate covering the public host name, else to the self-signed default
+ * for it (`fallbackToSelfSigned()`): a protocol always keeps a certificate.
+ * Every read-plan-write of this state runs under the protocol switch lock
+ * (`withProtocolSwitchLock()`, in-process + Redis); the row writes of one
+ * switch are one transaction.
  *
  * Before 10.9 the three mail protocols always shared one certificate (9.3);
  * existing installs keep their state unchanged: the mail certificate holds
  * SMTP/IMAP/POP3, the HTTPS certificate HTTPS.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { X509Certificate, generateKeyPair, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { prisma, encryptPrivateKey } from '@coremail/storage';
@@ -36,9 +40,11 @@ import { applyProtocolCert, clearProtocolCert, publishTlsReload } from './cert-a
 import type { RenewRedis } from './cert-renewal.js';
 import {
   buildFullChainPem, deriveCertStatus, extractCertHostnames, isDefaultHostname, isPemCurrentlyValid,
+  parseCertValidity, uncoveredDomains,
 } from './cert-lifecycle.js';
 import { audit, type AuditEntry } from './audit.js';
 import { httpsTerminatedByProxy } from './public-https-check.js';
+import { writeHttpsAutoFallbackCertId } from './https-auto-fallback.js';
 
 const log = createLogger('admin:certificates');
 const generateKeyPairAsync = promisify(generateKeyPair);
@@ -257,6 +263,12 @@ export async function claimServices(
   certId: string, services: readonly string[], opts: { staging?: boolean; onlyIssued?: boolean } = {},
 ): Promise<void> {
   if (services.length === 0) return;
+  await withProtocolSwitchLock(() => claimServicesHeld(certId, services, opts));
+}
+
+async function claimServicesHeld(
+  certId: string, services: readonly string[], opts: { staging?: boolean; onlyIssued?: boolean },
+): Promise<void> {
   const all = await prisma.certificate.findMany({
     where:  { id: { not: certId } },
     select: { id: true, services: true, type: true, acmeStaging: true, certPem: true },
@@ -288,7 +300,30 @@ export interface AssignOptions {
   protocols?: readonly CertProtocol[];
   /** Re-apply the mail protocols even when nothing moved (renewal: new PEM). */
   reapply?: boolean;
+  /** Set by the fallback: which kind of certificate took the protocols (audit `changes.fallback`). */
+  fallback?: FallbackKind;
+  /**
+   * Who decided an HTTPS assignment (read only when `protocols` contain HTTPS):
+   * 'auto-fallback' sets the marker httpsAutoFallbackCertId (no HTTP → HTTPS
+   * redirect while this certificate holds HTTPS); 'admin' and 'auto-trusted'
+   * clear it. Absent = 'admin' (the redirect stays on, as before 10.9).
+   */
+  httpsOrigin?: HttpsOrigin;
 }
+
+/** What took the protocols of a certificate switched off / deleted (10.9 release review S2). */
+export type FallbackKind = 'trusted-certificate' | 'self-signed-default';
+
+/**
+ * Origin of an HTTPS assignment (lib/https-auto-fallback.ts):
+ *   - 'admin': an admin chose the certificate (PUT / create / activate-https,
+ *     setup wizard, an admin's pending HTTPS claim applied after issuance);
+ *   - 'auto-fallback': an automatic path gave HTTPS to the self-signed default
+ *     (HTTPS switched off, its certificate deleted);
+ *   - 'auto-trusted': an automatic path gave HTTPS to a trusted certificate
+ *     (trusted fallback, auto-assign after a Let's Encrypt issuance).
+ */
+export type HttpsOrigin = 'admin' | 'auto-fallback' | 'auto-trusted';
 
 export type AssignResult =
   | { applied: true; certId: string; previousCertIds: string[]; protocols: CertProtocol[] }
@@ -306,6 +341,123 @@ async function holderRows(): Promise<HolderRow[]> {
   }));
 }
 
+// ── Protocol switch lock (10.9 release review S1) ────────────────────────────
+// Every read-plan-write of the protocol state (services / isActiveHttps /
+// isActiveProtocol) runs under ONE lock: an in-process mutex (FIFO) plus a
+// cluster-wide Redis lock (SET NX PX + compare-and-delete, same mechanism as
+// the reconcile lock). Without it two parallel switches ("IMAP to A" and
+// "POP3 to A", HTTPS to A and to B, an admin switch and a background ACME
+// issuance) planned from the same snapshot and left a protocol with two holders
+// or none. The lock is NOT reentrant: it is taken once at the outer entry point
+// (assignProtocolCert, fallbackToSelfSigned, afterAcmeIssued,
+// afterStagingAcmeIssued, reconcileProtocolCertState, the certificate routes via
+// withProtocolSwitchLock); everything called inside uses the *Held variants.
+
+export const PROTOCOL_SWITCH_LOCK_KEY = 'cert:protocol:switch:lock';
+/** Upper bound for one switch (a self-signed key pair takes well under a second). */
+export const PROTOCOL_SWITCH_LOCK_TTL_MS = 2 * 60_000;
+/** How long an admin request waits for a running switch before it gets 409 PROTOCOL_SWITCH_BUSY. */
+export const PROTOCOL_SWITCH_WAIT_MS = 15_000;
+/**
+ * How long background work (ACME issuance, startup reconciliation) waits — longer
+ * than the lock TTL, so a lock left by a crashed instance expires while it waits.
+ */
+export const PROTOCOL_SWITCH_BACKGROUND_WAIT_MS = PROTOCOL_SWITCH_LOCK_TTL_MS + 30_000;
+const LOCK_RETRY_MS = 50;
+let defaultWaitMs: number | null = null;
+
+/** Test seam: shortens the default wait of a request (null restores PROTOCOL_SWITCH_WAIT_MS). */
+export function setProtocolSwitchWaitForTests(ms: number | null): void {
+  defaultWaitMs = ms;
+}
+
+/** Another switch held the lock longer than the bounded wait. */
+export class ProtocolSwitchBusyError extends Error {
+  readonly code = 'PROTOCOL_SWITCH_BUSY';
+  constructor() {
+    super('Another certificate switch is running — try again in a moment');
+    this.name = 'ProtocolSwitchBusyError';
+  }
+}
+
+export function isProtocolSwitchBusy(err: unknown): err is ProtocolSwitchBusyError {
+  return err instanceof ProtocolSwitchBusyError || (err as { code?: unknown } | null)?.code === 'PROTOCOL_SWITCH_BUSY';
+}
+
+const lockHeld = new AsyncLocalStorage<true>();
+let localTail: Promise<void> = Promise.resolve();
+
+/** In-process FIFO mutex with a bounded wait; resolves with its release function. */
+async function acquireLocal(waitMs: number): Promise<() => void> {
+  const prev = localTail;
+  let release!: () => void;
+  const mine = new Promise<void>((r) => { release = r; });
+  localTail = prev.then(() => mine);
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = await Promise.race([
+    prev.then(() => false),
+    new Promise<boolean>((r) => { timer = setTimeout(() => r(true), Math.max(0, waitMs)); }),
+  ]);
+  clearTimeout(timer);
+  if (timedOut) { release(); throw new ProtocolSwitchBusyError(); }
+  return release;
+}
+
+/**
+ * The cluster-wide part: true when taken, false when Redis cannot be used
+ * (then the in-process mutex alone serialises — the integrated stack runs one
+ * api-gateway; the switch is not refused because Redis is down). Throws
+ * ProtocolSwitchBusyError when another instance holds it past the deadline.
+ */
+async function acquireRedis(r: LockRedis, token: string, deadline: number): Promise<boolean> {
+  const status = (r as { status?: unknown }).status;
+  if (typeof status === 'string' && status !== 'ready') {
+    log.warn({ status }, 'Protocol switch lock: Redis not ready — serialised in this process only');
+    return false;
+  }
+  for (;;) {
+    let got: 'OK' | null;
+    try {
+      got = await r.set(PROTOCOL_SWITCH_LOCK_KEY, token, 'PX', PROTOCOL_SWITCH_LOCK_TTL_MS, 'NX');
+    } catch (err) {
+      log.warn({ err }, 'Protocol switch lock: Redis unavailable — serialised in this process only');
+      return false;
+    }
+    if (got === 'OK') return true;
+    const left = deadline - Date.now();
+    if (left <= 0) throw new ProtocolSwitchBusyError();
+    await new Promise((res) => setTimeout(res, Math.min(LOCK_RETRY_MS, left)));
+  }
+}
+
+/**
+ * Runs `fn` under the protocol switch lock (in-process + cluster-wide). Waits at
+ * most `waitMs` (default PROTOCOL_SWITCH_WAIT_MS), then throws
+ * ProtocolSwitchBusyError (routes answer 409 PROTOCOL_SWITCH_BUSY). Not
+ * reentrant: calling it again inside `fn` throws instead of deadlocking.
+ */
+export async function withProtocolSwitchLock<T>(
+  fn: () => Promise<T>, opts: { waitMs?: number; redis?: LockRedis } = {},
+): Promise<T> {
+  if (lockHeld.getStore()) throw new Error('protocol switch lock is not reentrant — use the *Held variant inside the lock');
+  const waitMs = opts.waitMs ?? defaultWaitMs ?? PROTOCOL_SWITCH_WAIT_MS;
+  const deadline = Date.now() + waitMs;
+  const releaseLocal = await acquireLocal(waitMs);
+  const r = opts.redis ?? lockRedis();
+  const token = randomUUID();
+  let redisHeld = false;
+  try {
+    redisHeld = await acquireRedis(r, token, deadline);
+    return await lockHeld.run(true, fn);
+  } finally {
+    if (redisHeld) {
+      await r.eval(RELEASE_LOCK_SCRIPT, 1, PROTOCOL_SWITCH_LOCK_KEY, token)
+        .catch((err: unknown) => log.warn({ err }, 'Protocol switch lock release failed (expires by TTL)'));
+    }
+    releaseLocal();
+  }
+}
+
 /**
  * Makes `certId` the certificate of the given protocols (default SMTP, IMAP,
  * POP3): each protocol is taken away from the certificate that had it, the
@@ -313,8 +465,18 @@ async function holderRows(): Promise<HolderRow[]> {
  * SNI map, one audit entry per protocol that moved. Refuses (applied:false)
  * for unissued or invalid PEMs, and for staging certificates when a mail
  * protocol is requested — the caller decides how to report that.
+ * Takes the protocol switch lock (ProtocolSwitchBusyError after the bounded wait).
  */
 export async function assignProtocolCert(certId: string, opts: AssignOptions): Promise<AssignResult> {
+  return withProtocolSwitchLock(() => assignProtocolCertHeld(certId, opts));
+}
+
+/**
+ * assignProtocolCert for a caller that already holds the protocol switch lock.
+ * The row changes of the plan are written in one transaction (a crash never
+ * leaves a half-applied switch); reloads and audit entries follow the commit.
+ */
+export async function assignProtocolCertHeld(certId: string, opts: AssignOptions): Promise<AssignResult> {
   const protocols = normalizeProtocols(opts.protocols ?? MAIL_SERVICES);
   const mail = protocols.filter(isMailService);
   const cert = await prisma.certificate.findUnique({
@@ -330,8 +492,22 @@ export async function assignProtocolCert(certId: string, opts: AssignOptions): P
 
   const rows = await holderRows();
   const { changes, moves } = planProtocolMove(rows, certId, protocols, { keepPendingClaims: !!opts.keepPendingClaims });
+  const takesHttps = protocols.includes('HTTPS');
+  const httpsOrigin: HttpsOrigin = opts.httpsOrigin ?? 'admin';
+  let markerChanged = false;
+  if (changes.size > 0 || takesHttps) {
+    await prisma.$transaction(async (tx) => {
+      for (const [id, data] of changes) await tx.certificate.update({ where: { id }, data });
+      // HTTPS is exclusive even against a row the snapshot did not contain.
+      if (takesHttps) {
+        await tx.certificate.updateMany({ where: { isActiveHttps: true, id: { not: certId } }, data: { isActiveHttps: false } });
+        // 10.9: no HTTP → HTTPS redirect only while HTTPS is held by the self-signed
+        // default an automatic path assigned; every other HTTPS assignment clears it.
+        markerChanged = await writeHttpsAutoFallbackCertId(tx, httpsOrigin === 'auto-fallback' ? certId : null);
+      }
+    });
+  }
   for (const [id, data] of changes) {
-    await prisma.certificate.update({ where: { id }, data });
     if (id !== certId && data.services) {
       log.info({ fromCertId: id, toCertId: certId, protocols }, 'Protocols transferred to another certificate (one certificate per protocol)');
     }
@@ -346,7 +522,9 @@ export async function assignProtocolCert(certId: string, opts: AssignOptions): P
       { isRenewal: !!opts.keepHostname, writeLegacy: servesSmtp },
     );
   }
-  if (moves.some((m) => m.protocol === 'HTTPS')) await publishTlsReload(certId);
+  // Also when only the marker changed (HTTPS assigned to the certificate that
+  // already held it): tls-proxy.ts re-reads it on every reload.
+  if (moves.some((m) => m.protocol === 'HTTPS') || markerChanged) await publishTlsReload(certId);
 
   const nameOf = new Map(rows.map((r) => [r.id, r.name]));
   const previousCertIds = [...new Set(moves.flatMap((m) => m.from))];
@@ -362,7 +540,27 @@ export async function assignProtocolCert(certId: string, opts: AssignOptions): P
       changes: {
         protocol: m.protocol,
         reason: opts.reason,
+        ...(opts.fallback ? { fallback: opts.fallback } : {}),
         from: m.from.map((id) => ({ id, name: nameOf.get(id) ?? id })),
+        to: { id: certId, name: cert.name },
+      },
+    });
+  }
+  // HTTPS stayed on this certificate, only its origin changed (an admin confirmed
+  // the automatic self-signed default): audited as an HTTPS switch onto itself.
+  if (markerChanged && !moves.some((m) => m.protocol === 'HTTPS')) {
+    log.info({ certId, name: cert.name, httpsOrigin, reason: opts.reason }, 'HTTPS certificate unchanged — HTTP → HTTPS redirect marker updated');
+    audit({
+      ...(opts.actor ?? {}),
+      action: 'certificate.protocol.switch',
+      targetType: 'certificate',
+      targetId: certId,
+      targetName: cert.name,
+      changes: {
+        protocol: 'HTTPS',
+        reason: opts.reason,
+        httpsOrigin,
+        from: [{ id: certId, name: cert.name }],
         to: { id: certId, name: cert.name },
       },
     });
@@ -417,25 +615,108 @@ async function publicHostname(): Promise<string | null> {
   return s?.publicHostname ?? null;
 }
 
+/** Statuses of an issued certificate that may serve (RENEWING keeps its valid PEM). */
+const SERVING_STATUSES = new Set(['ACTIVE', 'EXPIRING', 'RENEWING']);
+
+export interface FallbackCandidateRow {
+  id: string; type: string; status: string; acmeStaging: boolean;
+  certPem: string | null; keyPem: string | null; createdAt?: Date | null;
+}
+
 /**
- * The self-signed default for the public host name: an existing usable
- * SELF_SIGNED row covering the name (newest first), else a new one. Takes the
- * given protocols (default SMTP/IMAP/POP3). When nothing can be generated and
- * all mail protocols are affected, the protocol certificate is cleared (the
- * servers generate their own fallback).
+ * A certificate clients trust and that can serve right now: not self-signed
+ * (type or self-issued PEM; Let's Encrypt rows are CA-issued), not staging,
+ * with key, a serving status and a PEM that is valid now.
  */
-export async function fallbackToSelfSigned(opts: AssignOptions & { excludeId?: string }): Promise<AssignResult | null> {
-  const hostname = selfSignedHostnameFor(await publicHostname());
+export function isTrustedUsable(c: FallbackCandidateRow, now: Date = new Date()): boolean {
+  if (c.type === 'SELF_SIGNED' || isStagingCert(c)) return false;
+  if (!c.certPem || !c.keyPem || !SERVING_STATUSES.has(c.status)) return false;
+  if (!isPemCurrentlyValid(c.certPem, now)) return false;
+  return c.type === 'LETSENCRYPT' || !isSelfIssuedPem(c.certPem);
+}
+
+/**
+ * Pure (10.9 release review S2): the trusted certificate that takes over the
+ * protocols of a certificate switched off / deleted — usable and trusted
+ * (isTrustedUsable), its PEM names `hostname` (exact or one-label wildcard),
+ * never `excludeId`; latest expiry first, then newest. Null: none → the
+ * self-signed default.
+ */
+export function trustedFallbackCandidate<T extends FallbackCandidateRow>(
+  rows: readonly T[], hostname: string | null, excludeId?: string, now: Date = new Date(),
+): T | null {
+  const host = (hostname ?? '').trim().toLowerCase();
+  if (selfSignedHostnameFor(host) === DEFAULT_SELF_SIGNED_HOSTNAME) return null;
+  const validTo = (c: T) => parseCertValidity(c.certPem)?.validTo.getTime() ?? 0;
+  return rows
+    .filter((c) => c.id !== excludeId && isTrustedUsable(c, now) && uncoveredDomains(c.certPem!, [host]).length === 0)
+    .sort((a, b) => (validTo(b) - validTo(a)) || ((b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0)))[0] ?? null;
+}
+
+/** Result of the fallback: which certificate (and kind) took the protocols. */
+export type FallbackResult = Extract<AssignResult, { applied: true }> & { certName: string; kind: FallbackKind };
+
+/**
+ * A protocol always keeps a certificate. The given protocols (default
+ * SMTP/IMAP/POP3) of a certificate switched off / deleted go to
+ *   - with `preferTrusted` (admin switch-off / delete, 10.9 release review S2):
+ *     a usable trusted certificate covering the public host name
+ *     (trustedFallbackCandidate; never `excludeId`), else
+ *   - the self-signed default for the public host name: an existing usable
+ *     SELF_SIGNED row covering the name (newest first), else a new one.
+ * When nothing can be applied and all mail protocols are affected, the
+ * protocol certificate is cleared (the servers generate their own fallback).
+ * HTTPS given to the self-signed default sets the marker httpsAutoFallbackCertId
+ * (httpsOrigin 'auto-fallback' — no HTTP → HTTPS redirect to it); HTTPS given to
+ * a trusted certificate clears it ('auto-trusted').
+ * Takes the protocol switch lock.
+ */
+export async function fallbackToSelfSigned(
+  opts: AssignOptions & { excludeId?: string; preferTrusted?: boolean },
+): Promise<FallbackResult | null> {
+  return withProtocolSwitchLock(() => fallbackToSelfSignedHeld(opts));
+}
+
+/** fallbackToSelfSigned for a caller that already holds the protocol switch lock. */
+export async function fallbackToSelfSignedHeld(
+  opts: AssignOptions & { excludeId?: string; preferTrusted?: boolean },
+): Promise<FallbackResult | null> {
+  const configured = await publicHostname();
+  const hostname = selfSignedHostnameFor(configured);
   const protocols = normalizeProtocols(opts.protocols ?? MAIL_SERVICES);
+  const { excludeId: _x, preferTrusted: _p, ...assignOpts } = opts;
+  if (opts.preferTrusted) {
+    try {
+      const rows = await prisma.certificate.findMany({
+        where:  { type: { not: 'SELF_SIGNED' } },
+        select: { id: true, name: true, type: true, status: true, acmeStaging: true, certPem: true, keyPem: true, createdAt: true },
+      });
+      const trusted = trustedFallbackCandidate(rows, configured, opts.excludeId);
+      if (trusted) {
+        const r = await assignProtocolCertHeld(trusted.id, {
+          ...assignOpts, protocols, fallback: 'trusted-certificate', httpsOrigin: 'auto-trusted',
+        });
+        if (r.applied) {
+          log.info({ certId: trusted.id, name: trusted.name, protocols, hostname, reason: opts.reason },
+            `${protocols.join('/')} now use the trusted certificate "${trusted.name}" (covers ${hostname})`);
+          return { ...r, certName: trusted.name, kind: 'trusted-certificate' };
+        }
+        log.warn({ certId: trusted.id, blocker: r.blocker }, 'Trusted fallback certificate not usable — self-signed default instead');
+      }
+    } catch (err) {
+      log.warn({ err }, 'Trusted fallback lookup failed — self-signed default instead');
+    }
+  }
   try {
     const rows = await prisma.certificate.findMany({
       where:  { type: 'SELF_SIGNED' },
-      select: { id: true, certPem: true, keyPem: true, status: true, type: true, acmeStaging: true, createdAt: true },
+      select: { id: true, name: true, certPem: true, keyPem: true, status: true, type: true, acmeStaging: true, createdAt: true },
     });
     const candidate = rows
       .filter((r) => r.id !== opts.excludeId && !protocolBlocker(r) && extractCertHostnames(r.certPem!).includes(hostname))
       .sort((a, b) => (b.createdAt?.getTime?.() ?? 0) - (a.createdAt?.getTime?.() ?? 0))[0];
     let id = candidate?.id;
+    const name = candidate?.name ?? hostname;
     if (!id) {
       const { certPem, keyPem, expiresAt } = await createSelfSignedPem([hostname]);
       const created = await prisma.certificate.create({
@@ -449,8 +730,10 @@ export async function fallbackToSelfSigned(opts: AssignOptions & { excludeId?: s
       await publishTlsReload(id);
       log.info({ id, hostname }, 'Self-signed default certificate generated');
     }
-    const r = await assignProtocolCert(id, { ...opts, protocols });
-    if (r.applied) return r;
+    const r = await assignProtocolCertHeld(id, {
+      ...assignOpts, protocols, fallback: 'self-signed-default', httpsOrigin: 'auto-fallback',
+    });
+    if (r.applied) return { ...r, certName: name, kind: 'self-signed-default' };
     throw new Error(`self-signed default not usable (${r.blocker})`);
   } catch (err) {
     if (MAIL_SERVICES.every((s) => protocols.includes(s))) {
@@ -516,6 +799,10 @@ export async function protocolState(): Promise<{
  *     terminates HTTPS in front of CoreMail, httpsTerminatedByProxy).
  */
 export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean }): Promise<'applied' | 'auto-assigned' | 'none'> {
+  return withProtocolSwitchLock(() => afterAcmeIssuedHeld(certId, opts), { waitMs: PROTOCOL_SWITCH_BACKGROUND_WAIT_MS });
+}
+
+async function afterAcmeIssuedHeld(certId: string, opts: { isRenewal: boolean }): Promise<'applied' | 'auto-assigned' | 'none'> {
   const cert = await prisma.certificate.findUnique({
     where: { id: certId }, select: { id: true, name: true, domains: true, services: true, isActiveProtocol: true, isActiveHttps: true },
   });
@@ -528,8 +815,9 @@ export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean
       ...(held.length > 0 ? held : cert.isActiveProtocol ? [...MAIL_SERVICES] : []),
       ...(pendingHttps ? ['HTTPS' as const] : []),
     ];
-    const r = await assignProtocolCert(certId, {
+    const r = await assignProtocolCertHeld(certId, {
       reason: opts.isRenewal ? 'acme-renewal' : 'acme-issued', keepHostname: opts.isRenewal, protocols, reapply: true,
+      httpsOrigin: 'admin', // HTTPS only via the pending claim the admin made with the order
     });
     if (!r.applied && pendingHttps) {
       await prisma.certificate.update({ where: { id: certId }, data: { services: services.filter((s) => s !== PENDING_HTTPS) } });
@@ -549,13 +837,57 @@ export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean
   // 10.9: a proxy terminates HTTPS in front of CoreMail — its own HTTPS certificate never
   // reaches a client, so HTTPS is not switched automatically (an admin still can).
   const takeHttps = !trustedHttps && !httpsTerminatedByProxy();
-  const r = await assignProtocolCert(certId, {
+  const r = await assignProtocolCertHeld(certId, {
     reason: 'acme-auto-assign-public-hostname', keepHostname: true,
     protocols: [...selfSignedMail, ...(takeHttps ? ['HTTPS' as const] : [])],
+    httpsOrigin: 'auto-trusted',
   });
   if (!r.applied) return 'none';
   if (takeHttps) log.info({ certId }, 'Certificate for the public host name also activated for HTTPS (no trusted HTTPS certificate was active)');
   return 'auto-assigned';
+}
+
+/**
+ * After a Let's Encrypt STAGING issuance (10.9 release review N1): staging never
+ * serves SMTP/IMAP/POP3, but may serve HTTPS (httpsBlocker — a test). Its
+ * pending HTTPS claim (PENDING_HTTPS) is resolved, never left behind:
+ *   - applied when HTTPS is not served by a trusted certificate right now
+ *     (self-signed default, another staging certificate, none) — the claim the
+ *     admin made with the order;
+ *   - otherwise cleared: a background issuance never replaces a working trusted
+ *     HTTPS certificate with an untrusted one (an admin still can, PUT https:true).
+ * Takes the protocol switch lock.
+ */
+export async function afterStagingAcmeIssued(certId: string): Promise<'applied' | 'cleared' | 'none'> {
+  return withProtocolSwitchLock(async () => {
+    const cert = await prisma.certificate.findUnique({
+      where: { id: certId }, select: { id: true, name: true, services: true, isActiveHttps: true },
+    });
+    if (!cert) return 'none';
+    const services = (cert.services ?? []) as string[];
+    if (!services.includes(PENDING_HTTPS) || cert.isActiveHttps) {
+      if (services.includes(PENDING_HTTPS)) {
+        await prisma.certificate.update({ where: { id: certId }, data: { services: services.filter((s) => s !== PENDING_HTTPS) } });
+      }
+      return 'none';
+    }
+    const httpsRows = await prisma.certificate.findMany({
+      where:  { isActiveHttps: true },
+      select: { id: true, name: true, type: true, status: true, acmeStaging: true, certPem: true, keyPem: true },
+    });
+    const trustedHolder = httpsRows.find((r) => r.id !== certId && isTrustedUsable(r));
+    if (!trustedHolder) {
+      // the pending HTTPS claim the admin made with the order
+      const r = await assignProtocolCertHeld(certId, { reason: 'acme-staging-issued', protocols: ['HTTPS'], httpsOrigin: 'admin' });
+      if (r.applied) return 'applied';
+      log.warn({ certId, blocker: r.blocker }, 'Staging certificate issued but not usable for HTTPS — pending HTTPS claim cleared');
+    } else {
+      log.info({ certId, name: cert.name, httpsCert: trustedHolder.name },
+        'Staging certificate issued — HTTPS stays on the trusted certificate, pending HTTPS claim cleared');
+    }
+    await prisma.certificate.update({ where: { id: certId }, data: { services: services.filter((s) => s !== PENDING_HTTPS) } });
+    return 'cleared';
+  }, { waitMs: PROTOCOL_SWITCH_BACKGROUND_WAIT_MS });
 }
 
 // ── Startup reconciliation ───────────────────────────────────────────────────
@@ -607,8 +939,13 @@ export function reconcileTargets<T extends {
  *     the real public host name (a trusted certificate is never replaced).
  * HTTPS is not touched (isActiveHttps is already exclusive).
  * An install from before 10.9 (one certificate with SMTP+IMAP+POP3) is consistent as it is.
+ * Runs under the protocol switch lock (never interleaves with an admin switch).
  */
 export async function reconcileProtocolCertState(now: Date = new Date()): Promise<ReconcileReport> {
+  return withProtocolSwitchLock(() => reconcileProtocolCertStateHeld(now), { waitMs: PROTOCOL_SWITCH_BACKGROUND_WAIT_MS });
+}
+
+async function reconcileProtocolCertStateHeld(now: Date): Promise<ReconcileReport> {
   const notes: string[] = [];
   const certs = (await prisma.certificate.findMany({
     select: {
@@ -653,7 +990,7 @@ export async function reconcileProtocolCertState(now: Date = new Date()): Promis
       && services.every((s) => cert.services.includes(s))
       && !certs.some((c) => c.id !== cert.id && usable(c) && services.some((s) => c.services.includes(s)));
     if (consistent) continue;
-    const r = await assignProtocolCert(cert.id, { ...opts, protocols: services, reapply: true });
+    const r = await assignProtocolCertHeld(cert.id, { ...opts, protocols: services, reapply: true });
     if (r.applied) {
       changed = true;
       reapplied.add(cert.id);
@@ -677,7 +1014,7 @@ export async function reconcileProtocolCertState(now: Date = new Date()): Promis
   const missing = MAIL_SERVICES.filter((s) => !targets[s]);
   let fellBack = false;
   if (missing.length > 0) {
-    const r = await fallbackToSelfSigned({ ...opts, protocols: missing });
+    const r = await fallbackToSelfSignedHeld({ ...opts, protocols: missing });
     notes.push(r?.applied ? `self-signed default applied for ${missing.join('/')}` : 'self-signed default could not be applied');
     log.warn({ notes, missing, hadTlsCert: !!tlsCert }, 'Startup reconciliation: no certificate for a mail protocol — self-signed default');
     if (r?.applied) {
@@ -779,7 +1116,7 @@ async function regenerateDefaultSelfSigned(
       status: deriveCertStatus(expiresAt), issuedAt: new Date(), expiresAt,
     },
   });
-  await assignProtocolCert(target.id, {
+  await assignProtocolCertHeld(target.id, {
     ...opts, protocols: services, reapply: true, reason: 'self-signed-regenerated-for-public-hostname',
   });
   if (target.isActiveHttps) await publishTlsReload(target.id);

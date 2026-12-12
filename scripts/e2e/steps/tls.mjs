@@ -98,7 +98,8 @@ async function waitAllPorts(pred, what, kinds = KINDS) {
 
 /**
  * Admin API over the integrated HTTPS server: HOST:PORTS.https, SNI and Host = HOSTNAME, chain
- * verified against `ca` only (the e2e CA), no keep-alive (a reload waits for open connections).
+ * verified against `ca` only (the e2e CA), no keep-alive (each call is a new handshake, so `peer`
+ * is the certificate 443 serves now — a reload swaps it for new handshakes only).
  * Same result shape as lib.mjs http(), plus `peer` (the certificate 443 presented, with chain).
  */
 function httpsApi(method, path, { token, body, ca }) {
@@ -255,11 +256,15 @@ export async function run(state) {
       }
       if (failure) throw failure;
       assert(off.status === 200 && off.json.isActiveHttps === false, `${off.status} ${off.text.slice(0, 300)}`);
-      const after = (await adminApi('GET', '/api/v1/admin/certificates')).json ?? [];
+      // The self-signed default holds HTTPS → no redirect (never to a self-signed certificate).
+      // The PUT answers once the database changed; the HTTPS server reloads asynchronously
+      // (Redis), so plain HTTP may still answer 308 for a moment — wait until it is served
+      // instead of following a stale redirect (443 may already serve the self-signed default,
+      // which the e2e CA does not verify).
+      await plainHttpServed();
+      const after = (await http('GET', '/api/v1/admin/certificates', { token: admin })).json ?? [];
       const holder = after.filter((x) => x.isActiveHttps);
       assert(holder.length === 1 && holder[0].type === 'SELF_SIGNED', `HTTPS after off: ${JSON.stringify(holder.map((x) => [x.name, x.type]))}`);
-      // the self-signed default holds HTTPS → no redirect (never to a self-signed certificate)
-      await plainHttpServed();
       return `${note}; before ${httpsBefore ?? 'none'}, after off → ${holder[0].name}, plain HTTP served`;
     });
 

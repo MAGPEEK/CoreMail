@@ -30,6 +30,9 @@ let settings: Row = {};
 const audits: Row[] = [];
 let nextId = 1;
 let failCertFindMany = false;
+/** > 0: certificate reads resolve late (snapshot taken first) — lets concurrent switches interleave. */
+let certReadDelayMs = 0;
+const late = <T>(v: T): T | Promise<T> => certReadDelayMs > 0 ? new Promise((r) => setTimeout(() => r(v), certReadDelayMs)) : v;
 
 function matches(row: Row, where: Row | undefined): boolean {
   if (!where) return true;
@@ -48,12 +51,12 @@ installFakePrisma({
   certificate: {
     findUnique: (a) => {
       const { where, select } = a as { where: { id: string }; select?: Row };
-      return applySelect(certs.get(where.id) ?? null, select);
+      return late(applySelect(certs.get(where.id) ?? null, select));
     },
     findMany: (a) => {
       if (failCertFindMany) throw new Error('db down');
       const { where, select } = (a ?? {}) as { where?: Row; select?: Row };
-      return [...certs.values()].filter((r) => matches(r, where)).map((r) => applySelect(r, select));
+      return late([...certs.values()].filter((r) => matches(r, where)).map((r) => applySelect(r, select)));
     },
     create: (a) => {
       const { data, select } = a as { data: Row; select?: Row };
@@ -92,6 +95,18 @@ const published: Array<[string, string]> = [];
 (globalThis as Record<string, unknown>)['__certAcmeRedis'] = {
   async publish(channel: string, msg: string) { published.push([channel, msg]); return 1; },
 };
+// Cluster-wide locks (protocol switch lock; reconcile lock default) — in-memory SET NX PX / compare-and-delete.
+const lockKv = new Map<string, string>();
+(globalThis as Record<string, unknown>)['__certRenewRedis'] = {
+  async set(k: string, v: string, _px: 'PX', _ttl: number, nx?: 'NX') {
+    if (nx === 'NX' && lockKv.has(k)) return null;
+    lockKv.set(k, v); return 'OK' as const;
+  },
+  async eval(_s: string, _n: number, k: string, token: string) {
+    if (lockKv.get(k) === token) { lockKv.delete(k); return 1; }
+    return 0;
+  },
+};
 
 const core = await import('@coremail/core');
 const pca = await import('./protocol-cert-assign.js');
@@ -115,7 +130,7 @@ before(async () => {
 });
 after(() => server?.close());
 beforeEach(() => {
-  certs.clear(); audits.length = 0; published.length = 0;
+  certs.clear(); audits.length = 0; published.length = 0; certReadDelayMs = 0; lockKv.clear();
   settings = { id: 'singleton', publicHostname: 'mail.heybuddies.de', tlsCert: null, tlsKey: null };
 });
 
@@ -641,7 +656,11 @@ test('PUT one mail protocol: only IMAP moves; SMTP stays (tlsCert = SMTP certifi
 });
 
 test('PUT https: switching on takes HTTPS from the other certificate; off goes to the self-signed default', async () => {
-  const a = addCert('a', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  // a does not cover the public host name → no trusted fallback (S2), the self-signed default takes HTTPS
+  const a = addCert('a', {
+    domains: ['other.heybuddies.de'], certPem: makeTestCertPem(['other.heybuddies.de']),
+    services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true,
+  });
   const b = addCert('b', { type: 'CUSTOM' });
   const on = await call('PUT', '/b', { https: true });
   assert.equal(on.status, 200, JSON.stringify(on.json));
@@ -688,7 +707,8 @@ test('POST /self-signed with services + https: each requested protocol switched 
 });
 
 test('DELETE: every protocol the certificate served goes to the self-signed default', async () => {
-  addCert('a', { services: ['SMTP'], isActiveProtocol: true });
+  // a does not cover the public host name → no trusted fallback (S2)
+  addCert('a', { domains: ['smtp.heybuddies.de'], certPem: makeTestCertPem(['smtp.heybuddies.de']), services: ['SMTP'], isActiveProtocol: true });
   addCert('b', { type: 'CUSTOM', services: ['IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
   settings['tlsCert'] = PEM_LE;
   assert.equal((await call('DELETE', '/b')).status, 204);
@@ -757,4 +777,444 @@ test('ACME completion: a pending HTTPS claim switches HTTPS to the issued certif
   assert.equal(le['isActiveHttps'], true);
   assert.equal(old['isActiveHttps'], false);
   assert.deepEqual(old['services'], ['SMTP', 'POP3']);
+});
+
+// ── 10.9 release review S1: concurrent switches keep "one certificate per protocol" ──
+
+/** Every mail protocol has exactly one holder; exactly one certificate holds HTTPS. */
+function assertExclusive(label: string): void {
+  for (const p of ['SMTP', 'IMAP', 'POP3']) {
+    const holders = [...certs.values()].filter((c) => (c['services'] as string[]).includes(p)).map((c) => c['id']);
+    assert.equal(holders.length, 1, `${label}: ${p} held by ${JSON.stringify(holders)}`);
+  }
+  const https = [...certs.values()].filter((c) => c['isActiveHttps'] === true).map((c) => c['id']);
+  assert.equal(https.length, 1, `${label}: HTTPS held by ${JSON.stringify(https)}`);
+}
+
+test('S1: "IMAP to A" and "POP3 to A" at the same time — both land on A, B keeps SMTP only', async () => {
+  const a = addCert('a', { type: 'CUSTOM', certPem: makeTestCertPem(['a.heybuddies.de']) });
+  const b = addCert('b', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  certReadDelayMs = 5;
+  const [r1, r2] = await Promise.all([
+    pca.assignProtocolCert('a', { reason: 't', protocols: ['IMAP'] }),
+    pca.assignProtocolCert('a', { reason: 't', protocols: ['POP3'] }),
+  ]);
+  assert.ok(r1.applied && r2.applied);
+  assert.deepEqual([...(a['services'] as string[])].sort(), ['IMAP', 'POP3']);
+  assert.deepEqual(b['services'], ['SMTP']);
+  assertExclusive('IMAP+POP3 to A');
+  assert.equal(lockKv.size, 0, 'switch lock released');
+});
+
+test('S1: "HTTPS to A" and "HTTPS to B" at the same time — exactly one isActiveHttps row', async () => {
+  addCert('a', { type: 'CUSTOM' });
+  addCert('b', { type: 'CUSTOM' });
+  addCert('c', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  certReadDelayMs = 5;
+  await Promise.all([
+    pca.assignProtocolCert('a', { reason: 't', protocols: ['HTTPS'] }),
+    pca.assignProtocolCert('b', { reason: 't', protocols: ['HTTPS'] }),
+  ]);
+  assertExclusive('HTTPS to A and B');
+  assert.equal(certs.get('c')!['isActiveHttps'], false);
+});
+
+test('S1: an admin switch and a background ACME issuance at the same time stay exclusive', async () => {
+  addCert('self', {
+    type: 'SELF_SIGNED', domains: ['mail.heybuddies.de'], certPem: makeTestCertPem(['mail.heybuddies.de']),
+    services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true,
+  });
+  addCert('b', { type: 'CUSTOM', certPem: makeTestCertPem(['imap.heybuddies.de']) });
+  // issued with its claims (mail + pending HTTPS) → afterAcmeIssued switches them
+  addCert('le', { services: ['SMTP', 'IMAP', 'POP3', pca.PENDING_HTTPS] });
+  certReadDelayMs = 20;
+  // the admin switch starts half a read later, so both read the holders before either writes
+  await Promise.all([
+    pca.afterAcmeIssued('le', { isRenewal: false }),
+    new Promise((r) => setTimeout(r, 30)).then(() => pca.assignProtocolCert('b', { reason: 't', protocols: ['IMAP'] })),
+  ]);
+  assertExclusive('assign + afterAcmeIssued');
+  assert.deepEqual(certs.get('b')!['services'], ['IMAP'], 'the later admin switch wins IMAP');
+  assert.equal(certs.get('le')!['isActiveHttps'], true);
+});
+
+test('S1: concurrent PUT requests (IMAP+HTTPS to A, POP3+HTTPS to B) end consistent', async () => {
+  addCert('a', { type: 'CUSTOM', certPem: makeTestCertPem(['a.heybuddies.de']) });
+  addCert('b', { type: 'CUSTOM', certPem: makeTestCertPem(['b.heybuddies.de']) });
+  addCert('c', { domains: ['c.heybuddies.de'], certPem: makeTestCertPem(['c.heybuddies.de']), services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  certReadDelayMs = 20;
+  const rs = await Promise.all([
+    call('PUT', '/a', { services: ['IMAP'], https: true }),
+    call('PUT', '/b', { services: ['POP3'], https: true }),
+  ]);
+  for (const r of rs) assert.equal(r.status, 200, JSON.stringify(r.json));
+  assertExclusive('concurrent PUTs');
+  assert.deepEqual(certs.get('a')!['services'], ['IMAP']);
+  assert.deepEqual(certs.get('b')!['services'], ['POP3']);
+  assert.deepEqual(certs.get('c')!['services'], ['SMTP']);
+});
+
+test('S1: the switch lock is bounded (busy → 409 PROTOCOL_SWITCH_BUSY) and not reentrant', async () => {
+  addCert('a', { type: 'CUSTOM' });
+  // another instance holds the cluster-wide lock
+  lockKv.set(pca.PROTOCOL_SWITCH_LOCK_KEY, 'other-instance');
+  await assert.rejects(
+    pca.withProtocolSwitchLock(async () => 'never', { waitMs: 120 }),
+    (e: unknown) => pca.isProtocolSwitchBusy(e),
+  );
+  assert.equal(lockKv.get(pca.PROTOCOL_SWITCH_LOCK_KEY), 'other-instance', 'foreign lock untouched');
+  // the in-process mutex was released after the timeout: the next switch runs once the lock is free
+  lockKv.clear();
+  assert.equal(await pca.withProtocolSwitchLock(async () => 'ran'), 'ran');
+  // nested acquisition fails fast instead of deadlocking
+  await assert.rejects(
+    pca.withProtocolSwitchLock(() => pca.assignProtocolCert('a', { reason: 't', protocols: ['HTTPS'] })),
+    /not reentrant/,
+  );
+  assert.equal(lockKv.size, 0, 'released after the failure');
+
+  // a switch running in this process: a waiter gives up after its bounded wait, the holder is unaffected
+  let release!: () => void;
+  let started!: () => void;
+  const running = new Promise<void>((r) => { started = r; });
+  const holding = pca.withProtocolSwitchLock(() => new Promise<string>((r) => { started(); release = () => r('done'); }));
+  await running;
+  const busy = await pca.withProtocolSwitchLock(async () => 'x', { waitMs: 50 }).catch((e: unknown) => e);
+  assert.ok(pca.isProtocolSwitchBusy(busy), 'in-process waiter gives up after its bounded wait');
+  release();
+  assert.equal(await holding, 'done');
+  assert.equal(await pca.withProtocolSwitchLock(async () => 'next'), 'next', 'queue continues after a timed-out waiter');
+});
+
+test('S1: a route that cannot get the switch lock answers 409 PROTOCOL_SWITCH_BUSY', async () => {
+  addCert('a', { type: 'CUSTOM' });
+  // another instance holds the cluster-wide lock longer than the request waits
+  lockKv.set(pca.PROTOCOL_SWITCH_LOCK_KEY, 'other-instance');
+  pca.setProtocolSwitchWaitForTests(150);
+  try {
+    for (const [method, path, body] of [['PUT', '/a', { https: true }], ['DELETE', '/a', undefined], ['DELETE', '/a/activate-https', undefined], ['POST', '/a/activate-https', undefined]] as const) {
+      const r = await call(method, path, body);
+      assert.equal(r.status, 409, `${method} ${path}: ${JSON.stringify(r.json)}`);
+      assert.equal(r.json['code'], 'PROTOCOL_SWITCH_BUSY');
+    }
+  } finally {
+    pca.setProtocolSwitchWaitForTests(null);
+  }
+  assert.equal(certs.get('a')!['isActiveHttps'], false, 'nothing switched');
+  assert.ok(certs.has('a'), 'nothing deleted');
+});
+
+test('busy lock on upload / self-signed: 409 PROTOCOL_SWITCH_BUSY and the new row is removed again', async () => {
+  lockKv.set(pca.PROTOCOL_SWITCH_LOCK_KEY, 'other-instance');
+  pca.setProtocolSwitchWaitForTests(150);
+  try {
+    const before = certs.size;
+    const r = await call('POST', '/self-signed', { name: 'busy', domains: ['busy.heybuddies.de'], https: true });
+    assert.equal(r.status, 409, JSON.stringify(r.json));
+    assert.equal(r.json['code'], 'PROTOCOL_SWITCH_BUSY');
+    assert.equal(certs.size, before, 'no orphan row left for a retry to duplicate');
+  } finally {
+    pca.setProtocolSwitchWaitForTests(null);
+  }
+});
+
+test('background work waits longer than the lock TTL', () => {
+  assert.ok(pca.PROTOCOL_SWITCH_BACKGROUND_WAIT_MS > pca.PROTOCOL_SWITCH_LOCK_TTL_MS);
+});
+
+// ── 10.9 release review S2: switching off / deleting prefers a trusted certificate ──
+
+const PEM_WILDCARD = makeTestCertPem(['*.heybuddies.de']);
+
+test('S2: PUT https:false — a trusted certificate covering the public host name takes HTTPS (not the switched-off one)', async () => {
+  const x = addCert('x', { isActiveHttps: true });
+  const t = addCert('t', { name: 'trusted', services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  const r = await call('PUT', '/x', { https: false });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(x['isActiveHttps'], false, 'the certificate switched off is never chosen again');
+  assert.equal(t['isActiveHttps'], true, 'the trusted certificate took HTTPS');
+  assert.deepEqual(t['services'], ['SMTP', 'IMAP', 'POP3'], 'its mail protocols unchanged');
+  assert.equal([...certs.values()].filter((c) => c['type'] === 'SELF_SIGNED').length, 0, 'no self-signed default created');
+  assert.deepEqual(r.json['fallback'], { certId: 't', certName: 'trusted', kind: 'trusted-certificate', protocols: ['HTTPS'] });
+  await tick();
+  const a = audits.find((e) => e['action'] === 'certificate.protocol.switch')!;
+  assert.equal((a['changes'] as Row)['fallback'], 'trusted-certificate');
+  assert.deepEqual((a['changes'] as Row)['to'], { id: 't', name: 'trusted' });
+  assertExclusive('https off');
+});
+
+test('S2: no trusted candidate → self-signed default; staging / expired / self-issued / pending / other-name candidates are skipped', async () => {
+  const x = addCert('x', { isActiveHttps: true, services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  addCert('stg', { acmeStaging: true });
+  addCert('expired', { status: 'EXPIRED', certPem: makeTestCertPem(['mail.heybuddies.de'], -1) });
+  addCert('selfissued', { type: 'CUSTOM' }); // CUSTOM with a self-issued PEM
+  addCert('pending', { status: 'PENDING', certPem: null, keyPem: null });
+  addCert('failed', { status: 'ERROR' });
+  addCert('other', { domains: ['www.heybuddies.de'], certPem: makeTestCertPem(['www.heybuddies.de']) });
+  addCert('deep', { certPem: makeTestCertPem(['*.mail.heybuddies.de']) }); // a wildcard one label too deep
+  const r = await call('PUT', '/x', { https: false, services: [] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const fallback = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.ok(fallback, 'self-signed default');
+  assert.equal(fallback['isActiveHttps'], true);
+  assert.deepEqual(fallback['services'], ['SMTP', 'IMAP', 'POP3']);
+  assert.equal((r.json['fallback'] as Row)['kind'], 'self-signed-default');
+  assert.equal((r.json['fallback'] as Row)['certName'], 'mail.heybuddies.de');
+  assert.deepEqual(x['services'], []);
+  assertExclusive('no trusted candidate');
+});
+
+test('S2: a wildcard certificate covers the public host name; latest expiry wins', async () => {
+  const x = addCert('x', { services: ['IMAP'], isActiveProtocol: true });
+  addCert('short', { certPem: makeTestCertPem(['mail.heybuddies.de'], 10) });
+  const wild = addCert('wild', { domains: ['*.heybuddies.de'], certPem: PEM_WILDCARD });
+  const r = await call('PUT', '/x', { services: [] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(wild['services'], ['IMAP'], 'IMAP to the wildcard certificate (expires last)');
+  assert.deepEqual(x['services'], []);
+  assert.equal(x['isActiveProtocol'], false);
+  // the pure rule
+  const rows = [...certs.values()].filter((c) => c['id'] !== 'x') as unknown as Parameters<typeof pca.trustedFallbackCandidate>[0];
+  assert.equal(pca.trustedFallbackCandidate(rows, 'mail.heybuddies.de', 'wild')?.id, 'short');
+  assert.equal(pca.trustedFallbackCandidate(rows, 'mail.local'), null, 'no real public host name → self-signed');
+});
+
+test('S2: DELETE of the holder hands every protocol to the trusted certificate covering the name', async () => {
+  addCert('x', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  const t = addCert('t', { name: 'trusted' });
+  settings['tlsCert'] = PEM_LE;
+  assert.equal((await call('DELETE', '/x')).status, 204);
+  assert.equal(certs.has('x'), false);
+  assert.deepEqual(t['services'], ['SMTP', 'IMAP', 'POP3']);
+  assert.equal(t['isActiveHttps'], true);
+  assert.equal(t['isActiveProtocol'], true);
+  assert.equal([...certs.values()].filter((c) => c['type'] === 'SELF_SIGNED').length, 0);
+  assertExclusive('delete');
+});
+
+test('S2: DELETE /:id/activate-https names the certificate that serves HTTPS now', async () => {
+  addCert('x', { isActiveHttps: true, services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  const t = addCert('t', { name: 'trusted' });
+  const r = await call('DELETE', '/x/activate-https');
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(t['isActiveHttps'], true);
+  assert.match(String(r.json['message']), /trusted certificate "trusted" serves HTTPS/);
+  assert.equal((r.json['fallback'] as Row)['certId'], 't');
+
+  // without a trusted candidate: the self-signed default, named as such
+  certs.clear();
+  addCert('x', { isActiveHttps: true, domains: ['x.heybuddies.de'], certPem: makeTestCertPem(['x.heybuddies.de']) });
+  const r2 = await call('DELETE', '/x/activate-https');
+  assert.equal(r2.status, 200);
+  assert.match(String(r2.json['message']), /self-signed default "mail\.heybuddies\.de" serves HTTPS/);
+});
+
+// ── 10.9 release review N1: staging and the pending HTTPS marker ─────────────
+
+test('N1: a staging issuance applies its pending HTTPS claim while no trusted certificate serves HTTPS', async () => {
+  const self = addCert('self', { type: 'SELF_SIGNED', certPem: makeTestCertPem(['mail.heybuddies.de']), isActiveHttps: true });
+  const stg = addCert('stg', { acmeStaging: true, services: [pca.PENDING_HTTPS] });
+  assert.equal(await pca.afterStagingAcmeIssued('stg'), 'applied');
+  assert.equal(stg['isActiveHttps'], true);
+  assert.deepEqual(stg['services'], [], 'marker removed');
+  assert.equal(self['isActiveHttps'], false);
+});
+
+test('N1: a staging issuance never replaces a trusted HTTPS certificate — the marker is cleared', async () => {
+  const t = addCert('t', { isActiveHttps: true });
+  const stg = addCert('stg', { acmeStaging: true, services: [pca.PENDING_HTTPS] });
+  assert.equal(await pca.afterStagingAcmeIssued('stg'), 'cleared');
+  assert.equal(t['isActiveHttps'], true);
+  assert.equal(stg['isActiveHttps'], false);
+  assert.deepEqual(stg['services'], [], 'marker never left behind');
+  // nothing claimed → nothing to do
+  assert.equal(await pca.afterStagingAcmeIssued('stg'), 'none');
+  assert.equal(await pca.afterStagingAcmeIssued('missing'), 'none');
+});
+
+// ── 10.9: marker httpsAutoFallbackCertId (HTTP → HTTPS redirect) ─────────────
+
+const { readHttpsAutoFallbackCertId, encodeHttpsAutoFallback } = await import('./https-auto-fallback.js');
+const { redirectsToHttps } = await import('../tls-proxy.js');
+/** The redirect decision tls-proxy.ts makes on the next reload (marker read from ServerSettings). */
+const redirectNow = async () => redirectsToHttps(
+  [...certs.values()].map((c) => ({ id: String(c['id']), isActiveHttps: c['isActiveHttps'] === true })),
+  await readHttpsAutoFallbackCertId(),
+);
+const tlsReloads = () => published.filter(([c]) => c === 'coremail:tls:reload').map(([, m]) => m);
+
+test('marker: switching HTTPS off on a trusted holder without a trusted candidate → marker = self-signed default, no redirect', async () => {
+  const x = addCert('x', { isActiveHttps: true });
+  assert.equal(await redirectNow(), true, 'trusted HTTPS certificate: redirect');
+  const r = await call('DELETE', '/x/activate-https');
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(x['isActiveHttps'], false);
+  const self = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.equal(self['isActiveHttps'], true);
+  assert.equal(await readHttpsAutoFallbackCertId(), self['id'], 'marker names the automatic self-signed default');
+  assert.equal(await redirectNow(), false);
+  assert.ok(tlsReloads().includes(String(self['id'])), 'TLS reload published (tls-proxy re-reads the marker)');
+
+  // PUT https:false on a trusted holder (same automatic path)
+  certs.clear(); settings['setupCertificateChoice'] = null;
+  addCert('y', { isActiveHttps: true });
+  assert.equal((await call('PUT', '/y', { https: false })).status, 200);
+  const self2 = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.equal(await readHttpsAutoFallbackCertId(), self2['id']);
+  assert.equal(await redirectNow(), false);
+});
+
+test('marker: an admin assigning HTTPS to that same self-signed certificate clears it → redirect', async () => {
+  addCert('x', { isActiveHttps: true });
+  assert.equal((await call('DELETE', '/x/activate-https')).status, 200);
+  const self = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  const selfId = String(self['id']);
+  assert.equal(await readHttpsAutoFallbackCertId(), selfId);
+  published.length = 0;
+  const r = await call('POST', `/${selfId}/activate-https`);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(self['isActiveHttps'], true, 'still the HTTPS certificate');
+  assert.equal(await readHttpsAutoFallbackCertId(), null, 'marker cleared by the admin assignment');
+  assert.equal(await redirectNow(), true);
+  assert.ok(tlsReloads().includes(selfId), 'reload published although HTTPS did not move');
+  assertExclusiveHttps('same self-signed');
+
+  // assigning it again: marker already clear → nothing to write, no extra reload
+  published.length = 0;
+  assert.equal((await call('POST', `/${selfId}/activate-https`)).status, 200);
+  assert.deepEqual(tlsReloads(), []);
+});
+
+test('marker: any admin HTTPS assignment (PUT https:true, create with https:true) clears it', async () => {
+  addCert('x', { isActiveHttps: true });
+  assert.equal((await call('DELETE', '/x/activate-https')).status, 200);
+  assert.ok(await readHttpsAutoFallbackCertId());
+  assert.equal((await call('PUT', '/x', { https: true })).status, 200);
+  assert.equal(await readHttpsAutoFallbackCertId(), null);
+  assert.equal(await redirectNow(), true);
+
+  assert.equal((await call('DELETE', '/x/activate-https')).status, 200);
+  assert.ok(await readHttpsAutoFallbackCertId());
+  const created = await call('POST', '/self-signed', { name: 'intern', domains: ['mail.heybuddies.de'], https: true });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assert.equal(await readHttpsAutoFallbackCertId(), null, 'admin-created self-signed with https:true → redirect');
+  assert.equal(await redirectNow(), true);
+});
+
+test('marker: upgrade without a marker — HTTPS on a setup-shaped self-signed certificate keeps the redirect', async () => {
+  // a pre-10.9 install: the setup self-signed row (name = only domain = public host name)
+  // chosen for HTTPS, and the old 10.4 value in the reused column
+  settings['setupCertificateChoice'] = 'later';
+  addCert('setup', {
+    name: 'mail.heybuddies.de', type: 'SELF_SIGNED', domains: ['mail.heybuddies.de'], autoRenew: false, acmeEmail: null,
+    certPem: makeTestCertPem(['mail.heybuddies.de']), services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true,
+  });
+  settings['tlsCert'] = certs.get('setup')!['certPem'];
+  assert.equal(await readHttpsAutoFallbackCertId(), null, 'legacy value = no marker');
+  assert.equal(await redirectNow(), true);
+  await pca.reconcileProtocolCertState();
+  assert.equal(await readHttpsAutoFallbackCertId(), null, 'startup reconciliation never sets it');
+  assert.equal(await redirectNow(), true);
+  assert.equal(settings['setupCertificateChoice'], 'later', 'legacy value untouched');
+});
+
+test('marker: a trusted fallback clears it; deleting the holder without a candidate sets it', async () => {
+  // the automatic self-signed default holds HTTPS (marker set) — deleting it hands HTTPS to a trusted certificate
+  const ss = addCert('ss', { name: 'mail.heybuddies.de', type: 'SELF_SIGNED', certPem: makeTestCertPem(['mail.heybuddies.de']), isActiveHttps: true });
+  settings['setupCertificateChoice'] = encodeHttpsAutoFallback('ss');
+  const t = addCert('t', { name: 'trusted' });
+  assert.equal(await redirectNow(), false);
+  assert.equal((await call('DELETE', '/ss')).status, 204);
+  assert.equal(certs.has(String(ss['id'])), false);
+  assert.equal(t['isActiveHttps'], true);
+  assert.equal(await readHttpsAutoFallbackCertId(), null, 'trusted fallback clears the marker');
+  assert.equal(await redirectNow(), true);
+
+  // deleting the trusted holder with no other trusted candidate → self-signed default, marker set
+  assert.equal((await call('DELETE', '/t')).status, 204);
+  const self = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.equal(self['isActiveHttps'], true);
+  assert.equal(await readHttpsAutoFallbackCertId(), self['id']);
+  assert.equal(await redirectNow(), false);
+});
+
+test('marker: the auto-assignment after a Let\'s Encrypt issuance clears it', async () => {
+  const self = addCert('self', {
+    type: 'SELF_SIGNED', certPem: makeTestCertPem(['mail.heybuddies.de']), services: ['SMTP', 'IMAP', 'POP3'],
+    isActiveProtocol: true, isActiveHttps: true,
+  });
+  settings['setupCertificateChoice'] = encodeHttpsAutoFallback('self');
+  addCert('le', { domains: ['mail.heybuddies.de'] });
+  assert.equal(await pca.afterAcmeIssued('le', { isRenewal: false }), 'auto-assigned');
+  assert.equal(self['isActiveHttps'], false);
+  assert.equal(await readHttpsAutoFallbackCertId(), null);
+  assert.equal(await redirectNow(), true);
+});
+
+function assertExclusiveHttps(label: string): void {
+  const https = [...certs.values()].filter((c) => c['isActiveHttps'] === true).map((c) => c['id']);
+  assert.equal(https.length, 1, `${label}: HTTPS held by ${JSON.stringify(https)}`);
+}
+
+test('marker: PUT {https:true} on the certificate that already holds HTTPS clears it — audited, TLS reload, redirect back', async () => {
+  addCert('x', { isActiveHttps: true });
+  assert.equal((await call('DELETE', '/x/activate-https')).status, 200);
+  const self = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  const selfId = String(self['id']);
+  assert.equal(await readHttpsAutoFallbackCertId(), selfId);
+  assert.equal(await redirectNow(), false);
+  published.length = 0; audits.length = 0;
+  const r = await call('PUT', `/${selfId}`, { https: true });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(self['isActiveHttps'], true);
+  assert.equal(await readHttpsAutoFallbackCertId(), null, 'the admin keeps the self-signed certificate on purpose');
+  assert.equal(settings['setupCertificateChoice'], null);
+  assert.ok(tlsReloads().includes(selfId), 'TLS reload published');
+  assert.equal(await redirectNow(), true);
+  await tick();
+  const a = audits.find((e) => e['action'] === 'certificate.protocol.switch')!;
+  assert.ok(a, 'audited');
+  assert.equal(a['targetId'], selfId);
+  assert.equal((a['changes'] as Row)['protocol'], 'HTTPS');
+  assert.equal((a['changes'] as Row)['reason'], 'admin-confirm');
+  assertExclusiveHttps('admin-confirm');
+
+  // again (no marker): nothing to confirm — no reload, no audit
+  published.length = 0; audits.length = 0;
+  assert.equal((await call('PUT', `/${selfId}`, { https: true })).status, 200);
+  await tick();
+  assert.deepEqual(tlsReloads(), []);
+  assert.equal(audits.filter((e) => e['action'] === 'certificate.protocol.switch').length, 0);
+});
+
+test('marker: a legacy value ("letsencrypt") while HTTPS is on a self-signed certificate → redirect', async () => {
+  settings['setupCertificateChoice'] = 'letsencrypt';
+  addCert('ss', { name: 'mail.heybuddies.de', type: 'SELF_SIGNED', certPem: makeTestCertPem(['mail.heybuddies.de']), isActiveHttps: true });
+  assert.equal(await readHttpsAutoFallbackCertId(), null);
+  assert.equal(await redirectNow(), true);
+  // a marker naming another certificate (or garbage) skips nothing either
+  settings['setupCertificateChoice'] = encodeHttpsAutoFallback('other');
+  assert.equal(await redirectNow(), true);
+  settings['setupCertificateChoice'] = 'httpsAutoFallbackCertId';
+  assert.equal(await redirectNow(), true);
+});
+
+test('marker: the first write or clear overwrites a legacy value', async () => {
+  // clear: an admin HTTPS assignment sets the column to null even though it held "letsencrypt"
+  settings['setupCertificateChoice'] = 'letsencrypt';
+  const t = addCert('t', { isActiveHttps: true });
+  published.length = 0;
+  assert.equal((await call('POST', '/t/activate-https')).status, 200);
+  assert.equal(settings['setupCertificateChoice'], null, 'legacy value cleared');
+  assert.deepEqual(tlsReloads(), [], 'the effective marker did not change — no reload');
+  assert.equal(t['isActiveHttps'], true);
+
+  // write: the automatic fallback overwrites a legacy value with the marker
+  certs.clear();
+  settings['setupCertificateChoice'] = 'proxy';
+  addCert('x', { isActiveHttps: true });
+  assert.equal((await call('DELETE', '/x/activate-https')).status, 200);
+  const self = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.equal(settings['setupCertificateChoice'], encodeHttpsAutoFallback(String(self['id'])));
+  assert.equal(await redirectNow(), false);
 });

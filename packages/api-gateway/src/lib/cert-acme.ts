@@ -505,6 +505,15 @@ async function runAcmeIssuanceCore(
       if (issued.isActiveProtocol || hasMailProtocol) {
         log.info({ certId }, 'Staging certificate issued — protocol TLS left unchanged (staging is never activated automatically)');
       }
+      // 10.9 release review N1: a pending HTTPS claim (PENDING_HTTPS) is applied or
+      // cleared — never left on an issued staging certificate (afterStagingAcmeIssued).
+      try {
+        const { afterStagingAcmeIssued } = await import('./protocol-cert-assign.js');
+        const outcome = await afterStagingAcmeIssued(certId);
+        if (outcome !== 'none') log.info({ certId, outcome }, 'Pending HTTPS claim of the staging certificate resolved');
+      } catch (err) {
+        log.error({ err, certId }, 'Staging certificate issued, but its pending HTTPS claim could not be resolved — switch HTTPS in BCP → SSL/TLS');
+      }
     } else {
       // The certificate is issued and stored at this point: a failure while
       // applying it to SMTP/IMAP/POP3 must not turn it into a failed issuance

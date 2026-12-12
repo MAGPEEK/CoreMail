@@ -17,6 +17,10 @@
  *
  * Hot reload: the Redis channel "coremail:tls:reload" triggers a rebuild of
  * the SNI map. → No container restart needed when issuing / renewing.
+ * 10.9: the rebuilt map and default certificate are swapped into the running
+ * server (setSecureContext) — the port is never closed for a reload (before,
+ * every reload closed it and listened again: new connections were refused
+ * for a few milliseconds, or up to 5 s while a request was in flight).
  *
  * 10.9: PROXY protocol (v1/v2) for a reverse proxy that passes TLS through
  * (Traefik IngressRouteTCP passthrough, nginx stream, HAProxy mode tcp):
@@ -41,14 +45,15 @@ import type { Application } from 'express';
 import { createLogger, getRedisClient, stripForwardedHeaders, tlsProtocolOptions, type TlsProtocolOptions } from '@coremail/core';
 import { prisma, decryptPrivateKey, selfSignedReplacement } from '@coremail/storage';
 import {
-  selectProxyCerts, planSni, matchSni, resolveSni, buildFullChainPem, needsHttpsReplacement, replacementProxyCert, isSelfSignedRow,
+  selectProxyCerts, planSni, matchSni, resolveSni, buildFullChainPem, needsHttpsReplacement, replacementProxyCert,
   type SelectedProxyCert, type SniPlan,
 } from './lib/cert-lifecycle.js';
 import { schedulePublicHttpsRecheck, setIntegratedServedCerts } from './lib/public-https-check.js';
+import { readHttpsAutoFallbackCertId } from './lib/https-auto-fallback.js';
 import { httpHardening, httpsServerOptions, hardenHttpServer, applyServerTimeouts } from './lib/http-hardening.js';
 import {
   detectConnectionStart, parseProxyHeader, effectiveClientAddress, loadProxyProtocolTrust, createLogLimiter,
-  PROXY_HEADER_TIMEOUT_MS, type ProxyAddress, type ProxyProtocolTrust,
+  PROXY_HEADER_TIMEOUT_MS, PROXY_HEADER_MAX_LENGTH, type ProxyAddress, type ProxyProtocolTrust,
 } from './lib/proxy-protocol.js';
 
 const log  = createLogger('tls-proxy');
@@ -80,28 +85,55 @@ export async function startTlsProxy(app: Application): Promise<void> {
   if (proxyTrust.entries.length > 0) {
     log.info({ from: proxyTrust.entries }, 'HTTPS: PROXY protocol accepted from these reverse proxies');
   }
-  // 10.9: every (re)load goes through one serial runner — reloadServer stops the
-  // old server (up to 5 s) and listens on the same port again, so two overlapping
-  // runs could fail with EADDRINUSE or leave activeServer / activeFront pointing
-  // at the wrong server. One admin action may publish two reloads milliseconds
+  // 10.9: every (re)load goes through one serial runner — reloadServer starts or
+  // stops the server (stopping waits up to 5 s) or swaps its certificates, so two
+  // overlapping runs could fail with EADDRINUSE or leave activeServer / activeFront
+  // pointing at the wrong server. One admin action may publish two reloads milliseconds
   // apart (per-protocol assignment): a burst during a run is coalesced into one
-  // follow-up run. A failed run is logged; the next request still runs.
-  const reloads = createSerialRunner(
+  // follow-up run. A failed reload is logged; the next request still runs.
+  // A failed initial load rejects (server.ts logs "TLS proxy startup failed")
+  // after the Redis subscription is in place, so a later reload can recover.
+  await startSerialReloads(
     () => reloadServer(app),
     (err) => log.error({ err }, 'TLS reload failed'),
+    (reload) => {
+      // Redis subscription for hot reload (own connection, no subscriber conflict)
+      const sub = getRedisClient().duplicate();
+      void sub.subscribe(REDIS_CHANNEL);
+      sub.on('message', (_channel, _msg) => {
+        log.info('TLS hot-reload triggered via Redis');
+        // 10.8.2: certificates changed — check the public endpoint again shortly after
+        void reload().then(() => schedulePublicHttpsRecheck());
+      });
+    },
   );
+}
 
-  // Initial load
-  await reloads.request();
-
-  // Redis subscription for hot reload (own connection, no subscriber conflict)
-  const sub = getRedisClient().duplicate();
-  void sub.subscribe(REDIS_CHANNEL);
-  sub.on('message', (_channel, _msg) => {
-    log.info('TLS hot-reload triggered via Redis');
-    // 10.8.2: certificates changed — check the public endpoint again shortly after
-    void reloads.request().then(() => schedulePublicHttpsRecheck());
+/**
+ * Runs the initial load through a serial runner (createSerialRunner), then
+ * calls `subscribe` with the runner's request function for later reloads.
+ * The initial load's failure is not passed to `onReloadError`: once
+ * `subscribe` has run, the returned promise rejects with it (the caller
+ * reports the startup failure). Failures of later reloads go to
+ * `onReloadError` only. A throwing `subscribe` rejects as well.
+ */
+export async function startSerialReloads(
+  load: () => Promise<void>,
+  onReloadError: (err: unknown) => void,
+  subscribe: (reload: () => Promise<void>) => void,
+): Promise<void> {
+  let initial = true;
+  let initialFailure: { err: unknown } | null = null;
+  const reloads = createSerialRunner(load, (err) => {
+    if (initial) initialFailure = { err };
+    else onReloadError(err);
   });
+  // Nothing else can request a run before subscribe(): the initial drain is this one run.
+  await reloads.request();
+  initial = false;
+  subscribe(() => reloads.request());
+  const failed = initialFailure as { err: unknown } | null;
+  if (failed) throw failed.err;
 }
 
 /** Runs requests strictly one after another (see createSerialRunner). */
@@ -224,8 +256,25 @@ async function loadHttpsLegacyTls(): Promise<boolean> {
   }
 }
 
+/**
+ * 10.9: the marker httpsAutoFallbackCertId (lib/https-auto-fallback.ts). Read on
+ * every reload — every HTTPS move publishes one. Unreadable → null: the
+ * redirect follows isActiveHttps alone (as before 10.9).
+ */
+async function loadHttpsAutoFallbackCertId(): Promise<string | null> {
+  try {
+    return await readHttpsAutoFallbackCertId();
+  } catch (err) {
+    log.error({ err }, 'HTTPS auto-fallback marker not readable — HTTP → HTTPS redirect follows isActiveHttps');
+    return null;
+  }
+}
+
+/** A built SNI map — applied with commitSniMaps (the running server reads it per handshake). */
+interface SniMaps { usable: LoadedCert[]; plan: SniPlan; contexts: Map<string, tls.SecureContext> }
+
 /** The TLS policy is applied to every SNI context and to the server itself. */
-function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): LoadedCert[] {
+function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): SniMaps {
   const contexts = new Map<string, tls.SecureContext>();
   const usable: LoadedCert[] = [];
   for (const cert of certs) {
@@ -246,9 +295,13 @@ function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): LoadedCe
 
   // Hostnames: CN + SANs from the PEM + the DB `domains[]` field; the first cert
   // in priority order claiming a hostname wins. Default: isActiveHttps, else the first.
-  sniPlan = planSni(usable);
-  contextsById = contexts;
-  return usable;
+  return { usable, plan: planSni(usable), contexts };
+}
+
+/** Makes `maps` the one sniCallback (and the redirect's coversHost) uses — from the next handshake on. */
+function commitSniMaps(maps: SniMaps): void {
+  sniPlan = maps.plan;
+  contextsById = maps.contexts;
 }
 
 /**
@@ -266,8 +319,27 @@ function sniCallback(
   else cb(new Error('No matching certificate'));
 }
 
-/** true while the HTTPS server listens with a trusted (not self-signed) certificate marked isActiveHttps (redirect only; see httpsServerState). */
+/** true while the HTTPS server listens with a certificate the admin chose for HTTPS (redirect only; see httpsServerState / redirectsToHttps). */
 let httpsActive = false;
+
+/** The fields of a certificate row the redirect decision reads. */
+export interface RedirectCandidate {
+  id: string;
+  isActiveHttps: boolean;
+}
+
+/**
+ * Pure: HTTP → HTTPS redirect on? Only when a served certificate is marked for
+ * HTTPS (opt-in, as before 10.9) and it is not the certificate named by the
+ * marker httpsAutoFallbackCertId (`autoFallbackCertId`, lib/https-auto-fallback.ts):
+ * the self-signed default an automatic path gave HTTPS to (HTTPS switched off,
+ * its certificate deleted). Any certificate an admin assigned — the same
+ * self-signed one included, which clears the marker — keeps the redirect, and
+ * so does every install without a marker (before 10.9).
+ */
+export function redirectsToHttps(certs: readonly RedirectCandidate[], autoFallbackCertId: string | null): boolean {
+  return certs.some((c) => c.isActiveHttps && c.id !== autoFallbackCertId);
+}
 
 /** Does one of the loaded certificates cover `host` (exact or one-level wildcard)? */
 function coversHost(host: string): boolean {
@@ -300,44 +372,76 @@ export function httpsServerState(): HttpsServerState {
 
 // ── Server lifecycle ──────────────────────────────────────────────────────────
 
-async function reloadServer(app: Application): Promise<void> {
+/**
+ * (Re)loads the HTTPS server from the certificates in the database (one run at
+ * a time — startSerialReloads):
+ *   - no server yet and a usable certificate → create it and listen;
+ *   - server running and a usable certificate → swap the SNI map and the
+ *     default certificate (setSecureContext, incl. the legacy-TLS policy) into
+ *     the RUNNING server: new handshakes use them at once, open connections keep
+ *     their session, the port is never closed (10.9 release fix — before, every
+ *     reload closed it and listened again, refusing new connections for a few
+ *     milliseconds, or up to 5 s while a request was in flight);
+ *   - no usable certificate left → stop the server.
+ * Exported for tests.
+ */
+export async function reloadServer(app: Application): Promise<void> {
   const loaded = await loadCerts();
-
-  // Stop the running HTTPS server (graceful — max 5 s)
-  httpsActive = false;
-  if (activeServer) {
-    await stopHttpsServer(activeServer, activeFront);
-    activeServer = null;
-    activeFront = null;
-  }
-
+  const autoFallbackCertId = await loadHttpsAutoFallbackCertId();
   const legacyTls = await loadHttpsLegacyTls();
   const policy = tlsProtocolOptions(legacyTls);
-  let certs = buildSniMaps(loaded.certs, policy);
-  if (needsHttpsReplacement(certs.length, loaded.unreadableKeys)) {
-    certs = buildSniMaps(await replacementCerts(), policy);
+  let maps = buildSniMaps(loaded.certs, policy);
+  if (needsHttpsReplacement(maps.usable.length, loaded.unreadableKeys)) {
+    maps = buildSniMaps(await replacementCerts(), policy);
   }
+  const certs = maps.usable;
+  // From here to the listener decision nothing is awaited: the SNI map, the
+  // default certificate and the redirect state change together.
+  commitSniMaps(maps);
   setIntegratedServedCerts(certs); // 10.8.2: public HTTPS check — "served by CoreMail"
   if (certs.length === 0) {
+    httpsActive = false;
+    if (activeServer) {
+      const server = activeServer;
+      const front = activeFront;
+      activeServer = null;
+      activeFront = null;
+      await stopHttpsServer(server, front); // graceful — max 5 s
+    }
     log.info('No certificate with a currently valid PEM — HTTPS server not started');
     return;
   }
 
-  const hostnameCount = sniPlan.exact.size + sniPlan.wildcards.length;
   log.info(
     {
       certs: certs.length,
-      hostnames: hostnameCount,
-      names: Array.from(sniPlan.exact.keys()),
-      wildcards: sniPlan.wildcards.map((w) => `*${w.suffix}`),
+      hostnames: maps.plan.exact.size + maps.plan.wildcards.length,
+      names: Array.from(maps.plan.exact.keys()),
+      wildcards: maps.plan.wildcards.map((w) => `*${w.suffix}`),
     },
     'TLS SNI map built',
   );
 
   // HTTPS server: no primary cert/key, SNICallback instead. We still set a
   // cert/key pair as fallback (Node requires it in the TLS server in some
-  // versions).
+  // versions) — also the certificate for clients without SNI.
   const fallbackCert = certs.find((c) => c.isActiveHttps) ?? certs[0]!;
+  const defaultContext = { cert: buildFullChainPem(fallbackCert.certPem, fallbackCert.chainPem), key: fallbackCert.keyPem, ...policy };
+  // 10.9: HTTPS switched off goes to the automatic self-signed default — no
+  // redirect to it (marker httpsAutoFallbackCertId); a certificate the admin
+  // chose (self-signed too) keeps it.
+  const redirect = redirectsToHttps(certs, autoFallbackCertId);
+
+  if (activeServer) {
+    activeServer.setSecureContext(defaultContext);
+    httpsActive = redirect;
+    log.info(
+      { port: PORT, defaultCert: fallbackCert.name, defaultId: fallbackCert.id, allowLegacyTls: legacyTls, proxyProtocol: activeFront !== null },
+      'HTTPS certificates reloaded on the running server',
+    );
+    return;
+  }
+
   // 10.5: TLS handshake + header/request/keep-alive timeouts, and the per-IP /
   // global connection cap shared with port 3000 (counted on the raw TCP socket,
   // before the handshake; TRUST_PROXY never applies here) — lib/http-hardening.ts.
@@ -347,9 +451,7 @@ async function reloadServer(app: Application): Promise<void> {
   const server = https.createServer(
     {
       ...httpsServerOptions(hardening.config),
-      cert: buildFullChainPem(fallbackCert.certPem, fallbackCert.chainPem),
-      key:  fallbackCert.keyPem,
-      ...policy,
+      ...defaultContext,
       SNICallback: sniCallback,
     },
     // v6: TLS clients connect directly — any X-Forwarded-*/Forwarded header
@@ -401,9 +503,7 @@ async function reloadServer(app: Application): Promise<void> {
 
   activeServer = server;
   activeFront = front;
-  // 10.9: HTTPS switched off goes to the self-signed default — never redirect plain
-  // HTTP to a self-signed certificate.
-  httpsActive = certs.some((c) => c.isActiveHttps && !isSelfSignedRow(c));
+  httpsActive = redirect;
 }
 
 // ── Graceful Shutdown ─────────────────────────────────────────────────────────
@@ -448,7 +548,10 @@ export function stopHttpsServer(server: https.Server, front: net.Server | null, 
  *   - Otherwise: timeouts + write-stall watcher as hardenHttpServer() sets them,
  *     the admission moves to the front (before any byte is read; a listed proxy
  *     is, like a TRUST_PROXY peer on port 3000, exempt from the per-IP / prefix
- *     caps only — the global cap applies). Returns the front, which must listen.
+ *     caps only — the global cap applies). Once its PROXY header names a client,
+ *     the connection is counted for that client instead (guard.readmit): the
+ *     per-IP / prefix caps and the reserve apply per client again, the global
+ *     count stays one per connection. Returns the front, which must listen.
  */
 export function attachHttpsListener(
   server: https.Server,
@@ -467,6 +570,7 @@ export function attachHttpsListener(
     isTrusted: trust.isTrusted,
     enabled: true,
     admit: (socket, trustedPeer) => hardening.guard.admit(socket, 'https', !trustedPeer),
+    admitClient: (socket, client) => hardening.guard.readmit(socket, client.address, 'https'),
     ...(headerTimeoutMs !== undefined ? { headerTimeoutMs } : {}),
   });
 }
@@ -481,6 +585,12 @@ export interface ProxyProtocolFrontOptions {
    * http-hardening guard). Returns false after it has closed the socket.
    */
   admit?: (socket: net.Socket, trustedPeer: boolean) => boolean;
+  /**
+   * Admission of the client address a trusted peer's PROXY header names, before
+   * the connection is handed to TLS (the http-hardening guard's readmit: per-IP /
+   * prefix caps for that client). Returns false after it has closed the socket.
+   */
+  admitClient?: (socket: net.Socket, client: ProxyAddress) => boolean;
   /** Time for the first bytes / the complete header (default PROXY_HEADER_TIMEOUT_MS; tests). */
   headerTimeoutMs?: number;
 }
@@ -494,8 +604,10 @@ const warnLimiter = createLogLimiter();
  * beyond the header size limits) and then:
  *   - TLS record (0x16) or anything that is not a PROXY signature → hands the
  *     untouched bytes to the HTTPS server (as before: anything else fails in TLS);
- *   - PROXY v1/v2 header from a trusted peer → removes it and hands the rest to
- *     the HTTPS server; the header source becomes the TLS socket's remote address;
+ *   - PROXY v1/v2 header from a trusted peer → admits its client address
+ *     (admitClient; over a per-IP / prefix cap → closed), removes the header and
+ *     hands the rest to the HTTPS server; the header source becomes the TLS
+ *     socket's remote address;
  *   - PROXY header from any other peer, malformed or oversized header, timeout
  *     → closes the connection.
  * The returned server must be listened on; `server` itself is not.
@@ -558,6 +670,7 @@ export function createProxyProtocolFront(server: tls.Server, opts: ProxyProtocol
     function handOff(rest: Buffer, client: ProxyAddress | null): void {
       cleanup();
       if (raw.destroyed) return;
+      if (client && opts.admitClient && !opts.admitClient(raw, client)) return;
       if (client) clientOf.set(raw, client);
       if (rest.length > 0) raw.unshift(rest);
       server.emit('connection', raw);
@@ -583,6 +696,9 @@ export function createProxyProtocolFront(server: tls.Server, opts: ProxyProtocol
       while ((chunk = raw.read() as Buffer | null) !== null) {
         buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
         if (decide()) return;
+        // Unreachable while the parser bounds the header (it decides at the latest
+        // once PROXY_HEADER_MAX_LENGTH bytes are in) — kept as a hard memory bound.
+        if (buf.length > PROXY_HEADER_MAX_LENGTH) { refuse('PROXY header too large'); return; }
       }
     }
     raw.on('error', onError);
