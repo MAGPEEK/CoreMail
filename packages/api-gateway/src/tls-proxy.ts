@@ -17,6 +17,10 @@
  *
  * Hot reload: the Redis channel "coremail:tls:reload" triggers a rebuild of
  * the SNI map. → No container restart needed when issuing / renewing.
+ * 10.9: the rebuilt map and default certificate are swapped into the running
+ * server (setSecureContext) — the port is never closed for a reload (before,
+ * every reload closed it and listened again: new connections were refused
+ * for a few milliseconds, or up to 5 s while a request was in flight).
  *
  * 10.9: PROXY protocol (v1/v2) for a reverse proxy that passes TLS through
  * (Traefik IngressRouteTCP passthrough, nginx stream, HAProxy mode tcp):
@@ -81,10 +85,10 @@ export async function startTlsProxy(app: Application): Promise<void> {
   if (proxyTrust.entries.length > 0) {
     log.info({ from: proxyTrust.entries }, 'HTTPS: PROXY protocol accepted from these reverse proxies');
   }
-  // 10.9: every (re)load goes through one serial runner — reloadServer stops the
-  // old server (up to 5 s) and listens on the same port again, so two overlapping
-  // runs could fail with EADDRINUSE or leave activeServer / activeFront pointing
-  // at the wrong server. One admin action may publish two reloads milliseconds
+  // 10.9: every (re)load goes through one serial runner — reloadServer starts or
+  // stops the server (stopping waits up to 5 s) or swaps its certificates, so two
+  // overlapping runs could fail with EADDRINUSE or leave activeServer / activeFront
+  // pointing at the wrong server. One admin action may publish two reloads milliseconds
   // apart (per-protocol assignment): a burst during a run is coalesced into one
   // follow-up run. A failed reload is logged; the next request still runs.
   // A failed initial load rejects (server.ts logs "TLS proxy startup failed")
@@ -266,8 +270,11 @@ async function loadHttpsAutoFallbackCertId(): Promise<string | null> {
   }
 }
 
+/** A built SNI map — applied with commitSniMaps (the running server reads it per handshake). */
+interface SniMaps { usable: LoadedCert[]; plan: SniPlan; contexts: Map<string, tls.SecureContext> }
+
 /** The TLS policy is applied to every SNI context and to the server itself. */
-function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): LoadedCert[] {
+function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): SniMaps {
   const contexts = new Map<string, tls.SecureContext>();
   const usable: LoadedCert[] = [];
   for (const cert of certs) {
@@ -288,9 +295,13 @@ function buildSniMaps(certs: LoadedCert[], policy: TlsProtocolOptions): LoadedCe
 
   // Hostnames: CN + SANs from the PEM + the DB `domains[]` field; the first cert
   // in priority order claiming a hostname wins. Default: isActiveHttps, else the first.
-  sniPlan = planSni(usable);
-  contextsById = contexts;
-  return usable;
+  return { usable, plan: planSni(usable), contexts };
+}
+
+/** Makes `maps` the one sniCallback (and the redirect's coversHost) uses — from the next handshake on. */
+function commitSniMaps(maps: SniMaps): void {
+  sniPlan = maps.plan;
+  contextsById = maps.contexts;
 }
 
 /**
@@ -361,45 +372,76 @@ export function httpsServerState(): HttpsServerState {
 
 // ── Server lifecycle ──────────────────────────────────────────────────────────
 
-async function reloadServer(app: Application): Promise<void> {
+/**
+ * (Re)loads the HTTPS server from the certificates in the database (one run at
+ * a time — startSerialReloads):
+ *   - no server yet and a usable certificate → create it and listen;
+ *   - server running and a usable certificate → swap the SNI map and the
+ *     default certificate (setSecureContext, incl. the legacy-TLS policy) into
+ *     the RUNNING server: new handshakes use them at once, open connections keep
+ *     their session, the port is never closed (10.9 release fix — before, every
+ *     reload closed it and listened again, refusing new connections for a few
+ *     milliseconds, or up to 5 s while a request was in flight);
+ *   - no usable certificate left → stop the server.
+ * Exported for tests.
+ */
+export async function reloadServer(app: Application): Promise<void> {
   const loaded = await loadCerts();
   const autoFallbackCertId = await loadHttpsAutoFallbackCertId();
-
-  // Stop the running HTTPS server (graceful — max 5 s)
-  httpsActive = false;
-  if (activeServer) {
-    await stopHttpsServer(activeServer, activeFront);
-    activeServer = null;
-    activeFront = null;
-  }
-
   const legacyTls = await loadHttpsLegacyTls();
   const policy = tlsProtocolOptions(legacyTls);
-  let certs = buildSniMaps(loaded.certs, policy);
-  if (needsHttpsReplacement(certs.length, loaded.unreadableKeys)) {
-    certs = buildSniMaps(await replacementCerts(), policy);
+  let maps = buildSniMaps(loaded.certs, policy);
+  if (needsHttpsReplacement(maps.usable.length, loaded.unreadableKeys)) {
+    maps = buildSniMaps(await replacementCerts(), policy);
   }
+  const certs = maps.usable;
+  // From here to the listener decision nothing is awaited: the SNI map, the
+  // default certificate and the redirect state change together.
+  commitSniMaps(maps);
   setIntegratedServedCerts(certs); // 10.8.2: public HTTPS check — "served by CoreMail"
   if (certs.length === 0) {
+    httpsActive = false;
+    if (activeServer) {
+      const server = activeServer;
+      const front = activeFront;
+      activeServer = null;
+      activeFront = null;
+      await stopHttpsServer(server, front); // graceful — max 5 s
+    }
     log.info('No certificate with a currently valid PEM — HTTPS server not started');
     return;
   }
 
-  const hostnameCount = sniPlan.exact.size + sniPlan.wildcards.length;
   log.info(
     {
       certs: certs.length,
-      hostnames: hostnameCount,
-      names: Array.from(sniPlan.exact.keys()),
-      wildcards: sniPlan.wildcards.map((w) => `*${w.suffix}`),
+      hostnames: maps.plan.exact.size + maps.plan.wildcards.length,
+      names: Array.from(maps.plan.exact.keys()),
+      wildcards: maps.plan.wildcards.map((w) => `*${w.suffix}`),
     },
     'TLS SNI map built',
   );
 
   // HTTPS server: no primary cert/key, SNICallback instead. We still set a
   // cert/key pair as fallback (Node requires it in the TLS server in some
-  // versions).
+  // versions) — also the certificate for clients without SNI.
   const fallbackCert = certs.find((c) => c.isActiveHttps) ?? certs[0]!;
+  const defaultContext = { cert: buildFullChainPem(fallbackCert.certPem, fallbackCert.chainPem), key: fallbackCert.keyPem, ...policy };
+  // 10.9: HTTPS switched off goes to the automatic self-signed default — no
+  // redirect to it (marker httpsAutoFallbackCertId); a certificate the admin
+  // chose (self-signed too) keeps it.
+  const redirect = redirectsToHttps(certs, autoFallbackCertId);
+
+  if (activeServer) {
+    activeServer.setSecureContext(defaultContext);
+    httpsActive = redirect;
+    log.info(
+      { port: PORT, defaultCert: fallbackCert.name, defaultId: fallbackCert.id, allowLegacyTls: legacyTls, proxyProtocol: activeFront !== null },
+      'HTTPS certificates reloaded on the running server',
+    );
+    return;
+  }
+
   // 10.5: TLS handshake + header/request/keep-alive timeouts, and the per-IP /
   // global connection cap shared with port 3000 (counted on the raw TCP socket,
   // before the handshake; TRUST_PROXY never applies here) — lib/http-hardening.ts.
@@ -409,9 +451,7 @@ async function reloadServer(app: Application): Promise<void> {
   const server = https.createServer(
     {
       ...httpsServerOptions(hardening.config),
-      cert: buildFullChainPem(fallbackCert.certPem, fallbackCert.chainPem),
-      key:  fallbackCert.keyPem,
-      ...policy,
+      ...defaultContext,
       SNICallback: sniCallback,
     },
     // v6: TLS clients connect directly — any X-Forwarded-*/Forwarded header
@@ -463,10 +503,7 @@ async function reloadServer(app: Application): Promise<void> {
 
   activeServer = server;
   activeFront = front;
-  // 10.9: HTTPS switched off goes to the automatic self-signed default — no
-  // redirect to it (marker httpsAutoFallbackCertId); a certificate the admin
-  // chose (self-signed too) keeps it.
-  httpsActive = redirectsToHttps(certs, autoFallbackCertId);
+  httpsActive = redirect;
 }
 
 // ── Graceful Shutdown ─────────────────────────────────────────────────────────
