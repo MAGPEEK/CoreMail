@@ -31,22 +31,30 @@ const objects = new Map<string, Buffer>();
 let rows: Array<Record<string, unknown>> = [];
 const created: Array<Record<string, unknown>> = [];
 const attachmentsCreated: Array<Record<string, unknown>> = [];
+const exportedFolders: string[] = [];
 const prismaFake = {
   $on: () => undefined,
   $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(prismaFake),
   mailbox: {
-    findFirst: async () => ({ id: 'mb1' }),
+    findFirst: async ({ where }: { where?: { userId?: string } } = {}) => (where?.userId === 'u2' ? { id: 'mb2' } : { id: 'mb1' }),
     update: async () => ({ uidNext: 2, highestModSeq: 1n }),
     updateMany: async () => ({ count: 0 }),
   },
   folder: {
-    findMany: async () => [{ id: 'f1' }],
+    // f1 belongs to mailbox mb1 (user u1), f2 to mb2 (user u2)
+    findMany: async ({ where }: { where?: { mailboxId?: string; id?: { in: string[] } } } = {}) =>
+      [{ id: 'f1', mailboxId: 'mb1' }, { id: 'f2', mailboxId: 'mb2' }]
+        .filter((f) => (where?.mailboxId === undefined || f.mailboxId === where.mailboxId) && (!where?.id || where.id.in.includes(f.id)))
+        .map(({ id }) => ({ id })),
     findUnique: async () => ({ name: 'INBOX' }),
     findFirst: async () => ({ id: 'f1', mailboxId: 'mb1' }),
     update: async () => ({}),
   },
   message: {
-    findMany: async ({ skip }: { skip: number }) => (skip === 0 ? rows : []),
+    findMany: async ({ skip, where }: { skip: number; where?: { folderId?: string } }) => {
+      exportedFolders.push(where?.folderId ?? '');
+      return skip === 0 ? rows : [];
+    },
     aggregate: async () => ({ _max: { modSeq: null, uid: null } }),
     findFirst: async () => null, // 9.3: restore dedupe lookup (nothing restored yet)
     create: async ({ data }: { data: Record<string, unknown> }) => {
@@ -118,4 +126,17 @@ test('MBOX + EML export contain the original raw messages (attachments, all head
   assert.equal(created[0]!['subject'], 'Quarterly report');
   assert.equal(created[0]!['rawSize'], NESTED_MESSAGE.length);
   assert.ok(attachmentsCreated.some((x) => x['filename'] === 'report.pdf'));
+});
+
+test('folderIds from the request are limited to the caller\'s own mailbox (foreign folders are refused)', async () => {
+  rows = [];
+  const dir = mkdtempSync(join(tmpdir(), 'coremail-mbox-'));
+  exportedFolders.length = 0;
+  await exportMbox('u1', ['f2'], join(dir, 'foreign.mbox'));
+  assert.deepEqual(exportedFolders, [], 'f2 belongs to u2: no message of it is read');
+  for await (const _ of exportEmlStream('u1', ['f1', 'f2'])) { /* no rows */ }
+  assert.deepEqual(exportedFolders, ['f1'], 'only the own folder is exported');
+  exportedFolders.length = 0;
+  await exportMbox('u2', ['f2'], join(dir, 'own.mbox'));
+  assert.deepEqual(exportedFolders, ['f2']);
 });

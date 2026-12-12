@@ -210,6 +210,27 @@ test('MFA policy: IdP trusted by default; requireMfa → CoreMail challenge; amr
   assert.ok((ex as { challengeToken: string }).challengeToken);
 });
 
+test('audit F13: a linked account with CoreMail MFA enrolled needs its second factor (unless the IdP amr reports MFA)', async () => {
+  await db.oidcProvider.update({ where: { id: providerId }, data: { allowLinking: true } }); // requireMfa stays off (default)
+  const u = await db.user.create({ data: { email: 'alice@example.com', authSource: 'LOCAL', passwordHash: 'h', domainId } });
+  await db.userMfa.create({ data: { userId: u['id'], totpEnabled: true, totpSecret: 'x', backupCodes: [] } });
+
+  let { s, cb } = await flow(verifiedAlice);
+  let ex = await sso.exchangeSsoCode((cb as { code: string }).code, s.cookie, CLIENT);
+  assert.equal(ex.kind, 'mfa', 'enrolled factor required');
+  assert.deepEqual((ex as { methods: string[] }).methods, ['totp']);
+
+  ({ s, cb } = await flow({ ...verifiedAlice, claims: { ...verifiedAlice.claims, amr: ['pwd', 'mfa'] } }));
+  ex = await sso.exchangeSsoCode((cb as { code: string }).code, s.cookie, CLIENT);
+  assert.equal(ex.kind, 'tokens', 'IdP MFA (amr) satisfies it');
+  assert.equal(core.verifyAccessToken((ex as { tokens: { accessToken: string } }).tokens.accessToken)!.mfaVerified, true);
+
+  // a linked account without an enrolled factor signs in as before
+  db.userMfa.rows = [];
+  ({ s, cb } = await flow(verifiedAlice));
+  assert.equal((await sso.exchangeSsoCode((cb as { code: string }).code, s.cookie, CLIENT)).kind, 'tokens');
+});
+
 test('linking (v8.1): a LOCAL account is bound to the first IdP subject; another subject is refused', async () => {
   await db.oidcProvider.update({ where: { id: providerId }, data: { allowLinking: true } });
   const u = await db.user.create({ data: { email: 'alice@example.com', authSource: 'LOCAL', passwordHash: 'h', domainId } });

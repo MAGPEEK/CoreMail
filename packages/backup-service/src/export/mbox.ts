@@ -37,11 +37,16 @@ async function* folderMessages(folderId: string) {
   }
 }
 
+/**
+ * The folders of the user's own mailbox to export: all of them, or the
+ * requested ones that belong to it — a foreign folder id is dropped (it comes
+ * from the request body), so a user can never export another mailbox.
+ */
 async function folderIdsOf(userId: string, folderIds: string[] | null): Promise<string[] | null> {
   const mailbox = await prisma.mailbox.findFirst({ where: { userId } });
   if (!mailbox) return null;
-  return folderIds ??
-    (await prisma.folder.findMany({ where: { mailboxId: mailbox.id }, select: { id: true } })).map((f: { id: string }) => f.id);
+  const where = folderIds ? { mailboxId: mailbox.id, id: { in: folderIds } } : { mailboxId: mailbox.id };
+  return (await prisma.folder.findMany({ where, select: { id: true } })).map((f: { id: string }) => f.id);
 }
 
 /** Internal date of an exported row (`createdAt`; the Date header for a row without one). */

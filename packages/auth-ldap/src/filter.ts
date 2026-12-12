@@ -31,10 +31,11 @@ export function buildUserFilter(template: string, email: string): string {
   const at = email.lastIndexOf('@');
   const local = at > 0 ? email.slice(0, at) : email;
   const domain = at > 0 ? email.slice(at + 1) : '';
+  // Replacer functions: a replacement STRING would expand `$&`, `$'`, `$1` … from the login.
   const filled = template
-    .replace(/\{\{username\}\}/g, escapeLdapFilterValue(local))
-    .replace(/\{\{email\}\}/g, escapeLdapFilterValue(email))
-    .replace(/\{\{domain\}\}/g, escapeLdapFilterValue(domain));
+    .replace(/\{\{username\}\}/g, () => escapeLdapFilterValue(local))
+    .replace(/\{\{email\}\}/g, () => escapeLdapFilterValue(email))
+    .replace(/\{\{domain\}\}/g, () => escapeLdapFilterValue(domain));
   return filled.startsWith('(') ? filled : `(${filled})`;
 }
 

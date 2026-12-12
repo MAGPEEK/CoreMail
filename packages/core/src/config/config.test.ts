@@ -5,6 +5,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
@@ -40,6 +42,29 @@ test('placeholder secrets (old Compose fallbacks) are detected', async () => {
   assert.deepEqual(placeholderSecrets({ JWT_SECRET: 'CHANGE-ME-openssl-rand-hex-32', PEPPER: 'a'.repeat(64) }), ['JWT_SECRET']);
   assert.deepEqual(placeholderSecrets({ JWT_SECRET: 'x', PEPPER: 'change-me-pepper', BACKUP_ENCRYPTION_KEY: 'CHANGE-ME' }), ['PEPPER', 'BACKUP_ENCRYPTION_KEY']);
   assert.deepEqual(placeholderSecrets({ JWT_SECRET: 'b'.repeat(64), PEPPER: 'c'.repeat(64) }), []);
+});
+
+test('a placeholder JWT_SECRET is a fatal startup error naming the variable and how to generate one', async () => {
+  const { fatalPlaceholderSecretError } = await import('./index.js');
+  const msg = fatalPlaceholderSecretError({ JWT_SECRET: 'CHANGE-ME-openssl-rand-hex-32', PEPPER: 'a'.repeat(64) });
+  assert.ok(msg);
+  assert.match(msg, /JWT_SECRET/);
+  assert.match(msg, /openssl rand -hex 32/);
+  assert.ok(fatalPlaceholderSecretError({ JWT_SECRET: 'changeme'.repeat(4), PEPPER: 'a'.repeat(64) }));
+  // PEPPER cannot be rotated without resetting every password: warning only
+  assert.equal(fatalPlaceholderSecretError({ JWT_SECRET: 'b'.repeat(64), PEPPER: 'CHANGE-ME-openssl-rand-hex-32' }), null);
+  assert.equal(fatalPlaceholderSecretError({ JWT_SECRET: 'b'.repeat(64), PEPPER: 'c'.repeat(64) }), null);
+});
+
+test('loading the config with a placeholder JWT_SECRET stops the process', () => {
+  const configModule = pathToFileURL(fileURLToPath(new URL('./index.ts', import.meta.url))).href;
+  const run = spawnSync(process.execPath, ['--import', 'tsx', '-e', `import(${JSON.stringify(configModule)})`], {
+    // the stock placeholder (29 chars) already fails min(32); a padded one passed it before
+    env: { ...process.env, ...base, JWT_SECRET: 'CHANGE-ME-openssl-rand-hex-32-padded' },
+    encoding: 'utf8',
+  });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /SECURITY ERROR: JWT_SECRET/);
 });
 
 test('no well-known MinIO default credentials (minioadmin) in the core config', () => {

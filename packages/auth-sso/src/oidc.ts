@@ -27,9 +27,11 @@
  *     protection, storage auth/account-linking.ts); the first link of a LOCAL
  *     account ends all its sessions, app passwords, MCP tokens and remembered devices
  *   - unknown users are created + their mailbox provisioned with `autoProvision`
- *   - MFA: by default the IdP is trusted as second factor (no CoreMail MFA
- *     prompt). With `requireMfa` users with CoreMail MFA enrolled get the normal
- *     MFA challenge. The session counts as "MFA verified" (requireMfaForAdmins)
+ *   - MFA: by default the IdP is trusted as second factor for OIDC accounts (no
+ *     CoreMail MFA prompt). With `requireMfa` users with CoreMail MFA enrolled get
+ *     the normal MFA challenge. Audit F13: a LINKED LOCAL/LDAP account
+ *     with CoreMail MFA enrolled always gets the challenge unless the ID token's
+ *     `amr` names an MFA method — linking must not bypass the account's factor. The session counts as "MFA verified" (requireMfaForAdmins)
  *     only after that challenge or when the ID token's `amr` names an MFA method.
  *     v8.1: with requireMfaForAdmins, admin roles never get "MFA verified" from
  *     `amr` and always get the CoreMail challenge (when enrolled), unless the
@@ -386,8 +388,11 @@ export async function completeSsoCallback(
   // session stays unverified and the admin API answers MFA_NOT_VERIFIED.
   const adminNeedsLocalMfa = user.role !== 'USER' && await adminMfaRuleApplies(user.id)
     && (p.requireMfa || !trustIdpMfaForAdmins());
+  // Audit F13: a linked LOCAL/LDAP account keeps its enrolled second
+  // factor — the IdP only replaces it when its `amr` reports MFA.
+  const linkedWithoutIdpMfa = user.authSource !== 'OIDC' && !idpMfa;
   let outcome: ExchangeOutcome = { kind: 'session', userId: user.id, mfaVerified: idpMfa && !adminNeedsLocalMfa };
-  if (p.requireMfa || adminNeedsLocalMfa) {
+  if (p.requireMfa || adminNeedsLocalMfa || linkedWithoutIdpMfa) {
     const mfa = await getMfaState(user.id);
     if (mfa.enabled) {
       const method = mfa.webauthn ? 'webauthn' : 'totp';
