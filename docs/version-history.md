@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.8.3** — External clients show `imap.<domain>` / `smtp.<domain>` of the mailbox's domain when those names point to the server and the certificate covers them ([release notes](releases/v10.8.3.md)).
 - **v10.8.2** — Fixes: two-factor setup behind a shared client address, HTTPS serves the certificate switched on for it, no second Let's Encrypt order, HTTPS warning checks the public endpoint ([release notes](releases/v10.8.2.md)).
 - **v10.8.0** — Wait time after failed web logins: from the third failed attempt the login page waits 5, 10 … 30 seconds, counted per account and client address ([release notes](releases/v10.8.0.md)).
 - **v10.7.0** — Webmail in three columns: app rail plus folder, list and content cards, no top bar or ribbon, notifications panel, petrol as default colour ([release notes](releases/v10.7.0.md)).
@@ -41,6 +42,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 | Version | Highlights |
 |---------|-----------|
+| **v10.8.3** | **Server names per mail domain.** Webmail → Settings → External clients and the Apple profile show `imap.<domain>` / `smtp.<domain>` for the mailbox's domain when the A record points to this server and the IMAP / SMTP certificate covers the name; otherwise the configured name stays. Follows DNS changes within 5 minutes. |
 | **v10.8.2** | **Fixes.** Two-factor setup no longer fails with "too many attempts" when many users share one client address; a replaced setup and a wrong code are explained. With several certificates for one host name HTTPS serves the one switched on for HTTPS; the dashboard no longer offers Let's Encrypt again and a second order for covered names is refused. The HTTPS warning checks what clients get at the public host name, whoever terminates TLS. (10.8.1 was not published.) |
 | **v10.8.0** | **Wait time after failed web logins.** From the third failure of one account from one client address the next attempt has to wait 5, 10, 15 … up to 30 seconds (webmail and admin panel, password and MFA step); countdown on the login pages; three new `MAIL_AUTH_DELAY_*` settings. Account and IP locks unchanged. |
 | **v10.7.0** | **Webmail in three columns.** App rail with notifications, settings and profile; folder, list and content cards; selection bar, in-card toolbars for calendar and contacts, notifications panel, petrol default colour — [release notes](releases/v10.7.0.md) |

@@ -25,6 +25,7 @@ import {
 import { getAuthFactors, protocolDisabledBody } from '@coremail/storage/auth';
 import { protocolSubject, requireAuth, requireTicketAuth } from '../middleware/auth.js';
 import { issueEventTicket } from '../lib/event-tickets.js';
+import { clientMailHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
 export const appleProfileRouter: RouterType = Router();
 
@@ -283,7 +284,7 @@ appleProfileRouter.get('/', (req: Request, res: Response, next: NextFunction) =>
         smtpHost: true, smtpPort: true, smtpTls: true,
       },
     }),
-    prisma.user.findUnique({ where: { id: userId }, select: { email: true, displayName: true } }),
+    prisma.user.findUnique({ where: { id: userId }, select: { email: true, displayName: true, domain: { select: { name: true } } } }),
     // 10.6: central factor helper (TOTP, passkeys, security keys)
     getAuthFactors(userId).catch(() => null),
   ]);
@@ -293,6 +294,12 @@ appleProfileRouter.get('/', (req: Request, res: Response, next: NextFunction) =>
   const requiresAppPassword = mfa?.enrolled === true;
   const hostname = settings?.publicHostname ?? 'mail.local';
   const useHttps = settings ? settings.useHttps : true;
+  // 10.8.3: same host names as GET /user/client-config (lib/client-mail-hosts.ts)
+  const mailDomain = mailboxDomain(user.domain?.name, user.email);
+  const [imapHost, smtpHost] = await Promise.all([
+    clientMailHost('imap', mailDomain, settings?.imapHost ?? hostname),
+    clientMailHost('smtp', mailDomain, settings?.smtpHost ?? hostname),
+  ]);
 
   const body = buildAppleProfile({
     userId,
@@ -303,9 +310,9 @@ appleProfileRouter.get('/', (req: Request, res: Response, next: NextFunction) =>
     publicHostname: hostname,
     useHttps,
     httpPort: settings?.httpPort ?? (useHttps ? 443 : 80),
-    imap: { host: settings?.imapHost ?? hostname, port: settings?.imapPort ?? 993, ssl: settings?.imapSsl ?? true },
+    imap: { host: imapHost, port: settings?.imapPort ?? 993, ssl: settings?.imapSsl ?? true },
     pop3: { host: settings?.pop3Host ?? hostname, port: settings?.pop3Port ?? 995, ssl: settings?.pop3Ssl ?? true },
-    smtp: { host: settings?.smtpHost ?? hostname, port: settings?.smtpPort ?? 587, tls: settings?.smtpTls ?? true },
+    smtp: { host: smtpHost, port: settings?.smtpPort ?? 587, tls: settings?.smtpTls ?? true },
     easUrl: settings?.easUrl ?? `https://${hostname}/Microsoft-Server-ActiveSync`,
     requiresAppPassword,
     access,

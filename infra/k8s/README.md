@@ -1,6 +1,6 @@
 # CoreMail Helm chart
 
-Deploys CoreMail (default: 10.8.2) on Kubernetes the same way as the reference
+Deploys CoreMail (default: 10.8.3) on Kubernetes the same way as the reference
 Docker Compose setup (`infra/docker/docker-compose.yml`): **one app pod**
 running `magpeek/coremail-app` (all services under supervisord), plus
 PostgreSQL, Redis (with authentication), MinIO (`pgsty/minio`, pinned by digest),
@@ -9,8 +9,8 @@ with a PVC) or an external endpoint.
 
 | | |
 |---|---|
-| Chart version | `3.8.1` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
-| App version | `10.8.2` → image `magpeek/coremail-app:10.8.2` |
+| Chart version | `3.8.2` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
+| App version | `10.8.3` → image `magpeek/coremail-app:10.8.3` |
 | Kubernetes | ≥ 1.25 |
 | Chart dependencies | none (installs without access to third-party chart repositories) |
 
@@ -350,7 +350,7 @@ to the controller's view of the client. The integrated HTTPS proxy (443) never
 honours forwarded headers.
 
 When the controller hop is not trusted, every web client shares the
-controller's IP for the per-IP limits. Since 10.8.2 the changes a signed-in user
+controller's IP for the per-IP limits. Since 10.8.3 the changes a signed-in user
 makes to their own two-factor setup (authenticator app, backup codes, passkeys)
 count per account (60 per 15 min), not against the per-IP login budget, so a
 busy shared IP no longer blocks an enrolment between showing the QR code and

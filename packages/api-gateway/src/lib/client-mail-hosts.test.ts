@@ -1,0 +1,158 @@
+/**
+ * 10.8.3: imap.<domain> / smtp.<domain> in the client setup data.
+ * Run: node --import tsx --test --test-force-exit src/lib/client-mail-hosts.test.ts
+ */
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTestEnv } from '../test-support/fake-prisma.js';
+
+setTestEnv();
+const { generateSelfSignedCert } = await import('@coremail/core');
+
+const { clientMailHost, clearClientHostCache, mailboxDomain, normalizeDomain, certCoversHost, CLIENT_HOST_TTL_MS, CLIENT_HOST_ERROR_TTL_MS } =
+  await import('./client-mail-hosts.js');
+type Deps = Parameters<typeof clientMailHost>[3] & object;
+
+// One certificate per name set; generateSelfSignedCert adds DNS:<host>, DNS:localhost.
+const certFor = (host: string) => generateSelfSignedCert(host).certPem;
+const MAIL_CERT = certFor('mail.example.org');
+const IMAP_CERT = certFor('imap.example.org');
+const SMTP_CERT = certFor('smtp.example.org');
+const WILDCARD_CERT = certFor('*.example.org');
+
+let zone: Record<string, string[]>;
+let certs: { imap: string | null; smtp: string | null };
+let clock: number;
+let lookups: string[];
+
+const deps = (): Deps => ({
+  resolve4: async (name) => {
+    lookups.push(name);
+    const ips = zone[name];
+    if (!ips) throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' });
+    return ips;
+  },
+  protocolCertPem: async (p) => certs[p],
+  now: () => clock,
+});
+
+beforeEach(() => {
+  clearClientHostCache();
+  zone = { 'mail.example.org': ['203.0.113.10'] };
+  certs = { imap: MAIL_CERT, smtp: MAIL_CERT };
+  clock = 1_000_000;
+  lookups = [];
+});
+
+test('mailboxDomain: assigned domain first, address domain as fallback, junk rejected', () => {
+  assert.equal(mailboxDomain('Example.ORG.', 'sw@other.example'), 'example.org');
+  assert.equal(mailboxDomain(null, 'sw@Example.org'), 'example.org');
+  assert.equal(mailboxDomain(undefined, 'no-at-sign'), null);
+  assert.equal(normalizeDomain('localhost'), null);
+  assert.equal(normalizeDomain('a..b'), null);
+  assert.equal(normalizeDomain('-x.example.com'), null);
+});
+
+test('certCoversHost: exact and wildcard names, garbage is false', () => {
+  assert.equal(certCoversHost(IMAP_CERT, 'imap.example.org'), true);
+  assert.equal(certCoversHost(MAIL_CERT, 'imap.example.org'), false);
+  assert.equal(certCoversHost(WILDCARD_CERT, 'smtp.example.org'), true);
+  assert.equal(certCoversHost('not a pem', 'imap.example.org'), false);
+});
+
+test('no A records → the configured names stay', async () => {
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+  assert.equal(await clientMailHost('smtp', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+});
+
+test('A records to this server and a covering certificate → imap.<domain> / smtp.<domain>', async () => {
+  zone['imap.example.org'] = ['203.0.113.10'];
+  zone['smtp.example.org'] = ['203.0.113.10'];
+  certs = { imap: IMAP_CERT, smtp: SMTP_CERT };
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'imap.example.org');
+  assert.equal(await clientMailHost('smtp', 'example.org', 'mail.example.org', deps()), 'smtp.example.org');
+});
+
+test('each protocol on its own: only imap.<domain> set → SMTP keeps the configured name', async () => {
+  zone['imap.example.org'] = ['203.0.113.10'];
+  certs = { imap: WILDCARD_CERT, smtp: WILDCARD_CERT };
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'imap.example.org');
+  assert.equal(await clientMailHost('smtp', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+});
+
+test('the domain of the mailbox decides', async () => {
+  zone['imap.example.net'] = ['203.0.113.10'];
+  certs.imap = certFor('imap.example.net');
+  assert.equal(await clientMailHost('imap', 'example.net', 'mail.example.org', deps()), 'imap.example.net');
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+});
+
+test('A record to another server (e.g. a wildcard to the web host) → configured name', async () => {
+  zone['imap.example.org'] = ['198.51.100.7'];
+  certs.imap = WILDCARD_CERT;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+});
+
+test('configured name without A record (internal name) → configured name (fail closed)', async () => {
+  delete zone['mail.example.org'];
+  zone['imap.example.org'] = ['198.51.100.7'];
+  certs.imap = WILDCARD_CERT;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+});
+
+test('configured IPv4 literal: the record must point to that address', async () => {
+  zone['imap.example.org'] = ['203.0.113.10'];
+  certs.imap = IMAP_CERT;
+  assert.equal(await clientMailHost('imap', 'example.org', '203.0.113.10', deps()), 'imap.example.org');
+  assert.equal(await clientMailHost('imap', 'example.org', '203.0.113.99', deps()), '203.0.113.99');
+});
+
+test('a DNS error is cached for 30 s only, a missing record for 5 minutes', async () => {
+  let fail = true;
+  const flaky: Deps = { ...deps(), resolve4: async (n) => {
+    if (fail && n === 'imap.example.org') throw Object.assign(new Error('timeout'), { code: 'ETIMEOUT' });
+    return deps().resolve4(n);
+  } };
+  zone['imap.example.org'] = ['203.0.113.10'];
+  certs.imap = IMAP_CERT;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', flaky), 'mail.example.org');
+  fail = false;
+  clock += CLIENT_HOST_ERROR_TTL_MS + 1;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', flaky), 'imap.example.org');
+});
+
+test('concurrent requests share one lookup', async () => {
+  zone['imap.example.org'] = ['203.0.113.10'];
+  certs.imap = IMAP_CERT;
+  const d = deps();
+  const r = await Promise.all([1, 2, 3].map(() => clientMailHost('imap', 'example.org', 'mail.example.org', d)));
+  assert.deepEqual(r, ['imap.example.org', 'imap.example.org', 'imap.example.org']);
+  assert.equal(lookups.filter((n) => n === 'imap.example.org').length, 1);
+});
+
+test('certificate without the name, or no certificate → configured name (no certificate error in clients)', async () => {
+  zone['imap.example.org'] = ['203.0.113.10'];
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+  clearClientHostCache();
+  certs.imap = null;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+});
+
+test('no usable domain, or the configured name already is <protocol>.<domain> → no DNS lookup', async () => {
+  assert.equal(await clientMailHost('imap', null, 'mail.example.org', deps()), 'mail.example.org');
+  assert.equal(await clientMailHost('imap', 'example.org', 'IMAP.example.org', deps()), 'IMAP.example.org');
+  assert.deepEqual(lookups, []);
+});
+
+test('dynamic: the result is cached for a few minutes, then DNS is asked again', async () => {
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org');
+  zone['imap.example.org'] = ['203.0.113.10'];
+  certs.imap = IMAP_CERT;
+  clock += CLIENT_HOST_TTL_MS - 1;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org', 'cached');
+  clock += 2;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'imap.example.org', 'record added');
+  delete zone['imap.example.org'];
+  clock += CLIENT_HOST_TTL_MS + 1;
+  assert.equal(await clientMailHost('imap', 'example.org', 'mail.example.org', deps()), 'mail.example.org', 'record removed');
+});

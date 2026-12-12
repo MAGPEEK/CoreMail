@@ -18,6 +18,7 @@ import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRef
 import { auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
 import { emptyFolder } from '../lib/empty-folder.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
+import { clientMailHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
 export const userRouter: RouterType = Router();
 userRouter.use(requireAuth);
@@ -46,7 +47,7 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
     }),
     prisma.user.findUnique({
       where: { id: userId },
-      select: { email: true, displayName: true },
+      select: { email: true, displayName: true, domain: { select: { name: true } } },
     }),
     access.dav ? prisma.calendar.findMany({
       where: { userId },
@@ -70,6 +71,14 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
   // 10.6: same rule as the mail login (hasMfa) — a passkey counts as MFA
   const mfaEnabled = mfa?.enrolled === true;
 
+  // 10.8.3: imap.<domain> / smtp.<domain> of the mailbox's domain when they
+  // exist and point to this server (lib/client-mail-hosts.ts)
+  const mailDomain = mailboxDomain(user?.domain?.name, user?.email ?? '');
+  const [imapHost, smtpHost] = await Promise.all([
+    access.imap ? clientMailHost('imap', mailDomain, settings?.imapHost ?? hostname) : null,
+    access.smtp ? clientMailHost('smtp', mailDomain, settings?.smtpHost ?? hostname) : null,
+  ]);
+
   res.json({
     user: {
       email: user?.email ?? '',
@@ -81,7 +90,7 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
     },
     mail: {
       imap: access.imap ? {
-        host: settings?.imapHost ?? hostname,
+        host: imapHost ?? settings?.imapHost ?? hostname,
         port: settings?.imapPort ?? 993,
         ssl:  settings?.imapSsl ?? true,
       } : null,
@@ -91,7 +100,7 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
         ssl:  settings?.pop3Ssl ?? true,
       } : null,
       smtp: access.smtp ? {
-        host: settings?.smtpHost ?? hostname,
+        host: smtpHost ?? settings?.smtpHost ?? hostname,
         port: settings?.smtpPort ?? 587,
         tls:  settings?.smtpTls ?? true,
       } : null,

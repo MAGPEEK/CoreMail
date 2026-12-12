@@ -1,7 +1,7 @@
 name: coremail
 
 # ─────────────────────────────────────────────────────────────────────────────
-# CoreMail 10.8.2 — Synology NAS / Container Manager
+# CoreMail 10.8.3 — Synology NAS / Container Manager
 #
 # Setup via SSH:
 #   NAS_HOSTNAME=192.168.1.100 bash scripts/synology-setup.sh
@@ -32,7 +32,7 @@ services:
   # ── CoreMail main application ───────────────────────────────────────────────
 
   coremail:
-    image: magpeek/coremail-app:10.8.2
+    image: magpeek/coremail-app:10.8.3
     container_name: coremail
     restart: unless-stopped
     environment:

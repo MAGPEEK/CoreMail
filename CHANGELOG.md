@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.8.3] — 2026-12-12 — Server names per mail domain for external clients
+
+### Changed
+
+- **Externe Clients (webmail settings) and the Apple profile**: the IMAP and SMTP server shown is `imap.<domain>` / `smtp.<domain>` of the mailbox's domain when that name exists, instead of the configured server name (for example `mail.<domain>`). A name is used only when it has an A record that points to the same server as the configured name (one shared IPv4; not checked when the configured name has no A record) and the certificate the protocol serves (IMAP / SMTP) covers it, so clients get no certificate error. Each protocol is decided on its own; otherwise the configured name stays. DNS is asked through public resolvers first and the result is kept for 5 minutes, so the page follows DNS and certificate changes by itself (`lib/client-mail-hosts.ts`). Autodiscover / Autoconfig are unchanged.
+- **Helm chart 3.8.2**: default image 10.8.3.
+
+---
+
 ## [10.8.2] — 2026-12-10 — Fixes: two-factor setup, certificate selection, HTTPS check
 
 10.8.1 was not published.

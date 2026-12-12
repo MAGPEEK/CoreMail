@@ -381,3 +381,47 @@ test('ticket: bound to the session — a ticket of a revoked session is refused'
   assert.equal(res.status, 401);
   assert.equal(((await res.json()) as { code?: string }).code, 'SESSION_REVOKED');
 });
+
+test('10.8.3: imap.<domain> / smtp.<domain> of the mailbox domain in client-config and the profile when DNS and certificate allow', async () => {
+  const { clearClientHostCache } = await import('../lib/client-mail-hosts.js');
+  const prevUser = fakeDb.models['user'];
+  const prevSettings = fakeDb.models['serverSettings'];
+  const zone: Record<string, string[]> = { 'mail.example.com': ['203.0.113.10'] };
+  const g = globalThis as { __clientHostDeps?: unknown };
+  g.__clientHostDeps = {
+    resolve4: async (n: string) => zone[n] ?? Promise.reject(Object.assign(new Error('nx'), { code: 'ENOTFOUND' })),
+    protocolCertPem: async () => core.generateSelfSignedCert('*.example.org').certPem,
+    now: () => Date.now(),
+  };
+  fakeDb.models['user'] = {
+    findUnique: () => ({ email: 'alice@example.org', displayName: 'Alice', role: 'USER', active: true, domain: { name: 'example.org' } }),
+  };
+  fakeDb.models['serverSettings'] = {
+    findUnique: () => ({
+      publicHostname: 'mail.example.com', useHttps: true, httpPort: 443, orgName: 'Acme',
+      easUrl: 'https://mail.example.com/Microsoft-Server-ActiveSync',
+      imapHost: 'mail.example.com', imapPort: 993, imapSsl: true,
+      smtpHost: 'mail.example.com', smtpPort: 587, smtpTls: true,
+    }),
+  };
+  const hosts = async () => {
+    const cfg = await (await fetch(`${base}/api/v1/user/client-config`, { headers: { authorization: `Bearer ${tok('alice')}` } }))
+      .json() as { mail: Record<'imap' | 'smtp', { host: string }> };
+    const content = (parsePlist(await (await getProfile()).text()) as Record<string, PV>)['PayloadContent'] as Record<string, PV>[];
+    return [cfg.mail.imap.host, cfg.mail.smtp.host, content[0]!['IncomingMailServerHostName'], content[0]!['OutgoingMailServerHostName']];
+  };
+  try {
+    state.mfa = null;
+    clearClientHostCache();
+    assert.deepEqual(await hosts(), ['mail.example.com', 'mail.example.com', 'mail.example.com', 'mail.example.com'], 'no records → configured');
+    zone['imap.example.org'] = ['203.0.113.10'];
+    zone['smtp.example.org'] = ['203.0.113.10'];
+    clearClientHostCache();
+    assert.deepEqual(await hosts(), ['imap.example.org', 'smtp.example.org', 'imap.example.org', 'smtp.example.org']);
+  } finally {
+    delete g.__clientHostDeps;
+    fakeDb.models['user'] = prevUser!;
+    fakeDb.models['serverSettings'] = prevSettings!;
+    clearClientHostCache();
+  }
+});
