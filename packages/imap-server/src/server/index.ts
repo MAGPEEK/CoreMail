@@ -4,7 +4,7 @@ import { getRedisClient, CHANNEL_MAILBOX_CHANGES, parseMailboxChange, createLogg
 import { idleWakes } from './idle-push.js';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import {
-  createSession, sendUntagged, refreshCapabilities,
+  createSession, sendUntagged, refreshCapabilities, waitForOutputRoom,
   type ImapSession,
 } from '../session/state.js';
 import {
@@ -151,6 +151,8 @@ export function createImapServer(tlsConfig?: ImapTlsConfig, options: ImapServerO
           session.busy = true;
           try {
             await runCommand(session, segments);
+            // Input stays paused until the client has read most of the responses.
+            await waitForOutputRoom(session);
           } finally {
             session.busy = false;
             const after = session.afterCommand;

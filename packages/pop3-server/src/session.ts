@@ -61,6 +61,8 @@ const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_PENDING_CHARS = 8 * 1024;
 /** RFC 2449 §4: a command line is at most 512 octets including CRLF. */
 const MAX_COMMAND_OCTETS = 512;
+/** Commands queued (pipelined) before input is paused until the queue shrinks. */
+export const MAX_QUEUED_COMMANDS = 32;
 
 interface MailDrop {
   id: string;
@@ -87,6 +89,13 @@ export class POP3Session {
   private secure: boolean;
   /** Commands run strictly one after another (RFC 2449 §6.6 PIPELINING). */
   private queue: Promise<void> = Promise.resolve();
+  /** Commands in the queue (waiting or running). */
+  private queued = 0;
+  /** Complete lines received but not queued yet (queue full); next one at lineHead. */
+  private lines: string[] = [];
+  private lineHead = 0;
+  /** The socket was paused because the command queue is full. */
+  private inputPaused = false;
   /** Bumped by STLS — commands received before the upgrade are discarded. */
   private epoch = 0;
   /** Set after QUIT / autologout: further input is ignored. */
@@ -170,7 +179,19 @@ export class POP3Session {
       this.socket.end('-ERR line too long\r\n');
       return;
     }
-    for (const line of lines) {
+    this.lines.push(...lines);
+    this.pump();
+  }
+
+  /**
+   * Moves received lines into the command queue, at most MAX_QUEUED_COMMANDS at
+   * a time. While the queue is full the socket is paused, so a client that
+   * pipelines commands without reading the replies is throttled by TCP instead
+   * of growing the queue (at most one received chunk of lines waits here).
+   */
+  private pump() {
+    while (this.lineHead < this.lines.length && this.queued < MAX_QUEUED_COMMANDS) {
+      const line = this.lines[this.lineHead++]!;
       const epoch = this.epoch;
       if (line.length + 2 > MAX_COMMAND_OCTETS) {
         this.enqueue(epoch, async () => this.send('-ERR line too long'));
@@ -181,17 +202,34 @@ export class POP3Session {
       // The raw line is passed on: PASS keeps a password with spaces intact.
       this.enqueue(epoch, () => this.handleCommand(line));
     }
+    if (this.lineHead === this.lines.length) { this.lines = []; this.lineHead = 0; }
+    const full = this.queued >= MAX_QUEUED_COMMANDS;
+    if (full && !this.inputPaused) { this.inputPaused = true; this.socket.pause(); }
+    if (!full && this.inputPaused) { this.inputPaused = false; this.socket.resume(); }
   }
+
+  /** Received lines not yet in the command queue are dropped (STLS). */
+  private dropPendingLines() {
+    this.lines = [];
+    this.lineHead = 0;
+  }
+
+  /** Number of commands waiting in or running from the queue (tests). */
+  get queuedCommands(): number { return this.queued; }
 
   /** Commands queued before STLS (older epoch) or after QUIT/autologout are dropped. */
   private enqueue(epoch: number, fn: () => Promise<void>) {
+    this.queued += 1;
     this.queue = this.queue.then(async () => {
-      if (this.closed || this.terminating || epoch !== this.epoch) return;
       try {
+        if (this.closed || this.terminating || epoch !== this.epoch) return;
         await fn();
       } catch (err) {
         log.error({ err }, 'command error');
         this.send('-ERR internal error');
+      } finally {
+        this.queued -= 1;
+        this.pump();
       }
     });
   }
@@ -280,6 +318,7 @@ export class POP3Session {
 
     this.epoch += 1;          // queued commands of the plaintext phase are skipped
     this.buf = '';            // unparsed plaintext remainder is dropped
+    this.dropPendingLines();
     const raw = this.socket;
     raw.removeListener('data', this.onDataBound);
     this.send('+OK Begin TLS negotiation');

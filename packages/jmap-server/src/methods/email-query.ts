@@ -4,7 +4,12 @@
  * Address conditions (to/cc/bcc and the address part of "text") need a substring
  * match over the elements of a String[] column, which Prisma cannot express. They
  * are compiled to an {@link ADDR_MATCH} placeholder that queryEmailIds() resolves
- * with one SQL query into an `id IN (…)` condition before the main query runs.
+ * — all placeholders of one filter together, in one SQL query — into
+ * `id IN (…)` conditions before the main query runs.
+ *
+ * Filter size is bounded: at most {@link MAX_FILTER_CONDITIONS} nodes
+ * (FilterOperators plus FilterConditions) and {@link MAX_FILTER_DEPTH} levels of
+ * nesting; larger filters are refused with unsupportedFilter (RFC 8620 §5.5).
  */
 import { prisma } from '@coremail/storage';
 import { unsupportedFilter, unsupportedSort, MethodError } from '../errors.js';
@@ -44,11 +49,29 @@ function hasKeywordWhere(v: unknown): Where {
   return variants.length === 1 ? { flags: { has: variants[0] } } : { flags: { hasSome: variants } };
 }
 
+/** Most FilterOperator + FilterCondition nodes in one Email/query filter. */
+export const MAX_FILTER_CONDITIONS = 50;
+/** Deepest nesting of filter nodes (the top-level filter is depth 1). */
+export const MAX_FILTER_DEPTH = 10;
+
+interface FilterBudget { nodes: number }
+
+const tooManyConditions = (): MethodError => unsupportedFilter(`Filter has more than ${MAX_FILTER_CONDITIONS} conditions`);
+
 export function filterToWhere(filter: unknown): Where {
+  return compileFilter(filter, 1, { nodes: 0 });
+}
+
+function compileFilter(filter: unknown, depth: number, budget: FilterBudget): Where {
   if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return {};
+  if (depth > MAX_FILTER_DEPTH) throw unsupportedFilter(`Filter is nested deeper than ${MAX_FILTER_DEPTH} levels`);
+  if (++budget.nodes > MAX_FILTER_CONDITIONS) throw tooManyConditions();
   const f = filter as JsonObject;
   if (typeof f['operator'] === 'string') {
-    const conds = Array.isArray(f['conditions']) ? (f['conditions'] as unknown[]).map(filterToWhere) : [];
+    const raw = Array.isArray(f['conditions']) ? (f['conditions'] as unknown[]) : [];
+    // checked before recursing, so a huge array is refused without walking it
+    if (budget.nodes + raw.length > MAX_FILTER_CONDITIONS) throw tooManyConditions();
+    const conds = raw.map((c) => compileFilter(c, depth + 1, budget));
     switch (f['operator']) {
       case 'AND': return { AND: conds };
       case 'OR': return { OR: conds };
@@ -145,24 +168,56 @@ export function sortComparator(sort: SortSpec[]): (a: SortRow, b: SortRow) => nu
   ]);
 }
 
-/** Replace ADDR_MATCH placeholders by `id IN (…)` (one SQL query each). */
-async function resolveAddressMatches(where: unknown, mailboxId: string): Promise<unknown> {
-  if (Array.isArray(where)) return Promise.all(where.map((w) => resolveAddressMatches(w, mailboxId)));
-  if (!where || typeof where !== 'object' || where instanceof Date) return where;
-  const obj = where as Where;
-  const ph = obj[ADDR_MATCH] as { fields: AddressField[]; value: string } | undefined;
-  if (ph) {
-    const pattern = `%${ph.value.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    const cols = ph.fields.map((f) => `array_to_string(m."${f}", E'\\n') ILIKE $2`).join(' OR ');
-    const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
-      `SELECT m."id" FROM "messages" m JOIN "folders" f ON f."id" = m."folderId" WHERE f."mailboxId" = $1 AND (${cols})`,
-      mailboxId, pattern,
-    );
-    return { id: { in: rows.map((r) => r.id) } };
-  }
-  const out: Where = {};
-  for (const [k, v] of Object.entries(obj)) out[k] = await resolveAddressMatches(v, mailboxId);
+interface AddressMatch { fields: AddressField[]; value: string }
+
+const ADDRESS_FIELDS: readonly AddressField[] = ['toAddrs', 'ccAddrs', 'bccAddrs'];
+
+/** Every ADDR_MATCH placeholder of a compiled filter, depth first. */
+function collectAddressMatches(where: unknown, out: AddressMatch[] = []): AddressMatch[] {
+  if (Array.isArray(where)) { for (const w of where) collectAddressMatches(w, out); return out; }
+  if (!where || typeof where !== 'object' || where instanceof Date) return out;
+  const ph = (where as Where)[ADDR_MATCH] as AddressMatch | undefined;
+  if (ph) { out.push(ph); return out; }
+  for (const v of Object.values(where)) collectAddressMatches(v, out);
   return out;
+}
+
+/** Replace each placeholder by `{ id: { in: ids } }` with the ids found for it. */
+function substituteAddressMatches(where: unknown, ids: Map<AddressMatch, string[]>): unknown {
+  if (Array.isArray(where)) return where.map((w) => substituteAddressMatches(w, ids));
+  if (!where || typeof where !== 'object' || where instanceof Date) return where;
+  const ph = (where as Where)[ADDR_MATCH] as AddressMatch | undefined;
+  if (ph) return { id: { in: ids.get(ph) ?? [] } };
+  const out: Where = {};
+  for (const [k, v] of Object.entries(where)) out[k] = substituteAddressMatches(v, ids);
+  return out;
+}
+
+const likePattern = (value: string): string => `%${value.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** Bit mask of the address columns a placeholder searches (bit i = ADDRESS_FIELDS[i]). */
+const fieldMask = (fields: AddressField[]): number => fields.reduce((m, f) => m | (1 << ADDRESS_FIELDS.indexOf(f)), 0);
+
+/**
+ * Replace all ADDR_MATCH placeholders by `id IN (…)` using ONE SQL query: patterns
+ * and column masks are passed as arrays and joined via unnest … WITH ORDINALITY,
+ * so the query returns (message id, 1-based placeholder index) pairs.
+ */
+export async function resolveAddressMatches(where: unknown, mailboxId: string): Promise<unknown> {
+  const matches = collectAddressMatches(where);
+  if (matches.length === 0) return where;
+  const cols = ADDRESS_FIELDS
+    .map((f, i) => `(p."mask" & ${1 << i} <> 0 AND array_to_string(m."${f}", E'\\n') ILIKE p."pattern")`)
+    .join(' OR ');
+  const rows = await prisma.$queryRawUnsafe<Array<{ id: string; idx: bigint | number }>>(
+    `SELECT m."id", p."idx" FROM "messages" m JOIN "folders" f ON f."id" = m."folderId"
+     JOIN unnest($2::text[], $3::int[]) WITH ORDINALITY AS p("pattern", "mask", "idx") ON (${cols})
+     WHERE f."mailboxId" = $1`,
+    mailboxId, matches.map((m) => likePattern(m.value)), matches.map((m) => fieldMask(m.fields)),
+  );
+  const ids = new Map<AddressMatch, string[]>(matches.map((m) => [m, []]));
+  for (const r of rows) ids.get(matches[Number(r.idx) - 1]!)?.push(r.id);
+  return substituteAddressMatches(where, ids);
 }
 
 /**
