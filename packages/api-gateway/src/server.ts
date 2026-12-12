@@ -79,6 +79,7 @@ import { retentionTagsRouter } from './routes/retention-tags.js';
 import { requireAuth, requireSseAuth } from './middleware/auth.js';
 import { eventTicketHandler } from './lib/event-tickets.js';
 import { createApiRateLimit } from './lib/api-rate-limit.js';
+import { createBodyParsers, bearerTokenState } from './lib/json-body.js';
 import { apiRateLimitConfig, startApiRateLimitRefresh } from './lib/api-rate-limit-state.js';
 import { applyUpstreamHeaders, type TrustFn } from './lib/proxy-headers.js';
 import { createHttpsRedirect, hstsOnHttps } from './lib/https-redirect.js';
@@ -354,10 +355,9 @@ app.use('/mcp', createMcpRouter());
 // v5.4.0: ADFS emulation removed (was for Modern Auth of LTSC 2024 desktop clients).
 
 // ── Body parser ───────────────────────────────────────────────────────────────
-// JSON — 10 MB limit (for mail content with inline images)
-app.use(express.json({ limit: '10mb' }));
-// URL-encoded (forms) — 1 MB limit
-app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+// JSON + URL-encoded with per-request limits (lib/json-body.ts): /auth 64 KiB,
+// anonymous 256 KiB, signed in 10 MB JSON (mail content with inline images) / 1 MB forms.
+app.use(...createBodyParsers(bearerTokenState(verifyAccessToken)));
 
 // ── SSO (OIDC) — v6.1: own limiter (one login = 3 requests), before /auth ────
 app.use('/auth/sso', ssoRateLimit, ssoRouter);

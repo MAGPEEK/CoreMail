@@ -34,6 +34,15 @@ export async function currentEasBodyLimit(): Promise<number> {
 }
 
 /**
+ * POST pipeline: authenticate first, then read the body. An unauthenticated
+ * request is answered 401 before any of its body is buffered, so it cannot
+ * make the server hold up to EAS_MAX_BODY_BYTES.
+ */
+export function authenticatedBody(auth: RequestHandler, parser: RequestHandler = easBodyParser()): RequestHandler[] {
+  return [auth, parser];
+}
+
+/**
  * Raw body parser whose limit is resolved per request (`express.raw`; one parser per
  * distinct limit value, rebuilt when the setting changes). An oversized body ends in the
  * shared error middleware as 413.

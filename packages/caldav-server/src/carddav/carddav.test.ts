@@ -148,6 +148,13 @@ test('groups: vCard 4 and Apple form are stored as groups, listed, reported and 
   assert.equal((await dav('GET', `${AB}/grp-v4.vcf`)).text, V4_GROUP);
 });
 
+test('REPORT addressbook-multiget with more than 1000 hrefs: 403 DAV:number-of-matches-within-limits', async () => {
+  const hrefs = Array.from({ length: 1001 }, (_, i) => `<d:href>${AB}/c${i}.vcf</d:href>`).join('');
+  const res = await dav('REPORT', AB, { body: `<card:addressbook-multiget xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/></d:prop>${hrefs}</card:addressbook-multiget>` });
+  assert.equal(res.status, 403);
+  assert.match(res.text, /number-of-matches-within-limits/);
+});
+
 test('conflicts: a resource keeps its kind, UIDs are unique across contacts and groups, foreign ids are refused', async () => {
   assert.equal((await dav('PUT', `${AB}/erika.vcf`, { body: V4_GROUP.replace('grp-v4', 'other'), type: 'text/vcard' })).status, 409);
   assert.equal((await dav('PUT', `${AB}/grp-v4.vcf`, { body: BEN.replace('ben-2', 'ben-3'), type: 'text/vcard' })).status, 409);

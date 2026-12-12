@@ -16,7 +16,7 @@ import {
   principalHref,
   requireOwnPath,
   resourceIdFromHref,
-  sendDavError,
+  sendDavError, refuseOversizedMultiget,
   sendMultistatus,
   syncTokenFor,
   type XmlNode,
@@ -156,6 +156,7 @@ carddavRouter.all('/addressbooks/:userId/default', asyncHandler(async (req: Requ
     };
 
     if (report.kind === 'addressbook-multiget') {
+      if (refuseOversizedMultiget(res, report)) return;
       const ids = report.hrefs.map((h) => resourceIdFromHref(h, '.vcf'));
       const rows = await listAddressObjects(userId, ids);
       const byId = new Map(rows.map((c) => [c.id, c]));
