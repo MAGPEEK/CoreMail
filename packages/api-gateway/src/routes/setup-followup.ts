@@ -193,7 +193,7 @@ export function createSetupFollowUpRouter(opts: SetupFollowUpOptions = {}): Rout
   };
 
   const assignHttps = async (certId: string, actor: Actor, hostname: string): Promise<boolean> => {
-    const r = await activateHttpsCertificate(certId);
+    const r = await activateHttpsCertificate(certId, { actor, reason: 'setup-certificate' });
     audit({
       ...actor, action: 'setup.certificate.https', targetType: 'certificate', targetId: certId, targetName: hostname,
       success: r.ok, ...(r.ok ? {} : { errorMsg: r.reason }),

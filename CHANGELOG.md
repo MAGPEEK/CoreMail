@@ -11,6 +11,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- **One certificate per protocol (10.9.0, BCP → SSL/TLS)**: every certificate has four separate switches — SMTP, IMAP, POP3 and HTTPS. One certificate can serve all four, or each protocol can use a different one. Exactly one certificate serves a protocol at a time: switching a protocol on for one certificate takes it away from the certificate that had it. Every protocol always keeps a certificate — a protocol that is switched off or whose certificate is deleted falls back to the self-signed default. The servers pick up a change at once, without a restart. The Dienste column, the expanded row and the edit dialog show the state per protocol; the Let's Encrypt, upload and self-signed dialogs offer the same four switches (all four preselected for Let's Encrypt; Let's Encrypt staging only HTTPS).
+- **API**: `PUT /api/v1/admin/certificates/:id` takes `services` (`SMTP`, `IMAP`, `POP3`) and `https` (boolean) and moves only the protocols that change; create requests accept `https` too. Responses carry `protocols` (the protocols the certificate serves). Switching off a protocol the self-signed default holds is refused (409), because there is no fallback for it.
+- **Audit**: every moved protocol gets its own `certificate.protocol.switch` entry that names the protocol (`changes.protocol`).
+- **CLI**: `coremail cert list` / `show` show which mail protocols a certificate serves.
+
+### Changed
+
+- The HTTPS switch is labelled just “HTTPS”.
+- HTTP → HTTPS redirects are made only when the HTTPS certificate is not the self-signed default.
+- Startup reconciliation checks each mail protocol on its own (one certificate per protocol, fallback for a missing one); the legacy `tlsCert` setting follows the SMTP certificate.
+
+### Upgrade
+
+- Existing installs keep their assignment unchanged: the mail certificate keeps SMTP, IMAP and POP3, the HTTPS certificate keeps HTTPS. No database migration.
+
 ---
 
 ## [10.8.3] — 2026-12-12 — Server names per mail domain for external clients

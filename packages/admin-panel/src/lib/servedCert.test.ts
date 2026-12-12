@@ -154,10 +154,10 @@ test('SSL/TLS page: per-service chips in the overview instead of a separate serv
 
 test('switch labels say what each switch does', () => {
   assert.equal(httpsSwitchName(8443), 'HTTPS (Port 8443)');
-  assert.equal(httpsSwitchLabel(443),
-    'HTTPS (Port 443): Dieses Zertifikat für Webmail/BCP/ActiveSync/Autodiscover über den integrierten HTTPS-Server verwenden');
-  assert.equal(mailSwitchLabel(false), 'Mail-Protokolle (SMTP · IMAP · POP3): Dieses Zertifikat sofort verwenden');
-  assert.match(mailSwitchLabel(true), /^Mail-Protokolle \(SMTP · IMAP · POP3\): aktiv/);
+  // 10.9: the HTTPS switch is just "HTTPS"
+  assert.equal(httpsSwitchLabel(443), 'HTTPS: dieses Zertifikat für HTTPS verwenden');
+  assert.equal(mailSwitchLabel(false), 'SMTP, IMAP, POP3: alle sofort auf dieses Zertifikat umstellen');
+  assert.match(mailSwitchLabel(true), /^SMTP, IMAP, POP3: alle verwenden/);
 });
 
 test('w2b: a wrong HTTPS certificate raises its own warning line; a matching one or a silent server does not', async () => {

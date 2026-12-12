@@ -9,7 +9,13 @@ interface Cert {
   acmeEmail: string | null; lastError: string | null; createdAt: string;
 }
 
-const SERVICES = ['SMTP', 'IMAP', 'POP3', 'OWA', 'ECP', 'DAV'];
+// 10.9: the protocols a certificate can serve — each on its own (HTTPS = the HTTPS server)
+const SERVICES = ['SMTP', 'IMAP', 'POP3', 'HTTPS'];
+
+/** The mail protocols this certificate serves (SMTP / IMAP / POP3, each on its own since 10.9). */
+function mailOf(c: Pick<Cert, 'services' | 'isActiveProtocol'>): string[] {
+  return c.isActiveProtocol ? ['SMTP', 'IMAP', 'POP3'].filter((s) => c.services.includes(s)) : [];
+}
 
 function splitList(s?: string): string[] {
   return (s ?? '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -31,7 +37,7 @@ export function registerCert(program: Command, api: () => CoreMailClient, json: 
       if (json()) { printJson(certs); return; }
       printTable(certs.map((c) => ({
         name: c.name, type: c.type, status: c.status, domains: c.domains.join(' '), expires: formatDate(c.expiresAt),
-        https: c.isActiveHttps, proto: c.isActiveProtocol, services: c.services.join(' '), id: c.id,
+        https: c.isActiveHttps, proto: mailOf(c).join(' ') || '—', services: c.services.join(' '), id: c.id,
       })), [
         { key: 'name', label: 'Name' }, { key: 'type', label: 'Type' }, { key: 'status', label: 'Status' }, { key: 'domains', label: 'Domains' },
         { key: 'expires', label: 'Expires' }, { key: 'https', label: 'HTTPS' }, { key: 'proto', label: 'SMTP/IMAP/POP3' }, { key: 'services', label: 'Services' }, { key: 'id', label: 'ID' },
@@ -46,7 +52,7 @@ export function registerCert(program: Command, api: () => CoreMailClient, json: 
         `ID:            ${c.id}`, `Name:          ${c.name}`, `Type:          ${c.type}`, `Status:        ${c.status}`,
         `Domains:       ${c.domains.join(', ')}`, `Services:      ${c.services.join(', ') || '—'}`,
         `Issued:        ${formatDate(c.issuedAt)}`, `Expires:       ${formatDate(c.expiresAt)}`,
-        `Auto-renew:    ${c.autoRenew ? 'yes' : 'no'}`, `HTTPS proxy:   ${c.isActiveHttps ? 'active' : '—'}`, `Protocol TLS:  ${c.isActiveProtocol ? 'active (SMTP/IMAP/POP3)' : '—'}`,
+        `Auto-renew:    ${c.autoRenew ? 'yes' : 'no'}`, `HTTPS proxy:   ${c.isActiveHttps ? 'active' : '—'}`, `Protocol TLS:  ${c.isActiveProtocol ? `active (${mailOf(c).join('/') || 'legacy'})` : '—'}`,
         ...(c.acmeEmail ? [`ACME email:    ${c.acmeEmail}`] : []), ...(c.lastError ? [`Last error:    ${c.lastError}`] : []), '',
       ].join('\n'));
     });

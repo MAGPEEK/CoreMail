@@ -75,8 +75,9 @@ test('self-signed: a real certificate for the key, unique serials, normalised do
   assert.equal(pemKeyMismatch(ca!.certPem, decryptPrivateKey(ca!.keyPem)), null);
   assert.match(xa.subjectAltName ?? '', /DNS:mail\.example\.com/);
   assert.deepEqual(ca!.domains, ['mail.example.com', 'localhost']);
-  // 9.3: one protocol certificate serves SMTP, IMAP and POP3 together (deduplicated)
-  assert.deepEqual(ca!.services, ['SMTP', 'IMAP', 'POP3']);
+  // 10.9: created without protocols — the requested ones (deduplicated, each on its own)
+  // are switched by assignProtocolCert afterwards (protocol-cert-assign.test.ts)
+  assert.deepEqual(ca!.services, []);
   assert.notEqual(xa.serialNumber, new X509Certificate(cb!.certPem).serialNumber);
   assert.equal('keyPem' in a.json, false, 'private key never returned');
 });
@@ -98,7 +99,7 @@ test('upload: a key that does not belong to the certificate is refused', async (
 });
 
 test('services and domains are validated with a readable error', async () => {
-  const s = await call('POST', '/self-signed', { name: 'x', domains: ['mail.example.com'], services: ['HTTPS'] });
+  const s = await call('POST', '/self-signed', { name: 'x', domains: ['mail.example.com'], services: ['DAV'] });
   assert.equal(s.status, 400);
   const d = await call('POST', '/self-signed', { name: 'x', domains: ['bad domain'] });
   assert.equal(d.status, 400);

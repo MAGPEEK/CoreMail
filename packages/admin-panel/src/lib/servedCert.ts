@@ -4,7 +4,7 @@
  * w2b: per-service status chips for the certificate overview (certServiceChips)
  * and the labels of the HTTPS / mail-protocol switches.
  */
-import { MAIL_PROTOCOLS, MAIL_PROTOCOLS_LABEL } from './mailProtocols.ts';
+import { MAIL_PROTOCOLS } from './mailProtocols.ts';
 
 export type ServedProblem = 'self-signed' | 'hostname-mismatch' | 'expired' | null;
 
@@ -232,14 +232,17 @@ export function httpsWarningText(report: ServedReport, https: ServedPort): strin
   return `${httpsSwitchName(https.port)}: ${problemText(https.problem, report.hostname)}${cn}`;
 }
 
-/** Accessible name + tooltip of the HTTPS switch (its on/off state is aria-pressed). */
-export function httpsSwitchLabel(port: number): string {
-  return `${httpsSwitchName(port)}: Dieses Zertifikat für Webmail/BCP/ActiveSync/Autodiscover über den integrierten HTTPS-Server verwenden`;
+/**
+ * Accessible name + tooltip of the HTTPS quick switch in a row (its on/off
+ * state is aria-pressed). 10.9: labelled just "HTTPS"; `_port` kept for callers.
+ */
+export function httpsSwitchLabel(_port?: number): string {
+  return 'HTTPS: dieses Zertifikat für HTTPS verwenden';
 }
 
-/** Accessible name + tooltip of the mail-protocol switch. */
+/** Accessible name + tooltip of the "all mail protocols" quick action in a row. */
 export function mailSwitchLabel(active: boolean): string {
   return active
-    ? `${MAIL_PROTOCOLS_LABEL}: aktiv, dieses Zertifikat wird verwendet`
-    : `${MAIL_PROTOCOLS_LABEL}: Dieses Zertifikat sofort verwenden`;
+    ? `${MAIL_PROTOCOLS.join(', ')}: alle verwenden dieses Zertifikat`
+    : `${MAIL_PROTOCOLS.join(', ')}: alle sofort auf dieses Zertifikat umstellen`;
 }

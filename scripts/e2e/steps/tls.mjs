@@ -4,6 +4,10 @@
 //  - assign the mail services via PUT only (no activate-protocol call) → 993 / 465 (implicit
 //    TLS), 143 / 587 (STARTTLS), 995 (TLS) and 110 (STLS) serve exactly that certificate
 //    (SHA-256 fingerprint) incl. the intermediate; GET /certificates/served agrees;
+//  - 10.9: one certificate per protocol — PUT services ['IMAP'] keeps IMAP (993/143) on the
+//    uploaded certificate while SMTP (465/587) and POP3 (995/110) go to the self-signed default,
+//    without a restart; the audit log names the protocol; PUT { https: true } / { https: false }
+//    switches only HTTPS (the integrated HTTPS server, when it listens);
 //  - remove the services → every port falls back to the self-signed default for the public
 //    host name (CN = mail.<E2E_DOMAIN>, not mail.localhost);
 //  - cleanup: the uploaded certificate is deleted.
@@ -75,10 +79,10 @@ const KINDS = ['imaps', 'smtps', 'imap', 'submission', 'pop3s', 'pop3'];
 const fpOf = (peer) => new X509Certificate(peer.raw).fingerprint256;
 
 /** Waits until every port serves a certificate for which `pred(peer)` holds; returns the fingerprints. */
-async function waitAllPorts(pred, what) {
+async function waitAllPorts(pred, what, kinds = KINDS) {
   return waitFor(async () => {
     const out = {};
-    for (const k of KINDS) {
+    for (const k of kinds) {
       const peer = await peerOf(k);
       if (!pred(peer)) throw new Error(`${k} serves CN=${peer.subject?.CN} (${fpOf(peer).slice(0, 23)}…)`);
       out[k] = fpOf(peer);
@@ -132,6 +136,48 @@ export async function run(state) {
     assert(https === null || (https.protocol === 'https' && https.mode === 'tls' && typeof https.ok === 'boolean'),
       `https entry: ${JSON.stringify(https)?.slice(0, 200)}`);
     return `${tlsPorts.length} ports, problem=${r.json.problem}, https=${https ? (https.ok ? https.problem ?? 'ok' : https.error) : 'not listening'}`;
+  });
+
+  await check('tls (10.9): IMAP alone stays on the certificate, SMTP and POP3 go to the self-signed default — no restart', async () => {
+    const r = await http('PUT', `/api/v1/admin/certificates/${certId}`, { token: admin, body: { services: ['IMAP'] } });
+    assert(r.status === 200, `${r.status} ${r.text.slice(0, 300)}`);
+    assert(JSON.stringify(r.json.protocols) === '["IMAP"]', `protocols ${JSON.stringify(r.json.protocols)}`);
+    await waitAllPorts((p) => fpOf(p) === leafFp, 'uploaded certificate on 993/143', ['imaps', 'imap']);
+    await waitAllPorts((p) => fpOf(p) !== leafFp && p.subject?.CN === p.issuer?.CN && p.subject?.CN === HOSTNAME,
+      'self-signed default on 465/587/995/110', ['smtps', 'submission', 'pop3s', 'pop3']);
+    const list = (await http('GET', '/api/v1/admin/certificates', { token: admin })).json ?? [];
+    const self = list.find((x) => x.type === 'SELF_SIGNED' && (x.protocols ?? []).includes('SMTP'));
+    assert(self && JSON.stringify(self.protocols.filter((p) => p !== 'HTTPS')) === '["SMTP","POP3"]',
+      `self-signed default: ${JSON.stringify(list.map((x) => [x.name, x.type, x.protocols]))}`);
+    // one audit entry per protocol that moved, naming it (written asynchronously)
+    await waitFor(async () => {
+      const a = await http('GET', `/api/v1/admin/audit-log?action=certificate.protocol.switch&targetId=${self.id}&limit=50`, { token: admin });
+      assert(a.status === 200, `audit-log ${a.status}`);
+      const named = (a.json?.entries ?? []).map((e) => e.changes?.protocol).filter(Boolean);
+      if (!['SMTP', 'POP3'].every((p) => named.includes(p))) throw new Error(`audit names ${JSON.stringify(named)}`);
+      return named;
+    }, { timeout: 10_000, interval: 500, what: 'audit entries per protocol' });
+    return `IMAP ${leafFp.slice(0, 11)}…, SMTP/POP3 → ${self.name}`;
+  });
+
+  await check('tls (10.9): the HTTPS switch moves only HTTPS', async () => {
+    const before = (await http('GET', '/api/v1/admin/certificates', { token: admin })).json ?? [];
+    const httpsBefore = before.find((x) => x.isActiveHttps)?.id ?? null;
+    const on = await http('PUT', `/api/v1/admin/certificates/${certId}`, { token: admin, body: { https: true } });
+    assert(on.status === 200 && on.json.isActiveHttps === true, `${on.status} ${on.text.slice(0, 300)}`);
+    assert(JSON.stringify(on.json.protocols) === '["IMAP","HTTPS"]', `protocols ${JSON.stringify(on.json.protocols)}`);
+    await waitAllPorts((p) => fpOf(p) === leafFp, 'IMAP unchanged', ['imaps']);
+    const served = await waitFor(async () => {
+      const s = await http('GET', '/api/v1/admin/certificates/served', { token: admin });
+      if (s.json?.https && s.json.https.ok && s.json.https.certId !== certId) throw new Error(`https serves ${s.json.https.certId}`);
+      return s.json?.https;
+    }, { timeout: 20_000, interval: 1_000, what: 'HTTPS serves the uploaded certificate' });
+    const off = await http('PUT', `/api/v1/admin/certificates/${certId}`, { token: admin, body: { https: false } });
+    assert(off.status === 200 && off.json.isActiveHttps === false, `${off.status} ${off.text.slice(0, 300)}`);
+    const after = (await http('GET', '/api/v1/admin/certificates', { token: admin })).json ?? [];
+    const holder = after.filter((x) => x.isActiveHttps);
+    assert(holder.length === 1 && holder[0].type === 'SELF_SIGNED', `HTTPS after off: ${JSON.stringify(holder.map((x) => [x.name, x.type]))}`);
+    return `https ${served ? (served.ok ? 'served' : served.error) : 'not listening'}; before ${httpsBefore ?? 'none'}, after off → ${holder[0].name}`;
   });
 
   await check('tls: private keys are stored encrypted (enc:v1) and never returned by the API', async () => {

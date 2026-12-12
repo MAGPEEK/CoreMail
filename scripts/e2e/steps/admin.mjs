@@ -61,7 +61,16 @@ export async function run(state) {
     // setup creates a baseline self-signed cert for the public host name (9.3: mail.<domain>, was
     // mail.localhost) — 993 must serve exactly that one
     assert((cert.domains ?? []).includes(peer.subject?.CN), `993 presents ${peer.subject?.CN}, DB cert ${cert.domains}`);
-    return `${cert.type} ${cert.domains?.join?.(',') ?? cert.commonName ?? ''} status=${cert.status} protocol=${cert.isActiveProtocol}; 993 CN=${peer.subject?.CN}`;
+    // 10.9: one certificate per protocol — every mail protocol is listed by exactly one
+    // certificate (`protocols`), HTTPS by at most one; IMAP's certificate is the one on 993
+    for (const p of ['SMTP', 'IMAP', 'POP3']) {
+      const holders = list.filter((x) => (x.protocols ?? []).includes(p) && x.status !== 'PENDING');
+      assert(holders.length === 1, `${p} held by ${holders.length} certificates: ${JSON.stringify(list.map((x) => [x.name, x.protocols]))}`);
+    }
+    assert(list.filter((x) => x.isActiveHttps).length <= 1, 'more than one HTTPS certificate');
+    const imap = list.find((x) => (x.protocols ?? []).includes('IMAP') && x.status !== 'PENDING');
+    assert((imap.domains ?? []).includes(peer.subject?.CN), `993 presents ${peer.subject?.CN}, IMAP certificate ${imap.name}`);
+    return `${cert.type} ${cert.domains?.join?.(',') ?? cert.commonName ?? ''} status=${cert.status} protocols=${(cert.protocols ?? []).join('/')}; 993 CN=${peer.subject?.CN}`;
   });
 
   // ── Quarantine via transport rule ──────────────────────────────────────────

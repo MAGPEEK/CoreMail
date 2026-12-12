@@ -28,7 +28,7 @@ import type { Application } from 'express';
 import { createLogger, getRedisClient, stripForwardedHeaders, tlsProtocolOptions, type TlsProtocolOptions } from '@coremail/core';
 import { prisma, decryptPrivateKey, selfSignedReplacement } from '@coremail/storage';
 import {
-  selectProxyCerts, planSni, matchSni, resolveSni, buildFullChainPem, needsHttpsReplacement, replacementProxyCert,
+  selectProxyCerts, planSni, matchSni, resolveSni, buildFullChainPem, needsHttpsReplacement, replacementProxyCert, isSelfSignedRow,
   type SelectedProxyCert, type SniPlan,
 } from './lib/cert-lifecycle.js';
 import { schedulePublicHttpsRecheck, setIntegratedServedCerts } from './lib/public-https-check.js';
@@ -178,7 +178,7 @@ function sniCallback(
   else cb(new Error('No matching certificate'));
 }
 
-/** true while the HTTPS server listens with a certificate marked isActiveHttps (redirect only; see httpsServerState). */
+/** true while the HTTPS server listens with a trusted (not self-signed) certificate marked isActiveHttps (redirect only; see httpsServerState). */
 let httpsActive = false;
 
 /** Does one of the loaded certificates cover `host` (exact or one-level wildcard)? */
@@ -305,7 +305,9 @@ async function reloadServer(app: Application): Promise<void> {
   });
 
   activeServer = server;
-  httpsActive = certs.some((c) => c.isActiveHttps);
+  // 10.9: HTTPS switched off goes to the self-signed default — never redirect plain
+  // HTTP to a self-signed certificate.
+  httpsActive = certs.some((c) => c.isActiveHttps && !isSelfSignedRow(c));
 }
 
 // ── Graceful Shutdown ─────────────────────────────────────────────────────────

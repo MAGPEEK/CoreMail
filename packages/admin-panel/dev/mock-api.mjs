@@ -63,9 +63,46 @@ const state = {
   }],
 };
 
+// 10.9: SSL/TLS page — one certificate per protocol (SMTP / IMAP / POP3 / HTTPS)
+const MAIL = ['SMTP', 'IMAP', 'POP3'];
+const certRow = (id, name, type, days, services, https) => ({
+  id, name, domains: [name], services, type, status: 'ACTIVE', issuedAt: '2026-12-10T00:00:00Z',
+  expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(), autoRenew: type === 'LETSENCRYPT',
+  isActiveHttps: https, isActiveProtocol: services.length > 0, acmeEmail: type === 'LETSENCRYPT' ? 'admin@example.test' : null,
+  acmeStaging: false, lastError: null, createdAt: '2026-12-10T00:00:00Z',
+});
+const certs = [
+  certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'IMAP', 'POP3'], true),
+  certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
+];
+const certView = (c) => ({ ...c, protocols: [...MAIL.filter((p) => c.services.includes(p)), ...(c.isActiveHttps ? ['HTTPS'] : [])] });
+function setProtocols(cert, wanted) {
+  const self = certs.find((c) => c.type === 'SELF_SIGNED');
+  for (const p of [...MAIL, 'HTTPS']) {
+    const has = p === 'HTTPS' ? cert.isActiveHttps : cert.services.includes(p);
+    if (wanted.includes(p) === has) continue;
+    const to = wanted.includes(p) ? cert : self;
+    for (const c of certs) {
+      if (p === 'HTTPS') c.isActiveHttps = c === to;
+      else c.services = c === to ? MAIL.filter((x) => x === p || c.services.includes(x)) : c.services.filter((x) => x !== p);
+    }
+  }
+  for (const c of certs) c.isActiveProtocol = c.services.length > 0;
+}
+
 function route(method, url, body) {
   const path = url.split('?')[0];
   let m;
+  if (path === '/admin/certificates') return certs.map(certView);
+  if (path === '/admin/certificates/tls-proxy-info') return { port: 443, activeCert: null };
+  if (path === '/admin/certificates/served') return { hostname: 'mail.example.test', ports: [], problem: false, suggestedCert: null, unreadableKeys: [], https: undefined };
+  if ((m = path.match(/^\/admin\/certificates\/([^/]+)$/)) && method === 'PUT') {
+    const c = certs.find((x) => x.id === m[1]);
+    if (body.name) c.name = body.name;
+    const mail = body.services ?? c.services;
+    setProtocols(c, [...mail.filter((s) => MAIL.includes(s)), ...((body.https ?? c.isActiveHttps) ? ['HTTPS'] : [])]);
+    return { ...certView(c), protocolApplied: true };
+  }
   if (path === '/auth/refresh') return { accessToken: jwt() };
   if (path === '/admin/me/permissions') {
     const areas = Object.fromEntries(['dashboard', 'organisation', 'identity', 'servers', 'recipients', 'domains', 'hygiene', 'compliance'].map((a) => [a, 'write']));

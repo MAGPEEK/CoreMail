@@ -1,33 +1,103 @@
 /**
- * 9.3: SMTP, IMAP and POP3 always share one certificate — the BCP shows them as
- * one switch "Mail-Protokolle (SMTP · IMAP · POP3)". The API keeps accepting a
- * services array; the dialogs always send all three or none.
+ * 10.9: one certificate per protocol — every certificate has four switches,
+ * SMTP, IMAP, POP3 and HTTPS. One certificate can hold all four, or each
+ * protocol can use a different one; switching a protocol on takes it away from
+ * the certificate that had it (the server keeps exactly one per protocol),
+ * switching it off gives it to the self-signed default.
+ *
+ * API: PUT /admin/certificates/:id { services: SMTP/IMAP/POP3 subset, https }
+ * (create requests: services + https likewise). A certificate's state comes
+ * from `services` (mail protocols, and the HTTPS claim of a not-yet-issued
+ * Let's Encrypt certificate) plus `isActiveHttps`.
  */
 
 export const MAIL_PROTOCOLS = ['SMTP', 'IMAP', 'POP3'] as const;
+export type MailProtocol = (typeof MAIL_PROTOCOLS)[number];
 
-export const MAIL_PROTOCOLS_LABEL = 'Mail-Protokolle (SMTP · IMAP · POP3)';
+export const CERT_PROTOCOLS = ['SMTP', 'IMAP', 'POP3', 'HTTPS'] as const;
+export type CertProtocol = (typeof CERT_PROTOCOLS)[number];
 
-/** True when the services contain any mail protocol (legacy partial sets count as on). */
+/** Label of a switch — just the protocol name ("HTTPS", not the port / services list). */
+export function protocolLabel(p: CertProtocol): string {
+  return p;
+}
+
+/** What a protocol serves (switch tooltip / hint). */
+export const PROTOCOL_PURPOSE: Record<CertProtocol, string> = {
+  SMTP:  'Mailversand und -empfang (Ports 25/465/587)',
+  IMAP:  'Postfachzugriff (Ports 143/993)',
+  POP3:  'Postfachabruf (Ports 110/995)',
+  HTTPS: 'Webmail, BCP, ActiveSync, Autodiscover (Port 443)',
+};
+
+/** True when the services contain any mail protocol. */
 export function hasMailProtocols(services: readonly string[] | null | undefined): boolean {
   return (services ?? []).some((s) => (MAIL_PROTOCOLS as readonly string[]).includes(s));
 }
 
-/** The services array the dialogs send: all three mail protocols or none. */
-export function mailServicesFor(on: boolean): string[] {
-  return on ? [...MAIL_PROTOCOLS] : [];
+export interface ProtocolCert {
+  id: string;
+  name: string;
+  services: readonly string[];
+  isActiveHttps?: boolean;
+  isActiveProtocol?: boolean;
+  /** Newer servers: the protocols the certificate serves or waits for. */
+  protocols?: readonly string[];
+}
+
+/** The protocols a certificate holds (serves, or waits for while not issued), canonical order. */
+export function protocolsOf(cert: Pick<ProtocolCert, 'services' | 'isActiveHttps' | 'protocols'>): CertProtocol[] {
+  const have = new Set<string>(cert.protocols ?? [...cert.services, ...(cert.isActiveHttps ? ['HTTPS'] : [])]);
+  return CERT_PROTOCOLS.filter((p) => have.has(p));
+}
+
+/** The request body of the four switches: { services: mail protocols, https }. */
+export function protocolBody(on: readonly CertProtocol[]): { services: MailProtocol[]; https: boolean } {
+  return {
+    services: MAIL_PROTOCOLS.filter((p) => on.includes(p)),
+    https: on.includes('HTTPS'),
+  };
+}
+
+/** `list` with `p` switched on or off (canonical order). */
+export function toggleProtocol(list: readonly CertProtocol[], p: CertProtocol, on: boolean): CertProtocol[] {
+  const next = new Set(list);
+  if (on) next.add(p); else next.delete(p);
+  return CERT_PROTOCOLS.filter((x) => next.has(x));
 }
 
 /**
- * Name of the other certificate that currently holds the mail protocols (it
- * loses them when the switch is saved as on) — the active protocol certificate
- * first; null when none.
+ * The other certificate that holds `protocol` now (it loses it when the switch
+ * is saved as on) — the one serving it first; null when none.
  */
-export function mailProtocolHolder(
-  certs: ReadonlyArray<{ id: string; name: string; services: readonly string[]; isActiveProtocol?: boolean }> | undefined,
-  currentCertId?: string,
+export function protocolHolder(
+  certs: ReadonlyArray<ProtocolCert> | undefined, protocol: CertProtocol, currentCertId?: string,
 ): string | null {
-  const others = (certs ?? []).filter((c) => c.id !== currentCertId && hasMailProtocols(c.services));
-  const holder = others.find((c) => c.isActiveProtocol) ?? others[0];
-  return holder?.name ?? null;
+  const others = (certs ?? []).filter((c) => c.id !== currentCertId && protocolsOf(c).includes(protocol));
+  const serving = protocol === 'HTTPS'
+    ? others.find((c) => c.isActiveHttps)
+    : others.find((c) => c.isActiveProtocol);
+  return (serving ?? others[0])?.name ?? null;
+}
+
+/**
+ * The protocols switched on in `on` that another certificate holds now, with
+ * that certificate's name — "SMTP, IMAP von „X“" hints in the dialogs.
+ */
+export function takenFrom(
+  certs: ReadonlyArray<ProtocolCert> | undefined, on: readonly CertProtocol[], currentCertId?: string,
+): Array<{ holder: string; protocols: CertProtocol[] }> {
+  const byHolder = new Map<string, CertProtocol[]>();
+  for (const p of on) {
+    const holder = protocolHolder(certs, p, currentCertId);
+    if (!holder) continue;
+    byHolder.set(holder, [...(byHolder.get(holder) ?? []), p]);
+  }
+  return [...byHolder].map(([holder, protocols]) => ({ holder, protocols }));
+}
+
+/** "SMTP, IMAP und HTTPS" */
+export function protocolList(list: readonly string[]): string {
+  if (list.length <= 1) return list.join('');
+  return `${list.slice(0, -1).join(', ')} und ${list[list.length - 1]}`;
 }

@@ -162,10 +162,12 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
 test('PUT services on a trusted cert applies it: tlsCert switched, reload published, previous cert inactive, audited', async () => {
   const { le, self } = testServerState();
   le['services'] = [];
-  const r = await call('PUT', '/le', { services: ['SMTP'] });
+  self['services'] = ['SMTP', 'IMAP', 'POP3'];
+  const r = await call('PUT', '/le', { services: ['SMTP', 'IMAP', 'POP3'] });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json['protocolApplied'], true);
-  assert.deepEqual(r.json['services'], ['SMTP', 'IMAP', 'POP3'], 'one protocol cert serves all three');
+  assert.deepEqual(r.json['services'], ['SMTP', 'IMAP', 'POP3']);
+  assert.deepEqual(r.json['protocols'], ['SMTP', 'IMAP', 'POP3']);
   assert.equal(settings['tlsCert'], PEM_LE);
   assert.match(String(settings['tlsKey']), /^enc:v1:/, 'tlsKey stored encrypted');
   assert.equal(decryptPrivateKey(String(settings['tlsKey'])), 'KEY-LE');
@@ -180,6 +182,9 @@ test('PUT services on a trusted cert applies it: tlsCert switched, reload publis
   assert.equal(a!['targetId'], 'le');
   assert.equal(a!['actorEmail'], 'admin@example.com');
   assert.deepEqual((a!['changes'] as Row)['from'], [{ id: 'self', name: 'mail.localhost' }]);
+  // 10.9: one audit entry per protocol, naming it
+  const switches = audits.filter((x) => x['action'] === 'certificate.protocol.switch');
+  assert.deepEqual(switches.map((x) => (x['changes'] as Row)['protocol']), ['SMTP', 'IMAP', 'POP3']);
 });
 
 test('PUT with the full chain: chainPem is appended to the served PEM', async () => {
@@ -482,4 +487,195 @@ test('selfSignedHostnameFor: real public host names only (strict, shell-safe)', 
   assert.equal(pca.selfSignedHostnameFor(''), 'mail.localhost');
   assert.equal(pca.selfSignedHostnameFor('mail.example.com"; rm -rf /'), 'mail.localhost');
   assert.equal(pca.selfSignedHostnameFor('localhost'), 'mail.localhost');
+});
+
+// ── 10.9: one certificate per protocol ───────────────────────────────────────
+
+const holder = (id: string, services: string[], over: Partial<{ isActiveHttps: boolean; isActiveProtocol: boolean; certPem: string | null }> = {}) => ({
+  id, services, isActiveHttps: false, isActiveProtocol: services.length > 0, certPem: 'PEM', ...over,
+});
+
+test('planProtocolMove: one protocol moves alone, the others stay where they are', () => {
+  const rows = [holder('a', ['SMTP', 'IMAP', 'POP3'], { isActiveHttps: true }), holder('b', [])];
+  const { changes, moves } = pca.planProtocolMove(rows, 'b', ['IMAP']);
+  assert.deepEqual(changes.get('a'), { services: ['SMTP', 'POP3'] });
+  assert.deepEqual(changes.get('b'), { services: ['IMAP'], isActiveProtocol: true });
+  assert.deepEqual(moves, [{ protocol: 'IMAP', from: ['a'] }]);
+});
+
+test('planProtocolMove: HTTPS is exclusive and independent of the mail protocols', () => {
+  const rows = [holder('a', ['SMTP', 'IMAP', 'POP3'], { isActiveHttps: true }), holder('b', [])];
+  const { changes, moves } = pca.planProtocolMove(rows, 'b', ['HTTPS']);
+  assert.deepEqual(changes.get('a'), { isActiveHttps: false }, 'a keeps SMTP/IMAP/POP3');
+  assert.deepEqual(changes.get('b'), { isActiveHttps: true }, 'b gets no mail protocol and no protocol flag');
+  assert.deepEqual(moves, [{ protocol: 'HTTPS', from: ['a'] }]);
+});
+
+test('planProtocolMove: all four onto one certificate; the last mail protocol taken clears isActiveProtocol', () => {
+  const rows = [holder('a', ['SMTP']), holder('b', ['IMAP', 'POP3'], { isActiveHttps: true }), holder('c', [])];
+  const { changes, moves } = pca.planProtocolMove(rows, 'c', ['HTTPS', 'POP3', 'SMTP', 'IMAP']);
+  assert.deepEqual(changes.get('a'), { services: [], isActiveProtocol: false });
+  assert.deepEqual(changes.get('b'), { services: [], isActiveHttps: false, isActiveProtocol: false });
+  assert.deepEqual(changes.get('c'), { services: ['SMTP', 'IMAP', 'POP3'], isActiveHttps: true, isActiveProtocol: true });
+  assert.deepEqual(moves.map((m) => m.protocol), ['SMTP', 'IMAP', 'POP3', 'HTTPS'], 'canonical order');
+});
+
+test('planProtocolMove: nothing moves when the certificate already holds it; pending claims kept on request', () => {
+  const same = pca.planProtocolMove([holder('a', ['SMTP', 'IMAP', 'POP3'])], 'a', ['IMAP']);
+  assert.equal(same.changes.size, 0);
+  assert.deepEqual(same.moves, []);
+
+  const rows = [holder('a', ['SMTP', 'IMAP', 'POP3']), holder('p', ['IMAP', 'HTTPS'], { certPem: null, isActiveProtocol: false })];
+  assert.deepEqual(pca.planProtocolMove(rows, 'a', ['IMAP', 'HTTPS'], { keepPendingClaims: true }).changes.get('p'), undefined);
+  assert.deepEqual(pca.planProtocolMove(rows, 'a', ['IMAP', 'HTTPS']).changes.get('p'), { services: [] }, 'pending claim (incl. HTTPS marker) dropped');
+});
+
+test('diffProtocols / protocolsOf: the four switches', () => {
+  assert.deepEqual(pca.diffProtocols(['SMTP', 'IMAP', 'POP3'], ['IMAP', 'HTTPS']), { add: ['HTTPS'], remove: ['SMTP', 'POP3'] });
+  assert.deepEqual(pca.protocolsOf({ services: ['POP3', 'SMTP'], isActiveHttps: true }), ['SMTP', 'POP3', 'HTTPS']);
+  assert.deepEqual(pca.protocolsOf({ services: ['HTTPS'], isActiveHttps: false }), ['HTTPS'], 'pending HTTPS claim');
+});
+
+test('PUT one mail protocol: only IMAP moves; SMTP stays (tlsCert = SMTP certificate); audit names IMAP', async () => {
+  const a = addCert('a', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  const b = addCert('b', { type: 'CUSTOM', certPem: makeTestCertPem(['imap.heybuddies.de']) });
+  settings['tlsCert'] = PEM_LE;
+  const r = await call('PUT', '/b', { services: ['IMAP'] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(r.json['protocols'], ['IMAP']);
+  assert.deepEqual(a['services'], ['SMTP', 'POP3']);
+  assert.deepEqual(b['services'], ['IMAP']);
+  assert.equal(a['isActiveProtocol'], true);
+  assert.equal(b['isActiveProtocol'], true);
+  assert.equal(settings['tlsCert'], PEM_LE, 'legacy copy stays the SMTP certificate');
+  assert.equal(settingsReloads().length, 1, 'mail servers reload (IMAP picks up its new certificate)');
+  await tick();
+  const sw = audits.filter((x) => x['action'] === 'certificate.protocol.switch');
+  assert.equal(sw.length, 1);
+  assert.equal((sw[0]!['changes'] as Row)['protocol'], 'IMAP');
+  assert.deepEqual((sw[0]!['changes'] as Row)['from'], [{ id: 'a', name: 'a' }]);
+
+  // SMTP to b as well: now the legacy copy follows SMTP
+  await call('PUT', '/b', { services: ['SMTP', 'IMAP'] });
+  assert.deepEqual(a['services'], ['POP3']);
+  assert.equal(settings['tlsCert'], b['certPem']);
+});
+
+test('PUT https: switching on takes HTTPS from the other certificate; off goes to the self-signed default', async () => {
+  const a = addCert('a', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  const b = addCert('b', { type: 'CUSTOM' });
+  const on = await call('PUT', '/b', { https: true });
+  assert.equal(on.status, 200, JSON.stringify(on.json));
+  assert.deepEqual(on.json['protocols'], ['HTTPS']);
+  assert.equal(b['isActiveHttps'], true);
+  assert.equal(a['isActiveHttps'], false);
+  assert.deepEqual(a['services'], ['SMTP', 'IMAP', 'POP3'], 'mail protocols untouched');
+  assert.equal(settingsReloads().length, 0, 'mail servers not reloaded for HTTPS');
+  assert.ok(published.some(([c, m]) => c === 'coremail:tls:reload' && m === 'b'));
+  await tick();
+  assert.equal((audits.find((x) => x['action'] === 'certificate.protocol.switch')!['changes'] as Row)['protocol'], 'HTTPS');
+
+  const off = await call('PUT', '/b', { https: false });
+  assert.equal(off.status, 200, JSON.stringify(off.json));
+  assert.equal(b['isActiveHttps'], false);
+  const fallback = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.equal(fallback['isActiveHttps'], true, 'HTTPS always keeps a certificate');
+  assert.deepEqual(fallback['services'], [], 'the fallback takes HTTPS only');
+
+  const refused = await call('PUT', `/${String(fallback['id'])}`, { https: false });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(refused.json['protocols'], ['HTTPS']);
+});
+
+test('PUT switching one mail protocol off: only that one goes to the self-signed default', async () => {
+  const le = addCert('le', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  settings['tlsCert'] = PEM_LE;
+  const r = await call('PUT', '/le', { services: ['SMTP', 'IMAP'] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(le['services'], ['SMTP', 'IMAP']);
+  assert.equal(le['isActiveProtocol'], true);
+  const fallback = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.deepEqual(fallback['services'], ['POP3']);
+  assert.equal(settings['tlsCert'], PEM_LE, 'SMTP unchanged');
+});
+
+test('POST /self-signed with services + https: each requested protocol switched to it', async () => {
+  addCert('a', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  const r = await call('POST', '/self-signed', { name: 'pop', domains: ['pop.heybuddies.de'], services: ['POP3'], https: true });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.deepEqual(r.json['protocols'], ['POP3', 'HTTPS']);
+  assert.deepEqual(certs.get('a')!['services'], ['SMTP', 'IMAP']);
+  assert.equal(certs.get('a')!['isActiveHttps'], false);
+});
+
+test('DELETE: every protocol the certificate served goes to the self-signed default', async () => {
+  addCert('a', { services: ['SMTP'], isActiveProtocol: true });
+  addCert('b', { type: 'CUSTOM', services: ['IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  settings['tlsCert'] = PEM_LE;
+  assert.equal((await call('DELETE', '/b')).status, 204);
+  const fallback = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.deepEqual(fallback['services'], ['IMAP', 'POP3']);
+  assert.equal(fallback['isActiveHttps'], true);
+  assert.deepEqual(certs.get('a')!['services'], ['SMTP'], 'SMTP keeps its certificate');
+});
+
+test('migration: an install from before 10.9 is consistent as it is (mail cert keeps SMTP/IMAP/POP3, HTTPS cert keeps HTTPS)', async () => {
+  const le = addCert('le', { services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  const web = addCert('web', { type: 'CUSTOM', domains: ['www.heybuddies.de'], isActiveHttps: true });
+  settings['tlsCert'] = PEM_LE;
+  const before = JSON.stringify([...certs.values()].map((c) => [c['services'], c['isActiveProtocol'], c['isActiveHttps']]));
+  const r = await pca.reconcileProtocolCertState();
+  assert.equal(r.action, 'consistent', JSON.stringify(r));
+  assert.deepEqual(r.holders, { SMTP: 'le', IMAP: 'le', POP3: 'le' });
+  assert.equal(published.length, 0, 'nothing reloaded');
+  await tick();
+  assert.equal(audits.length, 0, 'nothing switched');
+  assert.equal(JSON.stringify([...certs.values()].map((c) => [c['services'], c['isActiveProtocol'], c['isActiveHttps']])), before);
+  assert.equal(le['isActiveHttps'], false);
+  assert.equal(web['isActiveHttps'], true);
+  // protocols as the BCP shows them
+  const list = await call('GET', '/');
+  const byId = new Map((list.json as unknown as Row[]).map((c) => [c['id'], c['protocols']]));
+  assert.deepEqual(byId.get('le'), ['SMTP', 'IMAP', 'POP3']);
+  assert.deepEqual(byId.get('web'), ['HTTPS']);
+});
+
+test('reconciliation: a split assignment is consistent; a protocol held twice is repaired per protocol', async () => {
+  const a = addCert('a', { services: ['SMTP', 'POP3'], isActiveProtocol: true });
+  const b = addCert('b', { type: 'CUSTOM', services: ['IMAP'], isActiveProtocol: true, certPem: makeTestCertPem(['mail.heybuddies.de']) });
+  settings['tlsCert'] = PEM_LE;
+  assert.equal((await pca.reconcileProtocolCertState()).action, 'consistent');
+
+  // IMAP on both, only b flagged as serving → b keeps IMAP, a loses it; SMTP/POP3 untouched
+  a['services'] = ['SMTP', 'IMAP', 'POP3'];
+  a['isActiveProtocol'] = false;
+  b['isActiveProtocol'] = true;
+  const r = await pca.reconcileProtocolCertState();
+  assert.equal(r.action, 'applied', JSON.stringify(r));
+  assert.deepEqual(r.holders, { SMTP: 'a', IMAP: 'b', POP3: 'a' });
+  assert.deepEqual(a['services'], ['SMTP', 'POP3']);
+  assert.deepEqual(b['services'], ['IMAP']);
+  assert.equal(a['isActiveProtocol'], true);
+  assert.equal(settings['tlsCert'], PEM_LE);
+});
+
+test('reconciliation: a protocol without a usable certificate goes to the self-signed default, the others stay', async () => {
+  const a = addCert('a', { services: ['SMTP', 'IMAP'], isActiveProtocol: true });
+  settings['tlsCert'] = PEM_LE;
+  const r = await pca.reconcileProtocolCertState();
+  assert.equal(r.action, 'fallback-self-signed', JSON.stringify(r));
+  const fallback = [...certs.values()].find((c) => c['type'] === 'SELF_SIGNED')!;
+  assert.deepEqual(fallback['services'], ['POP3']);
+  assert.deepEqual(a['services'], ['SMTP', 'IMAP']);
+  assert.equal(settings['tlsCert'], PEM_LE, 'SMTP certificate unchanged');
+});
+
+test('ACME completion: a pending HTTPS claim switches HTTPS to the issued certificate', async () => {
+  const old = addCert('old', { type: 'CUSTOM', services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  const le = addCert('le', { services: ['IMAP', pca.PENDING_HTTPS] });
+  assert.equal(await pca.afterAcmeIssued('le', { isRenewal: false }), 'applied');
+  assert.deepEqual(le['services'], ['IMAP'], 'marker removed');
+  assert.equal(le['isActiveHttps'], true);
+  assert.equal(old['isActiveHttps'], false);
+  assert.deepEqual(old['services'], ['SMTP', 'POP3']);
 });

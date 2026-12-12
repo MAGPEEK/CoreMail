@@ -211,10 +211,15 @@ export async function probeAcmeDirectory(directoryUrl: string): Promise<string> 
 //   • Deletion: active cert deleted → tlsCert/tlsKey = NULL → self-signed.
 
 /**
- * Writes certPem/keyPem to ServerSettings.tlsCert/tlsKey (key encrypted at rest;
- * `keyPem` may be plain PEM or an already encrypted stored value), marks this cert as
- * the only isActiveProtocol cert and publishes CHANNEL_SETTINGS_RELOAD
- * (SMTP/IMAP/POP3 swap their TLS context) plus the TLS proxy reload.
+ * Marks this cert isActiveProtocol (it serves at least one of SMTP/IMAP/POP3 —
+ * 10.9: every mail protocol has its own certificate, so several certificates
+ * can carry the flag; protocol-cert-assign.ts keeps each service on exactly one
+ * certificate), writes certPem/keyPem to the legacy copy
+ * ServerSettings.tlsCert/tlsKey when `writeLegacy` (default; the caller passes
+ * false unless this is the SMTP certificate — key encrypted at rest, `keyPem`
+ * may be plain PEM or an already encrypted stored value) and publishes
+ * CHANNEL_SETTINGS_RELOAD (SMTP/IMAP/POP3 reload their TLS context, each for
+ * its own service) plus the TLS proxy reload.
  *
  * publicHostname is only set from the cert when it is still a default
  * (unconfigured) hostname, and never on renewal (v6 — previously every
@@ -225,29 +230,30 @@ export async function applyProtocolCert(
   certPem: string,
   keyPem:  string,
   domains: string[],
-  opts: { isRenewal?: boolean } = {},
+  opts: { isRenewal?: boolean; writeLegacy?: boolean } = {},
 ): Promise<void> {
   const settings = await prisma.serverSettings.findUnique({
     where: { id: 'singleton' }, select: { publicHostname: true },
   }).catch(() => null);
   const newHostname = hostnameUpdateFor(settings?.publicHostname, domains, { isRenewal: !!opts.isRenewal });
+  const legacy = opts.writeLegacy === false ? {} : { tlsCert: certPem, tlsKey: encryptPrivateKey(keyPem) };
+  const hostname = newHostname ? { publicHostname: newHostname } : {};
 
-  await prisma.serverSettings.upsert({
-    where:  { id: 'singleton' },
-    create: { id: 'singleton', tlsCert: certPem, tlsKey: encryptPrivateKey(keyPem), ...(newHostname ? { publicHostname: newHostname } : {}) },
-    update: { tlsCert: certPem, tlsKey: encryptPrivateKey(keyPem), ...(newHostname ? { publicHostname: newHostname } : {}) },
-  });
-  await prisma.$transaction([
-    prisma.certificate.updateMany({ where: { id: { not: certId } }, data: { isActiveProtocol: false } }),
-    prisma.certificate.update({ where: { id: certId }, data: { isActiveProtocol: true } }),
-  ]);
+  if (opts.writeLegacy !== false || newHostname) {
+    await prisma.serverSettings.upsert({
+      where:  { id: 'singleton' },
+      create: { id: 'singleton', ...legacy, ...hostname },
+      update: { ...legacy, ...hostname },
+    });
+  }
+  await prisma.certificate.update({ where: { id: certId }, data: { isActiveProtocol: true } });
   // A failed reload notification must not turn a stored certificate into a
   // failed issuance (the servers also pick it up on their next start).
   await redisClient().publish(CHANNEL_SETTINGS_RELOAD, certId)
     .catch((err: unknown) => log.warn({ err, certId }, 'Settings reload notification failed — SMTP/IMAP/POP3 use the cert after their next reload'));
   await publishTlsReload(certId);
   log.info({ certId, publicHostname: newHostname ?? '(unchanged)', renewal: !!opts.isRenewal },
-    'Protocol TLS cert applied (SMTP/IMAP/POP3) — servers reloading');
+    'Protocol TLS cert applied — SMTP/IMAP/POP3 servers reloading');
 }
 
 /**

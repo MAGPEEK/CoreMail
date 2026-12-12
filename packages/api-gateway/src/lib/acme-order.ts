@@ -23,7 +23,9 @@ import {
   lookupAddresses, runPreflight, suggestAdditionalSans, type PreflightReport, type SanSuggestion,
 } from './acme-preflight.js';
 import { startRenewal } from './cert-renewal.js';
-import { hasMailService, MAIL_SERVICES, withMailServices } from './protocol-cert-assign.js';
+import {
+  assignProtocolCert, CERT_PROTOCOLS, mailServicesOf, PENDING_HTTPS, type ProtocolActor,
+} from './protocol-cert-assign.js';
 
 const log = createLogger('admin:certificates');
 
@@ -37,8 +39,8 @@ export interface AcmeSuggestions {
 }
 
 /**
- * 9.3: defaults for a Let's Encrypt order for the public host name — the mail
- * services are preselected, autodiscover.<domain> / autoconfig.<domain> of the
+ * 9.3: defaults for a Let's Encrypt order for the public host name — SMTP, IMAP,
+ * POP3 and (10.9) HTTPS are preselected, autodiscover.<domain> / autoconfig.<domain> of the
  * primary domain are offered as additional names (`resolvesHere` when their DNS
  * points to this server).
  */
@@ -55,7 +57,7 @@ export async function acmeSuggestions(): Promise<AcmeSuggestions> {
   }).catch(() => null);
   const domain = (primary?.name ?? hostname.split('.').slice(1).join('.')).toLowerCase();
   const sans = await suggestAdditionalSans(hostname, domain).catch(() => []);
-  return { publicHostname: hostname, domain, sans, preselectServices: [...MAIL_SERVICES] };
+  return { publicHostname: hostname, domain, sans, preselectServices: [...CERT_PROTOCOLS] };
 }
 
 /**
@@ -101,6 +103,7 @@ export interface LetsEncryptRequest {
   domains: string[];
   /** Contact address of the ACME account (Certificate.acmeEmail — also used by every renewal). */
   email: string;
+  /** Protocols to take once issued: SMTP / IMAP / POP3 / HTTPS (10.9: each on its own). */
   services: string[];
   autoRenew: boolean;
   staging: boolean;
@@ -201,8 +204,9 @@ async function checkAndCreate(r: LetsEncryptRequest): Promise<LetsEncryptRequest
 }
 
 async function createLetsEncryptOrder(r: LetsEncryptRequest): Promise<LetsEncryptRequestResult> {
-  // One protocol certificate serves SMTP, IMAP and POP3 together.
-  const services = withMailServices(r.services, hasMailService(r.services));
+  // 10.9: the requested protocols wait on the PENDING row (HTTPS as the
+  // PENDING_HTTPS marker) — afterAcmeIssued switches them once it is issued.
+  const services = [...mailServicesOf(r.services), ...(r.services.includes('HTTPS') ? [PENDING_HTTPS] : [])];
   const cert = await prisma.certificate.create({
     data: {
       name: r.name,
@@ -249,10 +253,13 @@ export type ActivateHttpsResult =
 
 /**
  * Serves this certificate on the integrated HTTPS server (port 443) — and only
- * there: SMTP/IMAP/POP3 (isActiveProtocol) are not touched. Usability is
- * decided by the PEM validity, not by the DB status.
+ * there: SMTP/IMAP/POP3 are not touched. Usability is decided by the PEM
+ * validity, not by the DB status. 10.9: the HTTPS switch of
+ * assignProtocolCert (audited as protocol HTTPS, tls reload).
  */
-export async function activateHttpsCertificate(id: string): Promise<ActivateHttpsResult> {
+export async function activateHttpsCertificate(
+  id: string, opts: { actor?: ProtocolActor; reason?: string } = {},
+): Promise<ActivateHttpsResult> {
   const cert = await prisma.certificate.findUnique({
     where: { id },
     select: { id: true, name: true, status: true, certPem: true, keyPem: true },
@@ -260,13 +267,11 @@ export async function activateHttpsCertificate(id: string): Promise<ActivateHttp
   if (!cert) return { ok: false, reason: 'not-found' };
   if (!cert.certPem || !cert.keyPem) return { ok: false, reason: 'no-pem', status: cert.status };
   if (!isPemCurrentlyValid(cert.certPem)) return { ok: false, reason: 'invalid', status: cert.status };
-  await prisma.$transaction([
-    prisma.certificate.updateMany({ data: { isActiveHttps: false } }),
-    prisma.certificate.update({ where: { id }, data: { isActiveHttps: true } }),
-  ]);
-  // Reload tls-proxy.ts (listens on coremail:tls:reload)
-  await publishTlsReload(id);
-  log.info({ id, name: cert.name }, 'Certificate activated for HTTPS proxy — protocol TLS unchanged');
+  const r = await assignProtocolCert(id, {
+    protocols: ['HTTPS'], reason: opts.reason ?? 'activate-https', ...(opts.actor ? { actor: opts.actor } : {}),
+  });
+  if (!r.applied) return { ok: false, reason: r.blocker === 'not-found' ? 'not-found' : r.blocker === 'no-pem' ? 'no-pem' : 'invalid', status: cert.status };
+  log.info({ id, name: cert.name }, 'Certificate activated for HTTPS — SMTP/IMAP/POP3 unchanged');
   return { ok: true, name: cert.name };
 }
 

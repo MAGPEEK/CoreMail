@@ -160,7 +160,11 @@ container and uploads it WITHOUT services (the mail ports must not change), then
 SMTP/IMAP/POP3 with `PUT /api/v1/admin/certificates/:id` only and expects 993 / 465 / 995 (TLS) and
 143 / 587 (STARTTLS) / 110 (STLS) to serve exactly that certificate (SHA-256 fingerprint, the
 intermediate is sent) and `GET /api/v1/admin/certificates/served` to agree (its `https` entry is
-`null` or a well-formed probe of the integrated HTTPS server); removing the services
+`null` or a well-formed probe of the integrated HTTPS server). 10.9 (one certificate per
+protocol): `PUT` with `services: ['IMAP']` keeps 993 / 143 on the uploaded certificate while 465 /
+587 / 995 / 110 switch to the self-signed default without a restart, the audit log has one
+`certificate.protocol.switch` entry per moved protocol (`changes.protocol`), and `https: true` /
+`https: false` moves only HTTPS (off → the self-signed default holds HTTPS); removing the services
 must bring every port back to the self-signed default for `mail.<E2E_DOMAIN>` (one certificate on
 all ports, visible as the SELF_SIGNED protocol certificate). The uploaded certificate is deleted.
 See [certificates.md](certificates.md).
@@ -187,6 +191,9 @@ ClamAV must not report `host-not-found` there (the container is part of the stac
 With `E2E_SCANNERS=absent` (a stack without both containers that sets `RSPAMD_ENABLED=false` /
 `CLAMAV_ENABLED=false`, like the minimal compose file) both must be `absent` with reason
 `disabled-by-config` — a missing host name alone is `unavailable`, never `absent`.
+It then checks that the self-signed certificate is present and served on 993 and (10.9) that every
+mail protocol is listed in `protocols` by exactly one certificate (HTTPS by at most one) and the
+IMAP certificate is the one on 993.
 At its end (9.4) `admin` checks the hygiene settings: a mailbox-scoped sender block refuses that
 recipient at RCPT TO (550 5.7.1) but not another one and appears in the CSV export; the BCP spoofing
 action `reject` takes effect without a restart (a forged local header From → 550 after DATA; skipped

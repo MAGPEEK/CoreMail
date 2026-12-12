@@ -187,7 +187,8 @@ export interface SelectedProxyCert extends ProxyCertRow {
 }
 
 /** Self-signed: by the row type; for uploaded / unknown rows, issuer = subject in the PEM. */
-function isSelfSignedRow(r: { type?: string | null; certPem: string }): boolean {
+/** A self-signed (self-issued) certificate row — never a redirect target (10.9). */
+export function isSelfSignedRow(r: { type?: string | null; certPem: string }): boolean {
   if (r.type === 'SELF_SIGNED') return true;
   if (r.type === 'LETSENCRYPT') return false;
   try {

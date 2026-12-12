@@ -6,6 +6,8 @@
  * - Uploading your own certificate (PEM)
  * - Generating a self-signed certificate
  * - Renewing / deleting certificates
+ * - 10.9: four switches per certificate — SMTP, IMAP, POP3, HTTPS (one
+ *   certificate per protocol; lib/mailProtocols.ts)
  */
 import { useEffect, useId, useState } from 'react';
 import { Modal as AccessibleModal } from '../components/Modal.js';
@@ -28,8 +30,11 @@ import {
 } from '../lib/certStatus.js';
 import { CertServiceChips, PublicHttpsStatus, ServedCertWarning, useRecheckServedSoon } from '../components/ServedCert.js';
 import { Toggle } from '../components/Toggle.js';
-import { hasMailProtocols, mailProtocolHolder, mailServicesFor, MAIL_PROTOCOLS_LABEL } from '../lib/mailProtocols.js';
-import { httpsSwitchLabel, httpsSwitchName, mailSwitchLabel } from '../lib/servedCert.js';
+import {
+  CERT_PROTOCOLS, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolLabel, protocolList, protocolsOf, takenFrom,
+  toggleProtocol, type CertProtocol,
+} from '../lib/mailProtocols.js';
+import { httpsSwitchLabel, mailSwitchLabel } from '../lib/servedCert.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -47,6 +52,8 @@ interface Certificate {
   autoRenew:        boolean;
   isActiveHttps:    boolean;
   isActiveProtocol: boolean;
+  /** 10.9: SMTP/IMAP/POP3/HTTPS the certificate serves (or waits for while pending) */
+  protocols?:       string[];
   acmeEmail:        string | null;
   /** Let's Encrypt staging environment (test certificate, not trusted by browsers) */
   acmeStaging?:     boolean;
@@ -75,6 +82,39 @@ function isCertUsable(status: CertStatus, expiresAt: string | null): boolean {
   return false;
 }
 
+function isStagingCert(cert: Pick<Certificate, 'type' | 'acmeStaging'>, staging = !!cert.acmeStaging): boolean {
+  return cert.type === 'LETSENCRYPT' && staging;
+}
+
+/**
+ * 10.9: switches that cannot be changed — a protocol the self-signed default
+ * serves (switch it on elsewhere instead), mail protocols of a staging
+ * certificate, and switching on a certificate that is neither valid nor pending.
+ */
+function protocolSwitchesLocked(cert: Certificate, staging = !!cert.acmeStaging): CertProtocol[] {
+  const on = protocolsOf(cert);
+  const usable = isCertUsable(cert.status, cert.expiresAt) || cert.status === 'PENDING';
+  return CERT_PROTOCOLS.filter((p) => {
+    if (on.includes(p)) return cert.type === 'SELF_SIGNED' && (p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
+    if (p !== 'HTTPS' && isStagingCert(cert, staging)) return true;
+    return !usable;
+  });
+}
+
+/** Why switches are locked / what happens with a pending certificate (module level, not inline). */
+function ProtocolStateHint({ cert, staging = !!cert.acmeStaging }: { cert: Certificate; staging?: boolean }) {
+  const on = protocolsOf(cert);
+  let text: string | null = null;
+  if (cert.type === 'SELF_SIGNED' && on.length > 0) {
+    text = `${protocolList(on)} ${on.length === 1 ? 'braucht' : 'brauchen'} immer ein Zertifikat — zum Ausschalten bei einem anderen Zertifikat einschalten.`;
+  } else if (isStagingCert(cert, staging)) {
+    text = 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet.';
+  } else if (cert.status === 'PENDING' && on.length > 0) {
+    text = `${protocolList(on)}: ${on.length === 1 ? 'wird' : 'werden'} nach der Ausstellung auf dieses Zertifikat umgestellt.`;
+  }
+  return text ? <p className="mt-2 text-xs text-fg-subtle" role="status">{text}</p> : null;
+}
+
 function StatusBadge({ status, expiresAt }: { status: CertStatus; expiresAt: string | null }) {
   const days = daysUntil(expiresAt);
   const base = 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold';
@@ -98,31 +138,42 @@ function TypeBadge({ type, staging }: { type: CertType; staging?: boolean | unde
 }
 
 /**
- * 9.3: SMTP, IMAP and POP3 always share one certificate — one switch
- * (lib/mailProtocols.ts). Shows which certificate currently holds the mail
- * protocols and loses them when the switch is saved as on.
+ * 10.9: the four protocol switches — SMTP, IMAP, POP3, HTTPS, each on its own
+ * (lib/mailProtocols.ts). Names the certificate that holds a switched-on
+ * protocol now and loses it on save. `disabled` lists switches that cannot be
+ * changed (e.g. mail protocols of a staging certificate).
  */
-function MailProtocolSwitch({
-  on, onChange, allCerts, currentCertId,
+function ProtocolSwitches({
+  on, onChange, allCerts, currentCertId, disabled = [], showTaken = true, busy = false,
 }: {
-  on:             boolean;
-  onChange:       (on: boolean) => void;
+  on:             readonly CertProtocol[];
+  onChange:       (next: CertProtocol[], changed: CertProtocol, value: boolean) => void;
   allCerts?:      Certificate[];
   currentCertId?: string; // undefined = new cert
+  disabled?:      readonly CertProtocol[];
+  showTaken?:     boolean;
+  busy?:          boolean;
 }) {
-  const holder = mailProtocolHolder(allCerts, currentCertId);
+  const t = useT();
+  const taken = showTaken ? takenFrom(allCerts, on, currentCertId) : [];
   return (
-    <div>
-      <div className="flex items-center gap-3">
-        <Toggle active={on} onToggle={() => onChange(!on)} label={MAIL_PROTOCOLS_LABEL} />
-        <span className="text-sm font-medium text-fg-muted" aria-hidden="true">{MAIL_PROTOCOLS_LABEL}</span>
+    <fieldset>
+      <legend className="text-sm font-medium text-fg-muted mb-2">{t('cert_protocols')}</legend>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {CERT_PROTOCOLS.map((p) => (
+          <div key={p} className="flex items-center gap-2" title={PROTOCOL_PURPOSE[p]}>
+            <Toggle active={on.includes(p)} label={protocolLabel(p)} disabled={busy || disabled.includes(p)}
+              onToggle={() => onChange(toggleProtocol(on, p, !on.includes(p)), p, !on.includes(p))} />
+            <span className="text-sm font-medium text-fg-muted" aria-hidden="true">{protocolLabel(p)}</span>
+          </div>
+        ))}
       </div>
-      {on && holder && (
-        <p className="mt-2 text-xs text-warning-fg bg-warning-bg border border-warning-line rounded px-2 py-1">
-          Aktuell bei „{holder}" — SMTP, IMAP und POP3 werden beim Speichern diesem Zertifikat übertragen und beim anderen entfernt.
+      {taken.map(({ holder, protocols }) => (
+        <p key={holder} className="mt-2 text-xs text-warning-fg bg-warning-bg border border-warning-line rounded px-2 py-1">
+          {protocolList(protocols)} {protocols.length === 1 ? 'ist' : 'sind'} aktuell bei „{holder}“ — beim Speichern wechselt {protocols.length === 1 ? 'es' : 'jedes davon'} auf dieses Zertifikat.
         </p>
-      )}
-    </div>
+      ))}
+    </fieldset>
   );
 }
 
@@ -179,7 +230,7 @@ export function CertificatesPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
       recheckServed();
-      toast.success(`${httpsSwitchName(httpsPort)} eingeschaltet`);
+      toast.success('HTTPS eingeschaltet');
     },
     onError: (err: unknown) => {
       const msg = (err as { message?: string })?.message ?? 'Aktivierung fehlgeschlagen';
@@ -205,17 +256,31 @@ export function CertificatesPage() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
       recheckServed();
-      toast.success(`${httpsSwitchName(httpsPort)} ausgeschaltet — die Mail-Protokolle sind davon nicht betroffen`);
+      toast.success('HTTPS ausgeschaltet — HTTPS nutzt jetzt das selbstsignierte Standard-Zertifikat; SMTP/IMAP/POP3 sind davon nicht betroffen');
     },
     onError: (err: Error) => toast.error(err.message || 'Deaktivierung fehlgeschlagen'),
   });
 
+  // 10.9: one protocol switch in the expanded row — applied right away (PUT).
+  const protocolMutation = useMutation({
+    mutationFn: ({ cert, next }: { cert: Certificate; next: CertProtocol[]; changed: CertProtocol; value: boolean }) =>
+      api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${cert.id}`, protocolBody(next)),
+    onSuccess: (res, { changed, value }) => {
+      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
+      recheckServed();
+      toast.success(!value
+        ? `${changed} ausgeschaltet — ${changed} nutzt jetzt das selbstsignierte Standard-Zertifikat`
+        : res?.protocolPending === 'no-pem'
+          ? `${changed} wird verwendet, sobald das Zertifikat ausgestellt ist`
+          : `${changed} verwendet jetzt dieses Zertifikat`);
+    },
+    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? 'Umschalten fehlgeschlagen'),
+  });
+
   function confirmDelete(cert: Certificate) {
-    const activeFor: string[] = [];
-    if (cert.isActiveHttps)    activeFor.push(httpsSwitchName(httpsPort));
-    if (cert.isActiveProtocol) activeFor.push(MAIL_PROTOCOLS_LABEL);
+    const activeFor = protocolsOf(cert).filter((p) => p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
     const warning = activeFor.length > 0
-      ? `\n\n⚠️ Aktiv für: ${activeFor.join(', ')}.\nDie betroffenen Dienste nutzen danach wieder das selbstsignierte Zertifikat.`
+      ? `\n\n⚠️ Aktiv für: ${activeFor.join(', ')}.\nDiese Protokolle nutzen danach das selbstsignierte Standard-Zertifikat.`
       : '';
     if (!window.confirm(`Zertifikat "${cert.name}" wirklich löschen?${warning}`)) return;
     deleteMutation.mutate(cert.id);
@@ -272,8 +337,9 @@ export function CertificatesPage() {
                             <LockOpen size={14} aria-hidden="true" />
                           </button>
                         ) : null}
-                        {/* ── Mail protocols (SMTP · IMAP · POP3) — independent of HTTPS ── */}
-                        {cert.isActiveProtocol ? (
+                        {/* ── Quick action: SMTP, IMAP and POP3 all to this certificate (each protocol
+                            has its own switch in the expanded row and the edit dialog) ── */}
+                        {cert.isActiveProtocol && MAIL_PROTOCOLS.every((p) => cert.services.includes(p)) ? (
                           <span title={mailSwitchLabel(true)} role="img" aria-label={mailSwitchLabel(true)} className="p-1.5 text-info-fg cursor-default">
                             <Server size={14} aria-hidden="true" />
                           </span>
@@ -307,7 +373,7 @@ export function CertificatesPage() {
                         })()}
                         <button
                           onClick={() => setEditingCert(cert)}
-                          title="Bearbeiten (Name, Services, Auto-Renew)" aria-label={`${t('tb_edit')}: ${cert.name}`}
+                          title="Bearbeiten (Name, Protokolle, Auto-Renew)" aria-label={`${t('tb_edit')}: ${cert.name}`}
                           className="p-1.5 text-fg-subtle hover:text-info-fg hover:bg-info-bg rounded transition-colors">
                           <Pencil size={14} />
                         </button>
@@ -409,25 +475,18 @@ export function CertificatesPage() {
                               <p className="text-xs text-fg-subtle">Auto-Renew</p>
                               <p className="text-fg-muted">{cert.autoRenew ? 'Ja' : 'Nein'}</p>
                             </div>
-                            {/* HTTPS switch status */}
-                            <div>
-                              <p className="text-xs text-fg-subtle">{httpsSwitchName(httpsPort)} — Webmail/BCP/ActiveSync/Autodiscover</p>
-                              <p className="flex items-center gap-1 text-fg-muted">
-                                {cert.isActiveHttps
-                                  ? <><Lock size={12} className="text-success-fg" /> <span className="text-success-fg font-medium">Aktiv</span></>
-                                  : <><LockOpen size={12} className="text-fg-subtle" /> <span className="text-fg-subtle">Inaktiv</span></>
-                                }
-                              </p>
-                            </div>
-                            {/* Mail-protocol status — independent of HTTPS */}
-                            <div>
-                              <p className="text-xs text-fg-subtle">{MAIL_PROTOCOLS_LABEL}</p>
-                              <p className="flex items-center gap-1 text-fg-muted">
-                                {cert.isActiveProtocol
-                                  ? <><Server size={12} className="text-success-fg" /> <span className="text-success-fg font-medium">Aktiv — SMTP/IMAP/POP3 verwenden dieses Zertifikat</span></>
-                                  : <><Server size={12} className="text-fg-subtle" /> <span className="text-fg-subtle">Inaktiv</span></>
-                                }
-                              </p>
+                            {/* 10.9: the four protocol switches — applied right away */}
+                            <div className="col-span-2">
+                              <ProtocolSwitches
+                                on={protocolsOf(cert)}
+                                allCerts={certs}
+                                currentCertId={cert.id}
+                                showTaken={false}
+                                busy={!canWrite || protocolMutation.isPending}
+                                disabled={protocolSwitchesLocked(cert)}
+                                onChange={(next, changed, value) => protocolMutation.mutate({ cert, next, changed, value })}
+                              />
+                              <ProtocolStateHint cert={cert} />
                             </div>
                             {cert.acmeEmail && (
                               <div>
@@ -531,10 +590,10 @@ function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts
   const [name, setName]         = useState('');
   const [domains, setDomains]   = useState('');
   const [email, setEmail]       = useState('');
-  const [mail, setMail]         = useState(false);
+  const [protocols, setProtocols] = useState<CertProtocol[]>([]);
   const [autoRenew, setAutoRenew] = useState(true);
   const [staging, setStaging]   = useState(false);
-  // 9.3: defaults for the public host name — mail services preselected,
+  // 9.3: defaults for the public host name — protocols preselected (10.9: also HTTPS),
   // autodiscover./autoconfig. offered as additional names (on when DNS points here)
   const [extraSans, setExtraSans] = useState<Record<string, boolean>>({});
   const [prefilled, setPrefilled] = useState(false);
@@ -550,7 +609,7 @@ function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts
     if (!domains.trim()) {
       setDomains(suggest.publicHostname);
       if (!name.trim()) setName(suggest.publicHostname);
-      setMail(hasMailProtocols(suggest.preselectServices));
+      setProtocols(protocolsOf({ services: suggest.preselectServices }));
     }
   }, [suggest, prefilled, domains, name]);
   const baseDomains = parseDomainList(domains);
@@ -564,7 +623,7 @@ function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts
       domains: allDomains,
       email,
       // staging certificates never serve SMTP/IMAP/POP3 (refused by the server)
-      services: mailServicesFor(mail && !staging),
+      ...protocolBody(staging ? protocols.filter((p) => p === 'HTTPS') : protocols),
       autoRenew,
       staging,
     }),
@@ -618,11 +677,12 @@ function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts
             className="input" placeholder="admin@company.com" />
         </Field>
         <div>
-          <MailProtocolSwitch on={mail} onChange={setMail} allCerts={allCerts} />
-          {staging && mail ? (
-            <p className="mt-2 text-xs text-warning-fg">Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — die Dienste werden nicht zugewiesen.</p>
-          ) : mail ? (
-            <p className="mt-2 text-xs text-fg-subtle">Wird nach der Ausstellung automatisch für SMTP/IMAP/POP3 verwendet.</p>
+          <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts}
+            disabled={staging ? MAIL_PROTOCOLS : []} />
+          {staging && protocols.some((p) => p !== 'HTTPS') ? (
+            <p className="mt-2 text-xs text-warning-fg">Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — diese Protokolle werden nicht zugewiesen.</p>
+          ) : protocols.length > 0 ? (
+            <p className="mt-2 text-xs text-fg-subtle">Wird nach der Ausstellung automatisch für {protocolList(protocols)} verwendet.</p>
           ) : null}
         </div>
         <div className="flex gap-6">
@@ -714,7 +774,7 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
   const qc = useQueryClient();
   const [name, setName]         = useState('');
   const [domains, setDomains]   = useState('');
-  const [mail, setMail]         = useState(false);
+  const [protocols, setProtocols] = useState<CertProtocol[]>([]);
   const [certPem, setCertPem]   = useState('');
   const [keyPem, setKeyPem]     = useState('');
   const [chainPem, setChainPem] = useState('');
@@ -723,7 +783,7 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
     mutationFn: () => api.post('/admin/certificates/upload', {
       name,
       domains: domains.split('\n').map(d => d.trim()).filter(Boolean),
-      services: mailServicesFor(mail),
+      ...protocolBody(protocols),
       certPem,
       keyPem,
       ...(chainPem.trim() ? { chainPem } : {}),
@@ -747,7 +807,7 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
           <textarea value={domains} onChange={e => setDomains(e.target.value)}
             rows={2} className="input font-mono text-sm" placeholder="mail.company.com" />
         </Field>
-        <MailProtocolSwitch on={mail} onChange={setMail} allCerts={allCerts} />
+        <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
         <Field label="Zertifikat (PEM)">
           <textarea value={certPem} onChange={e => setCertPem(e.target.value)}
             rows={5} className="input font-mono text-xs"
@@ -782,14 +842,14 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
   const qc = useQueryClient();
   const [name, setName]         = useState('');
   const [domains, setDomains]   = useState('');
-  const [mail, setMail]         = useState(false);
+  const [protocols, setProtocols] = useState<CertProtocol[]>([]);
   const [days, setDays]         = useState(365);
 
   const mutation = useMutation({
     mutationFn: () => api.post('/admin/certificates/self-signed', {
       name,
       domains: domains.split('\n').map(d => d.trim()).filter(Boolean),
-      services: mailServicesFor(mail),
+      ...protocolBody(protocols),
       days,
     }),
     onSuccess: () => {
@@ -814,7 +874,7 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
           <textarea value={domains} onChange={e => setDomains(e.target.value)}
             rows={2} className="input font-mono text-sm" placeholder="localhost" />
         </Field>
-        <MailProtocolSwitch on={mail} onChange={setMail} allCerts={allCerts} />
+        <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
         <Field label="Gültigkeit (Tage)">
           <input type="number" value={days} onChange={e => setDays(Number(e.target.value))}
             min={1} max={3650} className="input w-32" />
@@ -834,7 +894,7 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
 
 // ── Edit Cert Modal ───────────────────────────────────────────────────────────
 
-function EditCertModal({ cert, allCerts, httpsPort, onClose }: {
+function EditCertModal({ cert, allCerts, onClose }: {
   cert:      Certificate;
   allCerts:  Certificate[];
   httpsPort: number;
@@ -843,22 +903,22 @@ function EditCertModal({ cert, allCerts, httpsPort, onClose }: {
   const qc = useQueryClient();
   const recheckServed = useRecheckServedSoon();
   const [name, setName]         = useState(cert.name);
-  const [mail, setMail]         = useState(hasMailProtocols(cert.services));
+  const [protocols, setProtocols] = useState<CertProtocol[]>(protocolsOf(cert));
   const [autoRenew, setAutoRenew] = useState(cert.autoRenew);
   const [staging, setStaging] = useState(!!cert.acmeStaging);
 
   const mutation = useMutation({
-    mutationFn: () => api.put<{ protocolApplied?: boolean }>(`/admin/certificates/${cert.id}`, {
+    mutationFn: () => api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${cert.id}`, {
       name,
-      services: mailServicesFor(mail),
+      ...protocolBody(protocols),
       ...(cert.type === 'LETSENCRYPT' ? { autoRenew, acmeStaging: staging } : {}),
     }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
       // 9.3: the assignment is applied right away — re-check what the ports serve
       recheckServed();
-      toast.success(res?.protocolApplied
-        ? 'Gespeichert — SMTP/IMAP/POP3 verwenden jetzt dieses Zertifikat'
+      toast.success(res?.protocolApplied && protocols.length > 0
+        ? `Gespeichert — ${protocolList(protocols)} ${protocols.length === 1 ? 'verwendet' : 'verwenden'} jetzt dieses Zertifikat`
         : 'Zertifikat aktualisiert');
       onClose();
     },
@@ -884,25 +944,6 @@ function EditCertModal({ cert, allCerts, httpsPort, onClose }: {
             ))}
           </div>
         </div>
-        {/* Read-only: activation status */}
-        <div className="grid grid-cols-2 gap-3 p-3 bg-surface-2 rounded-lg border border-line text-sm">
-          <div>
-            <p className="text-xs text-fg-subtle mb-0.5">{httpsSwitchName(httpsPort)} — Webmail/BCP/ActiveSync/Autodiscover</p>
-            <p className="flex items-center gap-1">
-              {cert.isActiveHttps
-                ? <><Lock size={12} className="text-success-fg" /><span className="text-success-fg font-medium">Aktiv</span></>
-                : <><LockOpen size={12} className="text-fg-subtle" /><span className="text-fg-subtle">Inaktiv</span></>}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-fg-subtle mb-0.5">{MAIL_PROTOCOLS_LABEL}</p>
-            <p className="flex items-center gap-1">
-              {cert.isActiveProtocol
-                ? <><Server size={12} className="text-info-fg" /><span className="text-info-fg font-medium">Aktiv</span></>
-                : <><Server size={12} className="text-fg-subtle" /><span className="text-fg-subtle">Inaktiv</span></>}
-            </p>
-          </div>
-        </div>
         {/* Editable fields */}
         <Field label="Name">
           <input
@@ -913,8 +954,10 @@ function EditCertModal({ cert, allCerts, httpsPort, onClose }: {
           />
         </Field>
         <div>
-          <MailProtocolSwitch on={mail} onChange={setMail} allCerts={allCerts} currentCertId={cert.id} />
-          <EditServicesHint cert={cert} wantsMail={mail} staging={staging} />
+          {/* 10.9: SMTP, IMAP, POP3 and HTTPS — each on its own */}
+          <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} currentCertId={cert.id}
+            disabled={protocolSwitchesLocked(cert, staging)} />
+          <EditServicesHint cert={cert} wanted={protocols} staging={staging} />
         </div>
         {cert.type === 'LETSENCRYPT' && (
           <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
@@ -961,28 +1004,38 @@ function EditCertModal({ cert, allCerts, httpsPort, onClose }: {
 }
 
 /**
- * 9.3: honest wording — the services ARE the switch for SMTP/IMAP/POP3
- * (PUT applies the certificate immediately; module level, not inline).
+ * 9.3 / 10.9: honest wording — the switches ARE the assignment (PUT applies
+ * each protocol immediately; module level, not inline).
  */
-function EditServicesHint({ cert, wantsMail, staging }: { cert: Certificate; wantsMail: boolean; staging: boolean }) {
-  const isStaging = cert.type === 'LETSENCRYPT' && staging;
-  let text: string | null = null;
-  let tone = 'text-info-fg bg-info-bg border-info-line';
-  if (wantsMail && isStaging) {
-    text = 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — Speichern wird abgelehnt.';
-    tone = 'text-danger-fg bg-danger-bg border-danger-line';
-  } else if (wantsMail && !cert.isActiveProtocol) {
-    text = isCertUsable(cert.status, cert.expiresAt)
-      ? 'Wird sofort für SMTP/IMAP/POP3 verwendet (Ports 465/587/993/143/995/110) — das bisherige Zertifikat wird abgelöst.'
-      : 'Wird für SMTP/IMAP/POP3 verwendet, sobald das Zertifikat ausgestellt ist.';
-  } else if (!wantsMail && cert.isActiveProtocol) {
-    text = cert.type === 'SELF_SIGNED'
-      ? 'SMTP/IMAP/POP3 brauchen immer ein Zertifikat — bitte die Dienste einem anderen Zertifikat zuweisen.'
-      : 'SMTP/IMAP/POP3 wechseln beim Speichern sofort auf das selbstsignierte Standard-Zertifikat.';
-    tone = 'text-warning-fg bg-warning-bg border-warning-line';
+function EditServicesHint({ cert, wanted, staging }: { cert: Certificate; wanted: readonly CertProtocol[]; staging: boolean }) {
+  const current = protocolsOf(cert);
+  const add = wanted.filter((p) => !current.includes(p));
+  const remove = current.filter((p) => !wanted.includes(p));
+  const lines: Array<{ text: string; tone: string }> = [];
+  if (isStagingCert(cert, staging) && wanted.some((p) => p !== 'HTTPS')) {
+    lines.push({ text: 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — Speichern wird abgelehnt.', tone: 'text-danger-fg bg-danger-bg border-danger-line' });
+  } else if (add.length > 0) {
+    lines.push({
+      text: isCertUsable(cert.status, cert.expiresAt)
+        ? `${protocolList(add)}: ${add.length === 1 ? 'wird' : 'werden'} beim Speichern sofort auf dieses Zertifikat umgestellt.`
+        : `${protocolList(add)}: ${add.length === 1 ? 'wird' : 'werden'} verwendet, sobald das Zertifikat ausgestellt ist.`,
+      tone: 'text-info-fg bg-info-bg border-info-line',
+    });
   }
-  if (!text) return null;
-  return <p className={`mt-2 text-xs border rounded px-2 py-1 ${tone}`} role="status">{text}</p>;
+  if (remove.length > 0) {
+    lines.push({
+      text: cert.type === 'SELF_SIGNED'
+        ? `${protocolList(remove)} ${remove.length === 1 ? 'braucht' : 'brauchen'} immer ein Zertifikat — bitte bei einem anderen Zertifikat einschalten.`
+        : `${protocolList(remove)}: ${remove.length === 1 ? 'wechselt' : 'wechseln'} beim Speichern sofort auf das selbstsignierte Standard-Zertifikat.`,
+      tone: 'text-warning-fg bg-warning-bg border-warning-line',
+    });
+  }
+  if (lines.length === 0) return <ProtocolStateHint cert={cert} staging={staging} />;
+  return (
+    <>
+      {lines.map((l) => <p key={l.text} className={`mt-2 text-xs border rounded px-2 py-1 ${l.tone}`} role="status">{l.text}</p>)}
+    </>
+  );
 }
 
 // ── UI-Helpers ────────────────────────────────────────────────────────────────

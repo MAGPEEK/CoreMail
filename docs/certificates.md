@@ -1,41 +1,65 @@
 # Certificates (SSL/TLS)
 
 BCP → **Server → SSL/TLS** manages every certificate of the server: Let's Encrypt (ACME
-HTTP-01), uploaded (PEM + chain) and self-signed ones. Two independent bindings exist:
+HTTP-01), uploaded (PEM + chain) and self-signed ones.
 
-| Binding | Used by | How it is set |
+## One certificate per protocol (10.9)
+
+Every certificate has four switches: **SMTP**, **IMAP**, **POP3** and **HTTPS**. One certificate
+can hold all four, or each protocol can use a different certificate.
+
+| Protocol | Ports | Stored as |
 |---|---|---|
-| **Mail protocols** | SMTP (25 / 465 / 587), IMAP (993 / 143), POP3 (995 / 110) | assigning the services **SMTP / IMAP / POP3** to a certificate |
-| **HTTPS proxy** | port 443 (web client, BCP, ActiveSync, DAV, JMAP, autodiscover) | lock icon; every valid certificate is additionally served by SNI |
+| **SMTP** | 25 / 465 / 587 | `SMTP` in the certificate's `services` |
+| **IMAP** | 993 / 143 | `IMAP` in `services` |
+| **POP3** | 995 / 110 | `POP3` in `services` |
+| **HTTPS** | 443 (web client, BCP, ActiveSync, DAV, JMAP, autodiscover) | `isActiveHttps`; every other valid certificate is still served by SNI for its own names |
 
-## Mail protocols — the services are the switch (9.3)
+Rules:
 
-Assigning SMTP/IMAP/POP3 to a certificate (edit dialog, upload, self-signed form,
-`PUT /api/v1/admin/certificates/:id` with `services`) **applies it immediately**: the
-certificate becomes the protocol certificate (`isActiveProtocol`), its full chain is written to
-`server_settings.tlsCert`, the previous protocol certificate is released and SMTP/IMAP/POP3
-reload their TLS context (Redis `settings:reload`, plus `coremail:tls:reload` for the HTTPS proxy).
-Every switch is written to the audit log as `certificate.protocol.switch` (who, from, to, why).
+- **Exactly one certificate per protocol.** Switching a protocol on for a certificate takes it
+  away from the certificate that had it.
+- **A protocol always keeps a certificate.** Switching a protocol off (or deleting its
+  certificate) gives it to the **self-signed default** for the public host name (an existing
+  self-signed certificate for that name is reused, otherwise one is generated). The self-signed
+  default cannot switch off a protocol it serves (`409 PROTOCOL_CERT_REQUIRED`, `protocols` names
+  them): switch the protocol on for another certificate instead.
+- **Applied at once, no restart.** SMTP, IMAP and POP3 reload their TLS context on Redis
+  `settings:reload`; each server loads the certificate of its own service. HTTPS rebuilds its SNI
+  map on `coremail:tls:reload`.
+- **Audit:** every protocol that moves is written as `certificate.protocol.switch` with
+  `changes.protocol` (`SMTP`, `IMAP`, `POP3` or `HTTPS`), from, to and reason.
+- `isActiveProtocol` marks every certificate that serves at least one mail protocol.
+  `server_settings.tlsCert` keeps a copy of the SMTP certificate (legacy fallback).
+- No HTTP → HTTPS redirect is switched on while HTTPS uses a self-signed certificate.
 
-- SMTP, IMAP and POP3 always share **one** certificate. The BCP dialogs (order, upload, self-signed,
-  edit) show them as one switch **Mail-Protokolle (SMTP · IMAP · POP3)**; the API still accepts a
-  `services` array — any mail service assigns all three.
-- A certificate that is not usable yet (Let's Encrypt still pending) keeps the assignment; it is
-  applied as soon as the issuance succeeds (the mail ports keep their current certificate until then).
-- **Removing** the services from the protocol certificate switches SMTP/IMAP/POP3 back to the
-  **self-signed default** for the public host name (an existing self-signed certificate for that
-  name is reused, otherwise one is generated). The self-signed default itself cannot be left
-  without the services (`409 PROTOCOL_CERT_REQUIRED`) — assign them to another certificate instead.
-- Deleting the protocol certificate also falls back to the self-signed default.
-- Assigning the services to an issued certificate whose PEM is expired or not yet valid is refused
-  (`400 CERT_NOT_VALID`) instead of storing a label the servers never serve.
-- A Let's Encrypt certificate stays issued (ACTIVE) even when applying it to SMTP/IMAP/POP3 fails
-  afterwards (logged as error; assign it again or restart — the startup reconciliation repairs it).
-- **Let's Encrypt staging** certificates (test, untrusted) never serve SMTP/IMAP/POP3:
-  assigning mail services to one is refused (`409 STAGING_NO_MAIL_SERVICES`, `400` when ordering
-  a staging certificate with mail services).
-- `POST /api/v1/admin/certificates/:id/activate-protocol` still works (CLI, older clients) and is
-  the same switch — it also sets SMTP/IMAP/POP3 as the certificate's services.
+The BCP shows the state per certificate: the **Dienste** column has one chip per protocol (with
+what the ports really serve), the expanded row and the edit dialog have the four switches (the
+switches in the expanded row apply at once). The row's lock icon is a quick HTTPS switch; the
+server icon switches SMTP, IMAP and POP3 together to that certificate.
+
+API: `PUT /api/v1/admin/certificates/:id` with `services` (the mail protocols the certificate
+should hold — omitted = unchanged) and `https` (`true` / `false`, omitted = unchanged). Create
+requests (`upload`, `self-signed`, `letsencrypt`) take `services` and `https` the same way (an
+entry `HTTPS` in `services` counts as `https: true`). Responses and `GET /certificates` carry
+`protocols` (the protocols the certificate serves or waits for).
+`POST …/:id/activate-protocol` (all three mail protocols) and `POST` / `DELETE …/:id/activate-https`
+still work and are the same switches.
+
+- A certificate that is not usable yet (Let's Encrypt still pending) keeps the switched-on
+  protocols as a pending claim (HTTPS as the marker `HTTPS` in `services`); they are applied when
+  the issuance succeeds (the ports keep their current certificate until then).
+- Switching a protocol on for an issued certificate whose PEM is expired or not yet valid is
+  refused (`400 CERT_NOT_VALID`).
+- A Let's Encrypt certificate stays issued (ACTIVE) even when applying it fails afterwards (logged
+  as error; switch it again or restart — the startup reconciliation repairs it).
+- **Let's Encrypt staging** certificates (test, untrusted) never serve SMTP/IMAP/POP3
+  (`409 STAGING_NO_MAIL_SERVICES`, `400` when ordering a staging certificate with mail
+  protocols). HTTPS may use one.
+
+**Upgrade from 10.8 and older:** nothing changes. The certificate that served SMTP/IMAP/POP3 keeps
+all three, the HTTPS certificate keeps HTTPS (before 10.9 the three mail protocols always shared one
+certificate — 9.3 — and HTTPS was a separate switch).
 
 Before 9.3 the edit dialog only moved the `services` label: the BCP showed SMTP/IMAP/POP3 on a
 Let's Encrypt certificate while 993/465/587 kept serving the self-signed `CN=mail.localhost`
@@ -46,17 +70,19 @@ certificate, and desktop and iOS mail clients refused to connect ("certificate u
 At every api-gateway start the protocol TLS state is checked and repaired (idempotent, logged
 as `Protocol TLS cert state reconciled at startup`). It runs under the Redis lock
 `cert:protocol:reconcile:lock` (TTL 2 min): with several api-gateway instances only one repairs,
-the others skip silently — no duplicate self-signed rows.
+the others skip silently — no duplicate self-signed rows. Each mail protocol is checked on its own:
 
-1. Let's Encrypt staging certificates lose any mail services / protocol flag.
-2. The usable certificate that holds the mail services wins ("services win" — that is what the
-   BCP shows). When `server_settings.tlsCert`, `isActiveProtocol` or the services disagree with it,
-   it is applied. This repairs installations that were affected by the bug above on upgrade.
-3. No certificate holds mail services: a usable protocol certificate activated before 9.3 keeps
-   serving and gets the services; otherwise the self-signed default is applied.
-4. When the active protocol certificate is the self-signed default for `mail.localhost` and a real
-   public host name is configured, it is regenerated for that host name. A trusted certificate is
-   never replaced.
+1. Let's Encrypt staging certificates lose any mail protocols / protocol flag.
+2. The usable certificate that holds the protocol wins ("services win" — that is what the BCP
+   shows). When another usable certificate holds it too, or `isActiveProtocol` disagrees, it is
+   applied. `server_settings.tlsCert` follows the SMTP certificate.
+3. Nobody usable holds a protocol: a usable protocol certificate activated before 9.3 (no
+   services) keeps serving and gets it; otherwise the self-signed default takes it.
+4. When a certificate serving mail protocols is the self-signed default for `mail.localhost` and a
+   real public host name is configured, it is regenerated for that host name. A trusted
+   certificate is never replaced.
+
+HTTPS is not touched by the reconciliation (`isActiveHttps` is always exclusive).
 
 ### Self-signed default
 
@@ -66,15 +92,15 @@ meant until a trusted certificate exists.
 
 ## Let's Encrypt for the public host name
 
-The order form is prefilled with the public host name and the mail services. It offers
+The order form is prefilled with the public host name and all four protocols. It offers
 `autodiscover.<domain>` and `autoconfig.<domain>` as additional names (Autodiscover / autoconfig clients fetch
 them over HTTPS); they are checked by default when their DNS points to this server
 (`GET /api/v1/admin/certificates/acme-suggestions`). **Check prerequisites** runs the DNS / CAA /
 port-80 checks for every selected name.
 
-When a Let's Encrypt certificate whose domains include the public host name is issued while the
-mail protocols still use the self-signed default, it is assigned to SMTP/IMAP/POP3
-automatically — and activated for the HTTPS proxy when no trusted HTTPS certificate is active.
+When a Let's Encrypt certificate whose domains include the public host name is issued while mail
+protocols still use the self-signed default, it takes those protocols automatically — and HTTPS
+when no trusted HTTPS certificate is active.
 
 ## Setup wizard (10.5 → 10.6)
 

@@ -1,23 +1,32 @@
 /**
- * Protocol TLS (SMTP/IMAP/POP3) — single source of truth (9.3).
+ * Protocol TLS (SMTP / IMAP / POP3 / HTTPS) — one certificate per protocol (10.9).
  *
- * The certificate that holds the mail services in the `certificates` table is
- * the certificate SMTP/IMAP/POP3 serve. Every path that assigns mail services
- * (PUT, upload, self-signed, ACME issuance/renewal, activate-protocol, startup
+ * Every protocol is served by exactly one certificate at a time:
+ *   - SMTP, IMAP, POP3: the certificate whose `services` contain the protocol
+ *     (loadProtocolTls in @coremail/storage — each mail server loads its own
+ *     service, so SMTP, IMAP and POP3 can use different certificates);
+ *   - HTTPS: the certificate marked `isActiveHttps` (default certificate and
+ *     first claim of its names on the integrated HTTPS server, tls-proxy.ts).
+ * One certificate can hold all four. `isActiveProtocol` marks every
+ * certificate that serves at least one mail protocol.
+ *
+ * Every path that assigns protocols (PUT, upload, self-signed, ACME
+ * issuance/renewal, activate-protocol / activate-https, startup
  * reconciliation) goes through `assignProtocolCert()`, which
- *   - gives the certificate all three mail services (one protocol certificate
- *     for SMTP, IMAP and POP3 — the servers share one TLS context source),
- *   - removes them from every other certificate,
- *   - writes ServerSettings.tlsCert/tlsKey with the full chain, sets
- *     isActiveProtocol exclusively and publishes CHANNEL_SETTINGS_RELOAD
- *     (applyProtocolCert), and
- *   - writes an audit entry `certificate.protocol.switch`.
- * Removing the mail services from the protocol certificate falls back to the
- * self-signed default for the public host name (`fallbackToSelfSigned()`).
+ *   - gives the certificate the requested protocols and takes each of them
+ *     away from the certificate that had it (planProtocolMove — pure),
+ *   - applies the change (applyProtocolCert: isActiveProtocol, the legacy copy
+ *     ServerSettings.tlsCert/tlsKey of the SMTP certificate, reload of the mail
+ *     servers; tls reload for HTTPS) — no restart, and
+ *   - writes one audit entry `certificate.protocol.switch` per protocol that
+ *     moved (changes.protocol names it).
+ * Taking a protocol away from its certificate gives it to the self-signed
+ * default for the public host name (`fallbackToSelfSigned()`): a protocol
+ * always keeps a certificate.
  *
- * Before 9.3 the PUT only moved the `services` label while the servers kept
- * serving the previous certificate (BCP showed SMTP/IMAP/POP3 on a Let's
- * Encrypt certificate, ports 993/465/587 served CN=mail.localhost).
+ * Before 10.9 the three mail protocols always shared one certificate (9.3);
+ * existing installs keep their state unchanged: the mail certificate holds
+ * SMTP/IMAP/POP3, the HTTPS certificate HTTPS.
  */
 import { X509Certificate, generateKeyPair, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -34,19 +43,46 @@ const log = createLogger('admin:certificates');
 const generateKeyPairAsync = promisify(generateKeyPair);
 
 export const MAIL_SERVICES = ['SMTP', 'IMAP', 'POP3'] as const;
+export type MailService = typeof MAIL_SERVICES[number];
 const MAIL_SET = new Set<string>(MAIL_SERVICES);
+
+/** The four protocols a certificate can be assigned to (BCP → SSL/TLS switches). */
+export const CERT_PROTOCOLS = ['SMTP', 'IMAP', 'POP3', 'HTTPS'] as const;
+export type CertProtocol = typeof CERT_PROTOCOLS[number];
+
+/**
+ * Marker in `services` of a not-yet-issued Let's Encrypt certificate: switch
+ * HTTPS to it once it is issued (afterAcmeIssued). Never stays on an issued one.
+ */
+export const PENDING_HTTPS = 'HTTPS';
 
 /** Self-signed fallback name when no usable public host name is configured. */
 export const DEFAULT_SELF_SIGNED_HOSTNAME = 'mail.localhost';
 
+export function isMailService(s: string): s is MailService {
+  return MAIL_SET.has(s);
+}
+
 export function hasMailService(services: readonly string[] | null | undefined): boolean {
   return (services ?? []).some((s) => MAIL_SET.has(s));
+}
+
+/** The mail protocols in `services`, in the order SMTP, IMAP, POP3. */
+export function mailServicesOf(services: readonly string[] | null | undefined): MailService[] {
+  const have = new Set(services ?? []);
+  return MAIL_SERVICES.filter((s) => have.has(s));
 }
 
 /** Services with the mail group replaced by SMTP+IMAP+POP3 (non-mail entries kept). */
 export function withMailServices(services: readonly string[] | null | undefined, on: boolean): string[] {
   const rest = (services ?? []).filter((s) => !MAIL_SET.has(s));
   return on ? [...rest, ...MAIL_SERVICES] : rest;
+}
+
+/** Protocols in canonical order without duplicates (unknown entries dropped). */
+export function normalizeProtocols(list: readonly string[] | null | undefined): CertProtocol[] {
+  const have = new Set(list ?? []);
+  return CERT_PROTOCOLS.filter((p) => have.has(p));
 }
 
 /** An issued certificate that is not a Let's Encrypt staging (untrusted) one. */
@@ -58,7 +94,7 @@ export function isStagingCert(c: { type?: unknown; acmeStaging?: unknown }): boo
   return c.type === 'LETSENCRYPT' && c.acmeStaging === true;
 }
 
-/** Why a certificate cannot serve SMTP/IMAP/POP3 right now, or null when it can. */
+/** Why a certificate cannot serve SMTP/IMAP/POP3 (or HTTPS) right now, or null when it can. */
 export type ProtocolBlocker = 'staging' | 'no-pem' | 'not-valid';
 
 export function protocolBlocker(
@@ -69,6 +105,114 @@ export function protocolBlocker(
   if (!c.certPem || !c.keyPem || c.status === 'PENDING') return 'no-pem';
   if (!isPemCurrentlyValid(c.certPem, now)) return 'not-valid';
   return null;
+}
+
+/**
+ * HTTPS: a staging certificate may be served (a test — the HTTPS server has
+ * always allowed it); it needs a PEM that is valid now.
+ */
+export function httpsBlocker(
+  c: { certPem?: string | null; keyPem?: string | null; status?: unknown },
+  now: Date = new Date(),
+): ProtocolBlocker | null {
+  if (!c.certPem || !c.keyPem || c.status === 'PENDING') return 'no-pem';
+  if (!isPemCurrentlyValid(c.certPem, now)) return 'not-valid';
+  return null;
+}
+
+/** The protocols a certificate serves (or is waiting for, when not issued yet). */
+export function protocolsOf(c: { services?: readonly string[] | null; isActiveHttps?: boolean | null }): CertProtocol[] {
+  return normalizeProtocols([...(c.services ?? []), ...(c.isActiveHttps ? ['HTTPS'] : [])]);
+}
+
+// ── Pure assignment rules ─────────────────────────────────────────────────────
+
+export interface ProtocolHolderRow {
+  id: string;
+  services: readonly string[];
+  isActiveHttps: boolean;
+  isActiveProtocol: boolean;
+  /** null = not issued yet (keeps a pending claim when `keepPendingClaims`). */
+  certPem?: string | null;
+}
+
+export interface CertStateChange {
+  services?: string[];
+  isActiveHttps?: boolean;
+  isActiveProtocol?: boolean;
+}
+
+export interface ProtocolMove {
+  protocol: CertProtocol;
+  /** Certificates that held the protocol before (normally one). */
+  from: string[];
+}
+
+/**
+ * Moves `protocols` to `certId` — exactly one certificate per protocol:
+ *   - the target gets every requested mail protocol in `services` (and keeps
+ *     the ones it had), HTTPS sets its `isActiveHttps`;
+ *   - every other certificate loses the requested protocols (a pending
+ *     PENDING_HTTPS marker for HTTPS as well); with `keepPendingClaims` a
+ *     not-yet-issued certificate keeps its pending claim (startup repair);
+ *   - `isActiveProtocol` follows "holds a mail protocol".
+ * Returns the per-certificate changes and the protocols that really moved.
+ */
+export function planProtocolMove(
+  rows: readonly ProtocolHolderRow[], certId: string, protocols: readonly CertProtocol[],
+  opts: { keepPendingClaims?: boolean } = {},
+): { changes: Map<string, CertStateChange>; moves: ProtocolMove[] } {
+  const wanted = normalizeProtocols(protocols);
+  const mail = wanted.filter(isMailService);
+  const https = wanted.includes('HTTPS');
+  const changes = new Map<string, CertStateChange>();
+  const moves: ProtocolMove[] = [];
+  const target = rows.find((r) => r.id === certId);
+
+  for (const p of wanted) {
+    const from = rows
+      .filter((r) => r.id !== certId && (p === 'HTTPS' ? r.isActiveHttps : r.services.includes(p)))
+      .map((r) => r.id);
+    const targetHad = target ? (p === 'HTTPS' ? target.isActiveHttps : target.services.includes(p)) : false;
+    if (!targetHad || from.length > 0) moves.push({ protocol: p, from });
+  }
+
+  for (const r of rows) {
+    const services = [...r.services];
+    let nextServices = services;
+    let nextHttps = r.isActiveHttps;
+    if (r.id === certId) {
+      nextServices = [...services.filter((s) => s !== PENDING_HTTPS || !https), ...mail.filter((m) => !services.includes(m))];
+      if (https) nextHttps = true;
+    } else {
+      const pending = !r.certPem;
+      if (!(opts.keepPendingClaims && pending)) {
+        nextServices = services.filter((s) => !(mail as string[]).includes(s) && !(https && s === PENDING_HTTPS));
+      }
+      if (https) nextHttps = false;
+    }
+    const holdsMail = hasMailService(nextServices);
+    const nextActive = r.id === certId ? (mail.length > 0 ? true : r.isActiveProtocol && holdsMail) : r.isActiveProtocol && holdsMail;
+    const change: CertStateChange = {};
+    if (nextServices.join(',') !== services.join(',')) change.services = nextServices;
+    if (nextHttps !== r.isActiveHttps) change.isActiveHttps = nextHttps;
+    if (nextActive !== r.isActiveProtocol) change.isActiveProtocol = nextActive;
+    if (Object.keys(change).length > 0) changes.set(r.id, change);
+  }
+  return { changes, moves };
+}
+
+/**
+ * Pure: the PUT body's protocol set against the certificate's current one —
+ * protocols to assign (switched on) and to give back (switched off).
+ */
+export function diffProtocols(
+  current: readonly CertProtocol[], wanted: readonly CertProtocol[],
+): { add: CertProtocol[]; remove: CertProtocol[] } {
+  return {
+    add: normalizeProtocols(wanted.filter((p) => !current.includes(p))),
+    remove: normalizeProtocols(current.filter((p) => !wanted.includes(p))),
+  };
 }
 
 /** True when the PEM's subject equals its issuer (self-signed / self-issued). */
@@ -137,21 +281,41 @@ export interface AssignOptions {
   actor?: ProtocolActor;
   /** Keep ServerSettings.publicHostname unchanged (renewal, startup repair). */
   keepHostname?: boolean;
-  /** Do not take the mail services away from not-yet-issued certificates. */
+  /** Do not take protocols away from not-yet-issued certificates. */
   keepPendingClaims?: boolean;
+  /** The protocols to assign (default: SMTP, IMAP and POP3). */
+  protocols?: readonly CertProtocol[];
+  /** Re-apply the mail protocols even when nothing moved (renewal: new PEM). */
+  reapply?: boolean;
 }
 
 export type AssignResult =
-  | { applied: true; certId: string; previousCertIds: string[] }
+  | { applied: true; certId: string; previousCertIds: string[]; protocols: CertProtocol[] }
   | { applied: false; certId: string; blocker: ProtocolBlocker | 'not-found' };
 
+type HolderRow = ProtocolHolderRow & { name: string };
+
+async function holderRows(): Promise<HolderRow[]> {
+  const rows = await prisma.certificate.findMany({
+    select: { id: true, name: true, services: true, isActiveHttps: true, isActiveProtocol: true, certPem: true },
+  });
+  return rows.map((r) => ({
+    id: r.id, name: r.name, services: (r.services ?? []) as string[], isActiveHttps: !!r.isActiveHttps,
+    isActiveProtocol: !!r.isActiveProtocol, certPem: r.certPem ?? null,
+  }));
+}
+
 /**
- * Makes `certId` the certificate of SMTP/IMAP/POP3: all three mail services,
- * removed from every other certificate, full chain applied, reload published,
- * audited. Refuses (applied:false) for staging, unissued or invalid PEMs —
- * the caller decides how to report that.
+ * Makes `certId` the certificate of the given protocols (default SMTP, IMAP,
+ * POP3): each protocol is taken away from the certificate that had it, the
+ * mail servers reload their TLS context per service and the HTTPS server its
+ * SNI map, one audit entry per protocol that moved. Refuses (applied:false)
+ * for unissued or invalid PEMs, and for staging certificates when a mail
+ * protocol is requested — the caller decides how to report that.
  */
 export async function assignProtocolCert(certId: string, opts: AssignOptions): Promise<AssignResult> {
+  const protocols = normalizeProtocols(opts.protocols ?? MAIL_SERVICES);
+  const mail = protocols.filter(isMailService);
   const cert = await prisma.certificate.findUnique({
     where:  { id: certId },
     select: {
@@ -160,39 +324,49 @@ export async function assignProtocolCert(certId: string, opts: AssignOptions): P
     },
   });
   if (!cert) return { applied: false, certId, blocker: 'not-found' };
-  const blocker = protocolBlocker(cert);
+  const blocker = mail.length > 0 ? protocolBlocker(cert) : httpsBlocker(cert);
   if (blocker) return { applied: false, certId, blocker };
 
-  const previous = await prisma.certificate.findMany({
-    where: { isActiveProtocol: true }, select: { id: true, name: true },
-  });
-  const previousCertIds = previous.map((p) => p.id).filter((id) => id !== certId);
-
-  const services = withMailServices(cert.services as string[], true);
-  if (services.join(',') !== ((cert.services ?? []) as string[]).join(',')) {
-    await prisma.certificate.update({ where: { id: certId }, data: { services } });
+  const rows = await holderRows();
+  const { changes, moves } = planProtocolMove(rows, certId, protocols, { keepPendingClaims: !!opts.keepPendingClaims });
+  for (const [id, data] of changes) {
+    await prisma.certificate.update({ where: { id }, data });
+    if (id !== certId && data.services) {
+      log.info({ fromCertId: id, toCertId: certId, protocols }, 'Protocols transferred to another certificate (one certificate per protocol)');
+    }
   }
-  await claimServices(certId, MAIL_SERVICES, { onlyIssued: !!opts.keepPendingClaims });
-  await applyProtocolCert(
-    certId, buildFullChainPem(cert.certPem!, cert.chainPem), cert.keyPem!, (cert.domains ?? []) as string[],
-    { isRenewal: !!opts.keepHostname },
-  );
 
-  log.info({ certId, name: cert.name, previous: previousCertIds, reason: opts.reason },
-    'SMTP/IMAP/POP3 now use this certificate');
-  audit({
-    ...(opts.actor ?? {}),
-    action: 'certificate.protocol.switch',
-    targetType: 'certificate',
-    targetId: certId,
-    targetName: cert.name,
-    changes: {
-      reason: opts.reason,
-      from: previous.filter((p) => p.id !== certId).map((p) => ({ id: p.id, name: p.name })),
-      to: { id: certId, name: cert.name },
-    },
-  });
-  return { applied: true, certId, previousCertIds };
+  const mailMoved = moves.some((m) => isMailService(m.protocol));
+  if (mail.length > 0 && (mailMoved || opts.reapply)) {
+    const target = rows.find((r) => r.id === certId);
+    const servesSmtp = [...(target?.services ?? []), ...mail].includes('SMTP');
+    await applyProtocolCert(
+      certId, buildFullChainPem(cert.certPem!, cert.chainPem), cert.keyPem!, (cert.domains ?? []) as string[],
+      { isRenewal: !!opts.keepHostname, writeLegacy: servesSmtp },
+    );
+  }
+  if (moves.some((m) => m.protocol === 'HTTPS')) await publishTlsReload(certId);
+
+  const nameOf = new Map(rows.map((r) => [r.id, r.name]));
+  const previousCertIds = [...new Set(moves.flatMap((m) => m.from))];
+  for (const m of moves) {
+    log.info({ certId, name: cert.name, protocol: m.protocol, previous: m.from, reason: opts.reason },
+      `${m.protocol} now uses this certificate`);
+    audit({
+      ...(opts.actor ?? {}),
+      action: 'certificate.protocol.switch',
+      targetType: 'certificate',
+      targetId: certId,
+      targetName: cert.name,
+      changes: {
+        protocol: m.protocol,
+        reason: opts.reason,
+        from: m.from.map((id) => ({ id, name: nameOf.get(id) ?? id })),
+        to: { id: certId, name: cert.name },
+      },
+    });
+  }
+  return { applied: true, certId, previousCertIds, protocols };
 }
 
 export interface SelfSignedPemOptions {
@@ -244,12 +418,14 @@ async function publicHostname(): Promise<string | null> {
 
 /**
  * The self-signed default for the public host name: an existing usable
- * SELF_SIGNED row covering the name (newest first), else a new one. Becomes
- * the protocol certificate. When nothing can be generated the protocol
- * certificate is cleared (the servers generate their own fallback).
+ * SELF_SIGNED row covering the name (newest first), else a new one. Takes the
+ * given protocols (default SMTP/IMAP/POP3). When nothing can be generated and
+ * all mail protocols are affected, the protocol certificate is cleared (the
+ * servers generate their own fallback).
  */
 export async function fallbackToSelfSigned(opts: AssignOptions & { excludeId?: string }): Promise<AssignResult | null> {
   const hostname = selfSignedHostnameFor(await publicHostname());
+  const protocols = normalizeProtocols(opts.protocols ?? MAIL_SERVICES);
   try {
     const rows = await prisma.certificate.findMany({
       where:  { type: 'SELF_SIGNED' },
@@ -272,77 +448,108 @@ export async function fallbackToSelfSigned(opts: AssignOptions & { excludeId?: s
       await publishTlsReload(id);
       log.info({ id, hostname }, 'Self-signed default certificate generated');
     }
-    const r = await assignProtocolCert(id, opts);
+    const r = await assignProtocolCert(id, { ...opts, protocols });
     if (r.applied) return r;
     throw new Error(`self-signed default not usable (${r.blocker})`);
   } catch (err) {
-    log.error({ err, hostname }, 'Self-signed default could not be applied — clearing protocol TLS (servers generate their own fallback)');
-    await clearProtocolCert().catch(() => undefined);
+    if (MAIL_SERVICES.every((s) => protocols.includes(s))) {
+      log.error({ err, hostname }, 'Self-signed default could not be applied — clearing protocol TLS (servers generate their own fallback)');
+      await clearProtocolCert().catch(() => undefined);
+    } else {
+      log.error({ err, hostname, protocols }, 'Self-signed default could not be applied — the protocols keep the legacy server certificate');
+      await publishTlsReload('').catch(() => undefined);
+    }
     return null;
   }
 }
 
-/** Current protocol TLS state: the active certificate and whether it is the self-signed default. */
+export interface HolderCert { id: string; name: string; type: string; certPem: string | null; acmeStaging: boolean }
+
+/**
+ * The certificate each protocol uses now (null: none assigned — mail servers
+ * then use the legacy ServerSettings copy / their own fallback, HTTPS the
+ * automatic SNI choice).
+ */
+export async function protocolHolders(): Promise<Record<CertProtocol, HolderCert | null>> {
+  const rows = await prisma.certificate.findMany({
+    select: {
+      id: true, name: true, type: true, certPem: true, acmeStaging: true, status: true, keyPem: true,
+      services: true, isActiveHttps: true, isActiveProtocol: true,
+    },
+  });
+  const pick = (p: CertProtocol): HolderCert | null => {
+    const r = p === 'HTTPS'
+      ? rows.find((c) => c.isActiveHttps)
+      : rows.find((c) => c.isActiveProtocol && ((c.services ?? []) as string[]).includes(p) && !protocolBlocker(c));
+    return r ? { id: r.id, name: r.name, type: r.type, certPem: r.certPem, acmeStaging: r.acmeStaging } : null;
+  };
+  return { SMTP: pick('SMTP'), IMAP: pick('IMAP'), POP3: pick('POP3'), HTTPS: pick('HTTPS') };
+}
+
+/** Current protocol TLS state: whether a mail protocol uses the self-signed default (kept for older imports). */
 export async function protocolState(): Promise<{
   active: { id: string; type: string; certPem: string | null } | null;
   usesSelfSigned: boolean;
 }> {
-  const active = (await prisma.certificate.findMany({
-    where: { isActiveProtocol: true }, select: { id: true, type: true, certPem: true, acmeStaging: true },
-  })).find((c) => !isStagingCert(c)) ?? null;
-  if (active) {
-    return { active, usesSelfSigned: active.type === 'SELF_SIGNED' };
+  const holders = await protocolHolders();
+  const mail = MAIL_SERVICES.map((s) => holders[s]);
+  const active = mail.find((h) => h !== null) ?? null;
+  if (mail.every((h) => h !== null)) {
+    return { active, usesSelfSigned: mail.some((h) => h!.type === 'SELF_SIGNED') };
   }
   const s = await prisma.serverSettings.findUnique({
     where: { id: 'singleton' }, select: { tlsCert: true },
   }).catch(() => null);
   const tlsCert = (s as { tlsCert?: string | null } | null)?.tlsCert ?? null;
-  return { active: null, usesSelfSigned: !tlsCert || isSelfIssuedPem(tlsCert) };
+  return { active, usesSelfSigned: !tlsCert || isSelfIssuedPem(tlsCert) || mail.some((h) => h?.type === 'SELF_SIGNED') };
 }
 
 /**
  * After a successful (non-staging) Let's Encrypt issuance or renewal:
- *   - a certificate that is the protocol certificate or holds mail services is
- *     applied (renewal keeps the host name);
- *   - otherwise, when its domains include ServerSettings.publicHostname and
- *     SMTP/IMAP/POP3 still use the self-signed default, it is assigned
- *     automatically — and activated for HTTPS when no trusted HTTPS
- *     certificate is active.
+ *   - the mail protocols the certificate holds (or waits for) are applied —
+ *     a renewal re-applies them with the new PEM (host name kept); a pending
+ *     HTTPS claim (PENDING_HTTPS) switches HTTPS to it;
+ *   - otherwise, when its domains include ServerSettings.publicHostname, it
+ *     takes every mail protocol that still uses the self-signed default — and
+ *     HTTPS when no trusted HTTPS certificate is active.
  */
 export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean }): Promise<'applied' | 'auto-assigned' | 'none'> {
   const cert = await prisma.certificate.findUnique({
-    where: { id: certId }, select: { id: true, name: true, domains: true, services: true, isActiveProtocol: true },
+    where: { id: certId }, select: { id: true, name: true, domains: true, services: true, isActiveProtocol: true, isActiveHttps: true },
   });
   if (!cert) return 'none';
-  if (cert.isActiveProtocol || hasMailService(cert.services as string[])) {
-    const r = await assignProtocolCert(certId, { reason: opts.isRenewal ? 'acme-renewal' : 'acme-issued', keepHostname: opts.isRenewal });
+  const services = (cert.services ?? []) as string[];
+  const held = mailServicesOf(services);
+  const pendingHttps = services.includes(PENDING_HTTPS) && !cert.isActiveHttps;
+  if (held.length > 0 || pendingHttps || (cert.isActiveProtocol && held.length === 0)) {
+    const protocols: CertProtocol[] = [
+      ...(held.length > 0 ? held : cert.isActiveProtocol ? [...MAIL_SERVICES] : []),
+      ...(pendingHttps ? ['HTTPS' as const] : []),
+    ];
+    const r = await assignProtocolCert(certId, {
+      reason: opts.isRenewal ? 'acme-renewal' : 'acme-issued', keepHostname: opts.isRenewal, protocols, reapply: true,
+    });
+    if (!r.applied && pendingHttps) {
+      await prisma.certificate.update({ where: { id: certId }, data: { services: services.filter((s) => s !== PENDING_HTTPS) } });
+    }
     return r.applied ? 'applied' : 'none';
   }
   const host = (await publicHostname())?.trim().toLowerCase() ?? '';
   if (!host || isDefaultHostname(host)) return 'none';
   if (!((cert.domains ?? []) as string[]).some((d) => d.toLowerCase() === host)) return 'none';
-  const state = await protocolState();
-  if (!state.usesSelfSigned) return 'none';
+  const holders = await protocolHolders();
+  const legacy = await protocolState();
+  const selfSignedMail = MAIL_SERVICES.filter((s) => holders[s] ? holders[s]!.type === 'SELF_SIGNED' : legacy.usesSelfSigned);
+  if (selfSignedMail.length === 0) return 'none';
 
-  const r = await assignProtocolCert(certId, { reason: 'acme-auto-assign-public-hostname', keepHostname: true });
-  if (!r.applied) return 'none';
-
-  const https = await prisma.certificate.findMany({
-    where: { isActiveHttps: true }, select: { id: true, type: true, acmeStaging: true, certPem: true },
+  const httpsHolder = holders.HTTPS;
+  const trustedHttps = !!httpsHolder && httpsHolder.type !== 'SELF_SIGNED' && holdsTrustedPem(httpsHolder) && isPemCurrentlyValid(httpsHolder.certPem);
+  const r = await assignProtocolCert(certId, {
+    reason: 'acme-auto-assign-public-hostname', keepHostname: true,
+    protocols: [...selfSignedMail, ...(trustedHttps ? [] : ['HTTPS' as const])],
   });
-  const trustedHttps = https.some((c) => c.type !== 'SELF_SIGNED' && holdsTrustedPem(c) && isPemCurrentlyValid(c.certPem));
-  if (!trustedHttps) {
-    await prisma.$transaction([
-      prisma.certificate.updateMany({ data: { isActiveHttps: false } }),
-      prisma.certificate.update({ where: { id: certId }, data: { isActiveHttps: true } }),
-    ]);
-    await publishTlsReload(certId);
-    log.info({ certId }, 'Certificate for the public host name also activated for the HTTPS proxy (no trusted HTTPS certificate was active)');
-    audit({
-      action: 'certificate.https.activate', targetType: 'certificate', targetId: certId, targetName: cert.name,
-      changes: { reason: 'acme-auto-assign-public-hostname' },
-    });
-  }
+  if (!r.applied) return 'none';
+  if (!trustedHttps) log.info({ certId }, 'Certificate for the public host name also activated for HTTPS (no trusted HTTPS certificate was active)');
   return 'auto-assigned';
 }
 
@@ -350,34 +557,58 @@ export async function afterAcmeIssued(certId: string, opts: { isRenewal: boolean
 
 export interface ReconcileReport {
   action: 'consistent' | 'applied' | 'fallback-self-signed' | 'regenerated-self-signed' | 'none';
+  /** The SMTP certificate (kept for older callers). */
   certId?: string;
+  /** The certificate each mail protocol uses after the run. */
+  holders?: Partial<Record<MailService, string>>;
   notes: string[];
 }
 
 type CertRow = {
   id: string; name: string; type: string; status: string; acmeStaging: boolean; certPem: string | null;
   keyPem: string | null; chainPem: string | null; domains: string[]; services: string[];
-  isActiveProtocol: boolean; updatedAt?: Date;
+  isActiveProtocol: boolean; isActiveHttps: boolean; updatedAt?: Date;
 };
 
+/** Pure: the certificate each mail protocol should use (null: none usable → self-signed default). */
+export function reconcileTargets<T extends {
+  id: string; type: string; services: string[]; isActiveProtocol: boolean; updatedAt?: Date;
+}>(certs: readonly T[], usable: (c: T) => boolean): Record<MailService, T | null> {
+  const out = {} as Record<MailService, T | null>;
+  for (const s of MAIL_SERVICES) {
+    const holders = certs.filter((c) => c.services.includes(s) && usable(c));
+    out[s] = holders.length > 0
+      ? holders.find((c) => c.isActiveProtocol)
+        ?? [...holders].sort((a, b) =>
+          (Number(a.type === 'SELF_SIGNED') - Number(b.type === 'SELF_SIGNED'))
+          || ((b.updatedAt?.getTime?.() ?? 0) - (a.updatedAt?.getTime?.() ?? 0)))[0]!
+      // nothing usable holds it → a usable active certificate (activated before services existed) keeps serving
+      : certs.find((c) => c.isActiveProtocol && usable(c) && !hasMailService(c.services)) ?? null;
+  }
+  return out;
+}
+
 /**
- * Idempotent startup repair of the protocol TLS state (9.3):
+ * Idempotent startup repair of the protocol TLS state (9.3, per protocol since 10.9):
  *   - staging certificates never hold mail services / isActiveProtocol;
- *   - the usable certificate holding the mail services wins ("services win" —
- *     that is what the admin sees in the BCP): when ServerSettings.tlsCert,
- *     isActiveProtocol or the service set disagree with it, it is applied;
- *   - no certificate holds mail services: a usable isActiveProtocol
- *     certificate (activated before services existed) keeps serving and gets
- *     the services; otherwise the self-signed default is applied;
- *   - the active self-signed default with CN=mail.localhost is regenerated
- *     for the real public host name (a trusted certificate is never replaced).
+ *   - per mail protocol, the usable certificate holding it wins ("services
+ *     win" — that is what the admin sees in the BCP); when another usable
+ *     certificate also holds it, or isActiveProtocol disagrees, it is applied;
+ *   - a protocol nobody usable holds: a usable isActiveProtocol certificate
+ *     without services (activated before services existed) keeps serving and
+ *     gets it; otherwise the self-signed default takes it;
+ *   - ServerSettings.tlsCert (legacy copy) follows the SMTP certificate;
+ *   - an active self-signed default with CN=mail.localhost is regenerated for
+ *     the real public host name (a trusted certificate is never replaced).
+ * HTTPS is not touched (isActiveHttps is already exclusive).
+ * An install from before 10.9 (one certificate with SMTP+IMAP+POP3) is consistent as it is.
  */
 export async function reconcileProtocolCertState(now: Date = new Date()): Promise<ReconcileReport> {
   const notes: string[] = [];
   const certs = (await prisma.certificate.findMany({
     select: {
       id: true, name: true, type: true, status: true, acmeStaging: true, certPem: true, keyPem: true,
-      chainPem: true, domains: true, services: true, isActiveProtocol: true, updatedAt: true,
+      chainPem: true, domains: true, services: true, isActiveProtocol: true, isActiveHttps: true, updatedAt: true,
     },
   })) as unknown as CertRow[];
   const settings = await prisma.serverSettings.findUnique({
@@ -399,58 +630,80 @@ export async function reconcileProtocolCertState(now: Date = new Date()): Promis
   }
 
   const usable = (c: CertRow) => !protocolBlocker(c, now);
-  const holders = certs.filter((c) => hasMailService(c.services) && usable(c));
-  const active = certs.filter((c) => c.isActiveProtocol);
-  const anyHolder = certs.some((c) => hasMailService(c.services));
+  const targets = reconcileTargets(certs, usable);
 
-  let target: CertRow | null = null;
-  if (holders.length > 0) {
-    target = holders.find((c) => c.isActiveProtocol)
-      ?? [...holders].sort((a, b) =>
-        (Number(a.type === 'SELF_SIGNED') - Number(b.type === 'SELF_SIGNED'))
-        || ((b.updatedAt?.getTime?.() ?? 0) - (a.updatedAt?.getTime?.() ?? 0)))[0]!;
-  } else {
-    // nothing usable holds mail services → a usable active cert keeps serving
-    target = active.find(usable) ?? null;
-    if (target && anyHolder) {
-      // a not-yet-issued certificate waits for its issuance — keep serving the active one
-      const full = buildFullChainPem(target.certPem!, target.chainPem);
-      if (tlsCert !== full) {
-        await applyProtocolCert(target.id, full, target.keyPem!, target.domains, { isRenewal: true });
-        notes.push(`tlsCert re-applied from active certificate ${target.name}`);
-        log.warn({ certId: target.id, notes }, 'Startup reconciliation: protocol TLS repaired');
-        return { action: 'applied', certId: target.id, notes };
-      }
-      return { action: 'consistent', certId: target.id, notes };
+  // 2. Group the protocols by their certificate and repair each group.
+  let changed = false;
+  const reapplied = new Set<string>();
+  const groups = new Map<string, { cert: CertRow; services: MailService[] }>();
+  for (const s of MAIL_SERVICES) {
+    const t = targets[s];
+    if (!t) continue;
+    const g = groups.get(t.id) ?? { cert: t, services: [] };
+    g.services.push(s);
+    groups.set(t.id, g);
+  }
+  for (const { cert, services } of groups.values()) {
+    const consistent = cert.isActiveProtocol
+      && services.every((s) => cert.services.includes(s))
+      && !certs.some((c) => c.id !== cert.id && usable(c) && services.some((s) => c.services.includes(s)));
+    if (consistent) continue;
+    const r = await assignProtocolCert(cert.id, { ...opts, protocols: services, reapply: true });
+    if (r.applied) {
+      changed = true;
+      reapplied.add(cert.id);
+      notes.push(`${services.join('/')} set to ${cert.name}`);
+      log.warn({ certId: cert.id, name: cert.name, services, previous: r.previousCertIds },
+        'Startup reconciliation: mail protocol certificate repaired');
     }
   }
 
-  if (target) {
-    const full = buildFullChainPem(target.certPem!, target.chainPem);
-    const consistent = target.isActiveProtocol
-      && active.length === 1
-      && tlsCert === full
-      && MAIL_SERVICES.every((s) => target!.services.includes(s))
-      && !certs.some((c) => c.id !== target!.id && hasMailService(c.services) && usable(c));
-    if (!consistent) {
-      const r = await assignProtocolCert(target.id, opts);
-      if (r.applied) {
-        notes.push(`protocol certificate set to ${target.name} (services and server settings aligned)`);
-        log.warn({ certId: target.id, name: target.name, previous: r.previousCertIds, notes },
-          'Startup reconciliation: SMTP/IMAP/POP3 certificate repaired');
-        target.isActiveProtocol = true;
-      }
+  // 3. Stale flags: isActiveProtocol on a certificate that serves no mail protocol.
+  const servingIds = new Set([...groups.keys()]);
+  for (const c of certs) {
+    if (c.isActiveProtocol && !servingIds.has(c.id) && !hasMailService(c.services)) {
+      await prisma.certificate.update({ where: { id: c.id }, data: { isActiveProtocol: false } });
+      changed = true;
+      notes.push(`${c.name}: stale protocol flag cleared`);
     }
-    const regen = await regenerateDefaultSelfSigned(target, settings?.publicHostname ?? null, opts);
-    if (regen) return { action: 'regenerated-self-signed', certId: target.id, notes: [...notes, regen] };
-    return { action: consistent ? 'consistent' : 'applied', certId: target.id, notes };
   }
 
-  // No usable certificate at all for SMTP/IMAP/POP3 → the self-signed default.
-  const r = await fallbackToSelfSigned(opts);
-  notes.push(r?.applied ? 'self-signed default applied' : 'self-signed default could not be applied');
-  log.warn({ notes, hadTlsCert: !!tlsCert }, 'Startup reconciliation: no certificate for SMTP/IMAP/POP3 — self-signed default');
-  return { action: r?.applied ? 'fallback-self-signed' : 'none', ...(r?.applied ? { certId: r.certId } : {}), notes };
+  // 4. Protocols without a usable certificate → the self-signed default.
+  const missing = MAIL_SERVICES.filter((s) => !targets[s]);
+  let fellBack = false;
+  if (missing.length > 0) {
+    const r = await fallbackToSelfSigned({ ...opts, protocols: missing });
+    notes.push(r?.applied ? `self-signed default applied for ${missing.join('/')}` : 'self-signed default could not be applied');
+    log.warn({ notes, missing, hadTlsCert: !!tlsCert }, 'Startup reconciliation: no certificate for a mail protocol — self-signed default');
+    if (r?.applied) {
+      fellBack = true;
+      for (const s of missing) targets[s] = { id: r.certId } as CertRow;
+    }
+  }
+
+  // 5. Legacy copy ServerSettings.tlsCert = the SMTP certificate.
+  const smtp = targets.SMTP && groups.get(targets.SMTP.id)?.cert;
+  if (smtp && !reapplied.has(smtp.id)) {
+    const full = buildFullChainPem(smtp.certPem!, smtp.chainPem);
+    if (tlsCert !== full) {
+      await applyProtocolCert(smtp.id, full, smtp.keyPem!, smtp.domains, { isRenewal: true, writeLegacy: true });
+      changed = true;
+      notes.push(`tlsCert re-applied from the SMTP certificate ${smtp.name}`);
+    }
+  }
+
+  const holders: Partial<Record<MailService, string>> = {};
+  for (const s of MAIL_SERVICES) if (targets[s]) holders[s] = targets[s]!.id;
+
+  // 6. Self-signed mail.localhost default while a real host name is configured.
+  for (const { cert, services } of groups.values()) {
+    const regen = await regenerateDefaultSelfSigned(cert, services, settings?.publicHostname ?? null, opts);
+    if (regen) return { action: 'regenerated-self-signed', ...(holders.SMTP ? { certId: holders.SMTP } : {}), holders, notes: [...notes, regen] };
+  }
+
+  if (changed) log.warn({ notes }, 'Startup reconciliation: protocol TLS repaired');
+  const action = fellBack ? 'fallback-self-signed' : changed ? 'applied' : missing.length > 0 ? 'none' : 'consistent';
+  return { action, ...(holders.SMTP ? { certId: holders.SMTP } : {}), holders, notes };
 }
 
 // ── Startup reconciliation lock ──────────────────────────────────────────────
@@ -502,11 +755,13 @@ export async function reconcileProtocolCertStateLocked(
 }
 
 /**
- * The active protocol certificate is the self-signed default for
+ * A certificate serving mail protocols is the self-signed default for
  * mail.localhost while a real public host name is configured → regenerate it
  * in place for the public host name. Never touches a non-self-signed cert.
  */
-async function regenerateDefaultSelfSigned(target: CertRow, hostname: string | null, opts: AssignOptions): Promise<string | null> {
+async function regenerateDefaultSelfSigned(
+  target: CertRow, services: readonly MailService[], hostname: string | null, opts: AssignOptions,
+): Promise<string | null> {
   if (target.type !== 'SELF_SIGNED') return null;
   const wanted = selfSignedHostnameFor(hostname);
   if (wanted === DEFAULT_SELF_SIGNED_HOSTNAME) return null;
@@ -519,7 +774,10 @@ async function regenerateDefaultSelfSigned(target: CertRow, hostname: string | n
       status: deriveCertStatus(expiresAt), issuedAt: new Date(), expiresAt,
     },
   });
-  await assignProtocolCert(target.id, { ...opts, reason: 'self-signed-regenerated-for-public-hostname' });
+  await assignProtocolCert(target.id, {
+    ...opts, protocols: services, reapply: true, reason: 'self-signed-regenerated-for-public-hostname',
+  });
+  if (target.isActiveHttps) await publishTlsReload(target.id);
   log.warn({ certId: target.id, hostname: wanted }, 'Self-signed default regenerated for the public host name (was CN=mail.localhost)');
   return `self-signed default regenerated for ${wanted}`;
 }
