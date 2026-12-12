@@ -34,6 +34,9 @@
  * address) is not subject to the per-IP / prefix caps nor the reserve; the
  * global cap still applies. Loopback (container healthcheck, CLI) is exempt
  * from all caps. HTTP_CONN_EXEMPT_CIDRS skip the per-IP / prefix caps and the reserve.
+ * 10.9: on the HTTPS port a PROXY protocol header from a trusted proxy moves the
+ * connection to the header's client address (HttpConnectionGuard.readmit) — the
+ * per-IP / prefix caps and the reserve then apply to that client again.
  */
 import type http from 'node:http';
 import type https from 'node:https';
@@ -277,6 +280,8 @@ export class HttpConnectionGuard {
   private readonly perPrefix = new Map<string, number>();
   private open = 0;
   private readonly refused = new WeakSet<net.Socket>();
+  /** 10.9: the release of the slot an admitted socket holds (readmit moves it to the PROXY header's client). */
+  private readonly slots = new WeakMap<net.Socket, () => void>();
   private readonly lastLog = new Map<string, { at: number; suppressed: number }>();
 
   constructor(private readonly opts: GuardOptions) {}
@@ -358,10 +363,43 @@ export class HttpConnectionGuard {
   admit(socket: net.Socket, kind: ServerKind, perIpApplies: boolean): boolean {
     const result = this.acquire(socket.remoteAddress, perIpApplies);
     if (result.ok) {
+      this.slots.set(socket, result.release);
       socket.once('close', result.release);
       return true;
     }
-    this.logRefusal(socket.remoteAddress ?? '', result.reason, result.limit, kind, result.key);
+    this.refuse(socket, socket.remoteAddress ?? '', result, kind);
+    return false;
+  }
+
+  /**
+   * 10.9: moves an admitted connection to the client address a trusted reverse
+   * proxy reported for it (PROXY protocol header) — the per-IP, prefix and
+   * reserve checks then apply to that client, as if it had connected directly.
+   * The slot taken by admit() for the proxy's socket address is released first
+   * and one slot is taken for `clientIp`, so the global count stays at one per
+   * connection; 'close' releases whichever slot the connection holds (each
+   * release runs once). Over a cap the connection is closed like in admit() and
+   * false is returned. A socket admit() did not count is left alone (true).
+   */
+  readmit(socket: net.Socket, clientIp: string, kind: ServerKind): boolean {
+    const previous = this.slots.get(socket);
+    if (!previous) return true;
+    previous();
+    // A destroyed socket may already have emitted 'close' — a new slot would never be released.
+    if (socket.destroyed) { this.slots.delete(socket); return false; }
+    const result = this.acquire(clientIp, true);
+    if (result.ok) {
+      this.slots.set(socket, result.release);
+      socket.once('close', result.release);
+      return true;
+    }
+    this.slots.delete(socket);
+    this.refuse(socket, clientIp, result, kind);
+    return false;
+  }
+
+  private refuse(socket: net.Socket, rawIp: string, result: Extract<AdmitResult, { ok: false }>, kind: ServerKind): void {
+    this.logRefusal(rawIp, result.reason, result.limit, kind, result.key);
     if (kind === 'https') {
       socket.destroy();
     } else {
@@ -370,7 +408,6 @@ export class HttpConnectionGuard {
       socket.end(REFUSED_HTTP_RESPONSE);
       setTimeout(() => socket.destroy(), 2_000).unref();
     }
-    return false;
   }
 
   private logRefusal(rawIp: string, reason: RefusalReason, limit: number, kind: ServerKind, prefixKey?: string): void {

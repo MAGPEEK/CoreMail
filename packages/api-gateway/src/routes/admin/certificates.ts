@@ -38,10 +38,12 @@ import {
   httpsFixHint, httpsTrustVerdict, publicHttpsFront, publicHttpsSnapshot, refreshPublicHttpsCheck,
 } from '../../lib/public-https-check.js';
 import { withHttpsAssignment, type FrontInfo } from '../../lib/proxy-detect.js';
+import { readHttpsAutoFallbackCertId } from '../../lib/https-auto-fallback.js';
 import {
-  assignProtocolCert, claimServices, createSelfSignedPem, diffProtocols, fallbackToSelfSigned, hasMailService,
-  holdsTrustedPem, httpsBlocker, isMailService, isStagingCert, MAIL_SERVICES, mailServicesOf, normalizeProtocols,
-  PENDING_HTTPS, protocolBlocker, protocolsOf, type AssignResult, type CertProtocol, type ProtocolActor,
+  assignProtocolCert, assignProtocolCertHeld, claimServices, createSelfSignedPem, diffProtocols, fallbackToSelfSignedHeld,
+  hasMailService, holdsTrustedPem, httpsBlocker, isMailService, isProtocolSwitchBusy, isStagingCert, MAIL_SERVICES,
+  mailServicesOf, normalizeProtocols, PENDING_HTTPS, protocolBlocker, protocolsOf, withProtocolSwitchLock,
+  type AssignResult, type CertProtocol, type FallbackResult, type ProtocolActor,
 } from '../../lib/protocol-cert-assign.js';
 import {
   DEFAULT_PROBE_TARGETS, httpsProbeTarget, probeServedCert, servedCertProblem, type ProbeResult, type ProbeTarget,
@@ -137,6 +139,21 @@ function protocolOutcome(r: AssignResult | null): Record<string, unknown> {
     ? { protocolApplied: true, ...(r.protocols.some(isMailService) ? { isActiveProtocol: true } : {}) }
     : { protocolApplied: false, protocolPending: r.blocker };
 }
+
+/**
+ * Response field naming the certificate that took the protocols switched off
+ * (10.9 release review S2): a trusted certificate covering the public host
+ * name, or the self-signed default.
+ */
+function fallbackOutcome(fb: FallbackResult | null): Record<string, unknown> {
+  return fb ? { fallback: { certId: fb.certId, certName: fb.certName, kind: fb.kind, protocols: fb.protocols } } : {};
+}
+
+const PROTOCOL_SWITCH_BUSY = {
+  error:   'Another certificate switch is running — try again in a moment',
+  code:    'PROTOCOL_SWITCH_BUSY',
+  message: 'Gerade läuft eine andere Zertifikatsumschaltung. Bitte gleich noch einmal versuchen.',
+} as const;
 
 /** Response view of a certificate: `protocols` (10.9) = SMTP/IMAP/POP3/HTTPS it serves or waits for. */
 function view<T extends { services?: unknown; isActiveHttps?: unknown }>(c: T): T & { protocols: CertProtocol[] } {
@@ -460,7 +477,7 @@ adminCertificatesRouter.post('/upload', async (req: Request, res: Response) => {
   await publishTlsReload(cert.id);
 
   // 9.3 / 10.9: switching a protocol on applies the certificate to that server now.
-  const assigned = protocols.length > 0 ? await assignProtocolCert(cert.id, { reason: 'upload', actor: actorOf(req), protocols }) : null;
+  const assigned = protocols.length > 0 ? await assignProtocolCert(cert.id, { reason: 'upload', actor: actorOf(req), protocols, httpsOrigin: 'admin' }) : null;
   const stored = assigned ? await prisma.certificate.findUnique({ where: { id: cert.id } }) ?? cert : cert;
 
   log.info({ id: cert.id, name: cert.name, expiresAt, protocols, applied: assigned?.applied ?? false }, 'Custom certificate uploaded');
@@ -510,7 +527,7 @@ adminCertificatesRouter.post('/self-signed', async (req: Request, res: Response)
     await publishTlsReload(cert.id);
 
     // 9.3 / 10.9: switching a protocol on applies the certificate to that server now.
-    const assigned = protocols.length > 0 ? await assignProtocolCert(cert.id, { reason: 'self-signed', actor: actorOf(req), protocols }) : null;
+    const assigned = protocols.length > 0 ? await assignProtocolCert(cert.id, { reason: 'self-signed', actor: actorOf(req), protocols, httpsOrigin: 'admin' }) : null;
     const stored = assigned ? await prisma.certificate.findUnique({ where: { id: cert.id } }) ?? cert : cert;
 
     log.info({ id: cert.id, domains, days, protocols, applied: assigned?.applied ?? false }, 'Self-signed certificate generated');
@@ -543,141 +560,155 @@ adminCertificatesRouter.put('/:id', async (req: Request, res: Response) => {
     res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
     return;
   }
-  const current = await prisma.certificate.findUnique({
-    where: { id },
-    select: {
-      id: true, type: true, acmeStaging: true, certPem: true, keyPem: true, status: true,
-      isActiveProtocol: true, isActiveHttps: true, services: true,
-    },
-  });
-  if (!current) { res.status(404).json({ error: 'Certificate not found' }); return; }
-  const currentServices = (current.services ?? []) as string[];
-
-  // Wanted protocol set: mail from `services`, HTTPS from `https` / "HTTPS" in services.
-  const httpsWanted = parsed.data.https ?? (parsed.data.services?.includes('HTTPS') ? true : undefined);
-  const currentProtocols = protocolsOf({ services: currentServices, isActiveHttps: current.isActiveHttps });
-  const wanted = normalizeProtocols([
-    ...(parsed.data.services !== undefined ? parsed.data.services.filter(isMailService) : mailServicesOf(currentServices)),
-    ...((httpsWanted ?? currentProtocols.includes('HTTPS')) ? ['HTTPS'] : []),
-  ]);
-  const { add, remove } = parsed.data.services !== undefined || httpsWanted !== undefined
-    ? diffProtocols(currentProtocols, wanted)
-    : { add: [] as CertProtocol[], remove: [] as CertProtocol[] };
-  const addMail = add.filter(isMailService);
-
-  if (parsed.data.acmeStaging !== undefined && current.type !== 'LETSENCRYPT') {
-    res.status(400).json({ error: 'Only Let\'s Encrypt certificates have a staging setting' });
-    return;
-  }
-  // 9.2.x review: switching to staging is only possible while no trusted
-  // certificate has been issued (unissued / failed first issuance) — the next
-  // run would otherwise replace the working PEM with an untrusted one.
-  if (parsed.data.acmeStaging === true && holdsTrustedPem(current)) {
-    res.status(409).json({
-      error:   'This certificate already holds a trusted (production) certificate — staging can only be enabled for unissued or failed certificates',
-      code:    'STAGING_NOT_ALLOWED',
-      message: 'Dieses Zertifikat wurde bereits produktiv (vertrauenswürdig) ausgestellt. Staging lässt sich nur für noch nicht ausgestellte oder fehlgeschlagene Zertifikate einschalten — für einen Test bitte ein neues Staging-Zertifikat anlegen.',
-    });
-    return;
-  }
-  const stagingCert = current.type === 'LETSENCRYPT' && (parsed.data.acmeStaging ?? current.acmeStaging) === true;
-  // 9.3: a staging certificate never serves SMTP/IMAP/POP3 — refuse instead
-  // of storing a label the servers ignore.
-  if (stagingCert && wanted.some(isMailService)) {
-    res.status(409).json(STAGING_NO_MAIL);
-    return;
-  }
-  // Switching a protocol off on the self-signed certificate that serves it would
-  // only produce another self-signed one — switch it on elsewhere instead.
-  const servedHere = (p: CertProtocol) => p === 'HTTPS' ? current.isActiveHttps : current.isActiveProtocol && currentServices.includes(p);
-  const selfSignedOff = remove.filter((p) => current.type === 'SELF_SIGNED' && servedHere(p));
-  if (selfSignedOff.length > 0) {
-    res.status(409).json(protocolCertRequired(selfSignedOff));
-    return;
-  }
-  // An issued certificate whose PEM is expired / not yet valid can never be
-  // applied — refuse instead of storing a label the servers do not serve. A
-  // certificate that is not issued yet keeps a pending assignment (applied on issuance).
-  const blocker = addMail.length > 0 ? protocolBlocker(current) : add.includes('HTTPS') ? httpsBlocker(current) : null;
-  if (blocker === 'not-valid') {
-    res.status(400).json({
-      error:   `Certificate is not currently valid — expired or not yet valid; it cannot serve ${add.join('/')}`,
-      code:    'CERT_NOT_VALID',
-      message: `Das Zertifikat ist abgelaufen oder noch nicht gültig und kann nicht für ${add.join('/')} verwendet werden.`,
-    });
-    return;
-  }
-  const select = {
-    id: true, name: true, domains: true, services: true, type: true,
-    status: true, issuedAt: true, expiresAt: true, autoRenew: true,
-    isActiveHttps: true, isActiveProtocol: true, acmeEmail: true, acmeStaging: true,
-    lastError: true, lastErrorCode: true, createdAt: true, updatedAt: true,
-  } as const;
-  let cert;
-  try {
-    cert = await prisma.certificate.update({
+  // 10.9 release review S1: read, decide and write the protocol state under the
+  // protocol switch lock — a parallel switch never plans from a stale snapshot.
+  await withProtocolSwitchLock(async () => {
+    const current = await prisma.certificate.findUnique({
       where: { id },
-      data: {
-        ...(parsed.data.name        !== undefined ? { name: parsed.data.name }               : {}),
-        ...(parsed.data.autoRenew   !== undefined ? { autoRenew: parsed.data.autoRenew }     : {}),
-        ...(parsed.data.acmeStaging !== undefined ? { acmeStaging: parsed.data.acmeStaging } : {}),
+      select: {
+        id: true, type: true, acmeStaging: true, certPem: true, keyPem: true, status: true,
+        isActiveProtocol: true, isActiveHttps: true, services: true,
       },
-      select,
     });
-  } catch {
-    res.status(404).json({ error: 'Certificate not found' });
-    return;
-  }
+    if (!current) { res.status(404).json({ error: 'Certificate not found' }); return; }
+    const currentServices = (current.services ?? []) as string[];
 
-  const actor = actorOf(req);
-  // 1. Switched off: protocols this certificate really serves go to the
-  //    self-signed default; pending claims are simply dropped.
-  const served = remove.filter(servedHere);
-  const dropped = remove.filter((p) => !servedHere(p));
-  if (dropped.length > 0) {
-    const keep = currentServices.filter((s) => !dropped.includes(s as CertProtocol) && !(dropped.includes('HTTPS') && s === PENDING_HTTPS));
-    await prisma.certificate.update({ where: { id }, data: { services: keep } });
-  }
-  if (served.length > 0) {
-    const fb = await fallbackToSelfSigned({ reason: 'protocols-switched-off', actor, excludeId: id, protocols: served });
-    if (!fb) {
-      // nothing could take them — at least stop claiming them here
-      const fresh = await prisma.certificate.findUnique({ where: { id }, select: { services: true } });
-      await prisma.certificate.update({
+    // Wanted protocol set: mail from `services`, HTTPS from `https` / "HTTPS" in services.
+    const httpsWanted = parsed.data.https ?? (parsed.data.services?.includes('HTTPS') ? true : undefined);
+    const currentProtocols = protocolsOf({ services: currentServices, isActiveHttps: current.isActiveHttps });
+    const wanted = normalizeProtocols([
+      ...(parsed.data.services !== undefined ? parsed.data.services.filter(isMailService) : mailServicesOf(currentServices)),
+      ...((httpsWanted ?? currentProtocols.includes('HTTPS')) ? ['HTTPS'] : []),
+    ]);
+    const { add, remove } = parsed.data.services !== undefined || httpsWanted !== undefined
+      ? diffProtocols(currentProtocols, wanted)
+      : { add: [] as CertProtocol[], remove: [] as CertProtocol[] };
+    const addMail = add.filter(isMailService);
+
+    if (parsed.data.acmeStaging !== undefined && current.type !== 'LETSENCRYPT') {
+      res.status(400).json({ error: 'Only Let\'s Encrypt certificates have a staging setting' });
+      return;
+    }
+    // 9.2.x review: switching to staging is only possible while no trusted
+    // certificate has been issued (unissued / failed first issuance) — the next
+    // run would otherwise replace the working PEM with an untrusted one.
+    if (parsed.data.acmeStaging === true && holdsTrustedPem(current)) {
+      res.status(409).json({
+        error:   'This certificate already holds a trusted (production) certificate — staging can only be enabled for unissued or failed certificates',
+        code:    'STAGING_NOT_ALLOWED',
+        message: 'Dieses Zertifikat wurde bereits produktiv (vertrauenswürdig) ausgestellt. Staging lässt sich nur für noch nicht ausgestellte oder fehlgeschlagene Zertifikate einschalten — für einen Test bitte ein neues Staging-Zertifikat anlegen.',
+      });
+      return;
+    }
+    const stagingCert = current.type === 'LETSENCRYPT' && (parsed.data.acmeStaging ?? current.acmeStaging) === true;
+    // 9.3: a staging certificate never serves SMTP/IMAP/POP3 — refuse instead
+    // of storing a label the servers ignore.
+    if (stagingCert && wanted.some(isMailService)) {
+      res.status(409).json(STAGING_NO_MAIL);
+      return;
+    }
+    // Switching a protocol off on the self-signed certificate that serves it would
+    // only produce another self-signed one — switch it on elsewhere instead.
+    const servedHere = (p: CertProtocol) => p === 'HTTPS' ? current.isActiveHttps : current.isActiveProtocol && currentServices.includes(p);
+    const selfSignedOff = remove.filter((p) => current.type === 'SELF_SIGNED' && servedHere(p));
+    if (selfSignedOff.length > 0) {
+      res.status(409).json(protocolCertRequired(selfSignedOff));
+      return;
+    }
+    // An issued certificate whose PEM is expired / not yet valid can never be
+    // applied — refuse instead of storing a label the servers do not serve. A
+    // certificate that is not issued yet keeps a pending assignment (applied on issuance).
+    const blocker = addMail.length > 0 ? protocolBlocker(current) : add.includes('HTTPS') ? httpsBlocker(current) : null;
+    if (blocker === 'not-valid') {
+      res.status(400).json({
+        error:   `Certificate is not currently valid — expired or not yet valid; it cannot serve ${add.join('/')}`,
+        code:    'CERT_NOT_VALID',
+        message: `Das Zertifikat ist abgelaufen oder noch nicht gültig und kann nicht für ${add.join('/')} verwendet werden.`,
+      });
+      return;
+    }
+    const select = {
+      id: true, name: true, domains: true, services: true, type: true,
+      status: true, issuedAt: true, expiresAt: true, autoRenew: true,
+      isActiveHttps: true, isActiveProtocol: true, acmeEmail: true, acmeStaging: true,
+      lastError: true, lastErrorCode: true, createdAt: true, updatedAt: true,
+    } as const;
+    let cert;
+    try {
+      cert = await prisma.certificate.update({
         where: { id },
         data: {
-          services: ((fresh?.services ?? []) as string[]).filter((s) => !served.includes(s as CertProtocol)),
-          ...(served.includes('HTTPS') ? { isActiveHttps: false } : {}),
-          ...(hasMailService(((fresh?.services ?? []) as string[]).filter((s) => !served.includes(s as CertProtocol))) ? {} : { isActiveProtocol: false }),
+          ...(parsed.data.name        !== undefined ? { name: parsed.data.name }               : {}),
+          ...(parsed.data.autoRenew   !== undefined ? { autoRenew: parsed.data.autoRenew }     : {}),
+          ...(parsed.data.acmeStaging !== undefined ? { acmeStaging: parsed.data.acmeStaging } : {}),
         },
+        select,
       });
-      if (served.includes('HTTPS')) await publishTlsReload('');
+    } catch {
+      res.status(404).json({ error: 'Certificate not found' });
+      return;
     }
-  }
 
-  // 2. Switched on: applied now — or kept as a pending claim while the
-  //    certificate is not issued yet (Let's Encrypt still pending).
-  let assigned: AssignResult | null = null;
-  if (add.length > 0) {
-    if (blocker === 'no-pem') {
-      const fresh = await prisma.certificate.findUnique({ where: { id }, select: { services: true } });
-      const have = (fresh?.services ?? []) as string[];
-      const pending = [...have, ...add.filter((p) => !have.includes(p))];
-      await prisma.certificate.update({ where: { id }, data: { services: pending } });
-      assigned = { applied: false, certId: id, blocker: 'no-pem' };
-    } else {
-      assigned = await assignProtocolCert(id, { reason: 'protocols-switched-on', actor, protocols: add });
+    const actor = actorOf(req);
+    // 1. Switched off: protocols this certificate really serves go to a trusted
+    //    certificate covering the public host name (never this one), else to the
+    //    self-signed default; pending claims are simply dropped.
+    const served = remove.filter(servedHere);
+    const dropped = remove.filter((p) => !servedHere(p));
+    if (dropped.length > 0) {
+      const keep = currentServices.filter((s) => !dropped.includes(s as CertProtocol) && !(dropped.includes('HTTPS') && s === PENDING_HTTPS));
+      await prisma.certificate.update({ where: { id }, data: { services: keep } });
     }
-  } else if (wanted.length > 0 && parsed.data.services !== undefined && remove.length === 0) {
-    // unchanged assignment (e.g. only the name was edited) — no reload, no switch audit
-    assigned = { applied: true, certId: id, previousCertIds: [], protocols: wanted };
-  }
-  if (add.length > 0 || remove.length > 0) {
-    cert = await prisma.certificate.findUnique({ where: { id }, select }) ?? cert;
-  }
-  res.json({
-    ...view(safe(cert as unknown as Record<string, unknown>)),
-    ...protocolOutcome(assigned),
+    let fallback: FallbackResult | null = null;
+    if (served.length > 0) {
+      const fb = await fallbackToSelfSignedHeld({ reason: 'protocols-switched-off', actor, excludeId: id, protocols: served, preferTrusted: true });
+      fallback = fb;
+      if (!fb) {
+        // nothing could take them — at least stop claiming them here
+        const fresh = await prisma.certificate.findUnique({ where: { id }, select: { services: true } });
+        await prisma.certificate.update({
+          where: { id },
+          data: {
+            services: ((fresh?.services ?? []) as string[]).filter((s) => !served.includes(s as CertProtocol)),
+            ...(served.includes('HTTPS') ? { isActiveHttps: false } : {}),
+            ...(hasMailService(((fresh?.services ?? []) as string[]).filter((s) => !served.includes(s as CertProtocol))) ? {} : { isActiveProtocol: false }),
+          },
+        });
+        if (served.includes('HTTPS')) await publishTlsReload('');
+      }
+    }
+
+    // 2. Switched on: applied now — or kept as a pending claim while the
+    //    certificate is not issued yet (Let's Encrypt still pending).
+    let assigned: AssignResult | null = null;
+    if (add.length > 0) {
+      if (blocker === 'no-pem') {
+        const fresh = await prisma.certificate.findUnique({ where: { id }, select: { services: true } });
+        const have = (fresh?.services ?? []) as string[];
+        const pending = [...have, ...add.filter((p) => !have.includes(p))];
+        await prisma.certificate.update({ where: { id }, data: { services: pending } });
+        assigned = { applied: false, certId: id, blocker: 'no-pem' };
+      } else {
+        assigned = await assignProtocolCertHeld(id, { reason: 'protocols-switched-on', actor, protocols: add, httpsOrigin: 'admin' });
+      }
+    } else if (wanted.length > 0 && parsed.data.services !== undefined && remove.length === 0) {
+      // unchanged assignment (e.g. only the name was edited) — no reload, no switch audit
+      assigned = { applied: true, certId: id, previousCertIds: [], protocols: wanted };
+    }
+    // 3. HTTPS explicitly switched on for the certificate that already holds it as
+    //    the automatic self-signed default (marker httpsAutoFallbackCertId): the
+    //    admin keeps it on purpose → marker cleared, audited, TLS reload (redirect back).
+    if (httpsWanted === true && current.isActiveHttps && !add.includes('HTTPS') && await readHttpsAutoFallbackCertId() === id) {
+      await assignProtocolCertHeld(id, { reason: 'admin-confirm', actor, protocols: ['HTTPS'], httpsOrigin: 'admin' });
+    }
+    if (add.length > 0 || remove.length > 0) {
+      cert = await prisma.certificate.findUnique({ where: { id }, select }) ?? cert;
+    }
+    res.json({
+      ...view(safe(cert as unknown as Record<string, unknown>)),
+      ...protocolOutcome(assigned),
+      ...fallbackOutcome(fallback),
+    });
   });
 });
 
@@ -773,61 +804,87 @@ adminCertificatesRouter.post('/:id/activate-protocol', async (req: Request, res:
 
 // ── DELETE /:id/activate-https ────────────────────────────────────────────────
 // Switches HTTPS off for this certificate (PUT { https: false }): HTTPS goes to
-// the self-signed default for the public host name (10.9 — HTTPS always keeps
-// a certificate; no HTTP → HTTPS redirect to a self-signed one). SMTP/IMAP/POP3
-// keep their certificates.
+// a usable trusted certificate covering the public host name (never this one),
+// else to the self-signed default for it (10.9 — HTTPS always keeps a
+// certificate). SMTP/IMAP/POP3 keep their certificates.
 adminCertificatesRouter.delete('/:id/activate-https', async (req: Request, res: Response) => {
   const id = req.params['id'] ?? '';
-  const cert = await prisma.certificate.findUnique({ where: { id }, select: { type: true, isActiveHttps: true, services: true } });
-  if (!cert) { res.status(404).json({ error: 'Certificate not found' }); return; }
-  if (cert.isActiveHttps && cert.type === 'SELF_SIGNED') { res.status(409).json(protocolCertRequired(['HTTPS'])); return; }
-  if (cert.isActiveHttps) {
-    const fb = await fallbackToSelfSigned({ reason: 'protocols-switched-off', actor: actorOf(req), excludeId: id, protocols: ['HTTPS'] });
-    if (!fb) await prisma.certificate.update({ where: { id }, data: { isActiveHttps: false } });
-  }
-  const services = (cert.services ?? []) as string[];
-  if (services.includes(PENDING_HTTPS)) {
-    await prisma.certificate.update({ where: { id }, data: { services: services.filter((s) => s !== PENDING_HTTPS) } });
-  }
-  await publishTlsReload('');
+  await withProtocolSwitchLock(async () => {
+    const cert = await prisma.certificate.findUnique({ where: { id }, select: { type: true, isActiveHttps: true, services: true } });
+    if (!cert) { res.status(404).json({ error: 'Certificate not found' }); return; }
+    if (cert.isActiveHttps && cert.type === 'SELF_SIGNED') { res.status(409).json(protocolCertRequired(['HTTPS'])); return; }
+    let fb: FallbackResult | null = null;
+    if (cert.isActiveHttps) {
+      fb = await fallbackToSelfSignedHeld({
+        reason: 'protocols-switched-off', actor: actorOf(req), excludeId: id, protocols: ['HTTPS'], preferTrusted: true,
+      });
+      if (!fb) await prisma.certificate.update({ where: { id }, data: { isActiveHttps: false } });
+    }
+    const services = (cert.services ?? []) as string[];
+    if (services.includes(PENDING_HTTPS)) {
+      await prisma.certificate.update({ where: { id }, data: { services: services.filter((s) => s !== PENDING_HTTPS) } });
+    }
+    await publishTlsReload('');
 
-  log.info({ id }, 'HTTPS switched off for this certificate — SMTP/IMAP/POP3 unchanged');
-  res.json({ message: 'HTTPS switched off for this certificate (self-signed default serves HTTPS). Mail protocols (SMTP/IMAP/POP3) are unchanged.' });
+    log.info({ id, httpsCert: fb?.certName ?? null, kind: fb?.kind ?? null }, 'HTTPS switched off for this certificate — SMTP/IMAP/POP3 unchanged');
+    const now = fb
+      ? fb.kind === 'trusted-certificate'
+        ? `the trusted certificate "${fb.certName}" serves HTTPS now`
+        : `the self-signed default "${fb.certName}" serves HTTPS now`
+      : 'HTTPS was not served by this certificate';
+    res.json({
+      message: `HTTPS switched off for this certificate (${now}). Mail protocols (SMTP/IMAP/POP3) are unchanged.`,
+      ...fallbackOutcome(fb),
+    });
+  });
 });
 
 // ── DELETE /:id ───────────────────────────────────────────────────────────────
 // Deletes a certificate; every protocol it served (SMTP / IMAP / POP3 / HTTPS)
-// goes to the self-signed default for the public host name first.
+// first goes to a usable trusted certificate covering the public host name,
+// else to the self-signed default for it.
 adminCertificatesRouter.delete('/:id', async (req: Request, res: Response) => {
   const id = req.params['id'] ?? '';
   try {
-    const cert = await prisma.certificate.findUnique({
-      where:  { id },
-      select: { isActiveHttps: true, isActiveProtocol: true, name: true, services: true },
+    await withProtocolSwitchLock(async () => {
+      const cert = await prisma.certificate.findUnique({
+        where:  { id },
+        select: { isActiveHttps: true, isActiveProtocol: true, name: true, services: true },
+      });
+      if (!cert) { res.status(404).json({ error: 'Certificate not found' }); return; }
+
+      // Handle side effects BEFORE deleting
+      const held = mailServicesOf(cert.services as string[]);
+      const protocols: CertProtocol[] = [
+        ...(cert.isActiveProtocol ? (held.length > 0 ? held : [...MAIL_SERVICES]) : []),
+        ...(cert.isActiveHttps ? ['HTTPS' as const] : []),
+      ];
+      let fb: FallbackResult | null = null;
+      if (protocols.length > 0) {
+        // 9.3: a visible self-signed default for the public host name, not an anonymous mail.localhost one
+        fb = await fallbackToSelfSignedHeld({ reason: 'certificate-deleted', actor: actorOf(req), excludeId: id, protocols, preferTrusted: true });
+        if (!fb && cert.isActiveHttps) await prisma.certificate.updateMany({ data: { isActiveHttps: false } });
+      }
+
+      await prisma.certificate.delete({ where: { id } });
+      // v6: ALWAYS rebuild the HTTPS proxy SNI map after the row is gone — every
+      // cert with a valid PEM is served, so deleting a non-default cert must drop
+      // it as well (previously only the default cert triggered a reload, and the
+      // reload ran before the delete).
+      await publishTlsReload('');
+      log.info({ id, name: cert.name, protocols, to: fb ? { id: fb.certId, name: fb.certName, kind: fb.kind } : null },
+        'Certificate deleted — its protocols moved to another certificate');
+      res.status(204).end();
     });
-    if (!cert) { res.status(404).json({ error: 'Certificate not found' }); return; }
-
-    // Handle side effects BEFORE deleting
-    const held = mailServicesOf(cert.services as string[]);
-    const protocols: CertProtocol[] = [
-      ...(cert.isActiveProtocol ? (held.length > 0 ? held : [...MAIL_SERVICES]) : []),
-      ...(cert.isActiveHttps ? ['HTTPS' as const] : []),
-    ];
-    if (protocols.length > 0) {
-      // 9.3: a visible self-signed default for the public host name, not an anonymous mail.localhost one
-      const fb = await fallbackToSelfSigned({ reason: 'certificate-deleted', actor: actorOf(req), excludeId: id, protocols });
-      if (!fb && cert.isActiveHttps) await prisma.certificate.updateMany({ data: { isActiveHttps: false } });
-    }
-
-    await prisma.certificate.delete({ where: { id } });
-    // v6: ALWAYS rebuild the HTTPS proxy SNI map after the row is gone — every
-    // cert with a valid PEM is served, so deleting a non-default cert must drop
-    // it as well (previously only the default cert triggered a reload, and the
-    // reload ran before the delete).
-    await publishTlsReload('');
-    log.info({ id, name: cert.name, protocols }, 'Certificate deleted — its protocols moved to the self-signed default');
-    res.status(204).end();
-  } catch {
-    res.status(404).json({ error: 'Certificate not found' });
+  } catch (err) {
+    if (isProtocolSwitchBusy(err)) throw err;
+    if (!res.headersSent) res.status(404).json({ error: 'Certificate not found' });
   }
+});
+
+// 10.9 release review S1: a switch waited longer than the bounded wait for the
+// protocol switch lock → 409 (the client retries), never a half-applied switch.
+adminCertificatesRouter.use((err: unknown, _req: Request, res: Response, next: (e?: unknown) => void) => {
+  if (isProtocolSwitchBusy(err) && !res.headersSent) { res.status(409).json(PROTOCOL_SWITCH_BUSY); return; }
+  next(err);
 });

@@ -186,8 +186,14 @@ export interface SelectedProxyCert extends ProxyCertRow {
   validTo: Date;
 }
 
-/** Self-signed: by the row type; for uploaded / unknown rows, issuer = subject in the PEM. */
-/** A self-signed (self-issued) certificate row — never a redirect target (10.9). */
+/**
+ * A self-signed (self-issued) certificate row: by the row type; for uploaded /
+ * unknown rows, issuer = subject in the PEM. Only orders the proxy certificates —
+ * the HTTP → HTTPS redirect does not depend on it (10.9: it is skipped only while
+ * HTTPS is held by the self-signed default CoreMail assigned automatically, the
+ * marker httpsAutoFallbackCertId; a self-signed certificate an admin assigned
+ * for HTTPS keeps the redirect — tls-proxy.ts redirectsToHttps).
+ */
 export function isSelfSignedRow(r: { type?: string | null; certPem: string }): boolean {
   if (r.type === 'SELF_SIGNED') return true;
   if (r.type === 'LETSENCRYPT') return false;

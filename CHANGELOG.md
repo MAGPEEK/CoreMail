@@ -32,7 +32,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **A proxy terminates HTTPS → no own HTTPS certificate**: when the public HTTPS check finds a certificate in front of CoreMail that is none of CoreMail's, the BCP shows, for example, „HTTPS wird von Traefik bereitgestellt“ (issuer and expiry). CoreMail then does not preselect HTTPS in the Let's Encrypt order form, does not assign HTTPS automatically after an issuance, hides the dashboard card „Zertifikat einrichten“, and the setup wizard orders the certificate for SMTP/IMAP/POP3 only. SMTP, IMAP and POP3 still need a CoreMail certificate. HTTPS can still be assigned by hand; the HTTPS badge then warns that clients get the proxy's certificate.
 
 - The HTTPS switch is labelled just “HTTPS”.
-- HTTP → HTTPS redirects are made only when the HTTPS certificate is not the self-signed default.
+- HTTP → HTTPS redirects: no redirect only while HTTPS is held by the self-signed default that CoreMail assigned automatically (HTTPS switched off, or its certificate deleted); any certificate an admin assigns for HTTPS — the same self-signed one included — and every existing install keep the redirect.
 - Startup reconciliation checks each mail protocol on its own (one certificate per protocol, fallback for a missing one); the legacy `tlsCert` setting follows the SMTP certificate.
 
 ### Security

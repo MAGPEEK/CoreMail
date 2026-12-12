@@ -186,7 +186,9 @@ runAcmeIssuance`) — no second ACME implementation.
 Schema (additive): `ServerSettings.setupWizardFinishedAt` (`DateTime?`). Installations whose setup
 flag is backfilled at start (users from before v6) get it together with `setupCompletedAt`, so
 their window never opens. `ServerSettings.setupCertificateChoice` (10.4 certificate step) is
-unused since 10.4.2 and kept (additive schema policy);
+unused by the wizard since 10.4.2 and kept (additive schema policy); since 10.9 it stores the
+HTTPS auto-fallback marker (`httpsAutoFallbackCertId=<id>`, api-gateway
+`lib/https-auto-fallback.ts`; old values read as "no marker");
 `setupCertificateHintDismissedAt` now stores "Später" of the dashboard card.
 
 ## Admin MFA on fresh installations (10.5)
