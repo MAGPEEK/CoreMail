@@ -150,18 +150,17 @@ else
         PINNED_OK=0
       fi
     fi
-    if [ -z "${CURRENT_JWT}" ]; then
-      if [ "${PINNED_OK}" = "1" ]; then
-        set_env JWT_SECRET "$(rnd 32)" || true
-        echo "      ✓ JWT_SECRET rotated (was the public default)"
-      else
-        set_env JWT_SECRET "${LEGACY_JWT_DEFAULT}" || true
-        LEGACY_SECRETS="${LEGACY_SECRETS} JWT_SECRET(!)"
-      fi
+    # 10.9.1: a JWT_SECRET with the CHANGE-ME placeholder stops every service at
+    # start. Once both derived keys are pinned it is rotated here — also when an
+    # earlier run had to keep the public default.
+    if [ "${PINNED_OK}" = "1" ]; then
+      [ -n "${CURRENT_JWT}" ] && sed -i "/^JWT_SECRET=/d" "${ENV_FILE}"
+      set_env JWT_SECRET "$(rnd 32)" || true
+      echo "      ✓ JWT_SECRET rotated (was the public default)"
     else
-      # JWT_SECRET is still the public default from an earlier run: keys are now
-      # pinned, rotate it by hand (docs/deployment-security.md).
+      [ -z "${CURRENT_JWT}" ] && { set_env JWT_SECRET "${LEGACY_JWT_DEFAULT}" || true; }
       LEGACY_SECRETS="${LEGACY_SECRETS} JWT_SECRET(!)"
+      JWT_BLOCKS_START=1
     fi
   fi
 fi
@@ -176,6 +175,12 @@ if [ -n "${LEGACY_SECRETS}" ]; then
   echo "      ⚠  This installation used the well-known default value(s) of the old Compose file:"
   echo "        ${LEGACY_SECRETS}"
   echo "        They are now written to ${ENV_FILE} so nothing breaks. Rotate them:"
+  echo "        docs/deployment-security.md → \"Rotating the old Synology default passwords\""
+fi
+if [ "${JWT_BLOCKS_START:-0}" = "1" ]; then
+  echo "      ✗ ERROR: JWT_SECRET is still the public CHANGE-ME default and could not be rotated,"
+  echo "        because MFA_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY could not be pinned."
+  echo "        Since 10.9.1 CoreMail does NOT start with it. Pin both keys and rotate JWT_SECRET:"
   echo "        docs/deployment-security.md → \"Rotating the old Synology default passwords\""
 fi
 
