@@ -220,27 +220,28 @@ Since 10.4 the `.env` file is optional: every Compose variant starts without it 
 `coremail` container generates the secrets into `./secrets/` next to the Compose file
 ([setup.md](setup.md#docker-compose-start-order)). A value set in `.env` always wins and
 is copied into `./secrets/`. Leave a secret empty to have it generated. The available
-variables (placeholders shown — never use them as they are):
+variables (secrets left empty — they are generated):
 
 ```bash
 # ─── Security ────────────────────────────────────────────────────────────────
 # JWT signing key — at least 32 characters
-# Generate: openssl rand -hex 32
-JWT_SECRET=CHANGE-ME-openssl-rand-hex-32
+# Generate: openssl rand -hex 32 (empty = generated). A CHANGE-ME placeholder
+# stops every service at start.
+JWT_SECRET=
 
 # bcrypt pepper for password hashes — at least 32 characters
 # WARNING: changing it invalidates all existing passwords!
-PEPPER=CHANGE-ME-openssl-rand-hex-32
+PEPPER=
 
 # ─── Database ────────────────────────────────────────────────────────────────
-POSTGRES_PASSWORD=CHANGE-ME-openssl-rand-hex-20
+POSTGRES_PASSWORD=
 
 # ─── Redis ───────────────────────────────────────────────────────────────────
-REDIS_PASSWORD=CHANGE-ME-openssl-rand-hex-20
+REDIS_PASSWORD=
 
 # ─── MinIO (S3-compatible object storage: backups; mail with OBJECT_STORAGE=minio)
 MINIO_ROOT_USER=minioadmin
-MINIO_ROOT_PASSWORD=CHANGE-ME-openssl-rand-hex-20
+MINIO_ROOT_PASSWORD=
 
 # ─── Mail storage (v8.0, docs/storage.md) ────────────────────────────────────
 OBJECT_STORAGE=filesystem       # filesystem | minio | s3 — unset = minio (pre-8.0 installs)

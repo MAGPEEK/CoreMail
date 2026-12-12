@@ -34,13 +34,30 @@ export function parseEnvConfig(env: Record<string, string | undefined>) {
 
 /**
  * Secrets that still hold a template placeholder (CHANGE-ME…). Older Compose
- * files fell back to such public values; a known JWT_SECRET lets anyone forge
- * login tokens. Not fatal (PEPPER cannot be rotated without resetting every
- * password), but reported loudly on every start.
+ * files fell back to such public values.
  */
 export function placeholderSecrets(env: Record<string, string | undefined>): string[] {
   return ['JWT_SECRET', 'PEPPER', 'MFA_ENCRYPTION_KEY', 'BACKUP_ENCRYPTION_KEY']
     .filter((k) => /CHANGE-?ME/i.test(env[k] ?? ''));
+}
+
+/**
+ * Placeholder secrets the services refuse to start with. A public JWT_SECRET
+ * lets anyone sign an admin token, so it is fatal. PEPPER stays a warning: it
+ * is part of every password hash and cannot be rotated without resetting every
+ * password (old Synology installs still run on the placeholder, see
+ * docs/deployment-security.md §9); a known pepper alone grants no access.
+ */
+const FATAL_PLACEHOLDER_SECRETS = ['JWT_SECRET'];
+
+/** The startup error for a fatal placeholder secret, or null when there is none. */
+export function fatalPlaceholderSecretError(env: Record<string, string | undefined>): string | null {
+  const fatal = placeholderSecrets(env).filter((k) => FATAL_PLACEHOLDER_SECRETS.includes(k));
+  if (fatal.length === 0) return null;
+  return `${fatal.join(', ')} still contains the public CHANGE-ME placeholder — anyone could sign login tokens. `
+    + 'Refusing to start. Generate a new value with `openssl rand -hex 32`. Before replacing JWT_SECRET on an '
+    + 'existing install, pin MFA_ENCRYPTION_KEY and BACKUP_ENCRYPTION_KEY (both are derived from it), e.g. by '
+    + 'running scripts/synology-setup.sh — see docs/deployment-security.md §9.';
 }
 
 function loadConfig() {
@@ -50,10 +67,15 @@ function loadConfig() {
     console.error(z.flattenError(result.error).fieldErrors);
     process.exit(1);
   }
+  const fatal = fatalPlaceholderSecretError(process.env);
+  if (fatal) {
+    console.error(`SECURITY ERROR: ${fatal}`);
+    process.exit(1);
+  }
   const weak = placeholderSecrets(process.env);
   if (weak.length > 0) {
     console.warn(`SECURITY WARNING: ${weak.join(', ')} still contain the public CHANGE-ME placeholder — `
-      + 'replace them (openssl rand -hex 32; JWT_SECRET: pin MFA_ENCRYPTION_KEY first, see docs/deployment-security.md)');
+      + 'replace them (openssl rand -hex 32; see docs/deployment-security.md)');
   }
   return result.data;
 }
