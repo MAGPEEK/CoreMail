@@ -35,6 +35,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - HTTP → HTTPS redirects: no redirect only while HTTPS is held by the self-signed default that CoreMail assigned automatically (HTTPS switched off, or its certificate deleted); any certificate an admin assigns for HTTPS — the same self-signed one included — and every existing install keep the redirect.
 - Startup reconciliation checks each mail protocol on its own (one certificate per protocol, fallback for a missing one); the legacy `tlsCert` setting follows the SMTP certificate.
 
+### Fixed
+
+- **HTTPS reload without a gap**: a certificate change (switch, upload, renewal) swaps the certificates into the running HTTPS server instead of closing port 443 and listening again. Before, new connections in that gap were refused — a few milliseconds, or up to 5 s while any request was open (ActiveSync Ping, live events, MAPI, uploads).
+
 ### Security
 
 - **PROXY protocol is off by default** (`HTTPS_PROXY_PROTOCOL_FROM` empty). Only peers in the list may send a header; a header from any other peer closes the connection, a connection must start within 5 seconds, and a loopback or unspecified source address in a header is never adopted (loopback peers have service privileges). Plain TLS without a header keeps working from every peer. Port 80 and the mail ports never accept PROXY headers. Invalid list entries are logged and ignored, never widened.
