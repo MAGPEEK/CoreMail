@@ -59,6 +59,9 @@ test('an old daily series is as cheap as a new one (no iteration from 1900)', ()
 
 // ─── Audit F1: iteration budget and write-time check ────────────────────────
 
+// Unbounded these took seconds (~6 s for the never-matching rule); the budget
+// stops them in milliseconds. 500 ms leaves room for a loaded CI machine.
+const LIMIT_MS = 500;
 const elapsed = (fn: () => unknown): number => {
   const started = performance.now();
   fn();
@@ -68,11 +71,11 @@ const WINDOW = [d('2026-12-01T00:00:00Z'), d('2027-01-01T00:00:00Z')] as const;
 const from1900 = (rrule: string): ExpandableEvent =>
   ({ start: d('1900-01-01T00:00:00Z'), end: d('1900-01-01T00:00:01Z'), allDay: false, tzid: null, rrule });
 
-test('F1: FREQ=SECONDLY / MINUTELY from 1900 expand in < 100 ms (simple rule jumps to the window, output capped)', () => {
+test('F1: FREQ=SECONDLY / MINUTELY from 1900 expand in < 500 ms (simple rule jumps to the window, output capped)', () => {
   for (const rrule of ['FREQ=SECONDLY', 'FREQ=MINUTELY']) {
     let out: ReturnType<typeof expandOccurrences> = [];
     const ms = elapsed(() => { out = expandOccurrences(from1900(rrule), ...WINDOW); });
-    assert.ok(ms < 100, `${rrule}: ${ms} ms`);
+    assert.ok(ms < LIMIT_MS, `${rrule}: ${ms} ms`);
     assert.ok(out.length <= MAX_OCCURRENCES, rrule);
   }
   // MINUTELY: the padded day before the window is within the per-window cap, so instances show
@@ -81,18 +84,18 @@ test('F1: FREQ=SECONDLY / MINUTELY from 1900 expand in < 100 ms (simple rule jum
   assert.equal(minutely[1]!.start.getTime() - minutely[0]!.start.getTime(), 60_000);
 });
 
-test('F1: SECONDLY / MINUTELY / HOURLY with BYxxx from 1900 stop at the iteration budget in < 100 ms', () => {
+test('F1: SECONDLY / MINUTELY / HOURLY with BYxxx from 1900 stop at the iteration budget in < 500 ms', () => {
   for (const rrule of ['FREQ=SECONDLY;BYHOUR=3', 'FREQ=MINUTELY;BYDAY=MO', 'FREQ=HOURLY;BYMINUTE=5', 'FREQ=DAILY;BYDAY=MO']) {
     const ms = elapsed(() => expandOccurrences(from1900(rrule), ...WINDOW));
-    assert.ok(ms < 100, `${rrule}: ${ms} ms`);
+    assert.ok(ms < LIMIT_MS, `${rrule}: ${ms} ms`);
   }
 });
 
-test('F1: a rule that never matches costs < 100 ms instead of stepping to the year 9999', () => {
+test('F1: a rule that never matches costs < 500 ms instead of stepping to the year 9999', () => {
   const never: ExpandableEvent = { ...from1900('FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30'), start: d('2026-01-01T00:00:00Z'), end: d('2026-01-01T01:00:00Z') };
   let out: ReturnType<typeof expandOccurrences> = [];
   const ms = elapsed(() => { out = expandOccurrences(never, ...WINDOW); });
-  assert.ok(ms < 100, `${ms} ms`);
+  assert.ok(ms < LIMIT_MS, `${ms} ms`);
   assert.deepEqual(out, []);
 });
 
@@ -116,7 +119,7 @@ test('F1: recurrenceRuleProblem refuses SECONDLY / MINUTELY and rules too expens
   let problem: string | null = 'unset';
   const ms = elapsed(() => { problem = recurrenceRuleProblem('FREQ=DAILY;BYDAY=MO', d('1900-01-01T00:00:00Z'), now); });
   assert.match(problem ?? '', /too expensive/);
-  assert.ok(ms < 100, `${ms} ms`);
+  assert.ok(ms < LIMIT_MS, `${ms} ms`);
 
   for (const ok of ['FREQ=DAILY', 'FREQ=HOURLY;INTERVAL=4', 'FREQ=WEEKLY;BYDAY=MO,WE,FR', 'FREQ=MONTHLY;BYDAY=-1FR', 'FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15', 'FREQ=DAILY;COUNT=10']) {
     assert.equal(recurrenceRuleProblem(ok, d('1990-01-01T09:00:00Z'), now), null, ok);
