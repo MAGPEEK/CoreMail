@@ -19,9 +19,8 @@ export interface StoredMessage {
 }
 
 /** SetError overQuota when the mailbox is at its hard quota (fresh usage), else null. */
-export async function writeQuotaError(mailboxId: string): Promise<SetError | null> {
-  // TODO(10.9.6 merge): pass the incoming size (raw.length) once isMailboxWriteBlocked takes incomingBytes
-  return (await isMailboxWriteBlocked(mailboxId)) ? setError('overQuota', OVER_QUOTA_MESSAGE) : null;
+export async function writeQuotaError(mailboxId: string, incomingBytes = 0): Promise<SetError | null> {
+  return (await isMailboxWriteBlocked(mailboxId, incomingBytes)) ? setError('overQuota', OVER_QUOTA_MESSAGE) : null;
 }
 
 export async function storeEmailFromRaw(
@@ -33,7 +32,7 @@ export async function storeEmailFromRaw(
 ): Promise<StoredMessage> {
   // v8.1 hard quota (ProhibitSendReceiveQuota): Email/set create, Email/import and
   // Email/copy add content to the mailbox — SetError overQuota (RFC 8621 §4.6).
-  const quotaError = await writeQuotaError(account.mailboxId);
+  const quotaError = await writeQuotaError(account.mailboxId, raw.length);
   if (quotaError) throw quotaError;
   // 10.9.6: the shared writer (raw object first, row + folder counters in one
   // transaction, attachments best-effort). The thread (RFC 8621 §3) is assigned in

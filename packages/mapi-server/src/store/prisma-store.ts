@@ -139,7 +139,7 @@ export interface PrismaStoreDeps {
   /** Addresses the user may send as (storage sender identity). */
   allowedSenders: (userId: string) => Promise<string[]>;
   /** Hard quota reached: nothing may be added to the mailbox. */
-  writeBlocked: (mailboxId: string) => Promise<boolean>;
+  writeBlocked: (mailboxId: string, incomingBytes?: number) => Promise<boolean>;
   /** Submission limits of a user (storage submissionLimitsForUser: global + per mailbox). */
   limits: (userId: string) => Promise<SubmissionLimits>;
   /** Mailbox access audit entry (storage recordMailboxAccess; never throws). */
@@ -209,9 +209,9 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     });
   }
 
-  async function liveRows(folderId: string, uids: number[]): Promise<Array<{ id: string; flags: string[] }>> {
+  async function liveRows(folderId: string, uids: number[]): Promise<Array<{ id: string; flags: string[]; rawSize: number }>> {
     if (uids.length === 0) return [];
-    return prisma.message.findMany({ where: { folderId, uid: { in: uids }, deletedAt: null }, select: { id: true, flags: true } });
+    return prisma.message.findMany({ where: { folderId, uid: { in: uids }, deletedAt: null }, select: { id: true, flags: true, rawSize: true } });
   }
 
   async function sentFolderId(mailboxId: string): Promise<string | null> {
@@ -349,8 +349,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       if (rows.length === 0) return 0;
       // 10.9.6: a copy or a move into another mailbox adds bytes there — the hard quota applies (as IMAP COPY/MOVE)
       const grows = copy || source.mailbox.mailboxId !== target.mailbox.mailboxId;
-      // TODO(10.9.6 merge): pass the rows' rawSize sum once writeBlocked / isMailboxWriteBlocked takes incomingBytes
-      if (grows && await deps.writeBlocked(target.mailbox.mailboxId)) throw new MailboxFullError();
+      if (grows && await deps.writeBlocked(target.mailbox.mailboxId, rows.reduce((n, r) => n + r.rawSize, 0))) throw new MailboxFullError();
       const unread = rows.filter((r) => !r.flags.includes(SEEN)).length;
       const ids = rows.map((r) => r.id);
       await prisma.$transaction(async (tx) => {

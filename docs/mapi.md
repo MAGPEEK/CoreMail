@@ -264,7 +264,7 @@ the server wins; no conflict resolve message, no last-writer-wins comparison).
   [api-gateway-security.md](api-gateway-security.md)) does not count `/mapi` (MAPI clients are chatty and often share a NAT address); password guessing stays
   bounded by the shared mail-login lockout.
 - Each session holds its open messages, attachments and streams in memory, at most
-  `MAPI_SESSION_MEMORY_MB` (64) — beyond it writes fail (`STG_E_MEDIUMFULL` / `ecMAPIOOM`); a single
+  `MAPI_SESSION_MEMORY_MB` (256) — beyond it writes fail (`STG_E_MEDIUMFULL` / `ecMAPIOOM`); a single
   stream holds at most 32 MB; a message at most 250 attachments (`ecMaxAttachmentExceeded` at `RopCreateAttachment`) and
   10 000 recipients (`ecTooManyRecips` at `RopSubmitMessage`; `RopModifyRecipients` has no count error,
   the session memory budget bounds it); a table filter
@@ -277,7 +277,7 @@ the server wins; no conflict resolve message, no last-writer-wins comparison).
 - Service: supervisord program `mapi-server`; health `GET http://127.0.0.1:3007/health`.
 - Environment: `MAPI_PORT` (3007), `MAPI_SESSION_IDLE_MS` (1 800 000), `MAPI_PENDING_MS` (15 000),
   `MAPI_ALLOW_PLAIN_HTTP` (false), `MAPI_RATE_LIMIT` (3000, 0 = off), `MAPI_RATE_WINDOW_SEC` (300),
-  `MAPI_SESSION_MEMORY_MB` (64), gateway `MAPI_SERVICE_URL` (`http://localhost:3007`);
+  `MAPI_SESSION_MEMORY_MB` (256), gateway `MAPI_SERVICE_URL` (`http://localhost:3007`);
   `MAPI_HTTPS_TRUSTED` (false; read by Autodiscover — `true` when an external TLS terminator presents
   a trusted certificate for the public host).
 - Rate-limit counters: Redis `ratelimit:mapi:<userId>:<window>` (in-process fallback while Redis is down).
