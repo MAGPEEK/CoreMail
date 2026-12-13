@@ -55,6 +55,7 @@ function deps(localDomains = ['corp.test']): Deps {
     isLocalAddress: async (a) => localDomains.includes(a.split('@')[1] ?? ''),
     expand: async (a) => a,
     claimOnce: async (k) => { if (claimed.has(k)) return false; claimed.add(k); return true; },
+    releaseOnce: async (k) => { claimed.delete(k); },
     serverHostname: async () => 'mail.corp.test',
   };
 }
@@ -222,4 +223,21 @@ test('a forged release header does not bypass transport-rule quarantine (flag on
   const d = await handleTransportOutcome(outcome({ quarantined: true }), ctx({ raw: forged }), deps());
   assert.equal(d, 'stop');
   assert.equal(calls.quarantine.length, 1);
+});
+
+test('10.9.6: a failed redirect copy defers the message (4yz) and gives its claim back; the retry delivers it once', async () => {
+  const d = deps();
+  let down = true;
+  d.storeLocal = async (_raw, _from, rcpt, opts) => {
+    if (down && rcpt === 'legal@corp.test') throw new Error('db hiccup');
+    calls.local.push({ rcpt, opts });
+  };
+  const o = outcome({ redirectedTo: ['audit@corp.test', 'legal@corp.test', 'ext@partner.test'] });
+  await assert.rejects(handleTransportOutcome(o, ctx(), d), /^Error: 451 /);
+  assert.deepEqual(calls.local.map((c) => c.rcpt), ['audit@corp.test']);
+  assert.deepEqual(calls.external, [['ext@partner.test']]);
+  down = false;
+  assert.equal(await handleTransportOutcome(o, ctx(), d), 'stop');
+  assert.deepEqual(calls.local.map((c) => c.rcpt), ['audit@corp.test', 'legal@corp.test'], 'only the failed copy is made again');
+  assert.deepEqual(calls.external, [['ext@partner.test']]);
 });

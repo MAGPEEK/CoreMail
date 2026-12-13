@@ -74,7 +74,8 @@ export async function decryptIncomingSmime(
     const contentBytes = p7.content instanceof Object && 'bytes' in p7.content
       ? (p7.content as forge.util.ByteStringBuffer).bytes()
       : '';
-    const plaintext = Buffer.from(contentBytes, 'binary');
+    // The decrypted entity carries only its own Content-* fields: From, Subject, Date... come from the outer header.
+    const plaintext = withOuterHeader(rawMessage, Buffer.from(contentBytes, 'binary'));
     log.debug({ recipientUserId, size: plaintext.length }, 'S/MIME message decrypted');
 
     return { encrypted: true, decrypted: true, plaintext };
@@ -86,6 +87,20 @@ export async function decryptIncomingSmime(
       error: err instanceof Error ? err.message : 'Decryption failed',
     };
   }
+}
+
+/**
+ * Pure: the message stored after decryption — the outer header without its
+ * Content-* fields (and without MIME-Version when the inner entity has one),
+ * followed by the decrypted MIME entity.
+ */
+export function withOuterHeader(raw: Buffer, inner: Buffer): Buffer {
+  const end = raw.indexOf('\r\n\r\n');
+  const fields = raw.subarray(0, end >= 0 ? end : raw.length).toString('binary').split(/\r\n(?![ \t])/);
+  const innerHead = inner.toString('binary').split(/\r?\n\r?\n/, 1)[0] ?? '';
+  const drop = /^mime-version[ \t]*:/im.test(innerHead) ? /^(content-|mime-version[ \t]*:)/i : /^content-/i;
+  const kept = fields.filter((f) => f !== '' && !drop.test(f));
+  return Buffer.concat([Buffer.from(kept.map((f) => `${f}\r\n`).join(''), 'binary'), inner]);
 }
 
 function extractHeader(msgStr: string, headerName: string): string | undefined {

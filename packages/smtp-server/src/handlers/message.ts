@@ -7,6 +7,8 @@ import { handleTransportOutcome } from './transport-actions.js';
 import { sendAutoReplyIfNeeded } from './auto-reply.js';
 import { withReturnPath } from './trace.js';
 import { transportRuleDetail } from './trace-stages.js';
+import { callContentFilter, CONTENT_FILTER_MAX_BYTES } from '../inbound/connection-filter.js';
+import { SECURITY_FILTER_URL, asciiJson, filterContext } from '../inbound/handler.js';
 // Journaling feature completely removed in v3.13.6
 
 const log = createLogger('smtp:message-handler');
@@ -73,6 +75,24 @@ export function storeInboundMessage(rawBuffer: Buffer, opts: StoreOptions): Prom
   return deferMailboxChanges(() => deliverInbound(rawBuffer, opts));
 }
 
+/**
+ * 10.9.6: the plaintext of a message decrypted for storage passes the malware
+ * checks (attachment filter + ClamAV) like the device relay — the content filter
+ * on port 25 only saw the encrypted block. Anything but a clean accept (virus,
+ * blocked attachment, filter unavailable) keeps the encrypted original.
+ */
+export async function decryptedPlaintextClean(
+  plaintext: Buffer,
+  s: { fromAddr: string; rcptTo: string },
+  fetchImpl?: Parameters<typeof callContentFilter>[4],
+): Promise<boolean> {
+  if (plaintext.length > CONTENT_FILTER_MAX_BYTES) return false;
+  const verdict = await callContentFilter(SECURITY_FILTER_URL, '/check/malware', plaintext, asciiJson(filterContext({
+    senderIp: '127.0.0.1', mailFrom: s.fromAddr, rcpts: [s.rcptTo], hostname: process.env['SMTP_HOSTNAME']?.trim() || 'mail.localhost',
+  })), fetchImpl);
+  return verdict.kind === 'ok' && verdict.result.action === 'accept';
+}
+
 async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<StoreResult> {
   const trace = createTraceRecorder(opts.trace ?? []);
   // Find recipient — can be a User (mailbox) or a SharedMailbox.
@@ -135,9 +155,13 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     if (smimeSettings?.decryptIncoming !== false) {
       const decryptResult = await decryptIncomingSmime(rawBuffer, user.id);
       if (decryptResult.encrypted && decryptResult.decrypted && decryptResult.plaintext) {
-        processedBuffer = decryptResult.plaintext;
-        smimeDecrypted = true;
-        log.debug({ rcptTo: opts.rcptTo }, 'S/MIME message decrypted for storage');
+        if (await decryptedPlaintextClean(decryptResult.plaintext, opts)) {
+          processedBuffer = decryptResult.plaintext;
+          smimeDecrypted = true;
+          log.debug({ rcptTo: opts.rcptTo }, 'S/MIME message decrypted for storage');
+        } else {
+          log.warn({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'Decrypted S/MIME content not scanned clean — stored encrypted');
+        }
       }
     }
     if (smimeSettings?.verifyIncoming !== false) {
@@ -256,6 +280,8 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       appliedTransport = transportOutcome;
     }
   } catch (err) {
+    // A redirect copy that failed defers the transaction (transport-actions.ts) — the original recipient must not get it instead.
+    if (err instanceof Error && err.message.startsWith('451 ')) throw err;
     log.error({ err }, 'TransportRules evaluation failed — delivering mail unchanged');
   }
 
@@ -265,7 +291,8 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // forward on the retry). When the mailbox keeps no copy, delivery ends here.
   // An S/MIME message decrypted for storage is forwarded still encrypted (also by inbox rules).
   const outgoingSource = forwardSource(effectiveBuffer, rawBuffer, smimeDecrypted, appliedTransport);
-  const adminForward = planAdminForward(flow, {
+  // 10.9.6: junk is never forwarded (it would leave signed with our DKIM key) — it stays in the Junk folder.
+  const adminForward = forceJunk ? 'none' : planAdminForward(flow, {
     envelopeFrom: opts.fromAddr, alreadyForwarded: isRuleForwardedAlready(outgoingSource),
   });
   if (adminForward === 'skipped-loop') {
@@ -354,7 +381,11 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // Redirects keep the original envelope sender (§3.9.1) — a null reverse-path
   // stays null, so a redirected bounce cannot loop. Like the admin forwarding,
   // an S/MIME message decrypted for storage leaves still encrypted.
-  if (user) {
+  if (user && forceJunk && ruleForwards.length > 0) {
+    // 10.9.6: junk is not forwarded; a "forward and delete" rule keeps the local copy then.
+    trace.add('inbox-rules', 'warn', { forwardsSkippedJunk: ruleForwards.length, ...(ruleDiscard ? { keptLocally: true } : {}) });
+    ruleDiscard = false;
+  } else if (user) {
     const requests = inboxRuleForwardOpts(ruleForwards, {
       source: outgoingSource, user: { id: user.id, email: user.email },
       originalFrom: opts.fromAddr, dedupKey: opts.deliveryKey, recipient: opts.rcptTo,

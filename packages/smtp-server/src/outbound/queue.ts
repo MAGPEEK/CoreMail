@@ -433,9 +433,18 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
     delivered.add(rcpt);
     log.info({ rcpt, jobId: job.id }, 'Local delivery (outbound → mailbox)');
   }
+  // An address as given (alias, other case) is done once all its local targets
+  // are: the final bounce of a later give-up never names it a second time.
+  for (const [original, targets] of localTargetsOf) {
+    if (targets.length > 0 && targets.every((t) => delivered.has(t) || bounced.has(t))) {
+      (targets.every((t) => delivered.has(t)) ? delivered : bounced).add(original);
+    }
+  }
+  // Recorded right after the local copies and before any NDR: a crash or a
+  // database error later never stores a copy or sends an NDR twice.
+  if (finalLocal.length > 0) await persist(data.pendingFailures ?? []);
   const newlyBounced: string[] = [];
   if (unknownLocal.length > 0) {
-    await persist(data.pendingFailures ?? []); // recorded before the NDR: at most one
     const notify = asOriginals(unknownLocal.filter((r) => !(data.finalNdrRcpts ?? []).includes(r)))
       .filter((r) => !(data.finalNdrRcpts ?? []).includes(r));
     if (notify.length > 0) {
@@ -447,7 +456,6 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
     newlyBounced.push(...unknownLocal);
   }
   if (fullLocal.length > 0) {
-    await persist(data.pendingFailures ?? []); // recorded before the NDR: at most one
     const notify = asOriginals(fullLocal.filter((r) => !(data.finalNdrRcpts ?? []).includes(r)))
       .filter((r) => !(data.finalNdrRcpts ?? []).includes(r));
     if (notify.length > 0 && from) {
@@ -459,7 +467,6 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
     newlyBounced.push(...fullLocal);
   }
   if (policyLocal.length > 0) {
-    await persist(data.pendingFailures ?? []); // recorded before the NDR: at most one
     const notify = asOriginals(policyLocal).filter((r) => !(data.finalNdrRcpts ?? []).includes(r));
     if (notify.length > 0 && from) {
       await deps.bounce({
@@ -500,12 +507,15 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
     const result = await deps.relay(buffer, from, pending, dkim, data.dsn ? { dsn: data.dsn } : {});
     if (trace) trace.push(...relayStages(result.hops ?? []));
     for (const r of result.delivered) delivered.add(r);
+    const permanent = result.failures.filter((f) => f.permanent);
+    transient = result.failures.filter((f) => !f.permanent);
+    for (const f of permanent) { bounced.add(f.rcpt); newlyBounced.push(f.rcpt); }
+    // Recorded right after the relay, before the DSNs: a retry never sends to these domains again.
+    await persist(transient);
     // NOTIFY=SUCCESS to a next hop without DSN support → "relayed" (RFC 3461 §6.2.6.2).
     const passedOn = new Set(result.dsnPassedOn ?? []);
     await notifySuccess(result.delivered.filter((r) => !passedOn.has(r)), 'relayed');
     for (const r of passedOn) notified.add(r);
-    const permanent = result.failures.filter((f) => f.permanent);
-    transient = result.failures.filter((f) => !f.permanent);
     // recipients that already got a final NDR (admin retry of a dead letter) are not bounced again
     const alreadyNotified = new Set(data.finalNdrRcpts ?? []);
     const toNotify = permanent.filter((f) => !alreadyNotified.has(f.rcpt));
@@ -523,7 +533,6 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
         deliverExternal:   data.ruleRedirect !== true, // redirect rule: no backscatter to a forged external sender
       });
     }
-    for (const f of permanent) { bounced.add(f.rcpt); newlyBounced.push(f.rcpt); }
   }
   await persist(transient);
 

@@ -5,7 +5,7 @@ import toast from 'react-hot-toast';
 import {
   Workflow, Plus, Trash2, Pencil, X, Loader2, ToggleLeft, ToggleRight, RefreshCw,
   Sparkles, ShieldAlert, ShieldCheck, FileWarning, Mail, AlertTriangle,
-  CreditCard, BookOpen, Forward, Ban,
+  CreditCard, BookOpen, Ban,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
@@ -79,17 +79,17 @@ const RULE_TEMPLATES: RuleTemplate[] = [
     },
   },
   {
-    id: 'outgoing-disclaimer',
+    id: 'external-sender-notice',
     category: 'compliance',
     icon: BookOpen, iconClass: 'text-info-fg bg-info-bg',
-    name: 'Disclaimer für ausgehende Mails',
-    description: 'Hängt einen Standard-Haftungsausschluss an alle Mails an externe Empfänger an.',
+    name: 'Hinweis bei Mails externer Absender',
+    description: 'Hängt an eingehende Mails von Absendern außerhalb der eigenen Domain einen Warnhinweis an.',
     rule: {
-      name: 'Outgoing Disclaimer',
-      description: 'Compliance-Haftungsausschluss für externe Empfänger',
+      name: 'Hinweis externer Absender',
+      description: 'Warnhinweis unter Mails externer Absender',
       priority: 200,
-      conditions: [{ field: 'to', op: 'notContains', value: '@DEINE-DOMAIN.com' }],
-      actions:    [{ type: 'addDisclaimer', value: 'Diese E-Mail enthält vertrauliche Informationen. Wenn Sie nicht der beabsichtigte Empfänger sind, informieren Sie uns bitte und löschen Sie die Mail.' }],
+      conditions: [{ field: 'from', op: 'notContains', value: '@DEINE-DOMAIN.com' }],
+      actions:    [{ type: 'addDisclaimer', value: 'Diese E-Mail stammt von einem externen Absender. Öffnen Sie Links und Anhänge nur, wenn Sie dem Absender vertrauen.' }],
     },
   },
   {
@@ -139,7 +139,7 @@ const RULE_TEMPLATES: RuleTemplate[] = [
     category: 'compliance',
     icon: CreditCard, iconClass: 'text-info-fg bg-info-bg',
     name: 'Kreditkartennummern erkennen',
-    description: 'Quarantäne bei Body-Treffer auf 13–16-stellige Zahlenfolgen (möglicher PAN). Hilft bei PCI-DSS.',
+    description: 'Quarantäne bei Body-Treffer auf 13–16-stellige Zahlenfolgen (möglicher PAN) in eingehenden und internen Mails. Hilft bei PCI-DSS.',
     rule: {
       name: 'Kreditkarten-Detection',
       description: 'Quarantäne bei vermuteter PAN im Body',
@@ -179,23 +179,6 @@ const RULE_TEMPLATES: RuleTemplate[] = [
       actions:    [{ type: 'setSubjectPrefix', value: '⚠ MÖGLICHES PHISHING — ' }],
     },
   },
-  {
-    id: 'block-attachments-external',
-    category: 'governance',
-    icon: Forward, iconClass: 'text-success-fg bg-success-bg',
-    name: 'Anhänge an Externe X-Header markieren',
-    description: 'Setzt einen X-Coremail-External-Attachment-Header wenn Mail mit Anhang an externe Empfänger geht (zur DLP-Auswertung).',
-    rule: {
-      name: 'DLP-Marker für externe Anhänge',
-      description: 'Hilfs-Header für nachgelagertes DLP-Tracking',
-      priority: 600,
-      conditions: [
-        { field: 'hasAttachment', op: 'is',          value: 'true' },
-        { field: 'to',            op: 'notContains', value: '@DEINE-DOMAIN.com' },
-      ],
-      actions: [{ type: 'addHeader', value: 'X-Coremail-External-Attachment: true' }],
-    },
-  },
 ];
 
 const CATEGORY_LABELS: Record<RuleTemplate['category'], string> = {
@@ -232,6 +215,7 @@ function TemplatePickerModal({
             </h2>
             <p className="text-xs text-fg-subtle mt-0.5">
               Wähle eine Vorlage als Ausgangsbasis — Bedingungen und Aktionen werden vorgefüllt, du passt sie danach an.
+              Transportregeln gelten für Mails, die dieser Server zustellt (eingehend und intern), nicht für Mails an externe Empfänger.
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Schließen" className="text-fg-subtle hover:text-fg-muted"><X size={18} /></button>

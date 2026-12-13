@@ -15,7 +15,7 @@ const { runIpChecks, runContentChecks, runGreylistCheck, decideClamav } = await 
 const { checkAttachments, fileExtension } = await import('./attachment/index.js');
 const { matchBlacklistEntry, matchWildcard } = await import('./blacklist/index.js');
 const { parseClamdResponse } = await import('./clamav/index.js');
-const { isGreylistExempt } = await import('./greylisting/index.js');
+const { isGreylistExempt, greylistNet } = await import('./greylisting/index.js');
 
 type Deps = Parameters<typeof runContentChecks>[3];
 
@@ -238,4 +238,15 @@ test('audit F3: a 5 MB "a....…x" file name is checked in < 50 ms; dot padding 
   assert.equal(r.blocked, false);
   assert.equal(checkAttachments([a(`invoice.pdf.exe${'.'.repeat(FIVE_MB)}`)], { blockedExtensions: [] }).blocked, true);
   assert.equal(checkAttachments([a(`run.exe${' .'.repeat(FIVE_MB / 2)}`)], { blockedExtensions: ['exe'] }).blocked, true);
+});
+
+test('10.9.6: greylisting keys on /24 (IPv4) and /64 (IPv6) like postgrey', () => {
+  assert.equal(greylistNet('209.85.220.41'), '209.85.220.0/24');
+  assert.equal(greylistNet('209.85.220.99'), greylistNet('209.85.220.41'));
+  assert.notEqual(greylistNet('209.85.221.41'), greylistNet('209.85.220.41'));
+  assert.equal(greylistNet('::ffff:198.51.100.7'), '198.51.100.0/24');
+  assert.equal(greylistNet('2a01:111:f400:7e1a::1'), '2a01:111:f400:7e1a::/64');
+  assert.equal(greylistNet('2A01:0111:F400:7E1A:0:0:0:abcd'), '2a01:111:f400:7e1a::/64');
+  assert.equal(greylistNet('2001:db8::5'), '2001:db8:0:0::/64');
+  assert.equal(greylistNet('::1'), '0:0:0:0::/64');
 });

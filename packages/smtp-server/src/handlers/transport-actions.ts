@@ -58,6 +58,8 @@ export interface TransportActionDeps {
   bounceUnknown?: (raw: Buffer, fromAddr: string, rcpts: string[]) => Promise<void>;
   /** NDR (5.2.2) for rule-added local recipients over their hard quota. Default: bounceQuotaLocal. */
   bounceQuota?: (raw: Buffer, fromAddr: string, rcpts: string[]) => Promise<void>;
+  /** NDR (5.7.1) for rule-added local recipients refused by their mailbox restrictions. Default: bouncePolicyLocal. */
+  bouncePolicy?: (raw: Buffer, fromAddr: string, rcpts: string[]) => Promise<void>;
   /** External delivery via the BullMQ 'smtp-outbound' queue (rawMessage). */
   enqueueExternal: (raw: Buffer, fromAddr: string, to: string[]) => Promise<void>;
   isLocalAddress: (addr: string) => Promise<boolean>;
@@ -65,6 +67,8 @@ export interface TransportActionDeps {
   expand: (addrs: string[]) => Promise<string[]>;
   /** Returns true exactly once per key (per-message de-duplication). */
   claimOnce: (key: string) => Promise<boolean>;
+  /** Gives a claim back: a copy that failed is made again by the sender's retry. */
+  releaseOnce: (key: string) => Promise<void>;
   serverHostname: () => Promise<string>;
 }
 
@@ -183,14 +187,20 @@ export async function handleTransportOutcome(
     }
     const unknown: string[] = [];
     const full: string[] = [];
-    for (const addr of local.length > 0 ? await deps.expand(local) : []) {
+    const refused: string[] = [];
+    const failed: string[] = [];   // claims given back: the 4yz makes the sender retry these copies
+    for (const rcpt of local) {
       try {
-        const result = await deps.storeLocal(extraRaw, ctx.fromAddr, addr, { skipTransportRules: true });
-        if (result === 'unknown') unknown.push(addr);
-        if (result === 'quota') full.push(addr);
-        if (result === 'policy') log.warn({ addr }, 'TransportRule extra recipient refused by its mailbox restrictions');
+        // expanded per address: a failed target releases only the claim of its own address
+        for (const addr of await deps.expand([rcpt])) {
+          const result = await deps.storeLocal(extraRaw, ctx.fromAddr, addr, { skipTransportRules: true });
+          if (result === 'unknown') unknown.push(addr);
+          if (result === 'quota') full.push(addr);
+          if (result === 'policy') refused.push(addr);
+        }
       } catch (err) {
-        log.error({ err, addr }, 'TransportRule extra local delivery failed');
+        log.error({ err, addr: rcpt }, 'TransportRule extra local delivery failed — deferring the message');
+        failed.push(rcpt);
       }
     }
     // A redirect/add-recipient target that is gone or over quota is reported
@@ -203,12 +213,23 @@ export async function handleTransportOutcome(
       await (deps.bounceQuota ?? defaultDeps.bounceQuota!)(extraRaw, ctx.fromAddr, full)
         .catch((err: unknown) => log.error({ err, full }, 'NDR for over-quota rule recipients failed'));
     }
+    if (refused.length > 0) {
+      await (deps.bouncePolicy ?? defaultDeps.bouncePolicy!)(extraRaw, ctx.fromAddr, refused)
+        .catch((err: unknown) => log.error({ err, refused }, 'NDR for refused rule recipients failed'));
+    }
     if (external.length > 0) {
       try {
         await deps.enqueueExternal(extraRaw, ctx.fromAddr, external);
       } catch (err) {
-        log.error({ err, external }, 'TransportRule extra external delivery failed');
+        log.error({ err, external }, 'TransportRule extra external delivery failed — deferring the message');
+        failed.push(...external);
       }
+    }
+    if (failed.length > 0) {
+      // A redirect must not answer 250 while its copy is lost: give the claims back and defer.
+      await Promise.all(failed.map((addr) => deps.releaseOnce(`rcpt:${msgKey}:${addr}`)))
+        .catch((err: unknown) => log.error({ err, failed }, 'Releasing transport-rule claims failed — the retry skips these copies'));
+      throw new Error('451 4.3.0 Transport rule delivery failed, try again later');
     }
     log.info({ rcptTo: ctx.rcptTo, local, external, keepOriginal: plan.keepOriginal },
       'TransportRule recipient changes applied');
@@ -240,6 +261,10 @@ const defaultDeps: TransportActionDeps = {
     const { bounceQuotaLocal } = await import('./local-delivery.js');
     await bounceQuotaLocal(raw, fromAddr, rcpts);
   },
+  bouncePolicy: async (raw, fromAddr, rcpts) => {
+    const { bouncePolicyLocal } = await import('./local-delivery.js');
+    await bouncePolicyLocal(raw, fromAddr, rcpts);
+  },
   enqueueExternal: async (raw, fromAddr, to) => {
     const { enqueueOutbound } = await import('../outbound/queue.js');
     await enqueueOutbound({
@@ -247,6 +272,7 @@ const defaultDeps: TransportActionDeps = {
       from:       fromAddr,
       to,
       rawMessage: raw.toString('base64'),
+      ruleRedirect: true, // the envelope sender may be forged: no bounce to an external sender (backscatter)
     });
   },
   isLocalAddress: async (addr) => {
@@ -266,6 +292,9 @@ const defaultDeps: TransportActionDeps = {
     } catch {
       return true; // fail open: duplicate copies are better than lost mail
     }
+  },
+  releaseOnce: async (key) => {
+    await getRedisClient().del(`transport:once:${key}`);
   },
   serverHostname: async () => {
     const s = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } })

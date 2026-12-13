@@ -186,9 +186,9 @@ test('worker: a full alias target gets one NDR under the alias and no success DS
 // ── Finding 8: transport rules ───────────────────────────────────────────────
 
 test('a transport-rule redirect to a full or unknown local mailbox is bounced, not dropped', async () => {
-  const bounced: Record<string, string[]> = { unknown: [], quota: [] };
+  const bounced: Record<string, string[]> = { unknown: [], quota: [], policy: [] };
   const outcome = {
-    rejected: false, quarantined: false, redirectedTo: ['full@corp.test', 'gone@corp.test'], additionalRcpts: [], removedRcpts: [],
+    rejected: false, quarantined: false, redirectedTo: ['full@corp.test', 'gone@corp.test', 'closed@corp.test'], additionalRcpts: [], removedRcpts: [],
     appliedRuleIds: ['r1'], headerAdds: [], headerRemoves: [], subjectPrefix: '', subjectSuffix: '', disclaimerHtml: '',
   } satisfies Parameters<typeof handleTransportOutcome>[0];
   const d = await handleTransportOutcome(outcome, {
@@ -196,17 +196,19 @@ test('a transport-rule redirect to a full or unknown local mailbox is bounced, n
   }, {
     sendDsn: async () => undefined,
     quarantine: async () => 'q',
-    storeLocal: async (_raw, _from, rcpt) => (rcpt === 'full@corp.test' ? 'quota' : 'unknown'),
+    storeLocal: async (_raw, _from, rcpt) => (rcpt === 'full@corp.test' ? 'quota' : rcpt === 'closed@corp.test' ? 'policy' : 'unknown'),
     bounceUnknown: async (_raw, _from, rcpts) => { bounced['unknown']!.push(...rcpts); },
     bounceQuota: async (_raw, _from, rcpts) => { bounced['quota']!.push(...rcpts); },
+    bouncePolicy: async (_raw, _from, rcpts) => { bounced['policy']!.push(...rcpts); },
     enqueueExternal: async () => undefined,
     isLocalAddress: async () => true,
     expand: async (a) => a,
     claimOnce: async () => true,
+    releaseOnce: async () => undefined,
     serverHostname: async () => 'mx',
   });
   assert.equal(d, 'stop');
-  assert.deepEqual(bounced, { unknown: ['gone@corp.test'], quota: ['full@corp.test'] });
+  assert.deepEqual(bounced, { unknown: ['gone@corp.test'], quota: ['full@corp.test'], policy: ['closed@corp.test'] });
 });
 
 // ── Inline images (cid:) in structured queue jobs ────────────────────────────
