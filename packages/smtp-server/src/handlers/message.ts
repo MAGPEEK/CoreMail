@@ -416,14 +416,44 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
 
   // Create message record (folderId + flags possibly overridden by mail rules).
   // UID + modSeq are allocated atomically by the message store.
+  // 10.9.3: the folder counters and the quota usage commit in the same
+  // transaction as the row. Once the row is committed the delivery has
+  // happened: everything after it is best-effort and never fails the delivery
+  // (a 4yz after a committed row made the sender retry -> a second copy).
+  // Counter applies to the ACTUAL target folder (may be overridden by a mail
+  // rule); unreadCount only when a rule did not already mark the mail as read.
   const mailboxId = mailbox.id;
-  const message = await prisma.$transaction((tx) => createMessage(tx, mailboxId, ruleFolderId, {
-    ...baseData,
-    ...(rulePinned ? { pinnedAt: new Date() } : {}),
-    ...(smimeHeader ? { smimeMeta: smimeHeader } : {}),
-    // v3.18.6: persist rspamd score — for frontend spam banner and score badge
-    ...(typeof opts.spamScore === 'number' ? { spamScore: opts.spamScore } : {}),
-  }));
+  const incrementUnread = ruleFlags.includes('\\Seen') ? 0 : 1;
+  const message = await prisma.$transaction(async (tx) => {
+    const created = await createMessage(tx, mailboxId, ruleFolderId, {
+      ...baseData,
+      ...(rulePinned ? { pinnedAt: new Date() } : {}),
+      ...(smimeHeader ? { smimeMeta: smimeHeader } : {}),
+      // v3.18.6: persist rspamd score — for frontend spam banner and score badge
+      ...(typeof opts.spamScore === 'number' ? { spamScore: opts.spamScore } : {}),
+    });
+    await tx.folder.update({
+      where: { id: ruleFolderId },
+      data: {
+        totalCount: { increment: 1 },
+        unreadCount: { increment: incrementUnread },
+        changeKey: created.modSeq.toString(),
+      },
+    });
+    // Quota usage — either the User or the SharedMailbox table
+    if (ownerType === 'user' && user) {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { usedBytes: { increment: effectiveBuffer.length } },
+      });
+    } else if (ownerType === 'shared' && sharedMailbox) {
+      await tx.sharedMailbox.update({
+        where: { id: sharedMailbox.id },
+        data: { usedBytes: { increment: effectiveBuffer.length } },
+      });
+    }
+    return created;
+  });
   const uid    = message.uid;
   const modSeq = message.modSeq;
 
@@ -443,12 +473,15 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   for (const copyFolderId of ruleCopyTargets) {
     if (copyFolderId === ruleFolderId) continue; // already the main copy
     try {
-      const copy = await prisma.$transaction((tx) => createMessage(tx, mailboxId, copyFolderId, baseData));
-      copyMessageIds.push(copy.id);
-      await prisma.folder.update({
-        where: { id: copyFolderId },
-        data: { totalCount: { increment: 1 }, unreadCount: { increment: 1 } },
+      const copy = await prisma.$transaction(async (tx) => {
+        const created = await createMessage(tx, mailboxId, copyFolderId, baseData);
+        await tx.folder.update({
+          where: { id: copyFolderId },
+          data: { totalCount: { increment: 1 }, unreadCount: { increment: 1 } },
+        });
+        return created;
       });
+      copyMessageIds.push(copy.id);
     } catch (err) {
       log.warn({ err, copyFolderId }, 'Rule copyTo failed for one target — skipped');
     }
@@ -456,91 +489,76 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
 
   // Store attachments. One object per attachment index: two parts with the same
   // filename (e.g. inline "image.png") must not overwrite each other.
+  // Best-effort (10.9.3): the raw object already holds every part (IMAP/POP3/JMAP
+  // serve it); a failure here is logged and the delivery still succeeds.
   for (const [index, att] of parsed.attachments.entries()) {
-    const key = attachmentKey(message.id, `${index}-${att.sha256.slice(0, 16)}`);
-    await uploadBuffer(key, att.buffer, att.mimeType);
+    try {
+      const key = attachmentKey(message.id, `${index}-${att.sha256.slice(0, 16)}`);
+      await uploadBuffer(key, att.buffer, att.mimeType);
 
-    // Rule copies share the object (like message-store copyMessages).
-    for (const messageId of [message.id, ...copyMessageIds]) {
-      await prisma.attachment.create({
-        data: {
-          messageId,
-          contentId: att.contentId,
-          filename: att.filename,
-          mimeType: att.mimeType,
-          size: att.size,
-          sha256: att.sha256,
-          storagePath: key,
-          inline: att.inline,
-        },
-      });
+      // Rule copies share the object (like message-store copyMessages).
+      for (const messageId of [message.id, ...copyMessageIds]) {
+        await prisma.attachment.create({
+          data: {
+            messageId,
+            contentId: att.contentId,
+            filename: att.filename,
+            mimeType: att.mimeType,
+            size: att.size,
+            sha256: att.sha256,
+            storagePath: key,
+            inline: att.inline,
+          },
+        });
+      }
+    } catch (err) {
+      log.error({ err, messageId: message.id, attachmentIndex: index }, 'Attachment store failed after the message was committed — delivery kept');
     }
   }
 
-  // Update folder counters — counter applies to the ACTUAL target folder
-  // (may be overridden by a mail rule). Only increment unreadCount if
-  // the mail was not already marked as read by a rule.
-  const incrementUnread = ruleFlags.includes('\\Seen') ? 0 : 1;
-  await prisma.folder.update({
-    where: { id: ruleFolderId },
-    data: {
-      totalCount: { increment: 1 },
-      unreadCount: { increment: incrementUnread },
-      changeKey: modSeq.toString(),
-    },
-  });
-
-  // Update quota usage — either the User or the SharedMailbox table
-  if (ownerType === 'user' && user) {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { usedBytes: { increment: effectiveBuffer.length } },
-    });
-  } else if (ownerType === 'shared' && sharedMailbox) {
-    await prisma.sharedMailbox.update({
-      where: { id: sharedMailbox.id },
-      data: { usedBytes: { increment: effectiveBuffer.length } },
-    });
-  }
   // v8.1: cached quota usage + (throttled) warning mail when the warning level is reached
   void recordDelivery(quotaOwner, effectiveBuffer.length * (1 + copyMessageIds.length));
 
   // Publish real-time notification
   // For SharedMailbox: publish to all users with FULL_ACCESS/READ_ONLY permission,
   // so recipients see a live update in the MWA
-  const redis = getRedisClient();
-  const notifyUserIds: string[] = [];
-  if (ownerType === 'user' && user) {
-    notifyUserIds.push(user.id);
-  } else if (ownerType === 'shared' && sharedMailbox) {
-    const perms = await prisma.sharedMailboxPerm.findMany({
-      where: {
-        sharedMailboxId: sharedMailbox.id,
-        permission: { in: ['FULL_ACCESS', 'READ_ONLY'] },
-        // 9.4: the event also drives Web Push — never to deactivated members
-        user: { active: true },
-      },
-      select: { userId: true },
-    });
-    notifyUserIds.push(...perms.map((p) => p.userId));
-  }
-  for (const notifyUserId of notifyUserIds) {
-    await redis.publish(
-      CHANNEL_MAIL_NEW,
-      JSON.stringify({
-        userId: notifyUserId,
-        // 9.4: webmail mailbox key — the notification deep link opens the right mailbox
-        mailbox: ownerType === 'shared' && sharedMailbox ? `shared:${sharedMailbox.id}` : 'own',
-        folderId: ruleFolderId,
-        messageId: message.id,
-        uid,
-        subject: parsed.subject,
-        fromAddr: parsed.fromAddr,
-        fromName: parsed.fromName,
-        date: parsed.date.toISOString(),
-        isJunk: opts.toJunk,
-      }),
-    );
+  // Best-effort (10.9.3): the message is committed — a failed notification is logged only.
+  try {
+    const notifyUserIds: string[] = [];
+    if (ownerType === 'user' && user) {
+      notifyUserIds.push(user.id);
+    } else if (ownerType === 'shared' && sharedMailbox) {
+      const perms = await prisma.sharedMailboxPerm.findMany({
+        where: {
+          sharedMailboxId: sharedMailbox.id,
+          permission: { in: ['FULL_ACCESS', 'READ_ONLY'] },
+          // 9.4: the event also drives Web Push — never to deactivated members
+          user: { active: true },
+        },
+        select: { userId: true },
+      });
+      notifyUserIds.push(...perms.map((p) => p.userId));
+    }
+    for (const notifyUserId of notifyUserIds) {
+      await getRedisClient().publish(
+        CHANNEL_MAIL_NEW,
+        JSON.stringify({
+          userId: notifyUserId,
+          // 9.4: webmail mailbox key — the notification deep link opens the right mailbox
+          mailbox: ownerType === 'shared' && sharedMailbox ? `shared:${sharedMailbox.id}` : 'own',
+          folderId: ruleFolderId,
+          messageId: message.id,
+          uid,
+          subject: parsed.subject,
+          fromAddr: parsed.fromAddr,
+          fromName: parsed.fromName,
+          date: parsed.date.toISOString(),
+          isJunk: opts.toJunk,
+        }),
+      );
+    }
+  } catch (err) {
+    log.error({ err, messageId: message.id }, 'Realtime notification failed after the message was committed — delivery kept');
   }
 
   // MAIL_FLOW — message flow tracing

@@ -65,7 +65,7 @@ test('shared Sent copy: one announcement, after the attachment rows and the fold
   try {
     const id = await storeRawInSentFolder('mb-team', RAW);
     assert.ok(id, 'copy stored');
-    assert.deepEqual(order, ['attachment', 'counter', 'publish'], 'announced once the copy is complete');
+    assert.deepEqual(order, ['counter', 'attachment', 'publish'], 'announced once the copy is complete (10.9.3: the counter commits with the row)');
     assert.equal(seen.length, 1);
     assert.equal(seen[0]!['mailboxId'], 'mb-team');
     assert.deepEqual(seen[0]!['folderIds'], ['sent']);

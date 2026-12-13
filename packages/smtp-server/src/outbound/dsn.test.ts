@@ -11,7 +11,7 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 (globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
-const { buildDsnMessage, extractSmtpCode } = await import('./dsn.js');
+const { buildDsnMessage, extractSmtpCode, dsnQueueMessageId } = await import('./dsn.js');
 
 const BASE = {
   originalFrom: 'alice@corp.test',
@@ -57,4 +57,17 @@ test('without per-recipient data the status is derived from the reply code class
   const raw = buildDsnMessage({ ...BASE, originalTo: ['gone@ext.test'] }).toString('utf8');
 
   assert.match(deliveryStatus(raw), /Status: 5\.0\.0/);
+});
+
+test('two DSNs queued in the same millisecond get distinct queue message ids (BullMQ jobId collision)', () => {
+  const realNow = Date.now;
+  Date.now = () => 1_700_000_000_000;
+  try {
+    const a = dsnQueueMessageId();
+    const b = dsnQueueMessageId();
+    assert.match(a, /^dsn-[0-9a-f-]{36}$/);
+    assert.notEqual(a, b);
+  } finally {
+    Date.now = realNow;
+  }
 });
