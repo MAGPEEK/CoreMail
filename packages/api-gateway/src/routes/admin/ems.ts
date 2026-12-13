@@ -13,14 +13,18 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma } from '@coremail/storage';
+import { prisma, releaseProfilePhotoQuietly, releaseUserBackgroundQuietly } from '@coremail/storage';
 import { hashPassword } from '@coremail/core';
-import { publishUserAuthChange, revokeAllSessions } from '@coremail/storage/auth';
+import { checkPasswordPolicy, publishUserAuthChange, revokeAllSessions } from '@coremail/storage/auth';
 import { requireArea, requireRole } from '../../middleware/auth.js';
 import { requireUnscoped } from '../../middleware/admin-scope.js';
 import { canManageAccount, type AdminArea } from '../../lib/rbac.js';
 import { generateDkimPrivateKey } from '../../lib/dkim.js';
 import { invalidRegexConditionMessage } from '../../lib/rule-validation.js';
+import { addressCollision } from '../../lib/address-collision.js';
+import { quotaLevelPatchError } from '../../lib/quota-levels.js';
+// 10.9.3: the cmdlet bridge enforces the same rules as the regular mailbox routes
+import { LAST_ORG_ADMIN, SELF_DELETE, removesLastOrgAdmin } from './mailboxes.js';
 
 export const adminEmsRouter: RouterType = Router();
 // v6 RBAC: the EMS bridge spans several areas — guard per cmdlet family.
@@ -47,7 +51,9 @@ adminEmsRouter.use(requireUnscoped);
 // GET /api/v1/admin/ems/mailboxes[?identity=email&filter=...]
 adminEmsRouter.get('/mailboxes', async (req: Request, res: Response) => {
   const { identity, resultSize } = req.query as { identity?: string; resultSize?: string };
-  const take = Math.min(parseInt(resultSize ?? '100', 10), 1000);
+  // 10.9.3: non-numeric / non-positive → default 100 (NaN reached Prisma as take → 500)
+  const requested = Number.parseInt(resultSize ?? '', 10);
+  const take = Math.min(Number.isFinite(requested) && requested > 0 ? requested : 100, 1000);
 
   if (identity) {
     const user = await prisma.user.findFirst({
@@ -99,7 +105,7 @@ adminEmsRouter.post('/mailboxes', async (req: Request, res: Response) => {
   const schema = z.object({
     Name: z.string().min(1),
     DisplayName: z.string().optional(),
-    Password: z.string().min(8),
+    Password: z.string().min(1).max(128), // length policy: checkPasswordPolicy()
     PrimarySmtpAddress: z.string().email(),
     Database: z.string().optional(),
     OrganizationalUnit: z.string().optional(),
@@ -111,8 +117,12 @@ adminEmsRouter.post('/mailboxes', async (req: Request, res: Response) => {
   const email = PrimarySmtpAddress.toLowerCase();
   const domainName = email.split('@')[1] ?? '';
 
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) { res.status(409).json({ error: `A user with email '${email}' already exists.` }); return; }
+  const policyError = await checkPasswordPolicy(Password);
+  if (policyError) { res.status(400).json({ error: policyError }); return; }
+
+  // users, shared mailboxes and aliases share one address namespace
+  const collision = await addressCollision(email);
+  if (collision) { res.status(409).json({ error: collision }); return; }
 
   const domain = await prisma.domain.findFirst({ where: { name: domainName } });
   if (!domain) { res.status(400).json({ error: `Domain '${domainName}' is not an accepted domain.` }); return; }
@@ -150,7 +160,7 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
   const { identity } = req.params as { identity: string };
   const schema = z.object({
     DisplayName: z.string().optional(),
-    ProhibitSendQuota: z.number().optional(),
+    ProhibitSendQuota: z.number().int().nonnegative().optional(),
     IsEnabled: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -163,6 +173,10 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
   }
 
   const { DisplayName, ProhibitSendQuota, IsEnabled } = parsed.data;
+  if (await removesLastOrgAdmin(user, { active: IsEnabled })) { res.status(409).json(LAST_ORG_ADMIN); return; }
+  // ProhibitSendQuota maps to quotaBytes; checked against the stored levels like PUT /admin/mailboxes/:id
+  const levelError = quotaLevelPatchError({ quotaBytes: ProhibitSendQuota }, user);
+  if (levelError) { res.status(400).json({ error: levelError }); return; }
   await prisma.user.update({
     where: { id: user.id },
     data: {
@@ -186,8 +200,13 @@ adminEmsRouter.delete('/mailboxes/:identity', async (req: Request, res: Response
   if (!canManageAccount(req.apiUser?.role, user.role)) {
     res.status(403).json({ error: 'Only Organization Management may delete admin accounts', code: 'FORBIDDEN_ROLE' }); return;
   }
+  if (req.apiUser?.userId === user.id) { res.status(409).json(SELF_DELETE); return; }
+  if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   await prisma.user.delete({ where: { id: user.id } });
   await revokeAllSessions(user.id, { reason: 'deleted' });
+  // the photo / background objects go with the account, as in DELETE /admin/mailboxes/:id
+  await releaseProfilePhotoQuietly(user.photoKey);
+  await releaseUserBackgroundQuietly(user.backgroundKey);
   res.status(204).end();
 });
 

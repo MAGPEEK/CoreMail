@@ -104,7 +104,7 @@ function forbidden(res: Response, error: string): void {
  * account (demoting, deactivating or deleting the last one). Only that role can
  * assign roles, so the organisation could not be administered any more.
  */
-async function removesLastOrgAdmin(
+export async function removesLastOrgAdmin(
   user: { id: string; role: string; active: boolean },
   change: { role?: string | undefined; active?: boolean | undefined; deleted?: boolean },
 ): Promise<boolean> {
@@ -118,10 +118,11 @@ async function removesLastOrgAdmin(
   });
   return others === 0;
 }
-const LAST_ORG_ADMIN = {
+export const LAST_ORG_ADMIN = {
   error: 'This is the last active Organization Management account — assign the role to another account first.',
   code: 'LAST_ORG_ADMIN',
 } as const;
+export const SELF_DELETE = { error: 'You cannot delete your own account', code: 'SELF_DELETE' } as const;
 
 // ── Helper: compute real storage from messages ───────────────────────────────
 // Aggregates rawSize of all non-deleted messages of a user.
@@ -443,7 +444,7 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
   }
   // e.g. a bulk delete with the own row selected
   if (req.apiUser?.userId === id) {
-    res.status(409).json({ error: 'You cannot delete your own account', code: 'SELF_DELETE' }); return;
+    res.status(409).json(SELF_DELETE); return;
   }
   if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   await prisma.user.delete({ where: { id } });

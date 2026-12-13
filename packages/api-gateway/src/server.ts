@@ -102,6 +102,7 @@ import { startAttackProtection, connectGuard } from '@coremail/storage';
 import { createIpBlocklistGuard, upgradeBlocked } from './lib/ip-blocklist-guard.js';
 import { dockerGatewayCandidates, ipVerifiedMark, trustProxyKind, trustProxyWarnings } from './lib/client-ip-trust.js';
 import { startAttackProtectionWorker } from './lib/attack-protection-worker.js';
+import { owaRedirect } from './lib/owa-redirect.js';
 
 const log = createLogger('api-gateway');
 installProcessGuards(log);
@@ -504,12 +505,10 @@ const owaDir  = join(WWW_DIR, 'owa');
 const bcpDir  = join(WWW_DIR, 'bcp');
 
 // Legacy: redirect old /owa/* URLs to the root path (backwards compat for
-// saved bookmarks from earlier versions)
-app.get('/owa', (_req, res) => res.redirect(301, '/'));
-app.get('/owa/*', (req, res) => {
-  const stripped = req.originalUrl.replace(/^\/owa\/?/, '/');
-  res.redirect(301, stripped);
-});
+// saved bookmarks from earlier versions). 10.9.3: always a same-origin path —
+// "/owa//host" no longer becomes a protocol-relative redirect (lib/owa-redirect.ts).
+app.get('/owa', owaRedirect);
+app.get('/owa/*', owaRedirect);
 
 /**
  * 9.3: index.html of the webmail / BCP with the branding injected (colour var,
