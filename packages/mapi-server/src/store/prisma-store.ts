@@ -349,6 +349,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       if (rows.length === 0) return 0;
       // 10.9.6: a copy or a move into another mailbox adds bytes there — the hard quota applies (as IMAP COPY/MOVE)
       const grows = copy || source.mailbox.mailboxId !== target.mailbox.mailboxId;
+      // TODO(10.9.6 merge): pass the rows' rawSize sum once writeBlocked / isMailboxWriteBlocked takes incomingBytes
       if (grows && await deps.writeBlocked(target.mailbox.mailboxId)) throw new MailboxFullError();
       const unread = rows.filter((r) => !r.flags.includes(SEEN)).length;
       const ids = rows.map((r) => r.id);

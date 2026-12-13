@@ -20,6 +20,7 @@ export interface StoredMessage {
 
 /** SetError overQuota when the mailbox is at its hard quota (fresh usage), else null. */
 export async function writeQuotaError(mailboxId: string): Promise<SetError | null> {
+  // TODO(10.9.6 merge): pass the incoming size (raw.length) once isMailboxWriteBlocked takes incomingBytes
   return (await isMailboxWriteBlocked(mailboxId)) ? setError('overQuota', OVER_QUOTA_MESSAGE) : null;
 }
 
