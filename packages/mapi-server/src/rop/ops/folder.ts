@@ -17,6 +17,7 @@ import { makeId } from '../../ids.js';
 import { BufferWriter } from '../../wire/writer.js';
 import { counterOf, folderNode, folderRecordId, messagesByIds, refreshView } from './common.js';
 import { loadTableRows } from './table.js';
+import { MailboxFullError } from '../../store/types.js';
 import type { TableSource, TableState } from '../../objects/state.js';
 import type { BufferReader } from '../../wire/reader.js';
 
@@ -222,7 +223,9 @@ export const ropMoveCopyMessages = defineRop<MoveCopyReq>({
     const from = { mailbox: source.logon.mailbox, folderId: folderRecordId(folderNode(source.logon, source.counter)) };
     const to = { mailbox: dest.logon.mailbox, folderId: folderRecordId(folderNode(dest.logon, dest.counter)) };
     const uids = (await messagesByIds(ctx.store, from.folderId, req.messageIds)).map((m) => m.uid);
-    const done = await ctx.store.moveOrCopy(from, to, uids, req.copy);
+    const done = await ctx.store.moveOrCopy(from, to, uids, req.copy).catch((err: unknown) => {
+      throw err instanceof MailboxFullError ? new RopError(Ec.QuotaExceeded, err.message) : err;
+    });
     return okResponse(RopId.MoveCopyMessages, req.sourceIndex).u8(done < req.messageIds.length ? 1 : 0).toBuffer();
   },
 });

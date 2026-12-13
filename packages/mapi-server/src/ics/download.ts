@@ -12,6 +12,7 @@
 import { lookupProperty } from '../props/bag.js';
 import { evaluateRestriction } from '../props/restriction.js';
 import { messageSummaryBag } from '../objects/props.js';
+import { heldBytes } from '../objects/footprint.js';
 import { has, propertyFilter, SyncExtraFlag, SyncFlag, type SyncConfig } from './config.js';
 import { deletions, folderChange, messageChange, readStateChanges } from './elements.js';
 import { FxWriter, Marker, type FxPiece } from './fx-stream.js';
@@ -25,12 +26,14 @@ import { FastTransferSource } from './transfer.js';
 import { writeState, type IcsState } from './state.js';
 import { refreshView } from '../rop/ops/common.js';
 import type { LogonState } from '../objects/state.js';
-import type { MailStore, MessageSummary } from '../store/types.js';
+import type { MailStore, MessageSummary, SyncRow } from '../store/types.js';
 
 export interface DownloadTransfer {
   source: FastTransferSource;
   /** The ICS state matching what was handed out so far. */
   checkpoint(): IcsState;
+  /** Approximate bytes the planned download holds (session memory budget, objects/footprint.ts). */
+  bytes: number;
 }
 
 function tail(parts: FxPiece[][], state: IcsState, kind: SyncConfig['kind']): FxPiece[] {
@@ -52,19 +55,24 @@ async function knownClientIds(store: MailStore, logon: LogonState, state: IcsSta
   return new Set([...assigned, ...[...replaced].filter((id) => contains(clientRanges, id))]);
 }
 
+/** Full message summaries read per query while the changes are sent. */
+const FULL_SUMMARY_BATCH = 200;
+
 async function contentsDownload(store: MailStore, logon: LogonState, config: SyncConfig, state: IcsState): Promise<DownloadTransfer> {
   const mailboxId = logon.mailbox.mailboxId;
   const highestModSeq = await store.highestModSeq(mailboxId);
   const view = await refreshView(store, logon);
   const record = view.get(config.folderCounter)?.record ?? null;
-  const messages = record ? await store.listMessages(record.id) : [];
   const restriction = config.restriction;
-  const inScope = (m: MessageSummary): boolean => {
+  // 10.9.6: plan from a slim read; full summaries only for the changes, read in batches as they are sent.
+  // A restriction is evaluated on the full summary, so a restricted download reads it all.
+  const messages: SyncRow[] = !record ? [] : restriction ? await store.listMessages(record.id) : await store.listSyncRows(record.id);
+  const inScope = (m: SyncRow): boolean => {
     if (!restriction) return true;
-    const bag = messageSummaryBag(logon, config.folderCounter, m);
+    const bag = messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
     return evaluateRestriction(restriction, (t) => lookupProperty(bag, t));
   };
-  const input: ContentsInput = {
+  const input: ContentsInput<SyncRow> = {
     guids: logon.guids, messages, inScope, state, highestModSeq,
     knownClientIds: await knownClientIds(store, logon, state),
     options: {
@@ -79,7 +87,14 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   const plan = planContents(input);
   const changeCtx = { store, logon, folderCounter: config.folderCounter, config, filter: propertyFilter(config) };
   async function* elements(): AsyncGenerator<FxPiece[]> {
-    for (const m of plan.changes) yield await messageChange(changeCtx, m);
+    for (let i = 0; i < plan.changes.length; i += FULL_SUMMARY_BATCH) {
+      const batch = plan.changes.slice(i, i + FULL_SUMMARY_BATCH);
+      const loaded = restriction || !record ? batch as MessageSummary[] : await store.messagesByRowIds(record.id, batch.map((m) => m.id));
+      const full = new Map(loaded.map((m) => [m.id, m]));
+      // A change deleted or moved away since the slim read is an empty element: the
+      // client's state names its ID, so the next download reports it deleted.
+      for (const m of batch) { const f = full.get(m.id); yield f ? await messageChange(changeCtx, f) : []; }
+    }
     const reads = plan.readChanges.filter(isRead).map(messageCounter);
     const unreads = plan.readChanges.filter((m) => !isRead(m)).map(messageCounter);
     yield tail([
@@ -91,6 +106,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   return {
     source,
     checkpoint: () => contentsStateAfter(input, plan, Math.min(source.completed, plan.changes.length), source.finished),
+    bytes: heldBytes(messages),
   };
 }
 
@@ -110,6 +126,7 @@ async function hierarchyDownload(store: MailStore, logon: LogonState, config: Sy
   return {
     source,
     checkpoint: () => hierarchyStateAfter(input, plan, Math.min(source.completed, plan.changes.length), source.finished),
+    bytes: 0, // the plan holds folder nodes of the logon's view, not copies
   };
 }
 

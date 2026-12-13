@@ -4,7 +4,7 @@
  * (CoreMail keeps no thread counters).
  */
 import { createsParentCycle } from './mailbox-tree.js';
-import { prisma, reservedFolderPrefix, announceFolderListChange } from '@coremail/storage';
+import { prisma, reservedFolderPrefix, announceFolderListChange, deleteFolderMovingMail } from '@coremail/storage';
 import { registerMethod } from '../dispatcher.js';
 import { CAP_MAIL } from '../capabilities.js';
 import { cannotCalculateChanges, setError, unsupportedFilter, unsupportedSort } from '../errors.js';
@@ -252,13 +252,16 @@ registerMethod('Mailbox/set', CAP_MAIL, async (args, ctx) => {
   for (const id of destroy) {
     const f = await prisma.folder.findFirst({
       where: { id, mailboxId: account.mailboxId },
-      select: { id: true, name: true, parentId: true, _count: { select: { children: true, messages: true } } },
+      // tombstones (recoverable items) are no email the client can see
+      select: { id: true, name: true, parentId: true, _count: { select: { children: true, messages: { where: { deletedAt: null } } } } },
     });
     if (!f) { notDestroyed[id] = setError('notFound'); continue; }
     if (roleForFolder(f.name, f.parentId) || (!f.parentId && SYSTEM_FOLDER_NAMES.has(f.name))) { notDestroyed[id] = setError('forbidden', 'system mailbox'); continue; }
     if (f._count.children > 0) { notDestroyed[id] = setError('mailboxHasChild'); continue; }
     if (f._count.messages > 0 && !removeEmails) { notDestroyed[id] = setError('mailboxHasEmail'); continue; }
-    await prisma.folder.delete({ where: { id } });
+    // 10.9.6: a plain folder.delete() cascades and erases the mail for good; this moves it (and tombstones) to Trash.
+    const done = await deleteFolderMovingMail(prisma, { id, mailboxId: account.mailboxId }, 'reparent');
+    if (!done.ok) { notDestroyed[id] = done.reason === 'not-found' ? setError('notFound') : setError('forbidden', 'no Trash mailbox to take the email'); continue; }
     destroyed.push(id);
   }
 

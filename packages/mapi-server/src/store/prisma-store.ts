@@ -282,6 +282,21 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       return summariesOf(rows);
     },
 
+    async listSyncRows(folderId) {
+      const rows = await prisma.message.findMany({
+        where: { folderId, deletedAt: null, softDeletedAt: null },
+        select: { id: true, folderId: true, uid: true, flags: true, modSeq: true, createdAt: true }, orderBy: { uid: 'asc' },
+      });
+      const mapi = await mapiInfoOf(rows);
+      return rows.map((r) => ({ id: r.id, uid: r.uid, flags: r.flags, modSeq: r.modSeq, createdAt: r.createdAt, clientId: mapi.get(r.id)?.clientId ?? null }));
+    },
+
+    async messagesByRowIds(folderId, ids) {
+      if (ids.length === 0) return [];
+      const rows = await prisma.message.findMany({ where: { id: { in: [...ids] }, folderId, deletedAt: null, softDeletedAt: null }, select: SUMMARY_SELECT });
+      return summariesOf(rows);
+    },
+
     async findMessage(folderId, uid) {
       const row = await prisma.message.findFirst({ where: { folderId, uid, deletedAt: null, softDeletedAt: null }, select: SUMMARY_SELECT });
       return row ? (await summariesOf([row]))[0]! : null;
@@ -332,6 +347,9 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     async moveOrCopy(source: FolderTarget, target: FolderTarget, uids, copy) {
       const rows = await liveRows(source.folderId, uids);
       if (rows.length === 0) return 0;
+      // 10.9.6: a copy or a move into another mailbox adds bytes there — the hard quota applies (as IMAP COPY/MOVE)
+      const grows = copy || source.mailbox.mailboxId !== target.mailbox.mailboxId;
+      if (grows && await deps.writeBlocked(target.mailbox.mailboxId)) throw new MailboxFullError();
       const unread = rows.filter((r) => !r.flags.includes(SEEN)).length;
       const ids = rows.map((r) => r.id);
       await prisma.$transaction(async (tx) => {

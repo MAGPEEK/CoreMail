@@ -6,6 +6,7 @@
 import type {
   AttachmentRecord, ClientIdOwner, ComposedMessage, DirectoryRecord, DirectoryStore, FolderRecord, IdRange, ImportOptions,
   MailboxRef, MailStore, MapiObjectTarget, MapiUser, MessageContent, MessageSummary, NewMessage, SubmissionLimits, SubmitResult,
+  SyncRow,
 } from '../store/types.js';
 import { LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
@@ -138,6 +139,22 @@ export class MemoryStore implements MailStore {
 
   async listMessages(folderId: string): Promise<MessageSummary[]> {
     return this.live(folderId).map((m) => this.withMapi(m.summary));
+  }
+
+  /** Calls of listSyncRows / messagesByRowIds (tests check the ICS download reads slim). */
+  readonly reads = { syncRows: 0, rowIds: [] as string[][] };
+
+  async listSyncRows(folderId: string): Promise<SyncRow[]> {
+    this.reads.syncRows++;
+    return this.live(folderId).map((m) => {
+      const s = this.withMapi(m.summary);
+      return { id: s.id, uid: s.uid, flags: s.flags, modSeq: s.modSeq, createdAt: s.createdAt, clientId: s.clientId };
+    });
+  }
+
+  async messagesByRowIds(folderId: string, ids: readonly string[]): Promise<MessageSummary[]> {
+    this.reads.rowIds.push([...ids]);
+    return this.live(folderId).filter((x) => ids.includes(x.summary.id)).map((m) => this.withMapi(m.summary));
   }
 
   async findMessage(folderId: string, uid: number): Promise<MessageSummary | null> {

@@ -20,6 +20,7 @@ import { makeId } from '../../ids.js';
 import { PS_MAPI } from '../../props/named.js';
 import { MAX_ATTACHMENTS, MAX_RECIPIENTS } from './message.js';
 import { MAX_RESTRICTION_NODES } from './table.js';
+import { sessionFootprint } from '../../objects/footprint.js';
 
 const U = HANDLE_UNUSED;
 const USER = { userId: 'u1', email: 'user@example.test', displayName: 'User One', domainId: 'd1' };
@@ -486,6 +487,26 @@ test('session memory budget: WriteStream past it fails with STG_E_MEDIUMFULL, Se
   ok(r, RopId.CreateMessage, 2); r.u8();
   ok(r, RopId.SetProperties, 2);
   assert.equal(r.u16(), 0);
+});
+
+test('10.9.6 session memory budget: contents table rows count, so opening tables in one Execute stops with ecMAPIOOM', async () => {
+  const h = smallBudget(256 * 1024);
+  const inbox = h.store.folderByName('mb1', 'INBOX');
+  for (let i = 0; i < 100; i++) h.store.addMessage(inbox.id, { subject: `Message ${i} `.padEnd(200, 'x') });
+  await h.logon();
+  const tables = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((out) => rop.getContentsTable(1, out));
+  const r = await h.run(rop.openFolder(0, 1, h.inbox), ...tables);
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.GetContentsTable, 2); assert.equal(r.u32(), 100);
+  const held = sessionFootprint(h.session.objects.all());
+  assert.ok(held > 0 && held <= 256 * 1024, `the kept tables fit the budget (${held})`);
+  const codes: number[] = [];
+  for (let out = 3; out <= 11 && r.remaining > 0; out++) {
+    const head = responseHead(r);
+    codes.push(head.returnValue);
+    if (head.returnValue === 0) r.u32();
+  }
+  assert.ok(codes.includes(Ec.OutOfMemory), `a table past the budget fails: ${codes.join(',')}`);
 });
 
 test('ModifyRecipients has no count error; more than MAX_RECIPIENTS → ecTooManyRecips at SubmitMessage; rows replace by RowId', async () => {

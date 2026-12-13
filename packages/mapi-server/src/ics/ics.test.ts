@@ -241,7 +241,9 @@ test('incremental contents sync: new, changed, deleted and read messages; then n
   await h.store.setRead(h.store.mailboxes.get('mb1')!, replied.summary, true); // a new modSeq; the icon changed too
   const fresh = h.store.addMessage(inbox, { subject: 'Fresh' });
 
+  h.store.reads.rowIds.length = 0;
   const delta = decodeIcsStream((await download(h, h.inbox, ICS.SyncContents, { state: initial.state })).stream);
+  assert.deepEqual(h.store.reads.rowIds, [[replied.summary.id, fresh.summary.id]], '10.9.6: full summaries only for the changes');
   assert.deepEqual(delta.messages.map((m) => m.props.get(TAG.Subject)), ['Replied', 'Fresh'], 'full changes: the replied one and the new one');
   assert.deepEqual(uidsOf(delta.read), [keep.summary.uid], 'IncrSyncRead: only the read state of "Keep"');
   assert.deepEqual(delta.unread, []);
