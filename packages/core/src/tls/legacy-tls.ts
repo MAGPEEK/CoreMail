@@ -19,6 +19,8 @@
  * This is the only place that knows about `@SECLEVEL=0`.
  */
 
+import type { MailSni, SniCallback } from './sni.js';
+
 /** TLS versions a listener accepts at minimum. */
 export type TlsMinVersion = 'TLSv1' | 'TLSv1.2';
 
@@ -67,10 +69,17 @@ export function tlsProtocolOptions(allowLegacy = false): TlsProtocolOptions {
   return { minVersion: 'TLSv1', ciphers: LEGACY_TLS_CIPHERS, honorCipherOrder: true };
 }
 
-/** Certificate material plus the protocol policy, ready for node:tls. */
+/**
+ * Certificate material plus the protocol policy, ready for node:tls. With
+ * `material.sni` (10.9.5, mail ports) an SNICallback with the same policy is
+ * added: another certificate for a requested name the material does not cover.
+ */
 export function tlsServerOptions(
-  material: { cert: Buffer | string; key: Buffer | string },
+  material: { cert: Buffer | string; key: Buffer | string; sni?: MailSni },
   allowLegacy = false,
-): { cert: Buffer | string; key: Buffer | string } & TlsProtocolOptions {
-  return { cert: material.cert, key: material.key, ...tlsProtocolOptions(allowLegacy) };
+): { cert: Buffer | string; key: Buffer | string; SNICallback?: SniCallback } & TlsProtocolOptions {
+  return {
+    cert: material.cert, key: material.key, ...tlsProtocolOptions(allowLegacy),
+    ...(material.sni ? { SNICallback: material.sni.callback(allowLegacy) } : {}),
+  };
 }

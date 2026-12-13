@@ -48,7 +48,7 @@ function config(allowLegacyTls: boolean): Config {
   };
 }
 
-interface Outcome { ok: boolean; protocol?: string | null; cipher?: string }
+interface Outcome { ok: boolean; protocol?: string | null; cipher?: string; cn?: string }
 
 /**
  * Client side of a handshake pinned to one protocol version. A cipher list the
@@ -64,7 +64,7 @@ function handshake(opts: tls.ConnectionOptions, version: tls.SecureVersion, ciph
       resolve({ ok: false });
       return;
     }
-    s.once('secureConnect', () => { resolve({ ok: true, protocol: s.getProtocol(), cipher: s.getCipher().name }); s.destroy(); });
+    s.once('secureConnect', () => { resolve({ ok: true, protocol: s.getProtocol(), cipher: s.getCipher().name, cn: String(s.getPeerCertificate().subject?.CN) }); s.destroy(); });
     s.once('error', () => resolve({ ok: false }));
   });
 }
@@ -84,7 +84,7 @@ async function implicitPort(allowLegacyTls: boolean): Promise<number> {
 }
 
 /** Plain SMTP up to "220 Ready to start TLS", then the TLS handshake on that socket. */
-async function starttls(port: number, version: tls.SecureVersion, ciphers?: string): Promise<Outcome> {
+async function starttls(port: number, version: tls.SecureVersion, ciphers?: string, servername?: string): Promise<Outcome> {
   const socket = net.connect(port, '127.0.0.1');
   socket.setEncoding('latin1');
   let buf = '';
@@ -102,7 +102,7 @@ async function starttls(port: number, version: tls.SecureVersion, ciphers?: stri
   socket.write('STARTTLS\r\n');
   await waitFor(/^220 /m);
   socket.removeAllListeners('data');
-  const out = await handshake({ socket }, version, ciphers);
+  const out = await handshake({ socket, ...(servername ? { servername } : {}) }, version, ciphers);
   socket.destroy();
   return out;
 }
@@ -169,5 +169,36 @@ describe('STARTTLS (SmtpSession)', () => {
     const port = await starttlsPort(true);
     assert.equal((await starttls(port, 'TLSv1')).protocol, 'TLSv1');
     assert.equal((await starttls(port, 'TLSv1.1')).protocol, 'TLSv1.1');
+  });
+});
+
+// 10.9.5: SNI — the assigned certificate is imap.example; a client asking for
+// mail.example gets the mail certificate, any other name the assigned one.
+describe('SNI certificate selection', () => {
+  const sniConfig = async (allowLegacyTls: boolean): Promise<Config> => {
+    const { MailSni } = await import('@coremail/core');
+    const assigned = selfSignedTestCert('imap.example');
+    const mail = selfSignedTestCert('mail.example');
+    const sni = new MailSni();
+    sni.setDefault(assigned.cert.toString());
+    sni.setCandidates([{ id: 'mail', name: 'mail', certPem: mail.cert.toString(), keyPem: mail.key.toString(), domains: [] }]);
+    return { ...config(allowLegacyTls), tls: { ...assigned, sni } };
+  };
+
+  test('implicit TLS (465): SNI=mail.example → mail certificate, otherwise the assigned one', async () => {
+    const port = await listen(createSmtpServer(await sniConfig(false), true).server);
+    assert.equal((await handshake({ port, host: '127.0.0.1', servername: 'mail.example' }, 'TLSv1.3')).cn, 'mail.example');
+    assert.equal((await handshake({ port, host: '127.0.0.1', servername: 'imap.example' }, 'TLSv1.3')).cn, 'imap.example');
+    assert.equal((await handshake({ port, host: '127.0.0.1' }, 'TLSv1.2')).cn, 'imap.example');
+  });
+
+  test('STARTTLS (25/587): SNI=mail.example → mail certificate, with the listener\'s legacy policy', async () => {
+    const cfg = await sniConfig(true);
+    const port = await listen(net.createServer((s) => new SmtpSession(s, cfg).start()));
+    assert.equal((await starttls(port, 'TLSv1.2', undefined, 'mail.example')).cn, 'mail.example');
+    assert.equal((await starttls(port, 'TLSv1.2', undefined, 'other.example')).cn, 'imap.example');
+    const legacy = await starttls(port, 'TLSv1', undefined, 'mail.example');
+    assert.equal(legacy.protocol, 'TLSv1');
+    assert.equal(legacy.cn, 'mail.example');
   });
 });

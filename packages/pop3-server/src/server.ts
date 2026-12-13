@@ -2,10 +2,10 @@ import { initRuntimeLogLevel } from '@coremail/core';
 import { registerLdapMailVerifier } from '@coremail/auth-ldap';
 import net from 'node:net';
 import tls from 'node:tls';
-import { createLogger, generateSelfSignedCert, tlsPemToBuffers, applyTlsToListeners, tlsMaterialEquals, installProcessGuards, startAuthInvalidationSubscriber, resolveBindAddress, listenWithRecovery, tlsServerOptions } from '@coremail/core';
+import { createLogger, generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, installProcessGuards, startAuthInvalidationSubscriber, resolveBindAddress, listenWithRecovery, tlsServerOptions } from '@coremail/core';
 import { getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD } from '@coremail/core/redis';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
-import { prisma, loadProtocolTls, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, waitForObjectStorage, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
+import { prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, waitForObjectStorage, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
 import { POP3Session, setPop3Hostname, pop3LiveSessions, TLS_HANDSHAKE_MS } from './session.js';
 import { admitConnection, invalidExemptEntries, refuseIfLocked } from './limits.js';
 
@@ -20,7 +20,15 @@ const PORT_PLAIN = parseInt(process.env['POP3_PORT']  ?? '110', 10);
 const PORT_TLS   = parseInt(process.env['POP3S_PORT'] ?? '995', 10);
 
 // ── TLS configuration (DB-backed) ─────────────────────────────────────────────
-let _tlsConfig: { cert: Buffer; key: Buffer } | null = null;
+let _tlsConfig: { cert: Buffer; key: Buffer; sni?: MailSni } | null = null;
+
+// 10.9.5: the assigned certificate stays the default; SNI serves another usable
+// certificate for a requested name it does not cover (core MailSni).
+const sni = new MailSni();
+function withSni(certPem: string, keyPem: string): { cert: Buffer; key: Buffer; sni: MailSni } {
+  sni.setDefault(certPem);
+  return { ...tlsPemToBuffers(certPem, keyPem), sni };
+}
 
 // ── Hostname (DB-backed, env var as migration fallback) ───────────────────────
 async function refreshHostname(): Promise<void> {
@@ -42,6 +50,7 @@ async function refreshHostname(): Promise<void> {
 }
 
 async function refreshTlsConfig(): Promise<void> {
+  await refreshSniCandidates(sni, 'POP3', log);
   try {
     // v5.2.8: cert directly from the certificates table via services[]='POP3'
     const found = await loadProtocolTls('POP3', generateSelfSignedCert);
@@ -53,7 +62,7 @@ async function refreshTlsConfig(): Promise<void> {
         log.error({ certId: found.unreadable.certId, certName: found.unreadable.certName },
           `Private key of certificate "${found.unreadable.certName}" is unreadable — POP3 serves the self-signed replacement certificate; re-issue or upload the certificate`);
       }
-      _tlsConfig = tlsPemToBuffers(found.certPem, found.keyPem);
+      _tlsConfig = withSni(found.certPem, found.keyPem);
       log.info({ source: found.source, certName: found.certName, certId: found.certId }, 'POP3 TLS cert loaded');
       return;
     }
@@ -66,7 +75,7 @@ async function refreshTlsConfig(): Promise<void> {
     const SELF_SIGNED_HOSTNAME = await selfSignedFallbackHostname();
     log.info({ hostname: SELF_SIGNED_HOSTNAME }, 'No protocol cert in DB — generating self-signed certificate for POP3');
     const { certPem, keyPem } = generateSelfSignedCert(SELF_SIGNED_HOSTNAME);
-    _tlsConfig = tlsPemToBuffers(certPem, keyPem);
+    _tlsConfig = withSni(certPem, keyPem);
     await prisma.serverSettings.upsert({
       where:  { id: 'singleton' },
       create: { id: 'singleton', publicHostname: SELF_SIGNED_HOSTNAME, tlsCert: certPem, tlsKey: encryptPrivateKey(keyPem) },
@@ -94,7 +103,7 @@ async function keepTlsOn(): Promise<void> {
   if (_tlsConfig) return;
   try {
     const r = await selfSignedReplacement(generateSelfSignedCert);
-    _tlsConfig = tlsPemToBuffers(r.certPem, r.keyPem);
+    _tlsConfig = withSni(r.certPem, r.keyPem);
     log.warn({ hostname: r.hostname }, 'POP3 TLS: serving the self-signed replacement certificate');
   } catch (err) {
     log.error({ err }, 'POP3 TLS: self-signed replacement certificate could not be created');

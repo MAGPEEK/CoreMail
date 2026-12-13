@@ -2,6 +2,7 @@
  * SMTP Core Types — RFC 5321 State Machine
  */
 import type { TraceStage } from '@coremail/storage';
+import type { MailSni } from '@coremail/core';
 import type { BodyType } from './envelope.js';
 import type { EnvelopeDsn } from './dsn-params.js';
 
@@ -145,7 +146,8 @@ export interface SmtpSessionConfig {
   requireAuth: boolean;
   /** ESMTP extensions — if `undefined`, DEFAULT_ESMTP_EXTENSIONS apply. */
   esmtp?: EsmtpExtensions;
-  tls?: { cert: Buffer; key: Buffer };
+  /** sni (10.9.5): another certificate by SNI for a name the assigned cert does not cover. */
+  tls?: { cert: Buffer; key: Buffer; sni?: MailSni };
   /**
    * Accept TLS 1.0/1.1 (vetted legacy cipher list) for implicit TLS and
    * STARTTLS on this listener (ServiceListener.allowLegacyTls). Default TLS 1.2+.

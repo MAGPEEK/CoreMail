@@ -28,7 +28,7 @@
  * overwritten by the smtp-server on every restart.
  */
 
-import { generateSelfSignedCert } from '@coremail/core';
+import { generateSelfSignedCert, usableSniCerts, type MailSni, type MailSniCert } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { PrivateKeyDecryptError, decryptPrivateKey } from './private-key-crypto.js';
 
@@ -233,6 +233,53 @@ export async function loadProtocolTls(service: string, generate?: SelfSignedGene
       ...(r.certName ? { certName: r.certName } : {}),
       unreadable: err.cert,
     };
+  }
+}
+
+/**
+ * 10.9.5: certificates a mail port may serve by SNI next to its assigned one
+ * (core MailSni) — every usable certificate (core usableSniCerts: issued, not
+ * staging, PEM valid now; CA-issued first), whatever it is assigned to. Full
+ * chain, plain key; a certificate with an unreadable key is left out.
+ * @throws the database error (the caller keeps its assigned certificate)
+ */
+export async function loadSniCandidates(): Promise<MailSniCert[]> {
+  const rows = await prisma.certificate.findMany({
+    where: {
+      status:  { not: 'PENDING' },
+      certPem: { not: null },
+      keyPem:  { not: null },
+      NOT:     { type: 'LETSENCRYPT', acmeStaging: true },
+    },
+    select: {
+      id: true, name: true, status: true, type: true, acmeStaging: true,
+      certPem: true, keyPem: true, chainPem: true, domains: true, createdAt: true,
+    },
+  });
+  const out: MailSniCert[] = [];
+  for (const r of usableSniCerts(rows)) {
+    try {
+      out.push({ id: r.id, name: r.name, certPem: pemWithChain(r.certPem, r.chainPem), keyPem: decryptPrivateKey(r.keyPem), domains: r.domains });
+    } catch { /* unreadable key — reported by unreadableInUseCertKeys when in use; not an SNI candidate */ }
+  }
+  return out;
+}
+
+/**
+ * Loads the SNI candidates into `sni` (on every TLS reload of a mail server).
+ * Never throws: a failed lookup keeps the previous candidates, and the assigned
+ * certificate is served as before.
+ */
+export async function refreshSniCandidates(
+  sni: MailSni, service: string, log: { error(obj: object, msg: string): void },
+): Promise<void> {
+  try {
+    for (const f of sni.setCandidates(await loadSniCandidates())) {
+      log.error({ certId: f.cert.id, certName: f.cert.name, err: f.error },
+        `${service} SNI: certificate "${f.cert.name}" skipped — its TLS context could not be built`);
+    }
+  } catch (err) {
+    log.error({ err }, `${service} SNI: certificates could not be loaded — keeping the previous ones; the assigned certificate is unaffected`);
   }
 }
 

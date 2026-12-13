@@ -3,6 +3,7 @@ import tls from 'node:tls';
 import { createLogger } from '@coremail/core/logger';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import { tlsServerOptions } from '@coremail/core/tls-policy';
+import type { MailSni } from '@coremail/core';
 import {
   LiveConnectionRegistry, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent, type LiveCredential,
 } from '@coremail/core/auth';
@@ -19,7 +20,7 @@ export interface Pop3SessionOptions {
    * v7: certificate provider for STLS on a plaintext listener (port 110).
    * Without a certificate the port stays plaintext and refuses USER/PASS.
    */
-  starttls?: () => { cert: Buffer; key: Buffer } | null | undefined;
+  starttls?: () => { cert: Buffer; key: Buffer; sni?: MailSni } | null | undefined;
   /** Accept TLS 1.0/1.1 for STLS on this listener. Default TLS 1.2+. */
   allowLegacyTls?: boolean;
   /**
@@ -322,9 +323,11 @@ export class POP3Session {
     const raw = this.socket;
     raw.removeListener('data', this.onDataBound);
     this.send('+OK Begin TLS negotiation');
+    const opts = tlsServerOptions(material, this.options.allowLegacyTls === true);
     const secure = new tls.TLSSocket(raw, {
       isServer: true,
-      secureContext: tls.createSecureContext(tlsServerOptions(material, this.options.allowLegacyTls === true)),
+      secureContext: tls.createSecureContext(opts),
+      ...(opts.SNICallback ? { SNICallback: opts.SNICallback } : {}),
     });
     // v8.1: the plaintext idle timer no longer sees the traffic once the TLS
     // layer owns the socket — a client that never completes the handshake is

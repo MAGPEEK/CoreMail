@@ -222,3 +222,48 @@ describe('shared credential check over TLS', () => {
     }
   });
 });
+
+// 10.9.5: SNI — the assigned certificate is imap.example; a client asking for
+// mail.example gets the mail certificate, any other name the assigned one.
+const { MailSni } = await import('@coremail/core');
+describe('SNI certificate selection', () => {
+  const assigned = selfSignedTestCert('imap.example');
+  const mail = selfSignedTestCert('mail.example');
+  const sni = new MailSni();
+  sni.setDefault(assigned.cert.toString());
+  sni.setCandidates([{ id: 'mail', name: 'mail', certPem: mail.cert.toString(), keyPem: mail.key.toString(), domains: [] }]);
+  const material = { ...assigned, sni };
+
+  const peerCn = async (socket: tls.TLSSocket): Promise<string> => {
+    await new Promise<void>((resolve, reject) => { socket.once('secureConnect', resolve); socket.once('error', reject); });
+    const cn = String(socket.getPeerCertificate().subject?.CN);
+    socket.destroy();
+    return cn;
+  };
+
+  test('implicit TLS (993): SNI=mail.example → mail certificate, otherwise the assigned one', async (t) => {
+    const server = createImapServer(material);
+    t.after(() => { server.close(); });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as net.AddressInfo;
+    const at = (servername?: string) => peerCn(tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false, ...(servername ? { servername } : {}) }));
+    assert.equal(await at('mail.example'), 'mail.example');
+    assert.equal(await at('imap.example'), 'imap.example');
+    assert.equal(await at(), 'imap.example');
+  });
+
+  test('STARTTLS (143): SNI=mail.example → mail certificate', async (t) => {
+    const server = createImapServer(undefined, { starttls: () => material });
+    t.after(() => { server.close(); });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as net.AddressInfo;
+    for (const [servername, cn] of [['mail.example', 'mail.example'], ['other.example', 'imap.example']] as const) {
+      const socket = net.connect(port, '127.0.0.1');
+      const client = new Client(socket);
+      await client.line();
+      assert.equal((await client.cmd('A1', 'STARTTLS')).status, 'OK');
+      socket.removeAllListeners('data');
+      assert.equal(await peerCn(tls.connect({ socket, servername, rejectUnauthorized: false })), cn);
+    }
+  });
+});

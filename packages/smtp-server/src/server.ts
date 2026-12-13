@@ -4,10 +4,10 @@ import net from 'node:net';
 import { X509Certificate } from 'node:crypto';
 import {
   createLogger, getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD,
-  generateSelfSignedCert, tlsPemToBuffers, applyTlsToListeners, tlsMaterialEquals, installProcessGuards,
+  generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, installProcessGuards,
   startAuthInvalidationSubscriber, resolveBindAddress, listenWithRecovery,
 } from '@coremail/core';
-import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, invalidateQueueSettingsCache, maxMessageBytesFrom, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
+import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, invalidateQueueSettingsCache, maxMessageBytesFrom, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
 import { createSmtpServer } from './core/factory.js';
 import { smtpLiveSessions } from './core/live-sessions.js';
 import { inboundTarpitMaxDelayMs } from './core/session.js';
@@ -40,7 +40,15 @@ let _hostname: string = process.env['SMTP_HOSTNAME']?.trim() || process.env['MAI
 // ── TLS configuration (for port 465 / implicit TLS) ───────────────────────────
 // Loaded from the DB at startup or generated as a self-signed certificate.
 // Null = not loaded yet; undefined = no cert available (should never happen).
-let _tlsConfig: { cert: Buffer; key: Buffer } | null = null;
+let _tlsConfig: { cert: Buffer; key: Buffer; sni?: MailSni } | null = null;
+
+// 10.9.5: the assigned certificate stays the default; SNI serves another usable
+// certificate for a requested name it does not cover (core MailSni).
+const sni = new MailSni();
+function withSni(certPem: string, keyPem: string): { cert: Buffer; key: Buffer; sni: MailSni } {
+  sni.setDefault(certPem);
+  return { ...tlsPemToBuffers(certPem, keyPem), sni };
+}
 
 // ── Banner configuration (SmtpSettings) ───────────────────────────────────────
 // Empty = default banner ("hostname ESMTP CoreMail"); set = custom.
@@ -172,6 +180,7 @@ function certMatchesHostname(certPem: string, expectedHostname: string): boolean
 }
 
 async function refreshTlsConfig(): Promise<void> {
+  await refreshSniCandidates(sni, 'SMTP', log);
   try {
     // v5.2.8: cert directly from the certificates table via the services[] array
     // by service name (here: 'SMTP'). Fallback to legacy
@@ -186,7 +195,7 @@ async function refreshTlsConfig(): Promise<void> {
           `Private key of certificate "${found.unreadable.certName}" is unreadable — SMTP serves the self-signed replacement certificate; re-issue or upload the certificate`);
       }
       const isSelfSigned = isCertSelfSigned(found.certPem);
-      _tlsConfig = tlsPemToBuffers(found.certPem, found.keyPem);
+      _tlsConfig = withSni(found.certPem, found.keyPem);
       if (isSelfSigned && !certMatchesHostname(found.certPem, _hostname)) {
         log.warn({ hostname: _hostname }, 'SMTP self-signed cert subject != publicHostname — admin should activate a matching cert in BCP');
       }
@@ -205,7 +214,7 @@ async function refreshTlsConfig(): Promise<void> {
     const SELF_SIGNED_HOSTNAME = await selfSignedFallbackHostname();
     log.info({ hostname: SELF_SIGNED_HOSTNAME }, 'No TLS cert in DB — generating self-signed certificate');
     const { certPem, keyPem } = generateSelfSignedCert(SELF_SIGNED_HOSTNAME);
-    _tlsConfig = tlsPemToBuffers(certPem, keyPem);
+    _tlsConfig = withSni(certPem, keyPem);
 
     // Store in DB so that all other mail protocols use the same certificate
     await prisma.serverSettings.upsert({
@@ -235,7 +244,7 @@ async function keepTlsOn(): Promise<void> {
   if (_tlsConfig) return;
   try {
     const r = await selfSignedReplacement(generateSelfSignedCert);
-    _tlsConfig = tlsPemToBuffers(r.certPem, r.keyPem);
+    _tlsConfig = withSni(r.certPem, r.keyPem);
     log.warn({ hostname: r.hostname }, 'SMTP TLS: serving the self-signed replacement certificate');
   } catch (err) {
     log.error({ err }, 'SMTP TLS: self-signed replacement certificate could not be created');

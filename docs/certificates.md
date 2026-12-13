@@ -28,6 +28,11 @@ Rules:
   `settings:reload`; each server loads the certificate of its own service. HTTPS rebuilds its SNI
   map on `coremail:tls:reload` and swaps it into the running server — port 443 is not closed
   for a reload (new handshakes get the new certificate, open connections keep theirs).
+- **Mail ports pick the certificate by requested name (10.9.5).** The protocol's certificate is
+  the default; when a client asks (SNI) for a name it does not cover, SMTP/IMAP/POP3 (implicit
+  TLS and STARTTLS/STLS) serve another usable certificate that covers it (not pending, not
+  Let's Encrypt staging, not expired; CA-issued before self-signed). So `imap.` / `smtp.`
+  certificates and the `mail.` certificate can be used side by side.
 - **Audit:** every protocol that moves is written as `certificate.protocol.switch` with
   `changes.protocol` (`SMTP`, `IMAP`, `POP3` or `HTTPS`), from, to and reason.
 - `isActiveProtocol` marks every certificate that serves at least one mail protocol.

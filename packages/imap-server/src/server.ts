@@ -3,11 +3,11 @@ import { registerLdapMailVerifier } from '@coremail/auth-ldap';
 import net from 'node:net';
 import {
   createLogger, getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD,
-  generateSelfSignedCert, tlsPemToBuffers, applyTlsToListeners, tlsMaterialEquals, installProcessGuards,
+  generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, installProcessGuards,
   startAuthInvalidationSubscriber, onAuthInvalidation, resolveBindAddress, listenWithRecovery,
 } from '@coremail/core';
 import { namespaceConfig } from './commands/namespaces.js';
-import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
+import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
 import { applyAuthInvalidation, createImapServer, setImapHostname, setImapMaxMessageSize, type ImapTlsConfig } from './server/index.js';
 import { imapLiveSessions } from './session/live.js';
 import { invalidExemptEntries } from './server/limits.js';
@@ -24,6 +24,14 @@ const IMAP_PORT_TLS = parseInt(process.env['IMAP_PORT_TLS'] ?? '993', 10);
 
 // ── TLS configuration (for port 993 / implicit TLS) ───────────────────────────
 let _tlsConfig: ImapTlsConfig | null = null;
+
+// 10.9.5: the assigned certificate stays the default; SNI serves another usable
+// certificate for a requested name it does not cover (core MailSni).
+const sni = new MailSni();
+function withSni(certPem: string, keyPem: string): { cert: Buffer; key: Buffer; sni: MailSni } {
+  sni.setDefault(certPem);
+  return { ...tlsPemToBuffers(certPem, keyPem), sni };
+}
 
 // ── Hostname (DB-backed, env var as migration fallback) ───────────────────────
 async function refreshHostname(): Promise<void> {
@@ -46,6 +54,7 @@ async function refreshHostname(): Promise<void> {
 }
 
 async function refreshTlsConfig(): Promise<void> {
+  await refreshSniCandidates(sni, 'IMAP', log);
   try {
     // v5.2.8: cert directly from the certificates table via services[]='IMAP'
     const found = await loadProtocolTls('IMAP', generateSelfSignedCert);
@@ -57,7 +66,7 @@ async function refreshTlsConfig(): Promise<void> {
         log.error({ certId: found.unreadable.certId, certName: found.unreadable.certName },
           `Private key of certificate "${found.unreadable.certName}" is unreadable — IMAP serves the self-signed replacement certificate; re-issue or upload the certificate`);
       }
-      _tlsConfig = tlsPemToBuffers(found.certPem, found.keyPem);
+      _tlsConfig = withSni(found.certPem, found.keyPem);
       log.info({ source: found.source, certName: found.certName, certId: found.certId }, 'IMAP TLS cert loaded');
       return;
     }
@@ -70,7 +79,7 @@ async function refreshTlsConfig(): Promise<void> {
     const SELF_SIGNED_HOSTNAME = await selfSignedFallbackHostname();
     log.info({ hostname: SELF_SIGNED_HOSTNAME }, 'No protocol cert in DB — generating self-signed certificate for IMAP');
     const { certPem, keyPem } = generateSelfSignedCert(SELF_SIGNED_HOSTNAME);
-    _tlsConfig = tlsPemToBuffers(certPem, keyPem);
+    _tlsConfig = withSni(certPem, keyPem);
     // Store self-signed cert in ServerSettings.tlsCert as fallback for other services
     // during initial setup. activate-protocol overrides this later.
     await prisma.serverSettings.upsert({
@@ -100,7 +109,7 @@ async function keepTlsOn(): Promise<void> {
   if (_tlsConfig) return;
   try {
     const r = await selfSignedReplacement(generateSelfSignedCert);
-    _tlsConfig = tlsPemToBuffers(r.certPem, r.keyPem);
+    _tlsConfig = withSni(r.certPem, r.keyPem);
     log.warn({ hostname: r.hostname }, 'IMAP TLS: serving the self-signed replacement certificate');
   } catch (err) {
     log.error({ err }, 'IMAP TLS: self-signed replacement certificate could not be created');

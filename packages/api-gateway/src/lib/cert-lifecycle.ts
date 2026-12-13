@@ -5,6 +5,7 @@
  * (lib/cert-renewal.ts) and the integrated HTTPS proxy (tls-proxy.ts).
  */
 import { X509Certificate } from 'node:crypto';
+import { extractCertHostnames, isSelfSignedRow, matchSni, planSni, resolveSni, type SniPlan } from '@coremail/core/sni';
 
 /** Mirrors the Prisma enum CertStatus without importing @prisma/client. */
 export type CertStatus = 'PENDING' | 'ACTIVE' | 'EXPIRING' | 'EXPIRED' | 'ERROR' | 'RENEWING';
@@ -193,17 +194,9 @@ export interface SelectedProxyCert extends ProxyCertRow {
  * HTTPS is held by the self-signed default CoreMail assigned automatically, the
  * marker httpsAutoFallbackCertId; a self-signed certificate an admin assigned
  * for HTTPS keeps the redirect — tls-proxy.ts redirectsToHttps).
+ * 10.9.5: lives in @coremail/core (tls/sni.ts), shared with the mail ports.
  */
-export function isSelfSignedRow(r: { type?: string | null; certPem: string }): boolean {
-  if (r.type === 'SELF_SIGNED') return true;
-  if (r.type === 'LETSENCRYPT') return false;
-  try {
-    const x = new X509Certificate(r.certPem);
-    return x.issuer === x.subject;
-  } catch {
-    return false;
-  }
-}
+export { isSelfSignedRow };
 
 /**
  * Selects every certificate whose PEM is currently valid — regardless of its
@@ -310,82 +303,9 @@ export function uncoveredDomains(certPem: string, domains: string[]): string[] {
   return domains.filter((d) => !names.some((n) => nameCovers(n, d) || n === d.toLowerCase()));
 }
 
-/** Extracts DNS names (CN + SAN DNS entries), lowercased, without duplicates. */
-export function extractCertHostnames(certPem: string): string[] {
-  try {
-    const x509 = new X509Certificate(certPem);
-    const hostnames = new Set<string>();
-    const cnMatch = /CN=([^,/\n]+)/i.exec(x509.subject);
-    if (cnMatch?.[1]) hostnames.add(cnMatch[1].trim().toLowerCase());
-    const san = x509.subjectAltName;
-    if (san) {
-      for (const part of san.split(',')) {
-        const [type, value] = part.trim().split(':');
-        if (type?.trim().toUpperCase() === 'DNS' && value) hostnames.add(value.trim().toLowerCase());
-      }
-    }
-    return Array.from(hostnames);
-  } catch {
-    return [];
-  }
-}
-
-export interface SniPlan {
-  /** exact hostname → cert id */
-  exact: Map<string, string>;
-  /** wildcard suffix ('.example.com') → cert id, in priority order */
-  wildcards: Array<{ suffix: string; certId: string }>;
-  /** default cert id (isActiveHttps, else the first in priority order) */
-  defaultId: string | null;
-}
-
-/**
- * Builds the SNI assignment from certificates in priority order
- * (see selectProxyCerts): the first certificate claiming a hostname wins.
- */
-export function planSni(certs: Array<Pick<SelectedProxyCert, 'id' | 'certPem' | 'domains' | 'isActiveHttps'>>): SniPlan {
-  const exact = new Map<string, string>();
-  const wildcards: SniPlan['wildcards'] = [];
-  const seenWildcards = new Set<string>();
-  let defaultId: string | null = null;
-
-  for (const cert of certs) {
-    const names = new Set<string>([
-      ...extractCertHostnames(cert.certPem),
-      ...cert.domains.map(d => d.toLowerCase()),
-    ]);
-    for (const name of names) {
-      if (name.startsWith('*.')) {
-        const suffix = name.slice(1);
-        if (!seenWildcards.has(suffix)) { seenWildcards.add(suffix); wildcards.push({ suffix, certId: cert.id }); }
-      } else if (!exact.has(name)) {
-        exact.set(name, cert.id);
-      }
-    }
-    if (cert.isActiveHttps && !defaultId) defaultId = cert.id;
-  }
-  if (!defaultId && certs[0]) defaultId = certs[0].id;
-  return { exact, wildcards, defaultId };
-}
-
-/** The certificate a plan names for an SNI server name: exact → wildcard (one label); null without a match. */
-export function matchSni(plan: SniPlan, servername: string): string | null {
-  const lower = servername.toLowerCase();
-  const exact = plan.exact.get(lower);
-  if (exact) return exact;
-  for (const w of plan.wildcards) {
-    if (lower.endsWith(w.suffix)) {
-      const prefix = lower.slice(0, -w.suffix.length);
-      if (prefix.length > 0 && !prefix.includes('.')) return w.certId;
-    }
-  }
-  return null;
-}
-
-/** Resolves an SNI server name against a plan: exact → wildcard (one label) → default. */
-export function resolveSni(plan: SniPlan, servername: string): string | null {
-  return matchSni(plan, servername) ?? plan.defaultId;
-}
+// 10.9.5: host-name extraction and the SNI plan live in @coremail/core (tls/sni.ts),
+// shared with the SMTP/IMAP/POP3 listeners.
+export { extractCertHostnames, planSni, matchSni, resolveSni, type SniPlan };
 
 /**
  * The certificate the integrated HTTPS server serves for `hostname` — the same

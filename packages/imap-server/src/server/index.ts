@@ -1,6 +1,6 @@
 import net from 'net';
 import tls from 'node:tls';
-import { getRedisClient, CHANNEL_MAILBOX_CHANGES, parseMailboxChange, createLogger, tlsServerOptions } from '@coremail/core';
+import { getRedisClient, CHANNEL_MAILBOX_CHANGES, parseMailboxChange, createLogger, tlsServerOptions, type MailSni } from '@coremail/core';
 import { idleWakes } from './idle-push.js';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import {
@@ -74,6 +74,8 @@ export function setImapMaxMessageSize(bytes: number): void {
 export interface ImapTlsConfig {
   cert: Buffer;
   key: Buffer;
+  /** 10.9.5: another certificate by SNI for a name the assigned cert does not cover. */
+  sni?: MailSni;
 }
 
 export interface ImapServerOptions {
@@ -214,9 +216,11 @@ export function createImapServer(tlsConfig?: ImapTlsConfig, options: ImapServerO
       reader.close();
       socket.removeListener('data', onData);
       socket.write(`${tag} OK Begin TLS negotiation now\r\n`);
+      const opts = tlsServerOptions(material, legacyTls);
       const secure = new tls.TLSSocket(socket, {
         isServer: true,
-        secureContext: tls.createSecureContext(tlsServerOptions(material, legacyTls)),
+        secureContext: tls.createSecureContext(opts),
+        ...(opts.SNICallback ? { SNICallback: opts.SNICallback } : {}),
       });
       socket.resume();
       // v8.1: a client that never completes the handshake must not hold the
