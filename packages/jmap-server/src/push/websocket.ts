@@ -71,6 +71,8 @@ export function attachWebSocket(
 function handleConnection(ws: WebSocket, user: JmapUser): void {
   let pushTypes: Set<string> | undefined;
   let pushEnabled = false;
+  /** Accounts of the user when push was enabled — 10.9.6: changes of other accounts are dropped without a query. */
+  let mine = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
   const dirty = new Set<string>();
 
@@ -87,7 +89,7 @@ function handleConnection(ws: WebSocket, user: JmapUser): void {
     if (Object.keys(change.changed).length) send(change);
   };
   const onChange = (accountId: string): void => {
-    if (!pushEnabled) return;
+    if (!pushEnabled || !mine.has(accountId)) return;
     dirty.add(accountId);
     if (!timer) timer = setTimeout(() => void flush().catch((err) => log.warn({ err }, 'ws flush')), 300);
   };
@@ -139,14 +141,13 @@ function handleConnection(ws: WebSocket, user: JmapUser): void {
           return;
         }
         case 'WebSocketPushEnable': {
-          pushEnabled = true;
           const dt = msg['dataTypes'];
           pushTypes = Array.isArray(dt) && dt.length ? new Set((dt as unknown[]).map(String)) : undefined;
+          const accounts = await resolveAccounts(user);
+          mine = new Set(accounts.keys());
+          pushEnabled = !revoked;
           // pushState: client has state → send the current StateChange immediately
-          if (typeof msg['pushState'] === 'string') {
-            const accounts = await resolveAccounts(user);
-            send(await buildStateChange(accountsOf(accounts), pushTypes));
-          }
+          if (typeof msg['pushState'] === 'string') send(await buildStateChange(accountsOf(accounts), pushTypes));
           return;
         }
         case 'WebSocketPushDisable':

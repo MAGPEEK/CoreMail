@@ -37,6 +37,27 @@ async function accountForMailbox(mailboxId: string): Promise<string | null> {
 
 const pendingPush = new Map<string, NodeJS.Timeout>();
 
+/** The Redis command the Web Push dedup needs. Test seam: `globalThis.__pushDedupRedis` (null = no dedup). */
+export interface PushDedupRedis { set(key: string, value: string, px: 'PX', ms: number, nx: 'NX'): Promise<string | null> }
+
+/**
+ * 10.9.6: every replica receives mailbox:changes, so each would send the same
+ * Web Push. The first replica to claim the account for the batch window sends
+ * it (Redis SET NX, 1 s). Redis unavailable → send anyway: a duplicate push
+ * beats a lost one.
+ */
+export async function claimWebPush(accountId: string): Promise<boolean> {
+  const seam = (globalThis as { __pushDedupRedis?: PushDedupRedis | null }).__pushDedupRedis;
+  const redis = seam === undefined ? (getRedisClient() as unknown as PushDedupRedis) : seam;
+  if (!redis) return true;
+  try {
+    return (await redis.set(`jmap:webpush:${accountId}`, '1', 'PX', 1000, 'NX')) === 'OK';
+  } catch (err) {
+    log.warn({ err, accountId }, 'Web Push dedup unavailable — sending');
+    return true;
+  }
+}
+
 /** 9.4: only users with JMAP switched on keep receiving pushes (an unreadable switch withholds them). */
 export async function jmapPushRecipients(userIds: string[]): Promise<string[]> {
   const allowed = await Promise.all(userIds.map((id) => isProtocolAllowed(id, 'jmap').catch((err: unknown) => {
@@ -111,7 +132,9 @@ export async function dispatchMailboxChange(message: string): Promise<void> {
   if (!pendingPush.has(accountId)) {
     pendingPush.set(accountId, setTimeout(() => {
       pendingPush.delete(accountId);
-      void pushToSubscribers(accountId, change.mailboxId).catch((err) => log.warn({ err }, 'pushToSubscribers'));
+      void claimWebPush(accountId)
+        .then((mine) => (mine ? pushToSubscribers(accountId, change.mailboxId) : undefined))
+        .catch((err) => log.warn({ err }, 'pushToSubscribers'));
     }, 1000));
   }
 }

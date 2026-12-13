@@ -56,3 +56,27 @@ test('unknown mailboxes and malformed messages reach nobody', async () => {
   assert.deepEqual(seen, []);
   changeBus.removeAllListeners('change');
 });
+
+test('10.9.6: Web Push is claimed once per account and window across replicas (SET NX); no Redis → sent', async () => {
+  const { claimWebPush } = await import('./bus.js');
+  const keys = new Map<string, number>();
+  const g = globalThis as { __pushDedupRedis?: unknown };
+  g.__pushDedupRedis = {
+    set: async (key: string, _v: string, _px: 'PX', ms: number, _nx: 'NX') => {
+      const until = keys.get(key);
+      if (until !== undefined && until > Date.now()) return null;
+      keys.set(key, Date.now() + ms);
+      return 'OK';
+    },
+  };
+  try {
+    const replicas = await Promise.all([claimWebPush('u1'), claimWebPush('u1'), claimWebPush('u1')]);
+    assert.deepEqual(replicas.filter(Boolean).length, 1, 'one replica sends');
+    assert.equal(await claimWebPush('shared-s1'), true, 'another account is independent');
+    assert.equal(keys.get('jmap:webpush:u1')! - Date.now() <= 1000, true);
+    g.__pushDedupRedis = { set: async () => { throw new Error('redis down'); } };
+    assert.equal(await claimWebPush('u1'), true, 'fail open');
+  } finally {
+    g.__pushDedupRedis = null;
+  }
+});
