@@ -533,6 +533,23 @@ refuses `replicaCount > 1` without `secrets.setupToken` unless `existingSecret`
 is used — then set `SETUP_TOKEN` there). `filesystem` object storage is limited
 to one replica.
 
+**Outlook (MAPI/HTTP) with more than one replica** (CoreMail 10.9.6): an Outlook
+session lives in the pod that opened it (its context record is in Redis, its open
+objects are not), so every request of the session must reach the same pod — else
+Outlook keeps reporting "Context Not Found" and reconnects. JMAP Web Push is sent once
+per change across replicas (Redis `SET NX`).
+
+- `ingress.mode: ingress` with **ingress-nginx**: with `app.replicaCount > 1` the chart
+  renders a second Ingress `<release>-mapi` for the path `/mapi` with cookie affinity
+  (`coremail-mapi`, path `/mapi`; your `ingress.annotations` apply as well). Nothing to do.
+- `ingress.mode: ingress` with **Traefik** as the Ingress controller: Traefik ignores the
+  ingress-nginx annotations; stickiness is set on the Service instead:
+  `service.annotations: {traefik.ingress.kubernetes.io/service.sticky.cookie: "true"}`
+  (it applies to every path of the Service, which does no harm).
+- `ingress.mode: passthrough` and `none`: TLS ends in CoreMail, so the proxy or load
+  balancer cannot see a cookie and the chart has no safe way to pin `/mapi` to a pod.
+  Keep `app.replicaCount: 1` when Outlook connects over MAPI/HTTP.
+
 ### Restart from the BCP
 
 BCP → Server → Health & Status → "CoreMail neu starten" (CoreMail 10.4.2) stops supervisord

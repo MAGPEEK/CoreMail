@@ -9,6 +9,7 @@ secrets:
   postgresPassword: ci-postgres-password
   redisPassword: ci-redis-password
   minioRootPassword: ci-minio-password
+  setupToken: ci-setup-token-0002
 ingress:
   enabled: true
   className: nginx
@@ -18,4 +19,6 @@ ingress:
     enabled: true
     issuer: letsencrypt-prod
 app:
+  # two replicas: renders the sticky /mapi Ingress (CoreMail 10.9.6)
+  replicaCount: 2
   publicUrl: https://mail.example.com
