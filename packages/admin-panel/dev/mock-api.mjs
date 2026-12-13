@@ -73,7 +73,7 @@ const certRow = (id, name, type, days, services, https) => ({
 });
 // 10.9.2: MOCK_CERTS=split — IMAP sits on its own Let's Encrypt certificate for imap.example.test
 // (not the public host name): the IMAP badge stays green with an info line, no amber banner.
-// 10.9.3: MOCK_CERTS=amber — IMAP sits on the self-signed default (993/143 serve it, amber IMAP badge):
+// 10.9.2: MOCK_CERTS=amber — IMAP sits on the self-signed default (993/143 serve it, amber IMAP badge):
 // "Für IMAP verwenden" appears only in the row of mail.example.test, the self-signed row's IMAP tooltip
 // names the suggestion; the banner button reads "„mail.example.test“ für IMAP verwenden".
 const split = process.env['MOCK_CERTS'] === 'split';
@@ -134,7 +134,7 @@ function publicHttps(mode) {
   };
 }
 // 10.9.2 (MOCK_CERTS=split): what the mail ports serve, judged like GET /served does —
-// public host name + <protocol>.example.test (POP3, 10.9.3: pop. / pop3.example.test).
+// public host name + <protocol>.example.test (POP3, 10.9.2: pop. / pop3.example.test).
 const MAIL_PORTS = [['imap', 993, true], ['smtp', 465, true], ['imap', 143, false], ['smtp', 587, false], ['pop3', 995, true]];
 function servedPorts() {
   return MAIL_PORTS.map(([protocol, port, implicitTls]) => {

@@ -225,7 +225,7 @@ async function servedHostNames(publicHostname: string): Promise<ServedHostNames>
     protocolHosts: {
       imap: protocolHostCandidates('imap', domains),
       smtp: protocolHostCandidates('smtp', domains),
-      // 10.9.3: pop.<domain> / pop3.<domain> — for this check only (clients are not shown them)
+      // 10.9.2: pop.<domain> / pop3.<domain> — for this check only (clients are not shown them)
       pop3: pop3HostCandidates(domains),
     },
   };

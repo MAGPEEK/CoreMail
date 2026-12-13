@@ -254,11 +254,11 @@ const HOSTS = {
   },
 };
 
-test('pop3HostCandidates (10.9.3): pop.<domain> and pop3.<domain> per mail domain, for the check only', () => {
+test('pop3HostCandidates (10.9.2): pop.<domain> and pop3.<domain> per mail domain, for the check only', () => {
   assert.deepEqual(pop3HostCandidates(['B.example', 'b.example.', null, 'localhost']), ['pop.b.example', 'pop3.b.example']);
 });
 
-test('judgeServedPort (10.9.3): a trusted certificate for pop.<domain> or pop3.<domain> on 995 → note, no problem', () => {
+test('judgeServedPort (10.9.2): a trusted certificate for pop.<domain> or pop3.<domain> on 995 → note, no problem', () => {
   for (const name of ['pop.x.example', 'pop3.x.example']) {
     const j = judgeServedPort(served('pop3', [name], {}, 995), HOSTS);
     assert.deepEqual([j.problem, j.note, j.coveredNames], [null, 'public-hostname-not-covered', [name]], name);

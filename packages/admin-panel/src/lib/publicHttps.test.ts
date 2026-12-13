@@ -106,7 +106,7 @@ test('HTTPS chip: no amber while HTTPS works for clients', () => {
   assert.equal(publicHttpsChip('le1', report({ httpsTrust: 'problem', publicHttps: pub({ outcome: 'unverifiable', reason: 'timeout', peer: null }) }), tDe, 'de'), null);
 });
 
-test('HTTPS chip (10.9.3): a trusted holder stays green while another certificate serves the public name per SNI', () => {
+test('HTTPS chip (10.9.2): a trusted holder stays green while another certificate serves the public name per SNI', () => {
   const r = report({ httpsTrust: 'ok', publicHttps: pub({ certId: 'mail', certName: 'mail.heybuddy.fit' }) });
   const sni = publicHttpsChip('holder', r, tDe, 'de', true)!;
   assert.equal(sni.state, 'ok');

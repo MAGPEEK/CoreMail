@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bothNamesPrefill, certServiceChips, chipLabel, fixActionText, fixButtonText, fixSuggestionLine, fixToast, mailBannerFix,
+  bothNamesPrefill, certServiceChips, chipLabel, fixActionText, fixBody, fixButtonText, fixSuggestionLine, fixToast, mailBannerFix,
   partialCoverageNotes, partialCoverageText, httpsSwitchName, protocolBadges, protocolFixes, rowFix, warningMailProtocols,
   portLabel, problemPorts, problemText, warningSummary, type ServedReport, type ServedPort,
 } from './servedCert.ts';
@@ -330,7 +330,7 @@ test('SSL/TLS page: the partial-coverage info line opens the Let\'s Encrypt dial
   assert.match(component, /Zertifikat für beide Namen anfordern/);
 });
 
-// ── 10.9.3: the fix button sits only in the row of the certificate the protocols move to ──
+// ── 10.9.2: the fix button sits only in the row of the certificate the protocols move to ──
 
 const imapRow = () => row({ id: 'imap', name: 'imap.heybuddy.fit', type: 'LETSENCRYPT', services: ['IMAP'], isActiveProtocol: true });
 const mailRow = () => row({ id: 'mail', name: HB, type: 'LETSENCRYPT', services: ['SMTP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
@@ -439,4 +439,24 @@ test('HTTPS: the fix moves HTTPS only, from the suggested row (hint switch-on); 
   for (const over of [{ httpsHint: 'upstream' }, { httpsHint: 'not-served-yet' }, { httpsTrust: 'ok' as const }, { httpsHint: 'order', httpsSuggestedCert: null }]) {
     assert.deepEqual(protocolFixes({ ...base, ...over }, [web, mail]), [], JSON.stringify(over));
   }
+});
+
+test('fixBody: HTTPS-only fix sends only https (mail protocols untouched)', () => {
+  const target = { services: ['SMTP'], isActiveHttps: false };
+  assert.deepEqual(fixBody({ protocols: ['HTTPS'] }, target), { https: true });
+});
+
+test('fixBody: mail-only fix sends no https — a stale https:false can never drop HTTPS', () => {
+  const target = { services: ['SMTP'], isActiveHttps: true };
+  assert.deepEqual(fixBody({ protocols: ['IMAP', 'POP3'] }, target), { services: ['SMTP', 'IMAP', 'POP3'] });
+  assert.deepEqual(fixBody({ protocols: ['IMAP'] }, { services: [], protocols: ['HTTPS'] }), { services: ['IMAP'] });
+});
+
+test('fixBody: mixed fix sends fresh mail set plus moving, and https:true', () => {
+  const target = { services: ['POP3'], isActiveHttps: false };
+  assert.deepEqual(fixBody({ protocols: ['IMAP', 'HTTPS'] }, target), { services: ['IMAP', 'POP3'], https: true });
+});
+
+test('fixBody: unknown target — only the moving protocols', () => {
+  assert.deepEqual(fixBody({ protocols: ['SMTP'] }, undefined), { services: ['SMTP'] });
 });

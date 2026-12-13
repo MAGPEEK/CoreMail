@@ -221,7 +221,7 @@ export function chipLabel(chip: ServiceChip): string {
   return `${chip.service}: ${chip.stateText ?? CHIP_STATE_TEXT[chip.state]}`;
 }
 
-// ── 10.9.3: fixes move only the warning protocols, and only from the target's row ──
+// ── 10.9.2: fixes move only the warning protocols, and only from the target's row ──
 
 /**
  * A fix: switch `protocols` on for the trusted certificate `id` (each moves away
@@ -295,6 +295,26 @@ export function mailBannerFix(
     .find((f) => f.id === report?.suggestedCert?.id);
   const protocols = fix?.protocols.filter((p) => p !== 'HTTPS') ?? [];
   return fix && protocols.length > 0 ? { ...fix, protocols } : null;
+}
+
+/**
+ * 10.9.2: the PUT body of a fix — only what moves. `https: true` only when the
+ * fix moves HTTPS (omitted = unchanged on the server); `services` = the target's
+ * current mail protocols (from a fresh certificate list) plus the moving ones,
+ * omitted when no mail protocol moves. Never sends possibly stale state for a
+ * protocol the fix does not touch.
+ */
+export function fixBody(
+  fix: Pick<ProtocolFix, 'protocols'>, target: Pick<ProtocolCert, 'services' | 'isActiveHttps' | 'protocols'> | null | undefined,
+): { services?: MailProtocol[]; https?: true } {
+  const body: { services?: MailProtocol[]; https?: true } = {};
+  const movingMail = MAIL_PROTOCOLS.filter((p) => fix.protocols.includes(p));
+  if (movingMail.length > 0) {
+    const current = target ? protocolsOf(target) : [];
+    body.services = MAIL_PROTOCOLS.filter((p) => current.includes(p) || movingMail.includes(p));
+  }
+  if (fix.protocols.includes('HTTPS')) body.https = true;
+  return body;
 }
 
 /**
@@ -379,7 +399,7 @@ export interface ProtocolBadge {
  * badge names it (`byProxy`: "HTTPS wird von Traefik bereitgestellt"); the row that
  * holds HTTPS then (`assignedWarning`: front.https_assigned_but_proxy_answers) shows
  * the HTTPS badge in the warning look with that text. Assigning HTTPS stays allowed.
- * 10.9.3 (`fixes`, protocolFixes): a warning badge whose protocol another
+ * 10.9.2 (`fixes`, protocolFixes): a warning badge whose protocol another
  * certificate's fix moves names that fix in its tooltip (fixSuggestionLine).
  */
 export function protocolBadges(
@@ -397,7 +417,7 @@ export function protocolBadges(
     const byProxy = protocol === 'HTTPS' ? https.byProxy ?? null : null;
     const holder = assigned && !pending ? cert.name : protocolHolder(allCerts, protocol, cert.id);
     const lockReason = protocolLockReason(cert, protocol, !!cert.acmeStaging, now);
-    // 10.9.3: a warning badge names the fix of another certificate — the button sits in that row, not here
+    // 10.9.2: a warning badge names the fix of another certificate — the button sits in that row, not here
     const fix = look === 'warning' ? https.fixes?.find((f) => f.id !== cert.id && f.protocols.includes(protocol)) : undefined;
     const lines = [
       look === 'pending' ? `${protocol} wird nach der Ausstellung zugewiesen`

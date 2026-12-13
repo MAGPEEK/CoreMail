@@ -170,7 +170,7 @@ export function publicHttpsLine(
  *  - valid, this certificate presented       → ok;
  *  - valid, CoreMail presents another certificate for the public name (SNI) and this
  *    one (`holderTrusted`) is trusted and valid → ok with the info line https_sni_other
- *    (10.9.3; an untrusted holder keeps the integrated server's chip);
+ *    (10.9.2; an untrusted holder keeps the integrated server's chip);
  *  - valid, a proxy / ingress in front serves → neutral (no warning: HTTPS works, but
  *    this row is not what clients see);
  *  - not verifiable from the server           → neutral;
@@ -190,7 +190,7 @@ export function publicHttpsChip(
     const line = publicHttpsLine(report, t, lang)?.text ?? '';
     if (r.servedBy === 'upstream') return { service: 'HTTPS', state: 'unknown', stateText: t('https_cert_upstream'), details: [line] };
     if (r.certId === certId) return { service: 'HTTPS', state: 'ok', stateText: t('https_chip_ok'), details: [line] };
-    // 10.9.3: the integrated server picks the certificate per SNI — the HTTPS holder is the default
+    // 10.9.2: the integrated server picks the certificate per SNI — the HTTPS holder is the default
     // for clients without SNI; another certificate serving the public name is no warning for it
     if (!holderTrusted) return null;
     const other = r.certName ?? r.peer?.commonName ?? '?';

@@ -3,7 +3,7 @@
  *
  * ServedCertWarning — banner (SSL/TLS page + dashboard) when a mail port serves
  *   a self-signed, name-mismatched or expired certificate, with "„X“ für IMAP
- *   verwenden" (10.9.3: moves only the warning mail protocols); also when
+ *   verwenden" (10.9.2: moves only the warning mail protocols); also when
  *   the private key of a certificate in use cannot be read (w1), and when the
  *   integrated HTTPS server serves a wrong certificate (w2b).
  * CertServiceChips  — w2b: per service a certificate holds (SMTP, IMAP, POP3,
@@ -30,7 +30,7 @@ import { httpsByProxyText, renderProxyHint, type FrontInfo } from '../lib/proxyH
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
-  bothNamesPrefill, certServiceChips, fixActionText, fixButtonText, fixToast, httpsServedProblem, httpsSwitchName, httpsWarningText,
+  bothNamesPrefill, certServiceChips, fixActionText, fixBody, fixButtonText, fixToast, httpsServedProblem, httpsSwitchName, httpsWarningText,
   mailBannerFix, partialCoverageNotes, protocolBadges, protocolFixes, rowFix, unreadableKeyText, warningSummary, type AcmePrefill,
   type BadgeLook, type ProtocolBadge, type ProtocolFix, type ServedPort, type ServedReport, type UnreadableKeyCert,
 } from '../lib/servedCert.js';
@@ -89,17 +89,24 @@ export function useCertProtocolMutation() {
 }
 
 /**
- * 10.9.3: applies a fix — switches exactly its protocols on for its certificate
- * (one PUT with the certificate's current protocols plus the moving ones); the
- * other protocols stay where they are.
+ * 10.9.2: applies a fix — switches exactly its protocols on for its certificate;
+ * the other protocols stay where they are. The body (fixBody) is built from a
+ * fresh certificate list fetched right before the PUT (the cached one may be
+ * stale after another switch) and carries `https` only when HTTPS moves.
  */
 function useApplyFix() {
   const qc = useQueryClient();
   const recheck = useRecheckServedSoon();
   return useMutation({
-    mutationFn: ({ fix, target }: { fix: ProtocolFix; target: ProtocolCert }) =>
-      api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${fix.id}`,
-        protocolBody(fix.protocols.reduce((on, p) => toggleProtocol(on, p, true), protocolsOf(target)))),
+    mutationFn: async ({ fix }: { fix: ProtocolFix }) => {
+      const certs = await qc.fetchQuery({
+        queryKey: ['admin-certificates'],
+        queryFn: () => api.get<ProtocolCert[]>('/admin/certificates'),
+        staleTime: 0,
+      });
+      return api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${fix.id}`,
+        fixBody(fix, certs.find((c) => c.id === fix.id)));
+    },
     onSuccess: (res, { fix }) => {
       toast.success(fixToast(fix, res?.protocolPending === 'no-pem'));
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
@@ -270,7 +277,7 @@ function HttpsServedWarning({ data, https, linkToCertificates }: { data: ServedR
 }
 
 /**
- * A mail port serves a self-signed / name-mismatched / expired certificate. 10.9.3: the
+ * A mail port serves a self-signed / name-mismatched / expired certificate. 10.9.2: the
  * button names its target and moves only the warning mail protocols ("„X“ für IMAP verwenden").
  */
 function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; linkToCertificates: boolean }) {
@@ -301,7 +308,7 @@ function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; 
         {fix && target && (
           <Can area="servers" access="write">
             <button type="button" className="btn-primary text-xs flex items-center gap-1.5 disabled:opacity-40"
-              disabled={assign.isPending} onClick={() => assign.mutate({ fix, target })}>
+              disabled={assign.isPending} onClick={() => assign.mutate({ fix })}>
               {assign.isPending && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
               {fixActionText(fix)}
             </button>
@@ -393,7 +400,7 @@ function ProtocolBadgeChip({ badge, interactive, busy, onToggle }: {
  * The services column of a certificate row: 10.9 — four protocol badges
  * (SMTP, IMAP, POP3, HTTPS) that are the switches of the certificate; an
  * assigned protocol shows what its ports really serve (served-certificate
- * probe). 10.9.3: in the row of a suggested certificate "Für IMAP verwenden" —
+ * probe). 10.9.2: in the row of a suggested certificate "Für IMAP verwenden" —
  * moves exactly the warning protocols it does not hold yet to it; the row whose
  * badge warns names the suggestion in the badge tooltip instead (no button that
  * moves its protocols elsewhere).
@@ -411,13 +418,13 @@ export function CertServiceChips({ cert, allCerts }: {
   const t = useT() as Translate;
   const lang = useLanguageStore((s) => s.lang);
   // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one;
-  // 10.9.3: a trusted, valid holder stays green while another certificate serves the public name per SNI
+  // 10.9.2: a trusted, valid holder stays green while another certificate serves the public name per SNI
   const holderTrusted = cert.type !== 'SELF_SIGNED' && !isStagingCert(cert) && isCertUsable(cert.status, cert.expiresAt);
   const chips = certServiceChips(cert, data)
     .map((c) => (c.service === 'HTTPS' ? publicHttpsChip(cert.id, data, t, lang, holderTrusted) ?? c : c));
   // 10.9: a proxy terminates HTTPS — every HTTPS badge names it; the row holding HTTPS warns that clients get the proxy's certificate
   const rowHint = cert.front?.hint?.key === 'front.https_assigned_but_proxy_answers' ? cert.front.hint : null;
-  // 10.9.3: the fix button sits only in the row of the certificate the protocols move to
+  // 10.9.2: the fix button sits only in the row of the certificate the protocols move to
   const fixes = protocolFixes(data, allCerts);
   const badges = protocolBadges(cert, allCerts, chips, Date.now(), {
     byProxy: httpsByProxyText(reportFront(data), t),
@@ -442,7 +449,7 @@ export function CertServiceChips({ cert, allCerts }: {
         <Can area="servers" access="write">
           <button type="button" className="btn-secondary text-xs flex items-center gap-1 disabled:opacity-40"
             aria-label={fixActionText(fix)} title={fixActionText(fix)}
-            disabled={assign.isPending} onClick={() => assign.mutate({ fix, target: cert })}>
+            disabled={assign.isPending} onClick={() => assign.mutate({ fix })}>
             {assign.isPending && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
             {fixButtonText(fix)}
           </button>

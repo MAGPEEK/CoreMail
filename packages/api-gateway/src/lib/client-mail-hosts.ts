@@ -76,7 +76,7 @@ export function protocolHostCandidates(protocol: MailProtocol, domainNames: Iter
 }
 
 /**
- * Pure (10.9.3): the POP3 host names GET /admin/certificates/served accepts —
+ * Pure (10.9.2): the POP3 host names GET /admin/certificates/served accepts —
  * pop.<domain> and pop3.<domain> per mail domain, sorted, without duplicates.
  * For the served-certificate check only: clientMailHost never shows them.
  */
