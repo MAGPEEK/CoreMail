@@ -25,7 +25,8 @@ export interface StoreOptions {
    */
   quarantineRelease?: boolean;
   /**
-   * SMTP transaction key (handlers/delivery.ts deliveryKey): a retry of a
+   * Attempt key of the SMTP transaction (handlers/delivery.ts deliverOnce;
+   * 10.9.4: new per transaction, reused only by its retry): a retry of a
    * transaction whose local store failed does not queue the rule forwards again.
    */
   deliveryKey?: string;

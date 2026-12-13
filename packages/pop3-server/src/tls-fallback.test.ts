@@ -30,3 +30,10 @@ test('POP3: a failed TLS load keeps TLS on with the self-signed replacement (nev
   // certificates are loaded before the first listener starts
   assert.ok(server.indexOf('await refreshTlsConfig()') < server.lastIndexOf('await reloadListeners()'));
 });
+
+test('POP3: a failed certificate lookup on reload keeps the loaded certificate (10.9.4)', () => {
+  const handler = refresh.slice(refresh.lastIndexOf('} catch (err) {'));
+  assert.match(handler, /if \(_tlsConfig\) \{\s*log\.warn\(\{ err \}, '[^']*keeping the currently loaded certificate'\);\s*return;\s*\}/);
+  assert.ok(handler.indexOf('return;') < handler.indexOf('await keepTlsOn()'), 'no replacement while a certificate is loaded');
+  assert.doesNotMatch(handler, /generateSelfSignedCert|serverSettings\.upsert/, 'nothing generated or persisted on a lookup error');
+});

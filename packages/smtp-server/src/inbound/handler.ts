@@ -307,11 +307,11 @@ async function onMessage(
   const txKey = deliveryKey(from, receivedRaw);
   const { outcomes } = await deliverOnce(txKey, localDeliveries, externalDeliveries, {
     ledger: redisDeliveryLedger,
-    storeLocal: async (rcpt) => {
+    storeLocal: async (rcpt, attemptKey) => {
       const result = await storeInboundMessage(delivered, {
         fromAddr: from,
         rcptTo: rcpt,
-        deliveryKey: txKey,
+        deliveryKey: attemptKey,
         toJunk: filterResult.junkFolder ?? false,
         senderAuth,
         ...(filterResult.spamScore !== undefined ? { spamScore: filterResult.spamScore } : {}),

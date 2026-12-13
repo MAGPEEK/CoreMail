@@ -1,14 +1,15 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
-import { hashPassword, verifyPassword } from '@coremail/core';
+import { hashPassword } from '@coremail/core';
 import {
   prisma, expunge, countRegexConditions, MAX_REGEX_CONDITIONS_PER_USER, saveOofSettings, getQuotaStatus,
   reservedFolderPrefix, reservedFolderNameError, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
   profilePhotoInfo,
 } from '@coremail/storage';
 import { invalidRegexConditionMessage } from '../lib/rule-validation.js';
-import { checkPasswordPolicy, getAuthFactors, revokeAllSessions } from '@coremail/storage/auth';
+import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, revokeAllSessions, verifyReauth } from '@coremail/storage/auth';
+import { audit, auditContext } from '../lib/audit.js';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
 import { announceFolderListChange } from '@coremail/storage';
@@ -605,9 +606,11 @@ userRouter.post('/change-password', async (req: Request, res: Response) => {
   });
   if (!user || !user.passwordHash) { res.status(404).json({ error: 'Benutzer nicht gefunden' }); return; }
 
-  // verifyPassword/hashPassword use sha256(password + PEPPER) → bcrypt
-  const valid = await verifyPassword(parsed.data.currentPassword, user.passwordHash);
-  if (!valid) { res.status(400).json({ error: 'Aktuelles Passwort ist falsch' }); return; }
+  // 10.9.4: the shared re-authentication check — failures count towards the
+  // per-user lockout (REAUTH_MAX_FAILURES / 15 min → 429 REAUTH_LOCKED), and a
+  // passkey-only account (passwordLoginDisabled) cannot confirm with a password.
+  const re = await verifyReauth(user.id, { currentPassword: parsed.data.currentPassword });
+  if (re !== 'ok') { const e = reauthErrorBody(re); res.status(e.status).json(e.body); return; }
 
   // v7.0.0: minimum length from ServerSettings.minPasswordLength
   const policyError = await checkPasswordPolicy(parsed.data.newPassword);
@@ -623,6 +626,7 @@ userRouter.post('/change-password', async (req: Request, res: Response) => {
     ...(req.apiUser!.sessionId ? { exceptSessionId: req.apiUser!.sessionId } : {}),
     reason: 'password-change',
   });
+  audit({ actorId: user.id, actorEmail: req.apiUser!.email, action: 'auth.password-change', targetType: 'user', targetId: user.id, ...auditContext(req) });
   res.json({ ok: true });
 });
 

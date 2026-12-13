@@ -146,6 +146,36 @@ test('change-password: min length from settings, other sessions revoked, current
   assert.equal(r.status, 401);
 });
 
+test('10.9.4 change-password: wrong current password counts towards the re-auth lockout', async () => {
+  const alice = await addUser('alice@example.com');
+  const t = await loginOk('alice@example.com');
+  const wrong = await post('/api/v1/user/change-password', { currentPassword: 'wrong', newPassword: 'a-much-longer-password' }, t.accessToken);
+  assert.equal(wrong.status, 403);
+  assert.equal(wrong.body['code'], 'REAUTH_FAILED');
+  // The correct password still works before the lockout (9 failures so far)
+  for (let i = 0; i < 8; i++) {
+    assert.equal((await post('/api/v1/user/change-password', { currentPassword: 'wrong', newPassword: 'a-much-longer-password' }, t.accessToken)).status, 403);
+  }
+  const ok = await post('/api/v1/user/change-password', { currentPassword: PW, newPassword: 'a-much-longer-password' }, t.accessToken);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  await db.user.update({ where: { id: alice['id'] }, data: { passwordHash: pwHash } });
+  // 10th failure, then locked — even the correct password is refused
+  assert.equal((await post('/api/v1/user/change-password', { currentPassword: 'wrong', newPassword: 'a-much-longer-password' }, t.accessToken)).status, 403);
+  const locked = await post('/api/v1/user/change-password', { currentPassword: PW, newPassword: 'another-long-password' }, t.accessToken);
+  assert.equal(locked.status, 429);
+  assert.equal(locked.body['code'], 'REAUTH_LOCKED');
+  assert.ok(await core.verifyPassword(PW, String(db.user.rows.find((u) => u['id'] === alice['id'])!['passwordHash'])), 'password unchanged');
+});
+
+test('10.9.4 change-password: a passkey-only account cannot confirm with its password', async () => {
+  const alice = await addUser('alice@example.com');
+  const t = await loginOk('alice@example.com');
+  await db.user.update({ where: { id: alice['id'] }, data: { passwordLoginDisabled: true } });
+  const r = await post('/api/v1/user/change-password', { currentPassword: PW, newPassword: 'a-much-longer-password' }, t.accessToken);
+  assert.equal(r.status, 403);
+  assert.equal(r.body['code'], 'REAUTH_FAILED');
+});
+
 test('admin: password reset and deactivation revoke the target user sessions; min length enforced', async () => {
   await addUser('admin@example.com', { role: 'ORGANIZATION_MANAGEMENT' });
   const target = await addUser('bob@example.com');

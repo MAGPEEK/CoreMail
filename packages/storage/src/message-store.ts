@@ -357,6 +357,13 @@ export interface MoveOpts {
   sourceMailboxId?: string;
   /** Additional fields to set on the moved rows (e.g. spamScore, deletedAt: null). */
   data?: Omit<Prisma.MessageUncheckedUpdateInput, 'uid' | 'modSeq' | 'folderId'>;
+  /**
+   * Extra conditions the source rows must meet (e.g. `{ folderId: source, deletedAt: null }`
+   * for IMAP MOVE): a message moved elsewhere or expunged by a concurrent writer
+   * since the caller read it is left alone and not in the mapping. Not set: any
+   * row of `ids` (tombstones too — folder delete moves those on purpose).
+   */
+  where?: Omit<Prisma.MessageWhereInput, 'id' | 'NOT'>;
 }
 
 export interface UidMapping { id: string; oldUid: number; newUid: number }
@@ -403,7 +410,7 @@ export async function moveMessages(
 ): Promise<{ mapping: UidMapping[]; modSeq: bigint | null }> {
   if (ids.length === 0) return { mapping: [], modSeq: null };
   const src = await tx.message.findMany({
-    where: { id: { in: ids }, NOT: { folderId: targetFolderId } },
+    where: { ...(opts.where ?? {}), id: { in: ids }, NOT: { folderId: targetFolderId } },
     select: { id: true, uid: true, folderId: true, flags: true, flagStatus: true },
     orderBy: [{ uid: 'asc' }],
   });
@@ -422,15 +429,23 @@ export async function moveMessages(
     // Entering another mailbox is a creation from the target mailbox's point of view.
     const crossMailbox = mailboxByFolder.get(m.folderId) !== targetMailboxId;
     const followUp = newFlags ? followUpAfterKeywords(m, newFlags) : null;
-    await tx.message.update({
-      where: { id: m.id },
-      data: {
-        // w3: the creator claim ("own items" of folder permissions) never travels to another mailbox
-        ...(followUp ?? {}), ...(crossMailbox ? { createdBy: null } : {}), ...(opts.data ?? {}),
-        folderId: targetFolderId, uid: newUid, modSeq, changeKey: modSeq.toString(),
-        ...(crossMailbox ? { createdModSeq: modSeq } : {}),
-      },
-    });
+    const data = {
+      // w3: the creator claim ("own items" of folder permissions) never travels to another mailbox
+      ...(followUp ?? {}), ...(crossMailbox ? { createdBy: null } : {}), ...(opts.data ?? {}),
+      folderId: targetFolderId, uid: newUid, modSeq, changeKey: modSeq.toString(),
+      ...(crossMailbox ? { createdModSeq: modSeq } : {}),
+    };
+    if (opts.where) {
+      // The conditions are checked again in the UPDATE itself (after the mailbox lock of
+      // allocate): a row a concurrent writer moved/expunged meanwhile is skipped (UID gap).
+      const { count } = await tx.message.updateMany({
+        where: { ...opts.where, id: m.id, NOT: { folderId: targetFolderId } },
+        data: data as Prisma.MessageUncheckedUpdateManyInput,
+      });
+      if (count === 0) continue;
+    } else {
+      await tx.message.update({ where: { id: m.id }, data });
+    }
     mapping.push({ id: m.id, oldUid: m.uid, newUid });
   }
   await noteRelocation(tx, targetMailboxId, targetFolderId, modSeq, mailboxByFolder);

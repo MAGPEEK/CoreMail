@@ -6,8 +6,16 @@
  * 4yz and the client retries the whole transaction — the recipients that were
  * already stored are remembered (keyed by sender + message octets) and skipped
  * on the retry, so a partial failure produces neither lost mail nor duplicates.
+ *
+ * 10.9.4: the ledger exists only between a failed attempt and the retry that
+ * completes it. The content key alone cannot tell a retry from a new message
+ * with the same octets (repetitive device alerts without Date/Message-ID), so
+ * completion deletes the ledger — a later identical message is delivered in
+ * full. Per-attempt dedup outside the ledger (rule-forward claims) uses the
+ * attempt key: content key + an id that is new for every transaction and
+ * reused only by the retry of a failed one (the id is kept in the ledger).
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
 
 const log = createLogger('smtp:delivery');
@@ -18,8 +26,10 @@ export const PARTIAL_DELIVERY_TTL_SEC = 5 * 24 * 3600;
 export interface DeliveryLedger {
   /** Ledger entries of earlier, failed attempts (see `ledgerEntry`). */
   delivered(key: string): Promise<Set<string>>;
-  /** Records the entries so far (only after a failed attempt and on its completing retry). */
+  /** Records the entries so far (only after a failed attempt). */
   remember(key: string, entries: string[]): Promise<void>;
+  /** Drops the entries: the retry completed the transaction (10.9.4). */
+  forget(key: string): Promise<void>;
 }
 
 /**
@@ -30,8 +40,12 @@ export interface DeliveryLedger {
 export type LocalOutcome = 'delivered' | 'quota' | 'unknown' | 'policy';
 
 export interface DeliveryDeps {
-  /** `void` counts as delivered (pre-8.1 callers). */
-  storeLocal(rcpt: string): Promise<LocalOutcome | void>;
+  /**
+   * `void` counts as delivered (pre-8.1 callers). `attemptKey` is the dedup key
+   * for side effects of the store (rule-forward claims): the same for a failed
+   * attempt and its retry, new for every other transaction.
+   */
+  storeLocal(rcpt: string, attemptKey: string): Promise<LocalOutcome | void>;
   enqueueExternal(rcpts: string[]): Promise<void>;
   ledger: DeliveryLedger;
 }
@@ -42,6 +56,14 @@ export function deliveryKey(from: string, raw: Buffer): string {
 }
 
 const EXTERNAL_MARK = 'external:';
+/** Ledger entry carrying the attempt id of the failed attempt (never an address). */
+const ATTEMPT_MARK = 'attempt:';
+
+/** Pure: the attempt id recorded by an earlier, failed attempt — or null. */
+export function ledgerAttemptId(entries: Set<string>): string | null {
+  for (const e of entries) if (e.startsWith(ATTEMPT_MARK)) return e.slice(ATTEMPT_MARK.length);
+  return null;
+}
 
 /**
  * Pure: ledger entry of a local outcome. A delivered recipient is stored as the
@@ -87,7 +109,12 @@ export async function deliverOnce(
     log.warn({ err }, 'Delivery ledger not readable — delivering to all recipients');
     done = new Set();
   }
+  // A retry reuses the id of the failed attempt; anything else gets a new one.
+  const earlierId = ledgerAttemptId(done);
+  const attemptId = earlierId ?? randomUUID();
+  const attemptKey = `${key}:${attemptId}`;
   const progress: string[] = [...done];
+  if (!earlierId) progress.push(ATTEMPT_MARK + attemptId);
   const stored: string[] = [];
   const skipped: string[] = [];
   const outcomes = new Map<string, LocalOutcome>();
@@ -95,7 +122,7 @@ export async function deliverOnce(
     for (const rcpt of local) {
       const earlier = ledgerOutcome(done, rcpt);
       if (earlier) { skipped.push(rcpt); outcomes.set(rcpt, earlier); continue; }
-      const outcome = (await deps.storeLocal(rcpt)) ?? 'delivered';
+      const outcome = (await deps.storeLocal(rcpt, attemptKey)) ?? 'delivered';
       outcomes.set(rcpt, outcome);
       if (outcome === 'delivered') stored.push(rcpt);
       progress.push(ledgerEntry(rcpt, outcome));
@@ -107,16 +134,20 @@ export async function deliverOnce(
       progress.push(...pendingExternal.map((r) => EXTERNAL_MARK + r));
     }
   } catch (err) {
-    if (progress.length > 0) {
-      await deps.ledger.remember(key, progress).catch((e: unknown) =>
-        log.error({ err: e, key }, 'Delivery ledger not writable — a retry may deliver duplicates'));
-    }
+    // Always recorded (also with nothing stored yet): the attempt id lets the
+    // retry find the rule forwards this attempt may already have queued.
+    await deps.ledger.remember(key, progress).catch((e: unknown) =>
+      log.error({ err: e, key }, 'Delivery ledger not writable — a retry may deliver duplicates'));
     throw err;
   }
-  // A retry that completes an earlier partial delivery marks the whole
-  // transaction as done: should the 250 get lost, the next retry is a no-op.
+  // 10.9.4: the retry completed the transaction — the ledger is dropped. Kept,
+  // it would make every later message with the same sender and octets skip
+  // these recipients for the whole TTL (silent loss after 250). A lost 250 now
+  // yields a duplicate on the client's next retry, as after any first attempt
+  // (RFC 5321 §6.1: duplicates rather than loss).
   if (done.size > 0) {
-    await deps.ledger.remember(key, progress).catch((e: unknown) => log.warn({ err: e, key }, 'Delivery ledger not writable'));
+    await deps.ledger.forget(key).catch((e: unknown) =>
+      log.warn({ err: e, key }, 'Delivery ledger not clearable — an identical later message may skip recipients until it expires'));
   }
   return { stored, skipped, outcomes };
 }
@@ -152,5 +183,8 @@ export const redisDeliveryLedger: DeliveryLedger = {
     const redis = getRedisClient();
     await redis.sadd(`smtp:partial:${key}`, ...recipients);
     await redis.expire(`smtp:partial:${key}`, PARTIAL_DELIVERY_TTL_SEC);
+  },
+  async forget(key) {
+    await getRedisClient().del(`smtp:partial:${key}`);
   },
 };

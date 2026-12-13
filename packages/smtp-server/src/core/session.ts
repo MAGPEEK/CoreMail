@@ -220,7 +220,25 @@ export class SmtpSession {
   private authCtx: AuthCtx | null = null;
   private transaction: Transaction | null = null;
   private timer: NodeJS.Timeout | null = null;
-  private lineBuffer: string = '';
+  /** Unparsed input (see the lineBuffer accessor). */
+  private inputBuffer: string = '';
+  /**
+   * Incremental CRLF search (DoS fix 10.9.4): the first scannedLen chars of the
+   * input buffer are known to contain no CRLF; unscannedTail holds the chunks
+   * appended since (the rest of the buffer). Searching only the tail keeps an
+   * unterminated DATA line of up to maxSize linear: a full indexOf per chunk
+   * would rescan (and flatten) the whole buffer each time — O(n²).
+   */
+  private scannedLen = 0;
+  private scannedEndsWithCr = false;
+  private unscannedTail = '';
+  /** Every replacement of the buffer (consume, slice, reset) restarts the scan. */
+  private get lineBuffer(): string { return this.inputBuffer; }
+  private set lineBuffer(value: string) {
+    this.inputBuffer = value;
+    this.scannedLen = 0;
+    this.unscannedTail = '';
+  }
   private tlsUpgraded: boolean = false;
   private ip: string = '';
 
@@ -480,8 +498,38 @@ export class SmtpSession {
     // RFC 5321 §4.5.3.2.6: the data block timeout runs per received chunk, not
     // for the whole message — a slow but progressing upload must not time out.
     if (this.inData || this.bdat) this.resetTimer(T_DATA);
-    this.lineBuffer += chunk;
+    // Append without the setter: the already scanned prefix stays valid.
+    this.inputBuffer += chunk;
+    if (this.scannedLen > 0) this.unscannedTail += chunk;
     this.processInput();
+  }
+
+  /**
+   * Index of the first CRLF in the input buffer, or -1. Only the part not
+   * searched before is examined (plus the CR/LF seam at its start), so the
+   * total work over all chunks of one unterminated line stays linear.
+   */
+  private findCrlf(): number {
+    if (this.scannedLen === 0) {
+      const buf = this.inputBuffer;
+      const i = buf.indexOf('\r\n');
+      if (i === -1 && buf.length > 0) {
+        this.scannedLen = buf.length;
+        this.scannedEndsWithCr = buf.charCodeAt(buf.length - 1) === 13;
+        this.unscannedTail = '';
+      }
+      return i;
+    }
+    const tail = this.unscannedTail;
+    if (tail.length === 0) return -1;
+    // A CR at the end of the scanned part and an LF at the start of the tail.
+    if (this.scannedEndsWithCr && tail.charCodeAt(0) === 10) return this.scannedLen - 1;
+    const i = tail.indexOf('\r\n');
+    if (i !== -1) return this.scannedLen + i;
+    this.scannedLen += tail.length;
+    this.scannedEndsWithCr = tail.charCodeAt(tail.length - 1) === 13;
+    this.unscannedTail = '';
+    return -1;
   }
 
   /** Parses the input buffer (also called when flow control releases it). */
@@ -503,7 +551,7 @@ export class SmtpSession {
         }
         break;
       }
-      const crlf = this.lineBuffer.indexOf('\r\n');
+      const crlf = this.findCrlf();
       if (crlf === -1) break;
 
       const line = this.lineBuffer.slice(0, crlf);

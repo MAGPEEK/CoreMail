@@ -80,6 +80,12 @@ async function refreshTlsConfig(): Promise<void> {
     });
     log.info('Self-signed TLS certificate generated and stored in DB (IMAP)');
   } catch (err) {
+    // 10.9.4: a failed lookup (e.g. DB pool timeout during a reload broadcast)
+    // keeps the loaded certificate — nothing is generated or written to the DB.
+    if (_tlsConfig) {
+      log.warn({ err }, 'IMAP TLS certificate lookup failed — keeping the currently loaded certificate');
+      return;
+    }
     log.error({ err }, 'Failed to load/generate IMAP TLS config — serving the self-signed replacement');
     await keepTlsOn();
   }

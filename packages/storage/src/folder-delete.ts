@@ -23,8 +23,25 @@
  *
  * Everything runs in one transaction; without a Trash folder (or when Trash itself
  * would be deleted) a folder that still holds messages is left unchanged.
- * The module only uses the client it is given (fake-friendly: findFirst/findMany/
- * updateMany/delete on folder, findMany/updateMany/update on message).
+ *
+ * 10.9.4 (no lost APPEND): the cascade would silently delete a message that a
+ * concurrent writer (IMAP APPEND, delivery/rule, MOVE into the folder) commits
+ * between our read of the folder's messages and the folder delete. So the
+ * transaction locks BEFORE it reads any message:
+ *  1. the mailbox row (`FOR NO KEY UPDATE`) — the same row lock every message-store
+ *     writer takes in `allocate()` (UPDATE mailboxes SET uidNext/highestModSeq),
+ *     always first; so delete and APPEND/MOVE/delivery into the mailbox are
+ *     serialized, in the writers' lock order (mailbox, then folder);
+ *  2. the doomed folder rows (`FOR UPDATE`) — a backstop for any write that does not
+ *     go through the message store: inserting a message into (or moving one to) a
+ *     folder takes a FOR KEY SHARE lock on the folder row (foreign key check), which
+ *     conflicts with FOR UPDATE.
+ * A writer that already committed is then seen by the message read (READ COMMITTED:
+ * new snapshot per statement) and its mail goes to Trash; one that comes later
+ * waits and fails on the deleted folder (foreign key) instead of getting OK.
+ * The module only uses the client it is given (fake-friendly: $queryRaw for the
+ * locks, findFirst/findMany/updateMany/delete on folder, findMany/updateMany/update
+ * on message).
  */
 import { moveMessages, expunge, type MessageStoreTx } from './message-store.js';
 import { announceFolderListChange } from './realtime/change-scope.js';
@@ -151,10 +168,14 @@ export async function deleteFolderMovingMail(
   db: FolderDeleteDb, target: FolderDeleteTarget, mode: FolderDeleteMode,
 ): Promise<FolderDeleteResult> {
   return db.$transaction(async (tx) => {
+    // Locks first, messages after (module comment): mailbox row as the writers take it ...
+    await tx.$queryRaw`SELECT "id" FROM "mailboxes" WHERE "id" = ${target.mailboxId} FOR NO KEY UPDATE`;
     const doomed = mode === 'recursive' ? await folderSubtree(tx, target) : [await findRoot(tx, target)].filter((f): f is FolderNode => f !== null);
     const root = doomed[0];
     if (!root) return unchanged('not-found');
     const ids = doomed.map((f) => f.id);
+    // ... then the doomed folders (foreign-key writes into them wait for us).
+    await tx.$queryRaw`SELECT "id" FROM "folders" WHERE "id" = ANY(${ids}) FOR UPDATE`;
     const mail = await moveMailToTrash(tx, target.mailboxId, root, ids);
     if ('noTrash' in mail) return unchanged('no-trash', mail.live);
     const reparented = mode === 'reparent'

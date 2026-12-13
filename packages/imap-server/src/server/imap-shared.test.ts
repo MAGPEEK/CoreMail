@@ -206,6 +206,8 @@ function install(): Db {
     appPassword: { findMany: async () => [], update: async () => ({}) },
     userSettings: { findUnique: async () => ({ addedSharedMailboxes: [...db.added] }) },
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(prisma),
+    // 10.9.4: row locks of the folder delete (SELECT … FOR UPDATE) — nothing to lock here.
+    $queryRaw: async (): Promise<unknown[]> => [],
     sharedMailboxPerm: {
       findMany: async ({ where }: { where: { userId: string; permission: { in: string[] } } }) => {
         db.accessReads++;

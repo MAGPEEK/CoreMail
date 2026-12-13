@@ -12,6 +12,10 @@
  *   3. If nothing is found: returns `null`, the caller generates a
  *      self-signed cert (only sensible on the very first start).
  *
+ * 10.9.4: only "no row" means "no certificate". A database error (pool
+ * timeout during a reload broadcast) is thrown, so the caller keeps its loaded
+ * certificate instead of serving the legacy copy or a fresh self-signed one.
+ *
  * The private key is stored encrypted (private-key-crypto.ts) and returned as
  * plain PEM; an undecryptable key throws UnreadableCertKeyError (a
  * PrivateKeyDecryptError naming the certificate). The mail servers use
@@ -99,6 +103,7 @@ function decryptKeyOf(cert: CertIdentity, stored: string): string {
 /**
  * @param service 'SMTP' | 'IMAP' | 'POP3' (case-insensitive, uppercase internally)
  * @throws UnreadableCertKeyError when the assigned certificate's private key cannot be read
+ * @throws the database error when a lookup fails (never reported as "no certificate")
  */
 export async function loadProtocolCert(service: string): Promise<ProtocolCert | null> {
   const svc = service.toUpperCase();
@@ -118,7 +123,7 @@ export async function loadProtocolCert(service: string): Promise<ProtocolCert | 
       NOT:              { type: 'LETSENCRYPT', acmeStaging: true },
     },
     select: { id: true, name: true, certPem: true, keyPem: true, chainPem: true },
-  }).catch(() => null);
+  });
 
   if (cert?.certPem && cert.keyPem) {
     return {
@@ -136,7 +141,7 @@ export async function loadProtocolCert(service: string): Promise<ProtocolCert | 
   const settings = await prisma.serverSettings.findUnique({
     where:  { id: 'singleton' },
     select: { tlsCert: true, tlsKey: true },
-  }).catch(() => null);
+  });
 
   if (settings?.tlsCert && settings?.tlsKey) {
     // The legacy copy may be the PEM of a staging certificate (applied before
@@ -144,7 +149,7 @@ export async function loadProtocolCert(service: string): Promise<ProtocolCert | 
     const staging = await prisma.certificate.findFirst({
       where:  { type: 'LETSENCRYPT', acmeStaging: true, certPem: settings.tlsCert },
       select: { id: true },
-    }).catch(() => null);
+    });
     if (staging) return null;
     return {
       certPem: settings.tlsCert,
