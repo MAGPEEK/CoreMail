@@ -33,7 +33,7 @@ const policies: Array<Record<string, unknown>> = [];
   user: { findFirst: async ({ where }: { where: { email: string } }) => users.find((u) => u.email === where.email) ?? null },
   appPassword: {
     findMany: async ({ where }: { where: { userId: string } }) => (where.userId === 'u1'
-      ? [{ id: 'ap1', hash: 'hash:APP-ONE' }, { id: 'ap2', hash: 'hash:APP-TWO' }] : []),
+      ? [{ id: 'ap1', hash: 'hash:A111-B111-C111-D111' }, { id: 'ap2', hash: 'hash:A222-B222-C222-D222' }] : []),
     update: async () => ({}),
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
@@ -108,8 +108,8 @@ describe('ActiveSync Ping after credential changes', () => {
   }
 
   test('app password revoked: only the Ping that used it ends', async () => {
-    const one = ping('bob@example.com', 'APP-ONE');
-    const two = ping('bob@example.com', 'APP-TWO', 1);
+    const one = ping('bob@example.com', 'A111-B111-C111-D111');
+    const two = ping('bob@example.com', 'A222-B222-C222-D222', 1);
     await settle();
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await expect401(one);
@@ -147,7 +147,7 @@ describe('ActiveSync Ping after credential changes', () => {
 
 describe('ActiveSync protocol switch (9.4)', () => {
   test('ActiveSync off: the Ping ends with 403, new requests 403 after correct credentials only; inherit → works', async () => {
-    const bob = ping('bob@example.com', 'APP-ONE');
+    const bob = ping('bob@example.com', 'A111-B111-C111-D111');
     const carol = ping('carol@example.com', 'pw', 1);
     await settle();
     policies.push({ id: 'p-u1', userId: 'u1', domainId: null, activesync: 'OFF' });

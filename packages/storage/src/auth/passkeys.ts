@@ -90,12 +90,6 @@ export async function listCredentials(userId: string): Promise<PublicCredential[
   return (rows as CredentialRow[]).map(publicCredential);
 }
 
-/** Credential ids for the Signal API (signalAllAcceptedCredentials) — passkeys only. */
-export async function acceptedPasskeyIds(userId: string): Promise<string[]> {
-  const rows = await prisma.webAuthnCredential.findMany({ where: { userId, kind: 'passkey' }, select: { credentialId: true } });
-  return rows.map((r) => r.credentialId);
-}
-
 export const CREDENTIAL_NAME_MAX = 100;
 
 export function cleanCredentialName(name: unknown, fallback: string): string {

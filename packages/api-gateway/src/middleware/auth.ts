@@ -86,9 +86,8 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
  * Auth for GET /api/v1/events (EventSource cannot send headers), in order:
  *   1. Authorization: Bearer header
  *   2. `?ticket=` — single-use, 60 s ticket from POST /api/v1/events/ticket,
- *      bound to the user + session it was issued for (preferred)
- *   3. `?token=` — the access token itself (DEPRECATED, kept for one release so
- *      existing frontends keep working; scheduled for removal)
+ *      bound to the user + session it was issued for
+ * 10.9.6: the deprecated `?token=` (access token in the URL) is gone.
  */
 export function requireSseAuth(req: Request, res: Response, next: NextFunction): void {
   const header = req.get('Authorization') ?? '';
@@ -105,8 +104,6 @@ export function requireSseAuth(req: Request, res: Response, next: NextFunction):
     });
     return;
   }
-  const token = typeof req.query['token'] === 'string' ? req.query['token'] : '';
-  if (token) { authenticateRawToken(token, req, res, next); return; }
   res.status(401).json({ error: 'Authorization required' });
 }
 

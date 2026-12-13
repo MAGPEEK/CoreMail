@@ -33,7 +33,7 @@ const prisma: Record<string, unknown> = {
   },
   appPassword: {
     findMany: async (args: { where: { userId: string } }) =>
-      args.where.userId === 'mfa' || args.where.userId === 'alice' ? [{ id: `ap-${args.where.userId}`, hash: 'hash:APP-PW' }] : [],
+      args.where.userId === 'mfa' || args.where.userId === 'alice' ? [{ id: `ap-${args.where.userId}`, hash: 'hash:A0A0-B0B0-C0C0-D0D0' }] : [],
     update: async () => ({}),
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
@@ -127,12 +127,12 @@ test('Basic auth uses the shared credential check (no auth-service call)', async
 });
 
 test('Basic auth accepts an app password (v7)', async () => {
-  assert.equal((await run(basic('alice@example.com', 'APP-PW'))).nextCalled, true);
+  assert.equal((await run(basic('alice@example.com', 'A0A0-B0B0-C0C0-D0D0'))).nextCalled, true);
 });
 
 test('Basic auth: MFA account needs an app password', async () => {
   assert.equal((await run(basic('mfa@example.com', 'pw'))).status, 401);
-  assert.equal((await run(basic('mfa@example.com', 'APP-PW'))).nextCalled, true);
+  assert.equal((await run(basic('mfa@example.com', 'A0A0-B0B0-C0C0-D0D0'))).nextCalled, true);
 });
 
 test('Basic auth rejects a deactivated user', async () => {
@@ -157,7 +157,7 @@ test('9.4: CalDAV/CardDAV switched off → 403 for Basic and Bearer, a wrong pas
   storage.invalidateProtocolAccessCache();
   try {
     assert.equal((await run(basic('alice@example.com', 'pw'))).status, 403);
-    assert.equal((await run(basic('alice@example.com', 'APP-PW'))).status, 403);
+    assert.equal((await run(basic('alice@example.com', 'A0A0-B0B0-C0C0-D0D0'))).status, 403);
     assert.equal((await run(basic('alice@example.com', 'wrong'))).status, 401);
     const bearer = await run(`Bearer ${accessFor('alice')}`);
     assert.equal(bearer.status, 403);

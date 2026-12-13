@@ -69,10 +69,6 @@ export interface MfaEnforcementPolicy {
   blocksPrimaryPassword: boolean;
 }
 
-export const MFA_ENFORCEMENT_OFF: MfaEnforcementPolicy = Object.freeze({
-  enabled: false, graceDays: 7, since: null, blocksPrimaryPassword: false,
-});
-
 export type MfaEnforcementStatus =
   | { state: 'off' }
   | { state: 'satisfied' }
@@ -155,16 +151,6 @@ onAuthInvalidation((e) => { userCache.delete(e.userId); });
 export function invalidateMfaEnforcementCache(): void {
   invalidateMfaPolicyCache();
   userCache.clear();
-}
-
-/**
- * The policy for all users as a 10.5 enforcement policy (cached 15 s) — the
- * view of accounts that inherit the global policy. Throws on database errors.
- */
-export async function loadMfaEnforcementPolicy(): Promise<MfaEnforcementPolicy> {
-  const s = await loadMfaPolicySettings();
-  if (s.users !== 'required') return MFA_ENFORCEMENT_OFF;
-  return { enabled: true, graceDays: s.graceDays, since: s.since, blocksPrimaryPassword: s.blocksPrimaryPassword };
 }
 
 async function loadUserState(userId: string): Promise<UserState | null> {

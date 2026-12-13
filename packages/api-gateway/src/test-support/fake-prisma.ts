@@ -77,6 +77,7 @@ export function setTestEnv(): void {
       async setex(k: string, _s: number, v: string) { kv.set(k, v); return 'OK'; },
       async del(k: string) { return kv.delete(k) ? 1 : 0; },
       async incr(k: string) { const n = Number(kv.get(k) ?? 0) + 1; kv.set(k, String(n)); return n; },
+      async decr(k: string) { const n = Number(kv.get(k) ?? 0) - 1; kv.set(k, String(n)); return n; },
       async expire() { return 1; },
     };
   }

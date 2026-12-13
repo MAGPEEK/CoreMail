@@ -29,7 +29,7 @@ import { maintenanceBlock } from './policy.js';
 import { protocolDisabledBody, webLoginBlocked } from './web-access.js';
 import { issueSession, type ClientInfo, type TokenPair } from './sessions.js';
 import {
-  consumeMfaChallenge, createMfaChallenge, getMfaChallenge, isMfaIpBlocked, registerMfaFailure, registerMfaIpFailure,
+  MFA_MAX_ATTEMPTS, claimMfaAttempt, claimMfaIpAttempt, consumeMfaChallenge, createMfaChallenge, getMfaChallenge, releaseMfaIpAttempt,
   type MfaChallengeData, type MfaMethod,
 } from './mfa-challenge.js';
 import { verifyUserTotp } from './totp.js';
@@ -238,7 +238,9 @@ export async function login(email: string, password: string, client: ClientInfo,
   const lockout = sharedLoginLockout();
   // 10.5 review: an unverified forwarded IP is counted, never escalated or learned
   const hints = { ipTrusted: client.ipTrusted !== false };
-  const lock = await lockout.check(normalized, client.ip, hints);
+  // 10.9.6: the attempt is counted before the password work; every exit below hands the claim back
+  const lock = await lockout.attempt(normalized, client.ip, hints);
+  const release = () => lockout.release(normalized, client.ip, lock.claim);
   if (lock.locked) {
     if (lock.scope === 'delay') {
       log.warn({ email: normalized, ip: client.ip, retryAfterSec: lock.retryAfterSec }, 'Login refused — wait time after failed attempts');
@@ -250,7 +252,7 @@ export async function login(email: string, password: string, client: ClientInfo,
 
   const user = await authenticatePassword(normalized, password);
   if (!user) {
-    await lockout.fail(normalized, client.ip, hints);
+    await lockout.fail(normalized, client.ip, hints, lock.claim);
     log.warn({ email: normalized, ip: client.ip }, 'Login failed');
     return { kind: 'invalid' };
   }
@@ -258,17 +260,20 @@ export async function login(email: string, password: string, client: ClientInfo,
   // 10.6: passkey-only account — refused only now, after the password was verified (no oracle)
   const flags = await prisma.user.findUnique({ where: { id: user.id }, select: { passwordLoginDisabled: true } });
   if (flags?.passwordLoginDisabled === true) {
+    await release();
     log.info({ userId: user.id }, 'Login refused — password sign-in is disabled for this passkey-only account');
     return { kind: 'password_login_disabled' };
   }
 
   const blocked = await maintenanceBlock(user.role);
   if (blocked) {
+    await release();
     log.info({ userId: user.id }, 'Login blocked — maintenance mode active');
     return { kind: 'maintenance', message: blocked };
   }
   // 9.4: only after the password was verified (a wrong one stays `invalid`).
   if (await webLoginBlocked(user, client.surface)) {
+    await release();
     log.info({ userId: user.id, surface: client.surface }, 'Login refused — Webmail is disabled for this account');
     return { kind: 'protocol_disabled' };
   }
@@ -282,7 +287,7 @@ export async function login(email: string, password: string, client: ClientInfo,
         .catch((err: unknown) => { log.warn({ err, userId: user.id }, 'Remembered-device check failed'); return null; });
       if (deviceId) {
         const tokens = await issueSession(user, { ...client, mfaVerified: true });
-        await lockout.success(normalized, client.ip, { ...hints, admin: user.role !== 'USER' });
+        await lockout.success(normalized, client.ip, { ...hints, admin: user.role !== 'USER' }, lock.claim);
         log.info({ userId: user.id, deviceId, surface: client.deviceSurface }, 'Login successful — MFA step skipped (remembered device)');
         return { kind: 'tokens', tokens, userId: user.id, source: 'trusted-device' };
       }
@@ -293,13 +298,14 @@ export async function login(email: string, password: string, client: ClientInfo,
     if (mfa.totp) methods.push('totp');
     if (mfa.backupCodes > 0) methods.push('backup_code');
     const challengeToken = await createMfaChallenge(user.id, method, methods);
+    await release(); // a correct password before MFA neither fails nor resets the account counter
     log.info({ userId: user.id, method }, 'MFA challenge issued');
     return { kind: 'mfa', challengeToken, method, methods, userId: user.id, ...(rememberDays > 0 ? { rememberDays } : {}) };
   }
 
   const tokens = await issueSession(user, { ...client, mfaVerified: false });
   // 10.5: with the client IP the network becomes "known" for the account (known-client exception)
-  await lockout.success(normalized, client.ip, { ...hints, admin: user.role !== 'USER' });
+  await lockout.success(normalized, client.ip, { ...hints, admin: user.role !== 'USER' }, lock.claim);
   log.info({ userId: user.id, source: user.source }, 'Login successful');
   return { kind: 'tokens', tokens, userId: user.id, source: user.source };
 }
@@ -323,29 +329,37 @@ export async function completeMfaLogin(
   client: ClientInfo,
   opts: { verifyWebAuthn?: WebAuthnVerifier } = {},
 ): Promise<LoginOutcome> {
-  if (await isMfaIpBlocked(client.ip)) {
+  // 10.9.6: every limit is counted BEFORE the code is checked (concurrent guesses
+  // cannot all pass a check); exits without a verdict hand the slots back.
+  if (!(await claimMfaIpAttempt(client.ip))) {
     log.warn({ ip: client.ip }, 'MFA verify blocked — too many failures from this IP');
     return { kind: 'mfa_ip_blocked' };
   }
   const challenge = await getMfaChallenge(input.challengeToken);
-  if (!challenge) {
-    await registerMfaIpFailure(client.ip); // guessing challenge tokens counts too
-    return { kind: 'mfa_failed', exhausted: false };
-  }
+  if (!challenge) return { kind: 'mfa_failed', exhausted: false }; // guessing challenge tokens counts too
 
   // v8.1: the shared account lockout also covers the second factor.
   const owner = await prisma.user.findUnique({ where: { id: challenge.userId }, select: { email: true } });
   const lockEmail = owner?.email.toLowerCase() ?? `user:${challenge.userId}`;
   const lockout = sharedLoginLockout();
   const hints = { ipTrusted: client.ipTrusted !== false };
-  const lock = await lockout.check(lockEmail, client.ip, hints);
+  const lock = await lockout.attempt(lockEmail, client.ip, hints);
+  const release = () => Promise.all([releaseMfaIpAttempt(client.ip), lockout.release(lockEmail, client.ip, lock.claim)]);
   if (lock.locked) {
+    await releaseMfaIpAttempt(client.ip);
     if (lock.scope === 'delay') {
       log.warn({ userId: challenge.userId, ip: client.ip, retryAfterSec: lock.retryAfterSec }, 'MFA verify refused — wait time after failed attempts');
       return { kind: 'throttled', retryAfterSec: lock.retryAfterSec };
     }
     log.warn({ userId: challenge.userId, ip: client.ip, scope: lock.scope }, 'MFA verify refused — locked out');
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
+  }
+
+  const attemptNo = await claimMfaAttempt(input.challengeToken);
+  if (attemptNo > MFA_MAX_ATTEMPTS) {
+    await consumeMfaChallenge(input.challengeToken);
+    await release();
+    return { kind: 'mfa_failed', exhausted: true };
   }
 
   const code = (input.code ?? input.backupCode ?? '').trim();
@@ -362,24 +376,26 @@ export async function completeMfaLogin(
   }
 
   if (!verified) {
-    const exhausted = await registerMfaFailure(input.challengeToken, client.ip);
-    await lockout.fail(lockEmail, client.ip, hints);
+    const exhausted = attemptNo >= MFA_MAX_ATTEMPTS;
+    if (exhausted) await consumeMfaChallenge(input.challengeToken);
+    await lockout.fail(lockEmail, client.ip, hints, lock.claim);
     log.warn({ userId: challenge.userId, ip: client.ip, exhausted }, 'MFA verification failed');
     return { kind: 'mfa_failed', exhausted };
   }
-  if (!(await consumeMfaChallenge(input.challengeToken))) return { kind: 'mfa_failed', exhausted: false };
+  if (!(await consumeMfaChallenge(input.challengeToken))) { await release(); return { kind: 'mfa_failed', exhausted: false }; }
 
   const user = await prisma.user.findUnique({
     where: { id: challenge.userId },
     select: { id: true, email: true, role: true, domainId: true, active: true },
   });
-  if (!user?.active) return { kind: 'invalid' };
+  if (!user?.active) { await release(); return { kind: 'invalid' }; }
   const blocked = await maintenanceBlock(user.role);
-  if (blocked) return { kind: 'maintenance', message: blocked };
-  if (await webLoginBlocked(user, client.surface)) return { kind: 'protocol_disabled' };
+  if (blocked) { await release(); return { kind: 'maintenance', message: blocked }; }
+  if (await webLoginBlocked(user, client.surface)) { await release(); return { kind: 'protocol_disabled' }; }
 
   const tokens = await issueSession(user, { ...client, mfaVerified: true });
-  await lockout.success(lockEmail, client.ip, { ...hints, admin: user.role !== 'USER' });
+  await releaseMfaIpAttempt(client.ip);
+  await lockout.success(lockEmail, client.ip, { ...hints, admin: user.role !== 'USER' }, lock.claim);
   log.info({ userId: user.id }, 'MFA verified — login complete');
   // 10.6: remember this browser when asked and allowed (never fails the login)
   let trustedDevice: TrustedDeviceGrant | undefined;

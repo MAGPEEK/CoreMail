@@ -302,6 +302,26 @@ test('mfa: per-IP failure limit blocks further verifications', async () => {
   assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, { ...client, ip: '198.51.100.1' })).kind, 'tokens');
 });
 
+test('10.9.6 mfa: 50 concurrent codes on one challenge — the limit is counted first, the right code last loses', async () => {
+  const u = await addUser('alice@example.com');
+  await enableTotp(u['id'] as string);
+  const ct = await challengeFor();
+  // a different IP each: only the per-challenge limit (and the account lockout) apply
+  const codes = [...Array.from({ length: 49 }, () => '000000'), auth.totpCode(SECRET)];
+  const out = await Promise.all(codes.map((code, i) => auth.completeMfaLogin({ challengeToken: ct, code }, { ...client, ip: `198.51.100.${i + 1}` })));
+  assert.equal(out.filter((o) => o.kind === 'tokens').length, 0, 'no guess beyond the limit is checked');
+  assert.equal(out.filter((o) => o.kind === 'mfa_failed' && !o.exhausted).length, auth.MFA_MAX_ATTEMPTS - 1);
+});
+
+test('10.9.6 reauth: 50 concurrent wrong passwords — the right one last is refused', async () => {
+  const u = await addUser('alice@example.com');
+  const uid = u['id'] as string;
+  const pws = [...Array.from({ length: 49 }, () => 'wrong'), PW];
+  const out = await Promise.all(pws.map((currentPassword) => auth.verifyReauth(uid, { currentPassword })));
+  assert.equal(out.filter((r) => r === 'invalid').length, auth.REAUTH_MAX_FAILURES);
+  assert.equal(out.at(-1), 'locked');
+});
+
 test('mfa: backup codes work in {challengeToken, code}, normalised, single use', async () => {
   const u = await addUser('alice@example.com');
   const uid = u['id'] as string;

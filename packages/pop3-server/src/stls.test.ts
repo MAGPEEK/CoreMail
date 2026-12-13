@@ -31,7 +31,7 @@ const guard = () => { if (state.dbDown) throw new Error('db down'); };
   domain: { findFirst: async () => { guard(); return { name: 'example.test' }; } },
   user: { findFirst: async ({ where }: { where: { email: string } }) => { guard(); return users.find((u) => u.email === where.email) ?? null; } },
   appPassword: {
-    findMany: async ({ where }: { where: { userId: string } }) => { guard(); return where.userId === 'u2' ? [{ id: 'ap2', hash: 'hash:APP-PW' }] : []; },
+    findMany: async ({ where }: { where: { userId: string } }) => { guard(); return where.userId === 'u2' ? [{ id: 'ap2', hash: 'hash:A0A0-B0B0-C0C0-D0D0' }] : []; },
     update: async () => ({}),
   },
   mailbox: { findFirst: async () => ({ id: 'mb', folders: [{ messages: [] }] }) },
@@ -166,7 +166,7 @@ describe('shared credential check over TLS', () => {
     await client.cmd('USER mfa@example.test');
     assert.match(await client.cmd('PASS secret'), /^-ERR \[AUTH\]/);
     await client.cmd('USER mfa@example.test');
-    assert.match(await client.cmd('PASS APP-PW'), /^\+OK/);
+    assert.match(await client.cmd('PASS A0A0-B0B0-C0C0-D0D0'), /^\+OK/);
   });
 
   test('a database error is a temporary failure (-ERR [SYS/TEMP])', async (t) => {

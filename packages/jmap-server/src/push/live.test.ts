@@ -36,7 +36,7 @@ const policies: Array<Record<string, unknown>> = [];
   },
   appPassword: {
     findMany: async ({ where }: { where: { userId: string } }) => (where.userId === 'u1'
-      ? [{ id: 'ap1', userId: 'u1', hash: 'hash:APP-ONE' }, { id: 'ap2', userId: 'u1', hash: 'hash:APP-TWO' }] : []),
+      ? [{ id: 'ap1', userId: 'u1', hash: 'hash:A111-B111-C111-D111' }, { id: 'ap2', userId: 'u1', hash: 'hash:A222-B222-C222-D222' }] : []),
     update: async () => ({}),
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
@@ -112,8 +112,8 @@ describe('JMAP WebSocket after credential changes', () => {
   }
 
   test('app password revoked: only the WebSocket with that app password closes', async () => {
-    const one = await openWs(basic('bob@example.com', 'APP-ONE'));
-    const two = await openWs(basic('bob@example.com', 'APP-TWO'));
+    const one = await openWs(basic('bob@example.com', 'A111-B111-C111-D111'));
+    const two = await openWs(basic('bob@example.com', 'A222-B222-C222-D222'));
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await expectClosedByChange(one);
     assert.equal(await stillOpen(two), true);
@@ -176,8 +176,8 @@ describe('JMAP EventSource after credential changes', () => {
   });
 
   test('app password revoked: only the stream with that app password ends', async () => {
-    const one = await openEs(basic('bob@example.com', 'APP-ONE'));
-    const two = await openEs(basic('bob@example.com', 'APP-TWO'));
+    const one = await openEs(basic('bob@example.com', 'A111-B111-C111-D111'));
+    const two = await openEs(basic('bob@example.com', 'A222-B222-C222-D222'));
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await one.ended;
     assert.equal(await pendingFor(two.ended), true);
@@ -190,7 +190,7 @@ describe('JMAP protocol switch (9.4)', () => {
   test('JMAP off: Basic and Bearer WebSockets close, new upgrades and requests get 403; inherit → works', async () => {
     const pw = await openWs(basic('carol@example.com', 'secret'));
     const web = await openWs(bearer('u2', 'c1'));
-    const bob = await openWs(basic('bob@example.com', 'APP-TWO'));
+    const bob = await openWs(basic('bob@example.com', 'A222-B222-C222-D222'));
     policies.push({ id: 'p-u2', userId: 'u2', domainId: null, jmap: 'OFF' });
     try {
       // What @coremail/storage updateProtocolSettings() publishes for carol.

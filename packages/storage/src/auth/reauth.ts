@@ -10,7 +10,7 @@ import { prisma } from '../prisma/index.js';
 import { authenticatePassword } from './login-service.js';
 import { verifyUserTotp } from './totp.js';
 import { consumeBackupCode } from './backup-codes.js';
-import { authRedis, incrWithTtl } from './redis.js';
+import { incrWithTtl, releaseSlot } from './redis.js';
 
 const FAIL_PREFIX = 'auth:reauth:fail:';
 export const REAUTH_MAX_FAILURES = 10;
@@ -45,7 +45,11 @@ export async function verifyReauth(userId: string, input: ReauthInput): Promise<
   if (!password && !code && !withPasskey) return 'missing';
 
   const failKey = `${FAIL_PREFIX}${userId}`;
-  if (Number((await authRedis().get(failKey)) ?? 0) >= REAUTH_MAX_FAILURES) return 'locked';
+  // 10.9.6: counted before the check (concurrent guesses cannot all pass); a success gives its slot back
+  if ((await incrWithTtl(failKey, WINDOW)) > REAUTH_MAX_FAILURES) {
+    await releaseSlot(failKey); // a refused attempt is not a failure
+    return 'locked';
+  }
 
   let ok = false;
   if (withPasskey) {
@@ -60,10 +64,8 @@ export async function verifyReauth(userId: string, input: ReauthInput): Promise<
     ok = await consumeBackupCode(userId, code);
   }
 
-  if (!ok) {
-    await incrWithTtl(failKey, WINDOW);
-    return 'invalid';
-  }
+  if (!ok) return 'invalid';
+  await releaseSlot(failKey);
   return 'ok';
 }
 

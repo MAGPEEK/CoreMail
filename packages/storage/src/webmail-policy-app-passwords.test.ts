@@ -32,7 +32,7 @@ core.onAuthInvalidation((e) => { events.push(e); });
 mailAuth.configureMailAuth({ redis: null });
 
 const PW = 'correct horse battery';
-const APP = 'abcd-efgh-ijkl-mnop';
+const APP = 'ABCD-EF01-2345-6789';
 const ctx = (protocol: 'imap' | 'smtp' | 'activesync' | 'caldav' = 'imap') => ({ ip: '203.0.113.9', protocol });
 
 beforeEach(async () => {

@@ -1,7 +1,7 @@
 /**
  * 8.0.x OWASP wave — route-level regression tests on a loopback Express app:
  *  - requireAuth ignores ?token= (header only); /api/v1/events accepts a
- *    single-use ?ticket= and (deprecated) ?token=
+ *    single-use ?ticket= only (10.9.6: ?token= removed)
  *  - PATCH /mail/folders/:id: parent in the caller's mailbox, no cycles
  *  - POST /mail/send: recipient count/syntax, per-user rate limit
  *  - GET /mail/image-proxy: authenticated, SSRF-checked
@@ -94,7 +94,7 @@ test('?token= is no longer accepted on regular API routes', async () => {
   assert.equal((await call('GET', '/api/v1/mail/folders', { token: t })).status, 200);
 });
 
-test('SSE: single-use ticket bound to the session; ?token= still works (deprecated)', async () => {
+test('SSE: single-use ticket bound to the session; 10.9.6: ?token= is refused', async () => {
   const t = tok('u1');
   assert.equal((await call('POST', '/api/v1/events/ticket')).status, 401, 'ticket needs the Authorization header');
   const issued = await call('POST', '/api/v1/events/ticket', { token: t });
@@ -106,7 +106,7 @@ test('SSE: single-use ticket bound to the session; ?token= still works (deprecat
   assert.deepEqual(first.json, { userId: 'u1', sessionId: 's-u1' });
   assert.equal((await call('GET', `/api/v1/events?ticket=${ticket}`)).status, 401, 'single use');
   assert.equal((await call('GET', '/api/v1/events?ticket=bogus')).status, 401);
-  assert.equal((await call('GET', `/api/v1/events?token=${encodeURIComponent(t)}`)).status, 200, 'compat');
+  assert.equal((await call('GET', `/api/v1/events?token=${encodeURIComponent(t)}`)).status, 401, 'no access token in the URL');
   assert.equal((await call('GET', '/api/v1/events')).status, 401);
 
   // a revoked session also invalidates its unredeemed tickets

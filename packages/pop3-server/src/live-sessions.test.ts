@@ -24,8 +24,8 @@ const users: Record<string, { id: string; mailbox: string }> = {
   'carol@example.test': { id: 'u2', mailbox: 'mb2' },
 };
 const appPasswords = [
-  { id: 'ap1', userId: 'u1', hash: 'hash:APP-ONE' },
-  { id: 'ap2', userId: 'u1', hash: 'hash:APP-TWO' },
+  { id: 'ap1', userId: 'u1', hash: 'hash:A111-B111-C111-D111' },
+  { id: 'ap2', userId: 'u1', hash: 'hash:A222-B222-C222-D222' },
 ];
 let dropGate: Promise<void> | null = null;
 let retrGate: Promise<void> | null = null;
@@ -150,8 +150,8 @@ describe('POP3 live sessions after credential changes', () => {
   }
 
   test('app password revoked: only the session with that app password ends', async (t) => {
-    const one = await login(t, 'bob@example.test', 'APP-ONE');
-    const two = await login(t, 'bob@example.test', 'APP-TWO');
+    const one = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
+    const two = await login(t, 'bob@example.test', 'A222-B222-C222-D222');
     const pw = await login(t, 'bob@example.test', 'secret');
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await expectDropped(one);
@@ -160,7 +160,7 @@ describe('POP3 live sessions after credential changes', () => {
   });
 
   test('MFA change and password change keep app-password sessions; neutral events keep everything', async (t) => {
-    const app = await login(t, 'bob@example.test', 'APP-ONE');
+    const app = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
     const pw = await login(t, 'bob@example.test', 'secret');
     await publish({ userId: 'u1', reason: 'role-change' });
     await publish({ userId: 'u1', reason: 'sessions-revoked', sessionIds: ['web'] });

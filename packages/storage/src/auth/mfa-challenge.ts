@@ -5,7 +5,7 @@
  * MAX_IP_FAILURES failed verifications per client IP per IP_WINDOW.
  */
 import { randomBytes } from 'node:crypto';
-import { authRedis, incrWithTtl } from './redis.js';
+import { authRedis, incrWithTtl, releaseSlot } from './redis.js';
 
 export const MFA_CHALLENGE_TTL = 10 * 60;
 export const MFA_CHALLENGE_PREFIX = 'auth:mfa:challenge:';
@@ -57,31 +57,33 @@ export async function getMfaChallenge(token: string): Promise<MfaChallengeData |
 
 /** Deletes the challenge. Returns true only for the caller that deleted it. */
 export async function consumeMfaChallenge(token: string): Promise<boolean> {
-  const r = authRedis();
-  const n = await r.del(`${MFA_CHALLENGE_PREFIX}${token}`);
-  await r.del(`${ATTEMPTS_PREFIX}${token}`);
-  return n === 1;
+  // 10.9.6: the attempt counter stays until its TTL — deleting it would hand in-flight guesses a fresh budget
+  return (await authRedis().del(`${MFA_CHALLENGE_PREFIX}${token}`)) === 1;
 }
 
 /**
- * Records a failed attempt. Returns true when the challenge is now exhausted
- * (and has been deleted).
+ * 10.9.6: the limits are counted BEFORE a code is checked, then compared — a
+ * check-then-count let hundreds of concurrent guesses all see "under the limit".
+ *
+ * Counts one MFA attempt of a client IP; false = the IP used up its budget
+ * (MFA_MAX_IP_FAILURES per IP_WINDOW). Give the slot back with
+ * releaseMfaIpAttempt when the attempt did not fail (success, no verdict).
  */
-export async function registerMfaIpFailure(ip: string): Promise<void> {
-  await incrWithTtl(`${IP_PREFIX}${ip}`, IP_WINDOW);
-}
-
-export async function registerMfaFailure(token: string, ip: string): Promise<boolean> {
-  await registerMfaIpFailure(ip);
-  const n = await incrWithTtl(`${ATTEMPTS_PREFIX}${token}`, MFA_CHALLENGE_TTL);
-  if (n >= MFA_MAX_ATTEMPTS) {
-    await consumeMfaChallenge(token);
-    return true;
-  }
+export async function claimMfaIpAttempt(ip: string): Promise<boolean> {
+  if ((await incrWithTtl(`${IP_PREFIX}${ip}`, IP_WINDOW)) <= MFA_MAX_IP_FAILURES) return true;
+  await releaseMfaIpAttempt(ip); // a refused attempt is not a failure
   return false;
 }
 
-export async function isMfaIpBlocked(ip: string): Promise<boolean> {
-  const raw = await authRedis().get(`${IP_PREFIX}${ip}`);
-  return Number(raw ?? 0) >= MFA_MAX_IP_FAILURES;
+export async function releaseMfaIpAttempt(ip: string): Promise<void> {
+  await releaseSlot(`${IP_PREFIX}${ip}`);
+}
+
+/**
+ * 10.9.6: counts one code attempt of a challenge before the code is checked.
+ * Returns the attempt number: above MFA_MAX_ATTEMPTS the attempt must be
+ * refused; a failed attempt numbered MFA_MAX_ATTEMPTS exhausts the challenge.
+ */
+export async function claimMfaAttempt(token: string): Promise<number> {
+  return incrWithTtl(`${ATTEMPTS_PREFIX}${token}`, MFA_CHALLENGE_TTL);
 }

@@ -22,7 +22,7 @@ import { checkPasswordPolicy } from './policy.js';
 import { revokeAllSessions } from './sessions.js';
 import { verifyUserTotp } from './totp.js';
 import { consumeBackupCode, isBackupCodeFormat } from './backup-codes.js';
-import { isMfaIpBlocked, registerMfaIpFailure } from './mfa-challenge.js';
+import { claimMfaIpAttempt, releaseMfaIpAttempt } from './mfa-challenge.js';
 import { authRedis, incrWithTtl } from './redis.js';
 import { loadResetFactors, loadSsprPolicy, ssprAvailable, ssprRoleAllowed } from './sspr.js';
 
@@ -131,10 +131,14 @@ export async function redeemPasswordReset(token: string, newPassword: string, ip
   if (factors.any) {
     const code = (opts.mfaCode ?? '').trim();
     if (!code) return { ok: false, reason: 'mfa_required', userId: row.user.id };
-    if (await isMfaIpBlocked(ip)) return { ok: false, reason: 'mfa_rate_limited', userId: row.user.id };
+    // 10.9.6: both limits are counted before the code is checked (concurrent guesses cannot all pass)
+    if (!(await claimMfaIpAttempt(ip))) return { ok: false, reason: 'mfa_rate_limited', userId: row.user.id };
+    const n = await incrWithTtl(`${MFA_FAIL_PREFIX}${tokenHash}`, RESET_TOKEN_TTL);
+    if (n > RESET_MFA_MAX_FAILURES) {
+      await releaseMfaIpAttempt(ip);
+      return { ok: false, reason: 'mfa_locked', userId: row.user.id };
+    }
     if (!factors.provable || !(await verifySecondFactor(row.user.id, code))) {
-      await registerMfaIpFailure(ip);
-      const n = await incrWithTtl(`${MFA_FAIL_PREFIX}${tokenHash}`, RESET_TOKEN_TTL);
       if (n >= RESET_MFA_MAX_FAILURES) {
         await prisma.passwordResetToken.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: new Date() } });
         log.warn({ userId: row.user.id, ip }, 'Password reset link burnt after too many wrong second-factor codes');
@@ -142,6 +146,7 @@ export async function redeemPasswordReset(token: string, newPassword: string, ip
       }
       return { ok: false, reason: 'mfa_invalid', userId: row.user.id };
     }
+    await releaseMfaIpAttempt(ip);
   }
 
   // Claim the token atomically — exactly one concurrent request wins.

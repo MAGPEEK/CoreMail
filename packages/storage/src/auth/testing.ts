@@ -380,6 +380,12 @@ export class FakeRedis {
     this.store.set(key, { v: String(n), exp: e?.exp ?? null });
     return n;
   }
+  async decr(key: string) {
+    const e = this.live(key);
+    const n = Number(e?.v ?? 0) - 1;
+    this.store.set(key, { v: String(n), exp: e?.exp ?? null });
+    return n;
+  }
   async expire(key: string, s: number) {
     const e = this.live(key);
     if (!e) return 0;

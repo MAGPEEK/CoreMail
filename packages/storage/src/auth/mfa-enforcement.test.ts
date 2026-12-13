@@ -30,7 +30,7 @@ mailAuth.configureMailAuth({ redis: null });
 
 const DAY = 86_400_000;
 const PW = 'correct horse battery';
-const APP = 'abcd-efgh-ijkl-mnop';
+const APP = 'ABCD-EF01-2345-6789';
 const ctx = { ip: '203.0.113.9', protocol: 'imap' as const };
 const policy = (over: Partial<import('./mfa-enforcement.js').MfaEnforcementPolicy> = {}) =>
   ({ enabled: true, graceDays: 7, since: new Date('2026-11-01T00:00:00Z'), blocksPrimaryPassword: false, ...over });
