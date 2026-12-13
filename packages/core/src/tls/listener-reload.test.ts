@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { applyTlsToListeners, tlsMaterialEquals, type TlsMaterial } from './listener-reload.js';
+import { EventEmitter } from 'node:events';
+import { applyTlsToListeners, tlsMaterialEquals, refreshTlsPeriodically, type TlsMaterial } from './listener-reload.js';
 import { LEGACY_TLS_CIPHERS } from './legacy-tls.js';
 
 const material = (n: string): TlsMaterial => ({ cert: Buffer.from(`cert-${n}`), key: Buffer.from(`key-${n}`) });
@@ -73,4 +74,19 @@ test('tlsMaterialEquals compares cert and key bytes', () => {
   assert.equal(tlsMaterialEquals(material('a'), material('b')), false);
   assert.equal(tlsMaterialEquals(null, material('a')), false);
   assert.equal(tlsMaterialEquals(null, null), true);
+});
+
+test('refreshTlsPeriodically: refreshes on every interval and after every Redis (re)connect', async () => {
+  const sub = new EventEmitter();
+  let runs = 0;
+  const timer = refreshTlsPeriodically(sub, () => { runs++; }, 20);
+  try {
+    sub.emit('ready');
+    sub.emit('ready'); // reconnect: reloads published meanwhile were missed
+    assert.equal(runs, 2);
+    await new Promise((r) => setTimeout(r, 70));
+    assert.ok(runs >= 4, `interval refresh ran (${runs})`);
+  } finally {
+    clearInterval(timer);
+  }
 });

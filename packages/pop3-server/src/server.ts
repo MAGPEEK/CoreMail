@@ -2,7 +2,7 @@ import { initRuntimeLogLevel } from '@coremail/core';
 import { registerLdapMailVerifier } from '@coremail/auth-ldap';
 import net from 'node:net';
 import tls from 'node:tls';
-import { createLogger, generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, installProcessGuards, startAuthInvalidationSubscriber, resolveBindAddress, listenWithRecovery, tlsServerOptions } from '@coremail/core';
+import { createLogger, generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, refreshTlsPeriodically, installProcessGuards, startAuthInvalidationSubscriber, resolveBindAddress, listenWithRecovery, tlsServerOptions } from '@coremail/core';
 import { getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD } from '@coremail/core/redis';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import { prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, waitForObjectStorage, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
@@ -375,6 +375,8 @@ async function main() {
     }
   });
 
+  // 10.9.6: catch up on a certificate change whose reload message was missed (Redis down, reconnect)
+  refreshTlsPeriodically(subscriber, () => void refreshTlsConfig().then(applyTlsToRunningListeners));
   setInterval(() => scheduleReload(), 10_000);
 
   async function shutdown() {

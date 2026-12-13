@@ -257,6 +257,9 @@ export function checkPublicHttps(o: CheckOptions): Promise<PublicHttpsResult> {
       port,
       servername: o.hostname,
       rejectUnauthorized: false,
+      // 10.9.6: `authorized` judges the chain only (as in served-cert.ts) — describeCert
+      // checks the name itself, so peer.chainTrusted is right for a certificate of another name.
+      checkServerIdentity: () => undefined,
       ...(() => {
         const roots = trustedRoots();
         if (o.ca) return { ca: [...(roots ?? tls.rootCertificates), ...o.ca] };
@@ -272,16 +275,16 @@ export function checkPublicHttps(o: CheckOptions): Promise<PublicHttpsResult> {
       if (!raw) { unverifiable('handshake', 'no certificate presented'); return; }
       let peer: ServedCert;
       try {
-        peer = describeCert(raw, o.hostname, sock.authorized, sock.authorized ? null : String(sock.authorizationError ?? ''), now);
+        peer = describeCert(raw, o.hostname, sock.authorized, sock.authorized ? null : String(sock.authorizationError ?? 'UNTRUSTED'), now);
       } catch (err) {
         unverifiable('handshake', err instanceof Error ? err.message : String(err));
         return;
       }
       const row = o.knownCerts?.get(peer.fingerprint256) ?? null;
       const served = { peer, servedBy: row ? 'coremail' as const : 'upstream' as const, certId: row?.id ?? null, certName: row?.name ?? null };
-      const authError = sock.authorized ? null : String(sock.authorizationError ?? 'UNTRUSTED');
-      // Node verifies chain AND host name (checkServerIdentity) also with rejectUnauthorized:
-      // false; the date / name re-checks guard against a cached session without verification.
+      // Chain error, else ERR_TLS_CERT_ALTNAME_INVALID for another name (describeCert);
+      // the date / name re-checks guard against a cached session without verification.
+      const authError = peer.trustError;
       const result: CheckCore = !authError && peer.hostnameMatch && !peer.expired && new Date(peer.validFrom).getTime() <= now.getTime()
         ? { ...base, ...served, outcome: 'valid', reason: null, detail: null }
         : { ...base, ...served, outcome: 'invalid', reason: invalidReasonOf(authError, peer, now), detail: authError };

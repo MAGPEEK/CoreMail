@@ -42,7 +42,7 @@ import https from 'node:https';
 import net from 'node:net';
 import tls from 'node:tls';
 import type { Application } from 'express';
-import { createLogger, getRedisClient, stripForwardedHeaders, tlsProtocolOptions, type TlsProtocolOptions } from '@coremail/core';
+import { createLogger, getRedisClient, stripForwardedHeaders, tlsProtocolOptions, refreshTlsPeriodically, type TlsProtocolOptions } from '@coremail/core';
 import { prisma, decryptPrivateKey, selfSignedReplacement } from '@coremail/storage';
 import {
   selectProxyCerts, planSni, matchSni, resolveSni, buildFullChainPem, needsHttpsReplacement, replacementProxyCert,
@@ -105,6 +105,8 @@ export async function startTlsProxy(app: Application): Promise<void> {
         // 10.8.2: certificates changed — check the public endpoint again shortly after
         void reload().then(() => schedulePublicHttpsRecheck());
       });
+      // 10.9.6: catch up on a certificate change whose reload message was missed (Redis down, reconnect)
+      refreshTlsPeriodically(sub, () => void reload());
     },
   );
 }

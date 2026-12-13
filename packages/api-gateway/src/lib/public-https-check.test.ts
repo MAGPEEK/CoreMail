@@ -116,6 +116,9 @@ describe('outcomes of a real handshake', () => {
     assert.equal(r.outcome, 'invalid');
     assert.equal(r.reason, 'wrong-name', JSON.stringify(r.detail));
     assert.equal(r.peer?.commonName, 'other.example.test');
+    // 10.9.6: the chain itself is trusted — only the name is wrong
+    assert.equal(r.peer?.chainTrusted, true);
+    assert.equal(r.detail, 'ERR_TLS_CERT_ALTNAME_INVALID');
   });
 
   test('expired → invalid / expired', async () => {
@@ -199,7 +202,7 @@ async function httpsAnswerServer(certPem: string, keyPem: string, answer: string
 function peerOf(cn: string, issuer: string): Parameters<typeof front.frontOf>[0]['peer'] {
   return {
     subject: `CN=${cn}`, issuer, commonName: cn, altNames: [cn], validFrom: '2026-01-01T00:00:00.000Z', validTo: '2027-03-01T00:00:00.000Z',
-    fingerprint256: 'AA', selfSigned: false, hostnameMatch: true, trusted: true, trustError: null, expired: false,
+    fingerprint256: 'AA', selfSigned: false, hostnameMatch: true, trusted: true, chainTrusted: true, trustError: null, expired: false,
   };
 }
 const core = (servedBy: 'coremail' | 'upstream' | null, outcome: 'valid' | 'invalid' | 'unverifiable', peer = peerOf(HOST, 'C=US, O=Let\'s Encrypt, CN=R11')) => ({

@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
+import forge from 'node-forge';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
@@ -176,6 +177,23 @@ test('describeCert: trusted chain via a CA, expiry flag', () => {
   assert.equal(servedCertProblem({ protocol: 'imap', port: 1, implicitTls: true, mode: 'tls', ok: true, cert: d }), 'expired');
 });
 
+test('describeCert: an IP-literal host matches the certificate\'s IP SAN (10.9.6)', () => {
+  const ip = forge.pki.createCertificate();
+  const keys = forge.pki.rsa.generateKeyPair(1024);
+  ip.publicKey = keys.publicKey;
+  ip.serialNumber = '01';
+  ip.validity.notBefore = new Date(Date.now() - 86_400_000);
+  ip.validity.notAfter = new Date(Date.now() + 86_400_000);
+  ip.setSubject([{ name: 'commonName', value: 'mail.example.com' }]);
+  ip.setIssuer([{ name: 'commonName', value: 'mail.example.com' }]);
+  ip.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: 'mail.example.com' }, { type: 7, ip: '192.0.2.10' }] }]);
+  ip.sign(keys.privateKey, forge.md.sha256.create());
+  const raw = new X509Certificate(forge.pki.certificateToPem(ip)).raw;
+  const d = describeCert(raw, '192.0.2.10', true, null);
+  assert.deepEqual([d.hostnameMatch, d.trusted, d.trustError], [true, true, null]);
+  assert.equal(describeCert(raw, '192.0.2.11', true, null).hostnameMatch, false);
+});
+
 // ── GET /served ──────────────────────────────────────────────────────────────
 
 const express = (await import('express')).default;
@@ -261,7 +279,7 @@ const served = (protocol: Probe['protocol'], altNames: string[], over: Partial<N
   cert: {
     subject: `CN=${altNames[0]}`, issuer: 'CN=R11', commonName: altNames[0] ?? null, altNames, validFrom: '', validTo: '',
     fingerprint256: altNames.join('|'), selfSigned: false,
-    hostnameMatch: altNamesCover(altNames, 'mail.x.example'), trusted: true, trustError: null, expired: false, ...over,
+    hostnameMatch: altNamesCover(altNames, 'mail.x.example'), trusted: true, chainTrusted: true, trustError: null, expired: false, ...over,
   },
 });
 const HOSTS = {
@@ -284,7 +302,7 @@ test('judgeServedPort (10.9.2): a trusted certificate for pop.<domain> or pop3.<
   assert.deepEqual(judgeServedPort(served('pop3', ['pop.x.example'], {}, 995), HOSTS).names,
     ['mail.x.example', 'pop.x.example', 'pop3.x.example']);
   // self-signed stays a warning; pop.<domain> on the IMAP port does not count
-  assert.equal(judgeServedPort(served('pop3', ['pop.x.example'], { selfSigned: true, trusted: false }, 995), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('pop3', ['pop.x.example'], { selfSigned: true, trusted: false, chainTrusted: false }, 995), HOSTS).problem, 'self-signed');
   assert.equal(judgeServedPort(served('imap', ['pop.x.example']), HOSTS).problem, 'hostname-mismatch');
 });
 
@@ -333,10 +351,10 @@ test('judgeServedPort: covering none of the names → hostname-mismatch; another
 });
 
 test('judgeServedPort: self-signed / expired / untrusted protocol certificates keep their warning', () => {
-  assert.equal(judgeServedPort(served('imap', ['imap.x.example'], { selfSigned: true, trusted: false }), HOSTS).problem, 'self-signed');
-  assert.equal(judgeServedPort(served('imap', ['mail.x.example'], { selfSigned: true, trusted: false }), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('imap', ['imap.x.example'], { selfSigned: true, trusted: false, chainTrusted: false }), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('imap', ['mail.x.example'], { selfSigned: true, trusted: false, chainTrusted: false }), HOSTS).problem, 'self-signed');
   assert.equal(judgeServedPort(served('imap', ['imap.x.example'], { expired: true }), HOSTS).problem, 'expired');
-  const untrusted = judgeServedPort(served('imap', ['imap.x.example'], { trusted: false, trustError: 'UNABLE_TO_GET_ISSUER_CERT' }), HOSTS);
+  const untrusted = judgeServedPort(served('imap', ['imap.x.example'], { trusted: false, chainTrusted: false, trustError: 'UNABLE_TO_GET_ISSUER_CERT' }), HOSTS);
   assert.deepEqual([untrusted.problem, untrusted.note], ['hostname-mismatch', null]);
   const down = judgeServedPort({ protocol: 'imap', port: 993, implicitTls: true, mode: 'tls', ok: false, error: 'refused' }, HOSTS);
   assert.deepEqual([down.problem, down.note, down.coveredNames, down.uncoveredNames], [null, null, [], []]);
@@ -351,7 +369,7 @@ test('pickMailSuggestion: never offered when it would replace a port in the note
   const smtpOk = judgeServedPort(served('smtp', ['mail.x.example'], {}, 465), HOSTS);
   assert.equal(pickMailSuggestion([mailOnly], [imapNote, smtpOk], HOSTS.publicHostname), null);
   // another port warns: still only a certificate that keeps imap.x.example
-  const smtpSelf = judgeServedPort(served('smtp', ['mail.localhost'], { selfSigned: true, trusted: false }, 465), HOSTS);
+  const smtpSelf = judgeServedPort(served('smtp', ['mail.localhost'], { selfSigned: true, trusted: false, chainTrusted: false }, 465), HOSTS);
   assert.equal(pickMailSuggestion([mailOnly], [imapNote, smtpSelf], HOSTS.publicHostname), null);
   assert.equal(pickMailSuggestion([mailOnly, both], [imapNote, smtpSelf], HOSTS.publicHostname)?.id, 'both');
 });
@@ -361,7 +379,7 @@ test('pickMailSuggestion: prefers a certificate for both names over a later-expi
   assert.equal(expiredImap.problem, 'expired');
   assert.equal(pickMailSuggestion([mailOnly, both], [expiredImap], HOSTS.publicHostname)?.id, 'both');
   assert.equal(pickMailSuggestion([mailOnly], [expiredImap], HOSTS.publicHostname)?.id, 'mail', 'no both-names certificate: old rule');
-  const selfSigned = judgeServedPort(served('imap', ['mail.localhost'], { selfSigned: true, trusted: false }), HOSTS);
+  const selfSigned = judgeServedPort(served('imap', ['mail.localhost'], { selfSigned: true, trusted: false, chainTrusted: false }), HOSTS);
   assert.equal(pickMailSuggestion([both, mailOnly], [selfSigned], HOSTS.publicHostname)?.id, 'mail', 'old rule: latest expiry');
   assert.equal(pickMailSuggestion([cand('imap', ['imap.x.example'], 3_000)], [selfSigned], HOSTS.publicHostname), null,
     'must cover the public host name');

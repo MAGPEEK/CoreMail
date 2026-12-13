@@ -15,7 +15,7 @@
  * reconciliation) goes through `assignProtocolCert()`, which
  *   - gives the certificate the requested protocols and takes each of them
  *     away from the certificate that had it (planProtocolMove — pure),
- *   - applies the change (applyProtocolCert: isActiveProtocol, the legacy copy
+ *   - applies the change (writeProtocolCert in the move's transaction: isActiveProtocol, the legacy copy
  *     ServerSettings.tlsCert/tlsKey of the SMTP certificate, reload of the mail
  *     servers; tls reload for HTTPS) — no restart, and
  *   - writes one audit entry `certificate.protocol.switch` per protocol that
@@ -36,7 +36,7 @@ import { X509Certificate, generateKeyPair, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { prisma, encryptPrivateKey } from '@coremail/storage';
 import { createLogger, getRedisClient, randomCertSerialHex } from '@coremail/core';
-import { applyProtocolCert, clearProtocolCert, publishTlsReload } from './cert-acme.js';
+import { applyProtocolCert, clearProtocolCert, publishTlsReload, writeProtocolCert, publishProtocolCertReload } from './cert-acme.js';
 import type { RenewRedis } from './cert-renewal.js';
 import {
   buildFullChainPem, deriveCertStatus, extractCertHostnames, isDefaultHostname, isPemCurrentlyValid,
@@ -495,8 +495,16 @@ export async function assignProtocolCertHeld(certId: string, opts: AssignOptions
   const takesHttps = protocols.includes('HTTPS');
   const httpsOrigin: HttpsOrigin = opts.httpsOrigin ?? 'admin';
   let markerChanged = false;
-  if (changes.size > 0 || takesHttps) {
+  const mailMoved = moves.some((m) => isMailService(m.protocol));
+  const applyMail = mail.length > 0 && (mailMoved || !!opts.reapply);
+  const certOpts = { isRenewal: !!opts.keepHostname, writeLegacy: [...(rows.find((r) => r.id === certId)?.services ?? []), ...mail].includes('SMTP') };
+  const fullChain = applyMail ? buildFullChainPem(cert.certPem!, cert.chainPem) : '';
+  let newHostname: string | null = null;
+  if (changes.size > 0 || takesHttps || applyMail) {
     await prisma.$transaction(async (tx) => {
+      // 10.9.6: the legacy copy / isActiveProtocol commit with the move — a failure
+      // rolls the whole switch back, so retrying the switch applies it again.
+      if (applyMail) newHostname = await writeProtocolCert(tx, certId, fullChain, cert.keyPem!, (cert.domains ?? []) as string[], certOpts);
       for (const [id, data] of changes) await tx.certificate.update({ where: { id }, data });
       // HTTPS is exclusive even against a row the snapshot did not contain.
       if (takesHttps) {
@@ -513,15 +521,7 @@ export async function assignProtocolCertHeld(certId: string, opts: AssignOptions
     }
   }
 
-  const mailMoved = moves.some((m) => isMailService(m.protocol));
-  if (mail.length > 0 && (mailMoved || opts.reapply)) {
-    const target = rows.find((r) => r.id === certId);
-    const servesSmtp = [...(target?.services ?? []), ...mail].includes('SMTP');
-    await applyProtocolCert(
-      certId, buildFullChainPem(cert.certPem!, cert.chainPem), cert.keyPem!, (cert.domains ?? []) as string[],
-      { isRenewal: !!opts.keepHostname, writeLegacy: servesSmtp },
-    );
-  }
+  if (applyMail) await publishProtocolCertReload(certId, newHostname, certOpts);
   // Also when only the marker changed (HTTPS assigned to the certificate that
   // already held it): tls-proxy.ts re-reads it on every reload.
   if (moves.some((m) => m.protocol === 'HTTPS') || markerChanged) await publishTlsReload(certId);

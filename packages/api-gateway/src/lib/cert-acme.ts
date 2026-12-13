@@ -277,25 +277,46 @@ export async function applyProtocolCert(
   certPem: string,
   keyPem:  string,
   domains: string[],
-  opts: { isRenewal?: boolean; writeLegacy?: boolean } = {},
+  opts: ProtocolCertOptions = {},
 ): Promise<void> {
-  const settings = await prisma.serverSettings.findUnique({
+  const newHostname = await prisma.$transaction((tx) => writeProtocolCert(tx, certId, certPem, keyPem, domains, opts));
+  await publishProtocolCertReload(certId, newHostname, opts);
+}
+
+export interface ProtocolCertOptions { isRenewal?: boolean; writeLegacy?: boolean }
+
+/**
+ * The database part of applyProtocolCert, for a caller that writes it inside
+ * its own transaction (10.9.6: protocol-cert-assign.ts — a failed write rolls
+ * the whole switch back, so a retry applies it again). Returns the new public
+ * host name, if it changed; publish with publishProtocolCertReload after the commit.
+ */
+export async function writeProtocolCert(
+  db: Pick<typeof prisma, 'serverSettings' | 'certificate'>,
+  certId: string, certPem: string, keyPem: string, domains: string[], opts: ProtocolCertOptions = {},
+): Promise<string | null> {
+  const settings = await db.serverSettings.findUnique({
     where: { id: 'singleton' }, select: { publicHostname: true },
-  }).catch(() => null);
+  });
   const newHostname = hostnameUpdateFor(settings?.publicHostname, domains, { isRenewal: !!opts.isRenewal });
   const legacy = opts.writeLegacy === false ? {} : { tlsCert: certPem, tlsKey: encryptPrivateKey(keyPem) };
   const hostname = newHostname ? { publicHostname: newHostname } : {};
 
   if (opts.writeLegacy !== false || newHostname) {
-    await prisma.serverSettings.upsert({
+    await db.serverSettings.upsert({
       where:  { id: 'singleton' },
       create: { id: 'singleton', ...legacy, ...hostname },
       update: { ...legacy, ...hostname },
     });
   }
-  await prisma.certificate.update({ where: { id: certId }, data: { isActiveProtocol: true } });
+  await db.certificate.update({ where: { id: certId }, data: { isActiveProtocol: true } });
+  return newHostname ?? null;
+}
+
+/** Tells SMTP/IMAP/POP3 and the HTTPS proxy that a protocol certificate was written. */
+export async function publishProtocolCertReload(certId: string, newHostname: string | null, opts: ProtocolCertOptions = {}): Promise<void> {
   // A failed reload notification must not turn a stored certificate into a
-  // failed issuance (the servers also pick it up on their next start).
+  // failed issuance (the servers also pick it up on their periodic refresh).
   await redisClient().publish(CHANNEL_SETTINGS_RELOAD, certId)
     .catch((err: unknown) => log.warn({ err, certId }, 'Settings reload notification failed — SMTP/IMAP/POP3 use the cert after their next reload'));
   await publishTlsReload(certId);

@@ -33,7 +33,20 @@ installFakePrisma({
   },
 });
 
-const { duplicateLetsEncryptOrder, requestLetsEncryptCertificate } = await import('./acme-order.js');
+// Shared Redis of all replicas — in-memory SET NX PX / compare-and-delete.
+const lockKv = new Map<string, string>();
+(globalThis as Record<string, unknown>)['__certRenewRedis'] = {
+  async set(k: string, v: string, _px: 'PX', _ttl: number, nx?: 'NX') {
+    if (nx === 'NX' && lockKv.has(k)) return null;
+    lockKv.set(k, v); return 'OK' as const;
+  },
+  async eval(_s: string, _n: number, k: string, token: string) {
+    if (lockKv.get(k) === token) { lockKv.delete(k); return 1; }
+    return 0;
+  },
+};
+
+const { duplicateLetsEncryptOrder, requestLetsEncryptCertificate, ORDER_LOCK_PREFIX } = await import('./acme-order.js');
 
 const DAY = 86_400_000;
 const NOW = new Date('2026-12-10T12:00:00Z');
@@ -70,7 +83,7 @@ test('duplicate rule: running order / valid certificate block, failed / expiring
   assert.equal(duplicateLetsEncryptOrder([row({})], NAMES, true, NOW), null, 'staging test of a trusted name: allowed');
 });
 
-beforeEach(() => { rows.length = 0; creates = 0; });
+beforeEach(() => { rows.length = 0; creates = 0; lockKv.clear(); });
 
 test('an existing valid certificate: no new row, the existing one is named', async () => {
   rows.push(row({ id: 'old', certPem: pem(80) }));
@@ -89,4 +102,19 @@ test('two concurrent orders (double click, second tab, client retry): one row', 
   assert.ok(refused && !refused.ok, 'the second request is refused');
   assert.equal(!refused.ok && refused.duplicate?.code, 'ORDER_IN_PROGRESS');
   assert.equal(!refused.ok && refused.duplicate?.id, 'c1', 'and named the first order');
+});
+
+test('10.9.6: an order another replica is creating right now waits for it and finds its row', async () => {
+  // the other replica holds the cluster-wide lock and creates its PENDING row
+  const lockKey = `${ORDER_LOCK_PREFIX}production:autodiscover.example.test,mail.example.test`;
+  lockKv.set(lockKey, 'other-replica');
+  setTimeout(() => {
+    rows.push(row({ id: 'theirs', status: 'PENDING', certPem: null }));
+    lockKv.delete(lockKey);
+  }, 150);
+  const r = await requestLetsEncryptCertificate({ name: 'mail.example.test', domains: NAMES, email: 'admin@example.test', services: [], autoRenew: true, staging: false });
+  assert.equal(r.ok, false);
+  assert.equal(!r.ok && r.duplicate?.code, 'ORDER_IN_PROGRESS');
+  assert.equal(creates, 0, 'no second row');
+  assert.equal(lockKv.size, 0, 'lock released');
 });

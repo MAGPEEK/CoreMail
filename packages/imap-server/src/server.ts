@@ -3,7 +3,7 @@ import { registerLdapMailVerifier } from '@coremail/auth-ldap';
 import net from 'node:net';
 import {
   createLogger, getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD,
-  generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, installProcessGuards,
+  generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, refreshTlsPeriodically, installProcessGuards,
   startAuthInvalidationSubscriber, onAuthInvalidation, resolveBindAddress, listenWithRecovery,
 } from '@coremail/core';
 import { namespaceConfig } from './commands/namespaces.js';
@@ -361,6 +361,8 @@ async function main() {
     }
   });
 
+  // 10.9.6: catch up on a certificate change whose reload message was missed (Redis down, reconnect)
+  refreshTlsPeriodically(subscriber, () => void refreshTlsConfig().then(applyTlsToRunningListeners));
   setInterval(() => scheduleReload(), 10_000);
 
   process.on('SIGTERM', async () => {

@@ -15,14 +15,15 @@
  *
  * No ACME protocol logic lives here — issuance is lib/cert-acme.ts runAcmeIssuance.
  */
+import { randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage';
-import { createLogger } from '@coremail/core';
+import { createLogger, getRedisClient } from '@coremail/core';
 import { isDefaultHostname, isPemCurrentlyValid, parseCertValidity, RENEW_BEFORE_DAYS } from './cert-lifecycle.js';
 import { getChallengeServing, LE_DIRECTORY, publishTlsReload, runAcmeValidationTest } from './cert-acme.js';
 import {
   lookupAddresses, runPreflight, suggestAdditionalSans, type PreflightReport, type SanSuggestion,
 } from './acme-preflight.js';
-import { startRenewal } from './cert-renewal.js';
+import { startRenewal, type RenewRedis } from './cert-renewal.js';
 import { httpsProvidedBy, httpsTerminatedByProxy, publicHttpsFront } from './public-https-check.js';
 import type { HttpsProvidedBy } from './proxy-detect.js';
 import {
@@ -180,10 +181,56 @@ export function duplicateLetsEncryptOrder(
 
 /**
  * Orders being checked / created right now, per name set: a second concurrent
- * request waits for the first and then finds its PENDING row (one api-gateway
- * process — the integrated stack runs one).
+ * request waits for the first and then finds its PENDING row. In-process part;
+ * 10.9.6: replicas share the database, so the check-and-create also runs under
+ * a Redis lock (withOrderLock).
  */
 const ordersInFlight = new Map<string, Promise<unknown>>();
+
+/** 10.9.6: Redis key prefix and lifetime of the cluster-wide order lock. */
+export const ORDER_LOCK_PREFIX = 'acme:order:';
+export const ORDER_LOCK_TTL_MS = 30_000;
+const ORDER_LOCK_RETRY_MS = 100;
+const RELEASE_ORDER_LOCK =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+type OrderLockRedis = Pick<RenewRedis, 'set' | 'eval'>;
+const orderLockRedis = (): OrderLockRedis =>
+  (globalThis as { __certRenewRedis?: OrderLockRedis }).__certRenewRedis ?? getRedisClient() as unknown as OrderLockRedis;
+
+/**
+ * Runs `fn` under SET NX PX `acme:order:<key>`: another replica checking /
+ * creating the same order is waited for (its PENDING row is then found). After
+ * ORDER_LOCK_TTL_MS, or when Redis cannot be used, `fn` runs anyway — the
+ * duplicate check against the database still applies, an order is never refused
+ * because Redis is down.
+ */
+async function withOrderLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const r = orderLockRedis();
+  const lockKey = `${ORDER_LOCK_PREFIX}${key}`;
+  const token = randomUUID();
+  const deadline = Date.now() + ORDER_LOCK_TTL_MS;
+  let held = false;
+  const status = (r as { status?: unknown }).status;
+  if (typeof status !== 'string' || status === 'ready') {
+    try {
+      for (;;) {
+        held = (await r.set(lockKey, token, 'PX', ORDER_LOCK_TTL_MS, 'NX')) === 'OK';
+        if (held || Date.now() >= deadline) break;
+        await new Promise((res) => setTimeout(res, ORDER_LOCK_RETRY_MS));
+      }
+    } catch (err) {
+      log.warn({ err }, 'Let\'s Encrypt order lock: Redis unavailable — serialised in this process only');
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    if (held) {
+      await r.eval(RELEASE_ORDER_LOCK, 1, lockKey, token)
+        .catch((err: unknown) => log.warn({ err }, 'Let\'s Encrypt order lock release failed (expires by TTL)'));
+    }
+  }
+}
 
 /**
  * Creates the certificate as PENDING (the mail services stay on the current
@@ -196,7 +243,7 @@ const ordersInFlight = new Map<string, Promise<unknown>>();
 export async function requestLetsEncryptCertificate(r: LetsEncryptRequest): Promise<LetsEncryptRequestResult> {
   const key = `${r.staging ? 'staging' : 'production'}:${nameSet(r.domains)}`;
   const before = ordersInFlight.get(key) ?? Promise.resolve();
-  const run = before.catch(() => undefined).then(() => checkAndCreate(r));
+  const run = before.catch(() => undefined).then(() => withOrderLock(key, () => checkAndCreate(r)));
   ordersInFlight.set(key, run);
   try {
     return await run;

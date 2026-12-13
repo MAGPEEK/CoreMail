@@ -415,7 +415,7 @@ test('10.9: a proxy terminates HTTPS → the setup certificate takes SMTP/IMAP/P
   const peer = {
     subject: 'CN=mail.example.com', issuer: 'C=US, O=Let\'s Encrypt, CN=R11', commonName: 'mail.example.com', altNames: ['mail.example.com'],
     validFrom: '2026-11-01T00:00:00.000Z', validTo: '2027-01-30T00:00:00.000Z', fingerprint256: 'AA', selfSigned: false,
-    hostnameMatch: true, trusted: true, trustError: null, expired: false,
+    hostnameMatch: true, trusted: true, chainTrusted: true, trustError: null, expired: false,
   };
   phc.setPublicHttpsResultForTests({
     hostname: 'mail.example.com', port: 443, checkedAt: new Date().toISOString(), outcome: 'valid', reason: null, detail: null,
