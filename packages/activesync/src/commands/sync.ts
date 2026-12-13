@@ -204,18 +204,17 @@ export async function departedItems(
   return [...out];
 }
 
-const VANISHED_CHUNK = 1000;
-
-/** Committed ServerIds of the collection whose message row no longer exists (purged). */
+/**
+ * Committed ServerIds of the collection whose message row no longer exists (purged).
+ * One anti-join in the database: only the vanished ids come back, not the device state.
+ */
 export async function vanishedItems(deviceRowId: string, collectionId: string): Promise<string[]> {
-  const ids = [...(await knownItems(deviceRowId, collectionId)).keys()];
-  const gone: string[] = [];
-  for (let i = 0; i < ids.length; i += VANISHED_CHUNK) {
-    const chunk = ids.slice(i, i + VANISHED_CHUNK);
-    const present = new Set((await prisma.message.findMany({ where: { id: { in: chunk } }, select: { id: true } })).map((r) => r.id));
-    for (const id of chunk) if (!present.has(id)) gone.push(id);
-  }
-  return gone;
+  const rows = await prisma.$queryRaw<Array<{ serverId: string }>>`
+    SELECT i."serverId" FROM "active_sync_items" i
+    WHERE i."deviceRowId" = ${deviceRowId} AND i."collectionId" = ${collectionId}
+      AND i."pendingKey" = '' AND i."modSeq" IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM "messages" m WHERE m."id" = i."serverId")`;
+  return rows.map((r) => r.serverId);
 }
 
 /**

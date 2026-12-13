@@ -27,6 +27,7 @@ const txFake = {
   $on: () => undefined,
   $transaction: async (fn: (tx: unknown) => Promise<unknown>) => { transactions++; return fn(txFake); },
   $executeRaw: async (_sql: TemplateStringsArray, json: string) => { device.syncKeys = { ...device.syncKeys, ...JSON.parse(json) }; return 1; },
+  $queryRaw: async () => [], // vanished items: the device holds nothing
   folder: { findFirst: async ({ where }: { where: { id: string; mailbox: { userId: string } } }) =>
     (where.id === 'inbox' && where.mailbox.userId === 'u1' ? { id: 'inbox', mailboxId: 'mb1' } : null) },
   activeSyncDevice: {
