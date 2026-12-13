@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.9.3** — Korrekturen aus einem Code-Audit: das Vollbackup enthält geteilte und deaktivierte Postfächer, offene Weiterleitung über `/owa/` geschlossen, EMS-Postfachbefehle prüfen die Postfachregeln, keine doppelten Mails nach Speicher-Aussetzern, keine verlorenen Unzustellbarkeitsberichte, IMAP lädt weniger pro Befehl ([Release-Notes](releases/v10.9.3.md)).
 - **v10.9.2** — Korrekturen für Zertifikate pro Protokoll: `imap.`- / `smtp.`- / `pop.`-Namen gelten auf den Mail-Ports als passend, der Korrektur-Knopf verschiebt nur die warnenden Protokolle, HTTPS bleibt grün, wenn ein anderes Zertifikat den öffentlichen Namen per SNI ausliefert ([Release-Notes](releases/v10.9.2.md)).
 - **v10.9.1** — Sicherheitskorrekturen aus dem Audit vom 12.12.2026: begrenzte Terminwiederholungen, Grenzen für iTIP, IMAP/JMAP/POP3/DAV/ActiveSync, Anfrage-Inhalte erst nach der Anmeldung; ein `JWT_SECRET` mit `CHANGE-ME` verhindert den Start — **vor dem Update prüfen** ([Release-Notes](releases/v10.9.1.md)).
 - **v10.9.0** — Ein Zertifikat pro Protokoll (SMTP, IMAP, POP3, HTTPS) mit grün/grauen Schalter-Badges, Erkennung von Reverse-Proxys vor CoreMail mit konkreten Hinweisen, TLS-Passthrough mit PROXY-Protokoll, Helm `ingress.mode` ([Release-Notes](releases/v10.9.0.md)).

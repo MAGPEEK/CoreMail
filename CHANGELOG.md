@@ -13,6 +13,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.3] — 2026-12-13 — Fixes from the 2026-12-13 code audit
+
+### Fixed
+
+- **Full backup covers every mailbox**: the scheduled full backup iterates all mailboxes (active and deactivated users, shared mailboxes) instead of active users only. Shared mailboxes get `full-backup/<day>/<runId>/shared/<email>.zip`; restore resolves such an archive back to the shared mailbox (mail only), and the admin panel lists and restores it. User archive keys and retention per mailbox are unchanged.
+- **Open redirect on `/owa/*`**: leading `/`, `\\` and control characters are stripped before the redirect, so `/owa//other.example/` stays on the own host; the query string is kept (also for `/owa?x`).
+- **EMS mailbox cmdlets** (`/api/v1/admin/ems/mailboxes`) apply the same rules as the mailbox routes: password policy, address collision check, quota level checks (`ProhibitSendQuota` must be a non-negative integer), refusal to remove / deactivate / demote the last organisation admin and to delete the own account, release of profile photo and background on delete. `resultSize` that is not a positive number falls back to 100 instead of answering 500.
+- **No duplicate delivery after the message row is committed**: folder counters and mailbox usage commit in the same transaction as the message (inbound delivery, rule copies, `storeRawInFolder`); attachment uploads and the realtime publish after the commit are best-effort and logged, so a MinIO or Redis hiccup no longer turns a stored message into a 4xx and a second copy on retry.
+- **Unique DSN queue ids**: delivery status notifications use `dsn-<uuid>` instead of `dsn-<Date.now()>`; two bounces in the same millisecond were collapsed into one queue job.
+- **IMAP row loading**: FETCH / STORE / COPY / MOVE / EXPUNGE select only the columns they use (no `bodyText` / `bodyHtml`; a legacy row without stored raw reads its bodies once when content is fetched), use a UID range above 1000 UIDs instead of the whole folder, and FETCH `CHANGEDSINCE` filters `modSeq` in the query.
+
+### Upgrade
+
+- No configuration changes.
+- **Helm chart 3.9.3**: default image 10.9.3.
+
+---
+
 ## [10.9.2] — 2026-12-13 — Fixes: certificate checks for protocol host names
 
 ### Fixed
