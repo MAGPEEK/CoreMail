@@ -258,9 +258,9 @@ async function deliverRelayed(d: RelayDelivery, isLocal: (a: string) => Promise<
   const dsn = d.meta?.envelope?.dsn;
   const { outcomes } = await deliverOnce(txKey, targets, external, {
     ledger: redisDeliveryLedger,
-    storeLocal: async (rcpt) => {
+    storeLocal: async (rcpt, attemptKey) => {
       const result = await storeInboundMessage(raw, {
-        fromAddr: d.from, rcptTo: rcpt, toJunk: false, deliveryKey: txKey,
+        fromAddr: d.from, rcptTo: rcpt, toJunk: false, deliveryKey: attemptKey,
         senderAuth: { authenticatedSender: d.from },
       });
       return toLocalOutcome(result);

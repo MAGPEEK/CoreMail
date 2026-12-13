@@ -39,6 +39,7 @@ function memoryLedger() {
       for (const e of entries) s.add(e);
       sets.set(key, s);
     },
+    async forget(key: string) { sets.delete(key); },
   };
 }
 
@@ -65,7 +66,7 @@ test('a retry after a partial failure still sends the NDR and no success DSN for
   await assert.rejects(deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], {
     ledger, storeLocal, enqueueExternal: async () => { throw new Error('redis down'); },
   }));
-  assert.deepEqual([...ledger.sets.get('k')!].sort(), ['a@corp.test', ledgerEntry('b@corp.test', 'quota')].sort());
+  assert.deepEqual([...ledger.sets.get('k')!].filter((e) => !e.startsWith('attempt:')).sort(), ['a@corp.test', ledgerEntry('b@corp.test', 'quota')].sort());
   // attempt 2 (client retry): nothing stored again, outcomes come from the ledger
   const r = await deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], {
     ledger, storeLocal, enqueueExternal: async () => undefined,

@@ -241,9 +241,9 @@ async function onMessage(
   const { outcomes } = await deliverOnce(txKey, expandedLocalRcpts, externalRcpts, {
     ledger: redisDeliveryLedger,
     // MAIL FROM was checked against the SMTP AUTH identity in onMailFrom.
-    storeLocal: async (rcpt) => {
+    storeLocal: async (rcpt, attemptKey) => {
       const result = await storeInboundMessage(localRaw, {
-        fromAddr: from, rcptTo: rcpt, toJunk: false, deliveryKey: txKey,
+        fromAddr: from, rcptTo: rcpt, toJunk: false, deliveryKey: attemptKey,
         senderAuth: { authenticatedSender: from },
         trace: trace.stages(),
       });

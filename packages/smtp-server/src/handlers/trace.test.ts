@@ -133,6 +133,7 @@ test('a failed delivery step is remembered: the retry skips stored recipients an
     ledger: {
       delivered: async (k: string) => new Set(ledger.get(k) ?? []),
       remember: async (k: string, r: string[]) => { ledger.set(k, new Set(r)); },
+      forget: async (k: string) => { ledger.delete(k); },
     },
     storeLocal: async (rcpt: string) => {
       if (rcpt === 'b@corp.test' && failStore) { failStore = false; throw new Error('db down'); }
@@ -147,10 +148,15 @@ test('a failed delivery step is remembered: the retry skips stored recipients an
   await assert.rejects(deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], deps), /db down/);
   await assert.rejects(deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], deps), /redis down/);
   const last = await deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], deps);
-  const again = await deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], deps);
 
   assert.deepEqual(stored, ['a@corp.test', 'b@corp.test']);
   assert.deepEqual(enqueued, [['x@ext.test']]);
   assert.deepEqual(last.skipped, ['a@corp.test', 'b@corp.test']);
-  assert.equal(again.stored.length, 0, 'a fully failed-then-retried transaction is still deduplicated');
+  assert.equal(ledger.has('k'), false, 'no ledger left after the completing retry');
+
+  const again = await deliverOnce('k', ['a@corp.test', 'b@corp.test'], ['x@ext.test'], deps);
+  // 10.9.4: the completing retry drops the ledger — the same octets again are a
+  // new message (repetitive alerts) and are delivered, not silently skipped.
+  assert.deepEqual(again.stored, ['a@corp.test', 'b@corp.test'], 'an identical later message is delivered in full');
+  assert.deepEqual(enqueued, [['x@ext.test'], ['x@ext.test']]);
 });
