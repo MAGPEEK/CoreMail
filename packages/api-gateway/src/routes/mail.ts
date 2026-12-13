@@ -585,6 +585,23 @@ mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
   res.json({ ok: true, affected: ownedIds.length });
 });
 
+// POST /api/v1/mail/folders/:id/read-all — mark every unread message of the folder read
+// (B17: not limited to the first page; written in chunks of 500, one transaction each)
+mailRouter.post('/folders/:id/read-all', async (req: Request, res: Response) => {
+  const { id } = req.params as { id: string };
+  const folder = await prisma.folder.findFirst({ where: { id, mailbox: { userId: req.apiUser!.userId } } });
+  if (!folder) { res.status(404).json({ error: 'Folder not found' }); return; }
+  const unread = await prisma.message.findMany({
+    where: { folderId: id, deletedAt: null, NOT: { flags: { has: '\\Seen' } } },
+    select: { id: true, flags: true },
+  });
+  for (let i = 0; i < unread.length; i += 500) {
+    const updates = unread.slice(i, i + 500).map((m) => ({ id: m.id, flags: [...m.flags, '\\Seen'] }));
+    await prisma.$transaction((tx) => setFlags(tx, updates, { mailboxId: folder.mailboxId }));
+  }
+  res.json({ ok: true, affected: unread.length });
+});
+
 // POST /api/v1/mail/messages/:id/snooze — hide until date
 const SnoozeSchema = z.object({ until: isoDateTime() });
 mailRouter.post('/messages/:id/snooze', async (req: Request, res: Response) => {

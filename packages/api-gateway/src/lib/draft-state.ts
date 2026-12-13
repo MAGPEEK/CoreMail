@@ -28,10 +28,10 @@ export interface DraftStateStore {
   del(key: string): Promise<unknown>;
 }
 
-type Entry = { t: 'superseded'; id: string; att?: Record<string, string> } | { t: 'sent' };
+type Entry = { t: 'superseded'; id: string; att?: Record<string, string>; by?: string } | { t: 'sent' };
 
 export type DraftState =
-  | { kind: 'superseded'; currentId: string; attachmentIds: Record<string, string> }
+  | { kind: 'superseded'; currentId: string; attachmentIds: Record<string, string>; /** window that wrote every newer version (null: unknown or several) */ by: string | null }
   | { kind: 'sent' };
 
 const local = new Map<string, { value: string; expires: number }>();
@@ -78,8 +78,8 @@ async function read(key: string): Promise<Entry | null> {
 }
 
 /** `oldId` was replaced by `newId`; `attachmentIds` maps the old attachment ids to the new ones. */
-export async function recordDraftSuperseded(userId: string, oldId: string, newId: string, attachmentIds: Record<string, string> = {}): Promise<void> {
-  await put(keyOf(userId, oldId), { t: 'superseded', id: newId, att: attachmentIds });
+export async function recordDraftSuperseded(userId: string, oldId: string, newId: string, attachmentIds: Record<string, string> = {}, by?: string): Promise<void> {
+  await put(keyOf(userId, oldId), { t: 'superseded', id: newId, att: attachmentIds, ...(by ? { by } : {}) });
 }
 
 /** The draft was handed to the outbound queue: it must never be sent (or saved) again. */
@@ -101,6 +101,7 @@ export async function lookupDraftState(userId: string, id: string): Promise<Draf
   let current = id;
   let att: Record<string, string> | null = null;
   let moved = false;
+  let by: string | null | undefined; // undefined = no hop yet
   for (let hop = 0; hop < MAX_HOPS; hop++) {
     const e = await read(keyOf(userId, current));
     if (!e) break;
@@ -116,10 +117,11 @@ export async function lookupDraftState(userId: string, id: string): Promise<Draf
       for (const [k, v] of Object.entries(att)) { const n = step[v]; if (n) next[k] = n; }
       att = next;
     }
+    by = by === undefined ? (e.by ?? null) : by === (e.by ?? null) ? by : null;
     current = e.id;
     moved = true;
   }
-  return moved ? { kind: 'superseded', currentId: current, attachmentIds: att ?? {} } : null;
+  return moved ? { kind: 'superseded', currentId: current, attachmentIds: att ?? {}, by: by ?? null } : null;
 }
 
 /** Tests only. */

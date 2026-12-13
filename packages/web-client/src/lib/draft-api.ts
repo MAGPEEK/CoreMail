@@ -6,6 +6,9 @@ import { api, apiFetch } from '../api/client.js';
 import { ApiError, apiErrorFromBody } from './errors.js';
 import type { DraftAttachmentRef, SavedDraft } from './draft-autosave.js';
 import { draftConflictFromBody, saveDraftWith } from './draft-conflict.js';
+
+/** A7: identifies this window to the server, so a newer version written by another device is never overwritten. */
+const CLIENT_ID = crypto.randomUUID();
 import type { Importance } from './importance.js';
 import type { Sensitivity } from './sensitivity.js';
 
@@ -57,7 +60,8 @@ export interface LoadedDraft {
 }
 
 async function writeDraft(method: 'POST' | 'PUT', path: string, p: DraftPayload): Promise<SavedDraftResponse> {
-  const { files, ...fields } = p;
+  const { files, ...rest } = p;
+  const fields = { ...rest, clientId: CLIENT_ID };
   let res: Response;
   if (files.length) {
     const form = new FormData();
@@ -75,7 +79,7 @@ async function writeDraft(method: 'POST' | 'PUT', path: string, p: DraftPayload)
   return body as SavedDraftResponse;
 }
 
-export { isDraftLocked, DraftLockedError, DraftSupersededError } from './draft-conflict.js';
+export { isDraftLocked, isDraftNewerElsewhere, DraftLockedError, DraftSupersededError } from './draft-conflict.js';
 
 /**
  * Creates (id null) or replaces a draft (8.1 conflict rules, lib/draft-conflict.ts):
@@ -87,6 +91,7 @@ export function saveDraft(id: string | null, p: DraftPayload): Promise<SavedDraf
   return saveDraftWith(id, p, {
     post: (payload) => writeDraft('POST', '/mail/drafts', payload),
     put: (draftId, payload) => writeDraft('PUT', `/mail/drafts/${encodeURIComponent(draftId)}`, payload),
+    clientId: CLIENT_ID,
   });
 }
 

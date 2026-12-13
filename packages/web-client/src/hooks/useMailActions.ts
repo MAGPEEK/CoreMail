@@ -58,8 +58,12 @@ export function useMailActions() {
     return true;
   }, [qc]);
 
-  const bulk = useCallback((body: BulkBody, ref: MailboxRef = activeRef()) =>
-    api.post(`${mailApiBase(ref)}/messages/bulk`, body), []);
+  // the server takes at most 500 ids per request (B17)
+  const bulk = useCallback(async (body: BulkBody, ref: MailboxRef = activeRef()) => {
+    for (let i = 0; i < body.ids.length; i += 500) {
+      await api.post(`${mailApiBase(ref)}/messages/bulk`, { ...body, ids: body.ids.slice(i, i + 500) });
+    }
+  }, []);
 
   const folderIdByName = useCallback((name: string, ref: MailboxRef = activeRef()): string | null => {
     const folders = qc.getQueryData<Folder[]>(foldersQueryKey(ref)) ?? [];
@@ -169,13 +173,15 @@ export function useMailActions() {
 
   /**
    * "Alle als gelesen markieren" of a folder of the shown mailbox (folder pane
-   * menu, Ansicht menu of the list): the unread messages of its first 500 are marked read.
+   * menu, Ansicht menu of the list): every unread message is marked read (own mailbox: server
+   * route; shared / delegated mailboxes: the unread ones of the first 500).
    * Returns how many changed.
    */
   const markFolderRead = useCallback(async (folderId: string): Promise<number> => {
     const ref = activeRef();
     if (refuseReadOnly(ref)) return 0;
     try {
+      if (ref.kind === 'own') return (await api.post<{ affected: number }>(`/mail/folders/${folderId}/read-all`, {})).affected;
       const list = await api.get<{ messages: { id: string; flags: string[] }[] }>(`${mailApiBase(ref)}/folders/${folderId}/messages?limit=500`);
       const unread = list.messages.filter((m) => !m.flags.includes('\\Seen')).map((m) => m.id);
       if (unread.length) await bulk({ ids: unread, action: 'read' }, ref);

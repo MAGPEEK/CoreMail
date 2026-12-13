@@ -296,7 +296,7 @@ test('draft CRUD: create, load (incl. Bcc), replace with new UID + expunged old 
   assert.equal(loaded.json['sendAs'], null);
 
   const oldRawKey = String(row1['storagePath']);
-  const replaced = await call('PUT', `/drafts/${id1}`, { user: 'u1', body: { to: ['bob@x.test'], subject: 'Hallo 2', bodyHtml: '<p>Neu</p>' } });
+  const replaced = await call('PUT', `/drafts/${id1}`, { user: 'u1', body: { to: ['bob@x.test'], subject: 'Hallo 2', bodyHtml: '<p>Neu</p>', clientId: 'win-A' } });
   assert.equal(replaced.status, 200);
   const id2 = String(replaced.json['id']);
   assert.notEqual(id2, id1);
@@ -309,6 +309,7 @@ test('draft CRUD: create, load (incl. Bcc), replace with new UID + expunged old 
   assert.equal((await call('GET', `/drafts/${id1}`, { user: 'u1' })).status, 404, 'old version is gone');
   const stale = await call('PUT', `/drafts/${id1}`, { user: 'u1', body: { subject: 'x' } });
   assert.deepEqual([stale.status, stale.json['code'], stale.json['currentId']], [409, 'DRAFT_SUPERSEDED', id2], 'stale replace names the current version');
+  assert.equal(stale.json['supersededBy'], 'win-A', 'A7: names the window that wrote the newer version');
   // 8.1: the replaced version is no recoverable item and holds no objects
   const old = messages.get(id1)!;
   assert.ok((old['flags'] as string[]).includes('$CoreMailSuperseded'));

@@ -713,7 +713,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const statusText = status.kind === 'loading' ? t('compose_loading')
     : status.kind === 'saving' ? t('draft_saving')
       : status.kind === 'failed' ? t('draft_save_failed')
-        : status.kind === 'locked' ? t('draft_locked')
+        : status.kind === 'locked' ? t(runtime.newerElsewhere ? 'draft_newer_elsewhere' : 'draft_locked')
           : status.kind === 'savedAt' ? fmt(t('draft_saved_at'), { time: formatTime(status.at, regional) }) : '';
   const statusLine: ComposeStatusLine = { text: statusText, failed: status.kind === 'failed', busy: status.kind === 'loading' || busy };
   const formatBarShown = formatBarVisible(plainText, composePrefs.composeFormatBar);

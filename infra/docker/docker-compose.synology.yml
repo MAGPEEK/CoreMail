@@ -35,6 +35,8 @@ services:
     image: magpeek/coremail-app:10.9.5
     container_name: coremail
     restart: unless-stopped
+    # long enough for supervisord (stopwaitsecs=45) to let running deliveries finish
+    stop_grace_period: 60s
     environment:
       NODE_ENV: production
       LOG_LEVEL: info

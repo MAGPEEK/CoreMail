@@ -108,8 +108,8 @@ export function useTaskReminders() {
     meta: { silentError: true },
   });
   useEffect(() => {
-    if (!allTasks) return;
-    tasksRef.current = [...allTasks, ...flagReminderItems(flagged ?? []), ...eventReminderItems(events ?? [], new Date())];
+    // tasks may be switched off by policy (undefined): flags and events still remind
+    tasksRef.current = [...(allTasks ?? []), ...flagReminderItems(flagged ?? []), ...eventReminderItems(events ?? [], new Date())];
   }, [allTasks, flagged, events]);
 
   // Stable callback; reads data via refs (no stale closure in the interval)
