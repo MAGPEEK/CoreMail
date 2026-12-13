@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.5] — 2026-12-13 — Mail ports choose the certificate by host name
+
+### Fixed
+
+- **Mail clients rejected an `imap.` / `smtp.` certificate:** SMTP, IMAP and POP3 served exactly one certificate per protocol. With a certificate for `imap.<domain>` assigned to IMAP, clients configured with `mail.<domain>` (for example the Outlook.com connected-account fetcher) got a certificate for the wrong name and aborted the connection ("bad certificate"). The mail ports (993, 995, 465 and STARTTLS on 143, 110, 587, 25) now pick the certificate by the name the client asks for (SNI): the assigned certificate when it covers that name, otherwise another valid certificate that does, so `imap.` / `smtp.` certificates and the `mail.` certificate work side by side. Clients without SNI keep getting the assigned certificate. Issued, renewed and expired certificates reach the mail ports without a restart.
+
+### Upgrade
+
+- No configuration changes.
+- **Helm chart 3.9.5:** default image 10.9.5.
+
+---
+
 ## [10.9.4] — 2026-12-13 — Fixes: certificate check on mail ports, password change lockout, mail safety
 
 ### Fixed

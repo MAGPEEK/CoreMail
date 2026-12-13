@@ -32,6 +32,8 @@ function redisClient(): ReturnType<typeof getRedisClient> {
 
 export async function publishTlsReload(certId = ''): Promise<void> {
   await redisClient().publish(CHANNEL_TLS_RELOAD, certId).catch(() => {});
+  // 10.9.5: the mail ports serve any usable cert by SNI, so they reload on every cert change too
+  await redisClient().publish(CHANNEL_SETTINGS_RELOAD, certId).catch(() => {});
 }
 
 // ── ACME challenge token store (Redis, TTL 10 min) ────────────────────────────

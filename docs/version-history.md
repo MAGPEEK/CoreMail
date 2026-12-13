@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.9.5** — Mail ports choose the certificate by host name (SNI): `imap.` / `smtp.` certificates and the `mail.` certificate work side by side ([release notes](releases/v10.9.5.md)).
 - **v10.9.4** — Fixes: a trusted `imap.` certificate on IMAP no longer shows as mismatch (and the fix button no longer moves IMAP back), password change with a lockout against guessing, a database error no longer replaces the loaded certificate, folder delete / EXPUNGE / MOVE never touch mail that changed meanwhile, no SMTP freeze on long lines, identical alert mails no longer dropped ([release notes](releases/v10.9.4.md)).
 - **v10.9.3** — Fixes from a code audit: the full backup includes shared and deactivated mailboxes, `/owa/` open redirect closed, EMS mailbox commands apply the mailbox rules, no duplicate mail after storage hiccups, no lost bounces, IMAP loads less per command ([release notes](releases/v10.9.3.md)).
 - **v10.9.2** — Fixes for per-protocol certificates: `imap.` / `smtp.` / `pop.` names count as a match on the mail ports, the fix button moves only the protocols that warn, HTTPS stays green when another certificate serves the public name per SNI ([release notes](releases/v10.9.2.md)).

@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.9.5** — Mail-Ports wählen das Zertifikat nach dem angefragten Namen (SNI): `imap.`-/`smtp.`-Zertifikate und das `mail.`-Zertifikat funktionieren nebeneinander ([Release-Notes](releases/v10.9.5.md)).
 - **v10.9.4** — Korrekturen: ein vertrauenswürdiges `imap.`-Zertifikat auf IMAP gilt nicht mehr als unpassend (und der Korrektur-Knopf verschiebt IMAP nicht mehr zurück), Passwortänderung mit Sperre gegen Durchprobieren, ein Datenbankfehler ersetzt das geladene Zertifikat nicht mehr, Ordner löschen / EXPUNGE / MOVE erfassen keine zwischenzeitlich geänderten Mails, kein SMTP-Stillstand bei langen Zeilen, identische Warnmails gehen nicht mehr verloren ([Release-Notes](releases/v10.9.4.md)).
 - **v10.9.3** — Korrekturen aus einem Code-Audit: das Vollbackup enthält geteilte und deaktivierte Postfächer, offene Weiterleitung über `/owa/` geschlossen, EMS-Postfachbefehle prüfen die Postfachregeln, keine doppelten Mails nach Speicher-Aussetzern, keine verlorenen Unzustellbarkeitsberichte, IMAP lädt weniger pro Befehl ([Release-Notes](releases/v10.9.3.md)).
 - **v10.9.2** — Korrekturen für Zertifikate pro Protokoll: `imap.`- / `smtp.`- / `pop.`-Namen gelten auf den Mail-Ports als passend, der Korrektur-Knopf verschiebt nur die warnenden Protokolle, HTTPS bleibt grün, wenn ein anderes Zertifikat den öffentlichen Namen per SNI ausliefert ([Release-Notes](releases/v10.9.2.md)).
