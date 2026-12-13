@@ -33,8 +33,9 @@ import {
 } from '../lib/proxyHints.js';
 import { useLanguageStore } from '../store/language.js';
 import {
-  CertServiceChips, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useRecheckServedSoon,
+  CertServiceChips, PartialCoverageInfo, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useRecheckServedSoon,
 } from '../components/ServedCert.js';
+import type { AcmePrefill } from '../lib/servedCert.js';
 import { Toggle } from '../components/Toggle.js';
 import {
   CERT_PROTOCOLS, isCertUsable, isStagingCert, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolHolder, protocolLabel, protocolList,
@@ -180,6 +181,8 @@ export function CertificatesPage() {
   const { can } = usePermissions();
   const canWrite = can('servers', 'write');
   const [modal, setModal] = useState<ModalMode>(null);
+  // 10.9.2: "Zertifikat für beide Namen anfordern" opens the Let's Encrypt dialog prefilled
+  const [lePrefill, setLePrefill] = useState<AcmePrefill | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingCert, setEditingCert] = useState<Certificate | null>(null);
 
@@ -307,6 +310,7 @@ export function CertificatesPage() {
           per-service status (incl. "HTTPS aktiv") is the chip in the list */}
       <ServedCertWarning />
       <PublicHttpsStatus />
+      <PartialCoverageInfo allCerts={certs} onRequestBoth={(prefill) => { setLePrefill(prefill); setModal('letsencrypt'); }} />
 
       {/* Status banners */}
       {certs.some(c => (c.status === 'PENDING' || c.status === 'RENEWING') && !canStartAcme(c)) && (
@@ -430,7 +434,7 @@ export function CertificatesPage() {
         toolbar={({ selectedRows, clearSelection }) => (
           <>
             <Can area="servers" access="write">
-              <button onClick={() => setModal('letsencrypt')} className="btn-primary flex items-center gap-1.5">
+              <button onClick={() => { setLePrefill(null); setModal('letsencrypt'); }} className="btn-primary flex items-center gap-1.5">
                 <Plus size={14} aria-hidden="true" /> Let's Encrypt
               </button>
             </Can>
@@ -464,7 +468,7 @@ export function CertificatesPage() {
       />
 
       {/* Modals — pass certs for exclusivity display */}
-      {modal === 'letsencrypt' && <LetsEncryptModal onClose={() => setModal(null)} allCerts={certs} />}
+      {modal === 'letsencrypt' && <LetsEncryptModal onClose={() => setModal(null)} allCerts={certs} prefill={lePrefill} />}
       {modal === 'upload'      && <UploadModal      onClose={() => setModal(null)} allCerts={certs} />}
       {modal === 'selfsigned'  && <SelfSignedModal  onClose={() => setModal(null)} allCerts={certs} />}
       {editingCert && (
@@ -490,14 +494,20 @@ interface AcmeSuggestions {
   httpsProvidedBy?: HttpsProvidedBy | null;
 }
 
-function LetsEncryptModal({ onClose, allCerts }: { onClose: () => void; allCerts: Certificate[] }) {
+/**
+ * `prefill` (10.9.2): name, domains and protocols set up front (e.g. "Zertifikat für
+ * beide Namen anfordern"); the suggestions then only add the Autodiscover/Autoconfig names.
+ */
+function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
+  onClose: () => void; allCerts: Certificate[]; prefill?: AcmePrefill | null;
+}) {
   const qc = useQueryClient();
   const t = useT() as Translate;
   const lang = useLanguageStore((s) => s.lang);
-  const [name, setName]         = useState('');
-  const [domains, setDomains]   = useState('');
+  const [name, setName]         = useState(prefill?.name ?? '');
+  const [domains, setDomains]   = useState(prefill?.domains.join('\n') ?? '');
   const [email, setEmail]       = useState('');
-  const [protocols, setProtocols] = useState<CertProtocol[]>([]);
+  const [protocols, setProtocols] = useState<CertProtocol[]>(prefill?.protocols ?? []);
   const [autoRenew, setAutoRenew] = useState(true);
   const [staging, setStaging]   = useState(false);
   // 9.3: defaults for the public host name — protocols preselected (10.9: also HTTPS),

@@ -10,6 +10,11 @@ import {
 } from './mailProtocols.ts';
 
 export type ServedProblem = 'self-signed' | 'hostname-mismatch' | 'expired' | null;
+/**
+ * 10.9.2: the port serves a trusted, valid certificate for a protocol host name
+ * (imap.<domain> / smtp.<domain>) but not for the public host name — no problem.
+ */
+export type ServedNote = 'public-hostname-not-covered';
 
 export interface ServedCertInfo {
   subject: string;
@@ -38,6 +43,12 @@ export interface ServedPort {
   problem: ServedProblem;
   certId: string | null;
   certName: string | null;
+  /** 10.9.2 (mail ports; absent on older servers): the names clients may use — public host name first. */
+  names?: string[];
+  /** 10.9.2: of `names`, those the served certificate covers / does not cover. */
+  coveredNames?: string[];
+  uncoveredNames?: string[];
+  note?: ServedNote | null;
 }
 
 /** A certificate in use whose stored private key cannot be read (w1). */
@@ -118,6 +129,8 @@ export interface ServiceChip {
   details: string[];
   /** 10.8.2: accessible state text instead of the generic one (chipLabel). */
   stateText?: string;
+  /** 10.9.2: info lines (not a warning) — the certificate does not cover the public host name (partialCoverageText). */
+  notes?: string[];
 }
 
 /** The fields of a certificate row the chips need. */
@@ -162,7 +175,10 @@ function chipFromPorts(service: CertService, ports: ServedPort[], certId: string
   const state: ChipState = verdicts.some((v) => v === 'problem' || v === 'other') ? 'warning'
     : verdicts.includes('ok') ? 'ok'
     : 'unknown';
-  return { service, state, details };
+  // 10.9.2: this certificate serves a protocol host name only — an info line, the chip stays OK
+  const notes = [...new Set(ports.filter((p, i) => verdicts[i] === 'ok' && p.note === 'public-hostname-not-covered')
+    .map((p) => partialCoverageText(service, servedProtocolNames(p, hostname), hostname)))];
+  return { service, state, details, ...(notes.length > 0 ? { notes } : {}) };
 }
 
 function httpsChip(certId: string, report: ServedReport): ServiceChip {
@@ -289,6 +305,8 @@ export function protocolBadges(
       holder ? `Zurzeit: „${holder}“` : 'Zurzeit: selbstsigniertes Standard-Zertifikat',
       // 10.9: the proxy line replaces the older "TLS wird vor CoreMail beendet" detail of the HTTPS chip
       ...((look === 'ok' || look === 'warning') && !byProxy ? chip?.details ?? [] : []),
+      // 10.9.2: the certificate serves a protocol host name only (info, the badge stays green)
+      ...(look === 'ok' || look === 'warning' ? chip?.notes ?? [] : []),
       ...(lockReason ? [lockReason] : []),
     ];
     return {
@@ -296,4 +314,79 @@ export function protocolBadges(
       actionLabel: assigned ? `${protocol} von diesem Zertifikat entfernen` : `${protocol} diesem Zertifikat zuweisen`,
     };
   });
+}
+
+// ── 10.9.2: a protocol certificate for imap.<domain> / smtp.<domain> only ────
+
+/** "a", "a und b", "a, b und c". */
+function listDe(items: readonly string[]): string {
+  return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} und ${items.at(-1)}`;
+}
+
+/** The protocol host names a port's certificate covers (its covered names without the public host name). */
+function servedProtocolNames(p: ServedPort, hostname: string): string[] {
+  return (p.coveredNames ?? []).filter((n) => n !== hostname);
+}
+
+/**
+ * Info text for a protocol whose certificate covers only its protocol host
+ * name(s): "IMAP liefert imap.example.com. Mailprogramme, die mail.example.com als
+ * IMAP-Server eingetragen haben, erhalten einen Zertifikatsfehler — für beide Namen
+ * ein gemeinsames Zertifikat anfordern (Let's Encrypt mit mail.example.com und imap.example.com)."
+ */
+export function partialCoverageText(protocol: string, servedNames: readonly string[], hostname: string): string {
+  return `${protocol} liefert ${listDe(servedNames)}. Mailprogramme, die ${hostname} als ${protocol}-Server eingetragen haben, `
+    + `erhalten einen Zertifikatsfehler — für beide Namen ein gemeinsames Zertifikat anfordern `
+    + `(Let's Encrypt mit ${listDe([hostname, ...servedNames])}).`;
+}
+
+export interface PartialCoverage {
+  protocol: (typeof MAIL_PROTOCOLS)[number];
+  /** The protocol host names the certificate covers (not the public host name). */
+  names: string[];
+  /** The certificates serving it (rows of GET /admin/certificates; unknown ones left out). */
+  certIds: string[];
+  text: string;
+}
+
+/**
+ * 10.9.2: per mail protocol, the ports in the note case
+ * ('public-hostname-not-covered') — SMTP, IMAP, POP3 order; empty when none.
+ */
+export function partialCoverageNotes(report: ServedReport | null | undefined): PartialCoverage[] {
+  if (!report) return [];
+  return MAIL_PROTOCOLS.flatMap((protocol): PartialCoverage[] => {
+    const ports = report.ports.filter((p) => p.protocol === protocol.toLowerCase() && p.note === 'public-hostname-not-covered');
+    if (ports.length === 0) return [];
+    const names = [...new Set(ports.flatMap((p) => servedProtocolNames(p, report.hostname)))];
+    const certIds = [...new Set(ports.flatMap((p) => (p.certId ? [p.certId] : [])))];
+    return [{ protocol, names, certIds, text: partialCoverageText(protocol, names, report.hostname) }];
+  });
+}
+
+/** Prefill of the Let's Encrypt dialog. */
+export interface AcmePrefill {
+  name: string;
+  domains: string[];
+  protocols: CertProtocol[];
+}
+
+/**
+ * 10.9.2: "Zertifikat für beide Namen anfordern" — the public host name plus the
+ * protocol host names, the protocols that sit on the partial certificates now
+ * preselected (at least the protocols in the note case). null without a note.
+ */
+export function bothNamesPrefill(
+  report: ServedReport | null | undefined, allCerts: ReadonlyArray<ProtocolCert> | undefined,
+): AcmePrefill | null {
+  const notes = partialCoverageNotes(report);
+  if (!report || notes.length === 0) return null;
+  const certIds = new Set(notes.flatMap((n) => n.certIds));
+  const held = (allCerts ?? []).filter((c) => certIds.has(c.id)).flatMap((c) => protocolsOf(c));
+  const on = new Set<CertProtocol>([...held, ...notes.map((n) => n.protocol)]);
+  return {
+    name: report.hostname,
+    domains: [...new Set([report.hostname, ...notes.flatMap((n) => n.names)])],
+    protocols: CERT_PROTOCOLS.filter((p) => on.has(p)),
+  };
 }

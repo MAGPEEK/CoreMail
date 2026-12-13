@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  certServiceChips, chipLabel, httpsSwitchName, mailFixSuggestion, protocolBadges,
+  bothNamesPrefill, certServiceChips, chipLabel, partialCoverageNotes, partialCoverageText, httpsSwitchName, mailFixSuggestion, protocolBadges,
   portLabel, problemPorts, problemText, warningSummary, type ServedReport, type ServedPort,
 } from './servedCert.ts';
 
@@ -252,4 +252,79 @@ test('10.9: a proxy terminates HTTPS — every HTTPS badge names it; the row hol
   const chips = [{ service: 'HTTPS' as const, state: 'unknown' as const, details: ['TLS wird vor CoreMail beendet'] }];
   assert.ok(!protocolBadges(holder, [holder], chips, NOW, { byProxy })[3]!.lines.includes('TLS wird vor CoreMail beendet'));
   assert.ok(protocolBadges(holder, [holder], chips, NOW)[3]!.lines.includes('TLS wird vor CoreMail beendet'));
+});
+
+// ── 10.9.2: a protocol certificate for imap.<domain> only (not the public host name) ──
+
+const HB = 'mail.heybuddy.fit';
+const imapOnly = cert('imap.heybuddy.fit', { selfSigned: false, hostnameMatch: false, trusted: true });
+const noteReport = (): ServedReport => ({
+  hostname: HB, problem: false, suggestedCert: null,
+  ports: [
+    port('imap', 993, true, {
+      cert: imapOnly, certId: 'imap', certName: 'imap.heybuddy.fit', note: 'public-hostname-not-covered',
+      names: [HB, 'imap.heybuddy.fit'], coveredNames: ['imap.heybuddy.fit'], uncoveredNames: [HB],
+    }),
+    port('imap', 143, false, {
+      cert: imapOnly, certId: 'imap', certName: 'imap.heybuddy.fit', note: 'public-hostname-not-covered',
+      names: [HB, 'imap.heybuddy.fit'], coveredNames: ['imap.heybuddy.fit'], uncoveredNames: [HB],
+    }),
+    port('smtp', 465, true, {
+      cert: cert(HB, { selfSigned: false, hostnameMatch: true, trusted: true }), certId: 'mail', certName: HB, note: null,
+      names: [HB, 'smtp.heybuddy.fit'], coveredNames: [HB], uncoveredNames: ['smtp.heybuddy.fit'],
+    }),
+  ],
+});
+const NOTE_TEXT = 'IMAP liefert imap.heybuddy.fit. Mailprogramme, die mail.heybuddy.fit als IMAP-Server eingetragen haben, '
+  + 'erhalten einen Zertifikatsfehler — für beide Namen ein gemeinsames Zertifikat anfordern '
+  + '(Let\'s Encrypt mit mail.heybuddy.fit und imap.heybuddy.fit).';
+
+test('partialCoverageText: built from the data; several names are listed', () => {
+  assert.equal(partialCoverageText('IMAP', ['imap.heybuddy.fit'], HB), NOTE_TEXT);
+  assert.match(partialCoverageText('SMTP', ['smtp.a.example', 'smtp.b.example'], 'mail.a.example'),
+    /^SMTP liefert smtp\.a\.example und smtp\.b\.example\. .* als SMTP-Server .*\(Let's Encrypt mit mail\.a\.example, smtp\.a\.example und smtp\.b\.example\)\.$/);
+});
+
+test('note case: the IMAP badge stays green (assigned, OK) with the info line in its tooltip; no warning, no "Jetzt zuweisen"', () => {
+  const r = noteReport();
+  const imapCert = row({ id: 'imap', name: 'imap.heybuddy.fit', type: 'LETSENCRYPT', services: ['IMAP'], isActiveProtocol: true });
+  const mailCert = row({ id: 'mail', name: HB, type: 'LETSENCRYPT', services: ['SMTP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  const chips = certServiceChips(imapCert, r);
+  assert.deepEqual(chips.map((c) => [c.service, c.state]), [['IMAP', 'ok']]);
+  assert.deepEqual(chips[0]!.notes, [NOTE_TEXT], 'one info line for both IMAP ports');
+  const imapBadge = protocolBadges(imapCert, [imapCert, mailCert], chips, NOW)[1]!;
+  assert.equal(imapBadge.look, 'ok');
+  assert.equal(imapBadge.lines.filter((l) => l === NOTE_TEXT).length, 1);
+  assert.equal(mailFixSuggestion(chips, { ...r, suggestedCert: { id: 'mail', name: HB } }), null, 'nothing to fix');
+  // the other certificate's badges carry no note
+  const mailBadges = protocolBadges(mailCert, [imapCert, mailCert], certServiceChips(mailCert, r), NOW);
+  assert.ok(mailBadges.every((b) => !b.lines.includes(NOTE_TEXT)));
+  assert.equal(problemPorts(r).length, 0, 'no amber banner');
+});
+
+test('partialCoverageNotes + bothNamesPrefill: info line content and Let\'s Encrypt prefill', () => {
+  const r = noteReport();
+  assert.deepEqual(partialCoverageNotes(r), [{ protocol: 'IMAP', names: ['imap.heybuddy.fit'], certIds: ['imap'], text: NOTE_TEXT }]);
+  const imapCert = row({ id: 'imap', name: 'imap.heybuddy.fit', services: ['IMAP'], isActiveProtocol: true });
+  const mailCert = row({ id: 'mail', name: HB, services: ['SMTP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+  assert.deepEqual(bothNamesPrefill(r, [imapCert, mailCert]), { name: HB, domains: [HB, 'imap.heybuddy.fit'], protocols: ['IMAP'] });
+  // the partial certificate also holds POP3: preselected as well
+  const imapPop = { ...imapCert, services: ['IMAP', 'POP3'] };
+  assert.deepEqual(bothNamesPrefill(r, [imapPop, mailCert])!.protocols, ['IMAP', 'POP3']);
+  // unknown certificate row: at least the protocol in the note case
+  assert.deepEqual(bothNamesPrefill(r, [])!.protocols, ['IMAP']);
+  // nothing without a note (and on servers before 10.9.2)
+  const plain = report({ ports: [port('imap', 993, true, { cert: trusted, certId: 'le' })] });
+  assert.deepEqual(partialCoverageNotes(plain), []);
+  assert.equal(bothNamesPrefill(plain, []), null);
+  assert.deepEqual(partialCoverageNotes(undefined), []);
+});
+
+test('SSL/TLS page: the partial-coverage info line opens the Let\'s Encrypt dialog prefilled', async () => {
+  const { readFileSync } = await import('node:fs');
+  const page = readFileSync(new URL('../pages/CertificatesPage.tsx', import.meta.url), 'utf8');
+  const component = readFileSync(new URL('../components/ServedCert.tsx', import.meta.url), 'utf8');
+  assert.match(page, /<PartialCoverageInfo allCerts=\{certs\} onRequestBoth=/);
+  assert.match(page, /<LetsEncryptModal .*prefill=\{lePrefill\}/);
+  assert.match(component, /Zertifikat für beide Namen anfordern/);
 });

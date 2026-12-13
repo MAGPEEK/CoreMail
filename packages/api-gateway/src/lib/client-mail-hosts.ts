@@ -54,6 +54,27 @@ export function mailboxDomain(assignedDomain: string | null | undefined, email: 
   return normalizeDomain(assignedDomain) ?? normalizeDomain(email.slice(email.lastIndexOf('@') + 1));
 }
 
+/** Pure: the protocol host name `<protocol>.<domain>` for a mail domain; null when it is not a public DNS name. */
+export function protocolHostName(protocol: MailProtocol, domainName: string | null | undefined): string | null {
+  const domain = normalizeDomain(domainName);
+  return domain ? `${protocol}.${domain}` : null;
+}
+
+/**
+ * Pure (10.9.2): every protocol host name `clientMailHost` may show for
+ * `protocol` over the given mail domains — sorted, without duplicates. The
+ * candidates only, no DNS (GET /admin/certificates/served judges the served
+ * certificate against them).
+ */
+export function protocolHostCandidates(protocol: MailProtocol, domainNames: Iterable<string | null | undefined>): string[] {
+  const out = new Set<string>();
+  for (const d of domainNames) {
+    const host = protocolHostName(protocol, d);
+    if (host) out.add(host);
+  }
+  return [...out].sort();
+}
+
 /** Pure: the certificate (PEM, leaf first) names `host` in its SAN (exact or wildcard; CN ignored). */
 export function certCoversHost(certPem: string, host: string): boolean {
   try {
@@ -89,9 +110,8 @@ export function clearClientHostCache(): void { cache.clear(); inflight.clear(); 
 export async function clientMailHost(
   protocol: MailProtocol, domainName: string | null, configured: string, deps: ClientHostDeps = activeDeps(),
 ): Promise<string> {
-  const domain = normalizeDomain(domainName);
-  if (!domain) return configured;
-  const candidate = `${protocol}.${domain}`;
+  const candidate = protocolHostName(protocol, domainName);
+  if (!candidate) return configured;
   if (candidate === configured.toLowerCase()) return configured;
 
   const key = `${protocol}|${candidate}|${configured.toLowerCase()}`;

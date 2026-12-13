@@ -46,8 +46,10 @@ import {
   type AssignResult, type CertProtocol, type FallbackResult, type ProtocolActor,
 } from '../../lib/protocol-cert-assign.js';
 import {
-  DEFAULT_PROBE_TARGETS, httpsProbeTarget, probeServedCert, servedCertProblem, type ProbeResult, type ProbeTarget,
+  DEFAULT_PROBE_TARGETS, httpsProbeTarget, judgeServedPort, pickMailSuggestion, probeServedCert, servedCertProblem,
+  type ProbeResult, type ProbeTarget, type ServedHostNames,
 } from '../../lib/served-cert.js';
+import { protocolHostCandidates } from '../../lib/client-mail-hosts.js';
 import { httpsServerState } from '../../tls-proxy.js';
 import { auditContext } from '../../lib/audit.js';
 
@@ -184,6 +186,10 @@ adminCertificatesRouter.get('/tls-proxy-info', async (_req: Request, res: Respon
 // replacement (and HTTPS skips the certificate) until it is re-issued or uploaded.
 // w2b: `https` (additive) — the same probe against the integrated HTTPS server,
 // null while it does not listen; `problem` keeps meaning "a mail port".
+// 10.9.2 (additive, mail ports): `names`, `coveredNames`, `uncoveredNames` and
+// `note` — 'public-hostname-not-covered' when the port serves a trusted, valid
+// certificate for a protocol host name (imap.<domain>) but not for the public
+// host name: no problem, no "Jetzt zuweisen" that would undo that choice.
 const MAX_PROBE_TARGETS = 16;
 async function servedProbeTargets(): Promise<ProbeTarget[]> {
   const rows = await prisma.serviceListener.findMany({
@@ -201,6 +207,23 @@ async function servedProbeTargets(): Promise<ProbeTarget[]> {
     }))
     .sort((a, b) => Number(b.implicitTls) - Number(a.implicitTls) || a.port - b.port)
     .slice(0, MAX_PROBE_TARGETS);
+}
+
+/**
+ * 10.9.2: the host names clients may use per mail protocol — the protocol host
+ * names lib/client-mail-hosts.ts can hand out for the mail domains (candidates
+ * only, no DNS lookups here).
+ */
+const MAX_SERVED_DOMAINS = 1_000;
+async function servedHostNames(publicHostname: string): Promise<ServedHostNames> {
+  const rows = await Promise.resolve()
+    .then(() => prisma.domain.findMany({ select: { name: true }, take: MAX_SERVED_DOMAINS }))
+    .catch(() => []);
+  const domains = (rows ?? []).map((d) => d.name);
+  return {
+    publicHostname,
+    protocolHosts: { imap: protocolHostCandidates('imap', domains), smtp: protocolHostCandidates('smtp', domains) },
+  };
 }
 
 adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
@@ -232,18 +255,28 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     const match = r.cert ? byFingerprint.get(r.cert.fingerprint256) : undefined;
     return { ...r, problem: servedCertProblem(r), certId: match?.id ?? null, certName: match?.name ?? null };
   };
-  const ports = results.map(withCertRow);
+  // 10.9.2: a mail port is judged against every name clients may use for it —
+  // the public host name plus imap.<domain> / smtp.<domain> (lib/client-mail-hosts.ts).
+  // A trusted certificate for a protocol host name only is no problem (`note`).
+  const hosts = await servedHostNames(hostname);
+  const ports = results.map((r) => ({ ...withCertRow(r), ...judgeServedPort(r, hosts) }));
   const problem = ports.some((p) => p.problem !== null);
   // The mail servers / HTTPS proxy log the unreadable key; this only reports it.
   const unreadableKeys = await unreadableInUseCertKeys();
 
-  // Suggestion for "Jetzt zuweisen": a usable, trusted (not self-signed, not
-  // staging) certificate that covers the public host name — latest expiry first.
-  const suggestion = certs
-    .filter((c) => c.type !== 'SELF_SIGNED' && !isStagingCert(c) && c.certPem && c.keyPem && c.status !== 'PENDING'
-      && parseCertValidity(c.certPem) !== null && (parseCertValidity(c.certPem)!.validTo.getTime() > Date.now())
-      && uncoveredDomains(c.certPem, [hostname]).length === 0)
-    .sort((a, b) => (parseCertValidity(b.certPem)!.validTo.getTime() - parseCertValidity(a.certPem)!.validTo.getTime()))[0];
+  // Usable, trusted (not self-signed, not staging) certificates, with their expiry.
+  const usable = certs.flatMap((c) => {
+    if (c.type === 'SELF_SIGNED' || isStagingCert(c) || !c.certPem || !c.keyPem || c.status === 'PENDING') return [];
+    const validTo = parseCertValidity(c.certPem)?.validTo.getTime() ?? 0;
+    if (validTo <= Date.now()) return [];
+    const pem = c.certPem;
+    return [{ ...c, validTo, covers: (host: string) => uncoveredDomains(pem, [host]).length === 0 }];
+  });
+  // A trusted certificate covering the public host name — latest expiry first (HTTPS).
+  const suggestion = usable.filter((c) => c.covers(hostname)).sort((a, b) => b.validTo - a.validTo)[0];
+  // "Jetzt zuweisen" (switches SMTP/IMAP/POP3 at once): never drops the name of a port in
+  // the note case; prefers one that also covers the warning ports' protocol host names.
+  const mailSuggestion = pickMailSuggestion(usable, ports, hostname);
 
   if (problem) {
     log.warn({ hostname, problems: ports.filter((p) => p.problem).map((p) => ({ port: p.port, problem: p.problem, cn: p.cert?.commonName })) },
@@ -277,7 +310,7 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     hostname,
     ports,
     problem,
-    suggestedCert: suggestion ? { id: suggestion.id, name: suggestion.name } : null,
+    suggestedCert: mailSuggestion ? { id: mailSuggestion.id, name: mailSuggestion.name } : null,
     unreadableKeys,
     https,
     // 10.8.2 (additive)

@@ -9,6 +9,8 @@
  * CertServiceChips  — w2b: per service a certificate holds (SMTP, IMAP, POP3,
  *   HTTPS) a status chip in the certificate overview; the tooltip lists the ports.
  * PublicHttpsStatus — 10.8.2: status line of the public HTTPS check + "Jetzt prüfen".
+ * PartialCoverageInfo — 10.9.2: info line when a protocol certificate covers only
+ *   imap.<domain> / smtp.<domain>, not the public host name.
  * 10.8.2: the HTTPS warning and the HTTPS chip follow the public HTTPS check
  *   (lib/publicHttps.ts) when the server provides it.
  */
@@ -28,8 +30,9 @@ import { httpsByProxyText, renderProxyHint, type FrontInfo } from '../lib/proxyH
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
-  certServiceChips, httpsServedProblem, httpsSwitchName, httpsWarningText, mailFixSuggestion, protocolBadges, unreadableKeyText,
-  warningSummary, type BadgeLook, type ProtocolBadge, type ServedPort, type ServedReport, type UnreadableKeyCert,
+  bothNamesPrefill, certServiceChips, httpsServedProblem, httpsSwitchName, httpsWarningText, mailFixSuggestion, partialCoverageNotes,
+  protocolBadges, unreadableKeyText, warningSummary, type AcmePrefill, type BadgeLook, type ProtocolBadge, type ServedPort,
+  type ServedReport, type UnreadableKeyCert,
 } from '../lib/servedCert.js';
 import {
   protocolBody, protocolHolder, protocolMoveToast, protocolsOf, toggleProtocol, type CertProtocol, type LockableCert,
@@ -200,6 +203,36 @@ export function PublicHttpsStatus() {
             ? <Loader2 size={12} className="animate-spin" aria-hidden="true" />
             : <RefreshCw size={12} aria-hidden="true" />}
           {t('https_check_now')}
+        </button>
+      </Can>
+    </div>
+  );
+}
+
+/**
+ * 10.9.2: a mail protocol serves a trusted certificate for its protocol host name
+ * (imap.<domain>) but not for the public host name — a muted info line (no warning,
+ * no "Jetzt zuweisen") with "Zertifikat für beide Namen anfordern", which opens the
+ * Let's Encrypt dialog prefilled (bothNamesPrefill). Nothing without such a port.
+ */
+export function PartialCoverageInfo({ allCerts, onRequestBoth }: {
+  allCerts?: readonly LockableCert[];
+  onRequestBoth: (prefill: AcmePrefill) => void;
+}) {
+  const { can } = usePermissions();
+  const { data } = useServedCert(can('servers', 'read'));
+  const notes = partialCoverageNotes(data);
+  const prefill = bothNamesPrefill(data, allCerts);
+  if (notes.length === 0 || !prefill) return null;
+  return (
+    <div className="mb-4 flex items-start gap-2 text-xs">
+      <p role="status" className="flex-1 flex items-start gap-1.5 text-fg-muted">
+        <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+        <span>{notes.map((n) => n.text).join(' ')}</span>
+      </p>
+      <Can area="servers" access="write">
+        <button type="button" className="btn-secondary text-xs shrink-0" onClick={() => onRequestBoth(prefill)}>
+          Zertifikat für beide Namen anfordern
         </button>
       </Can>
     </div>
