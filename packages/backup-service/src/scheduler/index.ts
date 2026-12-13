@@ -9,7 +9,7 @@ import { exportZip } from '../export/zip.js';
 import { exportMbox } from '../export/mbox.js';
 import { uploadToS3, getSignedDownloadUrl, deleteObject } from '../upload/s3.js';
 import {
-  scheduleSignature, retentionCutoff, retentionWindow, newestArchivePerMailbox, fullBackupUserKey, failureNotice,
+  scheduleSignature, retentionCutoff, retentionWindow, newestArchivePerMailbox, fullBackupUserKey, fullBackupSharedKey, failureNotice,
   type ScheduleData,
 } from './schedule-input.js';
 import { claimSlot, withLock, LOCK_KEYS, type LockRedis, type LockResult } from './locks.js';
@@ -357,9 +357,31 @@ export function fullBackupOutcome(jobId: string, total: number, failed: number):
   return { jobId, status: 'COMPLETED', total, failed, errorMsg: failed > 0 ? `${failed} von ${total} Postfach-Sicherungen fehlgeschlagen` : null };
 }
 
+export interface FullBackupMailbox {
+  mailboxId: string;
+  /** null = shared mailbox. */
+  userId: string | null;
+  email: string;
+}
+
+/**
+ * 10.9.3: what a full backup covers — EVERY mailbox: user mailboxes of active
+ * and deactivated users, and shared mailboxes (before: only active users).
+ */
+export async function fullBackupMailboxes(): Promise<FullBackupMailbox[]> {
+  const rows = await prisma.mailbox.findMany({
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, userId: true, user: { select: { email: true } }, sharedBox: { select: { email: true } } },
+  });
+  return rows.flatMap((m: { id: string; userId: string | null; user: { email: string } | null; sharedBox: { email: string } | null }) => {
+    const email = m.user?.email ?? m.sharedBox?.email;
+    return email ? [{ mailboxId: m.id, userId: m.userId, email }] : [];
+  });
+}
+
 /**
  * v3.18.26 fix: writes ONE master job upfront with status=RUNNING, then
- * child jobs per user. The frontend immediately sees a RUNNING job.
+ * child jobs per mailbox. The frontend immediately sees a RUNNING job.
  */
 export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
   const startedAt = new Date();
@@ -379,10 +401,7 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
       await prisma.backupJob.update({ where: { id: masterJob.id }, data: { progressMeta: meta as never, ...(progress !== undefined ? { progress } : {}) } });
     }, { phase: 'user-export' }).start();
     try {
-      const users = await prisma.user.findMany({
-        where: { active: true },
-        select: { id: true, email: true },
-      });
+      const users = await fullBackupMailboxes();
       let total = 0;
       let failed = 0;
       let totalSize = 0n;
@@ -398,16 +417,16 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
 
         const childStarted = new Date();
         try {
-          const outPath = join(tmpdir(), `coremail-backup-${user.id}-${Date.now()}.zip`);
-          const { messageCount } = await exportZip(user.id, null, outPath);
-          const s3Key = fullBackupUserKey(startedAt, masterJob.id, user.email);
+          const outPath = join(tmpdir(), `coremail-backup-${user.mailboxId}-${Date.now()}.zip`);
+          const { messageCount } = await exportZip(user.userId, null, outPath, user.mailboxId);
+          const s3Key = (user.userId ? fullBackupUserKey : fullBackupSharedKey)(startedAt, masterJob.id, user.email);
           const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
           // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
           const stored = await uploadToS3(outPath, s3Key, 'application/zip').finally(() => unlink(outPath).catch(() => undefined));
 
           await prisma.backupJob.create({
             data: {
-              userId: user.id,
+              userId: user.userId,
               scope: 'user',
               format: 'zip',
               status: 'COMPLETED',
@@ -427,11 +446,11 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
           totalMessages += messageCount;
         } catch (err) {
           failed++;
-          log.error({ err, userId: user.id }, 'User backup failed');
+          log.error({ err, userId: user.userId, mailboxId: user.mailboxId }, 'Mailbox backup failed');
           const errorClass = classifyError(err);
           await prisma.backupJob.create({
             data: {
-              userId: user.id,
+              userId: user.userId,
               scope: 'user',
               format: 'zip',
               status: 'FAILED',

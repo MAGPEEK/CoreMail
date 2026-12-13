@@ -10,7 +10,7 @@ const users = [{ id: 'u1', email: 'alice@ex.com' }, { id: 'u2', email: 'Bob.Smit
 
 test('archive keys: mailbox / full (9.2 + pre-9.2) / system', () => {
   assert.deepEqual(archiveKeyInfo('mailbox/u1/1763251200000.mbox.enc'), {
-    format: 'mbox', encrypted: true, kind: 'mailbox', ownerUserId: 'u1', ownerEmailGuess: null, date: '2025-11-16T00:00:00.000Z',
+    format: 'mbox', encrypted: true, kind: 'mailbox', ownerUserId: 'u1', ownerEmailGuess: null, shared: false, date: '2025-11-16T00:00:00.000Z',
   });
   assert.equal(archiveKeyInfo('full-backup/2026-11-16/run1/Bob.Smith_at_ex.com.zip.enc').ownerEmailGuess, 'Bob.Smith@ex.com');
   assert.equal(archiveKeyInfo('full-backup/2026-01-02/a_at_b.de.zip').date, '2026-01-02T00:00:00.000Z');
@@ -102,4 +102,23 @@ test('automation: recommended setup needed until full + system schedules are ena
   assert.equal(all[0]!.detail, 'Vollbackup täglich 02:00 UTC, 30 Tage aufbewahrt');
   assert.ok(all.some((c) => c.what.includes('BACKUP_ENCRYPTION_KEY')), 'keys are never in the backups');
   assert.equal(backupCoverage([{ scope: 'user', enabled: true, cron: '0 2 * * *', retentionDays: 7, targetUserId: 'u1' }])[0]!.state, 'partial');
+});
+
+test('10.9.3: a shared mailbox\'s full-backup part shows its address and restores without a target user', () => {
+  const key = 'full-backup/2026-12-13/run1/shared/team_at_ex.com.zip.enc';
+  const info = archiveKeyInfo(key);
+  assert.equal(info.kind, 'full');
+  assert.equal(info.shared, true);
+  assert.equal(info.ownerEmailGuess, 'team@ex.com');
+  assert.equal(info.date, '2026-12-13T00:00:00.000Z');
+  // the shared address is never resolved to a user, even one with the same address
+  const jobs = [{ id: 'j1', userId: null, scope: 'user', format: 'zip', status: 'COMPLETED', downloadUrl: key, createdAt: '2026-12-13T02:01:00.000Z' }];
+  const [s] = restoreSources([], jobs, [...users, { id: 'u3', email: 'team@ex.com' }]);
+  assert.deepEqual([s!.ownerUserId, s!.ownerEmail, s!.shared, s!.jobId], [null, 'team@ex.com', true, 'j1']);
+  assert.equal(sourceLabel(s!, () => 'd'), 'team@ex.com — Vollbackup (ZIP, verschlüsselt) — d');
+  assert.equal(restoreFormError({ source: s!, targetUserId: '', mode: 'subfolder', folderId: '' }), null);
+  assert.deepEqual(restoreRequestBody({ source: s!, targetUserId: '', mode: 'original', folderId: '' }), { jobId: 'j1', mode: 'original' });
+  assert.match(String(restoreFormError({ source: s!, targetUserId: '', mode: 'folder', folderId: '' })), /Geteiltes Postfach/);
+  assert.equal(restoreFormError({ source: s!, targetUserId: 'u1', mode: 'subfolder', folderId: '' }), null, 'or into a chosen user mailbox');
+  assert.equal(canRestoreJob(jobs[0]!), true);
 });

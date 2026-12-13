@@ -28,7 +28,8 @@ they were documented as "daily full backup" but nothing read them). The Zeitplä
 the configured schedules cover and what they do not. The page warns when no enabled full backup
 schedule exists; the backup-service logs the same warning at start.
 
-Scopes: `full` (one encrypted ZIP per active user), `user` (one mailbox, ZIP or MBOX), `system`
+Scopes: `full` (one encrypted ZIP per mailbox: every user mailbox, also of deactivated users, and
+every shared mailbox — since 10.9.3; before: active users only), `user` (one mailbox, ZIP or MBOX), `system`
 (database dump + object-store manifest). Schedules run once per cron fire across all instances
 (Redis lock). `retentionDays` removes the schedule's own backups older than that after each
 successful run (manual backups are never removed automatically; the newest archive of every
@@ -58,7 +59,8 @@ without heartbeat for 15 minutes is marked `FAILED`. Jobs of the restarted host 
 - **MBOX** (mboxrd, original messages of all folders; no folders, no flags). Since 9.5 the
   `From ` separator line carries the internal date (before: the Date header).
 - Object keys: `mailbox/<userId>/<epochMs>.zip|mbox.enc`, full backups
-  `full-backup/<day>/<runId>/<email>.zip.enc`.
+  `full-backup/<day>/<runId>/<email>.zip.enc`, shared mailboxes
+  `full-backup/<day>/<runId>/shared/<email>.zip.enc` (restored into the shared mailbox by default).
 - Download in the BCP (decrypted on the fly) or offline:
   `BACKUP_ENCRYPTION_KEY=<64 hex> node scripts/decrypt-backup.mjs in.zip.enc out.zip`.
 
@@ -66,7 +68,7 @@ without heartbeat for 15 minutes is marked `FAILED`. Jobs of the restarted host 
 
 Two ways, both run as a job (scope `restore`, progress and result under „Jobs"):
 
-1. **Aus dem Backup-Archiv** — pick a stored archive (single-mailbox backups and the per-user
+1. **Aus dem Backup-Archiv** — pick a stored archive (single-mailbox backups and the per-mailbox
    parts of full backups; also the ↺ button in the Jobs and Backup-Archiv tabs). The target is
    the original mailbox by default, or any other mailbox. Encrypted archives are decrypted with
    the configured key; a missing or different key is reported before anything is written
@@ -94,7 +96,8 @@ Rules:
   flag information (MBOX, ZIPs from before 9.3) restore as `\Seen`.
 - One restore per target mailbox at a time (409 otherwise).
 - **Contacts and contact groups (9.5)** of a ZIP backup go into the address book of the target
-  mailbox's owner (a restore always targets a user's mailbox). The address book has no folders, so
+  mailbox's owner; a shared mailbox has no address book, so a restore into it (10.9.3: the default
+  target of a shared mailbox's archive, modes `subfolder` / `original`) restores mail only. The address book has no folders, so
   the restore mode does not apply to it: also a restore into the restore folder
   („Wiederhergestellt <Datum>") or into a chosen folder puts the cards into the one address book —
   safe, because nothing that is already there (same UID) is added or changed. Restored cards get

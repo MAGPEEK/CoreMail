@@ -76,3 +76,17 @@ test('fullBackupUserKey: two full backups on the same day never share an object 
   assert.notEqual(a, b);
   assert.equal(fullBackupUserKey(d, '../x', 'a/b@c'), 'full-backup/2026-11-16/___x/a_b_at_c.zip');
 });
+
+test('10.9.3: a shared mailbox\'s full-backup key never collides with a user key; retention keeps its newest archive', async () => {
+  const { fullBackupUserKey, fullBackupSharedKey } = await import('./schedule-input.js');
+  const d = new Date('2026-12-13T02:00:00Z');
+  assert.equal(fullBackupSharedKey(d, 'run1', 'team@ex.test'), 'full-backup/2026-12-13/run1/shared/team_at_ex.test.zip');
+  assert.notEqual(fullBackupSharedKey(d, 'run1', 'team@ex.test'), fullBackupUserKey(d, 'run1', 'team@ex.test'));
+  const keep = newestArchivePerMailbox([
+    { id: 'master-2', userId: null, downloadUrl: null },
+    { id: 'team-2', userId: null, downloadUrl: 'full-backup/2026-12-13/run2/shared/team_at_ex.test.zip.enc' },
+    { id: 'sales-1', userId: null, downloadUrl: 'full-backup/2026-12-12/run1/shared/sales_at_ex.test.zip.enc' },
+    { id: 'team-1', userId: null, downloadUrl: 'full-backup/2026-12-12/run1/shared/team_at_ex.test.zip.enc' },
+  ]);
+  assert.deepEqual([...keep].sort(), ['master-2', 'sales-1', 'team-2']);
+});

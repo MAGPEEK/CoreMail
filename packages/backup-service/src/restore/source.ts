@@ -5,6 +5,7 @@
  *   mailbox/<userId>/<epochMs>.zip|mbox[.enc]          single-mailbox backup
  *   full-backup/<day>/<runId>/<email*>.zip[.enc]        one user's part of a full backup (9.2+)
  *   full-backup/<day>/<email*>.zip[.enc]                the same before 9.2
+ *   full-backup/<day>/<runId>/shared/<email*>.zip[.enc] a shared mailbox's part (10.9.3+)
  *   system/<day>/<jobId>/…                              database dump — never restored here
  * (<email*> = address with "@" → "_at_" and unsafe characters → "_").
  */
@@ -21,6 +22,8 @@ export interface ArchiveKeyInfo {
   ownerUserId: string | null;
   /** Owner address guessed from a full-backup key (lossy: unsafe characters became "_"). */
   ownerEmailGuess: string | null;
+  /** 10.9.3: true = `ownerEmailGuess` is the address of a shared mailbox (`…/shared/<email*>`). */
+  shared: boolean;
   /** Backup time encoded in the key (epoch-ms file name or the day folder). */
   date: Date | null;
 }
@@ -38,17 +41,18 @@ export function archiveKeyInfo(key: string): ArchiveKeyInfo {
   let ownerUserId: string | null = null;
   let ownerEmailGuess: string | null = null;
   let date: Date | null = null;
+  const shared = kind === 'full' && parts.length === 5 && parts[3] === 'shared';
   if (kind === 'mailbox' && parts.length === 3) {
     ownerUserId = parts[1] || null;
     const ms = /^(\d{10,16})\./.exec(file)?.[1];
     if (ms) date = new Date(Number(ms));
-  } else if (kind === 'full' && (parts.length === 3 || parts.length === 4)) {
+  } else if (kind === 'full' && (parts.length === 3 || parts.length === 4 || shared)) {
     const base = file.replace(/\.(zip|mbox)$/i, '');
     ownerEmailGuess = base.includes('_at_') ? base.replace('_at_', '@') : null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? '')) date = new Date(`${parts[1]}T00:00:00Z`);
   }
   if (date && Number.isNaN(date.getTime())) date = null;
-  return { format, encrypted, kind, ownerUserId, ownerEmailGuess, date };
+  return { format, encrypted, kind, ownerUserId, ownerEmailGuess, shared, date };
 }
 
 /** Name of the restore folder: "Wiederhergestellt YYYY-MM-DD" (date of the backup, UTC). */

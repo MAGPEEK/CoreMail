@@ -6,6 +6,7 @@
  *   mailbox/<userId>/<epochMs>.zip|mbox[.enc]       single-mailbox backup
  *   full-backup/<day>/<runId>/<email*>.zip[.enc]     one user's part of a full backup
  *   full-backup/<day>/<email*>.zip[.enc]             the same before 9.2
+ *   full-backup/<day>/<runId>/shared/<email*>.zip[.enc] a shared mailbox's part (10.9.3+)
  *   system/<day>/<jobId>/…                           database dump (not restorable here)
  */
 
@@ -38,6 +39,8 @@ export interface KeyInfo {
   kind: ArchiveKind;
   ownerUserId: string | null;
   ownerEmailGuess: string | null;
+  /** 10.9.3: true = `ownerEmailGuess` is the address of a shared mailbox (`…/shared/<email*>`). */
+  shared: boolean;
   date: string | null;
 }
 
@@ -55,16 +58,17 @@ export function archiveKeyInfo(key: string): KeyInfo {
   let ownerUserId: string | null = null;
   let ownerEmailGuess: string | null = null;
   let date: string | null = null;
+  const shared = kind === 'full' && parts.length === 5 && parts[3] === 'shared';
   if (kind === 'mailbox' && parts.length === 3) {
     ownerUserId = parts[1] || null;
     const ms = /^(\d{10,16})\./.exec(file)?.[1];
     if (ms) date = new Date(Number(ms)).toISOString();
-  } else if (kind === 'full' && (parts.length === 3 || parts.length === 4)) {
+  } else if (kind === 'full' && (parts.length === 3 || parts.length === 4 || shared)) {
     const base = file.replace(/\.(zip|mbox)$/i, '');
     ownerEmailGuess = base.includes('_at_') ? base.replace('_at_', '@') : null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? '')) date = `${parts[1]}T00:00:00.000Z`;
   }
-  return { format, encrypted, kind, ownerUserId, ownerEmailGuess, date };
+  return { format, encrypted, kind, ownerUserId, ownerEmailGuess, shared, date };
 }
 
 export interface RestoreSource {
@@ -75,6 +79,8 @@ export interface RestoreSource {
   encrypted: boolean;
   ownerUserId: string | null;
   ownerEmail: string | null;
+  /** 10.9.3: part of a shared mailbox (ownerEmail = its address); restored into it without a target user. */
+  shared?: boolean;
   /** Backup time (ISO). */
   date: string;
   size: number | null;
@@ -99,7 +105,8 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
     const info = archiveKeyInfo(key);
     if (!info.format || info.kind === 'system') return;
     const job = jobByKey.get(key) ?? null;
-    const ownerUserId = job?.userId ?? info.ownerUserId ?? idOfEmail(info.ownerEmailGuess);
+    // a shared mailbox's address is never matched against the users
+    const ownerUserId = job?.userId ?? info.ownerUserId ?? (info.shared ? null : idOfEmail(info.ownerEmailGuess));
     const jobSize = job?.sizeBytes === null || job?.sizeBytes === undefined ? null : Number(job.sizeBytes);
     byKey.set(key, {
       key,
@@ -109,6 +116,7 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
       encrypted: info.encrypted,
       ownerUserId,
       ownerEmail: emailOf(ownerUserId) ?? info.ownerEmailGuess,
+      shared: info.shared,
       date: job?.createdAt ?? info.date ?? fallbackDate ?? new Date(0).toISOString(),
       size: size ?? (Number.isFinite(jobSize) ? jobSize : null),
     });
@@ -144,7 +152,10 @@ export interface RestoreForm {
 /** Validation of the restore form; the error text is shown in the BCP. */
 export function restoreFormError(f: RestoreForm): string | null {
   if (!f.source) return 'Bitte ein Backup-Archiv wählen';
-  if (!f.targetUserId && !f.source.ownerUserId) return 'Das ursprüngliche Postfach ist unbekannt — bitte ein Zielpostfach wählen';
+  // 10.9.3: a shared mailbox's archive goes back into the shared mailbox (resolved by the backup-service)
+  const sharedOwner = !f.targetUserId && !!f.source.shared;
+  if (!f.targetUserId && !f.source.ownerUserId && !sharedOwner) return 'Das ursprüngliche Postfach ist unbekannt — bitte ein Zielpostfach wählen';
+  if (sharedOwner && f.mode === 'folder') return 'Geteiltes Postfach: bitte in einen neuen Ordner oder in die ursprünglichen Ordner wiederherstellen';
   if (f.mode === 'folder' && !f.folderId) return 'Bitte einen Zielordner wählen';
   return null;
 }

@@ -41,9 +41,13 @@ async function* folderMessages(folderId: string) {
  * The folders of the user's own mailbox to export: all of them, or the
  * requested ones that belong to it — a foreign folder id is dropped (it comes
  * from the request body), so a user can never export another mailbox.
+ * 10.9.3: `mailboxId` (full backup) names the mailbox directly — also a shared
+ * mailbox, which has no user.
  */
-async function folderIdsOf(userId: string, folderIds: string[] | null): Promise<string[] | null> {
-  const mailbox = await prisma.mailbox.findFirst({ where: { userId } });
+async function folderIdsOf(userId: string | null, folderIds: string[] | null, mailboxId?: string): Promise<string[] | null> {
+  const mailbox = mailboxId
+    ? await prisma.mailbox.findUnique({ where: { id: mailboxId } })
+    : userId ? await prisma.mailbox.findFirst({ where: { userId } }) : null;
   if (!mailbox) return null;
   const where = folderIds ? { mailboxId: mailbox.id, id: { in: folderIds } } : { mailboxId: mailbox.id };
   return (await prisma.folder.findMany({ where, select: { id: true } })).map((f: { id: string }) => f.id);
@@ -152,10 +156,11 @@ export interface EmlEntry {
  * segments (`name~2`), so no two archive entries share a name.
  */
 export async function* exportEmlStream(
-  userId: string,
-  folderIds: string[] | null
+  userId: string | null,
+  folderIds: string[] | null,
+  mailboxId?: string
 ): AsyncGenerator<EmlEntry> {
-  const ids = await folderIdsOf(userId, folderIds);
+  const ids = await folderIdsOf(userId, folderIds, mailboxId);
   const usedSegments = new Set<string>();
   for (const folderId of ids ?? []) {
     const folder = await prisma.folder.findUnique({ where: { id: folderId }, select: { name: true } });

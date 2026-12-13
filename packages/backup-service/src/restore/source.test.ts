@@ -13,7 +13,7 @@ import { canDownloadBackup, isBackupAdmin, isMailboxDataRoute } from '../http-ut
 test('archive keys: owner, format, encryption, date', () => {
   const m = archiveKeyInfo('mailbox/cuser123/1763251200000.zip.enc');
   assert.deepEqual({ ...m, date: m.date?.toISOString() }, {
-    format: 'zip', encrypted: true, kind: 'mailbox', ownerUserId: 'cuser123', ownerEmailGuess: null, date: '2025-11-16T00:00:00.000Z',
+    format: 'zip', encrypted: true, kind: 'mailbox', ownerUserId: 'cuser123', ownerEmailGuess: null, shared: false, date: '2025-11-16T00:00:00.000Z',
   });
   const full = archiveKeyInfo(`${fullBackupUserKey(new Date('2026-11-16T02:00:00Z'), 'run1', 'Bob.Smith@ex.com')}.enc`);
   assert.equal(full.kind, 'full');
@@ -81,4 +81,15 @@ test('RBAC: restore is a mailbox-data route; system dumps only for ORGANIZATION_
   assert.equal(canDownloadBackup('COMPLIANCE_MANAGEMENT', 'odd-key.enc', 'system'), false);
   assert.equal(canDownloadBackup('COMPLIANCE_MANAGEMENT', 'mailbox/u/1.zip.enc', 'user'), true);
   assert.equal(canDownloadBackup('SERVER_MANAGEMENT', 'mailbox/u/1.zip.enc'), false);
+});
+
+test('10.9.3: a shared mailbox\'s full-backup key is recognised as such', async () => {
+  const { fullBackupSharedKey } = await import('../scheduler/schedule-input.js');
+  const info = archiveKeyInfo(`${fullBackupSharedKey(new Date('2026-12-13T02:00:00Z'), 'run1', 'team@ex.test')}.enc`);
+  assert.equal(info.kind, 'full');
+  assert.equal(info.format, 'zip');
+  assert.equal(info.shared, true);
+  assert.equal(info.ownerEmailGuess, 'team@ex.test');
+  assert.equal(info.date?.toISOString(), '2026-12-13T00:00:00.000Z');
+  assert.equal(archiveKeyInfo(fullBackupUserKey(new Date(), 'run1', 'bob@ex.test')).shared, false);
 });

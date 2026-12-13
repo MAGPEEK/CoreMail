@@ -15,8 +15,18 @@ import { isStale, isOrphanAtStartup, lastBeat, JobHeartbeat } from './job-progre
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/coremail_test';
 process.env['JWT_SECRET'] ??= 'x'.repeat(40);
 process.env['PEPPER'] ??= 'y'.repeat(40);
-(globalThis as Record<string, unknown>)['__prisma'] ??= { $on: () => undefined };
-const { fullBackupOutcome, scheduleStatusOf, jobObjectKeys } = await import('./index.js');
+// 10.9.3: mailbox rows of the full-backup test (an active user, a deactivated user, a shared mailbox)
+const MAILBOXES = [
+  { id: 'mb-alice', userId: 'alice', user: { email: 'alice@ex.test' }, sharedBox: null },
+  { id: 'mb-bob', userId: 'bob', user: { email: 'bob@ex.test' }, sharedBox: null }, // deactivated user
+  { id: 'mb-team', userId: null, user: null, sharedBox: { email: 'team@ex.test' } },
+];
+const mailboxQueries: Array<{ where?: unknown }> = [];
+(globalThis as Record<string, unknown>)['__prisma'] ??= {
+  $on: () => undefined,
+  mailbox: { findMany: async (args: { where?: unknown }) => { mailboxQueries.push(args); return MAILBOXES; } },
+};
+const { fullBackupOutcome, scheduleStatusOf, jobObjectKeys, fullBackupMailboxes } = await import('./index.js');
 const { pgEnvFromUrl, systemBackupPrefix, writeObjectManifest, runPgDump } = await import('./system-backup.js');
 
 test('schedule input: scope system forces the database dump format and drops a target', () => {
@@ -122,4 +132,14 @@ test('object-store manifest lists every object; pg_dump errors are reported', as
   await assert.rejects(runPgDump(join(dir, 'x.dump'), {}, join(dir, 'no-such-pg_dump')), /nicht verfügbar/);
   // a binary that exits non-zero (node rejects the pg_dump options) → stderr in the message
   await assert.rejects(runPgDump(join(dir, 'x.dump'), {}, process.execPath), /pg_dump fehlgeschlagen \(Exit \d+\)/);
+});
+
+test('10.9.3: the full backup covers every mailbox — deactivated users and shared mailboxes too', async () => {
+  const list = await fullBackupMailboxes();
+  assert.deepEqual(list, [
+    { mailboxId: 'mb-alice', userId: 'alice', email: 'alice@ex.test' },
+    { mailboxId: 'mb-bob', userId: 'bob', email: 'bob@ex.test' },
+    { mailboxId: 'mb-team', userId: null, email: 'team@ex.test' },
+  ]);
+  assert.equal(mailboxQueries[0]?.where, undefined, 'no filter (before: active users only)');
 });
