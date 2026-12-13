@@ -561,18 +561,36 @@ function selectedMailboxId(session: ImapSession, view: NonNullable<ImapSession['
 }
 
 /**
+ * 10.9.3: the columns the callers of loadMessages read (flags, rights, ENVELOPE,
+ * INTERNALDATE, RFC822.SIZE, raw-message source). bodyText/bodyHtml are left
+ * out: only legacy rows without a stored raw object need them (legacyBodies).
+ */
+const MESSAGE_ROW_SELECT = {
+  id: true, uid: true, modSeq: true, flags: true, createdBy: true, createdAt: true, date: true,
+  rawSize: true, storagePath: true, subject: true, fromAddr: true, fromName: true, toAddrs: true,
+  ccAddrs: true, bccAddrs: true, replyTo: true, messageId: true, inReplyTo: true,
+} as const;
+
+/**
  * Database rows of the given UIDs in the selected folder (ascending). UIDs of
  * the view that were expunged elsewhere have no row ("ghosts") and are skipped.
+ * `changedSince` keeps only rows with a higher modSeq (CONDSTORE CHANGEDSINCE).
  */
-async function loadMessages(folderId: string, uids: number[], withAttachments: boolean) {
+async function loadMessages(folderId: string, uids: number[], withAttachments: boolean, changedSince: bigint | null = null) {
   if (uids.length === 0) return [];
-  const where = uids.length <= IN_LIST_LIMIT
-    ? { folderId, deletedAt: null, uid: { in: uids } }
-    : { folderId, deletedAt: null };
+  let uidFilter: { in: number[] } | { gte: number; lte: number } = { in: uids };
+  if (uids.length > IN_LIST_LIMIT) {
+    // Too many for an IN list: the UID range, narrowed to the wanted set below.
+    let min = uids[0]!;
+    let max = min;
+    for (const u of uids) { if (u < min) min = u; if (u > max) max = u; }
+    uidFilter = { gte: min, lte: max };
+  }
   const rows = await prisma.message.findMany({
-    where,
+    where: { folderId, deletedAt: null, uid: uidFilter, ...(changedSince !== null ? { modSeq: { gt: changedSince } } : {}) },
     orderBy: { uid: 'asc' },
-    include: {
+    select: {
+      ...MESSAGE_ROW_SELECT,
       attachments: withAttachments
         ? { select: { filename: true, mimeType: true, storagePath: true, contentId: true, inline: true } }
         : false,
@@ -580,6 +598,15 @@ async function loadMessages(folderId: string, uids: number[], withAttachments: b
   });
   const wanted = new Set(uids);
   return rows.filter((r) => wanted.has(r.uid));
+}
+
+/**
+ * bodyText/bodyHtml of a legacy row (no stored raw object): the reconstruction
+ * of its raw message needs them. Rows with a stored object need none.
+ */
+async function legacyBodies(msg: { id: string; storagePath: string | null }): Promise<{ bodyText: string; bodyHtml: string } | null> {
+  if (msg.storagePath) return null;
+  return prisma.message.findUnique({ where: { id: msg.id }, select: { bodyText: true, bodyHtml: true } });
 }
 
 // ─────────────────────────────────────────────
@@ -1363,8 +1390,7 @@ export async function handleFetch(
     || i.kind === 'RFC822' || i.kind === 'RFC822.TEXT');
   const wantModSeq = session.condstoreEnabled;
 
-  const messages = (await loadMessages(view.folderId, resolveSet(view, sequenceSet, byUid), contentItems))
-    .filter((m) => changedSince === null || m.modSeq > changedSince);
+  const messages = await loadMessages(view.folderId, resolveSet(view, sequenceSet, byUid), contentItems, changedSince);
 
   // Implicit \Seen (never in an EXAMINEd mailbox) in one store operation; the
   // new flags are reported in the FETCH responses.
@@ -1404,7 +1430,7 @@ export async function handleFetch(
     let cached: CachedRaw | null = null;
     if (contentItems || (has('RFC822.SIZE') && !msg.storagePath)) {
       try {
-        cached = await getRaw(session, msg as unknown as RawSourceMessage);
+        cached = await getRaw(session, { ...msg, ...(await legacyBodies(msg)) } as unknown as RawSourceMessage);
       } catch (err) {
         log.error({ err, messageId: msg.id, storagePath: msg.storagePath }, 'IMAP FETCH: raw message unavailable');
         sendNo(session, tag, '[UNAVAILABLE] Message content temporarily unavailable');

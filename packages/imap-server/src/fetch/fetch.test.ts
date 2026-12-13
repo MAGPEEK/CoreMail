@@ -33,7 +33,11 @@ const prismaFake = {
   $on: () => undefined,
   $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(prismaFake),
   message: {
-    findMany: async () => rows.map((r) => ({ ...r, flags: [...r.flags] })),
+    findMany: async (args?: { where?: { modSeq?: { gt: bigint } } }) => rows
+      .filter((r) => !args?.where?.modSeq || r.modSeq > args.where.modSeq.gt)
+      .map((r) => ({ ...r, flags: [...r.flags] })),
+    // legacy-row bodies (commands/index.ts legacyBodies)
+    findUnique: async ({ where }: { where: { id: string } }) => rows.find((x) => x.id === where.id) ?? null,
     update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
       const r = rows.find((x) => x.id === where.id)!;
       Object.assign(r, data);
