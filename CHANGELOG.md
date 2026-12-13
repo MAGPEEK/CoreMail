@@ -13,6 +13,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.4] — 2026-12-13 — Fixes: certificate check on mail ports, password change lockout, mail safety
+
+### Fixed
+
+- **Trusted `imap.<domain>` certificate reported as mismatch**: the `/served` probe of the mail ports took Node's `authorized`, which is also false when the certificate does not name the probed SNI host (the public host name). A trusted certificate for `imap.<domain>` on IMAP therefore counted as untrusted, the 10.9.2 protocol host name rule never applied, the badge stayed amber ("Mail-Ports liefern kein passendes Zertifikat") and the fix button ("Für IMAP verwenden") moved IMAP back to the public-name certificate. The probe now judges the chain apart from the name: `describeCert` reports `chainTrusted` (chain only) next to `trusted` (chain and name, unchanged meaning), and the port check uses `chainTrusted`.
+- **A database error during the certificate lookup replaced the certificate**: every lookup error counted as "no certificate". On a reload broadcast a pool timeout made IMAP fall back to the legacy copy (the SMTP certificate, wrong name), and with both lookups failing the servers generated a self-signed certificate and wrote it over the stored server certificate (`ServerSettings.tlsCert`). Only a missing row means "none" now; on a real error SMTP, IMAP and POP3 keep the certificate they already serve and log a warning (nothing generated or stored). At first start with the database down the in-memory self-signed fallback is unchanged.
+- **Folder delete, EXPUNGE, CLOSE and MOVE touched mail that changed meanwhile**: deleting a folder read its messages before taking any lock, so a message a concurrent APPEND, delivery or MOVE committed into it in between was permanently deleted although the client had its OK. The delete now locks the mailbox and the folder rows before it reads; a later writer fails instead. CLOSE / EXPUNGE / UID EXPUNGE re-check folder, `\Deleted` and deletion state in the update, so a message another client un-flagged or moved after the read is no longer removed; MOVE moves only messages still live in the source folder.
+- **SMTP froze on a long line without line break**: every received chunk re-searched the whole line buffer for CRLF. In DATA an unterminated line may grow to the message size limit, so 25 MB without a line break (unauthenticated, port 25) blocked the SMTP process for seconds per connection — long enough for the outbound worker in the same process to lose its job lock. The session now searches only the new data; limits, BDAT and flow control are unchanged (16 MB in 16 KiB chunks: 4.9 s before, ~28 ms now).
+- **Identical automated messages dropped after 250**: the duplicate check (sender + raw message) could not tell a retry from a new message with the same text, e.g. repeated NAS or UPS alerts via device relay or port 587. A second identical alert lost its rule forward (with forwarding without a copy: neither forwarded nor stored), and after a completed retry every identical message for 5 days skipped its recipients — all after 250 OK. Each SMTP transaction now gets an attempt id; only the retry of a failed attempt reuses it, and the completing retry clears the record. Idempotency of retries after a crash or a 4xx is unchanged. **Behaviour change:** if the 250 of a completed retry is lost, the sender's next retry now delivers a duplicate instead of nothing (RFC 5321 §6.1: duplicates rather than loss).
+
+### Security
+
+- **Password change goes through the re-authentication lockout**: `POST /user/change-password` checked the current password without a lockout, so a stolen session could guess the password at the general API rate (~288 000 attempts a day) and take over the account. It now uses the same re-authentication check as the recovery-email routes: 10 failures in 15 minutes per user answer 429 `REAUTH_LOCKED` ("Zu viele Fehlversuche. Bitte warten Sie einige Minuten."), a wrong password 403 `REAUTH_FAILED` ("Das Passwort ist falsch."); passkey-only accounts cannot confirm with a password. A successful change writes an audit entry.
+
+### Upgrade
+
+- No configuration changes.
+- **Helm chart 3.9.4**: default image 10.9.4.
+
+---
+
 ## [10.9.3] — 2026-12-13 — Fixes from the 2026-12-13 code audit
 
 ### Fixed
