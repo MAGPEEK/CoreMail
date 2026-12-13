@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { saveDraftWith, draftConflictFromBody, isDraftLocked, DraftSupersededError, DraftLockedError } from './draft-conflict.ts';
+import { saveDraftWith, draftConflictFromBody, isDraftLocked, isDraftNewerElsewhere, DraftSupersededError, DraftLockedError } from './draft-conflict.ts';
 
 type P = { keepAttachmentIds: string[]; text: string };
 const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
 
-function server(answers: Array<(id: string, p: P) => unknown>) {
+function server(answers: Array<(id: string, p: P) => unknown>, clientId?: string) {
   const calls: Array<{ op: 'post' | 'put'; id?: string; p: P }> = [];
   let i = 0;
   const next = (id: string, p: P) => {
@@ -16,6 +16,7 @@ function server(answers: Array<(id: string, p: P) => unknown>) {
   return {
     calls,
     ops: {
+      ...(clientId ? { clientId } : {}),
       post: async (p: P) => { calls.push({ op: 'post', p }); return next('', p); },
       put: async (id: string, p: P) => { calls.push({ op: 'put', id, p }); return next(id, p); },
     },
@@ -24,13 +25,22 @@ function server(answers: Array<(id: string, p: P) => unknown>) {
 
 test('409 DRAFT_SUPERSEDED: retried once on the current version with mapped attachments — never a new draft', async () => {
   const s = server([
-    () => new DraftSupersededError('replaced', 'v3', { a1: 'a9' }),
+    () => new DraftSupersededError('replaced', 'v3', { a1: 'a9' }, 'w1'),
     (id) => ({ id: `${id}-next` }),
-  ]);
+  ], 'w1');
   const r = await saveDraftWith('v1', { keepAttachmentIds: ['a1', 'gone'], text: 'x' }, s.ops);
   assert.deepEqual(r, { id: 'v3-next' });
   assert.deepEqual(s.calls.map((c) => [c.op, c.id]), [['put', 'v1'], ['put', 'v3']]);
   assert.deepEqual(s.calls[1]!.p.keepAttachmentIds, ['a9']);
+});
+
+test('A7: a newer version from another window (or unknown) is never overwritten — autosave stops', async () => {
+  for (const by of ['phone', null]) {
+    const s = server([() => new DraftSupersededError('replaced', 'v3', {}, by)], 'laptop');
+    await assert.rejects(saveDraftWith('v1', { keepAttachmentIds: ['a1'], text: 'x' }, s.ops), (err) => isDraftLocked(err) && isDraftNewerElsewhere(err));
+    assert.deepEqual(s.calls.map((c) => [c.op, c.id]), [['put', 'v1']], 'no retry on the newer version, no POST');
+  }
+  assert.equal((draftConflictFromBody({ code: 'DRAFT_SUPERSEDED', currentId: 'v2', supersededBy: 'w1' }, 409, 'm') as DraftSupersededError).by, 'w1');
 });
 
 test('409 DRAFT_SENDING / DRAFT_SENT: no POST, the error reaches autosave (fatal)', async () => {

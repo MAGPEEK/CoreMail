@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 import {
   PLACEHOLDER_IMG, classifyUrl, normalizeCid, filterStyle, srcsetIsInlineOnly, proxyableUrl, escapeHtml, FORBIDDEN_MAIL_TAGS,
-} from './mailHtmlCss.js';
+} from './mailHtmlCss.ts';
 
 /**
  * Sanitizes untrusted mail HTML before it is rendered with dangerouslySetInnerHTML.

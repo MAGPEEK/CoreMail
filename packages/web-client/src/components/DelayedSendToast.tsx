@@ -17,6 +17,8 @@ import { createSendQueue, type PendingSend } from '../lib/send-delay.js';
 import { translate, fmt } from '../i18n/useT.js';
 import { useUiStore, type ComposeContext } from '../store/ui.js';
 import { toastError } from '../lib/errors.js';
+import { composeRuntimes } from './compose/composeRuntime.js';
+import { hasPendingChanges } from '../lib/composeRules.js';
 
 const sendQueue = createSendQueue();
 
@@ -120,11 +122,14 @@ export function undoLatestSend(): boolean {
   return false;
 }
 
-/** Layout hook: warn before closing the tab while a send can still be undone. */
+/** Layout hook: warn before closing the tab while a send can still be undone or a draft has unsaved changes (A8: flushed first). */
 export function useSendGuard(): void {
   useEffect(() => {
     const beforeUnload = (e: BeforeUnloadEvent) => {
-      if (sendQueue.pendingCount() === 0) return;
+      const unsaved = composeRuntimes.keys().map((k) => composeRuntimes.get(k)!)
+        .filter((rt) => !rt.finished && hasPendingChanges(rt.saver.status));
+      for (const rt of unsaved) void rt.saver.flush().catch(() => undefined);
+      if (sendQueue.pendingCount() === 0 && unsaved.length === 0) return;
       e.preventDefault();
       // Legacy browsers need returnValue set to show the dialog
       e.returnValue = '';

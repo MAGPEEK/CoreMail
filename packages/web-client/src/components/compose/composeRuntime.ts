@@ -7,7 +7,7 @@
  * tab. Logout saves every open draft first (lib/compose-flush.ts).
  */
 import { createDraftAutosave, mergeSavedAttachments, isDraftAttachment, type DraftAutosave, type SaveStatus } from '../../lib/draft-autosave.js';
-import { isDraftLocked, saveDraft, type DraftPayload, type SavedDraftResponse } from '../../lib/draft-api.js';
+import { isDraftLocked, isDraftNewerElsewhere, saveDraft, type DraftPayload, type SavedDraftResponse } from '../../lib/draft-api.js';
 import { registerComposeFlush } from '../../lib/compose-flush.js';
 import { createRuntimeRegistry } from '../../lib/composeRuntime.js';
 import { hasPendingChanges } from '../../lib/composeRules.js';
@@ -30,6 +30,8 @@ export interface ComposeRuntime {
   returnFocus: HTMLElement | null;
   /** Time of the last successful save (status line after a tab switch). */
   savedAt: string | undefined;
+  /** Autosave stopped because another device saved a newer version (A7). */
+  newerElsewhere?: boolean;
 }
 
 const EMPTY_PAYLOAD: ComposePayload = {
@@ -85,6 +87,7 @@ export function composeRuntime(key: string, initialId: string | null): ComposeRu
       isFatal: isDraftLocked,
       onStatus: (status, info) => {
         if (info.savedAt) rt.savedAt = info.savedAt;
+        if (status === 'locked') rt.newerElsewhere = isDraftNewerElsewhere(info.error);
         rt.bind.status(status, info.savedAt ? { savedAt: info.savedAt } : {});
       },
       onSaved: (saved, state) => rt.bind.saved(saved as SavedDraftResponse, state),

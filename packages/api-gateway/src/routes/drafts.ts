@@ -81,7 +81,7 @@ const isQueued = (row: { scheduledStatus: string | null }): boolean =>
 async function staleDraftOutcome(userId: string, id: string): Promise<Outcome | null> {
   const state = await lookupDraftState(userId, id);
   if (state?.kind === 'superseded') {
-    return { status: 409, body: { error: 'Entwurf wurde durch eine neuere Version ersetzt', code: 'DRAFT_SUPERSEDED', currentId: state.currentId, attachmentIds: state.attachmentIds } };
+    return { status: 409, body: { error: 'Entwurf wurde durch eine neuere Version ersetzt', code: 'DRAFT_SUPERSEDED', currentId: state.currentId, attachmentIds: state.attachmentIds, supersededBy: state.by } };
   }
   if (state?.kind === 'sent') return { status: 409, body: { error: 'Entwurf wurde bereits gesendet', code: 'DRAFT_SENT' } };
   return null;
@@ -102,6 +102,8 @@ const DraftSchema = z.object({
   sendAs: z.string().email().optional(),
   sendOnBehalfOf: z.string().email().optional(),
   keepAttachmentIds: z.array(z.string().max(100)).max(MAX_SEND_FILES).default([]),
+  /** A7: per-window id; echoed as `supersededBy` so a client only retargets onto its own newer version. */
+  clientId: z.string().max(100).optional(),
   /** 9.4: Importance / X-Priority headers of the draft (and of the mail sent from it). */
   importance: z.enum(['high', 'normal', 'low']).default('normal'),
   /** 9.4: Sensitivity header of the draft (and of the mail sent from it). */
@@ -356,7 +358,7 @@ async function writeDraft(
       const n = rows.find((r) => r.storagePath === a.storagePath);
       if (n) attachmentIds[a.id] = n.id;
     }
-    await recordDraftSuperseded(userId, previous.id, created.id, attachmentIds);
+    await recordDraftSuperseded(userId, previous.id, created.id, attachmentIds, input.clientId);
     await releaseUnreferencedObjects(released);
   }
   return {
