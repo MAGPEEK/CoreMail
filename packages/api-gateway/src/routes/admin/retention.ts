@@ -545,7 +545,8 @@ adminRetentionRouter.delete('/:id/assignments/:aid', async (req: Request, res: R
 /**
  * POST /api/v1/admin/compliance/retention/run
  * Manually trigger a retention policy run (admin only).
- * Returns the run results synchronously (may take a while for large orgs).
+ * 10.9.6: 202 as soon as the run started — it can take longer than any HTTP
+ * timeout; the result appears in GET /runs.
  */
 adminRetentionRouter.post('/run', async (_req: Request, res: Response) => {
   // Lazy import to avoid circular dep with backup-service
@@ -570,8 +571,7 @@ adminRetentionRouter.post('/run', async (_req: Request, res: Response) => {
       return;
     }
 
-    const result = await response.json();
-    res.json(result);
+    res.status(202).json({ started: true });
   } catch (err) {
     res.status(503).json({
       error: 'Backup service unavailable',

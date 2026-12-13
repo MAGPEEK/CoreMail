@@ -32,6 +32,26 @@ export function runRetentionLocked(r: LockRedis = lockRedis(), run: () => Promis
 }
 
 /**
+ * 10.9.6: starts a manual run and resolves as soon as it holds the lock (true) or
+ * found another run in progress (false). The run continues in the background and
+ * records its result in managedFolderRun (the admin panel's run list).
+ */
+export function startRetentionRun(
+  r: LockRedis = lockRedis(),
+  run: (signal?: AbortSignal) => Promise<RetentionRunResult> = runRetentionPolicies,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    runRetentionLocked(r, (signal?: AbortSignal) => { resolve(true); return run(signal); }).then((out) => {
+      if (out.ran) log.info(out.value, 'Manual retention run complete');
+      else resolve(false);
+    }, (err: unknown) => {
+      log.error({ err }, 'Manual retention run failed');
+      reject(err); // no-op once started
+    });
+  });
+}
+
+/**
  * v7.1.0: one retention run per cron fire across all instances — the instance
  * that claims the fire slot runs it, and only if no run is still in progress.
  */
@@ -587,17 +607,4 @@ export async function runSingleMailboxBackup(opts: {
   };
   const done = runInBackground(work, job.id);
   return { jobId: job.id, done };
-}
-
-/**
- * v3.18.26 BC layer: old function with the same signature as before (for
- * imports in restore/server.ts that are not migrated yet).
- */
-export async function runUserBackup(
-  userId: string,
-  format: 'mbox' | 'zip',
-  folderIds: string[] | null,
-): Promise<{ jobId: string; downloadUrl: string }> {
-  const { jobId } = await runSingleMailboxBackup({ userId, format, folderIds, triggeredBy: 'API' });
-  return { jobId, downloadUrl: '' };
 }

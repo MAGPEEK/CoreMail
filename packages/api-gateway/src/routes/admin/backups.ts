@@ -15,6 +15,7 @@
  *   POST /backup/admin/schedules/recommended — 9.3: "Empfohlene Sicherung einrichten"
  */
 import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
 import { requireArea, requireAction } from '../../middleware/auth.js'; // also loads the `apiUser` request augmentation
 import { prisma } from '@coremail/storage';
@@ -64,6 +65,21 @@ adminBackupsRouter.use((req: Request, res: Response, next: NextFunction) => {
 function upstreamUnavailable(res: Response): void {
   if (!res.headersSent) res.status(502).json({ error: 'backup-service unavailable' });
   else res.end();
+}
+
+/**
+ * Streams a backup-service download to the client. 10.9.6: pipeline() waits for
+ * the client to take the data (back-pressure) and stops reading upstream when
+ * the client aborts — a multi-GB archive no longer piles up in memory.
+ */
+async function sendDownload(upstream: Awaited<ReturnType<typeof fetch>>, res: Response): Promise<void> {
+  if (!upstream.ok) { res.status(upstream.status).send(await upstream.text()); return; }
+  for (const h of ['Content-Type', 'Content-Disposition', 'Content-Length']) {
+    const v = upstream.headers.get(h);
+    if (v) res.setHeader(h, v);
+  }
+  if (!upstream.body) { res.status(502).end(); return; }
+  await pipeline(Readable.fromWeb(upstream.body), res);
 }
 
 async function forward(
@@ -207,27 +223,7 @@ adminBackupsRouter.get('/download/:jobId', async (req: Request, res: Response) =
       method: 'GET',
       headers: { ...(req.get('Authorization') ? { Authorization: req.get('Authorization')! } : {}) },
     });
-    if (!upstream.ok) {
-      const txt = await upstream.text();
-      res.status(upstream.status).send(txt);
-      return;
-    }
-    const ct = upstream.headers.get('content-type');
-    const cd = upstream.headers.get('content-disposition');
-    const cl = upstream.headers.get('content-length');
-    if (ct) res.setHeader('Content-Type', ct);
-    if (cd) res.setHeader('Content-Disposition', cd);
-    if (cl) res.setHeader('Content-Length', cl);
-    if (!upstream.body) { res.status(502).end(); return; }
-    // Web stream → Node stream
-    const reader = upstream.body.getReader();
-    const pump = async (): Promise<void> => {
-      const { done, value } = await reader.read();
-      if (done) { res.end(); return; }
-      res.write(value);
-      await pump();
-    };
-    await pump();
+    await sendDownload(upstream, res);
   } catch {
     upstreamUnavailable(res);
   }
@@ -257,26 +253,7 @@ adminBackupsRouter.get('/archive/download', async (req: Request, res: Response) 
       method: 'GET',
       headers: { ...(req.get('Authorization') ? { Authorization: req.get('Authorization')! } : {}) },
     });
-    if (!upstream.ok) {
-      const txt = await upstream.text();
-      res.status(upstream.status).send(txt);
-      return;
-    }
-    const ct = upstream.headers.get('content-type');
-    const cd = upstream.headers.get('content-disposition');
-    const cl = upstream.headers.get('content-length');
-    if (ct) res.setHeader('Content-Type', ct);
-    if (cd) res.setHeader('Content-Disposition', cd);
-    if (cl) res.setHeader('Content-Length', cl);
-    if (!upstream.body) { res.status(502).end(); return; }
-    const reader = upstream.body.getReader();
-    const pump = async (): Promise<void> => {
-      const { done, value } = await reader.read();
-      if (done) { res.end(); return; }
-      res.write(value);
-      await pump();
-    };
-    await pump();
+    await sendDownload(upstream, res);
   } catch {
     upstreamUnavailable(res);
   }

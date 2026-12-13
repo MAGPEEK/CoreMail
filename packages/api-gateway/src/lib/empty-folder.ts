@@ -1,26 +1,40 @@
 /**
- * Empties one folder of a mailbox: every live message becomes a tombstone
- * (recoverable for the retention period) through the message store, counters reset.
- * Used by DELETE /user/folders/:id/empty and (9.4) "empty Deleted Items on logout".
+ * Empties one folder of a mailbox through the message store: every live message
+ * becomes a tombstone (recoverable for the retention period), or — with `trash` —
+ * moves to the Trash. Used by the webmail and foreign-mailbox "empty folder"
+ * routes, DELETE /user/folders/:id/empty and (9.4) "empty Deleted Items on logout".
  */
-import { prisma, expunge, deferMailboxChanges } from '@coremail/storage';
+import { prisma, expunge, moveMessages, refreshFolderCounters, deferMailboxChanges } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { loadPreferences } from './preferences-store.js';
 
 const log = createLogger('api:empty-folder');
 export const TRASH_FOLDER = 'Trash';
 
+/** 10.9.6: one short transaction per batch — a single one hit the 5 s interactive timeout. */
+export const EMPTY_FOLDER_BATCH = 500;
+
 /**
- * Returns the number of messages moved to the recoverable items. The live event
- * (9.4 realtime) goes out once the folder counters are reset as well.
+ * Returns the number of messages found live at the start. Messages arriving
+ * meanwhile stay; the counters are recounted at the end, not reset to 0. The live
+ * event (9.4 realtime) goes out once the counters are refreshed as well.
  */
-export function emptyFolder(mailboxId: string, folderId: string): Promise<number> {
+export function emptyFolder(
+  mailboxId: string,
+  folderId: string,
+  trash?: { id: string; mailboxId: string },
+): Promise<number> {
   return deferMailboxChanges(async () => {
-    const live = await prisma.message.findMany({ where: { folderId, deletedAt: null }, select: { id: true } });
-    if (live.length > 0) {
-      await prisma.$transaction((tx) => expunge(tx, live.map((m) => m.id), { mailboxId }));
+    const where = { folderId, deletedAt: null };
+    const live = await prisma.message.findMany({ where, select: { id: true } });
+    for (let i = 0; i < live.length; i += EMPTY_FOLDER_BATCH) {
+      const ids = live.slice(i, i + EMPTY_FOLDER_BATCH).map((m) => m.id);
+      await prisma.$transaction(async (tx) => {
+        if (trash) await moveMessages(tx, ids, trash.id, { targetMailboxId: trash.mailboxId, sourceMailboxId: mailboxId, where });
+        else await expunge(tx, ids, { mailboxId, where });
+      });
     }
-    await prisma.folder.update({ where: { id: folderId }, data: { totalCount: 0, unreadCount: 0 } });
+    await refreshFolderCounters(trash ? [folderId, trash.id] : [folderId]);
     return live.length;
   });
 }

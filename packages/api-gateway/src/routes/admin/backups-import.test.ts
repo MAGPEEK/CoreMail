@@ -27,7 +27,17 @@ installFakePrisma({
 
 // fake backup-service
 const seen: Array<{ url: string; ct: string | undefined; body: Buffer }> = [];
+let downloadClosed = false;
 const upstream = http.createServer((req, res) => {
+  if (req.url?.startsWith('/backup/admin/download/')) {
+    // endless archive: written only as fast as the gateway takes it
+    res.setHeader('content-type', 'application/octet-stream');
+    res.on('close', () => { downloadClosed = true; });
+    const chunk = Buffer.alloc(64 * 1024, 7);
+    const write = () => { while (!res.destroyed && res.write(chunk)); if (!res.destroyed) res.once('drain', write); };
+    write();
+    return;
+  }
   const chunks: Buffer[] = [];
   req.on('data', (c: Buffer) => chunks.push(c));
   req.on('end', () => {
@@ -180,4 +190,18 @@ test('9.3 system dumps: archive download only for ORGANIZATION_MANAGEMENT', asyn
   const r = await fetch(`${base}/api/v1/admin/backups/archive/download?key=${encodeURIComponent('system/2026-11-16/j1/coremail-db.dump.enc')}`, { headers: { Authorization: `Bearer ${comp}` } });
   assert.equal(r.status, 403);
   assert.equal(seen.length, n, 'not forwarded');
+});
+
+test('10.9.6 download: streamed with back-pressure; a client abort stops reading the backup-service', async () => {
+  const url = new URL(`${base}/api/v1/admin/backups/download/j1`);
+  await new Promise<void>((resolve, reject) => {
+    const req = http.get(url, { headers: { Authorization: `Bearer ${token}` } }, (res) => {
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.headers['content-type'], 'application/octet-stream');
+      res.once('data', () => { req.destroy(); resolve(); });
+    });
+    req.on('error', (e) => { if (!req.destroyed) reject(e); });
+  });
+  for (let i = 0; i < 200 && !downloadClosed; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(downloadClosed, true, 'upstream download cancelled after the client went away');
 });

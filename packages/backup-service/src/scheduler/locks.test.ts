@@ -13,7 +13,7 @@ process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'x'.repeat(40);
 process.env['PEPPER'] ??= 'y'.repeat(40);
 (globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined };
-const { retentionTick, scheduleTick, runRetentionLocked } = await import('./index.js');
+const { retentionTick, scheduleTick, runRetentionLocked, startRetentionRun } = await import('./index.js');
 
 class FakeRedis implements LockRedis {
   store = new Map<string, { value: string; expiresAt: number }>();
@@ -118,4 +118,19 @@ test('scheduleTick: one backup per fire across instances; lock held until the ba
   assert.equal(r.store.has(LOCK_KEYS.scheduleRun('s1')), false);
   // other schedules are independent
   assert.equal(await scheduleTick(r, 's2', async () => null), 'ran');
+});
+
+test('startRetentionRun (10.9.6): answers once the run holds the lock, not when it ends; busy → false', async () => {
+  const r = new FakeRedis();
+  const gate = deferred();
+  let finished = false;
+  assert.equal(await startRetentionRun(r, async () => { await gate.p; finished = true; return fakeResult; }), true);
+  assert.equal(finished, false, 'resolved while the run is still in progress');
+  assert.ok(r.store.has(LOCK_KEYS.retentionRun), 'lock held by the background run');
+  assert.equal(await startRetentionRun(r, async () => fakeResult), false);
+  gate.resolve();
+  await new Promise((res) => setImmediate(res));
+  await new Promise((res) => setImmediate(res));
+  assert.equal(finished, true);
+  assert.equal(r.store.has(LOCK_KEYS.retentionRun), false, 'lock released after the run');
 });

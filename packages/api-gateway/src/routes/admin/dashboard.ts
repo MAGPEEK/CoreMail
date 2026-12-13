@@ -83,6 +83,36 @@ function getOutboundQueue(): Queue {
   return _queue;
 }
 
+// ── Message statistics (10.9.6) ─────────────────────────────────────────────
+// Counting the whole messages table on every 30 s dashboard refresh loads the
+// database IMAP and delivery share: the figures are cached for 5 minutes.
+export const MESSAGE_STATS_TTL_MS = 5 * 60 * 1000;
+type MessageStats = [total: number, week: number, day: number, perDay: { day: Date; count: bigint }[]];
+let messageStatsCache: { at: number; value: Promise<MessageStats> } | null = null;
+
+export function messageStats(now: Date): Promise<MessageStats> {
+  if (messageStatsCache && now.getTime() - messageStatsCache.at < MESSAGE_STATS_TTL_MS) return messageStatsCache.value;
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const value = Promise.all([
+    prisma.message.count({ where: { deletedAt: null } }),
+    prisma.message.count({ where: { deletedAt: null, date: { gte: sevenDaysAgo } } }),
+    prisma.message.count({ where: { deletedAt: null, date: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } } }),
+    // Messages per day (last 7 days) — grouped in PostgreSQL
+    prisma.$queryRaw<{ day: Date; count: bigint }[]>`
+      SELECT DATE_TRUNC('day', date) AS day, COUNT(*)::bigint AS count
+      FROM "messages"
+      WHERE "deletedAt" IS NULL AND date >= ${sevenDaysAgo}
+      GROUP BY DATE_TRUNC('day', date)
+      ORDER BY day ASC
+    `.catch(() => [] as { day: Date; count: bigint }[]),
+  ]);
+  const entry = { at: now.getTime(), value };
+  messageStatsCache = entry;
+  // a failed read is not cached
+  value.catch(() => { if (messageStatsCache === entry) messageStatsCache = null; });
+  return value;
+}
+
 // ── GET /api/v1/admin/dashboard ───────────────────────────────────────────────
 // Aggregates all dashboard metrics in a single call.
 adminDashboardRouter.get('/', async (req: Request, res: Response) => {
@@ -105,14 +135,11 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
       topStorageUsers,
       domainTotal,
       domainList,
-      messageTotal,
-      messageNewWeek,
-      messageNewDay,
+      [messageTotal, messageNewWeek, messageNewDay, mailsPerDay],
       groupTotal,
       sharedMailboxTotal,
       recentErrors,
       recentAuditEvents,
-      mailsPerDay,
       queueCounts,
       activeSessions,
       recentLogins,
@@ -148,10 +175,8 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
         orderBy: { name: 'asc' },
       }),
 
-      // Messages
-      prisma.message.count({ where: { deletedAt: null } }),
-      prisma.message.count({ where: { deletedAt: null, date: { gte: sevenDaysAgo } } }),
-      prisma.message.count({ where: { deletedAt: null, date: { gte: new Date(now.getTime() - 24 * 60 * 60 * 1000) } } }),
+      // Messages (server-wide, cached — see messageStats)
+      messageStats(now),
 
       // v5.6.1: distributionGroup.count removed → always returns 0
       Promise.resolve(0),
@@ -177,15 +202,6 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
           action: true, targetType: true, targetName: true, success: true,
         },
       }).catch(() => [] as never[]),
-
-      // Messages per day (last 7 days) — grouped in PostgreSQL
-      prisma.$queryRaw<{ day: Date; count: bigint }[]>`
-        SELECT DATE_TRUNC('day', date) AS day, COUNT(*)::bigint AS count
-        FROM "messages"
-        WHERE "deletedAt" IS NULL AND date >= ${sevenDaysAgo}
-        GROUP BY DATE_TRUNC('day', date)
-        ORDER BY day ASC
-      `.catch(() => [] as { day: Date; count: bigint }[]),
 
       // BullMQ queue status
       getOutboundQueue().getJobCounts('waiting', 'active', 'failed', 'delayed', 'completed').catch(() => ({

@@ -282,6 +282,26 @@ test('ZIP restore into a restore folder keeps the structure below "Wiederhergest
   assert.equal(again.duplicates, 4);
 });
 
+test('10.9.6: an attachment failing after the message commit keeps the message imported, counters in step', async () => {
+  const zipPath = join(dir, 'alice-att.zip');
+  await exportZip('alice', null, zipPath);
+  const dst = addMailbox('att-user', [{ name: 'INBOX' }]);
+  const attachment = fake['attachment'] as Record<string, unknown>;
+  const create = attachment['create'];
+  attachment['create'] = async () => { throw new Error('object store hiccup'); };
+  try {
+    const counts = await restorePrepared({ path: zipPath, format: 'zip', mailboxId: dst.id, mode: 'subfolder', folderId: null, rootName: ROOT }, cfg);
+    assert.equal(counts.imported, 4);
+    assert.equal(counts.failed, 0, 'a re-run would skip it as a duplicate: never reported as failed');
+  } finally {
+    attachment['create'] = create;
+  }
+  const restored = messagesOf(dst.id);
+  assert.equal(restored.length, 4);
+  const total = foldersOf(dst.id).reduce((n, f) => n + Number(f['totalCount']), 0);
+  assert.equal(total, 4, 'folder counters committed with the messages');
+});
+
 test('MBOX: export → restore (restore folder, \\Seen) byte-exact; second run deduplicated', async () => {
   const mboxPath = join(dir, 'alice.mbox');
   const { messageCount } = await exportMbox('alice', null, mboxPath);

@@ -124,7 +124,7 @@ const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { mountAdminRoutes } = await import('./index.js');
 const { adminMeRouter } = await import('./me.js');
-const { dashboardSections } = await import('./dashboard.js');
+const { dashboardSections, messageStats, MESSAGE_STATS_TTL_MS } = await import('./dashboard.js');
 
 const roleOf = (id: string): string => String(db['user']!.find((u) => u['id'] === id)?.['role']);
 const tok = (id: string) => core.signAccessToken({
@@ -477,4 +477,17 @@ test('a domain that still scopes an admin cannot be deleted', async () => {
   const c = await call('org', 'DELETE', '/domains/dC');
   assert.deepEqual([c.status, c.json['code']], [409, 'DOMAIN_SCOPES_ADMINS']);
   assert.equal(r.status, 409);
+});
+
+test('10.9.6 dashboard: the message-table statistics are cached for 5 minutes', async () => {
+  let counts = 0;
+  models['message']!['count'] = () => { counts++; return 7; };
+  const t0 = new Date('2026-12-01T10:00:00Z');
+  const first = await messageStats(t0);
+  assert.deepEqual(first.slice(0, 3), [7, 7, 7]);
+  assert.equal(counts, 3);
+  await messageStats(new Date(t0.getTime() + MESSAGE_STATS_TTL_MS - 1));
+  assert.equal(counts, 3, 'served from the cache');
+  await messageStats(new Date(t0.getTime() + MESSAGE_STATS_TTL_MS));
+  assert.equal(counts, 6, 'recounted after 5 minutes');
 });

@@ -6,6 +6,8 @@
  *    must not collide with a user, shared mailbox or alias address (409);
  *  - shared-mailbox permissions for unknown users / mailboxes are 404, not a 400;
  *  - shared mailboxes accept quotaBytes 0 (= unlimited, like user mailboxes).
+ *  - 10.9.6: the mailbox list returns the stored usedBytes (no SUM, no write per
+ *    user), recalculate-all uses one grouped SUM; bulk-provision hides raw errors.
  * Run: node --import tsx --test --test-force-exit src/routes/admin/mailboxes-admin.test.ts
  */
 import { test, before, after, beforeEach } from 'node:test';
@@ -25,7 +27,7 @@ const auditRows: Row[] = [];
 
 const domains: Record<string, Row> = { d1: { id: 'd1', name: 'ex.com' }, d2: { id: 'd2', name: 'other.org' } };
 
-installFakePrisma({
+const fake = installFakePrisma({
   user: {
     findUnique: (a) => {
       const q = a as { where: Row; select?: Row };
@@ -210,5 +212,40 @@ test('RBAC page data: role-assignments readable by every organisation-area role,
   }
   for (const role of ['RECIPIENT_MANAGEMENT', 'HELP_DESK', 'USER']) {
     assert.equal((await call('GET', '/api/v1/admin/organisation/role-assignments', undefined, role)).status, 403, role);
+  }
+});
+
+test('10.9.6: GET /mailboxes returns the stored usedBytes — no SUM and no write per user', async () => {
+  let sums = 0;
+  fake.models['message'] = { aggregate: () => { sums++; return { _sum: { rawSize: 5 } }; } };
+  users['u1']!['usedBytes'] = 1234n;
+  const r = await call('GET', M);
+  assert.equal(r.status, 200);
+  const list = r.json as unknown as Row[];
+  assert.equal(list.find((u) => u['id'] === 'u1')?.['usedBytes'], 1234);
+  assert.equal(sums, 0);
+  assert.deepEqual(writes, [], 'a GET writes nothing');
+});
+
+test('10.9.6: recalculate-all-quotas runs one grouped SUM and stores every user', async () => {
+  let raws = 0;
+  fake.models['$raw'] = { queryRaw: () => { raws++; return [{ userId: 'u1', used: 99n }]; } };
+  const r = await call('POST', `${M}/recalculate-all-quotas`, {});
+  assert.equal(r.status, 200);
+  assert.equal(raws, 1);
+  assert.deepEqual(writes.map((w) => [w.where?.['id'], w.data?.['usedBytes']]).sort(), [[ORG, 0n], ['u1', 99n]]);
+  assert.equal(r.json['updated'], 2);
+});
+
+test('10.9.6: bulk-provision reports a failure without the raw error text', async () => {
+  fake.models['mailbox'] = { ...fake.models['mailbox'], findUnique: () => { throw new Error('Invalid prisma.mailbox.findUnique() secret detail'); } };
+  try {
+    const r = await call('POST', `${M}/bulk-provision`, {});
+    assert.equal(r.status, 200);
+    const errors = r.json['errors'] as string[];
+    assert.ok(errors.length > 0);
+    assert.ok(errors.every((e) => !e.includes('secret')), errors.join());
+  } finally {
+    fake.models['mailbox'] = { findUnique: () => ({ id: 'mb1' }), create: () => ({ id: 'mb1' }) };
   }
 });

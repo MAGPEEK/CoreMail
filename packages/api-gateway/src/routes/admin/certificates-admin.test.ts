@@ -5,6 +5,7 @@
  *  - upload: a private key that does not belong to the certificate is a 400;
  *  - services are SMTP/IMAP/POP3 only, domains are validated (400 with a readable error);
  *  - DELETE /:id/activate-https on an unknown id is a 404 (was a silent 200).
+ *  - 10.9.6: DELETE /:id answers 404 only for a missing row, other errors are a 500.
  * Run: node --import tsx --test --test-force-exit src/routes/admin/certificates-admin.test.ts
  */
 import { test, before, after, beforeEach } from 'node:test';
@@ -24,7 +25,16 @@ installFakePrisma({
     create: (a) => { const d = (a as { data: Row }).data; created.push(d); return { id: `c${created.length}`, ...d }; },
     findMany: () => [],
     updateMany: () => ({ count: 0 }),
-    findUnique: (a) => ((a as { where: { id: string } }).where.id === 'custom1' ? { type: 'CUSTOM' } : null),
+    findUnique: (a) => {
+      const id = (a as { where: { id: string } }).where.id;
+      if (id === 'custom1') return { type: 'CUSTOM' };
+      return id === 'gone' || id === 'broken' ? { isActiveHttps: false, isActiveProtocol: false, name: id, services: [] } : null;
+    },
+    // 10.9.6: 'gone' vanished between read and delete (P2025), 'broken' hits a database error
+    delete: (a) => {
+      if ((a as { where: { id: string } }).where.id === 'gone') throw Object.assign(new Error('not found'), { code: 'P2025' });
+      throw new Error('connection lost');
+    },
   },
 });
 // publishTlsReload swallows Redis errors (no Redis in the test → ECONNREFUSED log lines only)
@@ -173,4 +183,12 @@ test('Let\'s Encrypt endpoints accept public names only (no localhost / intranet
     assert.equal(l.status, 400, d);
   }
   assert.equal(created.length, 0);
+});
+
+test('10.9.6 DELETE /:id: 404 only for a missing certificate, any other failure is a 500', async () => {
+  assert.equal((await call('DELETE', '/nope')).status, 404);
+  assert.equal((await call('DELETE', '/gone')).status, 404);
+  const broken = await call('DELETE', '/broken');
+  assert.equal(broken.status, 500);
+  assert.doesNotMatch(String(broken.json['error']), /connection lost/, 'no raw error text');
 });
