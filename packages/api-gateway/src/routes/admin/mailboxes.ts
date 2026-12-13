@@ -5,7 +5,7 @@ import {
   releaseUserBackgroundQuietly,
 } from '@coremail/storage';
 import { getMailboxPhotoHandler, deleteMailboxPhotoHandler } from '../../lib/profile-photo/admin.js';
-import { hashPassword } from '@coremail/core';
+import { hashPassword, createLogger } from '@coremail/core';
 import { checkPasswordPolicy, publishUserAuthChange, revokeAllSessions } from '@coremail/storage/auth';
 import { requireArea } from '../../middleware/auth.js';
 import { canAssignRole, canManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
@@ -137,10 +137,25 @@ async function calcUsedBytes(userId: string): Promise<number> {
   return result._sum.rawSize ?? 0;
 }
 
+const log = createLogger('api:admin:mailboxes');
+
+/** 10.9.6: usedBytes of every user with a mailbox — one grouped SUM instead of one per user. */
+async function calcAllUsedBytes(): Promise<Map<string, number>> {
+  const rows = await prisma.$queryRaw<{ userId: string; used: bigint }[]>`
+    SELECT mb."userId" AS "userId", COALESCE(SUM(m."rawSize"), 0)::bigint AS used
+    FROM "messages" m
+    JOIN "folders" f ON f.id = m."folderId"
+    JOIN "mailboxes" mb ON mb.id = f."mailboxId"
+    WHERE m."deletedAt" IS NULL AND mb."userId" IS NOT NULL
+    GROUP BY mb."userId"
+  `;
+  return new Map(rows.map((r) => [r.userId, Number(r.used)]));
+}
+
 // GET /api/v1/admin/mailboxes
-// Returns all users (9.5: of the admin's management scope). usedBytes is
-// computed live from the messages and updated in the user record at the same
-// time (lazy sync).
+// Returns all users (9.5: of the admin's management scope) with the stored
+// usedBytes (kept by the mail writers). 10.9.6: no live SUM per user and no
+// write on a GET — GET /:id and the recalculate routes recompute.
 adminMailboxesRouter.get('/', async (req: Request, res: Response) => {
   const users = await prisma.user.findMany({
     where: domainIdWhere(scopeOf(req)),
@@ -150,22 +165,7 @@ adminMailboxesRouter.get('/', async (req: Request, res: Response) => {
     },
     orderBy: { email: 'asc' },
   });
-
-  // Compute real storage usage for all users in parallel
-  const usageMap = await Promise.all(
-    users.map(async (u) => ({ id: u.id, usedBytes: await calcUsedBytes(u.id) }))
-  );
-
-  // Update usedBytes in the DB (fire-and-forget, do not wait for the result)
-  void Promise.all(
-    usageMap.map(({ id, usedBytes }) =>
-      prisma.user.update({ where: { id }, data: { usedBytes: BigInt(usedBytes) } }).catch(() => null)
-    )
-  );
-
-  // Response with computed values
-  const usageById = Object.fromEntries(usageMap.map(({ id, usedBytes }) => [id, usedBytes]));
-  res.json(users.map((u) => ({ ...u, usedBytes: usageById[u.id] ?? 0 })));
+  res.json(users.map((u) => ({ ...u, usedBytes: Number(u.usedBytes) })));
 });
 
 // GET /api/v1/admin/mailboxes/:id
@@ -238,15 +238,14 @@ adminMailboxesRouter.post('/:id/recalculate-quota', async (req: Request, res: Re
 // POST /api/v1/admin/mailboxes/recalculate-all-quotas
 // Recomputes usedBytes for ALL users (admin maintenance function).
 adminMailboxesRouter.post('/recalculate-all-quotas', requireRecipientsWrite, async (_req: Request, res: Response) => {
-  const users = await prisma.user.findMany({ select: { id: true, email: true } });
-  const results = await Promise.all(
-    users.map(async (u) => {
-      const usedBytes = await calcUsedBytes(u.id);
-      await prisma.user.update({ where: { id: u.id }, data: { usedBytes: BigInt(usedBytes) } });
-      return { email: u.email, usedBytes };
-    })
-  );
-  res.json({ ok: true, updated: results.length, results });
+  const [users, usage] = await Promise.all([prisma.user.findMany({ select: { id: true, email: true } }), calcAllUsedBytes()]);
+  const results = users.map((u) => ({ id: u.id, email: u.email, usedBytes: usage.get(u.id) ?? 0 }));
+  // 10.9.6: batches of 50 instead of one parallel UPDATE per user (connection pool)
+  for (let i = 0; i < results.length; i += 50) {
+    await Promise.all(results.slice(i, i + 50).map((r) =>
+      prisma.user.update({ where: { id: r.id }, data: { usedBytes: BigInt(r.usedBytes) } })));
+  }
+  res.json({ ok: true, updated: results.length, results: results.map(({ email, usedBytes }) => ({ email, usedBytes })) });
 });
 
 const CreateMailboxSchema = z.object({
@@ -646,7 +645,9 @@ adminMailboxesRouter.post('/bulk-provision', requireRecipientsWrite, async (_req
         results.provisioned++;
       }
     } catch (err) {
-      results.errors.push(`${user.email}: ${err instanceof Error ? err.message : String(err)}`);
+      // 10.9.6: no raw error text to the client (Prisma messages contain query details)
+      log.error({ err, userId: user.id }, 'Bulk mailbox provisioning failed');
+      results.errors.push(`${user.email}: mailbox provisioning failed`);
     }
   }
 

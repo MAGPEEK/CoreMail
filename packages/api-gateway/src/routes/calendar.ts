@@ -1,7 +1,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
-import { prisma, getProductName, announceCalendarChange, announceUserEvent, consumeSendRate } from '@coremail/storage';
+import { prisma, getProductName, announceCalendarChange, announceUserEvent, consumeSendRate, GAL_VISIBLE_WHERE } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
 import {
   canAccessCalendar,
@@ -577,8 +577,9 @@ calendarRouter.post('/:id/shares', async (req: Request, res: Response) => {
     return;
   }
 
+  // 10.9.6: only users of the own address list (own domain, not hidden) — like free/busy
   const grantee = await prisma.user.findFirst({
-    where: { id: granteeId, active: true },
+    where: { id: granteeId, active: true, domainId: req.apiUser!.domainId ?? '', ...GAL_VISIBLE_WHERE },
     select: { id: true, email: true, displayName: true },
   });
   if (!grantee) { res.status(404).json({ error: 'Benutzer nicht gefunden' }); return; }

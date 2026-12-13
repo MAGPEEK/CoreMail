@@ -543,3 +543,28 @@ test('10.5 review: invitations, updates and cancellations count every attendee a
     storage.resetSendRateState();
   }
 });
+
+test('10.9.6: sharing a calendar only with users of the own address list (domain, not hidden) — others 404', async () => {
+  const p = (globalThis as any).__prisma;
+  const orig = { findFirst: p.user.findFirst, findFirstCal: p.calendar.findFirst, upsert: p.calendarShare.upsert };
+  const users: Row[] = [
+    { id: 'carol', email: 'carol@other.org', displayName: 'Carol', active: true, domainId: 'd2', hidden: false },
+    { id: 'dave', email: 'dave@example.com', displayName: 'Dave', active: true, domainId: 'd1', hidden: true },
+  ];
+  let upserts = 0;
+  p.calendar.findFirst = async () => ({ id: 'cal1', userId: 'alice', name: 'Work' });
+  p.user.findFirst = async (a: { where: Row }) => users.find((u) => u['id'] === a.where['id'] && u['active'] === a.where['active']
+    && (a.where['domainId'] === undefined || u['domainId'] === a.where['domainId'])
+    && !(u['hidden'] && JSON.stringify(a.where['NOT']) === JSON.stringify({ mailFlowPolicy: { is: { hiddenFromGal: true } } }))) ?? null;
+  p.calendarShare.upsert = async () => { upserts++; return {}; };
+  try {
+    for (const granteeId of ['carol', 'dave']) {
+      const r = await call('POST', '/cal1/shares', { granteeId, permission: 'READ' });
+      assert.equal(r.status, 404, granteeId);
+      assert.equal(JSON.stringify(r.json).includes('@'), false, 'no address in the answer');
+    }
+    assert.equal(upserts, 0);
+  } finally {
+    p.user.findFirst = orig.findFirst; p.calendar.findFirst = orig.findFirstCal; p.calendarShare.upsert = orig.upsert;
+  }
+});

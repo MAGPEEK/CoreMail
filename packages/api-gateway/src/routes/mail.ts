@@ -30,6 +30,7 @@ import { rspamdControllerHeaders } from '../lib/rspamd-controller.js';
 import { createImageProxyHandler } from '../lib/image-proxy.js';
 import { enforceUploadPolicy } from '../lib/upload-policy.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
+import { emptyFolder } from '../lib/empty-folder.js';
 import { markReadRequested } from '../lib/mark-read.js';
 import { messageOrderBy } from '../lib/message-sort.js';
 import {
@@ -391,34 +392,15 @@ mailRouter.post('/folders/:id/empty', async (req: Request, res: Response) => {
   });
   if (!folder) { res.status(404).json({ error: 'Folder not found' }); return; }
 
-  const hardDelete = folder.name === 'Trash' || folder.name === 'Junk';
-
-  if (hardDelete) {
-    const live = await prisma.message.findMany({ where: { folderId: id, deletedAt: null }, select: { id: true } });
-    await prisma.$transaction(async (tx) => {
-      if (live.length > 0) await expunge(tx, live.map((m) => m.id), { mailboxId: folder.mailboxId, where: { folderId: id, deletedAt: null } });
-      await tx.folder.update({ where: { id }, data: { totalCount: 0, unreadCount: 0 } });
-    });
-    res.json({ ok: true, deleted: live.length });
+  if (folder.name === 'Trash' || folder.name === 'Junk') {
+    res.json({ ok: true, deleted: await emptyFolder(folder.mailboxId, id) });
     return;
   }
 
   // Soft: move to Trash
-  const mailbox = await prisma.mailbox.findFirst({ where: { userId: req.apiUser!.userId } });
-  const trash = await prisma.folder.findFirst({ where: { mailboxId: mailbox!.id, name: 'Trash' } });
+  const trash = await prisma.folder.findFirst({ where: { mailboxId: folder.mailboxId, name: 'Trash' } });
   if (!trash) { res.status(500).json({ error: 'Papierkorb nicht gefunden' }); return; }
-
-  const messages = await prisma.message.findMany({
-    where: { folderId: id, deletedAt: null },
-    select: { id: true },
-  });
-  await prisma.$transaction(async (tx) => {
-    await moveMessages(tx, messages.map((m) => m.id), trash.id, {
-      targetMailboxId: trash.mailboxId, sourceMailboxId: folder.mailboxId,
-    });
-    await tx.folder.update({ where: { id }, data: { totalCount: 0, unreadCount: 0 } });
-  });
-  res.json({ ok: true, moved: messages.length });
+  res.json({ ok: true, moved: await emptyFolder(folder.mailboxId, id, trash) });
 });
 
 // POST /api/v1/mail/messages/bulk — bulk actions across multiple messages

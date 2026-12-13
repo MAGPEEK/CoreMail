@@ -9,10 +9,9 @@ import {
 import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js';
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
-  runUserBackup, runFullBackup, runSingleMailboxBackup, startBackupScheduler, runRetentionLocked,
+  runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
   startScheduleBackup, finishScheduleRun, jobObjectKeys,
 } from './scheduler/index.js';
-import { listRestorableMessages, restoreMessage } from './restore/index.js';
 import { listBackups, ensureBackupBucket, openBackupDownload, deleteObject, backupKeyring, streamObject } from './upload/s3.js';
 import { BackupDecryptError, BackupKeyConfigError, openDecryptedStream } from './crypto/backup-crypto.js';
 import { prepareUploadedFile } from './restore/import-file.js';
@@ -91,51 +90,6 @@ type AuthedRequest = express.Request & { userId: string; role: string; scoped: b
 
 // Health
 app.get('/healthz', (_req, res) => res.json({ ok: true, service: 'backup-service' }));
-
-// ─── User self-service backup ───────────────────────────────────────────────
-
-// POST /backup/user/export — start async export job
-app.post('/backup/user/export', requireAuth, async (req, res) => {
-  const schema = z.object({
-    format: z.enum(['mbox', 'zip']).default('zip'),
-    folderIds: z.array(z.string()).optional(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
-
-  const userId = (req as AuthedRequest).userId;
-  const { jobId } = await runUserBackup(userId, parsed.data.format, parsed.data.folderIds ?? null);
-  res.status(202).json({ jobId, message: 'Export started. Poll /backup/user/jobs/:id for status.' });
-});
-
-// GET /backup/user/jobs/:id — poll job status
-app.get('/backup/user/jobs/:id', requireAuth, async (req, res) => {
-  const userId = (req as AuthedRequest).userId;
-  
-  const jobId = req.params['id'];
-  if (!jobId) { res.status(400).json({ error: 'Missing id' }); return; }
-  const job = await prisma.backupJob.findFirst({ where: { id: jobId, userId } });
-  if (!job) { res.status(404).json({ error: 'Job not found' }); return; }
-  res.json(job);
-});
-
-// GET /backup/user/restore — list messages eligible for restore
-app.get('/backup/user/restore', requireAuth, async (req, res) => {
-  const userId = (req as AuthedRequest).userId;
-  const messages = await listRestorableMessages(userId);
-  res.json(messages);
-});
-
-// POST /backup/user/restore/:messageId — restore a soft-deleted message
-app.post('/backup/user/restore/:messageId', requireAuth, async (req, res) => {
-  const userId = (req as AuthedRequest).userId;
-  try {
-    await restoreMessage(userId, req.params['messageId']!);
-    res.json({ ok: true });
-  } catch (err: unknown) {
-    res.status(404).json({ error: err instanceof Error ? err.message : 'Not found' });
-  }
-});
 
 // ─── Admin backup ────────────────────────────────────────────────────────────
 
@@ -419,10 +373,10 @@ app.get('/backup/admin/jobs', requireAdmin, async (req, res) => {
 // v6: loopback-only, or X-Internal-Token when INTERNAL_API_TOKEN is set
 app.post('/internal/retention/run', requireInternal(), async (_req, res) => {
   try {
-    // v7.1.0: never overlaps a scheduled or manual run on any instance
-    const out = await runRetentionLocked();
-    if (!out.ran) { res.status(409).json({ error: 'A retention run is already in progress' }); return; }
-    res.json(out.value);
+    // v7.1.0: never overlaps a scheduled or manual run on any instance;
+    // 10.9.6: answers once started — the result lands in the run list
+    if (!(await startRetentionRun())) { res.status(409).json({ error: 'A retention run is already in progress' }); return; }
+    res.status(202).json({ started: true });
   } catch (err) {
     log.error({ err }, 'Manual retention run failed');
     res.status(500).json({ error: 'Retention run failed' });

@@ -67,6 +67,7 @@ import { getForeignMailbox } from '../lib/mailbox-access.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { contentDisposition } from '../lib/attachment-download.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
+import { emptyFolder } from '../lib/empty-folder.js';
 import { auditForeignOpen, auditForeignWrite, type ForeignAuditAction, type ForeignAuditTarget } from '../lib/foreign-audit.js';
 import { replaceFolderPermissions, sendFolderPermissions, webmailGranteeDirectory } from '../lib/folder-permissions-api.js';
 import { markReadRequested } from '../lib/mark-read.js';
@@ -395,29 +396,18 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const { folder } = found;
     if (!canDeleteItem(found.access, false)) { refuse(f, res); return; }
     const mailboxId = f.entry.mailboxId;
-    const live = await prisma.message.findMany({ where: { folderId, deletedAt: null }, select: { id: true } });
-    const ids = live.map((m) => m.id);
-
     if (folder.name === 'Trash' || folder.name === 'Junk') {
       // tombstones: recoverable for DELETED_ITEM_RETENTION_DAYS (FULL_ACCESS, /recoverable)
-      await prisma.$transaction(async (tx) => {
-        if (ids.length > 0) await expunge(tx, ids, { mailboxId, where: { folderId, deletedAt: null } });
-        await tx.folder.update({ where: { id: folderId }, data: { totalCount: 0, unreadCount: 0 } });
-      });
-      auditWrite(kind, req, f, 'mailbox.foreign.folder.empty', { folderId, name: folder.name, expunged: ids.length });
-      res.json({ ok: true, deleted: ids.length });
+      const n = await emptyFolder(mailboxId, folderId);
+      auditWrite(kind, req, f, 'mailbox.foreign.folder.empty', { folderId, name: folder.name, expunged: n });
+      res.json({ ok: true, deleted: n });
       return;
     }
     const trash = await prisma.folder.findFirst({ where: { mailboxId, name: 'Trash' } });
     if (!trash) { res.status(409).json({ error: 'Papierkorb nicht gefunden' }); return; }
-    await prisma.$transaction(async (tx) => {
-      if (ids.length > 0) {
-        await moveMessages(tx, ids, trash.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId });
-      }
-      await tx.folder.update({ where: { id: folderId }, data: { totalCount: 0, unreadCount: 0 } });
-    });
-    auditWrite(kind, req, f, 'mailbox.foreign.folder.empty', { folderId, name: folder.name, movedToTrash: ids.length });
-    res.json({ ok: true, moved: ids.length });
+    const n = await emptyFolder(mailboxId, folderId, trash);
+    auditWrite(kind, req, f, 'mailbox.foreign.folder.empty', { folderId, name: folder.name, movedToTrash: n });
+    res.json({ ok: true, moved: n });
   });
 
   // ── w3: folder permissions (the "folder owner" right) ─────────────────────

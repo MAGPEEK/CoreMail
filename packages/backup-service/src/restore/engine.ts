@@ -287,42 +287,52 @@ export async function restoreItems(
       const { storagePath } = await storeRawMessage(raw);
       const flags = sanitizeFlags(item.flags);
       const restoredAt = new Date();
-      const created = await prisma.$transaction((tx) => createMessage(tx, plan.mailboxId, folderId, {
-        flags,
-        subject: parsed.subject,
-        fromAddr: parsed.fromAddr,
-        fromName: parsed.fromName,
-        toAddrs: parsed.toAddrs,
-        ccAddrs: parsed.ccAddrs,
-        bccAddrs: parsed.bccAddrs,
-        replyTo: parsed.replyTo,
-        messageId: parsed.messageId,
-        inReplyTo: parsed.inReplyTo,
-        date: parsed.date,
-        bodyText: truncateBodyColumn(parsed.bodyText),
-        bodyHtml: truncateBodyColumn(parsed.bodyHtml),
-        rawSize: raw.length,
-        storagePath,
-        createdAt: restoredInternalDate(item.internalDate, raw, restoredAt),
-        // Retention gives the restored item a grace period from now (retention/expiry.ts)
-        restoredAt,
-      }));
-      for (const [index, att] of parsed.attachments.entries()) {
-        const attKey = attachmentKey(created.id, `${index}-${att.sha256.slice(0, 16)}`);
-        await uploadBuffer(attKey, att.buffer, att.mimeType);
-        await prisma.attachment.create({
-          data: {
-            messageId: created.id, contentId: att.contentId, filename: att.filename, mimeType: att.mimeType,
-            size: att.size, sha256: att.sha256, storagePath: attKey, inline: att.inline,
-          },
-        });
-      }
       const unread = !flags.includes('\\Seen');
-      await prisma.folder.update({
-        where: { id: folderId },
-        data: { totalCount: { increment: 1 }, ...(unread ? { unreadCount: { increment: 1 } } : {}) },
-      }).catch(() => undefined);
+      // 10.9.6 (like store-raw 10.9.3): the folder counter commits with the message;
+      // an attachment failing afterwards is logged and the message counts as imported
+      // (a re-run would skip it as a duplicate, so it must never count as failed)
+      const created = await prisma.$transaction(async (tx) => {
+        const msg = await createMessage(tx, plan.mailboxId, folderId, {
+          flags,
+          subject: parsed.subject,
+          fromAddr: parsed.fromAddr,
+          fromName: parsed.fromName,
+          toAddrs: parsed.toAddrs,
+          ccAddrs: parsed.ccAddrs,
+          bccAddrs: parsed.bccAddrs,
+          replyTo: parsed.replyTo,
+          messageId: parsed.messageId,
+          inReplyTo: parsed.inReplyTo,
+          date: parsed.date,
+          bodyText: truncateBodyColumn(parsed.bodyText),
+          bodyHtml: truncateBodyColumn(parsed.bodyHtml),
+          rawSize: raw.length,
+          storagePath,
+          createdAt: restoredInternalDate(item.internalDate, raw, restoredAt),
+          // Retention gives the restored item a grace period from now (retention/expiry.ts)
+          restoredAt,
+        });
+        await tx.folder.update({
+          where: { id: folderId },
+          data: { totalCount: { increment: 1 }, ...(unread ? { unreadCount: { increment: 1 } } : {}) },
+        });
+        return msg;
+      });
       counts.imported++;
+      for (const [index, att] of parsed.attachments.entries()) {
+        try {
+          const attKey = attachmentKey(created.id, `${index}-${att.sha256.slice(0, 16)}`);
+          await uploadBuffer(attKey, att.buffer, att.mimeType);
+          await prisma.attachment.create({
+            data: {
+              messageId: created.id, contentId: att.contentId, filename: att.filename, mimeType: att.mimeType,
+              size: att.size, sha256: att.sha256, storagePath: attKey, inline: att.inline,
+            },
+          });
+        } catch (err) {
+          log.error({ err, messageId: created.id, attachmentIndex: index }, 'Restore: attachment store failed after the message was committed — message kept');
+        }
+      }
     } catch (err) {
       counts.failed++;
       log.warn({ err, ref: item.ref }, 'Restore: message could not be restored');

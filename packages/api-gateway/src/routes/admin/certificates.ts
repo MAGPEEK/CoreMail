@@ -934,7 +934,11 @@ adminCertificatesRouter.delete('/:id', async (req: Request, res: Response) => {
     });
   } catch (err) {
     if (isProtocolSwitchBusy(err)) throw err;
-    if (!res.headersSent) res.status(404).json({ error: 'Certificate not found' });
+    if (res.headersSent) return;
+    // 10.9.6: 404 only when the row vanished meanwhile — any other failure is logged and a 500
+    if ((err as { code?: string }).code === 'P2025') { res.status(404).json({ error: 'Certificate not found' }); return; }
+    log.error({ err, id }, 'Certificate delete failed');
+    res.status(500).json({ error: 'Certificate could not be deleted' });
   }
 });
 

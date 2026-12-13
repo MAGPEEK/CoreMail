@@ -746,16 +746,18 @@ export function RetentionPage() {
   const { data: runs = [] } = useQuery<ManagedFolderRun[]>({
     queryKey: ['admin-retention-runs'],
     queryFn:  () => api.get('/admin/compliance/retention/runs'),
+    // 10.9.6: "Jetzt anwenden" only starts the run — follow it until it completed
+    refetchInterval: (q) => (q.state.data?.[0] && !q.state.data[0].completedAt ? 5000 : false),
   });
   const lastRun = runs[0];
 
   const runNow = useMutation({
-    mutationFn: () => api.post<{ itemsScanned?: number; itemsArchived?: number; itemsSoftDeleted?: number; itemsHardDeleted?: number; errors?: string[] }>('/admin/compliance/retention/run', {}),
-    onSuccess: (r) => {
+    mutationFn: () => api.post('/admin/compliance/retention/run', {}),
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-retention-runs'] });
-      toast.success(`Lauf beendet: ${r.itemsScanned ?? 0} geprüft · ${r.itemsArchived ?? 0} archiviert · ${(r.itemsSoftDeleted ?? 0) + (r.itemsHardDeleted ?? 0)} gelöscht${r.errors?.length ? ` · ${r.errors.length} Fehler` : ''}`);
+      toast.success('Lauf gestartet — das Ergebnis erscheint unter „Letzter Lauf“');
     },
-    onError: (e) => { void qc.invalidateQueries({ queryKey: ['admin-retention-runs'] }); toast.error(`Lauf fehlgeschlagen: ${errorMessage(e)}`); },
+    onError: (e) => { void qc.invalidateQueries({ queryKey: ['admin-retention-runs'] }); toast.error(`Lauf konnte nicht gestartet werden: ${errorMessage(e)}`); },
   });
 
   const { data: policies = [], isLoading: loadingPolicies } = useQuery<RetentionPolicy[]>({
