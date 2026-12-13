@@ -39,7 +39,7 @@ export interface ServedCert {
   hostnameMatch: boolean;
   /** Node's CA bundle accepts the chain AND the certificate names the SNI host name (what mail clients check, roughly). */
   trusted: boolean;
-  /** Node's CA bundle accepts the chain, whatever names it carries (10.9.3; absent from older probes → use `trusted`). */
+  /** Node's CA bundle accepts the chain, whatever names it carries (10.9.4; absent from older probes → use `trusted`). */
   chainTrusted?: boolean;
   trustError: string | null;
   expired: boolean;

@@ -106,7 +106,7 @@ test('implicit TLS: subject, issuer, self-signed, host name match, fingerprint',
   assert.equal(mismatch.cert!.hostnameMatch, false);
 });
 
-test('chainTrusted: a trusted chain for another name is chain-trusted, not trusted (10.9.3)', async () => {
+test('chainTrusted: a trusted chain for another name is chain-trusted, not trusted (10.9.4)', async () => {
   const r = await probeServedCert({ protocol: 'imap', port: ports['implicit']!, implicitTls: true }, 'mail.other.org', { ca: good.certPem });
   assert.equal(r.ok, true, r.error);
   assert.equal(r.cert!.hostnameMatch, false);
@@ -117,7 +117,7 @@ test('chainTrusted: a trusted chain for another name is chain-trusted, not trust
   assert.deepEqual([own.cert!.trusted, own.cert!.chainTrusted, own.cert!.trustError], [true, true, null]);
 });
 
-test('judgeServedPort: chain-trusted certificate for imap.<domain> probed with the public name → note (10.9.3)', () => {
+test('judgeServedPort: chain-trusted certificate for imap.<domain> probed with the public name → note (10.9.4)', () => {
   const j = judgeServedPort(served('imap', ['imap.x.example'], { trusted: false, chainTrusted: true, trustError: 'ERR_TLS_CERT_ALTNAME_INVALID' }), HOSTS);
   assert.deepEqual([j.problem, j.note], [null, 'public-hostname-not-covered']);
   const bad = judgeServedPort(served('imap', ['imap.x.example'], { trusted: false, chainTrusted: false, trustError: 'UNABLE_TO_GET_ISSUER_CERT' }), HOSTS);
