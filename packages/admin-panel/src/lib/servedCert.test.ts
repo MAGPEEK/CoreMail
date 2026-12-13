@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  bothNamesPrefill, certServiceChips, chipLabel, partialCoverageNotes, partialCoverageText, httpsSwitchName, mailFixSuggestion, protocolBadges,
+  bothNamesPrefill, certServiceChips, chipLabel, fixActionText, fixButtonText, fixSuggestionLine, fixToast, mailBannerFix,
+  partialCoverageNotes, partialCoverageText, httpsSwitchName, protocolBadges, protocolFixes, rowFix, warningMailProtocols,
   portLabel, problemPorts, problemText, warningSummary, type ServedReport, type ServedPort,
 } from './servedCert.ts';
 
@@ -130,15 +131,15 @@ test('chips: unknown while loading, without ports or when every port is unreacha
   assert.match(notRunning.details[0]!, /HTTPS-Server läuft nicht/);
 });
 
-test('mailFixSuggestion: the suggested certificate only when a mail chip warns', () => {
+test('protocolFixes: only the warning mail protocols move to the suggested certificate', () => {
   const suggestedCert = { id: 'le', name: 'LE' };
   const warn = report({ problem: true, suggestedCert, ports: [port('imap', 993, true, { cert: cert('mail.localhost'), problem: 'self-signed' })], https: null });
-  const self = { id: 'self', services: ['SMTP', 'IMAP', 'POP3'], isActiveHttps: false };
-  assert.deepEqual(mailFixSuggestion(certServiceChips(self, warn), warn), suggestedCert);
-  const httpsOnly = { id: 'web', services: [], isActiveHttps: true };
-  assert.equal(mailFixSuggestion(certServiceChips(httpsOnly, warn), warn), null, 'HTTPS warnings are fixed with the HTTPS switch');
-  assert.equal(mailFixSuggestion(certServiceChips(self, warn), { ...warn, suggestedCert: null }), null, 'nothing to assign');
-  assert.equal(mailFixSuggestion([], undefined), null);
+  assert.deepEqual(warningMailProtocols(warn), ['IMAP']);
+  assert.deepEqual(protocolFixes(warn), [{ id: 'le', name: 'LE', protocols: ['IMAP'] }]);
+  assert.deepEqual(mailBannerFix(warn), { id: 'le', name: 'LE', protocols: ['IMAP'] });
+  assert.deepEqual(protocolFixes({ ...warn, suggestedCert: null }), [], 'nothing to assign');
+  assert.deepEqual(protocolFixes(undefined), []);
+  assert.equal(mailBannerFix(undefined), null);
 });
 
 test('SSL/TLS page: per-service chips in the overview instead of a separate served-certificate table', async () => {
@@ -295,7 +296,7 @@ test('note case: the IMAP badge stays green (assigned, OK) with the info line in
   const imapBadge = protocolBadges(imapCert, [imapCert, mailCert], chips, NOW)[1]!;
   assert.equal(imapBadge.look, 'ok');
   assert.equal(imapBadge.lines.filter((l) => l === NOTE_TEXT).length, 1);
-  assert.equal(mailFixSuggestion(chips, { ...r, suggestedCert: { id: 'mail', name: HB } }), null, 'nothing to fix');
+  assert.deepEqual(protocolFixes({ ...r, suggestedCert: { id: 'mail', name: HB } }, [imapCert, mailCert]), [], 'nothing to fix');
   // the other certificate's badges carry no note
   const mailBadges = protocolBadges(mailCert, [imapCert, mailCert], certServiceChips(mailCert, r), NOW);
   assert.ok(mailBadges.every((b) => !b.lines.includes(NOTE_TEXT)));
@@ -327,4 +328,115 @@ test('SSL/TLS page: the partial-coverage info line opens the Let\'s Encrypt dial
   assert.match(page, /<PartialCoverageInfo allCerts=\{certs\} onRequestBoth=/);
   assert.match(page, /<LetsEncryptModal .*prefill=\{lePrefill\}/);
   assert.match(component, /Zertifikat für beide Namen anfordern/);
+});
+
+// ── 10.9.3: the fix button sits only in the row of the certificate the protocols move to ──
+
+const imapRow = () => row({ id: 'imap', name: 'imap.heybuddy.fit', type: 'LETSENCRYPT', services: ['IMAP'], isActiveProtocol: true });
+const mailRow = () => row({ id: 'mail', name: HB, type: 'LETSENCRYPT', services: ['SMTP', 'POP3'], isActiveProtocol: true, isActiveHttps: true });
+/** IMAP serves the self-signed default (e.g. a reload failed); the server suggests mail.heybuddy.fit. */
+const imapAmber = (): ServedReport => ({
+  hostname: HB, problem: true, suggestedCert: { id: 'mail', name: HB },
+  ports: [
+    port('imap', 993, true, { cert: cert('mail.localhost'), problem: 'self-signed', certId: 'self', certName: 'mail.localhost' }),
+    port('smtp', 465, true, { cert: cert(HB, { selfSigned: false, hostnameMatch: true, trusted: true }), certId: 'mail', certName: HB }),
+  ],
+});
+
+test('IMAP amber, suggestion = another certificate: no button in the IMAP row, "Für IMAP verwenden" in the suggested row', () => {
+  const r = imapAmber();
+  const all = [imapRow(), mailRow()];
+  const fixes = protocolFixes(r, all);
+  assert.deepEqual(fixes, [{ id: 'mail', name: HB, protocols: ['IMAP'] }], 'SMTP/POP3 sit there already, only IMAP moves');
+  assert.equal(rowFix('imap', fixes), null, 'the warning row never moves its protocol elsewhere');
+  const fix = rowFix('mail', fixes)!;
+  assert.equal(fixButtonText(fix), 'Für IMAP verwenden');
+  assert.equal(fixActionText(fix), '„mail.heybuddy.fit“ für IMAP verwenden');
+  assert.equal(fixToast(fix), 'IMAP: jetzt „mail.heybuddy.fit“');
+  // the amber IMAP badge names the suggestion instead
+  const imapBadge = protocolBadges(all[0]!, all, certServiceChips(all[0]!, r), NOW, { fixes })[1]!;
+  assert.equal(imapBadge.look, 'warning');
+  assert.ok(imapBadge.lines.includes('Vorschlag: „mail.heybuddy.fit“ für IMAP verwenden (Knopf in dessen Zeile oder oben im Hinweis)'));
+  // the suggested row's badges carry no suggestion line
+  const mailBadges = protocolBadges(all[1]!, all, certServiceChips(all[1]!, r), NOW, { fixes });
+  assert.ok(mailBadges.every((b) => !b.lines.some((l) => l.startsWith('Vorschlag:'))));
+  // the banner moves the same protocols
+  assert.deepEqual(mailBannerFix(r, all), fix);
+});
+
+test('protocols already on the suggested certificate are not listed; several are joined', () => {
+  const r: ServedReport = {
+    ...imapAmber(),
+    ports: [
+      port('imap', 993, true, { cert: cert('mail.localhost'), problem: 'self-signed' }),
+      port('pop3', 995, true, { cert: cert('mail.localhost'), problem: 'self-signed' }),
+      port('smtp', 465, true, { cert: cert('mail.localhost'), problem: 'expired' }),
+    ],
+  };
+  assert.deepEqual(warningMailProtocols(r), ['SMTP', 'IMAP', 'POP3']);
+  // mail.heybuddy.fit holds SMTP and POP3 (still served self-signed, e.g. before the reload): only IMAP moves
+  assert.deepEqual(protocolFixes(r, [imapRow(), mailRow()])[0]!.protocols, ['IMAP']);
+  const bare = row({ id: 'mail', name: HB, type: 'LETSENCRYPT' });
+  const fix = protocolFixes(r, [bare])[0]!;
+  assert.deepEqual(fix.protocols, ['SMTP', 'IMAP', 'POP3']);
+  assert.equal(fixButtonText(fix), 'Für SMTP, IMAP und POP3 verwenden');
+  assert.equal(fixToast(fix, true), 'SMTP, IMAP und POP3: wird nach der Ausstellung „mail.heybuddy.fit“ zugewiesen');
+  // everything already there: no fix at all (no banner button either)
+  const full = row({ id: 'mail', name: HB, type: 'LETSENCRYPT', services: ['SMTP', 'IMAP', 'POP3'] });
+  assert.deepEqual(protocolFixes(r, [full]), []);
+  assert.equal(mailBannerFix(r, [full]), null);
+});
+
+test('no warning: no button anywhere, no suggestion line', () => {
+  const r = noteReport();
+  const all = [imapRow(), mailRow()];
+  const fixes = protocolFixes({ ...r, suggestedCert: { id: 'mail', name: HB } }, all);
+  assert.deepEqual(fixes, []);
+  for (const c of all) {
+    assert.equal(rowFix(c.id, fixes), null);
+    assert.ok(protocolBadges(c, all, certServiceChips(c, r), NOW, { fixes }).every((b) => !b.lines.some((l) => l.startsWith('Vorschlag:'))));
+  }
+});
+
+test('SMTP on smtp.<domain> and POP3 on pop.<domain> (note case): green, no button moving them away', () => {
+  const smtpOnly = cert('smtp.heybuddy.fit', { selfSigned: false, hostnameMatch: false, trusted: true });
+  const popOnly = cert('pop.heybuddy.fit', { selfSigned: false, hostnameMatch: false, trusted: true });
+  const r: ServedReport = {
+    hostname: HB, problem: false, suggestedCert: { id: 'mail', name: HB },
+    ports: [
+      port('smtp', 465, true, { cert: smtpOnly, certId: 'smtp', certName: 'smtp.heybuddy.fit', note: 'public-hostname-not-covered',
+        names: [HB, 'smtp.heybuddy.fit'], coveredNames: ['smtp.heybuddy.fit'], uncoveredNames: [HB] }),
+      port('pop3', 995, true, { cert: popOnly, certId: 'pop', certName: 'pop.heybuddy.fit', note: 'public-hostname-not-covered',
+        names: [HB, 'pop.heybuddy.fit', 'pop3.heybuddy.fit'], coveredNames: ['pop.heybuddy.fit'], uncoveredNames: [HB, 'pop3.heybuddy.fit'] }),
+    ],
+  };
+  const smtpRow = row({ id: 'smtp', name: 'smtp.heybuddy.fit', type: 'LETSENCRYPT', services: ['SMTP'], isActiveProtocol: true });
+  const popRow = row({ id: 'pop', name: 'pop.heybuddy.fit', type: 'LETSENCRYPT', services: ['POP3'], isActiveProtocol: true });
+  const all = [smtpRow, popRow, mailRow()];
+  const fixes = protocolFixes(r, all);
+  assert.deepEqual(fixes, []);
+  assert.equal(protocolBadges(smtpRow, all, certServiceChips(smtpRow, r), NOW, { fixes })[0]!.look, 'ok');
+  assert.equal(protocolBadges(popRow, all, certServiceChips(popRow, r), NOW, { fixes })[2]!.look, 'ok');
+});
+
+test('HTTPS: the fix moves HTTPS only, from the suggested row (hint switch-on); none otherwise', () => {
+  const base = { ...report({ hostname: HB }), httpsTrust: 'problem' as const, httpsHint: 'switch-on',
+    httpsSuggestedCert: { id: 'mail', name: HB, isActiveHttps: false } };
+  const web = row({ id: 'web', name: 'web', type: 'CUSTOM', isActiveHttps: true });
+  const mail = row({ id: 'mail', name: HB, type: 'LETSENCRYPT', services: ['SMTP', 'IMAP', 'POP3'], isActiveProtocol: true });
+  const fixes = protocolFixes(base, [web, mail]);
+  assert.deepEqual(fixes, [{ id: 'mail', name: HB, protocols: ['HTTPS'] }]);
+  assert.equal(fixButtonText(rowFix('mail', fixes)!), 'Für HTTPS verwenden');
+  assert.equal(rowFix('web', fixes), null);
+  assert.equal(mailBannerFix(base, [web, mail]), null, 'the mail banner never moves HTTPS');
+  assert.equal(fixSuggestionLine(fixes[0]!, 'HTTPS'), 'Vorschlag: „mail.heybuddy.fit“ für HTTPS verwenden (Knopf in dessen Zeile)');
+  // mail and HTTPS to the same certificate: one button
+  const both = { ...base, problem: true, suggestedCert: { id: 'mail', name: HB },
+    ports: [port('imap', 993, true, { cert: cert('mail.localhost'), problem: 'self-signed' })] };
+  const bare = row({ id: 'mail', name: HB, type: 'LETSENCRYPT' });
+  assert.equal(fixButtonText(protocolFixes(both, [bare])[0]!), 'Für IMAP und HTTPS verwenden');
+  // nothing to switch: proxy in front, already switched on, valid, no certificate
+  for (const over of [{ httpsHint: 'upstream' }, { httpsHint: 'not-served-yet' }, { httpsTrust: 'ok' as const }, { httpsHint: 'order', httpsSuggestedCert: null }]) {
+    assert.deepEqual(protocolFixes({ ...base, ...over }, [web, mail]), [], JSON.stringify(over));
+  }
 });

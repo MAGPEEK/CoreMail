@@ -5,8 +5,8 @@
  * and, 10.9, the protocol badges that are the switches of a row (protocolBadges).
  */
 import {
-  CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolLockReason, protocolsOf, type CertProtocol, type LockableCert,
-  type ProtocolCert,
+  CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolList, protocolLockReason, protocolsOf, type CertProtocol,
+  type LockableCert, type MailProtocol, type ProtocolCert,
 } from './mailProtocols.ts';
 
 export type ServedProblem = 'self-signed' | 'hostname-mismatch' | 'expired' | null;
@@ -221,15 +221,114 @@ export function chipLabel(chip: ServiceChip): string {
   return `${chip.service}: ${chip.stateText ?? CHIP_STATE_TEXT[chip.state]}`;
 }
 
+// ── 10.9.3: fixes move only the warning protocols, and only from the target's row ──
+
 /**
- * The "Jetzt zuweisen" fix next to the chips: the suggested trusted certificate
- * when a mail-protocol chip warns; null otherwise.
+ * A fix: switch `protocols` on for the trusted certificate `id` (each moves away
+ * from the certificate that has it now). Only the protocols that warn and that
+ * the certificate does not hold already.
  */
-export function mailFixSuggestion(
-  chips: readonly ServiceChip[], report: ServedReport | null | undefined,
-): { id: string; name: string } | null {
-  const mailWarns = chips.some((c) => c.service !== 'HTTPS' && c.state === 'warning');
-  return mailWarns ? report?.suggestedCert ?? null : null;
+export interface ProtocolFix {
+  id: string;
+  name: string;
+  protocols: CertProtocol[];
+}
+
+/** The fields of GET /served (10.8.2) the HTTPS fix needs (lib/publicHttps.ts PublicHttpsFields). */
+interface HttpsFixFields {
+  httpsTrust?: 'ok' | 'problem' | 'unknown';
+  httpsHint?: string | null;
+  httpsSuggestedCert?: { id: string; name: string; isActiveHttps: boolean } | null;
+}
+
+/** Mail protocols with a port that serves a self-signed, name-mismatched or expired certificate (SMTP, IMAP, POP3 order). */
+export function warningMailProtocols(report: ServedReport | null | undefined): MailProtocol[] {
+  const warn = new Set(problemPorts(report).map((p) => p.protocol.toUpperCase()));
+  return MAIL_PROTOCOLS.filter((p) => warn.has(p));
+}
+
+/**
+ * The certificate HTTPS should move to, or null: the public check is invalid and
+ * a trusted certificate for the name is not switched on for HTTPS (hint
+ * 'switch-on'). Servers before 10.8.2: the integrated server serves a problem
+ * certificate and a trusted one for the name exists.
+ */
+function httpsFixTarget(report: ServedReport & HttpsFixFields): { id: string; name: string } | null {
+  if (report.httpsTrust !== undefined) {
+    const s = report.httpsSuggestedCert;
+    return report.httpsTrust === 'problem' && report.httpsHint === 'switch-on' && s && !s.isActiveHttps ? s : null;
+  }
+  return httpsServedProblem(report) ? report.suggestedCert ?? null : null;
+}
+
+/**
+ * Every fix of the report, one per target certificate: the warning mail
+ * protocols to `suggestedCert`, HTTPS to the HTTPS suggestion. Protocols the
+ * target holds already (per `allCerts`) are left out; a fix without protocols
+ * is dropped.
+ */
+export function protocolFixes(
+  report: (ServedReport & HttpsFixFields) | null | undefined, allCerts?: ReadonlyArray<ProtocolCert>,
+): ProtocolFix[] {
+  if (!report) return [];
+  const out: ProtocolFix[] = [];
+  const add = (target: { id: string; name: string } | null | undefined, wanted: readonly CertProtocol[]) => {
+    if (!target) return;
+    const row = allCerts?.find((c) => c.id === target.id);
+    const held = row ? protocolsOf(row) : [];
+    const moving = wanted.filter((p) => !held.includes(p));
+    if (moving.length === 0) return;
+    const fix = out.find((f) => f.id === target.id);
+    if (fix) fix.protocols = CERT_PROTOCOLS.filter((p) => fix.protocols.includes(p) || moving.includes(p));
+    else out.push({ id: target.id, name: row?.name ?? target.name, protocols: CERT_PROTOCOLS.filter((p) => moving.includes(p)) });
+  };
+  add(report.suggestedCert, warningMailProtocols(report));
+  add(httpsFixTarget(report), ['HTTPS']);
+  return out;
+}
+
+/** The fix of the mail-port banner: the warning mail protocols to `suggestedCert` only; null when there is none. */
+export function mailBannerFix(
+  report: ServedReport | null | undefined, allCerts?: ReadonlyArray<ProtocolCert>,
+): ProtocolFix | null {
+  const fix = protocolFixes(report ? { ...report, httpsTrust: 'ok' } : report, allCerts)
+    .find((f) => f.id === report?.suggestedCert?.id);
+  const protocols = fix?.protocols.filter((p) => p !== 'HTTPS') ?? [];
+  return fix && protocols.length > 0 ? { ...fix, protocols } : null;
+}
+
+/**
+ * The fix button of a certificate row: only in the row of the certificate the
+ * protocols move to — a row never offers to move its protocols elsewhere.
+ */
+export function rowFix(certId: string, fixes: readonly ProtocolFix[]): ProtocolFix | null {
+  return fixes.find((f) => f.id === certId) ?? null;
+}
+
+/** Visible text of the row button: "Für IMAP verwenden". */
+export function fixButtonText(fix: ProtocolFix): string {
+  return `Für ${protocolList(fix.protocols)} verwenden`;
+}
+
+/** Accessible name of the row button and visible text of the banner button: "„mail.example.com“ für IMAP verwenden". */
+export function fixActionText(fix: ProtocolFix): string {
+  return `„${fix.name}“ für ${protocolList(fix.protocols)} verwenden`;
+}
+
+/**
+ * Tooltip line of a warning badge whose protocol another certificate's fix
+ * moves: "Vorschlag: „X“ für IMAP verwenden (Knopf in dessen Zeile oder oben im
+ * Hinweis)" — the banner offers the mail protocols only.
+ */
+export function fixSuggestionLine(fix: ProtocolFix, protocol: CertProtocol): string {
+  const where = protocol === 'HTTPS' ? 'Knopf in dessen Zeile' : 'Knopf in dessen Zeile oder oben im Hinweis';
+  return `Vorschlag: ${fixActionText(fix)} (${where})`;
+}
+
+/** Success toast of a fix: "IMAP und POP3: jetzt „X“". */
+export function fixToast(fix: ProtocolFix, pending = false): string {
+  const list = protocolList(fix.protocols);
+  return pending ? `${list}: wird nach der Ausstellung „${fix.name}“ zugewiesen` : `${list}: jetzt „${fix.name}“`;
 }
 
 // ── w2b: labels of the two switches per certificate ──────────────────────────
@@ -280,11 +379,13 @@ export interface ProtocolBadge {
  * badge names it (`byProxy`: "HTTPS wird von Traefik bereitgestellt"); the row that
  * holds HTTPS then (`assignedWarning`: front.https_assigned_but_proxy_answers) shows
  * the HTTPS badge in the warning look with that text. Assigning HTTPS stays allowed.
+ * 10.9.3 (`fixes`, protocolFixes): a warning badge whose protocol another
+ * certificate's fix moves names that fix in its tooltip (fixSuggestionLine).
  */
 export function protocolBadges(
   cert: LockableCert, allCerts: ReadonlyArray<ProtocolCert> | undefined,
   chips: readonly ServiceChip[] = [], now: number = Date.now(),
-  https: { byProxy?: string | null; assignedWarning?: string | null } = {},
+  https: { byProxy?: string | null; assignedWarning?: string | null; fixes?: readonly ProtocolFix[] } = {},
 ): ProtocolBadge[] {
   const on = protocolsOf(cert);
   return CERT_PROTOCOLS.map((protocol): ProtocolBadge => {
@@ -296,10 +397,13 @@ export function protocolBadges(
     const byProxy = protocol === 'HTTPS' ? https.byProxy ?? null : null;
     const holder = assigned && !pending ? cert.name : protocolHolder(allCerts, protocol, cert.id);
     const lockReason = protocolLockReason(cert, protocol, !!cert.acmeStaging, now);
+    // 10.9.3: a warning badge names the fix of another certificate — the button sits in that row, not here
+    const fix = look === 'warning' ? https.fixes?.find((f) => f.id !== cert.id && f.protocols.includes(protocol)) : undefined;
     const lines = [
       look === 'pending' ? `${protocol} wird nach der Ausstellung zugewiesen`
         : look === 'off' ? `${protocol}: nicht diesem Zertifikat zugewiesen`
         : chip ? chipLabel(chip) : `${protocol}: diesem Zertifikat zugewiesen`,
+      ...(fix ? [fixSuggestionLine(fix, protocol)] : []),
       ...(byProxy ? [byProxy] : []),
       ...(proxyWarning ? [proxyWarning] : []),
       holder ? `Zurzeit: „${holder}“` : 'Zurzeit: selbstsigniertes Standard-Zertifikat',

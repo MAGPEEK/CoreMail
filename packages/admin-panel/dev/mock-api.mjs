@@ -73,11 +73,18 @@ const certRow = (id, name, type, days, services, https) => ({
 });
 // 10.9.2: MOCK_CERTS=split — IMAP sits on its own Let's Encrypt certificate for imap.example.test
 // (not the public host name): the IMAP badge stays green with an info line, no amber banner.
+// 10.9.3: MOCK_CERTS=amber — IMAP sits on the self-signed default (993/143 serve it, amber IMAP badge):
+// "Für IMAP verwenden" appears only in the row of mail.example.test, the self-signed row's IMAP tooltip
+// names the suggestion; the banner button reads "„mail.example.test“ für IMAP verwenden".
 const split = process.env['MOCK_CERTS'] === 'split';
+const amber = process.env['MOCK_CERTS'] === 'amber';
 const certs = split ? [
   certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'POP3'], true),
   certRow('imap', 'imap.example.test', 'LETSENCRYPT', 85, ['IMAP'], false),
   certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
+] : amber ? [
+  certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'POP3'], true),
+  certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, ['IMAP'], false),
 ] : [
   certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'IMAP', 'POP3'], true),
   certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
@@ -127,12 +134,12 @@ function publicHttps(mode) {
   };
 }
 // 10.9.2 (MOCK_CERTS=split): what the mail ports serve, judged like GET /served does —
-// public host name + <protocol>.example.test (POP3: public host name only).
+// public host name + <protocol>.example.test (POP3, 10.9.3: pop. / pop3.example.test).
 const MAIL_PORTS = [['imap', 993, true], ['smtp', 465, true], ['imap', 143, false], ['smtp', 587, false], ['pop3', 995, true]];
 function servedPorts() {
   return MAIL_PORTS.map(([protocol, port, implicitTls]) => {
     const c = certs.find((x) => x.services.includes(protocol.toUpperCase())) ?? certs.find((x) => x.type === 'SELF_SIGNED');
-    const names = [HOST, ...(protocol === 'pop3' ? [] : [`${protocol}.example.test`])];
+    const names = [HOST, ...(protocol === 'pop3' ? ['pop.example.test', 'pop3.example.test'] : [`${protocol}.example.test`])];
     const coveredNames = names.filter((n) => c.domains.includes(n));
     const selfSigned = c.type === 'SELF_SIGNED';
     const note = !selfSigned && !coveredNames.includes(HOST) && coveredNames.length > 0 ? 'public-hostname-not-covered' : null;
@@ -184,9 +191,11 @@ function route(method, url, body) {
   }
   if (path === '/admin/certificates/tls-proxy-info') return { port: 443, activeCert: null };
   if (path === '/admin/certificates/served') {
-    const ports = split ? servedPorts() : [];
+    const ports = split || amber ? servedPorts() : [];
+    const problem = ports.some((p) => p.problem !== null);
+    const le = certs.find((c) => c.id === 'le');
     return {
-      hostname: HOST, ports, problem: ports.some((p) => p.problem !== null), suggestedCert: null, unreadableKeys: [], https: undefined,
+      hostname: HOST, ports, problem, suggestedCert: problem ? { id: le.id, name: le.name } : null, unreadableKeys: [], https: undefined,
       publicHttps: publicHttps(mode), httpsTrust: 'ok', httpsHint: null, httpsSuggestedCert: null, front: frontInfo(mode),
     };
   }

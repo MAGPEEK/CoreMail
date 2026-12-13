@@ -210,6 +210,8 @@ const httpsCheckDe = {
   https_chip_ok:                 'OK, dieses Zertifikat wird öffentlich ausgeliefert',
   https_chip_warning:            'Warnung, das öffentlich ausgelieferte Zertifikat ist ungültig',
   https_chip_unverifiable:       'vom Server aus nicht prüfbar',
+  https_chip_ok_sni:             'OK, Standard-Zertifikat für HTTPS (Clients ohne SNI)',
+  https_sni_other:               '{host} wird per SNI mit „{name}“ ausgeliefert',
 } as const;
 
 const httpsCheckEn: Record<keyof typeof httpsCheckDe, string> = {
@@ -243,6 +245,8 @@ const httpsCheckEn: Record<keyof typeof httpsCheckDe, string> = {
   https_chip_ok:                 'OK, this certificate is presented publicly',
   https_chip_warning:            'Warning, the publicly presented certificate is not valid',
   https_chip_unverifiable:       'cannot be verified from the server',
+  https_chip_ok_sni:             'OK, default certificate for HTTPS (clients without SNI)',
+  https_sni_other:               '{host} is presented via SNI with “{name}”',
 };
 
 // ── 10.9: what stands in front of CoreMail (lib/proxyHints.ts; api-gateway lib/proxy-detect.ts) ──

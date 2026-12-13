@@ -49,7 +49,7 @@ import {
   DEFAULT_PROBE_TARGETS, httpsProbeTarget, judgeServedPort, pickMailSuggestion, probeServedCert, servedCertProblem,
   type ProbeResult, type ProbeTarget, type ServedHostNames,
 } from '../../lib/served-cert.js';
-import { protocolHostCandidates } from '../../lib/client-mail-hosts.js';
+import { pop3HostCandidates, protocolHostCandidates } from '../../lib/client-mail-hosts.js';
 import { httpsServerState } from '../../tls-proxy.js';
 import { auditContext } from '../../lib/audit.js';
 
@@ -222,7 +222,12 @@ async function servedHostNames(publicHostname: string): Promise<ServedHostNames>
   const domains = (rows ?? []).map((d) => d.name);
   return {
     publicHostname,
-    protocolHosts: { imap: protocolHostCandidates('imap', domains), smtp: protocolHostCandidates('smtp', domains) },
+    protocolHosts: {
+      imap: protocolHostCandidates('imap', domains),
+      smtp: protocolHostCandidates('smtp', domains),
+      // 10.9.3: pop.<domain> / pop3.<domain> — for this check only (clients are not shown them)
+      pop3: pop3HostCandidates(domains),
+    },
   };
 }
 

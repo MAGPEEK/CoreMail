@@ -75,6 +75,20 @@ export function protocolHostCandidates(protocol: MailProtocol, domainNames: Iter
   return [...out].sort();
 }
 
+/**
+ * Pure (10.9.3): the POP3 host names GET /admin/certificates/served accepts —
+ * pop.<domain> and pop3.<domain> per mail domain, sorted, without duplicates.
+ * For the served-certificate check only: clientMailHost never shows them.
+ */
+export function pop3HostCandidates(domainNames: Iterable<string | null | undefined>): string[] {
+  const out = new Set<string>();
+  for (const d of domainNames) {
+    const domain = normalizeDomain(d);
+    if (domain) { out.add(`pop.${domain}`); out.add(`pop3.${domain}`); }
+  }
+  return [...out].sort();
+}
+
 /** Pure: the certificate (PEM, leaf first) names `host` in its SAN (exact or wildcard; CN ignored). */
 export function certCoversHost(certPem: string, host: string): boolean {
   try {

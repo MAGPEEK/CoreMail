@@ -265,7 +265,7 @@ export type ServedNote = 'public-hostname-not-covered';
 export interface ServedHostNames {
   /** ServerSettings.publicHostname (the SNI of the probe). */
   publicHostname: string;
-  /** Protocol host names per mail protocol (lib/client-mail-hosts.ts protocolHostCandidates); POP3 has none. */
+  /** Protocol host names per mail protocol (lib/client-mail-hosts.ts protocolHostCandidates; POP3: pop3HostCandidates). */
   protocolHosts?: Partial<Record<MailProtocol, readonly string[]>>;
 }
 

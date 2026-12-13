@@ -168,6 +168,9 @@ export function publicHttpsLine(
  * or null to keep the integrated server's chip (servers before 10.8.2, not checked
  * yet, the integrated server is the public endpoint and presents another certificate).
  *  - valid, this certificate presented       → ok;
+ *  - valid, CoreMail presents another certificate for the public name (SNI) and this
+ *    one (`holderTrusted`) is trusted and valid → ok with the info line https_sni_other
+ *    (10.9.3; an untrusted holder keeps the integrated server's chip);
  *  - valid, a proxy / ingress in front serves → neutral (no warning: HTTPS works, but
  *    this row is not what clients see);
  *  - not verifiable from the server           → neutral;
@@ -175,6 +178,7 @@ export function publicHttpsLine(
  */
 export function publicHttpsChip(
   certId: string, report: (ServedReport & PublicHttpsFields) | null | undefined, t: Translate, lang: string,
+  holderTrusted = false,
 ): ServiceChip | null {
   if (!report || report.httpsTrust === undefined || !report.publicHttps) return null;
   const r = report.publicHttps;
@@ -185,7 +189,15 @@ export function publicHttpsChip(
   if (r.outcome === 'valid') {
     const line = publicHttpsLine(report, t, lang)?.text ?? '';
     if (r.servedBy === 'upstream') return { service: 'HTTPS', state: 'unknown', stateText: t('https_cert_upstream'), details: [line] };
-    return r.certId === certId ? { service: 'HTTPS', state: 'ok', stateText: t('https_chip_ok'), details: [line] } : null;
+    if (r.certId === certId) return { service: 'HTTPS', state: 'ok', stateText: t('https_chip_ok'), details: [line] };
+    // 10.9.3: the integrated server picks the certificate per SNI — the HTTPS holder is the default
+    // for clients without SNI; another certificate serving the public name is no warning for it
+    if (!holderTrusted) return null;
+    const other = r.certName ?? r.peer?.commonName ?? '?';
+    return {
+      service: 'HTTPS', state: 'ok', stateText: t('https_chip_ok_sni'), details: [line],
+      notes: [fill(t('https_sni_other'), { host: r.hostname, name: other })],
+    };
   }
   const view = httpsProblemView(report, t, lang);
   return view

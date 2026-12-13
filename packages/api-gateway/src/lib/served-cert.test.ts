@@ -32,7 +32,7 @@ installFakePrisma({
 const {
   probeServedCert, describeCert, servedCertProblem, localProbeHost, httpsProbeTarget, judgeServedPort, pickMailSuggestion, altNamesCover,
 } = await import('./served-cert.js');
-const { protocolHostCandidates } = await import('./client-mail-hosts.js');
+const { pop3HostCandidates, protocolHostCandidates } = await import('./client-mail-hosts.js');
 const { createSelfSignedPem } = await import('./protocol-cert-assign.js');
 
 const good = await createSelfSignedPem(['mail.example.com']);
@@ -248,8 +248,27 @@ const served = (protocol: Probe['protocol'], altNames: string[], over: Partial<N
 });
 const HOSTS = {
   publicHostname: 'mail.x.example',
-  protocolHosts: { imap: protocolHostCandidates('imap', ['x.example']), smtp: protocolHostCandidates('smtp', ['x.example']) },
+  protocolHosts: {
+    imap: protocolHostCandidates('imap', ['x.example']), smtp: protocolHostCandidates('smtp', ['x.example']),
+    pop3: pop3HostCandidates(['x.example']),
+  },
 };
+
+test('pop3HostCandidates (10.9.3): pop.<domain> and pop3.<domain> per mail domain, for the check only', () => {
+  assert.deepEqual(pop3HostCandidates(['B.example', 'b.example.', null, 'localhost']), ['pop.b.example', 'pop3.b.example']);
+});
+
+test('judgeServedPort (10.9.3): a trusted certificate for pop.<domain> or pop3.<domain> on 995 → note, no problem', () => {
+  for (const name of ['pop.x.example', 'pop3.x.example']) {
+    const j = judgeServedPort(served('pop3', [name], {}, 995), HOSTS);
+    assert.deepEqual([j.problem, j.note, j.coveredNames], [null, 'public-hostname-not-covered', [name]], name);
+  }
+  assert.deepEqual(judgeServedPort(served('pop3', ['pop.x.example'], {}, 995), HOSTS).names,
+    ['mail.x.example', 'pop.x.example', 'pop3.x.example']);
+  // self-signed stays a warning; pop.<domain> on the IMAP port does not count
+  assert.equal(judgeServedPort(served('pop3', ['pop.x.example'], { selfSigned: true, trusted: false }, 995), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('imap', ['pop.x.example']), HOSTS).problem, 'hostname-mismatch');
+});
 
 test('protocolHostCandidates: <protocol>.<domain> per mail domain, normalised, sorted, without duplicates', () => {
   assert.deepEqual(protocolHostCandidates('imap', ['B.example', 'a.example.', 'b.example', null, 'no domain', 'localhost']),
@@ -289,7 +308,8 @@ test('judgeServedPort: covering none of the names → hostname-mismatch; another
   const smtpName = judgeServedPort(served('imap', ['smtp.x.example']), HOSTS);
   assert.deepEqual([smtpName.problem, smtpName.note], ['hostname-mismatch', null], 'smtp.<domain> on the IMAP port');
   const pop3 = judgeServedPort(served('pop3', ['imap.x.example'], {}, 995), HOSTS);
-  assert.deepEqual([pop3.problem, pop3.names], ['hostname-mismatch', ['mail.x.example']], 'POP3 has no protocol host name');
+  assert.deepEqual([pop3.problem, pop3.names], ['hostname-mismatch', ['mail.x.example', 'pop.x.example', 'pop3.x.example']],
+    'imap.<domain> on the POP3 port');
   const smtp = judgeServedPort(served('smtp', ['smtp.x.example'], {}, 465), HOSTS);
   assert.deepEqual([smtp.problem, smtp.note], [null, 'public-hostname-not-covered']);
 });
