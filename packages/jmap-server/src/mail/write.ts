@@ -5,15 +5,11 @@
  * webmail, IMAP IDLE, JMAP push).
  */
 import {
-  prisma, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey,
-  createMessage, moveMessages, setFlags, expunge, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
+  prisma, storeRawInFolder, moveMessages, setFlags, expunge, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
 } from '@coremail/storage';
 import { setError, type SetError } from '../errors.js';
-import { createLogger } from '@coremail/core';
 import type { AccountContext } from '../types.js';
 import { resolveThreadId } from './thread.js';
-
-const log = createLogger('jmap:write');
 
 export interface StoredMessage {
   id: string;
@@ -38,62 +34,15 @@ export async function storeEmailFromRaw(
   // Email/copy add content to the mailbox — SetError overQuota (RFC 8621 §4.6).
   const quotaError = await writeQuotaError(account.mailboxId);
   if (quotaError) throw quotaError;
-  const parsed = await parseRawMessage(raw);
-  const seen = flags.includes('\\Seen');
-  // Raw-always storage, written before the row exists so no reader ever sees the
-  // message without its raw object (content-addressed, shared with copies).
-  const { storagePath } = await storeRawMessage(raw);
-
-  // UID + modSeq are allocated atomically by the message store.
-  // Thread (RFC 8621 §3) is assigned in the creating transaction: the row is never
-  // visible without its threadId and no extra modSeq is needed.
-  const msg = await prisma.$transaction(async (tx) => {
-    const thread = await resolveThreadId({ id: '', messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references }, account.mailboxId, tx);
-    const created = await createMessage(tx, account.mailboxId, folderId, {
-      flags,
-      subject: parsed.subject,
-      fromAddr: parsed.fromAddr,
-      fromName: parsed.fromName,
-      toAddrs: parsed.toAddrs,
-      ccAddrs: parsed.ccAddrs,
-      bccAddrs: parsed.bccAddrs,
-      replyTo: parsed.replyTo,
-      messageId: parsed.messageId,
-      inReplyTo: parsed.inReplyTo,
-      date: parsed.date,
-      bodyText: truncateBodyColumn(parsed.bodyText),
-      bodyHtml: truncateBodyColumn(parsed.bodyHtml),
-      rawSize: raw.length,
-      storagePath,
-      ...(receivedAt ? { createdAt: receivedAt } : {}),
-      ...(thread ? { threadId: thread } : {}),
-    });
-    if (thread) return created;
-    return tx.message.update({ where: { id: created.id }, data: { threadId: created.id } });
+  // 10.9.6: the shared writer (raw object first, row + folder counters in one
+  // transaction, attachments best-effort). The thread (RFC 8621 §3) is assigned in
+  // the creating transaction: the row is never visible without its threadId.
+  const msg = await storeRawInFolder({
+    mailboxId: account.mailboxId, folderId, raw, flags,
+    ...(receivedAt ? { createdAt: receivedAt } : {}),
+    resolveThread: (tx, parsed) => resolveThreadId(
+      { id: '', messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references }, account.mailboxId, tx),
   });
-
-  for (const [index, att] of parsed.attachments.entries()) {
-    const key = attachmentKey(msg.id, `${index}-${att.sha256.slice(0, 16)}`);
-    await uploadBuffer(key, att.buffer, att.mimeType);
-    await prisma.attachment.create({
-      data: {
-        messageId: msg.id,
-        contentId: att.contentId,
-        filename: att.filename,
-        mimeType: att.mimeType,
-        size: att.size,
-        sha256: att.sha256,
-        storagePath: key,
-        inline: att.inline,
-      },
-    });
-  }
-
-  await prisma.folder.update({
-    where: { id: folderId },
-    data: { totalCount: { increment: 1 }, ...(seen ? {} : { unreadCount: { increment: 1 } }) },
-  }).catch((err: unknown) => log.warn({ err, folderId }, 'folder counter update failed'));
-
   const threadId = msg.threadId ?? msg.id;
   return { id: msg.id, folderId, threadId, size: raw.length };
 }
