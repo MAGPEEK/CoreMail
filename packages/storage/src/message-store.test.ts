@@ -33,6 +33,7 @@ function matchField(v: unknown, c: unknown): boolean {
     if ('lte' in o && !(cmp(v, o['lte']) <= 0)) return false;
     if ('gt' in o && !(cmp(v, o['gt']) > 0)) return false;
     if ('gte' in o && !(cmp(v, o['gte']) >= 0)) return false;
+    if ('has' in o && !((v as unknown[] | undefined) ?? []).includes(o['has'])) return false;
     return true;
   }
   return v === c;
@@ -370,6 +371,65 @@ test('expunge with a where scope leaves rows alone that moved away or are alread
   assert.equal(byId('a')['deletedAt'], null, 'moved message was expunged in its new folder');
   assert.ok(byId('b')['deletedAt'] instanceof Date);
   assert.equal(byId('c')['deletedAt'], earlier);
+});
+
+test('10.9.4 IMAP EXPUNGE/CLOSE scope: a message un-flagged or moved by another client meanwhile is not expunged', async () => {
+  // All three were \Deleted in INBOX when the session read them; then another client
+  // removed \Deleted from b and moved c (still \Deleted) to Archive.
+  for (const id of ['a', 'b', 'c']) byId(id)['flags'] = ['\\Deleted'];
+  byId('b')['flags'] = ['\\Seen'];
+  byId('c')['folderId'] = 'archive';
+  await prisma.$transaction((tx) => store.expunge(tx, ['a', 'b', 'c'], {
+    mailboxId: 'mb1',
+    where: { folderId: 'inbox', deletedAt: null, flags: { has: '\\Deleted' } },
+  }));
+  assert.ok(byId('a')['deletedAt'] instanceof Date, 'still \\Deleted in the folder → expunged');
+  assert.equal(byId('b')['deletedAt'], null, 'un-flagged message survives');
+  assert.equal(byId('c')['deletedAt'], null, 'moved message survives in its new folder');
+  assert.equal(byId('b')['modSeq'], 2n);
+  assert.equal(byId('c')['modSeq'], 3n);
+});
+
+test('10.9.4 moveMessages with a where scope: rows moved away or expunged meanwhile stay put', async () => {
+  db.folders.push({ id: 'trash', mailboxId: 'mb1', name: 'Trash' });
+  byId('a')['folderId'] = 'archive'; // moved by another client
+  const tombstone = new Date(0);
+  byId('b')['deletedAt'] = tombstone; // expunged by another client
+  const { mapping } = await prisma.$transaction((tx) => store.moveMessages(tx, ['a', 'b', 'c'], 'trash', {
+    targetMailboxId: 'mb1', sourceMailboxId: 'mb1', where: { folderId: 'inbox', deletedAt: null },
+  }));
+  assert.deepEqual(mapping, [{ id: 'c', oldUid: 3, newUid: 4 }]);
+  assert.equal(byId('a')['folderId'], 'archive');
+  assert.equal(byId('b')['folderId'], 'inbox');
+  assert.equal(byId('b')['deletedAt'], tombstone);
+  assert.equal(byId('c')['folderId'], 'trash');
+  // Without a scope (folder delete) tombstones move too, as before.
+  const all = await prisma.$transaction((tx) => store.moveMessages(tx, ['b'], 'trash', { targetMailboxId: 'mb1', sourceMailboxId: 'mb1' }));
+  assert.deepEqual(all.mapping.map((m) => m.id), ['b']);
+  assert.equal(byId('b')['folderId'], 'trash');
+  assert.equal(byId('b')['deletedAt'], tombstone);
+});
+
+test('10.9.4 moveMessages with a where scope re-checks it in the UPDATE (change committed after the read)', async () => {
+  db.folders.push({ id: 'trash', mailboxId: 'mb1', name: 'Trash' });
+  const findMany = fake.message.findMany;
+  fake.message.findMany = async (args) => {
+    const rows = await findMany(args);
+    fake.message.findMany = findMany;
+    byId('a')['folderId'] = 'archive'; // another client's MOVE commits before our UPDATE
+    return rows;
+  };
+  try {
+    const { mapping } = await prisma.$transaction((tx) => store.moveMessages(tx, ['a', 'c'], 'trash', {
+      targetMailboxId: 'mb1', sourceMailboxId: 'mb1', where: { folderId: 'inbox', deletedAt: null },
+    }));
+    assert.deepEqual(mapping, [{ id: 'c', oldUid: 3, newUid: 5 }], 'a is skipped (its reserved UID 4 stays a gap)');
+    assert.equal(byId('a')['folderId'], 'archive');
+    assert.equal(byId('a')['uid'], 1);
+    assert.equal(byId('c')['folderId'], 'trash');
+  } finally {
+    fake.message.findMany = findMany;
+  }
 });
 
 // ── 9.4 realtime: every write announces its mailbox change after the commit ──

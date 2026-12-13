@@ -222,6 +222,8 @@ function installFakes(): { db: FakeDb; redis: RedisFake } {
     },
     // Interactive transaction: the message-store primitives run against this same fake.
     $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => { db.beforeTransaction?.(); return fn(prisma); },
+    // 10.9.4: row locks of the folder delete (SELECT … FOR UPDATE) — nothing to lock here.
+    $queryRaw: async (): Promise<unknown[]> => [],
     mailbox: {
       update: async ({ data }: { data: Row }) => { await tick(); applyData(asRow(mailbox), data); return { ...mailbox }; },
       updateMany: async ({ where, data }: { where: Row; data: Row }) => {

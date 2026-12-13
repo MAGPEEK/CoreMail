@@ -699,9 +699,14 @@ export async function handleMove(
   // modSeq; the rows keep their id.
   // A message moved in from another mailbox is a new item of the user there ("own").
   const crossMailbox = target.mailboxId !== sourceMailboxId;
+  // 10.9.4: only rows still live in the selected folder move — one another client
+  // moved or expunged since loadMessages stays where it is (and is not reported).
   const { mapping } = await prisma.$transaction((tx) => moveMessages(
     tx, matched.map((m) => m.id), target.id,
-    { targetMailboxId: target.mailboxId, sourceMailboxId, ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}) },
+    {
+      targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
+      ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
+    },
   ));
   if (mapping.length > 0) {
     sendUntagged(session, `OK [COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}] Moved`);
@@ -966,6 +971,14 @@ export async function handleThread(session: ImapSession, tag: string, tokens: To
 // ─────────────────────────────────────────────
 // CLOSE — RFC 9051 §6.4.1 (deselect mailbox + silent EXPUNGE)
 // ─────────────────────────────────────────────
+/**
+ * 10.9.4: what CLOSE/EXPUNGE may remove, re-checked inside the expunge's UPDATE —
+ * a message another client un-flagged, moved or expunged since it was read stays.
+ */
+function stillDeletedIn(folderId: string): { folderId: string; deletedAt: null; flags: { has: string } } {
+  return { folderId, deletedAt: null, flags: { has: '\\Deleted' } };
+}
+
 export async function handleClose(
   session: ImapSession,
   tag: string,
@@ -979,16 +992,12 @@ export async function handleClose(
   const access = !closing.readOnly && !closing.noWrite ? await selectedWriteAccess(session) : null;
   if (access) {
     const doomed = expungeable(session, access, await prisma.message.findMany({
-      where: {
-        folderId:  closing.folderId,
-        deletedAt: null,
-        flags:     { has: '\\Deleted' },
-      },
+      where: stillDeletedIn(closing.folderId),
       select: { id: true, createdBy: true },
     }));
     if (doomed.length > 0) {
       const mailboxId = selectedMailboxId(session, closing);
-      await prisma.$transaction((tx) => expunge(tx, doomed.map((m) => m.id), { mailboxId }));
+      await prisma.$transaction((tx) => expunge(tx, doomed.map((m) => m.id), { mailboxId, where: stillDeletedIn(closing.folderId) }));
       auditImapAccess(session, selectedAccess(session), 'mailbox.foreign.message.delete', { count: doomed.length, folder: closing.folderName, expunge: true });
     }
   }
@@ -1708,7 +1717,7 @@ export async function handleExpunge(session: ImapSession, tag: string, uidSet?: 
   const toDelete = expungeable(session, access, (await loadMessages(view.folderId, candidates, false)).filter((m) => hasFlag(m.flags, '\\Deleted')));
   if (toDelete.length > 0) {
     const mailboxId = selectedMailboxId(session, view);
-    await prisma.$transaction((tx) => expunge(tx, toDelete.map((m) => m.id), { mailboxId }));
+    await prisma.$transaction((tx) => expunge(tx, toDelete.map((m) => m.id), { mailboxId, where: stillDeletedIn(view.folderId) }));
     auditImapAccess(session, selectedAccess(session), 'mailbox.foreign.message.delete', { count: toDelete.length, folder: view.folderName, expunge: true });
   }
   // The EXPUNGE responses (ours and those of other clients) come from the view sync.
