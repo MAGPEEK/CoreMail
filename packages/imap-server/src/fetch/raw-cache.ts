@@ -11,7 +11,8 @@ export interface CachedRaw {
 }
 
 const MAX_ENTRIES = 32;
-const MAX_BYTES = 64 * 1024 * 1024;
+// 10.9.6: was 64 MB; IDLE connections live for days, and the cap applies to every connection.
+const MAX_BYTES = 16 * 1024 * 1024;
 
 interface Cache { entries: Map<string, CachedRaw>; bytes: number }
 const caches = new WeakMap<object, Cache>();
@@ -25,6 +26,11 @@ function cacheOf(session: object): Cache {
 function entry(raw: Buffer): CachedRaw {
   let tree: MimeNode | null = null;
   return { raw, tree: () => (tree ??= parseMimeTree(raw)) };
+}
+
+/** 10.9.6: drops the session's cached messages (SELECT, UNSELECT, CLOSE, IDLE). */
+export function clearRaw(session: object): void {
+  caches.delete(session);
 }
 
 /** Raw message of `msg` (cached per session; key = message id + object key). */

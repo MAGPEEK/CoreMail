@@ -370,18 +370,30 @@ export const OVER_QUOTA_MESSAGE = 'Mailbox is full (over its storage quota): del
 /**
  * Hard quota (ProhibitSendReceiveQuota) for client writes that ADD content to a
  * mailbox — IMAP APPEND / COPY, JMAP Email/import and Email/set create, items
- * moved out of Recoverable Items. Uses a FRESH usage aggregate (no cache), so a
- * client cannot outrun the cached value with a burst of APPENDs. Moves within
- * the mailbox do not change the usage and must not be checked. Fail-open on a
- * database error (logged), like every other quota check.
+ * moved out of Recoverable Items. Refused when usage + `incomingBytes` exceeds
+ * the hard limit (or usage already reached it). 10.9.6: uses the cached usage
+ * and reserves `incomingBytes` in it when allowed (noteUsageDelta), so a burst
+ * of APPENDs cannot outrun the cache without a SUM per call; only a refusal is
+ * confirmed against a fresh aggregate (space freed elsewhere counts at once).
+ * Moves within the mailbox do not change the usage and must not be checked.
+ * Fail-open on a database error (logged), like every other quota check.
  */
-export async function isMailboxWriteBlocked(mailboxId: string, opts: { now?: number } = {}): Promise<boolean> {
+export async function isMailboxWriteBlocked(mailboxId: string, incomingBytes = 0, opts: { now?: number } = {}): Promise<boolean> {
   try {
     const m = await prisma.mailbox.findUnique({ where: { id: mailboxId }, select: { userId: true, sharedBoxId: true } });
     const owner: QuotaOwner | null = m?.userId ? { kind: 'user', id: m.userId } : m?.sharedBoxId ? { kind: 'shared', id: m.sharedBoxId } : null;
     if (!owner) return false;
-    const status = await getQuotaStatus(owner, { fresh: true, ...(opts.now !== undefined ? { now: opts.now } : {}) });
-    if (!status || status.level !== 'prohibitSendReceive') return false;
+    const now = opts.now !== undefined ? { now: opts.now } : {};
+    const over = (s: QuotaStatus | null): s is QuotaStatus => {
+      const hard = s?.limits.prohibitSendReceiveBytes ?? 0;
+      return hard > 0 && (s!.usedBytes >= hard || s!.usedBytes + incomingBytes > hard);
+    };
+    let status = await getQuotaStatus(owner, now);
+    if (over(status)) status = await getQuotaStatus(owner, { ...now, fresh: true });
+    if (!over(status)) {
+      noteUsageDelta(owner, incomingBytes);
+      return false;
+    }
     void maybeSendQuotaWarning(status);
     return true;
   } catch (err) {

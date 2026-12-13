@@ -36,13 +36,38 @@ export async function loadViewRows(folderId: string): Promise<ViewRow[]> {
  * message-store write) and the folder's live message count (hard deletes).
  * null when the folder is gone (the full comparison then reports it).
  */
-export async function syncStampOf(folderId: string): Promise<string | null> {
+export async function syncStampOf(folderId: string): Promise<{ key: string; highestModSeq: bigint; count: number } | null> {
   const [folder, count] = await Promise.all([
     prisma.folder.findFirst({ where: { id: folderId }, select: { mailbox: { select: { highestModSeq: true } } } }),
     prisma.message.count({ where: { folderId, deletedAt: null } }),
   ]);
   if (!folder?.mailbox) return null;
-  return `${folder.mailbox.highestModSeq}:${count}`;
+  const highestModSeq = folder.mailbox.highestModSeq;
+  return { key: `${highestModSeq}:${count}`, highestModSeq, count };
+}
+
+/**
+ * 10.9.6: the folder's rows changed after `sinceModSeq` (expunge tombstones
+ * included), as live rows + UIDs of the view that were expunged. null when the
+ * rows do not explain the live count `count` — a message left the folder
+ * (moved out, hard-deleted): only a full comparison finds it.
+ */
+async function changesSince(view: SelectedMailbox, sinceModSeq: bigint, count: number): Promise<{ live: ViewRow[]; gone: Set<number> } | null> {
+  const rows = await prisma.message.findMany({
+    where: { folderId: view.folderId, modSeq: { gt: sinceModSeq } },
+    select: { uid: true, flags: true, modSeq: true, deletedAt: true },
+    orderBy: { uid: 'asc' },
+  });
+  const live: ViewRow[] = [];
+  const gone = new Set<number>();
+  let added = 0;
+  for (const { deletedAt, ...row } of rows) {
+    const inView = seqOf(view, row.uid) > 0;
+    if (deletedAt) { if (inView) gone.add(row.uid); continue; }
+    live.push(row);
+    if (!inView) added++;
+  }
+  return view.uids.length - gone.size + added === count ? { live, gone } : null;
 }
 
 /** Builds the view of a freshly selected mailbox. */
@@ -50,7 +75,7 @@ export function createView(
   folder: { id: string; name: string; uidValidity: number },
   rows: ViewRow[],
   readOnly: boolean,
-  extra: Pick<SelectedMailbox, 'mailboxId' | 'foreign' | 'clientName' | 'delimiter' | 'noWrite' | 'access'> = {},
+  extra: Pick<SelectedMailbox, 'mailboxId' | 'foreign' | 'clientName' | 'delimiter' | 'noWrite' | 'access' | 'syncStamp' | 'syncModSeq'> = {},
 ): SelectedMailbox {
   return {
     folderId: folder.id,
@@ -169,28 +194,35 @@ export async function syncView(session: ImapSession, opts: SyncOptions): Promise
   // Cheap check first (IDLE polls every 30 s, every command ends with a sync):
   // every message change goes through the message store and bumps the
   // mailbox's highestModSeq; hard deletes change the count. Only when one of
-  // them moved are all rows of the folder read and compared. The stamp is read
-  // BEFORE the rows, so a change racing with the comparison triggers the next one.
+  // them moved are rows read: 10.9.6 only those changed since the last sync
+  // (modSeq), all rows of the folder when that is unknown or a message left the
+  // folder. The stamp is read BEFORE the rows, so a change racing with the
+  // comparison triggers the next one.
   const stamp = await syncStampOf(view.folderId);
-  if (stamp !== null && stamp === view.syncStamp) return;
-  const rows = await loadViewRows(view.folderId);
+  if (stamp !== null && stamp.key === view.syncStamp) return;
+  const delta = stamp !== null && view.syncModSeq !== undefined
+    ? await changesSince(view, view.syncModSeq, stamp.count)
+    : null;
+  const rows = delta ? delta.live : await loadViewRows(view.folderId);
   // The mailbox may have been closed while the query ran (IDLE push vs. logout).
   if (session.selected !== view || session.state === 'LOGOUT') return;
 
   const present = new Map(rows.map((r) => [r.uid, r]));
-  const gone = new Set(view.uids.filter((uid) => !present.has(uid)));
+  const gone = delta ? delta.gone : new Set(view.uids.filter((uid) => !present.has(uid)));
   if (opts.expunge) reportExpunged(session, view, gone);
   // Withheld EXPUNGEs (FETCH/STORE/SEARCH) keep the stamp stale, so the next
   // sync that may send them compares again.
-  view.syncStamp = opts.expunge || gone.size === 0 ? (stamp ?? undefined) : undefined;
+  const synced = opts.expunge || gone.size === 0;
+  view.syncStamp = synced ? stamp?.key : undefined;
+  if (synced) view.syncModSeq = stamp?.highestModSeq;
 
-  for (const [i, uid] of view.uids.entries()) {
-    const row = present.get(uid);
-    if (!row || view.known.get(uid) === row.modSeq) continue;
-    view.known.set(uid, row.modSeq);
+  for (const row of rows) {
+    const seq = seqOf(view, row.uid);
+    if (seq === 0 || view.known.get(row.uid) === row.modSeq) continue;
+    view.known.set(row.uid, row.modSeq);
     const modSeq = session.condstoreEnabled ? ` MODSEQ (${row.modSeq})` : '';
     // RFC 9051 §7.5.2: an unsolicited FETCH response includes the UID.
-    sendUntagged(session, `${i + 1} FETCH (UID ${uid} FLAGS ${flagList(row.flags)}${modSeq})`);
+    sendUntagged(session, `${seq} FETCH (UID ${row.uid} FLAGS ${flagList(row.flags)}${modSeq})`);
   }
 
   const fresh = rows.filter((r) => !view.known.has(r.uid) && seqOf(view, r.uid) === 0);

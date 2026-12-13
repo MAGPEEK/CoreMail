@@ -34,7 +34,7 @@ interface Row {
   id: string; uid: number; rawSize: number; storagePath: string | null; folderId: string; deletedAt: Date | null;
   [k: string]: unknown;
 }
-const db = { messages: [] as Row[], failExpunge: false, passwordHash: '' };
+const db = { messages: [] as Row[], failExpunge: false, passwordHash: '', counters: new Map<string, unknown>() };
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
 type Where = { id: string | { in: string[] }; folderId?: string; deletedAt?: null; storagePath?: null };
 const matches = (m: Row, w: Where): boolean => (typeof w.id === 'string' ? m.id === w.id : w.id.in.includes(m.id))
@@ -75,7 +75,11 @@ const fakePrisma = {
       for (const m of rows) Object.assign(m, data);
       return { count: rows.length };
     },
+    // refreshFolderCounters (no row carries \Seen here)
+    count: async ({ where }: { where: { folderId: string; flags?: unknown } }) =>
+      (where.flags ? [] : db.messages.filter((m) => m.folderId === where.folderId && m.deletedAt === null)).length,
   },
+  folder: { update: async ({ where, data }: { where: { id: string }; data: unknown }) => { db.counters.set(where.id, data); return {}; } },
   attachment: { findMany: async () => [] },
 };
 (globalThis as Record<string, unknown>)['__prisma'] = fakePrisma;
@@ -160,6 +164,8 @@ test('QUIT never removes a message that was DELE\'d but moved to another folder 
   assert.ok(await c.waitClosed());
   assert.deepEqual(deletedIds(), ['m2'], 'only the message still in INBOX is removed');
   assert.equal(db.messages.find((m) => m.id === 'm1')!.deletedAt, null);
+  // 10.9.6: the INBOX counters (web client, JMAP) follow the removal
+  assert.deepEqual(db.counters.get('inbox'), { totalCount: 1, unreadCount: 1 });
 });
 
 test('QUIT does not touch a message another client already deleted', async (t) => {

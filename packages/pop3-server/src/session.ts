@@ -9,7 +9,7 @@ import {
 } from '@coremail/core/auth';
 import { prisma } from '@coremail/storage/prisma';
 import {
-  expunge, verifyMailCredentials, loadRawMessage, parseMimeTree, headerBytes, type RawSourceMessage,
+  expunge, refreshFolderCounters, verifyMailCredentials, loadRawMessage, parseMimeTree, headerBytes, type RawSourceMessage,
 } from '@coremail/storage';
 import { acquireMaildropLock, type AcquireResult } from './maildrop-lock.js';
 
@@ -612,6 +612,8 @@ export class POP3Session {
       ...(mailboxId ? { mailboxId } : {}),
       where: { folderId, deletedAt: null },
     }));
+    // 10.9.6: the INBOX counters the web client and JMAP read follow the removal.
+    await refreshFolderCounters([folderId]).catch((err: unknown) => log.warn({ err }, 'POP3: folder counters not refreshed'));
   }
 }
 

@@ -37,10 +37,12 @@ export interface SelectedMailbox {
   /** SEARCHRES (RFC 5182): UIDs saved by SEARCH RETURN (SAVE), referenced as "$". */
   searchRes: number[];
   /**
-   * Mailbox highestModSeq + message count of the folder at the last full
+   * Mailbox highestModSeq + message count of the folder at the last
    * comparison (session/view.ts syncView); unchanged → nothing to report.
    */
   syncStamp?: string | undefined;
+  /** 10.9.6: highestModSeq the view is synchronised to; the next sync reads only newer rows. */
+  syncModSeq?: bigint | undefined;
   /** v9.1: mailbox the folder belongs to (the own one, a Shared Mailbox or a delegated one). */
   mailboxId?: string | undefined;
   /** v9.1: set when the folder belongs to a foreign mailbox (Shared / Other Users namespace). */
