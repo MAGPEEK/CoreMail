@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.7] — 2026-12-13 — Smaller fixes from the 10.9.6 review
+
+### Fixed
+
+- **Web Push no longer drops a change that follows a push closely:** the cross-replica deduplication is keyed on the state being pushed (held 5 s) instead of a 1-second window per account, so a newer change is always sent; replicas still send the same state only once.
+- **JMAP WebSocket picks up newly shared mailboxes:** while push is on, the list of accounts is refreshed about every 5 minutes, so changes in a mailbox shared with the user meanwhile arrive without a reconnect.
+- **A database error during a password check is no longer counted as a failed attempt** (web sign-in and re-authentication).
+- **S/MIME:** a message without a header/body boundary keeps only the decrypted content instead of treating the whole message as header.
+- **Mailbox sizes in the admin list stay current:** stored sizes are recalculated after every nightly retention run (only changed rows are written). The admin detail view, "recalculate" and "recalculate all" now use the same rule as the quota check: items in Recoverable Items do not count, so a shown size can drop slightly.
+
+### Upgrade
+
+No configuration changes.
+
+---
+
 ## [10.9.6] — 2026-12-13 — Fixes from the 2026-12-13 audits: security, data safety, load
 
 ### Security
