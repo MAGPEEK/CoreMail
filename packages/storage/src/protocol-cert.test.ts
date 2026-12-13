@@ -14,6 +14,8 @@ const INTER = '-----BEGIN CERTIFICATE-----\nINTER\n-----END CERTIFICATE-----\n';
 const KEY = '-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----\n';
 let row: Record<string, unknown> | null = null;
 let settings: Record<string, unknown> | null = null;
+let certError: Error | null = null;
+let settingsError: Error | null = null;
 type Where = { NOT?: Record<string, unknown>; type?: unknown; acmeStaging?: unknown; certPem?: unknown };
 /** Minimal matcher: the NOT clause and plain equality on type / acmeStaging / certPem (string). */
 function matches(r: Record<string, unknown>, where: Where): boolean {
@@ -24,8 +26,13 @@ function matches(r: Record<string, unknown>, where: Where): boolean {
 }
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
-  certificate: { findFirst: async (a: { where: Where }) => (row && matches(row, a.where) ? row : null) },
-  serverSettings: { findUnique: async () => settings },
+  certificate: {
+    findFirst: async (a: { where: Where }) => {
+      if (certError) throw certError;
+      return row && matches(row, a.where) ? row : null;
+    },
+  },
+  serverSettings: { findUnique: async () => { if (settingsError) throw settingsError; return settings; } },
 };
 const { loadProtocolCert, pemWithChain } = await import('./protocol-cert.js');
 const { encryptPrivateKey, PrivateKeyDecryptError } = await import('./private-key-crypto.js');
@@ -74,4 +81,33 @@ test('9.2.x review: a Let\'s Encrypt staging certificate is never served on SMTP
   row = { id: 's1', name: 'staging', type: 'LETSENCRYPT', acmeStaging: true, certPem: INTER, keyPem: KEY, chainPem: null };
   assert.equal((await loadProtocolCert('imap'))?.source, 'legacy-server-settings');
   row = null; settings = null;
+});
+
+test('10.9.4: a database error is never "no certificate" (no legacy copy, no null)', async () => {
+  const timeout = new Error('Timed out fetching a new connection from the connection pool');
+  settings = { tlsCert: LEAF, tlsKey: KEY };
+  certError = timeout;
+  await assert.rejects(loadProtocolCert('imap'), (e) => e === timeout, 'certificate lookup fails: rejects, legacy copy not served');
+  certError = null;
+  settingsError = timeout;
+  await assert.rejects(loadProtocolCert('imap'), (e) => e === timeout, 'legacy lookup fails: rejects, not null');
+  settingsError = null;
+  // no row (lookup succeeded) still falls through to the legacy copy, and to null without one
+  assert.equal((await loadProtocolCert('imap'))?.source, 'legacy-server-settings');
+  settings = null;
+  assert.equal(await loadProtocolCert('imap'), null);
+});
+
+test('10.9.4: a failing staging check rejects instead of serving the legacy copy', async () => {
+  settings = { tlsCert: LEAF, tlsKey: KEY };
+  const mock = (globalThis as Record<string, unknown>)['__prisma'] as { certificate: { findFirst: (a: unknown) => Promise<unknown> } };
+  const original = mock.certificate.findFirst;
+  let calls = 0;
+  mock.certificate.findFirst = async () => { if (++calls === 2) throw new Error('pool timeout'); return null; };
+  try {
+    await assert.rejects(loadProtocolCert('imap'), /pool timeout/);
+  } finally {
+    mock.certificate.findFirst = original;
+    settings = null;
+  }
 });
