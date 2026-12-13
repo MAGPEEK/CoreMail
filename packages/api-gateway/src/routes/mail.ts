@@ -7,7 +7,7 @@ import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { Queue } from 'bullmq';
 import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
-  createMessage, moveMessages, setFlags, touchMessages, expunge, nextModSeq,
+  createMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
   checkSendQuota, reservedFolderPrefix, reservedFolderNameError, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
@@ -575,13 +575,18 @@ mailRouter.post('/folders/:id/read-all', async (req: Request, res: Response) => 
   if (!folder) { res.status(404).json({ error: 'Folder not found' }); return; }
   const unread = await prisma.message.findMany({
     where: { folderId: id, deletedAt: null, NOT: { flags: { has: '\\Seen' } } },
-    select: { id: true, flags: true },
+    select: { id: true },
   });
+  let affected = 0;
   for (let i = 0; i < unread.length; i += 500) {
-    const updates = unread.slice(i, i + 500).map((m) => ({ id: m.id, flags: [...m.flags, '\\Seen'] }));
-    await prisma.$transaction((tx) => setFlags(tx, updates, { mailboxId: folder.mailboxId }));
+    const ids = unread.slice(i, i + 500).map((m) => m.id);
+    // flags re-read under the mailbox lock: a concurrent \Flagged / keyword change is kept
+    affected += (await prisma.$transaction((tx) => modifyFlags(
+      tx, ids, (flags) => (flags.includes('\\Seen') ? null : [...flags, '\\Seen']), { mailboxId: folder.mailboxId },
+    ))).length;
   }
-  res.json({ ok: true, affected: unread.length });
+  await refreshFolderCounters([id]).catch(() => undefined);
+  res.json({ ok: true, affected });
 });
 
 // POST /api/v1/mail/messages/:id/snooze — hide until date

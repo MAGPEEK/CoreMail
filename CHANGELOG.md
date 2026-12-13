@@ -65,11 +65,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Upgrade
 
 - No configuration changes required.
-- **`MAPI_SESSION_MEMORY_MB` default 256** (was 64): open tables now count toward it. Raise it if Outlook in online mode reports "out of memory" on very large folders.
+- **`MAPI_SESSION_MEMORY_MB`** (default 64) now also counts open tables: Outlook in online mode can open folders of a few tens of thousands of messages; raise it if Outlook reports "out of memory" on very large folders.
 - **Retention "Run now" answers 202:** scripts that read the run result from the response must read `GET /admin/compliance/retention/runs` instead.
 - **Greylisting:** entries still waiting at upgrade time start over once.
 - **Helm:** with `app.replicaCount > 1` and ingress-nginx, `/mapi` gets a sticky cookie (`coremail-mapi`); with Traefik set the Service sticky annotation; in `passthrough` or `none` mode keep one replica when Outlook uses MAPI.
-- **Password change:** users must create new app passwords and set their recovery address again after changing their password.
+- **Password change:** it now revokes all app passwords and removes the recovery address. Mail apps that use an app password fail until they get a new one — and their repeated failed logins count toward the lockout of the account and of the network they connect from. Tell users to create new app passwords right after a password change (and to set their recovery address again).
 - **Native bcrypt:** password checks run off the main thread; existing hashes stay valid.
 - **Helm chart 3.9.6:** default image 10.9.6.
 

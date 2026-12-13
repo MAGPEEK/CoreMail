@@ -88,12 +88,21 @@ const PUBLIC_IP = '203.0.113.7';
 const ctx = (ip = PUBLIC_IP) => ({ ip, protocol: 'imap' as const });
 
 describe('10.9.6: limits under concurrency, app-password timing', () => {
-  test('50 concurrent wrong passwords: only accountMaxFailures are checked, then the account is locked', async () => {
+  test('50 concurrent wrong passwords: at most 2 × accountMaxFailures are checked, then the account is locked', async () => {
     const { verifier, calls } = fixture();
     const out = await Promise.all(Array.from({ length: 50 }, (_, i) => verifier.verify('plain@example.test', 'nope', ctx(`198.51.100.${i + 1}`))));
-    assert.equal(calls.verify.length, 3, 'password work only within the budget');
-    assert.equal(out.filter((r) => r.status === 'invalid').length, 3);
+    // failures + attempts in progress get one extra budget (correct logins in flight never lock anyone)
+    assert.ok(calls.verify.length >= 3 && calls.verify.length <= 6, `password work only within the budget (${calls.verify.length})`);
+    assert.equal(out.filter((r) => r.status === 'invalid').length, calls.verify.length);
     assert.equal((await verifier.verify('plain@example.test', 'secret', ctx('192.0.2.50'))).status, 'locked');
+  });
+
+  test('correct logins in flight never count as failures: one wrong password among them does not lock', async () => {
+    const { verifier } = fixture();
+    const good = await Promise.all(Array.from({ length: 4 }, () => verifier.verify('plain@example.test', 'secret', ctx())));
+    assert.ok(good.every((r) => r.status === 'ok'));
+    assert.equal((await verifier.verify('plain@example.test', 'nope', ctx())).status, 'invalid');
+    assert.equal((await verifier.verify('plain@example.test', 'secret', ctx())).status, 'ok', 'one real failure is no lock');
   });
 
   test('a successful login gives its IP slot back (no IP lock from many good logins)', async () => {

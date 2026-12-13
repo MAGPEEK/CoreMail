@@ -245,6 +245,8 @@ const APP_PASSWORD_FORMAT = /^[0-9A-F]{4}(?:-[0-9A-F]{4}){3}$/;
 
 /** 10.5: window of the per-IP lock counter used by the repeat-offender escalation. */
 export const REPEAT_LOCK_WINDOW_SEC = 7 * 24 * 3600;
+/** 10.9.6: lifetime of the in-progress counter (longer than any password / MFA check; a crashed process cannot pin it). */
+const PEND_TTL_SEC = 120;
 
 export interface MailAuthLogger {
   info(obj: object, msg?: string): void;
@@ -580,6 +582,8 @@ export interface MailCredentialVerifier {
  */
 export const LOCKOUT_KEYS = {
   fail: (scope: 'ip' | 'acct', id: string) => `mailauth:${scope}:fail:${id}`,
+  /** 10.9.6: attempts in progress (claimed, no verdict yet) — never counted as failures. */
+  pend: (scope: 'ip' | 'acct', id: string) => `mailauth:${scope}:pend:${id}`,
   lock: (scope: 'ip' | 'acct', id: string) => `mailauth:${scope}:lock:${id}`,
   strikes: (scope: 'ip' | 'acct', id: string) => `mailauth:${scope}:strikes:${id}`,
   /** 10.5: JSON info record of a lock (same TTL as the lock) — for accounts the hash → e-mail mapping. */
@@ -705,19 +709,47 @@ function lockoutCore(deps: LockoutCoreDeps) {
     }
   }
 
+  /** 10.9.6: INCR/DECR the in-progress counter (short TTL so a crashed process cannot pin it); 0 without Redis or on error. */
+  async function pend(scope: 'ip' | 'acct', id: string, by: 1 | -1): Promise<number> {
+    const redis = deps.redis;
+    if (!redis) return 0;
+    try {
+      const key = KEY.pend(scope, id);
+      const n = by > 0 ? await redis.incr(key) : await redis.decr(key);
+      if (by > 0 && n === 1) await redis.expire(key, PEND_TTL_SEC);
+      if (by < 0 && n <= 0) await redis.del(key);
+      return n;
+    } catch (err) {
+      log?.error({ err, scope }, 'mail-auth: Redis error while tracking an attempt — failing open');
+      return 0;
+    }
+  }
+
+  async function failures(scope: 'ip' | 'acct', id: string): Promise<number> {
+    try { return Number((await deps.redis?.get?.(KEY.fail(scope, id))) ?? 0) || 0; } catch { return 0; }
+  }
+
   /**
-   * 10.9.6: counts the attempt BEFORE any password / MFA work, then checks the
-   * budget — a check-then-count let hundreds of concurrent attempts all see
-   * "under the limit". `over` = the budget is used up (refuse; the slot is given
-   * back, the lock follows from the attempt holding the last slot). The claim
-   * goes to countLoginFailure on a failure and to release() otherwise.
+   * 10.9.6: an attempt is registered as IN PROGRESS before any password / MFA
+   * work, then the budget is checked against real failures + attempts in
+   * progress — a check-then-count let hundreds of concurrent guesses all see
+   * "under the limit". Attempts in progress never count as failures (review:
+   * correct logins behind one NAT must not lock anyone): the lock follows only
+   * from real failures (countFailure). In-progress attempts get the same budget
+   * again on top (max failures + max in progress), so a burst gains at most one
+   * extra budget of guesses. `over` = refuse; the claim goes to
+   * countLoginFailure on a failure and to release() otherwise.
    */
   async function claim(
     ipId: string | null, acctId: string | null, ctx: FailureContext,
   ): Promise<{ claim: LockoutClaim; over: null | { scope: 'ip' | 'account'; retryAfterSec: number } }> {
-    const [ip, acct] = await Promise.all([ipId ? incrFail('ip', ipId) : 0, acctId ? incrFail('acct', acctId) : 0]);
-    const c: LockoutClaim = { ip, acct };
-    const scope = ip > limits.ipMaxFailures ? 'ip' : acct > limits.accountMaxFailures ? 'account' : null;
+    const [ipP, acctP, ipF, acctF] = await Promise.all([
+      ipId ? pend('ip', ipId, 1) : 0, acctId ? pend('acct', acctId, 1) : 0,
+      ipId ? failures('ip', ipId) : 0, acctId ? failures('acct', acctId) : 0,
+    ]);
+    const c: LockoutClaim = { ip: ipP ? 1 : 0, acct: acctP ? 1 : 0 };
+    const overBy = (f: number, p: number, max: number) => f >= max || f + p > 2 * max;
+    const scope = overBy(ipF, ipP, limits.ipMaxFailures) ? 'ip' : overBy(acctF, acctP, limits.accountMaxFailures) ? 'account' : null;
     if (!scope) return { claim: c, over: null };
     await release(ipId, acctId, c, false); // refused attempts are not failures (a NAT reconnect storm must not lock itself)
     const retryAfterSec = scope === 'ip' ? limits.ipLockBaseSec : limits.accountLockBaseSec;
@@ -725,19 +757,14 @@ function lockoutCore(deps: LockoutCoreDeps) {
     return { claim: c, over: { scope, retryAfterSec } };
   }
 
-  /** 10.9.6: gives back claimed slots (success / no verdict); `clearAccount` resets the account counter instead. */
+  /** 10.9.6: ends a claimed attempt (any outcome); `clearAccount` (success) also resets the account failure counter. */
   async function release(ipId: string | null, acctId: string | null, c: LockoutClaim | undefined, clearAccount: boolean): Promise<void> {
-    const redis = deps.redis;
-    if (!redis) return;
-    const back = async (key: string) => { if ((await redis.decr(key)) <= 0) await redis.del(key); }; // never below 0 (a lock deleted it meanwhile)
-    try {
-      if (ipId && c?.ip) await back(KEY.fail('ip', ipId));
-      if (acctId && clearAccount) await redis.del(KEY.fail('acct', acctId));
-      else if (acctId && c?.acct) await back(KEY.fail('acct', acctId));
-    } catch { /* non-critical */ }
+    if (ipId && c?.ip) await pend('ip', ipId, -1);
+    if (acctId && c?.acct) await pend('acct', acctId, -1);
+    if (acctId && clearAccount) { try { await deps.redis?.del(KEY.fail('acct', acctId)); } catch { /* non-critical */ } }
   }
 
-  async function countFailure(scope: 'ip' | 'acct', id: string, ctx: FailureContext, claimed = 0): Promise<void> {
+  async function countFailure(scope: 'ip' | 'acct', id: string, ctx: FailureContext): Promise<void> {
     const redis = deps.redis;
     if (!redis) return;
     const max = scope === 'ip' ? limits.ipMaxFailures : limits.accountMaxFailures;
@@ -745,8 +772,7 @@ function lockoutCore(deps: LockoutCoreDeps) {
     const lockCap = scope === 'ip' ? limits.ipLockMaxSec : limits.accountLockMaxSec;
     try {
       const failKey = KEY.fail(scope, id);
-      // 10.9.6: a claimed attempt was counted before the password work
-      const n = claimed || await incrFail(scope, id);
+      const n = await incrFail(scope, id); // 10.9.6: real failures only — attempts in progress live in KEY.pend
       if (n >= max) {
         const strikesKey = KEY.strikes(scope, id);
         const strikes = await redis.incr(strikesKey);
@@ -814,10 +840,11 @@ function lockoutCore(deps: LockoutCoreDeps) {
     ipId: string | null, acctId: string | null, ctx: FailureContext, status: string, c?: LockoutClaim,
   ): Promise<void> {
     await Promise.all([
-      ipId ? countFailure('ip', ipId, ctx, c?.ip) : Promise.resolve(),
-      acctId ? countFailure('acct', acctId, ctx, c?.acct) : Promise.resolve(),
+      ipId ? countFailure('ip', ipId, ctx) : Promise.resolve(),
+      acctId ? countFailure('acct', acctId, ctx) : Promise.resolve(),
       acctId ? countKnownNetworkFailure(acctId, ctx) : Promise.resolve(),
     ]);
+    await release(ipId, acctId, c, false); // the attempt is no longer in progress
     emit({ kind: 'failure', protocol: ctx.protocol, ip: ctx.ip, account: ctx.account, status });
   }
 
@@ -907,7 +934,7 @@ function lockoutCore(deps: LockoutCoreDeps) {
   return { lockTtl, countFailure, countLoginFailure, knownClient, rememberClient, decide, emit, claim, release };
 }
 
-/** 10.9.6: the failure-counter values one attempt claimed before its password / MFA work (0 = not counted). */
+/** 10.9.6: which in-progress counters one attempt holds (1) before its password / MFA work (0 = not tracked). */
 export interface LockoutClaim {
   ip: number;
   acct: number;

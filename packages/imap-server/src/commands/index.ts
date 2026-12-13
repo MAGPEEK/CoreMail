@@ -1001,6 +1001,15 @@ async function expungeDeleted(session: ImapSession, view: NonNullable<ImapSessio
   await refreshCounters([view.folderId]);
 }
 
+/** 10.9.6 review: a \\Seen change moves only the unread counter — a delta, not two COUNTs over the folder per FETCH. */
+async function adjustUnread(folderId: string, delta: number): Promise<void> {
+  try {
+    await prisma.folder.update({ where: { id: folderId }, data: { unreadCount: { increment: delta } } });
+  } catch (err) {
+    log.warn({ err }, 'IMAP: unread counter not adjusted');
+  }
+}
+
 /** 10.9.6: keeps totalCount/unreadCount (read by the web client and JMAP) in step after a write. */
 async function refreshCounters(folderIds: Iterable<string>): Promise<void> {
   await refreshFolderCounters(folderIds).catch((err: unknown) => log.warn({ err }, 'IMAP: folder counters not refreshed'));
@@ -1448,7 +1457,7 @@ export async function handleFetch(
       const updated = await prisma.$transaction((tx) => modifyFlags(
         tx, unseen.map((m) => m.id), (flags) => (hasFlag(flags, '\\Seen') ? null : [...flags, '\\Seen']), { mailboxId },
       ));
-      if (updated.length > 0) await refreshCounters([view.folderId]);
+      if (updated.length > 0) await adjustUnread(view.folderId, -updated.length);
       const byId = new Map(updated.map((u) => [u.id, u]));
       for (const m of unseen) {
         const u = byId.get(m.id);
@@ -1676,7 +1685,8 @@ export async function handleStore(
   ));
   // Only a \Seen change moves the unread counter (\Deleted rows still count until expunged).
   const isSeen = (flags: string[] | undefined): boolean => hasFlag(flags ?? [], '\\Seen');
-  if (stored.some((s) => isSeen(s.flags) !== isSeen(fresh.get(s.id)?.flags))) await refreshCounters([view.folderId]);
+  const unreadDelta = stored.reduce((n, s) => n + (isSeen(s.flags) === isSeen(fresh.get(s.id)?.flags) ? 0 : isSeen(s.flags) ? -1 : 1), 0);
+  if (unreadDelta !== 0) await adjustUnread(view.folderId, unreadDelta);
   const storedById = new Map(stored.map((s) => [s.id, s]));
   for (const r of [...results]) {
     if (conflicts.has(r.id)) {

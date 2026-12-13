@@ -22,6 +22,7 @@ import crypto from 'crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { prisma, applyOutcomeToBuffer, type TransportOutcome, type TraceStage } from '@coremail/storage';
 import type { StoreResult } from './message.js';
+import { PARTIAL_DELIVERY_TTL_SEC } from './delivery.js';
 
 const log = createLogger('smtp:transport-actions');
 
@@ -287,7 +288,7 @@ const defaultDeps: TransportActionDeps = {
   },
   claimOnce: async (key) => {
     try {
-      const res = await getRedisClient().set(`transport:once:${key}`, '1', 'EX', 3600, 'NX');
+      const res = await getRedisClient().set(`transport:once:${key}`, '1', 'EX', PARTIAL_DELIVERY_TTL_SEC, 'NX'); // 10.9.6 review: as long as a 451 retry may come
       return res === 'OK';
     } catch {
       return true; // fail open: duplicate copies are better than lost mail
