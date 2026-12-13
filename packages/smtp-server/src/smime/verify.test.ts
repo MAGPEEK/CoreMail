@@ -13,9 +13,12 @@ process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 process.env['NODE_ENV'] = 'test';
+// decrypt.ts imports Prisma — no engine in unit tests
+(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
 const { verifyIncomingSmime, splitMultipart } = await import('./verify.js');
 const { evaluateTrust } = await import('./cms-verify.js');
+const { withOuterHeader } = await import('./decrypt.js');
 
 function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer?: { cert: forge.pki.Certificate; key: forge.pki.rsa.PrivateKey }, ca = false) {
   const cert = forge.pki.createCertificate();
@@ -145,4 +148,24 @@ test('chain building: leaf issued by an included intermediate under a trusted ro
 test('not signed → signed:false', async () => {
   const r = await verifyIncomingSmime(Buffer.from('From: a@b.c\r\nContent-Type: text/plain\r\n\r\nhi\r\n'));
   assert.deepEqual(r, { signed: false, valid: false });
+});
+
+test('10.9.6: a decrypted message keeps the outer header without its Content-* fields', () => {
+  const outer = Buffer.from([
+    'Received: from mx.ext.test', 'From: Alice <alice@ext.test>', 'To: bob@corp.test', 'Subject: Secret',
+    'Date: Mon, 1 Jun 2026 10:00:00 +0000', 'Message-ID: <enc1@ext.test>', 'MIME-Version: 1.0',
+    'Content-Type: application/pkcs7-mime; smime-type=enveloped-data;', '\tname=smime.p7m',
+    'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename=smime.p7m', '', 'MIAGCSqG', '',
+  ].join('\r\n'));
+  const inner = Buffer.from('Content-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n');
+  const stored = withOuterHeader(outer, inner).toString();
+  assert.equal(stored, [
+    'Received: from mx.ext.test', 'From: Alice <alice@ext.test>', 'To: bob@corp.test', 'Subject: Secret',
+    'Date: Mon, 1 Jun 2026 10:00:00 +0000', 'Message-ID: <enc1@ext.test>', 'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8', '', 'hello', '',
+  ].join('\r\n'));
+  // an inner MIME-Version replaces the outer one (never two)
+  const both = withOuterHeader(outer, Buffer.from('MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nx')).toString();
+  assert.equal(both.match(/^MIME-Version:/gim)?.length, 1);
+  assert.match(both, /^Subject: Secret\r\n/m);
 });

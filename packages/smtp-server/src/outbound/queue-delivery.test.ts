@@ -208,3 +208,41 @@ test('v8.1 review: admin retry of an expired dead letter gets a fresh window and
   await new Promise((r) => setImmediate(r));
   assert.equal(h.bounces.length, 1);
 });
+
+test('10.9.6: progress is persisted right after the local copies and right after the relay', async () => {
+  // the DSN step fails after both: the retry neither stores nor relays again
+  const h = harness([(to) => ({ delivered: to, failures: [] })]);
+  const j = job(['bob@corp.test', 'ok@ext.test']);
+  j.data.dsn = { notify: {} } as never;
+  let sendDsn = 0;
+  h.deps.bounce = async () => { sendDsn++; throw new Error('redis down'); };
+  h.deps.relay = async (_raw, _from, to) => {
+    assert.deepEqual(j.data.deliveredRcpts, ['bob@corp.test'], 'local copy recorded before the relay');
+    h.relayed.push(to);
+    return { delivered: to, failures: [fail('gone@ext.test', 550, '5.1.1')] };
+  };
+  await assert.rejects(deliverOutboundJob(j, Buffer.from('x'), h.deps), /redis down/);
+  assert.ok(sendDsn > 0);
+  assert.deepEqual(j.data.deliveredRcpts, ['bob@corp.test', 'ok@ext.test'], 'relay result recorded before the DSN');
+  assert.deepEqual(j.data.bouncedRcpts, ['gone@ext.test']);
+  h.deps.bounce = async () => undefined;
+  await deliverOutboundJob(j, Buffer.from('x'), h.deps);
+  assert.deepEqual(h.stored, ['bob@corp.test']);
+  assert.deepEqual(h.relayed, [['ok@ext.test']]);
+});
+
+test('10.9.6: an alias or mixed-case local recipient that was bounced is not bounced again on give-up', async () => {
+  const h = harness([]);
+  h.deps.storeLocal = async () => 'unknown';
+  h.deps.expand = async (a) => a.map((x) => (x === 'sales@corp.test' ? 'gone@corp.test' : x.toLowerCase()));
+  const j = job(['sales@corp.test', 'Old@corp.test']);
+
+  const err = await deliverOutboundJob(j, Buffer.from('x'), h.deps).catch((e: unknown) => e as Error);
+  assert.ok(err instanceof UnrecoverableError);
+  const failed = handleFailedJob({ ...j, attemptsMade: 1 }, err, h.deps);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(failed.bounced, [], 'no second NDR');
+  assert.equal(h.bounces.length, 1);
+  assert.deepEqual(h.bounces[0]?.originalTo, ['sales@corp.test', 'Old@corp.test']);
+});

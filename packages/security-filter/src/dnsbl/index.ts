@@ -212,24 +212,6 @@ export async function dnsblScoreFor(ip: string): Promise<DnsblScore> {
   return scoreOnlyContribution(await checkDnsbl(ip, { logHits: false }));
 }
 
-/**
- * Live test: checks an IP against all zones (including disabled ones).
- * Used by the admin panel.
- */
-export async function testDnsbl(rawIp: string): Promise<{ zone: DnsblZoneConfig; listed: boolean; response?: string }[]> {
-  const rows = await prisma.dnsblZone.findMany({
-    orderBy: { sortOrder: 'asc' },
-    select: { id: true, host: true, name: true, action: true, weight: true, isWhitelist: true },
-  });
-  const zones: DnsblZoneConfig[] = rows.map((r) => ({ ...r, action: r.action as DnsblAction }));
-  const ip = normalizeSenderIp(rawIp);
-  const reversed = reverseIpForDnsbl(ip);
-  if (!reversed) return [];
-  return Promise.all(
-    zones.map(async (z) => ({ zone: z, ...(await queryZone(reversed, z.host, ip, z.isWhitelist)) })),
-  );
-}
-
 // ── Built-in presets (seeded when DB is empty) ────────────────────────────────
 export const BUILTIN_DNSBL_PRESETS: Array<Omit<DnsblZoneConfig, 'id'> & { description: string; sortOrder: number }> = [
   { host: 'zen.spamhaus.org',         name: 'Spamhaus ZEN',         description: 'Kombiniert SBL+CSS+XBL+PBL — der De-facto-Standard',                action: 'REJECT', weight: 10, isWhitelist: false, sortOrder: 10 },

@@ -87,6 +87,22 @@ export function isGreylistExempt(whitelist: readonly string[], rawIp: string, se
   return false;
 }
 
+/**
+ * Pure: the network a greylisting triplet is keyed on, like postgrey — /24 for
+ * IPv4, /64 for IPv6 (IPv4-mapped addresses count as IPv4). A non-IP is kept as is.
+ */
+export function greylistNet(rawIp: string): string {
+  const ip = normalizeSenderIp(rawIp);
+  const fam = isIP(ip);
+  if (fam === 4) return `${ip.split('.').slice(0, 3).join('.')}.0/24`;
+  if (fam !== 6) return ip;
+  const [head = '', tail] = ip.split('::');
+  const groups = head ? head.split(':') : [];
+  // "::" stands for at least one zero group: pad the network part with zeros.
+  if (tail !== undefined) while (groups.length < 4) groups.push('0');
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
+
 function isExempt(opts: GreylistOpts, ip: string, sender: string): boolean {
   return isGreylistExempt(opts.whitelist, ip, sender);
 }
@@ -110,14 +126,17 @@ export async function checkGreylist(
 
   const redis = getRedisClient();
 
-  // IP auto-whitelist (from an earlier successful triplet match)
-  const whiteKey = `${WHITELIST_PREFIX}${senderIp}`;
+  // Keyed on the sender's network: large providers retry from another IP of the same range.
+  const net = greylistNet(senderIp);
+
+  // Network auto-whitelist (from an earlier successful triplet match)
+  const whiteKey = `${WHITELIST_PREFIX}${net}`;
   const whitelisted = await redis.exists(whiteKey);
   if (whitelisted) {
     return { action: 'pass' };
   }
 
-  const key = greylistKey(senderIp, mailFrom, rcptTo);
+  const key = greylistKey(net, mailFrom, rcptTo);
   const existing = await redis.get(key);
 
   if (!existing) {

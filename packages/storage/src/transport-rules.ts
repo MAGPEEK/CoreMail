@@ -316,12 +316,15 @@ export function applyOutcomeToBuffer(buffer: Buffer, outcome: TransportOutcome):
 
   // Disclaimer (modify HTML body only — plain-text fallback skipped for MVP)
   if (outcome.disclaimerHtml) {
-    const bodyStr = bodyBuf.toString('utf8');
+    // Non-ASCII as HTML character references: the body's charset and transfer
+    // encoding are unknown here, raw UTF-8 showed as "enthÃ¤lt" in a Latin-1 body.
+    const disclaimer = outcome.disclaimerHtml.replace(/[^\x00-\x7f]/gu, (c) => `&#${c.codePointAt(0)};`);
+    const bodyStr = bodyBuf.toString('latin1');   // byte-exact: the body bytes stay as they are
     // Simple heuristic: insert before </body>, otherwise append at the end
     const modified = bodyStr.includes('</body>')
-      ? bodyStr.replace('</body>', `${outcome.disclaimerHtml}\n</body>`)
-      : bodyStr + outcome.disclaimerHtml;
-    bodyBuf = Buffer.from(modified, 'utf8');
+      ? bodyStr.replace('</body>', `${disclaimer}\n</body>`)
+      : bodyStr + disclaimer;
+    bodyBuf = Buffer.from(modified, 'latin1');
   }
 
   return Buffer.concat([Buffer.from(headerText + '\r\n\r\n', 'utf8'), bodyBuf]);

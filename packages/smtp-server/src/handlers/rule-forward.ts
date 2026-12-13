@@ -100,7 +100,7 @@ export interface RuleForwardOpts {
   mode:           'forward' | 'redirect';
   /** Envelope reverse-path of the original mail ('' = null sender). */
   originalFrom:   string;
-  /** SMTP transaction key (handlers/delivery.ts deliveryKey) — dedups retries. */
+  /** Attempt key of the SMTP transaction (handlers/delivery.ts deliverOnce) — dedups its retries. */
   dedupKey?:      string | undefined;
   /** Local recipient whose rule fired (part of the dedup key). */
   recipient?:     string | undefined;

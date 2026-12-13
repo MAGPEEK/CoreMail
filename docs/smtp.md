@@ -110,9 +110,24 @@ the outbound queue job (`OutboundJob.dsn`).
   the first attempt (the partial-delivery ledger keeps each outcome). The
   queue worker judges success reports on its persisted delivered/bounced
   sets, so a retry never confirms a recipient that was bounced earlier.
-- A transport rule that redirects or adds a local recipient that is full or
-  unknown sends the sender an NDR (`5.2.2` / `5.1.1`) instead of dropping the
-  copy.
+- A transport rule that redirects or adds a local recipient that is full,
+  unknown or refused by its mailbox restrictions sends the sender an NDR
+  (`5.2.2` / `5.1.1` / `5.7.1`) instead of dropping the copy. When storing
+  or queueing such a copy fails, the message is answered `451 4.3.0` and only
+  that copy is made again on the retry. External copies are queued like a
+  redirect: a failure never bounces to an external (possibly forged) sender.
+- Transport rules run on local delivery only — mail received on port 25,
+  internal mail and copies a rule adds. They do not run for mail sent to
+  external recipients (no outbound disclaimer, no outbound DLP quarantine). A
+  disclaimer is inserted as ASCII HTML character references, so it reads
+  correctly whatever charset the body declares.
+- Junk (spam verdict or the user's junk sender list) is never forwarded by an
+  admin forwarding or an inbox-rule forward/redirect; it stays in the Junk
+  folder (a "forward and delete" rule keeps the local copy then).
+- An S/MIME message decrypted for storage keeps its outer header (From, To,
+  Subject, Date, Message-ID) without the outer `Content-*` fields. The
+  decrypted content passes the malware checks (attachment filter + ClamAV);
+  when it is not accepted, the encrypted original is stored instead.
 - **relayed**: after an external delivery to a next hop that does not
   advertise DSN. When the next hop does advertise DSN, nodemailer passes
   `RET`/`ENVID`/`NOTIFY`/`ORCPT` on (`dsn` mail option), and that hop is then

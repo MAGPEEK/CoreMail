@@ -45,10 +45,8 @@ export { normalizeExtension, fileExtension };
 
 export function checkAttachments(
   attachments: ParsedAttachment[],
-  opts: AttachmentFilterOptions | number = {},
+  o: AttachmentFilterOptions = {},
 ): AttachmentFilterResult {
-  // Backwards compatible signature: checkAttachments(atts, maxSizeBytes)
-  const o: AttachmentFilterOptions = typeof opts === 'number' ? { maxSizeBytes: opts } : opts;
   if (o.enabled === false) return { blocked: false };
   const maxSizeBytes = o.maxSizeBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES;
   const blockedExt = new Set((o.blockedExtensions ?? DEFAULT_BLOCKED_EXTENSIONS).map(normalizeExtension).filter(Boolean));
