@@ -74,3 +74,21 @@ test('storeRawInFolder: an unread message counts as unread', async () => {
   await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [] });
   assert.deepEqual([db.folders[0]!['totalCount'], db.folders[0]!['unreadCount']], [1, 1]);
 });
+
+test('10.9.3: a failing attachment upload after the row is committed does not fail the store; counters are applied', async () => {
+  const put = (globalThis as unknown as { __objectStore: { put: (k: string, b: Buffer) => Promise<void> } }).__objectStore.put;
+  (globalThis as unknown as { __objectStore: { put: unknown } }).__objectStore.put = async (k: string, b: Buffer) => {
+    if (k.startsWith('attachments/')) throw new Error('object store down');
+    await put(k, b);
+  };
+  try {
+    const msg = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [] });
+    assert.ok(msg.id, 'stored — the caller has no reason to retry (no second copy)');
+    assert.equal(db.messages.length, 1);
+    assert.equal(db.attachments.length, 0, 'attachment row skipped; the raw object holds the part');
+    assert.ok(objects.has(msg.storagePath!), 'raw object written');
+    assert.deepEqual([db.folders[0]!['totalCount'], db.folders[0]!['unreadCount']], [1, 1]);
+  } finally {
+    (globalThis as unknown as { __objectStore: { put: unknown } }).__objectStore.put = put;
+  }
+});

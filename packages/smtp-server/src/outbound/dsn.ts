@@ -14,6 +14,7 @@
  * addresses use message/global-delivery-status (RFC 6533).
  */
 
+import { randomUUID } from 'node:crypto';
 import { storeInboundMessage } from '../handlers/message.js';
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
@@ -22,6 +23,15 @@ import { rcptDsn, wantsNotification, type DsnKind, type EnvelopeDsn } from '../c
 import { domainVariants } from '../core/idn.js';
 
 const log = createLogger('smtp:dsn');
+
+/**
+ * Queue message id of an external DSN. The outbound jobId is derived from it,
+ * so it must be unique: a timestamp alone collides within one millisecond and
+ * BullMQ silently drops a job whose id already exists (the bounce is lost).
+ */
+export function dsnQueueMessageId(): string {
+  return `dsn-${randomUUID()}`;
+}
 
 /**
  * Extracts the SMTP reply code of a delivery error. Only nodemailer's
@@ -315,7 +325,7 @@ export async function sendDsnBounce(input: DsnOptions): Promise<void> {
       // Lazy import: queue.ts imports this module (failed-job DSN).
       const { enqueueOutbound } = await import('./queue.js');
       await enqueueOutbound({
-        messageId:  `dsn-${Date.now()}`,
+        messageId:  dsnQueueMessageId(),
         from:       '',                       // null sender (RFC 5321 §4.5.5)
         to:         [opts.originalFrom],
         rawMessage: raw.toString('base64'),
