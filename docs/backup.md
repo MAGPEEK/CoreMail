@@ -28,7 +28,8 @@ they were documented as "daily full backup" but nothing read them). The Zeitplä
 the configured schedules cover and what they do not. The page warns when no enabled full backup
 schedule exists; the backup-service logs the same warning at start.
 
-Scopes: `full` (one encrypted ZIP per active user), `user` (one mailbox, ZIP or MBOX), `system`
+Scopes: `full` (one encrypted ZIP per mailbox: every user mailbox, also of deactivated users, and
+every shared mailbox — since 10.9.3; before: active users only), `user` (one mailbox, ZIP or MBOX), `system`
 (database dump + object-store manifest). Schedules run once per cron fire across all instances
 (Redis lock). `retentionDays` removes the schedule's own backups older than that after each
 successful run (manual backups are never removed automatically; the newest archive of every
@@ -58,7 +59,8 @@ without heartbeat for 15 minutes is marked `FAILED`. Jobs of the restarted host 
 - **MBOX** (mboxrd, original messages of all folders; no folders, no flags). Since 9.5 the
   `From ` separator line carries the internal date (before: the Date header).
 - Object keys: `mailbox/<userId>/<epochMs>.zip|mbox.enc`, full backups
-  `full-backup/<day>/<runId>/<email>.zip.enc`.
+  `full-backup/<day>/<runId>/<email>.zip.enc`, shared mailboxes
+  `full-backup/<day>/<runId>/shared/<email>.zip.enc` (restored into the shared mailbox by default).
 - Download in the BCP (decrypted on the fly) or offline:
   `BACKUP_ENCRYPTION_KEY=<64 hex> node scripts/decrypt-backup.mjs in.zip.enc out.zip`.
 

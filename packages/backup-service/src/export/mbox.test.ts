@@ -37,6 +37,7 @@ const prismaFake = {
   $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(prismaFake),
   mailbox: {
     findFirst: async ({ where }: { where?: { userId?: string } } = {}) => (where?.userId === 'u2' ? { id: 'mb2' } : { id: 'mb1' }),
+    findUnique: async ({ where }: { where: { id: string } }) => ({ id: where.id }),
     update: async () => ({ uidNext: 2, highestModSeq: 1n }),
     updateMany: async () => ({ count: 0 }),
   },
@@ -138,5 +139,12 @@ test('folderIds from the request are limited to the caller\'s own mailbox (forei
   assert.deepEqual(exportedFolders, ['f1'], 'only the own folder is exported');
   exportedFolders.length = 0;
   await exportMbox('u2', ['f2'], join(dir, 'own.mbox'));
+  assert.deepEqual(exportedFolders, ['f2']);
+});
+
+test('10.9.3: a mailbox without a user (shared mailbox) is exported by its mailbox id', async () => {
+  rows = [];
+  exportedFolders.length = 0;
+  for await (const _ of exportEmlStream(null, null, 'mb2')) { /* no rows */ }
   assert.deepEqual(exportedFolders, ['f2']);
 });

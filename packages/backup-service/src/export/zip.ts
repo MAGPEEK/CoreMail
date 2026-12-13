@@ -14,11 +14,14 @@ const log = createLogger('backup:zip');
  * flags + 9.5 internal dates of every message, 9.5 member names of the groups),
  * which the restore uses to put everything back as it was.
  * `fileCount` counts every file except the manifest; `messageCount` only the mails.
+ * 10.9.3: `mailboxId` (full backup) exports that mailbox; userId null = a
+ * shared mailbox (mail only: it has no address book and no calendars).
  */
 export async function exportZip(
-  userId: string,
+  userId: string | null,
   folderIds: string[] | null,
-  outPath: string
+  outPath: string,
+  mailboxId?: string
 ): Promise<{ fileCount: number; messageCount: number; sizeBytes: number }> {
   return new Promise((resolve, reject) => {
     const output = createWriteStream(outPath);
@@ -37,8 +40,8 @@ export async function exportZip(
 
     // Run async generator and append entries
     (async () => {
-      const manifest = new ManifestBuilder(userId);
-      for await (const entry of exportEmlStream(userId, folderIds)) {
+      const manifest = new ManifestBuilder(userId ?? '');
+      for await (const entry of exportEmlStream(userId, folderIds, mailboxId)) {
         const name = `mail/${entry.filename}`;
         archive.append(entry.content, { name });
         manifest.add(name, entry.folder, entry.flags, entry.date, entry.content.length, entry.internalDate);
@@ -49,14 +52,14 @@ export async function exportZip(
       // Address book as CardDAV serves it: contacts and (9.5) contact groups, each
       // its stored vCard in contacts/<id>.vcf (a group vCard is KIND:group or the
       // X-ADDRESSBOOKSERVER-KIND form); the manifest keeps the member names.
-      const contacts = await prisma.contact.findMany({ where: { userId }, select: { id: true, vcardData: true } });
+      const contacts = userId ? await prisma.contact.findMany({ where: { userId }, select: { id: true, vcardData: true } }) : [];
       for (const c of contacts) {
         if (c.vcardData) {
           archive.append(c.vcardData, { name: `contacts/${c.id}.vcf` });
           fileCount++;
         }
       }
-      const groups = await prisma.contactGroup.findMany({ where: { userId }, select: { id: true, vcardData: true, members: true } });
+      const groups = userId ? await prisma.contactGroup.findMany({ where: { userId }, select: { id: true, vcardData: true, members: true } }) : [];
       for (const g of groups) {
         if (!g.vcardData) continue;
         const name = `contacts/${g.id}.vcf`;
@@ -66,10 +69,10 @@ export async function exportZip(
       }
 
       // Add calendar events as iCal
-      const calendars = await prisma.calendar.findMany({
+      const calendars = userId ? await prisma.calendar.findMany({
         where: { userId },
         include: { events: { select: { id: true, icalData: true, summary: true } } },
-      });
+      }) : [];
       for (const cal of calendars) {
         const calName = cal.name.replace(/[^a-z0-9]/gi, '_');
         for (const ev of cal.events) {

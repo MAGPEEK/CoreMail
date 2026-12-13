@@ -111,7 +111,9 @@ export function newestArchivePerMailbox(jobs: ReadonlyArray<{ id: string; userId
   const withArchive = new Map<string, string>();
   const any = new Map<string, string>();
   for (const j of jobs) {
-    const k = j.userId ?? '';
+    // 10.9.3: a shared mailbox's part of a full backup has no userId — its key names the mailbox
+    const shared = j.userId ? null : /^full-backup\/[^/]+\/[^/]+\/shared\/([^/]+)$/.exec(j.downloadUrl ?? '')?.[1];
+    const k = j.userId ?? (shared ? `shared:${shared}` : '');
     if (!any.has(k)) any.set(k, j.id);
     if (j.downloadUrl && !withArchive.has(k)) withArchive.set(k, j.id);
   }
@@ -131,6 +133,15 @@ export function fullBackupUserKey(date: Date, runId: string, email: string): str
   const safeRun = runId.replace(/[^A-Za-z0-9_-]/g, '_');
   const safeUser = email.replace('@', '_at_').replace(/[^A-Za-z0-9._+-]/g, '_');
   return `full-backup/${day}/${safeRun}/${safeUser}.zip`;
+}
+
+/**
+ * 10.9.3: object key of a shared mailbox's part of a full backup:
+ * `full-backup/<day>/<runId>/shared/<email*>.zip` — one level deeper than a
+ * user's part, so it never collides with a user key (restore: source.ts).
+ */
+export function fullBackupSharedKey(date: Date, runId: string, email: string): string {
+  return fullBackupUserKey(date, runId, email).replace(/\/([^/]+)$/, '/shared/$1');
 }
 
 /**

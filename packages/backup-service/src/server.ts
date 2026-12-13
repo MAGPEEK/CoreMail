@@ -471,8 +471,8 @@ app.post('/backup/admin/restore', requireAdmin, async (req, res) => {
   try {
     const archive = await resolveArchive(r, isSafeArchiveKey);
     const targetUserId = r.targetUserId ?? archive.ownerUserId;
-    if (!targetUserId) throw new RestoreHttpError(400, 'Das ursprüngliche Postfach dieses Archivs ist unbekannt — bitte ein Zielpostfach wählen');
-    const target = await resolveTarget(targetUserId);
+    if (!targetUserId && !archive.ownerMailboxId) throw new RestoreHttpError(400, 'Das ursprüngliche Postfach dieses Archivs ist unbekannt — bitte ein Zielpostfach wählen');
+    const target = await resolveTarget(targetUserId, archive.ownerMailboxId);
     await checkTargetFolder(target.mailboxId, r.folderId);
 
     const out = await withLock(lockRedis(), LOCK_KEYS.restore(target.mailboxId), async (lockSignal) => {

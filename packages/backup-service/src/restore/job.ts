@@ -141,7 +141,8 @@ export interface PreparedRestore {
   dir: string;
   format: ArchiveFormat;
   sizeBytes: number;
-  targetUserId: string;
+  /** null = a shared mailbox (10.9.3). */
+  targetUserId: string | null;
   mailboxId: string;
   mode: RestoreMode;
   folderId: string | null;
@@ -155,8 +156,18 @@ export interface PreparedRestore {
   rootDateFallback?: Date | null;
 }
 
-/** Target user + mailbox of a restore (404 when either is missing). */
-export async function resolveTarget(userId: string): Promise<{ userId: string; mailboxId: string; email: string }> {
+/**
+ * Target user + mailbox of a restore (404 when either is missing). 10.9.3:
+ * without a userId, `mailboxId` names a shared mailbox (userId null).
+ */
+export async function resolveTarget(userId: string | null, mailboxId?: string | null): Promise<{ userId: string | null; mailboxId: string; email: string }> {
+  if (!userId) {
+    const box = mailboxId
+      ? await prisma.mailbox.findUnique({ where: { id: mailboxId }, select: { id: true, sharedBox: { select: { email: true } } } })
+      : null;
+    if (!box?.sharedBox) throw new RestoreHttpError(404, 'Zielpostfach nicht gefunden');
+    return { userId: null, mailboxId: box.id, email: box.sharedBox.email };
+  }
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true } });
   if (!user) throw new RestoreHttpError(404, 'Zielbenutzer nicht gefunden');
   const mailbox = await prisma.mailbox.findFirst({ where: { userId }, select: { id: true } });
@@ -167,6 +178,8 @@ export async function resolveTarget(userId: string): Promise<{ userId: string; m
 export interface ArchiveRef {
   key: string;
   ownerUserId: string | null;
+  /** 10.9.3: mailbox of a shared mailbox's full-backup part (ownerUserId is then null). */
+  ownerMailboxId: string | null;
   date: Date;
   format: ArchiveFormat;
   jobId: string | null;
@@ -199,11 +212,15 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
   const info = archiveKeyInfo(key);
   if (!info.format) throw new RestoreHttpError(400, 'Kein wiederherstellbares Postfach-Backup (nur ZIP- oder MBOX-Archive von Postfächern)');
   if (!ownerUserId && info.ownerUserId) ownerUserId = info.ownerUserId;
-  if (!ownerUserId && info.ownerEmailGuess) {
+  let ownerMailboxId: string | null = null;
+  if (!ownerUserId && info.ownerEmailGuess && info.shared) {
+    const m = await prisma.mailbox.findFirst({ where: { sharedBox: { email: { equals: info.ownerEmailGuess, mode: 'insensitive' } } }, select: { id: true } });
+    ownerMailboxId = m?.id ?? null;
+  } else if (!ownerUserId && info.ownerEmailGuess) {
     const u = await prisma.user.findFirst({ where: { email: { equals: info.ownerEmailGuess, mode: 'insensitive' } }, select: { id: true } });
     ownerUserId = u?.id ?? null;
   }
-  return { key, ownerUserId, date: date ?? info.date ?? new Date(), format: info.format, jobId };
+  return { key, ownerUserId, ownerMailboxId, date: date ?? info.date ?? new Date(), format: info.format, jobId };
 }
 
 /** Plan for the engine (mode "folder" needs a folder of the target mailbox). */
