@@ -13,6 +13,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.6] — 2026-12-13 — Fixes from the 2026-12-13 audits: security, data safety, load
+
+---
+
 ## [10.9.5] — 2026-12-13 — Mail ports choose the certificate by host name
 
 ### Fixed
