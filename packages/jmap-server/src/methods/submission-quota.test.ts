@@ -40,7 +40,8 @@ test('Email/set create, Email/import, Email/copy: SetError overQuota at the hard
   storage.resetQuotaCache();
   used = 99 * MB;
   assert.equal(await writeQuotaError('mb1'), null);
-  used = 100 * MB; // no cache reset: the write check aggregates fresh
+  storage.resetQuotaCache(); // 10.9.6: the write check may use the cached usage (refuses on usage + incoming)
+  used = 100 * MB;
   const e = await writeQuotaError('mb1');
   assert.equal(e?.type, 'overQuota');
   await assert.rejects(

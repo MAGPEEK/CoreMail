@@ -85,6 +85,9 @@ export interface MessageSummary {
   pcl: Buffer | null;
 }
 
+/** The columns of a message an ICS download plan needs (ics/plan.ts). */
+export type SyncRow = Pick<MessageSummary, 'id' | 'uid' | 'flags' | 'modSeq' | 'createdAt' | 'clientId'>;
+
 export interface AttachmentRecord {
   id: string;
   filename: string;
@@ -143,6 +146,10 @@ export interface MailStore {
   /** Deletes a folder (recursive: with its subfolders); its mail moves to Deleted Items. */
   deleteFolder(mailbox: MailboxRef, folderId: string, recursive: boolean): Promise<'ok' | 'not-found' | 'no-trash'>;
   listMessages(folderId: string): Promise<MessageSummary[]>;
+  /** The live messages of a folder with only what an ICS download plans with (slim read). */
+  listSyncRows(folderId: string): Promise<SyncRow[]>;
+  /** Live messages of a folder by row id (missing or moved-away ones are left out, any order). */
+  messagesByRowIds(folderId: string, ids: readonly string[]): Promise<MessageSummary[]>;
   findMessage(folderId: string, uid: number): Promise<MessageSummary | null>;
   loadContent(message: MessageSummary): Promise<MessageContent>;
   loadAttachment(attachmentId: string): Promise<Buffer>;

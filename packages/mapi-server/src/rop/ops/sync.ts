@@ -105,7 +105,11 @@ export const ropFastTransferSourceGetBuffer = defineRop<GetBufferReq>({
     } else {
       const sync = obj.sync;
       if (sync.stateUpload) throw new RopError(Ec.InvalidParameter, 'state upload not ended');
-      sync.transfer ??= await startDownload(ctx.store, obj.logon, sync.config, sync.state);
+      if (!sync.transfer) {
+        const transfer = await startDownload(ctx.store, obj.logon, sync.config, sync.state);
+        assertMemory(ctx, transfer.bytes); // 10.9.6: the plan stays with the context
+        sync.transfer = transfer;
+      }
       source = sync.transfer.source;
     }
     const room = ctx.budget - GET_BUFFER_HEADER;

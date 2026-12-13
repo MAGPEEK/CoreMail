@@ -155,6 +155,14 @@ test('deleteMessages tombstones (recoverable) and fixes the counters; moveOrCopy
   assert.equal(audits.length, 0, 'nothing is audited in the own mailbox');
 });
 
+test('10.9.6 moveOrCopy: over the hard quota a copy is refused (MailboxFullError), a move inside the mailbox is not', async () => {
+  addMessage('m1', 'inbox', 1);
+  writeBlocked = true;
+  await assert.rejects(store.moveOrCopy({ mailbox: OWN, folderId: 'inbox' }, { mailbox: OWN, folderId: 'archive' }, [1], true), MailboxFullError);
+  assert.equal(db.messages.length, 1, 'nothing copied');
+  assert.equal(await store.moveOrCopy({ mailbox: OWN, folderId: 'inbox' }, { mailbox: OWN, folderId: 'archive' }, [1], false), 1);
+});
+
 test('foreign mailbox (delegated): deletes and moves are audited with counts, copies are not', async () => {
   addMessage('m1', 'inbox', 1);
   addMessage('m2', 'inbox', 2);

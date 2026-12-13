@@ -34,7 +34,7 @@ import { folderChangeNumber, messageCounter } from './keys.js';
 import { emptyState, type IcsState } from './state.js';
 import { SpecialCounter, type StoreGuids } from '../ids.js';
 import type { FolderNode, MailboxView } from '../objects/mailbox-view.js';
-import type { MessageSummary } from '../store/types.js';
+import type { MessageSummary, SyncRow } from '../store/types.js';
 
 const SEEN = '\\Seen';
 const FULL_CHANGE_FLAGS = ['\\Answered', '$Forwarded', '\\Draft'];
@@ -56,11 +56,11 @@ export interface ContentsOptions {
   restricted: boolean;
 }
 
-export interface ContentsInput {
+export interface ContentsInput<M extends SyncRow = MessageSummary> {
   guids: StoreGuids;
   /** Live messages of the folder. */
-  messages: readonly MessageSummary[];
-  inScope: (m: MessageSummary) => boolean;
+  messages: readonly M[];
+  inScope: (m: M) => boolean;
   state: IcsState;
   options: ContentsOptions;
   /** Mailbox modSeq read before the folder was listed. */
@@ -69,11 +69,11 @@ export interface ContentsInput {
   knownClientIds: ReadonlySet<bigint>;
 }
 
-export interface ContentsPlan {
+export interface ContentsPlan<M extends SyncRow = MessageSummary> {
   /** Full message changes in send order. */
-  changes: MessageSummary[];
+  changes: M[];
   /** Known messages whose only change is the read state. */
-  readChanges: MessageSummary[];
+  readChanges: M[];
   deleted: Range[];
   noLongerInScope: Range[];
 }
@@ -83,13 +83,13 @@ function deletable(given: readonly Range[], knownClientIds: ReadonlySet<bigint>,
   return intersect(given, union(server, rangesOf(knownClientIds)));
 }
 
-export function planContents(input: ContentsInput): ContentsPlan {
+export function planContents<M extends SyncRow>(input: ContentsInput<M>): ContentsPlan<M> {
   const { guids, state, options } = input;
   const replica = guids.replica;
   const given = state.idsetGiven.ranges(replica);
   const inScope = input.messages.filter(input.inScope);
-  const changes: MessageSummary[] = [];
-  const readChanges: MessageSummary[] = [];
+  const changes: M[] = [];
+  const readChanges: M[] = [];
   if (options.normal) {
     for (const m of inScope) {
       if (state.cnsetSeen.has(replica, m.modSeq)) continue;
@@ -100,8 +100,8 @@ export function planContents(input: ContentsInput): ContentsPlan {
     }
   }
   const order = options.orderByDeliveryTime
-    ? (a: MessageSummary, b: MessageSummary): number => b.createdAt.getTime() - a.createdAt.getTime() || b.uid - a.uid
-    : (a: MessageSummary, b: MessageSummary): number => a.uid - b.uid;
+    ? (a: M, b: M): number => b.createdAt.getTime() - a.createdAt.getTime() || b.uid - a.uid
+    : (a: M, b: M): number => a.uid - b.uid;
   changes.sort(order);
 
   let deleted: Range[] = [];
@@ -121,7 +121,7 @@ export function planContents(input: ContentsInput): ContentsPlan {
  * The ICS state after `sent` full changes; `complete` = the whole stream
  * (deletions and read-state changes included) went out.
  */
-export function contentsStateAfter(input: ContentsInput, plan: ContentsPlan, sent: number, complete: boolean): IcsState {
+export function contentsStateAfter<M extends SyncRow>(input: ContentsInput<M>, plan: ContentsPlan<M>, sent: number, complete: boolean): IcsState {
   const replica = input.guids.replica;
   const out = emptyState();
   const changes = plan.changes.slice(0, sent);
@@ -138,7 +138,7 @@ export function contentsStateAfter(input: ContentsInput, plan: ContentsPlan, sen
   return out;
 }
 
-export function isRead(m: MessageSummary): boolean {
+export function isRead(m: Pick<SyncRow, 'flags'>): boolean {
   return m.flags.includes(SEEN);
 }
 

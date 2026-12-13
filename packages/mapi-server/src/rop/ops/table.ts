@@ -11,7 +11,7 @@
  * buffer; when not even one fits, RopBufferTooSmall asks for more room.
  */
 import { Ec, RopError, RopId } from '../codes.js';
-import { defineRop, NeedsMoreSpace, objectOf, okResponse, type RopContext, type RopDef } from '../context.js';
+import { assertMemory, defineRop, NeedsMoreSpace, objectOf, okResponse, type RopContext, type RopDef } from '../context.js';
 import { lookupProperty, type LookupResult, type PropertyBag } from '../../props/bag.js';
 import { compareValues, evaluateRestriction, parseRestriction, restrictionNodeCount } from '../../props/restriction.js';
 import { writePropertyRow } from '../../props/row.js';
@@ -19,6 +19,7 @@ import { PropType, propTypeOf, Tag } from '../../props/tags.js';
 import { BufferReader } from '../../wire/reader.js';
 import { BufferWriter } from '../../wire/writer.js';
 import { folderBag, messageSummaryBag } from '../../objects/props.js';
+import { rowsBytes } from '../../objects/footprint.js';
 import { folderNode, refreshView } from './common.js';
 import type { LogonState, SortOrder, TableState } from '../../objects/state.js';
 
@@ -80,6 +81,8 @@ export async function loadTableRows(ctx: RopContext, logon: LogonState, table: T
   let rows = await sourceRows(ctx, logon, table);
   const restriction = table.restriction;
   if (restriction) rows = rows.filter((bag) => evaluateRestriction(restriction, (t) => lookupProperty(bag, t)));
+  // 10.9.6: the rows stay with the table, so they must fit the session budget (one Execute can open many tables)
+  assertMemory(ctx, rowsBytes(rows));
   table.rows = sortRows(rows, table.sort);
   table.position = Math.min(table.position, table.rows.length);
   return table.rows;

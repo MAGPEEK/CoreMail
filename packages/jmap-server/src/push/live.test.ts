@@ -215,3 +215,24 @@ describe('JMAP protocol switch (9.4)', () => {
     again.ws.close();
   });
 });
+
+test('10.9.6: WebSocket push drops changes of accounts the user does not see without resolving accounts', async () => {
+  const { changeBus } = await import('./bus.js');
+  const fake = (globalThis as Record<string, Record<string, { findMany: (...a: unknown[]) => Promise<unknown[]> }>>)['__prisma']!;
+  const original = fake['sharedMailboxPerm']!.findMany;
+  let lookups = 0;
+  fake['sharedMailboxPerm']!.findMany = async (...a: unknown[]) => { lookups++; return original(...a); };
+  const c = await openWs(basic('bob@example.com', 'secret'));
+  try {
+    const answered = new Promise((r) => c.ws.once('message', r));
+    c.ws.send(JSON.stringify({ '@type': 'WebSocketPushEnable', dataTypes: null, pushState: 'x' }));
+    await answered; // the StateChange for pushState: accounts resolved once
+    const before = lookups;
+    for (let i = 0; i < 20; i++) changeBus.emit('change', `other-${i}`);
+    await new Promise((r) => setTimeout(r, 450)); // past the 300 ms flush delay
+    assert.equal(lookups, before, 'no account lookup for foreign changes');
+  } finally {
+    c.ws.close();
+    fake['sharedMailboxPerm']!.findMany = original;
+  }
+});

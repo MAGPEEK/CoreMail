@@ -15,10 +15,14 @@ const fixture: { delegations: Delegation[]; shared: SharedPerm[] } = { delegatio
   $on: () => undefined,
   mailbox: { findFirst: async () => ({ id: 'mb-self' }) },
   sharedMailboxPerm: {
-    findMany: async () => fixture.shared.map((s) => ({
-      permission: s.permission,
-      sharedMailbox: { id: s.boxId, email: `${s.boxId}@example.com`, displayName: s.boxId, mailbox: { id: `mb-${s.boxId}` } },
-    })),
+    // where.permission is a string or { in: [...] } (storage listAccessibleMailboxes)
+    findMany: async ({ where }: { where: { permission: string | { in: string[] } } }) => fixture.shared
+      .filter((s) => (typeof where.permission === 'string' ? [where.permission] : where.permission.in).includes(s.permission))
+      .map((s) => ({
+        permission: s.permission,
+        sharedMailboxId: s.boxId,
+        sharedMailbox: { id: s.boxId, email: `${s.boxId}@example.com`, displayName: s.boxId, active: true, mailbox: { id: `mb-${s.boxId}` } },
+      })),
   },
   mailboxDelegate: {
     findMany: async () => fixture.delegations.map((d) => ({
@@ -70,4 +74,12 @@ test('delegation of an inactive owner gives no account', async () => {
 test('send-only shared mailbox permission gives no account', async () => {
   const accounts = await accountsFor([], [{ permission: 'SEND_AS', boxId: 'team' }]);
   assert.equal(accounts.has('shared-team'), false);
+});
+
+test('shared mailbox: FULL_ACCESS may send; READ_ONLY only with SEND_AS (B20: storage access policy)', async () => {
+  assert.equal((await accountsFor([], [{ permission: 'FULL_ACCESS', boxId: 'team' }])).get('shared-team')?.maySend, true);
+  const ro = (await accountsFor([], [{ permission: 'READ_ONLY', boxId: 'team' }])).get('shared-team');
+  assert.deepEqual([ro?.readOnly, ro?.maySend, ro?.mailboxId], [true, false, 'mb-team']);
+  const roSend = (await accountsFor([], [{ permission: 'READ_ONLY', boxId: 'team' }, { permission: 'SEND_AS', boxId: 'team' }])).get('shared-team');
+  assert.deepEqual([roSend?.readOnly, roSend?.maySend], [true, true]);
 });

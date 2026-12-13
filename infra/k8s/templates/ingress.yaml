@@ -47,4 +47,54 @@ spec:
                 port:
                   name: http
     {{- end }}
+{{- if gt (int .Values.app.replicaCount) 1 }}
+{{- /*
+CoreMail 10.9.6: a MAPI/HTTP (Outlook) session lives in one pod — with several
+replicas /mapi needs a sticky cookie, or Outlook keeps getting "Context Not
+Found". A separate Ingress so only /mapi gets the cookie. The annotations are
+those of ingress-nginx; other controllers ignore them (Traefik: README → Replicas).
+*/}}
+{{- $sticky := dict
+  "nginx.ingress.kubernetes.io/affinity" "cookie"
+  "nginx.ingress.kubernetes.io/affinity-mode" "persistent"
+  "nginx.ingress.kubernetes.io/session-cookie-name" "coremail-mapi"
+  "nginx.ingress.kubernetes.io/session-cookie-path" "/mapi"
+  "nginx.ingress.kubernetes.io/session-cookie-secure" (ternary "true" "false" $i.tls.enabled) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "coremail.componentName" (dict "root" . "component" "mapi") }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "coremail.labels" (dict "root" . "component" "app") | nindent 4 }}
+  annotations:
+    {{- /* no cert-manager annotation: the certificate comes from the main Ingress (same secret) */}}
+    {{- merge $sticky (deepCopy ($i.annotations | default dict)) | toYaml | nindent 4 }}
+spec:
+  {{- with $i.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $i.tls.enabled }}
+  tls:
+    - secretName: {{ $tlsSecret }}
+      hosts:
+        {{- range $hosts }}
+        - {{ . | quote }}
+        {{- end }}
+  {{- end }}
+  rules:
+    {{- range $hosts }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /mapi
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "coremail.fullname" $ }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}
 {{- end }}
