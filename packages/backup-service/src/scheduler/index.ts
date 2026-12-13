@@ -2,7 +2,7 @@ import { CronJob } from 'cron';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unlink, stat } from 'node:fs/promises';
-import { prisma, notifyUserInbox } from '@coremail/storage';
+import { prisma, notifyUserInbox, recalculateAllUsedBytes } from '@coremail/storage';
 import { runRetentionPolicies, type RetentionRunResult } from '../retention/worker.js';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { exportZip } from '../export/zip.js';
@@ -61,7 +61,11 @@ export async function retentionTick(
 ): Promise<'ran' | 'slot-taken' | 'busy'> {
   if (!(await claimSlot(r, LOCK_KEYS.retentionSlot))) return 'slot-taken';
   const out = await runRetentionLocked(r, run);
-  if (out.ran) log.info(out.value, 'Retention policy run complete');
+  if (out.ran) {
+    log.info(out.value, 'Retention policy run complete');
+    // 10.9.7: stored mailbox sizes follow the purge (the admin list shows them; inactive users never refresh them)
+    await recalculateAllUsedBytes().catch((err: unknown) => log.warn({ err }, 'Mailbox sizes not recalculated'));
+  }
   return out.ran ? 'ran' : 'busy';
 }
 

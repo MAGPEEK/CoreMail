@@ -57,7 +57,7 @@ test('unknown mailboxes and malformed messages reach nobody', async () => {
   changeBus.removeAllListeners('change');
 });
 
-test('10.9.6: Web Push is claimed once per account and window across replicas (SET NX); no Redis → sent', async () => {
+test('10.9.6: Web Push is claimed once per account and pushed state across replicas (SET NX); no Redis → sent', async () => {
   const { claimWebPush } = await import('./bus.js');
   const keys = new Map<string, number>();
   const g = globalThis as { __pushDedupRedis?: unknown };
@@ -70,12 +70,12 @@ test('10.9.6: Web Push is claimed once per account and window across replicas (S
     },
   };
   try {
-    const replicas = await Promise.all([claimWebPush('u1'), claimWebPush('u1'), claimWebPush('u1')]);
+    const replicas = await Promise.all([claimWebPush('u1', 'a.1'), claimWebPush('u1', 'a.1'), claimWebPush('u1', 'a.1')]);
     assert.deepEqual(replicas.filter(Boolean).length, 1, 'one replica sends');
-    assert.equal(await claimWebPush('shared-s1'), true, 'another account is independent');
-    assert.equal(keys.get('jmap:webpush:u1')! - Date.now() <= 1000, true);
+    assert.equal(await claimWebPush('u1', 'b.1'), true, 'a newer state right after is never swallowed (10.9.7)');
+    assert.equal(await claimWebPush('shared-s1', 'a.1'), true, 'another account is independent');
     g.__pushDedupRedis = { set: async () => { throw new Error('redis down'); } };
-    assert.equal(await claimWebPush('u1'), true, 'fail open');
+    assert.equal(await claimWebPush('u1', 'a.1'), true, 'fail open');
   } finally {
     g.__pushDedupRedis = null;
   }

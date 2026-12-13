@@ -1,7 +1,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
-  prisma, resetQuotaCache, purgeRecoverableItems, getQuotaStatus, announceUserEvent, profilePhotoInfo, releaseProfilePhotoQuietly,
+  prisma, resetQuotaCache, purgeRecoverableItems, getQuotaStatus, mailboxUsageBytes, recalculateAllUsedBytes, announceUserEvent, profilePhotoInfo, releaseProfilePhotoQuietly,
   releaseUserBackgroundQuietly,
 } from '@coremail/storage';
 import { getMailboxPhotoHandler, deleteMailboxPhotoHandler } from '../../lib/profile-photo/admin.js';
@@ -126,31 +126,7 @@ export const SELF_DELETE = { error: 'You cannot delete your own account', code: 
 
 // ── Helper: compute real storage from messages ───────────────────────────────
 // Aggregates rawSize of all non-deleted messages of a user.
-async function calcUsedBytes(userId: string): Promise<number> {
-  const result = await prisma.message.aggregate({
-    where: {
-      deletedAt: null,
-      folder: { mailbox: { userId } },
-    },
-    _sum: { rawSize: true },
-  });
-  return result._sum.rawSize ?? 0;
-}
-
 const log = createLogger('api:admin:mailboxes');
-
-/** 10.9.6: usedBytes of every user with a mailbox — one grouped SUM instead of one per user. */
-async function calcAllUsedBytes(): Promise<Map<string, number>> {
-  const rows = await prisma.$queryRaw<{ userId: string; used: bigint }[]>`
-    SELECT mb."userId" AS "userId", COALESCE(SUM(m."rawSize"), 0)::bigint AS used
-    FROM "messages" m
-    JOIN "folders" f ON f.id = m."folderId"
-    JOIN "mailboxes" mb ON mb.id = f."mailboxId"
-    WHERE m."deletedAt" IS NULL AND mb."userId" IS NOT NULL
-    GROUP BY mb."userId"
-  `;
-  return new Map(rows.map((r) => [r.userId, Number(r.used)]));
-}
 
 // GET /api/v1/admin/mailboxes
 // Returns all users (9.5: of the admin's management scope) with the stored
@@ -182,11 +158,10 @@ adminMailboxesRouter.get('/:id', async (req: Request, res: Response) => {
         mailbox: { include: { folders: { select: { id: true, name: true, displayName: true, totalCount: true, unreadCount: true } } } },
       },
     }),
-    calcUsedBytes(id),
+    // 10.9.7: the quota rule (Recoverable Items excluded); also writes the stored counter back
+    mailboxUsageBytes({ kind: 'user', id }, { fresh: true }),
   ]);
   if (!user) { res.status(404).json({ error: 'Mailbox not found' }); return; }
-  // Update DB (fire-and-forget)
-  void prisma.user.update({ where: { id }, data: { usedBytes: BigInt(usedBytes) } }).catch(() => null);
   // v8.1: effective quota levels (explicit or server default) + current level
   const quota = await getQuotaStatus({ kind: 'user', id }, { fresh: true }).catch(() => null);
   const { photoKey, photoUpdatedAt, ...rest } = user;
@@ -230,7 +205,7 @@ adminMailboxesRouter.post('/:id/recalculate-quota', async (req: Request, res: Re
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, email: true } });
   if (!user) { res.status(404).json({ error: 'User not found' }); return; }
 
-  const usedBytes = await calcUsedBytes(id);
+  const usedBytes = await mailboxUsageBytes({ kind: 'user', id }, { fresh: true });
   await prisma.user.update({ where: { id }, data: { usedBytes: BigInt(usedBytes) } });
   res.json({ ok: true, userId: id, email: user.email, usedBytes });
 });
@@ -238,13 +213,7 @@ adminMailboxesRouter.post('/:id/recalculate-quota', async (req: Request, res: Re
 // POST /api/v1/admin/mailboxes/recalculate-all-quotas
 // Recomputes usedBytes for ALL users (admin maintenance function).
 adminMailboxesRouter.post('/recalculate-all-quotas', requireRecipientsWrite, async (_req: Request, res: Response) => {
-  const [users, usage] = await Promise.all([prisma.user.findMany({ select: { id: true, email: true } }), calcAllUsedBytes()]);
-  const results = users.map((u) => ({ id: u.id, email: u.email, usedBytes: usage.get(u.id) ?? 0 }));
-  // 10.9.6: batches of 50 instead of one parallel UPDATE per user (connection pool)
-  for (let i = 0; i < results.length; i += 50) {
-    await Promise.all(results.slice(i, i + 50).map((r) =>
-      prisma.user.update({ where: { id: r.id }, data: { usedBytes: BigInt(r.usedBytes) } })));
-  }
+  const results = await recalculateAllUsedBytes();
   res.json({ ok: true, updated: results.length, results: results.map(({ email, usedBytes }) => ({ email, usedBytes })) });
 });
 

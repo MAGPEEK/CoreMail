@@ -169,3 +169,8 @@ test('10.9.6: a decrypted message keeps the outer header without its Content-* f
   assert.equal(both.match(/^MIME-Version:/gim)?.length, 1);
   assert.match(both, /^Subject: Secret\r\n/m);
 });
+
+test('10.9.7: a message without a header/body boundary keeps only the decrypted entity', () => {
+  const inner = Buffer.from('Content-Type: text/plain\r\n\r\nx');
+  assert.equal(withOuterHeader(Buffer.from('Subject: no body here'), inner).toString(), inner.toString());
+});

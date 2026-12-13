@@ -52,6 +52,7 @@ export async function verifyReauth(userId: string, input: ReauthInput): Promise<
   }
 
   let ok = false;
+  try {
   if (withPasskey) {
     ok = webauthnVerifier ? await webauthnVerifier(userId, input.webauthnFlowId, input.webauthnResponse).catch(() => false) : false;
   } else if (password) {
@@ -62,6 +63,10 @@ export async function verifyReauth(userId: string, input: ReauthInput): Promise<
     ok = await verifyUserTotp(userId, code);
   } else {
     ok = await consumeBackupCode(userId, code);
+  }
+  } catch (err) {
+    await releaseSlot(failKey); // 10.9.7: an error is no verdict — the slot is not a failure
+    throw err;
   }
 
   if (!ok) return 'invalid';

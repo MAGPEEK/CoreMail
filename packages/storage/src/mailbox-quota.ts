@@ -179,6 +179,33 @@ export async function mailboxUsageBytes(owner: QuotaOwner, opts: { now?: number;
   return bytes;
 }
 
+/**
+ * 10.9.7: recomputes the stored usedBytes of every user — one grouped SUM
+ * (same rule as the quota: live messages, Recoverable Items excluded), UPDATEs
+ * in batches of 50. Run by the admin "recalculate all" and after each nightly
+ * retention run, so sizes shown for inactive users do not go stale.
+ */
+export async function recalculateAllUsedBytes(): Promise<Array<{ id: string; email: string; usedBytes: number }>> {
+  const [users, rows] = await Promise.all([
+    prisma.user.findMany({ select: { id: true, email: true } }),
+    prisma.$queryRaw<{ userId: string; used: bigint }[]>`
+      SELECT mb."userId" AS "userId", COALESCE(SUM(m."rawSize"), 0)::bigint AS used
+      FROM "messages" m
+      JOIN "folders" f ON f.id = m."folderId"
+      JOIN "mailboxes" mb ON mb.id = f."mailboxId"
+      WHERE m."deletedAt" IS NULL AND mb."userId" IS NOT NULL AND f.name NOT LIKE ${RECOVERABLE_PREFIX + '%'}
+      GROUP BY mb."userId"
+    `,
+  ]);
+  const usage = new Map(rows.map((r) => [r.userId, Number(r.used)]));
+  const results = users.map((u) => ({ id: u.id, email: u.email, usedBytes: usage.get(u.id) ?? 0 }));
+  for (let i = 0; i < results.length; i += 50) {
+    await Promise.all(results.slice(i, i + 50).map((r) =>
+      prisma.user.update({ where: { id: r.id }, data: { usedBytes: BigInt(r.usedBytes) } })));
+  }
+  return results;
+}
+
 /** Adjusts the cached usage after a write that changes it (delivery, restore, purge). */
 export function noteUsageDelta(owner: QuotaOwner, deltaBytes: number): void {
   const hit = usageCache.get(keyOf(owner));

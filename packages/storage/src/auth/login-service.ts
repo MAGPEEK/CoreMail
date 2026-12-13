@@ -250,7 +250,8 @@ export async function login(email: string, password: string, client: ClientInfo,
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
   }
 
-  const user = await authenticatePassword(normalized, password);
+  // 10.9.7: a DB error during the check hands the claim back (no verdict, no failure)
+  const user = await authenticatePassword(normalized, password).catch(async (err: unknown) => { await release(); throw err; });
   if (!user) {
     await lockout.fail(normalized, client.ip, hints, lock.claim);
     log.warn({ email: normalized, ip: client.ip }, 'Login failed');

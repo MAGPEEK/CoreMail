@@ -96,7 +96,8 @@ export async function decryptIncomingSmime(
  */
 export function withOuterHeader(raw: Buffer, inner: Buffer): Buffer {
   const end = raw.indexOf('\r\n\r\n');
-  const fields = raw.subarray(0, end >= 0 ? end : raw.length).toString('binary').split(/\r\n(?![ \t])/);
+  if (end < 0) return inner; // 10.9.7: no header/body boundary — never treat the whole message as header
+  const fields = raw.subarray(0, end).toString('binary').split(/\r\n(?![ \t])/);
   const innerHead = inner.toString('binary').split(/\r?\n\r?\n/, 1)[0] ?? '';
   const drop = /^mime-version[ \t]*:/im.test(innerHead) ? /^(content-|mime-version[ \t]*:)/i : /^content-/i;
   const kept = fields.filter((f) => f !== '' && !drop.test(f));

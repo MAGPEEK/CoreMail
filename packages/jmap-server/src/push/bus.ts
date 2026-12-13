@@ -42,16 +42,17 @@ export interface PushDedupRedis { set(key: string, value: string, px: 'PX', ms: 
 
 /**
  * 10.9.6: every replica receives mailbox:changes, so each would send the same
- * Web Push. The first replica to claim the account for the batch window sends
- * it (Redis SET NX, 1 s). Redis unavailable → send anyway: a duplicate push
+ * Web Push. 10.9.7: the claim is keyed on the state being pushed, not on a time
+ * window — replicas pushing the same state send it once, a newer state is never
+ * swallowed by an older claim. Redis unavailable → send anyway: a duplicate push
  * beats a lost one.
  */
-export async function claimWebPush(accountId: string): Promise<boolean> {
+export async function claimWebPush(accountId: string, state: string): Promise<boolean> {
   const seam = (globalThis as { __pushDedupRedis?: PushDedupRedis | null }).__pushDedupRedis;
   const redis = seam === undefined ? (getRedisClient() as unknown as PushDedupRedis) : seam;
   if (!redis) return true;
   try {
-    return (await redis.set(`jmap:webpush:${accountId}`, '1', 'PX', 1000, 'NX')) === 'OK';
+    return (await redis.set(`jmap:webpush:${accountId}:${state}`, '1', 'PX', 60_000, 'NX')) === 'OK';
   } catch (err) {
     log.warn({ err, accountId }, 'Web Push dedup unavailable — sending');
     return true;
@@ -75,6 +76,8 @@ async function pushToSubscribers(accountId: string, mailboxId: string | null): P
   });
   if (!subs.length) return;
   const change = await buildStateChange([{ accountId, mailboxId }]);
+  const states = change.changed[accountId];
+  if (!states || !(await claimWebPush(accountId, `${states['Email']}.${states['Mailbox']}`))) return;
   await Promise.allSettled(subs.map(async (s) => {
     if (s.types.length && !s.types.some((t) => ['Email', 'Thread', 'Mailbox'].includes(t))) return;
     const filtered: StateChange = { '@type': 'StateChange', changed: {} };
@@ -132,8 +135,7 @@ export async function dispatchMailboxChange(message: string): Promise<void> {
   if (!pendingPush.has(accountId)) {
     pendingPush.set(accountId, setTimeout(() => {
       pendingPush.delete(accountId);
-      void claimWebPush(accountId)
-        .then((mine) => (mine ? pushToSubscribers(accountId, change.mailboxId) : undefined))
+      void pushToSubscribers(accountId, change.mailboxId)
         .catch((err) => log.warn({ err }, 'pushToSubscribers'));
     }, 1000));
   }
