@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.9.2** — Fixes for per-protocol certificates: `imap.` / `smtp.` / `pop.` names count as a match on the mail ports, the fix button moves only the protocols that warn, HTTPS stays green when another certificate serves the public name per SNI ([release notes](releases/v10.9.2.md)).
 - **v10.9.1** — Security fixes from the 2026-12-12 audit: bounded calendar recurrence, iTIP and IMAP/JMAP/POP3/DAV/ActiveSync limits, bodies read after login; a `JWT_SECRET` with `CHANGE-ME` stops the start — **check before updating** ([release notes](releases/v10.9.1.md)).
 - **v10.9.0** — One certificate per protocol (SMTP, IMAP, POP3, HTTPS) with green/grey switch badges, detection of reverse proxies in front of CoreMail with concrete hints, TLS passthrough with PROXY protocol, Helm `ingress.mode` ([release notes](releases/v10.9.0.md)).
 - **v10.8.3** — External clients show `imap.<domain>` / `smtp.<domain>` of the mailbox's domain when those names point to the server and the certificate covers them ([release notes](releases/v10.8.3.md)).

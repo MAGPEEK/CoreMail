@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.2] — 2026-12-13 — Fixes: certificate checks for protocol host names
+
+### Fixed
+
+- **Per-protocol certificate for `imap.` / `smtp.` / `pop.` names**: a trusted, valid certificate assigned to a mail protocol that covers the protocol host name (`imap.<domain>`, `smtp.<domain>`, `pop.<domain>` / `pop3.<domain>`; the names clients are told since 10.8.3) but not the public host name is no longer reported as "Mail-Ports liefern kein passendes Zertifikat". `/served` judges each mail port against the protocol host name too (note `public-hostname-not-covered` with `names` / `coveredNames` / `uncoveredNames`); the badge stays green with an info line.
+- **"Jetzt zuweisen" moved a deliberately assigned protocol back**: the button sat in the row whose badge warned, but assigned the suggested — other — certificate to SMTP, IMAP and POP3 at once. The fix button now sits only in the suggested certificate's row, names the protocols it moves ("Für IMAP verwenden"; the banner button "„<name>“ für IMAP verwenden") and moves only the warning protocols with one request (SMTP, IMAP, POP3 and HTTPS alike). The suggestion never drops a name a port deliberately serves and prefers a certificate that covers both names; warning badges name the suggested certificate.
+- **HTTPS holder stays green** when the public host name is served per SNI by another certificate: info line "<host> wird per SNI mit „<name>“ ausgeliefert" instead of an amber warning.
+- **"Zertifikat für beide Namen anfordern"**: when the public host name and a protocol host name are covered by different certificates, a muted hint offers one certificate for both names and opens the Let's Encrypt dialog prefilled.
+
+### Upgrade
+
+- No configuration changes.
+- **Helm chart 3.9.2**: default image 10.9.2.
+
+---
+
 ## [10.9.1] — 2026-12-12 — Security fixes from the 2026-12-12 audit
 
 ### Security
