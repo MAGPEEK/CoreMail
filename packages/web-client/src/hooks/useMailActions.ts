@@ -182,8 +182,13 @@ export function useMailActions() {
     if (refuseReadOnly(ref)) return 0;
     try {
       if (ref.kind === 'own') return (await api.post<{ affected: number }>(`/mail/folders/${folderId}/read-all`, {})).affected;
-      const list = await api.get<{ messages: { id: string; flags: string[] }[] }>(`${mailApiBase(ref)}/folders/${folderId}/messages?limit=500`);
-      const unread = list.messages.filter((m) => !m.flags.includes('\\Seen')).map((m) => m.id);
+      // shared / delegated mailbox: page through the whole folder (the route caps a page at 200)
+      const unread: string[] = [];
+      for (let offset = 0; ; offset += 200) {
+        const list = await api.get<{ messages: { id: string; flags: string[] }[] }>(`${mailApiBase(ref)}/folders/${folderId}/messages?limit=200&offset=${offset}`);
+        for (const m of list.messages) if (!m.flags.includes('\\Seen')) unread.push(m.id);
+        if (list.messages.length < 200) break;
+      }
       if (unread.length) await bulk({ ids: unread, action: 'read' }, ref);
       return unread.length;
     } finally {
