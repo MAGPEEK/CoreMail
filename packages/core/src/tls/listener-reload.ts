@@ -72,3 +72,24 @@ export function applyTlsToListeners(
   }
   return result;
 }
+
+/** 10.9.6: interval of the safety-net certificate refresh. */
+export const TLS_REFRESH_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * 10.9.6: runs `refresh` every `intervalMs` and whenever the Redis
+ * `subscriber` is ready again after a (re)connect. A reload published while
+ * this process was cut off from Redis is never delivered — without this a
+ * pod keeps a replaced or expiring certificate until it restarts. `refresh`
+ * must be cheap when nothing changed (tlsMaterialEquals skips the swap).
+ */
+export function refreshTlsPeriodically(
+  subscriber: { on(event: 'ready', listener: () => void): unknown },
+  refresh: () => void,
+  intervalMs = TLS_REFRESH_INTERVAL_MS,
+): ReturnType<typeof setInterval> {
+  subscriber.on('ready', refresh);
+  const timer = setInterval(refresh, intervalMs);
+  timer.unref?.();
+  return timer;
+}

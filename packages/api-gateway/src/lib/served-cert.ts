@@ -39,8 +39,8 @@ export interface ServedCert {
   hostnameMatch: boolean;
   /** Node's CA bundle accepts the chain AND the certificate names the SNI host name (what mail clients check, roughly). */
   trusted: boolean;
-  /** Node's CA bundle accepts the chain, whatever names it carries (10.9.4; absent from older probes → use `trusted`). */
-  chainTrusted?: boolean;
+  /** Node's CA bundle accepts the chain, whatever names it carries (10.9.4). */
+  chainTrusted: boolean;
   trustError: string | null;
   expired: boolean;
 }
@@ -126,7 +126,8 @@ export function describeCert(raw: Buffer, servername: string, authorized: boolea
   const cn = /(?:^|\n|,\s*)CN=([^,\n]+)/i.exec(x.subject)?.[1]?.trim() ?? null;
   const altNames = (x.subjectAltName ?? '').split(',').map((s) => s.trim())
     .filter((s) => s.toUpperCase().startsWith('DNS:')).map((s) => s.slice(4).toLowerCase());
-  const hostnameMatch = x.checkHost(servername) !== undefined;
+  // 10.9.6: checkHost matches DNS names only — an IP-literal host is matched against the IP SANs
+  const hostnameMatch = (net.isIP(servername) ? x.checkIP(servername) : x.checkHost(servername)) !== undefined;
   const validTo = new Date(x.validTo);
   return {
     subject: x.subject.replace(/\n/g, ', '),
@@ -323,7 +324,7 @@ export function judgeServedPort(r: ProbeResult, hosts: ServedHostNames): PortJud
   // The public host name is the SNI of the probe: its match is the probe's own checkHost result.
   const coveredNames = names.filter((n) => (n === pub ? cert.hostnameMatch : altNamesCover(cert.altNames, n)));
   const uncoveredNames = names.filter((n) => !coveredNames.includes(n));
-  if (problem === 'hostname-mismatch' && (cert.chainTrusted ?? cert.trusted) && coveredNames.length > 0) {
+  if (problem === 'hostname-mismatch' && cert.chainTrusted && coveredNames.length > 0) {
     return { problem: null, names, coveredNames, uncoveredNames, note: 'public-hostname-not-covered' };
   }
   return { problem, names, coveredNames, uncoveredNames, note: null };

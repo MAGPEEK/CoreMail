@@ -30,6 +30,8 @@ let settings: Row = {};
 const audits: Row[] = [];
 let nextId = 1;
 let failCertFindMany = false;
+/** > 0: the next serverSettings.upsert calls throw (DB hiccup while writing the legacy copy). */
+let failSettingsUpserts = 0;
 /** > 0: certificate reads resolve late (snapshot taken first) — lets concurrent switches interleave. */
 let certReadDelayMs = 0;
 const late = <T>(v: T): T | Promise<T> => certReadDelayMs > 0 ? new Promise((r) => setTimeout(() => r(v), certReadDelayMs)) : v;
@@ -84,7 +86,10 @@ installFakePrisma({
   },
   serverSettings: {
     findUnique: (a) => applySelect({ ...settings }, (a as { select?: Row }).select),
-    upsert: (a) => { Object.assign(settings, (a as { update: Row }).update); return settings; },
+    upsert: (a) => {
+      if (failSettingsUpserts > 0) { failSettingsUpserts--; throw new Error('db hiccup'); }
+      Object.assign(settings, (a as { update: Row }).update); return settings;
+    },
     update: (a) => { Object.assign(settings, (a as { data: Row }).data); return settings; },
   },
   auditLog: { create: (a) => { audits.push((a as { data: Row }).data); return {}; } },
@@ -130,7 +135,7 @@ before(async () => {
 });
 after(() => server?.close());
 beforeEach(() => {
-  certs.clear(); audits.length = 0; published.length = 0; certReadDelayMs = 0; lockKv.clear();
+  certs.clear(); audits.length = 0; published.length = 0; certReadDelayMs = 0; lockKv.clear(); failSettingsUpserts = 0;
   settings = { id: 'singleton', publicHostname: 'mail.heybuddies.de', tlsCert: null, tlsKey: null };
 });
 
@@ -173,6 +178,22 @@ const settingsReloads = () => published.filter(([c]) => c === core.CHANNEL_SETTI
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
 // ── PUT = the switch ─────────────────────────────────────────────────────────
+
+test('10.9.6: a switch whose legacy-copy write fails is repaired by retrying it', async () => {
+  const { le, self } = testServerState();
+  le['services'] = [];
+  self['services'] = ['SMTP', 'IMAP', 'POP3'];
+  failSettingsUpserts = 1;
+  const failed = await call('PUT', '/le', { services: ['SMTP', 'IMAP', 'POP3'] });
+  assert.notEqual(failed.status, 200, 'the failed write is reported');
+  assert.deepEqual(self['services'], ['SMTP', 'IMAP', 'POP3'], 'nothing moved (one transaction)');
+  assert.equal(settingsReloads().length, 0);
+  const r = await call('PUT', '/le', { services: ['SMTP', 'IMAP', 'POP3'] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(settings['tlsCert'], PEM_LE, 'retry writes the legacy copy');
+  assert.equal(le['isActiveProtocol'], true);
+  assert.equal(settingsReloads().length, 1, 'retry publishes the reload');
+});
 
 test('PUT services on a trusted cert applies it: tlsCert switched, reload published, previous cert inactive, audited', async () => {
   const { le, self } = testServerState();
@@ -502,7 +523,7 @@ const phc = await import('./public-https-check.js');
 const { preselectedServices } = await import('./acme-order.js');
 const frontPeer = (cn: string, issuer: string) => ({
   subject: `CN=${cn}`, issuer, commonName: cn, altNames: [cn], validFrom: '2026-01-01T00:00:00.000Z', validTo: '2027-01-01T00:00:00.000Z',
-  fingerprint256: 'AA', selfSigned: false, hostnameMatch: true, trusted: true, trustError: null, expired: false,
+  fingerprint256: 'AA', selfSigned: false, hostnameMatch: true, trusted: true, chainTrusted: true, trustError: null, expired: false,
 });
 /** Puts a public HTTPS check result for the mode into the cache. */
 function setFrontMode(mode: 'standalone' | 'terminated' | 'passthrough'): void {

@@ -187,7 +187,7 @@ test('10.9 front modes: terminated → no card + httpsProvidedBy; standalone / p
   const check = await import('../../lib/public-https-check.js');
   const peer = (cn: string, issuer: string) => ({
     subject: `CN=${cn}`, issuer, commonName: cn, altNames: [], validFrom: '2026-01-01T00:00:00.000Z', validTo: '2027-01-01T00:00:00.000Z',
-    fingerprint256: 'AA', selfSigned: cn === issuer.replace(/^CN=/, ''), hostnameMatch: false, trusted: false, trustError: 'DEPTH_ZERO_SELF_SIGNED_CERT', expired: false,
+    fingerprint256: 'AA', selfSigned: cn === issuer.replace(/^CN=/, ''), hostnameMatch: false, trusted: false, chainTrusted: false, trustError: 'DEPTH_ZERO_SELF_SIGNED_CERT', expired: false,
   });
   const result = (servedBy: 'coremail' | 'upstream' | null, outcome: 'invalid' | 'unverifiable') => ({
     hostname: 'mail.example.com', port: 443, checkedAt: new Date().toISOString(), outcome, reason: null, detail: null,
