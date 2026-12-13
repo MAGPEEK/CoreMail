@@ -266,8 +266,14 @@ test('review fix: an item hard-deleted by the deleted-items purge reaches the de
   // … a device that missed it (state from before the expunge) still gets the purge
   db.tables['activeSyncItem']!.push({ deviceRowId: dev['id'], collectionId: 'inbox', serverId: 'ghost', pendingKey: '', modSeq: 1n });
   db.tables['message'] = db.tables['message']!.filter((m) => m['id'] !== 'p1');
+  db.calls.length = 0;
   const s = await sync('inbox', key);
   assert.deepEqual(s.deletes, ['ghost']);
+  // 10.9.6: the purge is found by one anti-join, not by reading the whole device state
+  const fullReads = db.calls.filter((c) => c.model === 'activeSyncItem' && c.op === 'findMany'
+    && !(c.args['where'] as Record<string, unknown>)['serverId'] && (c.args['where'] as Record<string, unknown>)['pendingKey'] === '');
+  assert.deepEqual(fullReads, [], 'no full read of the committed item state');
+  assert.equal(db.calls.filter((c) => c.op === '$queryRaw').length, 1);
   const after = await sync('inbox', s.key);
   assert.deepEqual(after.deletes, [], 'sent once; the item-state row is removed');
   assert.equal(db.tables['activeSyncItem']!.filter((r) => r['serverId'] === 'ghost').length, 0);

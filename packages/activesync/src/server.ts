@@ -18,7 +18,7 @@ import { handleSync, emptySyncResponse } from './commands/sync.js';
 import { deviceAccess, deniedResponse } from './device-policy.js';
 import { readFileSync } from 'node:fs';
 import { handleSendMail, handleLegacySendMail, defaultSendMailDeps, type ComposeCommand } from './commands/send-mail.js';
-import { handlePing } from './commands/ping.js';
+import { handlePing, startPingWakeBus } from './commands/ping.js';
 import { handleGetAttachment } from './commands/get-attachment.js';
 import { handleItemOperations, prismaItemOperationsDeps } from './commands/item-operations.js';
 import { handleGetItemEstimate } from './commands/get-item-estimate.js';
@@ -243,6 +243,12 @@ void initRuntimeLogLevel('activesync', { aliases: ['eas'] }); // BCP per-service
 // v7.1.0: credential changes end the user's Ping long-polls with 401.
 easLiveRequests.attachInvalidation();
 startAuthInvalidationSubscriber();
+// 10.9.6: waiting Pings are woken by mailbox / user change events (60 s fallback re-check).
+try {
+  startPingWakeBus();
+} catch (err) {
+  log.warn({ err }, 'Ping wake-up bus not started — Pings re-check every 60 s');
+}
 // 9.4: a settings save (BCP → SMTP / Settings → Mail) applies the message size limit and
 // the request-body cap at once instead of after the 60 s cache.
 try {

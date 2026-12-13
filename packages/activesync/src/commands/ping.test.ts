@@ -24,7 +24,8 @@ const db = installFakeDb({
 });
 db.tables['mailbox']!.push({ id: 'mb2', userId: 'u2', uidNext: 1, highestModSeq: 1n });
 
-const { handlePing, MAX_PING_FOLDERS, activePingCount } = await import('./ping.js');
+const { handlePing, MAX_PING_FOLDERS, activePingCount, wakePings } = await import('./ping.js');
+const { CHANNEL_MAILBOX_CHANGES } = await import('@coremail/core');
 const { decodeWbxml } = await import('../wbxml.js');
 type E = import('../wbxml.js').WbxmlElement;
 
@@ -148,4 +149,30 @@ test('one Ping per user and device: a new Ping ends the waiting one with Status 
   second.emit('close');
   await secondDone;
   assert.equal(activePingCount(), 0, 'registry cleaned up');
+});
+
+test('10.9.6: a Redis mailbox change wakes the waiting Ping at once; other mailboxes do not', async () => {
+  db.tables['activeSyncItem'] = [];
+  db.tables['activeSyncDevice']![0]!['syncKeys'] = { inbox: '12' }; // up to date (highestModSeq 11)
+  const res = new FakeRes();
+  let polls = 0;
+  const findUnique = (db['mailbox'] as { findUnique: (a: unknown) => Promise<unknown> }).findUnique;
+  (db['mailbox'] as { findUnique: (a: unknown) => Promise<unknown> }).findUnique = async (a) => { polls++; return findUnique(a); };
+  try {
+    const t0 = Date.now();
+    const done = handlePing(pingReq('480', ['inbox']), 'u1', res as never, {}, { deviceId: 'dev1' }); // default 60 s fallback
+    await new Promise((r) => setTimeout(r, 30));
+    const idle = polls;
+    wakePings(CHANNEL_MAILBOX_CHANGES, JSON.stringify({ mailboxId: 'mb2', kinds: ['messages'] }));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(polls, idle, 'a change of another mailbox does not query the database');
+    db.tables['message']!.push({ id: 'm9', folderId: 'inbox', uid: 9, modSeq: 12n, flags: [], deletedAt: null });
+    db.tables['mailbox']![0]!['highestModSeq'] = 12n;
+    wakePings(CHANNEL_MAILBOX_CHANGES, JSON.stringify({ mailboxId: 'mb1', kinds: ['messages'], folderIds: ['inbox'] }));
+    await done;
+    assert.ok(Date.now() - t0 < 1000, 'answered on the event, not on the 60 s timer');
+    assert.equal(kid(decodeWbxml(res.body!), 'Status')?.text, '2');
+  } finally {
+    (db['mailbox'] as { findUnique: unknown }).findUnique = findUnique;
+  }
 });

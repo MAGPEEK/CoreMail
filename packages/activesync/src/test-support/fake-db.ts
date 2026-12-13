@@ -236,6 +236,19 @@ export function createFakeDb(tables: Tables) {
     }
     throw new Error(`fake $executeRaw: unsupported SQL ${sql}`);
   };
+  // Raw SQL: only the vanished-items anti-join of commands/sync.ts.
+  db['$queryRaw'] = async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = strings.join('?').replace(/\s+/g, ' ');
+    calls.push({ model: 'activeSyncItem', op: '$queryRaw', args: { sql, values } });
+    if (sql.includes('FROM "active_sync_items" i') && sql.includes('NOT EXISTS (SELECT 1 FROM "messages" m WHERE m."id" = i."serverId")')) {
+      const [deviceRowId, collectionId] = values as [string, string];
+      const ids = new Set(t('message').map((m) => m['id']));
+      return t('activeSyncItem')
+        .filter((r) => r['deviceRowId'] === deviceRowId && r['collectionId'] === collectionId && r['pendingKey'] === '' && r['modSeq'] != null && !ids.has(r['serverId']))
+        .map((r) => ({ serverId: r['serverId'] }));
+    }
+    throw new Error(`fake $queryRaw: unsupported SQL ${sql}`);
+  };
   return db as Row & { calls: typeof calls; tables: Tables };
 }
 

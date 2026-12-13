@@ -1,7 +1,9 @@
 import { prisma } from '@coremail/storage/prisma';
 import { encodeWbxml, el, getText, getChild, type WbxmlElement } from '../wbxml.js';
 import type { Response } from 'express';
-import { PROTOCOL_ACCESS_CHANGE } from '@coremail/core';
+import {
+  PROTOCOL_ACCESS_CHANGE, CHANNEL_MAILBOX_CHANGES, USER_EVENTS_PATTERN, createLogger, getRedisClient, parseMailboxChange, userIdOfChannel,
+} from '@coremail/core';
 import { easLiveRequests, sendEasDisabled, type EasCredentialInfo } from '../live-sessions.js';
 import { knownItems } from './item-state.js';
 import { mergeSyncKeys } from './sync-keys.js';
@@ -35,6 +37,34 @@ export const MAX_PING_FOLDERS = 300;
 const activePings = new Map<string, () => void>();
 /** Number of Pings currently waiting (tests). */
 export function activePingCount(): number { return activePings.size; }
+
+/**
+ * 10.9.6: waiting Pings sleep until a Redis change event of their mailbox (`mailbox:changes`)
+ * or user (`user:<id>:events`: calendar, tasks, notes, contacts) wakes them; the timer
+ * re-checks only every 60 s, as a fallback for a lost event.
+ */
+const pingWaiters = new Set<{ userId: string; mailboxIds: Set<string>; notify: () => void }>();
+
+/** Wake the waiting Pings a change event concerns (they re-check the database). */
+export function wakePings(channel: string, message: string): void {
+  const change = channel === CHANNEL_MAILBOX_CHANGES ? parseMailboxChange(message) : null;
+  const userId = change ? null : userIdOfChannel(channel);
+  for (const w of pingWaiters) {
+    if (change ? w.mailboxIds.has(change.mailboxId) : w.userId === userId) w.notify();
+  }
+}
+
+/** Subscribes the Ping wake-ups to the realtime channels (a duplicated Redis connection). */
+export function startPingWakeBus(): void {
+  const log = createLogger('activesync:ping');
+  const sub = getRedisClient().duplicate();
+  sub.on('error', (err) => log.warn({ err }, 'Ping wake-up Redis error'));
+  sub.on('message', wakePings);
+  sub.on('pmessage', (_pattern: string, channel: string, message: string) => wakePings(channel, message));
+  const failed = (err: unknown) => log.error({ err }, 'Ping wake-up subscription failed — Pings re-check every 60 s');
+  void sub.subscribe(CHANNEL_MAILBOX_CHANGES).catch(failed);
+  void sub.psubscribe(USER_EVENTS_PATTERN).catch(failed);
+}
 
 /** Cached Ping parameters in ActiveSyncDevice.syncKeys (an empty Ping reuses them). */
 const PING_CACHE_KEY = 'ping';
@@ -95,7 +125,7 @@ export async function handlePing(
   auth: EasCredentialInfo = {},
   opts: PingOptions = {},
 ): Promise<void> {
-  const pollIntervalMs = opts.pollIntervalMs ?? 10_000;
+  const pollIntervalMs = opts.pollIntervalMs ?? 60_000;
   const minHeartbeat = opts.minHeartbeatSec ?? MIN_HEARTBEAT;
   const maxHeartbeat = opts.maxHeartbeatSec ?? MAX_HEARTBEAT;
   const version = opts.version ?? HIGHEST_EAS_VERSION;
@@ -236,19 +266,28 @@ export async function handlePing(
     activePings.set(pingKey, supersede);
   }
 
+  // A change event that arrives during a check is kept: the next check runs without sleeping.
+  let signalled = false;
+  const waiter = { userId, mailboxIds: new Set(mailboxIds), notify: () => { signalled = true; wake?.(); } };
+  pingWaiters.add(waiter);
+
   let changed: string[] = [];
   try {
     changed = revoked ? [] : await changedFolders();
     while (changed.length === 0 && Date.now() < deadline && !res.writableEnded && !revoked && !aborted && !superseded) {
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
-        wake = () => { clearTimeout(t); resolve(); };
-      });
+      if (!signalled) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
+          wake = () => { clearTimeout(t); resolve(); };
+        });
+      }
       wake = null;
+      signalled = false;
       if (revoked || aborted || superseded) break;
       changed = await changedFolders();
     }
   } finally {
+    pingWaiters.delete(waiter);
     unregister();
     if (pingKey !== null && activePings.get(pingKey) === supersede) activePings.delete(pingKey);
   }
