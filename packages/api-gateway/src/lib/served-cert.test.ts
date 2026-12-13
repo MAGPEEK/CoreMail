@@ -26,9 +26,13 @@ installFakePrisma({
   // unreadableInUseCertKeys asks for the protocol / HTTPS certificates only (where.OR)
   certificate: { findMany: (a: unknown) => ((a as { where?: Row } | undefined)?.where?.['OR'] ? certRows.filter((r) => r['isActiveProtocol'] || r['isActiveHttps']) : certRows) },
   serverSettings: { findUnique: () => ({ publicHostname: 'mail.example.com' }) },
+  domain: { findMany: () => [{ name: 'example.com' }, { name: 'Example.COM' }, { name: 'not a domain' }] },
 });
 
-const { probeServedCert, describeCert, servedCertProblem, localProbeHost, httpsProbeTarget } = await import('./served-cert.js');
+const {
+  probeServedCert, describeCert, servedCertProblem, localProbeHost, httpsProbeTarget, judgeServedPort, pickMailSuggestion, altNamesCover,
+} = await import('./served-cert.js');
+const { pop3HostCandidates, protocolHostCandidates } = await import('./client-mail-hosts.js');
 const { createSelfSignedPem } = await import('./protocol-cert-assign.js');
 
 const good = await createSelfSignedPem(['mail.example.com']);
@@ -215,10 +219,132 @@ test('GET /served probes the configured listeners, matches the cert row and sugg
     const imap = body.ports.find((p) => p['port'] === ports['imap'])!;
     assert.equal(imap['certId'], 'self', 'served cert matched to its row by fingerprint');
     assert.equal(imap['problem'], 'self-signed');
+    // 10.9.2 (additive): the names clients may use — public host name + imap.<mail domain>
+    assert.deepEqual(imap['names'], ['mail.example.com', 'imap.example.com']);
+    assert.deepEqual(imap['coveredNames'], []);
+    assert.deepEqual(imap['uncoveredNames'], ['mail.example.com', 'imap.example.com']);
+    assert.equal(imap['note'], null);
+    const smtp = body.ports.find((p) => p['port'] === ports['implicit'])!;
+    assert.deepEqual(smtp['names'], ['mail.example.com', 'smtp.example.com']);
+    assert.deepEqual(smtp['coveredNames'], ['mail.example.com']);
     assert.deepEqual(body.suggestedCert, { id: 'le', name: 'mail.example.com (LE)' });
     // w1: the protocol certificate's stored key ('k') is unreadable → reported by name, no key data
     assert.deepEqual(body.unreadableKeys, [{ id: 'self', name: 'mail.localhost', services: ['SMTP', 'IMAP', 'POP3'], https: false }]);
   } finally {
     srv.close();
   }
+});
+
+// ── 10.9.2: per-port judgement against the public host name + protocol host names ──
+
+type Probe = Parameters<typeof judgeServedPort>[0];
+const served = (protocol: Probe['protocol'], altNames: string[], over: Partial<NonNullable<Probe['cert']>> = {}, port = 993): Probe => ({
+  protocol, port, implicitTls: true, mode: 'tls', ok: true,
+  cert: {
+    subject: `CN=${altNames[0]}`, issuer: 'CN=R11', commonName: altNames[0] ?? null, altNames, validFrom: '', validTo: '',
+    fingerprint256: altNames.join('|'), selfSigned: false,
+    hostnameMatch: altNamesCover(altNames, 'mail.x.example'), trusted: true, trustError: null, expired: false, ...over,
+  },
+});
+const HOSTS = {
+  publicHostname: 'mail.x.example',
+  protocolHosts: {
+    imap: protocolHostCandidates('imap', ['x.example']), smtp: protocolHostCandidates('smtp', ['x.example']),
+    pop3: pop3HostCandidates(['x.example']),
+  },
+};
+
+test('pop3HostCandidates (10.9.3): pop.<domain> and pop3.<domain> per mail domain, for the check only', () => {
+  assert.deepEqual(pop3HostCandidates(['B.example', 'b.example.', null, 'localhost']), ['pop.b.example', 'pop3.b.example']);
+});
+
+test('judgeServedPort (10.9.3): a trusted certificate for pop.<domain> or pop3.<domain> on 995 → note, no problem', () => {
+  for (const name of ['pop.x.example', 'pop3.x.example']) {
+    const j = judgeServedPort(served('pop3', [name], {}, 995), HOSTS);
+    assert.deepEqual([j.problem, j.note, j.coveredNames], [null, 'public-hostname-not-covered', [name]], name);
+  }
+  assert.deepEqual(judgeServedPort(served('pop3', ['pop.x.example'], {}, 995), HOSTS).names,
+    ['mail.x.example', 'pop.x.example', 'pop3.x.example']);
+  // self-signed stays a warning; pop.<domain> on the IMAP port does not count
+  assert.equal(judgeServedPort(served('pop3', ['pop.x.example'], { selfSigned: true, trusted: false }, 995), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('imap', ['pop.x.example']), HOSTS).problem, 'hostname-mismatch');
+});
+
+test('protocolHostCandidates: <protocol>.<domain> per mail domain, normalised, sorted, without duplicates', () => {
+  assert.deepEqual(protocolHostCandidates('imap', ['B.example', 'a.example.', 'b.example', null, 'no domain', 'localhost']),
+    ['imap.a.example', 'imap.b.example']);
+});
+
+test('altNamesCover: exact or a wildcard for exactly the leftmost label', () => {
+  assert.equal(altNamesCover(['imap.x.example'], 'IMAP.x.example'), true);
+  assert.equal(altNamesCover(['*.x.example'], 'imap.x.example'), true);
+  assert.equal(altNamesCover(['*.x.example'], 'a.imap.x.example'), false);
+  assert.equal(altNamesCover(['*.x.example'], 'x.example'), false);
+  assert.equal(altNamesCover(['*.example'], 'x.example'), false, 'no wildcard over a single-label suffix');
+  assert.equal(altNamesCover(['mail.x.example'], 'imap.x.example'), false);
+});
+
+test('judgeServedPort: a trusted certificate for imap.<domain> only on 993 → note, no problem', () => {
+  const j = judgeServedPort(served('imap', ['imap.x.example']), HOSTS);
+  assert.equal(j.problem, null);
+  assert.equal(j.note, 'public-hostname-not-covered');
+  assert.deepEqual(j.names, ['mail.x.example', 'imap.x.example']);
+  assert.deepEqual(j.coveredNames, ['imap.x.example']);
+  assert.deepEqual(j.uncoveredNames, ['mail.x.example']);
+});
+
+test('judgeServedPort: a certificate covering both names → OK without note', () => {
+  const j = judgeServedPort(served('imap', ['mail.x.example', 'imap.x.example']), HOSTS);
+  assert.equal(j.problem, null);
+  assert.equal(j.note, null);
+  assert.deepEqual(j.coveredNames, ['mail.x.example', 'imap.x.example']);
+  assert.deepEqual(j.uncoveredNames, []);
+  const pub = judgeServedPort(served('imap', ['mail.x.example']), HOSTS);
+  assert.deepEqual([pub.problem, pub.note, pub.uncoveredNames], [null, null, ['imap.x.example']], 'public host name only: OK as before');
+});
+
+test('judgeServedPort: covering none of the names → hostname-mismatch; another protocol\'s name does not count', () => {
+  assert.equal(judgeServedPort(served('imap', ['www.other.example']), HOSTS).problem, 'hostname-mismatch');
+  const smtpName = judgeServedPort(served('imap', ['smtp.x.example']), HOSTS);
+  assert.deepEqual([smtpName.problem, smtpName.note], ['hostname-mismatch', null], 'smtp.<domain> on the IMAP port');
+  const pop3 = judgeServedPort(served('pop3', ['imap.x.example'], {}, 995), HOSTS);
+  assert.deepEqual([pop3.problem, pop3.names], ['hostname-mismatch', ['mail.x.example', 'pop.x.example', 'pop3.x.example']],
+    'imap.<domain> on the POP3 port');
+  const smtp = judgeServedPort(served('smtp', ['smtp.x.example'], {}, 465), HOSTS);
+  assert.deepEqual([smtp.problem, smtp.note], [null, 'public-hostname-not-covered']);
+});
+
+test('judgeServedPort: self-signed / expired / untrusted protocol certificates keep their warning', () => {
+  assert.equal(judgeServedPort(served('imap', ['imap.x.example'], { selfSigned: true, trusted: false }), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('imap', ['mail.x.example'], { selfSigned: true, trusted: false }), HOSTS).problem, 'self-signed');
+  assert.equal(judgeServedPort(served('imap', ['imap.x.example'], { expired: true }), HOSTS).problem, 'expired');
+  const untrusted = judgeServedPort(served('imap', ['imap.x.example'], { trusted: false, trustError: 'UNABLE_TO_GET_ISSUER_CERT' }), HOSTS);
+  assert.deepEqual([untrusted.problem, untrusted.note], ['hostname-mismatch', null]);
+  const down = judgeServedPort({ protocol: 'imap', port: 993, implicitTls: true, mode: 'tls', ok: false, error: 'refused' }, HOSTS);
+  assert.deepEqual([down.problem, down.note, down.coveredNames, down.uncoveredNames], [null, null, [], []]);
+});
+
+const cand = (id: string, names: string[], validTo: number) => ({ id, name: id, validTo, covers: (h: string) => altNamesCover(names, h) });
+const mailOnly = cand('mail', ['mail.x.example'], 2_000);
+const both = cand('both', ['mail.x.example', 'imap.x.example'], 1_000);
+
+test('pickMailSuggestion: never offered when it would replace a port in the note case', () => {
+  const imapNote = judgeServedPort(served('imap', ['imap.x.example']), HOSTS);
+  const smtpOk = judgeServedPort(served('smtp', ['mail.x.example'], {}, 465), HOSTS);
+  assert.equal(pickMailSuggestion([mailOnly], [imapNote, smtpOk], HOSTS.publicHostname), null);
+  // another port warns: still only a certificate that keeps imap.x.example
+  const smtpSelf = judgeServedPort(served('smtp', ['mail.localhost'], { selfSigned: true, trusted: false }, 465), HOSTS);
+  assert.equal(pickMailSuggestion([mailOnly], [imapNote, smtpSelf], HOSTS.publicHostname), null);
+  assert.equal(pickMailSuggestion([mailOnly, both], [imapNote, smtpSelf], HOSTS.publicHostname)?.id, 'both');
+});
+
+test('pickMailSuggestion: prefers a certificate for both names over a later-expiring public-only one; else the old rule', () => {
+  const expiredImap = judgeServedPort(served('imap', ['imap.x.example'], { expired: true }), HOSTS);
+  assert.equal(expiredImap.problem, 'expired');
+  assert.equal(pickMailSuggestion([mailOnly, both], [expiredImap], HOSTS.publicHostname)?.id, 'both');
+  assert.equal(pickMailSuggestion([mailOnly], [expiredImap], HOSTS.publicHostname)?.id, 'mail', 'no both-names certificate: old rule');
+  const selfSigned = judgeServedPort(served('imap', ['mail.localhost'], { selfSigned: true, trusted: false }), HOSTS);
+  assert.equal(pickMailSuggestion([both, mailOnly], [selfSigned], HOSTS.publicHostname)?.id, 'mail', 'old rule: latest expiry');
+  assert.equal(pickMailSuggestion([cand('imap', ['imap.x.example'], 3_000)], [selfSigned], HOSTS.publicHostname), null,
+    'must cover the public host name');
 });

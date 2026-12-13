@@ -255,3 +255,103 @@ export function servedCertProblem(r: ProbeResult): 'self-signed' | 'hostname-mis
   if (!r.cert.hostnameMatch) return 'hostname-mismatch';
   return null;
 }
+
+// ── 10.9.2: per-protocol host names (imap.<domain> / smtp.<domain>) ──────────
+
+/** A mail port serves a trusted, valid certificate for a protocol host name, but not for the public host name. */
+export type ServedNote = 'public-hostname-not-covered';
+
+/** The host names clients may use for a port. */
+export interface ServedHostNames {
+  /** ServerSettings.publicHostname (the SNI of the probe). */
+  publicHostname: string;
+  /** Protocol host names per mail protocol (lib/client-mail-hosts.ts protocolHostCandidates; POP3: pop3HostCandidates). */
+  protocolHosts?: Partial<Record<MailProtocol, readonly string[]>>;
+}
+
+export interface PortJudgement {
+  problem: 'self-signed' | 'hostname-mismatch' | 'expired' | null;
+  /** The host names clients may use for this port: the public host name first, then the protocol host names. */
+  names: string[];
+  /** Of `names`, those the served certificate covers (empty when nothing was served). */
+  coveredNames: string[];
+  /** Of `names`, those it does not cover (empty when nothing was served). */
+  uncoveredNames: string[];
+  note: ServedNote | null;
+}
+
+/** Pure: a SAN DNS name list covers `host` — exact, or a wildcard for exactly the leftmost label. */
+export function altNamesCover(altNames: readonly string[], host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, '');
+  return altNames.some((raw) => {
+    const n = raw.trim().toLowerCase().replace(/\.$/, '');
+    if (n === h) return true;
+    if (!n.startsWith('*.')) return false;
+    const dot = h.indexOf('.');
+    return dot > 0 && h.slice(dot + 1) === n.slice(2) && n.slice(2).includes('.');
+  });
+}
+
+/** Pure: the host names clients may use for `protocol` — public host name first, no duplicates. */
+export function portHostNames(protocol: ProbeProtocol, hosts: ServedHostNames): string[] {
+  const pub = hosts.publicHostname.trim().toLowerCase();
+  const extra = protocol === 'https' ? [] : hosts.protocolHosts?.[protocol] ?? [];
+  return [...new Set([pub, ...extra.map((n) => n.trim().toLowerCase()).filter(Boolean)])];
+}
+
+/**
+ * Pure: judges what one port serves against the names clients may use.
+ *  - covers the public host name → as servedCertProblem (expired / self-signed / OK);
+ *  - trusted and valid, not for the public host name but for a protocol host name
+ *    (imap.<domain>, a deliberate per-protocol certificate) → no problem,
+ *    note 'public-hostname-not-covered';
+ *  - covers none of the names → 'hostname-mismatch'; self-signed / expired as before.
+ */
+export function judgeServedPort(r: ProbeResult, hosts: ServedHostNames): PortJudgement {
+  const names = portHostNames(r.protocol, hosts);
+  const problem = servedCertProblem(r);
+  if (!r.ok || !r.cert) return { problem, names, coveredNames: [], uncoveredNames: [], note: null };
+  const cert = r.cert;
+  const pub = names[0]!;
+  // The public host name is the SNI of the probe: its match is the probe's own checkHost result.
+  const coveredNames = names.filter((n) => (n === pub ? cert.hostnameMatch : altNamesCover(cert.altNames, n)));
+  const uncoveredNames = names.filter((n) => !coveredNames.includes(n));
+  if (problem === 'hostname-mismatch' && cert.trusted && coveredNames.length > 0) {
+    return { problem: null, names, coveredNames, uncoveredNames, note: 'public-hostname-not-covered' };
+  }
+  return { problem, names, coveredNames, uncoveredNames, note: null };
+}
+
+/** A usable, trusted certificate that "Jetzt zuweisen" may assign to SMTP/IMAP/POP3. */
+export interface SuggestionCandidate {
+  id: string;
+  name: string;
+  /** Expiry (ms since epoch). */
+  validTo: number;
+  /** The certificate names `host` (exact or wildcard). */
+  covers(host: string): boolean;
+}
+
+/**
+ * Pure: the certificate for "Jetzt zuweisen" (it switches SMTP, IMAP and POP3 at once).
+ *  - It must cover the public host name and every name a port in the note case
+ *    serves — a deliberate per-protocol certificate (imap.<domain>) is never
+ *    replaced by one that drops its name.
+ *  - Among those, one that also covers the protocol host names the warning
+ *    ports' current certificates cover is preferred; then the latest expiry
+ *    (the rule before 10.9.2).
+ */
+export function pickMailSuggestion<C extends SuggestionCandidate>(
+  candidates: readonly C[], ports: ReadonlyArray<Pick<PortJudgement, 'problem' | 'note' | 'coveredNames'>>, publicHostname: string,
+): C | null {
+  const pub = publicHostname.trim().toLowerCase();
+  const required = new Set([pub]);
+  const preferred = new Set<string>();
+  for (const p of ports) {
+    if (p.note) for (const n of p.coveredNames) required.add(n);
+    else if (p.problem) for (const n of p.coveredNames) if (n !== pub) preferred.add(n);
+  }
+  const pool = candidates.filter((c) => [...required].every((n) => c.covers(n)));
+  const score = (c: C) => [...preferred].filter((n) => c.covers(n)).length;
+  return [...pool].sort((a, b) => score(b) - score(a) || b.validTo - a.validTo)[0] ?? null;
+}

@@ -106,6 +106,18 @@ test('HTTPS chip: no amber while HTTPS works for clients', () => {
   assert.equal(publicHttpsChip('le1', report({ httpsTrust: 'problem', publicHttps: pub({ outcome: 'unverifiable', reason: 'timeout', peer: null }) }), tDe, 'de'), null);
 });
 
+test('HTTPS chip (10.9.3): a trusted holder stays green while another certificate serves the public name per SNI', () => {
+  const r = report({ httpsTrust: 'ok', publicHttps: pub({ certId: 'mail', certName: 'mail.heybuddy.fit' }) });
+  const sni = publicHttpsChip('holder', r, tDe, 'de', true)!;
+  assert.equal(sni.state, 'ok');
+  assert.deepEqual(sni.notes, [`${HOST} wird per SNI mit „mail.heybuddy.fit“ ausgeliefert`]);
+  assert.match(publicHttpsChip('holder', r, tEn, 'en', true)!.notes![0]!, /presented via SNI with “mail\.heybuddy\.fit”/);
+  // an untrusted holder (self-signed, expired) keeps the integrated server's chip
+  assert.equal(publicHttpsChip('holder', r, tDe, 'de', false), null);
+  // a problem stays a warning
+  assert.equal(publicHttpsChip('holder', report({ httpsTrust: 'problem', publicHttps: pub({ outcome: 'invalid', reason: 'expired' }) }), tDe, 'de', true)!.state, 'warning');
+});
+
 test('every text exists in DE and EN; unverifiable reasons all have a text', () => {
   for (const k of Object.keys(translations.de).filter((k) => k.startsWith('https_'))) {
     assert.ok((translations.en as Record<string, string>)[k], k);

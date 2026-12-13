@@ -2,13 +2,15 @@
  * 9.3: what the mail ports (and, since w2b, the integrated HTTPS server) really serve.
  *
  * ServedCertWarning — banner (SSL/TLS page + dashboard) when a mail port serves
- *   a self-signed, name-mismatched or expired certificate, with "Jetzt zuweisen"
- *   (activates the suggested trusted certificate for SMTP/IMAP/POP3); also when
+ *   a self-signed, name-mismatched or expired certificate, with "„X“ für IMAP
+ *   verwenden" (10.9.3: moves only the warning mail protocols); also when
  *   the private key of a certificate in use cannot be read (w1), and when the
  *   integrated HTTPS server serves a wrong certificate (w2b).
  * CertServiceChips  — w2b: per service a certificate holds (SMTP, IMAP, POP3,
  *   HTTPS) a status chip in the certificate overview; the tooltip lists the ports.
  * PublicHttpsStatus — 10.8.2: status line of the public HTTPS check + "Jetzt prüfen".
+ * PartialCoverageInfo — 10.9.2: info line when a protocol certificate covers only
+ *   imap.<domain> / smtp.<domain>, not the public host name.
  * 10.8.2: the HTTPS warning and the HTTPS chip follow the public HTTPS check
  *   (lib/publicHttps.ts) when the server provides it.
  */
@@ -28,11 +30,13 @@ import { httpsByProxyText, renderProxyHint, type FrontInfo } from '../lib/proxyH
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
-  certServiceChips, httpsServedProblem, httpsSwitchName, httpsWarningText, mailFixSuggestion, protocolBadges, unreadableKeyText,
-  warningSummary, type BadgeLook, type ProtocolBadge, type ServedPort, type ServedReport, type UnreadableKeyCert,
+  bothNamesPrefill, certServiceChips, fixActionText, fixButtonText, fixToast, httpsServedProblem, httpsSwitchName, httpsWarningText,
+  mailBannerFix, partialCoverageNotes, protocolBadges, protocolFixes, rowFix, unreadableKeyText, warningSummary, type AcmePrefill,
+  type BadgeLook, type ProtocolBadge, type ProtocolFix, type ServedPort, type ServedReport, type UnreadableKeyCert,
 } from '../lib/servedCert.js';
 import {
-  protocolBody, protocolHolder, protocolMoveToast, protocolsOf, toggleProtocol, type CertProtocol, type LockableCert,
+  isCertUsable, isStagingCert, protocolBody, protocolHolder, protocolMoveToast, protocolsOf, toggleProtocol, type CertProtocol,
+  type LockableCert, type ProtocolCert,
 } from '../lib/mailProtocols.js';
 
 export const SERVED_CERT_QUERY_KEY = ['admin-certificates-served'] as const;
@@ -84,13 +88,20 @@ export function useCertProtocolMutation() {
   });
 }
 
-function useAssignSuggested() {
+/**
+ * 10.9.3: applies a fix — switches exactly its protocols on for its certificate
+ * (one PUT with the certificate's current protocols plus the moving ones); the
+ * other protocols stay where they are.
+ */
+function useApplyFix() {
   const qc = useQueryClient();
   const recheck = useRecheckServedSoon();
   return useMutation({
-    mutationFn: (id: string) => api.post(`/admin/certificates/${id}/activate-protocol`),
-    onSuccess: () => {
-      toast.success('Zertifikat wird jetzt für SMTP/IMAP/POP3 verwendet');
+    mutationFn: ({ fix, target }: { fix: ProtocolFix; target: ProtocolCert }) =>
+      api.put<{ protocolApplied?: boolean; protocolPending?: string }>(`/admin/certificates/${fix.id}`,
+        protocolBody(fix.protocols.reduce((on, p) => toggleProtocol(on, p, true), protocolsOf(target)))),
+    onSuccess: (res, { fix }) => {
+      toast.success(fixToast(fix, res?.protocolPending === 'no-pem'));
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
       recheck();
     },
@@ -206,6 +217,36 @@ export function PublicHttpsStatus() {
   );
 }
 
+/**
+ * 10.9.2: a mail protocol serves a trusted certificate for its protocol host name
+ * (imap.<domain>) but not for the public host name — a muted info line (no warning,
+ * no "Jetzt zuweisen") with "Zertifikat für beide Namen anfordern", which opens the
+ * Let's Encrypt dialog prefilled (bothNamesPrefill). Nothing without such a port.
+ */
+export function PartialCoverageInfo({ allCerts, onRequestBoth }: {
+  allCerts?: readonly LockableCert[];
+  onRequestBoth: (prefill: AcmePrefill) => void;
+}) {
+  const { can } = usePermissions();
+  const { data } = useServedCert(can('servers', 'read'));
+  const notes = partialCoverageNotes(data);
+  const prefill = bothNamesPrefill(data, allCerts);
+  if (notes.length === 0 || !prefill) return null;
+  return (
+    <div className="mb-4 flex items-start gap-2 text-xs">
+      <p role="status" className="flex-1 flex items-start gap-1.5 text-fg-muted">
+        <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+        <span>{notes.map((n) => n.text).join(' ')}</span>
+      </p>
+      <Can area="servers" access="write">
+        <button type="button" className="btn-secondary text-xs shrink-0" onClick={() => onRequestBoth(prefill)}>
+          Zertifikat für beide Namen anfordern
+        </button>
+      </Can>
+    </div>
+  );
+}
+
 /** w2b: the integrated HTTPS server serves a self-signed / name-mismatched / expired certificate. */
 function HttpsServedWarning({ data, https, linkToCertificates }: { data: ServedReport; https: ServedPort; linkToCertificates: boolean }) {
   return (
@@ -228,9 +269,21 @@ function HttpsServedWarning({ data, https, linkToCertificates }: { data: ServedR
   );
 }
 
-/** A mail port serves a self-signed / name-mismatched / expired certificate ("Jetzt zuweisen"). */
+/**
+ * A mail port serves a self-signed / name-mismatched / expired certificate. 10.9.3: the
+ * button names its target and moves only the warning mail protocols ("„X“ für IMAP verwenden").
+ */
 function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; linkToCertificates: boolean }) {
-  const assign = useAssignSuggested();
+  const assign = useApplyFix();
+  const { can } = usePermissions();
+  // the target's current protocols (the PUT sets all of them) — the SSL/TLS page's query, shared cache
+  const { data: certs } = useQuery<ProtocolCert[]>({
+    queryKey: ['admin-certificates'],
+    queryFn: () => api.get<ProtocolCert[]>('/admin/certificates'),
+    enabled: !!data.suggestedCert && can('servers', 'write'),
+  });
+  const fix = certs ? mailBannerFix(data, certs) : null;
+  const target = fix ? certs?.find((c) => c.id === fix.id) : undefined;
   return (
     <div className="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg" role="alert">
       <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
@@ -245,12 +298,12 @@ function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; 
           : <p className="text-xs">Kein vertrauenswürdiges Zertifikat für {data.hostname} vorhanden — bitte ein Let's Encrypt-Zertifikat anfordern.</p>}
       </div>
       <div className="flex flex-col gap-1.5 shrink-0">
-        {data.suggestedCert && (
+        {fix && target && (
           <Can area="servers" access="write">
             <button type="button" className="btn-primary text-xs flex items-center gap-1.5 disabled:opacity-40"
-              disabled={assign.isPending} onClick={() => assign.mutate(data.suggestedCert!.id)}>
+              disabled={assign.isPending} onClick={() => assign.mutate({ fix, target })}>
               {assign.isPending && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
-              Jetzt zuweisen
+              {fixActionText(fix)}
             </button>
           </Can>
         )}
@@ -340,8 +393,10 @@ function ProtocolBadgeChip({ badge, interactive, busy, onToggle }: {
  * The services column of a certificate row: 10.9 — four protocol badges
  * (SMTP, IMAP, POP3, HTTPS) that are the switches of the certificate; an
  * assigned protocol shows what its ports really serve (served-certificate
- * probe). Plus "Jetzt zuweisen" when a mail protocol does not serve a trusted,
- * matching certificate and a suitable one exists.
+ * probe). 10.9.3: in the row of a suggested certificate "Für IMAP verwenden" —
+ * moves exactly the warning protocols it does not hold yet to it; the row whose
+ * badge warns names the suggestion in the badge tooltip instead (no button that
+ * moves its protocols elsewhere).
  */
 export function CertServiceChips({ cert, allCerts }: {
   /** 10.9: `front` only on the row holding HTTPS (GET /admin/certificates) */
@@ -351,19 +406,25 @@ export function CertServiceChips({ cert, allCerts }: {
   const { can } = usePermissions();
   const canWrite = can('servers', 'write');
   const { data } = useServedCert(can('servers', 'read'));
-  const assign = useAssignSuggested();
+  const assign = useApplyFix();
   const toggle = useCertProtocolMutation();
   const t = useT() as Translate;
   const lang = useLanguageStore((s) => s.lang);
-  // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one
-  const chips = certServiceChips(cert, data).map((c) => (c.service === 'HTTPS' ? publicHttpsChip(cert.id, data, t, lang) ?? c : c));
+  // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one;
+  // 10.9.3: a trusted, valid holder stays green while another certificate serves the public name per SNI
+  const holderTrusted = cert.type !== 'SELF_SIGNED' && !isStagingCert(cert) && isCertUsable(cert.status, cert.expiresAt);
+  const chips = certServiceChips(cert, data)
+    .map((c) => (c.service === 'HTTPS' ? publicHttpsChip(cert.id, data, t, lang, holderTrusted) ?? c : c));
   // 10.9: a proxy terminates HTTPS — every HTTPS badge names it; the row holding HTTPS warns that clients get the proxy's certificate
   const rowHint = cert.front?.hint?.key === 'front.https_assigned_but_proxy_answers' ? cert.front.hint : null;
+  // 10.9.3: the fix button sits only in the row of the certificate the protocols move to
+  const fixes = protocolFixes(data, allCerts);
   const badges = protocolBadges(cert, allCerts, chips, Date.now(), {
     byProxy: httpsByProxyText(reportFront(data), t),
     assignedWarning: rowHint ? renderProxyHint(rowHint, t, lang) : null,
+    fixes,
   });
-  const fix = mailFixSuggestion(chips, data);
+  const fix = rowFix(cert.id, fixes);
   const onToggle = (b: ProtocolBadge) => {
     const value = !b.assigned;
     toggle.mutate({
@@ -380,11 +441,10 @@ export function CertServiceChips({ cert, allCerts }: {
       {fix && (
         <Can area="servers" access="write">
           <button type="button" className="btn-secondary text-xs flex items-center gap-1 disabled:opacity-40"
-            aria-label={`Jetzt zuweisen: „${fix.name}“ für SMTP/IMAP/POP3 verwenden`}
-            title={`„${fix.name}“ für SMTP/IMAP/POP3 verwenden`}
-            disabled={assign.isPending} onClick={() => assign.mutate(fix.id)}>
+            aria-label={fixActionText(fix)} title={fixActionText(fix)}
+            disabled={assign.isPending} onClick={() => assign.mutate({ fix, target: cert })}>
             {assign.isPending && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
-            Jetzt zuweisen
+            {fixButtonText(fix)}
           </button>
         </Can>
       )}

@@ -5,11 +5,16 @@
  * and, 10.9, the protocol badges that are the switches of a row (protocolBadges).
  */
 import {
-  CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolLockReason, protocolsOf, type CertProtocol, type LockableCert,
-  type ProtocolCert,
+  CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolList, protocolLockReason, protocolsOf, type CertProtocol,
+  type LockableCert, type MailProtocol, type ProtocolCert,
 } from './mailProtocols.ts';
 
 export type ServedProblem = 'self-signed' | 'hostname-mismatch' | 'expired' | null;
+/**
+ * 10.9.2: the port serves a trusted, valid certificate for a protocol host name
+ * (imap.<domain> / smtp.<domain>) but not for the public host name — no problem.
+ */
+export type ServedNote = 'public-hostname-not-covered';
 
 export interface ServedCertInfo {
   subject: string;
@@ -38,6 +43,12 @@ export interface ServedPort {
   problem: ServedProblem;
   certId: string | null;
   certName: string | null;
+  /** 10.9.2 (mail ports; absent on older servers): the names clients may use — public host name first. */
+  names?: string[];
+  /** 10.9.2: of `names`, those the served certificate covers / does not cover. */
+  coveredNames?: string[];
+  uncoveredNames?: string[];
+  note?: ServedNote | null;
 }
 
 /** A certificate in use whose stored private key cannot be read (w1). */
@@ -118,6 +129,8 @@ export interface ServiceChip {
   details: string[];
   /** 10.8.2: accessible state text instead of the generic one (chipLabel). */
   stateText?: string;
+  /** 10.9.2: info lines (not a warning) — the certificate does not cover the public host name (partialCoverageText). */
+  notes?: string[];
 }
 
 /** The fields of a certificate row the chips need. */
@@ -162,7 +175,10 @@ function chipFromPorts(service: CertService, ports: ServedPort[], certId: string
   const state: ChipState = verdicts.some((v) => v === 'problem' || v === 'other') ? 'warning'
     : verdicts.includes('ok') ? 'ok'
     : 'unknown';
-  return { service, state, details };
+  // 10.9.2: this certificate serves a protocol host name only — an info line, the chip stays OK
+  const notes = [...new Set(ports.filter((p, i) => verdicts[i] === 'ok' && p.note === 'public-hostname-not-covered')
+    .map((p) => partialCoverageText(service, servedProtocolNames(p, hostname), hostname)))];
+  return { service, state, details, ...(notes.length > 0 ? { notes } : {}) };
 }
 
 function httpsChip(certId: string, report: ServedReport): ServiceChip {
@@ -205,15 +221,114 @@ export function chipLabel(chip: ServiceChip): string {
   return `${chip.service}: ${chip.stateText ?? CHIP_STATE_TEXT[chip.state]}`;
 }
 
+// ── 10.9.3: fixes move only the warning protocols, and only from the target's row ──
+
 /**
- * The "Jetzt zuweisen" fix next to the chips: the suggested trusted certificate
- * when a mail-protocol chip warns; null otherwise.
+ * A fix: switch `protocols` on for the trusted certificate `id` (each moves away
+ * from the certificate that has it now). Only the protocols that warn and that
+ * the certificate does not hold already.
  */
-export function mailFixSuggestion(
-  chips: readonly ServiceChip[], report: ServedReport | null | undefined,
-): { id: string; name: string } | null {
-  const mailWarns = chips.some((c) => c.service !== 'HTTPS' && c.state === 'warning');
-  return mailWarns ? report?.suggestedCert ?? null : null;
+export interface ProtocolFix {
+  id: string;
+  name: string;
+  protocols: CertProtocol[];
+}
+
+/** The fields of GET /served (10.8.2) the HTTPS fix needs (lib/publicHttps.ts PublicHttpsFields). */
+interface HttpsFixFields {
+  httpsTrust?: 'ok' | 'problem' | 'unknown';
+  httpsHint?: string | null;
+  httpsSuggestedCert?: { id: string; name: string; isActiveHttps: boolean } | null;
+}
+
+/** Mail protocols with a port that serves a self-signed, name-mismatched or expired certificate (SMTP, IMAP, POP3 order). */
+export function warningMailProtocols(report: ServedReport | null | undefined): MailProtocol[] {
+  const warn = new Set(problemPorts(report).map((p) => p.protocol.toUpperCase()));
+  return MAIL_PROTOCOLS.filter((p) => warn.has(p));
+}
+
+/**
+ * The certificate HTTPS should move to, or null: the public check is invalid and
+ * a trusted certificate for the name is not switched on for HTTPS (hint
+ * 'switch-on'). Servers before 10.8.2: the integrated server serves a problem
+ * certificate and a trusted one for the name exists.
+ */
+function httpsFixTarget(report: ServedReport & HttpsFixFields): { id: string; name: string } | null {
+  if (report.httpsTrust !== undefined) {
+    const s = report.httpsSuggestedCert;
+    return report.httpsTrust === 'problem' && report.httpsHint === 'switch-on' && s && !s.isActiveHttps ? s : null;
+  }
+  return httpsServedProblem(report) ? report.suggestedCert ?? null : null;
+}
+
+/**
+ * Every fix of the report, one per target certificate: the warning mail
+ * protocols to `suggestedCert`, HTTPS to the HTTPS suggestion. Protocols the
+ * target holds already (per `allCerts`) are left out; a fix without protocols
+ * is dropped.
+ */
+export function protocolFixes(
+  report: (ServedReport & HttpsFixFields) | null | undefined, allCerts?: ReadonlyArray<ProtocolCert>,
+): ProtocolFix[] {
+  if (!report) return [];
+  const out: ProtocolFix[] = [];
+  const add = (target: { id: string; name: string } | null | undefined, wanted: readonly CertProtocol[]) => {
+    if (!target) return;
+    const row = allCerts?.find((c) => c.id === target.id);
+    const held = row ? protocolsOf(row) : [];
+    const moving = wanted.filter((p) => !held.includes(p));
+    if (moving.length === 0) return;
+    const fix = out.find((f) => f.id === target.id);
+    if (fix) fix.protocols = CERT_PROTOCOLS.filter((p) => fix.protocols.includes(p) || moving.includes(p));
+    else out.push({ id: target.id, name: row?.name ?? target.name, protocols: CERT_PROTOCOLS.filter((p) => moving.includes(p)) });
+  };
+  add(report.suggestedCert, warningMailProtocols(report));
+  add(httpsFixTarget(report), ['HTTPS']);
+  return out;
+}
+
+/** The fix of the mail-port banner: the warning mail protocols to `suggestedCert` only; null when there is none. */
+export function mailBannerFix(
+  report: ServedReport | null | undefined, allCerts?: ReadonlyArray<ProtocolCert>,
+): ProtocolFix | null {
+  const fix = protocolFixes(report ? { ...report, httpsTrust: 'ok' } : report, allCerts)
+    .find((f) => f.id === report?.suggestedCert?.id);
+  const protocols = fix?.protocols.filter((p) => p !== 'HTTPS') ?? [];
+  return fix && protocols.length > 0 ? { ...fix, protocols } : null;
+}
+
+/**
+ * The fix button of a certificate row: only in the row of the certificate the
+ * protocols move to — a row never offers to move its protocols elsewhere.
+ */
+export function rowFix(certId: string, fixes: readonly ProtocolFix[]): ProtocolFix | null {
+  return fixes.find((f) => f.id === certId) ?? null;
+}
+
+/** Visible text of the row button: "Für IMAP verwenden". */
+export function fixButtonText(fix: ProtocolFix): string {
+  return `Für ${protocolList(fix.protocols)} verwenden`;
+}
+
+/** Accessible name of the row button and visible text of the banner button: "„mail.example.com“ für IMAP verwenden". */
+export function fixActionText(fix: ProtocolFix): string {
+  return `„${fix.name}“ für ${protocolList(fix.protocols)} verwenden`;
+}
+
+/**
+ * Tooltip line of a warning badge whose protocol another certificate's fix
+ * moves: "Vorschlag: „X“ für IMAP verwenden (Knopf in dessen Zeile oder oben im
+ * Hinweis)" — the banner offers the mail protocols only.
+ */
+export function fixSuggestionLine(fix: ProtocolFix, protocol: CertProtocol): string {
+  const where = protocol === 'HTTPS' ? 'Knopf in dessen Zeile' : 'Knopf in dessen Zeile oder oben im Hinweis';
+  return `Vorschlag: ${fixActionText(fix)} (${where})`;
+}
+
+/** Success toast of a fix: "IMAP und POP3: jetzt „X“". */
+export function fixToast(fix: ProtocolFix, pending = false): string {
+  const list = protocolList(fix.protocols);
+  return pending ? `${list}: wird nach der Ausstellung „${fix.name}“ zugewiesen` : `${list}: jetzt „${fix.name}“`;
 }
 
 // ── w2b: labels of the two switches per certificate ──────────────────────────
@@ -264,11 +379,13 @@ export interface ProtocolBadge {
  * badge names it (`byProxy`: "HTTPS wird von Traefik bereitgestellt"); the row that
  * holds HTTPS then (`assignedWarning`: front.https_assigned_but_proxy_answers) shows
  * the HTTPS badge in the warning look with that text. Assigning HTTPS stays allowed.
+ * 10.9.3 (`fixes`, protocolFixes): a warning badge whose protocol another
+ * certificate's fix moves names that fix in its tooltip (fixSuggestionLine).
  */
 export function protocolBadges(
   cert: LockableCert, allCerts: ReadonlyArray<ProtocolCert> | undefined,
   chips: readonly ServiceChip[] = [], now: number = Date.now(),
-  https: { byProxy?: string | null; assignedWarning?: string | null } = {},
+  https: { byProxy?: string | null; assignedWarning?: string | null; fixes?: readonly ProtocolFix[] } = {},
 ): ProtocolBadge[] {
   const on = protocolsOf(cert);
   return CERT_PROTOCOLS.map((protocol): ProtocolBadge => {
@@ -280,15 +397,20 @@ export function protocolBadges(
     const byProxy = protocol === 'HTTPS' ? https.byProxy ?? null : null;
     const holder = assigned && !pending ? cert.name : protocolHolder(allCerts, protocol, cert.id);
     const lockReason = protocolLockReason(cert, protocol, !!cert.acmeStaging, now);
+    // 10.9.3: a warning badge names the fix of another certificate — the button sits in that row, not here
+    const fix = look === 'warning' ? https.fixes?.find((f) => f.id !== cert.id && f.protocols.includes(protocol)) : undefined;
     const lines = [
       look === 'pending' ? `${protocol} wird nach der Ausstellung zugewiesen`
         : look === 'off' ? `${protocol}: nicht diesem Zertifikat zugewiesen`
         : chip ? chipLabel(chip) : `${protocol}: diesem Zertifikat zugewiesen`,
+      ...(fix ? [fixSuggestionLine(fix, protocol)] : []),
       ...(byProxy ? [byProxy] : []),
       ...(proxyWarning ? [proxyWarning] : []),
       holder ? `Zurzeit: „${holder}“` : 'Zurzeit: selbstsigniertes Standard-Zertifikat',
       // 10.9: the proxy line replaces the older "TLS wird vor CoreMail beendet" detail of the HTTPS chip
       ...((look === 'ok' || look === 'warning') && !byProxy ? chip?.details ?? [] : []),
+      // 10.9.2: the certificate serves a protocol host name only (info, the badge stays green)
+      ...(look === 'ok' || look === 'warning' ? chip?.notes ?? [] : []),
       ...(lockReason ? [lockReason] : []),
     ];
     return {
@@ -296,4 +418,79 @@ export function protocolBadges(
       actionLabel: assigned ? `${protocol} von diesem Zertifikat entfernen` : `${protocol} diesem Zertifikat zuweisen`,
     };
   });
+}
+
+// ── 10.9.2: a protocol certificate for imap.<domain> / smtp.<domain> only ────
+
+/** "a", "a und b", "a, b und c". */
+function listDe(items: readonly string[]): string {
+  return items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} und ${items.at(-1)}`;
+}
+
+/** The protocol host names a port's certificate covers (its covered names without the public host name). */
+function servedProtocolNames(p: ServedPort, hostname: string): string[] {
+  return (p.coveredNames ?? []).filter((n) => n !== hostname);
+}
+
+/**
+ * Info text for a protocol whose certificate covers only its protocol host
+ * name(s): "IMAP liefert imap.example.com. Mailprogramme, die mail.example.com als
+ * IMAP-Server eingetragen haben, erhalten einen Zertifikatsfehler — für beide Namen
+ * ein gemeinsames Zertifikat anfordern (Let's Encrypt mit mail.example.com und imap.example.com)."
+ */
+export function partialCoverageText(protocol: string, servedNames: readonly string[], hostname: string): string {
+  return `${protocol} liefert ${listDe(servedNames)}. Mailprogramme, die ${hostname} als ${protocol}-Server eingetragen haben, `
+    + `erhalten einen Zertifikatsfehler — für beide Namen ein gemeinsames Zertifikat anfordern `
+    + `(Let's Encrypt mit ${listDe([hostname, ...servedNames])}).`;
+}
+
+export interface PartialCoverage {
+  protocol: (typeof MAIL_PROTOCOLS)[number];
+  /** The protocol host names the certificate covers (not the public host name). */
+  names: string[];
+  /** The certificates serving it (rows of GET /admin/certificates; unknown ones left out). */
+  certIds: string[];
+  text: string;
+}
+
+/**
+ * 10.9.2: per mail protocol, the ports in the note case
+ * ('public-hostname-not-covered') — SMTP, IMAP, POP3 order; empty when none.
+ */
+export function partialCoverageNotes(report: ServedReport | null | undefined): PartialCoverage[] {
+  if (!report) return [];
+  return MAIL_PROTOCOLS.flatMap((protocol): PartialCoverage[] => {
+    const ports = report.ports.filter((p) => p.protocol === protocol.toLowerCase() && p.note === 'public-hostname-not-covered');
+    if (ports.length === 0) return [];
+    const names = [...new Set(ports.flatMap((p) => servedProtocolNames(p, report.hostname)))];
+    const certIds = [...new Set(ports.flatMap((p) => (p.certId ? [p.certId] : [])))];
+    return [{ protocol, names, certIds, text: partialCoverageText(protocol, names, report.hostname) }];
+  });
+}
+
+/** Prefill of the Let's Encrypt dialog. */
+export interface AcmePrefill {
+  name: string;
+  domains: string[];
+  protocols: CertProtocol[];
+}
+
+/**
+ * 10.9.2: "Zertifikat für beide Namen anfordern" — the public host name plus the
+ * protocol host names, the protocols that sit on the partial certificates now
+ * preselected (at least the protocols in the note case). null without a note.
+ */
+export function bothNamesPrefill(
+  report: ServedReport | null | undefined, allCerts: ReadonlyArray<ProtocolCert> | undefined,
+): AcmePrefill | null {
+  const notes = partialCoverageNotes(report);
+  if (!report || notes.length === 0) return null;
+  const certIds = new Set(notes.flatMap((n) => n.certIds));
+  const held = (allCerts ?? []).filter((c) => certIds.has(c.id)).flatMap((c) => protocolsOf(c));
+  const on = new Set<CertProtocol>([...held, ...notes.map((n) => n.protocol)]);
+  return {
+    name: report.hostname,
+    domains: [...new Set([report.hostname, ...notes.flatMap((n) => n.names)])],
+    protocols: CERT_PROTOCOLS.filter((p) => on.has(p)),
+  };
 }

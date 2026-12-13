@@ -71,7 +71,21 @@ const certRow = (id, name, type, days, services, https) => ({
   isActiveHttps: https, isActiveProtocol: services.length > 0, acmeEmail: type === 'LETSENCRYPT' ? 'admin@example.test' : null,
   acmeStaging: false, lastError: null, createdAt: '2026-12-10T00:00:00Z',
 });
-const certs = [
+// 10.9.2: MOCK_CERTS=split — IMAP sits on its own Let's Encrypt certificate for imap.example.test
+// (not the public host name): the IMAP badge stays green with an info line, no amber banner.
+// 10.9.3: MOCK_CERTS=amber — IMAP sits on the self-signed default (993/143 serve it, amber IMAP badge):
+// "Für IMAP verwenden" appears only in the row of mail.example.test, the self-signed row's IMAP tooltip
+// names the suggestion; the banner button reads "„mail.example.test“ für IMAP verwenden".
+const split = process.env['MOCK_CERTS'] === 'split';
+const amber = process.env['MOCK_CERTS'] === 'amber';
+const certs = split ? [
+  certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'POP3'], true),
+  certRow('imap', 'imap.example.test', 'LETSENCRYPT', 85, ['IMAP'], false),
+  certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
+] : amber ? [
+  certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'POP3'], true),
+  certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, ['IMAP'], false),
+] : [
   certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'IMAP', 'POP3'], true),
   certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
 ];
@@ -119,6 +133,29 @@ function publicHttps(mode) {
     front: frontInfo(mode, { assigned: false }),
   };
 }
+// 10.9.2 (MOCK_CERTS=split): what the mail ports serve, judged like GET /served does —
+// public host name + <protocol>.example.test (POP3, 10.9.3: pop. / pop3.example.test).
+const MAIL_PORTS = [['imap', 993, true], ['smtp', 465, true], ['imap', 143, false], ['smtp', 587, false], ['pop3', 995, true]];
+function servedPorts() {
+  return MAIL_PORTS.map(([protocol, port, implicitTls]) => {
+    const c = certs.find((x) => x.services.includes(protocol.toUpperCase())) ?? certs.find((x) => x.type === 'SELF_SIGNED');
+    const names = [HOST, ...(protocol === 'pop3' ? ['pop.example.test', 'pop3.example.test'] : [`${protocol}.example.test`])];
+    const coveredNames = names.filter((n) => c.domains.includes(n));
+    const selfSigned = c.type === 'SELF_SIGNED';
+    const note = !selfSigned && !coveredNames.includes(HOST) && coveredNames.length > 0 ? 'public-hostname-not-covered' : null;
+    const problem = selfSigned ? 'self-signed' : coveredNames.includes(HOST) || note ? null : 'hostname-mismatch';
+    return {
+      protocol, port, implicitTls, mode: implicitTls ? 'tls' : 'starttls', ok: true,
+      cert: {
+        subject: `CN=${c.domains[0]}`, issuer: selfSigned ? `CN=${c.domains[0]}` : 'C=US, O=Let\'s Encrypt, CN=R11', commonName: c.domains[0],
+        altNames: c.domains, validFrom: c.issuedAt, validTo: c.expiresAt, fingerprint256: c.id, selfSigned,
+        hostnameMatch: coveredNames.includes(HOST), trusted: !selfSigned, trustError: null, expired: false,
+      },
+      problem, certId: c.id, certName: c.name,
+      names, coveredNames, uncoveredNames: names.filter((n) => !coveredNames.includes(n)), note,
+    };
+  });
+}
 const providedBy = (mode) => (mode === 'terminated' ? { proxy: 'traefik', issuer: 'R11', expiresAt: EXPIRES } : null);
 const PREFLIGHT_HINTS = {
   terminated: [{ key: 'proxy.not_forwarding', params: { proxy: 'traefik', deployment: 'kubernetes', hosts: ['autodiscover.example.test', 'autoconfig.example.test'], check: 'http-01', fix: 'helm_extra_hosts', status: 404, certCn: 'TRAEFIK DEFAULT CERT' } }],
@@ -154,8 +191,11 @@ function route(method, url, body) {
   }
   if (path === '/admin/certificates/tls-proxy-info') return { port: 443, activeCert: null };
   if (path === '/admin/certificates/served') {
+    const ports = split || amber ? servedPorts() : [];
+    const problem = ports.some((p) => p.problem !== null);
+    const le = certs.find((c) => c.id === 'le');
     return {
-      hostname: HOST, ports: [], problem: false, suggestedCert: null, unreadableKeys: [], https: undefined,
+      hostname: HOST, ports, problem, suggestedCert: problem ? { id: le.id, name: le.name } : null, unreadableKeys: [], https: undefined,
       publicHttps: publicHttps(mode), httpsTrust: 'ok', httpsHint: null, httpsSuggestedCert: null, front: frontInfo(mode),
     };
   }
