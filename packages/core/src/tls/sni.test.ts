@@ -50,11 +50,11 @@ test('assigned certificate covers the name → assigned (default)', () => {
   assert.equal(sni.pick(undefined), null);
 });
 
-test('assigned does not cover, another certificate does → the other one (SAN and DB domains)', () => {
+test('assigned does not cover, another certificate does → the other one (PEM names only)', () => {
   const sni = sniWith([row('mail', mail), row('extra', imap, { domains: ['pop.example.com'] })]);
   assert.equal(sni.pick('mail.example.com'), 'mail');
   assert.equal(sni.pick('smtp.example.com'), 'mail');
-  assert.equal(sni.pick('pop.example.com'), 'extra');
+  assert.equal(sni.pick('pop.example.com'), null, 'DB domains alone are no proof of coverage');
 });
 
 test('wildcard match covers exactly one label', () => {
@@ -85,6 +85,13 @@ test('staging, expired and PENDING certificates are never chosen', () => {
 test('CA-issued before self-signed for the same name', () => {
   const sni = sniWith([row('self', mail, { type: 'SELF_SIGNED' }), row('ca', mail, { type: 'LETSENCRYPT' })]);
   assert.equal(sni.pick('mail.example.com'), 'ca');
+});
+
+test('a CA wildcard beats a self-signed exact name; DB domains alone never count as coverage', () => {
+  const wildCom = mk('*.example.com', ['*.example.com']);
+  const sni = sniWith([row('self', mail, { type: 'SELF_SIGNED' }), row('ca-wild', wildCom, { type: 'LETSENCRYPT' })]);
+  assert.equal(sni.pick('mail.example.com'), 'ca-wild');
+  assert.equal(sniWith([row('liar', mail, { domains: ['pop.example.com'] })]).pick('pop.example.com'), null);
 });
 
 test('callback returns the candidate context, or none for the default', () => {

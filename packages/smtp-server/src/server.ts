@@ -520,8 +520,10 @@ async function main(): Promise<void> {
 
   const subscriber = getRedisClient().duplicate();
   subscriber.on('error', (err) => log.error({ err }, 'Subscriber Redis error'));
-  void subscriber.subscribe(CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD);
+  // 10.9.5: any certificate change (issue, renew, upload, delete, expiry) — the SNI candidates may serve it
+  void subscriber.subscribe(CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD, 'coremail:tls:reload');
   subscriber.on('message', (ch, message) => {
+    if (ch === 'coremail:tls:reload') { void refreshSniCandidates(sni, 'SMTP', log); return; }
     if (ch === CHANNEL_SETTINGS_RELOAD) {
       void refreshHostname();
       void refreshSmtpSettings(); // all SMTP settings (banner, ESMTP flags, maxSize, maxRcpt)

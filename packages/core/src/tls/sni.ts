@@ -174,7 +174,8 @@ const EMPTY_PLAN: SniPlan = { exact: new Map(), wildcards: [], defaultId: null }
  */
 export class MailSni {
   private defaultPlan: SniPlan = EMPTY_PLAN;
-  private plan: SniPlan = EMPTY_PLAN;
+  /** One plan per candidate, in priority order (PEM names only: the DB domains[] are not proof of coverage). */
+  private plans: Array<{ id: string; plan: SniPlan }> = [];
   /** `${legacy ? 1 : 0}:${certId}` → context */
   private contexts = new Map<string, tls.SecureContext>();
 
@@ -202,7 +203,7 @@ export class MailSni {
         failed.push({ cert, error });
       }
     }
-    this.plan = planSni(ok);
+    this.plans = ok.map((c) => ({ id: c.id, plan: planSni([{ id: c.id, certPem: c.certPem, domains: [] }]) }));
     this.contexts = contexts;
     return failed;
   }
@@ -210,7 +211,8 @@ export class MailSni {
   /** Id of the candidate to serve for `servername`; null = the assigned (default) certificate. */
   pick(servername: string | undefined): string | null {
     if (!servername || matchSni(this.defaultPlan, servername)) return null;
-    return matchSni(this.plan, servername);
+    // first covering candidate in priority order, so a CA wildcard beats a self-signed exact name
+    return this.plans.find((p) => matchSni(p.plan, servername))?.id ?? null;
   }
 
   /** SNICallback for a listener with the given TLS policy; no context = the server's default certificate. */
