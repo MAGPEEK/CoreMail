@@ -1,10 +1,12 @@
 /**
  * Account resolution: which mailboxes does the authenticated user see?
  *  1. own mailbox                → accountId = userId
- *  2. Shared Mailboxes           → accountId = `shared-<id>` (FULL_ACCESS | READ_ONLY | SEND_AS)
+ *  2. Shared Mailboxes           → accountId = `shared-<id>` (FULL_ACCESS | READ_ONLY)
  *  3. delegated foreign mailboxes → accountId = userId of the owner (MailboxDelegate)
+ * 2 and 3 are the storage access policy (listAccessibleMailboxes), the same as
+ * REST, IMAP and MAPI; SEND_AS on a shared mailbox only adds maySend.
  */
-import { prisma } from '@coremail/storage';
+import { prisma, listAccessibleMailboxes } from '@coremail/storage';
 import type { AccountContext, JmapUser } from './types.js';
 
 export const SHARED_PREFIX = 'shared-';
@@ -12,22 +14,10 @@ export const SHARED_PREFIX = 'shared-';
 export async function resolveAccounts(user: JmapUser): Promise<Map<string, AccountContext>> {
   const accounts = new Map<string, AccountContext>();
 
-  const [own, perms, delegations] = await Promise.all([
+  const [own, foreign, sendAs] = await Promise.all([
     prisma.mailbox.findFirst({ where: { userId: user.userId }, select: { id: true } }),
-    prisma.sharedMailboxPerm.findMany({
-      where: { userId: user.userId, sharedMailbox: { active: true } },
-      select: {
-        permission: true,
-        sharedMailbox: { select: { id: true, email: true, displayName: true, mailbox: { select: { id: true } } } },
-      },
-    }),
-    prisma.mailboxDelegate.findMany({
-      where: { granteeId: user.userId },
-      select: {
-        permission: true,
-        mailbox: { select: { id: true, user: { select: { id: true, email: true, displayName: true, active: true } } } },
-      },
-    }),
+    listAccessibleMailboxes(prisma, user.userId),
+    prisma.sharedMailboxPerm.findMany({ where: { userId: user.userId, permission: 'SEND_AS' }, select: { sharedMailboxId: true } }),
   ]);
 
   if (own) {
@@ -44,49 +34,22 @@ export async function resolveAccounts(user: JmapUser): Promise<Map<string, Accou
     });
   }
 
-  // Shared mailboxes — multiple permission rows per box possible
-  const sharedAgg = new Map<string, { perms: Set<string>; box: (typeof perms)[number]['sharedMailbox'] }>();
-  for (const p of perms) {
-    const entry = sharedAgg.get(p.sharedMailbox.id) ?? { perms: new Set<string>(), box: p.sharedMailbox };
-    entry.perms.add(p.permission);
-    sharedAgg.set(p.sharedMailbox.id, entry);
-  }
-  for (const [id, { perms: ps, box }] of sharedAgg) {
-    if (!box.mailbox) continue;
-    const full = ps.has('FULL_ACCESS');
-    const readOnly = !full && ps.has('READ_ONLY');
-    if (!full && !readOnly) continue; // only SEND_AS/SEND_ON_BEHALF → no mailbox access
-    accounts.set(`${SHARED_PREFIX}${id}`, {
-      accountId: `${SHARED_PREFIX}${id}`,
-      mailboxId: box.mailbox.id,
-      ownerUserId: null,
-      sharedMailboxId: id,
-      name: box.displayName || box.email,
-      email: box.email,
-      readOnly,
-      isPersonal: false,
-      maySend: full || ps.has('SEND_AS'),
-    });
-  }
-
-  for (const d of delegations) {
-    const owner = d.mailbox.user;
-    if (!owner?.active || accounts.has(owner.id)) continue;
-    // Same rule as shared mailboxes above: SEND_AS / SEND_ON_BEHALF grant no
-    // mailbox access, so they must not create a readable/writable account.
-    if (d.permission !== 'FULL_ACCESS' && d.permission !== 'READ_ONLY') continue;
-    accounts.set(owner.id, {
-      accountId: owner.id,
-      mailboxId: d.mailbox.id,
-      ownerUserId: owner.id,
-      sharedMailboxId: null,
-      name: owner.displayName || owner.email,
-      email: owner.email,
-      readOnly: d.permission === 'READ_ONLY',
+  const sendAsBoxes = new Set(sendAs.map((p) => p.sharedMailboxId));
+  for (const a of foreign) {
+    const accountId = a.kind === 'shared' ? `${SHARED_PREFIX}${a.sharedMailboxId}` : a.ownerUserId!;
+    if (accounts.has(accountId)) continue;
+    accounts.set(accountId, {
+      accountId,
+      mailboxId: a.mailboxId,
+      ownerUserId: a.ownerUserId,
+      sharedMailboxId: a.sharedMailboxId,
+      name: a.displayName,
+      email: a.email,
+      readOnly: a.readOnly,
       isPersonal: false,
       // MailboxDelegate grants mailbox access only, never send-as (same policy as SMTP
       // and ActiveSync: storage sender-identity.ts listAllowedSenderAddresses).
-      maySend: false,
+      maySend: a.kind === 'shared' && (!a.readOnly || sendAsBoxes.has(a.sharedMailboxId!)),
     });
   }
 
