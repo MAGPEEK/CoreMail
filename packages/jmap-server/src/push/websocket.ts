@@ -95,11 +95,12 @@ function handleConnection(ws: WebSocket, user: JmapUser): void {
   };
   changeBus.on('change', onChange);
 
+  let ticks = Math.floor(Math.random() * 10); // jitter: reconnect storms do not refresh in step
   const alive = setInterval(() => {
     if (ws.readyState !== ws.OPEN) return;
     ws.ping();
-    // 10.9.7: a mailbox shared with the user meanwhile is pushed within 30 s, without a reconnect
-    if (pushEnabled) void resolveAccounts(user).then((a) => { mine = new Set(a.keys()); }).catch((err) => log.warn({ err }, 'ws accounts refresh'));
+    // 10.9.7: a mailbox shared with the user meanwhile is pushed within ~5 min, without a reconnect
+    if (pushEnabled && ++ticks % 10 === 0) void resolveAccounts(user).then((a) => { mine = new Set(a.keys()); }).catch((err) => log.warn({ err }, 'ws accounts refresh'));
   }, 30_000);
 
   // v7.1.0: the connection ends when its credentials become invalid.

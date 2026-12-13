@@ -44,7 +44,10 @@ export interface PushDedupRedis { set(key: string, value: string, px: 'PX', ms: 
  * 10.9.6: every replica receives mailbox:changes, so each would send the same
  * Web Push. 10.9.7: the claim is keyed on the state being pushed, not on a time
  * window — replicas pushing the same state send it once, a newer state is never
- * swallowed by an older claim. Redis unavailable → send anyway: a duplicate push
+ * swallowed by an older claim. The 5 s hold only covers replica skew (review: a
+ * folder rename reverted within the hold returns to an already-claimed state).
+ * shortcut: every replica looks up subscribers before the claim — R× that work per
+ * account with subscribers, at most 1/s; claim first if replicas grow large. Redis unavailable → send anyway: a duplicate push
  * beats a lost one.
  */
 export async function claimWebPush(accountId: string, state: string): Promise<boolean> {
@@ -52,7 +55,7 @@ export async function claimWebPush(accountId: string, state: string): Promise<bo
   const redis = seam === undefined ? (getRedisClient() as unknown as PushDedupRedis) : seam;
   if (!redis) return true;
   try {
-    return (await redis.set(`jmap:webpush:${accountId}:${state}`, '1', 'PX', 60_000, 'NX')) === 'OK';
+    return (await redis.set(`jmap:webpush:${accountId}:${state}`, '1', 'PX', 5_000, 'NX')) === 'OK';
   } catch (err) {
     log.warn({ err, accountId }, 'Web Push dedup unavailable — sending');
     return true;

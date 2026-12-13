@@ -187,7 +187,7 @@ export async function mailboxUsageBytes(owner: QuotaOwner, opts: { now?: number;
  */
 export async function recalculateAllUsedBytes(): Promise<Array<{ id: string; email: string; usedBytes: number }>> {
   const [users, rows] = await Promise.all([
-    prisma.user.findMany({ select: { id: true, email: true } }),
+    prisma.user.findMany({ select: { id: true, email: true, usedBytes: true } }),
     prisma.$queryRaw<{ userId: string; used: bigint }[]>`
       SELECT mb."userId" AS "userId", COALESCE(SUM(m."rawSize"), 0)::bigint AS used
       FROM "messages" m
@@ -199,8 +199,10 @@ export async function recalculateAllUsedBytes(): Promise<Array<{ id: string; ema
   ]);
   const usage = new Map(rows.map((r) => [r.userId, Number(r.used)]));
   const results = users.map((u) => ({ id: u.id, email: u.email, usedBytes: usage.get(u.id) ?? 0 }));
-  for (let i = 0; i < results.length; i += 50) {
-    await Promise.all(results.slice(i, i + 50).map((r) =>
+  // only rows whose value changed (review: no nightly UPDATE of every user)
+  const changed = results.filter((r, i) => Number(users[i]!.usedBytes) !== r.usedBytes);
+  for (let i = 0; i < changed.length; i += 50) {
+    await Promise.all(changed.slice(i, i + 50).map((r) =>
       prisma.user.update({ where: { id: r.id }, data: { usedBytes: BigInt(r.usedBytes) } })));
   }
   return results;
