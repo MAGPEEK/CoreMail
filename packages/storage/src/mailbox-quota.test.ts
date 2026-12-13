@@ -144,12 +144,21 @@ test('warning text names the limits', () => {
   assert.match(t.bodyText, /no longer send/);
 });
 
-test('write quota (IMAP/JMAP/EAS): fresh usage, blocked only at prohibit-send-receive, fail-open', async () => {
+test('write quota (IMAP/JMAP/EAS): incoming size counts, cached usage + reservation, fail-open', async () => {
   addMsg('in1', 50 * MB);
   assert.equal(await q.isMailboxWriteBlocked('mb1'), false);
-  // the cached usage is stale (50 MB) — a burst of writes must not slip through
-  await q.mailboxUsageBytes({ kind: 'user', id: 'u1' });
-  addMsg('in1', 60 * MB);
-  assert.equal(await q.isMailboxWriteBlocked('mb1'), true, 'fresh aggregate sees 110 MB ≥ 100 MB');
+  assert.equal(await q.isMailboxWriteBlocked('mb1', 60 * MB), true, '50 MB + 60 MB incoming > 100 MB');
+  // a burst: the allowed write is reserved in the cached usage, the next one is refused
+  assert.equal(await q.isMailboxWriteBlocked('mb1', 30 * MB), false);
+  assert.equal(await q.mailboxUsageBytes({ kind: 'user', id: 'u1' }), 80 * MB, 'reserved without a new SUM');
+  addMsg('in1', 30 * MB); // the write commits
+  assert.equal(await q.isMailboxWriteBlocked('mb1', 30 * MB), true, '80 + 30 > 100 MB');
   assert.equal(await q.isMailboxWriteBlocked('nope'), false, 'unknown mailbox: allowed');
+});
+
+test('write quota: a refusal is confirmed against a fresh aggregate (space freed elsewhere)', async () => {
+  addMsg('in1', 100 * MB);
+  assert.equal(await q.isMailboxWriteBlocked('mb1'), true, 'usage at the hard limit');
+  db.messages[0]!['deletedAt'] = new Date(); // deleted by another process: the cache still says 100 MB
+  assert.equal(await q.isMailboxWriteBlocked('mb1', MB), false);
 });

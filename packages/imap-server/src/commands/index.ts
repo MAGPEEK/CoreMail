@@ -3,7 +3,7 @@ import {
   parseRawMessage, storeRawMessage, truncateBodyColumn, parseMimeTree, headerBytes, bodyBytes,
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
-  hasWriteRightSomewhere, reparentedFolders, folderNameCollision,
+  hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters,
   type FolderAccess, type FolderTreeNode, type RawSourceMessage,
 } from '@coremail/storage';
 import { type Chunk, flagList, isValidFlag, literal, joinChunks, toBuffer } from '../fetch/imap-string.js';
@@ -12,14 +12,14 @@ import {
   extractSection, applyPartial, renderBodyStructure, renderEnvelope, envelopeFromHeaders, envelopeFromDb,
 } from '../fetch/render.js';
 import { binarySection, binaryLiteral, UnknownCteError } from '../fetch/binary.js';
-import { getRaw, type CachedRaw } from '../fetch/raw-cache.js';
+import { getRaw, clearRaw, type CachedRaw } from '../fetch/raw-cache.js';
 import { createLogger } from '@coremail/core';
 import {
   type ImapSession,
   sendOk, sendNo, sendBad, sendUntagged, send, refreshCapabilities, waitForOutputRoom,
 } from '../session/state.js';
 import {
-  createView, loadViewRows, seqOf, lastUid, resolveSet, isValidSequenceSet, markReported, reportExpunged,
+  createView, loadViewRows, syncStampOf, seqOf, lastUid, resolveSet, isValidSequenceSet, markReported, reportExpunged,
   syncView, completeWithUpdates, withUpdateLock,
 } from '../session/view.js';
 import { ImapParseError, type Token } from '../server/tokenizer.js';
@@ -491,7 +491,7 @@ export async function handleAppend(
   }
   if (!canCreateItems(folder.access)) { sendNo(session, tag, NOPERM); return; }
   // v8.1 hard quota (of the target mailbox) (ProhibitSendReceiveQuota): RFC 9208 §4.3 / RFC 5530 [OVERQUOTA].
-  if (await isMailboxWriteBlocked(folder.mailboxId)) {
+  if (await isMailboxWriteBlocked(folder.mailboxId, raw.length)) {
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);
     return;
   }
@@ -545,6 +545,7 @@ export async function handleAppend(
     }
   }
 
+  await refreshCounters([folder.id]);
   log.info({ folderId: folder.id, uid: newUid }, 'IMAP APPEND stored message');
   // RFC 9051 §6.3.12: appending to the selected mailbox is announced with EXISTS.
   await completeWithUpdates(session, tag, `[APPENDUID ${folder.mailbox.uidValidity} ${newUid}] APPEND completed`);
@@ -635,7 +636,7 @@ export async function handleCopy(
     return;
   }
   // A copy adds its size to the mailbox: refused over the hard quota (RFC 9208 §4.3).
-  if (await isMailboxWriteBlocked(target.mailboxId)) {
+  if (await isMailboxWriteBlocked(target.mailboxId, sumSizes(sourceMsgs))) {
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);
     return;
   }
@@ -643,12 +644,16 @@ export async function handleCopy(
   const { mapping } = await prisma.$transaction((tx) => copyMessages(
     tx, sourceMsgs.map((m) => m.id), target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
   ));
+  if (mapping.length > 0) await refreshCounters([target.id]);
 
   const copyUid = `[COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}]`;
   await completeWithUpdates(session, tag, `${copyUid} COPY completed`);
 }
 
 const RECOVERABLE_PREFIX = 'Recoverable Items';
+
+/** Bytes a COPY / MOVE adds to the target mailbox (hard-quota check). */
+const sumSizes = (rows: Array<{ rawSize: number | null }>): number => rows.reduce((n, r) => n + (r.rawSize ?? 0), 0);
 
 /** Pure: does a MOVE add to the counted usage of the target mailbox? */
 export function movesIntoUsage(sourceFolder: string, targetFolder: string, sourceMailboxId: string, targetMailboxId: string): boolean {
@@ -691,7 +696,7 @@ export async function handleMove(
   // A move inside the mailbox does not change its usage — never blocked — except
   // out of "Recoverable Items" (not counted) or into another mailbox.
   if (movesIntoUsage(view.folderName, target.name, sourceMailboxId, target.mailboxId)
-    && await isMailboxWriteBlocked(target.mailboxId)) {
+    && await isMailboxWriteBlocked(target.mailboxId, sumSizes(matched))) {
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);
     return;
   }
@@ -709,6 +714,7 @@ export async function handleMove(
     },
   ));
   if (mapping.length > 0) {
+    await refreshCounters([view.folderId, target.id]);
     sendUntagged(session, `OK [COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}] Moved`);
   }
   // 9.4: moving out of a foreign folder (also into the own mailbox) is audited.
@@ -979,6 +985,27 @@ function stillDeletedIn(folderId: string): { folderId: string; deletedAt: null; 
   return { folderId, deletedAt: null, flags: { has: '\\Deleted' } };
 }
 
+/**
+ * Expunges the \Deleted messages `ids` still has in `folderId` (CLOSE / EXPUNGE)
+ * and audits the rows actually removed: those carrying the expunge's new modSeq
+ * (the mailbox row stays locked until commit, so no other writer shares it).
+ */
+async function expungeDeleted(session: ImapSession, view: NonNullable<ImapSession['selected']>, ids: string[]): Promise<void> {
+  const mailboxId = selectedMailboxId(session, view);
+  const count = await prisma.$transaction(async (tx) => {
+    const modSeq = (await expunge(tx, ids, { mailboxId, where: stillDeletedIn(view.folderId) })).get(mailboxId);
+    return modSeq === undefined ? 0 : tx.message.count({ where: { id: { in: ids }, modSeq } });
+  });
+  if (count === 0) return;
+  auditImapAccess(session, selectedAccess(session), 'mailbox.foreign.message.delete', { count, folder: view.folderName, expunge: true });
+  await refreshCounters([view.folderId]);
+}
+
+/** 10.9.6: keeps totalCount/unreadCount (read by the web client and JMAP) in step after a write. */
+async function refreshCounters(folderIds: Iterable<string>): Promise<void> {
+  await refreshFolderCounters(folderIds).catch((err: unknown) => log.warn({ err }, 'IMAP: folder counters not refreshed'));
+}
+
 export async function handleClose(
   session: ImapSession,
   tag: string,
@@ -995,14 +1022,11 @@ export async function handleClose(
       where: stillDeletedIn(closing.folderId),
       select: { id: true, createdBy: true },
     }));
-    if (doomed.length > 0) {
-      const mailboxId = selectedMailboxId(session, closing);
-      await prisma.$transaction((tx) => expunge(tx, doomed.map((m) => m.id), { mailboxId, where: stillDeletedIn(closing.folderId) }));
-      auditImapAccess(session, selectedAccess(session), 'mailbox.foreign.message.delete', { count: doomed.length, folder: closing.folderName, expunge: true });
-    }
+    if (doomed.length > 0) await expungeDeleted(session, closing, doomed.map((m) => m.id));
   }
   session.selected = null;
   session.state = 'AUTHENTICATED';
+  clearRaw(session);
   sendOk(session, tag, 'CLOSE completed');
 }
 
@@ -1021,6 +1045,7 @@ export function handleUnselect(session: ImapSession, tag: string): void {
   if (!session.selected) { sendNo(session, tag, 'No mailbox selected'); return; }
   session.selected = null;
   session.state = 'AUTHENTICATED';
+  clearRaw(session);
   sendOk(session, tag, 'UNSELECT completed');
 }
 
@@ -1248,6 +1273,7 @@ export async function handleSelect(
     }
   }
   const condstore = params.condstore;
+  clearRaw(session);
 
   // RFC 9051 §6.3.2: the selected mailbox is closed first (no EXPUNGE); a
   // failed SELECT leaves the session in the authenticated state.
@@ -1273,8 +1299,11 @@ export async function handleSelect(
   const noWrite = !hasAnyWriteRight(folder.access);
   const effectiveReadOnly = readOnly || noWrite;
 
+  // 10.9.6: the stamp is read BEFORE the rows, so the first sync only reads newer changes.
+  const stamp = await syncStampOf(folder.id);
   const rows = await loadViewRows(folder.id);
   const view = createView({ id: folder.id, name: folder.name, uidValidity: folder.mailbox.uidValidity }, rows, effectiveReadOnly, {
+    syncStamp: stamp?.key, syncModSeq: stamp?.highestModSeq,
     mailboxId: target.mailboxId,
     foreign: target.foreign ? { kind: target.foreign.kind, email: target.foreign.email } : null,
     clientName: target.foreign ? clientNameOf(target, displayName(folder.name)) : undefined,
@@ -1419,6 +1448,7 @@ export async function handleFetch(
       const updated = await prisma.$transaction((tx) => modifyFlags(
         tx, unseen.map((m) => m.id), (flags) => (hasFlag(flags, '\\Seen') ? null : [...flags, '\\Seen']), { mailboxId },
       ));
+      if (updated.length > 0) await refreshCounters([view.folderId]);
       const byId = new Map(updated.map((u) => [u.id, u]));
       for (const m of unseen) {
         const u = byId.get(m.id);
@@ -1644,6 +1674,9 @@ export async function handleStore(
       return differs(updated, flags) ? updated : null;
     }, { mailboxId },
   ));
+  // Only a \Seen change moves the unread counter (\Deleted rows still count until expunged).
+  const isSeen = (flags: string[] | undefined): boolean => hasFlag(flags ?? [], '\\Seen');
+  if (stored.some((s) => isSeen(s.flags) !== isSeen(fresh.get(s.id)?.flags))) await refreshCounters([view.folderId]);
   const storedById = new Map(stored.map((s) => [s.id, s]));
   for (const r of [...results]) {
     if (conflicts.has(r.id)) {
@@ -1715,11 +1748,7 @@ export async function handleExpunge(session: ImapSession, tag: string, uidSet?: 
   // only those the user may delete (all, or their own).
   const candidates = uidSet !== undefined ? resolveSet(view, uidSet, true) : view.uids;
   const toDelete = expungeable(session, access, (await loadMessages(view.folderId, candidates, false)).filter((m) => hasFlag(m.flags, '\\Deleted')));
-  if (toDelete.length > 0) {
-    const mailboxId = selectedMailboxId(session, view);
-    await prisma.$transaction((tx) => expunge(tx, toDelete.map((m) => m.id), { mailboxId, where: stillDeletedIn(view.folderId) }));
-    auditImapAccess(session, selectedAccess(session), 'mailbox.foreign.message.delete', { count: toDelete.length, folder: view.folderName, expunge: true });
-  }
+  if (toDelete.length > 0) await expungeDeleted(session, view, toDelete.map((m) => m.id));
   // The EXPUNGE responses (ours and those of other clients) come from the view sync.
   await completeWithUpdates(session, tag, uidSet !== undefined ? 'UID EXPUNGE completed' : 'EXPUNGE completed', true, true);
 }
@@ -1766,6 +1795,7 @@ export function stopIdleTimer(session: ImapSession): void {
 export async function handleIdle(session: ImapSession, tag: string): Promise<void> {
   session.idleActive = true;
   session.idleTag = tag;
+  clearRaw(session); // an idling connection may live for days: do not hold message bodies meanwhile
   send(session, '+ idling');
   if (!session.selected) return;
   // Pending updates first, then periodic checks until DONE.

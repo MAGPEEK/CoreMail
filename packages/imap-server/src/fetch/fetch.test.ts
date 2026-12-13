@@ -242,3 +242,14 @@ test('handleFetch: BODYSTRUCTURE and CHANGEDSINCE', async () => {
   await handleFetch(s as never, 'A5', ['1:*', '(BODYSTRUCTURE)', '(CHANGEDSINCE 5)'], false);
   assert.equal(text(), '* 2 FETCH (UID 8 BODYSTRUCTURE ("text" "plain" ("charset" "us-ascii") NIL NIL "7BIT" 31 3 NIL NIL NIL NIL) MODSEQ (9))\r\nA5 OK FETCH completed\r\n');
 });
+
+test('10.9.6: clearRaw drops the cached messages of a session (SELECT / UNSELECT / CLOSE / IDLE)', async () => {
+  const { getRaw, clearRaw } = await import('./raw-cache.js');
+  const { storagePath } = await storeRawMessage(SIMPLE_MESSAGE);
+  const s = {};
+  const msg = { id: 'c1', storagePath } as never;
+  const first = await getRaw(s, msg);
+  assert.equal(await getRaw(s, msg), first, 'cached');
+  clearRaw(s);
+  assert.notEqual(await getRaw(s, msg), first, 'loaded again after clearRaw');
+});

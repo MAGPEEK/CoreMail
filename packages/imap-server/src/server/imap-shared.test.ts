@@ -72,6 +72,8 @@ interface Db {
   deliver(folderId: string, subject: string): Msg;
   /** Number of permission lookups (sharedMailboxPerm.findMany calls). */
   accessReads: number;
+  /** Runs at the start of every transaction (simulates a concurrent writer). */
+  beforeTransaction?: (() => void) | undefined;
 }
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -89,6 +91,7 @@ function matches(row: Row, where: Row | undefined): boolean {
       if ('has' in c) return (value as unknown[]).includes(c.has);
       if ('is' in c) return value !== null && value !== undefined && matches(value as Row, c.is);
       if ('in' in c) return (c.in ?? []).includes(value);
+      if ('gt' in c) return (value as bigint) > (c as { gt: bigint }).gt; // 10.9.6 view sync: modSeq > last
       if ('gte' in c || 'lte' in c) {
         return (c.gte === undefined || (value as number) >= c.gte) && (c.lte === undefined || (value as number) <= c.lte);
       }
@@ -205,7 +208,7 @@ function install(): Db {
     ...fakeFolderPermissionModels(db.permissions, db.audit),
     appPassword: { findMany: async () => [], update: async () => ({}) },
     userSettings: { findUnique: async () => ({ addedSharedMailboxes: [...db.added] }) },
-    $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(prisma),
+    $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => { db.beforeTransaction?.(); return fn(prisma); },
     // 10.9.4: row locks of the folder delete (SELECT … FOR UPDATE) — nothing to lock here.
     $queryRaw: async (): Promise<unknown[]> => [],
     sharedMailboxPerm: {
@@ -957,6 +960,22 @@ describe('9.4: auto-mapping and the mailbox access audit', () => {
     await client.cmd('DELETE "Other Users/alice@example.test/Audit2"');
     assert.ok(auditLog().some((e) => e.action === 'mailbox.foreign.folder.update'));
     assert.ok(auditLog().some((e) => e.action === 'mailbox.foreign.folder.delete'));
+  });
+
+  test('10.9.6: the EXPUNGE / CLOSE audit counts the rows removed, not the rows read', async (t) => {
+    const { client, db } = await login(t);
+    await client.cmd(`SELECT ${TEAM}`);
+    await client.cmd('STORE 1:2 +FLAGS.SILENT (\\Deleted)');
+    auditLog().length = 0;
+    // another client clears \Deleted on UID 2 between the read and the expunge
+    db.beforeTransaction = () => {
+      db.beforeTransaction = undefined;
+      const m = db.messages.find((x) => x.folderId === 'f-team-inbox' && x.uid === 2)!;
+      m.flags = m.flags.filter((f) => f !== '\\Deleted');
+    };
+    assert.equal((await client.cmd('CLOSE')).status, 'OK');
+    const del = auditLog().filter((e) => e.action === 'mailbox.foreign.message.delete');
+    assert.deepEqual(del.map((e) => e.changes?.['count']), [1]);
   });
 });
 

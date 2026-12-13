@@ -93,6 +93,7 @@ function matches(row: Row, where: Row | undefined): boolean {
       if ('has' in c) return (value as unknown[]).includes(c.has);
       if ('is' in c) return value !== null && value !== undefined && matches(value as Row, c.is);
       if ('in' in c) return (c.in ?? []).includes(value);
+      if ('gt' in c) return (value as bigint) > (c as { gt: bigint }).gt; // 10.9.6 view sync: modSeq > last
       if ('gte' in c || 'lte' in c) {
         return (c.gte === undefined || (value as number) >= c.gte) && (c.lte === undefined || (value as number) <= c.lte);
       }
@@ -172,9 +173,9 @@ function installFakes(): { db: FakeDb; redis: RedisFake } {
       baseMessage(2, 'f-work', {}),
     ],
     deliver(folderId, overrides = {}) {
-      const msg = baseMessage(mailbox.uidNext++, folderId, overrides);
-      db.messages.push(msg);
       mailbox.highestModSeq++; // the message store bumps the mailbox counter on every write
+      const msg = baseMessage(mailbox.uidNext++, folderId, { modSeq: mailbox.highestModSeq, ...overrides });
+      db.messages.push(msg);
       return msg;
     },
     byUid(uid) {
@@ -3059,9 +3060,10 @@ describe('COMPRESS=DEFLATE (RFC 4978)', () => {
 describe('hard quota on client writes (review fix, RFC 9208 §4.3)', () => {
   test('APPEND and COPY are refused with NO [OVERQUOTA]; MOVE inside the mailbox is not blocked', async (t) => {
     const { client, db } = await login(t);
-    const g = (globalThis as unknown as { __coremailTest: { overQuota?: (id: string) => Promise<boolean> } }).__coremailTest;
+    const g = (globalThis as unknown as { __coremailTest: { overQuota?: (id: string, bytes: number) => Promise<boolean> } }).__coremailTest;
     const checked: string[] = [];
-    g.overQuota = async (id) => { checked.push(id); return true; };
+    const incoming: number[] = [];
+    g.overQuota = async (id, bytes) => { checked.push(id); incoming.push(bytes); return true; };
     t.after(() => { delete g.overQuota; });
     const before = db.messages.length;
 
@@ -3075,5 +3077,53 @@ describe('hard quota on client writes (review fix, RFC 9208 §4.3)', () => {
     assert.equal(move.status, 'OK', move.tagged);
     assert.equal(db.messages.length, before, 'nothing stored');
     assert.deepEqual(checked, ['mb1', 'mb1'], 'the move did not consult the quota');
+    // 10.9.6: the size of what is added counts (literal length; rawSize of the copied row)
+    assert.deepEqual(incoming, [20, db.messages.find((m) => m.folderId === 'f-work' && m.uid === 1)!.rawSize]);
+  });
+});
+
+describe('10.9.6: folder counters and incremental view sync', () => {
+  test('IMAP writes refresh the folder counters (APPEND, COPY, MOVE, STORE/FETCH \\Seen, EXPUNGE)', async (t) => {
+    const { client } = await select(t);
+    const g = (globalThis as unknown as { __coremailTest: { counterRefreshes?: string[] } }).__coremailTest;
+    const refreshed = async (run: () => Promise<Response>): Promise<string[]> => {
+      g.counterRefreshes = [];
+      const r = await run();
+      assert.equal(r.status, 'OK', r.tagged);
+      return [...g.counterRefreshes].sort();
+    };
+    assert.deepEqual(await refreshed(() => client.cmd('STORE 3 +FLAGS (\\Flagged)')), [], 'no \\Seen change');
+    assert.deepEqual(await refreshed(() => client.cmd('STORE 3 +FLAGS (\\Seen)')), ['f-inbox']);
+    assert.deepEqual(await refreshed(() => client.cmd('STORE 3 -FLAGS (\\Seen)')), ['f-inbox']);
+    assert.deepEqual(await refreshed(() => client.cmd('COPY 1 Work')), ['f-work']);
+    assert.deepEqual(await refreshed(() => client.cmd('MOVE 1 Work')), ['f-inbox', 'f-work']);
+    await client.cmd('STORE 1 +FLAGS.SILENT (\\Deleted)');
+    assert.deepEqual(await refreshed(() => client.cmd('EXPUNGE')), ['f-inbox']);
+    assert.deepEqual(await refreshed(() => appendRaw(client, 'INBOX', 'Subject: x\r\n\r\nbody\r\n')), ['f-inbox']);
+    assert.deepEqual(await refreshed(() => client.cmd('UID FETCH 12 BODY[TEXT]')), ['f-inbox'], 'implicit \\Seen');
+  });
+
+  test('a change is synced from the rows newer than the last sync; a message leaving the folder re-reads it', async (t) => {
+    const { client, db } = await select(t);
+    const g = (globalThis as unknown as { __coremailTest: { prisma: { message: { findMany: (a: { where: Row }) => Promise<unknown> } } } }).__coremailTest;
+    const findMany = g.prisma.message.findMany;
+    const fullReads = (): number => wheres.filter((w) => !('modSeq' in w)).length;
+    const wheres: Row[] = [];
+    g.prisma.message.findMany = async (a) => { wheres.push(a.where); return findMany(a); };
+    t.after(() => { g.prisma.message.findMany = findMany; });
+
+    db.deliver('f-inbox');
+    flagElsewhere(db, 9, '\\Flagged');
+    tombstone(db, 5);
+    const noop = await client.cmd('NOOP');
+    assert.deepEqual(noop.lines, ['* 1 EXPUNGE', '* 1 FETCH (UID 9 FLAGS (\\Seen \\Flagged))', '* 3 EXISTS']);
+    assert.equal(fullReads(), 0, 'no full folder read');
+
+    // moved out by another client: no tombstone in this folder, only the count shows it
+    db.mailbox.highestModSeq++;
+    Object.assign(db.byUid(12), { folderId: 'f-work', modSeq: db.mailbox.highestModSeq });
+    const moved = await client.cmd('NOOP');
+    assert.deepEqual(moved.lines, ['* 2 EXPUNGE']);
+    assert.equal(fullReads(), 1);
   });
 });
