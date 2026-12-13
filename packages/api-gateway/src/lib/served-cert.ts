@@ -37,8 +37,10 @@ export interface ServedCert {
   selfSigned: boolean;
   /** The certificate names the host name used for SNI. */
   hostnameMatch: boolean;
-  /** Node's CA bundle accepts the chain (what mail clients check, roughly). */
+  /** Node's CA bundle accepts the chain AND the certificate names the SNI host name (what mail clients check, roughly). */
   trusted: boolean;
+  /** Node's CA bundle accepts the chain, whatever names it carries (10.9.3; absent from older probes → use `trusted`). */
+  chainTrusted?: boolean;
   trustError: string | null;
   expired: boolean;
 }
@@ -136,8 +138,9 @@ export function describeCert(raw: Buffer, servername: string, authorized: boolea
     fingerprint256: x.fingerprint256,
     selfSigned: x.subject === x.issuer,
     hostnameMatch,
-    trusted: authorized,
-    trustError: authorized ? null : authError,
+    trusted: authorized && hostnameMatch,
+    chainTrusted: authorized,
+    trustError: !authorized ? authError : hostnameMatch ? null : 'ERR_TLS_CERT_ALTNAME_INVALID',
     expired: validTo.getTime() < now.getTime(),
   };
 }
@@ -194,6 +197,10 @@ export async function probeServedCert(
       const sni = net.isIP(servername) ? undefined : servername;
       const tlsOpts: tls.ConnectionOptions = {
         rejectUnauthorized: false,
+        // `authorized` then judges the chain only (describeCert keeps the name check apart):
+        // otherwise a trusted imap.<domain> certificate probed with SNI = publicHostname looks
+        // untrusted (ERR_TLS_CERT_ALTNAME_INVALID) and the per-protocol host name rule never applies.
+        checkServerIdentity: () => undefined,
         ...(sni ? { servername: sni } : {}),
         ...(opts.ca ? { ca: opts.ca } : {}),
       };
@@ -316,7 +323,7 @@ export function judgeServedPort(r: ProbeResult, hosts: ServedHostNames): PortJud
   // The public host name is the SNI of the probe: its match is the probe's own checkHost result.
   const coveredNames = names.filter((n) => (n === pub ? cert.hostnameMatch : altNamesCover(cert.altNames, n)));
   const uncoveredNames = names.filter((n) => !coveredNames.includes(n));
-  if (problem === 'hostname-mismatch' && cert.trusted && coveredNames.length > 0) {
+  if (problem === 'hostname-mismatch' && (cert.chainTrusted ?? cert.trusted) && coveredNames.length > 0) {
     return { problem: null, names, coveredNames, uncoveredNames, note: 'public-hostname-not-covered' };
   }
   return { problem, names, coveredNames, uncoveredNames, note: null };
