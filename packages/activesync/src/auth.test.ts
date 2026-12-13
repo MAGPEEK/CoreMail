@@ -27,7 +27,7 @@ const users = [
     },
   },
   appPassword: {
-    findMany: async ({ where }: { where: { userId: string } }) => (where.userId === 'u2' ? [{ id: 'ap', hash: 'hash:APP-PW' }] : []),
+    findMany: async ({ where }: { where: { userId: string } }) => (where.userId === 'u2' ? [{ id: 'ap', hash: 'hash:A0A0-B0B0-C0C0-D0D0' }] : []),
     update: async () => ({}),
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
@@ -72,7 +72,7 @@ test('DOMAIN\\user and bare user names are normalised', async () => {
 
 test('WebAuthn (MFA) account: primary password 401, app password passes', async () => {
   assert.equal((await run('mfa@example.com', 'pw')).status, 401);
-  assert.equal((await run('mfa@example.com', 'APP-PW')).next, true);
+  assert.equal((await run('mfa@example.com', 'A0A0-B0B0-C0C0-D0D0')).next, true);
 });
 
 test('database error → 503 with Retry-After, not 401', async () => {
@@ -125,16 +125,16 @@ test('10.5 review: a known device keeps syncing from its known network while str
     return out;
   };
   // the phone synced before (from the home network)
-  assert.equal((await runWith('APP-PW', '192.0.2.10', 'PHONE-MFA')).next, true);
+  assert.equal((await runWith('A0A0-B0B0-C0C0-D0D0', '192.0.2.10', 'PHONE-MFA')).next, true);
   // strangers lock the account
   for (let i = 0; i < 3; i++) await runWith('guess', `198.51.100.${40 + i}`, 'X');
-  assert.equal((await runWith('APP-PW', '198.18.7.7', 'OTHER-DEVICE')).status, 429);
+  assert.equal((await runWith('A0A0-B0B0-C0C0-D0D0', '198.18.7.7', 'OTHER-DEVICE')).status, 429);
   // the DeviceId is client-chosen: the known id from an unknown network is refused
-  assert.equal((await runWith('APP-PW', '198.18.7.8', 'PHONE-MFA')).status, 429);
+  assert.equal((await runWith('A0A0-B0B0-C0C0-D0D0', '198.18.7.8', 'PHONE-MFA')).status, 429);
   // the known phone on its known network still works
-  assert.equal((await runWith('APP-PW', '192.0.2.77', 'PHONE-MFA')).next, true);
+  assert.equal((await runWith('A0A0-B0B0-C0C0-D0D0', '192.0.2.77', 'PHONE-MFA')).next, true);
   // a forwarded address the gateway did not verify never counts as the known network …
-  assert.equal((await runWith('APP-PW', '127.0.0.1', 'PHONE-MFA', { 'x-forwarded-for': '192.0.2.78' })).status, 429);
+  assert.equal((await runWith('A0A0-B0B0-C0C0-D0D0', '127.0.0.1', 'PHONE-MFA', { 'x-forwarded-for': '192.0.2.78' })).status, 429);
   // … a verified one does
-  assert.equal((await runWith('APP-PW', '127.0.0.1', 'PHONE-MFA', { 'x-forwarded-for': '192.0.2.78', 'x-coremail-ip-verified': '1' })).next, true);
+  assert.equal((await runWith('A0A0-B0B0-C0C0-D0D0', '127.0.0.1', 'PHONE-MFA', { 'x-forwarded-for': '192.0.2.78', 'x-coremail-ip-verified': '1' })).next, true);
 });

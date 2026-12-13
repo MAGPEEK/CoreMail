@@ -153,6 +153,7 @@ describe('createLoginLockout (progressiveDelay)', () => {
   test('Redis errors fail open', async () => {
     const broken = {
       incr: async () => { throw new Error('down'); },
+      decr: async () => { throw new Error('down'); },
       expire: async () => { throw new Error('down'); },
       ttl: async () => { throw new Error('down'); },
       set: async () => { throw new Error('down'); },

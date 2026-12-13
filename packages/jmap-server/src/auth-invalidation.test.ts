@@ -140,24 +140,24 @@ test('admin password reset: old password rejected immediately', async () => {
 
 test('password reset by mail: old password and app passwords rejected immediately', async () => {
   const u = addUser();
-  appPasswords.push({ id: `${u.id}-ap`, userId: u.id, hash: 'hash:APP-1' });
+  appPasswords.push({ id: `${u.id}-ap`, userId: u.id, hash: 'hash:A001-B001-C001-D001' });
   await primeCache(u, 'old-pw');
-  await primeCache(u, 'APP-1');
+  await primeCache(u, 'A001-B001-C001-D001');
   u.passwordHash = 'hash:reset-pw';
   await sauth.revokeAllSessions(u.id, { appPasswords: true, reason: 'password-reset-by-mail' });
   assert.equal(await authenticateBasic(u.email, 'old-pw', IP), null);
-  assert.equal(await authenticateBasic(u.email, 'APP-1', IP), null);
+  assert.equal(await authenticateBasic(u.email, 'A001-B001-C001-D001', IP), null);
 });
 
 test('MFA enabled (event from the auth-service): primary password → 401 on the next request', async () => {
   const u = addUser();
-  appPasswords.push({ id: `${u.id}-ap`, userId: u.id, hash: 'hash:APP-2' });
+  appPasswords.push({ id: `${u.id}-ap`, userId: u.id, hash: 'hash:A002-B002-C002-D002' });
   await primeCache(u, 'old-pw');
   u.mfa = { totpEnabled: true, webAuthnCredentials: [] };
   assert.equal((await authenticateBasic(u.email, 'old-pw', IP))?.userId, u.id, 'stale cache before the event');
   await remotePublish({ userId: u.id, reason: 'mfa-change' });
   assert.equal(await authenticateBasic(u.email, 'old-pw', IP), null, 'MFA → primary password refused');
-  assert.equal((await authenticateBasic(u.email, 'APP-2', IP))?.userId, u.id, 'app password still works');
+  assert.equal((await authenticateBasic(u.email, 'A002-B002-C002-D002', IP))?.userId, u.id, 'app password still works');
 });
 
 test('MFA disabled / WebAuthn key or backup codes changed: entries dropped', async () => {
@@ -171,11 +171,11 @@ test('MFA disabled / WebAuthn key or backup codes changed: entries dropped', asy
 
 test('app password revoked (event from the auth-service): rejected immediately', async () => {
   const u = addUser();
-  appPasswords.push({ id: `${u.id}-ap`, userId: u.id, hash: 'hash:APP-3' });
-  await primeCache(u, 'APP-3');
+  appPasswords.push({ id: `${u.id}-ap`, userId: u.id, hash: 'hash:A003-B003-C003-D003' });
+  await primeCache(u, 'A003-B003-C003-D003');
   appPasswords.splice(appPasswords.findIndex((a) => a.id === `${u.id}-ap`), 1);
   await remotePublish({ userId: u.id, reason: 'app-password-revoked' });
-  assert.equal(await authenticateBasic(u.email, 'APP-3', IP), null);
+  assert.equal(await authenticateBasic(u.email, 'A003-B003-C003-D003', IP), null);
 });
 
 test('app password created: cache of the user is refreshed', async () => {

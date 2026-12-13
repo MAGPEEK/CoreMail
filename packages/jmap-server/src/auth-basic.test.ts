@@ -30,7 +30,7 @@ const prisma: Record<string, unknown> = {
     findUnique: async ({ where }: { where: { id: string } }) => users.find((u) => u.id === where.id) ?? null,
   },
   appPassword: {
-    findMany: async ({ where }: { where: { userId: string } }) => (where.userId === 'u2' ? [{ id: 'ap', hash: 'hash:APP-PW' }] : []),
+    findMany: async ({ where }: { where: { userId: string } }) => (where.userId === 'u2' ? [{ id: 'ap', hash: 'hash:A0A0-B0B0-C0C0-D0D0' }] : []),
     update: async () => ({}),
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
@@ -58,7 +58,7 @@ test('primary password works without MFA', async () => {
 
 test('MFA: primary password rejected, app password accepted', async () => {
   assert.equal(await authenticateBasic('mfa@example.com', 'pw', '203.0.113.1'), null);
-  assert.equal((await authenticateBasic('mfa@example.com', 'APP-PW', '203.0.113.1'))?.userId, 'u2');
+  assert.equal((await authenticateBasic('mfa@example.com', 'A0A0-B0B0-C0C0-D0D0', '203.0.113.1'))?.userId, 'u2');
 });
 
 test('LDAP users are verified via the registered directory verifier', async () => {
@@ -123,6 +123,6 @@ test('9.4: JMAP push subscriptions are only notified for users with JMAP on', as
 
 test('shared lockout → AuthUnavailableError(locked)', async () => {
   for (let i = 0; i < 3; i++) await authenticateBasic('mfa@example.com', `bad${i}`, `198.51.100.${i}`);
-  await assert.rejects(authenticateBasic('mfa@example.com', 'APP-PW2', '198.51.100.9'),
+  await assert.rejects(authenticateBasic('mfa@example.com', 'A0A0-B0B0-C0C0-D0D2', '198.51.100.9'),
     (e: unknown) => e instanceof AuthUnavailableError && e.reason === 'locked');
 });

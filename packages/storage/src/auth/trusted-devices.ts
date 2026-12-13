@@ -73,12 +73,6 @@ export function trustedDeviceCookieHeader(req: CookieRequestLike, surface: Devic
   return `${trustedDeviceCookieName(surface)}=${token}; Path=${REFRESH_COOKIE_PATH}; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}; HttpOnly; SameSite=Strict${secure}`;
 }
 
-/** Set-Cookie value deleting the device cookie of a surface. */
-export function clearTrustedDeviceCookieHeader(req: CookieRequestLike, surface: DeviceSurface): string {
-  const secure = isSecureRequest(req) ? '; Secure' : '';
-  return `${trustedDeviceCookieName(surface)}=; Path=${REFRESH_COOKIE_PATH}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict${secure}`;
-}
-
 export function hashDeviceToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }

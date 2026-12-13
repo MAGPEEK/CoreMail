@@ -39,10 +39,10 @@ function fixture() {
       passwordHash: null, authSource: 'LDAP', mfa: null, mailbox: null },
   ];
   const appPasswords = [
-    { id: 'ap-plain', userId: 'u-plain', hash: 'hash:APP1-APP1' },
-    { id: 'ap-totp', userId: 'u-totp', hash: 'hash:APP2-APP2' },
-    { id: 'ap-key', userId: 'u-webauthn', hash: 'hash:APP3-APP3' },
-    { id: 'ap-gone', userId: 'u-gone', hash: 'hash:APP4-APP4' },
+    { id: 'ap-plain', userId: 'u-plain', hash: 'hash:A001-B001-C001-D001' },
+    { id: 'ap-totp', userId: 'u-totp', hash: 'hash:A002-B002-C002-D002' },
+    { id: 'ap-key', userId: 'u-webauthn', hash: 'hash:A003-B003-C003-D003' },
+    { id: 'ap-gone', userId: 'u-gone', hash: 'hash:A004-B004-C004-D004' },
   ];
   const calls = { verify: [] as string[], lastUsed: [] as string[], userQueries: [] as unknown[] };
   const state = { dbDown: false, primaryDomain: 'example.test' as string | null };
@@ -87,6 +87,28 @@ function fixture() {
 const PUBLIC_IP = '203.0.113.7';
 const ctx = (ip = PUBLIC_IP) => ({ ip, protocol: 'imap' as const });
 
+describe('10.9.6: limits under concurrency, app-password timing', () => {
+  test('50 concurrent wrong passwords: only accountMaxFailures are checked, then the account is locked', async () => {
+    const { verifier, calls } = fixture();
+    const out = await Promise.all(Array.from({ length: 50 }, (_, i) => verifier.verify('plain@example.test', 'nope', ctx(`198.51.100.${i + 1}`))));
+    assert.equal(calls.verify.length, 3, 'password work only within the budget');
+    assert.equal(out.filter((r) => r.status === 'invalid').length, 3);
+    assert.equal((await verifier.verify('plain@example.test', 'secret', ctx('192.0.2.50'))).status, 'locked');
+  });
+
+  test('a successful login gives its IP slot back (no IP lock from many good logins)', async () => {
+    const { verifier } = fixture();
+    for (let i = 0; i < 20; i++) assert.equal((await verifier.verify('plain@example.test', 'secret', ctx())).status, 'ok');
+    assert.equal(await verifier.ipLockedFor(PUBLIC_IP), 0);
+  });
+
+  test('app passwords are tried only for input in their format (one hash per login)', async () => {
+    const { verifier, calls } = fixture();
+    await verifier.verify('plain@example.test', 'nope', ctx());
+    assert.deepEqual(calls.verify, ['hash:secret']);
+  });
+});
+
 describe('credential matrix', () => {
   test('no MFA: primary password → ok(password)', async () => {
     const { verifier } = fixture();
@@ -97,7 +119,7 @@ describe('credential matrix', () => {
 
   test('no MFA: app password → ok(app_password) and lastUsedAt is updated', async () => {
     const { verifier, calls } = fixture();
-    const r = await verifier.verify('plain@example.test', 'APP1-APP1', ctx());
+    const r = await verifier.verify('plain@example.test', 'A001-B001-C001-D001', ctx());
     assert.ok(r.status === 'ok' && r.method === 'app_password');
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(calls.lastUsed, ['ap-plain']);
@@ -116,13 +138,13 @@ describe('credential matrix', () => {
   test('WebAuthn credentials count as MFA as well', async () => {
     const { verifier } = fixture();
     assert.equal((await verifier.verify('key@example.test', 'secret', ctx())).status, 'mfa_app_password_required');
-    const ok = await verifier.verify('key@example.test', 'APP3-APP3', ctx());
+    const ok = await verifier.verify('key@example.test', 'A003-B003-C003-D003', ctx());
     assert.ok(ok.status === 'ok' && ok.method === 'app_password');
   });
 
   test('TOTP: app password → ok, wrong password → invalid', async () => {
     const { verifier } = fixture();
-    const ok = await verifier.verify('totp@example.test', 'APP2-APP2', ctx());
+    const ok = await verifier.verify('totp@example.test', 'A002-B002-C002-D002', ctx());
     assert.ok(ok.status === 'ok' && ok.method === 'app_password');
     assert.equal((await verifier.verify('totp@example.test', 'nope', ctx())).status, 'invalid');
   });
@@ -130,7 +152,7 @@ describe('credential matrix', () => {
   test('inactive user: neither password nor app password works', async () => {
     const { verifier } = fixture();
     assert.equal((await verifier.verify('gone@example.test', 'secret', ctx())).status, 'invalid');
-    assert.equal((await verifier.verify('gone@example.test', 'APP4-APP4', ctx())).status, 'invalid');
+    assert.equal((await verifier.verify('gone@example.test', 'A004-B004-C004-D004', ctx())).status, 'invalid');
   });
 
   test('unknown user → invalid, verified against the dummy hash (timing)', async () => {
@@ -249,7 +271,7 @@ describe('brute-force protection', () => {
   test('mfa_app_password_required counts as a failure', async () => {
     const { verifier } = fixture();
     for (let i = 0; i < 3; i++) await verifier.verify('totp@example.test', 'secret', ctx());
-    assert.equal((await verifier.verify('totp@example.test', 'APP2-APP2', ctx())).status, 'locked');
+    assert.equal((await verifier.verify('totp@example.test', 'A002-B002-C002-D002', ctx())).status, 'locked');
   });
 
   test('loopback IPs are exempt from the per-IP counter by default (not from the account counter)', async () => {
@@ -326,6 +348,7 @@ describe('brute-force protection', () => {
     const { deps } = fixture();
     const broken: MailAuthRedis = {
       incr: async () => { throw new Error('redis down'); },
+      decr: async () => { throw new Error('redis down'); },
       expire: async () => { throw new Error('redis down'); },
       ttl: async () => { throw new Error('redis down'); },
       set: async () => { throw new Error('redis down'); },

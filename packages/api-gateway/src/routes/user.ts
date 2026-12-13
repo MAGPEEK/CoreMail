@@ -1,14 +1,14 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
-import { hashPassword } from '@coremail/core';
+import { createLogger, hashPassword } from '@coremail/core';
 import {
   prisma, expunge, countRegexConditions, MAX_REGEX_CONDITIONS_PER_USER, saveOofSettings, getQuotaStatus,
   reservedFolderPrefix, reservedFolderNameError, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
   profilePhotoInfo,
 } from '@coremail/storage';
 import { invalidRegexConditionMessage } from '../lib/rule-validation.js';
-import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, revokeAllSessions, verifyReauth } from '@coremail/storage/auth';
+import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, removeRecoveryEmail, revokeAllSessions, verifyReauth } from '@coremail/storage/auth';
 import { audit, auditContext } from '../lib/audit.js';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
@@ -22,6 +22,7 @@ import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
 import { clientMailHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
 export const userRouter: RouterType = Router();
+const log = createLogger('api:user');
 userRouter.use(requireAuth);
 // 9.4: settings writes reach the user's other tabs and devices
 userRouter.use(announceUserSettings);
@@ -574,7 +575,8 @@ userRouter.post('/rules/:id/run-now', async (req: Request, res: Response) => {
     const result = await runRuleOnExisting(id, req.apiUser!.userId, user.email, passOpts);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: 'Run-now failed', detail: err instanceof Error ? err.message : String(err) });
+    log.error({ err, ruleId: id }, 'Rule run-now failed');
+    res.status(500).json({ error: 'Run-now failed' });
   }
 });
 
@@ -621,13 +623,21 @@ userRouter.post('/change-password', async (req: Request, res: Response) => {
     where: { id: req.apiUser!.userId },
     data:  { passwordHash: newHash },
   });
-  // v7.0.0: all OTHER sessions are revoked; this session and app passwords stay.
-  await revokeAllSessions(req.apiUser!.userId, {
+  // v7.0.0: all OTHER sessions are revoked, this session stays. 10.9.6: app passwords
+  // and the recovery address go too — an intruder's own app password (mail without
+  // MFA) or recovery address (reset back) must not survive the password change.
+  const revoked = await revokeAllSessions(req.apiUser!.userId, {
     ...(req.apiUser!.sessionId ? { exceptSessionId: req.apiUser!.sessionId } : {}),
+    appPasswords: true,
     reason: 'password-change',
   });
-  audit({ actorId: user.id, actorEmail: req.apiUser!.email, action: 'auth.password-change', targetType: 'user', targetId: user.id, ...auditContext(req) });
-  res.json({ ok: true });
+  const recovery = await removeRecoveryEmail(user.id);
+  audit({
+    actorId: user.id, actorEmail: req.apiUser!.email, action: 'auth.password-change', targetType: 'user', targetId: user.id,
+    changes: { appPasswordsRevoked: revoked.appPasswords, recoveryEmailRemoved: recovery.removed },
+    ...auditContext(req),
+  });
+  res.json({ ok: true, appPasswordsRevoked: revoked.appPasswords, recoveryEmailRemoved: recovery.removed });
 });
 
 // GET /api/v1/user/shared-mailboxes

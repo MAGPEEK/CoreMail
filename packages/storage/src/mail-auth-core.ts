@@ -147,6 +147,8 @@ export type MailAuthResult =
 /** Minimal Redis surface (ioredis compatible). */
 export interface MailAuthRedis {
   incr(key: string): Promise<number>;
+  /** 10.9.6: gives back the slot an attempt claimed (it succeeded or ended without a verdict). */
+  decr(key: string): Promise<number>;
   expire(key: string, seconds: number): Promise<unknown>;
   ttl(key: string): Promise<number>;
   /** 10.8: remaining lifetime in ms (optional — the login wait time rounds it UP to whole seconds). */
@@ -237,6 +239,9 @@ export const DEFAULT_MAIL_AUTH_LIMITS: MailAuthLimits = {
   delayStepSec: 5,
   delayMaxSec: 30,
 };
+
+/** 10.9.6: the format app passwords are issued in (auth-service generateAppPassword: XXXX-XXXX-XXXX-XXXX, hex). */
+const APP_PASSWORD_FORMAT = /^[0-9A-F]{4}(?:-[0-9A-F]{4}){3}$/;
 
 /** 10.5: window of the per-IP lock counter used by the repeat-offender escalation. */
 export const REPEAT_LOCK_WINDOW_SEC = 7 * 24 * 3600;
@@ -526,6 +531,12 @@ export function createMemoryAuthRedis(now: () => number = Date.now): MailAuthRed
       store.set(key, { value: String(n), expiresAt: e?.expiresAt ?? null });
       return n;
     },
+    async decr(key) {
+      const e = live(key);
+      const n = (e ? parseInt(e.value, 10) || 0 : 0) - 1;
+      store.set(key, { value: String(n), expiresAt: e?.expiresAt ?? null });
+      return n;
+    },
     async expire(key, seconds) {
       const e = live(key);
       if (!e) return 0;
@@ -679,17 +690,63 @@ function lockoutCore(deps: LockoutCoreDeps) {
     }
   }
 
-  async function countFailure(scope: 'ip' | 'acct', id: string, ctx: FailureContext): Promise<void> {
+  /** INCR a failure counter (window TTL on the first increment); 0 without Redis or on a Redis error (fails open). */
+  async function incrFail(scope: 'ip' | 'acct', id: string): Promise<number> {
+    const redis = deps.redis;
+    if (!redis) return 0;
+    try {
+      const failKey = KEY.fail(scope, id);
+      const n = await redis.incr(failKey);
+      if (n === 1) await redis.expire(failKey, scope === 'ip' ? limits.ipWindowSec : limits.accountWindowSec);
+      return n;
+    } catch (err) {
+      log?.error({ err, scope }, 'mail-auth: Redis error while counting an attempt — failing open');
+      return 0;
+    }
+  }
+
+  /**
+   * 10.9.6: counts the attempt BEFORE any password / MFA work, then checks the
+   * budget — a check-then-count let hundreds of concurrent attempts all see
+   * "under the limit". `over` = the budget is used up (refuse; the slot is given
+   * back, the lock follows from the attempt holding the last slot). The claim
+   * goes to countLoginFailure on a failure and to release() otherwise.
+   */
+  async function claim(
+    ipId: string | null, acctId: string | null, ctx: FailureContext,
+  ): Promise<{ claim: LockoutClaim; over: null | { scope: 'ip' | 'account'; retryAfterSec: number } }> {
+    const [ip, acct] = await Promise.all([ipId ? incrFail('ip', ipId) : 0, acctId ? incrFail('acct', acctId) : 0]);
+    const c: LockoutClaim = { ip, acct };
+    const scope = ip > limits.ipMaxFailures ? 'ip' : acct > limits.accountMaxFailures ? 'account' : null;
+    if (!scope) return { claim: c, over: null };
+    await release(ipId, acctId, c, false); // refused attempts are not failures (a NAT reconnect storm must not lock itself)
+    const retryAfterSec = scope === 'ip' ? limits.ipLockBaseSec : limits.accountLockBaseSec;
+    emit({ kind: 'refused', scope, protocol: ctx.protocol, ip: ctx.ip, account: ctx.account, retryAfterSec });
+    return { claim: c, over: { scope, retryAfterSec } };
+  }
+
+  /** 10.9.6: gives back claimed slots (success / no verdict); `clearAccount` resets the account counter instead. */
+  async function release(ipId: string | null, acctId: string | null, c: LockoutClaim | undefined, clearAccount: boolean): Promise<void> {
+    const redis = deps.redis;
+    if (!redis) return;
+    const back = async (key: string) => { if ((await redis.decr(key)) <= 0) await redis.del(key); }; // never below 0 (a lock deleted it meanwhile)
+    try {
+      if (ipId && c?.ip) await back(KEY.fail('ip', ipId));
+      if (acctId && clearAccount) await redis.del(KEY.fail('acct', acctId));
+      else if (acctId && c?.acct) await back(KEY.fail('acct', acctId));
+    } catch { /* non-critical */ }
+  }
+
+  async function countFailure(scope: 'ip' | 'acct', id: string, ctx: FailureContext, claimed = 0): Promise<void> {
     const redis = deps.redis;
     if (!redis) return;
     const max = scope === 'ip' ? limits.ipMaxFailures : limits.accountMaxFailures;
-    const windowSec = scope === 'ip' ? limits.ipWindowSec : limits.accountWindowSec;
     const base = scope === 'ip' ? limits.ipLockBaseSec : limits.accountLockBaseSec;
     const lockCap = scope === 'ip' ? limits.ipLockMaxSec : limits.accountLockMaxSec;
     try {
       const failKey = KEY.fail(scope, id);
-      const n = await redis.incr(failKey);
-      if (n === 1) await redis.expire(failKey, windowSec);
+      // 10.9.6: a claimed attempt was counted before the password work
+      const n = claimed || await incrFail(scope, id);
       if (n >= max) {
         const strikesKey = KEY.strikes(scope, id);
         const strikes = await redis.incr(strikesKey);
@@ -753,10 +810,12 @@ function lockoutCore(deps: LockoutCoreDeps) {
   }
 
   /** Counts one failure for the (non-exempt) IP and the account, reports it. */
-  async function countLoginFailure(ipId: string | null, acctId: string | null, ctx: FailureContext, status: string): Promise<void> {
+  async function countLoginFailure(
+    ipId: string | null, acctId: string | null, ctx: FailureContext, status: string, c?: LockoutClaim,
+  ): Promise<void> {
     await Promise.all([
-      ipId ? countFailure('ip', ipId, ctx) : Promise.resolve(),
-      acctId ? countFailure('acct', acctId, ctx) : Promise.resolve(),
+      ipId ? countFailure('ip', ipId, ctx, c?.ip) : Promise.resolve(),
+      acctId ? countFailure('acct', acctId, ctx, c?.acct) : Promise.resolve(),
       acctId ? countKnownNetworkFailure(acctId, ctx) : Promise.resolve(),
     ]);
     emit({ kind: 'failure', protocol: ctx.protocol, ip: ctx.ip, account: ctx.account, status });
@@ -845,7 +904,13 @@ function lockoutCore(deps: LockoutCoreDeps) {
     return { locked: false };
   }
 
-  return { lockTtl, countFailure, countLoginFailure, knownClient, rememberClient, decide, emit };
+  return { lockTtl, countFailure, countLoginFailure, knownClient, rememberClient, decide, emit, claim, release };
+}
+
+/** 10.9.6: the failure-counter values one attempt claimed before its password / MFA work (0 = not counted). */
+export interface LockoutClaim {
+  ip: number;
+  acct: number;
 }
 
 export interface LoginLockoutDeps {
@@ -910,17 +975,27 @@ export interface LoginLockout {
    */
   check(email: string, ip?: string | null, hints?: LoginClientHints): Promise<LoginLockState>;
   /**
-   * Counts one failed attempt for the account and the (non-exempt) IP.
+   * 10.9.6: check() plus counting the attempt BEFORE the password / MFA work,
+   * so concurrent attempts cannot all pass the check. Hand `claim` to fail() or
+   * success(), or to release() when the attempt ends without either.
+   */
+  attempt(email: string, ip?: string | null, hints?: LoginClientHints): Promise<LoginLockState & { claim?: LockoutClaim }>;
+  /**
+   * Counts one failed attempt for the account and the (non-exempt) IP (with a
+   * claim from attempt(): it was counted already, only the lock follows).
    * 10.8 (progressiveDelay): also for the (account, IP) pair — from
    * delayAfterFailures on the pair has to wait before its next attempt.
    */
-  fail(email: string, ip?: string | null, hints?: LoginClientHints): Promise<void>;
+  fail(email: string, ip?: string | null, hints?: LoginClientHints, claim?: LockoutClaim): Promise<void>;
   /**
-   * Resets the ACCOUNT counter (never the per-IP counter). 10.5: with the client
-   * IP (and device) the client is remembered as known for the account.
+   * Resets the ACCOUNT counter (never the per-IP counter; a claimed IP slot is
+   * given back). 10.5: with the client IP (and device) the client is remembered
+   * as known for the account.
    * 10.8: also clears the failures and the wait time of the (account, IP) pair.
    */
-  success(email: string, ip?: string | null, hints?: LoginClientHints): Promise<void>;
+  success(email: string, ip?: string | null, hints?: LoginClientHints, claim?: LockoutClaim): Promise<void>;
+  /** 10.9.6: gives back the slots of an attempt that ended neither failed nor successful. */
+  release(email: string, ip: string | null | undefined, claim: LockoutClaim | undefined): Promise<void>;
   /**
    * 10.3: remaining lock time (s) of a client IP alone, 0 when not locked —
    * for front doors without an account name (admin MCP bearer tokens).
@@ -999,28 +1074,39 @@ export function createLoginLockout(deps: LoginLockoutDeps): LoginLockout {
     }
   }
 
+  const check: LoginLockout['check'] = async (email, rawIp, hints) => {
+    const ipId = ipKey(rawIp);
+    const acct = accountId(email);
+    const d = await core.decide(ipId, acct, ctxOf(email, rawIp, hints), hints?.deviceId);
+    if (d.locked) return { locked: true, scope: d.scope, retryAfterSec: d.retryAfterSec };
+    // 10.8: locks keep priority; a pending wait refuses the attempt (the caller does not count it)
+    const waitSec = await pairWaitFor(acct, ipId);
+    return waitSec > 0 ? { locked: true, scope: 'delay', retryAfterSec: waitSec } : { locked: false, retryAfterSec: 0 };
+  };
+
   return {
-    async check(email, rawIp, hints) {
-      const ipId = ipKey(rawIp);
-      const acct = accountId(email);
-      const d = await core.decide(ipId, acct, ctxOf(email, rawIp, hints), hints?.deviceId);
-      if (d.locked) return { locked: true, scope: d.scope, retryAfterSec: d.retryAfterSec };
-      // 10.8: locks keep priority; a pending wait refuses the attempt (the caller does not count it)
-      const waitSec = await pairWaitFor(acct, ipId);
-      return waitSec > 0 ? { locked: true, scope: 'delay', retryAfterSec: waitSec } : { locked: false, retryAfterSec: 0 };
+    check,
+    async attempt(email, rawIp, hints) {
+      const state = await check(email, rawIp, hints);
+      if (state.locked) return state;
+      const r = await core.claim(ipKey(rawIp), accountId(email), ctxOf(email, rawIp, hints));
+      return r.over ? { locked: true, ...r.over } : { ...state, claim: r.claim };
     },
-    async fail(email, rawIp, hints) {
+    async fail(email, rawIp, hints, claimed) {
       const ipId = ipKey(rawIp);
       const acct = accountId(email);
       await Promise.all([
-        core.countLoginFailure(ipId, acct, ctxOf(email, rawIp, hints), 'invalid'),
+        core.countLoginFailure(ipId, acct, ctxOf(email, rawIp, hints), 'invalid', claimed),
         countPairFailure(acct, ipId),
       ]);
     },
-    async success(email, rawIp, hints) {
+    async release(email, rawIp, claimed) {
+      await core.release(ipKey(rawIp), accountId(email), claimed, false);
+    },
+    async success(email, rawIp, hints, claimed) {
       if (!deps.redis) return;
       const acct = accountId(email);
-      try { await deps.redis.del(KEY.fail('acct', acct)); } catch { /* non-critical */ }
+      await core.release(ipKey(rawIp), acct, claimed, true);
       const pairIp = delayOn ? ipKey(rawIp) : null;
       if (pairIp) {
         try { await deps.redis.del(KEY.pairFail(acct, pairIp), KEY.pairWait(acct, pairIp)); } catch { /* non-critical */ }
@@ -1106,9 +1192,16 @@ export function createMailCredentialVerifier(deps: MailAuthDeps): MailCredential
       report('locked', email ?? '');
       return { status: 'locked', scope: decision.scope, retryAfterSec: decision.retryAfterSec };
     }
+    // 10.9.6: counted before the password work (concurrent attempts cannot all pass the check)
+    const claimed = await core.claim(ipId, acctId, failCtx);
+    if (claimed.over) {
+      report('locked', email ?? '');
+      return { status: 'locked', ...claimed.over };
+    }
+    const claim = claimed.claim;
 
     const fail = async (status: 'invalid' | 'mfa_app_password_required', userId?: string): Promise<MailAuthResult> => {
-      await core.countLoginFailure(ipId, acctId, failCtx, status);
+      await core.countLoginFailure(ipId, acctId, failCtx, status, claim);
       log?.warn({ protocol: ctx.protocol, ip, login: email, status }, 'mail-auth: login failed');
       report(status, email ?? '', userId);
       return { status };
@@ -1144,6 +1237,7 @@ export function createMailCredentialVerifier(deps: MailAuthDeps): MailCredential
         : [];
     } catch (error) {
       log?.error({ err: error, protocol: ctx.protocol }, 'mail-auth: database error');
+      await core.release(ipId, acctId, claim, false);
       report('error', email);
       return { status: 'error', error };
     }
@@ -1160,10 +1254,9 @@ export function createMailCredentialVerifier(deps: MailAuthDeps): MailCredential
           .catch((err: unknown) => log?.warn({ err }, 'mail-auth: lastUsedAt update failed'));
       }
       // Reset the ACCOUNT counter only. The per-IP counter is never reset by a
-      // success, otherwise one valid account would refill an attacker's budget.
-      if (deps.redis) {
-        try { await deps.redis.del(KEY.fail('acct', acctId)); } catch { /* non-critical */ }
-      }
+      // success (only this attempt's slot is given back), otherwise one valid
+      // account would refill an attacker's budget.
+      await core.release(ipId, acctId, claim, true);
       // 10.5: remember the client (network / device) for the known-client exception;
       // 10.5 review: and the IP as "in legitimate use" (never auto-blocked) — trusted IPs only.
       await core.rememberClient(acctId, failCtx.ip, ctx.deviceId, {
@@ -1186,6 +1279,9 @@ export function createMailCredentialVerifier(deps: MailAuthDeps): MailCredential
     };
 
     const matchAppPassword = async (): Promise<string | null> => {
+      // 10.9.6: only input in the app-password format is tried — one bcrypt per app
+      // password made known accounts measurably slower than unknown ones (enumeration)
+      if (!APP_PASSWORD_FORMAT.test(password)) return null;
       for (const ap of appPasswords) {
         if (await safeVerify(password, ap.hash)) return ap.id;
       }
@@ -1217,6 +1313,7 @@ export function createMailCredentialVerifier(deps: MailAuthDeps): MailCredential
           ok = await ext({ id: user.id, email: user.email, authSource }, password, ctx);
         } catch (error) {
           log?.error({ err: error, protocol: ctx.protocol }, 'mail-auth: external verifier error');
+          await core.release(ipId, acctId, claim, false);
           report('error', email, user.id);
           return { status: 'error', error };
         }

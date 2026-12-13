@@ -68,8 +68,8 @@ GET  /api/v1/events?ticket=<ticket>
   session of the access token it was issued for. A revoked session (or
   "revoke all sessions") rejects it like the token itself.
 - Only the SHA-256 of a ticket is stored, in Redis `auth:sse-ticket:<hash>`.
-- `GET /api/v1/events?token=<access token>` still works for one release. It is
-  **deprecated** and will be removed.
+- 10.9.6: `GET /api/v1/events?token=<access token>` is refused (401) — an
+  access token never goes into a URL.
 - Frontends: request a fresh ticket before every `new EventSource(...)`,
   including reconnects, because a ticket cannot be reused. Since 9.0 the MWA
   (`useRealtime`, since 9.4 one connection per browser) and the BCP dashboard do exactly that

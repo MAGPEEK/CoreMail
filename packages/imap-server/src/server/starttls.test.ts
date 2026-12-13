@@ -34,7 +34,7 @@ const guard = () => { if (state.dbDown) throw new Error('db down'); };
     findFirst: async ({ where }: { where: { email: string } }) => { guard(); return users.find((u) => u.email === where.email) ?? null; },
   },
   appPassword: {
-    findMany: async ({ where }: { where: { userId: string } }) => { guard(); return where.userId === 'u2' ? [{ id: 'ap2', hash: 'hash:APP-PW' }] : []; },
+    findMany: async ({ where }: { where: { userId: string } }) => { guard(); return where.userId === 'u2' ? [{ id: 'ap2', hash: 'hash:A0A0-B0B0-C0C0-D0D0' }] : []; },
     update: async () => ({}),
   },
 };
@@ -204,7 +204,7 @@ describe('shared credential check over TLS', () => {
     const { client } = await connect(t, 'implicit');
     const bad = await client.cmd('A1', 'LOGIN mfa@example.test secret');
     assert.match(bad.line, /^A1 NO \[AUTHENTICATIONFAILED\]/);
-    assert.equal((await client.cmd('A2', 'LOGIN mfa@example.test APP-PW')).status, 'OK');
+    assert.equal((await client.cmd('A2', 'LOGIN mfa@example.test A0A0-B0B0-C0C0-D0D0')).status, 'OK');
   });
 
   test('a bare user name is completed with the primary domain (LOGIN, as for AUTHENTICATE)', async (t) => {

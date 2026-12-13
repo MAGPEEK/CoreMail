@@ -31,8 +31,8 @@ const user = (id: string, email: string, mailbox: string) => ({
 });
 const users = [user('u1', 'bob@example.test', 'mb1'), user('u2', 'carol@example.test', 'mb2')];
 const appPasswords = [
-  { id: 'ap1', userId: 'u1', hash: 'hash:APP-ONE' },
-  { id: 'ap2', userId: 'u1', hash: 'hash:APP-TWO' },
+  { id: 'ap1', userId: 'u1', hash: 'hash:A111-B111-C111-D111' },
+  { id: 'ap2', userId: 'u1', hash: 'hash:A222-B222-C222-D222' },
 ];
 let listGate: Promise<void> | null = null;
 /** 9.4: ProtocolPolicy rows (protocol switches). */
@@ -193,27 +193,27 @@ describe('IMAP live sessions after credential changes', () => {
 
   test('password change via revokeAllSessions (storage) ends password logins, keeps app-password logins', async (t) => {
     const pw = await login(t, 'bob@example.test', 'secret');
-    const app = await login(t, 'bob@example.test', 'APP-ONE');
+    const app = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
     await sauth.revokeAllSessions('u1', { reason: 'password-change', exceptSessionId: 'web-1' });
     await expectBye(pw);
     await expectAlive(app);
   });
 
   test('password reset by mail (app passwords deleted) ends app-password logins too', async (t) => {
-    const app = await login(t, 'bob@example.test', 'APP-TWO');
+    const app = await login(t, 'bob@example.test', 'A222-B222-C222-D222');
     await sauth.revokeAllSessions('u1', { reason: 'password-reset-by-mail', appPasswords: true });
     await expectBye(app);
   });
 
   test('MFA enabled keeps app-password logins', async (t) => {
-    const app = await login(t, 'bob@example.test', 'APP-ONE');
+    const app = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
     await publish({ userId: 'u1', reason: 'mfa-change' });
     await expectAlive(app);
   });
 
   test('app password revoked: only connections with that app password end', async (t) => {
-    const one = await login(t, 'bob@example.test', 'APP-ONE');
-    const two = await login(t, 'bob@example.test', 'APP-TWO');
+    const one = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
+    const two = await login(t, 'bob@example.test', 'A222-B222-C222-D222');
     const pw = await login(t, 'bob@example.test', 'secret');
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await expectBye(one);
@@ -266,7 +266,7 @@ describe('IMAP live sessions after credential changes', () => {
 
 describe('IMAP protocol switch (9.4)', () => {
   test('IMAP off: IDLE session gets BYE, login refused after a correct password only; inherit → works again', async (t) => {
-    const bob = await login(t, 'bob@example.test', 'APP-ONE');
+    const bob = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
     const carol = await login(t, 'carol@example.test', 'secret');
     policies.push({ id: 'p-u1', userId: 'u1', domainId: null, imap: 'OFF' });
     try {

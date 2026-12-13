@@ -36,8 +36,8 @@ let deliveryGate: Promise<void> | null = null;
 
 const ACCOUNTS: Record<string, Awaited<ReturnType<NonNullable<Config['verifyCredentials']>>>> = {
   'bob@example.test:secret': { id: 'u1', email: 'bob@example.test', credential: 'password' },
-  'bob@example.test:APP-ONE': { id: 'u1', email: 'bob@example.test', credential: 'app_password', appPasswordId: 'ap1' },
-  'bob@example.test:APP-TWO': { id: 'u1', email: 'bob@example.test', credential: 'app_password', appPasswordId: 'ap2' },
+  'bob@example.test:A111-B111-C111-D111': { id: 'u1', email: 'bob@example.test', credential: 'app_password', appPasswordId: 'ap1' },
+  'bob@example.test:A222-B222-C222-D222': { id: 'u1', email: 'bob@example.test', credential: 'app_password', appPasswordId: 'ap2' },
   'carol@example.test:secret': { id: 'u2', email: 'carol@example.test', credential: 'password' },
   // 9.4: correct credentials, submission switched off (verifySmtpCredentials → protocol_disabled)
   'dave@example.test:secret': { failure: 'protocol_disabled' },
@@ -136,8 +136,8 @@ describe('SMTP submission sessions after credential changes', () => {
   }
 
   test('app password revoked: only the session with that app password ends', async (t) => {
-    const one = await login(t, 'bob@example.test', 'APP-ONE');
-    const two = await login(t, 'bob@example.test', 'APP-TWO');
+    const one = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
+    const two = await login(t, 'bob@example.test', 'A222-B222-C222-D222');
     const pw = await login(t, 'bob@example.test', 'secret');
     await publish({ userId: 'u1', reason: 'app-password-revoked', appPasswordId: 'ap1' });
     await expectClosed(one);
@@ -146,7 +146,7 @@ describe('SMTP submission sessions after credential changes', () => {
   });
 
   test('neutral events and MFA (for app-password sessions) keep the session', async (t) => {
-    const app = await login(t, 'bob@example.test', 'APP-TWO');
+    const app = await login(t, 'bob@example.test', 'A222-B222-C222-D222');
     for (const reason of ['role-change', 'app-password-created', 'reactivated', 'mfa-change'] as const) await publish({ userId: 'u1', reason });
     await publish({ userId: 'u1', reason: 'sessions-revoked', sessionIds: ['web'] });
     await expectAlive(app);
@@ -208,7 +208,7 @@ describe('SMTP submission sessions after credential changes', () => {
 
 describe('SMTP submission switch (9.4)', () => {
   test('submission off: the session ends with 421, other protocols\' events and users are left alone', async (t) => {
-    const bob = await login(t, 'bob@example.test', 'APP-ONE');
+    const bob = await login(t, 'bob@example.test', 'A111-B111-C111-D111');
     const carol = await login(t, 'carol@example.test', 'secret');
     await publish({ userId: 'u1', reason: 'protocol-access-change', disabledProtocols: ['imap', 'mapi'] });
     await expectAlive(bob);

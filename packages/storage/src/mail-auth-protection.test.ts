@@ -312,6 +312,7 @@ describe('exemptions and fail-open', () => {
   test('Redis errors fail open — also in the known-client check', async () => {
     const broken: MailAuthRedis = {
       incr: async () => { throw new Error('down'); },
+      decr: async () => { throw new Error('down'); },
       expire: async () => { throw new Error('down'); },
       ttl: async () => { throw new Error('down'); },
       set: async () => { throw new Error('down'); },

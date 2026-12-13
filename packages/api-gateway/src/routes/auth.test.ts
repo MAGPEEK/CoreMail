@@ -54,7 +54,7 @@ before(async () => {
 after(() => { server.close(); });
 
 beforeEach(() => {
-  for (const t of ['user', 'userMfa', 'session', 'appPassword', 'passwordResetToken', 'serverSettings', 'mfaTrustedDevice'] as const) db[t].rows = [];
+  for (const t of ['user', 'userMfa', 'session', 'appPassword', 'passwordResetToken', 'serverSettings', 'mfaTrustedDevice', 'recoveryEmail'] as const) db[t].rows = [];
   redis.store.clear();
   sauth.invalidateMfaEnforcementCache(); // 10.6: the MFA policy is cached 15 s
 });
@@ -144,6 +144,18 @@ test('change-password: min length from settings, other sessions revoked, current
   // The other session's access token is rejected immediately
   const r = await fetch(`${base}/api/v1/admin/ping`, { headers: { Authorization: `Bearer ${other.accessToken}` } });
   assert.equal(r.status, 401);
+});
+
+test('10.9.6 change-password: app passwords and the recovery address are removed (an intruder keeps neither)', async () => {
+  const alice = await addUser('alice@example.com');
+  const t = await loginOk('alice@example.com');
+  await db.appPassword.create({ data: { userId: alice['id'], name: 'intruder', hash: 'h' } });
+  await db.recoveryEmail.create({ data: { userId: alice['id'], address: 'intruder@example.net', verifiedAt: new Date() } });
+  const ok = await post('/api/v1/user/change-password', { currentPassword: PW, newPassword: 'a-much-longer-password' }, t.accessToken);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.deepEqual(ok.body, { ok: true, appPasswordsRevoked: 1, recoveryEmailRemoved: true });
+  assert.equal(db.appPassword.rows.length, 0);
+  assert.equal(db.recoveryEmail.rows.length, 0);
 });
 
 test('10.9.4 change-password: wrong current password counts towards the re-auth lockout', async () => {

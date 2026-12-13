@@ -9,6 +9,8 @@ export interface AuthRedis {
   setex(key: string, seconds: number, value: string): Promise<unknown>;
   del(key: string): Promise<number>;
   incr(key: string): Promise<number>;
+  /** 10.9.6: gives back a claimed attempt slot. */
+  decr(key: string): Promise<number>;
   expire(key: string, seconds: number): Promise<unknown>;
   /** 10.6: GETDEL (Redis ≥ 6.2) — single-use values (passkey challenges). Optional for older fakes. */
   getdel?(key: string): Promise<string | null>;
@@ -41,4 +43,10 @@ export async function incrWithTtl(key: string, ttlSeconds: number): Promise<numb
   const n = await r.incr(key);
   if (n === 1) await r.expire(key, ttlSeconds);
   return n;
+}
+
+/** 10.9.6: gives back one claimed attempt slot (DECR; the key goes at 0 — never below, e.g. after a reset meanwhile). */
+export async function releaseSlot(key: string): Promise<void> {
+  const r = authRedis();
+  if ((await r.decr(key)) <= 0) await r.del(key);
 }
