@@ -11,12 +11,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [10.10.0] — 2026-12-14 — Drag & drop between own and shared mailboxes
+
 ### Added
-- Webmail: mails move by drag & drop from the own mailbox into a folder of a shared or delegated
-  mailbox and back (`POST /api/v1/mail/{shared,delegated}-mailboxes/:id/messages/transfer`).
-  Delete right in the source folder, create right in the target folder; READ_ONLY → 403
-  `READ_ONLY`; the hard quota of the target applies (507 `OVER_QUOTA`); audited as
-  `mailbox.foreign.message.move`.
+
+- **Move mails between your own and a shared mailbox by drag & drop:** in the webmail, mails can be dragged from the own mailbox (e.g. Inbox) onto a folder of a shared or delegated mailbox, and back into an own folder. Moving out needs the delete right in the source folder, moving in the create right in the target folder; read-only access is refused, the hard quota of the target mailbox applies, every move is audited (`mailbox.foreign.message.move`), and the folder counters of both mailboxes follow. API: `POST /api/v1/mail/{shared,delegated}-mailboxes/:id/messages/transfer`.
+
+### Upgrade
+
+No configuration changes.
 
 ---
 
