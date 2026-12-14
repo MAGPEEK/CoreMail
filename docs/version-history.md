@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.7** — DKIM key rotation without outage, CalDAV/CardDAV delta sync, safer restores, spam filter resilience, calendar and contacts fixes ([release notes](releases/v10.10.7.md)).
 - **v10.10.6** — DNS blocklist works again, MAPI share revocation takes effect at once, S/MIME no longer claims protection it does not give, large restores keep folders and flags ([release notes](releases/v10.10.6.md)).
 - **v10.10.5** — Quarantine entries older than 90 days are removed, attempt and rate counters can no longer block for good ([release notes](releases/v10.10.5.md)).
 - **v10.10.4** — UIDNEXT per folder (IMAP), renamed folders sync correctly in every client ([release notes](releases/v10.10.4.md)).

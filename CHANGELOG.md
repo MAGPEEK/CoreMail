@@ -13,6 +13,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.7] — 2026-12-14 — Second review round: DKIM rotation, CalDAV delta sync, safer restores, spam filter resilience, calendar fixes
+
+### Added
+
+- **DKIM key rotation without an outage:** "Regenerate DKIM key" now creates the new key under a new selector and keeps signing with the current one. The admin panel shows the new DNS record; after publishing it, click "Activate" (CoreMail checks that the record is published first).
+- **Calendar and contact apps sync only what changed:** CalDAV/CardDAV sync tokens now return the changed items and the deletions since the last sync (up to 29 days back) instead of everything after every change. Each client does one full resync after the upgrade.
+- **Option to defer mail while the spam filter is down** (`rspamdBlockOnFailure`, default off).
+- **Contacts and tasks paging:** the contact list accepts `limit`/`offset`, `/tasks` accepts `dueFrom`/`dueTo`.
+
+### Security
+
+- DKIM private keys are stored encrypted and are no longer copied into the mail queue. Mail sent "as" a mailbox in another domain is signed for that domain.
+- S/MIME: an expired certificate no longer shows as valid (the check uses the current time, not the time the signer claims), and "trusted" requires an e-mail certificate that matches the sender. The "decrypt incoming messages" option, which never worked, is off and hidden.
+- Spam headers forged by senders (`X-Spam-*`, `X-Rspamd-*`) are removed from delivered mail on port 25 (after the DKIM check, so signatures stay valid); CoreMail writes its own verdict headers.
+- After greylisting only the sender's own IP is trusted, not its whole network. The greylisting whitelist warns that sender addresses can be forged.
+- A restore that would write into a different person's mailbox asks for confirmation first.
+- People you share a calendar with can no longer tell when you add or delete confidential events.
+- CalDAV: expanding a repeating event over more than a year or into very large results is refused; deeply nested XML is refused; a malformed address gives 404 instead of 500.
+- Outlook (MAPI): requests that would load folders thousands of times are split across several requests.
+
+### Fixed
+
+- **Calendar:** repeating meetings keep their local time across summer-time changes; editing a meeting no longer turns optional guests into required ones or resets their replies; dragging or resizing an event is saved (and undone if saving fails); moving a series no longer brings back deleted occurrences; the mini calendar follows the week-start setting; a midnight-to-midnight event shows on its day; only the tasks of the visible range are loaded.
+- **Contacts:** the contacts page shows all contacts, not only the first 100.
+- **Spam and virus filter:** when rspamd is down, mail is marked "not scanned" instead of looking clean; virus and spam scanning run at the same time, so a slow scanner no longer makes all inbound mail wait and be refused (virus scan time limit now 5–20 s); ClamAV is no longer skipped silently after a slow DNS start, and a returning scanner is noticed within 30 s; blocklist settings are cached and the DNS cache has a size limit.
+- **Restore:** uploading the same file again no longer duplicates the mail; restores respect the mailbox storage limit (an admin can confirm to go ahead); restoring deleted items is refused when the mailbox is full; a running restore can no longer be deleted from the job list; attachments that could not be saved are reported; very long lines in MBOX files can no longer exhaust memory.
+
+### Upgrade
+
+No configuration changes needed. The schema gains columns and one table, applied automatically at start. Existing DKIM keys keep signing and are encrypted at the first start. The mail services must share the gateway's `MFA_ENCRYPTION_KEY` (or `JWT_SECRET` + `PEPPER`), as they already do for TLS keys. Every calendar/contact client does one full resync. Inbound mail gets CoreMail's `X-Spam-Status`/`X-Spam-Score` headers (switchable in the protection settings).
+
+---
+
 ## [10.10.6] — 2026-12-14 — Honest S/MIME, working DNS blocklist, MAPI share revocation, large restores
 
 ### Security

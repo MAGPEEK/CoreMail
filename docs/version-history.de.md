@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.7** — DKIM-Schlüsselwechsel ohne Ausfall, CalDAV/CardDAV-Delta-Sync, sicherere Wiederherstellung, robusterer Spamfilter, Kalender- und Kontakt-Korrekturen ([Release-Notes](releases/v10.10.7.md)).
 - **v10.10.6** — DNS-Blockliste wirkt wieder, Entzug einer MAPI-Freigabe greift sofort, S/MIME meldet keinen Schutz mehr, den es nicht gibt, große Wiederherstellungen behalten Ordner und Markierungen ([Release-Notes](releases/v10.10.6.md)).
 - **v10.10.5** — Quarantäne-Einträge älter als 90 Tage werden entfernt, Fehlversuch- und Raten-Zähler können nicht mehr dauerhaft sperren ([Release-Notes](releases/v10.10.5.md)).
 - **v10.10.4** — UIDNEXT pro Ordner (IMAP), umbenannte Ordner werden in jedem Client richtig synchronisiert ([Release-Notes](releases/v10.10.4.md)).
