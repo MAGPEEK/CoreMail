@@ -26,7 +26,7 @@ import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { recountFolders } from './folder-counters.js';
 import { restoreMessages, nextModSeq } from './message-store.js';
-import { invalidateUsage, type QuotaOwner } from './mailbox-quota.js';
+import { invalidateUsage, isMailboxWriteBlocked, type QuotaOwner } from './mailbox-quota.js';
 import { SUPERSEDED_DRAFT_FLAG, purgeSupersededDraftTombstones } from './draft-versions.js';
 import { purgeCandidateKeys, deleteUnreferencedObjects, type ObjectPurgeDeps, type ObjectPurgeMode } from './purge-objects.js';
 
@@ -161,6 +161,11 @@ export async function refreshFolderCounters(folderIds: Iterable<string>): Promis
   await recountFolders(prisma, [...folderIds]);
 }
 
+/** The restore would push the mailbox over its hard quota (nothing was restored). */
+export class RecoverableQuotaError extends Error {
+  constructor() { super('mailbox over its hard quota'); this.name = 'RecoverableQuotaError'; }
+}
+
 export interface RestoreResult {
   restored: Array<{ id: string; folderId: string; uid: number }>;
   /** Ids that are not recoverable items of this mailbox (unknown, live, expired). */
@@ -182,11 +187,13 @@ export async function restoreRecoverableItems(
   const unique = [...new Set(ids)];
   const rows = await prisma.message.findMany({
     where: { AND: [{ id: { in: unique } }, recoverableWhere(mailboxId, now, days)] },
-    select: { id: true, folderId: true, deletedAt: true, folder: { select: { name: true } } },
+    select: { id: true, folderId: true, deletedAt: true, rawSize: true, folder: { select: { name: true } } },
   });
   const found = new Set(rows.map((r) => r.id));
   const notFound = unique.filter((id) => !found.has(id));
   if (rows.length === 0) return { restored: [], notFound };
+  // restored items count against the quota again (Recoverable Items do not)
+  if (await isMailboxWriteBlocked(mailboxId, rows.reduce((n, r) => n + (r.rawSize ?? 0), 0))) throw new RecoverableQuotaError();
 
   const folders = await prisma.folder.findMany({ where: { mailboxId }, select: { id: true, name: true } });
   const inbox = folders.find((f) => f.name === 'INBOX') ?? folders.find((f) => f.name === 'Inbox');
