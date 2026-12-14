@@ -160,6 +160,9 @@ step writes, and a database without the CoreMail schema changes nothing).
 
 ### Database and Redis connection
 
+An external Redis must be version 7 or newer (or Valkey): the attempt and rate
+counters use `EXPIRE … NX` (since 10.10.5). The bundled Compose files ship Redis 7.
+
 When `DATABASE_URL` / `REDIS_URL` are not set (or empty), the entrypoint builds
 them the way the Compose files do:
 

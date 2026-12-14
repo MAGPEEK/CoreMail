@@ -386,9 +386,9 @@ export class FakeRedis {
     this.store.set(key, { v: String(n), exp: e?.exp ?? null });
     return n;
   }
-  async expire(key: string, s: number) {
+  async expire(key: string, s: number, mode?: 'NX') {
     const e = this.live(key);
-    if (!e) return 0;
+    if (!e || (mode === 'NX' && e.exp !== null)) return 0; // 10.10.5: NX like Redis 7
     e.exp = Date.now() + s * 1000;
     return 1;
   }

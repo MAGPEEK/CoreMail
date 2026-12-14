@@ -16,7 +16,7 @@ const log = createLogger('core:rate-limit');
 
 export interface CounterStore {
   incr(key: string): Promise<number>;
-  expire(key: string, seconds: number): Promise<unknown>;
+  expire(key: string, seconds: number, mode?: 'NX'): Promise<unknown>;
 }
 
 export interface RateDecision { allowed: boolean; count: number; limit: number; retryAfterSec: number }
@@ -85,7 +85,7 @@ export function createFixedWindowLimiter(opts: FixedWindowLimiterOptions): Fixed
     const s = opts.store();
     return Promise.race([
       s.incr(key).then(async (n) => {
-        if (n === 1) await s.expire(key, opts.windowSec + 1);
+        await s.expire(key, opts.windowSec + 1, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
         return n;
       }),
       new Promise<number>((_, reject) => { timer = setTimeout(() => reject(new Error('rate-limit store timeout')), timeoutMs); }),

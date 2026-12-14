@@ -19,7 +19,7 @@ function memoryStore(): CounterStore & { keys: Map<string, number>; expiries: st
   return {
     keys, expiries,
     incr: async (k) => { const n = (keys.get(k) ?? 0) + 1; keys.set(k, n); return n; },
-    expire: async (k) => { expiries.push(k); return 1; },
+    expire: async (k, _s, mode) => { if (mode === 'NX' && expiries.includes(k)) return 0; expiries.push(k); return 1; }, // NX like Redis 7
   };
 }
 
@@ -33,7 +33,7 @@ test('fixed window: counts per key, refuses above the limit, resets in the next 
   assert.equal(third.allowed, false);
   assert.ok(third.retryAfterSec >= 1 && third.retryAfterSec <= 60);
   assert.equal((await rl.hit('b')).allowed, true, 'keys are independent');
-  assert.deepEqual(store.expiries.length, 2, 'EXPIRE once per key and window');
+  assert.deepEqual(store.expiries.length, 2, 'a TTL set once per key and window');
   assert.ok([...store.keys.keys()].every((k) => k.startsWith('ratelimit:x:')));
   t += 60_000;
   assert.equal((await rl.hit('a')).allowed, true, 'new window');

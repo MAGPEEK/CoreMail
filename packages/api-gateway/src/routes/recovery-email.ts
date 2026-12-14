@@ -104,7 +104,7 @@ recoveryEmailRouter.put('/', async (req: Request, res: Response) => {
 
   const rateKey = `recovery:rate:${user.userId}`;
   const n = await authRedis().incr(rateKey);
-  if (n === 1) await authRedis().expire(rateKey, 3600);
+  await authRedis().expire(rateKey, 3600, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
   if (n > RECOVERY_CHANGES_PER_HOUR) {
     res.status(429).json({ error: 'Zu viele Änderungen. Bitte versuchen Sie es später erneut.', code: 'RATE_LIMITED' });
     return;

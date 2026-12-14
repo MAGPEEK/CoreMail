@@ -77,7 +77,7 @@ async function overBudget(ip: string): Promise<boolean> {
   const hour = Math.floor(Date.now() / 3_600_000);
   const bump = async (key: string): Promise<number> => {
     const n = await redis.incr(key);
-    if (n === 1) await redis.expire(key, 3_700);
+    await redis.expire(key, 3_700, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
     return n;
   };
   const [perIp, global] = await Promise.all([bump(`selfreg:ip:${ip}:${hour}`), bump(`selfreg:all:${hour}`)]);

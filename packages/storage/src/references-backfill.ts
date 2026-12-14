@@ -162,7 +162,7 @@ export function createMemoryFailureTracker(
 /** Redis commands the shared tracker needs (ioredis-compatible). */
 export interface BackfillFailureRedis {
   incr(key: string): Promise<number>;
-  pexpire(key: string, ms: number): Promise<number>;
+  pexpire(key: string, ms: number, mode?: 'NX'): Promise<number>;
   mget(...keys: string[]): Promise<Array<string | null>>;
 }
 
@@ -184,7 +184,7 @@ export function createRedisFailureTracker(redis: BackfillFailureRedis, opts: { t
     async record(ids) {
       for (const id of ids) {
         const n = await redis.incr(key(id));
-        if (n === 1) await redis.pexpire(key(id), ttl);
+        await redis.pexpire(key(id), ttl, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
       }
     },
   };

@@ -149,7 +149,7 @@ export interface MailAuthRedis {
   incr(key: string): Promise<number>;
   /** 10.9.6: gives back the slot an attempt claimed (it succeeded or ended without a verdict). */
   decr(key: string): Promise<number>;
-  expire(key: string, seconds: number): Promise<unknown>;
+  expire(key: string, seconds: number, mode?: 'NX'): Promise<unknown>;
   ttl(key: string): Promise<number>;
   /** 10.8: remaining lifetime in ms (optional — the login wait time rounds it UP to whole seconds). */
   pttl?(key: string): Promise<number>;
@@ -701,7 +701,7 @@ function lockoutCore(deps: LockoutCoreDeps) {
     try {
       const failKey = KEY.fail(scope, id);
       const n = await redis.incr(failKey);
-      if (n === 1) await redis.expire(failKey, scope === 'ip' ? limits.ipWindowSec : limits.accountWindowSec);
+      await redis.expire(failKey, scope === 'ip' ? limits.ipWindowSec : limits.accountWindowSec, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
       return n;
     } catch (err) {
       log?.error({ err, scope }, 'mail-auth: Redis error while counting an attempt — failing open');
@@ -716,7 +716,7 @@ function lockoutCore(deps: LockoutCoreDeps) {
     try {
       const key = KEY.pend(scope, id);
       const n = by > 0 ? await redis.incr(key) : await redis.decr(key);
-      if (by > 0 && n === 1) await redis.expire(key, PEND_TTL_SEC);
+      if (by > 0) await redis.expire(key, PEND_TTL_SEC, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
       if (by < 0 && n <= 0) await redis.del(key);
       return n;
     } catch (err) {
@@ -792,7 +792,7 @@ function lockoutCore(deps: LockoutCoreDeps) {
         if (scope === 'ip') {
           const locksKey = KEY.locks(id);
           locksInWindow = await redis.incr(locksKey);
-          if (locksInWindow === 1) await redis.expire(locksKey, REPEAT_LOCK_WINDOW_SEC);
+          await redis.expire(locksKey, REPEAT_LOCK_WINDOW_SEC, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
         }
         log?.warn({ scope, failures: n, strikes, lockSec, protocol: ctx.protocol }, 'mail-auth: lockout');
         emit({
@@ -829,7 +829,7 @@ function lockoutCore(deps: LockoutCoreDeps) {
       if ((await redis.ttl(KEY.knownNet(acctId, netHash))) <= 0) return;
       const key = KEY.knownFail(acctId, netHash);
       const n = await redis.incr(key);
-      if (n === 1) await redis.expire(key, limits.accountWindowSec);
+      await redis.expire(key, limits.accountWindowSec, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
     } catch (err) {
       log?.error({ err }, 'mail-auth: Redis error while counting a known-network failure');
     }
@@ -1090,7 +1090,7 @@ export function createLoginLockout(deps: LoginLockoutDeps): LoginLockout {
     try {
       const failKey = KEY.pairFail(acct, ipId);
       const n = await redis.incr(failKey);
-      if (n === 1) await redis.expire(failKey, limits.accountWindowSec);
+      await redis.expire(failKey, limits.accountWindowSec, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
       const waitSec = loginDelayFor(n, limits);
       if (waitSec > 0) {
         await redis.set(KEY.pairWait(acct, ipId), String(n), 'EX', waitSec);

@@ -193,7 +193,7 @@ export interface NotifyRedis {
   set(key: string, value: string, mode: 'EX', seconds: number, flag: 'NX'): Promise<'OK' | null>;
   ttl(key: string): Promise<number>;
   incr(key: string): Promise<number>;
-  expire(key: string, seconds: number): Promise<unknown>;
+  expire(key: string, seconds: number, mode?: 'NX'): Promise<unknown>;
   del(...keys: string[]): Promise<number>;
 }
 
@@ -392,7 +392,7 @@ export function createLockoutEventHandler(deps: LockoutHandlerDeps): (e: Lockout
             const bucket = Math.floor(now() / (FAILURE_WINDOW_SEC * 1000));
             const key = NOTIFY_KEYS.failures(bucket);
             const n = await r.incr(key);
-            if (n === 1) await r.expire(key, FAILURE_WINDOW_SEC * 2);
+            await r.expire(key, FAILURE_WINDOW_SEC * 2, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
             if (n === s.failureAlertThreshold) await queue({ kind: 'failures', count: n, windowMin: FAILURE_WINDOW_SEC / 60, at }, s);
           }
           return;

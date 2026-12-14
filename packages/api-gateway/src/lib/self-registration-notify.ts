@@ -73,7 +73,7 @@ export async function notifyPendingRegistration(n: PendingNotice): Promise<boole
   try {
     const redis = authRedis();
     const count = await redis.incr(NOTICE_GATE_KEY);
-    if (count === 1) await redis.expire(NOTICE_GATE_KEY, NOTICE_INTERVAL_SEC);
+    await redis.expire(NOTICE_GATE_KEY, NOTICE_INTERVAL_SEC, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
     if (count !== 1) return false;
     await notifier(n);
     return true;

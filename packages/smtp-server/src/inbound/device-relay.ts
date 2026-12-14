@@ -157,7 +157,7 @@ async function takeRelaySlot(ip: string, limit: number): Promise<boolean> {
   const key = `smtp:device-relay:rate:${ip}:${bucket}`;
   const redis = getRedisClient();
   const count = await redis.incr(key);
-  if (count === 1) await redis.expire(key, 120);
+  await redis.expire(key, 120, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
   return count <= limit;
 }
 

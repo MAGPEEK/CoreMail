@@ -162,7 +162,7 @@ const redisSampler = (): SharedSampler | null => {
   if (!redis) return null;
   return async (key) => {
     const n = await redis.incr(key);
-    if (n === 1) await redis.expire(key, 120);
+    await redis.expire(key, 120, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
     return n;
   };
 };
