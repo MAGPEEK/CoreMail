@@ -121,7 +121,7 @@ export function realtimePlan(name: string, data: unknown): RealtimePlan {
   const d: Obj = data && typeof data === 'object' && !Array.isArray(data) ? data as Obj : {};
   switch (name) {
     case 'mailbox': return mailboxPlan(d);
-    case 'mail:new': return { invalidate: [], hint: newMailHint(d), icon: '📧' };
+    case 'mail:new': return { invalidate: [], hint: newMailHint(d), icon: '✉️' };
     case 'calendar': return calendarPlan(d);
     // tasks with a due date show in the calendar as well
     case 'tasks': return { invalidate: [['tasks'], ['calendar-events']] };

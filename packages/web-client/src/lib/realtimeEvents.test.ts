@@ -46,7 +46,7 @@ test('calendar: data refresh; share hints only for the grantee actions create / 
 });
 
 test('mail:new is a hint only; branding refreshes the branding; unknown / malformed change nothing', () => {
-  assert.deepEqual(realtimePlan('mail:new', { fromName: 'Ann', subject: 'Hi' }), { invalidate: [], hint: 'Ann: Hi', icon: '📧' });
+  assert.deepEqual(realtimePlan('mail:new', { fromName: 'Ann', subject: 'Hi' }), { invalidate: [], hint: 'Ann: Hi', icon: '✉️' });
   assert.equal(realtimePlan('mail:new', { fromAddr: 'a@example.test' }).hint, 'a@example.test: (Kein Betreff)');
   assert.equal(realtimePlan('mail:new', null).hint, 'Unbekannt: (Kein Betreff)');
   assert.deepEqual(realtimePlan('branding', {}), { invalidate: [], refreshBranding: true });

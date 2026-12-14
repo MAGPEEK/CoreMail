@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useLocation, Link } from 'react-router-dom';
 import {
-  User, PenLine, BellOff, Shield, Key, HardDrive, Trash2,
+  User, PenLine, BellOff, Shield, Key, HardDrive, Trash2, Inbox,
   ChevronDown, Loader2, Lock, Palette, Sun, Moon, Monitor, Check,
   ShieldCheck, ShieldOff, Copy, RefreshCw, AlertTriangle, Globe, CalendarDays,
   Tag, Star, Plus, Pencil, X as XIcon, Smartphone, AlertCircle,
@@ -661,9 +661,10 @@ const FOLDER_COLORS: Record<string, string> = {
 const FALLBACK_COLORS = ['#06b6d4', '#ec4899', '#f97316', '#14b8a6', '#a78bfa'];
 
 const FOLDER_ICON_MAP: Record<string, React.ElementType> = {
-  INBOX: () => <span className="text-fg-subtle">📥</span>,
+  // 10.10.1: the same icons as the folder pane (emoji rendered as pictures on Windows)
+  INBOX: Inbox,
   Trash: Trash2,
-  Junk:  () => <span className="text-fg-subtle">⚠️</span>,
+  Junk:  AlertTriangle,
 };
 
 // v8.1: Recover deleted items
