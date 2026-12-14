@@ -97,3 +97,20 @@ export interface DirectoryEntry { id: string; displayName: string; email: string
 export function countLabel(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
 }
+
+/**
+ * Load every page of a paged list (limit / offset) until a short page comes back — or one with no
+ * new ids, so a list changing under the paging cannot loop forever.
+ */
+export async function loadAllPages<T extends { id: string }>(
+  fetchPage: (offset: number) => Promise<T[]>,
+  pageSize: number,
+): Promise<T[]> {
+  const all = new Map<string, T>();
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await fetchPage(offset);
+    const before = all.size;
+    for (const item of page) all.set(item.id, item);
+    if (page.length < pageSize || all.size === before) return [...all.values()];
+  }
+}

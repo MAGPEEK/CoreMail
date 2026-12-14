@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  categoryCounts, contactInfoLines, countLabel, filterByCategory, isOwnContact, nameParts, primaryPhone,
+  categoryCounts, contactInfoLines, countLabel, filterByCategory, isOwnContact, loadAllPages, nameParts, primaryPhone,
   sameView, sortContacts, telHref, ALL_CONTACTS_VIEW, type ListContact,
 } from './contactsList.ts';
 
@@ -63,4 +63,17 @@ test('sameView compares kind and category', () => {
 test('countLabel pluralises', () => {
   assert.equal(countLabel(1, 'Kontakt', 'Kontakte'), '1 Kontakt');
   assert.equal(countLabel(0, 'Kontakt', 'Kontakte'), '0 Kontakte');
+});
+
+test('loadAllPages: reads pages until a short one; stops on a page with no new ids', async () => {
+  const rows = Array.from({ length: 5 }, (_, i) => ({ id: `c${i}` }));
+  const asked: number[] = [];
+  const all = await loadAllPages(async (offset) => { asked.push(offset); return rows.slice(offset, offset + 2); }, 2);
+  assert.deepEqual(all.map((r) => r.id), ['c0', 'c1', 'c2', 'c3', 'c4']);
+  assert.deepEqual(asked, [0, 2, 4]);
+  // a server that keeps returning the same full page must not loop forever
+  let calls = 0;
+  const stuck = await loadAllPages(async () => { calls++; return rows.slice(0, 2); }, 2);
+  assert.equal(stuck.length, 2);
+  assert.equal(calls, 2);
 });

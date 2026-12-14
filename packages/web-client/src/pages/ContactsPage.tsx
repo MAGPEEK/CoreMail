@@ -18,7 +18,7 @@ import {
 } from '../lib/contactGroups.js';
 import { categoriesAfterToggle, categoryOptions } from '../lib/itemCategories.js';
 import {
-  ALL_CONTACTS_VIEW, categoryCounts, contactInfoLines, countLabel, filterByCategory, isOwnContact, primaryPhone, sortContacts, telHref,
+  ALL_CONTACTS_VIEW, categoryCounts, contactInfoLines, countLabel, filterByCategory, isOwnContact, loadAllPages, primaryPhone, sortContacts, telHref,
   type ContactSortKey, type DirectoryEntry, type SidebarView,
 } from '../lib/contactsList.js';
 import { selectionFacts, type ContactsAction, type ContactsSelectionKind } from '../lib/contactsCommands.js';
@@ -42,15 +42,9 @@ type Pane = 'nav' | 'list' | 'detail';
 const GAL_LIMIT = 200;
 const CONTACT_PAGE = 500;
 
-/** Every own contact: the server pages the list, so pages are loaded until a short one comes back. */
-async function loadAllContacts(): Promise<Contact[]> {
-  const all: Contact[] = [];
-  for (;;) {
-    const page = await api.get<Contact[]>(`/contacts?limit=${CONTACT_PAGE}&offset=${all.length}`);
-    all.push(...page);
-    if (page.length < CONTACT_PAGE) return all;
-  }
-}
+/** Every own contact (the server pages the list). */
+const loadAllContacts = (): Promise<Contact[]> =>
+  loadAllPages((offset) => api.get<Contact[]>(`/contacts?limit=${CONTACT_PAGE}&offset=${offset}`), CONTACT_PAGE);
 
 function viewTitle(view: SidebarView): string {
   if (view.kind === 'groups') return 'Ihre Kontaktlisten';
