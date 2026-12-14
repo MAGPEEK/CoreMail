@@ -199,7 +199,7 @@ test('10.9.8: a mail port is probed with the name of the certificate assigned to
   const row = (certPem: string, services: string[]) => ({ certPem, services, isActiveProtocol: true, status: 'ACTIVE', type: 'LETSENCRYPT', acmeStaging: false });
   const certs = [row(imap, ['IMAP']), row(mail, ['POP3'])];
   assert.equal(probeServername('imap', certs, 'mail.example.test'), 'imap.example.test', 'own protocol certificate → its name');
-  assert.equal(probeServername('pop3', certs, 'mail.example.test'), 'mail.example.test', 'covers the public host name');
-  assert.equal(probeServername('smtp', certs, 'mail.example.test'), 'mail.example.test', 'nothing assigned');
-  assert.equal(probeServername('imap', [{ ...certs[0]!, acmeStaging: true }], 'mail.example.test'), 'mail.example.test', 'staging is never served');
+  assert.equal(probeServername('pop3', certs, 'mail.example.test'), null, 'covers the public host name: one probe is enough');
+  assert.equal(probeServername('smtp', certs, 'mail.example.test'), null, 'nothing assigned');
+  assert.equal(probeServername('imap', [{ ...certs[0]!, acmeStaging: true }], 'mail.example.test'), null, 'staging is never served');
 });

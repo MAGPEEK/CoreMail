@@ -38,6 +38,7 @@ const { createSelfSignedPem } = await import('./protocol-cert-assign.js');
 
 const good = await createSelfSignedPem(['mail.example.com']);
 const other = await createSelfSignedPem(['mail.localhost']);
+const imapOwn = await createSelfSignedPem(['imap.example.com']);
 const ctx = (c: { certPem: string; keyPem: string }) => tls.createSecureContext({ cert: c.certPem, key: c.keyPem });
 
 const servers: net.Server[] = [];
@@ -86,6 +87,9 @@ before(async () => {
     pop3: await listen(starttlsServer('pop3', good)),
     smtpNoTls: await listen(starttlsServer('smtp', good, { offer: false })),
     silent: await listen(net.createServer((s) => s.on('error', () => undefined))),
+    // 10.9.8: picks the certificate per SNI like the mail servers since 10.9.5
+    sni: await listen(tls.createServer({ cert: good.certPem, key: good.keyPem,
+      SNICallback: (name, cb) => cb(null, name === 'imap.example.com' ? ctx(imapOwn) : ctx(good)) }, (s) => s.on('error', () => undefined))),
   };
 });
 after(() => { for (const s of servers) s.close(); });
@@ -266,6 +270,31 @@ test('GET /served probes the configured listeners, matches the cert row and sugg
     assert.deepEqual(body.suggestedCert, { id: 'le', name: 'mail.example.com (LE)' });
     // w1: the protocol certificate's stored key ('k') is unreadable → reported by name, no key data
     assert.deepEqual(body.unreadableKeys, [{ id: 'self', name: 'mail.localhost', services: ['SMTP', 'IMAP', 'POP3'], https: false }]);
+  } finally {
+    srv.close();
+  }
+});
+
+test('10.9.8: GET /served — IMAP with its own imap.<domain> certificate is reported as served, without a problem or note', async () => {
+  core.installAsyncErrorHandling(express);
+  const app = express();
+  app.use('/api/v1/admin/certificates', requireAuth, adminCertificatesRouter);
+  const srv: Server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  try {
+    listeners = [{ service: 'IMAP', address: '127.0.0.1', port: ports['sni'], ssl: true }];
+    certRows = [
+      { id: 'mail', name: 'mail.example.com', type: 'UPLOADED', status: 'ACTIVE', acmeStaging: false, certPem: good.certPem, keyPem: good.keyPem, isActiveProtocol: true, isActiveHttps: false, services: ['POP3'] },
+      { id: 'imap', name: 'imap.example.com', type: 'UPLOADED', status: 'ACTIVE', acmeStaging: false, certPem: imapOwn.certPem, keyPem: imapOwn.keyPem, isActiveProtocol: true, isActiveHttps: false, services: ['IMAP'] },
+    ];
+    const r = await fetch(`http://127.0.0.1:${(srv.address() as AddressInfo).port}/api/v1/admin/certificates/served`, {
+      headers: { authorization: `Bearer ${tok}` },
+    });
+    const body = await r.json() as { ports: Row[] };
+    const imap = body.ports[0]!;
+    assert.equal(imap['certId'], 'imap', 'the IMAP certificate is what IMAP clients get (SNI imap.example.com)');
+    assert.equal(imap['note'], null, 'clients of the public host name get the mail certificate — no "certificate error" note');
+    assert.deepEqual(imap['coveredNames'], ['mail.example.com']);
   } finally {
     srv.close();
   }
