@@ -596,3 +596,33 @@ test('audit: a timed series is stored in the user\'s zone (TZID, keeps 09:00 acr
     alicePrefs = {};
   }
 });
+
+test('review: a UTC series moves to the owner\'s zone only when its time changes (SEQUENCE raised); floating times never', async () => {
+  const series = (id: string, floating: boolean) => {
+    const s = new Date('2026-03-02T08:00:00Z'), e = new Date('2026-03-02T09:00:00Z');
+    let icalData = buildVCalendar({ uid: `${id}@test`, summary: id, start: s, end: e, rrule: 'FREQ=WEEKLY' });
+    if (floating) icalData = icalData.replace('DTSTART:20260302T080000Z', 'DTSTART:20260302T080000').replace('DTEND:20260302T090000Z', 'DTEND:20260302T090000');
+    const row: Row = { id, calendarId: 'cal1', uid: `${id}@test`, summary: id, description: '', location: '', dtStart: s, dtEnd: e, allDay: false,
+      recurring: true, rrule: 'FREQ=WEEKLY', classification: 'PUBLIC', showAs: 'BUSY', status: 'CONFIRMED', sequence: 0, organizer: null, attendees: [],
+      icalData, createdAt: new Date(), updatedAt: new Date() };
+    events.push(row);
+    return row;
+  };
+  alicePrefs = { regional: { timeZone: 'Europe/Berlin' } };
+  try {
+    const utc = series('utc-series', false);
+    assert.equal((await call('PUT', `/events/${utc['id']}`, { summary: 'nur Titel' })).status, 200);
+    assert.match(String(utc['icalData']), /DTSTART:20260302T080000Z/, 'a title edit leaves the stored DTSTART alone');
+    assert.equal(utc['sequence'], 1, 'title change only');
+    const before = utc['sequence'] as number;
+    assert.equal((await call('PUT', `/events/${utc['id']}`, { dtStart: '2026-03-02T09:00:00.000Z', dtEnd: '2026-03-02T10:00:00.000Z' })).status, 200);
+    assert.match(String(utc['icalData']), /DTSTART;TZID=Europe\/Berlin:20260302T100000/);
+    assert.equal(utc['sequence'], before + 1);
+
+    const floating = series('floating-series', true);
+    assert.equal((await call('PUT', `/events/${floating['id']}`, { dtStart: '2026-03-02T09:00:00.000Z', dtEnd: '2026-03-02T10:00:00.000Z' })).status, 200);
+    assert.doesNotMatch(String(floating['icalData']), /TZID=/, 'floating series is not converted');
+  } finally {
+    alicePrefs = {};
+  }
+});

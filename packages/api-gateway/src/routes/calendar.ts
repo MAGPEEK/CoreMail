@@ -22,7 +22,7 @@ import {
   type AttendeeData,
 } from '../lib/imip.js';
 import {
-  buildVCalendar, patchVEvent, normalizeAllDayRange, granteeMayWrite, parseCalendarObject, SHOW_AS_VALUES,
+  buildVCalendar, patchVEvent, normalizeAllDayRange, parseIcal, findMainVEvent, getProperty, granteeMayWrite, parseCalendarObject, SHOW_AS_VALUES,
   stricterClassification,
   type AlarmSpec, type ShowAs, type VEventFields, type VEventPatch,
 } from '@coremail/core/calendar';
@@ -1052,8 +1052,8 @@ calendarRouter.post('/events', async (req: Request, res: Response) => {
   // 10.5 review: the invitations count against the send rate — refused before anything is stored
   if (!(await invitationRateAllowed(req, res, attendeesJson))) return;
 
-  // a timed series is written in the user's zone (TZID), so it keeps its local time across DST
-  const seriesZone = rruleValue && !allDay ? (await loadPreferences(userId)).regional.timeZone : '';
+  // a timed series is written in the calendar owner's zone (TZID), so it keeps its local time across DST
+  const seriesZone = rruleValue && !allDay ? (await loadPreferences(access.ownerId)).regional.timeZone : '';
   const icalData = buildVCalendar({
     uid, summary, description, location, allDay, classification, showAs,
     start: range.start, end: range.end,
@@ -1182,12 +1182,14 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
   // v3.18.25 A5: if relevant fields changed → sequence++ and send new
   // REQUEST mails to all attendees. „Relevant" fields are all those that
   // appear in the iMIP mail (summary, dates, location, recurrence, attendees).
-  const willSendUpdate =
-    (summary !== undefined && summary !== event.summary) ||
+  const timingChanged =
     range.start.getTime() !== event.dtStart.getTime() ||
     range.end.getTime() !== event.dtEnd.getTime() ||
     effectiveAllDay !== event.allDay ||
-    effectiveRrule !== event.rrule ||
+    effectiveRrule !== event.rrule;
+  const willSendUpdate =
+    (summary !== undefined && summary !== event.summary) ||
+    timingChanged ||
     (location !== undefined && location !== event.location) ||
     (attendees !== undefined && attendeeKey(newAttendees) !== attendeeKey(storedAttendees));
   const newSequence = event.sequence + (willSendUpdate ? 1 : 0);
@@ -1208,11 +1210,18 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
 
   // Patch the stored iCal instead of regenerating it: RRULE/EXDATE/VALARM/TZID/
   // X-properties written by CalDAV clients survive a REST edit.
-  // a timed series stored in UTC moves to the user's zone (TZID), so it keeps its local time across DST
-  // (not with EXDATEs / overrides: their UTC instants after a DST change would no longer match)
+  // a timed series stored in UTC (DTSTART ...Z) moves to the calendar owner's zone (TZID), so it keeps
+  // its local time across DST — only when its time or recurrence changes (then SEQUENCE is raised and
+  // the attendees get the update: timingChanged is part of willSendUpdate). Not with EXDATEs /
+  // overrides (their UTC instants after a DST change would no longer match), never for floating
+  // or custom-VTIMEZONE times.
   const stored = parseCalendarObject(event.icalData);
-  const plainUtcSeries = !!stored && !stored.main.tzid && stored.main.exdates.length === 0 && stored.overrides.length === 0;
-  const anchorZone = effectiveRrule && !effectiveAllDay && plainUtcSeries ? (await loadPreferences(userId)).regional.timeZone : '';
+  const storedRoot = parseIcal(event.icalData);
+  const storedMain = storedRoot ? findMainVEvent(storedRoot) : null;
+  const utcStart = /Z$/i.test(storedMain ? getProperty(storedMain, 'DTSTART')?.value.trim() ?? '' : '');
+  const plainUtcSeries = utcStart && !!stored && stored.main.exdates.length === 0 && stored.overrides.length === 0;
+  const anchorZone = timingChanged && effectiveRrule && !effectiveAllDay && plainUtcSeries
+    ? (await loadPreferences(access.ownerId)).regional.timeZone : '';
   const patch: VEventPatch = {
     ...(summary !== undefined ? { summary } : {}),
     ...(description !== undefined ? { description } : {}),
