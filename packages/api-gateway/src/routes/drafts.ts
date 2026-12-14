@@ -345,10 +345,6 @@ async function writeDraft(
     }
     throw err;
   }
-  if (!previous) {
-    await prisma.folder.update({ where: { id: drafts.id }, data: { totalCount: { increment: 1 } } })
-      .catch((e: unknown) => log.warn({ err: e }, 'Drafts counter update failed'));
-  }
 
   const rows = await prisma.attachment.findMany({ where: { messageId: created.id } }) as DraftRow['attachments'];
   if (previous) {
@@ -445,8 +441,6 @@ draftsRouter.delete('/:id', async (req: Request, res: Response) => {
   await prisma.$transaction((tx) => expunge(tx, [id], {
     mailboxId: draft.folder.mailboxId, where: { folderId: draft.folder.id, deletedAt: null },
   }));
-  await prisma.folder.update({ where: { id: draft.folder.id }, data: { totalCount: { decrement: 1 } } })
-    .catch((e: unknown) => log.warn({ err: e }, 'Drafts counter update failed'));
   res.json({ ok: true });
 });
 
@@ -586,8 +580,6 @@ draftsRouter.post('/:id/send', sendRateLimiter.middleware, async (req: Request, 
           await markDraftQueued(draft, info); // throws → performSend answers SEND_STATE_UNSAVED
           return;
         }
-        await prisma.folder.update({ where: { id: draft.folder.id }, data: { totalCount: { decrement: 1 } } }).catch(() => undefined);
-        if (sent) await prisma.folder.update({ where: { id: sent.id }, data: { totalCount: { increment: 1 } } }).catch(() => undefined);
       },
     });
   } catch (err) {
@@ -644,8 +636,6 @@ draftsRouter.post('/:id/unsend', async (req: Request, res: Response) => {
     await prisma.$transaction((tx) => moveMessages(tx, [id], drafts.id, {
       targetMailboxId: drafts.mailboxId, sourceMailboxId: msg.folder.mailboxId, data: cleared,
     }));
-    await prisma.folder.update({ where: { id: msg.folderId }, data: { totalCount: { decrement: 1 } } }).catch(() => undefined);
-    await prisma.folder.update({ where: { id: drafts.id }, data: { totalCount: { increment: 1 } } }).catch(() => undefined);
   }
   await clearDraftState(userId, id); // editable and sendable again
   res.json({ ok: true, id });

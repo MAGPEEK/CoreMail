@@ -753,11 +753,8 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
 
   // Mark as read (9.4: not with ?markRead=false — the webmail decides itself)
   if (markReadRequested(req.query) && !msg.flags.includes('\\Seen')) {
+    // 10.9.10: the folder counters are recounted after the commit (change scope)
     await prisma.$transaction((tx) => setFlags(tx, [{ id, flags: [...msg.flags, '\\Seen'] }]));
-    await prisma.folder.update({
-      where: { id: msg.folderId },
-      data: { unreadCount: { decrement: 1 } },
-    });
   }
 
   // 9.4: what the webmail does with external images (webmail policy + trusted senders)
@@ -842,11 +839,6 @@ mailRouter.delete('/messages/:id', async (req: Request, res: Response) => {
       await prisma.$transaction((tx) => expunge(tx, [id], { mailboxId }));
     }
   }
-
-  await prisma.folder.update({
-    where: { id: msg.folderId },
-    data: { totalCount: { decrement: 1 } },
-  }).catch(() => undefined);
 
   res.json({ ok: true });
 });
@@ -1414,7 +1406,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         }));
         await prisma.folder.update({
           where: { id: sentFolder.id },
-          data: { totalCount: { increment: 1 }, changeKey: sentCopy.modSeq.toString() },
+          data: { changeKey: sentCopy.modSeq.toString() },
         });
       } catch (e) {
         log.warn({ err: e }, 'Could not store Sent copy');

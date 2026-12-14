@@ -61,10 +61,6 @@ async function deliver(n: SecurityNotice): Promise<void> {
     messageId: `<${Date.now()}.${randomBytes(8).toString('hex')}@coremail.system>`,
     references: '',
   }));
-  await prisma.folder.update({
-    where: { id: inbox.id },
-    data: { totalCount: { increment: 1 }, unreadCount: { increment: 1 } },
-  }).catch(() => undefined);
 }
 
 /** Delivers a security notice to the user's INBOX (fire-and-forget safe). */

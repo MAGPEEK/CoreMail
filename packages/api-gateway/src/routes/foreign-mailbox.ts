@@ -524,7 +524,6 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     // right on it (READ_ONLY / Reviewer must not change the mailbox).
     if (canEditItem(accessOf(f, msg.folderId), ownItem(f, msg)) && markReadRequested(req.query) && !msg.flags.includes('\\Seen')) {
       await prisma.$transaction((tx) => setFlags(tx, [{ id: msg.id, flags: [...msg.flags, '\\Seen'] }], { mailboxId: f.entry.mailboxId }));
-      await prisma.folder.update({ where: { id: msg.folderId }, data: { unreadCount: { decrement: 1 } } }).catch(() => undefined);
     }
     // 9.4: external images follow the reader's webmail policy and trusted senders
     res.json({ ...msg, externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });

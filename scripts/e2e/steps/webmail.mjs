@@ -5,7 +5,7 @@
 // 403 READ_ONLY (shared + delegated), SEND_AS-free users see nothing; 9.4 live
 // stream (contacts / calendar / mailbox events), manifest + service worker. Grants made
 // here are removed again at the end. 10.1: personal mail templates (CRUD, ownership, live event).
-import { BASE, check, assert, creds, http, session, openSse } from '../lib.mjs';
+import { BASE, check, assert, creds, http, session, openSse, waitFor } from '../lib.mjs';
 
 export async function run(state) {
   const c = creds();
@@ -188,6 +188,32 @@ export async function run(state) {
   } finally {
     live.close();
   }
+
+  // 10.9.10: the folder counters follow every webmail write (read, move to Trash, Sent copy) — before, they drifted
+  await check('webmail: folder counters follow delivery, read, delete and the Sent copy', async () => {
+    const counts = async () => Object.fromEntries(((await http('GET', '/api/v1/mail/folders', { token: A })).json ?? [])
+      .filter((f) => ['INBOX', 'Sent', 'Trash'].includes(f.name)).map((f) => [f.name, [f.totalCount, f.unreadCount]]));
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const expect = (want, what) => waitFor(async () => { const now = await counts(); return same(now, want) ? now : null; }, { timeout: 30000, what })
+      .catch(async (e) => { throw new Error(`${e.message}: want ${JSON.stringify(want)}, got ${JSON.stringify(await counts())}`); });
+    const before = await counts();
+    const add = (name, dt, du) => ({ [name]: [before[name][0] + dt, before[name][1] + du] });
+    const subject = `E2E counters ${Date.now()}`;
+    const sent = await http('POST', '/api/v1/mail/send', { token: A, body: { to: [state.users.a.email], subject, bodyText: 'counter check' } });
+    assert(sent.status === 200, `send ${sent.status} ${sent.text.slice(0, 200)}`);
+    await expect({ ...before, ...add('INBOX', 1, 1), ...add('Sent', 1, 0) }, 'counters after the delivery');
+    const inbox = ((await http('GET', '/api/v1/mail/folders', { token: A })).json ?? []).find((f) => f.name === 'INBOX');
+    const list = (await http('GET', `/api/v1/mail/folders/${inbox.id}/messages?limit=50`, { token: A })).json?.messages ?? [];
+    const msg = list.find((m) => m.subject === subject);
+    assert(msg, 'delivered mail not in the INBOX list');
+    assert((await http('GET', `/api/v1/mail/messages/${msg.id}`, { token: A })).status === 200, 'open');
+    await expect({ ...before, ...add('INBOX', 1, 0), ...add('Sent', 1, 0) }, 'counters after reading');
+    assert((await http('POST', '/api/v1/mail/messages/bulk', { token: A, body: { ids: [msg.id], action: 'unread' } })).status === 200, 'unread');
+    await expect({ ...before, ...add('INBOX', 1, 1), ...add('Sent', 1, 0) }, 'counters after marking unread');
+    assert((await http('DELETE', `/api/v1/mail/messages/${msg.id}`, { token: A })).status === 200, 'delete');
+    const after = await expect({ ...before, ...add('Sent', 1, 0), ...add('Trash', 1, 1) }, 'counters after the delete');
+    return JSON.stringify(after);
+  });
 
   await check('webmail: installable — /manifest.webmanifest from the branding, service worker served uncached', async () => {
     const m = await http('GET', '/manifest.webmanifest');

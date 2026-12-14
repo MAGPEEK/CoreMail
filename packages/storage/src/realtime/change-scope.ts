@@ -27,6 +27,8 @@ import { mergeMailboxChange, publishMailboxChange, type MailboxChangeEvent } fro
 
 interface Collector {
   changes: Map<string, MailboxChangeEvent>;
+  /** 10.9.10: every folder a write touched (kept apart: a merged event may drop its folder list). */
+  folders: Set<string>;
   /** Set once the scope ended; late writes from detached async work start a new one. */
   closed: boolean;
   /** tx = an interactive transaction (dropped on rollback); defer = a writer's unit of work. */
@@ -40,6 +42,17 @@ type Publisher = (event: MailboxChangeEvent) => Promise<void>;
 /** null = the core publisher (resolved at call time, not at module load). */
 let publisherOverride: Publisher | null = null;
 
+type CounterRefresher = (folderIds: Iterable<string>) => Promise<void>;
+let counterRefresher: CounterRefresher | null = null;
+
+/**
+ * 10.9.10: recounts totalCount/unreadCount of the touched folders after the commit,
+ * before the change goes out — one place for every writer instead of a delta per caller.
+ */
+export function setFolderCounterRefresher(fn: CounterRefresher | null): void {
+  counterRefresher = fn;
+}
+
 /** Test seam: replace the publisher (null restores the default). */
 export function setMailboxChangePublisher(fn: Publisher | null): void {
   publisherOverride = fn;
@@ -52,13 +65,20 @@ function publish(change: MailboxChangeEvent): Promise<void> {
 function add(collector: Collector, change: MailboxChangeEvent): void {
   const prev = collector.changes.get(change.mailboxId);
   collector.changes.set(change.mailboxId, prev ? mergeMailboxChange(prev, change) : change);
+  for (const id of change.folderIds ?? []) collector.folders.add(id);
 }
 
 function flush(collector: Collector): void {
   collector.closed = true;
-  // publishMailboxChange never rejects (it logs); the write has committed either way
-  for (const change of collector.changes.values()) void publish(change);
+  const changes = [...collector.changes.values()];
+  const folders = [...collector.folders];
   collector.changes.clear();
+  collector.folders.clear();
+  // publishMailboxChange never rejects (it logs); the write has committed either way
+  const out = (): void => { for (const change of changes) void publish(change); };
+  if (!counterRefresher || folders.length === 0) { out(); return; }
+  // the counters first, so a consumer re-reading on the event sees them
+  void counterRefresher(folders).catch(() => undefined).then(out);
 }
 
 /** Ends a scope: its changes go to the enclosing scope, or out when there is none. */
@@ -66,12 +86,15 @@ function close(collector: Collector, parent: Collector | null): void {
   if (!parent) { flush(collector); return; }
   collector.closed = true;
   for (const change of collector.changes.values()) add(parent, change);
+  for (const id of collector.folders) parent.folders.add(id);
   collector.changes.clear();
+  collector.folders.clear();
 }
 
 function drop(collector: Collector): void {
   collector.closed = true;
   collector.changes.clear();
+  collector.folders.clear();
 }
 
 function openScope(): Collector | null {
@@ -84,7 +107,7 @@ export function recordMailboxChange(change: MailboxChangeEvent): void {
   const collector = openScope();
   if (collector) { add(collector, change); return; }
   if (!loose) {
-    const batch: Collector = { changes: new Map(), closed: false, kind: 'defer' };
+    const batch: Collector = { changes: new Map(), folders: new Set(), closed: false, kind: 'defer' };
     loose = batch;
     setTimeout(() => { if (loose === batch) loose = null; flush(batch); }, LOOSE_DELAY_MS).unref?.();
   }
@@ -104,7 +127,7 @@ async function runScoped<T>(kind: Collector['kind'], fn: () => Promise<T>): Prom
   // a transaction started inside a transaction is a separate database
   // transaction: its committed changes neither wait for nor die with the outer one
   const parent = kind === 'tx' && enclosing?.kind === 'tx' ? null : enclosing;
-  const collector: Collector = { changes: new Map(), closed: false, kind };
+  const collector: Collector = { changes: new Map(), folders: new Set(), closed: false, kind };
   let result: T;
   try {
     result = await scope.run(collector, fn);

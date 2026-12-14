@@ -73,10 +73,6 @@ export async function notifyMailboxInbox(mailboxId: string, opts: InternalNotify
       // No raw object: the References are known here, never left to the backfill.
       references: formatReferencesColumn(threadReferencesOf(opts.references ?? [], opts.inReplyTo)),
     }));
-    await prisma.folder.update({
-      where: { id: inbox.id },
-      data: { totalCount: { increment: 1 }, unreadCount: { increment: 1 } },
-    }).catch(() => undefined);
     log.info({ mailboxId, subject: opts.subject }, 'internal notification delivered');
     return msg.id;
   } catch (err) {

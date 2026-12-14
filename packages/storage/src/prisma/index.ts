@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { createLogger } from '@coremail/core/logger';
-import { installChangeScope } from '../realtime/change-scope.js';
+import { installChangeScope, setFolderCounterRefresher } from '../realtime/change-scope.js';
+import { recountFolders } from '../folder-counters.js';
 
 const log = createLogger('prisma');
 
@@ -18,6 +19,9 @@ function createPrismaClient(): PrismaClient {
   });
 }
 
+// a client handed in before the first import is a test fake (no SQL) — see the counter refresher below
+const providedClient = globalThis.__prisma !== undefined;
+
 // Singleton — reuse in development (hot reload), create fresh in production
 export const prisma: PrismaClient =
   globalThis.__prisma ?? createPrismaClient();
@@ -28,6 +32,8 @@ if (process.env['NODE_ENV'] !== 'production') {
 
 // 9.4: interactive transactions publish their mailbox changes after the commit.
 installChangeScope(prisma);
+// 10.9.10: the touched folders' counters are recounted after every commit
+if (!providedClient) setFolderCounterRefresher((ids) => recountFolders(prisma, ids));
 
 prisma.$on('error' as never, (e: unknown) => log.error(e, 'Prisma error'));
 prisma.$on('warn' as never, (e: unknown) => log.warn(e, 'Prisma warning'));

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { MailboxChangeEvent } from '@coremail/core/realtime';
 import {
-  deferMailboxChanges, installChangeScope, recordMailboxChange, setMailboxChangePublisher,
+  deferMailboxChanges, installChangeScope, recordMailboxChange, setFolderCounterRefresher, setMailboxChangePublisher,
 } from './change-scope.js';
 
 function client() {
@@ -69,4 +69,30 @@ test('nested deferred scopes hand their changes to the outermost one', async () 
   });
   assert.deepEqual(seen, [change('mb1', 'a')]);
   setMailboxChangePublisher(null);
+});
+
+test('10.9.10: the touched folders are recounted after the commit, before the change goes out', async () => {
+  const order: string[] = [];
+  let done!: () => void;
+  const published = new Promise<void>((r) => { done = r; });
+  setMailboxChangePublisher(async (e) => { order.push(`publish ${e.mailboxId}`); done(); });
+  setFolderCounterRefresher(async (ids) => { order.push(`recount ${[...ids].sort().join(',')}`); });
+  try {
+    const db = client();
+    await db.$transaction(async () => {
+      recordMailboxChange(change('mb1', 'inbox'));
+      // a change without a folder list must not drop the folders already seen
+      recordMailboxChange({ mailboxId: 'mb1', kinds: ['flags'] });
+      recordMailboxChange(change('mb1', 'trash'));
+      assert.deepEqual(order, [], 'nothing before the commit');
+    });
+    await published;
+    assert.deepEqual(order, ['recount inbox,trash', 'publish mb1']);
+    order.length = 0;
+    await assert.rejects(db.$transaction(async () => { recordMailboxChange(change('mb1', 'junk')); throw new Error('rollback'); }));
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(order, [], 'a rolled-back transaction recounts nothing');
+  } finally {
+    setFolderCounterRefresher(null);
+  }
 });

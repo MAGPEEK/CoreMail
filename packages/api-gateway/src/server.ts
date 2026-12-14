@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createServer as createHttpServer, type ClientRequest, type IncomingMessage } from 'node:http';
 import { httpHardening, httpServerOptions, hardenHttpServer, guardedRequestHandler } from './lib/http-hardening.js';
 import {
-  connectDatabase, prisma, migrateMailboxCounters,
+  connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters,
   getObjectStore, getStorageHealth, peekStorageHealth, startObjectStorageCleaner, type CleanerRedis,
   startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis,
   startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis,
@@ -609,6 +609,10 @@ async function start() {
   void migrateMailboxCounters(prisma)
     .then((n) => { if (n > 0) log.info({ mailboxes: n }, 'Mailbox UID/modSeq counters migrated'); })
     .catch((err) => log.warn({ err }, 'Mailbox counter migration failed — lazy per-mailbox check still applies'));
+  // 10.9.10: folder counters left wrong by writers that did not keep them (one statement, idempotent)
+  void repairFolderCounters(prisma)
+    .then((n) => { if (n > 0) log.info({ folders: n }, 'Folder counters repaired'); })
+    .catch((err) => log.warn({ err }, 'Folder counter repair failed'));
   // v5.6.0: initJwtKeys() removed (RS256 keys were for OAuth2 — completely gone)
   getRedisClient();
   // 10.6: passkey policy changes of other instances; one-time backfill of the

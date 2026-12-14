@@ -423,8 +423,4 @@ async function storeSentCopy(userId: string, plan: EasSubmissionPlan): Promise<v
       },
     });
   }
-  await prisma.folder.update({
-    where: { id: sentFolder.id },
-    data: { totalCount: { increment: 1 } },
-  });
 }
