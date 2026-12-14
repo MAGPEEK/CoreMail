@@ -175,13 +175,14 @@ export class LineClient {
     }, timeout);
   }
   write(s) { this.sock.write(typeof s === 'string' ? Buffer.from(s, 'latin1') : s); }
-  async startTls() {
+  /** `servername`: SNI of the handshake (default mail.<DOMAIN>; null = none). */
+  async startTls(servername = 'mail.' + DOMAIN) {
     const plain = this.sock;
     plain.removeAllListeners('data');
     plain.removeAllListeners('close');
     plain.removeAllListeners('error');
     const t = await new Promise((resolve, reject) => {
-      const s = tls.connect({ socket: plain, rejectUnauthorized: false, servername: 'mail.' + DOMAIN }, () => resolve(s));
+      const s = tls.connect({ socket: plain, rejectUnauthorized: false, ...(servername ? { servername } : {}) }, () => resolve(s));
       s.once('error', reject);
     });
     this.attach(t);

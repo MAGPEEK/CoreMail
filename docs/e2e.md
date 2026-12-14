@@ -98,7 +98,7 @@ node scripts/e2e/run.mjs imap pop3       # single steps (state is kept in state.
 node --test scripts/e2e/repo-hygiene.test.mjs   # static regression checks (no stack needed)
 ```
 
-Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail admin tls legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
+Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
 `attack` (10.6): a fresh account is locked by 11 wrong IMAPS logins (the 11th is refused as locked, the correct
 password too); `GET /api/v1/admin/security/protection/locks` lists the account lock (protocol `imap`, remaining
 time, 10 failures), the attack summary counts IMAP events and an `AUTH_LOCKOUT` event names the account; the
@@ -171,6 +171,14 @@ HTTPS to the uploaded certificate, expects plain HTTP on port 3000 to answer 308
 checks that port 443 serves the certificate and that `GET /api/v1/admin/certificates/served` asked
 over HTTPS reports it, and always switches HTTPS back and deletes the certificate in a `finally`
 (see `scripts/e2e/steps/tls.mjs`). The uploaded certificate is deleted.
+`tls-multi` (10.9.8): several certificates for several mail domains side by side. It creates two more mail
+domains and uploads six certificates signed by one test CA: mail./imap./smtp.<E2E_DOMAIN> assigned to POP3/IMAP/SMTP,
+imap.<second domain>, a wildcard for the third domain and webmail.<second domain>. Every mail port (993/143, 465/587/25,
+995/110) and 443 is asked under several names (no SNI, the own name, the public host name, names of the other domains,
+a wildcard name, an unknown name) and must serve exactly the expected certificate. `GET /certificates/served` must name
+the assigned certificate per protocol without a problem and count every domain as covered. Moving IMAP to the mail
+certificate changes only the default (993 without SNI), not the per-name choice. Certificates and domains are deleted
+afterwards (`scripts/e2e/steps/tls-multi.mjs`).
 See [certificates.md](certificates.md).
 `proxy-protocol` (10.9, opt-in: not part of the default run, named explicitly) needs the overlay
 `infra/docker/docker-compose.e2e-proxy.yml` (`up -d` with `-f docker-compose.yml -f docker-compose.e2e.yml
