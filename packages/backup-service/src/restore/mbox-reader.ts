@@ -110,7 +110,9 @@ export async function* readMbox(path: string, opts: { maxMessageBytes: number })
   let sepDate: Date | null = null;
   let prevBlank = true; // the first line of the file may be a separator
   let index = 0;
-  let carry: Buffer = Buffer.alloc(0);
+  // Pieces of the current, unfinished line (no re-copy per chunk).
+  let carry: Buffer[] = [];
+  let carryLen = 0;
 
   const finish = (): MboxMessage | null => {
     if (!started) return null;
@@ -149,29 +151,46 @@ export async function* readMbox(path: string, opts: { maxMessageBytes: number })
     return null;
   };
 
-  for await (const chunk of createReadStream(path)) {
-    let buf: Buffer = carry.length ? Buffer.concat([carry, chunk as Buffer]) : (chunk as Buffer);
+  // A line longer than the message limit is counted and dropped, also before the
+  // first separator (a 500 MB "From " line must not grow the buffer).
+  let longLine = false;
+  for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) {
     let start = 0;
     for (;;) {
-      const nl = buf.indexOf(0x0a, start);
+      const nl = chunk.indexOf(0x0a, start);
       if (nl < 0) break;
-      const done = handleLine(Buffer.from(buf.subarray(start, nl + 1)));
-      if (done) yield done;
+      const piece = chunk.subarray(start, nl + 1);
       start = nl + 1;
+      if (longLine) { // the end of an over-long line: drop it
+        if (started) size += piece.length;
+        longLine = false;
+        continue;
+      }
+      const line = carryLen ? Buffer.concat([...carry, piece]) : Buffer.from(piece);
+      carry = [];
+      carryLen = 0;
+      const done = handleLine(line);
+      if (done) yield done;
     }
-    carry = Buffer.from(buf.subarray(start));
-    buf = Buffer.alloc(0);
-    // A single line longer than the message limit: count it, keep nothing.
-    if (carry.length > opts.maxMessageBytes && started) {
-      size += carry.length;
-      oversized = true;
-      lines = [];
-      carry = Buffer.alloc(0);
+    const rest = chunk.subarray(start);
+    if (!rest.length) continue;
+    if (longLine) { if (started) size += rest.length; continue; }
+    carry.push(Buffer.from(rest));
+    carryLen += rest.length;
+    if (carryLen > opts.maxMessageBytes) {
+      if (started) {
+        size += carryLen;
+        oversized = true;
+        lines = [];
+      }
+      carry = [];
+      carryLen = 0;
+      longLine = true;
       prevBlank = false;
     }
   }
-  if (carry.length) {
-    const done = handleLine(carry);
+  if (carryLen) {
+    const done = handleLine(Buffer.concat(carry));
     if (done) yield done;
   }
   const last = finish();

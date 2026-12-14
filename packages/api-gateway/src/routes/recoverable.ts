@@ -26,7 +26,9 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma, listRecoverableItems, restoreRecoverableItems, purgeRecoverableItems } from '@coremail/storage';
+import {
+  prisma, listRecoverableItems, restoreRecoverableItems, purgeRecoverableItems, RecoverableQuotaError, OVER_QUOTA_MESSAGE,
+} from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
 import { getWritableSharedMailbox, getFullAccessDelegatedMailbox } from '../lib/mailbox-access.js';
 import { audit, auditContext } from '../lib/audit.js';
@@ -98,6 +100,7 @@ export function createRecoverableRouter(opts: RecoverableRouterOpts): RouterType
       res.json({ ok: true, ...result });
     } catch (err) {
       if (err instanceof RangeError) { res.status(400).json({ error: 'Invalid target folder' }); return; }
+      if (err instanceof RecoverableQuotaError) { res.status(507).json({ error: OVER_QUOTA_MESSAGE, code: 'OVER_QUOTA' }); return; }
       res.status(500).json({ error: 'Restore failed' });
     }
   });

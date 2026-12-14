@@ -78,8 +78,7 @@ fake['backupJob'] = {
 const { storeRawMessage, reconstructRawMessage, resetMessageStoreCache } = await import('@coremail/storage');
 const { exportZip } = await import('../export/zip.js');
 const { exportMbox } = await import('../export/mbox.js');
-const { importMbox } = await import('./index.js');
-const { restorePrepared, detectFormat, executeRestoreJob, writeCapped, restoreConfig, zipBackupDate, decryptErrorMessage, RestoreTooLargeError } = await import('./job.js');
+const { restoreOutcome, restorePrepared, detectFormat, executeRestoreJob, writeCapped, restoreConfig, zipBackupDate, decryptErrorMessage, RestoreTooLargeError } = await import('./job.js');
 const { prepareUploadedFile } = await import('./import-file.js');
 const { MAX_VCARD_BYTES } = await import('./address-book.js');
 const { encryptFile, loadKeyring, BackupDecryptError } = await import('../crypto/backup-crypto.js');
@@ -293,6 +292,8 @@ test('10.9.6: an attachment failing after the message commit keeps the message i
     const counts = await restorePrepared({ path: zipPath, format: 'zip', mailboxId: dst.id, mode: 'subfolder', folderId: null, rootName: ROOT }, cfg);
     assert.equal(counts.imported, 4);
     assert.equal(counts.failed, 0, 'a re-run would skip it as a duplicate: never reported as failed');
+    assert.ok(counts.attachmentsFailed! > 0, 'counted, not only logged');
+    assert.match(restoreOutcome(counts).errorMsg ?? '', /Anhänge konnten nicht gespeichert werden/);
   } finally {
     attachment['create'] = create;
   }
@@ -328,9 +329,10 @@ test('MBOX: export → restore (restore folder, \\Seen) byte-exact; second run d
   const again = await restorePrepared({ path: mboxPath, format: 'mbox', mailboxId: dst.id, mode: 'subfolder', folderId: null, rootName: ROOT }, cfg);
   assert.equal(again.imported, 0);
   assert.equal(again.duplicates, 4);
-  // legacy entry point (pre-9.3 MBOX import route) shares the engine: idempotent too
+  // mode "folder" (pre-9.3 ?folderId= import) shares the engine: idempotent too
   const inbox = foldersOf(dst.id).find((f) => f['name'] === ROOT)!;
-  assert.deepEqual(await importMbox('dave', inbox['id'] as string, mboxPath), { imported: 0, errors: 0, duplicates: 4 });
+  const folderRun = await restorePrepared({ path: mboxPath, format: 'mbox', mailboxId: dst.id, mode: 'folder', folderId: inbox['id'] as string, rootName: '' }, cfg);
+  assert.deepEqual([folderRun.imported, folderRun.failed, folderRun.duplicates], [0, 0, 4]);
 });
 
 test('regression: a CoreMail ZIP backup is never imported as one garbage MBOX message', async () => {
@@ -340,7 +342,7 @@ test('regression: a CoreMail ZIP backup is never imported as one garbage MBOX me
   const inbox = foldersOf(dst.id)[0]!;
   // Before 9.3 the upload restore parsed every file as MBOX: a ZIP became ONE message
   // (empty subject, binary body) and the BCP reported "1 importiert".
-  const res = await importMbox('erin', inbox['id'] as string, zipPath);
+  const res = await restorePrepared({ path: zipPath, format: 'mbox', mailboxId: dst.id, mode: 'folder', folderId: inbox['id'] as string, rootName: '' }, cfg);
   assert.equal(res.imported, 0);
   assert.equal(messagesOf(dst.id).length, 0);
   // the upload route detects the format first and restores the ZIP properly

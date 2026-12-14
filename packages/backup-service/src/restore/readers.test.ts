@@ -139,6 +139,15 @@ test('MBOX: oversized messages are reported without content, the rest is read', 
   assert.equal(one[0]!.raw, null);
 });
 
+test('MBOX: an over-long separator line (no line break) is capped before any message started; later messages are read', async () => {
+  // "From " + 300 KB without a newline is the first line: it must not grow a buffer past the limit
+  const file = Buffer.concat([Buffer.from('From '), Buffer.alloc(300_000, 0x61), Buffer.from('\n\n'), mboxEntry(MSGS[0]!, 'b@x', new Date())]);
+  writeFileSync(join(dir, 'longsep.mbox'), file);
+  const got = await collect(join(dir, 'longsep.mbox'), 1000);
+  assert.equal(got.length, 1);
+  assert.ok(got[0]!.raw!.equals(MSGS[0]!));
+});
+
 test('MBOX: bytes before the first separator are not a message; no separator → nothing', async () => {
   writeFileSync(join(dir, 'none.mbox'), Buffer.from('PK\u0003\u0004 binary junk\r\nmore\r\n'));
   assert.equal((await collect(join(dir, 'none.mbox'))).length, 0);

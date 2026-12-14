@@ -114,6 +114,15 @@ export function parseUploadQuery(q: Record<string, unknown>): { ok: true; mode: 
   return { ok: true, mode, folderId: mode === 'folder' ? folderId : null };
 }
 
+/** `confirmTarget` (409 RESTORE_TARGET_MISMATCH) and `force` (409 RESTORE_OVER_QUOTA) of a restore request (body or query). */
+export function restoreConfirmations(src: Record<string, unknown>): { confirmTarget: string | null; force: boolean } {
+  const c = src['confirmTarget'];
+  return {
+    confirmTarget: typeof c === 'string' && c && c.length <= 320 ? c : null,
+    force: src['force'] === true || src['force'] === 'true' || src['force'] === '1',
+  };
+}
+
 const SYSTEM_FLAGS = new Set(['\\seen', '\\answered', '\\flagged', '\\draft']);
 
 /**

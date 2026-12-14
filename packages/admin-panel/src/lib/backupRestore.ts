@@ -176,6 +176,40 @@ export function uploadQuery(mode: RestoreMode, folderId: string): string {
   return mode === 'folder' ? `mode=folder&folderId=${encodeURIComponent(folderId)}` : `mode=${mode}`;
 }
 
+/**
+ * 10.10.7: runs a restore request; a 409 RESTORE_TARGET_MISMATCH (archive of another
+ * person) or RESTORE_OVER_QUOTA is put to the admin (`ask`) and, when confirmed,
+ * sent again with confirmTarget / force. null = the admin declined.
+ */
+export async function withRestoreConfirmations<T>(
+  send: (extra: Record<string, string>) => Promise<T>,
+  ask: (message: string) => boolean,
+): Promise<T | null> {
+  const extra: Record<string, string> = {};
+  for (;;) {
+    try {
+      return await send(extra);
+    } catch (e) {
+      const err = (e ?? {}) as { status?: number; code?: string; existingId?: string; message?: string };
+      if (err.status !== 409) throw e;
+      if (err.code === 'RESTORE_TARGET_MISMATCH' && err.existingId && !extra['confirmTarget']) {
+        if (!ask(err.message ?? '')) return null;
+        extra['confirmTarget'] = err.existingId;
+      } else if (err.code === 'RESTORE_OVER_QUOTA' && !extra['force']) {
+        if (!ask(err.message ?? '')) return null;
+        extra['force'] = 'true';
+      } else {
+        throw e;
+      }
+    }
+  }
+}
+
+/** Query suffix (`&k=v`) for the confirmations of an upload restore. */
+export function confirmationQuery(extra: Record<string, string>): string {
+  return Object.entries(extra).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
+}
+
 /** Result line of a restore job (progressMeta counts), or null for other jobs. */
 export function restoreSummary(meta: unknown): string | null {
   if (!meta || typeof meta !== 'object') return null;

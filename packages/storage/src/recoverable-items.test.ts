@@ -104,6 +104,16 @@ test('restore into an explicit folder; Recoverable Items or foreign folders are 
   await assert.rejects(r.restoreRecoverableItems('mb1', ['fromWork'], { targetFolderId: 'other', now: NOW, days: 14 }), RangeError);
 });
 
+test('restore: refused by the hard quota — nothing restored', async () => {
+  const { resetQuotaCache } = await import('./mailbox-quota.js');
+  resetQuotaCache();
+  db.users.find((u) => u['id'] === 'u1')!['quotaBytes'] = 250n; // live 100 + 3 × 100 restored > 250
+  await assert.rejects(r.restoreRecoverableItems('mb1', ['fromWork', 'fromTrash', 'mfa'], { now: NOW, days: 14 }), r.RecoverableQuotaError);
+  assert.notEqual(db.messages.find((m) => m['id'] === 'fromWork')!['deletedAt'], null, 'still recoverable');
+  resetQuotaCache();
+  assert.equal((await r.restoreRecoverableItems('mb1', ['fromWork'], { now: NOW, days: 14 })).restored.length, 1, 'fits: 100 + 100 <= 250');
+});
+
 test('purge: removes only recoverable items of the mailbox and bumps the modSeq', async () => {
   const before = db.mailboxes.find((m) => m['id'] === 'mb1')!['highestModSeq'] as bigint;
   const n = await r.purgeRecoverableItems('mb1', ['fromWork', 'mfa', 'live', 'foreign']);

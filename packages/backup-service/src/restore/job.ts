@@ -9,13 +9,14 @@
  * Errors that can be known up front (missing/wrong key, unknown format, no
  * target) are answered before a job is created.
  */
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { prisma } from '@coremail/storage';
+import { prisma, isMailboxWriteBlocked, mailboxUsageBytes, formatBytes, type QuotaOwner } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { MAGIC } from '../crypto/backup-crypto.js';
 import { looksLikeZip, openZip } from './zip-reader.js';
@@ -33,7 +34,8 @@ const log = createLogger('backup:restore-job');
 
 /** An error with an HTTP status for the route (message is shown in the BCP). */
 export class RestoreHttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); this.name = 'RestoreHttpError'; }
+  /** `extra`: more fields of the JSON error body (code, names). */
+  constructor(readonly status: number, message: string, readonly extra: Record<string, unknown> = {}) { super(message); this.name = 'RestoreHttpError'; }
 }
 
 export class RestoreTooLargeError extends Error {
@@ -178,6 +180,8 @@ export async function resolveTarget(userId: string | null, mailboxId?: string | 
 export interface ArchiveRef {
   key: string;
   ownerUserId: string | null;
+  /** Owner address guessed from the file name of a full backup (lossy: unsafe characters → "_"); null = not guessed. */
+  ownerEmailGuess: string | null;
   /** 10.9.3: mailbox of a shared mailbox's full-backup part (ownerUserId is then null). */
   ownerMailboxId: string | null;
   date: Date;
@@ -213,6 +217,7 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
   if (!info.format) throw new RestoreHttpError(400, 'Kein wiederherstellbares Postfach-Backup (nur ZIP- oder MBOX-Archive von Postfächern)');
   if (!ownerUserId && info.ownerUserId) ownerUserId = info.ownerUserId;
   let ownerMailboxId: string | null = null;
+  const ownerEmailGuess = !ownerUserId ? info.ownerEmailGuess : null;
   if (!ownerUserId && info.ownerEmailGuess && info.shared) {
     const m = await prisma.mailbox.findFirst({ where: { sharedBox: { email: { equals: info.ownerEmailGuess, mode: 'insensitive' } } }, select: { id: true } });
     ownerMailboxId = m?.id ?? null;
@@ -220,7 +225,77 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
     const u = await prisma.user.findFirst({ where: { email: { equals: info.ownerEmailGuess, mode: 'insensitive' } }, select: { id: true } });
     ownerUserId = u?.id ?? null;
   }
-  return { key, ownerUserId, ownerMailboxId, date: date ?? info.date ?? new Date(), format: info.format, jobId };
+  return { key, ownerUserId, ownerEmailGuess, ownerMailboxId, date: date ?? info.date ?? new Date(), format: info.format, jobId };
+}
+
+type RestoreTarget = { userId: string | null; mailboxId: string; email: string };
+
+/** True when the archive's owner is not certainly the target (another owner, or a lossy file-name guess). */
+export function ownerDiffers(owner: { userId?: string | null; mailboxId?: string | null; emailGuess?: string | null }, t: RestoreTarget): boolean {
+  if (owner.userId && owner.userId !== t.userId) return true;
+  if (owner.mailboxId && owner.mailboxId !== t.mailboxId) return true;
+  // the file name replaced unsafe characters with "_": jörg@x and j_rg@x share one name
+  return !!owner.emailGuess && (owner.emailGuess.includes('_') || owner.emailGuess.toLowerCase() !== t.email.toLowerCase());
+}
+
+/**
+ * 409 RESTORE_TARGET_MISMATCH (both names) unless `confirmTarget` names the
+ * target (email, user id or mailbox id) when the archive's owner differs from it.
+ */
+export async function assertTargetConfirmed(
+  owner: { userId?: string | null; mailboxId?: string | null; emailGuess?: string | null },
+  t: RestoreTarget,
+  confirmTarget: string | null,
+): Promise<void> {
+  if (!ownerDiffers(owner, t)) return;
+  if (confirmTarget && (confirmTarget === t.userId || confirmTarget === t.mailboxId || confirmTarget.toLowerCase() === t.email.toLowerCase())) return;
+  const user = owner.userId ? await prisma.user.findUnique({ where: { id: owner.userId }, select: { email: true } }).catch(() => null) : null;
+  const archiveOwner = user?.email ?? owner.emailGuess ?? owner.userId ?? 'unbekannt';
+  throw new RestoreHttpError(409, `Das Archiv gehört ${archiveOwner}, wiederhergestellt würde in ${t.email} — bitte das Zielpostfach bestätigen`, {
+    code: 'RESTORE_TARGET_MISMATCH', archiveOwner, target: t.email, id: t.userId ?? t.mailboxId,
+  });
+}
+
+/** 409 RESTORE_OVER_QUOTA when `bytes` more would exceed the target's hard quota (unless `force`). */
+export async function assertRestoreQuota(mailboxId: string, bytes: number, force: boolean): Promise<void> {
+  if (force || !(await isMailboxWriteBlocked(mailboxId, bytes))) return;
+  throw new RestoreHttpError(409, `Die Wiederherstellung (ca. ${formatBytes(bytes)}) überschreitet das Speicherkontingent des Zielpostfachs — trotzdem starten?`, {
+    code: 'RESTORE_OVER_QUOTA',
+  });
+}
+
+/** Recomputes the stored usage of a mailbox (after a restore wrote into it). */
+export async function refreshMailboxUsage(mailboxId: string): Promise<void> {
+  const m = await prisma.mailbox.findUnique({ where: { id: mailboxId }, select: { userId: true, sharedBoxId: true } });
+  const owner: QuotaOwner | null = m?.userId ? { kind: 'user', id: m.userId } : m?.sharedBoxId ? { kind: 'shared', id: m.sharedBoxId } : null;
+  if (owner) await mailboxUsageBytes(owner, { fresh: true });
+}
+
+/** SHA-256 (hex) of a file. */
+export async function fileSha256(path: string): Promise<string> {
+  const h = createHash('sha256');
+  for await (const c of createReadStream(path)) h.update(c as Buffer);
+  return h.digest('hex');
+}
+
+/**
+ * Restore folder of an earlier upload of the same file into the same user's
+ * mailbox (progressMeta.source.sha256), so uploading it again on another day
+ * deduplicates instead of creating a second "Wiederhergestellt <today>".
+ * shortcut: looks at the last 200 restore jobs of the target; a JSON-path query if that is too few.
+ */
+export async function previousRestoreFolder(targetUserId: string | null, sha256: string): Promise<string | null> {
+  const jobs = await prisma.backupJob.findMany({
+    where: { userId: targetUserId, scope: 'restore' },
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+    select: { progressMeta: true },
+  }) as Array<{ progressMeta: unknown }>;
+  for (const j of jobs) {
+    const m = (j.progressMeta ?? {}) as { targetFolder?: unknown; source?: { sha256?: unknown } };
+    if (m.source?.sha256 === sha256 && typeof m.targetFolder === 'string' && /^Wiederhergestellt \d{4}-\d{2}-\d{2}$/.test(m.targetFolder)) return m.targetFolder;
+  }
+  return null;
 }
 
 /** Plan for the engine (mode "folder" needs a folder of the target mailbox). */
@@ -269,6 +344,7 @@ export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILE
   if (c.failed > 0) notes.push(`${c.failed} von ${c.total} Nachrichten konnten nicht wiederhergestellt werden`);
   // 10.10.6: said, not only logged — the mail came back without its folders and flags
   if (c.manifestUnreadable) notes.push('Ordner und Markierungen der Sicherung waren nicht lesbar: Nachrichten nach Pfad einsortiert und als gelesen markiert');
+  if (c.attachmentsFailed) notes.push(`${c.attachmentsFailed} Anhänge konnten nicht gespeichert werden (Nachrichten ohne diese Anhänge wiederhergestellt)`);
   if (c.addressBookFailed > 0) notes.push(`${c.addressBookFailed} Kontakte/Kontaktlisten konnten nicht wiederhergestellt werden`);
   return { status: 'COMPLETED', errorMsg: notes.length ? notes.join('; ') : null };
 }
@@ -352,6 +428,8 @@ export async function executeRestoreJob(
     }).catch(() => undefined);
     return null;
   } finally {
+    // also after a failure: whatever was written counts against the quota now
+    await refreshMailboxUsage(p.mailboxId).catch((err: unknown) => log.warn({ err, jobId }, 'Usage refresh after restore failed'));
     await rm(p.dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
@@ -390,19 +468,24 @@ export function restoreErrorMessage(err: unknown): string {
 
 /** Creation time of a CoreMail ZIP backup (manifest), or null (no / unreadable manifest). */
 export async function zipBackupDate(path: string): Promise<Date | null> {
+  return (await zipManifestHead(path)).createdAt;
+}
+
+/** Creation time and owner (userId) from the manifest of a CoreMail ZIP backup; nulls when absent / unreadable. */
+export async function zipManifestHead(path: string): Promise<{ createdAt: Date | null; userId: string | null }> {
   try {
     const zip = await openZip(path);
     try {
       const e = zip.entries.find((x) => x.name === MANIFEST_NAME);
-      if (!e) return null;
-      const m = JSON.parse((await zip.read(e, maxManifestBytes(zip.entries.length))).toString('utf8')) as { createdAt?: unknown };
+      if (!e) return { createdAt: null, userId: null };
+      const m = JSON.parse((await zip.read(e, maxManifestBytes(zip.entries.length))).toString('utf8')) as { createdAt?: unknown; userId?: unknown };
       const d = typeof m.createdAt === 'string' ? new Date(m.createdAt) : null;
-      return d && !Number.isNaN(d.getTime()) ? d : null;
+      return { createdAt: d && !Number.isNaN(d.getTime()) ? d : null, userId: typeof m.userId === 'string' && m.userId ? m.userId : null };
     } finally {
       await zip.close();
     }
   } catch {
-    return null;
+    return { createdAt: null, userId: null };
   }
 }
 

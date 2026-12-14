@@ -3,8 +3,26 @@ import assert from 'node:assert/strict';
 import {
   archiveKeyInfo, restoreSources, sourceLabel, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery,
   restoreSummary, jobScopeLabel, canRestoreJob, canDownloadJob, scheduleStatusLabel, describeCron,
-  needsRecommendedSetup, backupCoverage, type RestoreSource,
+  needsRecommendedSetup, backupCoverage, withRestoreConfirmations, confirmationQuery, type RestoreSource,
 } from './backupRestore.ts';
+
+test('10.10.7: restore confirmations — owner mismatch and quota asked once each, then sent with confirmTarget / force', async () => {
+  const conflict = (code: string, id?: string) => Object.assign(new Error(code), { status: 409, code, ...(id ? { existingId: id } : {}) });
+  const sent: Array<Record<string, string>> = [];
+  const send = async (extra: Record<string, string>) => {
+    sent.push({ ...extra });
+    if (!extra['confirmTarget']) throw conflict('RESTORE_TARGET_MISMATCH', 'u2');
+    if (!extra['force']) throw conflict('RESTORE_OVER_QUOTA');
+    return 'ok';
+  };
+  const asked: string[] = [];
+  assert.equal(await withRestoreConfirmations(send, (m) => { asked.push(m); return true; }), 'ok');
+  assert.deepEqual(sent, [{}, { confirmTarget: 'u2' }, { confirmTarget: 'u2', force: 'true' }]);
+  assert.deepEqual(asked, ['RESTORE_TARGET_MISMATCH', 'RESTORE_OVER_QUOTA']);
+  assert.equal(await withRestoreConfirmations(send, () => false), null, 'declined: nothing more sent');
+  await assert.rejects(withRestoreConfirmations(async () => { throw conflict('BUSY'); }, () => true), /BUSY/);
+  assert.equal(confirmationQuery({ confirmTarget: 'a@b.c', force: 'true' }), '&confirmTarget=a%40b.c&force=true');
+});
 
 const users = [{ id: 'u1', email: 'alice@ex.com' }, { id: 'u2', email: 'Bob.Smith@ex.com' }];
 

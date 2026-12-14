@@ -53,6 +53,7 @@ const { validRestoreFolder } = await import('./source.js');
 const {
   restoreRootDate, zipBackupDate, executeRestoreJob, restoreConfig,
   isLegacyImportQuery, waitWithTimeout, legacyImportResult, legacyImportTimeoutMs,
+  assertTargetConfirmed, assertRestoreQuota, refreshMailboxUsage, fileSha256, previousRestoreFolder, RestoreHttpError,
 } = await import('./job.js');
 const { withLock, LockLostError, EXTEND_SCRIPT } = await import('../scheduler/locks.js');
 const { MANIFEST_NAME, MANIFEST_FORMAT } = await import('../export/manifest.js');
@@ -312,6 +313,61 @@ test('restore lock lost → the lock signal aborts and the engine writes nothing
     (e: unknown) => e instanceof RestoreAbortedError && /Sperre/.test((e as Error).message),
   );
   assert.equal(db.messages.length, before);
+});
+
+// ── 10.10.7: target owner, quota, re-upload ─────────────────────────────────
+
+const httpError = (status: number, code: string) => (e: unknown) =>
+  e instanceof RestoreHttpError && e.status === status && e.extra['code'] === code;
+
+test('owner check: another owner or a lossy file-name guess needs confirmTarget = the target; 409 names both', async () => {
+  db.users.push({ id: 'own-a', email: 'anna@x.test', quotaBytes: 0n, usedBytes: 0n });
+  const bob = { userId: 'own-b', mailboxId: 'mb-own-b', email: 'bob@x.test' };
+  await assert.rejects(assertTargetConfirmed({ userId: 'own-a' }, bob, null), (e: unknown) =>
+    httpError(409, 'RESTORE_TARGET_MISMATCH')(e) && /anna@x\.test/.test((e as Error).message) && /bob@x\.test/.test((e as Error).message));
+  await assert.rejects(assertTargetConfirmed({ userId: 'own-a' }, bob, 'anna@x.test'), httpError(409, 'RESTORE_TARGET_MISMATCH'));
+  await assertTargetConfirmed({ userId: 'own-a' }, bob, 'BOB@x.test');
+  await assertTargetConfirmed({ userId: 'own-a' }, bob, 'own-b');
+  await assertTargetConfirmed({ userId: 'own-b' }, bob, null); // own archive: no question
+  await assertTargetConfirmed({ userId: null }, bob, null); // MBOX / unknown owner
+  // full-backup file name: jörg@x and j_rg@x both become j_rg_at_x
+  const jrg = { userId: 'own-j', mailboxId: 'mb-own-j', email: 'j_rg@x.test' };
+  await assert.rejects(assertTargetConfirmed({ userId: 'own-j', emailGuess: 'j_rg@x.test' }, jrg, null), httpError(409, 'RESTORE_TARGET_MISMATCH'));
+  await assertTargetConfirmed({ userId: 'own-j', emailGuess: 'j_rg@x.test' }, jrg, 'j_rg@x.test');
+  await assertTargetConfirmed({ userId: 'own-b', emailGuess: 'bob@x.test' }, bob, null); // unambiguous guess
+});
+
+test('quota: a restore that would exceed the hard quota is refused (409) unless forced; usage refreshed afterwards', async () => {
+  const { resetQuotaCache } = await import('@coremail/storage');
+  resetQuotaCache();
+  db.users.push({ id: 'quota1', email: 'q@x.test', quotaBytes: 1000n, usedBytes: 0n });
+  const mb = addMailbox('quota1', ['INBOX']);
+  db.messages.push({ id: 'qm1', folderId: mb.folders['INBOX']!, uid: 1, rawSize: 600, deletedAt: null, flags: [] });
+  await assert.rejects(assertRestoreQuota(mb.id, 500, false), httpError(409, 'RESTORE_OVER_QUOTA'));
+  await assertRestoreQuota(mb.id, 500, true);
+  resetQuotaCache();
+  await assertRestoreQuota(mb.id, 300, false);
+  db.messages.push({ id: 'qm2', folderId: mb.folders['INBOX']!, uid: 2, rawSize: 300, deletedAt: null, flags: [] });
+  await refreshMailboxUsage(mb.id);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(Number(db.users.find((u) => u['id'] === 'quota1')!['usedBytes']), 900);
+});
+
+test('re-upload of the same file reuses the restore folder of the earlier upload (same user)', async () => {
+  const path = join(dir, 'again.mbox');
+  writeFileSync(path, 'From x Mon Jan  1 00:00:00 2024\nSubject: a\n\nb\n');
+  const sha = await fileSha256(path);
+  assert.equal(sha, createHash('sha256').update('From x Mon Jan  1 00:00:00 2024\nSubject: a\n\nb\n').digest('hex'));
+  const jobs = [
+    { userId: 'reup', scope: 'restore', progressMeta: { targetFolder: 'Wiederhergestellt 2026-12-01', source: { kind: 'upload', sha256: sha } } },
+    { userId: 'reup', scope: 'restore', progressMeta: { targetFolder: 'Wiederhergestellt 2026-12-05', source: { kind: 'upload', sha256: 'other' } } },
+  ];
+  fake['backupJob'] = {
+    findMany: async ({ where }: { where: { userId: string | null } }) => jobs.filter((j) => j.userId === where.userId).reverse(),
+  };
+  assert.equal(await previousRestoreFolder('reup', sha), 'Wiederhergestellt 2026-12-01');
+  assert.equal(await previousRestoreFolder('someone-else', sha), null);
+  assert.equal(await previousRestoreFolder('reup', 'f'.repeat(64)), null);
 });
 
 // ── 10. pre-9.3 upload contract ──────────────────────────────────────────────
