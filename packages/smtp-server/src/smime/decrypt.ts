@@ -61,14 +61,16 @@ export async function decryptIncomingSmime(
 
     const envelopedDer = forge.util.decode64(b64);
     const asn1 = forge.asn1.fromDer(envelopedDer);
-    // Cast via unknown: PkcsEnvelopedData.decrypt() expects (Recipient, PrivateKey) but
-    // forge internally accepts (Certificate, PrivateKey) — the @types definition is narrower.
+    // 10.10.7: forge's decrypt() takes the RECIPIENT entry (findRecipient), not the certificate —
+    // passing the certificate threw "reading 'algorithm'" on every message.
     const p7 = forge.pkcs7.messageFromAsn1(asn1) as unknown as {
-      decrypt(cert: forge.pki.Certificate, key: forge.pki.rsa.PrivateKey): void;
+      findRecipient(cert: forge.pki.Certificate): unknown;
+      decrypt(recipient: unknown, key: forge.pki.rsa.PrivateKey): void;
       content: forge.util.ByteStringBuffer | undefined;
     };
-
-    p7.decrypt(certificate, privateKey);
+    const recipient = p7.findRecipient(certificate);
+    if (!recipient) return { encrypted: true, decrypted: false, error: 'Message is not encrypted for this certificate' };
+    p7.decrypt(recipient, privateKey);
 
     // p7.content is a ByteStringBuffer after decryption
     const contentBytes = p7.content instanceof Object && 'bytes' in p7.content
@@ -80,7 +82,8 @@ export async function decryptIncomingSmime(
 
     return { encrypted: true, decrypted: true, plaintext };
   } catch (err) {
-    log.warn({ err, recipientUserId }, 'S/MIME decryption failed');
+    // Expected while no key is stored (certificate upload keeps metadata only) — not worth a warning per mail.
+    log.debug({ err, recipientUserId }, 'S/MIME decryption failed — stored encrypted');
     return {
       encrypted: true,
       decrypted: false,

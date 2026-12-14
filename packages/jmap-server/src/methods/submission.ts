@@ -84,8 +84,9 @@ export async function submissionQuotaError(userId: string): Promise<SetError | n
   return quota.allowed ? null : setError('overQuota', quota.message);
 }
 
-/** dkimDomain: domain of the VERIFIED envelope sender — never taken from unchecked input. */
-interface CreateInput { identityId: string; emailId: string; envelope: Submission['envelope']; sendAt: Date; dkimDomain: string }
+// 10.10.7: no DKIM key in the job — the outbound worker signs with the key of the
+// (checked) header-From domain from the database (smtp-server outbound/dkim.ts).
+interface CreateInput { identityId: string; emailId: string; envelope: Submission['envelope']; sendAt: Date }
 
 async function parseCreate(obj: JsonObject, account: AccountContext, ctx: MethodContext): Promise<CreateInput & { raw: Buffer; threadId: string }> {
   const identityId = typeof obj['identityId'] === 'string' ? ctx.resolveId(obj['identityId']) : '';
@@ -163,7 +164,7 @@ async function parseCreate(obj: JsonObject, account: AccountContext, ctx: Method
   const sendAt = releaseTime(mailFromParams, new Date());
   const threadId = msg.threadId ?? msg.id;
   return {
-    identityId, emailId, sendAt, raw, threadId, dkimDomain: envCheck.domain,
+    identityId, emailId, sendAt, raw, threadId,
     envelope: { mailFrom: { email: mailFrom, parameters: mailFromParams }, rcptTo: rcpt.map((e) => ({ email: e, parameters: null })) },
   };
 }
@@ -241,7 +242,6 @@ export function releaseTime(params: Record<string, string | null> | null, now: D
 }
 
 async function enqueue(account: AccountContext, ctx: MethodContext, c: CreateInput & { raw: Buffer }, jobId: string): Promise<void> {
-  const domain = await prisma.domain.findFirst({ where: { name: c.dkimDomain }, select: { name: true, dkimSelector: true, dkimPrivateKey: true } });
   const delay = Math.max(0, c.sendAt.getTime() - Date.now());
   await outboundQueue().add('send', {
     messageId: jobId,
@@ -249,7 +249,6 @@ async function enqueue(account: AccountContext, ctx: MethodContext, c: CreateInp
     to: c.envelope.rcptTo.map((r) => r.email),
     senderUserId: account.ownerUserId ?? ctx.user.userId,
     ...foreignSendFields(account),
-    ...(domain?.dkimPrivateKey ? { dkimDomain: domain.name, dkimSelector: domain.dkimSelector, dkimPrivateKey: domain.dkimPrivateKey } : {}),
     rawMessage: stripBccHeader(c.raw).toString('base64'),
   }, { ...(await getOutboundJobOptions()), jobId, ...(delay > 0 ? { delay } : {}) });
   void prisma.systemLog.create({

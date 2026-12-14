@@ -239,7 +239,7 @@ smimeRouter.get('/settings', async (req: Request, res: Response) => {
     autoSign: false,
     autoEncrypt: false,
     verifyIncoming: true,
-    decryptIncoming: true,
+    decryptIncoming: false,   // 10.10.7: no key is stored — decryption cannot work
   });
 });
 
@@ -258,8 +258,9 @@ smimeRouter.put('/settings', async (req: Request, res: Response) => {
 
   // 10.10.6: certificate upload stores metadata only, so signing/encrypting on the server
   // could never run — refuse to switch it on rather than claim protection (switching off works)
-  if (autoSign === true || autoEncrypt === true) {
-    res.status(409).json({ error: 'Server-side S/MIME signing and encryption are not available: CoreMail does not store certificate keys yet. Sign and encrypt in your mail program.', code: 'SMIME_SERVER_SIDE_UNAVAILABLE' });
+  // 10.10.7: the same for decryption (verification needs no key and stays available)
+  if (autoSign === true || autoEncrypt === true || decryptIncoming === true) {
+    res.status(409).json({ error: 'Server-side S/MIME signing, encryption and decryption are not available: CoreMail does not store certificate keys yet. Use your mail program.', code: 'SMIME_SERVER_SIDE_UNAVAILABLE' });
     return;
   }
 

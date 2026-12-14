@@ -19,7 +19,7 @@ import { checkPasswordPolicy, publishUserAuthChange, revokeAllSessions } from '@
 import { requireArea, requireRole } from '../../middleware/auth.js';
 import { requireUnscoped } from '../../middleware/admin-scope.js';
 import { canManageAccount, type AdminArea } from '../../lib/rbac.js';
-import { generateDkimPrivateKey } from '../../lib/dkim.js';
+import { generateStoredDkimKey } from '../../lib/dkim.js';
 import { invalidRegexConditionMessage } from '../../lib/rule-validation.js';
 import { addressCollision } from '../../lib/address-collision.js';
 import { quotaLevelPatchError } from '../../lib/quota-levels.js';
@@ -242,7 +242,7 @@ adminEmsRouter.post('/accepted-domains', async (req: Request, res: Response) => 
   if (existing) { res.status(409).json({ error: `Domain '${parsed.data.DomainName}' already exists.` }); return; }
 
   const domain = await prisma.domain.create({
-    data: { name: parsed.data.DomainName, dkimPrivateKey: generateDkimPrivateKey(), dkimSelector: 'coremail' },
+    data: { name: parsed.data.DomainName, dkimPrivateKey: generateStoredDkimKey(), dkimSelector: 'coremail' },
   });
   res.status(201).json({ Identity: domain.id, Name: parsed.data.Name, DomainName: domain.name, DomainType: parsed.data.DomainType });
 });

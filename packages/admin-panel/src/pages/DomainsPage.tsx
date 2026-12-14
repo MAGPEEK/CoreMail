@@ -4,6 +4,7 @@ import { Modal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, X, Copy, Check, CheckCircle, AlertCircle, Globe, RefreshCw } from 'lucide-react';
 import { api } from '../api/client.js';
+import { ApiError } from '../lib/errors.js';
 import toast from 'react-hot-toast';
 import { Toggle } from '../components/Toggle.js';
 import { copyToClipboard } from '../utils/clipboard.js';
@@ -28,7 +29,9 @@ interface Domain {
   _count:       { users: number };
 }
 interface DomainsResponse { domains: Domain[]; total: number; page: number; limit: number }
-interface DkimRecord { selector: string; dnsName: string; dnsValue: string }
+interface DkimDns { selector: string; dnsName: string; dnsValue: string }
+/** 10.10.7: `pending` = a regenerated key (new selector) waiting for its DNS record and activation. */
+interface DkimRecord extends DkimDns { pending?: DkimDns; keyUnreadable?: true }
 
 // ── DNS check types ───────────────────────────────────────────────────────────
 interface DnsRec {
@@ -382,6 +385,29 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
     }
   };
 
+  const activateDkim = async (force = false) => {
+    if (!force && !confirm(t('domain_dkim_activate_confirm'))) return;
+    setDkimLoading(true);
+    try {
+      const r = await api.post<DkimRecord>(`/admin/domains/${domain.id}/activate-dkim`, force ? { force: true } : {});
+      setDkimRecord(r);
+      setSelector(r.selector);
+      setDnsCheck(null);
+      void qc.invalidateQueries({ queryKey: ['admin-domains'] });
+      toast.success(t('domain_dkim_activate_success'));
+    } catch (err) {
+      // The new record is not (yet) visible in DNS: say so, offer "activate anyway"
+      if (err instanceof ApiError && err.code === 'DKIM_DNS_NOT_PUBLISHED') {
+        setDkimLoading(false);
+        if (confirm(`${err.message}\n\n${t('domain_dkim_activate_dns_missing')}`)) void activateDkim(true);
+        return;
+      }
+      toast.error(err instanceof Error && err.message ? err.message : t('domain_dkim_activate_error'));
+    } finally {
+      setDkimLoading(false);
+    }
+  };
+
   const runDnsCheck = async () => {
     setDnsLoading(true);
     try {
@@ -449,24 +475,34 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
             )}
           </div>
 
-          {dkimRecord && (
-            <div className="bg-surface-2 rounded-lg p-3 space-y-2 border border-line">
+          {dkimRecord && [dkimRecord, ...(dkimRecord.pending ? [dkimRecord.pending] : [])].map((rec) => (
+            <div key={rec.selector} className={`rounded-lg p-3 space-y-2 border ${rec === dkimRecord.pending ? 'bg-warning-bg border-warning-line' : 'bg-surface-2 border-line'}`}>
+              {rec === dkimRecord && dkimRecord.keyUnreadable && (
+                <p className="text-xs text-danger-fg">{t('domain_dkim_key_unreadable')}</p>
+              )}
+              {rec === dkimRecord.pending && (
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs text-warning-fg">{t('domain_dkim_pending_note')}</p>
+                  <button onClick={() => void activateDkim()} disabled={dkimLoading}
+                    className="shrink-0 text-xs font-medium text-info-fg hover:underline disabled:opacity-50">{t('domain_dkim_activate')}</button>
+                </div>
+              )}
               <div>
                 <label className="text-xs text-fg-subtle font-medium">{t('domain_dkim_dns_name')}</label>
                 <div className="flex items-center gap-2 mt-1">
-                  <code className="flex-1 bg-surface border border-line rounded px-2 py-1 text-xs font-mono break-all">{dkimRecord.dnsName}</code>
-                  <button aria-label={t('domain_dns_copy')} onClick={() => { copyToClipboard(dkimRecord.dnsName).then(() => toast.success(t('domain_dkim_copied'))).catch(() => toast.error(t('domain_dkim_copy_error'))); }} className="p-1 text-fg-subtle hover:text-fg-muted"><Copy size={12} /></button>
+                  <code className="flex-1 bg-surface border border-line rounded px-2 py-1 text-xs font-mono break-all">{rec.dnsName}</code>
+                  <button aria-label={t('domain_dns_copy')} onClick={() => { copyToClipboard(rec.dnsName).then(() => toast.success(t('domain_dkim_copied'))).catch(() => toast.error(t('domain_dkim_copy_error'))); }} className="p-1 text-fg-subtle hover:text-fg-muted"><Copy size={12} /></button>
                 </div>
               </div>
               <div>
                 <label className="text-xs text-fg-subtle font-medium">{t('domain_dkim_txt_value')}</label>
                 <div className="flex items-start gap-2 mt-1">
-                  <code className="flex-1 bg-surface border border-line rounded px-2 py-1 text-xs font-mono break-all">{dkimRecord.dnsValue}</code>
-                  <button aria-label={t('domain_dns_copy')} onClick={() => { copyToClipboard(dkimRecord.dnsValue).then(() => toast.success(t('domain_dkim_copied'))).catch(() => toast.error(t('domain_dkim_copy_error'))); }} className="p-1 text-fg-subtle hover:text-fg-muted mt-0.5"><Copy size={12} /></button>
+                  <code className="flex-1 bg-surface border border-line rounded px-2 py-1 text-xs font-mono break-all">{rec.dnsValue}</code>
+                  <button aria-label={t('domain_dns_copy')} onClick={() => { copyToClipboard(rec.dnsValue).then(() => toast.success(t('domain_dkim_copied'))).catch(() => toast.error(t('domain_dkim_copy_error'))); }} className="p-1 text-fg-subtle hover:text-fg-muted mt-0.5"><Copy size={12} /></button>
                 </div>
               </div>
             </div>
-          )}
+          ))}
 
           {/* ── DNS setup ──────────────────────────────────────────────────── */}
           <div className="pt-1 border-t border-line">

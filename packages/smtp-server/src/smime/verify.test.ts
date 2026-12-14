@@ -14,24 +14,27 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 process.env['NODE_ENV'] = 'test';
 // decrypt.ts imports Prisma — no engine in unit tests
-(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
+(globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined, userCertificate: { findFirst: async () => null } };
 
 const { verifyIncomingSmime, splitMultipart } = await import('./verify.js');
 const { evaluateTrust } = await import('./cms-verify.js');
-const { withOuterHeader } = await import('./decrypt.js');
+const { withOuterHeader, decryptIncomingSmime } = await import('./decrypt.js');
+const { encryptRaw } = await import('./encrypt.js');
+const { signRaw } = await import('./sign.js');
 
-function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer?: { cert: forge.pki.Certificate; key: forge.pki.rsa.PrivateKey }, ca = false) {
+type CertOpts = { eku?: Record<string, boolean>; notBefore?: Date; notAfter?: Date };
+function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer?: { cert: forge.pki.Certificate; key: forge.pki.rsa.PrivateKey }, ca = false, o: CertOpts = {}) {
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   cert.serialNumber = randomCertSerialHex();
-  cert.validity.notBefore = new Date(Date.now() - 86_400_000);
-  cert.validity.notAfter = new Date(Date.now() + 365 * 86_400_000);
+  cert.validity.notBefore = o.notBefore ?? new Date(Date.now() - 86_400_000);
+  cert.validity.notAfter = o.notAfter ?? new Date(Date.now() + 365 * 86_400_000);
   const subject = [{ name: 'commonName', value: cn }, ...(email ? [{ name: 'emailAddress', value: email }] : [])];
   cert.setSubject(subject);
   cert.setIssuer(issuer ? issuer.cert.subject.attributes : subject);
   cert.setExtensions([
     { name: 'basicConstraints', cA: ca },
-    ...(email ? [{ name: 'subjectAltName', altNames: [{ type: 1, value: email }] }, { name: 'extKeyUsage', emailProtection: true }] : []),
+    ...(email ? [{ name: 'subjectAltName', altNames: [{ type: 1, value: email }] }, { name: 'extKeyUsage', ...(o.eku ?? { emailProtection: true }) }] : []),
     { name: 'subjectKeyIdentifier' },
   ]);
   cert.sign(issuer ? issuer.key : keys.privateKey, forge.md.sha256.create());
@@ -41,7 +44,7 @@ function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer
 const keys = forge.pki.rsa.generateKeyPair(1024);
 const cert = makeCert('Alice Sender', 'alice@sender.example', keys);
 
-function signDetached(content: string, signerCert = cert, signerKey = keys.privateKey, extra: forge.pki.Certificate[] = []): string {
+function signDetached(content: string, signerCert = cert, signerKey = keys.privateKey, extra: forge.pki.Certificate[] = [], signingTime = new Date()): string {
   const p7 = forge.pkcs7.createSignedData();
   p7.content = forge.util.createBuffer(content, 'raw');
   p7.addCertificate(signerCert);
@@ -53,7 +56,7 @@ function signDetached(content: string, signerCert = cert, signerKey = keys.priva
     authenticatedAttributes: [
       { type: forge.pki.oids['contentType']!, value: forge.pki.oids['data']! },
       { type: forge.pki.oids['messageDigest']! },
-      { type: forge.pki.oids['signingTime']!, value: new Date() as unknown as string },
+      { type: forge.pki.oids['signingTime']!, value: signingTime as unknown as string },
     ],
   });
   p7.sign({ detached: true });
@@ -143,6 +146,76 @@ test('chain building: leaf issued by an included intermediate under a trusted ro
   assert.equal(evaluateTrust(x(leaf), [x(inter)], new Date(), [x(root)]).trust, 'trusted');
   assert.equal(evaluateTrust(x(leaf), [], new Date(), [x(root)]).trust, 'untrusted');
   assert.equal(evaluateTrust(x(leaf), [x(inter)], new Date(), []).trust, 'untrusted');
+});
+
+test('10.10.7: an expired certificate is invalid even when the signer back-dates signingTime', async () => {
+  const day = 86_400_000;
+  const old = makeCert('Alice Sender', 'alice@sender.example', keys, undefined, false,
+    { notBefore: new Date(Date.now() - 400 * day), notAfter: new Date(Date.now() - 30 * day) });
+  const signed = innerPart.replace(/\r\n$/, '');
+  const r = await verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed, old, keys.privateKey, [], new Date(Date.now() - 60 * day))));
+  assert.equal(r.valid, false);
+  assert.equal(r.status, 'invalid');
+  assert.match(r.error ?? '', /expired/);
+  assert.ok(r.signingTime, 'signingTime still reported for display');
+});
+
+test('10.10.7: trusted needs a trusted chain, the e-mail protection EKU and a matching From', async () => {
+  const rootKeys = forge.pki.rsa.generateKeyPair(1024);
+  const root = makeCert('Test Root', '', rootKeys, undefined, true);
+  const roots = [new X509Certificate(forge.pki.certificateToPem(root))];
+  const issuer = { cert: root, key: rootKeys.privateKey };
+  const signed = innerPart.replace(/\r\n$/, '');
+  const verify = (leaf: forge.pki.Certificate, from?: string) =>
+    verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed, leaf), from), { roots });
+
+  const good = makeCert('Alice Sender', 'alice@sender.example', keys, issuer);
+  const ok = await verify(good);
+  assert.deepEqual([ok.trust, ok.trusted, ok.status], ['trusted', true, 'trusted'], ok.error);
+
+  const otherFrom = await verify(good, 'mallory@evil.example');
+  assert.deepEqual([otherFrom.trust, otherFrom.fromMatches, otherFrom.trusted, otherFrom.status], ['trusted', false, false, 'valid-untrusted']);
+
+  const tlsOnly = makeCert('Alice Sender', 'alice@sender.example', keys, issuer, false, { eku: { serverAuth: true } });
+  const tls = await verify(tlsOnly);
+  assert.deepEqual([tls.trust, tls.emailProtectionEku, tls.trusted, tls.status], ['trusted', false, false, 'valid-untrusted']);
+});
+
+test('10.10.7: signRaw keeps the original Content-* fields in the signed part and the body unchanged', async () => {
+  const original = Buffer.from([
+    'From: Alice Sender <alice@sender.example>', 'To: bob@local.example', 'Subject: html', 'MIME-Version: 1.0',
+    'Content-Type: text/html;', ' charset=utf-8', 'Content-Transfer-Encoding: quoted-printable', '',
+    '<p>trailing spaces stay  ', '</p>', '',
+  ].join('\r\n'), 'binary');
+  const signed = signRaw(original, keys.privateKey, cert);
+  const r = await verifyIncomingSmime(signed);
+  assert.equal(r.valid, true, r.error);
+  const s = signed.toString('binary');
+  const outer = s.slice(0, s.indexOf('\r\n\r\n'));
+  assert.match(outer, /^Subject: html$/m);
+  assert.match(outer, /^Content-Type: multipart\/signed;/m);
+  assert.doesNotMatch(outer, /text\/html|quoted-printable/);
+  const boundary = /boundary="([^"]+)"/.exec(outer)![1]!;
+  const first = splitMultipart(s.slice(s.indexOf('\r\n\r\n') + 4), boundary)[0]!;
+  assert.equal(first, 'Content-Type: text/html;\r\n charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>trailing spaces stay  \r\n</p>\r\n');
+});
+
+test('encryptRaw: EnvelopedData the recipient key opens; decryptIncomingSmime without a key claims nothing', async () => {
+  const original = Buffer.from('From: a@ext.test\r\nTo: alice@sender.example\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nsecret\r\n');
+  const enc = encryptRaw(original, cert);
+  const s = enc.toString('binary');
+  assert.match(s, /^Content-Type: application\/pkcs7-mime; smime-type=enveloped-data/m);
+  assert.doesNotMatch(s, /secret/);
+  const p7 = forge.pkcs7.messageFromAsn1(forge.asn1.fromDer(forge.util.decode64(s.slice(s.indexOf('\r\n\r\n') + 4).replace(/\r\n/g, '')))) as unknown as
+    { findRecipient(c: forge.pki.Certificate): unknown; decrypt(r: unknown, k: forge.pki.rsa.PrivateKey): void; content: forge.util.ByteStringBuffer };
+  p7.decrypt(p7.findRecipient(cert), keys.privateKey);
+  assert.equal(p7.content.bytes(), original.toString('binary'));
+
+  assert.deepEqual(await decryptIncomingSmime(original, 'u1'), { encrypted: false, decrypted: false });
+  const r = await decryptIncomingSmime(enc, 'u1');   // no key stored for the user
+  assert.equal(r.encrypted, true);
+  assert.equal(r.decrypted, false);
+  assert.equal(r.plaintext, undefined);
 });
 
 test('not signed → signed:false', async () => {

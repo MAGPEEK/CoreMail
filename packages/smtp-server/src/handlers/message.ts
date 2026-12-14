@@ -152,7 +152,9 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     const smimeSettings = await prisma.smimeSettings.findUnique({
       where: { userId: user.id },
     });
-    if (smimeSettings?.decryptIncoming !== false) {
+    // 10.10.7: opt-in only (no key is stored, so this cannot succeed today); a failure
+    // stores the message as received and claims nothing (smimeMeta.decrypted = false).
+    if (smimeSettings?.decryptIncoming === true) {
       const decryptResult = await decryptIncomingSmime(rawBuffer, user.id);
       if (decryptResult.encrypted && decryptResult.decrypted && decryptResult.plaintext) {
         if (await decryptedPlaintextClean(decryptResult.plaintext, opts)) {

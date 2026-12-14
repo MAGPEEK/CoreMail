@@ -11,13 +11,16 @@
  *
  * Result semantics (honest reporting):
  *   valid     — signature correct, content unmodified, signer certificate
- *               within its validity period at signing time
+ *               within its validity period NOW (verification time; the
+ *               signer-chosen signingTime is display-only)
  *   trusted   — additionally the certificate chains to a root of the
- *               bundled Mozilla CA store
+ *               bundled Mozilla CA store, allows e-mail protection (EKU)
+ *               and its address equals the From header address
  *   status    — 'trusted' | 'valid-untrusted' | 'invalid'
  *   fromMatches — the From header address equals the certificate address
  */
 
+import type { X509Certificate } from 'node:crypto';
 import { createLogger } from '@coremail/core';
 import { verifyCmsSignedData, type TrustState } from './cms-verify.js';
 
@@ -45,7 +48,8 @@ export interface SmimeVerifyResult {
  * Attempt to verify S/MIME signature in a raw message buffer.
  * Returns a result object — never throws (errors are captured in result.error).
  */
-export async function verifyIncomingSmime(rawMessage: Buffer, opts: { now?: Date } = {}): Promise<SmimeVerifyResult> {
+export async function verifyIncomingSmime(rawMessage: Buffer, opts: { now?: Date; roots?: X509Certificate[] } = {}): Promise<SmimeVerifyResult> {
+  const cmsOpts = { ...(opts.now ? { now: opts.now } : {}), ...(opts.roots ? { roots: opts.roots } : {}) };
   // latin1 keeps a 1:1 byte mapping, so slices can be turned back into the exact bytes
   const msg = rawMessage.toString('latin1');
   const { head, bodyStart } = splitHeaders(msg);
@@ -75,17 +79,19 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: { now?: Date
       der = cte === 'base64' || cte === '' ? Buffer.from(body.replace(/[^A-Za-z0-9+/=]/g, ''), 'base64') : Buffer.from(body, 'latin1');
     }
 
-    let r = verifyCmsSignedData(der, detached, opts.now ? { now: opts.now } : {});
+    let r = verifyCmsSignedData(der, detached, cmsOpts);
     // Some transports convert CRLF → LF; retry once with canonical CRLF line endings.
     if (!r.signatureValid && detached && !detached.includes(Buffer.from('\r\n'))) {
       const canon = Buffer.from(detached.toString('latin1').replace(/\n/g, '\r\n'), 'latin1');
-      const r2 = verifyCmsSignedData(der, canon, opts.now ? { now: opts.now } : {});
+      const r2 = verifyCmsSignedData(der, canon, cmsOpts);
       if (r2.signatureValid) r = r2;
     }
 
     const from = bareAddress(headerValue(head, 'from'));
     const valid = r.signatureValid && r.certTimeValid;
-    const trusted = valid && r.trust === 'trusted';
+    const fromMatches = r.signerEmail ? !!from && from === r.signerEmail : undefined;
+    // A CA-issued certificate for another address or another purpose (e.g. TLS) proves nothing about this sender.
+    const trusted = valid && r.trust === 'trusted' && r.emailProtectionEku && fromMatches === true;
     return {
       signed: true,
       valid,
@@ -94,13 +100,13 @@ export async function verifyIncomingSmime(rawMessage: Buffer, opts: { now?: Date
       trust: r.trust,
       trustReason: r.trustReason,
       emailProtectionEku: r.emailProtectionEku,
-      ...(r.signerEmail ? { signerEmail: r.signerEmail, fromMatches: !!from && from === r.signerEmail } : {}),
+      ...(r.signerEmail ? { signerEmail: r.signerEmail, fromMatches: fromMatches === true } : {}),
       ...(r.signerName ? { signerName: r.signerName } : {}),
       ...(r.notBefore ? { notBefore: r.notBefore } : {}),
       ...(r.notAfter ? { notAfter: r.notAfter } : {}),
       ...(r.signingTime ? { signingTime: r.signingTime } : {}),
       ...(r.digestAlgorithm ? { digestAlgorithm: r.digestAlgorithm } : {}),
-      ...(r.error ? { error: r.error } : (!r.certTimeValid ? { error: 'certificate not valid at signing time' } : {})),
+      ...(r.error ? { error: r.error } : (!r.certTimeValid ? { error: 'certificate expired or not yet valid' } : {})),
     };
   } catch (err) {
     log.warn({ err }, 'S/MIME verification error');

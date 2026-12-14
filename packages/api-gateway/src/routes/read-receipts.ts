@@ -108,11 +108,6 @@ readReceiptRouter.post('/messages/:id/receipt', requireAuth, async (req: Request
     from: '',
     to: [to],
     senderUserId: user.id,
-    ...(user.domain.dkimPrivateKey ? {
-      dkimDomain: user.domain.name,
-      dkimSelector: user.domain.dkimSelector ?? 'mail',
-      dkimPrivateKey: user.domain.dkimPrivateKey,
-    } : {}),
     rawMessage: receipt.raw.toString('base64'),
   }, await getOutboundJobOptions());
   await markHandled();

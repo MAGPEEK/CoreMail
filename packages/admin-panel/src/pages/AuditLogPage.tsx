@@ -252,6 +252,7 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   'upload.post':                  { label: 'Zertifikat hochgeladen',         tone: 'create' },
   'self-signed.post':             { label: 'Selbst-signiertes Zertifikat erzeugt', tone: 'create' },
   'regenerate-dkim.post':         { label: 'DKIM-Schlüssel neu erzeugt',     tone: 'update' },
+  'activate-dkim.post':           { label: 'Neuer DKIM-Schlüssel aktiviert', tone: 'update' },
   'make-primary.post':            { label: 'Primäre Domain gesetzt',         tone: 'update' },
   'dkim-record.get':              { label: 'DKIM DNS-Eintrag abgerufen',     tone: 'read' },
   'dns-check.get':                { label: 'DNS-Einrichtung geprüft',        tone: 'read' },

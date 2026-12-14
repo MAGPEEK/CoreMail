@@ -1,7 +1,8 @@
 /**
  * One-time encryption of private keys stored before encryption at rest existed
  * (private-key-crypto.ts): every `Certificate.keyPem`, `Certificate.acmeAccount`
- * (ACME account key) and the `ServerSettings.tlsKey` that is still plain PEM — or
+ * (ACME account key), `Domain.dkimPrivateKey`/`dkimPendingPrivateKey` (10.10.7) and the
+ * `ServerSettings.tlsKey` that is still plain PEM — or
  * was encrypted with the fallback key while MFA_ENCRYPTION_KEY is set — is
  * rewritten encrypted with the current key. Idempotent (already current values
  * are skipped) and race-free (compare-and-set on the old value: a concurrent
@@ -63,6 +64,17 @@ async function migrateServerSettings(stored: string): Promise<Outcome> {
   return r.count === 1 ? 'encrypted' : 'changed';
 }
 
+type DomainKeyColumn = 'dkimPrivateKey' | 'dkimPendingPrivateKey';
+
+async function migrateDomain(id: string, column: DomainKeyColumn, stored: string): Promise<Outcome> {
+  const p = planPrivateKeyReencrypt(stored);
+  if ('skip' in p) return p.skip;
+  const r = column === 'dkimPrivateKey'
+    ? await prisma.domain.updateMany({ where: { id, dkimPrivateKey: stored }, data: { dkimPrivateKey: p.write } })
+    : await prisma.domain.updateMany({ where: { id, dkimPendingPrivateKey: stored }, data: { dkimPendingPrivateKey: p.write } });
+  return r.count === 1 ? 'encrypted' : 'changed';
+}
+
 /** Encrypts every stored private key that is not yet encrypted with the current key. */
 export async function migratePrivateKeysAtRest(): Promise<PrivateKeyMigrationResult> {
   const result: PrivateKeyMigrationResult = { encrypted: 0, current: 0, unreadable: 0 };
@@ -74,6 +86,12 @@ export async function migratePrivateKeysAtRest(): Promise<PrivateKeyMigrationRes
   for (const c of certs) {
     if (c.keyPem) count(await migrateCertificate(c.id, 'keyPem', c.keyPem));
     if (c.acmeAccount) count(await migrateCertificate(c.id, 'acmeAccount', c.acmeAccount));
+  }
+  const domains = await prisma.domain.findMany({ select: { id: true, dkimPrivateKey: true, dkimPendingPrivateKey: true } });
+  for (const d of domains) {
+    // '' = no key yet (generated on demand), not a malformed value
+    if (d.dkimPrivateKey.trim()) count(await migrateDomain(d.id, 'dkimPrivateKey', d.dkimPrivateKey));
+    if (d.dkimPendingPrivateKey) count(await migrateDomain(d.id, 'dkimPendingPrivateKey', d.dkimPendingPrivateKey));
   }
   const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { tlsKey: true } });
   if (settings?.tlsKey) count(await migrateServerSettings(settings.tlsKey));

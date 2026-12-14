@@ -1,6 +1,6 @@
 /**
- * DKIM key resolution for outbound jobs without DKIM fields
- * (SMTP submission 465/587, rule forwards, EAS).
+ * DKIM key resolution in the outbound worker (10.10.7: always from the database,
+ * header-From domain first, encrypted keys).
  * Run: node --import tsx --test src/outbound/dkim.test.ts  (in packages/smtp-server)
  */
 import { test, beforeEach } from 'node:test';
@@ -23,9 +23,11 @@ let lookups: string[] = [];
   },
 };
 
-const { pickDkim, resolveJobDkim, senderDomain, hasCompleteDkim } = await import('./dkim.js');
+const { pickDkim, resolveJobDkim, senderDomain, dkimCandidateDomains } = await import('./dkim.js');
+const { encryptPrivateKey } = await import('@coremail/storage');
 
 const KEY = '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n';
+const mail = (from: string) => Buffer.from(`From: ${from}\r\nTo: x@ext.test\r\nSubject: s\r\n\r\nbody\r\n`);
 
 beforeEach(() => { domains = []; lookups = []; });
 
@@ -36,38 +38,38 @@ test('senderDomain lower-cases and handles null sender / malformed', () => {
   assert.equal(senderDomain('<bob@firma.de>'), 'firma.de');
 });
 
-test('pickDkim keeps a complete DKIM triple from the job', () => {
-  const job = { dkimDomain: 'a.test', dkimSelector: 's1', dkimPrivateKey: KEY };
-  assert.ok(hasCompleteDkim(job));
-  assert.deepEqual(pickDkim(job, { name: 'b.test', dkimSelector: 'x', dkimPrivateKey: 'other' }), job);
-});
-
-test('pickDkim falls back to the domain row and ignores empty keys', () => {
-  assert.deepEqual(pickDkim({}, { name: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: KEY }),
+test('pickDkim decrypts the stored key, accepts legacy plain PEM, ignores empty and unreadable keys', () => {
+  assert.deepEqual(pickDkim({ name: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: encryptPrivateKey(KEY) }),
     { dkimDomain: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: KEY });
-  assert.deepEqual(pickDkim({}, { name: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: '  ' }), {});
-  assert.deepEqual(pickDkim({}, null), {});
-  // incomplete job fields are not trusted half-way
-  assert.deepEqual(pickDkim({ dkimDomain: 'evil.test' }, { name: 'a.test', dkimSelector: 'd', dkimPrivateKey: KEY }),
-    { dkimDomain: 'a.test', dkimSelector: 'd', dkimPrivateKey: KEY });
+  assert.deepEqual(pickDkim({ name: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: KEY }),
+    { dkimDomain: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: KEY });
+  assert.deepEqual(pickDkim({ name: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: '  ' }), {});
+  assert.deepEqual(pickDkim({ name: 'a.test', dkimSelector: 'coremail', dkimPrivateKey: 'enc:v1:a:b:c' }), {});
+  assert.deepEqual(pickDkim(null), {});
 });
 
-test('resolveJobDkim looks up the envelope-from domain when the job has no key', async () => {
+test('resolveJobDkim signs with the header-From domain (send as a shared mailbox of another domain)', async () => {
+  domains = [
+    { name: 'firma.de', dkimSelector: 'default', dkimPrivateKey: encryptPrivateKey(KEY) },
+    { name: 'shared.test', dkimSelector: 'coremail-202612', dkimPrivateKey: encryptPrivateKey(KEY) },
+  ];
+  const dkim = await resolveJobDkim({ from: 'Info@Shared.test' }, mail('Info <info@shared.test>'));
+  assert.deepEqual(dkim, { dkimDomain: 'shared.test', dkimSelector: 'coremail-202612', dkimPrivateKey: KEY });
+  // null envelope sender (read receipt / auto-reply): the header From still signs
+  assert.equal((await resolveJobDkim({ from: '' }, mail('u@firma.de'))).dkimDomain, 'firma.de');
+});
+
+test('resolveJobDkim falls back to the envelope-from domain; external and null senders stay unsigned', async () => {
   domains = [{ name: 'firma.de', dkimSelector: 'default', dkimPrivateKey: KEY }];
-  const dkim = await resolveJobDkim({ from: 'User@Firma.de' });
-  assert.deepEqual(dkim, { dkimDomain: 'firma.de', dkimSelector: 'default', dkimPrivateKey: KEY });
-  assert.deepEqual(lookups, ['firma.de']);
+  assert.equal((await resolveJobDkim({ from: 'u@firma.de' }, mail('someone@gmail.com'))).dkimDomain, 'firma.de');
+  assert.deepEqual(await resolveJobDkim({ from: 'someone@gmail.com' }, mail('someone@gmail.com')), {});
+  assert.deepEqual(await resolveJobDkim({ from: '' }, Buffer.from('Subject: x\r\n\r\n')), {});
 });
 
-test('resolveJobDkim: external sender (redirect) and null sender stay unsigned', async () => {
-  domains = [{ name: 'firma.de', dkimSelector: 'default', dkimPrivateKey: KEY }];
-  assert.deepEqual(await resolveJobDkim({ from: 'someone@gmail.com' }), {});
-  assert.deepEqual(await resolveJobDkim({ from: '' }), {});
-  assert.deepEqual(lookups, ['gmail.com']);
-});
-
-test('resolveJobDkim skips the DB when the job already carries DKIM', async () => {
-  const job = { from: 'u@firma.de', dkimDomain: 'firma.de', dkimSelector: 'sel', dkimPrivateKey: KEY };
-  assert.deepEqual(await resolveJobDkim(job), { dkimDomain: 'firma.de', dkimSelector: 'sel', dkimPrivateKey: KEY });
-  assert.deepEqual(lookups, []);
+test('rule forwards / redirects / quarantine releases never sign for a local domain in a foreign From', () => {
+  const raw = mail('spoof@firma.de');
+  assert.deepEqual(dkimCandidateDomains({ from: 'fwd@list.test', ruleForward: true }, raw), ['list.test']);
+  assert.deepEqual(dkimCandidateDomains({ from: 'x@ext.test', ruleRedirect: true }, raw), ['ext.test']);
+  assert.deepEqual(dkimCandidateDomains({ from: '', quarantineReleaseId: 'q1' }, raw), []);
+  assert.deepEqual(dkimCandidateDomains({ from: 'u@firma.de' }, raw), ['firma.de']);
 });
