@@ -125,7 +125,10 @@ export async function run(state) {
 
   let restoreFolder;
   await check('backup: restore of the stored archive into A (subfolder) — A sees the messages over IMAP, byte-exact, flags kept', async () => {
-    const r = await http('POST', `${B_URL}/restore`, { token: admin, body: { jobId: backupJob.id, targetUserId: A.id, mode: 'subfolder' } });
+    // 10.10.7: B's archive into A's mailbox needs an explicit confirmation of the target
+    const unconfirmed = await http('POST', `${B_URL}/restore`, { token: admin, body: { jobId: backupJob.id, targetUserId: A.id, mode: 'subfolder' } });
+    assert(unconfirmed.status === 409 && unconfirmed.json?.code === 'RESTORE_TARGET_MISMATCH', `unconfirmed foreign restore → ${unconfirmed.status} ${unconfirmed.text.slice(0, 200)}`);
+    const r = await http('POST', `${B_URL}/restore`, { token: admin, body: { jobId: backupJob.id, targetUserId: A.id, mode: 'subfolder', confirmTarget: A.email } });
     assert(r.status === 202, `${r.status} ${r.text.slice(0, 300)}`);
     assert(/^Wiederhergestellt \d{4}-\d{2}-\d{2}$/.test(r.json.targetFolder ?? ''), `targetFolder ${r.json.targetFolder}`);
     const job = await waitJob(admin, r.json.jobId, 'restore job');
@@ -149,7 +152,7 @@ export async function run(state) {
 
   await check('backup: a second restore of the same archive adds nothing (idempotent)', async () => {
     const before = (await folderMessages(A.email, passA, restoreFolder)).length;
-    const r = await http('POST', `${B_URL}/restore`, { token: admin, body: { key: backupJob.downloadUrl, targetUserId: A.id, mode: 'subfolder' } });
+    const r = await http('POST', `${B_URL}/restore`, { token: admin, body: { key: backupJob.downloadUrl, targetUserId: A.id, mode: 'subfolder', confirmTarget: A.email } });
     assert(r.status === 202, `${r.status} ${r.text.slice(0, 200)}`);
     const job = await waitJob(admin, r.json.jobId, 'second restore');
     assert(job.status === 'COMPLETED' && job.progressMeta?.imported === 0 && job.progressMeta?.duplicates >= 2, JSON.stringify(job.progressMeta));
@@ -163,7 +166,7 @@ export async function run(state) {
     assert(dl.status === 200, `download ${dl.status}`);
     const zip = Buffer.from(await dl.arrayBuffer());
     assert(zip.subarray(0, 2).toString('latin1') === 'PK', 'download is the decrypted ZIP');
-    const r = await http('POST', `${B_URL}/import/${A.id}?mode=subfolder`, {
+    const r = await http('POST', `${B_URL}/import/${A.id}?mode=subfolder&confirmTarget=${encodeURIComponent(A.email)}`, {
       token: admin, body: zip, headers: { 'Content-Type': 'application/octet-stream' },
     });
     assert(r.status === 202 && r.json.format === 'zip', `${r.status} ${r.text.slice(0, 200)}`);
