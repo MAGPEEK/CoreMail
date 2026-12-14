@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.5** — Quarantäne-Einträge älter als 90 Tage werden entfernt, Fehlversuch- und Raten-Zähler können nicht mehr dauerhaft sperren ([Release-Notes](releases/v10.10.5.md)).
 - **v10.10.4** — UIDNEXT pro Ordner (IMAP), umbenannte Ordner werden in jedem Client richtig synchronisiert ([Release-Notes](releases/v10.10.4.md)).
 - **v10.10.3** — Kein Anhang-Download mehr aus dem Postfach eines deaktivierten Inhabers, keine Unzustellbar-Meldungen an gefälschte Absender, gesperrte Zählung der Ordner-Zähler auf allen Wegen ([Release-Notes](releases/v10.10.3.md)).
 - **v10.10.2** — Korrekturen aus der Code-Prüfung: Indizes für die Dateiprüfung beim Löschen, Backup-Aufbewahrung und Export, neue UIDVALIDITY für neu angelegte Postfächer, keine Weiterleitung über Port 25 ([Release-Notes](releases/v10.10.2.md)).

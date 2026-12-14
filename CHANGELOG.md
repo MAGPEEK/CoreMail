@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.5] — 2026-12-14 — Quarantine purge, self-healing attempt counters
+
+### Fixed
+
+- **Old quarantine entries are removed:** a quarantined message file is deleted after 90 days, but its entry stayed in the admin quarantine list for ever; releasing it failed and the list only grew. Entries older than 90 days are now removed every hour.
+- **Attempt and rate counters cannot lock out for good:** a counter (failed mail logins per IP and account, MFA and re-authentication attempts, password reset and recovery e-mail rates, sign-up notices, rate limits) got its expiry only on the first attempt. If the process stopped between counting and setting the expiry, the counter never expired and kept that IP, account or address blocked until someone deleted it in Redis. Every count now sets the expiry when it is missing.
+
+### Upgrade
+
+No configuration changes. An external Redis must be version 7 or newer (or Valkey); the bundled Compose files and the Helm chart already ship one.
+
+---
+
 ## [10.10.4] — 2026-12-14 — Per-folder IMAP UIDNEXT, rename sync
 
 ### Fixed
