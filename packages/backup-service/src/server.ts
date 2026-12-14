@@ -18,10 +18,11 @@ import { prepareUploadedFile } from './restore/import-file.js';
 import { parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
 import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
 import { RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
-import { parseRestoreRequest, parseUploadQuery, restoreFolderName } from './restore/source.js';
+import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfirmations } from './restore/source.js';
 import {
   RestoreHttpError, RestoreTooLargeError, restoreConfig, resolveArchive, resolveTarget, createRestoreJob,
-  executeRestoreJob, restoreTempDir, writeCapped, writeUploadCapped, detectFormat, decryptErrorMessage, restoreRootDate,
+  executeRestoreJob, restoreTempDir, writeCapped, writeUploadCapped, detectFormat, decryptErrorMessage, zipManifestHead,
+  assertTargetConfirmed, assertRestoreQuota, fileSha256, previousRestoreFolder,
   isLegacyImportQuery, legacyImportResult, legacyImportTimeoutMs, waitWithTimeout,
   type PreparedRestore,
 } from './restore/job.js';
@@ -328,6 +329,11 @@ app.delete('/backup/admin/jobs/:id', requireAdmin, async (req, res) => {
   const { id } = req.params as { id: string };
   const job = await prisma.backupJob.findUnique({ where: { id } });
   if (!job) { res.status(404).json({ error: 'Job nicht gefunden' }); return; }
+  // a running restore keeps writing into the mailbox — deleting its row would only hide it
+  if (job.scope === 'restore' && (RUNNING_STATUSES as readonly string[]).includes(job.status)) {
+    res.status(409).json({ error: 'Die Wiederherstellung läuft noch — der Job kann erst nach ihrem Ende gelöscht werden' });
+    return;
+  }
   // Delete the S3 object(s) if present (best-effort, no throw on errors; 9.3: + companion objects)
   for (const key of jobObjectKeys(job)) {
     try { await deleteObject(key); }
@@ -395,7 +401,7 @@ const RESTORE_BUSY = 'Für dieses Postfach läuft bereits eine Wiederherstellung
 
 function sendRestoreError(res: express.Response, err: unknown): boolean {
   if (res.headersSent) return true;
-  if (err instanceof RestoreHttpError) { res.status(err.status).json({ error: err.message }); return true; }
+  if (err instanceof RestoreHttpError) { res.status(err.status).json({ error: err.message, ...err.extra }); return true; }
   if (err instanceof RestoreTooLargeError) { res.status(413).json({ error: err.message }); return true; }
   if (err instanceof BackupDecryptError || err instanceof BackupKeyConfigError) {
     res.status(422).json({ error: decryptErrorMessage(err) });
@@ -421,23 +427,30 @@ app.post('/backup/admin/restore', requireAdmin, async (req, res) => {
   const parsed = parseRestoreRequest(req.body);
   if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
   const r = parsed.value;
+  const conf = restoreConfirmations(req.body as Record<string, unknown> ?? {});
   const cfg = restoreConfig();
   try {
     const archive = await resolveArchive(r, isSafeArchiveKey);
     const targetUserId = r.targetUserId ?? archive.ownerUserId;
     if (!targetUserId && !archive.ownerMailboxId) throw new RestoreHttpError(400, 'Das ursprüngliche Postfach dieses Archivs ist unbekannt — bitte ein Zielpostfach wählen');
     const target = await resolveTarget(targetUserId, archive.ownerMailboxId);
+    await assertTargetConfirmed({ userId: archive.ownerUserId, mailboxId: archive.ownerMailboxId, emailGuess: archive.ownerEmailGuess }, target, conf.confirmTarget);
     await checkTargetFolder(target.mailboxId, r.folderId);
 
     const out = await withLock(lockRedis(), LOCK_KEYS.restore(target.mailboxId), async (lockSignal) => {
       let stream: Readable;
+      let archiveBytes = 0;
       try {
-        stream = (await streamObject(archive.key)).stream;
+        const opened = await streamObject(archive.key);
+        stream = opened.stream;
+        archiveBytes = opened.contentLength ?? 0;
       } catch (err) {
         const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
         if (status === 404 || (err as { name?: string })?.name === 'NoSuchKey') throw new RestoreHttpError(404, 'Archiv nicht im Backup-Speicher gefunden');
         throw err;
       }
+      // the stored (compressed) size: an estimate of what the restore adds
+      try { await assertRestoreQuota(target.mailboxId, archiveBytes, conf.force); } catch (err) { stream.destroy(); throw err; }
       // Encrypted: the header (format + key id) is checked BEFORE a job exists.
       if (archive.key.endsWith('.enc')) {
         const raw = stream;
@@ -490,6 +503,7 @@ app.post('/backup/admin/import/:userId', requireAdmin, async (req, res) => {
   // its contract — synchronous 200 { imported, errors, encrypted } (+ duplicates,
   // jobId); only when it runs longer than BACKUP_IMPORT_SYNC_TIMEOUT_MS: 202 { jobId }.
   const legacy = isLegacyImportQuery(req.query as Record<string, unknown>);
+  const conf = restoreConfirmations(req.query as Record<string, unknown>);
   const cfg = restoreConfig();
   try {
     const target = await resolveTarget(userId);
@@ -506,12 +520,17 @@ app.post('/backup/admin/import/:userId', requireAdmin, async (req, res) => {
         if (format !== 'zip' && format !== 'mbox') {
           throw new RestoreHttpError(400, 'Unbekanntes Dateiformat — erwartet wird ein CoreMail-Backup (ZIP/MBOX, auch verschlüsselt) oder eine MBOX-Datei');
         }
+        const manifest = format === 'zip' ? await zipManifestHead(plain.path) : { createdAt: null, userId: null };
+        await assertTargetConfirmed({ userId: manifest.userId }, target, conf.confirmTarget);
+        await assertRestoreQuota(target.mailboxId, size, conf.force);
+        const sha256 = await fileSha256(plain.path);
         const prepared: PreparedRestore = {
           path: plain.path, dir, format, sizeBytes: size,
           targetUserId: target.userId, mailboxId: target.mailboxId, mode: q.mode, folderId: q.folderId,
-          // 9.3 review: same date rule as an archive restore (manifest first; an upload has no job)
-          rootName: restoreFolderName(await restoreRootDate(plain.path, format, null)),
-          source: { kind: 'upload', encrypted: plain.encrypted },
+          // 9.3 review: same date rule as an archive restore (manifest first; an upload has no job);
+          // the same file uploaded again reuses its earlier folder (dedupe works per folder)
+          rootName: (await previousRestoreFolder(target.userId, sha256)) ?? restoreFolderName(manifest.createdAt ?? new Date()),
+          source: { kind: 'upload', encrypted: plain.encrypted, sha256 },
         };
         const jobId = await createRestoreJob(prepared, (req as AuthedRequest).userId);
         const accepted = {
