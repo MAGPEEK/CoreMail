@@ -809,8 +809,8 @@ export type VEventPatch = VEventFields & {
   /** IANA zone the timed DTSTART / DTEND are written in (only with start / end / allDay); absent = keep the stored zone. */
   tzid?: string;
   /**
-   * patchVEvent only: when the series start moves, move EXDATEs and the RECURRENCE-IDs of
-   * overridden instances by the same offset, so deleted / changed occurrences stay attached.
+   * patchVEvent only: when the series' time of day moves, move the times of EXDATEs and RECURRENCE-IDs of
+   * overridden instances along (wall clock); their dates stay.
    */
   shiftExceptions?: boolean;
 };
@@ -838,16 +838,22 @@ export function patchVEvent(icalText: string, patch: VEventPatch): string | null
   return serializeComponent(root) + '\r\n';
 }
 
-/** Move EXDATE (master) and RECURRENCE-ID (overrides of the same UID) by the master's start offset. */
+/**
+ * Move EXDATE (master) and RECURRENCE-ID (overrides of the same UID) by the change of the master's
+ * time of day. Only the time moves: the dates stay, so a series that now starts on a later date
+ * does not drag its exceptions onto other days (which would revive the excluded ones).
+ */
 function shiftExceptionDates(root: IcalComponent, master: IcalComponent, before: ParsedVEvent, after: ParsedVEvent): void {
-  // offset in wall-clock time of the series' zone, so a DST-spanning series keeps its local times
-  const tz = before.allDay ? null : after.tzid ?? before.tzid;
+  if (before.allDay) return; // date-only exceptions have no time of day
+  // wall-clock time of the series' zone, so a DST-spanning series keeps its local times
+  const tz = after.tzid ?? before.tzid;
   const wall = (ms: number): number => (tz ? utcToWallClockMs(ms, tz) : ms);
-  const delta = wall(after.start.getTime()) - wall(before.start.getTime());
+  const timeOfDay = (ms: number): number => ((wall(ms) % DAY_MS) + DAY_MS) % DAY_MS;
+  const delta = timeOfDay(after.start.getTime()) - timeOfDay(before.start.getTime());
+  if (delta === 0) return;
   const shiftValue = (value: string, p: IcalProperty): string => {
     const v = parseDateString(value, p.params['TZID'] ?? null, root);
-    if (!v) return value;
-    if (v.dateOnly) return formatDateOnly(new Date(v.date.getTime() + Math.round(delta / DAY_MS) * DAY_MS));
+    if (!v || v.dateOnly) return value;
     const moved = tz ? wallClockToUtcMs(wall(v.date.getTime()) + delta, tz) : v.date.getTime() + delta;
     const ownTz = p.params['TZID'] ? resolveTzid(p.params['TZID'], root) : null;
     if (ownTz) return formatUtcDateTime(new Date(utcToWallClockMs(moved, ownTz))).slice(0, -1);

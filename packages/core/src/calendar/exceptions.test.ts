@@ -169,3 +169,13 @@ test('patchVEvent shiftExceptions: moving the series start moves EXDATE and over
   const plain = parseCalendarObject(patchVEvent(ical, { start: d('2026-03-19T10:00:00Z'), end: d('2026-03-19T11:00:00Z') })!)!;
   assert.deepEqual(plain.main.exdates.map((x) => x.date.toISOString()), ['2026-04-02T08:00:00.000Z']);
 });
+
+test('patchVEvent shiftExceptions: a move to another date keeps the exception dates (only the time of day moves)', () => {
+  const ical = excludeOccurrence(ZONED, d('2026-04-02T08:00:00Z'))!;
+  // same time, one week later: Apr 2 must stay excluded
+  const later = parseCalendarObject(patchVEvent(ical, { start: d('2026-03-26T09:00:00Z'), end: d('2026-03-26T10:00:00Z'), shiftExceptions: true })!)!;
+  assert.deepEqual(later.main.exdates.map((x) => x.date.toISOString()), ['2026-04-02T08:00:00.000Z']);
+  // a week later and an hour later: date kept, time follows (10:00 → 11:00 CEST)
+  const laterLonger = parseCalendarObject(patchVEvent(ical, { start: d('2026-03-26T10:00:00Z'), end: d('2026-03-26T11:00:00Z'), shiftExceptions: true })!)!;
+  assert.deepEqual(laterLonger.main.exdates.map((x) => x.date.toISOString()), ['2026-04-02T09:00:00.000Z']);
+});
