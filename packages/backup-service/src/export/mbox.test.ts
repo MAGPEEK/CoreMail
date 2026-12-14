@@ -70,7 +70,7 @@ const prismaFake = {
 
 const { storeRawMessage } = await import('@coremail/storage');
 const { exportMbox, exportEmlStream, mboxEntry, mboxDate } = await import('./mbox.js');
-const { importMbox } = await import('../restore/index.js');
+const { restorePrepared } = await import('../restore/job.js');
 const { NESTED_MESSAGE } = await import('../../../storage/src/mime/fixtures.js');
 
 const WITH_FROM_LINES = Buffer.from(
@@ -120,8 +120,8 @@ test('MBOX + EML export contain the original raw messages (attachments, all head
 
   // Restore: every message comes back as its original raw object.
   writeFileSync(join(dir, 'in.mbox'), file);
-  const res = await importMbox('u1', 'f1', join(dir, 'in.mbox'));
-  assert.deepEqual(res, { imported: 3, errors: 0, duplicates: 0 });
+  const res = await restorePrepared({ path: join(dir, 'in.mbox'), format: 'mbox', mailboxId: 'mb1', mode: 'folder', folderId: 'f1', rootName: '' }, { maxMessageBytes: 150 * 1024 * 1024 });
+  assert.deepEqual([res.imported, res.failed, res.duplicates], [3, 0, 0]);
   assert.deepEqual(objects.get(created[0]!['storagePath'] as string), NESTED_MESSAGE);
   assert.deepEqual(objects.get(created[1]!['storagePath'] as string), WITH_FROM_LINES);
   assert.equal(created[0]!['subject'], 'Quarterly report');
