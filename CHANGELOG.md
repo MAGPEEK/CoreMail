@@ -13,6 +13,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.9] — 2026-12-14 — Certificate switches per protocol for several mail domains
+
+### Fixed
+
+- **The protocol switches of a certificate say again what each protocol serves:** since 10.9.5 the mail ports and HTTPS serve every valid certificate for the names it covers (SNI), while the SMTP/IMAP/POP3/HTTPS chips on the certificate page only showed the default certificate of each protocol. A grey chip did not mean "not served". Each chip now has three states: **Standard** (filled, the default for clients without a name), **per Name** (outline, served when a client asks for one of the certificate's names) and **Off** (grey, never served on that protocol). Any number of certificates can be served per protocol, for example `imap.` of several mail domains on port 993; the default is set with "Als Standard setzen".
+- **New certificates are pre-selected from their names:** `imap.<…>` → IMAP, `smtp.<…>` → SMTP, `pop.<…>` → POP3; `mail.`, `webmail.`, `autodiscover.`, wildcards and bare domains → all four. The dialogs show the pre-selection; a grey chip whose name fits the protocol carries a hint.
+- **Client settings per mail domain:** Webmail → Einstellungen → Externe Clients and the Apple profile now also show `pop.<domain>`, count a name as soon as any trusted certificate the protocol serves names it (not only the default), and, when `imap.`/`smtp.`/`pop.<domain>` does not qualify, use the host name the user is logged in at when it belongs to the mailbox's domain — also for the CalDAV, CardDAV and ActiveSync addresses. A name is only shown when it points to this server and has a trusted certificate; the request's Host header is never used unchecked.
+- **HTTPS is checked per host name:** the certificate page checks `autodiscover.<domain>` of every mail domain and every name of an HTTPS certificate under a mail domain, in the background (only names that point to this server, 100 per run), and lists the result.
+
+### Upgrade
+
+No configuration changes. Existing certificates stay served on all four protocols, exactly as in 10.9.5 – 10.9.8; nothing changes until a chip is switched off. Certificates created through the API now get the pre-selection unless `sniProtocols` is sent. On Kubernetes every HTTPS name must be listed in `ingress.extraHosts` (see "Several mail domains" in docs/certificates.md).
+
+---
+
 ## [10.9.8] — 2026-12-14 — Certificate check matches per-protocol certificates
 
 ### Fixed
