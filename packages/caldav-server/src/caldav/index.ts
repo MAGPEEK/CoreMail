@@ -1,6 +1,6 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import {
-  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, recordEventTombstone,
+  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, deleteCalendarEventRow, eventHiddenFromGrantees,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import {
@@ -126,10 +126,11 @@ async function calendarTags(calendars: Array<{ id: string; isOwner: boolean }>):
       }),
       davTombstoneMax(ids.map(davCalendarCollection), isOwner),
     ]);
-    const byId = new Map(rows.map((r) => [r.calendarId, r]));
+    const byId = new Map(rows.map((r) => [r.calendarId, { count: r._count._all, max: r._max.updatedAt }]));
+    if (!isOwner) await dropHiddenByIcal(ids, byId);
     for (const id of ids) {
       const r = byId.get(id);
-      tags.set(id, collectionTag(r?._count._all ?? 0, newest(r?._max.updatedAt, deleted.get(davCalendarCollection(id)))));
+      tags.set(id, collectionTag(r?.count ?? 0, newest(r?.max, deleted.get(davCalendarCollection(id)))));
     }
   };
   await Promise.all([
@@ -137,6 +138,26 @@ async function calendarTags(calendars: Array<{ id: string; isOwner: boolean }>):
     forViewer(calendars.filter((c) => !c.isOwner).map((c) => c.id), false),
   ]);
   return tags;
+}
+
+/**
+ * The column may say PUBLIC/PRIVATE while the iCal CLASS says CONFIDENTIAL — granteeView
+ * (the iCal wins) hides such an event, so the grantee count and newest change leave it out
+ * too. Only calendars holding such an event are recounted.
+ */
+async function dropHiddenByIcal(ids: string[], tags: Map<string, { count: number; max: Date | null }>): Promise<void> {
+  const suspects = await prisma.calendarEvent.findMany({
+    where: { calendarId: { in: ids }, ...GRANTEE_VISIBLE, icalData: { contains: 'CONFIDENTIAL', mode: 'insensitive' } },
+    select: { calendarId: true, icalData: true, classification: true },
+  });
+  const affected = new Set(suspects.filter((s) => eventHiddenFromGrantees(s.icalData, s.classification)).map((s) => s.calendarId));
+  for (const calendarId of affected) {
+    const rows = await prisma.calendarEvent.findMany({
+      where: { calendarId, ...GRANTEE_VISIBLE }, select: { updatedAt: true, icalData: true, classification: true },
+    });
+    const visible = rows.filter((r) => !eventHiddenFromGrantees(r.icalData, r.classification));
+    tags.set(calendarId, { count: visible.length, max: newest(...visible.map((r) => r.updatedAt)) });
+  }
 }
 
 async function calendarTag(calendarId: string, isOwner: boolean): Promise<string> {
@@ -607,10 +628,12 @@ async function calendarReport(req: Request, res: Response, userId: string, calen
     if (sync.kind === 'delta') {
       const [rows, gone] = await Promise.all([
         prisma.calendarEvent.findMany({ where: { calendarId, updatedAt: { gt: sync.since } }, select }),
-        davTombstonesSince(davCalendarCollection(calendarId), sync.since),
+        davTombstonesSince(davCalendarCollection(calendarId), sync.since, isOwner),
       ]);
-      // an event a grantee can no longer see (now CONFIDENTIAL) is gone for that grantee
-      for (const row of rows) { const v = viewOf(row); if (v) appendEvent(row, v); else appendNotFound(eventHref(userId, calendarId, row.id)); }
+      // shortcut: an event a grantee can no longer see (now CONFIDENTIAL) is left out, not
+      // reported as 404 — reporting it would reveal hidden events; the grantee keeps a ghost
+      // copy until its next full resync. Upgrade: tombstone the visible→hidden change.
+      for (const row of rows) { const v = viewOf(row); if (v) appendEvent(row, v); }
       const present = new Set(rows.map((r) => r.id));
       for (const id of gone) if (!present.has(id)) appendNotFound(eventHref(userId, calendarId, id));
     }
@@ -837,8 +860,7 @@ caldavRouter.delete('/calendars/:userId/:calendarId/:eventId', asyncHandler(asyn
     return;
   }
 
-  await prisma.calendarEvent.delete({ where: { id } });
-  await recordEventTombstone({ id, calendarId, classification: event.classification });
+  await deleteCalendarEventRow({ id, calendarId, classification: event.classification, icalData: event.icalData });
   log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event deleted');
   announceCalendarChange([calendarId], { action: 'delete', ids: [id] });
   res.status(204).send();

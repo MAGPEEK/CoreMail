@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
-import { announceCalendarChange, recordEventTombstone } from '@coremail/storage';
+import { announceCalendarChange, deleteCalendarEventRow, recordEventTombstone } from '@coremail/storage';
 import { parseCalendarObject } from '@coremail/core/calendar';
 import type { WbxmlElement } from '../wbxml.js';
 import { filterCutoff } from '../commands/body.js';
@@ -133,8 +133,7 @@ export const calendarModule: PimClassModule<CalendarRow> = {
   async remove(col, serverId) {
     const row = await findEvent(col, serverId);
     if (!row) return false;
-    await prisma.calendarEvent.delete({ where: { id: row.id } });
-    await recordEventTombstone(row);
+    await deleteCalendarEventRow(row);
     announceCalendarChange([col.key], { action: 'delete', ids: [row.id] });
     return true;
   },
@@ -155,7 +154,7 @@ export const calendarModule: PimClassModule<CalendarRow> = {
     if (clash) return { ok: false, status: PIM_STATUS.OBJECT_NOT_FOUND };
     const moved = await saveChange(row, row.icalData, [src.key, dst.key], { calendarId: dst.key });
     // gone from the source calendar for its CalDAV clients
-    if (moved.ok) await recordEventTombstone({ id: row.id, calendarId: src.key, classification: row.classification });
+    if (moved.ok) await recordEventTombstone({ id: row.id, calendarId: src.key, classification: row.classification, icalData: row.icalData });
     return moved;
   },
 };

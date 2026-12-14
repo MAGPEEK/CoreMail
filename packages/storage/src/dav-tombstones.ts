@@ -2,9 +2,11 @@
  * 10.10.7: tombstones of deleted CalDAV/CardDAV resources. A sync-collection REPORT
  * (RFC 6578) answers a client's sync token with what changed AND what was deleted since
  * the token was issued. Every delete of an event, task, contact or contact group — DAV,
- * REST, ActiveSync — records one here. Tombstones older than DAV_TOMBSTONE_DAYS are
- * pruned; a token older than that gets DAV:valid-sync-token (full resync).
+ * REST, ActiveSync — records one here, in the transaction of the delete. Tombstones older
+ * than DAV_TOMBSTONE_DAYS are pruned; a token older than that gets DAV:valid-sync-token.
  */
+import type { Prisma } from '@prisma/client';
+import { granteeView } from '@coremail/core/calendar';
 import { prisma } from './prisma/index.js';
 
 export const DAV_TOMBSTONE_DAYS = 30;
@@ -14,14 +16,43 @@ export const davCalendarCollection = (calendarId: string): string => `cal:${cale
 export const davTaskCollection = (userId: string): string => `tasks:${userId}`;
 export const davContactCollection = (userId: string): string => `contacts:${userId}`;
 
+/** A grantee never sees this event — the granteeView rule (the iCal CLASS wins over the column). */
+export function eventHiddenFromGrantees(icalData: string, classification: string | null): boolean {
+  return granteeView(icalData, classification, false) === null;
+}
+
+function pruneDavTombstones(): Promise<unknown> {
+  return prisma.davTombstone.deleteMany({ where: { deletedAt: { lt: new Date(Date.now() - DAV_TOMBSTONE_DAYS * DAY_MS) } } });
+}
+
 /**
- * Record deleted resources of one collection (after the row is gone) and prune expired
- * tombstones. `hidden`: a CONFIDENTIAL event — not part of a grantee's sync token.
+ * Run `remove` and record the tombstones of `resourceIds` in one transaction, then prune
+ * expired ones. `hidden`: a CONFIDENTIAL event — never shown to a calendar grantee.
  */
-export async function recordDavTombstones(collection: string, resourceIds: string[], hidden = false): Promise<void> {
-  if (resourceIds.length === 0) return;
-  await prisma.davTombstone.createMany({ data: resourceIds.map((resourceId) => ({ collection, resourceId, hidden })) });
-  await prisma.davTombstone.deleteMany({ where: { deletedAt: { lt: new Date(Date.now() - DAV_TOMBSTONE_DAYS * DAY_MS) } } });
+export async function deleteWithTombstones<T>(
+  collection: string, resourceIds: string[], hidden: boolean, remove: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  const result = await prisma.$transaction(async (tx) => {
+    const r = await remove(tx);
+    await tx.davTombstone.createMany({ data: resourceIds.map((resourceId) => ({ collection, resourceId, hidden })) });
+    return r;
+  });
+  await pruneDavTombstones();
+  return result;
+}
+
+type EventRef = { id: string; calendarId: string; classification: string | null; icalData: string };
+
+/** Delete a calendar event row together with its tombstone. */
+export function deleteCalendarEventRow(ev: EventRef): Promise<unknown> {
+  return deleteWithTombstones(davCalendarCollection(ev.calendarId), [ev.id], eventHiddenFromGrantees(ev.icalData, ev.classification),
+    (tx) => tx.calendarEvent.delete({ where: { id: ev.id } }));
+}
+
+/** Tombstone of an event that left a calendar without being deleted (ActiveSync MoveItems). */
+export async function recordEventTombstone(ev: EventRef): Promise<void> {
+  const hidden = eventHiddenFromGrantees(ev.icalData, ev.classification);
+  await prisma.davTombstone.createMany({ data: [{ collection: davCalendarCollection(ev.calendarId), resourceId: ev.id, hidden }] });
 }
 
 /** Newest deletion per collection (absent when none), optionally without hidden ones. */
@@ -37,14 +68,11 @@ export async function davTombstoneMax(collections: string[], withHidden: boolean
   return out;
 }
 
-/** Resource ids deleted from a collection after `since`. */
-export async function davTombstonesSince(collection: string, since: Date): Promise<string[]> {
-  const rows = await prisma.davTombstone.findMany({ where: { collection, deletedAt: { gt: since } }, select: { resourceId: true } });
+/** Resource ids deleted from a collection after `since` (hidden ones only with `withHidden`). */
+export async function davTombstonesSince(collection: string, since: Date, withHidden: boolean): Promise<string[]> {
+  const rows = await prisma.davTombstone.findMany({
+    where: { collection, deletedAt: { gt: since }, ...(withHidden ? {} : { hidden: false }) },
+    select: { resourceId: true },
+  });
   return [...new Set(rows.map((r) => r.resourceId))];
-}
-
-/** Tombstone of a deleted calendar event (CONFIDENTIAL ones stay out of a grantee's sync token). */
-export function recordEventTombstone(ev: { id: string; calendarId: string; classification?: string | null }): Promise<void> {
-  const hidden = (ev.classification ?? '').trim().toUpperCase() === 'CONFIDENTIAL';
-  return recordDavTombstones(davCalendarCollection(ev.calendarId), [ev.id], hidden);
 }

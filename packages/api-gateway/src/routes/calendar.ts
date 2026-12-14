@@ -1,7 +1,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
-import { prisma, getProductName, announceCalendarChange, recordEventTombstone, announceUserEvent, consumeSendRate, GAL_VISIBLE_WHERE } from '@coremail/storage';
+import { prisma, getProductName, announceCalendarChange, deleteCalendarEventRow, announceUserEvent, consumeSendRate, GAL_VISIBLE_WHERE } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
 import {
   canAccessCalendar,
@@ -1294,8 +1294,7 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
 
   // 10.5 review: the cancellations count against the send rate — refused before anything changes
   if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-  await prisma.calendarEvent.delete({ where: { id } });
-  await recordEventTombstone(event);
+  await deleteCalendarEventRow(event);
   announceCalendarChange([event.calendarId], { action: 'delete', ids: [id] });
   // v3.18.25 A5: CANCEL mails to all attendees (with sequence+1)
   if (organizerCopy) void notifyAttendees({ ...event, sequence: event.sequence + 1 }, 'CANCEL');

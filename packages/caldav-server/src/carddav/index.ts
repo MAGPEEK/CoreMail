@@ -178,7 +178,7 @@ carddavRouter.all('/addressbooks/:userId/default', asyncHandler(async (req: Requ
       if (sync.kind === 'delta') {
         const [changed, gone] = await Promise.all([
           listAddressObjects(userId, undefined, sync.since),
-          davTombstonesSince(davContactCollection(userId), sync.since),
+          davTombstonesSince(davContactCollection(userId), sync.since, true),
         ]);
         changed.forEach(append);
         const present = new Set(changed.map((c) => c.id));

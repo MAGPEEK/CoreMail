@@ -51,6 +51,7 @@ const contactGroup = table('g', { members: [] });
 
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
+  $transaction: async (fn: (tx: unknown) => unknown) => fn((globalThis as Record<string, unknown>)['__prisma']),
   ...noProtocolPolicies(),
   contact,
   contactGroup,

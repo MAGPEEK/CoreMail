@@ -91,8 +91,9 @@ const davTombstone = {
   rows: tombstoneRows,
   createMany: async (a: { data: Row[] }) => { for (const d of a.data) tombstoneRows.push({ hidden: false, ...d, deletedAt: tick() }); return { count: a.data.length }; },
   deleteMany: async () => ({ count: 0 }),
-  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date } } }) =>
-    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt),
+  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date }; hidden?: boolean } }) =>
+    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt
+      && (a.where.hidden === undefined || t["hidden"] === a.where.hidden)),
   groupBy: async (a: { where: { collection: { in: string[] }; hidden?: boolean } }) => {
     const max = new Map<string, Date>();
     for (const t of tombstoneRows) {
@@ -120,7 +121,7 @@ const db = {
   task: table([], () => ({})), // 9.5: the calendar home lists the task list
 };
 
-(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, ...db };
+(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, $transaction: async (fn: (tx: unknown) => unknown) => fn(db), ...db };
 
 const express = (await import('express')).default;
 const { caldavRouter } = await import('./index.js');
@@ -633,4 +634,28 @@ test('CardDAV: home PROPFIND describes the home itself; resource PROPFIND; one v
   assert.match(hit.text, /k1\.vcf/);
   assert.doesNotMatch(hit.text, /c1\.vcf/);
   assert.doesNotMatch((await query('klein')).text, /k1\.vcf/);
+});
+test('10.10.7 review: a grantee delta shows neither the edit nor the deletion of a CONFIDENTIAL event; the CTag follows the iCal CLASS', async () => {
+  const body = (tok: string) => `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${tok}</d:sync-token><d:prop><d:getetag/></d:prop></d:sync-collection>`;
+  const asBob = (tok: string) => dav('REPORT', '/dav/calendars/bob/cal1', { user: 'bob', body: body(tok) });
+  const ics = (uid: string, cls: string) => ICS_ALLDAY.replace('uid-day', uid).replace('CLASS:PRIVATE', `CLASS:${cls}`);
+  clock += 60_000;
+  await dav('PUT', `${CAL}/ev-c2.ics`, { body: ics('uid-c2', 'CONFIDENTIAL'), type: 'text/calendar' });
+  await dav('PUT', `${CAL}/ev-c3.ics`, { body: ics('uid-c3', 'CONFIDENTIAL'), type: 'text/calendar' });
+  const token = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec((await asBob('')).text)![1]!;
+  clock += 60_000;
+  await dav('PUT', `${CAL}/ev-c2.ics`, { body: ics('uid-c2', 'CONFIDENTIAL').replace('Holiday', 'Holiday 2'), type: 'text/calendar' });
+  assert.equal((await dav('DELETE', `${CAL}/ev-c3.ics`)).status, 204);
+  await dav('PUT', `${CAL}/ev-pub.ics`, { body: ics('uid-pub', 'PUBLIC'), type: 'text/calendar' }); // a visible change
+  const delta = await asBob(token);
+  assert.equal(delta.status, 207);
+  assert.match(delta.text, /ev-pub\.ics/);
+  assert.doesNotMatch(delta.text, /ev-c2|ev-c3/);
+
+  // column PUBLIC, iCal CLASS:CONFIDENTIAL: granteeView hides it, so the grantee CTag ignores it too
+  const ctag = async () => /getctag>([^<]+)</.exec((await dav('PROPFIND', '/dav/calendars/bob/cal1/', { user: 'bob', headers: { Depth: '0' } })).text)?.[1];
+  const before = await ctag();
+  db.calendarEvent.rows.push({ id: 'ev-mixed', calendarId: 'cal1', uid: 'uid-mixed', classification: 'PUBLIC', recurring: false, rrule: null, allDay: true,
+    icalData: ics('uid-mixed', 'CONFIDENTIAL'), dtStart: new Date(), dtEnd: new Date(), updatedAt: tick() });
+  assert.equal(await ctag(), before);
 });

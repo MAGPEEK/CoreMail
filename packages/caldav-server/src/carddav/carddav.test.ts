@@ -55,8 +55,9 @@ const davTombstone = {
   rows: tombstoneRows,
   createMany: async (a: { data: Row[] }) => { for (const d of a.data) tombstoneRows.push({ hidden: false, ...d, deletedAt: tick() }); return { count: a.data.length }; },
   deleteMany: async () => ({ count: 0 }),
-  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date } } }) =>
-    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt),
+  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date }; hidden?: boolean } }) =>
+    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt
+      && (a.where.hidden === undefined || t["hidden"] === a.where.hidden)),
   groupBy: async (a: { where: { collection: { in: string[] }; hidden?: boolean } }) => {
     const max = new Map<string, Date>();
     for (const t of tombstoneRows) {
@@ -68,7 +69,7 @@ const davTombstone = {
   },
 };
 const db = { contact: table({ uid: '' }), contactGroup: table({ members: [] }), davTombstone };
-(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, ...db };
+(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, $transaction: async (fn: (tx: unknown) => unknown) => fn(db), ...db };
 
 const express = (await import('express')).default;
 const { carddavRouter } = await import('./index.js');

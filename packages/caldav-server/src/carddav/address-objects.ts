@@ -5,7 +5,7 @@
  * derives its columns through the storage contact / group mapping.
  */
 import {
-  prisma, announceUserEvent, davContactCollection, davTombstoneMax, recordDavTombstones, contactGroupColumnsFromVcard, contactGroupData, createContactRow, deleteContactRow, updateContactRow,
+  prisma, announceUserEvent, davContactCollection, davTombstoneMax, deleteWithTombstones, contactGroupColumnsFromVcard, contactGroupData, createContactRow, deleteContactRow, updateContactRow,
   detachCardFromGroups, findContactUidOwner, isGroupVcard, membersFromJson, vcardUidKey,
 } from '@coremail/storage';
 import { collectionTag, newest } from '../dav-utils.js';
@@ -94,8 +94,7 @@ export async function putAddressObject(userId: string, id: string, vcardData: st
 export async function deleteAddressObject(userId: string, obj: AddressObject): Promise<void> {
   let changedGroups: string[];
   if (obj.kind === 'group') {
-    await prisma.contactGroup.delete({ where: { id: obj.id } });
-    await recordDavTombstones(davContactCollection(userId), [obj.id]);
+    await deleteWithTombstones(davContactCollection(userId), [obj.id], false, (tx) => tx.contactGroup.delete({ where: { id: obj.id } }));
     changedGroups = await detachCardFromGroups(userId, vcardUidKey(obj.vcardData));
   } else {
     changedGroups = await deleteContactRow(userId, obj);

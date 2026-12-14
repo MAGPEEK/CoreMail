@@ -19,7 +19,7 @@ import { createLogger } from '@coremail/core';
 import { compileCalendarFilter, UnsupportedFilterError } from '../dav-filter.js';
 import { parseIcal, type IcalComponent } from '@coremail/core/calendar';
 import {
-  prisma, announceUserEvent, createTaskWithRules, davTaskCollection, davTombstoneMax, davTombstonesSince, recordDavTombstones, updateTaskWithRules, type StoredTask as Task,
+  prisma, announceUserEvent, createTaskWithRules, davTaskCollection, davTombstoneMax, davTombstonesSince, deleteWithTombstones, updateTaskWithRules, type StoredTask as Task,
 } from '@coremail/storage';
 import {
   appendCurrentUserPrincipal,
@@ -201,7 +201,7 @@ async function handleTaskListReport(req: Request, res: Response, userId: string)
       const tasks = await prisma.task.findMany({ where: { userId, ...(since ? { updatedAt: { gt: since } } : {}) } });
       for (const task of tasks) appendTask(task, renderVTodo(task));
       const present = new Set(tasks.map((t) => t.id));
-      for (const id of since ? await davTombstonesSince(davTaskCollection(userId), since) : []) {
+      for (const id of since ? await davTombstonesSince(davTaskCollection(userId), since, true) : []) {
         if (present.has(id)) continue;
         const r = doc.ele('d:response');
         r.ele('d:href').txt(taskHref(userId, id));
@@ -329,8 +329,7 @@ caldavTasksRouter.delete(RESOURCE, asyncHandler(async (req: Request, res: Respon
     res.status(412).send('Precondition Failed');
     return;
   }
-  await prisma.task.delete({ where: { id: task.id } });
-  await recordDavTombstones(davTaskCollection(userId), [task.id]);
+  await deleteWithTombstones(davTaskCollection(userId), [task.id], false, (tx) => tx.task.delete({ where: { id: task.id } }));
   announceUserEvent(userId, { type: 'tasks', action: 'delete', ids: [task.id] });
   log.info({ userId, taskId: task.id }, 'CalDAV task deleted');
   res.status(204).send();
