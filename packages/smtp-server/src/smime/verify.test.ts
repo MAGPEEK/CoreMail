@@ -20,18 +20,19 @@ const { verifyIncomingSmime, splitMultipart } = await import('./verify.js');
 const { evaluateTrust } = await import('./cms-verify.js');
 const { withOuterHeader } = await import('./decrypt.js');
 
-function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer?: { cert: forge.pki.Certificate; key: forge.pki.rsa.PrivateKey }, ca = false) {
+type CertOpts = { eku?: Record<string, boolean>; notBefore?: Date; notAfter?: Date };
+function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer?: { cert: forge.pki.Certificate; key: forge.pki.rsa.PrivateKey }, ca = false, o: CertOpts = {}) {
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   cert.serialNumber = randomCertSerialHex();
-  cert.validity.notBefore = new Date(Date.now() - 86_400_000);
-  cert.validity.notAfter = new Date(Date.now() + 365 * 86_400_000);
+  cert.validity.notBefore = o.notBefore ?? new Date(Date.now() - 86_400_000);
+  cert.validity.notAfter = o.notAfter ?? new Date(Date.now() + 365 * 86_400_000);
   const subject = [{ name: 'commonName', value: cn }, ...(email ? [{ name: 'emailAddress', value: email }] : [])];
   cert.setSubject(subject);
   cert.setIssuer(issuer ? issuer.cert.subject.attributes : subject);
   cert.setExtensions([
     { name: 'basicConstraints', cA: ca },
-    ...(email ? [{ name: 'subjectAltName', altNames: [{ type: 1, value: email }] }, { name: 'extKeyUsage', emailProtection: true }] : []),
+    ...(email ? [{ name: 'subjectAltName', altNames: [{ type: 1, value: email }] }, { name: 'extKeyUsage', ...(o.eku ?? { emailProtection: true }) }] : []),
     { name: 'subjectKeyIdentifier' },
   ]);
   cert.sign(issuer ? issuer.key : keys.privateKey, forge.md.sha256.create());
@@ -41,7 +42,7 @@ function makeCert(cn: string, email: string, keys: forge.pki.rsa.KeyPair, issuer
 const keys = forge.pki.rsa.generateKeyPair(1024);
 const cert = makeCert('Alice Sender', 'alice@sender.example', keys);
 
-function signDetached(content: string, signerCert = cert, signerKey = keys.privateKey, extra: forge.pki.Certificate[] = []): string {
+function signDetached(content: string, signerCert = cert, signerKey = keys.privateKey, extra: forge.pki.Certificate[] = [], signingTime = new Date()): string {
   const p7 = forge.pkcs7.createSignedData();
   p7.content = forge.util.createBuffer(content, 'raw');
   p7.addCertificate(signerCert);
@@ -53,7 +54,7 @@ function signDetached(content: string, signerCert = cert, signerKey = keys.priva
     authenticatedAttributes: [
       { type: forge.pki.oids['contentType']!, value: forge.pki.oids['data']! },
       { type: forge.pki.oids['messageDigest']! },
-      { type: forge.pki.oids['signingTime']!, value: new Date() as unknown as string },
+      { type: forge.pki.oids['signingTime']!, value: signingTime as unknown as string },
     ],
   });
   p7.sign({ detached: true });
@@ -143,6 +144,39 @@ test('chain building: leaf issued by an included intermediate under a trusted ro
   assert.equal(evaluateTrust(x(leaf), [x(inter)], new Date(), [x(root)]).trust, 'trusted');
   assert.equal(evaluateTrust(x(leaf), [], new Date(), [x(root)]).trust, 'untrusted');
   assert.equal(evaluateTrust(x(leaf), [x(inter)], new Date(), []).trust, 'untrusted');
+});
+
+test('10.10.7: an expired certificate is invalid even when the signer back-dates signingTime', async () => {
+  const day = 86_400_000;
+  const old = makeCert('Alice Sender', 'alice@sender.example', keys, undefined, false,
+    { notBefore: new Date(Date.now() - 400 * day), notAfter: new Date(Date.now() - 30 * day) });
+  const signed = innerPart.replace(/\r\n$/, '');
+  const r = await verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed, old, keys.privateKey, [], new Date(Date.now() - 60 * day))));
+  assert.equal(r.valid, false);
+  assert.equal(r.status, 'invalid');
+  assert.match(r.error ?? '', /expired/);
+  assert.ok(r.signingTime, 'signingTime still reported for display');
+});
+
+test('10.10.7: trusted needs a trusted chain, the e-mail protection EKU and a matching From', async () => {
+  const rootKeys = forge.pki.rsa.generateKeyPair(1024);
+  const root = makeCert('Test Root', '', rootKeys, undefined, true);
+  const roots = [new X509Certificate(forge.pki.certificateToPem(root))];
+  const issuer = { cert: root, key: rootKeys.privateKey };
+  const signed = innerPart.replace(/\r\n$/, '');
+  const verify = (leaf: forge.pki.Certificate, from?: string) =>
+    verifyIncomingSmime(multipartSigned(innerPart, signDetached(signed, leaf), from), { roots });
+
+  const good = makeCert('Alice Sender', 'alice@sender.example', keys, issuer);
+  const ok = await verify(good);
+  assert.deepEqual([ok.trust, ok.trusted, ok.status], ['trusted', true, 'trusted'], ok.error);
+
+  const otherFrom = await verify(good, 'mallory@evil.example');
+  assert.deepEqual([otherFrom.trust, otherFrom.fromMatches, otherFrom.trusted, otherFrom.status], ['trusted', false, false, 'valid-untrusted']);
+
+  const tlsOnly = makeCert('Alice Sender', 'alice@sender.example', keys, issuer, false, { eku: { serverAuth: true } });
+  const tls = await verify(tlsOnly);
+  assert.deepEqual([tls.trust, tls.emailProtectionEku, tls.trusted, tls.status], ['trusted', false, false, 'valid-untrusted']);
 });
 
 test('not signed → signed:false', async () => {

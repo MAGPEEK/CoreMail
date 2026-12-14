@@ -353,8 +353,10 @@ export function verifyCmsSignedData(der: Buffer, detached: Buffer | null, opts: 
   }
   if (!ok) return fail('invalid signature', base);
 
-  const at = signingTime ?? opts.now ?? new Date();
-  const certTimeValid = inValidity(x, at) && (!signingTime || signingTime <= (opts.now ?? new Date()));
+  // 10.10.7: validity and trust are judged NOW. signingTime is chosen by the signer
+  // (an expired or leaked key can claim any date) — it is reported, never trusted.
+  const at = opts.now ?? new Date();
+  const certTimeValid = inValidity(x, at);
   const ekuList = x.keyUsage ?? [];
   const emailProtectionEku = ekuList.length === 0 || ekuList.includes(OID.emailProtection) || ekuList.includes(OID.anyEku);
   const trust = evaluateTrust(x, certs.map((c) => c.x509), at, opts.roots);
