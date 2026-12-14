@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.1] — 2026-12-14 — Envelope icon for new mail
+
+### Fixed
+
+- **The new-mail notice shows an envelope:** the small notice of a new mail in the webmail started with the e-mail emoji, which Windows draws as a little picture that looks like a camera. It now shows the envelope ✉️.
+- **Folder icons in the settings:** Inbox and Junk were drawn as emoji (inbox tray, warning sign) in the settings folder list; they now use the same icons as the folder pane.
+
+### Upgrade
+
+No configuration changes.
+
+---
+
 ## [10.10.0] — 2026-12-14 — Drag & drop between own and shared mailboxes
 
 ### Added

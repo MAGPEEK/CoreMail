@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.1** — New-mail notice with an envelope instead of the e-mail emoji (drawn like a camera on Windows); settings folder icons as in the folder pane ([release notes](releases/v10.10.1.md)).
 - **v10.10.0** — Drag & drop of mails between the own mailbox and shared / delegated mailboxes in the webmail, with rights checks on both sides, quota and audit ([release notes](releases/v10.10.0.md)).
 - **v10.9.10** — Folder counters (unread / total) are recounted after every change and repaired at start; the webmail no longer shows read mails as unread ([release notes](releases/v10.9.10.md)).
 - **v10.9.9** — Certificate chips show per protocol Standard / per name / off; several mail domains with their own certificates per protocol, client settings per domain and login host, HTTPS checked per name ([release notes](releases/v10.9.9.md)).

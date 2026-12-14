@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.1** — Neue-Mail-Hinweis mit Briefumschlag statt E-Mail-Emoji (unter Windows wie eine Kamera gezeichnet); Ordner-Symbole in den Einstellungen wie in der Ordnerleiste ([Release-Notes](releases/v10.10.1.md)).
 - **v10.10.0** — Mails per Drag & Drop zwischen eigenem Postfach und freigegebenen / delegierten Postfächern verschieben, mit Rechteprüfung auf beiden Seiten, Quota und Audit ([Release-Notes](releases/v10.10.0.md)).
 - **v10.9.10** — Ordner-Zähler (ungelesen / gesamt) werden nach jeder Änderung neu gezählt und beim Start repariert; die Webmail zeigt gelesene Mails nicht mehr als ungelesen an ([Release-Notes](releases/v10.9.10.md)).
 - **v10.9.9** — Zertifikats-Chips zeigen je Protokoll Standard / per Name / aus; mehrere Mail-Domains mit eigenen Zertifikaten je Protokoll, Client-Einstellungen je Domain und Login-Name, HTTPS-Prüfung je Name ([Release-Notes](releases/v10.9.9.md)).
