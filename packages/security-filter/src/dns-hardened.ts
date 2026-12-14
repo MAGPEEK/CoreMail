@@ -103,9 +103,14 @@ export async function resolveHardened(fqdn: string): Promise<string[]> {
  * sender look clean. Blocklists use the system resolver, or DNSBL_DNS_SERVERS when set
  * (e.g. a local unbound).
  */
-const dnsblResolver = new Resolver({ timeout: DNS_TIMEOUT_MS });
+const dnsblResolver = new Resolver({ timeout: DNS_TIMEOUT_MS, tries: 1 });
 const DNSBL_SERVERS = (process.env['DNSBL_DNS_SERVERS'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-if (DNSBL_SERVERS.length > 0) dnsblResolver.setServers(DNSBL_SERVERS);
+try {
+  if (DNSBL_SERVERS.length > 0) dnsblResolver.setServers(DNSBL_SERVERS);
+} catch (err) {
+  // a typo must not stop the filter: the system resolver stays in place
+  log.error({ err, servers: DNSBL_SERVERS }, 'DNSBL_DNS_SERVERS is invalid — using the system resolver');
+}
 
 export async function resolveForDnsbl(fqdn: string): Promise<string[]> {
   return withTimeout(new Promise<string[]>((resolve, reject) => {

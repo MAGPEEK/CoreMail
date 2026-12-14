@@ -38,7 +38,7 @@ smimeRouter.get('/certificates', async (req: Request, res: Response) => {
 smimeRouter.post('/certificates', async (req: Request, res: Response) => {
   // In a full implementation this would parse the PKCS#12 via node-forge or @peculiar/x509
   // Here we accept JSON metadata for the prototype and store the fingerprint
-  const { label, fingerprint, subject, issuer, notBefore, notAfter } = req.body as {
+  const { label, fingerprint: rawFingerprint, subject, issuer, notBefore, notAfter } = req.body as {
     label?: string;
     fingerprint?: string;
     subject?: string;
@@ -47,11 +47,12 @@ smimeRouter.post('/certificates', async (req: Request, res: Response) => {
     notAfter?: string;
   };
 
-  if (!fingerprint || !subject || !issuer || !notBefore || !notAfter) {
+  if (!rawFingerprint || !subject || !issuer || !notBefore || !notAfter) {
     res.status(400).json({ error: 'Missing required certificate fields' });
     return;
   }
-  // 10.10.6: the fingerprint becomes part of the storage path — hex only (no "../")
+  // 10.10.6: the fingerprint becomes part of the storage path — hex only (no "../"); "AB:CD:…" is fine
+  const fingerprint = rawFingerprint.replace(/:/g, '');
   if (!/^[0-9a-f]{40,128}$/i.test(fingerprint)) {
     res.status(400).json({ error: 'Invalid certificate fingerprint' });
     return;

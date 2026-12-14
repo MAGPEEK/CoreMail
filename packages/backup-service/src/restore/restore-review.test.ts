@@ -193,11 +193,11 @@ test('ZIP: overlapping / shared local headers, huge declared count and oversized
   } finally { await z.close(); }
 });
 
-test('10.10.6: the manifest limit grows with the archive (1 KiB per entry, 16–512 MiB)', async () => {
+test('10.10.6: the manifest limit grows with the archive (1 KiB per entry, 16–128 MiB)', async () => {
   const { maxManifestBytes } = await import('./engine.js');
   assert.equal(maxManifestBytes(10), MAX_MANIFEST_BYTES);
-  assert.equal(maxManifestBytes(200_000), 200_000 * 1024); // ~30 MB manifest of a 200k mailbox fits
-  assert.equal(maxManifestBytes(10_000_000), 512 * 1024 * 1024);
+  assert.equal(maxManifestBytes(100_000), 100_000 * 1024); // ~15 MB manifest of a 100k mailbox fits
+  assert.equal(maxManifestBytes(10_000_000), 128 * 1024 * 1024);
 });
 
 test('ZIP manifest above its limit is not parsed (folders from paths, no backup date), and the job says so', async () => {

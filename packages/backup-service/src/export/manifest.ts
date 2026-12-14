@@ -19,10 +19,11 @@ export const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 /**
  * 10.10.6: the manifest grows with the archive (about 150 bytes per message), so a
  * fixed 16 MiB dropped the folders and flags of every mailbox above ~100k messages.
- * 1 KiB per archive entry, at least 16 MiB, at most 512 MiB.
+ * 1 KiB per archive entry, at least 16 MiB, at most 128 MiB (~850k messages; the
+ * service shares a 2 GiB container, and buffer + string + parsed objects are several times that).
  */
 export function maxManifestBytes(entries: number): number {
-  return Math.min(512 * 1024 * 1024, Math.max(MAX_MANIFEST_BYTES, entries * 1024));
+  return Math.min(128 * 1024 * 1024, Math.max(MAX_MANIFEST_BYTES, entries * 1024));
 }
 export const MANIFEST_FORMAT = 'coremail-mailbox-backup';
 

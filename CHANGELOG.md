@@ -23,7 +23,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
-- **Restoring large mailboxes keeps folders and flags:** the list of folders and flags inside a backup was read only up to 16 MiB, which a mailbox of about 100,000 messages exceeds. All mail then came back as read, without flags, sorted by path, and the job still said "completed". The limit now grows with the backup (up to 512 MiB), and a list that cannot be read is shown as a note on the job.
+- **Restoring large mailboxes keeps folders and flags:** the list of folders and flags inside a backup was read only up to 16 MiB, which a mailbox of about 100,000 messages exceeds. All mail then came back as read, without flags, sorted by path, and the job still said "completed". The limit now grows with the backup (up to 128 MiB, about 850,000 messages), and a list that cannot be read is shown as a note on the job.
 
 ### Upgrade
 
