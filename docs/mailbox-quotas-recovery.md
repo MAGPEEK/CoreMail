@@ -39,7 +39,9 @@ Enforcement:
   `NO [OVERQUOTA]` (RFC 9208 §4.3 / RFC 5530); JMAP `Email/set` create,
   `Email/import` and `Email/copy` return the SetError `overQuota`. A `MOVE`
   inside the mailbox does not change the usage and is never refused (only a
-  move out of "Recoverable Items" is checked). ActiveSync has no client
+  move out of "Recoverable Items" is checked). 10.10: the webmail move between
+  the own and a shared / delegated mailbox (`POST …/messages/transfer`) answers
+  507 `OVER_QUOTA` when the target mailbox is full. ActiveSync has no client
   command that adds mail content (sending is covered by the send quota).
 - A database error never blocks mail flow (fail-open, logged).
 

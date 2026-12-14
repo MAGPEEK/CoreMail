@@ -11,6 +11,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+- Webmail: mails move by drag & drop from the own mailbox into a folder of a shared or delegated
+  mailbox and back (`POST /api/v1/mail/{shared,delegated}-mailboxes/:id/messages/transfer`).
+  Delete right in the source folder, create right in the target folder; READ_ONLY → 403
+  `READ_ONLY`; the hard quota of the target applies (507 `OVER_QUOTA`); audited as
+  `mailbox.foreign.message.move`.
+
 ---
 
 ## [10.9.10] — 2026-12-14 — Folder counters stay correct

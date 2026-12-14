@@ -57,6 +57,16 @@ export function mailApiBase(ref: MailboxRef): string {
   return '/mail';
 }
 
+/**
+ * 10.10: a mail drag between the own mailbox and a foreign one → API base of the
+ * foreign side and direction of POST <base>/messages/transfer; null for any other pair.
+ */
+export function crossMailboxTransfer(source: MailboxRef, target: MailboxRef): { base: string; direction: 'in' | 'out' } | null {
+  if (source.kind === 'own' && isForeign(target)) return { base: mailApiBase(target), direction: 'in' };
+  if (isForeign(source) && target.kind === 'own') return { base: mailApiBase(source), direction: 'out' };
+  return null;
+}
+
 /** TanStack Query key of the folder list. The own list keeps its pre-9.3 key ['folders']. */
 export function foldersQueryKey(ref: MailboxRef): readonly unknown[] {
   return ref.kind === 'own' ? ['folders'] : ['folders', mailboxKey(ref)];

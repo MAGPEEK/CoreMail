@@ -65,6 +65,60 @@ export async function run(state) {
     return `inbox total ${l.json.total}; folder created + renamed`;
   });
 
+  // 10.10: drag & drop between the own and the shared mailbox (POST …/messages/transfer);
+  // the folder counters of both mailboxes follow, READ_ONLY is refused both ways.
+  await check('webmail: transfer own → shared → own keeps the folder counters of both mailboxes; READ_ONLY → 403', async () => {
+    assert(folderId, 'needs the shared test folder');
+    const OWN = '/api/v1/mail';
+    const folderOf = async (prefix, id) => ((await http('GET', `${prefix}/folders`, { token: A })).json ?? []).find((x) => x.id === id);
+    // counter of the folder row = what its message list really holds
+    const countersMatch = (prefix, id, want) => waitFor(async () => {
+      const f = await folderOf(prefix, id);
+      const l = await http('GET', `${prefix}/folders/${id}/messages?limit=100`, { token: A });
+      const unread = (l.json?.messages ?? []).filter((m) => !(m.flags ?? []).includes('\\Seen')).length;
+      return f && l.json?.total === want && f.totalCount === want && f.unreadCount === unread;
+    }, { timeout: 10000, what: `counters of ${id} = ${want}` });
+
+    const own = (await http('GET', `${OWN}/folders`, { token: A })).json ?? [];
+    const drafts = own.find((x) => x.name === 'Drafts');
+    assert(drafts, 'own Drafts missing');
+    const of = await http('POST', `${OWN}/folders`, { token: A, body: { name: `E2E-Transfer-${Date.now()}` } });
+    assert(of.status === 200 && of.json?.id, `own folder ${of.status} ${of.text.slice(0, 200)}`);
+    const ownFolder = of.json.id;
+    try {
+      const mk = await http('POST', `${OWN}/drafts`, { token: A, body: { to: [state.users.b.email], cc: [], bcc: [], subject: `E2E-Transfer-${Date.now()}`, bodyHtml: '<p>x</p>', bodyText: 'x', keepAttachmentIds: [] } });
+      assert(mk.status === 201 && mk.json?.id, `draft ${mk.status} ${mk.text.slice(0, 200)}`);
+      const id = mk.json.id;
+      const draftsBefore = (await folderOf(OWN, drafts.id)).totalCount;
+
+      const into = await http('POST', `${S}/messages/transfer`, { token: A, body: { ids: [id], direction: 'in', folderId } });
+      assert(into.status === 200 && into.json?.affected === 1, `in → ${into.status} ${into.text.slice(0, 200)}`);
+      await countersMatch(S, folderId, 1);
+      await waitFor(async () => (await folderOf(OWN, drafts.id)).totalCount === draftsBefore - 1, { timeout: 10000, what: 'own Drafts counter -1' });
+
+      const out = await http('POST', `${S}/messages/transfer`, { token: A, body: { ids: [id], direction: 'out', folderId: ownFolder } });
+      assert(out.status === 200 && out.json?.affected === 1, `out → ${out.status} ${out.text.slice(0, 200)}`);
+      await countersMatch(OWN, ownFolder, 1);
+      await countersMatch(S, folderId, 0);
+
+      const g = await http('POST', `/api/v1/admin/shared-mailboxes/${state.shared.id}/permissions`, { token: admin, body: { userId: state.users.b.id, permissions: ['READ_ONLY'] } });
+      assert(g.status === 201, `grant ${g.status} ${g.text.slice(0, 200)}`);
+      try {
+        const bInbox = ((await http('GET', `${OWN}/folders`, { token: B })).json ?? []).find((x) => x.name === 'INBOX');
+        for (const body of [{ ids: [id], direction: 'in', folderId }, { ids: [id], direction: 'out', folderId: bInbox?.id ?? 'x' }]) {
+          const r = await http('POST', `${S}/messages/transfer`, { token: B, body });
+          assert(r.status === 403 && r.json?.code === 'READ_ONLY', `B ${body.direction} → ${r.status} ${r.json?.code}`);
+        }
+      } finally {
+        await http('DELETE', `/api/v1/admin/shared-mailboxes/${state.shared.id}/permissions/${state.users.b.id}`, { token: admin });
+      }
+      assert((await folderOf(OWN, ownFolder)).totalCount === 1, 'READ_ONLY attempt moved something');
+      return 'in + out 200, counters of both mailboxes match their lists, READ_ONLY in/out → 403';
+    } finally {
+      await http('DELETE', `${OWN}/folders/${ownFolder}?force=true`, { token: A });
+    }
+  });
+
   await check('webmail: pre-9.3 /user/shared-mailboxes/:id routes keep their contract (compat)', async () => {
     const f = await http('GET', `${OLD}/folders`, { token: A });
     assert(f.status === 200 && Array.isArray(f.json) && f.json.every((x) => !('isSystem' in x)), `old folders ${f.status}`);

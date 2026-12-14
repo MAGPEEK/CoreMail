@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   OWN_MAILBOX, mailboxKey, parseMailboxKey, mailApiBase, foldersQueryKey, mailPageUrl, sameMailbox,
   permissionLabel, permissionSummary, isReadOnlyMailbox, findMailboxEntry, visibleMailboxes,
-  senderOptions, senderDraftFields, senderFromDraft, toggleExpanded, PERMISSION_LABELS,
+  senderOptions, senderDraftFields, senderFromDraft, toggleExpanded, crossMailboxTransfer, PERMISSION_LABELS,
   type AccessibleMailboxEntry,
 } from './mailboxContext.ts';
 import { recoverableApiBase, recoverableQueryKey } from './recoverable.ts';
@@ -94,4 +94,13 @@ test('expanded mailbox roots toggle without duplicates', () => {
   assert.deepEqual(toggleExpanded(['shared:a'], 'shared:a'), []);
   assert.deepEqual(toggleExpanded(['shared:a'], 'shared:a', true), ['shared:a']);
   assert.deepEqual(toggleExpanded(['shared:a'], 'shared:b', false), ['shared:a']);
+});
+
+test('10.10: cross-mailbox transfer only between the own mailbox and a foreign one', () => {
+  const sm = { kind: 'shared', id: 'sm1' } as const;
+  const dl = { kind: 'delegated', id: 'mb2' } as const;
+  assert.deepEqual(crossMailboxTransfer(OWN_MAILBOX, sm), { base: '/mail/shared-mailboxes/sm1', direction: 'in' });
+  assert.deepEqual(crossMailboxTransfer(dl, OWN_MAILBOX), { base: '/mail/delegated-mailboxes/mb2', direction: 'out' });
+  assert.equal(crossMailboxTransfer(sm, dl), null, 'foreign → foreign is not offered');
+  assert.equal(crossMailboxTransfer(OWN_MAILBOX, OWN_MAILBOX), null);
 });

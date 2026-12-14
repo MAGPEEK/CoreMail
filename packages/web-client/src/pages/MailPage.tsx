@@ -22,7 +22,7 @@ import { EmptyReader } from '../components/Skeleton.js';
 import { useActiveMailbox, ACCESSIBLE_MAILBOXES_KEY } from '../hooks/useActiveMailbox.js';
 import { useMailDeepLink } from '../hooks/useMailDeepLink.js';
 import {
-  mailApiBase, foldersQueryKey, parseMailboxKey, isReadOnlyMailbox, READ_ONLY_HINT,
+  mailApiBase, foldersQueryKey, parseMailboxKey, isReadOnlyMailbox, crossMailboxTransfer, READ_ONLY_HINT,
   type AccessibleMailboxEntry,
 } from '../lib/mailboxContext.js';
 import { MAIL_VIEW_COLUMN_CLASS, MAIL_VIEW_ROOT_CLASS, draftStripPlace } from '../lib/mailLayout.js';
@@ -162,6 +162,22 @@ export function MailPage() {
     onError: (e: Error) => toast.error(e.message || 'Ordner konnte nicht verschoben werden'),
   });
 
+  // 10.10: mails between the own mailbox and a shared / delegated one (no undo: the way back is another drag)
+  const transferMessages = useMutation({
+    mutationFn: ({ base, direction, ids, folderId }: { base: string; direction: 'in' | 'out'; ids: string[]; folderId: string }) =>
+      api.post<{ affected: number }>(`${base}/messages/transfer`, { ids, direction, folderId }),
+    onSuccess: ({ affected }, { ids }) => {
+      // the open mail left this mailbox — the reader must not keep acting on it
+      if (ids.includes(useUiStore.getState().selectedMessageId ?? '')) setSelectedMessage(null);
+      toast.success(affected === 1 ? '1 Nachricht verschoben' : `${affected} Nachrichten verschoben`);
+    },
+    onError: (e: Error) => toast.error(e.message || 'Nachrichten konnten nicht verschoben werden'),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['messages'] });
+      void qc.invalidateQueries({ queryKey: ['folders'] });
+    },
+  });
+
   // 5px movement required before drag starts — otherwise clicks/selection break
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
@@ -195,15 +211,26 @@ export function MailPage() {
     const activeData = e.active.data?.current as { kind?: string; messageId?: string; folderId?: string; mailbox?: string } | undefined;
     if (!overData || overData.kind !== 'folder' || !overData.folderId) return;
     if (!activeData) return;
-    // 9.3: messages / folders move only inside their own mailbox, and only with write access
+    // 9.3: folders move only inside their own mailbox, and only with write access;
+    // 10.10: mails also between the own mailbox and a foreign one (server checks both sides)
     const sourceKey = activeData.kind === 'message' ? mailbox.key : (activeData.mailbox ?? 'own');
     const targetKey = overData.mailbox ?? 'own';
-    if (sourceKey !== targetKey) {
-      toast.error('Verschieben ist nur innerhalb desselben Postfachs möglich');
+    const transfer = sourceKey !== targetKey && activeData.kind === 'message'
+      ? crossMailboxTransfer(parseMailboxKey(sourceKey), parseMailboxKey(targetKey))
+      : null;
+    if (sourceKey !== targetKey && !transfer) {
+      toast.error('Verschieben ist nur innerhalb desselben Postfachs oder zwischen eigenem und freigegebenem Postfach möglich');
       return;
     }
-    if (isReadOnlyMailbox(parseMailboxKey(targetKey), qc.getQueryData<AccessibleMailboxEntry[]>(ACCESSIBLE_MAILBOXES_KEY))) {
+    const entries = qc.getQueryData<AccessibleMailboxEntry[]>(ACCESSIBLE_MAILBOXES_KEY);
+    if ([sourceKey, targetKey].some((k) => isReadOnlyMailbox(parseMailboxKey(k), entries))) {
       toast.error(READ_ONLY_HINT);
+      return;
+    }
+    if (transfer && activeData.messageId) {
+      const ids = selectedIds.has(activeData.messageId) ? Array.from(selectedIds) : [activeData.messageId];
+      transferMessages.mutate({ ...transfer, ids, folderId: overData.folderId });
+      clearSelection();
       return;
     }
 

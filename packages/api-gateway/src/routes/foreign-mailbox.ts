@@ -25,6 +25,7 @@
  *   PATCH  /messages/:messageId  {read?, flagged?, flags?, folderId?} edit / move
  *   DELETE /messages/:messageId[?hard=true]                          delete
  *   POST   /messages/bulk        {ids, action, folderId?}            edit / move / delete
+ *   POST   /messages/transfer    {ids, direction, folderId}         10.10: move to / from the OWN mailbox
  *
  * The mailbox is resolved through lib/mailbox-access.ts (mailbox-level grants of
  * `listAccessibleMailboxes()` plus — w3 — mailboxes reached through folder
@@ -57,6 +58,7 @@ import {
   reservedFolderPrefix, reservedFolderNameError, loadMailboxFolderAccess, accessToFolder, listableFolders,
   canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder,
   canAdministerFolder, hasWriteRightSomewhere, folderRightsView, reparentedFolders, subfolderAuthorizer, folderNameCollision,
+  isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
   type AccessibleMailbox, type FolderAccess, type FolderAccessDb, type FolderTreeNode, type MailboxFolderAccess,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -122,6 +124,12 @@ const BulkActionSchema = z.object({
   ids: z.array(z.string()).min(1).max(500),
   action: z.enum(['read', 'unread', 'flag', 'unflag', 'pin', 'unpin', 'move', 'delete', 'archive', 'spam', 'notSpam']),
   folderId: z.string().optional(),
+});
+/** 10.10: 'in' = own mailbox → this mailbox, 'out' = this mailbox → own mailbox. */
+const TransferSchema = z.object({
+  ids: z.array(z.string()).min(1).max(500),
+  direction: z.enum(['in', 'out']),
+  folderId: z.string().min(1),
 });
 
 /** The resolved mailbox of a request with the caller's rights on its folders. */
@@ -698,6 +706,61 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       }
     }
     res.json({ ok: true, affected: found.length });
+  });
+
+  // 10.10: webmail drag & drop between this mailbox and the caller's own. Moving out
+  // of a folder needs its delete right, moving in the create right of the target
+  // folder (the own side: owner, everything); the target's hard quota applies like
+  // IMAP COPY/MOVE. Folder counters of both mailboxes follow from the change scope.
+  r.post('/messages/transfer', auth, async (req: Request, res: Response) => {
+    const f = await resolve(kind, req, res, 'write');
+    if (!f) return;
+    const parsed = TransferSchema.safeParse(req.body ?? {});
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
+    const { ids, direction, folderId } = parsed.data;
+    const own = await prisma.mailbox.findFirst({ where: { userId: f.userId }, select: { id: true } });
+    if (!own) { res.status(404).json({ error: 'Eigenes Postfach nicht gefunden' }); return; }
+    const into = direction === 'in';
+    const sourceMailboxId = into ? own.id : f.entry.mailboxId;
+    const targetMailboxId = into ? f.entry.mailboxId : own.id;
+
+    const target = await prisma.folder.findFirst({ where: { id: folderId, mailboxId: targetMailboxId }, select: { id: true } });
+    const targetAccess = target && into ? accessOf(f, target.id) : null;
+    if (!target || (targetAccess && !canSeeFolder(targetAccess) && !canReadFolder(targetAccess))) {
+      res.status(404).json({ error: 'Zielordner nicht gefunden' }); return;
+    }
+    if (targetAccess && !canCreateItems(targetAccess)) { refuse(f, res); return; }
+    // Other ids (other mailboxes, unreadable folders, already in the target) are silently ignored
+    const messages = (await prisma.message.findMany({
+      where: { id: { in: ids }, deletedAt: null, folder: { mailboxId: sourceMailboxId }, NOT: { folderId: target.id } },
+      select: { id: true, folderId: true, createdBy: true, rawSize: true },
+    })).filter((m) => into || canReadFolder(accessOf(f, m.folderId)));
+    if (!messages.length) { res.status(404).json({ error: 'Keine Nachrichten gefunden' }); return; }
+    if (!into && !messages.every((m) => canDeleteItem(accessOf(f, m.folderId), ownItem(f, m)))) { refuse(f, res); return; }
+    if (await isMailboxWriteBlocked(targetMailboxId, messages.reduce((n, m) => n + (m.rawSize ?? 0), 0))) {
+      res.status(507).json({ error: OVER_QUOTA_MESSAGE, code: 'OVER_QUOTA' }); return;
+    }
+    // Per source folder: only rows still live in the folder whose rights were checked move
+    // (a concurrent move / expunge wins).
+    const byFolder = new Map<string, string[]>();
+    for (const m of messages) byFolder.set(m.folderId, [...(byFolder.get(m.folderId) ?? []), m.id]);
+    const moved = await prisma.$transaction(async (tx) => {
+      const done: string[] = [];
+      for (const [sourceFolderId, list] of byFolder) {
+        const { mapping } = await moveMessages(tx, list, target.id, {
+          targetMailboxId, sourceMailboxId, where: { deletedAt: null, folderId: sourceFolderId },
+          // a mail moved into the foreign mailbox is the caller's own item there (like IMAP MOVE)
+          ...(into ? { data: { createdBy: f.userId } } : {}),
+        });
+        done.push(...mapping.map((m) => m.id));
+      }
+      return done;
+    });
+    if (!moved.length) { res.status(404).json({ error: 'Keine Nachrichten gefunden' }); return; }
+    auditWrite(kind, req, f, 'mailbox.foreign.message.move', {
+      ids: moved, count: moved.length, direction, toFolderId: target.id, ownMailboxId: own.id,
+    });
+    res.json({ ok: true, affected: moved.length });
   });
 
   return r;

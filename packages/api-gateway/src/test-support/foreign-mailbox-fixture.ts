@@ -41,6 +41,8 @@ const delegates = [
 ];
 
 export let folders: Row[] = [];
+/** 10.10: hard quota (quotaBytes) per shared mailbox id; 0 = unlimited. */
+export const sharedQuota = new Map<string, number>();
 export let messages: Row[] = [];
 export const settings = new Map<string, Row>();
 export const writes: string[] = [];
@@ -53,7 +55,7 @@ export const messageFindFirstArgs: Row[] = [];
 /** 10.2: arguments of every $queryRaw call (strings, ...values). */
 export const rawQueries: unknown[][] = [];
 /** Owner of a user mailbox (own-mailbox routes match folder.mailbox.userId). */
-const mailboxOwner: Record<string, string> = { 'mb-alice': 'alice', 'mb-erin': 'erin', 'mb-gina': 'gina' };
+const mailboxOwner: Record<string, string> = { 'mb-alice': 'alice', 'mb-erin': 'erin', 'mb-gina': 'gina', 'mb-hank': 'hank' };
 /** w3: FolderPermission rows ({folderId, mailboxId, granteeKey, granteeId, rights, applyToSubfolders}). */
 export const folderPerms: Row[] = [];
 const users: Row[] = ['alice', 'bob', 'carol', 'dave', 'erin', 'frank', 'gina', 'hank', 'ivy'].map((id) => ({
@@ -100,6 +102,7 @@ export function seed(): void {
   folderPerms.length = 0;
   messageFindFirstArgs.length = 0;
   rawQueries.length = 0;
+  sharedQuota.clear();
 }
 
 /** Test helpers: add a folder / message row to the fake DB. */
@@ -249,7 +252,7 @@ installFakePrisma({
       return m ? { ...m } : null;
     },
     count: (a) => messages.filter((m) => matches(m, (a as { where: Row }).where)).length,
-    aggregate: () => ({ _max: { modSeq: 0n, uid: 0 } }),
+    aggregate: () => ({ _max: { modSeq: 0n, uid: 0 }, _sum: {} }),
     update: (a) => {
       const q = a as { where: Row; data: Row };
       writes.push('message.update');
@@ -269,6 +272,7 @@ installFakePrisma({
     update: () => { writes.push('mailbox.update'); return { uidNext: 100, highestModSeq: 7n }; },
     findMany: (a) => mailboxRows().filter((m) => matches(m, (a as { where: Row }).where)),
     findUnique: (a) => mailboxRows().find((m) => m['id'] === (a as { where: Row }).where['id']) ?? null,
+    findFirst: (a) => mailboxRows().find((m) => matches(m, (a as { where: Row }).where)) ?? null,
   },
   // w3: folder permissions
   folderPermission: {
@@ -301,7 +305,7 @@ installFakePrisma({
     findMany: (a) => Object.values(shared).filter((s) => matches(s, (a as { where: Row }).where)),
     findUnique: (a) => {
       const s = shared[String((a as { where: Row }).where['id'])];
-      return s ? { ...s, mailbox: { id: s['mailboxId'] } } : null;
+      return s ? { ...s, quotaBytes: sharedQuota.get(String(s['id'])) ?? 0, mailbox: { id: s['mailboxId'] } } : null;
     },
   },
   userSettings: {

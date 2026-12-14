@@ -145,7 +145,9 @@ mailbox, no reparenting into it); the pre-9.3 `/api/v1/user/shared-mailboxes/:id
 with their 9.2 shapes (folder array, `{ total, messages }`, protected folder 403, create 201,
 delete 204); B gets
 READ_ONLY on the team mailbox and a READ_ONLY delegation on A's mailbox: reads work, every write
-route answers 403 `READ_ONLY`; after the grants are removed B gets 403 `NO_ACCESS`. The test folder
+route answers 403 `READ_ONLY`; 10.10: A moves a draft into the team mailbox and back into an own
+folder (`POST …/messages/transfer`, in / out), the folder counters of both mailboxes match their
+message lists, B with READ_ONLY gets 403 `READ_ONLY` both ways; after the grants are removed B gets 403 `NO_ACCESS`. The test folder
 and grants are removed again. 9.4: A creates a named signature, sets it as default for the own
 address and the team mailbox, the legacy `/user/signature` mirrors it, B cannot edit it, deleting
 it clears the defaults. 9.4 compose: `/compose/<draftId>` (a draft in its own window) serves the
