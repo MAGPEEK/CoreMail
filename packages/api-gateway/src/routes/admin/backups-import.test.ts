@@ -43,6 +43,7 @@ const upstream = http.createServer((req, res) => {
   req.on('end', () => {
     seen.push({ url: req.url ?? '', ct: req.headers['content-type'], body: Buffer.concat(chunks) });
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/backup/admin/restore') { res.end(JSON.stringify({ jobId: 'rj1', targetUserId: 'u-owner', targetEmail: 'owner@ex.com' })); return; }
     res.end(JSON.stringify({ imported: 1, errors: 0, encrypted: true }));
   });
 });
@@ -95,6 +96,23 @@ test('import: raw bytes forwarded unchanged with ?folderId=', async () => {
   assert.equal(seen.at(-1)!.url, '/backup/admin/import/u1?mode=folder&folderId=f-inbox');
   for (let i = 0; i < 50 && !audits.length; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(audits.at(-1)?.['action'], 'backup.restore');
+});
+
+test('restore: confirmTarget/force forwarded; the audit names the target the backup-service resolved', async () => {
+  audits.length = 0;
+  const r = await fetch(`${base}/api/v1/admin/backups/restore`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId: 'j1', confirmTarget: 'owner@ex.com', force: true, junk: 1 }),
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { jobId: 'j1', confirmTarget: 'owner@ex.com', force: true });
+  for (let i = 0; i < 50 && !audits.length; i++) await new Promise((res) => setTimeout(res, 10));
+  assert.equal(audits.at(-1)?.['targetId'], 'u-owner');
+  assert.equal((audits.at(-1)?.['changes'] as Record<string, unknown>)['targetEmail'], 'owner@ex.com');
+
+  await post('/api/v1/admin/backups/import/u1?mode=subfolder&confirmTarget=a%40b.test&force=true', Buffer.from('From x'));
+  assert.equal(seen.at(-1)!.url, '/backup/admin/import/u1?mode=subfolder&confirmTarget=a%40b.test&force=true');
 });
 
 test('folder picker: GET /users/:userId/folders lists the mailbox folders', async () => {

@@ -304,7 +304,7 @@ adminBackupsRouter.post('/schedules/recommended', async (req: Request, res: Resp
 export function restoreBody(body: unknown): Record<string, unknown> {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const out: Record<string, unknown> = {};
-  for (const k of ['jobId', 'key', 'targetUserId', 'mode', 'folderId']) if (b[k] !== undefined) out[k] = b[k];
+  for (const k of ['jobId', 'key', 'targetUserId', 'mode', 'folderId', 'confirmTarget', 'force']) if (b[k] !== undefined) out[k] = b[k];
   return out;
 }
 
@@ -321,15 +321,21 @@ adminBackupsRouter.post('/restore', async (req: Request, res: Response) => {
       body: JSON.stringify(body),
     });
     const text = await upstream.text();
-    let jobId: string | undefined;
-    try { jobId = (JSON.parse(text) as { jobId?: string }).jobId; } catch { /* not JSON */ }
+    let out: { jobId?: string; targetUserId?: string | null; targetEmail?: string } = {};
+    try { out = JSON.parse(text) as typeof out; } catch { /* not JSON */ }
+    const jobId = typeof out.jobId === 'string' ? out.jobId : undefined;
+    // the target the backup-service resolved (the archive's owner when none was chosen)
+    const targetId = typeof out.targetUserId === 'string' ? out.targetUserId : typeof body['targetUserId'] === 'string' ? body['targetUserId'] : undefined;
     audit({
       actorId: req.apiUser!.userId,
       actorEmail: req.apiUser!.email,
       action: 'backup.restore',
       targetType: 'user',
-      ...(typeof body['targetUserId'] === 'string' ? { targetId: body['targetUserId'] } : {}),
-      changes: { source: 'archive', ...body, status: upstream.status, ...(jobId ? { restoreJobId: jobId } : {}) },
+      ...(targetId ? { targetId } : {}),
+      changes: {
+        source: 'archive', ...body, status: upstream.status, ...(jobId ? { restoreJobId: jobId } : {}),
+        ...(typeof out.targetEmail === 'string' ? { targetEmail: out.targetEmail } : {}),
+      },
       success: upstream.ok,
       ...auditContext(req),
     });
@@ -386,9 +392,11 @@ adminBackupsRouter.post('/import/:userId', async (req: Request, res: Response) =
   // forwarded as such — the backup-service answers it synchronously with the old
   // response shape (200 { imported, errors, encrypted }) and it keeps its audit action.
   const legacy = typeof req.query['mode'] !== 'string' || req.query['mode'] === '';
-  const upstreamQuery = legacy
+  const confirmTarget = typeof req.query['confirmTarget'] === 'string' ? req.query['confirmTarget'] : '';
+  const confirmations = `${confirmTarget ? `&confirmTarget=${encodeURIComponent(confirmTarget)}` : ''}${req.query['force'] === 'true' ? '&force=true' : ''}`;
+  const upstreamQuery = (legacy
     ? `folderId=${encodeURIComponent(folderId)}`
-    : `mode=${encodeURIComponent(mode)}${mode === 'folder' ? `&folderId=${encodeURIComponent(folderId)}` : ''}`;
+    : `mode=${encodeURIComponent(mode)}${mode === 'folder' ? `&folderId=${encodeURIComponent(folderId)}` : ''}`) + confirmations;
   const max = importMaxBytes();
   const declared = Number(req.get('content-length'));
   if (Number.isFinite(declared) && declared > max) {
