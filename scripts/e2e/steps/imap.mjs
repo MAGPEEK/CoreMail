@@ -43,6 +43,9 @@ export async function run(state) {
     await check('imap: SELECT INBOX + SEARCH SUBJECT finds the A→B mail', async () => {
       const sel = await imapCmd(s, 'SELECT INBOX');
       assert(sel.status === 'OK', sel.text);
+      // 10.10.2: a new mailbox starts at its creation time, never the 1 every mailbox used to share
+      const validity = Number(/UIDVALIDITY (\d+)/.exec(sel.lines.join('\n'))?.[1]);
+      assert(validity > 1_700_000_000, `UIDVALIDITY ${validity} is not a creation time`);
       const r = await waitFor(async () => {
         const x = await imapCmd(s, `UID SEARCH SUBJECT ${imapQuote(state.a2b.subject)}`);
         const ids = (x.lines.find((l) => l.startsWith('* SEARCH')) ?? '').split(' ').slice(2).filter(Boolean);

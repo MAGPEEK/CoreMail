@@ -15,7 +15,8 @@ const none = async () => null;
 (globalThis as unknown as { __prisma: unknown }).__prisma = {
   $on: () => undefined,
   smtpSettings: { findUnique: async () => ({ localDeliveryEnabled: true }) },
-  domain: { findFirst: async ({ where }: { where: { name: string } }) => (where.name === 'corp.test' ? { id: 'd1' } : null) },
+  domain: { findFirst: async ({ where }: { where: { name: string | { in: string[] } } }) =>
+    ((typeof where.name === 'string' ? [where.name] : where.name.in).includes('corp.test') ? { id: 'd1' } : null) },
   user: { findFirst: none },
   sharedMailbox: { findFirst: none },
   emailAlias: { findFirst: none },
@@ -48,6 +49,12 @@ test('a message with more than 100 Received: fields is rejected as a loop (554 5
   const raw = Buffer.from(`${'Received: from a by b; d\r\n'.repeat(101)}Subject: loop\r\n\r\nx\r\n`);
 
   await assert.rejects(inboundHandlers.onMessage(raw, 'a@ext.test', ['bob@corp.test'], null, '192.0.2.1', META), /^Error: 554 5\.4\.6 /);
+});
+
+test('10.10.2: an external recipient at DATA is refused as relaying (550 5.7.1), before any scan', async () => {
+  globalThis.fetch = (async () => { throw new Error('content filter must not be called'); }) as typeof fetch;
+
+  await assert.rejects(inboundHandlers.onMessage(Buffer.from('Subject: s\r\n\r\nx\r\n'), 'scanner@corp.test', ['bob@corp.test', 'victim@ext.test'], null, '192.0.2.1', META), /^Error: 550 5\.7\.1 Relaying denied/);
 });
 
 test('the scanned message carries our Received: trace header first', async () => {

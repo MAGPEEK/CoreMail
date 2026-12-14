@@ -19,20 +19,24 @@ const MESSAGE_SELECT = {
 
 const PAGE = 100;
 
-/** All raw messages of the given folders (paged; deleted messages excluded). */
-async function* folderMessages(folderId: string) {
-  let offset = 0;
+/**
+ * All raw messages of the given folders (paged; deleted messages excluded).
+ * 10.10.2: keyset paging on (date, id) — OFFSET skipped messages when the live
+ * folder lost earlier rows mid-export (retention moving old mail at 03:00).
+ */
+export async function* folderMessages(folderId: string) {
+  let last: { date: Date; id: string } | null = null;
   for (;;) {
     const messages = await prisma.message.findMany({
-      where: { folderId, deletedAt: null },
-      orderBy: [{ date: 'asc' }, { uid: 'asc' }],
+      where: { folderId, deletedAt: null, ...(last ? { OR: [{ date: { gt: last.date } }, { date: last.date, id: { gt: last.id } }] } : {}) },
+      orderBy: [{ date: 'asc' }, { id: 'asc' }],
       take: PAGE,
-      skip: offset,
       select: MESSAGE_SELECT,
     });
     if (!messages.length) return;
     for (const msg of messages) yield msg;
-    offset += PAGE;
+    const tail = messages[messages.length - 1]!;
+    last = { date: tail.date, id: tail.id };
     if (messages.length < PAGE) return;
   }
 }

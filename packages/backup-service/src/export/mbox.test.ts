@@ -52,9 +52,9 @@ const prismaFake = {
     update: async () => ({}),
   },
   message: {
-    findMany: async ({ skip, where }: { skip: number; where?: { folderId?: string } }) => {
+    findMany: async ({ where, orderBy }: { where?: { folderId?: string; OR?: unknown }; orderBy?: unknown }) => {
       exportedFolders.push(where?.folderId ?? '');
-      return skip === 0 ? rows : [];
+      return orderBy && !where?.OR ? rows : []; // the export's first page (a later keyset page carries OR); restore lookups find nothing
     },
     aggregate: async () => ({ _max: { modSeq: null, uid: null } }),
     findFirst: async () => null, // 9.3: restore dedupe lookup (nothing restored yet)

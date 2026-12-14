@@ -20,8 +20,6 @@ import { storeInboundMessage, toLocalOutcome } from '../handlers/message.js';
 import { quarantineMessage } from '../handlers/quarantine.js';
 import { virusScanHeaderLine } from './virus-scan-header.js';
 import { expandRecipientsWithOrigins, isPostmasterAddress, canonicalRecipient, isLocalDomainAddress } from '../handlers/expand.js';
-import { enqueueOutbound } from '../outbound/queue.js';
-import { dsnForRecipients } from '../core/dsn-params.js';
 import { BARE_POSTMASTER, type SmtpHandlers, type AuthUser, type MessageMeta } from '../core/types.js';
 import {
   buildReceivedHeader, countReceived, prependHeader, MAX_RECEIVED_HOPS, stripOwnAuthResults, sanitizeAuthHeaders,
@@ -169,6 +167,12 @@ async function onMessage(
     throw new Error('554 5.4.6 Too many hops - mail loop detected');
   }
 
+  // 10.10.2: port 25 never relays. RCPT only accepts local domains; an external
+  // recipient here is a device-relay transaction whose approval expired.
+  for (const rcpt of to) {
+    if (rcpt.includes('@') && !(await isLocalDomainAddress(rcpt))) throw new Error('550 5.7.1 Relaying denied');
+  }
+
   // 0. Greylisting fallback for callers that do not pass the session data
   //    (SmtpSession always passes `meta` and the client IP to onRcptTo, where
   //    greylisting runs).
@@ -280,17 +284,9 @@ async function onMessage(
   const aliases = aliasStage(origins);
   if (aliases) trace.push(aliases);
 
-  // 3. Split into local vs. external (Distribution groups may contain external
-  //    members like "partner@kunde.com" — these need outbound forwarding, not
-  //    local mailbox storage. Without this split, external members were silently
-  //    dropped (Bug-Fix v3.18.7).
-  const localDeliveries:    string[] = [];
+  // 3. Aliases only point at local mailboxes, so every target is local (10.10.2).
+  const localDeliveries = deliveryAddresses;
   const externalDeliveries: string[] = [];
-  for (const rcpt of deliveryAddresses) {
-    if (!rcpt.includes('@')) { localDeliveries.push(rcpt); continue; }
-    if (await isLocalDomainAddress(rcpt)) localDeliveries.push(rcpt);
-    else                                  externalDeliveries.push(rcpt);
-  }
   const dsn = meta?.envelope?.dsn;
 
   // 9.4: when the mailbox restrictions (header From:, receive size) of EVERY
@@ -319,17 +315,7 @@ async function onMessage(
       });
       return toLocalOutcome(result);
     },
-    enqueueExternal: async (rcpts) => {
-      const jobDsn = dsnForRecipients(dsn, rcpts);
-      await enqueueOutbound({
-        messageId:  crypto.randomUUID(),
-        from,
-        to:         rcpts,
-        rawMessage: delivered.toString('base64'),
-        ...(jobDsn ? { dsn: jobDsn } : {}),
-      });
-      log.info({ from, external: rcpts, originalTo: to }, 'External targets are forwarded via the outbound queue');
-    },
+    enqueueExternal: async () => { throw new Error('451 4.3.0 Port 25 does not relay'); },
   });
 
   // 4. RFC 3461 NOTIFY=SUCCESS: "delivered" DSN for the local recipients as

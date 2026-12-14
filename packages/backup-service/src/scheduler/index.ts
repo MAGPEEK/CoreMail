@@ -172,33 +172,45 @@ export function jobObjectKeys(job: { downloadUrl: string | null; progressMeta?: 
  * schedule run, backups of THAT schedule older than retentionDays are removed
  * (stored object + job row). Manual backups are never touched. Best effort.
  */
-export async function purgeExpiredScheduleBackups(scheduleId: string, retentionDays: number, now: Date = new Date()): Promise<number> {
-  const window = retentionWindow(await retentionEnforcedSince(now), retentionCutoff(retentionDays, now));
+export async function purgeExpiredScheduleBackups(
+  scheduleId: string, retentionDays: number, now: Date = new Date(),
+  deps: { since?: Date; deleteObject?: (key: string) => Promise<void> } = {},
+): Promise<number> {
+  const window = retentionWindow(deps.since ?? await retentionEnforcedSince(now), retentionCutoff(retentionDays, now));
   if (!window) return 0;
+  const del = deps.deleteObject ?? deleteObject;
   // The newest completed archive of every mailbox in the schedule is always kept
-  // (full schedules store one archive per user in child jobs).
+  // (full schedules store one archive per user in child jobs). 10.10.2: over ALL
+  // completed jobs — a cap of 5000 dropped mailboxes of large full backups.
   const completed = await prisma.backupJob.findMany({
     where: { scheduleId, status: 'COMPLETED' },
     orderBy: { createdAt: 'desc' },
     select: { id: true, userId: true, downloadUrl: true },
-    take: 5000,
   });
   const keep = newestArchivePerMailbox(completed);
-  const expired = (await prisma.backupJob.findMany({
-    where: { scheduleId, status: { in: ['COMPLETED', 'FAILED', 'EXPIRED'] }, createdAt: window },
-    select: { id: true, downloadUrl: true, progressMeta: true },
-    take: 500,
-  })).filter((j) => !keep.has(j.id));
+  // 10.10.2: every expired job, in pages by id (one page of 500 per run never caught up)
   let removed = 0;
-  for (const j of expired) {
-    let ok = true;
-    for (const key of jobObjectKeys(j)) {
-      try { await deleteObject(key); }
-      catch (err) { log.warn({ err, jobId: j.id, key }, 'Expired backup object could not be deleted — kept'); ok = false; break; }
+  let after: string | undefined;
+  for (;;) {
+    const page = await prisma.backupJob.findMany({
+      where: { scheduleId, status: { in: ['COMPLETED', 'FAILED', 'EXPIRED'] }, createdAt: window, ...(after ? { id: { gt: after } } : {}) },
+      orderBy: { id: 'asc' },
+      select: { id: true, downloadUrl: true, progressMeta: true },
+      take: 500,
+    });
+    if (!page.length) break;
+    after = page[page.length - 1]!.id;
+    for (const j of page) {
+      if (keep.has(j.id)) continue;
+      let ok = true;
+      for (const key of jobObjectKeys(j)) {
+        try { await del(key); }
+        catch (err) { log.warn({ err, jobId: j.id, key }, 'Expired backup object could not be deleted — kept'); ok = false; break; }
+      }
+      if (!ok) continue;
+      await prisma.backupJob.delete({ where: { id: j.id } }).catch(() => undefined);
+      removed++;
     }
-    if (!ok) continue;
-    await prisma.backupJob.delete({ where: { id: j.id } }).catch(() => undefined);
-    removed++;
   }
   if (removed > 0) log.info({ scheduleId, removed, retentionDays }, 'Expired scheduled backups removed');
   return removed;
