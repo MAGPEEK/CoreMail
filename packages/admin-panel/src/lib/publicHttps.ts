@@ -46,6 +46,8 @@ export interface PublicHttpsFields {
   publicHttps?: PublicHttpsResult | null;
   /** 10.9.9: one public HTTPS check per host name of the mail domains (may be empty while the checks run). */
   httpsNames?: PublicHttpsResult[];
+  /** 10.9.9: all HTTPS names of the mail domains (checked in turns of 100). */
+  httpsNamesTotal?: number;
   httpsTrust?: 'ok' | 'problem' | 'unknown';
   httpsHint?: HttpsFixHint | null;
   httpsSuggestedCert?: { id: string; name: string; isActiveHttps: boolean } | null;

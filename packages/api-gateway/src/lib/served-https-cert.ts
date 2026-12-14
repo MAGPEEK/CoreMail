@@ -40,7 +40,7 @@ export async function loadServedHttpsCert(): Promise<ServedHttpsCert> {
       where: { certPem: { not: null }, keyPem: { not: null } },
       select: {
         id: true, name: true, type: true, status: true, acmeStaging: true, isActiveHttps: true, createdAt: true,
-        certPem: true, keyPem: true, chainPem: true, domains: true,
+        certPem: true, keyPem: true, chainPem: true, domains: true, sniDisabled: true,
       },
     }),
   ]);

@@ -23,8 +23,9 @@
  * dashboard card, setup wizard); SMTP / IMAP / POP3 are never affected.
  *
  * No SSRF surface: the only target is ServerSettings.publicHostname, port 443 (the
- * `port` / `connectHost` / `ca` options exist for the unit tests only and are not
- * reachable through any API). Short timeout; results are cached and refreshed in
+ * `port` / `ca` options exist for the unit tests only and are not reachable through any
+ * API). 10.9.9: the per-name check connects to an address of the name that is also an
+ * address of the public host name (`connectHost`), so it only ever reaches this server. Short timeout; results are cached and refreshed in
  * the background (page loads never wait), after certificate / TLS reloads, when the
  * host name changes, and on "Jetzt prüfen" (POST /admin/certificates/https-check).
  *
@@ -85,7 +86,7 @@ export interface CheckOptions {
   now?: Date;
   /** Tests only: port of a local TLS server (production: always 443). */
   port?: number;
-  /** Tests only: connect to this address instead of resolving the host name. */
+  /** Connect to this address instead of resolving the host name (tests; 10.9.9 per-name check: the verified address). */
   connectHost?: string;
   /** Tests only: additional trusted roots (throwaway CA). */
   ca?: string[];
@@ -370,14 +371,14 @@ async function runCheck(): Promise<PublicHttpsResult> {
 
 // ── 10.9.9: every HTTPS host name of the mail domains ────────────────────────
 
-/** At most this many names are handshaken per run. */
+/** At most this many names are handshaken per run; longer lists are checked in turns over several runs. */
 export const MAX_HTTPS_NAMES = 100;
 
 /**
  * Pure: the HTTPS names to check besides the public host name — autodiscover.<domain>
  * of every mail domain, and every concrete name (no wildcard) of a certificate served
  * on HTTPS (the HTTPS default or switched on for HTTPS) that is a mail domain or lies
- * under one. Sorted, without duplicates and the public host name, capped.
+ * under one. Sorted, without duplicates and the public host name.
  */
 export function httpsCheckNames(
   domains: readonly string[],
@@ -392,10 +393,18 @@ export function httpsCheckNames(
     for (const n of extractCertHostnames(c.certPem)) if (!n.includes('*') && under(n)) out.add(n);
   }
   out.delete(publicHostname.trim().toLowerCase());
-  return [...out].sort().slice(0, MAX_HTTPS_NAMES);
+  return [...out].sort();
 }
 
-const names = { results: [] as PublicHttpsResult[], inflight: null as Promise<PublicHttpsResult[]> | null };
+const names = {
+  /** Last result per name (names no longer listed are dropped). */
+  results: new Map<string, PublicHttpsResult>(),
+  /** Rotation: where the next run continues in the sorted name list. */
+  offset: 0,
+  total: 0,
+  lastRun: 0,
+  inflight: null as Promise<PublicHttpsResult[]> | null,
+};
 let nameResolver: Resolver | null = null;
 
 /** IPv4 addresses of a name (empty when it has none / on errors). Test seam: globalThis.__httpsNameResolve4. */
@@ -420,36 +429,51 @@ async function runNameChecks(): Promise<PublicHttpsResult[]> {
   if (!hostname) return [];
   const own = await resolve4(hostname);
   if (own.length === 0) return [];
-  const list = httpsCheckNames((domains ?? []).map((d) => d.name), rows ?? [], hostname);
+  const all = httpsCheckNames((domains ?? []).map((d) => d.name), rows ?? [], hostname);
+  for (const n of names.results.keys()) if (!all.includes(n)) names.results.delete(n);
+  names.total = all.length;
+  if (names.offset >= all.length) names.offset = 0;
+  const list = [...all, ...all].slice(names.offset, names.offset + Math.min(MAX_HTTPS_NAMES, all.length));
+  names.offset += list.length;
   const knownCerts = new Map([...integratedCerts, ...rowFingerprints(rows ?? [])]);
   const out: PublicHttpsResult[] = [];
   let next = 0;
   const worker = async () => {
     while (next < list.length) {
       const name = list[next++]!;
-      if (!(await resolve4(name)).some((ip) => own.includes(ip))) continue;
-      const r = await checkFn()({ hostname: name, knownCerts, timeoutMs: timeoutMs() }).catch(() => null);
+      const here = (await resolve4(name)).find((ip) => own.includes(ip));
+      if (!here) { names.results.delete(name); continue; }
+      // connect to the address just checked (no second lookup: no rebinding, no AAAA elsewhere); SNI stays the name
+      const r = await checkFn()({ hostname: name, knownCerts, timeoutMs: timeoutMs(), connectHost: here }).catch(() => null);
       if (r) out.push(r.front ? r : { ...r, front: frontOf(r) });
     }
   };
   await Promise.all([worker(), worker(), worker(), worker()]);
   const bad = out.filter((r) => r.outcome === 'invalid');
   if (bad.length > 0) log.warn({ names: bad.map((r) => ({ name: r.hostname, reason: r.reason })) }, 'HTTPS host names present an invalid certificate');
-  return out.sort((a, b) => a.hostname.localeCompare(b.hostname));
+  for (const r of out) names.results.set(r.hostname, r);
+  return httpsNameResults();
 }
 
-/** Runs the per-name check now (concurrent callers share one run). */
+/** Runs the per-name check now (concurrent callers share one run; not more than once a minute). */
 export function refreshHttpsNameChecks(): Promise<PublicHttpsResult[]> {
-  names.inflight ??= runNameChecks()
-    .then((r) => { names.results = r; return r; })
-    .catch(() => names.results)
+  if (names.inflight) return names.inflight;
+  if (Date.now() - names.lastRun < 60_000) return Promise.resolve(httpsNameResults());
+  names.lastRun = Date.now();
+  names.inflight = runNameChecks()
+    .catch(() => httpsNameResults())
     .finally(() => { names.inflight = null; });
   return names.inflight;
 }
 
-/** The last per-name results (never waits). */
+/** The last result per name, sorted (never waits). */
 export function httpsNameResults(): PublicHttpsResult[] {
-  return names.results;
+  return [...names.results.values()].sort((a, b) => a.hostname.localeCompare(b.hostname));
+}
+
+/** How many HTTPS names the mail domains have (more than MAX_HTTPS_NAMES are checked in turns). */
+export function httpsNameTotal(): number {
+  return names.total;
 }
 
 /** Runs the check now (concurrent callers share one run; a run younger than 5 s is reused). */
@@ -504,7 +528,7 @@ export function startPublicHttpsChecks(firstMs = 15_000): void {
 export function resetPublicHttpsCache(): void {
   if (cache.recheckTimer) clearTimeout(cache.recheckTimer);
   Object.assign(cache, { result: null, lastServedBy: null, inflight: null, recheckTimer: null });
-  Object.assign(names, { results: [], inflight: null });
+  Object.assign(names, { results: new Map(), offset: 0, total: 0, lastRun: 0, inflight: null });
   autoRefresh = false;
 }
 

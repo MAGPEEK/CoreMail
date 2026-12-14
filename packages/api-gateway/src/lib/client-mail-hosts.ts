@@ -38,7 +38,7 @@ export type ClientProtocol = MailProtocol | 'https';
 
 export interface ClientHostDeps {
   resolve4(name: string): Promise<string[]>;
-  /** 10.9.9: the server of `protocol` serves a certificate naming `host` (its default or by SNI). */
+  /** 10.9.9: the server of `protocol` serves a trusted certificate naming `host` (its default or by SNI). */
   serves(protocol: ClientProtocol, host: string): Promise<boolean>;
   now(): number;
 }
@@ -179,7 +179,7 @@ const cache = new Map<string, { host: string; until: number }>();
 const inflight = new Map<string, Promise<Decision>>();
 
 /** Test hook: forget all cached decisions. */
-export function clearClientHostCache(): void { cache.clear(); inflight.clear(); }
+export function clearClientHostCache(): void { cache.clear(); inflight.clear(); snapshots.clear(); }
 
 /**
  * The host name to show for `protocol`: `<protocol>.<domain>` when the checks
@@ -226,7 +226,7 @@ async function decideCached(protocol: ClientProtocol, candidate: string, configu
     inflight.set(key, pending);
   }
   const { host, error } = await pending;
-  if (cache.size >= MAX_CACHE) cache.clear();
+  if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value!); // oldest first
   cache.set(key, { host, until: deps.now() + (error ? CLIENT_HOST_ERROR_TTL_MS : CLIENT_HOST_TTL_MS) });
   return host;
 }
@@ -248,25 +248,45 @@ const defaultDeps: ClientHostDeps = {
   },
   // What the server serves for the name: mail — assigned certificate (legacy copy, self-signed
   // replacement) or an SNI candidate switched on for it; HTTPS — the HTTPS proxy's selection.
-  serves: async (protocol, host) => {
-    if (protocol === 'https') {
-      const rows = await prisma.certificate.findMany({
-        where: { certPem: { not: null }, keyPem: { not: null } },
-        select: {
-          id: true, name: true, type: true, acmeStaging: true, isActiveHttps: true, createdAt: true,
-          certPem: true, keyPem: true, chainPem: true, domains: true, sniDisabled: true,
-        },
-      });
-      // a row whose key cannot be read is not served by the HTTPS proxy (served-https-cert withReadableKey)
-      const readable = rows.map((r) => { try { decryptPrivateKey(r.keyPem!); return r; } catch { return { ...r, keyPem: null }; } });
-      const cert = servedProxyCert(readable, host);
-      return !!cert && certCoversHost(cert.certPem, host);
-    }
-    const { defaultPem, candidates } = await loadMailPick(protocol.toUpperCase());
-    return mailPick(defaultPem, candidates, new Date())(host) !== undefined;
-  },
+  // Trusted = CA-issued (not self-issued, not Let's Encrypt staging) and valid now — a name with
+  // a certificate error is never shown to clients. The certificate snapshot is reused for 30 s.
+  serves: async (protocol, host) => (await servesSnapshot(protocol))(host),
   now: () => Date.now(),
 };
+
+const SNAPSHOT_TTL_MS = 30_000;
+const snapshots = new Map<ClientProtocol, { until: number; serves: Promise<(host: string) => boolean> }>();
+
+function servesSnapshot(protocol: ClientProtocol): Promise<(host: string) => boolean> {
+  const hit = snapshots.get(protocol);
+  if (hit && hit.until > Date.now()) return hit.serves;
+  const serves = loadServes(protocol);
+  snapshots.set(protocol, { until: Date.now() + SNAPSHOT_TTL_MS, serves });
+  serves.catch(() => snapshots.delete(protocol));
+  return serves;
+}
+
+async function loadServes(protocol: ClientProtocol): Promise<(host: string) => boolean> {
+  if (protocol === 'https') {
+    const rows = await prisma.certificate.findMany({
+      where: { certPem: { not: null }, keyPem: { not: null } },
+      select: {
+        id: true, name: true, type: true, acmeStaging: true, isActiveHttps: true, createdAt: true,
+        certPem: true, keyPem: true, chainPem: true, domains: true, sniDisabled: true,
+      },
+    });
+    // a row whose key cannot be read is not served by the HTTPS proxy (served-https-cert withReadableKey)
+    const readable = rows.map((r) => { try { decryptPrivateKey(r.keyPem!); return r; } catch { return { ...r, keyPem: null }; } });
+    return (host) => {
+      const cert = servedProxyCert(readable, host); // valid now (selectProxyCerts)
+      if (!cert || cert.type === 'SELF_SIGNED' || cert.acmeStaging || !certCoversHost(cert.certPem, host)) return false;
+      try { const x = new X509Certificate(cert.certPem); return x.issuer !== x.subject; } catch { return false; }
+    };
+  }
+  const { defaultPem, candidates } = await loadMailPick(protocol.toUpperCase());
+  const pick = mailPick(defaultPem, candidates, new Date());
+  return (host) => pick(host)?.trusted === true;
+}
 
 /** Route tests replace DNS and the certificate lookup (test seam: globalThis.__clientHostDeps). */
 function activeDeps(): ClientHostDeps {

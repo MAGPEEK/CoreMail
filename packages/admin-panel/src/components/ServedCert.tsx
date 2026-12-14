@@ -257,6 +257,7 @@ export function HttpsNamesList() {
     <details open={bad} className={`mb-4 text-xs rounded-lg border px-3 py-2 ${bad ? 'bg-warning-bg border-warning-line text-warning-fg' : 'border-line text-fg-muted'}`}>
       <summary className="cursor-pointer font-medium">
         {bad ? 'HTTPS-Namen: mindestens ein Name liefert kein gültiges Zertifikat' : `HTTPS-Namen (${rows.length}) – alle gültig`}
+        {(data?.httpsNamesTotal ?? 0) > rows.length ? ` · ${rows.length} von ${data?.httpsNamesTotal} geprüft (weitere folgen bei den nächsten Prüfungen)` : ''}
       </summary>
       <ul className="mt-1 space-y-0.5">
         {rows.map((r) => (

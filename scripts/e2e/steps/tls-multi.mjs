@@ -131,7 +131,8 @@ export async function run(state) {
         domainIds.push(d.json.id);
       }
       const material = makeCerts();
-      const services = { mail: ['POP3'], imap: ['IMAP'], smtp: ['SMTP'] };
+      // mail.<D1> is also the HTTPS default, so a name no certificate serves on 443 gets a known certificate
+      const services = { mail: ['POP3', 'HTTPS'], imap: ['IMAP'], smtp: ['SMTP'] };
       for (const [k, cn] of Object.entries(LEAVES)) {
         const r = await http('POST', '/api/v1/admin/certificates/upload', { token: admin, body: {
           name: `e2e-multi-${k}`, domains: [cn], services: services[k] ?? [], ...material[k],
@@ -167,7 +168,7 @@ export async function run(state) {
     });
 
     await check('tls-multi: HTTPS (443) serves the certificate of each requested name', async () => {
-      // imap.<D2> is not switched on for HTTPS → the HTTPS default (the self-signed mail.<D1> or the mail.<D1> leaf)
+      // imap.<D2> is not switched on for HTTPS → the HTTPS default (the mail.<D1> leaf)
       const rows = [['https', LEAVES.webB, LEAVES.webB], ['https', LEAVES.imapB, LEAVES.mail], ['https', `webmail.${D3}`, LEAVES.wildC]];
       return `${await waitMatrix(rows, 'per-SNI certificates on 443')} handshakes`;
     });

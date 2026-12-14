@@ -36,7 +36,7 @@ import {
   acmeSuggestions, activateHttpsCertificate, preflightForServer, requestLetsEncryptCertificate,
 } from '../../lib/acme-order.js';
 import {
-  httpsFixHint, httpsNameResults, httpsTrustVerdict, publicHttpsFront, publicHttpsSnapshot, refreshHttpsNameChecks,
+  httpsFixHint, httpsNameResults, httpsNameTotal, httpsTrustVerdict, publicHttpsFront, publicHttpsSnapshot, refreshHttpsNameChecks,
   refreshPublicHttpsCheck,
 } from '../../lib/public-https-check.js';
 import { withHttpsAssignment, type FrontInfo } from '../../lib/proxy-detect.js';
@@ -384,6 +384,7 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     front,
     // 10.9.9 (additive): the HTTPS names of the mail domains, each as its own public check
     httpsNames: httpsNameResults(),
+    httpsNamesTotal: httpsNameTotal(),
   });
 });
 
