@@ -19,7 +19,7 @@ import { createLogger } from '@coremail/core';
 import { compileCalendarFilter, UnsupportedFilterError } from '../dav-filter.js';
 import { parseIcal, type IcalComponent } from '@coremail/core/calendar';
 import {
-  prisma, announceUserEvent, createTaskWithRules, updateTaskWithRules, type StoredTask as Task,
+  prisma, announceUserEvent, createTaskWithRules, davTaskCollection, davTombstoneMax, davTombstonesSince, deleteWithTombstones, updateTaskWithRules, type StoredTask as Task,
 } from '@coremail/storage';
 import {
   appendCurrentUserPrincipal,
@@ -38,6 +38,8 @@ import {
   sendReadOnlyProppatch,
   sendUidConflict,
   isUniqueViolation,
+  newest,
+  syncRequest,
   syncTokenFor,
   type XmlNode,
 } from '../dav-utils.js';
@@ -75,10 +77,13 @@ function taskHref(userId: string, taskId: string): string {
 
 const etagOf = (task: Pick<Task, 'id' | 'updatedAt'>): string => etagFor(task.id, task.updatedAt);
 
-/** CTag / sync-token of the task list (task count + newest change). */
+/** CTag / sync-token of the task list (task count + newest change or deletion). */
 async function taskListTag(userId: string): Promise<string> {
-  const agg = await prisma.task.aggregate({ where: { userId }, _count: { _all: true }, _max: { updatedAt: true } });
-  return collectionTag(agg._count._all, agg._max.updatedAt ?? null);
+  const [agg, deleted] = await Promise.all([
+    prisma.task.aggregate({ where: { userId }, _count: { _all: true }, _max: { updatedAt: true } }),
+    davTombstoneMax([davTaskCollection(userId)], true),
+  ]);
+  return collectionTag(agg._count._all, newest(agg._max.updatedAt, deleted.get(davTaskCollection(userId))));
 }
 
 /** The owner's privileges: tasks are read, written, created and deleted; the collection's properties are fixed. */
@@ -188,10 +193,20 @@ async function handleTaskListReport(req: Request, res: Response, userId: string)
 
   if (report.kind === 'sync-collection') {
     const current = syncTokenFor(await taskListTag(userId));
-    // No tombstones are kept: an outdated token makes the client resync in full (RFC 6578 §3.2)
-    if (report.syncToken && report.syncToken !== current) { sendDavError(res, 403, 'd:valid-sync-token'); return; }
-    if (!report.syncToken) {
-      for (const task of await prisma.task.findMany({ where: { userId } })) appendTask(task, renderVTodo(task));
+    const sync = syncRequest(report.syncToken, current);
+    // RFC 6578 §3.2: an unknown or expired token makes the client resync in full
+    if (sync.kind === 'invalid') { sendDavError(res, 403, 'd:valid-sync-token'); return; }
+    if (sync.kind === 'full' || sync.kind === 'delta') {
+      const since = sync.kind === 'delta' ? sync.since : null;
+      const tasks = await prisma.task.findMany({ where: { userId, ...(since ? { updatedAt: { gt: since } } : {}) } });
+      for (const task of tasks) appendTask(task, renderVTodo(task));
+      const present = new Set(tasks.map((t) => t.id));
+      for (const id of since ? await davTombstonesSince(davTaskCollection(userId), since, true) : []) {
+        if (present.has(id)) continue;
+        const r = doc.ele('d:response');
+        r.ele('d:href').txt(taskHref(userId, id));
+        r.ele('d:status').txt('HTTP/1.1 404 Not Found');
+      }
     }
     doc.ele('d:sync-token').txt(current);
     sendMultistatus(res, doc);
@@ -314,7 +329,7 @@ caldavTasksRouter.delete(RESOURCE, asyncHandler(async (req: Request, res: Respon
     res.status(412).send('Precondition Failed');
     return;
   }
-  await prisma.task.delete({ where: { id: task.id } });
+  await deleteWithTombstones(davTaskCollection(userId), [task.id], false, (tx) => tx.task.delete({ where: { id: task.id } }));
   announceUserEvent(userId, { type: 'tasks', action: 'delete', ids: [task.id] });
   log.info({ userId, taskId: task.id }, 'CalDAV task deleted');
   res.status(204).send();

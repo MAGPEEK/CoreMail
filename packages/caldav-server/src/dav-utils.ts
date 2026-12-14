@@ -40,8 +40,38 @@ export function collectionTag(count: number, maxUpdatedAt: Date | null): string 
 
 export const SYNC_TOKEN_PREFIX = 'http://coremail.invalid/ns/sync/';
 
+/**
+ * 10.10.7: `v2-<count>-<newest change or deletion>` — a later REPORT answers the token with
+ * the delta since that time (tombstones, storage dav-tombstones.ts). Tokens without `v2-`
+ * (before 10.10.7) are never current, so they get DAV:valid-sync-token → full resync.
+ */
 export function syncTokenFor(ctag: string): string {
-  return `${SYNC_TOKEN_PREFIX}${ctag}`;
+  return `${SYNC_TOKEN_PREFIX}v2-${ctag}`;
+}
+
+/** Tokens are answered with a delta for this long (tombstones are kept 30 days). */
+export const SYNC_TOKEN_MAX_AGE_MS = 29 * 86_400_000;
+/** A write whose updatedAt lies up to this much before a token may commit after it was issued. */
+export const SYNC_SLACK_MS = 5_000;
+
+/**
+ * What a sync-collection REPORT with `token` must answer: `full` (no token), `none` (the
+ * token is current), `delta` (changes and deletions after `since`) or `invalid` (unknown,
+ * pre-10.10.7 or older than SYNC_TOKEN_MAX_AGE_MS → 403 DAV:valid-sync-token).
+ */
+export function syncRequest(token: string | null, current: string, now = Date.now()):
+  { kind: 'full' } | { kind: 'none' } | { kind: 'delta'; since: Date } | { kind: 'invalid' } {
+  if (!token) return { kind: 'full' };
+  if (token === current) return { kind: 'none' };
+  const m = token.startsWith(SYNC_TOKEN_PREFIX) ? /^v2-\d+-(\d+)$/.exec(token.slice(SYNC_TOKEN_PREFIX.length)) : null;
+  const t = m ? Number(m[1]) : NaN;
+  if (!Number.isSafeInteger(t) || t < now - SYNC_TOKEN_MAX_AGE_MS) return { kind: 'invalid' };
+  return { kind: 'delta', since: new Date(t - SYNC_SLACK_MS) };
+}
+
+/** Newest of the given dates (null when none). */
+export function newest(...dates: Array<Date | null | undefined>): Date | null {
+  return dates.reduce<Date | null>((m, d) => (d && (!m || d > m) ? d : m), null);
 }
 
 function parseEtagList(header: string): string[] {
@@ -88,7 +118,7 @@ export interface XmlEl {
   name: string;
   attrs: Record<string, string>;
   children: XmlEl[];
-  /** Concatenated text content (descendants included). */
+  /** Text content of a leaf element; '' for an element with child elements. */
   text: string;
 }
 
@@ -101,23 +131,36 @@ interface DomNode {
   attributes?: Iterable<{ localName: string; value: string }>;
 }
 
-function toXmlEl(node: DomNode): XmlEl {
+/** Deepest element nesting a DAV request body may have (real bodies stay below 10). */
+export const MAX_XML_DEPTH = 64;
+
+/** A request body nested deeper than MAX_XML_DEPTH — asyncHandler answers 400. */
+export class XmlTooDeepError extends Error {}
+
+function toXmlEl(node: DomNode, depth: number): XmlEl {
+  if (depth > MAX_XML_DEPTH) throw new XmlTooDeepError(`XML nested deeper than ${MAX_XML_DEPTH}`);
   const attrs: Record<string, string> = {};
   for (const a of node.attributes ?? []) attrs[a.localName] = a.value;
   const children: XmlEl[] = [];
-  for (const c of node.childNodes) if (c.nodeType === 1) children.push(toXmlEl(c));
-  return { ns: node.namespaceURI ?? '', name: node.localName ?? '', attrs, children, text: node.textContent ?? '' };
+  for (const c of node.childNodes) if (c.nodeType === 1) children.push(toXmlEl(c, depth + 1));
+  // textContent walks the whole subtree: read it on leaves only (linear, not quadratic)
+  const text = children.length === 0 ? node.textContent ?? '' : '';
+  return { ns: node.namespaceURI ?? '', name: node.localName ?? '', attrs, children, text };
 }
 
-/** Parse an XML request body. Null for an empty or malformed body. No entity expansion. */
+/**
+ * Parse an XML request body. Null for an empty or malformed body. No entity expansion.
+ * Throws XmlTooDeepError for a body nested deeper than MAX_XML_DEPTH.
+ */
 export function parseXml(body: unknown): XmlEl | null {
   if (typeof body !== 'string' || !body.trim()) return null;
+  let root: DomNode;
   try {
-    const root = create(body).root().node as unknown as DomNode;
-    return root.nodeType === 1 ? toXmlEl(root) : null;
+    root = create(body).root().node as unknown as DomNode;
   } catch {
     return null;
   }
+  return root.nodeType === 1 ? toXmlEl(root, 1) : null;
 }
 
 export function xmlChild(el: XmlEl | null | undefined, ns: string, name: string): XmlEl | undefined {
@@ -215,7 +258,9 @@ export function parseReportRequest(body: unknown): ReportRequest {
 export function resourceIdFromHref(href: string, ext: '.ics' | '.vcf'): string {
   let path = href;
   try { path = new URL(href, 'http://x').pathname; } catch { /* keep raw */ }
-  const last = decodeURIComponent(path.replace(/\/+$/, '').split('/').pop() ?? '');
+  let last: string;
+  // a bad %-escape names no resource: '' matches no row → 404 for that href
+  try { last = decodeURIComponent(path.replace(/\/+$/, '').split('/').pop() ?? ''); } catch { return ''; }
   return last.endsWith(ext) ? last.slice(0, -ext.length) : last;
 }
 
@@ -348,6 +393,7 @@ export function sendUidConflict(res: Response, href: string): void {
 export function asyncHandler(fn: (req: Request, res: Response, next: NextFunction) => Promise<void>): RequestHandler {
   return (req, res, next) => {
     fn(req, res, next).catch((err: unknown) => {
+      if (err instanceof XmlTooDeepError) { if (!res.headersSent) res.status(400).send('Bad Request — XML nested too deeply'); return; }
       log.error({ err, method: req.method, path: req.path }, 'DAV handler failed');
       if (!res.headersSent) res.status(500).send('Internal Server Error');
     });

@@ -31,6 +31,31 @@ const MIN_ROP_SPACE = 16;
 /** RopBufferTooSmall: RopId (1) + SizeNeeded (2). */
 const TOO_SMALL_HEADER = 3;
 
+/**
+ * 10.10.7: most ROPs (RopRelease not counted) one Execute runs, and most folder-list /
+ * message-list loads it may trigger (≈ 32 table or folder ROPs). Past either, the buffer
+ * ends with RopBufferTooSmall carrying the rest — the client sends those in its next
+ * Execute, so a crafted 32 KB buffer cannot run thousands of full folder loads.
+ */
+export const MAX_ROPS_PER_EXECUTE = 256;
+export const MAX_LOADS_PER_EXECUTE = 64;
+
+const LOAD_METHODS = new Set<PropertyKey>(['listFolders', 'listMessages', 'listSyncRows']);
+
+/** The store with its folder/message-list loads counted in `loads.n` (methods keep the store as `this`). */
+function countingStore(store: MailStore, loads: { n: number }): MailStore {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        if (LOAD_METHODS.has(prop)) loads.n++;
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+}
+
 interface ParsedRop { def: RopDef; req: object & RopHead; raw: Buffer }
 
 export type RopRegistry = ReadonlyMap<number, RopDef>;
@@ -84,13 +109,18 @@ export async function executeRopBuffer(input: Buffer, deps: ExecuteDeps, maxOut:
   // Processing RopQueryRows: at least one row or ecBufferTooSmall).
   const neverFits = (needed: number): boolean => needed > MAX_EXTENDED_PAYLOAD - outputOverhead(handles.length) - TOO_SMALL_HEADER;
 
+  const loads = { n: 0 };
+  const store = countingStore(deps.store, loads);
+  let executed = 0;
   let endedTooSmall = false;
   for (let i = 0; i < rops.length; i++) {
     const { def, req } = rops[i]!;
     const budget = available - out.length - TOO_SMALL_HEADER - restSize(i + 1);
-    if (budget < MIN_ROP_SPACE) { tooSmall(i, MIN_ROP_SPACE); endedTooSmall = true; break; }
+    const overLimit = executed >= MAX_ROPS_PER_EXECUTE || loads.n >= MAX_LOADS_PER_EXECUTE;
+    if (budget < MIN_ROP_SPACE || overLimit) { tooSmall(i, MIN_ROP_SPACE); endedTooSmall = true; break; }
+    if (req.ropId !== RopId.Release) executed++;
     const ctx: RopContext = {
-      session: deps.session, store: deps.store, handles, budget, now: deps.now ?? (() => new Date()),
+      session: deps.session, store, handles, budget, now: deps.now ?? (() => new Date()),
     };
     let response: Buffer | null;
     let needed = 0;

@@ -16,13 +16,14 @@ process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 
 type Row = Record<string, unknown>;
-let clock = Date.parse('2026-01-01T00:00:00Z');
+let clock = Date.now(); // sync tokens older than 29 days are refused
 const tick = (): Date => new Date(++clock);
 
 function cond(v: unknown, c: unknown): boolean {
   if (c && typeof c === 'object' && !(c instanceof Date)) {
     const o = c as Row;
     if ('in' in o) return (o['in'] as unknown[]).includes(v);
+    if ('gt' in o) return (v as Date) > (o['gt'] as Date);
     if ('contains' in o) return typeof v === 'string' && v.includes(String(o['contains']));
     return false;
   }
@@ -47,8 +48,28 @@ function table(defaults: Row) {
     },
   };
 }
-const db = { contact: table({ uid: '' }), contactGroup: table({ members: [] }) };
-(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, ...db };
+
+// 10.10.7: DAV tombstones (storage dav-tombstones.ts)
+const tombstoneRows: Row[] = [];
+const davTombstone = {
+  rows: tombstoneRows,
+  createMany: async (a: { data: Row[] }) => { for (const d of a.data) tombstoneRows.push({ hidden: false, ...d, deletedAt: tick() }); return { count: a.data.length }; },
+  deleteMany: async () => ({ count: 0 }),
+  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date }; hidden?: boolean } }) =>
+    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt
+      && (a.where.hidden === undefined || t["hidden"] === a.where.hidden)),
+  groupBy: async (a: { where: { collection: { in: string[] }; hidden?: boolean } }) => {
+    const max = new Map<string, Date>();
+    for (const t of tombstoneRows) {
+      const k = t["collection"] as string;
+      if (!a.where.collection.in.includes(k) || (a.where.hidden !== undefined && t["hidden"] !== a.where.hidden)) continue;
+      if (!max.has(k) || (t["deletedAt"] as Date) > max.get(k)!) max.set(k, t["deletedAt"] as Date);
+    }
+    return [...max].map(([collection, d]) => ({ collection, _max: { deletedAt: d } }));
+  },
+};
+const db = { contact: table({ uid: '' }), contactGroup: table({ members: [] }), davTombstone };
+(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, $transaction: async (fn: (tx: unknown) => unknown) => fn(db), ...db };
 
 const express = (await import('express')).default;
 const { carddavRouter } = await import('./index.js');
@@ -205,4 +226,19 @@ test('a card the webmail changed reads back through CardDAV with the change and 
   assert.match(got, /^CATEGORIES:VIP\r$/m);
   assert.deepEqual(contactCardFromVcard(got).phones.at(-1), { type: 'pager', value: '555' });
   assert.deepEqual(contactCardFromVcard(got).addresses[0], { type: 'home', poBox: '', extended: '', street: 'Ringstr. 5', city: 'Hamburg', region: '', postalCode: '20095', country: 'Deutschland' });
+});
+
+test('10.10.7: sync-collection answers an older token with the changed cards and the deleted ones (404)', async () => {
+  const body = (tok: string) => `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${tok}</d:sync-token><d:prop><d:getetag/></d:prop></d:sync-collection>`;
+  clock += 60_000; // earlier cards lie outside the sync slack
+  assert.equal((await dav('PUT', `${AB}/zed.vcf`, { body: vcf('VERSION:4.0', 'UID:zed', 'FN:Zed'), type: 'text/vcard' })).status, 201);
+  const token = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec((await dav('REPORT', AB, { body: body('') })).text)![1]!;
+  clock += 60_000;
+  await dav('PUT', `${AB}/amy.vcf`, { body: vcf('VERSION:4.0', 'UID:amy', 'FN:Amy'), type: 'text/vcard' });
+  assert.equal((await dav('DELETE', `${AB}/zed.vcf`)).status, 204);
+  const delta = await dav('REPORT', AB, { body: body(token) });
+  assert.equal(delta.status, 207);
+  assert.equal((delta.text.match(/<d:response>/g) ?? []).length, 2, delta.text);
+  assert.match(delta.text, /amy\.vcf<\/d:href><d:propstat>/);
+  assert.match(delta.text, /zed\.vcf<\/d:href><d:status>HTTP\/1\.1 404 Not Found/);
 });

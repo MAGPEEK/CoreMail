@@ -5,7 +5,7 @@
  * other clients (realtime `tasks` events).
  */
 import { prisma } from '@coremail/storage/prisma';
-import { announceUserEvent, createTaskWithRules, updateTaskWithRules } from '@coremail/storage';
+import { announceUserEvent, createTaskWithRules, davTaskCollection, deleteWithTombstones, updateTaskWithRules } from '@coremail/storage';
 import type { UserEventAction } from '@coremail/core';
 import { NO_SUBJECT, parseTask, renderTask, taskChange, type TaskRow } from './tasks-codec.js';
 import { PIM_STATUS, versionOf, type PimClassModule, type PimCollection } from './types.js';
@@ -82,7 +82,7 @@ export const tasksModule: PimClassModule<TaskRow> = {
   async remove(col, serverId) {
     const task = await findTask(col, serverId);
     if (!task) return false;
-    await prisma.task.delete({ where: { id: task.id } });
+    await deleteWithTombstones(davTaskCollection(task.userId), [task.id], false, (tx) => tx.task.delete({ where: { id: task.id } }));
     announce(col.key, 'delete', [task.id]);
     return true;
   },

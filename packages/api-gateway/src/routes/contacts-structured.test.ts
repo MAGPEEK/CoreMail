@@ -51,9 +51,12 @@ const contactGroup = table('g', { members: [] });
 
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
+  $transaction: async (fn: (tx: unknown) => unknown) => fn((globalThis as Record<string, unknown>)['__prisma']),
   ...noProtocolPolicies(),
   contact,
   contactGroup,
+  // 10.10.7: DAV tombstones of deletes (storage dav-tombstones.ts)
+  davTombstone: { createMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 0 }) },
   user: { findUnique: async () => ({ domainId: null }), findMany: async () => [], count: async () => 0 },
 };
 

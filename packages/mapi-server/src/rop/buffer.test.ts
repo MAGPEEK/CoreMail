@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRopOutput, parseRopInput } from './buffer.js';
-import { executeRopBuffer } from './engine.js';
+import { executeRopBuffer, MAX_LOADS_PER_EXECUTE } from './engine.js';
 import { ROP_REGISTRY } from './registry.js';
 import { Ec, RopId } from './codes.js';
 import { HANDLE_UNUSED } from './handles.js';
@@ -82,6 +82,23 @@ test('a ROP on an unused handle slot answers ecNullObject; later ROPs still run'
   const out = ropOutput(await run([rop.getReceiveFolder(1), rop.logon(0)], [HANDLE_UNUSED, HANDLE_UNUSED]));
   assert.equal(responseHead(out.responses).returnValue, Ec.NullObject);
   assert.equal(decodeLogon(out.responses).returnValue, 0);
+});
+
+test('10.10.7: repeated GetContentsTable+Release stops after the load cap; the rest comes back in RopBufferTooSmall', async () => {
+  const { run, store } = setup();
+  const logon = decodeLogon(ropOutput(await run([rop.logon(0)], [HANDLE_UNUSED])).responses);
+  const prep = ropOutput(await run([rop.logon(0), rop.openFolder(0, 1, logon.folderIds[4]!)], [HANDLE_UNUSED, HANDLE_UNUSED, HANDLE_UNUSED]));
+  let loads = 0;
+  for (const m of ['listFolders', 'listMessages', 'listSyncRows'] as const) {
+    const orig = store[m].bind(store) as (...a: unknown[]) => unknown;
+    (store as unknown as Record<string, unknown>)[m] = (...a: unknown[]) => { loads++; return orig(...a); };
+  }
+  const pair = [rop.getContentsTable(1, 2), rop.release(2)];
+  const out = await run(Array.from({ length: 500 }, () => pair).flat(), prep.handles);
+  assert.ok(loads >= MAX_LOADS_PER_EXECUTE && loads < MAX_LOADS_PER_EXECUTE + 4, `${loads} loads`);
+  const responses = out.subarray(2, out.readUInt16LE(0));
+  const tail = Buffer.concat(pair);
+  assert.ok(responses.subarray(-tail.length).equals(tail), 'the unexecuted requests end the buffer');
 });
 
 test('RopBufferTooSmall: QueryRows that cannot fit one row returns the unexecuted requests', async () => {

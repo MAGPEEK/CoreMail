@@ -18,7 +18,7 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 
 // ─── In-memory Prisma fake ───────────────────────────────────────────────────
 type Row = Record<string, unknown>;
-let clock = Date.parse('2026-11-18T08:00:00Z');
+let clock = Date.now(); // sync tokens older than 29 days are refused
 const tick = (): Date => new Date(++clock);
 let seq = 0;
 
@@ -31,6 +31,7 @@ function matches(row: Row, where: Row | undefined): boolean {
       const c = cond as Row;
       if ('in' in c) return (c['in'] as unknown[]).includes(v);
       if ('not' in c) return v !== c['not'];
+      if ('gt' in c) return (v as Date) > (c['gt'] as Date);
       return false;
     }
     return (v ?? null) === cond;
@@ -70,11 +71,32 @@ const taskModel = {
   },
   delete: async (a: { where: Row }) => tasks.splice(tasks.findIndex((r) => matches(r, a.where)), 1)[0],
 };
+
+// 10.10.7: DAV tombstones (storage dav-tombstones.ts)
+const tombstoneRows: Row[] = [];
+const davTombstone = {
+  rows: tombstoneRows,
+  createMany: async (a: { data: Row[] }) => { for (const d of a.data) tombstoneRows.push({ hidden: false, ...d, deletedAt: tick() }); return { count: a.data.length }; },
+  deleteMany: async () => ({ count: 0 }),
+  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date }; hidden?: boolean } }) =>
+    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt
+      && (a.where.hidden === undefined || t["hidden"] === a.where.hidden)),
+  groupBy: async (a: { where: { collection: { in: string[] }; hidden?: boolean } }) => {
+    const max = new Map<string, Date>();
+    for (const t of tombstoneRows) {
+      const k = t["collection"] as string;
+      if (!a.where.collection.in.includes(k) || (a.where.hidden !== undefined && t["hidden"] !== a.where.hidden)) continue;
+      if (!max.has(k) || (t["deletedAt"] as Date) > max.get(k)!) max.set(k, t["deletedAt"] as Date);
+    }
+    return [...max].map(([collection, d]) => ({ collection, _max: { deletedAt: d } }));
+  },
+};
 const empty = { findMany: async () => [], groupBy: async () => [], findUnique: async () => null };
 const db: Row = {
   $on: () => undefined,
   $transaction: async (fn: (tx: unknown) => unknown) => fn(db),
   task: taskModel,
+  davTombstone,
   calendar: empty,
   calendarShare: empty,
   calendarEvent: empty,
@@ -308,7 +330,12 @@ test('REPORT: calendar-query (VTODO, time-range, prop-filter), multiget, sync-co
   const token = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec(first.text)![1]!;
   assert.equal(((await sync(token)).text.match(/<d:response>/g) ?? []).length, 0, 'same token: no changes');
   await dav('DELETE', `${LIST}jan.ics`);
-  const stale = await sync(token);
-  assert.equal(stale.status, 403);
-  assert.match(stale.text, /valid-sync-token/);
+  // 10.10.7: the older token gets the delta — the deleted task as 404, nothing else
+  const delta = await sync(token);
+  assert.equal(delta.status, 207);
+  assert.match(delta.text, /jan\.ics<\/d:href><d:status>HTTP\/1\.1 404 Not Found/);
+  assert.notEqual(/<d:sync-token>([^<]+)<\/d:sync-token>/.exec(delta.text)![1], token);
+  const old = await sync(token.replace('/v2-', '/'));
+  assert.equal(old.status, 403, 'a pre-10.10.7 token still means: resync in full');
+  assert.match(old.text, /valid-sync-token/);
 });

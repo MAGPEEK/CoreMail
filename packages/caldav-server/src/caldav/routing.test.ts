@@ -15,7 +15,7 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 
 // ─── In-memory Prisma fake ───────────────────────────────────────────────────
 type Row = Record<string, unknown>;
-let clock = Date.parse('2026-01-01T00:00:00Z');
+let clock = Date.now(); // sync tokens older than 29 days are refused
 const tick = (): Date => new Date(++clock);
 
 function matches(row: Row, where: Row | undefined): boolean {
@@ -85,7 +85,28 @@ function table(rows: Row[], defaults: () => Row) {
   };
 }
 
+// 10.10.7: DAV tombstones (storage dav-tombstones.ts)
+const tombstoneRows: Row[] = [];
+const davTombstone = {
+  rows: tombstoneRows,
+  createMany: async (a: { data: Row[] }) => { for (const d of a.data) tombstoneRows.push({ hidden: false, ...d, deletedAt: tick() }); return { count: a.data.length }; },
+  deleteMany: async () => ({ count: 0 }),
+  findMany: async (a: { where: { collection: string; deletedAt: { gt: Date }; hidden?: boolean } }) =>
+    tombstoneRows.filter((t) => t["collection"] === a.where.collection && (t["deletedAt"] as Date) > a.where.deletedAt.gt
+      && (a.where.hidden === undefined || t["hidden"] === a.where.hidden)),
+  groupBy: async (a: { where: { collection: { in: string[] }; hidden?: boolean } }) => {
+    const max = new Map<string, Date>();
+    for (const t of tombstoneRows) {
+      const k = t["collection"] as string;
+      if (!a.where.collection.in.includes(k) || (a.where.hidden !== undefined && t["hidden"] !== a.where.hidden)) continue;
+      if (!max.has(k) || (t["deletedAt"] as Date) > max.get(k)!) max.set(k, t["deletedAt"] as Date);
+    }
+    return [...max].map(([collection, d]) => ({ collection, _max: { deletedAt: d } }));
+  },
+};
+
 const db = {
+  davTombstone,
   calendar: table([
     { id: 'cal1', userId: 'alice', name: 'Work', color: '#0078D4', sortOrder: 0 },
   ], () => ({ color: '#0078D4', sortOrder: 0 })),
@@ -100,7 +121,7 @@ const db = {
   task: table([], () => ({})), // 9.5: the calendar home lists the task list
 };
 
-(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, ...db };
+(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, $transaction: async (fn: (tx: unknown) => unknown) => fn(db), ...db };
 
 const express = (await import('express')).default;
 const { caldavRouter } = await import('./index.js');
@@ -236,21 +257,68 @@ test('REPORT calendar-multiget with more than 1000 hrefs: 403 DAV:number-of-matc
   assert.equal((await dav('REPORT', CAL, { body: body(1000) })).status, 207, 'exactly at the limit');
 });
 
-test('REPORT sync-collection: initial full sync, same token = no changes, stale token = 403 valid-sync-token', async () => {
+test('REPORT sync-collection: full sync, same token = nothing, older token = delta incl. deletions, pre-10.10.7/expired token = 403', async () => {
   const body = (tok: string) => `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${tok}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`;
   const initial = await dav('REPORT', CAL, { body: body('') });
   assert.equal(initial.status, 207);
   assert.match(initial.text, /ev-tz\.ics/);
-  const token = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec(initial.text)?.[1];
-  assert.ok(token);
+  const token = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec(initial.text)![1]!;
+  assert.ok(token.includes('/v2-'));
   const same = await dav('REPORT', CAL, { body: body(token) });
   assert.equal(same.status, 207);
   assert.doesNotMatch(same.text, /\.ics/);
 
+  clock += 60_000; // later than the sync slack
   await dav('PUT', `${CAL}/ev-day.ics`, { body: ICS_ALLDAY.replace('Holiday', 'Holiday!'), type: 'text/calendar' });
-  const stale = await dav('REPORT', CAL, { body: body(token) });
-  assert.equal(stale.status, 403);
-  assert.match(stale.text, /valid-sync-token/);
+  await dav('PUT', `${CAL}/ev-gone.ics`, { body: ICS_ALLDAY.replace('uid-day', 'uid-gone'), type: 'text/calendar' });
+  assert.equal((await dav('DELETE', `${CAL}/ev-gone.ics`)).status, 204);
+  const delta = await dav('REPORT', CAL, { body: body(token) });
+  assert.equal(delta.status, 207);
+  assert.match(delta.text, /ev-day\.ics<\/d:href><d:propstat><d:prop><d:getetag>/);
+  assert.match(delta.text, /ev-gone\.ics<\/d:href><d:status>HTTP\/1\.1 404 Not Found/);
+
+  for (const stale of [token.replace('/v2-', '/'), `http://coremail.invalid/ns/sync/v2-1-${Date.now() - 40 * 86_400_000}`, 'garbage']) {
+    const r = await dav('REPORT', CAL, { body: body(stale) });
+    assert.equal(r.status, 403, stale);
+    assert.match(r.text, /valid-sync-token/);
+  }
+});
+
+test('10.10.7: a grantee CTag ignores CONFIDENTIAL events; the owner CTag does not', async () => {
+  const ctag = async (user: string) => /getctag>([^<]+)</.exec((await dav('PROPFIND', `/dav/calendars/${user}/cal1/`, { user, headers: { Depth: '0' } })).text)?.[1];
+  const [bob1, alice1] = [await ctag('bob'), await ctag('alice')];
+  const secret = ICS_ALLDAY.replace('uid-day', 'uid-conf').replace('CLASS:PRIVATE', 'CLASS:CONFIDENTIAL');
+  await dav('PUT', `${CAL}/ev-conf.ics`, { body: secret, type: 'text/calendar' });
+  assert.equal(await ctag('bob'), bob1, 'a hidden event does not change what the grantee sees');
+  assert.notEqual(await ctag('alice'), alice1);
+  await dav('DELETE', `${CAL}/ev-conf.ics`);
+  assert.equal(await ctag('bob'), bob1, 'nor does its deletion');
+});
+
+test('10.10.7: CALDAV:expand wider than a year, or beyond the REPORT budget, is refused with 403', async () => {
+  const query = (start: string, end: string) => `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data><c:expand start="${start}" end="${end}"/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"/></c:comp-filter></c:filter></c:calendar-query>`;
+  const wide = await dav('REPORT', CAL, { body: query('19000101T000000Z', '99991231T000000Z') });
+  assert.equal(wide.status, 403);
+  assert.match(wide.text, /number-of-matches-within-limits/);
+  assert.equal((await dav('REPORT', CAL, { body: query('20260101T000000Z', '20260201T000000Z') })).status, 207);
+
+  const big = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:uid-big@test', 'DTSTART:20260101T090000Z', 'DTEND:20260101T100000Z',
+    'RRULE:FREQ=DAILY', 'SUMMARY:Daily', `DESCRIPTION:${'x'.repeat(70)}`, ...Array.from({ length: 1500 }, () => ` ${'y'.repeat(70)}`), 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+  assert.equal((await dav('PUT', `${CAL}/ev-big.ics`, { body: big, type: 'text/calendar' })).status, 201);
+  const over = await dav('REPORT', CAL, { body: query('20260101T000000Z', '20261231T000000Z') });
+  assert.equal(over.status, 403, '365 copies of a 100 KB event exceed the budget');
+  assert.match(over.text, /number-of-matches-within-limits/);
+  await dav('DELETE', `${CAL}/ev-big.ics`);
+});
+
+test('10.10.7: XML nested deeper than 64 levels is refused with 400; a bad %-escape in an href is a 404 for that href', async () => {
+  const deep = `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">${'<d:x>'.repeat(100)}${'</d:x>'.repeat(100)}</c:calendar-query>`;
+  assert.equal((await dav('REPORT', CAL, { body: deep })).status, 400);
+  const bad = await dav('REPORT', CAL, {
+    body: `<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><d:href>${CAL}/%E0%A4%A.ics</d:href></c:calendar-multiget>`,
+  });
+  assert.equal(bad.status, 207);
+  assert.match(bad.text, /%E0%A4%A\.ics<\/d:href><d:status>HTTP\/1\.1 404 Not Found/);
 });
 
 test('getctag changes on edit and delete; DELETE honours If-Match', async () => {
@@ -566,4 +634,28 @@ test('CardDAV: home PROPFIND describes the home itself; resource PROPFIND; one v
   assert.match(hit.text, /k1\.vcf/);
   assert.doesNotMatch(hit.text, /c1\.vcf/);
   assert.doesNotMatch((await query('klein')).text, /k1\.vcf/);
+});
+test('10.10.7 review: a grantee delta shows neither the edit nor the deletion of a CONFIDENTIAL event; the CTag follows the iCal CLASS', async () => {
+  const body = (tok: string) => `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${tok}</d:sync-token><d:prop><d:getetag/></d:prop></d:sync-collection>`;
+  const asBob = (tok: string) => dav('REPORT', '/dav/calendars/bob/cal1', { user: 'bob', body: body(tok) });
+  const ics = (uid: string, cls: string) => ICS_ALLDAY.replace('uid-day', uid).replace('CLASS:PRIVATE', `CLASS:${cls}`);
+  clock += 60_000;
+  await dav('PUT', `${CAL}/ev-c2.ics`, { body: ics('uid-c2', 'CONFIDENTIAL'), type: 'text/calendar' });
+  await dav('PUT', `${CAL}/ev-c3.ics`, { body: ics('uid-c3', 'CONFIDENTIAL'), type: 'text/calendar' });
+  const token = /<d:sync-token>([^<]+)<\/d:sync-token>/.exec((await asBob('')).text)![1]!;
+  clock += 60_000;
+  await dav('PUT', `${CAL}/ev-c2.ics`, { body: ics('uid-c2', 'CONFIDENTIAL').replace('Holiday', 'Holiday 2'), type: 'text/calendar' });
+  assert.equal((await dav('DELETE', `${CAL}/ev-c3.ics`)).status, 204);
+  await dav('PUT', `${CAL}/ev-pub.ics`, { body: ics('uid-pub', 'PUBLIC'), type: 'text/calendar' }); // a visible change
+  const delta = await asBob(token);
+  assert.equal(delta.status, 207);
+  assert.match(delta.text, /ev-pub\.ics/);
+  assert.doesNotMatch(delta.text, /ev-c2|ev-c3/);
+
+  // column PUBLIC, iCal CLASS:CONFIDENTIAL: granteeView hides it, so the grantee CTag ignores it too
+  const ctag = async () => /getctag>([^<]+)</.exec((await dav('PROPFIND', '/dav/calendars/bob/cal1/', { user: 'bob', headers: { Depth: '0' } })).text)?.[1];
+  const before = await ctag();
+  db.calendarEvent.rows.push({ id: 'ev-mixed', calendarId: 'cal1', uid: 'uid-mixed', classification: 'PUBLIC', recurring: false, rrule: null, allDay: true,
+    icalData: ics('uid-mixed', 'CONFIDENTIAL'), dtStart: new Date(), dtEnd: new Date(), updatedAt: tick() });
+  assert.equal(await ctag(), before);
 });
