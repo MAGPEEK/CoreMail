@@ -18,8 +18,8 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
-import { prisma, encryptPrivateKey, unreadableInUseCertKeys } from '@coremail/storage';
-import { createLogger, extractCertHostnames, isSelfSignedRow, matchSni, planSni, usableSniCerts } from '@coremail/core';
+import { prisma, encryptPrivateKey, unreadableInUseCertKeys, loadProtocolTls, loadSniCandidates } from '@coremail/storage';
+import { createLogger, extractCertHostnames, matchSni, planSni } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
 
 import {
@@ -234,24 +234,34 @@ function assignedCertOf<C extends AssignableCert>(protocol: ProbeTarget['protoco
 }
 
 /**
- * 10.9.8: per client host name (imap.<domain> of every mail domain), whether a mail
- * port of `protocol` serves a trusted certificate for it — the mail servers' own SNI
- * rule (core MailSni): the assigned certificate when it covers the name, else the
- * first usable certificate covering it (usableSniCerts order), else the assigned one
- * (which then does not cover it). Each domain is judged on its own certificate.
+ * 10.9.8: per client host name (imap./smtp./pop.<domain> of every mail domain),
+ * whether a mail port serves a trusted certificate for it. Fed with exactly what
+ * the mail servers load — `defaultPem` = loadProtocolTls (assigned certificate,
+ * legacy copy or the self-signed replacement for an unreadable key; it may be
+ * expired), `candidates` = loadSniCandidates (readable keys, valid now, priority
+ * order) — and their rule (core MailSni.pick): the default when it covers the
+ * name, else the first covering candidate. Trusted = valid now and not self-issued
+ * (the same notion as servedCertProblem: the chain itself is not verified).
  */
 export function mailNameCoverage(
-  protocol: ProbeTarget['protocol'],
-  certs: ReadonlyArray<AssignableCert & { id: string; name: string; keyPem: string | null; domains?: string[]; createdAt?: Date }>,
+  defaultPem: string | null,
+  candidates: ReadonlyArray<{ id: string; certPem: string }>,
   now: Date = new Date(),
 ): (name: string) => boolean {
-  const usable = usableSniCerts(certs.map((c) => ({ ...c, domains: [] as string[] })), now);
-  const plans = new Map(usable.map((c) => [c.id, planSni([{ id: c.id, certPem: c.certPem, domains: [] }])]));
-  const covers = (id: string, name: string) => matchSni(plans.get(id)!, name) !== null;
-  const assigned = usable.find((c) => c.id === assignedCertOf(protocol, certs)?.id);
+  const trust = (pem: string): boolean => {
+    try {
+      const x = new X509Certificate(pem);
+      return x.issuer !== x.subject && new Date(x.validFrom) <= now && now <= new Date(x.validTo);
+    } catch { return false; }
+  };
+  const entries = [
+    ...(defaultPem ? [{ id: 'default', certPem: defaultPem }] : []),
+    ...candidates,
+  ].map((c) => ({ plan: planSni([{ id: c.id, certPem: c.certPem, domains: [] }]), trusted: trust(c.certPem) }));
+  const hasDefault = !!defaultPem;
   return (name) => {
-    const picked = assigned && covers(assigned.id, name) ? assigned : usable.find((c) => covers(c.id, name));
-    return !!picked && !isSelfSignedRow(picked);
+    const picked = hasDefault && matchSni(entries[0]!.plan, name) ? entries[0] : entries.slice(hasDefault ? 1 : 0).find((e) => matchSni(e.plan, name));
+    return !!picked && picked.trusted;
   };
 }
 
@@ -320,11 +330,14 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
   // the public host name plus imap.<domain> / smtp.<domain> (lib/client-mail-hosts.ts).
   // A trusted certificate for a protocol host name only is no problem (`note`).
   const hosts = await servedHostNames(hostname);
+  // 10.9.8: what the mail servers really load — default per protocol + SNI candidates
+  const candidates = await loadSniCandidates().catch(() => []);
   const coverageBy = new Map<string, (name: string) => boolean>();
-  const coverage = (p: ProbeTarget['protocol']) => {
-    if (!coverageBy.has(p)) coverageBy.set(p, mailNameCoverage(p, certs));
-    return coverageBy.get(p)!;
-  };
+  for (const p of new Set(results.map((r) => r.protocol))) {
+    const def = await loadProtocolTls(p.toUpperCase()).catch(() => null);
+    coverageBy.set(p, mailNameCoverage(def?.certPem ?? null, candidates));
+  }
+  const coverage = (p: ProbeTarget['protocol']) => coverageBy.get(p);
   const ports = results.map((r, i) => {
     const own = ownResults[i]?.ok ? withCertRow(ownResults[i]!) : null;
     return { ...withCertRow(r), ...judgeServedPort(r, hosts, coverage(r.protocol)), ...(own ? { certId: own.certId, certName: own.certName } : {}) };

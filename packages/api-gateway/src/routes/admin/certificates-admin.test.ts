@@ -204,23 +204,42 @@ test('10.9.8: a mail port is probed with the name of the certificate assigned to
   assert.equal(probeServername('imap', [{ ...certs[0]!, acmeStaging: true }], 'mail.example.test'), null, 'staging is never served');
 });
 
-test('10.9.8: every mail domain is judged on its own certificate, by the mail servers\' SNI rule', () => {
-  const pem = (n: string) => core.generateSelfSignedCert(n);
-  const row = (id: string, name: string, services: string[], over: Record<string, unknown> = {}) => {
-    const p = pem(name);
-    return { id, name, certPem: p.certPem, keyPem: p.keyPem, services, isActiveProtocol: services.length > 0, status: 'ACTIVE', type: 'LETSENCRYPT', acmeStaging: false, ...over };
+test('10.9.8: every mail domain is judged on its own certificate, by what the mail servers load and their SNI rule', async () => {
+  const forge = (await import('node-forge')).default;
+  const caKeys = forge.pki.rsa.generateKeyPair(1024);
+  const ca = forge.pki.createCertificate();
+  ca.publicKey = caKeys.publicKey; ca.serialNumber = '01';
+  ca.validity.notBefore = new Date(Date.now() - 86_400_000); ca.validity.notAfter = new Date(Date.now() + 86_400_000);
+  ca.setSubject([{ name: 'commonName', value: 'Test CA' }]); ca.setIssuer([{ name: 'commonName', value: 'Test CA' }]);
+  ca.sign(caKeys.privateKey, forge.md.sha256.create());
+  let serial = 2;
+  /** CA-issued leaf for `name`; `expired` = validity in the past. */
+  const leaf = (name: string, expired = false) => {
+    const keys = forge.pki.rsa.generateKeyPair(1024);
+    const c = forge.pki.createCertificate();
+    c.publicKey = keys.publicKey; c.serialNumber = String(serial++).padStart(2, '0');
+    c.validity.notBefore = new Date(Date.now() - (expired ? 3 : 1) * 86_400_000);
+    c.validity.notAfter = new Date(Date.now() + (expired ? -1 : 1) * 86_400_000);
+    c.setSubject([{ name: 'commonName', value: name }]); c.setIssuer(ca.subject.attributes);
+    c.setExtensions([{ name: 'subjectAltName', altNames: [{ type: 2, value: name }] }]);
+    c.sign(caKeys.privateKey, forge.md.sha256.create());
+    return forge.pki.certificateToPem(c);
   };
-  const certs = [
-    row('a', 'imap.alpha.test', ['IMAP']),            // assigned to IMAP
-    row('b', 'imap.beta.test', []),                   // unassigned — served by SNI for its name
-    row('c', 'imap.gamma.test', [], { type: 'SELF_SIGNED' }), // served, but not trusted
-    row('d', 'imap.delta.test', [], { acmeStaging: true }),   // staging is never served
+  const candidates = [
+    { id: 'b', certPem: leaf('imap.beta.test') },                                // another domain's own certificate
+    { id: 'w', certPem: leaf('*.alpha.test') },                                  // wildcard that also covers the default's name
+    { id: 's', certPem: core.generateSelfSignedCert('imap.gamma.test').certPem }, // self-signed
   ];
-  const covered = mailNameCoverage('imap', certs);
-  assert.equal(covered('imap.alpha.test'), true, 'assigned certificate');
-  assert.equal(covered('imap.beta.test'), true, 'own certificate of another domain');
-  assert.equal(covered('imap.gamma.test'), false, 'self-signed');
-  assert.equal(covered('imap.delta.test'), false, 'staging');
+  const covered = mailNameCoverage(leaf('imap.alpha.test'), candidates);
+  assert.equal(covered('imap.alpha.test'), true, 'the default (assigned) certificate');
+  assert.equal(covered('imap.beta.test'), true, 'own certificate of another domain (SNI)');
+  assert.equal(covered('pop.alpha.test'), true, 'wildcard candidate');
+  assert.equal(covered('imap.gamma.test'), false, 'served, but self-signed');
   assert.equal(covered('imap.epsilon.test'), false, 'no certificate for that domain');
-  assert.equal(mailNameCoverage('smtp', certs)('imap.beta.test'), true, 'SNI candidates serve every protocol');
+  // review B1: an EXPIRED assigned certificate is still the default — it wins over a valid wildcard
+  assert.equal(mailNameCoverage(leaf('imap.alpha.test', true), candidates)('imap.alpha.test'), false, 'expired default');
+  // a self-signed default covering the name wins too (the server serves it)
+  assert.equal(mailNameCoverage(core.generateSelfSignedCert('imap.alpha.test').certPem, candidates)('imap.alpha.test'), false, 'self-signed default');
+  // nothing loaded as default: only the candidates
+  assert.equal(mailNameCoverage(null, candidates)('imap.beta.test'), true);
 });

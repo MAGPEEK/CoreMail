@@ -58,7 +58,7 @@ async function servedCn(kind, servername) {
     s.once('error', reject);
     s.setTimeout(10_000, () => { s.destroy(); reject(new Error(`timeout ${port}`)); });
   });
-  const upgrade = async (c) => { const t = await c.startTls(servername); const cn = t.getPeerCertificate().subject?.CN; c.close(); return cn; };
+  const upgrade = async (c) => { try { const t = await c.startTls(servername); return t.getPeerCertificate().subject?.CN; } finally { c.close(); } };
   switch (kind) {
     case 'imaps': return implicit(PORTS.imaps);
     case 'smtps': return implicit(PORTS.smtps);
@@ -66,27 +66,33 @@ async function servedCn(kind, servername) {
     case 'https': return implicit(PORTS.https);
     case 'imap': {
       const c = await LineClient.connect(PORTS.imap);
-      await c.readLine();
-      c.write('t1 STARTTLS\r\n');
-      const l = await c.readLine();
-      assert(/^t1 OK/i.test(l), `IMAP STARTTLS: ${l}`);
+      try {
+        await c.readLine();
+        c.write('t1 STARTTLS\r\n');
+        const l = await c.readLine();
+        assert(/^t1 OK/i.test(l), `IMAP STARTTLS: ${l}`);
+      } catch (e) { c.close(); throw e; }
       return upgrade(c);
     }
     case 'submission':
     case 'smtp': {
       const c = await LineClient.connect(kind === 'smtp' ? PORTS.smtp : PORTS.submission);
-      await smtpRead(c);
-      await smtpCmd(c, 'EHLO e2e-tls-multi.test');
-      const r = await smtpCmd(c, 'STARTTLS');
-      assert(r.code === 220, `SMTP STARTTLS (${kind}): ${r.text}`);
+      try {
+        await smtpRead(c);
+        await smtpCmd(c, 'EHLO e2e-tls-multi.test');
+        const r = await smtpCmd(c, 'STARTTLS');
+        assert(r.code === 220, `SMTP STARTTLS (${kind}): ${r.text}`);
+      } catch (e) { c.close(); throw e; }
       return upgrade(c);
     }
     case 'pop3': {
       const c = await LineClient.connect(PORTS.pop3);
-      await c.readLine();
-      c.write('STLS\r\n');
-      const l = await c.readLine();
-      assert(l.startsWith('+OK'), `POP3 STLS: ${l}`);
+      try {
+        await c.readLine();
+        c.write('STLS\r\n');
+        const l = await c.readLine();
+        assert(l.startsWith('+OK'), `POP3 STLS: ${l}`);
+      } catch (e) { c.close(); throw e; }
       return upgrade(c);
     }
     default: throw new Error(kind);
@@ -163,6 +169,9 @@ export async function run(state) {
         const imap = ports.find((p) => p.protocol === 'imap');
         const missing = [`imap.${D1}`, `imap.${D2}`, `imap.${D3}`].filter((n) => !(imap?.coveredNames ?? []).includes(n));
         assert(missing.length === 0, `IMAP names not covered: ${missing.join(', ')} (covered: ${imap?.coveredNames})`);
+        // counter-check: no certificate covers smtp.<D2> — it must be reported uncovered
+        const smtpPort = ports.find((p) => p.protocol === 'smtp');
+        assert((smtpPort?.uncoveredNames ?? []).includes(`smtp.${D2}`), `smtp.${D2} not reported uncovered: ${smtpPort?.uncoveredNames}`);
         return `${ports.length} ports, IMAP covers ${imap.coveredNames.join(', ')}`;
       }, { timeout: 40_000, interval: 2_000, what: 'served report per protocol' });
     });

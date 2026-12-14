@@ -330,8 +330,10 @@ export function judgeServedPort(r: ProbeResult, hosts: ServedHostNames, servedCo
   const pub = names[0]!;
   // The public host name is the SNI of the probe: its match is the probe's own checkHost result.
   const coveredNames = names.filter((n) => (n === pub ? cert.hostnameMatch : servedCovers ? servedCovers(n) : altNamesCover(cert.altNames, n)));
-  const uncoveredNames = names.filter((n) => !coveredNames.includes(n));
-  if (problem === 'hostname-mismatch' && cert.chainTrusted && coveredNames.length > 0) {
+  const covered = new Set(coveredNames);
+  const uncoveredNames = names.filter((n) => !covered.has(n));
+  // the note needs the certificate the port served itself (not another domain's own certificate)
+  if (problem === 'hostname-mismatch' && cert.chainTrusted && names.some((n) => n !== pub && altNamesCover(cert.altNames, n))) {
     return { problem: null, names, coveredNames, uncoveredNames, note: 'public-hostname-not-covered' };
   }
   return { problem, names, coveredNames, uncoveredNames, note: null };
