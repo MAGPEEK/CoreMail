@@ -53,6 +53,8 @@ export interface RestoreCounts extends AddressBookCounts {
   total: number;
   /** 10.10.6: the archive's manifest could not be read — folders from paths, flags \Seen. */
   manifestUnreadable?: true;
+  /** Attachments that could not be stored after their message was committed (message kept). */
+  attachmentsFailed?: number;
   imported: number;
   /** Already present in the target folder (idempotent re-run). */
   duplicates: number;
@@ -332,6 +334,7 @@ export async function restoreItems(
             },
           });
         } catch (err) {
+          counts.attachmentsFailed = (counts.attachmentsFailed ?? 0) + 1;
           log.error({ err, messageId: created.id, attachmentIndex: index }, 'Restore: attachment store failed after the message was committed — message kept');
         }
       }

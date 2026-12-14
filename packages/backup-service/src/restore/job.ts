@@ -269,6 +269,7 @@ export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILE
   if (c.failed > 0) notes.push(`${c.failed} von ${c.total} Nachrichten konnten nicht wiederhergestellt werden`);
   // 10.10.6: said, not only logged — the mail came back without its folders and flags
   if (c.manifestUnreadable) notes.push('Ordner und Markierungen der Sicherung waren nicht lesbar: Nachrichten nach Pfad einsortiert und als gelesen markiert');
+  if (c.attachmentsFailed) notes.push(`${c.attachmentsFailed} Anhänge konnten nicht gespeichert werden (Nachrichten ohne diese Anhänge wiederhergestellt)`);
   if (c.addressBookFailed > 0) notes.push(`${c.addressBookFailed} Kontakte/Kontaktlisten konnten nicht wiederhergestellt werden`);
   return { status: 'COMPLETED', errorMsg: notes.length ? notes.join('; ') : null };
 }

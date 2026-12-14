@@ -78,7 +78,7 @@ fake['backupJob'] = {
 const { storeRawMessage, reconstructRawMessage, resetMessageStoreCache } = await import('@coremail/storage');
 const { exportZip } = await import('../export/zip.js');
 const { exportMbox } = await import('../export/mbox.js');
-const { restorePrepared, detectFormat, executeRestoreJob, writeCapped, restoreConfig, zipBackupDate, decryptErrorMessage, RestoreTooLargeError } = await import('./job.js');
+const { restoreOutcome, restorePrepared, detectFormat, executeRestoreJob, writeCapped, restoreConfig, zipBackupDate, decryptErrorMessage, RestoreTooLargeError } = await import('./job.js');
 const { prepareUploadedFile } = await import('./import-file.js');
 const { MAX_VCARD_BYTES } = await import('./address-book.js');
 const { encryptFile, loadKeyring, BackupDecryptError } = await import('../crypto/backup-crypto.js');
@@ -292,6 +292,8 @@ test('10.9.6: an attachment failing after the message commit keeps the message i
     const counts = await restorePrepared({ path: zipPath, format: 'zip', mailboxId: dst.id, mode: 'subfolder', folderId: null, rootName: ROOT }, cfg);
     assert.equal(counts.imported, 4);
     assert.equal(counts.failed, 0, 'a re-run would skip it as a duplicate: never reported as failed');
+    assert.ok(counts.attachmentsFailed! > 0, 'counted, not only logged');
+    assert.match(restoreOutcome(counts).errorMsg ?? '', /Anhänge konnten nicht gespeichert werden/);
   } finally {
     attachment['create'] = create;
   }
