@@ -55,7 +55,8 @@ export function normalizeSenderIp(ip: string): string {
   return v;
 }
 
-function expandIpv6(ip: string): string {
+/** Pure: the 32 hex digits of a (valid, non-IPv4-embedded) IPv6 address. */
+export function expandIpv6(ip: string): string {
   const [left = '', right = ''] = ip.includes('::') ? ip.split('::') : [ip, ''];
   const l = left ? left.split(':') : [];
   const r = right ? right.split(':') : [];

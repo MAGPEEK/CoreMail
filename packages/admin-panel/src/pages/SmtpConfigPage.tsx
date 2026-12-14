@@ -484,7 +484,7 @@ function GreylistingSection({ s, onSave, pending }: { s: SmtpSettings; onSave: (
           {[
             { step: '1', label: 'Erstversuch', color: 'bg-danger-bg text-danger-fg', desc: `SMTP-Server antwortet: "451 4.7.1 Greylisted — try again in ${waitMin} min"` },
             { step: '2', label: `Nach ${waitMin} Min`, color: 'bg-warning-bg text-warning-fg', desc: 'Legitimer Mailserver wiederholt den Versuch automatisch' },
-            { step: '3', label: 'Akzeptiert', color: 'bg-success-bg text-success-fg', desc: `Triplet wird ${ttl}h whitegelistet — alle weiteren Versuche sofort akzeptiert` },
+            { step: '3', label: 'Akzeptiert', color: 'bg-success-bg text-success-fg', desc: 'Die Absender-IP wird 30 Tage whitegelistet — weitere Mails dieser IP werden sofort angenommen' },
           ].map((item, i) => (
             <div key={i} className="flex-1 flex flex-col items-center text-center">
               <div className={`w-8 h-8 rounded-full ${item.color} flex items-center justify-center font-bold text-sm mb-1`}>
@@ -504,8 +504,14 @@ function GreylistingSection({ s, onSave, pending }: { s: SmtpSettings; onSave: (
       <div className="card p-4 space-y-3">
         <p className="text-sm font-semibold text-fg-muted">
           Greylisting-Whitelist
-          <span className="text-xs font-normal text-fg-subtle ml-2">IPs / CIDR / Hostnamen die nie gegreylistet werden</span>
+          <span className="text-xs font-normal text-fg-subtle ml-2">IPs / CIDR / Absender-Adressen oder -Domains, die nie gegreylistet werden</span>
         </p>
+        <div className="flex items-start gap-2 bg-warning-bg border border-warning-line rounded-lg px-3 py-2 text-xs text-warning-fg">
+          <AlertCircle size={12} className="shrink-0 mt-0.5" />
+          Adressen und Domains werden mit dem ungeprüften Absender (MAIL FROM) verglichen — SPF wird erst nach
+          dem Empfang geprüft. Jeder kann so einen eingetragenen Absender angeben und das Greylisting umgehen.
+          Vertrauenswürdige Server besser per IP oder CIDR eintragen.
+        </div>
         {whitelist.length === 0 && (
           <p className="text-xs text-fg-subtle italic">Keine Einträge — alle unbekannten Absender werden gegreylistet</p>
         )}
@@ -523,7 +529,7 @@ function GreylistingSection({ s, onSave, pending }: { s: SmtpSettings; onSave: (
         <div className="flex gap-2">
           <input value={newEntry} onChange={e => setNewEntry(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && addEntry()}
-            placeholder="z.B. 192.168.1.0/24 oder mx.google.com"
+            placeholder="z.B. 192.168.1.0/24 oder partner.example"
             className="flex-1 border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg"
           />
           <button onClick={addEntry} className="btn-secondary text-sm gap-1">
