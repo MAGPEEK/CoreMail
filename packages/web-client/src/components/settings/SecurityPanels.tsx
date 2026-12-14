@@ -186,11 +186,11 @@ export function SmimeSettingsPanel() {
   return (
     <Group title="S/MIME">
       {/* 10.10.6: not available on the server yet — only an old "on" can be switched off */}
-      <p className="text-xs text-fg-subtle">Signieren und Verschlüsseln ausgehender Nachrichten erfolgen im Mail-Programm; der Server kann das noch nicht.</p>
+      <p className="text-xs text-fg-subtle">Signieren, Verschlüsseln und Entschlüsseln erfolgen im Mail-Programm; der Server kann das noch nicht. Verschlüsselte Nachrichten werden unverändert zugestellt.</p>
       {data.autoSign && field('autoSign', 'Ausgehende Nachrichten signieren', 'Wirkt nicht – bitte ausschalten.')}
       {data.autoEncrypt && field('autoEncrypt', 'Ausgehende Nachrichten verschlüsseln', 'Wirkt nicht – bitte ausschalten.')}
       {field('verifyIncoming', 'Signaturen eingehender Nachrichten prüfen')}
-      {field('decryptIncoming', 'Eingehende verschlüsselte Nachrichten entschlüsseln')}
+      {data.decryptIncoming && field('decryptIncoming', 'Eingehende verschlüsselte Nachrichten entschlüsseln', 'Wirkt nicht – bitte ausschalten.')}
     </Group>
   );
 }

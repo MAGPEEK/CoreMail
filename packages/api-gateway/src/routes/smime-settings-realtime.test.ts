@@ -69,6 +69,13 @@ test('10.10.6: auto-encrypt cannot be switched on, an old "on" can be switched o
   assert.equal(off.status, 200);
 });
 
+test('10.10.7: decrypt-incoming cannot be switched on either; verification still can', async () => {
+  const on = await put({ decryptIncoming: true });
+  assert.equal(on.status, 409);
+  assert.equal(((await on.json()) as Row)['code'], 'SMIME_SERVER_SIDE_UNAVAILABLE');
+  assert.equal((await put({ decryptIncoming: false, verifyIncoming: true })).status, 200);
+});
+
 test('10.10.6: a certificate fingerprint that is not hex is refused (it becomes a storage path)', async () => {
   const r = await fetch(`${base}/api/v1/smime/certificates`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },

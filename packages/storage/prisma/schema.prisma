@@ -1643,8 +1643,9 @@ model SmimeSettings {
   autoEncrypt    Boolean  @default(false)
   // Verify incoming S/MIME signatures and show result in UI
   verifyIncoming Boolean  @default(true)
-  // Attempt to decrypt incoming encrypted messages automatically
-  decryptIncoming Boolean @default(true)
+  // Attempt to decrypt incoming encrypted messages automatically.
+  // 10.10.7: default false — no key is stored, so decryption cannot work; an old "true" can only be switched off.
+  decryptIncoming Boolean @default(false)
   updatedAt      DateTime @updatedAt
 
   @@map("smime_settings")

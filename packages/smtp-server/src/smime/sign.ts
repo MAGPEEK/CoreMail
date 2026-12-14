@@ -61,8 +61,15 @@ export function signRaw(
   const originalHeaders = headerEnd >= 0 ? msgStr.slice(0, headerEnd) : '';
   const body = headerEnd >= 0 ? msgStr.slice(headerEnd + 4) : msgStr;
 
-  // Canonicalize MIME body (CRLF, no trailing whitespace)
-  const canonBody = canonicalize(body);
+  // 10.10.7: the signed first part is the original MIME entity — its Content-* fields
+  // (type, transfer encoding, …) move from the outer header into the part (RFC 8551
+  // §3.5); the outer header keeps everything else. Before, the Content-Type was dropped.
+  const fields = originalHeaders ? originalHeaders.split(/\r\n(?![ \t])/) : [];
+  const isContentField = (f: string) => /^content-/i.test(f);
+  const contentFields = fields.filter(isContentField);
+  const outerFields = fields.filter((f) => !isContentField(f));
+  // Canonical CRLF line ends only — trailing whitespace is content (it was trimmed before).
+  const canonBody = `${contentFields.length ? contentFields.join('\r\n') : 'Content-Type: text/plain; charset=us-ascii'}\r\n\r\n${toCrlf(body)}`;
 
   // forge.pki.oids has an index signature → cast to plain Record to satisfy TS4111
   const oids = forge.pki.oids as Record<string, string>;
@@ -100,13 +107,7 @@ export function signRaw(
   const boundary = `smime-boundary-${Date.now()}`;
   const lines: string[] = [];
 
-  // Keep original headers but replace Content-Type
-  const filteredHeaders = originalHeaders
-    .split('\r\n')
-    .filter((h) => !h.toLowerCase().startsWith('content-type:'))
-    .join('\r\n');
-
-  lines.push(filteredHeaders);
+  if (outerFields.length) lines.push(outerFields.join('\r\n'));
   lines.push(
     `Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary="${boundary}"`,
   );
@@ -126,12 +127,7 @@ export function signRaw(
   return Buffer.from(signedMsg, 'binary');
 }
 
-/**
- * RFC 2822 canonical CRLF line endings with no trailing whitespace per line.
- */
-function canonicalize(text: string): string {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .join('\r\n');
+/** Canonical CRLF line endings (RFC 8551 §3.1.1). */
+function toCrlf(text: string): string {
+  return text.replace(/\r?\n/g, '\r\n');
 }
