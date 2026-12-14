@@ -167,10 +167,11 @@ async function onMessage(
     throw new Error('554 5.4.6 Too many hops - mail loop detected');
   }
 
-  // 10.10.2: port 25 never relays. RCPT only accepts local domains; an external
-  // recipient here is a device-relay transaction whose approval expired.
+  // 10.10.2: port 25 never relays. A recipient outside the active local domains is
+  // a device-relay transaction whose approval expired (or was evicted), or a domain
+  // deactivated since RCPT: 451, so the retry goes through RCPT (and its checks) again.
   for (const rcpt of to) {
-    if (rcpt.includes('@') && !(await isLocalDomainAddress(rcpt))) throw new Error('550 5.7.1 Relaying denied');
+    if (rcpt.includes('@') && !(await isLocalDomainAddress(rcpt))) throw new Error('451 4.7.1 Recipient not local any more - try again');
   }
 
   // 0. Greylisting fallback for callers that do not pass the session data
@@ -399,10 +400,10 @@ export async function verifyRecipient(rcptTo: string): Promise<boolean> {
 
   // postmaster@<local domain> MUST be accepted even without a mailbox of that
   // name — expandRecipients delivers it to an administrator.
-  if (isPostmasterAddress(email)) {
-    const local = await prisma.domain.findFirst({ where: { name: domain, active: true }, select: { id: true } });
-    if (local) return true;
-  }
+  // 10.10.2: only active local domains receive (a deactivated domain's users stay active)
+  if (!(await isLocalDomainAddress(email))) return false;
+  // postmaster@<local domain> MUST be accepted even without a mailbox of that name
+  if (isPostmasterAddress(email)) return true;
 
   const [user, sharedMailbox, alias] = await Promise.all([
     prisma.user.findFirst({ where: { email, active: true }, select: { id: true } }),

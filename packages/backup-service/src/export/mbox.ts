@@ -35,7 +35,7 @@ export async function* folderMessages(folderId: string) {
     });
     if (!messages.length) return;
     for (const msg of messages) yield msg;
-    const tail = messages[messages.length - 1]!;
+    const tail: { date: Date; id: string } = messages[messages.length - 1]!;
     last = { date: tail.date, id: tail.id };
     if (messages.length < PAGE) return;
   }

@@ -727,8 +727,9 @@ model Mailbox {
   userId          String?          @unique
   sharedBox       SharedMailbox?   @relation(fields: [sharedBoxId], references: [id])
   sharedBoxId     String?          @unique
-  // RFC 9051 §2.3.1.1: a recreated mailbox must not repeat an old UIDVALIDITY (10.10.2: creation time in epoch seconds)
-  uidValidity     Int              @default(dbgenerated("(EXTRACT(epoch FROM now()))::integer"))
+  // RFC 9051 §2.3.1.1: a recreated mailbox must not repeat an old UIDVALIDITY (10.10.2: creation time in
+  // epoch seconds, folded into int4 so inserts keep working after 2038)
+  uidValidity     Int              @default(dbgenerated("(((EXTRACT(epoch FROM now()))::bigint % 2147483646) + 1)::integer"))
   uidNext         Int              @default(1)
   highestModSeq   BigInt           @default(0)
   folders         Folder[]

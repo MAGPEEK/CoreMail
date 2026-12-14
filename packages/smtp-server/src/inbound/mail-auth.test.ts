@@ -19,7 +19,8 @@ const none = async () => null;
   $on: () => undefined,
   $transaction: async (fn: (tx: unknown) => unknown) => fn((globalThis as unknown as { __prisma: unknown }).__prisma),
   smtpSettings: { findUnique: async () => ({ localDeliveryEnabled: true }) },
-  domain: { findFirst: async ({ where }: { where: { name: string } }) => (where.name === 'corp.test' ? { id: 'd1' } : null) },
+  domain: { findFirst: async ({ where }: { where: { name: string | { in: string[] } } }) =>
+    ((typeof where.name === 'string' ? [where.name] : where.name.in).includes('corp.test') ? { id: 'd1' } : null) },
   user: { findFirst: none, findMany: async () => [] },
   sharedMailbox: { findFirst: none },
   emailAlias: { findFirst: none },

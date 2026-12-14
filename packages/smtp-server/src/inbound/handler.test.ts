@@ -23,7 +23,7 @@ const none = async () => null;
   systemLog: { create: async () => ({}) },
 };
 
-const { inboundHandlers } = await import('./handler.js');
+const { inboundHandlers, verifyRecipient } = await import('./handler.js');
 const { interpretContentFilterResponse } = await import('./connection-filter.js');
 
 const META = { helo: 'mx.ext.test', protocol: 'ESMTP' as const, hostname: 'mx.corp.test', sessionId: 'S1' };
@@ -51,10 +51,20 @@ test('a message with more than 100 Received: fields is rejected as a loop (554 5
   await assert.rejects(inboundHandlers.onMessage(raw, 'a@ext.test', ['bob@corp.test'], null, '192.0.2.1', META), /^Error: 554 5\.4\.6 /);
 });
 
-test('10.10.2: an external recipient at DATA is refused as relaying (550 5.7.1), before any scan', async () => {
+test('10.10.2: an external recipient at DATA is never relayed (451, retried through RCPT), before any scan', async () => {
   globalThis.fetch = (async () => { throw new Error('content filter must not be called'); }) as typeof fetch;
 
-  await assert.rejects(inboundHandlers.onMessage(Buffer.from('Subject: s\r\n\r\nx\r\n'), 'scanner@corp.test', ['bob@corp.test', 'victim@ext.test'], null, '192.0.2.1', META), /^Error: 550 5\.7\.1 Relaying denied/);
+  await assert.rejects(inboundHandlers.onMessage(Buffer.from('Subject: s\r\n\r\nx\r\n'), 'scanner@corp.test', ['bob@corp.test', 'victim@ext.test'], null, '192.0.2.1', META), /^Error: 451 4\.7\.1 /);
+});
+
+test('10.10.2: RCPT refuses a mailbox of a deactivated (or foreign) domain even when the user is active', async () => {
+  const prisma = (globalThis as unknown as { __prisma: Record<string, unknown> }).__prisma;
+  const userBefore = prisma['user'];
+  prisma['user'] = { findFirst: async () => ({ id: 'u1' }) };
+  try {
+    assert.equal(await verifyRecipient('ann@old.test'), false);
+    assert.equal(await verifyRecipient('ann@corp.test'), true);
+  } finally { prisma['user'] = userBefore; }
 });
 
 test('the scanned message carries our Received: trace header first', async () => {

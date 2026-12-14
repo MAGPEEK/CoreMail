@@ -14,6 +14,7 @@ process.env['LOG_LEVEL'] = 'error';
 (globalThis as unknown as { __prisma: unknown }).__prisma = {
   $on: () => undefined,
   systemLog: { create: async () => ({}) },
+  domain: { findFirst: async () => ({ id: 'd1' }) }, // every recipient domain is local
 };
 
 const { parseVirusScanNote, virusScanHeaderLine, VIRUS_SCAN_HEADER } = await import('./virus-scan-header.js');
