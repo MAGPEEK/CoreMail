@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.9.8** — The certificate page no longer warns that IMAP/SMTP serve another certificate when those protocols have their own certificate (imap./smtp.<domain>) ([release notes](releases/v10.9.8.md)).
 - **v10.9.7** — Smaller fixes from the 10.9.6 review: no lost Web Push, newly shared mailboxes pushed over WebSocket, database errors no longer count as failed logins, current mailbox sizes in the admin list ([release notes](releases/v10.9.7.md)).
 - **v10.9.6** — Fixes from the 2026-12-13 audits: attempt limits no longer bypassable by parallel requests, password change revokes app passwords, S/MIME keeps its header and is virus-scanned, no lost transport-rule redirects, JMAP mailbox delete keeps mail, drafts never overwrite another device, and much lower load for Outlook, IMAP, ActiveSync and greylisting ([release notes](releases/v10.9.6.md)).
 - **v10.9.5** — Mail ports choose the certificate by host name (SNI): `imap.` / `smtp.` certificates and the `mail.` certificate work side by side ([release notes](releases/v10.9.5.md)).

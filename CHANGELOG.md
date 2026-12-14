@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.8] — 2026-12-14 — Certificate check matches per-protocol certificates
+
+### Fixed
+
+- **False "serves another certificate" warning for IMAP and SMTP:** since 10.9.5 the mail ports pick the certificate by the name the client asks for (SNI). The certificate page in the admin panel always checked the ports as the public host name (mail.<domain>) and so saw the mail certificate even where IMAP or SMTP has its own (imap.<domain>, smtp.<domain>), and warned that the port serves a different certificate. The check now connects with the name of the certificate assigned to the protocol, as a mail client of that name does. The ports themselves always served the right certificate.
+
+### Upgrade
+
+No configuration changes.
+
+---
+
 ## [10.9.7] — 2026-12-13 — Smaller fixes from the 10.9.6 review
 
 ### Fixed

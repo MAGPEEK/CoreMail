@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.9.8** — Die Zertifikatsseite warnt nicht mehr fälschlich, IMAP/SMTP lieferten ein anderes Zertifikat, wenn diese Protokolle ein eigenes Zertifikat haben (imap./smtp.<Domain>) ([Release-Notes](releases/v10.9.8.md)).
 - **v10.9.7** — Kleinere Korrekturen aus dem Review von 10.9.6: kein verlorener Web Push, neu freigegebene Postfächer per WebSocket gemeldet, Datenbankfehler zählen nicht mehr als Fehlanmeldung, aktuelle Postfachgrößen in der Admin-Liste ([Release-Notes](releases/v10.9.7.md)).
 - **v10.9.6** — Korrekturen aus den Audits vom 13.12.2026: Fehlversuch-Limits nicht mehr durch parallele Anfragen umgehbar, Passwortwechsel widerruft App-Passwörter, S/MIME behält den Kopf und wird auf Viren geprüft, keine verlorenen Umleitungen durch Transportregeln, JMAP-Ordnerlöschung behält die Mails, Entwürfe überschreiben kein anderes Gerät, deutlich weniger Last für Outlook, IMAP, ActiveSync und Greylisting ([Release-Notes](releases/v10.9.6.md)).
 - **v10.9.5** — Mail-Ports wählen das Zertifikat nach dem angefragten Namen (SNI): `imap.`-/`smtp.`-Zertifikate und das `mail.`-Zertifikat funktionieren nebeneinander ([Release-Notes](releases/v10.9.5.md)).
