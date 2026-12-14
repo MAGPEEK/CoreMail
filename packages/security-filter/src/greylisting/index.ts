@@ -1,7 +1,7 @@
 import { getRedisClient, greylistKey, createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage/prisma';
 import { BlockList, isIP } from 'node:net';
-import { normalizeSenderIp } from '../dnsbl/answer.js';
+import { expandIpv6, normalizeSenderIp } from '../dnsbl/answer.js';
 
 const log = createLogger('security-filter:greylisting');
 
@@ -57,7 +57,9 @@ export function invalidateGreylistOptsCache(): void {
 /**
  * Pure: is the (ip, sender) pair exempt by the SmtpSettings.greylistWhitelist?
  * Entries: exact IP, CIDR (IPv4 or IPv6, real prefix matching via
- * net.BlockList), full sender address, or sender domain. Case-insensitive;
+ * net.BlockList), full sender address, or sender domain. Address and domain
+ * entries match the unverified MAIL FROM (SPF runs only after DATA), so anyone
+ * can use them to skip greylisting — the BCP says so next to the list. Case-insensitive;
  * IPv4-mapped IPv6 client addresses are unwrapped first.
  */
 export function isGreylistExempt(whitelist: readonly string[], rawIp: string, sender: string): boolean {
@@ -95,16 +97,9 @@ export function greylistNet(rawIp: string): string {
   const ip = normalizeSenderIp(rawIp);
   const fam = isIP(ip);
   if (fam === 4) return `${ip.split('.').slice(0, 3).join('.')}.0/24`;
-  if (fam !== 6) return ip;
-  const [head = '', tail] = ip.split('::');
-  const groups = head ? head.split(':') : [];
-  // "::" stands for at least one zero group: pad the network part with zeros.
-  if (tail !== undefined) while (groups.length < 4) groups.push('0');
-  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
-}
-
-function isExempt(opts: GreylistOpts, ip: string, sender: string): boolean {
-  return isGreylistExempt(opts.whitelist, ip, sender);
+  if (fam !== 6 || ip.includes('.')) return ip; // embedded IPv4 notation: keyed on the address itself
+  const net = expandIpv6(ip).slice(0, 16).match(/.{4}/g) ?? [];
+  return `${net.map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
 }
 
 export interface GreylistResult {
@@ -112,25 +107,51 @@ export interface GreylistResult {
   reason?: string;
 }
 
+/** The Redis calls greylisting needs (tests pass a fake). */
+export type GreylistRedis = Pick<ReturnType<typeof getRedisClient>, 'exists' | 'get' | 'set' | 'del'>;
+
+export interface GreylistDeps {
+  redis?: GreylistRedis;
+  opts?: Pick<GreylistOpts, 'waitSec' | 'ttlSec' | 'whitelist'>;
+  now?: () => number;
+}
+
+/** A Redis error accepts the mail (fail open, as the /check/connection route always did). */
 export async function checkGreylist(
   senderIp: string,
   mailFrom: string,
   rcptTo: string,
+  deps: GreylistDeps = {},
 ): Promise<GreylistResult> {
-  const opts = await getOpts();
+  const opts = deps.opts ?? await getOpts();
 
-  if (isExempt(opts, senderIp, mailFrom)) {
+  if (isGreylistExempt(opts.whitelist, senderIp, mailFrom)) {
     log.debug({ senderIp, mailFrom }, 'Greylisting exempt — config whitelist match');
     return { action: 'pass' };
   }
 
-  const redis = getRedisClient();
+  try {
+    return await greylistTriplet(deps.redis ?? getRedisClient(), opts, senderIp, mailFrom, rcptTo, deps.now ?? Date.now);
+  } catch (err) {
+    log.error({ err, senderIp }, 'Greylisting: Redis error — accepting (fail open)');
+    return { action: 'pass' };
+  }
+}
 
-  // Keyed on the sender's network: large providers retry from another IP of the same range.
+async function greylistTriplet(
+  redis: GreylistRedis,
+  opts: Pick<GreylistOpts, 'waitSec' | 'ttlSec'>,
+  senderIp: string,
+  mailFrom: string,
+  rcptTo: string,
+  now: () => number,
+): Promise<GreylistResult> {
+  // The triplet is keyed on the sender's network: large providers retry from another IP of the same range.
   const net = greylistNet(senderIp);
 
-  // Network auto-whitelist (from an earlier successful triplet match)
-  const whiteKey = `${WHITELIST_PREFIX}${net}`;
+  // Auto-whitelist of the exact IP that passed once — not its /24 or /64: one
+  // patient sender must not open greylisting for all its neighbours for 30 days.
+  const whiteKey = `${WHITELIST_PREFIX}${normalizeSenderIp(senderIp)}`;
   const whitelisted = await redis.exists(whiteKey);
   if (whitelisted) {
     return { action: 'pass' };
@@ -140,7 +161,7 @@ export async function checkGreylist(
   const existing = await redis.get(key);
 
   if (!existing) {
-    await redis.set(key, Date.now().toString(), 'EX', opts.ttlSec);
+    await redis.set(key, now().toString(), 'EX', opts.ttlSec);
     log.info({ senderIp, mailFrom, rcptTo, waitSec: opts.waitSec }, 'Greylisting: first attempt, defer');
     return {
       action: 'defer',
@@ -149,7 +170,7 @@ export async function checkGreylist(
   }
 
   const firstSeenMs = parseInt(existing, 10);
-  const elapsedSecs = (Date.now() - firstSeenMs) / 1000;
+  const elapsedSecs = (now() - firstSeenMs) / 1000;
 
   if (elapsedSecs < opts.waitSec) {
     const waitRemaining = Math.ceil(opts.waitSec - elapsedSecs);

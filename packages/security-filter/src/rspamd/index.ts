@@ -75,7 +75,12 @@ export interface RspamdResult {
   action: 'no action' | 'greylist' | 'add header' | 'rewrite subject' | 'reject';
   symbols: Record<string, { score: number; description?: string }>;
   isSpam: boolean;
+  /** Set when rspamd did not answer (down, timeout, bad reply): the score is 0 and means "unscanned". */
+  error?: string;
 }
+
+/** rspamd /checkv2 timeout (part of the content-stage budget, see pipeline RSPAMD_TIMEOUT_MS). */
+export const RSPAMD_TIMEOUT_MS = 10_000;
 
 /** SMTP session data rspamd needs for its own SPF/DMARC/HELO/RBL rules. */
 export interface RspamdMeta {
@@ -122,7 +127,7 @@ export async function scanMessage(rawBuffer: Buffer, meta: RspamdMeta = {}): Pro
       method: 'POST',
       headers: buildRspamdHeaders(meta),
       body: rawBuffer,
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(RSPAMD_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -135,6 +140,7 @@ export async function scanMessage(rawBuffer: Buffer, meta: RspamdMeta = {}): Pro
       symbols?: Record<string, { score: number; description?: string }>;
     };
 
+    if (typeof data.score !== 'number' || !Number.isFinite(data.score)) throw new Error('rspamd answer without a score');
     log.debug({ score: data.score, action: data.action }, 'rspamd result');
 
     return {
@@ -144,8 +150,9 @@ export async function scanMessage(rawBuffer: Buffer, meta: RspamdMeta = {}): Pro
       isSpam: data.action === 'reject' || data.action === 'add header',
     };
   } catch (err) {
-    log.error({ err }, 'rspamd scan failed — failing open');
-    return { score: 0, action: 'no action', symbols: {}, isSpam: false };
+    log.error({ err }, 'rspamd scan failed');
+    const error = err instanceof Error ? (err.name === 'TimeoutError' ? 'timeout' : err.message) : String(err);
+    return { score: 0, action: 'no action', symbols: {}, isSpam: false, error };
   }
 }
 

@@ -8,10 +8,10 @@ import { checkGreylist } from '../greylisting/index.js';
 import { checkCountry, type CountryConfig } from '../geoip/index.js';
 import { prisma } from '@coremail/storage';
 import {
-  authenticateMail, dmarcDisposition, applyDmarcPct, isDomainAuthenticated, addressDomain, type AuthResult,
+  authenticateMail, authErrorResult, dmarcDisposition, applyDmarcPct, isDomainAuthenticated, addressDomain, type AuthResult,
 } from '../spf-dkim/index.js';
 import { scanBuffer as clamavScan, classifySignature, type ClamavResult, type ScanOptions } from '../clamav/index.js';
-import { scanMessage as rspamdScan } from '../rspamd/index.js';
+import { scanMessage as rspamdScan, type RspamdResult } from '../rspamd/index.js';
 import { checkBlacklist } from '../blacklist/index.js';
 import { checkAttachments } from '../attachment/index.js';
 
@@ -45,6 +45,12 @@ export interface PipelineConfig {
   hostname?: string;
   /** Whether rspamd anti-spam scanning is enabled (default: true) */
   rspamdEnabled?: boolean;
+  /** SecuritySettings.rspamdBlockOnFailure — rspamd down/timeout → defer (451) instead of delivering unscanned (default false) */
+  rspamdBlockOnFailure?: boolean;
+  /** SecuritySettings.rspamdAddSpamHeader — X-Spam-Status / X-Spam-Score on delivered port-25 mail (default true) */
+  rspamdAddSpamHeader?: boolean;
+  /** SecuritySettings.rspamdExtendedHeaders — also X-Rspamd-Action / X-Rspamd-Symbols (default true) */
+  rspamdExtendedHeaders?: boolean;
   /** Whether ClamAV antivirus scanning is enabled (default: true) */
   clamavEnabled?: boolean;
   /** SecuritySettings.clamavAction — infected message: quarantine | reject | pass (default quarantine) */
@@ -80,6 +86,19 @@ export interface VirusScanNote {
   reason?: 'too-large' | 'scanner-error';
 }
 
+/**
+ * Spam verdict for the X-Spam-* headers smtp-server writes on delivered
+ * port-25 mail (only when rspamdAddSpamHeader is on). `unscanned`: rspamd failed.
+ */
+export interface SpamReport {
+  status: 'yes' | 'no' | 'unscanned';
+  score?: number;
+  required?: number;
+  /** Extended headers only (rspamdExtendedHeaders). */
+  action?: string;
+  symbols?: string[];
+}
+
 export interface PipelineResult {
   action: PipelineAction;
   reason: string;
@@ -96,6 +115,8 @@ export interface PipelineResult {
   verifiedDomains?: string[];
   /** Set when the message was not scanned clean (see VirusScanNote). */
   virusScan?: VirusScanNote;
+  /** Spam verdict for the X-Spam-* headers (see SpamReport). */
+  spamReport?: SpamReport;
   /**
    * 10.2: per-stage summary of the content checks for the message trace
    * (smtp-server records it in the MAIL_FLOW row). Only facts the stages
@@ -120,8 +141,8 @@ export interface ContentChecks {
   attachments?: 'ok' | 'blocked' | 'disabled';
   /** ClamAV: clean, a VirusScanNote status, or switched off. */
   virus?: { status: 'clean' | 'disabled' | VirusScanNote['status']; signature?: string; reason?: string; ms?: number };
-  /** rspamd (+ SCORE_ONLY DNSBL weights): verdict and score, or switched off. */
-  spam?: { verdict: 'inbox' | 'junk' | 'reject' | 'allowlisted' | 'disabled'; score?: number; dnsblZones?: string[]; ms?: number };
+  /** rspamd (+ SCORE_ONLY DNSBL weights): verdict and score, switched off, or `error` (rspamd failed — unscanned). */
+  spam?: { verdict: 'inbox' | 'junk' | 'reject' | 'allowlisted' | 'disabled' | 'error'; score?: number; dnsblZones?: string[]; ms?: number };
 }
 
 export interface ConnectionContext {
@@ -544,6 +565,28 @@ export function authChecks(auth: AuthResult, ms: number, junk?: 'dmarc' | 'local
   };
 }
 
+/**
+ * Content-stage time budget: smtp-server waits 30 s for /check/content. SPF/DKIM/DMARC
+ * get AUTH_TIMEOUT_MS, then ClamAV (≤ 20 s, settings.ts) and rspamd (10 s) run in parallel.
+ */
+export const AUTH_TIMEOUT_MS = 5_000;
+
+/**
+ * SPF/DKIM/DMARC that do not finish in time count as a temporary error (like a mailauth failure).
+ * shortcut: mailauth's authenticate() takes no AbortSignal, so the lookups keep running in the
+ * background after the timeout; pass a signal once mailauth supports one.
+ */
+export function withAuthTimeout(p: Promise<AuthResult>, onTimeout: () => AuthResult, ms = AUTH_TIMEOUT_MS): Promise<AuthResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<AuthResult>((resolve) => {
+    timer = setTimeout(() => {
+      log.warn({ ms }, 'SPF/DKIM/DMARC check timed out — treated as temperror');
+      resolve(onTimeout());
+    }, ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function contentChecks(
   rawMessage: Buffer,
   ctx: ConnectionContext,
@@ -555,12 +598,12 @@ async function contentChecks(
 
   // ── Stage 2: SPF / DKIM / DMARC — on the real SMTP session data ─────────
   const authStart = Date.now();
-  const auth = await deps.authenticate(rawMessage, {
+  const auth = await withAuthTimeout(deps.authenticate(rawMessage, {
     ip: ctx.senderIp,
     helo: ctx.helo ?? '',
     mailFrom: ctx.mailFrom,
     mta: hostname,
-  });
+  }), () => authErrorResult(rawMessage, hostname));
   const authDecision = await decideAuthentication(auth, ctx, deps.isLocalDomain, deps.spoofOptions ?? spoofOptionsFor(config));
   const junk = authDecision !== null && 'junk' in authDecision ? authDecision : null;
   checks.auth = authChecks(auth, Date.now() - authStart, junk?.cause);
@@ -602,11 +645,15 @@ async function runContentStages(
     && isDomainAuthenticated(senderDomain, auth.verifiedDomains ?? []);
   checks.senderList = allowlisted ? 'allow' : 'none';
 
-  const malware = await runMalwareStages(rawMessage, ctx, config, deps, checks);
+  // ClamAV and rspamd run in parallel: one after the other they could outlast smtp-server's wait.
+  const [malware, spamScan] = await Promise.all([
+    runMalwareStages(rawMessage, ctx, config, deps, checks),
+    scanSpam(rawMessage, ctx, config, deps, hostname),
+  ]);
   if (malware.decision) return malware.decision;
   const virusNote = malware.note;
 
-  const result = await runSpamStage(rawMessage, ctx, config, deps, auth, hostname, allowlisted, checks);
+  const result = decideSpam(spamScan, ctx, config, auth, allowlisted, checks);
   return virusNote && result.action !== 'reject' ? { ...result, virusScan: virusNote } : result;
 }
 
@@ -717,41 +764,87 @@ async function runMalwareStages(
   return note ? { decision: null, note } : { decision: null };
 }
 
-async function runSpamStage(
+interface SpamScan { spam: RspamdResult; dnsbl: DnsblScore; ms: number }
+
+/** Stage 4d scan: rspamd (with the SMTP session data) and the SCORE_ONLY DNSBL weight; null = rspamd off. */
+async function scanSpam(
   rawMessage: Buffer,
   ctx: ConnectionContext,
   config: PipelineConfig,
   deps: PipelineDeps,
-  auth: AuthResult,
   hostname: string,
-  allowlisted = false,
-  checks: ContentChecks = {},
-): Promise<PipelineResult> {
-  // ── Stage 4d: rspamd anti-spam (with the SMTP session data) ─────────────
-  if (config.rspamdEnabled !== false) {
-    const spamStart = Date.now();
-    const spam = await deps.rspamd(rawMessage, {
+): Promise<SpamScan | null> {
+  if (config.rspamdEnabled === false) return null;
+  const spamStart = Date.now();
+  const [spam, dnsbl] = await Promise.all([
+    deps.rspamd(rawMessage, {
       ip: ctx.senderIp,
       ...(ctx.helo ? { helo: ctx.helo } : {}),
       from: ctx.mailFrom,
       rcpts: recipientsOf(ctx),
       ...(ctx.authUser ? { user: ctx.authUser } : {}),
       hostname,
-    });
+    }),
     // DNSBL zones with the action SCORE_ONLY add their weight to the score (9.4) — only
     // for unauthenticated sessions: an SMTP AUTH client's (dial-up) address says nothing
     // about the message, like greylisting and the local-spoof check.
-    const dnsbl = config.dnsblEnabled !== false && !ctx.authUser && deps.dnsblScore
-      ? await deps.dnsblScore(ctx.senderIp)
-      : { score: 0, zones: [] };
+    config.dnsblEnabled !== false && !ctx.authUser && deps.dnsblScore
+      ? deps.dnsblScore(ctx.senderIp)
+      : Promise.resolve({ score: 0, zones: [] }),
+  ]);
+  return { spam, dnsbl, ms: Date.now() - spamStart };
+}
+
+/** Pure: the X-Spam-* header data for a scan (undefined when rspamdAddSpamHeader is off). */
+export function spamReportFor(
+  spam: RspamdResult,
+  score: number,
+  verdict: 'reject' | 'junk' | 'inbox',
+  config: PipelineConfig,
+): SpamReport | undefined {
+  if (config.rspamdAddSpamHeader === false) return undefined;
+  if (spam.error) return { status: 'unscanned' };
+  return {
+    status: verdict === 'inbox' ? 'no' : 'yes',
+    score: Math.round(score * 100) / 100,
+    required: config.spamScoreJunk ?? 6.0,
+    ...(config.rspamdExtendedHeaders !== false
+      ? { ...(spam.action ? { action: spam.action } : {}), symbols: Object.keys(spam.symbols ?? {}).sort().slice(0, 50) }
+      : {}),
+  };
+}
+
+/**
+ * Stage 4d decision. rspamd failed → defer (451) with rspamdBlockOnFailure, else the
+ * message is delivered on the DNSBL weight alone and recorded as `error` (unscanned).
+ */
+export function decideSpam(
+  scan: SpamScan | null,
+  ctx: ConnectionContext,
+  config: PipelineConfig,
+  auth: Pick<AuthResult, 'summary'>,
+  allowlisted = false,
+  checks: ContentChecks = {},
+): PipelineResult {
+  if (scan) {
+    const { spam, dnsbl, ms } = scan;
+    // an allow-listed, authenticated sender is never deferred by a spam-filter outage
+    if (spam.error && config.rspamdBlockOnFailure && !allowlisted) {
+      checks.spam = { verdict: 'error', ms };
+      log.warn({ err: spam.error, mailFrom: ctx.mailFrom }, 'rspamd scan failed — deferring (rspamdBlockOnFailure)');
+      return { action: 'defer', reason: 'Spam filter unavailable — please retry later' };
+    }
     const score = spam.score + dnsbl.score;
     const scoreNote = dnsbl.score > 0 ? ` (DNSBL +${dnsbl.score}: ${dnsbl.zones.join(', ')})` : '';
     const verdict = spamVerdict(score, config, allowlisted);
     checks.spam = {
-      verdict: allowlisted ? 'allowlisted' : verdict, score,
+      verdict: spam.error ? 'error' : allowlisted ? 'allowlisted' : verdict, score,
       ...(dnsbl.zones.length ? { dnsblZones: [...new Set(dnsbl.zones)].slice(0, 8) } : {}),
-      ms: Date.now() - spamStart,
+      ms,
     };
+    if (spam.error) log.warn({ err: spam.error, mailFrom: ctx.mailFrom }, 'rspamd scan failed — delivering unscanned (rspamdBlockOnFailure=false)');
+    const report = spamReportFor(spam, score, verdict, config);
+    const extra = report ? { spamReport: report } : {};
 
     switch (verdict) {
       case 'reject':
@@ -759,13 +852,14 @@ async function runSpamStage(
       case 'junk':
         return {
           action: 'accept', reason: `Spam — deliver to Junk folder${scoreNote}`, spamScore: score,
-          junkFolder: true, authSummary: auth.summary,
+          junkFolder: true, authSummary: auth.summary, ...extra,
         };
       case 'inbox':
         return {
           action: 'accept',
-          reason: allowlisted ? 'Sender allow-listed — spam verdict skipped' : 'All checks passed',
-          spamScore: score, authSummary: auth.summary, junkFolder: false,
+          reason: spam.error ? 'Spam filter unavailable — delivered unscanned'
+            : allowlisted ? 'Sender allow-listed — spam verdict skipped' : 'All checks passed',
+          spamScore: score, authSummary: auth.summary, junkFolder: false, ...extra,
         };
     }
   }

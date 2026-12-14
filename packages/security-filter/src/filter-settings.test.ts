@@ -249,4 +249,7 @@ test('10.9.6: greylisting keys on /24 (IPv4) and /64 (IPv6) like postgrey', () =
   assert.equal(greylistNet('2A01:0111:F400:7E1A:0:0:0:abcd'), '2a01:111:f400:7e1a::/64');
   assert.equal(greylistNet('2001:db8::5'), '2001:db8:0:0::/64');
   assert.equal(greylistNet('::1'), '0:0:0:0::/64');
+  // 10.10.7: groups after "::" that belong to the network part were dropped
+  assert.equal(greylistNet('2001::1:2:3:4:5'), '2001:0:0:1::/64');
+  assert.equal(greylistNet('2001:db8::1:2:3:4'), '2001:db8:0:0::/64');
 });

@@ -100,6 +100,7 @@ adminSecurityRouter.put('/settings', async (req: Request, res: Response) => {
     rspamdGreylistScore:       z.number().min(0).max(100).optional(),
     rspamdSpamScore:           z.number().min(0).max(100).optional(),
     rspamdRejectScore:         z.number().min(0).max(100).optional(),
+    rspamdBlockOnFailure:      z.boolean().optional(),
     rspamdAutolearn:           z.boolean().optional(),
     rspamdAutolearnSpam:       z.number().min(0).max(100).optional(),
     rspamdAutolearnHam:        z.number().min(-10).max(0).optional(),

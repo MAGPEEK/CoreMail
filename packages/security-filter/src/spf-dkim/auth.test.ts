@@ -161,3 +161,27 @@ test('an unexpected pipeline error defers by default; SECURITY_FILTER_FAIL_OPEN=
   assert.equal(contentErrorResult({ SECURITY_FILTER_FAIL_OPEN: 'false' }).action, 'defer');
   assert.equal(contentErrorResult({ SECURITY_FILTER_FAIL_OPEN: 'true' }).action, 'accept');
 });
+
+test('10.10.7 review: a DKIM signature covering X-Spam-Flag verifies on the original, not on a stripped copy', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { dkimSign } = await import('mailauth');
+  const { stripHeaders } = await import('@coremail/storage');
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 1024 });
+  const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  const body = Buffer.from('From: a@sender.example\r\nTo: u@corp.test\r\nSubject: hi\r\nX-Spam-Flag: NO\r\nMessage-ID: <2@x>\r\n\r\nbody\r\n');
+  const { signatures } = await dkimSign(body, {
+    signatureData: [{
+      signingDomain: 'sender.example', selector: 's1',
+      privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    }],
+    // the signer takes signatureData + a colon-separated headerList (its .d.ts describes another shape)
+    headerList: 'from:to:subject:x-spam-flag:message-id',
+  } as never);
+  assert.match(signatures, /x-spam-flag/i);
+  const signed = Buffer.concat([Buffer.from(signatures), body]);
+  const resolver = dns({ 's1._domainkey.sender.example': `v=DKIM1; k=rsa; p=${pub}` });
+  const input = { ip: '203.0.113.9', helo: 'mx.sender.example', mailFrom: 'a@sender.example', mta: 'mx.corp.test' };
+  assert.equal((await authenticateMail(signed, input, resolver)).dkim, 'pass');
+  // what smtp-server did before the fix: strip X-Spam-* before the scan → signature broken
+  assert.notEqual((await authenticateMail(stripHeaders(signed, ['X-Spam-*']), input, resolver)).dkim, 'pass');
+});

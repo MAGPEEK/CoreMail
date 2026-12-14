@@ -7,10 +7,10 @@
  *                  environment (RSPAMD_ENABLED=false / CLAMAV_ENABLED=false — minimal
  *                  compose, Helm chart without the scanner), or — only with the
  *                  opt-in value `auto` (deploy/docker-compose.yml, where the scanners
- *                  are a Compose profile) — its host name has not resolved since
- *                  this process started (reason `host-not-found`, `dns-error` or
- *                  `timeout`: Docker answers names of the stack's containers itself
- *                  and hands unknown ones to the host's resolvers). Nothing else
+ *                  are a Compose profile) — its host name definitely does not exist
+ *                  (reason `host-not-found`, ENOTFOUND/NXDOMAIN) since this process
+ *                  started. A DNS timeout or SERVFAIL is only `unavailable`: a slow
+ *                  resolver at start must not switch virus scanning off. Nothing else
  *                  makes a scanner absent. The pipeline skips it silently — no
  *                  "unscanned" header, no 451 deferral from clamavBlockOnFailure — and
  *                  the BCP hides its settings.
@@ -24,7 +24,8 @@
  *  - `available`   the scanner answered its ping.
  *
  * Checked at start and re-checked periodically (SCANNER_CHECK_INTERVAL_SEC,
- * default 300 s), so a scanner that comes back is picked up without a restart.
+ * default 300 s; every 30 s while a scanner is absent or unavailable), so a
+ * scanner that comes back is picked up without a restart.
  * A failing check never switches scanning off: the env switches are read once
  * when the detector is created, and CapabilityMonitor never moves a scanner into
  * `absent` after the first check. With `auto` a scanner that was absent at the
@@ -136,15 +137,14 @@ export async function detectScanner(target: ScannerTarget, deps: DetectDeps): Pr
       const code = errorCode(err);
       // A name that does not exist is NOT "not deployed": a stopped container drops out
       // of the compose DNS, and a typo in CLAMAV_HOST must not switch virus scanning off.
-      // Exception `auto`: Docker's embedded DNS answers a container name of the stack
-      // at once, an unknown name goes to the host's resolvers — NXDOMAIN, SERVFAIL /
-      // EAI_AGAIN or a timeout depending on the host — so every DNS failure counts.
-      const state = target.unresolvableMeansAbsent ? 'absent' : 'unavailable';
+      // Exception `auto`: only a definite "name not found" means "not deployed" — a
+      // timeout or SERVFAIL (resolver still starting) leaves the scanner unavailable,
+      // so the failure policy and the "unscanned" header apply.
       if (code && NOT_FOUND_CODES.has(code)) {
-        return { state, reason: 'host-not-found', detail: code, checkedAt };
+        return { state: target.unresolvableMeansAbsent ? 'absent' : 'unavailable', reason: 'host-not-found', detail: code, checkedAt };
       }
       return {
-        state,
+        state: 'unavailable',
         reason: isTimeout(err) ? 'timeout' : 'dns-error',
         ...(code ? { detail: code } : {}),
         checkedAt,
@@ -176,6 +176,12 @@ export function applyScannerCapabilities(cfg: PipelineConfig, caps: ScannerCapab
   };
 }
 
+/** Reasons that say nothing about whether the host name exists. */
+const DNS_FAILURE_REASONS = new Set<ScannerReason>(['host-not-found', 'dns-error', 'timeout', 'not-checked', 'disabled-by-config']);
+
+/** Re-check interval while a scanner is missing. */
+export const FAST_RECHECK_MS = 30_000;
+
 const NOT_CHECKED: ScannerCapability = { state: 'unavailable', reason: 'not-checked', checkedAt: null };
 
 export type Detector = (name: ScannerName) => Promise<ScannerCapability>;
@@ -187,6 +193,8 @@ export class CapabilityMonitor {
   private inflight: Promise<ScannerCapabilities> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private first = true;
+  /** Scanners whose host name has resolved at least once in this process. */
+  private readonly resolved = new Set<ScannerName>();
 
   constructor(
     private readonly detect: Detector,
@@ -218,10 +226,19 @@ export class CapabilityMonitor {
     return this.caps;
   }
 
+  /** Re-checks every intervalMs, every FAST_RECHECK_MS while a scanner is missing (see needsFastRecheck). */
   start(intervalMs: number): void {
     if (this.timer) return;
-    this.timer = setInterval(() => { void this.refresh().catch(() => undefined); }, intervalMs);
+    const tick = Math.min(intervalMs, FAST_RECHECK_MS);
+    this.timer = setInterval(() => {
+      void this.ensureFresh(this.needsFastRecheck() ? 0 : intervalMs - tick / 2).catch(() => undefined);
+    }, tick);
     this.timer.unref?.();
+  }
+
+  /** A scanner that is absent (not by the env switch) or unavailable: look again soon. */
+  needsFastRecheck(): boolean {
+    return Object.values(this.caps).some((c) => c.state !== 'available' && c.reason !== 'disabled-by-config');
   }
 
   stop(): void {
@@ -230,13 +247,17 @@ export class CapabilityMonitor {
   }
 
   /**
-   * `absent` is decided by the first check only (the env switches, or `auto` with
-   * a host name that does not resolve). A later check reporting `absent` for a
+   * `absent` is decided by the first check (the env switches, or `auto` with a
+   * host name that does not exist) — or, with `auto`, by a later NXDOMAIN while the
+   * name has never resolved (first lookups timed out). A later check reporting `absent` for a
    * scanner that was not absent is kept as `unavailable` — scanning is never
    * switched off at runtime. An absent scanner may become present (`auto`).
    */
   private guard(name: ScannerName, cur: ScannerCapability): ScannerCapability {
+    if (!DNS_FAILURE_REASONS.has(cur.reason)) this.resolved.add(name);
     if (this.first || cur.state !== 'absent' || this.caps[name].state === 'absent') return cur;
+    // `auto` whose first lookups only timed out: a later definite NXDOMAIN still means "not deployed"
+    if (cur.reason === 'host-not-found' && !this.resolved.has(name)) return cur;
     return { ...cur, state: 'unavailable' };
   }
 

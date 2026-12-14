@@ -31,6 +31,10 @@ export interface SecuritySettingsRow {
   rspamdEnabled: boolean;
   rspamdSpamScore: number;
   rspamdRejectScore: number;
+  // optional so that rows/fakes without them keep the defaults
+  rspamdBlockOnFailure?: boolean;
+  rspamdAddSpamHeader?: boolean;
+  rspamdExtendedHeaders?: boolean;
   clamavEnabled: boolean;
   clamavAction: string;
   clamavBlockOnFailure: boolean;
@@ -56,7 +60,7 @@ export const DEFAULT_PIPELINE_CONFIG: Readonly<Required<Pick<PipelineConfig,
   'greylistingEnabled' | 'dnsblEnabled' | 'rspamdEnabled' | 'clamavEnabled' | 'spamScoreJunk' | 'spamScoreReject'
   | 'clamavAction' | 'clamavBlockOnFailure' | 'attachmentEnabled' | 'maxAttachmentBytes' | 'blockedExtensions'
   | 'clamavTimeoutMs' | 'clamavScanLimitBytes' | 'clamavOversizeAction' | 'clamavHeuristicsAsVirus'
-  | 'clamavPuaAsVirus' | 'clamavEncryptedAsVirus'>>
+  | 'clamavPuaAsVirus' | 'clamavEncryptedAsVirus' | 'rspamdBlockOnFailure' | 'rspamdAddSpamHeader' | 'rspamdExtendedHeaders'>>
   & { countryFilter: null }> = {
   greylistingEnabled:   true,
   dnsblEnabled:         true,
@@ -64,6 +68,9 @@ export const DEFAULT_PIPELINE_CONFIG: Readonly<Required<Pick<PipelineConfig,
   clamavEnabled:        true,
   spamScoreJunk:        6.0,
   spamScoreReject:      15.0,
+  rspamdBlockOnFailure: false,
+  rspamdAddSpamHeader:  true,
+  rspamdExtendedHeaders: true,
   clamavAction:         'quarantine',
   clamavBlockOnFailure: false,
   clamavTimeoutMs:      20_000,
@@ -82,8 +89,12 @@ function stringArray(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
-/** Bounds of the BCP fields (api-gateway validates the same ranges). */
-export const CLAMAV_TIMEOUT_SEC_RANGE = [5, 25] as const;
+/**
+ * Bounds of the BCP fields (api-gateway validates the same ranges). The ClamAV
+ * timeout is capped at 20 s: the content stage is SPF/DKIM/DMARC (≤ 5 s), then
+ * ClamAV ∥ rspamd (≤ 20 s), and smtp-server waits 30 s for the answer.
+ */
+export const CLAMAV_TIMEOUT_SEC_RANGE = [5, 20] as const;
 export const CLAMAV_SCAN_LIMIT_MB_RANGE = [1, 50] as const;
 
 function clampInt(v: unknown, [min, max]: readonly [number, number], fallback: number): number {
@@ -150,6 +161,9 @@ export function buildPipelineConfig(
     rspamdEnabled:        sec.rspamdEnabled,
     spamScoreJunk:        sec.rspamdSpamScore,
     spamScoreReject:      sec.rspamdRejectScore,
+    rspamdBlockOnFailure: sec.rspamdBlockOnFailure ?? d.rspamdBlockOnFailure,
+    rspamdAddSpamHeader:  sec.rspamdAddSpamHeader ?? d.rspamdAddSpamHeader,
+    rspamdExtendedHeaders: sec.rspamdExtendedHeaders ?? d.rspamdExtendedHeaders,
     clamavEnabled:        sec.clamavEnabled,
     clamavAction:         normalizeClamavAction(sec.clamavAction),
     clamavBlockOnFailure: sec.clamavBlockOnFailure,

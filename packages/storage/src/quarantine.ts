@@ -38,11 +38,13 @@ function headerEnd(raw: Buffer): { end: number; sepLen: number } | null {
 /**
  * Removes the given headers (case-insensitive, including folded continuation
  * lines) from the header block of a raw RFC 5322 message. The body is untouched.
+ * A name ending in `*` is a prefix (`X-Spam-*` removes every X-Spam- field).
  */
 export function stripHeaders(raw: Buffer, names: readonly string[] = INTERNAL_MAIL_HEADERS): Buffer {
   const he = headerEnd(raw);
   const headerBuf = he ? raw.subarray(0, he.end) : raw;
-  const lower = new Set(names.map((n) => n.toLowerCase()));
+  const lower = new Set(names.filter((n) => !n.endsWith('*')).map((n) => n.toLowerCase()));
+  const prefixes = names.filter((n) => n.endsWith('*')).map((n) => n.slice(0, -1).toLowerCase());
   const lines = headerBuf.toString('binary').split(/\r?\n/);
   const kept: string[] = [];
   let dropping = false;
@@ -55,7 +57,7 @@ export function stripHeaders(raw: Buffer, names: readonly string[] = INTERNAL_MA
     }
     const colon = line.indexOf(':');
     const name = colon > 0 ? line.slice(0, colon).trim().toLowerCase() : '';
-    dropping = name !== '' && lower.has(name);
+    dropping = name !== '' && (lower.has(name) || prefixes.some((p) => name.startsWith(p)));
     if (dropping) { changed = true; continue; }
     kept.push(line);
   }
