@@ -18,8 +18,9 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
-import { prisma, encryptPrivateKey, unreadableInUseCertKeys, loadProtocolTls, loadSniCandidates } from '@coremail/storage';
-import { createLogger, extractCertHostnames, matchSni, planSni } from '@coremail/core';
+import { prisma, encryptPrivateKey, unreadableInUseCertKeys } from '@coremail/storage';
+import { loadMailPick, mailNameCoverage } from '../../lib/client-mail-hosts.js';
+import { createLogger, extractCertHostnames } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
 
 import {
@@ -35,14 +36,16 @@ import {
   acmeSuggestions, activateHttpsCertificate, preflightForServer, requestLetsEncryptCertificate,
 } from '../../lib/acme-order.js';
 import {
-  httpsFixHint, httpsTrustVerdict, publicHttpsFront, publicHttpsSnapshot, refreshPublicHttpsCheck,
+  httpsFixHint, httpsNameResults, httpsTrustVerdict, publicHttpsFront, publicHttpsSnapshot, refreshHttpsNameChecks,
+  refreshPublicHttpsCheck,
 } from '../../lib/public-https-check.js';
 import { withHttpsAssignment, type FrontInfo } from '../../lib/proxy-detect.js';
 import { readHttpsAutoFallbackCertId } from '../../lib/https-auto-fallback.js';
 import {
   assignProtocolCert, assignProtocolCertHeld, claimServices, createSelfSignedPem, diffProtocols, fallbackToSelfSignedHeld,
   hasMailService, holdsTrustedPem, httpsBlocker, isMailService, isProtocolSwitchBusy, isStagingCert, MAIL_SERVICES,
-  mailServicesOf, normalizeProtocols, PENDING_HTTPS, protocolBlocker, protocolsOf, withProtocolSwitchLock,
+  mailServicesOf, normalizeProtocols, PENDING_HTTPS, preselectSniProtocols, protocolBlocker, protocolsOf, sniDisabledFor,
+  sniProtocolsOf, withProtocolSwitchLock,
   type AssignResult, type CertProtocol, type FallbackResult, type ProtocolActor,
 } from '../../lib/protocol-cert-assign.js';
 import {
@@ -51,7 +54,7 @@ import {
 } from '../../lib/served-cert.js';
 import { pop3HostCandidates, protocolHostCandidates } from '../../lib/client-mail-hosts.js';
 import { httpsServerState } from '../../tls-proxy.js';
-import { auditContext } from '../../lib/audit.js';
+import { audit, auditContext } from '../../lib/audit.js';
 
 // Re-exported for server.ts (ACME HTTP-01 challenge endpoint) and older imports.
 export { storeAcmeChallenge, getAcmeChallenge, runAcmeIssuance };
@@ -158,8 +161,17 @@ const PROTOCOL_SWITCH_BUSY = {
 } as const;
 
 /** Response view of a certificate: `protocols` (10.9) = SMTP/IMAP/POP3/HTTPS it serves or waits for. */
-function view<T extends { services?: unknown; isActiveHttps?: unknown }>(c: T): T & { protocols: CertProtocol[] } {
-  return { ...c, protocols: protocolsOf({ services: (c.services ?? []) as string[], isActiveHttps: c.isActiveHttps === true }) };
+/**
+ * `protocols` = the protocols whose DEFAULT this certificate is; 10.9.9 `sniProtocols` =
+ * the protocols that serve it for its names (SNI). `sniDisabled` stays internal.
+ */
+function view<T extends { services?: unknown; isActiveHttps?: unknown; sniDisabled?: unknown }>(c: T): Omit<T, 'sniDisabled'> & { protocols: CertProtocol[]; sniProtocols: CertProtocol[] } {
+  const { sniDisabled, ...rest } = c;
+  return {
+    ...rest,
+    protocols: protocolsOf({ services: (c.services ?? []) as string[], isActiveHttps: c.isActiveHttps === true }),
+    sniProtocols: sniProtocolsOf({ sniDisabled: (sniDisabled ?? []) as string[] }),
+  };
 }
 
 // ── GET /tls-proxy-info ───────────────────────────────────────────────────────
@@ -233,38 +245,7 @@ function assignedCertOf<C extends AssignableCert>(protocol: ProbeTarget['protoco
     && !(c.type === 'LETSENCRYPT' && c.acmeStaging === true));
 }
 
-/**
- * 10.9.8: per client host name (imap./smtp./pop.<domain> of every mail domain),
- * whether a mail port serves a trusted certificate for it. Fed with exactly what
- * the mail servers load — `defaultPem` = loadProtocolTls (assigned certificate,
- * legacy copy or the self-signed replacement for an unreadable key; it may be
- * expired), `candidates` = loadSniCandidates (readable keys, valid now, priority
- * order) — and their rule (core MailSni.pick): the default when it covers the
- * name, else the first covering candidate. Trusted = valid now and not self-issued
- * (the same notion as servedCertProblem: the chain itself is not verified).
- */
-export function mailNameCoverage(
-  defaultPem: string | null,
-  candidates: ReadonlyArray<{ id: string; certPem: string }>,
-  now: Date = new Date(),
-): (name: string) => boolean {
-  const trust = (pem: string): boolean => {
-    try {
-      const x = new X509Certificate(pem);
-      return x.issuer !== x.subject && new Date(x.validFrom) <= now && now <= new Date(x.validTo);
-    } catch { return false; }
-  };
-  const entries = [
-    ...(defaultPem ? [{ id: 'default', certPem: defaultPem }] : []),
-    ...candidates,
-  ].map((c) => ({ plan: planSni([{ id: c.id, certPem: c.certPem, domains: [] }]), trusted: trust(c.certPem) }));
-  const hasDefault = !!defaultPem;
-  return (name) => {
-    const picked = hasDefault && matchSni(entries[0]!.plan, name) ? entries[0] : entries.slice(hasDefault ? 1 : 0).find((e) => matchSni(e.plan, name));
-    return !!picked && picked.trusted;
-  };
-}
-
+/** 10.9.8: the SNI name for the second probe of a mail port — a name of its assigned certificate when that does not cover the public host name. */
 export function probeServername(
   protocol: ProbeTarget['protocol'],
   certs: ReadonlyArray<{ certPem: string | null; isActiveProtocol: boolean; services: string[]; status: string; type: string; acmeStaging: boolean | null }>,
@@ -331,11 +312,10 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
   // A trusted certificate for a protocol host name only is no problem (`note`).
   const hosts = await servedHostNames(hostname);
   // 10.9.8: what the mail servers really load — default per protocol + SNI candidates
-  const candidates = await loadSniCandidates().catch(() => []);
   const coverageBy = new Map<string, (name: string) => boolean>();
   for (const p of new Set(results.map((r) => r.protocol))) {
-    const def = await loadProtocolTls(p.toUpperCase()).catch(() => null);
-    coverageBy.set(p, mailNameCoverage(def?.certPem ?? null, candidates));
+    const { defaultPem, candidates } = await loadMailPick(p.toUpperCase());
+    coverageBy.set(p, mailNameCoverage(defaultPem, candidates));
   }
   const coverage = (p: ProbeTarget['protocol']) => coverageBy.get(p);
   const ports = results.map((r, i) => {
@@ -402,6 +382,8 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
     httpsSuggestedCert: httpsCert ? { id: httpsCert.id, name: httpsCert.name, isActiveHttps: httpsCert.isActiveHttps } : null,
     // 10.9 (additive): FrontInfo | null (lib/proxy-detect.ts)
     front,
+    // 10.9.9 (additive): the HTTPS names of the mail domains, each as its own public check
+    httpsNames: httpsNameResults(),
   });
 });
 
@@ -425,6 +407,7 @@ async function httpsHolderRow(): Promise<{ name: string; type: string } | null> 
 // 10.9: the result's `front` (FrontInfo) carries front.https_assigned_but_proxy_answers
 // when a CoreMail certificate holds HTTPS while a proxy terminates it.
 adminCertificatesRouter.post('/https-check', async (_req: Request, res: Response) => {
+  void refreshHttpsNameChecks(); // 10.9.9: the names of the mail domains — GET /served shows them when done
   const r = await refreshPublicHttpsCheck();
   res.json({ ...r, front: apiFront(r.front, await httpsHolderRow()) ?? r.front });
 });
@@ -445,7 +428,7 @@ adminCertificatesRouter.get('/', async (_req: Request, res: Response) => {
     select: {
       id: true, name: true, domains: true, services: true,
       type: true, status: true, issuedAt: true, expiresAt: true,
-      autoRenew: true, isActiveHttps: true, isActiveProtocol: true,
+      autoRenew: true, isActiveHttps: true, isActiveProtocol: true, sniDisabled: true,
       acmeEmail: true, acmeStaging: true, lastError: true, lastErrorCode: true,
       createdAt: true, updatedAt: true,
       certPem: false, keyPem: false, chainPem: false, acmeAccount: false,
@@ -480,6 +463,8 @@ adminCertificatesRouter.post('/letsencrypt', async (req: Request, res: Response)
     https:     z.boolean().optional(),
     autoRenew: z.boolean().default(true),
     staging:   z.boolean().default(false), // true = Let's Encrypt staging (test)
+    // 10.9.9: protocols that serve it for its names (default: from the names)
+    sniProtocols: ServicesSchema.optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -494,7 +479,9 @@ adminCertificatesRouter.post('/letsencrypt', async (req: Request, res: Response)
   // Created as PENDING right away (issuance runs async, same code path as
   // retry/renewal); 10.6: shared with the setup wizard (lib/acme-order.ts).
   const services = requestedProtocols(parsed.data.services, parsed.data.https);
-  const r = await requestLetsEncryptCertificate({ name, domains, email, services, autoRenew, staging });
+  const r = await requestLetsEncryptCertificate({
+    name, domains, email, services, autoRenew, staging, ...(parsed.data.sniProtocols ? { sniProtocols: parsed.data.sniProtocols } : {}),
+  });
   if (!r.ok && r.duplicate) {
     // 10.8.2: no second certificate row for the same names — the existing one is named
     // (`id`, `name`); the dashboard card continues with it (poll / switch on HTTPS).
@@ -547,6 +534,7 @@ adminCertificatesRouter.post('/upload', async (req: Request, res: Response) => {
     keyPem:    z.string().min(50),
     chainPem:  z.string().optional(),
     autoRenew: z.boolean().default(false),
+    sniProtocols: ServicesSchema.optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -585,6 +573,7 @@ adminCertificatesRouter.post('/upload', async (req: Request, res: Response) => {
       issuedAt:  new Date(),
       expiresAt,
       autoRenew: parsed.data.autoRenew,
+      sniDisabled: sniDisabledFor(parsed.data.sniProtocols ?? preselectSniProtocols(parsed.data.domains)),
     },
   });
 
@@ -624,6 +613,7 @@ adminCertificatesRouter.post('/self-signed', async (req: Request, res: Response)
     services: ServicesSchema.default([]),
     https:    z.boolean().optional(),
     days:     z.number().int().min(1).max(3650).default(365),
+    sniProtocols: ServicesSchema.optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -652,6 +642,7 @@ adminCertificatesRouter.post('/self-signed', async (req: Request, res: Response)
         issuedAt:  new Date(),
         expiresAt,
         autoRenew: false,
+        sniDisabled: sniDisabledFor(parsed.data.sniProtocols ?? preselectSniProtocols(domains)),
       },
     });
 
@@ -687,6 +678,8 @@ adminCertificatesRouter.put('/:id', async (req: Request, res: Response) => {
     autoRenew:   z.boolean().optional(),
     // 9.2.x: Let's Encrypt only — switch staging ↔ production for the next run
     acmeStaging: z.boolean().optional(),
+    // 10.9.9: the protocols that serve this certificate for its names (SNI)
+    sniProtocols: ServicesSchema.optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -700,7 +693,7 @@ adminCertificatesRouter.put('/:id', async (req: Request, res: Response) => {
       where: { id },
       select: {
         id: true, type: true, acmeStaging: true, certPem: true, keyPem: true, status: true,
-        isActiveProtocol: true, isActiveHttps: true, services: true,
+        isActiveProtocol: true, isActiveHttps: true, services: true, sniDisabled: true, name: true,
       },
     });
     if (!current) { res.status(404).json({ error: 'Certificate not found' }); return; }
@@ -764,7 +757,7 @@ adminCertificatesRouter.put('/:id', async (req: Request, res: Response) => {
       id: true, name: true, domains: true, services: true, type: true,
       status: true, issuedAt: true, expiresAt: true, autoRenew: true,
       isActiveHttps: true, isActiveProtocol: true, acmeEmail: true, acmeStaging: true,
-      lastError: true, lastErrorCode: true, createdAt: true, updatedAt: true,
+      lastError: true, lastErrorCode: true, createdAt: true, updatedAt: true, sniDisabled: true,
     } as const;
     let cert;
     try {
@@ -774,6 +767,7 @@ adminCertificatesRouter.put('/:id', async (req: Request, res: Response) => {
           ...(parsed.data.name        !== undefined ? { name: parsed.data.name }               : {}),
           ...(parsed.data.autoRenew   !== undefined ? { autoRenew: parsed.data.autoRenew }     : {}),
           ...(parsed.data.acmeStaging !== undefined ? { acmeStaging: parsed.data.acmeStaging } : {}),
+          ...(parsed.data.sniProtocols !== undefined ? { sniDisabled: sniDisabledFor(parsed.data.sniProtocols) } : {}),
         },
         select,
       });
@@ -783,6 +777,19 @@ adminCertificatesRouter.put('/:id', async (req: Request, res: Response) => {
     }
 
     const actor = actorOf(req);
+    // 10.9.9: the per-name switches — every server reloads its SNI certificates
+    if (parsed.data.sniProtocols !== undefined) {
+      const before = sniProtocolsOf({ sniDisabled: current.sniDisabled as string[] });
+      const { add: on, remove: off } = diffProtocols(before, parsed.data.sniProtocols);
+      if (on.length > 0 || off.length > 0) {
+        await publishTlsReload(id);
+        log.info({ certId: id, name: current.name, on, off }, 'Certificate per-name protocols changed');
+        audit({
+          ...actor, action: 'certificate.sni.switch', targetType: 'certificate', targetId: id, targetName: current.name,
+          changes: { on, off },
+        });
+      }
+    }
     // 1. Switched off: protocols this certificate really serves go to a trusted
     //    certificate covering the public host name (never this one), else to the
     //    self-signed default; pending claims are simply dropped.

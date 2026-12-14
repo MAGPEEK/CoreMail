@@ -239,17 +239,18 @@ export async function loadProtocolTls(service: string, generate?: SelfSignedGene
 /**
  * 10.9.5: certificates a mail port may serve by SNI next to its assigned one
  * (core MailSni) — every usable certificate (core usableSniCerts: issued, not
- * staging, PEM valid now; CA-issued first), whatever it is assigned to. Full
- * chain, plain key; a certificate with an unreadable key is left out.
+ * staging, PEM valid now; CA-issued first) that is switched on for `service`
+ * (10.9.9: not in sniDisabled). Full chain, plain key; a certificate with an
+ * unreadable key is left out.
  * @throws the database error (the caller keeps its assigned certificate)
  */
-export async function loadSniCandidates(): Promise<MailSniCert[]> {
+export async function loadSniCandidates(service: string): Promise<MailSniCert[]> {
   const rows = await prisma.certificate.findMany({
     where: {
       status:  { not: 'PENDING' },
       certPem: { not: null },
       keyPem:  { not: null },
-      NOT:     { type: 'LETSENCRYPT', acmeStaging: true },
+      NOT:     [{ type: 'LETSENCRYPT', acmeStaging: true }, { sniDisabled: { has: service } }],
     },
     select: {
       id: true, name: true, status: true, type: true, acmeStaging: true,
@@ -274,7 +275,7 @@ export async function refreshSniCandidates(
   sni: MailSni, service: string, log: { error(obj: object, msg: string): void },
 ): Promise<void> {
   try {
-    for (const f of sni.setCandidates(await loadSniCandidates())) {
+    for (const f of sni.setCandidates(await loadSniCandidates(service))) {
       log.error({ certId: f.cert.id, certName: f.cert.name, err: f.error },
         `${service} SNI: certificate "${f.cert.name}" skipped — its TLS context could not be built`);
     }

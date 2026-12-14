@@ -390,7 +390,7 @@ test('10.8.3: imap.<domain> / smtp.<domain> of the mailbox domain in client-conf
   const g = globalThis as { __clientHostDeps?: unknown };
   g.__clientHostDeps = {
     resolve4: async (n: string) => zone[n] ?? Promise.reject(Object.assign(new Error('nx'), { code: 'ENOTFOUND' })),
-    protocolCertPem: async () => core.generateSelfSignedCert('*.example.org').certPem,
+    serves: async (_p: string, host: string) => host.endsWith('.example.org'),
     now: () => Date.now(),
   };
   fakeDb.models['user'] = {

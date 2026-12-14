@@ -1239,3 +1239,15 @@ test('marker: the first write or clear overwrites a legacy value', async () => {
   assert.equal(settings['setupCertificateChoice'], encodeHttpsAutoFallback(String(self['id'])));
   assert.equal(await redirectNow(), false);
 });
+
+test('10.9.9: per-name protocol switches — pre-selection from names, stored as the switched-off set', () => {
+  assert.deepEqual(pca.preselectSniProtocols(['imap.a.de']), ['IMAP']);
+  assert.deepEqual(pca.preselectSniProtocols(['imap.a.de', 'SMTP.a.de', 'pop3.a.de']), ['SMTP', 'IMAP', 'POP3']);
+  assert.deepEqual(pca.preselectSniProtocols(['pop.a.de']), ['POP3']);
+  for (const other of [['mail.a.de'], ['*.a.de'], ['a.de'], ['imap.a.de', 'webmail.a.de'], []]) {
+    assert.deepEqual(pca.preselectSniProtocols(other), ['SMTP', 'IMAP', 'POP3', 'HTTPS'], other.join(','));
+  }
+  assert.deepEqual(pca.sniDisabledFor(['IMAP']), ['SMTP', 'POP3', 'HTTPS']);
+  assert.deepEqual(pca.sniProtocolsOf({ sniDisabled: ['SMTP', 'POP3', 'HTTPS'] }), ['IMAP']);
+  assert.deepEqual(pca.sniProtocolsOf({ sniDisabled: null }), ['SMTP', 'IMAP', 'POP3', 'HTTPS'], 'upgrade: empty = served everywhere');
+});

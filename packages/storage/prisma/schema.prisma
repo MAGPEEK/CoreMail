@@ -2529,6 +2529,10 @@ model Certificate {
   // Protocol TLS: SMTP / IMAP / POP3 read from ServerSettings.tlsCert/tlsKey.
   // isActiveProtocol marks which certificate is currently stored there (only one).
   isActiveProtocol Boolean    @default(false)
+  // 10.9.9: protocols (SMTP/IMAP/POP3/HTTPS) that do NOT serve this certificate for its names (SNI).
+  // Empty = served on every protocol (the 10.9.5–10.9.8 behaviour, so the upgrade changes nothing).
+  // The default certificate of a protocol (services / isActiveHttps) is always served there.
+  sniDisabled      String[]   @default([])
   // Let's Encrypt account key (PEM) — stored per server
   acmeAccount String?                         // ACME account key PEM, encrypted at rest (enc:v1, storage private-key-crypto.ts)
   acmeEmail   String?                         // e-mail for Let's Encrypt notifications

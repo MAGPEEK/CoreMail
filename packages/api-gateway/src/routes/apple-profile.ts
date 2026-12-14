@@ -25,7 +25,7 @@ import {
 import { getAuthFactors, protocolDisabledBody } from '@coremail/storage/auth';
 import { protocolSubject, requireAuth, requireTicketAuth } from '../middleware/auth.js';
 import { issueEventTicket } from '../lib/event-tickets.js';
-import { clientMailHost, mailboxDomain } from '../lib/client-mail-hosts.js';
+import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
 export const appleProfileRouter: RouterType = Router();
 
@@ -93,6 +93,8 @@ export interface AppleProfileInput {
   /** 9.3 branding product name (account / profile labels once branded). */
   productName?: string;
   publicHostname: string;
+  /** 10.9.9: host name of the CalDAV / CardDAV URLs (default: publicHostname; identifiers always use publicHostname). */
+  webHost?: string;
   useHttps: boolean;
   httpPort: number;
   imap: { host: string; port: number; ssl: boolean };
@@ -136,7 +138,8 @@ export function buildAppleProfile(p: AppleProfileInput, type: AppleProfileType =
   const davSsl = p.useHttps;
   const davPort = p.httpPort > 0 ? p.httpPort : (davSsl ? 443 : 80);
   const std = (davSsl && davPort === 443) || (!davSsl && davPort === 80);
-  const webBase = `${davSsl ? 'https' : 'http'}://${p.publicHostname}${std ? '' : `:${davPort}`}`;
+  const webHost = p.webHost ?? p.publicHostname;
+  const webBase = `${davSsl ? 'https' : 'http'}://${webHost}${std ? '' : `:${davPort}`}`;
   const passwordHint = p.requiresAppPassword
     ? 'Multi-factor authentication is on for this account: when the device asks for a password, enter an app password (webmail → Settings → App passwords), not your login password.'
     : 'The device asks for your password when you install the profile. If you turn on multi-factor authentication later, use an app password instead.';
@@ -197,7 +200,7 @@ export function buildAppleProfile(p: AppleProfileInput, type: AppleProfileType =
       ...(p.access.dav ? [
         payload('caldav', 'com.apple.caldav.account', `${label} Calendar`, {
           CalDAVAccountDescription: `${label} Calendar`,
-          CalDAVHostName: p.publicHostname,
+          CalDAVHostName: webHost,
           CalDAVPort: davPort,
           CalDAVUseSSL: davSsl,
           CalDAVPrincipalURL: `${webBase}/dav/principals/${encodeURIComponent(p.userId)}/`,
@@ -205,7 +208,7 @@ export function buildAppleProfile(p: AppleProfileInput, type: AppleProfileType =
         }),
         payload('carddav', 'com.apple.carddav.account', `${label} Contacts`, {
           CardDAVAccountDescription: `${label} Contacts`,
-          CardDAVHostName: p.publicHostname,
+          CardDAVHostName: webHost,
           CardDAVPort: davPort,
           CardDAVUseSSL: davSsl,
           CardDAVPrincipalURL: `${webBase}/dav/principals/${encodeURIComponent(p.userId)}/`,
@@ -296,9 +299,13 @@ appleProfileRouter.get('/', (req: Request, res: Response, next: NextFunction) =>
   const useHttps = settings ? settings.useHttps : true;
   // 10.8.3: same host names as GET /user/client-config (lib/client-mail-hosts.ts)
   const mailDomain = mailboxDomain(user.domain?.name, user.email);
-  const [imapHost, smtpHost] = await Promise.all([
-    clientMailHost('imap', mailDomain, settings?.imapHost ?? hostname),
-    clientMailHost('smtp', mailDomain, settings?.smtpHost ?? hostname),
+  // 10.9.9: pop.<domain> and the login host under the mailbox's domain, as GET /user/client-config
+  const loginHost = req.get('host') ?? null;
+  const [imapHost, smtpHost, pop3Host, webHost] = await Promise.all([
+    clientMailHost('imap', mailDomain, settings?.imapHost ?? hostname, loginHost),
+    clientMailHost('smtp', mailDomain, settings?.smtpHost ?? hostname, loginHost),
+    clientMailHost('pop3', mailDomain, settings?.pop3Host ?? hostname, loginHost),
+    clientWebHost(mailDomain, hostname, loginHost),
   ]);
 
   const body = buildAppleProfile({
@@ -308,12 +315,13 @@ appleProfileRouter.get('/', (req: Request, res: Response, next: NextFunction) =>
     orgName: settings?.orgName ?? 'CoreMail',
     productName: await getProductName(),
     publicHostname: hostname,
+    webHost,
     useHttps,
     httpPort: settings?.httpPort ?? (useHttps ? 443 : 80),
     imap: { host: imapHost, port: settings?.imapPort ?? 993, ssl: settings?.imapSsl ?? true },
-    pop3: { host: settings?.pop3Host ?? hostname, port: settings?.pop3Port ?? 995, ssl: settings?.pop3Ssl ?? true },
+    pop3: { host: pop3Host, port: settings?.pop3Port ?? 995, ssl: settings?.pop3Ssl ?? true },
     smtp: { host: smtpHost, port: settings?.smtpPort ?? 587, tls: settings?.smtpTls ?? true },
-    easUrl: settings?.easUrl ?? `https://${hostname}/Microsoft-Server-ActiveSync`,
+    easUrl: settings?.easUrl ?? `https://${webHost}/Microsoft-Server-ActiveSync`,
     requiresAppPassword,
     access,
   }, type);

@@ -178,6 +178,8 @@ export interface ProxyCertRow {
   acmeStaging?: boolean;
   /** Certificate.type (SELF_SIGNED / LETSENCRYPT / CUSTOM); a self-signed one ranks after CA-issued ones. */
   type?: string | null;
+  /** 10.9.9: 'HTTPS' here = not served on HTTPS (unless it is the HTTPS default, isActiveHttps). */
+  sniDisabled?: readonly string[] | null;
 }
 
 export interface SelectedProxyCert extends ProxyCertRow {
@@ -228,7 +230,10 @@ export function selectProxyCerts<T extends ProxyCertRow>(rows: T[], now: Date = 
     (Number(selfSigned.get(a.id)) - Number(selfSigned.get(b.id))) ||
     (b.validFrom.getTime() - a.validFrom.getTime()) ||
     ((b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0)));
-  return out;
+  // 10.9.9: a certificate switched off for HTTPS is not served there; the HTTPS default always
+  // is. With none left the first valid one keeps port 443 on TLS.
+  const served = out.filter((c) => c.isActiveHttps || !(c.sniDisabled ?? []).includes('HTTPS'));
+  return served.length > 0 ? served : out.slice(0, 1);
 }
 
 /**

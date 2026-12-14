@@ -19,7 +19,7 @@ import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRef
 import { auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
 import { emptyFolder } from '../lib/empty-folder.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
-import { clientMailHost, mailboxDomain } from '../lib/client-mail-hosts.js';
+import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
 export const userRouter: RouterType = Router();
 const log = createLogger('api:user');
@@ -65,7 +65,6 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
   const port = settings?.httpPort ?? 443;
   const isStandardPort = (proto === 'https' && port === 443) || (proto === 'http' && port === 80);
   const portSuffix = isStandardPort ? '' : `:${port}`;
-  const baseUrl = `${proto}://${hostname}${portSuffix}`;
 
   // MFA active → CalDAV/CardDAV/IMAP/SMTP clients need an app password
   // (bearer token does not work in the clients, the normal password is
@@ -74,12 +73,17 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
   const mfaEnabled = mfa?.enrolled === true;
 
   // 10.8.3: imap.<domain> / smtp.<domain> of the mailbox's domain when they
-  // exist and point to this server (lib/client-mail-hosts.ts)
+  // exist and point to this server (lib/client-mail-hosts.ts); 10.9.9: pop.<domain>,
+  // and the host the user is logged in at under the mailbox's domain
   const mailDomain = mailboxDomain(user?.domain?.name, user?.email ?? '');
-  const [imapHost, smtpHost] = await Promise.all([
-    access.imap ? clientMailHost('imap', mailDomain, settings?.imapHost ?? hostname) : null,
-    access.smtp ? clientMailHost('smtp', mailDomain, settings?.smtpHost ?? hostname) : null,
+  const loginHost = req.get('host') ?? null;
+  const [imapHost, smtpHost, pop3Host, webHost] = await Promise.all([
+    access.imap ? clientMailHost('imap', mailDomain, settings?.imapHost ?? hostname, loginHost) : null,
+    access.smtp ? clientMailHost('smtp', mailDomain, settings?.smtpHost ?? hostname, loginHost) : null,
+    access.pop3 ? clientMailHost('pop3', mailDomain, settings?.pop3Host ?? hostname, loginHost) : null,
+    access.dav ? clientWebHost(mailDomain, hostname, loginHost) : hostname,
   ]);
+  const baseUrl = `${proto}://${webHost}${portSuffix}`;
 
   res.json({
     user: {
@@ -97,7 +101,7 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
         ssl:  settings?.imapSsl ?? true,
       } : null,
       pop3: access.pop3 ? {
-        host: settings?.pop3Host ?? hostname,
+        host: pop3Host ?? settings?.pop3Host ?? hostname,
         port: settings?.pop3Port ?? 995,
         ssl:  settings?.pop3Ssl ?? true,
       } : null,

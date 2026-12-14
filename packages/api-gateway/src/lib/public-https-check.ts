@@ -34,8 +34,9 @@
  */
 import tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
+import { Resolver } from 'node:dns/promises';
 import { prisma } from '@coremail/storage';
-import { createLogger } from '@coremail/core';
+import { createLogger, extractCertHostnames } from '@coremail/core';
 import { describeCert, type ServedCert } from './served-cert.js';
 import { isDefaultHostname } from './cert-lifecycle.js';
 import { evidenceHeaders } from './acme-flow.js';
@@ -367,10 +368,96 @@ async function runCheck(): Promise<PublicHttpsResult> {
   return r;
 }
 
+// ── 10.9.9: every HTTPS host name of the mail domains ────────────────────────
+
+/** At most this many names are handshaken per run. */
+export const MAX_HTTPS_NAMES = 100;
+
+/**
+ * Pure: the HTTPS names to check besides the public host name — autodiscover.<domain>
+ * of every mail domain, and every concrete name (no wildcard) of a certificate served
+ * on HTTPS (the HTTPS default or switched on for HTTPS) that is a mail domain or lies
+ * under one. Sorted, without duplicates and the public host name, capped.
+ */
+export function httpsCheckNames(
+  domains: readonly string[],
+  certs: ReadonlyArray<{ certPem: string | null; isActiveHttps: boolean; sniDisabled?: readonly string[] | null }>,
+  publicHostname: string,
+): string[] {
+  const doms = domains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+  const under = (n: string) => doms.some((d) => n === d || n.endsWith(`.${d}`));
+  const out = new Set(doms.map((d) => `autodiscover.${d}`));
+  for (const c of certs) {
+    if (!c.certPem || (!c.isActiveHttps && (c.sniDisabled ?? []).includes('HTTPS'))) continue;
+    for (const n of extractCertHostnames(c.certPem)) if (!n.includes('*') && under(n)) out.add(n);
+  }
+  out.delete(publicHostname.trim().toLowerCase());
+  return [...out].sort().slice(0, MAX_HTTPS_NAMES);
+}
+
+const names = { results: [] as PublicHttpsResult[], inflight: null as Promise<PublicHttpsResult[]> | null };
+let nameResolver: Resolver | null = null;
+
+/** IPv4 addresses of a name (empty when it has none / on errors). Test seam: globalThis.__httpsNameResolve4. */
+async function resolve4(name: string): Promise<string[]> {
+  const seam = (globalThis as { __httpsNameResolve4?: (n: string) => Promise<string[]> }).__httpsNameResolve4;
+  if (seam) return seam(name).catch(() => []);
+  nameResolver ??= new Resolver({ timeout: 2_000, tries: 1 });
+  return nameResolver.resolve4(name).catch(() => []);
+}
+
+/**
+ * Handshakes every name of httpsCheckNames whose A record shares an address with the
+ * public host name (a name pointing elsewhere is not this server's business), 4 at a time.
+ */
+async function runNameChecks(): Promise<PublicHttpsResult[]> {
+  const [settings, domains, rows] = await Promise.all([
+    prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } }).catch(() => null),
+    prisma.domain.findMany({ select: { name: true } }).catch(() => []),
+    prisma.certificate.findMany({ select: { id: true, name: true, certPem: true, isActiveHttps: true, sniDisabled: true } }).catch(() => []),
+  ]);
+  const hostname = checkableHostname((settings?.publicHostname ?? '').trim().toLowerCase());
+  if (!hostname) return [];
+  const own = await resolve4(hostname);
+  if (own.length === 0) return [];
+  const list = httpsCheckNames((domains ?? []).map((d) => d.name), rows ?? [], hostname);
+  const knownCerts = new Map([...integratedCerts, ...rowFingerprints(rows ?? [])]);
+  const out: PublicHttpsResult[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const name = list[next++]!;
+      if (!(await resolve4(name)).some((ip) => own.includes(ip))) continue;
+      const r = await checkFn()({ hostname: name, knownCerts, timeoutMs: timeoutMs() }).catch(() => null);
+      if (r) out.push(r.front ? r : { ...r, front: frontOf(r) });
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  const bad = out.filter((r) => r.outcome === 'invalid');
+  if (bad.length > 0) log.warn({ names: bad.map((r) => ({ name: r.hostname, reason: r.reason })) }, 'HTTPS host names present an invalid certificate');
+  return out.sort((a, b) => a.hostname.localeCompare(b.hostname));
+}
+
+/** Runs the per-name check now (concurrent callers share one run). */
+export function refreshHttpsNameChecks(): Promise<PublicHttpsResult[]> {
+  names.inflight ??= runNameChecks()
+    .then((r) => { names.results = r; return r; })
+    .catch(() => names.results)
+    .finally(() => { names.inflight = null; });
+  return names.inflight;
+}
+
+/** The last per-name results (never waits). */
+export function httpsNameResults(): PublicHttpsResult[] {
+  return names.results;
+}
+
 /** Runs the check now (concurrent callers share one run; a run younger than 5 s is reused). */
 export function refreshPublicHttpsCheck(): Promise<PublicHttpsResult> {
   if (cache.inflight) return cache.inflight;
   if (cache.result && Date.now() - Date.parse(cache.result.checkedAt) < MIN_INTERVAL_MS) return Promise.resolve(cache.result);
+  // 10.9.9: the names of the mail domains are checked alongside (background, never awaited)
+  if (autoRefresh) void refreshHttpsNameChecks();
   const run = runCheck().then((r) => {
     cache.result = r;
     if (r.servedBy) cache.lastServedBy = r.servedBy;
@@ -417,6 +504,7 @@ export function startPublicHttpsChecks(firstMs = 15_000): void {
 export function resetPublicHttpsCache(): void {
   if (cache.recheckTimer) clearTimeout(cache.recheckTimer);
   Object.assign(cache, { result: null, lastServedBy: null, inflight: null, recheckTimer: null });
+  Object.assign(names, { results: [], inflight: null });
   autoRefresh = false;
 }
 

@@ -27,7 +27,7 @@ import { startRenewal, type RenewRedis } from './cert-renewal.js';
 import { httpsProvidedBy, httpsTerminatedByProxy, publicHttpsFront } from './public-https-check.js';
 import type { HttpsProvidedBy } from './proxy-detect.js';
 import {
-  assignProtocolCert, CERT_PROTOCOLS, mailServicesOf, PENDING_HTTPS, type ProtocolActor,
+  assignProtocolCert, CERT_PROTOCOLS, mailServicesOf, PENDING_HTTPS, preselectSniProtocols, sniDisabledFor, type ProtocolActor,
 } from './protocol-cert-assign.js';
 
 const log = createLogger('admin:certificates');
@@ -128,6 +128,8 @@ export interface LetsEncryptRequest {
   services: string[];
   autoRenew: boolean;
   staging: boolean;
+  /** 10.9.9: protocols that serve it for its names (default: preselectSniProtocols of the domains). */
+  sniProtocols?: string[];
 }
 
 export type LetsEncryptRequestResult =
@@ -284,6 +286,7 @@ async function createLetsEncryptOrder(r: LetsEncryptRequest): Promise<LetsEncryp
       acmeEmail: r.email,
       acmeStaging: r.staging,
       autoRenew: r.autoRenew,
+      sniDisabled: sniDisabledFor(r.sniProtocols ?? preselectSniProtocols(r.domains)),
     },
   });
   log.info({ id: cert.id, domains: r.domains, staging: r.staging }, 'Let\'s Encrypt certificate requested');

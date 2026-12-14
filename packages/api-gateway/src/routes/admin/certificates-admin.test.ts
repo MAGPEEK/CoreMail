@@ -19,12 +19,18 @@ setTestEnv();
 
 type Row = Record<string, unknown>;
 const created: Row[] = [];
+const updates: Row[] = [];
 installFakePrisma({
   user: { findUnique: () => ({ role: 'ORGANIZATION_MANAGEMENT', active: true }) },
   certificate: {
     create: (a) => { const d = (a as { data: Row }).data; created.push(d); return { id: `c${created.length}`, ...d }; },
     findMany: () => [],
     updateMany: () => ({ count: 0 }),
+    update: (a) => {
+      const { where, data } = a as { where: { id: string }; data: Row };
+      updates.push(data);
+      return { id: where.id, name: where.id, type: 'CUSTOM', services: [], isActiveHttps: false, ...data };
+    },
     findUnique: (a) => {
       const id = (a as { where: { id: string } }).where.id;
       if (id === 'custom1') return { type: 'CUSTOM' };
@@ -42,7 +48,8 @@ installFakePrisma({
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { requireAuth } = await import('../../middleware/auth.js');
-const { adminCertificatesRouter, pemKeyMismatch, probeServername, mailNameCoverage } = await import('./certificates.js');
+const { adminCertificatesRouter, pemKeyMismatch, probeServername } = await import('./certificates.js');
+const { mailNameCoverage } = await import('../../lib/client-mail-hosts.js');
 const { decryptPrivateKey } = await import('@coremail/storage');
 /** The plain PEMs of a created row (keyPem is stored encrypted at rest). */
 const pems = (row: Row | undefined) => ({ certPem: String(row!['certPem']), keyPem: decryptPrivateKey(String(row!['keyPem'])) });
@@ -242,4 +249,27 @@ test('10.9.8: every mail domain is judged on its own certificate, by what the ma
   assert.equal(mailNameCoverage(core.generateSelfSignedCert('imap.alpha.test').certPem, candidates)('imap.alpha.test'), false, 'self-signed default');
   // nothing loaded as default: only the candidates
   assert.equal(mailNameCoverage(null, candidates)('imap.beta.test'), true);
+});
+
+// ── 10.9.9: per-protocol switches for serving by name (SNI) ───────────────────
+
+test('10.9.9: a new certificate is pre-selected from its names; an explicit choice wins', async () => {
+  const imap = await call('POST', '/self-signed', { name: 'imap', domains: ['imap.example.com'] });
+  assert.equal(imap.status, 201);
+  assert.deepEqual(created[0]!['sniDisabled'], ['SMTP', 'POP3', 'HTTPS']);
+  assert.deepEqual(imap.json['sniProtocols'], ['IMAP']);
+  assert.equal(imap.json['sniDisabled'], undefined, 'internal field not exposed');
+  const mail = await call('POST', '/self-signed', { name: 'mail', domains: ['mail.example.com'] });
+  assert.deepEqual(mail.json['sniProtocols'], ['SMTP', 'IMAP', 'POP3', 'HTTPS']);
+  const own = await call('POST', '/self-signed', { name: 'own', domains: ['imap.example.com'], sniProtocols: ['HTTPS'] });
+  assert.deepEqual(own.json['sniProtocols'], ['HTTPS']);
+});
+
+test('10.9.9: PUT sniProtocols stores the switched-off protocols and answers the switched-on ones', async () => {
+  updates.length = 0;
+  const r = await call('PUT', '/custom1', { sniProtocols: ['IMAP', 'HTTPS', 'IMAP'] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(updates[0]!['sniDisabled'], ['SMTP', 'POP3']);
+  assert.deepEqual(r.json['sniProtocols'], ['IMAP', 'HTTPS']);
+  assert.equal((await call('PUT', '/custom1', { sniProtocols: ['FTP'] })).status, 400);
 });

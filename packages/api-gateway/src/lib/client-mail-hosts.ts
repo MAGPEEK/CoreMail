@@ -11,9 +11,14 @@
  *     shared IPv4 with the configured name's A record, or the configured IPv4
  *     literal. A wildcard or a record for another host does not count, and a
  *     configured name without A record keeps the configured name (fail closed),
- *  3. the certificate the protocol server really serves (loadProtocolTls, the
- *     same selection as the IMAP / SMTP servers) names it in its SAN —
+ *  3. the protocol server serves a certificate naming it — 10.9.9: its default
+ *     (loadProtocolTls) or a certificate switched on for that protocol and served
+ *     by SNI (loadSniCandidates), the same selection as the mail servers —
  *     otherwise clients would get a certificate error.
+ * 10.9.9: POP3 (pop.<domain>) too, and when <protocol>.<domain> does not qualify,
+ * the host name the user is logged in at (request Host) under the mailbox's
+ * domain, by the same checks — for HTTPS (CalDAV / CardDAV / ActiveSync URLs)
+ * against the certificate the HTTPS server serves for it.
  * Anything else keeps the configured name. Results are cached for 5 minutes
  * (DNS errors 30 s), so the display follows DNS and certificate changes by
  * itself. DNS goes to the server's own resolver (no public resolvers: no
@@ -24,14 +29,17 @@
 import { X509Certificate } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { Resolver } from 'node:dns/promises';
-import { loadProtocolTls } from '@coremail/storage';
+import { decryptPrivateKey, loadProtocolTls, loadSniCandidates, prisma } from '@coremail/storage';
+import { matchSni, planSni } from '@coremail/core';
+import { servedProxyCert } from './cert-lifecycle.js';
 
-export type MailProtocol = 'imap' | 'smtp';
+export type MailProtocol = 'imap' | 'smtp' | 'pop3';
+export type ClientProtocol = MailProtocol | 'https';
 
 export interface ClientHostDeps {
   resolve4(name: string): Promise<string[]>;
-  /** PEM (leaf first) of the certificate the protocol server serves, null when none. */
-  protocolCertPem(protocol: MailProtocol): Promise<string | null>;
+  /** 10.9.9: the server of `protocol` serves a certificate naming `host` (its default or by SNI). */
+  serves(protocol: ClientProtocol, host: string): Promise<boolean>;
   now(): number;
 }
 
@@ -54,10 +62,66 @@ export function mailboxDomain(assignedDomain: string | null | undefined, email: 
   return normalizeDomain(assignedDomain) ?? normalizeDomain(email.slice(email.lastIndexOf('@') + 1));
 }
 
-/** Pure: the protocol host name `<protocol>.<domain>` for a mail domain; null when it is not a public DNS name. */
+/** Pure: the protocol host name (imap. / smtp. / pop.<domain>) for a mail domain; null when it is not a public DNS name. */
 export function protocolHostName(protocol: MailProtocol, domainName: string | null | undefined): string | null {
   const domain = normalizeDomain(domainName);
-  return domain ? `${protocol}.${domain}` : null;
+  return domain ? `${protocol === 'pop3' ? 'pop' : protocol}.${domain}` : null;
+}
+
+/**
+ * Pure (10.9.9): the host the user is logged in at (request Host, port dropped) when it
+ * is the mailbox's domain or a name under it; null otherwise — a Host header is never
+ * shown to clients unchecked.
+ */
+export function loginHostIn(host: string | null | undefined, domainName: string | null | undefined): string | null {
+  const domain = normalizeDomain(domainName);
+  const h = normalizeDomain((host ?? '').replace(/:\d+$/, ''));
+  return domain && h && (h === domain || h.endsWith(`.${domain}`)) ? h : null;
+}
+
+type Pick = (name: string) => { trusted: boolean } | undefined;
+
+/** The mail servers' choice (core MailSni.pick) for a name: the default when it covers it, else the first covering candidate. */
+function mailPick(
+  defaultPem: string | null, candidates: ReadonlyArray<{ id: string; certPem: string }>, now: Date,
+): Pick {
+  const trust = (pem: string): boolean => {
+    try {
+      const x = new X509Certificate(pem);
+      return x.issuer !== x.subject && new Date(x.validFrom) <= now && now <= new Date(x.validTo);
+    } catch { return false; }
+  };
+  const entries = candidates.map((c) => ({ plan: planSni([{ id: c.id, certPem: c.certPem, domains: [] }]), trusted: trust(c.certPem) }));
+  const def = defaultPem ? { plan: planSni([{ id: 'default', certPem: defaultPem, domains: [] }]), trusted: trust(defaultPem) } : null;
+  return (name) => (def && matchSni(def.plan, name) ? def : entries.find((e) => matchSni(e.plan, name)));
+}
+
+/**
+ * 10.9.8: per client host name (imap./smtp./pop.<domain> of every mail domain),
+ * whether a mail port serves a trusted certificate for it. Fed with exactly what
+ * the mail servers load — `defaultPem` = loadProtocolTls (assigned certificate,
+ * legacy copy or the self-signed replacement for an unreadable key; it may be
+ * expired), `candidates` = loadSniCandidates (readable keys, valid now, switched on
+ * for the protocol, priority order) — and their rule (core MailSni.pick). Trusted =
+ * valid now and not self-issued (the same notion as servedCertProblem: the chain
+ * itself is not verified).
+ */
+export function mailNameCoverage(
+  defaultPem: string | null,
+  candidates: ReadonlyArray<{ id: string; certPem: string }>,
+  now: Date = new Date(),
+): (name: string) => boolean {
+  const pick = mailPick(defaultPem, candidates, now);
+  return (name) => pick(name)?.trusted === true;
+}
+
+/** What the mail server of `service` (SMTP / IMAP / POP3) serves per name — loaded as that server loads it. */
+export async function loadMailPick(service: string): Promise<{ defaultPem: string | null; candidates: Array<{ id: string; certPem: string }> }> {
+  const [def, candidates] = await Promise.all([
+    loadProtocolTls(service).catch(() => null),
+    loadSniCandidates(service).catch(() => []),
+  ]);
+  return { defaultPem: def?.certPem ?? null, candidates };
 }
 
 /**
@@ -119,15 +183,39 @@ export function clearClientHostCache(): void { cache.clear(); inflight.clear(); 
 
 /**
  * The host name to show for `protocol`: `<protocol>.<domain>` when the checks
- * above pass, else `configured`.
+ * above pass, 10.9.9: else the login host under the mailbox's domain (loginHostIn)
+ * by the same checks, else `configured`.
  */
 export async function clientMailHost(
-  protocol: MailProtocol, domainName: string | null, configured: string, deps: ClientHostDeps = activeDeps(),
+  protocol: MailProtocol, domainName: string | null, configured: string,
+  loginHost: string | null = null, deps: ClientHostDeps = activeDeps(),
 ): Promise<string> {
-  const candidate = protocolHostName(protocol, domainName);
-  if (!candidate) return configured;
-  if (candidate === configured.toLowerCase()) return configured;
+  return pickHost(protocol, [protocolHostName(protocol, domainName), loginHostIn(loginHost, domainName)], configured, deps);
+}
 
+/**
+ * 10.9.9: the host name for the web URLs (CalDAV / CardDAV / ActiveSync): the login
+ * host under the mailbox's domain when it points to this server and HTTPS serves a
+ * certificate naming it, else `configured` (the public host name).
+ */
+export async function clientWebHost(
+  domainName: string | null, configured: string, loginHost: string | null, deps: ClientHostDeps = activeDeps(),
+): Promise<string> {
+  return pickHost('https', [loginHostIn(loginHost, domainName)], configured, deps);
+}
+
+async function pickHost(
+  protocol: ClientProtocol, candidates: ReadonlyArray<string | null>, configured: string, deps: ClientHostDeps,
+): Promise<string> {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate === configured.toLowerCase()) return configured;
+    if (await decideCached(protocol, candidate, configured, deps) === candidate) return candidate;
+  }
+  return configured;
+}
+
+async function decideCached(protocol: ClientProtocol, candidate: string, configured: string, deps: ClientHostDeps): Promise<string> {
   const key = `${protocol}|${candidate}|${configured.toLowerCase()}`;
   const hit = cache.get(key);
   if (hit && hit.until > deps.now()) return hit.host;
@@ -143,13 +231,12 @@ export async function clientMailHost(
   return host;
 }
 
-async function decide(protocol: MailProtocol, candidate: string, configured: string, deps: ClientHostDeps): Promise<Decision> {
+async function decide(protocol: ClientProtocol, candidate: string, configured: string, deps: ClientHostDeps): Promise<Decision> {
   const [cand, conf] = await Promise.all([addresses(deps, candidate), addresses(deps, configured)]);
   const error = cand.error || conf.error;
   if (cand.ips.length === 0 || conf.ips.length === 0) return { host: configured, error };
   if (!cand.ips.some((ip) => conf.ips.includes(ip))) return { host: configured, error };
-  const pem = await deps.protocolCertPem(protocol).catch(() => null);
-  if (!pem || !certCoversHost(pem, candidate)) return { host: configured, error };
+  if (!await deps.serves(protocol, candidate).catch(() => false)) return { host: configured, error };
   return { host: candidate, error };
 }
 
@@ -159,9 +246,25 @@ const defaultDeps: ClientHostDeps = {
     resolver ??= new Resolver({ timeout: 2_000, tries: 1 });
     return resolver.resolve4(name);
   },
-  // What the IMAP / SMTP server serves: assigned certificate, legacy copy or
-  // the self-signed replacement (null: nothing configured yet).
-  protocolCertPem: async (protocol) => (await loadProtocolTls(protocol.toUpperCase()))?.certPem ?? null,
+  // What the server serves for the name: mail — assigned certificate (legacy copy, self-signed
+  // replacement) or an SNI candidate switched on for it; HTTPS — the HTTPS proxy's selection.
+  serves: async (protocol, host) => {
+    if (protocol === 'https') {
+      const rows = await prisma.certificate.findMany({
+        where: { certPem: { not: null }, keyPem: { not: null } },
+        select: {
+          id: true, name: true, type: true, acmeStaging: true, isActiveHttps: true, createdAt: true,
+          certPem: true, keyPem: true, chainPem: true, domains: true, sniDisabled: true,
+        },
+      });
+      // a row whose key cannot be read is not served by the HTTPS proxy (served-https-cert withReadableKey)
+      const readable = rows.map((r) => { try { decryptPrivateKey(r.keyPem!); return r; } catch { return { ...r, keyPem: null }; } });
+      const cert = servedProxyCert(readable, host);
+      return !!cert && certCoversHost(cert.certPem, host);
+    }
+    const { defaultPem, candidates } = await loadMailPick(protocol.toUpperCase());
+    return mailPick(defaultPem, candidates, new Date())(host) !== undefined;
+  },
   now: () => Date.now(),
 };
 

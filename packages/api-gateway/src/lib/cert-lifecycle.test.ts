@@ -191,6 +191,17 @@ describe('HTTPS proxy certificate selection', () => {
     assert.deepEqual(ids.sort(), ['expiring', 'valid']);
   });
 
+  test('10.9.9: a certificate switched off for HTTPS is not served there — unless it is the HTTPS default', () => {
+    const rows = [
+      row('imap', ['imap.example.com'], -10, 80, { sniDisabled: ['HTTPS'] }),
+      row('web', ['webmail.example.com'], -10, 80),
+      row('default', ['mail.example.com'], -10, 80, { isActiveHttps: true, sniDisabled: ['HTTPS'] }),
+    ];
+    assert.deepEqual(selectProxyCerts(rows, NOW).map(c => c.id).sort(), ['default', 'web']);
+    // nothing left: the first valid one keeps 443 on TLS
+    assert.deepEqual(selectProxyCerts([rows[0]!], NOW).map(c => c.id), ['imap']);
+  });
+
   test('rows without key or PEM are skipped', () => {
     const rows = [row('nokey', ['a.example.com'], -1, 10, { keyPem: null }), row('nopem', ['b.example.com'], -1, 10, { certPem: null })];
     assert.equal(selectProxyCerts(rows, NOW).length, 0);

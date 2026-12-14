@@ -206,7 +206,7 @@ async function loadCerts(): Promise<{ certs: LoadedCert[]; unreadableKeys: numbe
     where: { certPem: { not: null }, keyPem: { not: null } },
     select: {
       id: true, name: true, certPem: true, keyPem: true, chainPem: true,
-      domains: true, isActiveHttps: true, createdAt: true, acmeStaging: true, type: true,
+      domains: true, isActiveHttps: true, createdAt: true, acmeStaging: true, type: true, sniDisabled: true,
     },
     orderBy: { createdAt: 'desc' },
   });

@@ -17,7 +17,7 @@ import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
 setTestEnv();
 installFakePrisma();
 const {
-  checkPublicHttps, httpsTrustVerdict, httpsFixHint, checkableHostname, rowFingerprints, invalidReasonOf,
+  checkPublicHttps, httpsTrustVerdict, httpsFixHint, checkableHostname, rowFingerprints, invalidReasonOf, httpsCheckNames,
 } = await import('./public-https-check.js');
 
 const HOST = 'mail.example.test';
@@ -299,4 +299,16 @@ describe('10.9 front mode', () => {
       front.resetPublicHttpsCache();
     }
   });
+});
+
+test('10.9.9: HTTPS names per mail domain — autodiscover plus concrete names of certificates served on HTTPS', () => {
+  const k = key();
+  const certs = [
+    { certPem: cert({ cn: 'webmail.b.test', names: ['webmail.b.test', 'x.other.test'], key: k.forge }), isActiveHttps: false },
+    { certPem: cert({ cn: '*.c.test', names: ['*.c.test'], key: k.forge }), isActiveHttps: false },
+    { certPem: cert({ cn: 'imap.b.test', names: ['imap.b.test'], key: k.forge }), isActiveHttps: false, sniDisabled: ['HTTPS'] },
+    { certPem: cert({ cn: 'mail.a.test', names: ['mail.a.test'], key: k.forge }), isActiveHttps: true, sniDisabled: ['HTTPS'] },
+  ];
+  assert.deepEqual(httpsCheckNames(['a.test', 'B.test', 'c.test'], certs, 'mail.a.test'),
+    ['autodiscover.a.test', 'autodiscover.b.test', 'autodiscover.c.test', 'webmail.b.test']);
 });

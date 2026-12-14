@@ -92,6 +92,40 @@ export function normalizeProtocols(list: readonly string[] | null | undefined): 
   return CERT_PROTOCOLS.filter((p) => have.has(p));
 }
 
+/**
+ * 10.9.9: the protocols that serve a certificate for its names (SNI) — all four
+ * minus Certificate.sniDisabled. The default certificate of a protocol (services /
+ * isActiveHttps) is served there in any case.
+ */
+export function sniProtocolsOf(c: { sniDisabled?: readonly string[] | null }): CertProtocol[] {
+  const off = new Set(c.sniDisabled ?? []);
+  return CERT_PROTOCOLS.filter((p) => !off.has(p));
+}
+
+/** 10.9.9: Certificate.sniDisabled for the protocols that should serve it. */
+export function sniDisabledFor(on: readonly string[]): CertProtocol[] {
+  const keep = new Set(on);
+  return CERT_PROTOCOLS.filter((p) => !keep.has(p));
+}
+
+/**
+ * 10.9.9: pre-selection for a new certificate from its names — imap.<…> → IMAP,
+ * smtp.<…> → SMTP, pop./pop3.<…> → POP3; any other name (mail., webmail.,
+ * autodiscover., a wildcard, the bare domain, …) switches on all four.
+ */
+export function preselectSniProtocols(names: readonly string[]): CertProtocol[] {
+  if (names.length === 0) return [...CERT_PROTOCOLS];
+  const on = new Set<CertProtocol>();
+  for (const n of names) {
+    const first = n.trim().toLowerCase().split('.')[0];
+    if (first === 'imap') on.add('IMAP');
+    else if (first === 'smtp') on.add('SMTP');
+    else if (first === 'pop' || first === 'pop3') on.add('POP3');
+    else return [...CERT_PROTOCOLS];
+  }
+  return normalizeProtocols([...on]);
+}
+
 /** An issued certificate that is not a Let's Encrypt staging (untrusted) one. */
 export function holdsTrustedPem(c: { type?: unknown; acmeStaging?: unknown; certPem?: unknown }): boolean {
   return typeof c.certPem === 'string' && c.certPem.length > 0 && !(c.type === 'LETSENCRYPT' && c.acmeStaging === true);
