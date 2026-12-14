@@ -25,6 +25,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mergeMailboxChange, publishMailboxChange, type MailboxChangeEvent } from '@coremail/core/realtime';
 
+
 interface Collector {
   changes: Map<string, MailboxChangeEvent>;
   /** 10.9.10: every folder a write touched (kept apart: a merged event may drop its folder list). */
@@ -62,10 +63,10 @@ function publish(change: MailboxChangeEvent): Promise<void> {
   return (publisherOverride ?? publishMailboxChange)(change);
 }
 
-function add(collector: Collector, change: MailboxChangeEvent): void {
+function add(collector: Collector, change: MailboxChangeEvent, recount = false): void {
   const prev = collector.changes.get(change.mailboxId);
   collector.changes.set(change.mailboxId, prev ? mergeMailboxChange(prev, change) : change);
-  for (const id of change.folderIds ?? []) collector.folders.add(id);
+  if (recount) for (const id of change.folderIds ?? []) collector.folders.add(id);
 }
 
 function flush(collector: Collector): void {
@@ -78,6 +79,7 @@ function flush(collector: Collector): void {
   const out = (): void => { for (const change of changes) void publish(change); };
   if (!counterRefresher || folders.length === 0) { out(); return; }
   // the counters first, so a consumer re-reading on the event sees them
+  // the refresher logs its own failures (prisma/index.ts); the change goes out either way
   void counterRefresher(folders).catch(() => undefined).then(out);
 }
 
@@ -102,16 +104,20 @@ function openScope(): Collector | null {
   return c && !c.closed ? c : null;
 }
 
-/** Records a change; published after the surrounding transaction committed. */
-export function recordMailboxChange(change: MailboxChangeEvent): void {
+/**
+ * Records a change; published after the surrounding transaction committed.
+ * `recount`: its folders' counters are recounted first (rows added / moved / deleted, \\Seen changed).
+ */
+export function recordMailboxChange(change: MailboxChangeEvent, opts: { recount?: boolean } = {}): void {
+  const recount = opts.recount === true;
   const collector = openScope();
-  if (collector) { add(collector, change); return; }
+  if (collector) { add(collector, change, recount); return; }
   if (!loose) {
     const batch: Collector = { changes: new Map(), folders: new Set(), closed: false, kind: 'defer' };
     loose = batch;
     setTimeout(() => { if (loose === batch) loose = null; flush(batch); }, LOOSE_DELAY_MS).unref?.();
   }
-  add(loose, change);
+  add(loose, change, recount);
 }
 
 /**

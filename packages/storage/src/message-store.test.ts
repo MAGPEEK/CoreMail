@@ -454,7 +454,9 @@ test('realtime: create/flags/expunge publish one merged change per mailbox after
   assert.deepEqual(seen, [{ mailboxId: 'mb1', kinds: ['messages'], folderIds: ['inbox'], modSeq: '6' }]);
   seen.length = 0;
   await prisma.$transaction((tx) => store.touchMessages(tx, ['c'], {}, { mailboxId: 'mb1' }));
-  assert.deepEqual(seen, [{ mailboxId: 'mb1', kinds: ['messages'], modSeq: '7' }], 'folder unknown → no folderIds');
+  // 10.9.10: the folders are looked up (counter recount) even when the caller passes only the mailbox
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.folderIds?.length, 1, 'folder looked up');
 });
 
 test('realtime: a rolled-back transaction publishes nothing; modifyFlags without a change neither', async () => {

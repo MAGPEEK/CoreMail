@@ -33,7 +33,10 @@ if (process.env['NODE_ENV'] !== 'production') {
 // 9.4: interactive transactions publish their mailbox changes after the commit.
 installChangeScope(prisma);
 // 10.9.10: the touched folders' counters are recounted after every commit
-if (!providedClient) setFolderCounterRefresher((ids) => recountFolders(prisma, ids));
+if (!providedClient) {
+  setFolderCounterRefresher((ids) => recountFolders(prisma, ids)
+    .catch((err: unknown) => log.warn({ err }, 'Folder counters not recounted — the next change or restart repairs them')));
+}
 
 prisma.$on('error' as never, (e: unknown) => log.error(e, 'Prisma error'));
 prisma.$on('warn' as never, (e: unknown) => log.warn(e, 'Prisma warning'));

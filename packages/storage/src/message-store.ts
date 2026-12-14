@@ -46,11 +46,17 @@ import {
   type FollowUpState, type FollowUpStatus,
 } from './follow-up.js';
 
-/** Records a change for post-commit publishing (folders: undefined = unknown). */
-function noteChange(mailboxId: string, kind: MailboxChangeKind, modSeq: bigint, folderIds?: Iterable<string>): void {
+/**
+ * Records a change for post-commit publishing (folders: undefined = unknown).
+ * 10.9.10: `recount` = the change can move the folder counters (rows added, moved,
+ * deleted, \\Seen changed) — those folders are recounted after the commit.
+ */
+function noteChange(mailboxId: string, kind: MailboxChangeKind, modSeq: bigint, folderIds?: Iterable<string>, recount = true): void {
   const folders = folderIds ? [...new Set(folderIds)] : [];
-  recordMailboxChange({ mailboxId, kinds: [kind], modSeq: modSeq.toString(), ...(folders.length ? { folderIds: folders } : {}) });
+  recordMailboxChange({ mailboxId, kinds: [kind], modSeq: modSeq.toString(), ...(folders.length ? { folderIds: folders } : {}) }, { recount });
 }
+
+const seenIn = (flags: readonly string[] | undefined): boolean => flags?.includes('\\Seen') === true;
 
 /** Interactive transaction client (or the root client for single-statement use). */
 export type MessageStoreTx = Prisma.TransactionClient;
@@ -183,7 +189,11 @@ async function byMailbox(
   if (ids.length === 0) return out;
   if (opts.mailboxId) {
     const fixedFolder = typeof where?.folderId === 'string' ? where.folderId : null;
-    out.set(opts.mailboxId, { ids: [...ids], ...(fixedFolder ? { folderIds: new Set([fixedFolder]) } : {}) });
+    // 10.9.10: the folders are needed for the counter recount — one lookup when the caller did not fix one
+    const folderIds = fixedFolder ? new Set([fixedFolder]) : new Set((await tx.message.findMany({
+      where: { id: { in: ids } }, select: { folderId: true }, distinct: ['folderId'],
+    })).map((r) => r.folderId));
+    out.set(opts.mailboxId, { ids: [...ids], folderIds });
     return out;
   }
   const rows = await tx.message.findMany({
@@ -236,7 +246,8 @@ export async function touchMessages(
       data: { ...data, modSeq, changeKey: modSeq.toString() },
     });
     result.set(mailboxId, modSeq);
-    noteChange(mailboxId, 'messages', modSeq, group.folderIds);
+    // pin, snooze, retention tag … leave the counters alone
+    noteChange(mailboxId, 'messages', modSeq, group.folderIds, 'deletedAt' in data || 'flags' in data);
   }
   return result;
 }
@@ -255,14 +266,16 @@ export async function setFlags(
       where: { id: { in: group.ids } },
       select: { id: true, flags: true, flagStatus: true },
     })).map((r) => [r.id, r]));
+    let seenChanged = false;
     for (const id of group.ids) {
       const flags = flagsById.get(id)!;
       const prev = before.get(id);
+      if (!prev || seenIn(prev.flags) !== seenIn(flags)) seenChanged = true;
       const followUp = prev ? followUpAfterKeywords(prev, flags) : null;
       await tx.message.update({ where: { id }, data: { flags, ...(followUp ?? {}), modSeq, changeKey: modSeq.toString() } });
       out.push({ id, flags, modSeq });
     }
-    noteChange(mailboxId, 'flags', modSeq, group.folderIds);
+    noteChange(mailboxId, 'flags', modSeq, group.folderIds, seenChanged);
   }
   return out;
 }
@@ -290,6 +303,7 @@ export async function modifyFlags(
       select: { id: true, flags: true, modSeq: true, folderId: true, flagStatus: true },
     });
     const changedFolders = new Set<string>();
+    let seenChanged = false;
     for (const row of rows) {
       const flags = compute([...row.flags], row.modSeq, row.id);
       if (flags === null) continue;
@@ -297,8 +311,9 @@ export async function modifyFlags(
       await tx.message.update({ where: { id: row.id }, data: { flags, ...(followUp ?? {}), modSeq, changeKey: modSeq.toString() } });
       out.push({ id: row.id, flags, modSeq });
       changedFolders.add(row.folderId);
+      if (seenIn(row.flags) !== seenIn(flags)) seenChanged = true;
     }
-    if (changedFolders.size > 0) noteChange(mailboxId, 'flags', modSeq, changedFolders);
+    if (changedFolders.size > 0) noteChange(mailboxId, 'flags', modSeq, changedFolders, seenChanged);
   }
   return out;
 }
@@ -336,7 +351,8 @@ export async function setFollowUp(
       await tx.message.update({ where: { id: row.id }, data: { flags, ...columns, modSeq, changeKey: modSeq.toString() } });
       out.push({ id: row.id, flags, modSeq });
     }
-    if (rows.length > 0) noteChange(mailboxId, 'flags', modSeq, rows.map((r) => r.folderId));
+    // the follow-up flag never touches \Seen
+    if (rows.length > 0) noteChange(mailboxId, 'flags', modSeq, rows.map((r) => r.folderId), false);
   }
   return out;
 }

@@ -80,16 +80,18 @@ test('10.9.10: the touched folders are recounted after the commit, before the ch
   try {
     const db = client();
     await db.$transaction(async () => {
-      recordMailboxChange(change('mb1', 'inbox'));
+      recordMailboxChange(change('mb1', 'inbox'), { recount: true });
       // a change without a folder list must not drop the folders already seen
-      recordMailboxChange({ mailboxId: 'mb1', kinds: ['flags'] });
-      recordMailboxChange(change('mb1', 'trash'));
+      recordMailboxChange({ mailboxId: 'mb1', kinds: ['flags'] }, { recount: true });
+      recordMailboxChange(change('mb1', 'trash'), { recount: true });
+      // a change that cannot move the counters (pin, snooze, \\Flagged) recounts nothing
+      recordMailboxChange(change('mb1', 'archive'));
       assert.deepEqual(order, [], 'nothing before the commit');
     });
     await published;
     assert.deepEqual(order, ['recount inbox,trash', 'publish mb1']);
     order.length = 0;
-    await assert.rejects(db.$transaction(async () => { recordMailboxChange(change('mb1', 'junk')); throw new Error('rollback'); }));
+    await assert.rejects(db.$transaction(async () => { recordMailboxChange(change('mb1', 'junk'), { recount: true }); throw new Error('rollback'); }));
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(order, [], 'a rolled-back transaction recounts nothing');
   } finally {
