@@ -65,6 +65,8 @@ let ratePolicy: Row | null = null;
   emailAlias: { findFirst: async () => null },
   serverSettings: { findUnique: async () => ({ publicHostname: 'mail.example.com' }) },
   userSettings: { findUnique: async () => ({ preferences: alicePrefs }) },
+  // 10.10.7: DAV tombstones of deletes (storage dav-tombstones.ts)
+  davTombstone: { createMany: async () => ({ count: 1 }), deleteMany: async () => ({ count: 0 }) },
   calendarEvent: {
     create: async (a: { data: Row }) => {
       const row = { id: `ev${++seq}`, description: '', location: '', allDay: false, recurring: false, rrule: null,
