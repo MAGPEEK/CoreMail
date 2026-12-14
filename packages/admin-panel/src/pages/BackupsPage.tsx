@@ -10,7 +10,7 @@ import toast from 'react-hot-toast';
 import { api, downloadFileNamed } from '../api/client.js';
 import { backupFileName, contentDispositionName } from '../lib/backupNames.js';
 import {
-  restoreSources, sourceLabel, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery, restoreSummary,
+  restoreSources, sourceLabel, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery, restoreSummary, withRestoreConfirmations, confirmationQuery,
   jobScopeLabel, canRestoreJob, canDownloadJob, scheduleStatusLabel, describeCron, needsRecommendedSetup, backupCoverage,
   archiveKeyInfo, type RestoreSource, type RestoreMode, type CoverageState,
 } from '../lib/backupRestore.js';
@@ -901,7 +901,11 @@ function ArchiveRestoreCard(props: { users: UserItem[]; sources: RestoreSource[]
     if (err) { toast.error(err); return; }
     setBusy(true);
     try {
-      const r = await api.post<{ jobId: string; targetEmail?: string; targetFolder?: string | null }>('/admin/backups/restore', restoreRequestBody(form));
+      const r = await withRestoreConfirmations(
+        (extra) => api.post<{ jobId: string; targetEmail?: string; targetFolder?: string | null }>('/admin/backups/restore', { ...restoreRequestBody(form), ...extra }),
+        (message) => window.confirm(message),
+      );
+      if (!r) return;
       toast.success(`Wiederherstellung gestartet${r.targetEmail ? ` nach ${r.targetEmail}` : ''}${r.targetFolder ? ` („${r.targetFolder}“)` : ''}`);
       props.onStarted();
     } catch (e) {
@@ -981,11 +985,15 @@ function UploadRestoreCard(props: { users: UserItem[]; onStarted: () => void }) 
       // Send the File itself as raw bytes — the browser streams it; file.text()
       // would load up to 500 MB into a JS string and corrupt encrypted (.enc)
       // backups and non-UTF-8 mailboxes.
-      const result = await api.postFile<{ jobId?: string; encrypted?: boolean; format?: string; targetFolder?: string | null }>(
-        `/admin/backups/import/${encodeURIComponent(importUserId.trim())}?${uploadQuery(mode, importFolderId)}`,
-        file,
-        'application/octet-stream',
+      const result = await withRestoreConfirmations(
+        (extra) => api.postFile<{ jobId?: string; encrypted?: boolean; format?: string; targetFolder?: string | null }>(
+          `/admin/backups/import/${encodeURIComponent(importUserId.trim())}?${uploadQuery(mode, importFolderId)}${confirmationQuery(extra)}`,
+          file,
+          'application/octet-stream',
+        ),
+        (message) => window.confirm(message),
       );
+      if (!result) return;
       toast.success(`Wiederherstellung gestartet (${(result.format ?? 'Datei').toUpperCase()}${result.encrypted ? ', verschlüsselt' : ''})${result.targetFolder ? ` → „${result.targetFolder}“` : ''}`);
       setImportUserId('');
       setImportFolderId('');
