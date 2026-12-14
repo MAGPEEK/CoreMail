@@ -215,6 +215,30 @@ async function servedProbeTargets(): Promise<ProbeTarget[]> {
  * only, no DNS lookups here).
  */
 const MAX_SERVED_DOMAINS = 1_000;
+
+/**
+ * 10.9.8: the name a mail port is probed with (SNI). Since 10.9.5 the mail ports
+ * pick the certificate per SNI, so probing every port as the public host name
+ * (mail.<domain>) got the mail certificate even where IMAP/SMTP has its own
+ * (imap.<domain>) — a false "serves another certificate". A port is probed with
+ * the name of the certificate assigned to its protocol, like a client of that
+ * name connects; the public host name when that certificate covers it, or has
+ * no usable name (wildcard), or nothing is assigned.
+ */
+export function probeServername(
+  protocol: ProbeTarget['protocol'],
+  certs: ReadonlyArray<{ certPem: string | null; isActiveProtocol: boolean; services: string[]; status: string; type: string; acmeStaging: boolean | null }>,
+  hostname: string,
+): string {
+  const svc = protocol.toUpperCase();
+  const assigned = certs.find((c) => c.isActiveProtocol && c.services.includes(svc) && c.status !== 'PENDING' && !!c.certPem
+    && !(c.type === 'LETSENCRYPT' && c.acmeStaging === true));
+  if (!assigned?.certPem || uncoveredDomains(assigned.certPem, [hostname]).length === 0) return hostname;
+  try {
+    const cn = /(?:^|\n)CN=([^\n]+)/.exec(new X509Certificate(assigned.certPem).subject)?.[1]?.trim().toLowerCase();
+    return cn && !cn.includes('*') && !cn.includes(' ') ? cn : hostname;
+  } catch { return hostname; }
+}
 async function servedHostNames(publicHostname: string): Promise<ServedHostNames> {
   const rows = await Promise.resolve()
     .then(() => prisma.domain.findMany({ select: { name: true }, take: MAX_SERVED_DOMAINS }))
@@ -240,17 +264,16 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
   const timeoutMs = Math.min(Math.max(parseInt(process.env['SERVED_CERT_PROBE_TIMEOUT_MS'] ?? '4000', 10) || 4000, 500), 15_000);
   const httpsServer = httpsServerState();
   const httpsTarget = httpsProbeTarget({ active: httpsServer.listening, port: httpsServer.port });
-  const [results, httpsResult] = await Promise.all([
-    Promise.all(targets.map((t) => probeServedCert(t, hostname, { timeoutMs }))),
-    httpsTarget ? probeServedCert(httpsTarget, hostname, { timeoutMs }) : Promise.resolve(null),
-  ]);
-
   const certs = await prisma.certificate.findMany({
     select: {
       id: true, name: true, type: true, status: true, acmeStaging: true, certPem: true, keyPem: true,
-      isActiveProtocol: true, isActiveHttps: true, expiresAt: true,
+      isActiveProtocol: true, isActiveHttps: true, expiresAt: true, services: true,
     },
   });
+  const [results, httpsResult] = await Promise.all([
+    Promise.all(targets.map((t) => probeServedCert(t, hostname, { timeoutMs, sni: probeServername(t.protocol, certs, hostname) }))),
+    httpsTarget ? probeServedCert(httpsTarget, hostname, { timeoutMs }) : Promise.resolve(null),
+  ]);
   const byFingerprint = new Map<string, { id: string; name: string }>();
   for (const c of certs) {
     if (!c.certPem) continue;

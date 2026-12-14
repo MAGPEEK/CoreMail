@@ -180,7 +180,8 @@ export function localProbeHost(address: string | null | undefined, localAddresse
 export async function probeServedCert(
   target: ProbeTarget,
   servername: string,
-  opts: { timeoutMs?: number; ca?: string | Buffer | Array<string | Buffer> } = {},
+  // 10.9.8: `sni` = the name sent in the handshake when it differs from the name judged (servername)
+  opts: { timeoutMs?: number; ca?: string | Buffer | Array<string | Buffer>; sni?: string } = {},
 ): Promise<ProbeResult> {
   const mode = target.implicitTls ? 'tls' : 'starttls';
   const local = localProbeHost(target.host ?? '127.0.0.1');
@@ -195,7 +196,8 @@ export async function probeServedCert(
   const destroy = () => { secure?.destroy(); plain?.destroy(); };
   try {
     const run = async (): Promise<ServedCert> => {
-      const sni = net.isIP(servername) ? undefined : servername;
+      const sniName = opts.sni ?? servername;
+      const sni = net.isIP(sniName) ? undefined : sniName;
       const tlsOpts: tls.ConnectionOptions = {
         rejectUnauthorized: false,
         // `authorized` then judges the chain only (describeCert keeps the name check apart):

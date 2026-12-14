@@ -42,7 +42,7 @@ installFakePrisma({
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { requireAuth } = await import('../../middleware/auth.js');
-const { adminCertificatesRouter, pemKeyMismatch } = await import('./certificates.js');
+const { adminCertificatesRouter, pemKeyMismatch, probeServername } = await import('./certificates.js');
 const { decryptPrivateKey } = await import('@coremail/storage');
 /** The plain PEMs of a created row (keyPem is stored encrypted at rest). */
 const pems = (row: Row | undefined) => ({ certPem: String(row!['certPem']), keyPem: decryptPrivateKey(String(row!['keyPem'])) });
@@ -191,4 +191,15 @@ test('10.9.6 DELETE /:id: 404 only for a missing certificate, any other failure 
   const broken = await call('DELETE', '/broken');
   assert.equal(broken.status, 500);
   assert.doesNotMatch(String(broken.json['error']), /connection lost/, 'no raw error text');
+});
+
+test('10.9.8: a mail port is probed with the name of the certificate assigned to its protocol', () => {
+  const imap = core.generateSelfSignedCert('imap.example.test').certPem;
+  const mail = core.generateSelfSignedCert('mail.example.test').certPem;
+  const row = (certPem: string, services: string[]) => ({ certPem, services, isActiveProtocol: true, status: 'ACTIVE', type: 'LETSENCRYPT', acmeStaging: false });
+  const certs = [row(imap, ['IMAP']), row(mail, ['POP3'])];
+  assert.equal(probeServername('imap', certs, 'mail.example.test'), 'imap.example.test', 'own protocol certificate → its name');
+  assert.equal(probeServername('pop3', certs, 'mail.example.test'), 'mail.example.test', 'covers the public host name');
+  assert.equal(probeServername('smtp', certs, 'mail.example.test'), 'mail.example.test', 'nothing assigned');
+  assert.equal(probeServername('imap', [{ ...certs[0]!, acmeStaging: true }], 'mail.example.test'), 'mail.example.test', 'staging is never served');
 });
