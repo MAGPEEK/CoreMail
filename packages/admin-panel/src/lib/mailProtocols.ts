@@ -43,6 +43,10 @@ export interface ProtocolCert {
   isActiveProtocol?: boolean;
   /** Newer servers: the protocols the certificate serves or waits for. */
   protocols?: readonly string[];
+  /** 10.9.9: the protocols that serve this certificate when a client asks for one of its names (SNI). */
+  sniProtocols?: readonly string[];
+  /** The certificate's names (for the name hint on the badges). */
+  domains?: readonly string[];
 }
 
 /** The protocols a certificate holds (serves, or waits for while not issued), canonical order. */
@@ -169,4 +173,31 @@ export function protocolMoveToast(
   if (!value) return `${p}: zurück auf das selbstsignierte Zertifikat`;
   if (pending) return `${p}: wird nach der Ausstellung „${certName}“ zugewiesen`;
   return `${p}: jetzt „${certName}“${previous && previous !== certName ? ` (vorher „${previous}“)` : ''}`;
+}
+
+// ── 10.9.9: served by name (SNI) — client-side copy of the server's pre-selection ──
+
+/** The protocols a host name points at: imap. → IMAP, smtp. → SMTP, pop./pop3. → POP3, any other name → all four. */
+export function nameProtocols(name: string): CertProtocol[] {
+  const first = name.trim().toLowerCase().split('.')[0];
+  if (first === 'imap') return ['IMAP'];
+  if (first === 'smtp') return ['SMTP'];
+  if (first === 'pop' || first === 'pop3') return ['POP3'];
+  return [...CERT_PROTOCOLS];
+}
+
+/** Pre-selection of "Ausliefern per Name (SNI)": the union over all names (none for an empty list). */
+export function sniPreselect(names: readonly string[]): CertProtocol[] {
+  const on = new Set(names.filter((n) => n.trim()).flatMap(nameProtocols));
+  return CERT_PROTOCOLS.filter((p) => on.has(p));
+}
+
+/** The first name of `names` that fits protocol `p` (same rule as the pre-selection), or null. */
+export function sniNameHint(names: readonly string[] | undefined, p: CertProtocol): string | null {
+  return (names ?? []).find((n) => n.trim() && nameProtocols(n).includes(p)) ?? null;
+}
+
+/** The protocols a certificate is served for by name (SNI), canonical order. */
+export function sniOf(cert: Pick<ProtocolCert, 'sniProtocols'>): CertProtocol[] {
+  return CERT_PROTOCOLS.filter((p) => cert.sniProtocols?.includes(p));
 }

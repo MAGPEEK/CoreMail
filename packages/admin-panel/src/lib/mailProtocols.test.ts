@@ -2,8 +2,31 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CERT_PROTOCOLS, hasMailProtocols, isCertUsable, isStagingCert, protocolBody, protocolHolder, protocolLabel, protocolList,
-  protocolLockReason, protocolMoveToast, protocolsOf, protocolSwitchesLocked, takenFrom, toggleProtocol,
+  protocolLockReason, protocolMoveToast, protocolsOf, protocolSwitchesLocked, sniNameHint, sniOf, sniPreselect, takenFrom, toggleProtocol,
 } from './mailProtocols.ts';
+
+test('10.9.9: SNI pre-selection by first label, union over all names', () => {
+  assert.deepEqual(sniPreselect(['imap.example.com']), ['IMAP']);
+  assert.deepEqual(sniPreselect(['SMTP.example.com']), ['SMTP']);
+  assert.deepEqual(sniPreselect(['pop.example.com']), ['POP3']);
+  assert.deepEqual(sniPreselect(['pop3.example.com']), ['POP3']);
+  assert.deepEqual(sniPreselect(['imap.example.com', 'smtp.example.com']), ['SMTP', 'IMAP']);
+  for (const other of ['mail.example.com', 'webmail.example.com', '*.example.com', 'example.com', 'popper.example.com']) {
+    assert.deepEqual(sniPreselect([other]), ['SMTP', 'IMAP', 'POP3', 'HTTPS'], other);
+  }
+  assert.deepEqual(sniPreselect(['imap.example.com', 'mail.example.com']), ['SMTP', 'IMAP', 'POP3', 'HTTPS'], 'one other name means all four');
+  assert.deepEqual(sniPreselect([]), []);
+  assert.deepEqual(sniPreselect(['', '  ']), []);
+});
+
+test('10.9.9: name hint = first name that fits the protocol; sniOf in canonical order', () => {
+  assert.equal(sniNameHint(['imap.example.com', 'mail.example.com'], 'SMTP'), 'mail.example.com');
+  assert.equal(sniNameHint(['imap.example.com'], 'IMAP'), 'imap.example.com');
+  assert.equal(sniNameHint(['imap.example.com'], 'HTTPS'), null);
+  assert.equal(sniNameHint(undefined, 'HTTPS'), null);
+  assert.deepEqual(sniOf({ sniProtocols: ['HTTPS', 'IMAP'] }), ['IMAP', 'HTTPS']);
+  assert.deepEqual(sniOf({}), []);
+});
 
 test('10.9: four switches, the HTTPS one labelled just "HTTPS"', () => {
   assert.deepEqual([...CERT_PROTOCOLS], ['SMTP', 'IMAP', 'POP3', 'HTTPS']);
@@ -108,7 +131,7 @@ test('certificate list: the protocol badges are the switches; no HTTPS lock / se
   const component = readFileSync(new URL('../components/ServedCert.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /\bLockOpen\b|httpsSwitchLabel|mailSwitchLabel|activate-https|activateProtocolMutation/);
   assert.match(page, /useCertProtocolMutation\(\)/, 'the expanded row shares the badge mutation');
-  assert.match(component, /aria-pressed=\{badge\.assigned\}/);
+  assert.match(component, /aria-pressed=\{isDefault \|\| badge\.state === 'sni'\}/);
   assert.match(component, /aria-label=\{badge\.actionLabel\}/);
   assert.match(component, /protocolBadges\(cert, allCerts, chips[,)]/);
 });

@@ -18,7 +18,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, CheckCircle2, HelpCircle, Info, Loader2, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, HelpCircle, Info, Loader2, RefreshCw, type LucideIcon } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import { useLanguageStore } from '../store/language.js';
@@ -31,11 +31,11 @@ import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
   bothNamesPrefill, certServiceChips, fixActionText, fixBody, fixButtonText, fixToast, httpsServedProblem, httpsSwitchName, httpsWarningText,
-  mailBannerFix, partialCoverageNotes, protocolBadges, protocolFixes, rowFix, unreadableKeyText, warningSummary, type AcmePrefill,
+  httpsNameRow, mailBannerFix, partialCoverageNotes, protocolBadges, protocolFixes, rowFix, unreadableKeyText, warningSummary, type AcmePrefill,
   type BadgeLook, type ProtocolBadge, type ProtocolFix, type ServedPort, type ServedReport, type UnreadableKeyCert,
 } from '../lib/servedCert.js';
 import {
-  isCertUsable, isStagingCert, protocolBody, protocolHolder, protocolMoveToast, protocolsOf, toggleProtocol, type CertProtocol,
+  isCertUsable, isStagingCert, protocolBody, protocolHolder, protocolMoveToast, protocolsOf, sniOf, toggleProtocol, type CertProtocol,
   type LockableCert, type ProtocolCert,
 } from '../lib/mailProtocols.js';
 
@@ -83,6 +83,25 @@ export function useCertProtocolMutation() {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
       recheck();
       toast.success(protocolMoveToast(changed, value, cert.name, previous ?? null, res?.protocolPending === 'no-pem'));
+    },
+    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? 'Umschalten fehlgeschlagen'),
+  });
+}
+
+/**
+ * 10.9.9: one "served by name (SNI)" switch of a certificate, applied right away
+ * (PUT { sniProtocols }) — shared by the list badges and the expanded row.
+ */
+export function useCertSniMutation() {
+  const qc = useQueryClient();
+  const recheck = useRecheckServedSoon();
+  return useMutation({
+    mutationFn: ({ cert, next }: { cert: { id: string; name: string }; next: CertProtocol[]; changed: CertProtocol; value: boolean }) =>
+      api.put(`/admin/certificates/${cert.id}`, { sniProtocols: next }),
+    onSuccess: (_res, { cert, changed, value }) => {
+      void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
+      recheck();
+      toast.success(`${changed}: ${value ? 'wird' : 'wird nicht mehr'} für die Namen von „${cert.name}“ ausgeliefert`);
     },
     onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? 'Umschalten fehlgeschlagen'),
   });
@@ -225,6 +244,34 @@ export function PublicHttpsStatus() {
 }
 
 /**
+ * 10.9.9: the public HTTPS check per host name of the mail domains — warning style when
+ * one is invalid, collapsed (details/summary) when all are valid. Nothing while empty.
+ */
+export function HttpsNamesList() {
+  const { can } = usePermissions();
+  const { data } = useServedCert(can('servers', 'read'));
+  const rows = (data?.httpsNames ?? []).map(httpsNameRow);
+  if (rows.length === 0) return null;
+  const bad = rows.some((r) => r.invalid);
+  return (
+    <details open={bad} className={`mb-4 text-xs rounded-lg border px-3 py-2 ${bad ? 'bg-warning-bg border-warning-line text-warning-fg' : 'border-line text-fg-muted'}`}>
+      <summary className="cursor-pointer font-medium">
+        {bad ? 'HTTPS-Namen: mindestens ein Name liefert kein gültiges Zertifikat' : `HTTPS-Namen (${rows.length}) – alle gültig`}
+      </summary>
+      <ul className="mt-1 space-y-0.5">
+        {rows.map((r) => (
+          <li key={r.hostname} className="flex flex-wrap gap-x-2">
+            <span className="font-mono">{r.hostname}</span>
+            <span><span aria-hidden="true">{r.mark} </span>{r.text}</span>
+            <span>· {r.certName}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/**
  * 10.9.2: a mail protocol serves a trusted certificate for its protocol host name
  * (imap.<domain>) but not for the public host name — a muted info line (no warning,
  * no "Jetzt zuweisen") with "Zertifikat für beide Namen anfordern", which opens the
@@ -327,6 +374,8 @@ const BADGE_LOOK: Record<BadgeLook, { Icon: LucideIcon | null; className: string
   warning: { Icon: AlertTriangle, className: 'bg-warning-bg text-warning-fg border-warning-line' },
   off:     { Icon: null,          className: 'bg-surface-2 text-fg-muted border-line' },
   pending: { Icon: null,          className: 'bg-surface-2 text-fg-muted border-line border-dashed' },
+  // 10.9.9: served by name only — outline, not filled, with a check (not by colour alone)
+  sni:     { Icon: Check,         className: 'bg-transparent text-success-fg border-success-line' },
 };
 
 /**
@@ -337,11 +386,14 @@ const BADGE_LOOK: Record<BadgeLook, { Icon: LucideIcon | null; className: string
  * opens on hover and keyboard focus, stays open while hovered, closes with
  * Escape; it is positioned fixed so the scrolling table does not clip it.
  */
-function ProtocolBadgeChip({ badge, interactive, busy, onToggle }: {
-  badge:       ProtocolBadge;
-  interactive: boolean;
-  busy:        boolean;
-  onToggle:    () => void;
+function ProtocolBadgeChip({ badge, interactive, busy, onToggle, onMakeDefault }: {
+  badge:         ProtocolBadge;
+  interactive:   boolean;
+  busy:          boolean;
+  /** Switches "served by name" on / off (not for the default badge). */
+  onToggle:      () => void;
+  /** Served-by-name badge: "Als Standard setzen". */
+  onMakeDefault: () => void;
 }) {
   const tipId = useId();
   const wrapRef = useRef<HTMLSpanElement>(null);
@@ -365,21 +417,27 @@ function ProtocolBadgeChip({ badge, interactive, busy, onToggle }: {
   }, [pos]);
 
   const { Icon, className } = BADGE_LOOK[badge.look];
-  const locked = badge.lockReason !== null;
+  const isDefault = badge.state === 'default';
+  const locked = badge.lockReason !== null || isDefault;
   const base = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg ${className}`;
-  const label = <>{Icon && <Icon size={12} aria-hidden="true" />}{badge.protocol}</>;
+  const label = <>
+    {Icon && <Icon size={12} aria-hidden="true" />}{badge.protocol}{isDefault && ' · Standard'}
+    {badge.nameHint && <Info size={11} aria-hidden="true" />}
+  </>;
   const lines = interactive && !locked ? [...badge.lines, `Klicken: ${badge.actionLabel}`] : badge.lines;
+  // blur only closes the tooltip when the focus leaves the whole chip (the tooltip holds a button)
+  const blur = (e: React.FocusEvent) => { if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) close(); };
   return (
     <span ref={wrapRef} className="inline-flex" onMouseEnter={open} onMouseLeave={close}>
       {interactive ? (
-        <button type="button" aria-pressed={badge.assigned} aria-label={badge.actionLabel} aria-describedby={tipId}
-          aria-disabled={locked || busy || undefined} onFocus={open} onBlur={close}
+        <button type="button" aria-pressed={isDefault || badge.state === 'sni'} aria-label={badge.actionLabel} aria-describedby={tipId}
+          aria-disabled={locked || busy || undefined} onFocus={open} onBlur={blur}
           onClick={() => { if (!locked && !busy) onToggle(); }}
           className={`${base} ${locked || busy ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
           {label}
         </button>
       ) : (
-        <span tabIndex={0} aria-describedby={tipId} onFocus={open} onBlur={close} className={base}>
+        <span tabIndex={0} aria-describedby={tipId} onFocus={open} onBlur={blur} className={base}>
           {label}
         </span>
       )}
@@ -390,6 +448,10 @@ function ProtocolBadgeChip({ badge, interactive, busy, onToggle }: {
           <ul className="space-y-0.5">
             {lines.slice(1).map((d) => <li key={d}>{d}</li>)}
           </ul>
+          {interactive && badge.state === 'sni' && (
+            <button type="button" className="btn-secondary text-xs mt-2" disabled={busy}
+              onClick={() => { close(); onMakeDefault(); }}>Als Standard setzen</button>
+          )}
         </div>
       </div>
     </span>
@@ -415,6 +477,7 @@ export function CertServiceChips({ cert, allCerts }: {
   const { data } = useServedCert(can('servers', 'read'));
   const assign = useApplyFix();
   const toggle = useCertProtocolMutation();
+  const sniToggle = useCertSniMutation();
   const t = useT() as Translate;
   const lang = useLanguageStore((s) => s.lang);
   // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one;
@@ -430,20 +493,24 @@ export function CertServiceChips({ cert, allCerts }: {
     byProxy: httpsByProxyText(reportFront(data), t),
     assignedWarning: rowHint ? renderProxyHint(rowHint, t, lang) : null,
     fixes,
+    httpsNames: data?.httpsNames ?? [],
   });
   const fix = rowFix(cert.id, fixes);
   const onToggle = (b: ProtocolBadge) => {
-    const value = !b.assigned;
-    toggle.mutate({
-      cert, changed: b.protocol, value,
-      next: toggleProtocol(protocolsOf(cert), b.protocol, value),
-      previous: value ? protocolHolder(allCerts, b.protocol, cert.id) : null,
-    });
+    const value = b.state === 'off';
+    sniToggle.mutate({ cert, changed: b.protocol, value, next: toggleProtocol(sniOf(cert), b.protocol, value) });
   };
+  // "Als Standard setzen": the default-switch mutation with value true (toast and move as in the expanded row)
+  const onMakeDefault = (b: ProtocolBadge) => toggle.mutate({
+    cert, changed: b.protocol, value: true,
+    next: toggleProtocol(protocolsOf(cert), b.protocol, true),
+    previous: protocolHolder(allCerts, b.protocol, cert.id),
+  });
   return (
     <div className="flex flex-wrap items-center gap-1">
       {badges.map((b) => (
-        <ProtocolBadgeChip key={b.protocol} badge={b} interactive={canWrite} busy={toggle.isPending} onToggle={() => onToggle(b)} />
+        <ProtocolBadgeChip key={b.protocol} badge={b} interactive={canWrite} busy={toggle.isPending || sniToggle.isPending}
+          onToggle={() => onToggle(b)} onMakeDefault={() => onMakeDefault(b)} />
       ))}
       {fix && (
         <Can area="servers" access="write">

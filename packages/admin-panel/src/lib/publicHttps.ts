@@ -44,6 +44,8 @@ export type HttpsFixHint = 'upstream' | 'switch-on' | 'not-served-yet' | 'replac
 /** The fields GET /served adds in 10.8.2 (absent on older servers). */
 export interface PublicHttpsFields {
   publicHttps?: PublicHttpsResult | null;
+  /** 10.9.9: one public HTTPS check per host name of the mail domains (may be empty while the checks run). */
+  httpsNames?: PublicHttpsResult[];
   httpsTrust?: 'ok' | 'problem' | 'unknown';
   httpsHint?: HttpsFixHint | null;
   httpsSuggestedCert?: { id: string; name: string; isActiveHttps: boolean } | null;

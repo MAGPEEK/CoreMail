@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bothNamesPrefill, certServiceChips, chipLabel, fixActionText, fixBody, fixButtonText, fixSuggestionLine, fixToast, mailBannerFix,
-  partialCoverageNotes, partialCoverageText, httpsSwitchName, protocolBadges, protocolFixes, rowFix, warningMailProtocols,
+  partialCoverageNotes, partialCoverageText, httpsNameRow, httpsSwitchName, protocolBadges, protocolFixes, rowFix, warningMailProtocols,
   portLabel, problemPorts, problemText, warningSummary, type ServedReport, type ServedPort,
 } from './servedCert.ts';
 
@@ -175,8 +175,10 @@ test('protocolBadges: always four, fixed order, plain names; assigned/not assign
   assert.deepEqual(badges.map((b) => b.protocol), ['SMTP', 'IMAP', 'POP3', 'HTTPS']);
   assert.deepEqual(badges.map((b) => b.assigned), [false, true, false, true]);
   assert.deepEqual(badges.map((b) => b.look), ['off', 'ok', 'off', 'ok']);
-  assert.equal(badges[0]!.actionLabel, 'SMTP diesem Zertifikat zuweisen');
-  assert.equal(badges[1]!.actionLabel, 'IMAP von diesem Zertifikat entfernen');
+  assert.equal(badges[0]!.actionLabel, 'SMTP: Ausliefern per Name einschalten');
+  assert.equal(badges[1]!.actionLabel, 'IMAP ist Standard dieses Zertifikats');
+  assert.deepEqual(badges.map((b) => b.state), ['off', 'default', 'off', 'default']);
+  assert.ok(badges[1]!.lines.includes('Standard für IMAP – zum Ändern bei einem anderen Zertifikat „Als Standard setzen“.'));
   assert.ok(badges[0]!.lines.includes('Zurzeit: „mail.localhost“'), 'names the current holder');
   assert.ok(badges[1]!.lines.includes('Zurzeit: „mail.example.com“'));
   assert.ok(badges.every((b) => b.lockReason === null), 'a valid certificate can switch everything');
@@ -459,4 +461,39 @@ test('fixBody: mixed fix sends fresh mail set plus moving, and https:true', () =
 
 test('fixBody: unknown target — only the moving protocols', () => {
   assert.deepEqual(fixBody({ protocols: ['SMTP'] }, undefined), { services: ['SMTP'] });
+});
+
+test('10.9.9 protocolBadges: three states — default, served by name, off (with name hint)', () => {
+  const c = row({
+    id: 'c', name: 'mail.example.com', services: ['IMAP'], isActiveProtocol: true,
+    sniProtocols: ['IMAP', 'SMTP'], domains: ['imap.example.com', 'mail.example.com'],
+  });
+  const [smtp, imap, pop3, https] = protocolBadges(c, [c], [], NOW);
+  assert.deepEqual([smtp, imap, pop3, https].map((b) => b.state), ['sni', 'default', 'off', 'off']);
+  assert.deepEqual([smtp, imap, pop3, https].map((b) => b.look), ['sni', 'ok', 'off', 'off']);
+  assert.equal(smtp!.actionLabel, 'SMTP: Ausliefern per Name ausschalten');
+  assert.equal(smtp!.lockReason, null, 'a served-by-name badge can always be switched off');
+  assert.ok(smtp!.lines.includes('Ausgeliefert für: imap.example.com, mail.example.com'));
+  assert.ok(imap!.lines.includes('Ausgeliefert für: imap.example.com, mail.example.com'));
+  // off + a name that fits → hint; off without a fitting name → none
+  assert.equal(pop3!.nameHint, 'mail.example.com');
+  assert.ok(pop3!.lines.includes('Der Name mail.example.com passt zu POP3 – POP3 liefert dieses Zertifikat aber nicht aus. Klicken zum Einschalten.'));
+  assert.equal(smtp!.nameHint, null, 'only the off state carries the hint');
+  assert.equal(https!.nameHint, 'mail.example.com');
+  const imapOnly = row({ id: 'i', domains: ['imap.example.com'] });
+  assert.deepEqual(protocolBadges(imapOnly, [imapOnly], [], NOW).map((b) => b.nameHint), [null, 'imap.example.com', null, null]);
+});
+
+test('10.9.9 HTTPS tooltip lists the checked names of this certificate, warns for invalid ones', () => {
+  const chk = (hostname: string, outcome: 'valid' | 'invalid' | 'unverifiable', certId: string | null, reason: string | null = null) =>
+    ({ hostname, outcome, reason, detail: null, certId, certName: certId, servedBy: 'coremail', checkedAt: '', port: 443, peer: null }) as never;
+  const c = row({ id: 'c', isActiveHttps: true, services: [], protocols: ['HTTPS'], sniProtocols: ['HTTPS'], domains: ['mail.example.com'] });
+  const names = [chk('mail.example.com', 'valid', 'c'), chk('webmail.example.com', 'invalid', 'c', 'Name passt nicht'), chk('other.example.com', 'valid', 'x')];
+  const lines = protocolBadges(c, [c], [], NOW, { httpsNames: names })[3]!.lines;
+  assert.ok(lines.includes('Ausgeliefert für: mail.example.com, webmail.example.com'));
+  assert.ok(lines.includes('Warnung: webmail.example.com – Name passt nicht'));
+  assert.ok(!lines.some((l) => l.includes('other.example.com')));
+  assert.deepEqual(httpsNameRow(names[1]), { hostname: 'webmail.example.com', mark: '⚠', text: 'ungültig (Name passt nicht)', certName: 'c', invalid: true });
+  assert.equal(httpsNameRow(chk('a.example.com', 'unverifiable', null)).mark, '–');
+  assert.equal(httpsNameRow(chk('a.example.com', 'valid', 'c')).mark, '✓');
 });

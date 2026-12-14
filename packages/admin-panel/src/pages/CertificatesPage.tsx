@@ -33,13 +33,14 @@ import {
 } from '../lib/proxyHints.js';
 import { useLanguageStore } from '../store/language.js';
 import {
-  CertServiceChips, PartialCoverageInfo, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useRecheckServedSoon,
+  CertServiceChips, HttpsNamesList, PartialCoverageInfo, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useCertSniMutation,
+  useRecheckServedSoon,
 } from '../components/ServedCert.js';
 import type { AcmePrefill } from '../lib/servedCert.js';
 import { Toggle } from '../components/Toggle.js';
 import {
   CERT_PROTOCOLS, isCertUsable, isStagingCert, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolHolder, protocolLabel, protocolList,
-  protocolsOf, protocolSwitchesLocked, takenFrom, toggleProtocol, type CertProtocol,
+  protocolsOf, protocolSwitchesLocked, sniOf, sniPreselect, takenFrom, toggleProtocol, type CertProtocol,
 } from '../lib/mailProtocols.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -60,6 +61,8 @@ interface Certificate {
   isActiveProtocol: boolean;
   /** 10.9: SMTP/IMAP/POP3/HTTPS the certificate serves (or waits for while pending) */
   protocols?:       string[];
+  /** 10.9.9: the protocols that serve the certificate when a client asks for one of its names */
+  sniProtocols?:    string[];
   acmeEmail:        string | null;
   /** Let's Encrypt staging environment (test certificate, not trusted by browsers) */
   acmeStaging?:     boolean;
@@ -124,8 +127,10 @@ function TypeBadge({ type, staging }: { type: CertType; staging?: boolean | unde
  * changed (e.g. mail protocols of a staging certificate).
  */
 function ProtocolSwitches({
-  on, onChange, allCerts, currentCertId, disabled = [], showTaken = true, busy = false, httpsNote,
+  on, onChange, allCerts, currentCertId, disabled = [], showTaken = true, busy = false, httpsNote, title,
 }: {
+  /** Legend; default: the protocols title */
+  title?:         string;
   on:             readonly CertProtocol[];
   onChange:       (next: CertProtocol[], changed: CertProtocol, value: boolean) => void;
   allCerts?:      Certificate[];
@@ -140,7 +145,7 @@ function ProtocolSwitches({
   const taken = showTaken ? takenFrom(allCerts, on, currentCertId) : [];
   return (
     <fieldset>
-      <legend className="text-sm font-medium text-fg-muted mb-2">{t('cert_protocols')}</legend>
+      <legend className="text-sm font-medium text-fg-muted mb-2">{title ?? t('cert_protocols')}</legend>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {CERT_PROTOCOLS.map((p) => (
           <div key={p} className="flex items-center gap-2" title={PROTOCOL_PURPOSE[p]}>
@@ -158,6 +163,33 @@ function ProtocolSwitches({
           {protocolList(protocols)} {protocols.length === 1 ? 'ist' : 'sind'} aktuell bei „{holder}“ — beim Speichern wechselt {protocols.length === 1 ? 'es' : 'jedes davon'} auf dieses Zertifikat.
         </p>
       ))}
+    </fieldset>
+  );
+}
+
+/**
+ * 10.9.9: "Ausliefern per Name (SNI)" of the create dialogs — pre-filled from the
+ * entered names (sniPreselect) and re-derived while they change, until the admin
+ * touches a checkbox.
+ */
+function useSniSelection(names: readonly string[]) {
+  const [manual, setManual] = useState<CertProtocol[] | null>(null);
+  return { sni: manual ?? sniPreselect(names), setSni: setManual };
+}
+
+function SniCheckboxes({ sni, onChange }: { sni: readonly CertProtocol[]; onChange: (next: CertProtocol[]) => void }) {
+  return (
+    <fieldset>
+      <legend className="text-sm font-medium text-fg-muted mb-2">Ausliefern per Name (SNI)</legend>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {CERT_PROTOCOLS.map((p) => (
+          <label key={p} className="flex items-center gap-2 text-sm text-fg-muted" title={PROTOCOL_PURPOSE[p]}>
+            <input type="checkbox" checked={sni.includes(p)} onChange={(e) => onChange(toggleProtocol(sni, p, e.target.checked))} />
+            {protocolLabel(p)}
+          </label>
+        ))}
+      </div>
+      <p className="mt-1 text-xs text-fg-subtle">Ein angehaktes Protokoll liefert dieses Zertifikat aus, wenn ein Client einen seiner Namen anfragt.</p>
     </fieldset>
   );
 }
@@ -213,6 +245,7 @@ export function CertificatesPage() {
 
   // 10.9: one protocol switch in the expanded row — applied right away (PUT); shared with the list badges
   const protocolMutation = useCertProtocolMutation();
+  const sniMutation = useCertSniMutation();
 
   function confirmDelete(cert: Certificate) {
     const activeFor = protocolsOf(cert).filter((p) => p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
@@ -310,6 +343,7 @@ export function CertificatesPage() {
           per-service status (incl. "HTTPS aktiv") is the chip in the list */}
       <ServedCertWarning />
       <PublicHttpsStatus />
+      <HttpsNamesList />
       <PartialCoverageInfo allCerts={certs} onRequestBoth={(prefill) => { setLePrefill(prefill); setModal('letsencrypt'); }} />
 
       {/* Status banners */}
@@ -383,6 +417,7 @@ export function CertificatesPage() {
                             {/* 10.9: the four protocol switches — applied right away */}
                             <div className="col-span-2">
                               <ProtocolSwitches
+                                title="Standard für"
                                 on={protocolsOf(cert)}
                                 allCerts={certs}
                                 currentCertId={cert.id}
@@ -394,6 +429,19 @@ export function CertificatesPage() {
                                 })}
                               />
                               <ProtocolStateHint cert={cert} />
+                              {/* 10.9.9: served by name (SNI) — applied right away */}
+                              <div className="mt-3">
+                                <ProtocolSwitches
+                                  title="Ausliefern per Name (SNI)"
+                                  on={sniOf(cert)}
+                                  showTaken={false}
+                                  busy={!canWrite || sniMutation.isPending}
+                                  onChange={(next, changed, value) => sniMutation.mutate({ cert, next, changed, value })}
+                                />
+                                <p className="mt-1 text-xs text-fg-subtle">
+                                  Ein eingeschaltetes Protokoll liefert dieses Zertifikat aus, wenn ein Client einen seiner Namen anfragt. Der Standard wird immer ausgeliefert.
+                                </p>
+                              </div>
                             </div>
                             {cert.acmeEmail && (
                               <div>
@@ -534,6 +582,7 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
   const forPublicHost = !!suggest?.publicHostname && baseDomains.includes(suggest.publicHostname);
   const sanOptions = forPublicHost ? (suggest?.sans ?? []).filter(x => !baseDomains.includes(x.name)) : [];
   const allDomains = [...new Set([...baseDomains, ...sanOptions.filter(x => extraSans[x.name]).map(x => x.name)])];
+  const { sni, setSni } = useSniSelection(allDomains); // incl. the extra names (autodiscover. → all four)
 
   const mutation = useMutation({
     mutationFn: () => api.post('/admin/certificates/letsencrypt', {
@@ -542,6 +591,7 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
       email,
       // staging certificates never serve SMTP/IMAP/POP3 (refused by the server)
       ...protocolBody(staging ? protocols.filter((p) => p === 'HTTPS') : protocols),
+      sniProtocols: sni,
       autoRenew,
       staging,
     }),
@@ -603,6 +653,7 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
             <p className="mt-2 text-xs text-fg-subtle">Wird nach der Ausstellung automatisch für {protocolList(protocols)} verwendet.</p>
           ) : null}
         </div>
+        <SniCheckboxes sni={sni} onChange={setSni} />
         <div className="flex gap-6">
           <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
             <input type="checkbox" checked={autoRenew} onChange={e => setAutoRenew(e.target.checked)}
@@ -725,12 +776,14 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
   const [certPem, setCertPem]   = useState('');
   const [keyPem, setKeyPem]     = useState('');
   const [chainPem, setChainPem] = useState('');
+  const { sni, setSni } = useSniSelection(parseDomainList(domains));
 
   const mutation = useMutation({
     mutationFn: () => api.post('/admin/certificates/upload', {
       name,
       domains: domains.split('\n').map(d => d.trim()).filter(Boolean),
       ...protocolBody(protocols),
+      sniProtocols: sni,
       certPem,
       keyPem,
       ...(chainPem.trim() ? { chainPem } : {}),
@@ -755,6 +808,7 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
             rows={2} className="input font-mono text-sm" placeholder="mail.company.com" />
         </Field>
         <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
+        <SniCheckboxes sni={sni} onChange={setSni} />
         <Field label="Zertifikat (PEM)">
           <textarea value={certPem} onChange={e => setCertPem(e.target.value)}
             rows={5} className="input font-mono text-xs"
@@ -791,12 +845,14 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
   const [domains, setDomains]   = useState('');
   const [protocols, setProtocols] = useState<CertProtocol[]>([]);
   const [days, setDays]         = useState(365);
+  const { sni, setSni } = useSniSelection(parseDomainList(domains));
 
   const mutation = useMutation({
     mutationFn: () => api.post('/admin/certificates/self-signed', {
       name,
       domains: domains.split('\n').map(d => d.trim()).filter(Boolean),
       ...protocolBody(protocols),
+      sniProtocols: sni,
       days,
     }),
     onSuccess: () => {
@@ -822,6 +878,7 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
             rows={2} className="input font-mono text-sm" placeholder="localhost" />
         </Field>
         <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
+        <SniCheckboxes sni={sni} onChange={setSni} />
         <Field label="Gültigkeit (Tage)">
           <input type="number" value={days} onChange={e => setDays(Number(e.target.value))}
             min={1} max={3650} className="input w-32" />

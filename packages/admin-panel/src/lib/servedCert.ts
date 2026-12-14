@@ -6,8 +6,9 @@
  */
 import {
   CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolList, protocolLockReason, protocolsOf, type CertProtocol,
-  type LockableCert, type MailProtocol, type ProtocolCert,
+  sniNameHint, type LockableCert, type MailProtocol, type ProtocolCert,
 } from './mailProtocols.ts';
+import type { PublicHttpsResult } from './publicHttps.ts';
 
 export type ServedProblem = 'self-signed' | 'hostname-mismatch' | 'expired' | null;
 /**
@@ -372,13 +373,18 @@ export function httpsWarningText(report: ServedReport, https: ServedPort): strin
 
 // ── 10.9: the protocol badges of a certificate row are its switches ──────────
 
-/** ok / warning: assigned (served-state colour); off: not assigned; pending: claimed, not issued yet. */
-export type BadgeLook = 'ok' | 'warning' | 'off' | 'pending';
+/** ok / warning: default (served-state colour); sni: served by name only; off: neither; pending: claimed, not issued yet. */
+export type BadgeLook = 'ok' | 'warning' | 'off' | 'pending' | 'sni';
+/** 10.9.9: default = the certificate a protocol serves without SNI; sni = served by name only; off = neither. */
+export type BadgeState = 'default' | 'sni' | 'off';
 
 export interface ProtocolBadge {
   protocol: CertProtocol;
-  /** Switched on for this certificate (aria-pressed), pending claims included. */
+  /** Default for this protocol (pending claims included). */
   assigned: boolean;
+  state: BadgeState;
+  /** Off badge only: a name of the certificate that fits the protocol (the certificate does not serve it). */
+  nameHint: string | null;
   look: BadgeLook;
   /** Accessible name of the badge button: what a click does. */
   actionLabel: string;
@@ -405,7 +411,11 @@ export interface ProtocolBadge {
 export function protocolBadges(
   cert: LockableCert, allCerts: ReadonlyArray<ProtocolCert> | undefined,
   chips: readonly ServiceChip[] = [], now: number = Date.now(),
-  https: { byProxy?: string | null; assignedWarning?: string | null; fixes?: readonly ProtocolFix[] } = {},
+  https: {
+    byProxy?: string | null; assignedWarning?: string | null; fixes?: readonly ProtocolFix[];
+    /** 10.9.9: the public HTTPS checks per host name (served.httpsNames). */
+    httpsNames?: readonly PublicHttpsResult[];
+  } = {},
 ): ProtocolBadge[] {
   const on = protocolsOf(cert);
   return CERT_PROTOCOLS.map((protocol): ProtocolBadge => {
@@ -413,16 +423,24 @@ export function protocolBadges(
     const pending = assigned && cert.status === 'PENDING';
     const chip = chips.find((c) => c.service === protocol);
     const proxyWarning = protocol === 'HTTPS' && assigned && !pending ? https.assignedWarning ?? null : null;
-    const look: BadgeLook = !assigned ? 'off' : pending ? 'pending' : chip?.state === 'warning' || proxyWarning ? 'warning' : 'ok';
+    const bySni = !assigned && !!cert.sniProtocols?.includes(protocol);
+    const state: BadgeState = assigned ? 'default' : bySni ? 'sni' : 'off';
+    const nameHint = state === 'off' ? sniNameHint(cert.domains, protocol) : null;
+    const look: BadgeLook = bySni ? 'sni' : !assigned ? 'off' : pending ? 'pending' : chip?.state === 'warning' || proxyWarning ? 'warning' : 'ok';
     const byProxy = protocol === 'HTTPS' ? https.byProxy ?? null : null;
     const holder = assigned && !pending ? cert.name : protocolHolder(allCerts, protocol, cert.id);
-    const lockReason = protocolLockReason(cert, protocol, !!cert.acmeStaging, now);
+    // a served-by-name badge can always be switched off; the others keep the rules of the default switch
+    const lockReason = bySni ? null : protocolLockReason(cert, protocol, !!cert.acmeStaging, now);
     // 10.9.2: a warning badge names the fix of another certificate — the button sits in that row, not here
     const fix = look === 'warning' ? https.fixes?.find((f) => f.id !== cert.id && f.protocols.includes(protocol)) : undefined;
     const lines = [
       look === 'pending' ? `${protocol} wird nach der Ausstellung zugewiesen`
+        : look === 'sni' ? `${protocol}: wird für die Namen dieses Zertifikats ausgeliefert`
         : look === 'off' ? `${protocol}: nicht diesem Zertifikat zugewiesen`
         : chip ? chipLabel(chip) : `${protocol}: diesem Zertifikat zugewiesen`,
+      ...(state === 'default' ? [`Standard für ${protocol} – zum Ändern bei einem anderen Zertifikat „Als Standard setzen“.`] : []),
+      ...(nameHint ? [`Der Name ${nameHint} passt zu ${protocol} – ${protocol} liefert dieses Zertifikat aber nicht aus. Klicken zum Einschalten.`] : []),
+      ...(state !== 'off' ? servedNamesLines(cert, protocol, https.httpsNames) : []),
       ...(fix ? [fixSuggestionLine(fix, protocol)] : []),
       ...(byProxy ? [byProxy] : []),
       ...(proxyWarning ? [proxyWarning] : []),
@@ -434,10 +452,31 @@ export function protocolBadges(
       ...(lockReason ? [lockReason] : []),
     ];
     return {
-      protocol, assigned, look, lockReason, lines,
-      actionLabel: assigned ? `${protocol} von diesem Zertifikat entfernen` : `${protocol} diesem Zertifikat zuweisen`,
+      protocol, assigned, state, nameHint, look, lockReason, lines,
+      actionLabel: state === 'default' ? `${protocol} ist Standard dieses Zertifikats`
+        : state === 'sni' ? `${protocol}: Ausliefern per Name ausschalten` : `${protocol}: Ausliefern per Name einschalten`,
     };
   });
+}
+
+/** Tooltip lines: the names the certificate is served for on `protocol` (HTTPS: the public checks, with a warning per invalid one). */
+export function servedNamesLines(
+  cert: { id: string; domains?: readonly string[] }, protocol: CertProtocol, httpsNames: readonly PublicHttpsResult[] = [],
+): string[] {
+  if (protocol !== 'HTTPS') return cert.domains?.length ? [`Ausgeliefert für: ${cert.domains.join(', ')}`] : [];
+  const mine = httpsNames.filter((n) => n.certId === cert.id);
+  if (mine.length === 0) return [];
+  return [
+    `Ausgeliefert für: ${mine.map((n) => n.hostname).join(', ')}`,
+    ...mine.filter((n) => n.outcome === 'invalid').map((n) => `Warnung: ${n.hostname} – ${n.reason ?? n.detail ?? 'ungültiges Zertifikat'}`),
+  ];
+}
+
+/** One row of the HTTPS names list: ✓ valid / ⚠ invalid (reason) / – not verifiable. */
+export function httpsNameRow(n: PublicHttpsResult): { hostname: string; mark: string; text: string; certName: string; invalid: boolean } {
+  const [mark, text] = n.outcome === 'valid' ? ['✓', 'gültig']
+    : n.outcome === 'invalid' ? ['⚠', `ungültig${n.reason ? ` (${n.reason})` : ''}`] : ['–', 'nicht prüfbar'];
+  return { hostname: n.hostname, mark, text, certName: n.certName ?? '–', invalid: n.outcome === 'invalid' };
 }
 
 // ── 10.9.2: a protocol certificate for imap.<domain> / smtp.<domain> only ────
