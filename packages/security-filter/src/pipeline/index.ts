@@ -571,7 +571,11 @@ export function authChecks(auth: AuthResult, ms: number, junk?: 'dmarc' | 'local
  */
 export const AUTH_TIMEOUT_MS = 5_000;
 
-/** SPF/DKIM/DMARC that do not finish in time count as a temporary error (like a mailauth failure). */
+/**
+ * SPF/DKIM/DMARC that do not finish in time count as a temporary error (like a mailauth failure).
+ * shortcut: mailauth's authenticate() takes no AbortSignal, so the lookups keep running in the
+ * background after the timeout; pass a signal once mailauth supports one.
+ */
 export function withAuthTimeout(p: Promise<AuthResult>, onTimeout: () => AuthResult, ms = AUTH_TIMEOUT_MS): Promise<AuthResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<AuthResult>((resolve) => {
@@ -824,7 +828,8 @@ export function decideSpam(
 ): PipelineResult {
   if (scan) {
     const { spam, dnsbl, ms } = scan;
-    if (spam.error && config.rspamdBlockOnFailure) {
+    // an allow-listed, authenticated sender is never deferred by a spam-filter outage
+    if (spam.error && config.rspamdBlockOnFailure && !allowlisted) {
       checks.spam = { verdict: 'error', ms };
       log.warn({ err: spam.error, mailFrom: ctx.mailFrom }, 'rspamd scan failed — deferring (rspamdBlockOnFailure)');
       return { action: 'defer', reason: 'Spam filter unavailable — please retry later' };

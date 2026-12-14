@@ -197,3 +197,15 @@ test('pipeline: ClamAV and rspamd run in parallel (worst case max, not sum)', as
   assert.equal(r.action, 'accept');
   assert.ok(Date.now() - started < 280, `took ${Date.now() - started} ms`);
 });
+
+test('review: rspamdBlockOnFailure never defers an allow-listed, authenticated sender', async () => {
+  const fail = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+  const allowDeps = {
+    ...(deps() as unknown as Record<string, unknown>),
+    authenticate: async () => ({ spf: 'pass', dkim: 'pass', dmarc: 'pass', arc: 'none', summary: 'ok', verifiedDomains: ['b.example'] }),
+    blacklist: async () => ({ blocked: false, allowed: true }),
+  } as never;
+  const r = await withFetch(fail, () => runContentChecks(msg, ctx, buildPipelineConfig({ ...SEC, rspamdBlockOnFailure: true }, null, {}), allowDeps));
+  assert.equal(r.action, 'accept');
+  assert.equal(r.checks?.spam?.verdict, 'error');
+});

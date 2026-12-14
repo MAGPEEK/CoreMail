@@ -34,6 +34,7 @@ import {
   callContentFilter,
   CONTENT_FILTER_MAX_BYTES,
   type ConnectionFilterDecision,
+  type ContentFilterResult,
 } from './connection-filter.js';
 
 const log = createLogger('smtp:inbound');
@@ -148,6 +149,22 @@ async function onRcptTo(
 
 // ── onMessage ─────────────────────────────────────────────────────────────────
 
+/**
+ * Pure: the stored copy of a scanned port-25 message — sender X-Spam-* / X-Rspamd-*
+ * removed (after authentication, so DKIM saw the original), then our own verdict
+ * headers prepended.
+ */
+export function deliveredCopy(raw: Buffer, filterResult: ContentFilterResult, hostname: string): Buffer {
+  // RFC 8601: our verdict travels with the stored message.
+  const ours = (filterResult.authHeaders ? sanitizeAuthHeaders(filterResult.authHeaders) : '')
+    // Not scanned clean by ClamAV (infected+pass, suspicious, too large, scanner error).
+    + (filterResult.virusScan ? virusScanHeaderLine(filterResult.virusScan, hostname) : '')
+    // X-Spam-Status / X-Spam-Score (+ X-Rspamd-*) per rspamdAddSpamHeader / rspamdExtendedHeaders.
+    + (filterResult.spamReport ? spamHeaderLines(filterResult.spamReport) : '');
+  const clean = stripHeaders(raw, SPAM_HEADER_PATTERNS);
+  return ours ? prependHeader(clean, ours) : clean;
+}
+
 async function onMessage(
   receivedRaw: Buffer,
   from: string,
@@ -160,9 +177,10 @@ async function onMessage(
   // Internal CoreMail headers (storage INTERNAL_MAIL_HEADERS: rule-forward loop,
   // virus-scan verdict, quarantine-release trace, …) are never accepted
   // from outside — strip them before filtering, quarantine or delivery. Same
-  // for Authentication-Results fields carrying our authserv-id (RFC 8601 §5) and
-  // for X-Spam-* / X-Rspamd-* (only CoreMail's own spam verdict is written below).
-  const stripped = stripOwnAuthResults(stripHeaders(receivedRaw, [...INTERNAL_MAIL_HEADERS, ...SPAM_HEADER_PATTERNS]), hostname);
+  // for Authentication-Results fields carrying our authserv-id (RFC 8601 §5).
+  // Sender X-Spam-* / X-Rspamd-* stay for the scan (a DKIM signature may cover
+  // them) and are removed from the delivered copy only (deliveredCopy).
+  const stripped = stripOwnAuthResults(stripHeaders(receivedRaw, INTERNAL_MAIL_HEADERS), hostname);
 
   // RFC 5321 §6.3: loop detection by hop count.
   if (countReceived(stripped) > MAX_RECEIVED_HOPS) {
@@ -255,13 +273,7 @@ async function onMessage(
     throw new Error(`451 4.7.1 ${filterResult.reason ?? 'Temporary content filter failure'}`);
   }
 
-  // RFC 8601: our verdict travels with the stored message.
-  const authHeaders = (filterResult.authHeaders ? sanitizeAuthHeaders(filterResult.authHeaders) : '')
-    // Not scanned clean by ClamAV (infected+pass, suspicious, too large, scanner error).
-    + (filterResult.virusScan ? virusScanHeaderLine(filterResult.virusScan, hostname) : '')
-    // X-Spam-Status / X-Spam-Score (+ X-Rspamd-*) per rspamdAddSpamHeader / rspamdExtendedHeaders.
-    + (filterResult.spamReport ? spamHeaderLines(filterResult.spamReport) : '');
-  const delivered = authHeaders ? prependHeader(raw, authHeaders) : raw;
+  const delivered = deliveredCopy(raw, filterResult, hostname);
   const senderAuth: SenderAuth = authUser
     ? { authenticatedSender: from }
     : { verifiedDomains: filterResult.verifiedDomains ?? [] };

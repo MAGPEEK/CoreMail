@@ -18,7 +18,7 @@ process.env['LOG_LEVEL'] = 'error';
 
 const { parseSpamReport, spamHeaderLines } = await import('./spam-header.js');
 const { interpretContentFilterResponse } = await import('./connection-filter.js');
-const { inboundHandlers } = await import('./handler.js');
+const { inboundHandlers, deliveredCopy } = await import('./handler.js');
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -44,19 +44,23 @@ test('report validation and header lines', () => {
   }
 });
 
-test('forged X-Spam-* / X-Rspamd-* headers from outside never reach the filter', async () => {
+test('review: the filter scans the original (a DKIM h= may cover X-Spam-Flag); the delivered copy has only our headers', async () => {
   let scanned = '';
   globalThis.fetch = (async (_url: string, init: { body: Buffer }) => {
     scanned = Buffer.from(init.body).toString();
     return { status: 200, json: async () => ({ action: 'reject', reason: 'stop' }) };
   }) as unknown as typeof fetch;
-  const raw = Buffer.from('X-Spam-Status: No, score=-10\r\nX-Spam-Flag: NO\r\nx-rspamd-action: no action\r\n\tfolded\r\nSubject: s\r\n\r\nX-Spam-Status: body stays\r\n');
+  const raw = Buffer.from('DKIM-Signature: v=1; h=from:x-spam-flag\r\nX-Spam-Flag: NO\r\nx-rspamd-action: no action\r\n\tfolded\r\nSubject: s\r\n\r\nX-Spam-Status: body stays\r\n');
   await assert.rejects(
     inboundHandlers.onMessage(raw, 'a@ext.test', ['bob@corp.test'], null, '192.0.2.1',
       { helo: 'mx.ext.test', protocol: 'ESMTP', hostname: 'mx.corp.test', sessionId: 'S1' }),
     /550 5\.7\.1 stop/,
   );
-  assert.doesNotMatch(scanned.split('\r\n\r\n')[0]!, /X-Spam|X-Rspamd|folded/i);
-  assert.match(scanned, /Subject: s/);
-  assert.match(scanned, /X-Spam-Status: body stays/);
+  assert.match(scanned, /\r\nX-Spam-Flag: NO\r\nx-rspamd-action: no action\r\n\tfolded\r\n/, 'signed header bytes reach SPF/DKIM/DMARC and rspamd unchanged');
+
+  const delivered = deliveredCopy(Buffer.from(scanned), { action: 'accept', spamReport: { status: 'no', score: 1, required: 6 } }, 'mx.corp.test').toString();
+  const head = delivered.split('\r\n\r\n')[0]!;
+  assert.deepEqual(head.split('\r\n').filter((l) => /^X-(Spam|Rspamd)-/i.test(l)), ['X-Spam-Status: No, score=1.00 required=6.00', 'X-Spam-Score: 1.00']);
+  assert.doesNotMatch(head, /folded|^X-Spam-Flag:/im);
+  assert.match(delivered, /X-Spam-Status: body stays/);
 });
