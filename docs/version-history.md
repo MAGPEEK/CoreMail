@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.9.10** — Folder counters (unread / total) are recounted after every change and repaired at start; the webmail no longer shows read mails as unread ([release notes](releases/v10.9.10.md)).
 - **v10.9.9** — Certificate chips show per protocol Standard / per name / off; several mail domains with their own certificates per protocol, client settings per domain and login host, HTTPS checked per name ([release notes](releases/v10.9.9.md)).
 - **v10.9.8** — The certificate page no longer warns that IMAP/SMTP serve another certificate when those protocols have their own certificate (imap./smtp.<domain>) ([release notes](releases/v10.9.8.md)).
 - **v10.9.7** — Smaller fixes from the 10.9.6 review: no lost Web Push, newly shared mailboxes pushed over WebSocket, database errors no longer count as failed logins, current mailbox sizes in the admin list ([release notes](releases/v10.9.7.md)).

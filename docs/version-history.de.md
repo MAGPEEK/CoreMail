@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.9.10** — Ordner-Zähler (ungelesen / gesamt) werden nach jeder Änderung neu gezählt und beim Start repariert; die Webmail zeigt gelesene Mails nicht mehr als ungelesen an ([Release-Notes](releases/v10.9.10.md)).
 - **v10.9.9** — Zertifikats-Chips zeigen je Protokoll Standard / per Name / aus; mehrere Mail-Domains mit eigenen Zertifikaten je Protokoll, Client-Einstellungen je Domain und Login-Name, HTTPS-Prüfung je Name ([Release-Notes](releases/v10.9.9.md)).
 - **v10.9.8** — Die Zertifikatsseite warnt nicht mehr fälschlich, IMAP/SMTP lieferten ein anderes Zertifikat, wenn diese Protokolle ein eigenes Zertifikat haben (imap./smtp.<Domain>) ([Release-Notes](releases/v10.9.8.md)).
 - **v10.9.7** — Kleinere Korrekturen aus dem Review von 10.9.6: kein verlorener Web Push, neu freigegebene Postfächer per WebSocket gemeldet, Datenbankfehler zählen nicht mehr als Fehlanmeldung, aktuelle Postfachgrößen in der Admin-Liste ([Release-Notes](releases/v10.9.7.md)).

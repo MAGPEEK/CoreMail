@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.9.10] — 2026-12-14 — Folder counters stay correct
+
+### Fixed
+
+- **The unread counters of the folders are right again:** the webmail did not update the folder counters when a mail was read, marked unread, moved, archived, marked as spam or deleted (and the Trash did not count it); ActiveSync, mail rules and some other paths did not either. The folder list then showed unread mails that had long been read, and moved mails were missing from the counts. The counters are now recounted from the stored mails after every change, for every client (webmail, IMAP, POP3, JMAP, ActiveSync, Outlook/MAPI, rules, restore), before the live update goes out.
+- **Wrong counters are repaired at start:** the gateway recounts every folder whose counters differ from its mails once when it starts, so counters left wrong by earlier versions are fixed by the update.
+
+### Upgrade
+
+No configuration changes. The repair runs by itself at the first start (one database statement); the log shows "Folder counters repaired" with the number of folders fixed.
+
+---
+
 ## [10.9.9] — 2026-12-14 — Certificate switches per protocol for several mail domains
 
 ### Fixed
