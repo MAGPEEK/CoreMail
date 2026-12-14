@@ -25,7 +25,9 @@ export function DayAgenda({ date, events, calendars, timeZone, onOpen, onClose }
     .filter((ev) => {
       if (ev.allDay) return ev.dtStart.slice(0, 10) <= day && ev.dtEnd.slice(0, 10) > day;
       const s = instantToWallClock(ev.dtStart, timeZone).date;
-      const e = instantToWallClock(new Date(new Date(ev.dtEnd).getTime() - 1).toISOString(), timeZone).date;
+      // end is exclusive (-1 ms), but a zero-length event still belongs to its start day
+      const startMs = new Date(ev.dtStart).getTime();
+      const e = instantToWallClock(new Date(Math.max(new Date(ev.dtEnd).getTime() - 1, startMs)).toISOString(), timeZone).date;
       return s <= day && e >= day;
     })
     .sort((a, b) => (a.allDay === b.allDay ? a.dtStart.localeCompare(b.dtStart) : a.allDay ? -1 : 1));

@@ -6,6 +6,10 @@ import {
 import { de as deLocale } from 'date-fns/locale';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useUiPrefs } from '../store/ui.js';
+import { usePreferences } from '../store/preferences.js';
+
+/** Weekday initials, Sunday first (date-fns day index). */
+const DAY_INITIALS = ['S', 'M', 'D', 'M', 'D', 'F', 'S'];
 
 interface Props {
   /** day currently highlighted in the main calendar */
@@ -17,12 +21,14 @@ interface Props {
 export function MiniCalendar({ selectedDate, onSelectDate }: Props) {
   const [cursor, setCursor] = useState<Date>(selectedDate);
   const { calendarShowWeekNumbers } = useUiPrefs();
+  // Settings → Kalender "Erster Tag der Woche", like the main grid
+  const weekStartsOn = (usePreferences((s) => s.prefs.calendar.weekStart) % 7) as 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
   const days = useMemo(() => {
-    const start = startOfWeek(startOfMonth(cursor), { weekStartsOn: 1 });
-    const end   = endOfWeek(endOfMonth(cursor),     { weekStartsOn: 1 });
+    const start = startOfWeek(startOfMonth(cursor), { weekStartsOn });
+    const end   = endOfWeek(endOfMonth(cursor),     { weekStartsOn });
     return eachDayOfInterval({ start, end });
-  }, [cursor]);
+  }, [cursor, weekStartsOn]);
 
   // 6 rows × 7 days = 42 cells; days may sometimes be 35
   const weeks = useMemo(() => {
@@ -68,8 +74,8 @@ export function MiniCalendar({ selectedDate, onSelectDate }: Props) {
         style={{ gridTemplateColumns: calendarShowWeekNumbers ? '0.7fr repeat(7, 1fr)' : 'repeat(7, 1fr)' }}
       >
         {calendarShowWeekNumbers && <div className="text-center" />}
-        {['M', 'D', 'M', 'D', 'F', 'S', 'S'].map((d, i) => (
-          <div key={i} className="text-center py-1">{d}</div>
+        {DAY_INITIALS.map((_, i) => (
+          <div key={i} className="text-center py-1">{DAY_INITIALS[(weekStartsOn + i) % 7]}</div>
         ))}
       </div>
 

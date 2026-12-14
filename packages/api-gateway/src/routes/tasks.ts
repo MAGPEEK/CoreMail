@@ -84,6 +84,17 @@ tasksRouter.get('/', async (req: Request, res: Response) => {
   const status = req.query['status'] as string | undefined;
   const where: Record<string, unknown> = { userId: req.apiUser!.userId };
   if (status) where['status'] = status;
+  // optional due-date window [dueFrom, dueTo) — the calendar asks only for its visible range
+  const dueFrom = req.query['dueFrom'], dueTo = req.query['dueTo'];
+  if (dueFrom !== undefined || dueTo !== undefined) {
+    const from = typeof dueFrom === 'string' ? new Date(dueFrom) : null;
+    const to = typeof dueTo === 'string' ? new Date(dueTo) : null;
+    const bad = (v: unknown, d: Date | null): boolean => v !== undefined && Number.isNaN(d?.getTime() ?? NaN);
+    if (bad(dueFrom, from) || bad(dueTo, to)) {
+      res.status(400).json({ error: 'Invalid due date range' }); return;
+    }
+    where['dueDate'] = { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) };
+  }
 
   const tasks = await prisma.task.findMany({
     where,
