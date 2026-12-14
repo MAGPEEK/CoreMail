@@ -18,7 +18,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Fixed
 
 - **False "serves another certificate" warning for IMAP and SMTP:** since 10.9.5 the mail ports pick the certificate by the name the client asks for (SNI). The certificate page in the admin panel always checked the ports as the public host name (mail.<domain>) and so saw the mail certificate even where IMAP or SMTP has its own (imap.<domain>, smtp.<domain>), and warned that the port serves a different certificate. The check now connects with the name of the certificate assigned to the protocol, as a mail client of that name does. The ports themselves always served the right certificate.
-- **Each mail domain is checked against its own certificate:** for every mail domain, the check now determines which certificate its protocol host names (imap./smtp./pop.<domain>) get, by the same rule the mail servers use. A domain with its own certificate counts as covered. All names come from the server settings, the configured mail domains and the certificates themselves.
+- **Each mail domain is checked against its own certificate:** for every mail domain, the check now determines which certificate its protocol host names (imap./smtp./pop.<domain>) get, by the same rule the mail servers use. A domain with its own certificate counts as covered. All names come from the server settings, the configured mail domains and the certificates themselves. The check reads the certificates exactly as the mail servers load them, so an expired assigned certificate or one whose private key cannot be read no longer counts as covering a domain.
+- **New end-to-end test for several domains:** `tls-multi` sets up three mail domains with six certificates and checks on every mail port and on HTTPS that each requested name gets its own certificate.
 
 ### Upgrade
 
