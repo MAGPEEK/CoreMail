@@ -4,6 +4,7 @@ import { Modal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, X, Copy, Check, CheckCircle, AlertCircle, Globe, RefreshCw } from 'lucide-react';
 import { api } from '../api/client.js';
+import { ApiError } from '../lib/errors.js';
 import toast from 'react-hot-toast';
 import { Toggle } from '../components/Toggle.js';
 import { copyToClipboard } from '../utils/clipboard.js';
@@ -30,7 +31,7 @@ interface Domain {
 interface DomainsResponse { domains: Domain[]; total: number; page: number; limit: number }
 interface DkimDns { selector: string; dnsName: string; dnsValue: string }
 /** 10.10.7: `pending` = a regenerated key (new selector) waiting for its DNS record and activation. */
-interface DkimRecord extends DkimDns { pending?: DkimDns }
+interface DkimRecord extends DkimDns { pending?: DkimDns; keyUnreadable?: true }
 
 // ── DNS check types ───────────────────────────────────────────────────────────
 interface DnsRec {
@@ -384,17 +385,23 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
     }
   };
 
-  const activateDkim = async () => {
-    if (!confirm(t('domain_dkim_activate_confirm'))) return;
+  const activateDkim = async (force = false) => {
+    if (!force && !confirm(t('domain_dkim_activate_confirm'))) return;
     setDkimLoading(true);
     try {
-      const r = await api.post<DkimRecord>(`/admin/domains/${domain.id}/activate-dkim`, {});
+      const r = await api.post<DkimRecord>(`/admin/domains/${domain.id}/activate-dkim`, force ? { force: true } : {});
       setDkimRecord(r);
       setSelector(r.selector);
       setDnsCheck(null);
       void qc.invalidateQueries({ queryKey: ['admin-domains'] });
       toast.success(t('domain_dkim_activate_success'));
     } catch (err) {
+      // The new record is not (yet) visible in DNS: say so, offer "activate anyway"
+      if (err instanceof ApiError && err.code === 'DKIM_DNS_NOT_PUBLISHED') {
+        setDkimLoading(false);
+        if (confirm(`${err.message}\n\n${t('domain_dkim_activate_dns_missing')}`)) void activateDkim(true);
+        return;
+      }
       toast.error(err instanceof Error && err.message ? err.message : t('domain_dkim_activate_error'));
     } finally {
       setDkimLoading(false);
@@ -470,6 +477,9 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
 
           {dkimRecord && [dkimRecord, ...(dkimRecord.pending ? [dkimRecord.pending] : [])].map((rec) => (
             <div key={rec.selector} className={`rounded-lg p-3 space-y-2 border ${rec === dkimRecord.pending ? 'bg-warning-bg border-warning-line' : 'bg-surface-2 border-line'}`}>
+              {rec === dkimRecord && dkimRecord.keyUnreadable && (
+                <p className="text-xs text-danger-fg">{t('domain_dkim_key_unreadable')}</p>
+              )}
               {rec === dkimRecord.pending && (
                 <div className="flex items-start justify-between gap-2">
                   <p className="text-xs text-warning-fg">{t('domain_dkim_pending_note')}</p>

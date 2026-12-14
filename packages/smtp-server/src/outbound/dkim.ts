@@ -57,7 +57,8 @@ export function pickDkim(domain: DomainDkimRow | null): DkimFields {
     return { dkimDomain: domain.name, dkimSelector: domain.dkimSelector, dkimPrivateKey: decryptPrivateKey(domain.dkimPrivateKey) };
   } catch (err) {
     // Unreadable key (MFA_ENCRYPTION_KEY / JWT_SECRET+PEPPER changed): send unsigned, never fail the mail.
-    log.warn({ domain: domain.name, reason: (err as Error).message }, 'DKIM key cannot be decrypted — sending unsigned');
+    // error, not warn: unsigned mail from a DMARC p=reject domain bounces — the admin must regenerate the key
+    log.error({ domain: domain.name, reason: (err as Error).message }, 'DKIM key cannot be decrypted — sending UNSIGNED; regenerate the key in the admin panel');
     return {};
   }
 }

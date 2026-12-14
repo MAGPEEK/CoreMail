@@ -28,12 +28,15 @@ export function generateStoredDkimKey(): string {
 }
 
 /**
- * Selector for a rotated key: coremail-YYYYMM, never the selector in use — the old
- * DNS record must stay valid until the new key is activated (RFC 6376 §3.1).
+ * Selector for a rotated key: coremail-YYYYMM, never a selector already taken (the
+ * active one, and a pending one whose record may already be published) — a DNS
+ * record must never silently change its key (RFC 6376 §3.1).
  */
-export function rotationSelector(current: string, now = new Date()): string {
+export function rotationSelector(taken: ReadonlyArray<string | null | undefined>, now = new Date()): string {
   const base = `coremail-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  return base === current ? `${base}-${randomBytes(2).toString('hex')}` : base;
+  let s = base;
+  while (taken.includes(s)) s = `${base}-${randomBytes(2).toString('hex')}`;
+  return s;
 }
 
 /** True when the stored key is missing/blank and must be (re)generated. */
