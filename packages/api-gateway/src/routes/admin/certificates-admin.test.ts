@@ -42,7 +42,7 @@ installFakePrisma({
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { requireAuth } = await import('../../middleware/auth.js');
-const { adminCertificatesRouter, pemKeyMismatch, probeServername } = await import('./certificates.js');
+const { adminCertificatesRouter, pemKeyMismatch, probeServername, mailNameCoverage } = await import('./certificates.js');
 const { decryptPrivateKey } = await import('@coremail/storage');
 /** The plain PEMs of a created row (keyPem is stored encrypted at rest). */
 const pems = (row: Row | undefined) => ({ certPem: String(row!['certPem']), keyPem: decryptPrivateKey(String(row!['keyPem'])) });
@@ -202,4 +202,25 @@ test('10.9.8: a mail port is probed with the name of the certificate assigned to
   assert.equal(probeServername('pop3', certs, 'mail.example.test'), null, 'covers the public host name: one probe is enough');
   assert.equal(probeServername('smtp', certs, 'mail.example.test'), null, 'nothing assigned');
   assert.equal(probeServername('imap', [{ ...certs[0]!, acmeStaging: true }], 'mail.example.test'), null, 'staging is never served');
+});
+
+test('10.9.8: every mail domain is judged on its own certificate, by the mail servers\' SNI rule', () => {
+  const pem = (n: string) => core.generateSelfSignedCert(n);
+  const row = (id: string, name: string, services: string[], over: Record<string, unknown> = {}) => {
+    const p = pem(name);
+    return { id, name, certPem: p.certPem, keyPem: p.keyPem, services, isActiveProtocol: services.length > 0, status: 'ACTIVE', type: 'LETSENCRYPT', acmeStaging: false, ...over };
+  };
+  const certs = [
+    row('a', 'imap.alpha.test', ['IMAP']),            // assigned to IMAP
+    row('b', 'imap.beta.test', []),                   // unassigned — served by SNI for its name
+    row('c', 'imap.gamma.test', [], { type: 'SELF_SIGNED' }), // served, but not trusted
+    row('d', 'imap.delta.test', [], { acmeStaging: true }),   // staging is never served
+  ];
+  const covered = mailNameCoverage('imap', certs);
+  assert.equal(covered('imap.alpha.test'), true, 'assigned certificate');
+  assert.equal(covered('imap.beta.test'), true, 'own certificate of another domain');
+  assert.equal(covered('imap.gamma.test'), false, 'self-signed');
+  assert.equal(covered('imap.delta.test'), false, 'staging');
+  assert.equal(covered('imap.epsilon.test'), false, 'no certificate for that domain');
+  assert.equal(mailNameCoverage('smtp', certs)('imap.beta.test'), true, 'SNI candidates serve every protocol');
 });

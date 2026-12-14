@@ -19,7 +19,7 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
 import { prisma, encryptPrivateKey, unreadableInUseCertKeys } from '@coremail/storage';
-import { createLogger, extractCertHostnames } from '@coremail/core';
+import { createLogger, extractCertHostnames, isSelfSignedRow, matchSni, planSni, usableSniCerts } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
 
 import {
@@ -224,14 +224,43 @@ const MAX_SERVED_DOMAINS = 1_000;
  * certificate". null = the public-host-name probe already answers it (the
  * certificate covers that name, has no concrete name, or nothing is assigned).
  */
+type AssignableCert = { id?: string; certPem: string | null; isActiveProtocol: boolean; services: string[]; status: string; type: string; acmeStaging: boolean | null };
+
+/** The certificate assigned to a mail protocol, by the rule of storage loadProtocolCert. */
+function assignedCertOf<C extends AssignableCert>(protocol: ProbeTarget['protocol'], certs: ReadonlyArray<C>): C | undefined {
+  const svc = protocol.toUpperCase();
+  return certs.find((c) => c.isActiveProtocol && c.services.includes(svc) && c.status !== 'PENDING' && !!c.certPem
+    && !(c.type === 'LETSENCRYPT' && c.acmeStaging === true));
+}
+
+/**
+ * 10.9.8: per client host name (imap.<domain> of every mail domain), whether a mail
+ * port of `protocol` serves a trusted certificate for it — the mail servers' own SNI
+ * rule (core MailSni): the assigned certificate when it covers the name, else the
+ * first usable certificate covering it (usableSniCerts order), else the assigned one
+ * (which then does not cover it). Each domain is judged on its own certificate.
+ */
+export function mailNameCoverage(
+  protocol: ProbeTarget['protocol'],
+  certs: ReadonlyArray<AssignableCert & { id: string; name: string; keyPem: string | null; domains?: string[]; createdAt?: Date }>,
+  now: Date = new Date(),
+): (name: string) => boolean {
+  const usable = usableSniCerts(certs.map((c) => ({ ...c, domains: [] as string[] })), now);
+  const plans = new Map(usable.map((c) => [c.id, planSni([{ id: c.id, certPem: c.certPem, domains: [] }])]));
+  const covers = (id: string, name: string) => matchSni(plans.get(id)!, name) !== null;
+  const assigned = usable.find((c) => c.id === assignedCertOf(protocol, certs)?.id);
+  return (name) => {
+    const picked = assigned && covers(assigned.id, name) ? assigned : usable.find((c) => covers(c.id, name));
+    return !!picked && !isSelfSignedRow(picked);
+  };
+}
+
 export function probeServername(
   protocol: ProbeTarget['protocol'],
   certs: ReadonlyArray<{ certPem: string | null; isActiveProtocol: boolean; services: string[]; status: string; type: string; acmeStaging: boolean | null }>,
   hostname: string,
 ): string | null {
-  const svc = protocol.toUpperCase();
-  const assigned = certs.find((c) => c.isActiveProtocol && c.services.includes(svc) && c.status !== 'PENDING' && !!c.certPem
-    && !(c.type === 'LETSENCRYPT' && c.acmeStaging === true));
+  const assigned = assignedCertOf(protocol, certs);
   if (!assigned?.certPem || uncoveredDomains(assigned.certPem, [hostname]).length === 0) return null;
   // CN or SAN (core/tls/sni.ts), first concrete name — a wildcard has no name to ask for
   return extractCertHostnames(assigned.certPem).find((n) => !n.includes('*') && /^[a-z0-9.-]+$/.test(n)) ?? null;
@@ -264,7 +293,7 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
   const certs = await prisma.certificate.findMany({
     select: {
       id: true, name: true, type: true, status: true, acmeStaging: true, certPem: true, keyPem: true,
-      isActiveProtocol: true, isActiveHttps: true, expiresAt: true, services: true,
+      isActiveProtocol: true, isActiveHttps: true, expiresAt: true, services: true, domains: true, createdAt: true,
     },
   });
   // 10.9.8: a second handshake as the assigned certificate's own name decides only WHICH
@@ -291,9 +320,14 @@ adminCertificatesRouter.get('/served', async (_req: Request, res: Response) => {
   // the public host name plus imap.<domain> / smtp.<domain> (lib/client-mail-hosts.ts).
   // A trusted certificate for a protocol host name only is no problem (`note`).
   const hosts = await servedHostNames(hostname);
+  const coverageBy = new Map<string, (name: string) => boolean>();
+  const coverage = (p: ProbeTarget['protocol']) => {
+    if (!coverageBy.has(p)) coverageBy.set(p, mailNameCoverage(p, certs));
+    return coverageBy.get(p)!;
+  };
   const ports = results.map((r, i) => {
     const own = ownResults[i]?.ok ? withCertRow(ownResults[i]!) : null;
-    return { ...withCertRow(r), ...judgeServedPort(r, hosts), ...(own ? { certId: own.certId, certName: own.certName } : {}) };
+    return { ...withCertRow(r), ...judgeServedPort(r, hosts, coverage(r.protocol)), ...(own ? { certId: own.certId, certName: own.certName } : {}) };
   });
   const problem = ports.some((p) => p.problem !== null);
   // The mail servers / HTTPS proxy log the unreadable key; this only reports it.

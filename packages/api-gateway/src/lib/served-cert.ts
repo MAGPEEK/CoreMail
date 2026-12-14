@@ -317,14 +317,19 @@ export function portHostNames(protocol: ProbeProtocol, hosts: ServedHostNames): 
  *    note 'public-hostname-not-covered';
  *  - covers none of the names → 'hostname-mismatch'; self-signed / expired as before.
  */
-export function judgeServedPort(r: ProbeResult, hosts: ServedHostNames): PortJudgement {
+/**
+ * `servedCovers` (10.9.8): whether the port serves a trusted certificate for a
+ * protocol host name by SNI (each domain judged on its own); without it the
+ * certificate of the public-host-name probe decides, as before.
+ */
+export function judgeServedPort(r: ProbeResult, hosts: ServedHostNames, servedCovers?: (name: string) => boolean): PortJudgement {
   const names = portHostNames(r.protocol, hosts);
   const problem = servedCertProblem(r);
   if (!r.ok || !r.cert) return { problem, names, coveredNames: [], uncoveredNames: [], note: null };
   const cert = r.cert;
   const pub = names[0]!;
   // The public host name is the SNI of the probe: its match is the probe's own checkHost result.
-  const coveredNames = names.filter((n) => (n === pub ? cert.hostnameMatch : altNamesCover(cert.altNames, n)));
+  const coveredNames = names.filter((n) => (n === pub ? cert.hostnameMatch : servedCovers ? servedCovers(n) : altNamesCover(cert.altNames, n)));
   const uncoveredNames = names.filter((n) => !coveredNames.includes(n));
   if (problem === 'hostname-mismatch' && cert.chainTrusted && coveredNames.length > 0) {
     return { problem: null, names, coveredNames, uncoveredNames, note: 'public-hostname-not-covered' };
