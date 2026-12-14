@@ -72,3 +72,12 @@ test('queryZone caches positive and NXDOMAIN answers, never timeouts or refusals
   assert.equal(n, 1, 'NXDOMAIN is cached');
   clearDnsblCache();
 });
+
+// 10.10.6: the blocklist resolver self-check (Spamhaus test entry 127.0.0.2)
+const { checkDnsblResolver } = await import('../dns-hardened.js');
+test('10.10.6: blocklist resolver check passes on the listed test entry, fails when refused', async () => {
+  assert.equal(await checkDnsblResolver(async () => ['127.0.0.4', '127.0.0.2', '127.0.0.10']), true);
+  // a public resolver gets NXDOMAIN or a 127.255.255.x error code from Spamhaus
+  assert.equal(await checkDnsblResolver(async () => { throw Object.assign(new Error('nx'), { code: 'ENOTFOUND' }); }), false);
+  assert.equal(await checkDnsblResolver(async () => ['127.255.255.254']), false);
+});

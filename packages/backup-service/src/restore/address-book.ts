@@ -21,14 +21,14 @@ import {
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { openZip, type ZipEntry, type ZipFile } from './zip-reader.js';
-import { MANIFEST_NAME, parseManifestContactGroups } from '../export/manifest.js';
+import { MANIFEST_NAME, maxManifestBytes, parseManifestContactGroups } from '../export/manifest.js';
 
 const log = createLogger('backup:restore-contacts');
 
 /** Max. size of one vCard entry. */
 export const MAX_VCARD_BYTES = 1024 * 1024;
 /** Max. manifest size read for the group member names (same cap as the message restore). */
-const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+
 
 export interface AddressBookCounts {
   contactsImported: number;
@@ -63,7 +63,7 @@ async function namedMembers(zip: ZipFile): Promise<Map<string, ContactGroupMembe
   const m = zip.entries.find((e) => e.name === MANIFEST_NAME);
   if (!m) return new Map();
   try {
-    return parseManifestContactGroups((await zip.read(m, MAX_MANIFEST_BYTES)).toString('utf8'));
+    return parseManifestContactGroups((await zip.read(m, maxManifestBytes(zip.entries.length))).toString('utf8'));
   } catch {
     return new Map();
   }

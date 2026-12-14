@@ -1,6 +1,6 @@
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
-import { resolveHardened } from '../dns-hardened.js';
+import { resolveForDnsbl } from '../dns-hardened.js';
 import { interpretDnsblAnswer, isNonRoutableSender, isNxdomainError, normalizeSenderIp, reverseIpForDnsbl } from './answer.js';
 
 const log = createLogger('security-filter:dnsbl');
@@ -67,13 +67,13 @@ export function clearDnsblCache(): void { dnsCache.clear(); }
 
 export type DnsResolve = (fqdn: string) => Promise<string[]>;
 
-// ── DNS query (timeout handled by resolveHardened) ───────────────────────────
+// ── DNS query (timeout handled by resolveForDnsbl) ───────────────────────────
 export async function queryZone(
   reversed: string,
   zone: string,
   ip: string,
   isWhitelist = false,
-  resolve: DnsResolve = resolveHardened,
+  resolve: DnsResolve = resolveForDnsbl,
 ): Promise<QueryResult> {
   const cacheKey = `${zone}|${ip}`;
   const cached = getCache(cacheKey);

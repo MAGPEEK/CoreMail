@@ -55,8 +55,24 @@ test('PUT /smime/settings announces a security settings event; a refused save an
   await new Promise((r) => setTimeout(r, 20));
   const mine = () => published.filter((p) => p.channel === core.userEventsChannel('alice')).map((p) => p.message);
   assert.deepEqual(mine(), [{ type: 'settings', action: 'update', section: 'security' }]);
-  const refused = await put({ autoSign: true });   // no default signing certificate → 400
-  assert.equal(refused.status, 400);
+  const refused = await put({ autoSign: true });   // 10.10.6: server-side signing is not available → 409
+  assert.equal(refused.status, 409);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(mine().length, 1);
+});
+
+test('10.10.6: auto-encrypt cannot be switched on, an old "on" can be switched off', async () => {
+  const on = await put({ autoEncrypt: true });
+  assert.equal(on.status, 409);
+  assert.equal(((await on.json()) as Row)['code'], 'SMIME_SERVER_SIDE_UNAVAILABLE');
+  const off = await put({ autoSign: false, autoEncrypt: false });
+  assert.equal(off.status, 200);
+});
+
+test('10.10.6: a certificate fingerprint that is not hex is refused (it becomes a storage path)', async () => {
+  const r = await fetch(`${base}/api/v1/smime/certificates`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ fingerprint: '../bob/x', subject: 's', issuer: 'i', notBefore: '2026-01-01', notAfter: '2027-01-01' }),
+  });
+  assert.equal(r.status, 400);
 });

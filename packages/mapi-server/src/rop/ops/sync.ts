@@ -77,7 +77,7 @@ export const ropSynchronizationConfigure = defineRop<ConfigureReq>({
       restriction: req.syncType === SyncType.Contents ? req.restriction : null, propertyTags: req.propertyTags,
     };
     const sync: SyncDownload = { config, state: emptyState(), stateUpload: null, transfer: null };
-    putObject(ctx, req.outputIndex, { kind: 'syncDownload', logon, sync }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'syncDownload', logon, sync });
     return okResponse(RopId.SynchronizationConfigure, req.outputIndex).toBuffer();
   },
 });
@@ -203,7 +203,7 @@ export const ropGetTransferState = defineRop<TransferStateReq>({
       // An upload context's state has no IdsetGiven (MS-OXCFXICS 3.2.5.2.1).
       writeState(w, obj.sync.state, obj.sync.kind, false);
     }
-    putObject(ctx, req.outputIndex, { kind: 'fastTransfer', logon: obj.logon, source: fixedSource(w.pieces) }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'fastTransfer', logon: obj.logon, source: fixedSource(w.pieces) });
     return okResponse(RopId.SynchronizationGetTransferState, req.outputIndex).toBuffer();
   },
 });

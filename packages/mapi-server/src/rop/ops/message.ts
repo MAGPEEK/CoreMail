@@ -107,7 +107,7 @@ export const ropOpenMessage = defineRop<OpenReq>({
       readOnly: req.mode === OPEN_READ_ONLY || logon.mailbox.readOnly,
       contentLoaded: false, submitted: false, associated: false, imported: null,
     };
-    putObject(ctx, req.outputIndex, { kind: 'message', logon, message }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
 
     const { prefix, normalized } = splitSubject(summary.subject);
     const w = okResponse(RopId.OpenMessage, req.outputIndex).u8(0);
@@ -163,7 +163,7 @@ export const ropCreateMessage = defineRop<CreateReq>({
       recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true,
       submitted: false, associated: req.associated, imported: null,
     };
-    putObject(ctx, req.outputIndex, { kind: 'message', logon, message }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
     return okResponse(RopId.CreateMessage, req.outputIndex).u8(0).toBuffer();
   },
 });
@@ -354,7 +354,7 @@ export const ropGetAttachmentTable = defineRop<TableReq>({
     const table: TableState = {
       source: { kind: 'attachments', message }, columns: [], sort: [], restriction: null, position: 0, rows: null, notify: false,
     };
-    putObject(ctx, req.outputIndex, { kind: 'table', logon, table }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'table', logon, table });
     return okResponse(RopId.GetAttachmentTable, req.outputIndex).toBuffer();
   },
 });
@@ -376,7 +376,7 @@ export const ropOpenAttachment = defineRop<OpenAttachmentReq>({
     await ensureContent(ctx.store, message);
     const attachment = message.attachments.find((a) => a.num === req.attachmentId);
     if (!attachment) throw new RopError(Ec.NotFound, 'attachment not found');
-    putObject(ctx, req.outputIndex, { kind: 'attachment', logon, message, attachment }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'attachment', logon, message, attachment });
     return okResponse(RopId.OpenAttachment, req.outputIndex).toBuffer();
   },
 });
@@ -396,7 +396,7 @@ export const ropCreateAttachment = defineRop<CreateAttachmentReq>({
     if (message.attachments.length >= MAX_ATTACHMENTS) throw new RopError(Ec.MaxAttachmentExceeded, `more than ${MAX_ATTACHMENTS} attachments`);
     const attachment = newAttachment(message.nextAttachNum++);
     message.attachments.push(attachment);
-    putObject(ctx, req.outputIndex, { kind: 'attachment', logon, message, attachment }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'attachment', logon, message, attachment });
     return okResponse(RopId.CreateAttachment, req.outputIndex).u32(attachment.num).toBuffer();
   },
 });

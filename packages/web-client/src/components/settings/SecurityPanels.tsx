@@ -185,8 +185,10 @@ export function SmimeSettingsPanel() {
 
   return (
     <Group title="S/MIME">
-      {field('autoSign', 'Ausgehende Nachrichten signieren', 'Erfordert ein Zertifikat, das als Standard für das Signieren festgelegt ist.')}
-      {field('autoEncrypt', 'Ausgehende Nachrichten verschlüsseln, wenn Zertifikate aller Empfänger vorliegen')}
+      {/* 10.10.6: not available on the server yet — only an old "on" can be switched off */}
+      <p className="text-xs text-fg-subtle">Signieren und Verschlüsseln ausgehender Nachrichten erfolgen im Mail-Programm; der Server kann das noch nicht.</p>
+      {data.autoSign && field('autoSign', 'Ausgehende Nachrichten signieren', 'Wirkt nicht – bitte ausschalten.')}
+      {data.autoEncrypt && field('autoEncrypt', 'Ausgehende Nachrichten verschlüsseln', 'Wirkt nicht – bitte ausschalten.')}
       {field('verifyIncoming', 'Signaturen eingehender Nachrichten prüfen')}
       {field('decryptIncoming', 'Eingehende verschlüsselte Nachrichten entschlüsseln')}
     </Group>

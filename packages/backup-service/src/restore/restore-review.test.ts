@@ -193,7 +193,14 @@ test('ZIP: overlapping / shared local headers, huge declared count and oversized
   } finally { await z.close(); }
 });
 
-test('ZIP manifest larger than 16 MiB is not parsed (folders from paths, no backup date)', async () => {
+test('10.10.6: the manifest limit grows with the archive (1 KiB per entry, 16–512 MiB)', async () => {
+  const { maxManifestBytes } = await import('./engine.js');
+  assert.equal(maxManifestBytes(10), MAX_MANIFEST_BYTES);
+  assert.equal(maxManifestBytes(200_000), 200_000 * 1024); // ~30 MB manifest of a 200k mailbox fits
+  assert.equal(maxManifestBytes(10_000_000), 512 * 1024 * 1024);
+});
+
+test('ZIP manifest above its limit is not parsed (folders from paths, no backup date), and the job says so', async () => {
   const big = Buffer.alloc(MAX_MANIFEST_BYTES + 1024, 0x20); // whitespace: compresses well
   const path = await makeZip('big-manifest.zip', [
     { name: MANIFEST_NAME, data: big },
@@ -201,8 +208,10 @@ test('ZIP manifest larger than 16 MiB is not parsed (folders from paths, no back
   ]);
   assert.equal(await zipBackupDate(path), null);
   const items = [];
-  for await (const it of zipItems(path, { maxMessageBytes: 1e6 }, emptyCounts())) items.push(it);
+  const counts = emptyCounts();
+  for await (const it of zipItems(path, { maxMessageBytes: 1e6 }, counts)) items.push(it);
   assert.equal(items.length, 1);
+  assert.equal(counts.manifestUnreadable, true);
   assert.equal(items[0]!.folder, 'Projekte');
   assert.equal(items[0]!.flags, null);
 });

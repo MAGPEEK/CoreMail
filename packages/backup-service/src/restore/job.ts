@@ -22,7 +22,7 @@ import { looksLikeZip, openZip } from './zip-reader.js';
 import { MANIFEST_NAME } from '../export/manifest.js';
 import { looksLikeMbox } from './mbox-reader.js';
 import {
-  DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_RESTORE_FOLDERS, MAX_MANIFEST_BYTES, RestoreAbortedError, emptyCounts, mboxItems, restoreItems, zipItems,
+  DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_MAX_RESTORE_FOLDERS, maxManifestBytes, RestoreAbortedError, emptyCounts, mboxItems, restoreItems, zipItems,
   type RestoreCounts, type RestorePlan,
 } from './engine.js';
 import { restoreAddressBook } from './address-book.js';
@@ -267,6 +267,8 @@ export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILE
   }
   const notes: string[] = [];
   if (c.failed > 0) notes.push(`${c.failed} von ${c.total} Nachrichten konnten nicht wiederhergestellt werden`);
+  // 10.10.6: said, not only logged — the mail came back without its folders and flags
+  if (c.manifestUnreadable) notes.push('Ordner und Markierungen der Sicherung waren nicht lesbar: Nachrichten nach Pfad einsortiert und als gelesen markiert');
   if (c.addressBookFailed > 0) notes.push(`${c.addressBookFailed} Kontakte/Kontaktlisten konnten nicht wiederhergestellt werden`);
   return { status: 'COMPLETED', errorMsg: notes.length ? notes.join('; ') : null };
 }
@@ -393,7 +395,7 @@ export async function zipBackupDate(path: string): Promise<Date | null> {
     try {
       const e = zip.entries.find((x) => x.name === MANIFEST_NAME);
       if (!e) return null;
-      const m = JSON.parse((await zip.read(e, MAX_MANIFEST_BYTES)).toString('utf8')) as { createdAt?: unknown };
+      const m = JSON.parse((await zip.read(e, maxManifestBytes(zip.entries.length))).toString('utf8')) as { createdAt?: unknown };
       const d = typeof m.createdAt === 'string' ? new Date(m.createdAt) : null;
       return d && !Number.isNaN(d.getTime()) ? d : null;
     } finally {

@@ -97,7 +97,7 @@ export const ropOpenStream = defineRop<OpenReq>({
       target, tag: req.tag, data: writable ? Buffer.from(data) : data, size: data.length, position: 0,
       writable, dirty: false,
     };
-    putObject(ctx, req.outputIndex, { kind: 'stream', logon: owner.logon, stream }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'stream', logon: owner.logon, stream });
     return okResponse(RopId.OpenStream, req.outputIndex).u32(stream.size).toBuffer();
   },
 });

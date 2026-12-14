@@ -230,8 +230,9 @@ async function main() {
 
   // Initialize DNS hardening (trusted resolvers + integrity check)
   try {
-    const { initDnsHardening } = await import('./dns-hardened.js');
+    const { initDnsHardening, checkDnsblResolver } = await import('./dns-hardened.js');
     await initDnsHardening();
+    void checkDnsblResolver();
   } catch (err) {
     log.warn({ err }, 'DNS hardening init failed (non-fatal) — using system resolver');
   }

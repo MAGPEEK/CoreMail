@@ -131,7 +131,7 @@ export const ropOpenCollector = defineRop<OpenCollectorReq>({
   async execute(ctx, req) {
     const { logon, counter } = objectOf(ctx, req.inputIndex, 'folder');
     const sync: SyncUpload = { kind: req.contents ? 'contents' : 'hierarchy', folderCounter: counter, state: emptyState(), stateUpload: null };
-    putObject(ctx, req.outputIndex, { kind: 'syncUpload', logon, sync }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'syncUpload', logon, sync });
     return okResponse(RopId.SynchronizationOpenCollector, req.outputIndex).toBuffer();
   },
 });
@@ -185,7 +185,7 @@ export const ropImportMessageChange = defineRop<ImportMessageReq>({
       recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true, submitted: false,
       associated, imported,
     };
-    putObject(ctx, req.outputIndex, { kind: 'message', logon, message }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
     return okResponse(RopId.SynchronizationImportMessageChange, req.outputIndex).u64(0n).toBuffer();
   },
 });

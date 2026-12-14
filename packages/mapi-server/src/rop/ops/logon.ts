@@ -74,7 +74,7 @@ export const ropLogon = defineRop<LogonReq>({
       logonId: req.logonId, logonFlags: req.logonFlags, mailbox, guids: storeGuids(mailbox.mailboxId), view,
       named: namedPropertiesOf(mailbox.mailboxId), maxSubmitBytes: maxMessageBytes, notifiedModSeq: null,
     };
-    putObject(ctx, req.outputIndex, { kind: 'logon', logon }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'logon', logon });
     ctx.session.logons.set(req.logonId, logon);
 
     const w = okResponse(RopId.Logon, req.outputIndex).u8(req.logonFlags & LOGON_ECHO_MASK);
@@ -155,7 +155,7 @@ export const ropRegisterNotification = defineRop<RegisterReq>({
         notificationTypes: req.notificationTypes, wholeStore: req.wholeStore,
         folderId: req.folderId, messageId: req.messageId,
       },
-    }, req.logonId);
+    });
     return okResponse(RopId.RegisterNotification, req.outputIndex).toBuffer();
   },
 });

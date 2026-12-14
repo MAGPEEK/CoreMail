@@ -97,6 +97,39 @@ export async function resolveHardened(fqdn: string): Promise<string[]> {
 }
 
 /**
+ * 10.10.6: resolver for DNS blocklist lookups. Spamhaus (and others) refuse queries
+ * that arrive through public resolvers (8.8.8.8, 1.1.1.1, 9.9.9.9 — answered with
+ * NXDOMAIN or 127.255.255.x), so the trusted public resolvers above made every listed
+ * sender look clean. Blocklists use the system resolver, or DNSBL_DNS_SERVERS when set
+ * (e.g. a local unbound).
+ */
+const dnsblResolver = new Resolver({ timeout: DNS_TIMEOUT_MS });
+const DNSBL_SERVERS = (process.env['DNSBL_DNS_SERVERS'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+if (DNSBL_SERVERS.length > 0) dnsblResolver.setServers(DNSBL_SERVERS);
+
+export async function resolveForDnsbl(fqdn: string): Promise<string[]> {
+  return withTimeout(new Promise<string[]>((resolve, reject) => {
+    dnsblResolver.resolve4(fqdn, (err, addresses) => (err ? reject(err) : resolve(addresses)));
+  }), DNS_TIMEOUT_MS, fqdn);
+}
+
+/**
+ * 10.10.6: startup check of the blocklist resolver with the Spamhaus test entry
+ * (127.0.0.2 is always listed). A refusal is logged loudly — the blocklist then blocks nothing.
+ */
+export async function checkDnsblResolver(resolve: (fqdn: string) => Promise<string[]> = resolveForDnsbl): Promise<boolean> {
+  try {
+    const ok = (await resolve('2.0.0.127.zen.spamhaus.org')).includes('127.0.0.2');
+    if (ok) log.info({ servers: DNSBL_SERVERS.length ? DNSBL_SERVERS : 'system' }, 'DNSBL resolver answers the Spamhaus test entry');
+    else log.error('DNSBL resolver is refused by Spamhaus — listed senders are NOT blocked. Set DNSBL_DNS_SERVERS to a resolver of your own (e.g. unbound).');
+    return ok;
+  } catch (err) {
+    log.error({ err }, 'DNSBL resolver gives no answer for the Spamhaus test entry — listed senders are NOT blocked. Set DNSBL_DNS_SERVERS to a resolver of your own.');
+    return false;
+  }
+}
+
+/**
  * Checks an FQDN with two independent resolvers and compares the results.
  * Returns `false` (and logs a warning) if the answers diverge.
  * Used for particularly security-critical lookups.

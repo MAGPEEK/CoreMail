@@ -34,7 +34,7 @@ export const ropOpenFolder = defineRop<OpenReq>({
     const { logon } = objectOf(ctx, req.inputIndex, 'logon', 'folder');
     await refreshView(ctx.store, logon);
     const node = folderNode(logon, counterOf(req.folderId));
-    putObject(ctx, req.outputIndex, { kind: 'folder', logon, counter: node.counter }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'folder', logon, counter: node.counter });
     return okResponse(RopId.OpenFolder, req.outputIndex).u8(0).u8(0).toBuffer();
   },
 });
@@ -85,7 +85,7 @@ export const ropCreateFolder = defineRop<CreateReq>({
       throw new RopError(Ec.CollidingNames, 'a folder with this name exists');
     }
     if (!target) throw new RopError(Ec.GeneralFailure, 'created folder not visible');
-    putObject(ctx, req.outputIndex, { kind: 'folder', logon, counter: target.counter }, req.logonId);
+    putObject(ctx, req.outputIndex, { kind: 'folder', logon, counter: target.counter });
     const w = okResponse(RopId.CreateFolder, req.outputIndex).u64(makeId(target.counter)).u8(created ? 0 : 1);
     if (!created) w.u8(0).u8(0); // HasRules, IsGhosted
     return w.toBuffer();
@@ -149,7 +149,7 @@ function openTable(kind: 'hierarchy' | 'contents'): RopDef {
         notify: (req.tableFlags & TABLE_NO_NOTIFICATIONS) === 0,
       };
       const rows = await loadTableRows(ctx, logon, table);
-      putObject(ctx, req.outputIndex, { kind: 'table', logon, table }, req.logonId);
+      putObject(ctx, req.outputIndex, { kind: 'table', logon, table });
       return okResponse(kind === 'hierarchy' ? RopId.GetHierarchyTable : RopId.GetContentsTable, req.outputIndex)
         .u32(rows.length).toBuffer();
     },

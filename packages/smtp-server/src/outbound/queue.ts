@@ -839,16 +839,24 @@ export function startOutboundWorker(): Worker<OutboundJob> {
         const settings = await prisma.smimeSettings.findUnique({
           where: { userId: senderUserId },
         });
+        // 10.10.6: the trace reports what really happened — sign/encrypt return the
+        // message unchanged when they cannot run (no key), which used to read "ok"
+        let signed = false;
+        let encrypted = false;
         if (settings?.autoSign) {
-          buffer = Buffer.from(await signMessageForUser(buffer, senderUserId));
-          log.debug({ jobId: job.id }, 'S/MIME signature applied');
+          const out = Buffer.from(await signMessageForUser(buffer, senderUserId));
+          signed = !out.equals(buffer);
+          buffer = out;
         }
-        if (settings?.autoEncrypt && to.length === 1) {
-          buffer = Buffer.from(await encryptMessageForRecipient(buffer, to[0]!));
-          log.debug({ jobId: job.id }, 'S/MIME encryption applied');
+        if (settings?.autoEncrypt) {
+          const out = to.length === 1 ? Buffer.from(await encryptMessageForRecipient(buffer, to[0]!)) : buffer;
+          encrypted = !out.equals(buffer);
+          buffer = out;
         }
-        if (settings?.autoSign || (settings?.autoEncrypt && to.length === 1)) {
-          trace.add('smime', 'ok', { signed: settings?.autoSign === true, encrypted: settings?.autoEncrypt === true && to.length === 1 });
+        if (settings?.autoSign || settings?.autoEncrypt) {
+          const missed = (settings.autoSign && !signed) || (settings.autoEncrypt && !encrypted);
+          trace.add('smime', missed ? 'warn' : 'ok', { signed, encrypted });
+          if (missed) log.warn({ jobId: job.id, signed, encrypted }, 'S/MIME requested but not applied — sent as is');
         }
       }
 

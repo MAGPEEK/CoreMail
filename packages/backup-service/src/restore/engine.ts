@@ -26,7 +26,7 @@ import {
 import { createLogger } from '@coremail/core';
 import { openZip, ZipEntryTooLargeError, type ZipEntry } from './zip-reader.js';
 import { readMbox } from './mbox-reader.js';
-import { MANIFEST_NAME, parseManifest, type ManifestLookup } from '../export/manifest.js';
+import { MANIFEST_NAME, maxManifestBytes, parseManifest, type ManifestLookup } from '../export/manifest.js';
 import { folderSegments, sanitizeFlags, targetFolderName, validRestoreFolder, type RestoreMode } from './source.js';
 import { restoredInternalDate } from './internal-date.js';
 import { emptyAddressBookCounts, isAddressBookEntry, type AddressBookCounts } from './address-book.js';
@@ -51,6 +51,8 @@ export interface RestoreItem {
 export interface RestoreCounts extends AddressBookCounts {
   /** Messages read from the archive. */
   total: number;
+  /** 10.10.6: the archive's manifest could not be read — folders from paths, flags \Seen. */
+  manifestUnreadable?: true;
   imported: number;
   /** Already present in the target folder (idempotent re-run). */
   duplicates: number;
@@ -76,8 +78,7 @@ export interface RestoreLimits {
 }
 
 export const DEFAULT_MAX_MESSAGE_BYTES = 150 * 1024 * 1024;
-/** 9.3 review: the archive manifest is read (and JSON-parsed) only up to 16 MiB. */
-export const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+export { MAX_MANIFEST_BYTES, maxManifestBytes } from '../export/manifest.js';
 
 export function emptyCounts(): RestoreCounts {
   return { total: 0, imported: 0, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 0, ...emptyAddressBookCounts() };
@@ -91,8 +92,9 @@ export async function* zipItems(path: string, limits: RestoreLimits, counts: Res
     const mEntry = zip.entries.find((e) => e.name === MANIFEST_NAME);
     if (mEntry) {
       try {
-        manifest = parseManifest((await zip.read(mEntry, MAX_MANIFEST_BYTES)).toString('utf8'));
+        manifest = parseManifest((await zip.read(mEntry, maxManifestBytes(zip.entries.length))).toString('utf8'));
       } catch (err) {
+        counts.manifestUnreadable = true;
         log.warn({ err }, 'Backup manifest unreadable — folders from paths, flags \\Seen');
       }
     }

@@ -76,10 +76,15 @@ export function objectOf<K extends ObjectKind>(ctx: RopContext, index: number, .
   return o as Extract<ServerObject, { kind: K }>;
 }
 
-/** Registers a new server object and stores its handle at `index`. */
-export function putObject(ctx: RopContext, index: number, object: ServerObject, logonId: number): void {
+/**
+ * Registers a new server object and stores its handle at `index`. 10.10.6: filed under
+ * the logon the object belongs to, not the request's LogonId — a client could open a
+ * shared mailbox's folder with LogonId 0 and keep it after the share was revoked
+ * (releaseLogon drops the objects filed under the revoked logon only).
+ */
+export function putObject(ctx: RopContext, index: number, object: ServerObject): void {
   if (index >= ctx.handles.length) throw new RopError(Ec.InvalidParameter, 'output handle index outside the handle table');
-  ctx.handles[index] = ctx.session.objects.add(object, logonId);
+  ctx.handles[index] = ctx.session.objects.add(object, object.logon.logonId);
 }
 
 export function logonOf(ctx: RopContext, logonId: number): LogonState {

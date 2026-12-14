@@ -163,6 +163,12 @@ step writes, and a database without the CoreMail schema changes nothing).
 An external Redis must be version 7 or newer (or Valkey): the attempt and rate
 counters use `EXPIRE … NX` (since 10.10.5). The bundled Compose files ship Redis 7.
 
+DNS blocklists (Spamhaus ZEN and others) are queried through the container's
+system resolver (since 10.10.6); Spamhaus refuses queries from public resolvers
+such as 8.8.8.8. Set `DNSBL_DNS_SERVERS` (comma-separated) to use a resolver of
+your own, for example a local unbound. At start the security filter checks the
+Spamhaus test entry and logs an error when the resolver is refused.
+
 When `DATABASE_URL` / `REDIS_URL` are not set (or empty), the entrypoint builds
 them the way the Compose files do:
 

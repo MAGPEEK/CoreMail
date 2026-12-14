@@ -47,3 +47,14 @@ test('the number of open objects per session is capped', () => {
   for (let i = 0; i < MAX_OPEN_OBJECTS; i++) t.add(folder(i), 0);
   assert.equal(code(() => t.add(folder(0), 0)), Ec.OutOfMemory);
 });
+
+test('10.10.6: putObject files an object under its own logon, whatever LogonId the request named', async () => {
+  const { putObject } = await import('./context.js');
+  const shared = { logonId: 1 } as LogonState;
+  const objects = new ServerObjectTable();
+  const ctx = { handles: [0], session: { objects } } as unknown as Parameters<typeof putObject>[0];
+  // a crafted RopOpenFolder: request LogonId 0, but the folder belongs to the shared logon 1
+  putObject(ctx, 0, { kind: 'folder', logon: shared, counter: 5n });
+  assert.equal(objects.releaseLogon(1).length, 1, 'revoking the share drops the folder handle too');
+  assert.equal(code(() => objects.get(ctx.handles[0]!)), Ec.InvalidObject);
+});

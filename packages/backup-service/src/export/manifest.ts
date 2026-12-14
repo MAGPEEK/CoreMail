@@ -12,6 +12,18 @@
 import type { ContactGroupMember } from '@coremail/storage';
 
 export const MANIFEST_NAME = 'coremail-manifest.json';
+
+/** 9.3 review: the manifest is read (and JSON-parsed) only up to a limit — at least 16 MiB. */
+export const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+
+/**
+ * 10.10.6: the manifest grows with the archive (about 150 bytes per message), so a
+ * fixed 16 MiB dropped the folders and flags of every mailbox above ~100k messages.
+ * 1 KiB per archive entry, at least 16 MiB, at most 512 MiB.
+ */
+export function maxManifestBytes(entries: number): number {
+  return Math.min(512 * 1024 * 1024, Math.max(MAX_MANIFEST_BYTES, entries * 1024));
+}
 export const MANIFEST_FORMAT = 'coremail-mailbox-backup';
 
 export interface ManifestMessage {

@@ -51,6 +51,11 @@ smimeRouter.post('/certificates', async (req: Request, res: Response) => {
     res.status(400).json({ error: 'Missing required certificate fields' });
     return;
   }
+  // 10.10.6: the fingerprint becomes part of the storage path — hex only (no "../")
+  if (!/^[0-9a-f]{40,128}$/i.test(fingerprint)) {
+    res.status(400).json({ error: 'Invalid certificate fingerprint' });
+    return;
+  }
 
   // Check for duplicate
   const existing = await prisma.userCertificate.findUnique({ where: { fingerprint } });
@@ -250,17 +255,11 @@ smimeRouter.put('/settings', async (req: Request, res: Response) => {
     decryptIncoming?: boolean;
   };
 
-  // Validate: autoSign requires a default signing certificate
-  if (autoSign === true) {
-    const signingCert = await prisma.userCertificate.findFirst({
-      where: { userId: req.apiUser!.userId, signingDefault: true },
-    });
-    if (!signingCert) {
-      res.status(400).json({
-        error: 'No default signing certificate configured. Upload a certificate and set it as default for signing first.',
-      });
-      return;
-    }
+  // 10.10.6: certificate upload stores metadata only, so signing/encrypting on the server
+  // could never run — refuse to switch it on rather than claim protection (switching off works)
+  if (autoSign === true || autoEncrypt === true) {
+    res.status(409).json({ error: 'Server-side S/MIME signing and encryption are not available: CoreMail does not store certificate keys yet. Sign and encrypt in your mail program.', code: 'SMIME_SERVER_SIDE_UNAVAILABLE' });
+    return;
   }
 
   const settings = await prisma.smimeSettings.upsert({
