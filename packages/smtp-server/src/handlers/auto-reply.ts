@@ -313,15 +313,13 @@ const defaultDeps: AutoReplyDeps = {
   hostname: async () => (await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } }))?.publicHostname ?? 'mail.local',
   displayName: async (userId) => (await prisma.user.findUnique({ where: { id: userId }, select: { displayName: true } }))?.displayName || undefined,
   sendRate: (userId, commit) => (commit ? consumeSendRate : peekSendRate)({ userId, recipients: 1, protocol: 'autoreply' }),
-  enqueue: async ({ from, to, raw }) => {
-    const domainName = from.slice(from.lastIndexOf('@') + 1).toLowerCase();
-    const domain = await prisma.domain.findUnique({ where: { name: domainName }, select: { name: true, dkimSelector: true, dkimPrivateKey: true } });
+  // DKIM: the worker signs with the key of the reply's From domain (outbound/dkim.ts).
+  enqueue: async ({ to, raw }) => {
     const { enqueueOutbound } = await import('../outbound/queue.js');
     await enqueueOutbound({
       messageId:  `oof-${randomUUID()}`,
       from:       '',                 // null return path (RFC 3834 §3.3)
       to:         [to],
-      ...(domain?.dkimPrivateKey ? { dkimDomain: domain.name, dkimSelector: domain.dkimSelector, dkimPrivateKey: domain.dkimPrivateKey } : {}),
       rawMessage: raw.toString('base64'),
     });
   },

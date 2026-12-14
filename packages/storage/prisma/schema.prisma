@@ -93,6 +93,11 @@ model Domain {
   name               String               @unique
   dkimPrivateKey     String
   dkimSelector       String               @default("coremail")
+  // 10.10.7: key rotation — a regenerated key waits here under a new selector until
+  // the admin activates it after publishing its DNS record. Both keys are stored
+  // enc:v1 (private-key-crypto.ts); plain PEM from older versions is still read.
+  dkimPendingSelector   String?
+  dkimPendingPrivateKey String?
   active             Boolean              @default(true)
   primary            Boolean              @default(false)
   users              User[]

@@ -5,7 +5,8 @@
  * mail is signed from the first message on — previously setup/EMS stored an
  * empty key and signing only started once an admin opened the DKIM page.
  */
-import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { encryptPrivateKey } from '@coremail/storage';
 
 /** Generate a fresh RSA-2048 DKIM private key (PKCS#8 PEM). */
 export function generateDkimPrivateKey(): string {
@@ -15,6 +16,24 @@ export function generateDkimPrivateKey(): string {
     publicKeyEncoding:  { type: 'spki',  format: 'pem' },
   });
   return privateKey;
+}
+
+/**
+ * A fresh key as stored in Domain.dkimPrivateKey / dkimPendingPrivateKey: enc:v1
+ * (private-key-crypto.ts). Read with decryptPrivateKey(), which still accepts the
+ * plain PEM written before 10.10.7.
+ */
+export function generateStoredDkimKey(): string {
+  return encryptPrivateKey(generateDkimPrivateKey());
+}
+
+/**
+ * Selector for a rotated key: coremail-YYYYMM, never the selector in use — the old
+ * DNS record must stay valid until the new key is activated (RFC 6376 §3.1).
+ */
+export function rotationSelector(current: string, now = new Date()): string {
+  const base = `coremail-${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  return base === current ? `${base}-${randomBytes(2).toString('hex')}` : base;
 }
 
 /** True when the stored key is missing/blank and must be (re)generated. */

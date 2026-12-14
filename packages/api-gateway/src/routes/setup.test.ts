@@ -229,7 +229,9 @@ test('10.5: local domain first — example.local gets the admin, a DKIM key and 
   assert.equal(r.json['hostname'], 'mail.example.local');
   assert.equal(users[0]!['email'], 'admin@example.local');
   assert.equal(domainsCreated[0]!['primary'], true);
-  assert.match(String(domainsCreated[0]!['dkimPrivateKey']), /PRIVATE KEY/, 'DKIM key generated as for a public domain');
+  const storedDkim = String(domainsCreated[0]!['dkimPrivateKey']);
+  assert.match(storedDkim, /^enc:v1:/, 'DKIM key stored encrypted');
+  assert.match((await import('@coremail/storage')).decryptPrivateKey(storedDkim), /PRIVATE KEY/, 'DKIM key generated as for a public domain');
   assert.equal(settings['publicHostname'], 'mail.example.local');
   assert.equal(settings['owaUrl'], 'https://mail.example.local/owa/');
   assert.equal(certsCreated.length, 1);

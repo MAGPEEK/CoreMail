@@ -18,6 +18,8 @@ type KeyColumn = 'keyPem' | 'acmeAccount';
 let certs: Row[] = [];
 let settings: { tlsKey: string | null } | null = null;
 const casMisses: string[] = [];
+type DomainRow = { id: string; dkimPrivateKey: string; dkimPendingPrivateKey: string | null };
+let domains: DomainRow[] = [];
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
   certificate: {
@@ -28,6 +30,16 @@ const casMisses: string[] = [];
       const column = Object.keys(a.data)[0] as KeyColumn;
       const row = certs.find((c) => c.id === a.where.id && (c[column] ?? null) === a.where[column]);
       if (!row) { casMisses.push(a.where.id); return { count: 0 }; }
+      row[column] = a.data[column]!;
+      return { count: 1 };
+    },
+  },
+  domain: {
+    findMany: async () => domains.map((d) => ({ ...d })),
+    updateMany: async (a: { where: { id: string } & Record<string, string>; data: Record<string, string> }) => {
+      const column = Object.keys(a.data)[0] as 'dkimPrivateKey' | 'dkimPendingPrivateKey';
+      const row = domains.find((d) => d.id === a.where.id && d[column] === a.where[column]);
+      if (!row) return { count: 0 };
       row[column] = a.data[column]!;
       return { count: 1 };
     },
@@ -58,6 +70,7 @@ afterEach(() => {
   process.env['JWT_SECRET'] = JWT_SECRET;
   certs = [];
   settings = null;
+  domains = [];
   casMisses.length = 0;
 });
 
@@ -223,4 +236,17 @@ test('startup migration also encrypts the ACME account key (acmeAccount), idempo
   const snapshot = JSON.stringify(certs);
   assert.deepEqual(await migratePrivateKeysAtRest(), { encrypted: 0, current: 3, unreadable: 0 });
   assert.equal(JSON.stringify(certs), snapshot, 'second run changes nothing');
+});
+
+test('startup migration encrypts plain DKIM keys (active and pending) and skips domains without a key', async () => {
+  domains = [
+    { id: 'd1', dkimPrivateKey: PEM, dkimPendingPrivateKey: RSA_PEM },
+    { id: 'd2', dkimPrivateKey: '', dkimPendingPrivateKey: null },
+  ];
+  assert.deepEqual(await migratePrivateKeysAtRest(), { encrypted: 2, current: 0, unreadable: 0 });
+  assert.ok(isEncryptedPrivateKey(domains[0]!.dkimPrivateKey));
+  assert.equal(decryptPrivateKey(domains[0]!.dkimPrivateKey), PEM);
+  assert.equal(decryptPrivateKey(domains[0]!.dkimPendingPrivateKey!), RSA_PEM);
+  assert.equal(domains[1]!.dkimPrivateKey, '', 'no key: untouched');
+  assert.deepEqual(await migratePrivateKeysAtRest(), { encrypted: 0, current: 2, unreadable: 0 });
 });

@@ -1310,11 +1310,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         // 9.4: send as / on behalf of a Shared Mailbox → audit + its Sent copy in the worker
         ...(input.sendAs || input.sendOnBehalfOf ? { foreignSendSource: 'webmail' } : {}),
         ...(input.requestDeliveryReceipt ? { dsn: deliveryReceiptDsn(smtpRecipients) } : {}),
-        ...(user.domain.dkimPrivateKey ? {
-          dkimDomain:     user.domain.name,
-          dkimSelector:   user.domain.dkimSelector ?? 'mail',
-          dkimPrivateKey: user.domain.dkimPrivateKey,
-        } : {}),
+        // DKIM: the worker signs with the key of the From domain (smtp-server outbound/dkim.ts).
         message: { ...outgoing, attachments: queueAttachments },
       }, jobOptions);
     } catch (queueErr) {

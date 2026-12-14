@@ -1,12 +1,21 @@
 /**
  * Central DKIM key resolution for the outbound worker.
  *
- * Producers of `smtp-outbound` jobs (api-gateway, JMAP, SMTP submission on
- * 465/587, rule forwards, ActiveSync) do not all attach DKIM fields.
- * The worker therefore resolves the key from the envelope-from domain when a
- * job carries none, so every outgoing mail from a local domain is signed.
+ * 10.10.7: producers no longer put the private key into the (Redis) job — the
+ * worker always looks it up here, so the key exists only encrypted in the
+ * database (enc:v1, private-key-crypto.ts; plain PEM from older versions is
+ * still read). d= is the domain of the header From (DMARC alignment: webmail
+ * "send as" a shared mailbox of another local domain, read receipts and
+ * auto-replies with a null envelope sender), falling back to the envelope-from
+ * domain. Rule forwards/redirects and quarantine releases carry someone
+ * else's message: only the envelope-from domain signs those, never a local
+ * domain named in a foreign From header.
  */
 import { prisma } from '@coremail/storage/prisma';
+import { decryptPrivateKey, headerFromAddress } from '@coremail/storage';
+import { createLogger } from '@coremail/core';
+
+const log = createLogger('smtp:dkim');
 
 export interface DkimFields {
   dkimDomain?:     string;
@@ -20,6 +29,13 @@ export interface DomainDkimRow {
   dkimPrivateKey: string;
 }
 
+export interface DkimJob {
+  from: string;
+  ruleForward?: boolean | undefined;
+  ruleRedirect?: boolean | undefined;
+  quarantineReleaseId?: string | undefined;
+}
+
 /** Lower-cased domain part of an address, '' for `<>`/malformed addresses. */
 export function senderDomain(address: string): string {
   const at = address.lastIndexOf('@');
@@ -27,33 +43,33 @@ export function senderDomain(address: string): string {
   return address.slice(at + 1).trim().replace(/>$/, '').toLowerCase();
 }
 
-/** True when the job already carries a complete DKIM triple. */
-export function hasCompleteDkim(job: DkimFields): boolean {
-  return !!(job.dkimDomain && job.dkimSelector && job.dkimPrivateKey);
+/** Domains to try, in order: header From (own messages only), then envelope from. */
+export function dkimCandidateDomains(job: DkimJob, raw: Buffer): string[] {
+  const own = !job.ruleForward && !job.ruleRedirect && !job.quarantineReleaseId;
+  const names = [own ? senderDomain(headerFromAddress(raw) ?? '') : '', senderDomain(job.from)];
+  return [...new Set(names.filter(Boolean))];
 }
 
-/**
- * Pure decision: keep the job's own DKIM fields if complete, otherwise use
- * the domain row (when it has a usable key), otherwise sign nothing.
- */
-export function pickDkim(job: DkimFields, domain: DomainDkimRow | null): DkimFields {
-  if (hasCompleteDkim(job)) {
-    return { dkimDomain: job.dkimDomain!, dkimSelector: job.dkimSelector!, dkimPrivateKey: job.dkimPrivateKey! };
+/** Signing fields from a domain row; {} when it has no usable key. */
+export function pickDkim(domain: DomainDkimRow | null): DkimFields {
+  if (!domain || domain.dkimPrivateKey.trim() === '' || !domain.dkimSelector) return {};
+  try {
+    return { dkimDomain: domain.name, dkimSelector: domain.dkimSelector, dkimPrivateKey: decryptPrivateKey(domain.dkimPrivateKey) };
+  } catch (err) {
+    // Unreadable key (MFA_ENCRYPTION_KEY / JWT_SECRET+PEPPER changed): send unsigned, never fail the mail.
+    log.warn({ domain: domain.name, reason: (err as Error).message }, 'DKIM key cannot be decrypted — sending unsigned');
+    return {};
   }
-  if (domain && domain.dkimPrivateKey.trim() !== '' && domain.dkimSelector) {
-    return { dkimDomain: domain.name, dkimSelector: domain.dkimSelector, dkimPrivateKey: domain.dkimPrivateKey };
+}
+
+/** Resolve the DKIM fields for an outbound job from the database. */
+export async function resolveJobDkim(job: DkimJob, raw: Buffer): Promise<DkimFields> {
+  for (const name of dkimCandidateDomains(job, raw)) {
+    const picked = pickDkim(await prisma.domain.findUnique({
+      where:  { name },
+      select: { name: true, dkimSelector: true, dkimPrivateKey: true },
+    }));
+    if (picked.dkimPrivateKey) return picked;
   }
   return {};
-}
-
-/** Resolve the DKIM fields for an outbound job (DB lookup only when needed). */
-export async function resolveJobDkim(job: DkimFields & { from: string }): Promise<DkimFields> {
-  if (hasCompleteDkim(job)) return pickDkim(job, null);
-  const name = senderDomain(job.from);
-  if (!name) return {};
-  const domain = await prisma.domain.findUnique({
-    where:  { name },
-    select: { name: true, dkimSelector: true, dkimPrivateKey: true },
-  });
-  return pickDkim(job, domain);
 }

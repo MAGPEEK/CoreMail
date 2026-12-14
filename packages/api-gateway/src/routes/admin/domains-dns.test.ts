@@ -12,9 +12,6 @@ import { installFakePrisma, setTestEnv } from '../../test-support/fake-prisma.js
 
 setTestEnv();
 
-const { generateDkimPrivateKey } = await import('../../lib/dkim.js');
-const dkimKey = generateDkimPrivateKey();
-
 installFakePrisma({
   user: { findUnique: () => ({ role: 'ORGANIZATION_MANAGEMENT', active: true }) },
   domain: {
@@ -22,6 +19,9 @@ installFakePrisma({
   },
   serverSettings: { findUnique: () => ({ publicHostname: 'mail.example.com', useHttps: true, httpPort: 443 }) },
 });
+// after installFakePrisma: lib/dkim.ts loads @coremail/storage (and its prisma client)
+const { generateDkimPrivateKey } = await import('../../lib/dkim.js');
+const dkimKey = generateDkimPrivateKey();
 
 const express = (await import('express')).default;
 const core = await import('@coremail/core');

@@ -8,19 +8,21 @@
  * PATCH  /api/v1/admin/domains/:id/toggle         — toggle active
  * POST   /api/v1/admin/domains/:id/make-primary   — set primary domain
  * DELETE /api/v1/admin/domains/:id                — delete domain
- * GET    /api/v1/admin/domains/:id/dkim-record    — DNS TXT record for DKIM
+ * GET    /api/v1/admin/domains/:id/dkim-record    — DNS TXT record for DKIM (+ pending rotated key)
+ * POST   /api/v1/admin/domains/:id/regenerate-dkim — new key under a new selector, pending
+ * POST   /api/v1/admin/domains/:id/activate-dkim  — sign with the pending key from now on
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { promises as dnsPromises } from 'node:dns';
-import { prisma } from '@coremail/storage';
+import { prisma, decryptPrivateKey } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { scopeOf, scopeParam } from '../../middleware/admin-scope.js';
 import { domainRowWhere } from '../../lib/admin-scope.js';
 import { createLogger } from '@coremail/core';
 import { syncFromPrimaryDomain } from '../../lib/server-urls.js';
-import { dkimDnsRecord, generateDkimPrivateKey, needsDkimKey } from '../../lib/dkim.js';
+import { dkimDnsRecord, generateStoredDkimKey, needsDkimKey, rotationSelector } from '../../lib/dkim.js';
 
 const log = createLogger('admin:domains');
 export const adminDomainsRouter: RouterType = Router();
@@ -86,8 +88,8 @@ adminDomainsRouter.post('/', async (req: Request, res: Response) => {
   const existing = await prisma.domain.findUnique({ where: { name: parsed.data.name } });
   if (existing) { res.status(409).json({ error: 'Domain already exists' }); return; }
 
-  // Generate DKIM key pair automatically
-  const privateKey = generateDkimPrivateKey();
+  // Generate DKIM key pair automatically (stored encrypted)
+  const privateKey = generateStoredDkimKey();
 
   // The first domain automatically becomes primary
   const isPrimary = (await prisma.domain.count()) === 0;
@@ -257,7 +259,7 @@ async function ensureDkimKey(id: string): Promise<typeof import('@coremail/stora
     // No key present (domains created before v5.9.x) — generate and store an RSA-2048 pair
     domain = await prisma.domain.update({
       where: { id },
-      data:  { dkimPrivateKey: generateDkimPrivateKey() },
+      data:  { dkimPrivateKey: generateStoredDkimKey() },
     });
     log.info({ id, name: domain.name }, 'DKIM private key auto-generated (was empty)');
   }
@@ -272,33 +274,59 @@ adminDomainsRouter.get('/:id/dkim-record', async (req: Request, res: Response) =
   if (!domain) { res.status(404).json({ error: 'Domain not found' }); return; }
 
   try {
-    const { createPublicKey } = await import('crypto');
-    const pubKey    = createPublicKey(domain.dkimPrivateKey);
-    const pubKeyDer = pubKey.export({ type: 'pkcs1', format: 'der' });
-    const pubKeyB64 = (pubKeyDer as Buffer).toString('base64');
-
-    res.json({
-      selector: domain.dkimSelector,
-      dnsName:  `${domain.dkimSelector}._domainkey.${domain.name}`,
-      dnsValue: `v=DKIM1; k=rsa; p=${pubKeyB64}`,
-    });
+    res.json(dkimRecordWithPending(domain));
   } catch (err) {
     log.error({ err, id }, 'DKIM public key derivation failed');
     res.status(500).json({ error: 'DKIM key invalid — please regenerate', code: 'DKIM_KEY_INVALID' });
   }
 });
 
+/** The active record, plus `pending` (the rotated key's record to publish) when there is one. */
+function dkimRecordWithPending(d: { name: string; dkimSelector: string; dkimPrivateKey: string; dkimPendingSelector: string | null; dkimPendingPrivateKey: string | null }) {
+  return {
+    ...dkimDnsRecord(decryptPrivateKey(d.dkimPrivateKey), d.dkimSelector, d.name),
+    ...(d.dkimPendingSelector && d.dkimPendingPrivateKey
+      ? { pending: dkimDnsRecord(decryptPrivateKey(d.dkimPendingPrivateKey), d.dkimPendingSelector, d.name) }
+      : {}),
+  };
+}
+
 // ── POST /:id/regenerate-dkim ─────────────────────────────────────────────────
+// 10.10.7: the new key gets a NEW selector and stays pending — mail keeps being
+// signed with the current key (whose DNS record receivers check) until the admin
+// has published the new record and calls activate-dkim. Replacing the key under the
+// same selector broke every signature at once (DMARC p=reject domains bounced).
 adminDomainsRouter.post('/:id/regenerate-dkim', async (req: Request, res: Response) => {
+  const id = req.params['id'] ?? '';
+  const current = await ensureDkimKey(id);
+  if (!current) { res.status(404).json({ error: 'Domain not found' }); return; }
+
+  const domain = await prisma.domain.update({
+    where: { id },
+    data:  { dkimPendingSelector: rotationSelector(current.dkimSelector), dkimPendingPrivateKey: generateStoredDkimKey() },
+  });
+  log.info({ id, name: domain.name, selector: domain.dkimPendingSelector }, 'DKIM key pair generated (pending until activated)');
+  res.json(dkimRecordWithPending(domain));
+});
+
+// ── POST /:id/activate-dkim ───────────────────────────────────────────────────
+adminDomainsRouter.post('/:id/activate-dkim', async (req: Request, res: Response) => {
   const id = req.params['id'] ?? '';
   const domain = await prisma.domain.findUnique({ where: { id } });
   if (!domain) { res.status(404).json({ error: 'Domain not found' }); return; }
-
-  const privateKey = generateDkimPrivateKey();
-  await prisma.domain.update({ where: { id }, data: { dkimPrivateKey: privateKey } });
-
-  log.info({ id, name: domain.name }, 'DKIM key pair regenerated');
-  res.json(dkimDnsRecord(privateKey, domain.dkimSelector, domain.name));
+  if (!domain.dkimPendingSelector || !domain.dkimPendingPrivateKey) {
+    res.status(409).json({ error: 'No new DKIM key is waiting — generate one first', code: 'DKIM_NO_PENDING_KEY' });
+    return;
+  }
+  const updated = await prisma.domain.update({
+    where: { id },
+    data: {
+      dkimSelector: domain.dkimPendingSelector, dkimPrivateKey: domain.dkimPendingPrivateKey,
+      dkimPendingSelector: null, dkimPendingPrivateKey: null,
+    },
+  });
+  log.info({ id, name: updated.name, selector: updated.dkimSelector }, 'DKIM key rotated');
+  res.json(dkimRecordWithPending(updated));
 });
 
 // ── DNS resolver (injectable for tests) ──────────────────────────────────────
@@ -477,7 +505,7 @@ adminDomainsRouter.get('/:id/dns-check', async (req: Request, res: Response) => 
   // Safely derive the expected DKIM value
   let dkimExpected = '';
   try {
-    const pubKey    = createPublicKey(domain.dkimPrivateKey);
+    const pubKey    = createPublicKey(decryptPrivateKey(domain.dkimPrivateKey));
     const pubKeyDer = pubKey.export({ type: 'pkcs1', format: 'der' });
     const pubKeyB64 = (pubKeyDer as Buffer).toString('base64');
     dkimExpected = `v=DKIM1; k=rsa; p=${pubKeyB64}`;

@@ -104,9 +104,8 @@ export interface OutboundJob {
    * delivery strips all internal headers (storage INTERNAL_MAIL_HEADERS).
    */
   ruleForward?:   boolean;
-  dkimDomain?:    string;
-  dkimSelector?:  string;
-  dkimPrivateKey?: string;
+  // 10.10.7: no DKIM fields any more — the worker looks the key up (outbound/dkim.ts).
+  // Jobs queued by older versions may still carry them; they are ignored.
   // Exactly one of the following fields must be set:
   message?:    StructuredMessage;  // web client path (v3.17.30+)
   rawMessage?: string;             // base64, SMTP submission path (clients)
@@ -297,7 +296,7 @@ export interface OutboundDeps {
   expand(addrs: string[]): Promise<string[]>;
   /** 'unknown' = no such local mailbox → bounced (5.1.1), never dropped silently. */
   storeLocal(raw: Buffer, from: string, rcpt: string, job: OutboundJob): Promise<void | StoreResult>;
-  resolveDkim(job: OutboundJob): Promise<DkimOptions>;
+  resolveDkim(job: OutboundJob, raw: Buffer): Promise<DkimOptions>;
   relay(raw: Buffer, from: string, to: string[], dkim: DkimOptions, opts?: RelayOptions): Promise<RelayResult>;
   bounce(opts: DsnOptions): Promise<void>;
   hostname(): Promise<string>;
@@ -501,7 +500,7 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
   const pending = external.filter((r) => !delivered.has(r) && !bounced.has(r));
   let transient: RecipientFailure[] = [];
   if (pending.length > 0) {
-    const dkim = await deps.resolveDkim(data);
+    const dkim = await deps.resolveDkim(data, buffer);
     trace?.add('dkim', dkim.dkimDomain && dkim.dkimSelector && dkim.dkimPrivateKey ? 'ok' : 'warn',
       dkim.dkimDomain && dkim.dkimSelector && dkim.dkimPrivateKey ? { domain: dkim.dkimDomain, selector: dkim.dkimSelector } : { signed: false });
     const result = await deps.relay(buffer, from, pending, dkim, data.dsn ? { dsn: data.dsn } : {});
@@ -695,14 +694,8 @@ const defaultOutboundDeps: OutboundDeps = {
     deliveryKey: `job:${job.messageId}`,
     ...(job.quarantineReleaseId ? { quarantineRelease: true } : {}),
   }),
-  // Jobs without DKIM fields (SMTP submission, rule forwards, EAS) get the key
-  // of the envelope-from domain — every local-domain mail is signed.
-  resolveDkim: (job) => resolveJobDkim({
-    from: job.from,
-    ...(job.dkimDomain     ? { dkimDomain: job.dkimDomain }         : {}),
-    ...(job.dkimSelector   ? { dkimSelector: job.dkimSelector }     : {}),
-    ...(job.dkimPrivateKey ? { dkimPrivateKey: job.dkimPrivateKey } : {}),
-  }),
+  // The key of the header-From (else envelope-from) domain — every local-domain mail is signed.
+  resolveDkim: (job, raw) => resolveJobDkim(job, raw),
   relay: (raw, from, to, dkim, opts) => relayMessage(raw, from, to, dkim, undefined, opts),
   bounce: (opts) => sendDsnBounce(opts),
   hostname: publicHostname,
