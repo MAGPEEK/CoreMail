@@ -7,7 +7,7 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import {
-  prisma, contactGroupColumns, contactGroupData, detachCardFromGroups, ensureContactUid, expandContactGroup,
+  prisma, contactGroupColumns, contactGroupData, davContactCollection, detachCardFromGroups, recordDavTombstones, ensureContactUid, expandContactGroup,
   membersFromJson, resolveCards, uidKey,
   type ContactGroupMember,
 } from '@coremail/storage';
@@ -152,6 +152,7 @@ contactGroupsRouter.delete('/:id', async (req: Request, res: Response) => {
   const g = await findOwn(userId, String(req.params['id']));
   if (!g) { res.status(404).json({ error: 'Contact group not found' }); return; }
   await prisma.contactGroup.delete({ where: { id: g.id } });
+  await recordDavTombstones(davContactCollection(userId), [g.id]);
   await detachCardFromGroups(userId, g.uid);
   res.json({ ok: true });
 });

@@ -18,9 +18,11 @@ import {
   resourceIdFromHref,
   sendDavError, refuseOversizedMultiget,
   sendMultistatus,
+  syncRequest,
   syncTokenFor,
   type XmlNode,
 } from '../dav-utils.js';
+import { davContactCollection, davTombstonesSince } from '@coremail/storage';
 import { compileAddressbookFilter, UnsupportedFilterError } from '../dav-filter.js';
 import {
   addressbookTag, deleteAddressObject, findAddressObject, findAnyObject, findUidOwner, listAddressObjects, putAddressObject,
@@ -169,11 +171,24 @@ carddavRouter.all('/addressbooks/:userId/default', asyncHandler(async (req: Requ
       });
     } else if (report.kind === 'sync-collection') {
       const current = syncTokenFor(await addressbookTag(userId));
-      if (report.syncToken && report.syncToken !== current) {
-        sendDavError(res, 403, 'd:valid-sync-token');
-        return;
+      const sync = syncRequest(report.syncToken, current);
+      // RFC 6578 §3.2: an unknown or expired token makes the client resync in full
+      if (sync.kind === 'invalid') { sendDavError(res, 403, 'd:valid-sync-token'); return; }
+      if (sync.kind === 'full') (await listAddressObjects(userId)).forEach(append);
+      if (sync.kind === 'delta') {
+        const [changed, gone] = await Promise.all([
+          listAddressObjects(userId, undefined, sync.since),
+          davTombstonesSince(davContactCollection(userId), sync.since),
+        ]);
+        changed.forEach(append);
+        const present = new Set(changed.map((c) => c.id));
+        for (const id of gone) {
+          if (present.has(id)) continue;
+          const r = doc.ele('d:response');
+          r.ele('d:href').txt(contactHref(userId, id));
+          r.ele('d:status').txt('HTTP/1.1 404 Not Found');
+        }
       }
-      if (!report.syncToken) (await listAddressObjects(userId)).forEach(append);
       doc.ele('d:sync-token').txt(current);
     } else if (report.kind === 'addressbook-query') {
       // RFC 6352 §8.6: the filter is evaluated (v7.1.0 — previously every card was returned)

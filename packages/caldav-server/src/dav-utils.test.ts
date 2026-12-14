@@ -32,7 +32,7 @@ test('collectionTag reacts to edits (max updatedAt) and deletes (count)', () => 
   assert.notEqual(collectionTag(3, new Date(t.getTime() + 1)), base); // edit
   assert.notEqual(collectionTag(2, t), base);                         // delete
   assert.equal(collectionTag(0, null), '0-0');
-  assert.equal(syncTokenFor(base), `http://coremail.invalid/ns/sync/${base}`);
+  assert.equal(syncTokenFor(base), `http://coremail.invalid/ns/sync/v2-${base}`);
 });
 
 test('checkPreconditions: If-Match / If-None-Match table', () => {

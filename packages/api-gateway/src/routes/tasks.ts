@@ -2,7 +2,7 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
 import {
-  prisma, createTaskWithRules, normTaskRrule, updateTaskWithRules, TASK_RRULE_PATTERN, TASK_STATUSES,
+  prisma, createTaskWithRules, davTaskCollection, normTaskRrule, recordDavTombstones, updateTaskWithRules, TASK_RRULE_PATTERN, TASK_STATUSES,
   type TaskColumns, type TaskProgressPatch,
 } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
@@ -132,5 +132,6 @@ tasksRouter.delete('/:id', async (req: Request, res: Response) => {
   const task = await prisma.task.findFirst({ where: { id, userId: req.apiUser!.userId } });
   if (!task) { res.status(404).json({ error: 'Task not found' }); return; }
   await prisma.task.delete({ where: { id } });
+  await recordDavTombstones(davTaskCollection(req.apiUser!.userId), [id]);
   res.json({ ok: true });
 });

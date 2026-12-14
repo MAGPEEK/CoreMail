@@ -367,12 +367,17 @@ function wrap(root: IcalComponent, events: IcalComponent[]): string {
   return serializeComponent(cal) + '\r\n';
 }
 
+/** 10.10.7: an expansion would exceed the byte budget its caller (one REPORT) gave it. */
+export class ExpansionLimitError extends Error {}
+
 /**
  * CALDAV:expand (RFC 4791 §9.6.5): the instances of a calendar object that overlap
  * [start, end) as separate VEVENTs with UTC DTSTART/DTEND/RECURRENCE-ID and without
  * RRULE/RDATE/EXDATE; VTIMEZONEs are dropped. Null when no instance overlaps.
+ * `budget.bytes` is shared by every call of one request and decreased by the output;
+ * ExpansionLimitError (before any instance is copied) when the output would not fit.
  */
-export function expandCalendarData(icalText: string, start: Date, end: Date): string | null {
+export function expandCalendarData(icalText: string, start: Date, end: Date, budget?: { bytes: number }): string | null {
   const root = parseIcal(icalText);
   const parsed = parseCalendarObject(icalText);
   if (!root || !parsed) return null;
@@ -399,10 +404,15 @@ export function expandCalendarData(icalText: string, start: Date, end: Date): st
       const duration = main.end.getTime() - main.start.getTime();
       const excluded = new Set([...main.exdates.map((x) => x.date.getTime()), ...overrideIds.map((d) => d.getTime())]);
       for (const r of main.rdates) {
+        if (occ.length >= MAX_OCCURRENCES) break;
         const s = r.date;
         const e = new Date(s.getTime() + duration);
         if (!excluded.has(s.getTime()) && overlaps(s, e, start, end)) occ.push({ start: s, end: e, recurrenceId: s });
       }
+    }
+    // every instance is a full copy of the master: check the budget before copying
+    if (budget && (occ.length + overrideComps.length) * serializeComponent(masterComp).length > budget.bytes) {
+      throw new ExpansionLimitError('expanded calendar data exceeds the budget');
     }
     for (const o of occ) out.push(asUtcInstance(masterComp, o.start, o.end, main.allDay, o.recurrenceId));
     for (const comp of overrideComps) {
@@ -413,7 +423,12 @@ export function expandCalendarData(icalText: string, start: Date, end: Date): st
   }
   if (out.length === 0) return null;
   out.sort((a, b) => (getProperty(a, 'DTSTART')?.value ?? '').localeCompare(getProperty(b, 'DTSTART')?.value ?? ''));
-  return wrap(root, out);
+  const text = wrap(root, out);
+  if (budget) {
+    budget.bytes -= text.length;
+    if (budget.bytes < 0) throw new ExpansionLimitError('expanded calendar data exceeds the budget');
+  }
+  return text;
 }
 
 /**
@@ -444,5 +459,16 @@ export function eventOverlapsRange(ev: StoredEventLike, start: Date, end: Date):
   return expandStoredEvent(ev, start, end).length > 0
     // RDATE-only series: expandStoredEvent only knows RRULEs — fall back to the DB range check
     || (!ev.rrule && overlaps(ev.dtStart, ev.dtEnd, start, end))
-    || (!ev.rrule && expandCalendarData(ev.icalData, start, end) !== null);
+    || (!ev.rrule && rdateInstanceOverlaps(ev.icalData, start, end));
+}
+
+/** An RDATE instance or override of a series overlaps [start, end) — without copying instances. */
+function rdateInstanceOverlaps(icalText: string, start: Date, end: Date): boolean {
+  const parsed = parseCalendarObject(icalText);
+  if (!parsed) return false;
+  const { main, overrides } = parsed;
+  const duration = main.end.getTime() - main.start.getTime();
+  const excluded = new Set([...main.exdates.map((x) => x.date.getTime()), ...overrides.map((o) => o.recurrenceId!.date.getTime())]);
+  return main.rdates.some((r) => !excluded.has(r.date.getTime()) && overlaps(r.date, new Date(r.date.getTime() + duration), start, end))
+    || overrides.some((o) => overlaps(o.start, o.end, start, end));
 }

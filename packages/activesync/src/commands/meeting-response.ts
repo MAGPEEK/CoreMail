@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
 import {
   attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee,
-  announceCalendarChange, expunge, findITipRequest, findOwnAttendee, isWebmailFeatureEnabled, loadRawMessage, moveMessages,
+  announceCalendarChange, recordEventTombstone, expunge, findITipRequest, findOwnAttendee, isWebmailFeatureEnabled, loadRawMessage, moveMessages,
   consumeSendRate, type ITipPartstat, type RawSourceMessage, type SendRateDecision,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -101,7 +101,7 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
   }
   const existing = await prisma.calendarEvent.findFirst({
     where: { uid: { equals: ev.uid, mode: 'insensitive' }, calendar: { userId } },
-    select: { id: true, calendarId: true, sequence: true, organizer: true },
+    select: { id: true, calendarId: true, sequence: true, organizer: true, classification: true },
   });
   // An existing event with this UID is only updated or deleted when the request comes
   // from the same organizer. Otherwise anybody who learnt a UID (e.g. from an invite the
@@ -114,6 +114,7 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
   if (partstat === 'DECLINED') {
     if (existing) {
       await prisma.calendarEvent.delete({ where: { id: existing.id } });
+      await recordEventTombstone(existing);
       announceCalendarChange([existing.calendarId], { action: 'delete', ids: [existing.id] });
     }
   } else {

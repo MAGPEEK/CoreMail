@@ -5,10 +5,10 @@
  * derives its columns through the storage contact / group mapping.
  */
 import {
-  prisma, announceUserEvent, contactGroupColumnsFromVcard, contactGroupData, createContactRow, deleteContactRow, updateContactRow,
+  prisma, announceUserEvent, davContactCollection, davTombstoneMax, recordDavTombstones, contactGroupColumnsFromVcard, contactGroupData, createContactRow, deleteContactRow, updateContactRow,
   detachCardFromGroups, findContactUidOwner, isGroupVcard, membersFromJson, vcardUidKey,
 } from '@coremail/storage';
-import { collectionTag } from '../dav-utils.js';
+import { collectionTag, newest } from '../dav-utils.js';
 
 export type AddressObjectKind = 'contact' | 'group';
 export type AddressObject = { kind: AddressObjectKind; id: string; vcardData: string; updatedAt: Date };
@@ -19,19 +19,19 @@ const REF = { id: true, userId: true, updatedAt: true } as const;
 
 export const kindOfVcard = (vcard: string): AddressObjectKind => (isGroupVcard(vcard) ? 'group' : 'contact');
 
-/** CTag / sync-token of the default address book: object count + newest updatedAt (contacts and groups). */
+/** CTag / sync-token of the default address book: object count + newest change or deletion (contacts and groups). */
 export async function addressbookTag(userId: string): Promise<string> {
-  const [c, g] = await Promise.all([
+  const [c, g, deleted] = await Promise.all([
     prisma.contact.aggregate({ where: { userId }, _count: { _all: true }, _max: { updatedAt: true } }),
     prisma.contactGroup.aggregate({ where: { userId }, _count: { _all: true }, _max: { updatedAt: true } }),
+    davTombstoneMax([davContactCollection(userId)], true),
   ]);
-  const newest = [c._max.updatedAt, g._max.updatedAt].filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
-  return collectionTag(c._count._all + g._count._all, newest);
+  return collectionTag(c._count._all + g._count._all, newest(c._max.updatedAt, g._max.updatedAt, deleted.get(davContactCollection(userId))));
 }
 
-/** Every address object of the user (optionally only the given resource ids). */
-export async function listAddressObjects(userId: string, ids?: string[]): Promise<AddressObject[]> {
-  const where = ids ? { userId, id: { in: ids } } : { userId };
+/** Every address object of the user (optionally only the given resource ids, or those changed after `since`). */
+export async function listAddressObjects(userId: string, ids?: string[], since?: Date): Promise<AddressObject[]> {
+  const where = { userId, ...(ids ? { id: { in: ids } } : {}), ...(since ? { updatedAt: { gt: since } } : {}) };
   const [contacts, groups] = await Promise.all([
     prisma.contact.findMany({ where, select: DATA }),
     prisma.contactGroup.findMany({ where, select: DATA }),
@@ -95,6 +95,7 @@ export async function deleteAddressObject(userId: string, obj: AddressObject): P
   let changedGroups: string[];
   if (obj.kind === 'group') {
     await prisma.contactGroup.delete({ where: { id: obj.id } });
+    await recordDavTombstones(davContactCollection(userId), [obj.id]);
     changedGroups = await detachCardFromGroups(userId, vcardUidKey(obj.vcardData));
   } else {
     changedGroups = await deleteContactRow(userId, obj);

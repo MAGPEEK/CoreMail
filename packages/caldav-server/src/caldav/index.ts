@@ -1,5 +1,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
-import { prisma, announceCalendarChange, announceUserEvent } from '@coremail/storage';
+import {
+  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, recordEventTombstone,
+} from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import {
   escapeText,
@@ -14,7 +16,7 @@ import {
   type EventView,
   type IcalComponent,
 } from '@coremail/core/calendar';
-import { eventOverlapsRange, expandCalendarData, limitRecurrenceSet, recurrenceRuleProblem } from '@coremail/core/recurrence';
+import { eventOverlapsRange, expandCalendarData, ExpansionLimitError, limitRecurrenceSet, recurrenceRuleProblem } from '@coremail/core/recurrence';
 import { create } from 'xmlbuilder2';
 import {
   DAV_ALLOW,
@@ -42,6 +44,8 @@ import {
   sendReadOnlyProppatch,
   sendUidConflict,
   isUniqueViolation,
+  newest,
+  syncRequest,
   syncTokenFor,
   xmlChild,
   xmlChildren,
@@ -102,22 +106,41 @@ async function getDavAccess(
   };
 }
 
-/** CTag / sync-token of calendar collections (member count + newest updatedAt), one query for all. */
-async function calendarTags(calendarIds: string[]): Promise<Map<string, string>> {
-  const tags = new Map(calendarIds.map((id) => [id, collectionTag(0, null)]));
-  if (calendarIds.length === 0) return tags;
-  const rows = await prisma.calendarEvent.groupBy({
-    by: ['calendarId'],
-    where: { calendarId: { in: calendarIds } },
-    _count: { _all: true },
-    _max: { updatedAt: true },
-  });
-  for (const r of rows) tags.set(r.calendarId, collectionTag(r._count._all, r._max.updatedAt ?? null));
+/** 10.10.7: a grantee never sees CONFIDENTIAL events — not even in a count, CTag or sync token. */
+const GRANTEE_VISIBLE = { classification: { not: 'CONFIDENTIAL' } } as const;
+
+/**
+ * CTag / sync-token of calendar collections: visible member count + newest change or
+ * deletion. Owners count every event; grantees only what they can see.
+ */
+async function calendarTags(calendars: Array<{ id: string; isOwner: boolean }>): Promise<Map<string, string>> {
+  const tags = new Map<string, string>();
+  const forViewer = async (ids: string[], isOwner: boolean): Promise<void> => {
+    if (ids.length === 0) return;
+    const [rows, deleted] = await Promise.all([
+      prisma.calendarEvent.groupBy({
+        by: ['calendarId'],
+        where: { calendarId: { in: ids }, ...(isOwner ? {} : GRANTEE_VISIBLE) },
+        _count: { _all: true },
+        _max: { updatedAt: true },
+      }),
+      davTombstoneMax(ids.map(davCalendarCollection), isOwner),
+    ]);
+    const byId = new Map(rows.map((r) => [r.calendarId, r]));
+    for (const id of ids) {
+      const r = byId.get(id);
+      tags.set(id, collectionTag(r?._count._all ?? 0, newest(r?._max.updatedAt, deleted.get(davCalendarCollection(id)))));
+    }
+  };
+  await Promise.all([
+    forViewer(calendars.filter((c) => c.isOwner).map((c) => c.id), true),
+    forViewer(calendars.filter((c) => !c.isOwner).map((c) => c.id), false),
+  ]);
   return tags;
 }
 
-async function calendarTag(calendarId: string): Promise<string> {
-  return (await calendarTags([calendarId])).get(calendarId)!;
+async function calendarTag(calendarId: string, isOwner: boolean): Promise<string> {
+  return (await calendarTags([{ id: calendarId, isOwner }])).get(calendarId)!;
 }
 
 // ─── Privacy (v3.18.15, allowlist since 8.0.0) ──────────────────────────────
@@ -264,7 +287,10 @@ caldavRouter.all('/calendars/:userId', asyncHandler(async (req: Request, res: Re
         },
       }),
     ]);
-    const tags = await calendarTags([...owned.map((c) => c.id), ...shares.map((s) => s.calendar.id)]);
+    const tags = await calendarTags([
+      ...owned.map((c) => ({ id: c.id, isOwner: true })),
+      ...shares.map((s) => ({ id: s.calendar.id, isOwner: false })),
+    ]);
     const entries: Array<{ cal: CalendarRow; permission: Permission }> = [
       ...owned.map((cal) => ({ cal, permission: 'OWNER' as const })),
       ...shares.map((s) => ({ cal: s.calendar, permission: (s.permission === 'WRITE' ? 'WRITE' : 'READ') as Permission })),
@@ -326,7 +352,7 @@ async function handleCalendarPropfind(req: Request, res: Response, userId: strin
   calResponse.ele('d:href').txt(`${caldavBase(userId)}/${calendarId}/`);
   const calPropstat = calResponse.ele('d:propstat');
   const calProp = calPropstat.ele('d:prop');
-  appendCollectionProps(calProp, req, calendar, access.permission, await calendarTag(calendarId));
+  appendCollectionProps(calProp, req, calendar, access.permission, await calendarTag(calendarId, access.permission === 'OWNER'));
   if (access.permission === 'OWNER') appendAclProperty(calProp, access.ownerId, shares);
   calPropstat.ele('d:status').txt('HTTP/1.1 200 OK');
 
@@ -474,10 +500,20 @@ async function handleMkcalendar(req: Request, res: Response, userId: string, cal
 
 // ─── REPORT — calendar-query / calendar-multiget / sync-collection ───────────
 
-interface DataOptions { expand: { start: Date; end: Date } | null; limitSet: { start: Date; end: Date } | null }
+interface DataOptions {
+  expand: { start: Date; end: Date } | null;
+  limitSet: { start: Date; end: Date } | null;
+  /** Bytes of expanded calendar data this REPORT may still produce. */
+  budget: { bytes: number };
+}
+
+/** Widest CALDAV:expand range: wider ones are refused (each instance is a full copy). */
+export const MAX_EXPAND_RANGE_MS = 366 * 86_400_000;
+/** Expanded calendar data one REPORT may produce in total. */
+export const EXPAND_BUDGET_BYTES = 16 * 1024 * 1024;
 
 /** CALDAV:expand / CALDAV:limit-recurrence-set inside the requested calendar-data (RFC 4791 §9.6). */
-function dataOptions(el: XmlEl | null): DataOptions | { invalid: string } {
+function dataOptions(el: XmlEl | null): DataOptions | { invalid: string } | { tooWide: true } {
   const range = (name: string): { start: Date; end: Date } | null | 'invalid' => {
     const e = xmlChild(el, NS_CALDAV, name);
     if (!e) return null;
@@ -488,12 +524,13 @@ function dataOptions(el: XmlEl | null): DataOptions | { invalid: string } {
   const expand = range('expand');
   const limitSet = range('limit-recurrence-set');
   if (expand === 'invalid' || limitSet === 'invalid') return { invalid: 'expand/limit-recurrence-set needs UTC start < end' };
-  return { expand, limitSet };
+  if (expand && expand.end.getTime() - expand.start.getTime() > MAX_EXPAND_RANGE_MS) return { tooWide: true };
+  return { expand, limitSet, budget: { bytes: EXPAND_BUDGET_BYTES } };
 }
 
 function renderCalendarData(data: string, opts: DataOptions): string {
   if (opts.expand) {
-    return expandCalendarData(data, opts.expand.start, opts.expand.end)
+    return expandCalendarData(data, opts.expand.start, opts.expand.end, opts.budget)
       ?? 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//CoreMail//CoreMail Calendar//EN\r\nEND:VCALENDAR\r\n';
   }
   if (opts.limitSet) return limitRecurrenceSet(data, opts.limitSet.start, opts.limitSet.end);
@@ -501,6 +538,16 @@ function renderCalendarData(data: string, opts: DataOptions): string {
 }
 
 async function handleCalendarReport(req: Request, res: Response, userId: string, calendarId: string): Promise<void> {
+  try {
+    await calendarReport(req, res, userId, calendarId);
+  } catch (err) {
+    // RFC 4791 §7.8: too much expanded data → the client narrows the range
+    if (err instanceof ExpansionLimitError) { sendDavError(res, 403, 'd:number-of-matches-within-limits'); return; }
+    throw err;
+  }
+}
+
+async function calendarReport(req: Request, res: Response, userId: string, calendarId: string): Promise<void> {
   const access = await getDavAccess(userId, calendarId);
   if (!access) { res.status(404).send('Not Found'); return; }
   const isOwner = access.permission === 'OWNER';
@@ -508,6 +555,7 @@ async function handleCalendarReport(req: Request, res: Response, userId: string,
   const report = parseReportRequest(req.body);
   const opts = dataOptions(report.dataElement);
   if ('invalid' in opts) { sendDavError(res, 403, 'c:valid-filter'); return; }
+  if ('tooWide' in opts) { sendDavError(res, 403, 'd:number-of-matches-within-limits'); return; }
 
   const doc = newMultistatus();
   const select = {
@@ -548,17 +596,23 @@ async function handleCalendarReport(req: Request, res: Response, userId: string,
   }
 
   if (report.kind === 'sync-collection') {
-    const ctag = await calendarTag(calendarId);
-    const current = syncTokenFor(ctag);
-    if (report.syncToken && report.syncToken !== current) {
-      // No tombstones are kept → an outdated token cannot be answered with a delta.
-      // RFC 6578 §3.2: DAV:valid-sync-token makes the client fall back to a full resync.
-      sendDavError(res, 403, 'd:valid-sync-token');
-      return;
-    }
-    if (!report.syncToken) {
+    const current = syncTokenFor(await calendarTag(calendarId, isOwner));
+    const sync = syncRequest(report.syncToken, current);
+    // RFC 6578 §3.2: DAV:valid-sync-token makes the client fall back to a full resync
+    if (sync.kind === 'invalid') { sendDavError(res, 403, 'd:valid-sync-token'); return; }
+    if (sync.kind === 'full') {
       const rows = await prisma.calendarEvent.findMany({ where: { calendarId }, select });
       for (const row of rows) { const v = viewOf(row); if (v) appendEvent(row, v); }
+    }
+    if (sync.kind === 'delta') {
+      const [rows, gone] = await Promise.all([
+        prisma.calendarEvent.findMany({ where: { calendarId, updatedAt: { gt: sync.since } }, select }),
+        davTombstonesSince(davCalendarCollection(calendarId), sync.since),
+      ]);
+      // an event a grantee can no longer see (now CONFIDENTIAL) is gone for that grantee
+      for (const row of rows) { const v = viewOf(row); if (v) appendEvent(row, v); else appendNotFound(eventHref(userId, calendarId, row.id)); }
+      const present = new Set(rows.map((r) => r.id));
+      for (const id of gone) if (!present.has(id)) appendNotFound(eventHref(userId, calendarId, id));
     }
     doc.ele('d:sync-token').txt(current);
     sendMultistatus(res, doc);
@@ -784,6 +838,7 @@ caldavRouter.delete('/calendars/:userId/:calendarId/:eventId', asyncHandler(asyn
   }
 
   await prisma.calendarEvent.delete({ where: { id } });
+  await recordEventTombstone({ id, calendarId, classification: event.classification });
   log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event deleted');
   announceCalendarChange([calendarId], { action: 'delete', ids: [id] });
   res.status(204).send();

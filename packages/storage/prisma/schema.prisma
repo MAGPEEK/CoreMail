@@ -1265,6 +1265,23 @@ model Task {
   @@map("tasks")
 }
 
+// 10.10.7: a deleted CalDAV/CardDAV resource, so a sync-collection REPORT (RFC 6578)
+// answers an older sync token with the deletions since then. Written by every delete of
+// an event, task, contact or contact group (storage dav-tombstones.ts); pruned after 30 days.
+model DavTombstone {
+  id         String   @id @default(cuid())
+  // "cal:<calendarId>" | "tasks:<userId>" | "contacts:<userId>"
+  collection String
+  resourceId String
+  // the event was CONFIDENTIAL: not part of a calendar grantee's sync token
+  hidden     Boolean  @default(false)
+  deletedAt  DateTime @default(now())
+
+  @@index([collection, deletedAt])
+  @@index([deletedAt])
+  @@map("dav_tombstones")
+}
+
 model Note {
   id        String   @id @default(cuid())
   userId    String
