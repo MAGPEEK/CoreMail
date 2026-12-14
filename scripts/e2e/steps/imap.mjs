@@ -153,10 +153,17 @@ export async function run(state) {
 
     await check('imap: APPEND with literal (APPENDUID) round-trips byte-exact', async () => {
       const msg = Buffer.from(`From: ${B}\r\nTo: ${B}\r\nSubject: E2E append ${Date.now()}\r\nMessage-ID: <append-${Date.now()}@e2e.test>\r\nDate: ${new Date().toUTCString()}\r\n\r\nappended body äöü\r\n`, 'utf8');
+      // 10.10.4: UIDNEXT is per folder — a draft moves Drafts' UIDNEXT, never INBOX's (RFC 9051 §2.3.1.1)
+      const uidNextOf = async (name) => Number(/UIDNEXT (\d+)/.exec((await imapCmd(s, `STATUS ${name} (UIDNEXT)`)).lines.join(' '))?.[1]);
+      const inboxBefore = await uidNextOf('INBOX');
       const r = await imapCmd(s, 'APPEND Drafts (\\Draft \\Seen)', { literal: msg });
       assert(r.status === 'OK', r.text);
       const au = r.text.match(/APPENDUID (\d+) (\d+)/);
       assert(au, `no APPENDUID: ${r.text}`);
+      const inboxAfter = await uidNextOf('INBOX');
+      assert(inboxBefore > 0 && inboxAfter === inboxBefore, `INBOX UIDNEXT moved on an APPEND to Drafts (${inboxBefore} → ${inboxAfter})`);
+      const drafts = await uidNextOf('Drafts');
+      assert(drafts === Number(au[2]) + 1, `Drafts UIDNEXT ${drafts}, appended UID ${au[2]}`);
       await imapCmd(s, 'EXAMINE Drafts');
       const f = await imapCmd(s, `UID FETCH ${au[2]} (FLAGS BODY.PEEK[])`);
       const got = f.literals[0];

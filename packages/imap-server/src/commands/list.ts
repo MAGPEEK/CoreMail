@@ -9,6 +9,7 @@
 import { prisma, listableFolders, canReadFolder, type AccessibleMailbox } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { tokenString, type Token } from '../server/tokenizer.js';
+import { folderUidNext } from './qresync.js';
 import { type ImapSession, sendOk, sendNo, sendBad, sendUntagged } from '../session/state.js';
 import { displayName, displayNames, formatName, fromClient, toClient } from './mailbox-name.js';
 import {
@@ -384,7 +385,7 @@ async function statusLine(session: ImapSession, folderId: string, items: string[
   for (const item of items) {
     switch (item) {
       case 'MESSAGES':       parts.push(`MESSAGES ${messages}`); break;
-      case 'UIDNEXT':        parts.push(`UIDNEXT ${folder.mailbox.uidNext}`); break;
+      case 'UIDNEXT':        parts.push(`UIDNEXT ${folderUidNext(folder)}`); break;
       case 'UIDVALIDITY':    parts.push(`UIDVALIDITY ${folder.mailbox.uidValidity}`); break;
       case 'UNSEEN':         parts.push(`UNSEEN ${unseen}`); break;
       case 'DELETED':        parts.push(`DELETED ${deleted}`); break;

@@ -55,6 +55,15 @@ const MISMATCHED = `
  * Startup repair (idempotent): finds the folders whose counters differ from their
  * rows, then recounts them like a write does (locked, in chunks). Returns their number.
  */
+/**
+ * 10.10.4: folders from before the per-folder UIDNEXT start at the mailbox counter
+ * (the value IMAP reported so far, so no client resyncs). Idempotent.
+ */
+export async function seedFolderUidNext(db: Db): Promise<number> {
+  return Number(await db.$executeRawUnsafe(
+    `UPDATE "folders" AS f SET "uidNext" = m."uidNext" FROM "mailboxes" AS m WHERE f."mailboxId" = m.id AND f."uidNext" = 0`));
+}
+
 export async function repairFolderCounters(db: Db): Promise<number> {
   const ids = ((await db.$queryRawUnsafe(MISMATCHED)) as Array<{ id: string }>).map((r) => r.id);
   for (let i = 0; i < ids.length; i += 500) await recountFolders(db, ids.slice(i, i + 500));

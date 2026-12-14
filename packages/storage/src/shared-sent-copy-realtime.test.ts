@@ -20,7 +20,12 @@ const fake = createFake(db) as Record<string, Record<string, (...a: unknown[]) =
 const order: string[] = [];
 for (const [model, method, label] of [['attachment', 'create', 'attachment'], ['folder', 'update', 'counter']] as const) {
   const original = fake[model]![method]!;
-  fake[model]![method] = async (...args: unknown[]) => { const r = await original(...args); order.push(label); return r; };
+  fake[model]![method] = async (...args: unknown[]) => {
+    const r = await original(...args);
+    // 10.10.4: the per-folder UIDNEXT write of the UID allocation is not the counter
+    if (label !== 'counter' || 'totalCount' in ((args[0] as { data: object }).data)) order.push(label);
+    return r;
+  };
 }
 (globalThis as unknown as { __prisma: unknown }).__prisma = fake;
 const objects = new Map<string, Buffer>();

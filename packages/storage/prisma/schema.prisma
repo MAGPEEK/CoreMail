@@ -753,6 +753,8 @@ model Folder {
   permissions FolderPermission[]
   totalCount  Int       @default(0)
   unreadCount Int       @default(0)
+  // 10.10.4: IMAP UIDNEXT of this folder (RFC 9051 §2.3.1.1: changes only when mail is added here); 0 = not set, the mailbox counter applies
+  uidNext     Int       @default(0)
   changeKey   String    @default("")
   subscribed  Boolean   @default(true)
   isFavorite  Boolean   @default(false)

@@ -81,6 +81,13 @@ const fake = {
   },
   folder: {
     findUnique: async ({ where }: { where: Row }) => { await tick(); const r = db.folders.find((f) => match(f, where)); return r ? { ...r } : null; },
+    update: async ({ where, data }: { where: Row; data: Row }) => { await tick(); const r = db.folders.find((f) => match(f, where))!; applyData(r, data); return { ...r }; },
+    updateMany: async ({ where, data }: { where: Row; data: Row }) => {
+      await tick();
+      const rows = db.folders.filter((f) => match(f, where));
+      for (const r of rows) applyData(r, data);
+      return { count: rows.length };
+    },
   },
   message: {
     aggregate: async ({ where }: { where: Row }) => {
@@ -200,6 +207,26 @@ test('createMessages assigns consecutive UIDs and one modSeq; the next create do
   const next = await prisma.$transaction((tx) => store.createMessage(tx, 'mb1', 'inbox', { subject: 'z', date: new Date() } as never));
   assert.equal(next.uid, 6);
   assert.equal(next.modSeq, 5n);
+});
+
+test('10.10.4: only the folder that receives mail moves its UIDNEXT (create, move, copy)', async () => {
+  const uidNext = (id: string) => db.folders.find((f) => f['id'] === id)!['uidNext'];
+  await prisma.$transaction((tx) => store.createMessage(tx, 'mb1', 'inbox', { subject: 'n', date: new Date() } as never));
+  assert.equal(uidNext('inbox'), 5);
+  assert.equal(uidNext('archive'), undefined, 'a draft or delivery elsewhere leaves this folder alone');
+  await prisma.$transaction((tx) => store.moveMessages(tx, ['a'], 'archive'));
+  assert.deepEqual([uidNext('inbox'), uidNext('archive')], [5, 6]);
+  await prisma.$transaction((tx) => store.copyMessages(tx, ['b'], 'archive'));
+  assert.deepEqual([uidNext('inbox'), uidNext('archive')], [5, 7]);
+});
+
+test('10.10.4: renewFolders gives every row of the folders (tombstones too) a fresh modSeq and the mailbox UIDNEXT', async () => {
+  byId('c')['deletedAt'] = new Date();
+  const modSeq = await prisma.$transaction((tx) => store.renewFolders(tx, 'mb1', ['inbox']));
+  assert.equal(modSeq, 4n);
+  assert.deepEqual(db.messages.filter((m) => m['folderId'] === 'inbox').map((m) => m['modSeq']), [4n, 4n, 4n]);
+  assert.equal(db.folders.find((f) => f['id'] === 'inbox')!['uidNext'], 4);
+  assert.equal(db.folders.find((f) => f['id'] === 'archive')!['uidNext'], undefined);
 });
 
 test('moveMessages assigns a new UID in the target and a new modSeq, keeping the row id', async () => {

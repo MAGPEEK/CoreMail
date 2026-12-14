@@ -44,7 +44,8 @@ const prisma: W = {
     aggregate: async () => ({ _sum: { rawSize: 0 }, _max: { modSeq: null, uid: null } }),
     create: async ({ data }: { data: W }) => { const row = { ...data, id: `msg-${messages.length + 1}` }; messages.push(row); return row; },
   },
-  folder: { update: async (a: W) => { if (txDepth) inTx.push('folder'); folderUpdates.push(a); return {}; } },
+  // 10.10.4: the UID allocation also writes the folder's UIDNEXT — only the counter write is recorded
+  folder: { update: async (a: W) => { if ('uidNext' in (a as { data: object }).data) return {}; if (txDepth) inTx.push('folder'); folderUpdates.push(a); return {}; } },
   attachment: { create: async ({ data }: { data: W }) => { attachments.push(data); return data; } },
   sharedMailboxPerm: { findMany: async () => { throw new Error('db hiccup after commit'); } },
   systemLog: { create: async () => ({}) },

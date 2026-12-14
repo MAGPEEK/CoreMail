@@ -105,9 +105,10 @@ export async function ensureCounterFloor(tx: MessageStoreTx, mailboxId: string):
 
 /**
  * Reserve `count` UIDs and one new modSeq in a single atomic statement.
- * `count = 0` only bumps the modSeq.
+ * `count = 0` only bumps the modSeq. 10.10.4: the UIDs go into `folderId`, whose
+ * UIDNEXT becomes the new mailbox counter (only this folder's UIDNEXT moves).
  */
-export async function allocate(tx: MessageStoreTx, mailboxId: string, count = 1): Promise<Allocation> {
+export async function allocate(tx: MessageStoreTx, mailboxId: string, count = 1, folderId?: string): Promise<Allocation> {
   if (!Number.isInteger(count) || count < 0) throw new RangeError(`allocate: invalid count ${count}`);
   await ensureCounterFloor(tx, mailboxId);
   const mbx = await tx.mailbox.update({
@@ -118,6 +119,8 @@ export async function allocate(tx: MessageStoreTx, mailboxId: string, count = 1)
     },
     select: { uidNext: true, highestModSeq: true },
   });
+  // the mailbox row lock is held until commit, so the folder value only grows
+  if (count > 0 && folderId) await tx.folder.update({ where: { id: folderId }, data: { uidNext: mbx.uidNext } });
   return { firstUid: mbx.uidNext - count, modSeq: mbx.highestModSeq };
 }
 
@@ -137,7 +140,7 @@ export async function createMessages(
   rows: NewMessageData[],
 ): Promise<Message[]> {
   if (rows.length === 0) return [];
-  const { firstUid, modSeq } = await allocate(tx, mailboxId, rows.length);
+  const { firstUid, modSeq } = await allocate(tx, mailboxId, rows.length, folderId);
   const created: Message[] = [];
   for (const [i, data] of rows.entries()) {
     const refs = data.references === undefined && typeof data.storagePath === 'string'
@@ -250,6 +253,22 @@ export async function touchMessages(
     noteChange(mailboxId, 'messages', modSeq, group.folderIds, 'deletedAt' in data || 'flags' in data);
   }
   return result;
+}
+
+/**
+ * 10.10.4: folders that took over another name (IMAP RENAME). Their messages —
+ * tombstones included — get a fresh modSeq and the folders the mailbox's UIDNEXT,
+ * so a client that cached a previous folder of that name (same UIDVALIDITY) sees
+ * them in its CHANGEDSINCE / QRESYNC window and no UIDNEXT going backwards.
+ */
+export async function renewFolders(tx: MessageStoreTx, mailboxId: string, folderIds: string[]): Promise<bigint | null> {
+  if (folderIds.length === 0) return null;
+  const { modSeq } = await allocate(tx, mailboxId, 0);
+  const mbx = await tx.mailbox.findUnique({ where: { id: mailboxId }, select: { uidNext: true } });
+  await tx.message.updateMany({ where: { folderId: { in: folderIds } }, data: { modSeq, changeKey: modSeq.toString() } });
+  if (mbx) await tx.folder.updateMany({ where: { id: { in: folderIds } }, data: { uidNext: mbx.uidNext } });
+  noteChange(mailboxId, 'messages', modSeq, folderIds, false);
+  return modSeq;
 }
 
 /** Set (replace) the flags of individual messages; all get the same new modSeq. */
@@ -434,7 +453,7 @@ export async function moveMessages(
   const newFlags = Array.isArray(opts.data?.flags) ? opts.data.flags as string[] : null;
   if (src.length === 0) return { mapping: [], modSeq: null };
   const targetMailboxId = opts.targetMailboxId ?? await mailboxOfFolder(tx, targetFolderId);
-  const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length);
+  const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length, targetFolderId);
   const mailboxByFolder = new Map<string, string>();
   for (const folderId of new Set(src.map((m) => m.folderId))) {
     mailboxByFolder.set(folderId, opts.sourceMailboxId ?? await mailboxOfFolder(tx, folderId));
@@ -491,7 +510,7 @@ export async function restoreMessages(
   });
   if (src.length === 0) return { mapping: [], modSeq: null };
   const targetMailboxId = opts.targetMailboxId ?? await mailboxOfFolder(tx, targetFolderId);
-  const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length);
+  const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length, targetFolderId);
   const mailboxByFolder = new Map<string, string>();
   for (const folderId of new Set(src.map((m) => m.folderId))) mailboxByFolder.set(folderId, await mailboxOfFolder(tx, folderId));
   const mapping: UidMapping[] = [];
@@ -543,7 +562,7 @@ export async function copyMessages(
   }) as Array<Message & { attachments?: Array<Record<string, unknown>> }>;
   if (src.length === 0) return { mapping: [], modSeq: null };
   const targetMailboxId = opts.targetMailboxId ?? await mailboxOfFolder(tx, targetFolderId);
-  const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length);
+  const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length, targetFolderId);
   const mapping: Array<UidMapping & { newId: string }> = [];
   for (const [i, m] of src.entries()) {
     const base: Record<string, unknown> = {};

@@ -84,8 +84,9 @@ test('move to Trash: batches of 500, every message moved, both folders recounted
   assert.equal(moved, N);
   assert.equal(transactions, 4, 'one transaction per batch of 500, plus the locked recount (10.10.3)');
   assert.equal(messages.filter((m) => m['folderId'] === 'trash').length, N);
-  assert.deepEqual(folders['inbox'], { totalCount: 0, unreadCount: 0 });
-  assert.deepEqual(folders['trash'], { totalCount: N, unreadCount: N / 2 });
+  const counts = (f: Row) => ({ totalCount: f['totalCount'], unreadCount: f['unreadCount'] }); // 10.10.4: uidNext beside them
+  assert.deepEqual(counts(folders['inbox']!), { totalCount: 0, unreadCount: 0 });
+  assert.deepEqual(counts(folders['trash']!), { totalCount: N, unreadCount: N / 2 });
 });
 
 test('expunge (Trash/Junk): batches; a message arriving meanwhile stays and is counted', async () => {

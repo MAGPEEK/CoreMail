@@ -3,7 +3,7 @@ import {
   parseRawMessage, storeRawMessage, truncateBodyColumn, parseMimeTree, headerBytes, bodyBytes,
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
-  hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters,
+  hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters, renewFolders,
   type FolderAccess, type FolderTreeNode, type RawSourceMessage,
 } from '@coremail/storage';
 import { type Chunk, flagList, isValidFlag, literal, joinChunks, toBuffer } from '../fetch/imap-string.js';
@@ -42,7 +42,7 @@ import {
 import { runStatus } from './list.js';
 import { auditImapAccess, selectedAccess } from './access-audit.js';
 import {
-  parseSelectParams, selectCandidates, sendVanishedEarlier, vanishedUids, type SelectParams,
+  parseSelectParams, selectCandidates, sendVanishedEarlier, vanishedUids, folderUidNext, type SelectParams,
 } from './qresync.js';
 import { MAX_UID, clampRanges, parseUidRanges, rangesOf } from '../session/uid-set.js';
 
@@ -386,6 +386,8 @@ export async function handleRename(
     for (const r of renames) {
       await tx.folder.update({ where: { id: r.id }, data: { name: r.name, displayName: r.name } });
     }
+    // 10.10.4: the names may have held other folders a client still caches (shared UIDVALIDITY)
+    await renewFolders(tx, mailboxId, renames.map((r) => r.id));
     announceFolderListChange(mailboxId);
   });
   const selected = session.selected;
@@ -1329,7 +1331,7 @@ export async function handleSelect(
     if (firstUnseen >= 0) sendUntagged(session, `OK [UNSEEN ${firstUnseen + 1}] First unseen message`);
   }
   sendUntagged(session, `OK [UIDVALIDITY ${folder.mailbox.uidValidity}] UIDs valid`);
-  sendUntagged(session, `OK [UIDNEXT ${folder.mailbox.uidNext}] Predicted next UID`);
+  sendUntagged(session, `OK [UIDNEXT ${folderUidNext(folder)}] Predicted next UID`);
   sendUntagged(session, `OK [HIGHESTMODSEQ ${folder.mailbox.highestModSeq}] Highest`);
   sendUntagged(session, `FLAGS (${SYSTEM_FLAGS.join(' ')})`);
   sendUntagged(session, effectiveReadOnly
@@ -1340,7 +1342,7 @@ export async function handleSelect(
   // UIDVALIDITY still matches (otherwise its cache is void anyway).
   const q = params.qresync;
   if (q && q.uidValidity === folder.mailbox.uidValidity) {
-    const candidates = selectCandidates(q, folder.mailbox.uidNext);
+    const candidates = selectCandidates(q, folderUidNext(folder));
     // Explicit known UIDs are reported even when the expunge predates the modseq.
     sendVanishedEarlier(session, await vanishedUids(folder.id, candidates, q.knownUids === null ? q.modSeq : null));
     for (const [i, row] of rows.entries()) {

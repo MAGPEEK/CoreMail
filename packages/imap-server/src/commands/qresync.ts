@@ -116,6 +116,11 @@ export function sendVanishedEarlier(session: ImapSession, ranges: UidRange[]): v
   for (const set of chunkRanges(ranges)) sendUntagged(session, `VANISHED (EARLIER) ${set}`);
 }
 
+/** 10.10.4: UIDNEXT of a folder — its own value, or the mailbox counter for a folder not seeded yet. */
+export function folderUidNext(folder: { uidNext: number; mailbox: { uidNext: number } }): number {
+  return folder.uidNext > 0 ? folder.uidNext : folder.mailbox.uidNext;
+}
+
 /** Candidate ranges of SELECT (QRESYNC): the known UIDs, or every UID below UIDNEXT. */
 export function selectCandidates(params: QresyncParams, uidNext: number): UidRange[] {
   const top = Math.max(0, uidNext - 1);
