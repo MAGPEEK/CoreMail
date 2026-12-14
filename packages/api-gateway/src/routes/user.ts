@@ -12,7 +12,7 @@ import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, removeRecoveryEma
 import { audit, auditContext } from '../lib/audit.js';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
-import { announceFolderListChange } from '@coremail/storage';
+import { announceFolderListChange, renewFolders } from '@coremail/storage';
 import { allowedAreas, isAdminRole } from '../lib/rbac.js';
 import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxes, foreignMailboxRef } from '../lib/mailbox-access.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
@@ -1030,6 +1030,8 @@ userRouter.patch('/shared-mailboxes/:id/folders/:folderId', async (req: Request,
     }
   }
 
+  // 10.10.4: a new name may be one an IMAP client still caches for another folder
+  if (displayName !== undefined || parentId !== undefined) await prisma.$transaction((tx) => renewFolders(tx, access.mailboxId, [folderId]));
   const updated = await prisma.folder.update({
     where: { id: folderId },
     data: {

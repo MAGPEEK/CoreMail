@@ -63,7 +63,7 @@ import {
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
-import { announceFolderListChange } from '@coremail/storage';
+import { announceFolderListChange, renewFolders } from '@coremail/storage';
 import { imageDecisionFor } from '../lib/webmail-features.js';
 import { getForeignMailbox } from '../lib/mailbox-access.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
@@ -346,6 +346,8 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       refuse(f, res);
       return;
     }
+    // 10.10.4: a new name may be one an IMAP client still caches for another folder
+    if (renamedOrMoved) await prisma.$transaction((tx) => renewFolders(tx, f.entry.mailboxId, [folderId]));
     const updated = await prisma.folder.update({
       where: { id: folderId },
       data: {
