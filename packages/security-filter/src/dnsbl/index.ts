@@ -54,16 +54,25 @@ function getCache(key: string): QueryResult | undefined {
   if (Date.now() > e.expiresAt) { dnsCache.delete(key); return undefined; }
   return e.result;
 }
+/** Hard cap: a flood of distinct sender IPs within the TTL must not grow the map without bound. */
+export const DNSBL_CACHE_MAX_ENTRIES = 10_000;
+
 function setCache(key: string, result: QueryResult): void {
+  dnsCache.delete(key); // re-insert at the end: Map order = insertion order = oldest first
   dnsCache.set(key, { result, expiresAt: Date.now() + DNSBL_CACHE_TTL_MS });
-  if (dnsCache.size > 5000) {
+  if (dnsCache.size > DNSBL_CACHE_MAX_ENTRIES) {
     const now = Date.now();
     for (const [k, v] of dnsCache) {
       if (v.expiresAt < now) dnsCache.delete(k);
     }
+    for (const k of dnsCache.keys()) {
+      if (dnsCache.size <= DNSBL_CACHE_MAX_ENTRIES) break;
+      dnsCache.delete(k);
+    }
   }
 }
 export function clearDnsblCache(): void { dnsCache.clear(); }
+export function dnsblCacheSize(): number { return dnsCache.size; }
 
 export type DnsResolve = (fqdn: string) => Promise<string[]>;
 
@@ -119,14 +128,30 @@ export async function checkDnsbl(rawIp: string, opts: { logHits?: boolean } = {}
   const ip = rawIp ? normalizeSenderIp(rawIp) : '';
   if (!ip || isNonRoutableSender(ip)) return empty;
 
-  // Load active zones from DB (or fallback)
+  const zones = await activeZones();
+  const reversed = reverseIpForDnsbl(ip);
+  if (!reversed) return empty;
+  return lookupZones(ip, reversed, zones, empty, opts);
+}
+
+// Active zones, cached for 60 s like the greylisting settings (invalidated on settings:reload).
+const ZONES_TTL_MS = 60_000;
+let zonesCache: { zones: DnsblZoneConfig[]; loadedAt: number } | null = null;
+
+export function invalidateDnsblZonesCache(): void { zonesCache = null; }
+
+/** Active zones from the DB (or the fallback), cached for ZONES_TTL_MS. */
+export async function activeZones(
+  load: () => Promise<Array<Omit<DnsblZoneConfig, 'action'> & { action: string }>> = () => prisma.dnsblZone.findMany({
+    where: { enabled: true },
+    orderBy: { sortOrder: 'asc' },
+    select: { id: true, host: true, name: true, action: true, weight: true, isWhitelist: true },
+  }),
+): Promise<DnsblZoneConfig[]> {
+  if (zonesCache && Date.now() - zonesCache.loadedAt < ZONES_TTL_MS) return zonesCache.zones;
   let zones: DnsblZoneConfig[];
   try {
-    const rows = await prisma.dnsblZone.findMany({
-      where: { enabled: true },
-      orderBy: { sortOrder: 'asc' },
-      select: { id: true, host: true, name: true, action: true, weight: true, isWhitelist: true },
-    });
+    const rows = await load();
     if (rows.length > 0) {
       zones = rows.map((r) => ({ ...r, action: r.action as DnsblAction }));
     } else {
@@ -141,7 +166,8 @@ export async function checkDnsbl(rawIp: string, opts: { logHits?: boolean } = {}
     }
   } catch (err) {
     log.error({ err }, 'Failed to load DNSBL zones from DB, using defaults');
-    zones = DEFAULT_DNSBL_ZONES.map((host, i) => ({
+    // not cached: the next lookup retries the DB
+    return DEFAULT_DNSBL_ZONES.map((host, i) => ({
       id: `fallback-${i}`,
       host,
       name: host,
@@ -151,9 +177,17 @@ export async function checkDnsbl(rawIp: string, opts: { logHits?: boolean } = {}
     }));
   }
 
-  const reversed = reverseIpForDnsbl(ip);
-  if (!reversed) return empty;
+  zonesCache = { zones, loadedAt: Date.now() };
+  return zones;
+}
 
+async function lookupZones(
+  ip: string,
+  reversed: string,
+  zones: DnsblZoneConfig[],
+  empty: DnsblResult,
+  opts: { logHits?: boolean },
+): Promise<DnsblResult> {
   // Whitelist first — on a whitelist hit, we stop
   const whitelistZones = zones.filter((z) => z.isWhitelist);
   const blacklistZones = zones.filter((z) => !z.isWhitelist);

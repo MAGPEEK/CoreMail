@@ -23,6 +23,7 @@ import { parseConnectionRequest, runConnectionStage } from './connection-request
 import { parseContentContext, contentErrorResult } from './content-request.js';
 import { buildPipelineConfig } from './settings.js';
 import { invalidateGreylistOptsCache } from './greylisting/index.js';
+import { invalidateDnsblZonesCache } from './dnsbl/index.js';
 import { registerClamavRoutes } from './clamav/routes.js';
 import { CapabilityMonitor, defaultDetector, applyScannerCapabilities, checkIntervalMs } from './capabilities.js';
 
@@ -59,6 +60,7 @@ async function loadSecuritySettings(): Promise<void> {
     ]);
     pipelineConfig = buildPipelineConfig(sec, smtp);
     invalidateGreylistOptsCache();
+    invalidateDnsblZonesCache();
     log.info(
       {
         greylisting: pipelineConfig.greylistingEnabled, dnsbl: pipelineConfig.dnsblEnabled,
