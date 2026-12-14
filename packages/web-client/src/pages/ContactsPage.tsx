@@ -18,7 +18,7 @@ import {
 } from '../lib/contactGroups.js';
 import { categoriesAfterToggle, categoryOptions } from '../lib/itemCategories.js';
 import {
-  ALL_CONTACTS_VIEW, categoryCounts, contactInfoLines, countLabel, filterByCategory, isOwnContact, primaryPhone, sortContacts, telHref,
+  ALL_CONTACTS_VIEW, categoryCounts, contactInfoLines, countLabel, filterByCategory, isOwnContact, loadAllPages, primaryPhone, sortContacts, telHref,
   type ContactSortKey, type DirectoryEntry, type SidebarView,
 } from '../lib/contactsList.js';
 import { selectionFacts, type ContactsAction, type ContactsSelectionKind } from '../lib/contactsCommands.js';
@@ -40,6 +40,11 @@ type Mode = 'view' | 'edit' | 'new';
 type Pane = 'nav' | 'list' | 'detail';
 
 const GAL_LIMIT = 200;
+const CONTACT_PAGE = 500;
+
+/** Every own contact (the server pages the list). */
+const loadAllContacts = (): Promise<Contact[]> =>
+  loadAllPages((offset) => api.get<Contact[]>(`/contacts?limit=${CONTACT_PAGE}&offset=${offset}`), CONTACT_PAGE);
 
 function viewTitle(view: SidebarView): string {
   if (view.kind === 'groups') return 'Ihre Kontaktlisten';
@@ -74,12 +79,12 @@ export function ContactsPage() {
   const searching = search.trim().length >= 2;
   const { data: allContacts } = useQuery({
     queryKey: ['contacts', 'list', ''],
-    queryFn: () => api.get<Contact[]>('/contacts'),
+    queryFn: loadAllContacts,
     staleTime: 10_000,
   });
   const { data: foundContacts } = useQuery({
     queryKey: ['contacts', 'list', search],
-    queryFn: () => api.get<Contact[]>(`/contacts?q=${encodeURIComponent(search)}`),
+    queryFn: () => api.get<Contact[]>(`/contacts?q=${encodeURIComponent(search)}&limit=${CONTACT_PAGE}`),
     enabled: searching,
     staleTime: 10_000,
   });

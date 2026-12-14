@@ -38,6 +38,7 @@ async function callerDomainId(userId: string): Promise<string | null> {
 
 /** Hard cap for one GAL page. */
 const GAL_MAX_PAGE = 500;
+const CONTACT_MAX_PAGE = 500;
 
 // GET /api/v1/contacts?q= — unified search across all address sources for the
 // compose autocomplete (v3.18.7):
@@ -51,6 +52,9 @@ const GAL_MAX_PAGE = 500;
 contactsRouter.get('/', async (req: Request, res: Response) => {
   const q = String(req.query['q'] ?? '').trim();
   const userId = req.apiUser!.userId;
+  // optional paging for the address book (?limit=&offset=); without it the old caps (100 / 50 merged)
+  const limit = req.query['limit'] !== undefined ? Math.min(Math.max(1, parseInt(String(req.query['limit']), 10) || 100), CONTACT_MAX_PAGE) : null;
+  const offset = Math.max(0, parseInt(String(req.query['offset'] ?? '0'), 10) || 0);
 
   // Private contacts (always included)
   const privateWhere = q.length >= 2
@@ -69,9 +73,10 @@ contactsRouter.get('/', async (req: Request, res: Response) => {
   const ownContacts = await isWebmailFeatureEnabled(protocolSubject(req.apiUser!), 'contacts');
   const privateContacts = !ownContacts ? [] : await prisma.contact.findMany({
     where: privateWhere,
-    orderBy: { displayName: 'asc' },
     select: CONTACT_LIST_SELECT,
-    take: 100,
+    orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+    skip: offset,
+    take: limit ?? 100,
   });
 
   // For a short/empty query: private contacts only (for the address book view)
@@ -116,7 +121,7 @@ contactsRouter.get('/', async (req: Request, res: Response) => {
     seen.add(key);
     merged.push({ id: `gal-${u.id}`, displayName: u.displayName ?? u.email, email: u.email });
   }
-  res.json(merged.slice(0, 50));
+  res.json(merged.slice(0, limit ?? 50));
 });
 
 // GET /api/v1/contacts/gal?q=&type=&limit=&offset= — Global Address List (Browse + Search)

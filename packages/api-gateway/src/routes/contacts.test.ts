@@ -24,7 +24,8 @@ const COLUMNS = { email: '', email2: '', phone: '', mobile: '', company: '', dep
   ...noProtocolPolicies(),
   contact: {
     findFirst: async (a: { where: Row }) => contacts.find((c) => matches(c, a.where)) ?? null,
-    findMany: async (a: { where: Row }) => contacts.filter((c) => c['userId'] === a.where['userId']),
+    findMany: async (a: { where: Row; skip?: number; take?: number }) =>
+      contacts.filter((c) => c['userId'] === a.where['userId']).slice(a.skip ?? 0, (a.skip ?? 0) + (a.take ?? contacts.length)),
     create: async (a: { data: Row }) => {
       const row = { id: `c${++seq}`, ...COLUMNS, ...a.data, updatedAt: new Date() };
       contacts.push(row);
@@ -186,4 +187,13 @@ test('9.4: a mailbox hidden from the address list is in neither the GAL nor the 
   } finally {
     users.pop();
   }
+});
+
+test('GET / pages the address book with limit / offset (old cap of 100 without them)', async () => {
+  for (let i = 0; i < 3; i++) contacts.push({ id: `page${i}`, userId: 'alice', displayName: `Zeta ${i}`, ...COLUMNS, updatedAt: new Date() });
+  const all = (await call('GET', '/?limit=500')).json as Row[];
+  assert.ok(all.length >= 3);
+  const page = (await call('GET', '/?limit=2&offset=1')).json as Row[];
+  assert.deepEqual(page.map((c) => c['id']), all.slice(1, 3).map((c) => c['id']));
+  assert.equal((await call('GET', '/?offset=9999&limit=10')).json.length, 0);
 });

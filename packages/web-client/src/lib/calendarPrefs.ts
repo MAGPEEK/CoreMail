@@ -38,3 +38,17 @@ export function defaultWritableCalendarId(calendars: readonly { id: string; isDe
   const writable = calendars.filter((c) => c.permission !== 'READ' && !c.shared);
   return writable.find((c) => c.isDefault)?.id ?? writable[0]?.id ?? '';
 }
+
+/**
+ * PUT body after a drag / resize in the grid. All-day: plain dates (exclusive end). Timed: the
+ * offset strings FullCalendar gives; an all-day event dropped into the time grid has no end and
+ * gets the default length.
+ */
+export function droppedEventBody(
+  ev: { allDay: boolean; startStr: string; endStr: string },
+  defaultEventMinutes: number,
+): { allDay: boolean; dtStart: string; dtEnd: string } {
+  if (ev.allDay) return { allDay: true, dtStart: ev.startStr.slice(0, 10), dtEnd: (ev.endStr || ev.startStr).slice(0, 10) };
+  const dtEnd = ev.endStr || new Date(new Date(ev.startStr).getTime() + defaultEventMinutes * 60_000).toISOString();
+  return { allDay: false, dtStart: ev.startStr, dtEnd };
+}

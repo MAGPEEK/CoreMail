@@ -4,17 +4,17 @@ import { PanelLeft, X } from 'lucide-react';
 import { Modal } from '../components/Modal.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useLayoutMode } from '../hooks/useLayoutMode.js';
-import { useQuery, keepPreviousData } from '@tanstack/react-query';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import FullCalendar from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import timeGridPlugin from '@fullcalendar/timegrid';
-import interactionPlugin from '@fullcalendar/interaction';
+import interactionPlugin, { type EventResizeDoneArg } from '@fullcalendar/interaction';
 import luxonPlugin from '@fullcalendar/luxon3';
 import deLocale from '@fullcalendar/core/locales/de';
 import enLocale from '@fullcalendar/core/locales/en-gb';
 import esLocale from '@fullcalendar/core/locales/es';
 import itLocale from '@fullcalendar/core/locales/it';
-import type { DateSelectArg, DatesSetArg, EventClickArg } from '@fullcalendar/core';
+import type { DateSelectArg, DatesSetArg, EventClickArg, EventDropArg } from '@fullcalendar/core';
 import { api } from '../api/client.js';
 import type { Calendar, CalendarEvent, Task } from '../api/types.js';
 import { useUiPrefs } from '../store/ui.js';
@@ -39,7 +39,7 @@ import { applyShowAsVars, showAsLook } from '../lib/calendarShowAs.js';
 import { PageShell } from '../components/PageShell.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
 import { calendarTimeZone, eventFetchRange, localDay } from '../lib/zonedTime.js';
-import { businessHours, defaultWritableCalendarId, hiddenDaysForWorkWeek, slotDuration } from '../lib/calendarPrefs.js';
+import { businessHours, defaultWritableCalendarId, droppedEventBody, hiddenDaysForWorkWeek, slotDuration } from '../lib/calendarPrefs.js';
 import { calendarEventPath, calendarOccurrencePath, itemIdFromPath, occurrenceFromSearch } from '../lib/mailLinks.js';
 import { DayAgenda } from '../components/calendar/DayAgenda.js';
 import { OccurrenceChoice } from '../components/calendar/OccurrenceChoice.js';
@@ -153,10 +153,16 @@ export function CalendarPage() {
     placeholderData: keepPreviousData,
   });
 
+  // only the tasks due in the visible range
   const { data: tasks } = useQuery({
-    queryKey: ['tasks', 'all'],
-    queryFn: () => api.get<Task[]>('/tasks'),
+    queryKey: ['tasks', 'due', visibleRange?.start, visibleRange?.end],
+    queryFn: () => api.get<Task[]>(
+      `/tasks?dueFrom=${encodeURIComponent(visibleRange!.start)}&dueTo=${encodeURIComponent(visibleRange!.end)}`,
+    ),
+    enabled: visibleRange !== null,
+    placeholderData: keepPreviousData,
   });
+  const queryClient = useQueryClient();
 
   // Default calendar for new events: prefer own default, then the first own calendar.
   // Never use shared READ-only calendars as default.
@@ -184,6 +190,17 @@ export function CalendarPage() {
     }
     const recurrenceId = info.event.extendedProps['recurrenceId'] as string | null | undefined;
     openEvent(info.event.id, recurrenceId ?? null, info.event.title);
+  };
+
+  // Drag / resize saves the new time (an instance of a series: only that occurrence); a failure snaps it back
+  const moveEvent = (info: EventDropArg | EventResizeDoneArg) => {
+    const ev = info.event;
+    const recurrenceId = ev.extendedProps['recurrenceId'] as string | null | undefined;
+    const body = droppedEventBody(ev, calPrefs.defaultEventMinutes);
+    const query = recurrenceId ? `?occurrence=${encodeURIComponent(recurrenceId)}` : '';
+    api.put(`/calendar/events/${ev.id}${query}`, body)
+      .then(() => queryClient.invalidateQueries({ queryKey: ['calendar-events'] }))
+      .catch((e: Error) => { info.revert(); toast.error(e.message || 'Termin konnte nicht verschoben werden'); });
   };
 
   const openEvent = (eventId: string, recurrenceId: string | null, summary: string) => {
@@ -226,8 +243,8 @@ export function CalendarPage() {
         const look = showAsLook(ev.showAs, cal?.color);
         return {
           id: ev.id,
-          // Instances of a series share the series id (a click opens the master)
-          ...(ev.recurrenceId ? { groupId: ev.id } : {}),
+          // no shared groupId for series instances: FullCalendar would drag the whole group along,
+          // while a drop saves only this occurrence (the click handler uses recurrenceId)
           title: ev.summary,
           start: allDay ? ev.dtStart.slice(0, 10) : ev.dtStart,
           end: allDay ? ev.dtEnd.slice(0, 10) : ev.dtEnd,
@@ -352,6 +369,7 @@ export function CalendarPage() {
           firstDay={calPrefs.weekStart}
           businessHours={fcBusinessHours}
           slotDuration={slotDuration(calPrefs.slotMinutes)}
+          defaultTimedEventDuration={{ minutes: calPrefs.defaultEventMinutes }}
           scrollTime={`${calPrefs.workStart}:00`}
           hiddenDays={hiddenDays}
           headerToolbar={false}
@@ -360,6 +378,8 @@ export function CalendarPage() {
           select={handleDateSelect}
           datesSet={handleDatesSet}
           eventClick={handleEventClick}
+          eventDrop={moveEvent}
+          eventResize={moveEvent}
           eventDidMount={(info) => applyShowAsVars(info.el, info.event.extendedProps['showAsVars'])}
           height="100%"
         />

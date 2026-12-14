@@ -568,3 +568,61 @@ test('10.9.6: sharing a calendar only with users of the own address list (domain
     p.user.findFirst = orig.findFirst; p.calendar.findFirst = orig.findFirstCal; p.calendarShare.upsert = orig.upsert;
   }
 });
+
+test('audit: a timed series is stored in the user\'s zone (TZID, keeps 09:00 across DST); a title edit keeps attendee roles', async () => {
+  alicePrefs = { regional: { timeZone: 'Europe/Berlin' } };
+  try {
+    const r = await call('POST', '/events', {
+      calendarId: 'cal1', summary: 'Jour fixe', dtStart: '2026-03-02T08:00:00.000Z', dtEnd: '2026-03-02T09:00:00.000Z',
+      rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      attendees: [{ email: 'opt@ext.test' }],
+    });
+    assert.equal(r.status, 201);
+    const row = events.find((e) => e['id'] === r.json.id)!;
+    assert.match(String(row['icalData']), /DTSTART;TZID=Europe\/Berlin:20260302T090000/);
+    // the guest was made optional (e.g. by a CalDAV client)
+    row['icalData'] = String(row['icalData']).replace(/ROLE=REQ-PARTICIPANT/, 'ROLE=OPT-PARTICIPANT').replace(/RSVP=TRUE/, 'RSVP=FALSE');
+    row['attendees'] = [{ email: 'opt@ext.test', cn: 'opt@ext.test', partstat: 'ACCEPTED', role: 'OPT-PARTICIPANT', rsvp: false }];
+    const put = await call('PUT', `/events/${r.json.id}`, { summary: 'Jour fixe neu', attendees: [{ email: 'opt@ext.test' }, { email: 'new@ext.test' }] });
+    assert.equal(put.status, 200);
+    const ical = String(row['icalData']).replace(/\r\n /g, '');
+    assert.match(ical, /ATTENDEE;[^\r\n]*ROLE=OPT-PARTICIPANT[^\r\n]*:mailto:opt@ext\.test/);
+    assert.match(ical, /ATTENDEE;[^\r\n]*RSVP=FALSE[^\r\n]*:mailto:opt@ext\.test/);
+    assert.match(ical, /ATTENDEE;[^\r\n]*ROLE=REQ-PARTICIPANT[^\r\n]*:mailto:new@ext\.test/);
+    assert.deepEqual((row['attendees'] as Row[]).map((a) => [a['email'], a['role'], a['partstat']]), [
+      ['opt@ext.test', 'OPT-PARTICIPANT', 'ACCEPTED'], ['new@ext.test', 'REQ-PARTICIPANT', 'NEEDS-ACTION'],
+    ]);
+  } finally {
+    alicePrefs = {};
+  }
+});
+
+test('review: a UTC series moves to the owner\'s zone only when its time changes (SEQUENCE raised); floating times never', async () => {
+  const series = (id: string, floating: boolean) => {
+    const s = new Date('2026-03-02T08:00:00Z'), e = new Date('2026-03-02T09:00:00Z');
+    let icalData = buildVCalendar({ uid: `${id}@test`, summary: id, start: s, end: e, rrule: 'FREQ=WEEKLY' });
+    if (floating) icalData = icalData.replace('DTSTART:20260302T080000Z', 'DTSTART:20260302T080000').replace('DTEND:20260302T090000Z', 'DTEND:20260302T090000');
+    const row: Row = { id, calendarId: 'cal1', uid: `${id}@test`, summary: id, description: '', location: '', dtStart: s, dtEnd: e, allDay: false,
+      recurring: true, rrule: 'FREQ=WEEKLY', classification: 'PUBLIC', showAs: 'BUSY', status: 'CONFIRMED', sequence: 0, organizer: null, attendees: [],
+      icalData, createdAt: new Date(), updatedAt: new Date() };
+    events.push(row);
+    return row;
+  };
+  alicePrefs = { regional: { timeZone: 'Europe/Berlin' } };
+  try {
+    const utc = series('utc-series', false);
+    assert.equal((await call('PUT', `/events/${utc['id']}`, { summary: 'nur Titel' })).status, 200);
+    assert.match(String(utc['icalData']), /DTSTART:20260302T080000Z/, 'a title edit leaves the stored DTSTART alone');
+    assert.equal(utc['sequence'], 1, 'title change only');
+    const before = utc['sequence'] as number;
+    assert.equal((await call('PUT', `/events/${utc['id']}`, { dtStart: '2026-03-02T09:00:00.000Z', dtEnd: '2026-03-02T10:00:00.000Z' })).status, 200);
+    assert.match(String(utc['icalData']), /DTSTART;TZID=Europe\/Berlin:20260302T100000/);
+    assert.equal(utc['sequence'], before + 1);
+
+    const floating = series('floating-series', true);
+    assert.equal((await call('PUT', `/events/${floating['id']}`, { dtStart: '2026-03-02T09:00:00.000Z', dtEnd: '2026-03-02T10:00:00.000Z' })).status, 200);
+    assert.doesNotMatch(String(floating['icalData']), /TZID=/, 'floating series is not converted');
+  } finally {
+    alicePrefs = {};
+  }
+});

@@ -335,17 +335,22 @@ export function EventEditDialog({
   const handleSave = () => {
     const common = { summary: summary.trim(), dtStart, dtEnd, allDay, description, location, classification, showAs };
     if (isOccurrence) { updateMut.mutate(common); return; }
+    // attendees go along only when the guest list changed — the server keeps role / RSVP / reply of the others
+    const emailsKey = (list: readonly EventAttendee[]) => list.map((a) => a.email.toLowerCase()).sort().join('\n');
+    const attendeesChanged = !isEdit || emailsKey(attendees) !== emailsKey(existing?.attendees ?? []);
     const body = {
       ...common,
       calendarId,
       reminderMinutes,
       reminderByMail: reminderMinutes !== null && reminderByMail,
       rrule: rrule ?? null,
-      attendees: attendees.map((a) => ({
-        email: a.email,
-        ...(a.cn ? { cn: a.cn } : {}),
-        ...(a.partstat ? { partstat: a.partstat } : {}),
-      })),
+      ...(attendeesChanged ? {
+        attendees: attendees.map((a) => ({
+          email: a.email,
+          ...(a.cn ? { cn: a.cn } : {}),
+          ...(a.partstat ? { partstat: a.partstat } : {}),
+        })),
+      } : {}),
     };
     if (isEdit) updateMut.mutate(body);
     else createMut.mutate(body);

@@ -306,3 +306,16 @@ test('buildVCalendar writes RECURRENCE-ID for an instance', () => {
     recurrenceId: { date: new Date('2026-01-08T09:00:00Z'), dateOnly: false } });
   assert.match(ics, /^RECURRENCE-ID:20260108T090000Z$/m);
 });
+test('patchVEvent attendees: ROLE / RSVP / PARTSTAT not given by the caller stay as stored', () => {
+  const base = buildVCalendar({
+    uid: 'r1', summary: 'x', start: new Date('2026-01-01T10:00:00Z'), end: new Date('2026-01-01T11:00:00Z'),
+    attendees: [{ email: 'opt@example.com', role: 'OPT-PARTICIPANT', rsvp: false, partstat: 'ACCEPTED' }],
+  });
+  const kept = parseCalendarObject(patchVEvent(base, { attendees: [{ email: 'opt@example.com' }, { email: 'new@example.com' }] })!)!.main;
+  assert.deepEqual(kept.attendees.map((a) => [a.email, a.role, a.rsvp, a.partstat]), [
+    ['opt@example.com', 'OPT-PARTICIPANT', false, 'ACCEPTED'],
+    ['new@example.com', 'REQ-PARTICIPANT', true, 'NEEDS-ACTION'],
+  ]);
+  const changed = parseCalendarObject(patchVEvent(base, { attendees: [{ email: 'opt@example.com', partstat: 'DECLINED' }] })!)!.main;
+  assert.equal(changed.attendees[0]!.partstat, 'DECLINED');
+});

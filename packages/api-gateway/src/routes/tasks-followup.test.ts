@@ -20,13 +20,14 @@ const messages: Row[] = [
 ];
 const mailbox = { id: 'mb1', uidNext: 10, highestModSeq: 5n };
 let seq = 0;
+let lastTaskWhere: Row = {};
 
 const pick = (row: Row, select?: Row): Row => (select ? Object.fromEntries(Object.keys(select).map((k) => [k, row[k]])) : { ...row });
 
 installFakePrisma({
   task: {
     findFirst: (a) => tasks.find((t) => t['id'] === (a as { where: Row }).where['id'] && t['userId'] === 'alice') ?? null,
-    findMany: () => tasks.map((t) => ({ ...t })),
+    findMany: (a) => { lastTaskWhere = (a as { where: Row }).where; return tasks.map((t) => ({ ...t })); },
     create: (a) => { const row = { id: `t${++seq}`, createdAt: new Date(), ...(a as { data: Row }).data }; tasks.push(row); return row; },
     update: (a) => { const { where, data } = a as { where: Row; data: Row }; const row = tasks.find((t) => t['id'] === where['id'])!; Object.assign(row, data); return { ...row }; },
     updateMany: (a) => {
@@ -167,4 +168,12 @@ test('follow-up: flag with due date sets \\Flagged; complete clears it; the list
 
   assert.equal((await call('PUT', '/mail/follow-up', { ids: [], status: 'flagged' })).status, 400);
   assert.equal((await call('GET', '/mail/follow-up?status=bogus')).status, 400);
+});
+
+test('tasks: optional due-date range filter; without it every task (old behaviour); bad dates 400', async () => {
+  assert.equal((await call('GET', '/tasks?dueFrom=2026-03-01T00:00:00.000Z&dueTo=2026-04-01T00:00:00.000Z')).status, 200);
+  assert.deepEqual(lastTaskWhere['dueDate'], { gte: new Date('2026-03-01T00:00:00.000Z'), lt: new Date('2026-04-01T00:00:00.000Z') });
+  await call('GET', '/tasks');
+  assert.equal(lastTaskWhere['dueDate'], undefined);
+  assert.equal((await call('GET', '/tasks?dueFrom=kaputt')).status, 400);
 });
