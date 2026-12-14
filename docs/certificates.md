@@ -13,7 +13,11 @@ can hold all four, or each protocol can use a different certificate.
 | **SMTP** | 25 / 465 / 587 | `SMTP` in the certificate's `services` |
 | **IMAP** | 993 / 143 | `IMAP` in `services` |
 | **POP3** | 995 / 110 | `POP3` in `services` |
-| **HTTPS** | 443 (web client, BCP, ActiveSync, DAV, JMAP, autodiscover) | `isActiveHttps`; every other valid certificate is still served by SNI for its own names |
+| **HTTPS** | 443 (web client, BCP, ActiveSync, DAV, JMAP, autodiscover) | `isActiveHttps` |
+
+These switches choose the **default** (Standard) of a protocol. Which other certificates a protocol
+serves for their own names is a second set of switches per certificate, see
+[Several mail domains](#several-mail-domains-1099).
 
 Rules:
 
@@ -32,7 +36,8 @@ Rules:
   the default; when a client asks (SNI) for a name it does not cover, SMTP/IMAP/POP3 (implicit
   TLS and STARTTLS/STLS) serve another usable certificate that covers it (not pending, not
   Let's Encrypt staging, not expired; CA-issued before self-signed). So `imap.` / `smtp.`
-  certificates and the `mail.` certificate can be used side by side.
+  certificates and the `mail.` certificate can be used side by side. 10.9.9: only certificates
+  switched on for that protocol (below).
 - **Audit:** every protocol that moves is written as `certificate.protocol.switch` with
   `changes.protocol` (`SMTP`, `IMAP`, `POP3` or `HTTPS`), from, to and reason.
 - `isActiveProtocol` marks every certificate that serves at least one mail protocol.
@@ -194,6 +199,59 @@ host name and clears "Später" ([setup-wizard.md](setup-wizard.md#local-domain-f
   (`acmeEmail` = `ServerSettings.adminEmail`, else the viewer's own address — the ACME account
   contact). Area `servers`; read-only roles always get `certificateCard: false`.
 
+## Several mail domains (10.9.9)
+
+One CoreMail can carry many mail domains, each with its own host names and certificates, for
+example `imap.heybuddy.example`, `imap.second.example` and `imap.third.example` all on port 993.
+The certificate is chosen per connection from the name the client asks for (SNI).
+
+Every certificate has, per protocol, one of three states. The chips in the services column of the
+SSL/TLS page show them:
+
+| Chip | State | What the protocol serves |
+|---|---|---|
+| `✓ IMAP · Standard` (filled) | **Default** — `services` / `isActiveHttps` (above) | this certificate to clients without a name or with a name no switched-on certificate covers, and for its own names |
+| `✓ IMAP` (outline) | **Served by name** — not in `sniDisabled` | this certificate when a client asks for one of its names |
+| `IMAP` (grey) | **Off** — in `sniDisabled` | never this certificate |
+
+- **Exactly one default per protocol**; any number of certificates per protocol can be served by
+  name. A click on a grey chip switches it on, a click on an outline chip switches it off;
+  "Als Standard setzen" in the chip's tooltip makes it the default.
+- **New certificates** are pre-selected from their names: `imap.<…>` → IMAP, `smtp.<…>` → SMTP,
+  `pop.<…>` / `pop3.<…>` → POP3; a certificate with any other name (`mail.`, `webmail.`,
+  `autodiscover.`, a wildcard, the bare domain) is served on all four. The dialogs show the
+  pre-selection; it can be changed before saving. A grey chip whose certificate name fits the
+  protocol carries a hint.
+- **Upgrade:** certificates from before 10.9.9 are served by name on all four protocols, which is
+  what 10.9.5 – 10.9.8 did — nothing changes until a switch is turned off.
+- **API:** every certificate row carries `sniProtocols` (the protocols that serve it by name).
+  `PUT /api/v1/admin/certificates/:id` with `{ "sniProtocols": ["IMAP", "HTTPS"] }` changes it
+  (TLS reload, audit `certificate.sni.switch` with `changes.on` / `changes.off`); upload,
+  self-signed and Let's Encrypt requests accept the same field (default: the pre-selection).
+
+### Setting up another domain
+
+1. **Mail domain:** add the domain (Domains) and its mailboxes.
+2. **DNS:** point `imap.`, `smtp.` (and, for POP3, `pop.`) of the domain to the server with an A
+   record; for the web client and Outlook `autodiscover.<domain>` and the name users log in at
+   (for example `webmail.<domain>`).
+3. **Certificate:** request one Let's Encrypt certificate per domain with all its names (one
+   certificate with several names is easiest), or upload one. Check the pre-selected protocols.
+4. **Kubernetes / reverse proxy:** HTTPS passthrough must route every HTTPS name to CoreMail — in
+   the Helm chart list them in `ingress.extraHosts` (Traefik `HostSNI` rules). The mail ports
+   need nothing: they reach CoreMail directly.
+
+**What users see:** Webmail → Einstellungen → Externe Clients and the Apple profile show, per
+protocol, `imap.` / `smtp.` / `pop.<mailbox domain>` when that name points to the server and the
+protocol serves a certificate naming it (default or by name). Otherwise the host name the user is
+logged in at is used when it is the mailbox's domain or a name under it and passes the same DNS and
+certificate check — also for the CalDAV, CardDAV and ActiveSync URLs. Otherwise the configured
+server names stay. The request's Host header is never shown unchecked.
+
+**Limits:** clients that send no name (very old mail programs, some printers and scanners) always
+get the protocol's default certificate. The served-certificate check (below) judges every mail
+domain's names on the certificate the server picks for them, and HTTPS per name.
+
 ## What the ports really serve
 
 `GET /api/v1/admin/certificates/served` connects to every active SMTP/IMAP/POP3 listener on the
@@ -205,6 +263,13 @@ the server's own interface addresses are connected to — a listener row with an
 (or a host name) is reported as not probed. The integrated HTTPS server is probed the same way
 (implicit TLS on `HTTPS_PORT`, handshake only) and reported as `https` — `null` while it does not
 listen; the top-level `problem` flag keeps covering the mail ports only.
+
+10.9.9: `httpsNames` lists one public HTTPS check per host name of the mail domains —
+`autodiscover.<domain>` of every mail domain and every concrete name under a mail domain of a
+certificate served on HTTPS (at most 100). Only names whose A record shares an address with the
+public host name are checked (a name pointing elsewhere is not this server's), four at a time, in
+the background together with the public check (every 6 h, and on **Jetzt prüfen**); the request
+never waits for them.
 
 In the certificate list of the SSL/TLS page the assigned protocol badges of a row show this
 state: **green** when every reachable port of the service serves this certificate, **amber** when

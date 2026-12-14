@@ -177,7 +177,10 @@ imap.<second domain>, a wildcard for the third domain and webmail.<second domain
 995/110) and 443 is asked under several names (no SNI, the own name, the public host name, names of the other domains,
 a wildcard name, an unknown name) and must serve exactly the expected certificate. `GET /certificates/served` must name
 the assigned certificate per protocol without a problem and count every domain as covered. Moving IMAP to the mail
-certificate changes only the default (993 without SNI), not the per-name choice. Certificates and domains are deleted
+certificate changes only the default (993 without SNI), not the per-name choice. 10.9.9: the uploaded certificates must
+carry the pre-selected per-name protocols (`imap.` → IMAP only, `mail.`/`webmail.`/wildcard → all four), a protocol a
+certificate is not switched on for serves its default for that name, and `PUT sniProtocols` (SMTP on for `imap.<second
+domain>`, IMAP off for the wildcard) takes effect on the ports. Certificates and domains are deleted
 afterwards (`scripts/e2e/steps/tls-multi.mjs`).
 See [certificates.md](certificates.md).
 `proxy-protocol` (10.9, opt-in: not part of the default run, named explicitly) needs the overlay

@@ -10,6 +10,10 @@
 //    domains, a wildcard name, an unknown name) and must serve exactly the expected certificate;
 //  - GET /certificates/served names the assigned certificate per protocol (the chips of the
 //    certificate page), without a problem or note, and counts imap.<D2> / imap.<D3> as covered;
+//  - 10.9.9: new certificates are served by name only on the protocols their names fit
+//    (imap.<…> → IMAP; mail./webmail./wildcard → all four) — imap.<D2> is not served on SMTP,
+//    POP3 or HTTPS; switching SMTP on for it (PUT sniProtocols) serves it there, switching IMAP
+//    off for the wildcard stops it on IMAP;
 //  - moving IMAP to the mail.<D1> certificate: 993 without SNI serves it, imap.<D1> keeps its
 //    own certificate by SNI;
 //  - cleanup (always): the six certificates and the two domains are deleted; every protocol
@@ -136,6 +140,13 @@ export async function run(state) {
         ids[k] = r.json.id ?? r.json.certificate?.id;
         assert(ids[k], `no id for ${cn}: ${r.text.slice(0, 200)}`);
       }
+      // 10.9.9: pre-selection from the names
+      const list = (await http('GET', '/api/v1/admin/certificates', { token: admin })).json ?? [];
+      const sni = (k) => JSON.stringify(list.find((c) => c.id === ids[k])?.sniProtocols);
+      const all = JSON.stringify(['SMTP', 'IMAP', 'POP3', 'HTTPS']);
+      const want = { mail: all, imap: '["IMAP"]', smtp: '["SMTP"]', imapB: '["IMAP"]', wildC: all, webB: all };
+      const wrong = Object.keys(want).filter((k) => sni(k) !== want[k]).map((k) => `${k}: ${sni(k)}`);
+      assert(wrong.length === 0, `pre-selected sniProtocols: ${wrong.join('; ')}`);
       return Object.values(LEAVES).join(', ');
     });
 
@@ -147,14 +158,17 @@ export async function run(state) {
           [k, `imap.${D3}`, L.wildC], [k, 'unknown.invalid', L.imap]);
       }
       for (const k of ['smtps', 'submission', 'smtp']) {
-        rows.push([k, null, L.smtp], [k, L.smtp, L.smtp], [k, L.mail, L.mail], [k, L.imapB, L.imapB]);
+        // imap.<D2> is not switched on for SMTP (pre-selection) → the SMTP default
+        rows.push([k, null, L.smtp], [k, L.smtp, L.smtp], [k, L.mail, L.mail], [k, L.imapB, L.smtp]);
       }
-      for (const k of ['pop3s', 'pop3']) rows.push([k, null, L.mail], [k, L.imap, L.imap], [k, `pop.${D3}`, L.wildC]);
+      // imap.<D1> is IMAP only → POP3 serves its default for that name
+      for (const k of ['pop3s', 'pop3']) rows.push([k, null, L.mail], [k, L.imap, L.mail], [k, `pop.${D3}`, L.wildC]);
       return `${await waitMatrix(rows, 'per-SNI certificates on the mail ports')} handshakes`;
     });
 
     await check('tls-multi: HTTPS (443) serves the certificate of each requested name', async () => {
-      const rows = [['https', LEAVES.webB, LEAVES.webB], ['https', LEAVES.imapB, LEAVES.imapB], ['https', `webmail.${D3}`, LEAVES.wildC]];
+      // imap.<D2> is not switched on for HTTPS → the HTTPS default (the self-signed mail.<D1> or the mail.<D1> leaf)
+      const rows = [['https', LEAVES.webB, LEAVES.webB], ['https', LEAVES.imapB, LEAVES.mail], ['https', `webmail.${D3}`, LEAVES.wildC]];
       return `${await waitMatrix(rows, 'per-SNI certificates on 443')} handshakes`;
     });
 
@@ -174,6 +188,19 @@ export async function run(state) {
         assert((smtpPort?.uncoveredNames ?? []).includes(`smtp.${D2}`), `smtp.${D2} not reported uncovered: ${smtpPort?.uncoveredNames}`);
         return `${ports.length} ports, IMAP covers ${imap.coveredNames.join(', ')}`;
       }, { timeout: 40_000, interval: 2_000, what: 'served report per protocol' });
+    });
+
+    await check('tls-multi: per-name switches — SMTP on for imap.<D2>, IMAP off for the wildcard', async () => {
+      const a = await http('PUT', `/api/v1/admin/certificates/${ids.imapB}`, { token: admin, body: { sniProtocols: ['IMAP', 'SMTP'] } });
+      assert(a.status === 200, `${a.status} ${a.text.slice(0, 300)}`);
+      assert(JSON.stringify(a.json.sniProtocols) === '["SMTP","IMAP"]', `answer: ${JSON.stringify(a.json.sniProtocols)}`);
+      const b = await http('PUT', `/api/v1/admin/certificates/${ids.wildC}`, { token: admin, body: { sniProtocols: ['SMTP', 'POP3', 'HTTPS'] } });
+      assert(b.status === 200, `${b.status} ${b.text.slice(0, 300)}`);
+      const rows = [
+        ['smtps', LEAVES.imapB, LEAVES.imapB], ['submission', LEAVES.imapB, LEAVES.imapB],
+        ['imaps', `imap.${D3}`, LEAVES.imap], ['pop3s', `pop.${D3}`, LEAVES.wildC], ['https', `webmail.${D3}`, LEAVES.wildC],
+      ];
+      return `${await waitMatrix(rows, 'per-name switches applied')} handshakes`;
     });
 
     await check('tls-multi: IMAP moved to the mail certificate — 993 without SNI serves it, imap.<D1> keeps its own by SNI', async () => {

@@ -16,22 +16,22 @@ Per certificate and protocol (SMTP, IMAP, POP3, HTTPS) three states:
 | State    | Meaning                                                                    | Stored as                                              |
 |----------|----------------------------------------------------------------------------|--------------------------------------------------------|
 | Default  | served to clients without SNI / with a name no enabled certificate covers  | as today: `services` (mail, + `isActiveProtocol`), `isActiveHttps` |
-| Enabled  | served for the names it covers (SNI)                                       | NEW `Certificate.sniServices String[] @default([])`    |
-| Off      | never served on that protocol                                              | neither                                                |
+| Enabled  | served for the names it covers (SNI)                                       | not in NEW `Certificate.sniDisabled String[] @default([])` |
+| Off      | never served on that protocol                                              | in `sniDisabled` (and not the default)                 |
 
 - Exactly one default per protocol (unchanged rules: `assignOrDiscard`, `planProtocolMove`, self-signed fallback).
 - A default certificate is always also served for its names (it is the default plan of MailSni).
 - Several certificates may be enabled per protocol (imap.a.de, imap.b.de, imap.c.de on IMAP).
-- SNI candidates for protocol P = usable certificates (core `usableSniCerts`, readable key) with P in `sniServices`.
+- SNI candidates for protocol P = usable certificates (core `usableSniCerts`, readable key) with P not in `sniDisabled`.
   - Mail: `loadSniCandidates(service)` filters by service; each mail server loads its own.
   - HTTPS: the tls-proxy SNI plan = the HTTPS default + certificates with 'HTTPS' in `sniServices`.
 
 ## Upgrade (no behaviour change)
 
-One-time data migration at gateway start (Redis-locked, idempotent, like `migratePrivateKeysAtRestLocked`),
-marked by a new `ServerSettings.certSniModel Int @default(0)` → 1:
-`sniServices = ['SMTP','IMAP','POP3','HTTPS']` for every existing certificate (that is what 10.9.5–10.9.8 serve).
-New installations start at 1 (the setup / first-start path sets it), new certificates get the pre-selection below.
+Stored inverted (`sniDisabled`, the switched-off protocols): the new column defaults to empty, so every
+existing certificate stays served on all four protocols — what 10.9.5–10.9.8 do. No data migration, and an
+older version simply ignores the column. Certificates created through the API get the pre-selection below;
+internal ones (setup, self-signed fallback) keep the empty default.
 
 ## New certificates: pre-selection by name
 
@@ -64,8 +64,8 @@ show the pre-selection as checkboxes the admin can change.
 `GET /user/client-config` and the Apple profile:
 1. `<protocol>.<mailbox domain>` (imap./smtp./pop.) when its A record points to this server and the protocol serves
    a trusted certificate for it (default or enabled candidate — same rule as the mail servers);
-2. else the host the user is logged in at (request Host) when it is the public host name or belongs to a configured
-   mail domain, points to this server and the protocol serves a trusted certificate for it;
+2. else the host the user is logged in at (request Host) when it is the mailbox's domain or a name under it, points
+   to this server and the protocol serves a certificate naming it (a user of another domain never gets it);
 3. else the configured host (imapHost/smtpHost/pop3Host, public host name).
 DAV/ActiveSync/web base URL: the login host when HTTPS serves a trusted certificate for it and it is known (rule 2),
 else the public host name. The Host header is never used unvalidated.
