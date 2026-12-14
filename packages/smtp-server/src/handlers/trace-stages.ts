@@ -110,7 +110,7 @@ export function contentFilterStages(result: ContentFilterResult, opts: { at?: Da
   }
   if (c.spam) {
     const s = c.spam;
-    const r: TraceResult = s.verdict === 'inbox' || s.verdict === 'allowlisted' ? 'ok' : s.verdict === 'junk' ? 'warn' : s.verdict === 'reject' ? 'fail' : 'info';
+    const r: TraceResult = s.verdict === 'inbox' || s.verdict === 'allowlisted' ? 'ok' : s.verdict === 'junk' || s.verdict === 'error' ? 'warn' : s.verdict === 'reject' ? 'fail' : 'info';
     out.push(traceStage('spam', r, { verdict: s.verdict, ...(s.score !== undefined ? { score: s.score } : {}), ...(s.dnsblZones ? { dnsblZones: s.dnsblZones } : {}) },
       { ...at, ...(s.ms !== undefined ? { ms: s.ms } : {}) }));
   } else if (result.spamScore !== undefined) {

@@ -2036,6 +2036,7 @@ model SecuritySettings {
   rspamdGreylistScore        Float    @default(4.0)
   rspamdSpamScore            Float    @default(6.0)
   rspamdRejectScore          Float    @default(15.0)
+  rspamdBlockOnFailure       Boolean  @default(false)  // rspamd down/timeout → 451 instead of delivering unscanned
   // Rspamd — Autolearn
   rspamdAutolearn            Boolean  @default(true)
   rspamdAutolearnSpam        Float    @default(12.0)
@@ -2064,7 +2065,7 @@ model SecuritySettings {
   // clamav container). CoreMail cannot apply them; they are kept for
   // compatibility only — see docs/antivirus.md for the clamd.conf settings.
   // ClamAV — CoreMail-side policy (9.2, honoured by security-filter)
-  clamavTimeoutSec           Int      @default(20)       // 5..25 s, below the SMTP→filter timeout (30 s)
+  clamavTimeoutSec           Int      @default(20)       // 5..20 s effective (security-filter caps it; 30 s SMTP→filter budget)
   clamavScanLimitMb          Int      @default(50)       // 1..50 MB; larger messages are not sent to clamd
   clamavOversizeAction       String   @default("accept") // accept (delivered, tagged) | reject
   clamavHeuristicsAsVirus    Boolean  @default(true)     // Heuristics.* findings count as a virus

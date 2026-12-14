@@ -135,14 +135,19 @@ export async function authenticateMail(
     return auth;
   } catch (err) {
     log.error({ err, senderIp: input.ip }, 'mailauth error');
-    return {
-      spf: 'temperror', dkim: 'none', dmarc: 'temperror', arc: 'none',
-      dmarcPolicy: null, headerFromDomain: null, spfDomain: null, dkimDomains: [], verifiedDomains: [],
-      ...fromHeaderShape(rawMessage),
-      summary: 'Authentication check failed',
-      authHeaders: `Authentication-Results: ${input.mta}; spf=temperror; dmarc=temperror\r\n`,
-    };
+    return authErrorResult(rawMessage, input.mta);
   }
+}
+
+/** The result when SPF/DKIM/DMARC could not be evaluated (error or timeout): temperror. */
+export function authErrorResult(rawMessage: Buffer, mta: string): AuthResult {
+  return {
+    spf: 'temperror', dkim: 'none', dmarc: 'temperror', arc: 'none',
+    dmarcPolicy: null, headerFromDomain: null, spfDomain: null, dkimDomains: [], verifiedDomains: [],
+    ...fromHeaderShape(rawMessage),
+    summary: 'Authentication check failed',
+    authHeaders: `Authentication-Results: ${mta}; spf=temperror; dmarc=temperror\r\n`,
+  };
 }
 
 function buildSummary(r: Pick<AuthResult, 'spf' | 'dkim' | 'dmarc' | 'arc'>): string {

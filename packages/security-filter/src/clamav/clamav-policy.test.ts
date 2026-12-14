@@ -47,7 +47,7 @@ test('defaults keep the pre-9.2 behaviour', () => {
 
 test('settings mapping clamps out-of-range values', () => {
   const cfg = buildPipelineConfig({ ...SEC, clamavTimeoutSec: 999, clamavScanLimitMb: 0, clamavOversizeAction: 'bogus' }, null, {});
-  assert.equal(cfg.clamavTimeoutMs, 25_000);
+  assert.equal(cfg.clamavTimeoutMs, 20_000); // 10.10.7: capped at 20 s (content-stage budget)
   assert.equal(cfg.clamavScanLimitBytes, 1024 * 1024);
   assert.equal(cfg.clamavOversizeAction, 'accept');
   assert.equal(buildPipelineConfig({ ...SEC, clamavOversizeAction: 'reject' }, null, {}).clamavOversizeAction, 'reject');

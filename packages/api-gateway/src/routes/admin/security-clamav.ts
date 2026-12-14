@@ -30,8 +30,9 @@ export const ClamavPolicySchema = z.object({
   clamavEnabled:           z.boolean().optional(),
   clamavAction:            z.enum(['quarantine', 'reject', 'pass']).optional(),
   clamavBlockOnFailure:    z.boolean().optional(),
-  // below the smtp-server → security-filter request timeout (30 s)
-  clamavTimeoutSec:        z.number().int().min(5).max(25).optional(),
+  // 10.10.7: at most 20 s — ClamAV runs beside rspamd after SPF/DKIM/DMARC and the
+  // smtp-server waits 30 s; older stored values up to 25 are accepted and stored as 20
+  clamavTimeoutSec:        z.number().int().min(5).max(25).transform((v) => Math.min(v, 20)).optional(),
   // the content filter accepts at most 52 MB bodies
   clamavScanLimitMb:       z.number().int().min(1).max(50).optional(),
   clamavOversizeAction:    z.enum(['accept', 'reject']).optional(),

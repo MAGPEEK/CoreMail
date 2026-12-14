@@ -126,3 +126,74 @@ test('rspamd headers: null sender is <>, injection attempts are dropped', async 
   assert.equal(h.get('Helo'), null);
   assert.equal(h.get('User'), 'alice@corp.test');
 });
+
+// ── 10.10.7: rspamd failure is "unscanned", not "score 0" ──────────────────────
+
+process.env['NODE_ENV'] = 'test';
+(globalThis as unknown as { __prisma: unknown }).__prisma ??= { $on: () => undefined };
+const { runContentChecks } = await import('../pipeline/index.js');
+const { buildPipelineConfig } = await import('../settings.js');
+
+const SEC = {
+  dnsblEnabled: false, geoipMode: 'DISABLED', geoipCountries: [] as unknown,
+  attachmentEnabled: false, attachmentMaxSizeMb: 50, attachmentBlockedExt: [] as unknown,
+  rspamdEnabled: true, rspamdSpamScore: 6, rspamdRejectScore: 15,
+  clamavEnabled: false, clamavAction: 'quarantine', clamavBlockOnFailure: false,
+};
+const ctx = { senderIp: '203.0.113.9', mailFrom: 'a@b.example', rcptTo: 'u@local.example' };
+const msg = Buffer.from('Subject: x\r\n\r\nbody');
+const deps = (clamav: () => Promise<unknown> = async () => ({ status: 'clean', clean: true })) => ({
+  dnsbl: async () => ({}), country: async () => ({}), greylist: async () => ({}),
+  authenticate: async () => ({ spf: 'pass', dkim: 'pass', dmarc: 'pass', arc: 'none', summary: 'ok', verifiedDomains: [] }),
+  blacklist: async () => ({ blocked: false }), parse: async () => ({ attachments: [] }),
+  clamav, rspamd: scanMessage, isLocalDomain: async () => false,
+}) as never;
+
+async function withFetch<T>(impl: typeof fetch, fn: () => Promise<T>): Promise<T> {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = impl;
+  try { return await fn(); } finally { globalThis.fetch = realFetch; }
+}
+
+test('scanMessage: rspamd down or HTTP error → error flag, never a silent score 0', async () => {
+  const down = await withFetch((async () => { throw new TypeError('fetch failed'); }) as typeof fetch, () => scanMessage(msg));
+  assert.equal(down.error, 'fetch failed');
+  const http = await withFetch((async () => new Response('', { status: 503 })) as typeof fetch, () => scanMessage(msg));
+  assert.equal(http.error, 'rspamd HTTP 503');
+  const ok = await withFetch((async () => Response.json({ score: 2.5, action: 'no action', symbols: { R_SPF_ALLOW: { score: -0.2 } } })) as typeof fetch, () => scanMessage(msg));
+  assert.equal(ok.error, undefined);
+  assert.equal(ok.score, 2.5);
+});
+
+test('pipeline: rspamd failure → delivered, trace verdict "error", X-Spam-Status unscanned; rspamdBlockOnFailure → 451', async () => {
+  const fail = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+  const lenient = await withFetch(fail, () => runContentChecks(msg, ctx, buildPipelineConfig(SEC, null, {}), deps()));
+  assert.equal(lenient.action, 'accept');
+  assert.equal(lenient.checks?.spam?.verdict, 'error');
+  assert.deepEqual(lenient.spamReport, { status: 'unscanned' });
+  assert.match(lenient.reason, /unscanned/);
+
+  const strict = await withFetch(fail, () => runContentChecks(msg, ctx, buildPipelineConfig({ ...SEC, rspamdBlockOnFailure: true }, null, {}), deps()));
+  assert.equal(strict.action, 'defer');
+  assert.equal(strict.checks?.spam?.verdict, 'error');
+});
+
+test('pipeline: spam report follows rspamdAddSpamHeader / rspamdExtendedHeaders', async () => {
+  const answer = (async () => Response.json({ score: 7.25, action: 'add header', symbols: { BAYES_SPAM: { score: 5 }, A_RULE: { score: 2 } } })) as typeof fetch;
+  const full = await withFetch(answer, () => runContentChecks(msg, ctx, buildPipelineConfig(SEC, null, {}), deps()));
+  assert.equal(full.junkFolder, true);
+  assert.deepEqual(full.spamReport, { status: 'yes', score: 7.25, required: 6, action: 'add header', symbols: ['A_RULE', 'BAYES_SPAM'] });
+  const basic = await withFetch(answer, () => runContentChecks(msg, ctx, buildPipelineConfig({ ...SEC, rspamdExtendedHeaders: false }, null, {}), deps()));
+  assert.deepEqual(basic.spamReport, { status: 'yes', score: 7.25, required: 6 });
+  const off = await withFetch(answer, () => runContentChecks(msg, ctx, buildPipelineConfig({ ...SEC, rspamdAddSpamHeader: false }, null, {}), deps()));
+  assert.equal(off.spamReport, undefined);
+});
+
+test('pipeline: ClamAV and rspamd run in parallel (worst case max, not sum)', async () => {
+  const slowRspamd = (async () => { await new Promise((r) => setTimeout(r, 150)); return Response.json({ score: 0, action: 'no action' }); }) as typeof fetch;
+  const slowClamav = async () => { await new Promise((r) => setTimeout(r, 150)); return { status: 'clean', clean: true }; };
+  const started = Date.now();
+  const r = await withFetch(slowRspamd, () => runContentChecks(msg, ctx, buildPipelineConfig({ ...SEC, clamavEnabled: true }, null, {}), deps(slowClamav)));
+  assert.equal(r.action, 'accept');
+  assert.ok(Date.now() - started < 280, `took ${Date.now() - started} ms`);
+});

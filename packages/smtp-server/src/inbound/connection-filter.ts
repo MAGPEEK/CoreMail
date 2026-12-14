@@ -11,6 +11,7 @@
  */
 
 import { parseVirusScanNote, type VirusScanNote } from './virus-scan-header.js';
+import { parseSpamReport, type SpamReport } from './spam-header.js';
 
 export type FilterAction = 'accept' | 'defer' | 'reject' | 'quarantine';
 
@@ -60,6 +61,8 @@ export interface ContentFilterResult {
   verifiedDomains?: string[];
   /** Not scanned clean by ClamAV → X-CoreMail-Virus-Scan header (virus-scan-header.ts). */
   virusScan?: VirusScanNote;
+  /** Spam verdict → X-Spam-* headers (spam-header.ts); absent when rspamdAddSpamHeader is off. */
+  spamReport?: SpamReport;
   /** 10.2: per-stage summary for the message trace (validated, see parseContentChecks). */
   checks?: ContentChecksSummary;
 }
@@ -78,7 +81,7 @@ export interface ContentChecksSummary {
   senderList?: 'allow' | 'none' | 'block';
   attachments?: 'ok' | 'blocked' | 'disabled';
   virus?: { status: 'clean' | 'disabled' | 'infected' | 'suspicious' | 'unscanned'; signature?: string; reason?: string; ms?: number };
-  spam?: { verdict: 'inbox' | 'junk' | 'reject' | 'allowlisted' | 'disabled'; score?: number; dnsblZones?: string[]; ms?: number };
+  spam?: { verdict: 'inbox' | 'junk' | 'reject' | 'allowlisted' | 'disabled' | 'error'; score?: number; dnsblZones?: string[]; ms?: number };
 }
 
 const RESULT_TOKEN = /^[a-z]{1,16}$/;
@@ -134,7 +137,7 @@ export function parseContentChecks(value: unknown): ContentChecksSummary | undef
   const s = c['spam'];
   if (s && typeof s === 'object') {
     const o = s as Record<string, unknown>;
-    const verdict = oneOf(o['verdict'], ['inbox', 'junk', 'reject', 'allowlisted', 'disabled'] as const);
+    const verdict = oneOf(o['verdict'], ['inbox', 'junk', 'reject', 'allowlisted', 'disabled', 'error'] as const);
     if (verdict) {
       const score = typeof o['score'] === 'number' && Number.isFinite(o['score']) ? Math.round(o['score'] * 100) / 100 : undefined;
       const dnsblZones = domains(o['dnsblZones']), ms = msOf(o['ms']);
@@ -186,6 +189,7 @@ export function interpretContentFilterResponse(
       ...(typeof b['virusName'] === 'string' ? { virusName: b['virusName'] } : {}),
       ...(typeof b['authHeaders'] === 'string' && b['authHeaders'] ? { authHeaders: b['authHeaders'] } : {}),
       ...(parseVirusScanNote(b['virusScan']) ? { virusScan: parseVirusScanNote(b['virusScan'])! } : {}),
+      ...(parseSpamReport(b['spamReport']) ? { spamReport: parseSpamReport(b['spamReport'])! } : {}),
       ...(Array.isArray(b['verifiedDomains'])
         ? { verifiedDomains: (b['verifiedDomains'] as unknown[]).filter((d): d is string => typeof d === 'string' && /^[a-z0-9.-]{1,253}$/i.test(d)).map((d) => d.toLowerCase()) }
         : {}),

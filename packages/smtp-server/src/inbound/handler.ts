@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import { storeInboundMessage, toLocalOutcome } from '../handlers/message.js';
 import { quarantineMessage } from '../handlers/quarantine.js';
 import { virusScanHeaderLine } from './virus-scan-header.js';
+import { spamHeaderLines, SPAM_HEADER_PATTERNS } from './spam-header.js';
 import { expandRecipientsWithOrigins, isPostmasterAddress, canonicalRecipient, isLocalDomainAddress } from '../handlers/expand.js';
 import { BARE_POSTMASTER, type SmtpHandlers, type AuthUser, type MessageMeta } from '../core/types.js';
 import {
@@ -159,8 +160,9 @@ async function onMessage(
   // Internal CoreMail headers (storage INTERNAL_MAIL_HEADERS: rule-forward loop,
   // virus-scan verdict, quarantine-release trace, …) are never accepted
   // from outside — strip them before filtering, quarantine or delivery. Same
-  // for Authentication-Results fields carrying our authserv-id (RFC 8601 §5).
-  const stripped = stripOwnAuthResults(stripHeaders(receivedRaw, INTERNAL_MAIL_HEADERS), hostname);
+  // for Authentication-Results fields carrying our authserv-id (RFC 8601 §5) and
+  // for X-Spam-* / X-Rspamd-* (only CoreMail's own spam verdict is written below).
+  const stripped = stripOwnAuthResults(stripHeaders(receivedRaw, [...INTERNAL_MAIL_HEADERS, ...SPAM_HEADER_PATTERNS]), hostname);
 
   // RFC 5321 §6.3: loop detection by hop count.
   if (countReceived(stripped) > MAX_RECEIVED_HOPS) {
@@ -256,7 +258,9 @@ async function onMessage(
   // RFC 8601: our verdict travels with the stored message.
   const authHeaders = (filterResult.authHeaders ? sanitizeAuthHeaders(filterResult.authHeaders) : '')
     // Not scanned clean by ClamAV (infected+pass, suspicious, too large, scanner error).
-    + (filterResult.virusScan ? virusScanHeaderLine(filterResult.virusScan, hostname) : '');
+    + (filterResult.virusScan ? virusScanHeaderLine(filterResult.virusScan, hostname) : '')
+    // X-Spam-Status / X-Spam-Score (+ X-Rspamd-*) per rspamdAddSpamHeader / rspamdExtendedHeaders.
+    + (filterResult.spamReport ? spamHeaderLines(filterResult.spamReport) : '');
   const delivered = authHeaders ? prependHeader(raw, authHeaders) : raw;
   const senderAuth: SenderAuth = authUser
     ? { authenticatedSender: from }

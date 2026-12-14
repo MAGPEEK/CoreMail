@@ -431,10 +431,10 @@ function PolicyForm({ initial, endpoint }: { initial: ClamavPolicy; endpoint: Cl
         />
         <NumberRow
           label="Zeitlimit je Scan"
-          desc="Danach gilt der Scan als fehlgeschlagen (5–25 Sekunden)"
-          value={p.clamavTimeoutSec}
+          desc="Danach gilt der Scan als fehlgeschlagen (5–20 Sekunden)"
+          value={Math.min(p.clamavTimeoutSec, 20)}
           onChange={set('clamavTimeoutSec')}
-          min={5} max={25} unit="s"
+          min={5} max={20} unit="s"
         />
       </SectionCard>
 

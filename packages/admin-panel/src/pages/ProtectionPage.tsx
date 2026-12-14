@@ -38,6 +38,7 @@ interface SecuritySettings {
   rspamdGreylistScore:       number;
   rspamdSpamScore:           number;
   rspamdRejectScore:         number;
+  rspamdBlockOnFailure:      boolean;
   rspamdAutolearn:           boolean;
   rspamdAutolearnSpam:       number;
   rspamdAutolearnHam:        number;
@@ -405,13 +406,16 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
 // ═════════════════════════════════════════════════════════════════════════════
 
 function RspamdSection({ settings, onSave }: { settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void }) {
-  // Only what the security filter evaluates: switch + spam (→ Junk) and reject
-  // thresholds. Greylist score, autolearn, header rewriting and module switches
-  // were saved but never applied (CoreMail decides on the score itself; rspamd
+  // Only what the security filter evaluates: switch, spam (→ Junk) and reject
+  // thresholds, the failure policy and the X-Spam-* headers. Greylist score,
+  // autolearn, subject rewriting and module switches are not applied (rspamd
   // modules and Bayes autolearn are configured in the rspamd container).
   const [enabled, setEnabled] = useState(settings.rspamdEnabled);
   const [spam,    setSpam]    = useState(settings.rspamdSpamScore);
   const [reject,  setReject]  = useState(settings.rspamdRejectScore);
+  const [blockOnFailure, setBlockOnFailure] = useState(settings.rspamdBlockOnFailure ?? false);
+  const [addHeader, setAddHeader] = useState(settings.rspamdAddSpamHeader);
+  const [extended,  setExtended]  = useState(settings.rspamdExtendedHeaders);
 
   const { data: stat, isLoading } = useQuery({
     queryKey: ['admin', 'security', 'rspamd', 'stat'],
@@ -421,7 +425,10 @@ function RspamdSection({ settings, onSave }: { settings: SecuritySettings; onSav
 
   function save() {
     if (spam >= reject) { toast.error('Der Spam-Score muss kleiner als der Ablehnungs-Score sein'); return; }
-    onSave({ rspamdEnabled: enabled, rspamdSpamScore: spam, rspamdRejectScore: reject });
+    onSave({
+      rspamdEnabled: enabled, rspamdSpamScore: spam, rspamdRejectScore: reject,
+      rspamdBlockOnFailure: blockOnFailure, rspamdAddSpamHeader: addHeader, rspamdExtendedHeaders: extended,
+    });
   }
 
   return (
@@ -460,6 +467,21 @@ function RspamdSection({ settings, onSave }: { settings: SecuritySettings; onSav
         <ToggleRow label="Rspamd aktiviert" desc="Eingehende Mails werden von Rspamd bewertet" value={enabled} onChange={setEnabled} />
         <NumInput label="Spam-Score (Junk-Ordner)" value={spam}   onChange={setSpam}   min={0} max={100} step={0.5} />
         <NumInput label="Ablehnungs-Score"         value={reject} onChange={setReject} min={0} max={100} step={0.5} />
+      </div>
+
+      <div className="card p-4 space-y-1">
+        <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide pb-2 border-b border-line">
+          Ausfall und Kopfzeilen
+        </p>
+        <ToggleRow label="Bei Ausfall von Rspamd vorübergehend abweisen"
+          desc="Antwort 451, wenn Rspamd nicht antwortet oder das Zeitlimit überschreitet — der sendende Server versucht es später erneut. Aus: ungeprüft zustellen (Kopfzeile X-Spam-Status: Unscanned)"
+          value={blockOnFailure} onChange={setBlockOnFailure} />
+        <ToggleRow label="Spam-Kopfzeilen schreiben"
+          desc="X-Spam-Status und X-Spam-Score an eingehenden Mails. Gleichnamige Kopfzeilen des Absenders werden immer entfernt"
+          value={addHeader} onChange={setAddHeader} />
+        <ToggleRow label="Erweiterte Kopfzeilen"
+          desc="Zusätzlich X-Rspamd-Action und X-Rspamd-Symbols (die ausgelösten Regeln)"
+          value={extended} onChange={setExtended} />
       </div>
 
       <div className="bg-surface-2 border border-line rounded-lg px-4 py-3 text-xs text-fg-muted">
