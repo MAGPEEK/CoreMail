@@ -39,7 +39,7 @@ import { applyShowAsVars, showAsLook } from '../lib/calendarShowAs.js';
 import { PageShell } from '../components/PageShell.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
 import { calendarTimeZone, eventFetchRange, localDay } from '../lib/zonedTime.js';
-import { businessHours, defaultWritableCalendarId, hiddenDaysForWorkWeek, slotDuration } from '../lib/calendarPrefs.js';
+import { businessHours, defaultWritableCalendarId, droppedEventBody, hiddenDaysForWorkWeek, slotDuration } from '../lib/calendarPrefs.js';
 import { calendarEventPath, calendarOccurrencePath, itemIdFromPath, occurrenceFromSearch } from '../lib/mailLinks.js';
 import { DayAgenda } from '../components/calendar/DayAgenda.js';
 import { OccurrenceChoice } from '../components/calendar/OccurrenceChoice.js';
@@ -196,9 +196,7 @@ export function CalendarPage() {
   const moveEvent = (info: EventDropArg | EventResizeDoneArg) => {
     const ev = info.event;
     const recurrenceId = ev.extendedProps['recurrenceId'] as string | null | undefined;
-    const body = ev.allDay
-      ? { allDay: true, dtStart: ev.startStr.slice(0, 10), dtEnd: (ev.endStr || ev.startStr).slice(0, 10) }
-      : { allDay: false, dtStart: ev.startStr, dtEnd: ev.endStr || ev.startStr };
+    const body = droppedEventBody(ev, calPrefs.defaultEventMinutes);
     const query = recurrenceId ? `?occurrence=${encodeURIComponent(recurrenceId)}` : '';
     api.put(`/calendar/events/${ev.id}${query}`, body)
       .then(() => queryClient.invalidateQueries({ queryKey: ['calendar-events'] }))
@@ -245,8 +243,8 @@ export function CalendarPage() {
         const look = showAsLook(ev.showAs, cal?.color);
         return {
           id: ev.id,
-          // Instances of a series share the series id (a click opens the master)
-          ...(ev.recurrenceId ? { groupId: ev.id } : {}),
+          // no shared groupId for series instances: FullCalendar would drag the whole group along,
+          // while a drop saves only this occurrence (the click handler uses recurrenceId)
           title: ev.summary,
           start: allDay ? ev.dtStart.slice(0, 10) : ev.dtStart,
           end: allDay ? ev.dtEnd.slice(0, 10) : ev.dtEnd,
@@ -371,6 +369,7 @@ export function CalendarPage() {
           firstDay={calPrefs.weekStart}
           businessHours={fcBusinessHours}
           slotDuration={slotDuration(calPrefs.slotMinutes)}
+          defaultTimedEventDuration={{ minutes: calPrefs.defaultEventMinutes }}
           scrollTime={`${calPrefs.workStart}:00`}
           hiddenDays={hiddenDays}
           headerToolbar={false}
