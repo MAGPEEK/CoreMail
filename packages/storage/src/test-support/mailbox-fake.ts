@@ -195,6 +195,17 @@ export function createFake(db: FakeDb) {
     attachment: model('attachments'),
     mapiObject: model('mapiObjects', () => ({ clientId: null, messageId: null, folderId: null, pcl: null })),
   };
-  fake['$transaction'] = async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(fake);
+  fake['$transaction'] = async <T>(arg: ((tx: unknown) => Promise<T>) | Promise<unknown>[]): Promise<T | unknown[]> =>
+    (Array.isArray(arg) ? Promise.all(arg) : arg(fake));
+  // 10.10.3: folder-counters.ts (lock + recount SQL) — the lock is a no-op, the recount counts live rows
+  fake['$queryRawUnsafe'] = async () => [];
+  fake['$executeRawUnsafe'] = async (_sql: string, ids: string[]) => {
+    for (const f of db.folders.filter((x) => ids.includes(x['id'] as string))) {
+      const live = db.messages.filter((m) => m['folderId'] === f['id'] && m['deletedAt'] == null);
+      f['totalCount'] = live.length;
+      f['unreadCount'] = live.filter((m) => !((m['flags'] as string[] | undefined) ?? []).includes('\\Seen')).length;
+    }
+    return ids.length;
+  };
   return fake;
 }

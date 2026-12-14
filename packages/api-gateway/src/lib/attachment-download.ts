@@ -34,7 +34,8 @@ export function readableMailboxWhere(userId: string) {
     OR: [
       { userId },
       { sharedBox: { active: true, permissions: { some: { userId, permission: { in: [...READ_PERMISSIONS] } } } } },
-      { delegates: { some: { granteeId: userId, permission: { in: [...READ_PERMISSIONS] } } } },
+      // 10.10.3: a deactivated delegating owner grants nothing (as on every /delegated-mailboxes route)
+      { user: { active: true }, delegates: { some: { granteeId: userId, permission: { in: [...READ_PERMISSIONS] } } } },
     ],
   };
 }

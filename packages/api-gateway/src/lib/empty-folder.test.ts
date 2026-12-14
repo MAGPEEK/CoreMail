@@ -82,7 +82,7 @@ beforeEach(() => {
 test('move to Trash: batches of 500, every message moved, both folders recounted', async () => {
   const moved = await emptyFolder('mb1', 'inbox', { id: 'trash', mailboxId: 'mb1' });
   assert.equal(moved, N);
-  assert.equal(transactions, 3, 'one transaction per batch of 500');
+  assert.equal(transactions, 4, 'one transaction per batch of 500, plus the locked recount (10.10.3)');
   assert.equal(messages.filter((m) => m['folderId'] === 'trash').length, N);
   assert.deepEqual(folders['inbox'], { totalCount: 0, unreadCount: 0 });
   assert.deepEqual(folders['trash'], { totalCount: N, unreadCount: N / 2 });
@@ -94,7 +94,7 @@ test('expunge (Trash/Junk): batches; a message arriving meanwhile stays and is c
   };
   const n = await emptyFolder('mb1', 'inbox');
   assert.equal(n, N);
-  assert.equal(transactions, 3);
+  assert.equal(transactions, 4); // 3 batches + the locked recount (10.10.3)
   assert.equal(messages.filter((m) => m['deletedAt'] === null).map((m) => m['id']).join(), 'late');
   assert.deepEqual(folders['inbox'], { totalCount: 1, unreadCount: 1 }, 'recounted, not reset to 0');
 });

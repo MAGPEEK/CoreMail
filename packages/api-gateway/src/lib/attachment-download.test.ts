@@ -20,6 +20,7 @@ interface FakeMailbox {
   userId: string | null;
   sharedBox: { active: boolean; permissions: Perm[] } | null;
   delegates: Array<{ granteeId: string; permission: string }>;
+  ownerActive?: boolean;
 }
 
 type Where = ReturnType<typeof readableMailboxWhere>;
@@ -33,14 +34,14 @@ function canRead(mb: FakeMailbox, where: Where): boolean {
         && sb.permissions.some((p) => p.userId === want.userId && want.permission.in.includes(p.permission as never));
     }
     const want = cond.delegates.some;
-    return mb.delegates.some((d) => d.granteeId === want.granteeId && want.permission.in.includes(d.permission as never));
+    return (mb.ownerActive ?? true) === cond.user.active && mb.delegates.some((d) => d.granteeId === want.granteeId && want.permission.in.includes(d.permission as never));
   });
 }
 
 const shared = (id: string, permission: string, active = true): FakeMailbox =>
   ({ id, userId: null, sharedBox: { active, permissions: [{ userId: 'u1', permission }] }, delegates: [] });
-const delegated = (id: string, permission: string): FakeMailbox =>
-  ({ id, userId: 'owner', sharedBox: null, delegates: [{ granteeId: 'u1', permission }] });
+const delegated = (id: string, permission: string, ownerActive = true): FakeMailbox =>
+  ({ id, userId: 'owner', sharedBox: null, delegates: [{ granteeId: 'u1', permission }], ownerActive });
 
 test('permission matrix: who may download an attachment', () => {
   const where = readableMailboxWhere('u1');
@@ -55,6 +56,7 @@ test('permission matrix: who may download an attachment', () => {
     [delegated('deleg-full', 'FULL_ACCESS'), true],
     [delegated('deleg-ro', 'READ_ONLY'), true],
     [delegated('deleg-sendas', 'SEND_AS'), false],
+    [delegated('deleg-owner-deactivated', 'FULL_ACCESS', false), false], // 10.10.3
     [{ id: 'shared-other-user', userId: null, sharedBox: { active: true, permissions: [{ userId: 'u2', permission: 'FULL_ACCESS' }] }, delegates: [] }, false],
   ];
   for (const [mb, expected] of cases) assert.equal(canRead(mb, where), expected, mb.id);

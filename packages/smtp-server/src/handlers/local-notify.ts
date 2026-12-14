@@ -83,16 +83,21 @@ export async function notifyLocalOutcomes(input: LocalNotifyInput, deps: LocalNo
       }
     }
   }
+  // 10.10.3: an NDR goes outside only to a MAIL FROM domain that passed SPF/DKIM —
+  // a forged port-25 sender must not receive our bounces (backscatter).
+  const ndrOpts = input.unauthenticated && !successDsnAllowed(input.from, input.unauthenticated.senderAuth)
+    ? { hostname: input.hostname, deliverExternal: false }
+    : { hostname: input.hostname };
   if (summary.unknown.length > 0) {
-    await deps.bounceUnknown(input.ndrRaw, input.from, summary.unknown, { hostname: input.hostname }).catch((err: unknown) =>
+    await deps.bounceUnknown(input.ndrRaw, input.from, summary.unknown, ndrOpts).catch((err: unknown) =>
       log.error({ err, from: input.from, unknown: summary.unknown }, 'NDR for unknown local recipients failed'));
   }
   if (summary.quota.length > 0) {
-    await deps.bounceQuota(input.ndrRaw, input.from, summary.quota, { hostname: input.hostname }).catch((err: unknown) =>
+    await deps.bounceQuota(input.ndrRaw, input.from, summary.quota, ndrOpts).catch((err: unknown) =>
       log.error({ err, from: input.from, quota: summary.quota }, 'NDR for over-quota local recipients failed'));
   }
   if (summary.policy.length > 0) {
-    await (deps.bouncePolicy ?? bouncePolicyLocal)(input.ndrRaw, input.from, summary.policy, { hostname: input.hostname }).catch((err: unknown) =>
+    await (deps.bouncePolicy ?? bouncePolicyLocal)(input.ndrRaw, input.from, summary.policy, ndrOpts).catch((err: unknown) =>
       log.error({ err, from: input.from, policy: summary.policy }, 'NDR for policy-refused local recipients failed'));
   }
   return { success, unknown: summary.unknown, quota: summary.quota, policy: summary.policy };

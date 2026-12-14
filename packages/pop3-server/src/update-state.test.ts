@@ -45,7 +45,17 @@ const matches = (m: Row, w: Where): boolean => (typeof w.id === 'string' ? m.id 
 const fakePrisma = {
   $on: () => undefined,
   ...noProtocolPolicies(),
-  $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(fakePrisma),
+  $transaction: async <T>(arg: ((tx: unknown) => Promise<T>) | Promise<unknown>[]): Promise<T | unknown[]> =>
+    (Array.isArray(arg) ? Promise.all(arg) : arg(fakePrisma)),
+  // 10.10.3: the locked recount of folder-counters.ts (no row carries \Seen here)
+  $queryRawUnsafe: async () => [],
+  $executeRawUnsafe: async (_sql: string, ids: string[]) => {
+    for (const id of ids) {
+      const total = db.messages.filter((m) => m.folderId === id && m.deletedAt === null).length;
+      db.counters.set(id, { totalCount: total, unreadCount: total });
+    }
+    return ids.length;
+  },
   user: {
     findFirst: async ({ where }: { where: { email: string } }) => {
       await tick();
@@ -75,11 +85,7 @@ const fakePrisma = {
       for (const m of rows) Object.assign(m, data);
       return { count: rows.length };
     },
-    // refreshFolderCounters (no row carries \Seen here)
-    count: async ({ where }: { where: { folderId: string; flags?: unknown } }) =>
-      (where.flags ? [] : db.messages.filter((m) => m.folderId === where.folderId && m.deletedAt === null)).length,
   },
-  folder: { update: async ({ where, data }: { where: { id: string }; data: unknown }) => { db.counters.set(where.id, data); return {}; } },
   attachment: { findMany: async () => [] },
 };
 (globalThis as Record<string, unknown>)['__prisma'] = fakePrisma;

@@ -44,11 +44,12 @@ function memoryLedger() {
 }
 
 function recordingDeps() {
-  const calls = { success: [] as string[][], unknown: [] as string[][], quota: [] as string[][], dsn: [] as unknown[] };
+  const calls = { success: [] as string[][], unknown: [] as string[][], quota: [] as string[][], dsn: [] as unknown[], ndrOpts: [] as unknown[] };
   const deps: Deps = {
     successDsn: (async (o: { rcpts: string[]; dsn: unknown }) => { calls.success.push(o.rcpts); calls.dsn.push(o.dsn); return o.rcpts; }) as never,
     bounceUnknown: (async (_raw: Buffer, _from: string, rcpts: readonly string[]) => { calls.unknown.push([...rcpts]); }) as never,
-    bounceQuota: (async (_raw: Buffer, _from: string, rcpts: readonly string[]) => { calls.quota.push([...rcpts]); }) as never,
+    bounceQuota: (async (_raw: Buffer, _from: string, rcpts: readonly string[], opts: unknown) => { calls.quota.push([...rcpts]); calls.ndrOpts.push(opts); }) as never,
+    bouncePolicy: (async (_raw: Buffer, _from: string, _rcpts: readonly string[], opts: unknown) => { calls.ndrOpts.push(opts); }) as never,
   };
   return { calls, deps };
 }
@@ -130,6 +131,21 @@ test('port 25: no success DSN for an unauthenticated MAIL FROM domain; RET force
   const sub = recordingDeps();
   await notifyLocalOutcomes(base, sub.deps);
   assert.equal((sub.calls.dsn[0] as { ret: string }).ret, 'FULL');
+});
+
+test('10.10.3 port 25: NDRs (quota, policy) stay inside for a forged MAIL FROM; outside only for a verified one', async () => {
+  const outcomes = new Map([['full@corp.test', 'quota' as const], ['strict@corp.test', 'policy' as const]]);
+  const base = {
+    from: 'victim@ext.test', originals: ['full@corp.test', 'strict@corp.test'], origins: new Map<string, string[]>(), outcomes,
+    dsn: undefined, hostname: 'mx', deliveredRaw: RAW, ndrRaw: RAW,
+  };
+  const forged = recordingDeps();
+  await notifyLocalOutcomes({ ...base, unauthenticated: { senderAuth: { verifiedDomains: ['attacker.test'] } } }, forged.deps);
+  assert.deepEqual(forged.calls.ndrOpts, [{ hostname: 'mx', deliverExternal: false }, { hostname: 'mx', deliverExternal: false }]);
+
+  const verified = recordingDeps();
+  await notifyLocalOutcomes({ ...base, unauthenticated: { senderAuth: { verifiedDomains: ['ext.test'] } } }, verified.deps);
+  assert.deepEqual(verified.calls.ndrOpts, [{ hostname: 'mx' }, { hostname: 'mx' }]);
 });
 
 // ── Finding 3 + 7: worker success DSN on retry, aliases ──────────────────────

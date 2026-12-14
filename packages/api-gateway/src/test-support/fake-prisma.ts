@@ -39,6 +39,21 @@ export function installFakePrisma(models: ModelOverrides = {}): { models: ModelO
         };
       }
       if (prop === 'then') return undefined;
+      // 10.10.3: the locked folder recount (storage folder-counters.ts) through the
+      // test's own message.count / folder.update — the lock statement is a no-op
+      if (prop === '$queryRawUnsafe') return async () => [];
+      if (prop === '$executeRawUnsafe') {
+        return async (_sql: string, ids: string[]) => {
+          const message = modelProxy('message') as Record<string, (a: unknown) => Promise<unknown>>;
+          const folder = modelProxy('folder') as Record<string, (a: unknown) => Promise<unknown>>;
+          for (const id of ids) {
+            const total = Number(await message['count']!({ where: { folderId: id, deletedAt: null } }) ?? 0);
+            const read = Number(await message['count']!({ where: { folderId: id, deletedAt: null, flags: { has: '\\Seen' } } }) ?? 0);
+            await folder['update']!({ where: { id }, data: { totalCount: total, unreadCount: Math.max(0, total - read) } });
+          }
+          return ids.length;
+        };
+      }
       // 10.2: tagged-template raw queries — override via models.$raw.queryRaw(strings, ...values)
       if (prop === '$queryRaw') {
         return async (...a: unknown[]) => {

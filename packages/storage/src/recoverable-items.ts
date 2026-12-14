@@ -24,6 +24,7 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
+import { recountFolders } from './folder-counters.js';
 import { restoreMessages, nextModSeq } from './message-store.js';
 import { invalidateUsage, type QuotaOwner } from './mailbox-quota.js';
 import { SUPERSEDED_DRAFT_FLAG, purgeSupersededDraftTombstones } from './draft-versions.js';
@@ -151,16 +152,13 @@ async function ownerOfMailbox(mailboxId: string): Promise<QuotaOwner | null> {
   return null;
 }
 
-/** Recomputes totalCount/unreadCount of folders from their live rows. */
+/**
+ * Recomputes totalCount/unreadCount of folders from their live rows. 10.10.3: the
+ * locked recount of the message store — the unlocked count-then-update could
+ * overwrite a newer recount with an older total.
+ */
 export async function refreshFolderCounters(folderIds: Iterable<string>): Promise<void> {
-  for (const id of new Set(folderIds)) {
-    const [total, read] = await Promise.all([
-      prisma.message.count({ where: { folderId: id, deletedAt: null } }),
-      prisma.message.count({ where: { folderId: id, deletedAt: null, flags: { has: '\\Seen' } } }),
-    ]);
-    await prisma.folder.update({ where: { id }, data: { totalCount: total, unreadCount: Math.max(0, total - read) } })
-      .catch(() => undefined);
-  }
+  await recountFolders(prisma, [...folderIds]);
 }
 
 export interface RestoreResult {
