@@ -383,11 +383,12 @@ export async function handleRename(
     return;
   }
   await prisma.$transaction(async (tx) => {
+    // 10.10.4: the names may have held other folders a client still caches (shared UIDVALIDITY);
+    // first, so the mailbox row is locked before the folder rows like every writer does
+    await renewFolders(tx, mailboxId, renames.map((r) => r.id));
     for (const r of renames) {
       await tx.folder.update({ where: { id: r.id }, data: { name: r.name, displayName: r.name } });
     }
-    // 10.10.4: the names may have held other folders a client still caches (shared UIDVALIDITY)
-    await renewFolders(tx, mailboxId, renames.map((r) => r.id));
     announceFolderListChange(mailboxId);
   });
   const selected = session.selected;
@@ -1331,7 +1332,8 @@ export async function handleSelect(
     if (firstUnseen >= 0) sendUntagged(session, `OK [UNSEEN ${firstUnseen + 1}] First unseen message`);
   }
   sendUntagged(session, `OK [UIDVALIDITY ${folder.mailbox.uidValidity}] UIDs valid`);
-  sendUntagged(session, `OK [UIDNEXT ${folderUidNext(folder)}] Predicted next UID`);
+  const uidNext = await folderUidNext(folder);
+  sendUntagged(session, `OK [UIDNEXT ${uidNext}] Predicted next UID`);
   sendUntagged(session, `OK [HIGHESTMODSEQ ${folder.mailbox.highestModSeq}] Highest`);
   sendUntagged(session, `FLAGS (${SYSTEM_FLAGS.join(' ')})`);
   sendUntagged(session, effectiveReadOnly
@@ -1342,7 +1344,7 @@ export async function handleSelect(
   // UIDVALIDITY still matches (otherwise its cache is void anyway).
   const q = params.qresync;
   if (q && q.uidValidity === folder.mailbox.uidValidity) {
-    const candidates = selectCandidates(q, folderUidNext(folder));
+    const candidates = selectCandidates(q, uidNext);
     // Explicit known UIDs are reported even when the expunge predates the modseq.
     sendVanishedEarlier(session, await vanishedUids(folder.id, candidates, q.knownUids === null ? q.modSeq : null));
     for (const [i, row] of rows.entries()) {
@@ -1411,7 +1413,7 @@ export async function handleFetch(
   }
   if (withVanished && changedSince !== null) {
     const folder = await prisma.folder.findFirst({ where: { id: view.folderId }, include: { mailbox: true } });
-    const top = Math.max(lastUid(view), (folder?.mailbox.uidNext ?? 1) - 1);
+    const top = Math.max(lastUid(view), (folder ? await folderUidNext(folder) : 1) - 1);
     // "$" (SEARCHRES) is a saved UID list; otherwise the UID set, "*" = highest UID ever assigned.
     const requested = sequenceSet === '$'
       ? rangesOf([...new Set(view.searchRes)].sort((a, b) => a - b))

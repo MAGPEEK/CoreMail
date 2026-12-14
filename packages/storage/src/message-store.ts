@@ -256,17 +256,16 @@ export async function touchMessages(
 }
 
 /**
- * 10.10.4: folders that took over another name (IMAP RENAME). Their messages —
- * tombstones included — get a fresh modSeq and the folders the mailbox's UIDNEXT,
+ * 10.10.4: folders that take over another name (any rename). Their live messages
+ * get a fresh modSeq (a cached UID without a live row is reported VANISHED anyway) and the folders the mailbox's UIDNEXT,
  * so a client that cached a previous folder of that name (same UIDVALIDITY) sees
  * them in its CHANGEDSINCE / QRESYNC window and no UIDNEXT going backwards.
  */
 export async function renewFolders(tx: MessageStoreTx, mailboxId: string, folderIds: string[]): Promise<bigint | null> {
   if (folderIds.length === 0) return null;
-  const { modSeq } = await allocate(tx, mailboxId, 0);
-  const mbx = await tx.mailbox.findUnique({ where: { id: mailboxId }, select: { uidNext: true } });
-  await tx.message.updateMany({ where: { folderId: { in: folderIds } }, data: { modSeq, changeKey: modSeq.toString() } });
-  if (mbx) await tx.folder.updateMany({ where: { id: { in: folderIds } }, data: { uidNext: mbx.uidNext } });
+  const { firstUid: uidNext, modSeq } = await allocate(tx, mailboxId, 0); // count 0: firstUid = the mailbox UIDNEXT
+  await tx.message.updateMany({ where: { folderId: { in: folderIds }, deletedAt: null }, data: { modSeq, changeKey: modSeq.toString() } });
+  await tx.folder.updateMany({ where: { id: { in: folderIds } }, data: { uidNext } });
   noteChange(mailboxId, 'messages', modSeq, folderIds, false);
   return modSeq;
 }

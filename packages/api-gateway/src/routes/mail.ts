@@ -19,7 +19,7 @@ import {
 } from '../lib/attachment-download.js';
 import { getRedisClient, createBullMqConnection, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
-import { announceFolderListChange, CRLF_STREAM_TRANSPORT, canonicalAddress, addressVariants, effectiveWebmailPolicy, MAILBOX_READ_PERMISSIONS } from '@coremail/storage';
+import { announceFolderListChange, renewFolders, CRLF_STREAM_TRANSPORT, canonicalAddress, addressVariants, effectiveWebmailPolicy, MAILBOX_READ_PERMISSIONS } from '@coremail/storage';
 import { imageDecisionFor } from '../lib/webmail-features.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { withBodyLimit, checkRecipients, envelopeRecipients, deliveryReceiptDsn, maxRecipients, MAX_SEND_FILES } from '../lib/send-limits.js';
@@ -283,7 +283,12 @@ mailRouter.patch('/folders/:id', async (req: Request, res: Response) => {
   if (parsed.data.parentId !== undefined)   updates['parentId'] = parsed.data.parentId;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const updated = await prisma.folder.update({ where: { id }, data: updates as any });
+  const updated = await prisma.$transaction(async (tx) => {
+    // 10.10.4: a new name may be one an IMAP client still caches for another folder
+    if ('name' in updates || 'parentId' in updates) await renewFolders(tx, folder.mailboxId, [id]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return tx.folder.update({ where: { id }, data: updates as any });
+  });
   announceFolderListChange(folder.mailboxId);
   res.json(updated);
 });

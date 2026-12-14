@@ -33,7 +33,7 @@ export * from './itip-reply.js';
 export * from './internal-notify.js';
 export * from './mailbox-quota.js';
 export * from './recoverable-items.js';
-export { repairFolderCounters, seedFolderUidNext } from './folder-counters.js';
+export { repairFolderCounters } from './folder-counters.js';
 export * from './purge-objects.js';
 export * from './oof.js';
 export * from './draft.js';

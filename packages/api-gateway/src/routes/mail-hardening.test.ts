@@ -38,8 +38,10 @@ installFakePrisma({
     },
     findUnique: (a) => { const f = folders[(a as { where: { id: string } }).where.id]; return f ? { parentId: f.parentId, mailboxId: f.mailboxId } : null; },
     update: (a) => { const q = a as { where: { id: string }; data: Row }; folderUpdates.push(q.data); return { ...folders[q.where.id], ...q.data }; },
+    updateMany: () => ({ count: 1 }), // 10.10.4: renewFolders on a rename
   },
-  mailbox: { findFirst: () => null },
+  mailbox: { findFirst: () => null, update: () => ({ uidNext: 1, highestModSeq: 1n }), updateMany: () => ({ count: 0 }) },
+  message: { aggregate: () => ({ _max: { uid: null, modSeq: null } }), updateMany: () => ({ count: 0 }) },
 });
 
 const kv = new Map<string, string>();

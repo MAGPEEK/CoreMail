@@ -385,7 +385,7 @@ async function statusLine(session: ImapSession, folderId: string, items: string[
   for (const item of items) {
     switch (item) {
       case 'MESSAGES':       parts.push(`MESSAGES ${messages}`); break;
-      case 'UIDNEXT':        parts.push(`UIDNEXT ${folderUidNext(folder)}`); break;
+      case 'UIDNEXT':        parts.push(`UIDNEXT ${await folderUidNext(folder)}`); break;
       case 'UIDVALIDITY':    parts.push(`UIDVALIDITY ${folder.mailbox.uidValidity}`); break;
       case 'UNSEEN':         parts.push(`UNSEEN ${unseen}`); break;
       case 'DELETED':        parts.push(`DELETED ${deleted}`); break;

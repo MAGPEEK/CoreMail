@@ -22,7 +22,7 @@ import {
   DEFAULT_FOLDERS, deleteFolderMovingMail, loadRawMessage, parseRawMessage, downloadBuffer, storeRawInFolder,
   expunge, modifyFlags, moveMessages, copyMessages, isMailboxWriteBlocked, checkSendQuota,
   listAllowedSenderAddresses, isSenderAddressAllowed, normalizeSenderAddress, buildRfc822FromFields, submissionLimitsForUser,
-  announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate,
+  announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders,
   type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
@@ -487,6 +487,8 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       const others = new Set(folders.filter((f) => !moving.includes(f)).map((f) => f.name));
       if (renames.some((r) => others.has(r.name))) return 'exists';
       await prisma.$transaction(async (tx) => {
+        // 10.10.4: a new name may be one an IMAP client still caches for another folder (mailbox lock first)
+        await renewFolders(tx, mailbox.mailboxId, renames.map((r) => r.id));
         await tx.folder.update({ where: { id: folderId }, data: { name, displayName, parentId: parent?.id ?? null } });
         for (const r of renames) if (r.id !== folderId) await tx.folder.update({ where: { id: r.id }, data: { name: r.name } });
       });

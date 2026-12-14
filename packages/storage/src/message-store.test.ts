@@ -220,11 +220,11 @@ test('10.10.4: only the folder that receives mail moves its UIDNEXT (create, mov
   assert.deepEqual([uidNext('inbox'), uidNext('archive')], [5, 7]);
 });
 
-test('10.10.4: renewFolders gives every row of the folders (tombstones too) a fresh modSeq and the mailbox UIDNEXT', async () => {
+test('10.10.4: renewFolders gives the live rows of the folders a fresh modSeq and the mailbox UIDNEXT', async () => {
   byId('c')['deletedAt'] = new Date();
   const modSeq = await prisma.$transaction((tx) => store.renewFolders(tx, 'mb1', ['inbox']));
   assert.equal(modSeq, 4n);
-  assert.deepEqual(db.messages.filter((m) => m['folderId'] === 'inbox').map((m) => m['modSeq']), [4n, 4n, 4n]);
+  assert.deepEqual(db.messages.filter((m) => m['folderId'] === 'inbox').map((m) => m['modSeq']), [4n, 4n, 3n], 'the tombstone keeps its modSeq');
   assert.equal(db.folders.find((f) => f['id'] === 'inbox')!['uidNext'], 4);
   assert.equal(db.folders.find((f) => f['id'] === 'archive')!['uidNext'], undefined);
 });

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createServer as createHttpServer, type ClientRequest, type IncomingMessage } from 'node:http';
 import { httpHardening, httpServerOptions, hardenHttpServer, guardedRequestHandler } from './lib/http-hardening.js';
 import {
-  connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters, seedFolderUidNext,
+  connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters,
   getObjectStore, getStorageHealth, peekStorageHealth, startObjectStorageCleaner, type CleanerRedis,
   startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis,
   startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis,
@@ -613,10 +613,6 @@ async function start() {
   void repairFolderCounters(prisma)
     .then((n) => { if (n > 0) log.info({ folders: n }, 'Folder counters repaired'); })
     .catch((err) => log.warn({ err }, 'Folder counter repair failed'));
-  // 10.10.4: per-folder IMAP UIDNEXT for folders created before it existed
-  void seedFolderUidNext(prisma)
-    .then((n) => { if (n > 0) log.info({ folders: n }, 'Folder UIDNEXT set'); })
-    .catch((err) => log.warn({ err }, 'Folder UIDNEXT not set — the mailbox counter applies'));
   // v5.6.0: initJwtKeys() removed (RS256 keys were for OAuth2 — completely gone)
   getRedisClient();
   // 10.6: passkey policy changes of other instances; one-time backfill of the

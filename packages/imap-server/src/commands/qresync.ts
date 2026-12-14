@@ -116,9 +116,20 @@ export function sendVanishedEarlier(session: ImapSession, ranges: UidRange[]): v
   for (const set of chunkRanges(ranges)) sendUntagged(session, `VANISHED (EARLIER) ${set}`);
 }
 
-/** 10.10.4: UIDNEXT of a folder — its own value, or the mailbox counter for a folder not seeded yet. */
-export function folderUidNext(folder: { uidNext: number; mailbox: { uidNext: number } }): number {
-  return folder.uidNext > 0 ? folder.uidNext : folder.mailbox.uidNext;
+/**
+ * 10.10.4: UIDNEXT of a folder. A folder without its own value yet (older than
+ * 10.10.4, or new) is pinned to the mailbox counter the first time IMAP shows it,
+ * so it never moves again until mail arrives there. A concurrent allocate()
+ * holds the folder row and wins (the WHERE re-checks after the lock).
+ */
+export async function folderUidNext(folder: { id: string; uidNext: number; mailbox: { uidNext: number } }): Promise<number> {
+  if (folder.uidNext > 0) return folder.uidNext;
+  const rows = await prisma.$queryRawUnsafe<Array<{ uidNext: number }>>(
+    `UPDATE "folders" AS f SET "uidNext" = m."uidNext" FROM "mailboxes" AS m
+     WHERE f.id = $1 AND f."mailboxId" = m.id AND f."uidNext" = 0 RETURNING f."uidNext"`, folder.id);
+  if (rows[0]) return rows[0].uidNext;
+  const now = await prisma.folder.findUnique({ where: { id: folder.id }, select: { uidNext: true } });
+  return now?.uidNext || folder.mailbox.uidNext;
 }
 
 /** Candidate ranges of SELECT (QRESYNC): the known UIDs, or every UID below UIDNEXT. */

@@ -4,7 +4,7 @@
  * (CoreMail keeps no thread counters).
  */
 import { createsParentCycle } from './mailbox-tree.js';
-import { prisma, reservedFolderPrefix, announceFolderListChange, deleteFolderMovingMail } from '@coremail/storage';
+import { prisma, reservedFolderPrefix, announceFolderListChange, deleteFolderMovingMail, renewFolders } from '@coremail/storage';
 import { registerMethod } from '../dispatcher.js';
 import { CAP_MAIL } from '../capabilities.js';
 import { cannotCalculateChanges, setError, unsupportedFilter, unsupportedSort } from '../errors.js';
@@ -237,6 +237,8 @@ registerMethod('Mailbox/set', CAP_MAIL, async (args, ctx) => {
       const dup = await prisma.folder.findFirst({ where: { mailboxId: account.mailboxId, name, id: { not: id } }, select: { id: true } });
       if (dup) { notUpdated[id] = setError('invalidProperties', 'a mailbox with this name exists', ['name']); continue; }
     }
+    // 10.10.4: a new name may be one an IMAP client still caches for another folder
+    if (!role && (renamed || parentId !== f.parentId)) await prisma.$transaction((tx) => renewFolders(tx, account.mailboxId, [id]));
     await prisma.folder.update({
       where: { id },
       data: {
