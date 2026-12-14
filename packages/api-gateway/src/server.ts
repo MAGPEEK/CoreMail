@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { createServer as createHttpServer, type ClientRequest, type IncomingMessage } from 'node:http';
 import { httpHardening, httpServerOptions, hardenHttpServer, guardedRequestHandler } from './lib/http-hardening.js';
 import {
-  connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters,
+  connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters, EXPIRY_RULES,
   getObjectStore, getStorageHealth, peekStorageHealth, startObjectStorageCleaner, type CleanerRedis,
   startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis,
   startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis,
@@ -728,6 +728,15 @@ async function start() {
   // 9.4: mailbox access audit retention (ServerSettings.mailboxAccessAuditRetentionDays,
   // 0 = keep) — hourly purge of mailbox.foreign.* audit entries. Redis-locked.
   startMailboxAccessAuditPurger(getRedisClient() as unknown as AccessPurgeRedis);
+  // 10.10.5: quarantine rows outlive their message file (object lifecycle) — they could not
+  // be released and the list grew without end. Hourly, idempotent, indexed (createdAt).
+  const quarantineDays = EXPIRY_RULES.find((r) => r.prefix === 'quarantine/')!.days;
+  const purgeQuarantine = (): void => void prisma.quarantine
+    .deleteMany({ where: { createdAt: { lt: new Date(Date.now() - quarantineDays * 86_400_000) } } })
+    .then(({ count }) => { if (count > 0) log.info({ count, days: quarantineDays }, 'Expired quarantine entries removed'); })
+    .catch((err) => log.warn({ err }, 'Quarantine purge failed'));
+  setTimeout(purgeQuarantine, 9 * 60_000).unref();
+  setInterval(purgeQuarantine, 60 * 60_000).unref();
 
   // 9.1: background backfill of Message References for older mail (IMAP THREAD /
   // threading); REFERENCES_BACKFILL=on (default) | off. Redis-locked.

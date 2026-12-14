@@ -17,7 +17,7 @@
 import { createTransport } from 'nodemailer';
 import { prisma, getProductName, brandDisplayName, connectGuard, recordSecurityEvent } from '@coremail/storage';
 import {
-  authRedis,
+  incrWithTtl,
   createPasswordResetToken,
   loadSsprPolicy,
   notifySecurityEvent,
@@ -31,14 +31,6 @@ import { createLogger } from '@coremail/core';
 import { audit } from './audit.js';
 
 const log = createLogger('api:password-reset');
-
-/** INCR + TTL on the first hit (the auth Redis — injectable in tests). */
-async function incrWithTtlForReset(key: string, ttl: number): Promise<number> {
-  const r = authRedis();
-  const n = await r.incr(key);
-  if (n === 1) await r.expire(key, ttl);
-  return n;
-}
 
 // Rate limit: 3 requests per IP and per e-mail address per hour (unchanged since 7.0).
 export const RESET_RATE_LIMIT = 3;
@@ -125,8 +117,8 @@ export async function requestPasswordReset(emailRaw: string, ip: string, userAge
     }
 
     const [ipCount, emailCount] = await Promise.all([
-      incrWithTtlForReset(`${RESET_RATE_PREFIX}ip:${ip}`, RESET_RATE_WINDOW),
-      incrWithTtlForReset(`${RESET_RATE_PREFIX}email:${email}`, RESET_RATE_WINDOW),
+      incrWithTtl(`${RESET_RATE_PREFIX}ip:${ip}`, RESET_RATE_WINDOW),
+      incrWithTtl(`${RESET_RATE_PREFIX}email:${email}`, RESET_RATE_WINDOW),
     ]);
     if (ipCount > RESET_RATE_LIMIT || emailCount > RESET_RATE_LIMIT) {
       log.warn({ ip, ipCount, emailCount }, 'Password reset rate limit exceeded');

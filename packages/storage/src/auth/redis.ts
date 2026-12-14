@@ -11,7 +11,8 @@ export interface AuthRedis {
   incr(key: string): Promise<number>;
   /** 10.9.6: gives back a claimed attempt slot. */
   decr(key: string): Promise<number>;
-  expire(key: string, seconds: number): Promise<unknown>;
+  /** 10.10.5: `NX` (Redis ≥ 7) sets the TTL only on a key that has none. */
+  expire(key: string, seconds: number, mode?: 'NX'): Promise<unknown>;
   /** 10.6: GETDEL (Redis ≥ 6.2) — single-use values (passkey challenges). Optional for older fakes. */
   getdel?(key: string): Promise<string | null>;
 }
@@ -37,11 +38,16 @@ export function authRedis(): AuthRedis {
   return globalThis.__authRedis ?? (getRedisClient() as unknown as AuthRedis);
 }
 
-/** INCR + set the TTL on the first increment. Returns the new count. */
+/**
+ * INCR + the TTL of the window. Returns the new count. 10.10.5: EXPIRE NX on every
+ * call, not only the first — a process that died between INCR and EXPIRE left a
+ * counter without a TTL, which then locked the key out for good; the next call
+ * now gives it one (the window of a live key is not extended).
+ */
 export async function incrWithTtl(key: string, ttlSeconds: number): Promise<number> {
   const r = authRedis();
   const n = await r.incr(key);
-  if (n === 1) await r.expire(key, ttlSeconds);
+  await r.expire(key, ttlSeconds, 'NX');
   return n;
 }
 
