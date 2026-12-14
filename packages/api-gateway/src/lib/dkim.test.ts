@@ -5,7 +5,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey, createSign, createVerify } from 'node:crypto';
-import { dkimDnsRecord, generateDkimPrivateKey, needsDkimKey } from './dkim.js';
+import { setTestEnv } from '../test-support/fake-prisma.js';
+
+setTestEnv(); // dkim.ts loads @coremail/storage (key encryption, 10.10.7)
+const { dkimDnsRecord, generateDkimPrivateKey, needsDkimKey } = await import('./dkim.js');
 
 test('generateDkimPrivateKey returns a usable RSA-2048 PKCS#8 PEM', () => {
   const pem = generateDkimPrivateKey();
