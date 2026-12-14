@@ -109,7 +109,8 @@ function waitMatrix(rows, what) {
     const wrong = [];
     for (const [kind, sni, want] of rows) {
       const got = await servedCn(kind, sni);
-      if (got !== want) wrong.push(`${kind} SNI=${sni ?? '(none)'}: ${got} (want ${want})`);
+      const ok = typeof want === 'object' ? !!got && got !== want.not : got === want;
+      if (!ok) wrong.push(`${kind} SNI=${sni ?? '(none)'}: ${got} (want ${typeof want === 'object' ? `not ${want.not}` : want})`);
     }
     if (wrong.length) throw new Error(wrong.join('; '));
     return rows.length;
@@ -131,8 +132,8 @@ export async function run(state) {
         domainIds.push(d.json.id);
       }
       const material = makeCerts();
-      // mail.<D1> is also the HTTPS default, so a name no certificate serves on 443 gets a known certificate
-      const services = { mail: ['POP3', 'HTTPS'], imap: ['IMAP'], smtp: ['SMTP'] };
+      // HTTPS stays on the self-signed default: a CA certificate holding HTTPS would switch on the HTTP → HTTPS redirect the later steps rely on not having
+      const services = { mail: ['POP3'], imap: ['IMAP'], smtp: ['SMTP'] };
       for (const [k, cn] of Object.entries(LEAVES)) {
         const r = await http('POST', '/api/v1/admin/certificates/upload', { token: admin, body: {
           name: `e2e-multi-${k}`, domains: [cn], services: services[k] ?? [], ...material[k],
@@ -168,8 +169,8 @@ export async function run(state) {
     });
 
     await check('tls-multi: HTTPS (443) serves the certificate of each requested name', async () => {
-      // imap.<D2> is not switched on for HTTPS → the HTTPS default (the mail.<D1> leaf)
-      const rows = [['https', LEAVES.webB, LEAVES.webB], ['https', LEAVES.imapB, LEAVES.mail], ['https', `webmail.${D3}`, LEAVES.wildC]];
+      // imap.<D2> is not switched on for HTTPS → whatever 443 serves by default, never the imap.<D2> certificate
+      const rows = [['https', LEAVES.webB, LEAVES.webB], ['https', LEAVES.imapB, { not: LEAVES.imapB }], ['https', `webmail.${D3}`, LEAVES.wildC]];
       return `${await waitMatrix(rows, 'per-SNI certificates on 443')} handshakes`;
     });
 
