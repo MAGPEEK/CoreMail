@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.4** — UIDNEXT per folder (IMAP), renamed folders sync correctly in every client ([release notes](releases/v10.10.4.md)).
 - **v10.10.3** — No attachment download from a deactivated delegating owner, no NDRs to forged port-25 senders, locked folder recount on every path ([release notes](releases/v10.10.3.md)).
 - **v10.10.2** — Audit fixes: indexes for the stored-file reference check, backup retention and export paging, a new UIDVALIDITY for recreated mailboxes, no relay through port 25 ([release notes](releases/v10.10.2.md)).
 - **v10.10.1** — New-mail notice with an envelope instead of the e-mail emoji (drawn like a camera on Windows); settings folder icons as in the folder pane ([release notes](releases/v10.10.1.md)).
