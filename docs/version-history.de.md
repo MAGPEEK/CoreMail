@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.2** — Korrekturen aus der Code-Prüfung: Indizes für die Dateiprüfung beim Löschen, Backup-Aufbewahrung und Export, neue UIDVALIDITY für neu angelegte Postfächer, keine Weiterleitung über Port 25 ([Release-Notes](releases/v10.10.2.md)).
 - **v10.10.1** — Neue-Mail-Hinweis mit Briefumschlag statt E-Mail-Emoji (unter Windows wie eine Kamera gezeichnet); Ordner-Symbole in den Einstellungen wie in der Ordnerleiste ([Release-Notes](releases/v10.10.1.md)).
 - **v10.10.0** — Mails per Drag & Drop zwischen eigenem Postfach und freigegebenen / delegierten Postfächern verschieben, mit Rechteprüfung auf beiden Seiten, Quota und Audit ([Release-Notes](releases/v10.10.0.md)).
 - **v10.9.10** — Ordner-Zähler (ungelesen / gesamt) werden nach jeder Änderung neu gezählt und beim Start repariert; die Webmail zeigt gelesene Mails nicht mehr als ungelesen an ([Release-Notes](releases/v10.9.10.md)).

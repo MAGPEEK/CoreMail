@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.2] — 2026-12-14 — Audit fixes: purge speed, backups, UIDVALIDITY, no relay fallback
+
+### Fixed
+
+- **Deleting mail and saving drafts stay fast on large installations:** before a stored mail file is deleted, CoreMail checks that no mail, attachment or quarantine entry still points at it. That check had no database index and read the whole table, once per file, on every purge run and every draft save. The three columns now have an index (created once at the first start; on a very large database this start takes a little longer).
+- **Backup schedule retention keeps up and never deletes a mailbox's last archive:** a run removed at most 500 expired backups, so with many mailboxes the backup storage grew every day; and the "keep the newest archive of every mailbox" rule only looked at the newest 5000 backups, so with several thousand mailboxes a mailbox whose backup had failed could lose its last good archive. Retention now removes every expired backup and keeps the newest archive of every mailbox.
+- **Backups no longer miss mails that move during the export:** the export read each folder page by page with "skip the first N". When mails left the folder during the export (for example retention moving old mail at night), later mails slipped out of the backup unnoticed. The export now continues after the last exported mail.
+- **A recreated mailbox gets a new UIDVALIDITY:** every mailbox reported UIDVALIDITY 1. When a user was deleted and created again with the same address, a phone or desktop client with a cache kept showing old mails under the new numbers and did not load the new ones (RFC 9051 §2.3.1.1). New mailboxes now start at their creation time; existing mailboxes keep their value, so no client has to sync again.
+- **Port 25 never forwards mail to external addresses:** a device in the device-relay network (printer, scanner) whose relay approval had expired fell back to normal inbound delivery, which queued external recipients without the relay checks. Such a message is now answered with 451 and goes through the relay checks again on the retry. Mail for a deactivated domain is refused at RCPT, so the other recipients of the same message still get it.
+
+### Upgrade
+
+No configuration changes. The first start creates three database indexes and changes the UIDVALIDITY default of new mailboxes.
+
+---
+
 ## [10.10.1] — 2026-12-14 — Envelope icon for new mail
 
 ### Fixed
