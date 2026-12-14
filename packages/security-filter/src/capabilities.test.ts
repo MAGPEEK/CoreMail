@@ -75,11 +75,12 @@ test('auto (deploy/docker-compose.yml profiles): a host name that does not resol
     assert.deepEqual([cap.state, cap.reason, cap.detail], ['absent', 'host-not-found', code]);
     assert.equal(probed, 0);
   }
-  // Docker Desktop: an unknown single-label name goes to the host resolver → SERVFAIL / EAI_AGAIN after seconds
+  // 10.10.7: SERVFAIL / EAI_AGAIN or a DNS timeout (resolver slow after a restart) is not
+  // "not deployed" — ClamAV must not be skipped silently; the failure policy applies.
   const again = await detectScanner({ envDisabled: false, unresolvableMeansAbsent: true, host: 'rspamd', probe: okProbe }, deps(async () => { throw codeErr('EAI_AGAIN'); }));
-  assert.deepEqual([again.state, again.reason, again.detail], ['absent', 'dns-error', 'EAI_AGAIN']);
+  assert.deepEqual([again.state, again.reason, again.detail], ['unavailable', 'dns-error', 'EAI_AGAIN']);
   const slow = await detectScanner({ envDisabled: false, unresolvableMeansAbsent: true, host: 'rspamd', probe: okProbe }, deps(() => new Promise(() => undefined), 30));
-  assert.deepEqual([slow.state, slow.reason], ['absent', 'timeout']);
+  assert.deepEqual([slow.state, slow.reason], ['unavailable', 'timeout']);
   // once the name resolves, refused connections and good pings behave exactly as without auto
   const refused = await detectScanner({ envDisabled: false, unresolvableMeansAbsent: true, host: 'clamav', probe: async () => { throw codeErr('ECONNREFUSED'); } }, deps(resolves));
   assert.deepEqual([refused.state, refused.reason], ['unavailable', 'connect-failed']);
@@ -220,7 +221,7 @@ test('pipeline: an unavailable scanner keeps the failure policy (451 with clamav
   const calls: string[] = [];
   const r = await runContentChecks(raw, ctx, cfg, pipelineDeps(calls));
   assert.equal(r.action, 'defer');
-  assert.deepEqual(calls, ['clamav']);
+  assert.deepEqual(calls.sort(), ['clamav', 'rspamd'], 'ClamAV and rspamd run in parallel');
   // without block-on-failure: delivered, tagged unscanned
   const lenient = applyScannerCapabilities(buildPipelineConfig({ ...SEC, clamavBlockOnFailure: false }, null, {}), caps);
   const r2 = await runContentChecks(raw, ctx, lenient, pipelineDeps([]));
@@ -234,7 +235,7 @@ test('pipeline: host-not-found (container stopped / NXDOMAIN) keeps the failure 
   const calls: string[] = [];
   const r = await runContentChecks(raw, ctx, applyScannerCapabilities(buildPipelineConfig(SEC, null, {}), caps), pipelineDeps(calls));
   assert.equal(r.action, 'defer', 'clamavBlockOnFailure still defers');
-  assert.deepEqual(calls, ['clamav']);
+  assert.deepEqual(calls.sort(), ['clamav', 'rspamd']);
   const lenient = applyScannerCapabilities(buildPipelineConfig({ ...SEC, clamavBlockOnFailure: false }, null, {}), caps);
   const r2 = await runContentChecks(raw, ctx, lenient, pipelineDeps([]));
   assert.equal(r2.action, 'accept');
@@ -313,4 +314,39 @@ test('CapabilityMonitor: never moves into absent at runtime; available → unava
   await m2.refresh();
   await m2.refresh();
   assert.equal(m2.get().clamav.state, 'absent');
+});
+
+test('CapabilityMonitor + auto: DNS timeout at start → unavailable; a later NXDOMAIN may still mean not deployed', async () => {
+  const quiet = { info: () => undefined, warn: () => undefined };
+  let clamav: Cap = cap('unavailable', 'timeout');
+  const m = new CapabilityMonitor(async (name) => (name === 'rspamd' ? cap('available') : clamav), () => 1, quiet);
+  await m.refresh();
+  assert.equal(m.get().clamav.state, 'unavailable');
+  assert.equal(m.needsFastRecheck(), true, 're-checked every 30 s while missing');
+  clamav = cap('absent', 'host-not-found');
+  await m.refresh();
+  assert.equal(m.get().clamav.state, 'absent');
+  clamav = cap('available');
+  await m.refresh();
+  assert.equal(m.needsFastRecheck(), false);
+});
+
+test('CapabilityMonitor.start: re-checks every 30 s while a scanner is missing, else at the interval', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const quiet = { info: () => undefined, warn: () => undefined };
+  let clamav: Cap = cap('unavailable', 'connect-failed');
+  let runs = 0;
+  const m = new CapabilityMonitor(async (name) => { if (name === 'clamav') runs++; return name === 'rspamd' ? cap('available') : clamav; }, () => Date.now(), quiet);
+  await m.refresh();
+  m.start(300_000);
+  t.mock.timers.tick(30_000); await new Promise(setImmediate);
+  assert.equal(runs, 2, 'missing ClamAV re-checked after 30 s');
+  clamav = cap('available');
+  t.mock.timers.tick(30_000); await new Promise(setImmediate);
+  assert.equal(runs, 3);
+  t.mock.timers.tick(30_000); await new Promise(setImmediate);
+  assert.equal(runs, 3, 'available: no re-check before the interval');
+  t.mock.timers.tick(270_000); await new Promise(setImmediate);
+  assert.equal(runs, 4);
+  m.stop();
 });
