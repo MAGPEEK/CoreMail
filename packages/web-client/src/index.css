@@ -298,3 +298,5 @@
 .ProseMirror { color: rgb(var(--fg)); caret-color: rgb(var(--fg)); }
 .ProseMirror p.is-editor-empty:first-child::before { color: rgb(var(--fg-subtle)); }
 .ProseMirror ::selection { background: rgb(var(--color-accent) / 0.25); }
+/* links stay recognisable in the editor (preflight resets them to plain text) */
+.ProseMirror a { color: rgb(var(--color-accent-fg)); text-decoration: underline; }
