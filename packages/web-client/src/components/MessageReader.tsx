@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Reply, ReplyAll, Forward, Trash2, Archive, Paperclip, Download, Printer, ListFilter, Mail,
   AlertOctagon, ShieldOff, Code, Pin, Flag, FlagOff, FolderInput, Clock, X, Tag, Undo2,
-  ShieldAlert, ShieldCheck, CalendarClock, CheckCircle, AlertCircle, RefreshCw, ArrowDown, Lock, Ban,
+  ShieldAlert, ShieldCheck, CalendarClock, CalendarPlus, CheckCircle, AlertCircle, RefreshCw, ArrowDown, Lock, Ban,
 } from 'lucide-react';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { attachmentAccess, parseImageDecision } from '../lib/webmailFeatures.js';
@@ -13,6 +13,8 @@ import type { Message, Folder } from '../api/types.js';
 import { useUiStore } from '../store/ui.js';
 import { toastError } from '../lib/errors.js';
 import { MailBody } from './MailBody.js';
+import { isIcsFile } from '../lib/icsImport.js';
+import { importIcsAttachment, showIcsImport } from '../api/calendarImport.js';
 import { CommandBar, type CommandGroup, type CommandItem } from './CommandBar.js';
 import { MoveToFolderDialog } from './MoveToFolderDialog.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
@@ -167,6 +169,8 @@ export function MessageReader({ messageId }: Props) {
   const { runWithUndo } = useMailActions();
   const t = useT();
 
+  // the body's external images are shown (click, trusted sender, policy): the quote in compose may show them too
+  const [imagesShown, setImagesShown] = useState(false);
   /** Reply / reply all / forward with the quoted original (toolbar + shortcuts). */
   const doReply = (mode: 'reply' | 'replyAll' | 'forward'): boolean => {
     if (!msg) return false;
@@ -177,6 +181,7 @@ export function MessageReader({ messageId }: Props) {
     }
     openCompose({
       mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: quoted, mailbox: mailbox.ref,
+      showExternalImages: imagesShown,
       ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
     });
     return true;
@@ -483,6 +488,15 @@ export function MessageReader({ messageId }: Props) {
               <Download size={11} className="text-fg-subtle" />
             </button>
           )))}
+          {msg.attachments.filter((att) => isIcsFile({ name: att.filename, type: att.mimeType })
+            && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
+            <button key={`ics-${att.id}`} type="button" title={`${att.filename} in den Standardkalender übernehmen`}
+              onClick={() => { importIcsAttachment(att.id).then(showIcsImport).catch(toastError); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-accent-fg hover:bg-surface-3 transition-colors">
+              <CalendarPlus size={12} aria-hidden="true" />
+              In Kalender übernehmen
+            </button>
+          ))}
         </div>
       )}
 
@@ -503,6 +517,7 @@ export function MessageReader({ messageId }: Props) {
             attachments={msg.attachments}
             imageDecision={parseImageDecision(msg.externalImages)}
             sender={msg.fromAddr}
+            onShowExternalChange={setImagesShown}
             scrollClassName="flex-1 overflow-y-auto px-6 py-4"
             bodyClassName="prose prose-sm max-w-none"
           />

@@ -57,3 +57,8 @@ export async function mapLimit<T, R>(
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
   return out;
 }
+
+/** An http(s) image source: blocked by the CSP in the editor, shown only through the image proxy. */
+export function isExternalImageSrc(src: unknown): src is string {
+  return typeof src === 'string' && /^https?:\/\//i.test(src.trim());
+}

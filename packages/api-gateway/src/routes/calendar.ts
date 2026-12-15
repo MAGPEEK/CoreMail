@@ -1,7 +1,8 @@
-import { Router, type Router as RouterType, type Request, type Response } from 'express';
+import express, { Router, type Router as RouterType, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
-import { prisma, getProductName, announceCalendarChange, deleteCalendarEventRow, announceUserEvent, consumeSendRate, GAL_VISIBLE_WHERE } from '@coremail/storage';
+import { prisma, getProductName, announceCalendarChange, deleteCalendarEventRow, announceUserEvent, consumeSendRate, GAL_VISIBLE_WHERE, downloadBuffer } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
 import {
   canAccessCalendar,
@@ -31,6 +32,8 @@ import { expandStoredEvent, recurrenceRuleProblem } from '../lib/recurrence.js';
 import { busyForUser, freeBusyDirectory } from '../lib/calendar-busy.js';
 import { isOrganizerCopy } from '../lib/organizer-copy.js';
 import { calendarSchedulingRouter } from './calendar-scheduling.js';
+import { findReadableAttachment } from '../lib/mailbox-access.js';
+import { splitIcsObjects } from '../lib/ics-import.js';
 
 /**
  * Grantees only write events they see unmasked — the same rule as CalDAV (8.0.0,
@@ -1035,7 +1038,6 @@ calendarRouter.post('/events', async (req: Request, res: Response) => {
     where: { id: 'singleton' },
     select: { publicHostname: true },
   });
-  const { randomUUID } = await import('node:crypto');
   const rawEventId = randomUUID();
   const uid = buildEventUid(rawEventId, settings?.publicHostname ?? 'coremail.local');
 
@@ -1098,6 +1100,95 @@ calendarRouter.post('/events', async (req: Request, res: Response) => {
 
   announceCalendarChange([event.calendarId], { action: 'create', ids: [event.id] });
   res.status(201).json(event);
+});
+
+// POST /api/v1/calendar/import — .ics import (webmail calendar drop, "In Kalender übernehmen"
+// on a mail attachment). Body: the file (text/calendar, max 2 MB; target `?calendarId=`) or
+// JSON { attachmentId, calendarId? } — an attachment the user may read (as the download).
+// Without calendarId: the user's default calendar. One event per UID (master + overrides);
+// a UID that already exists in the target calendar is skipped, not overwritten.
+const ICS_IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+const ICS_IMPORT_MAX_EVENTS = 500;
+const ImportSchema = z.object({
+  attachmentId: z.string().min(1).max(100),
+  calendarId: z.string().min(1).max(100).optional(),
+});
+
+calendarRouter.post('/import', express.text({ type: ['text/calendar', 'application/ics'], limit: ICS_IMPORT_MAX_BYTES }), async (req: Request, res: Response) => {
+  const userId = req.apiUser!.userId;
+  const fromFile = typeof req.body === 'string';
+  const parsed = fromFile ? null : ImportSchema.safeParse(req.body);
+  if (parsed && !parsed.success) { res.status(400).json({ error: 'Invalid request', details: parsed.error.issues }); return; }
+  const query = req.query['calendarId'];
+  const calendarId = parsed?.data?.calendarId ?? (typeof query === 'string' && query ? query : undefined)
+    ?? (await prisma.calendar.findFirst({ where: { userId, isDefault: true }, select: { id: true } }))?.id;
+  if (!calendarId) { res.status(404).json({ error: 'Kein Kalender gefunden' }); return; }
+  const access = await canAccessCalendar(userId, calendarId, 'WRITE');
+  if (!access) { res.status(403).json({ error: 'Keine Schreibrechte für diesen Kalender' }); return; }
+
+  let text = fromFile ? (req.body as string) : '';
+  if (parsed?.data) {
+    const att = await findReadableAttachment(parsed.data.attachmentId, userId);
+    if (!att?.storagePath) { res.status(404).json({ error: 'Anhang nicht gefunden' }); return; }
+    if (att.size > ICS_IMPORT_MAX_BYTES) { res.status(413).json({ error: 'Datei zu groß (max. 2 MB)' }); return; }
+    const raw = await downloadBuffer(att.storagePath);
+    // the stored size may differ from the content: the content counts
+    if (raw.length > ICS_IMPORT_MAX_BYTES) { res.status(413).json({ error: 'Datei zu groß (max. 2 MB)' }); return; }
+    text = raw.toString('utf8');
+  }
+
+  const objects = splitIcsObjects(text, () => randomUUID());
+  if (!objects) { res.status(400).json({ error: 'Keine gültige iCalendar-Datei' }); return; }
+  if (objects.length > ICS_IMPORT_MAX_EVENTS) {
+    res.status(413).json({ error: `Zu viele Termine (max. ${ICS_IMPORT_MAX_EVENTS} pro Import)` });
+    return;
+  }
+
+  let skipped = 0;
+  const errors: string[] = [];
+  const ids: string[] = [];
+  for (const { uid, icalData } of objects) {
+    const obj = parseCalendarObject(icalData);
+    if (!obj) { errors.push(`${uid}: kein gültiger Termin (DTSTART fehlt)`); continue; }
+    const ev = obj.main;
+    const label = ev.summary || uid;
+    // Audit F1: a rule every expansion would spend seconds of CPU on is not stored (as CalDAV PUT)
+    const ruleProblem = ev.rrule ? recurrenceRuleProblem(ev.rrule, ev.start) : null;
+    if (ruleProblem) { errors.push(`${label}: ${ruleProblem}`); continue; }
+    if (await prisma.calendarEvent.findUnique({ where: { calendarId_uid: { calendarId, uid } }, select: { id: true } })) {
+      skipped++;
+      continue;
+    }
+    try {
+      const saved = await prisma.calendarEvent.create({
+        data: {
+          calendarId, uid, icalData,
+          summary: ev.summary,
+          description: ev.description,
+          location: ev.location,
+          dtStart: ev.start,
+          dtEnd: ev.end,
+          allDay: ev.allDay,
+          rrule: ev.rrule,
+          recurring: ev.rrule !== null || ev.rdates.length > 0,
+          classification: ev.classification,
+          showAs: ev.showAs,
+          status: ev.status ?? 'CONFIRMED',
+          organizer: ev.organizer,
+          attendees: ev.attendees.map((a) => ({ ...a })),
+          ...(ev.sequence !== null ? { sequence: ev.sequence } : {}),
+        },
+        select: { id: true },
+      });
+      ids.push(saved.id);
+    } catch (err) {
+      // the same UID created concurrently: counts as already there
+      if ((err as { code?: unknown }).code === 'P2002') { skipped++; continue; }
+      throw err;
+    }
+  }
+  if (ids.length > 0) announceCalendarChange([calendarId], { action: 'create', ids });
+  res.json({ imported: ids.length, skipped, errors });
 });
 
 // PUT /api/v1/calendar/events/:id  (WRITE permission on the event's calendar)

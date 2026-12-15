@@ -36,7 +36,7 @@ import { useComposeOriginal, useForwardAttachments } from '../../hooks/useCompos
 import { useComposeSignature } from '../../hooks/useComposeSignature.js';
 import { useComposeDraft } from '../../hooks/useComposeDraft.js';
 import { useWebmailFeatures } from '../../hooks/useWebmailFeatures.js';
-import { oversizedAttachment } from '../../lib/webmailFeatures.js';
+import { oversizedAttachment, parseImageDecision } from '../../lib/webmailFeatures.js';
 import { useUiPrefs, useUiStore, type ComposeAttachment, type ComposeContext, type ComposeSnapshot, type ComposeTabEntry } from '../../store/ui.js';
 import { usePreferences, useRegional } from '../../store/preferences.js';
 import { quoteMailHtml, textToQuotedHtml } from '../../lib/mailHtml.js';
@@ -185,6 +185,8 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
 
   const editor = useComposeEditor({
     label: t('compose_body'), placeholder: t('compose_body_placeholder'), onPasteImage: (f) => insertImageRef.current(f),
+    // external images of the original only when the reader allowed them (reader click / trusted sender / policy)
+    showExternalImages: () => ctx.showExternalImages === true || parseImageDecision(original?.externalImages) === 'load',
   });
   const { original, originalId, loading: originalLoading } = useComposeOriginal({ mode, id: ctx.id, mailbox });
 

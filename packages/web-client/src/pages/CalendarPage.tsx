@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeft, X } from 'lucide-react';
 import { Modal } from '../components/Modal.js';
@@ -34,6 +34,9 @@ import {
 import { ShareCalendarDialog } from '../components/ShareCalendarDialog.js';
 import { EventEditDialog } from '../components/EventEditDialog.js';
 import toast from 'react-hot-toast';
+import { isIcsFile, sumIcsImports } from '../lib/icsImport.js';
+import { importIcsFile, showIcsImport } from '../api/calendarImport.js';
+import { toastError } from '../lib/errors.js';
 import { readableTextOn } from '../lib/readableText.js';
 import { applyShowAsVars, showAsLook } from '../lib/calendarShowAs.js';
 import { PageShell } from '../components/PageShell.js';
@@ -306,6 +309,17 @@ export function CalendarPage() {
 
   const fcApi = () => calendarRef.current?.getApi();
 
+  // .ics files dropped on the grid: imported into the default writable calendar
+  const dropIcs = (e: DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault(); // never let the browser open the dropped file
+    const files = [...e.dataTransfer.files].filter(isIcsFile);
+    if (files.length === 0) { toast.error('Nur .ics-Dateien können importiert werden'); return; }
+    Promise.all(files.map((f) => importIcsFile(f, defaultWritableCalId || undefined)))
+      .then((rs) => showIcsImport(sumIcsImports(rs)))
+      .catch(toastError);
+  };
+
   return (
     // 10.7: no ribbon — card 1: "Neuer Termin", mini calendar, calendar list; the grid card has its own toolbar row
     <PageShell title="Kalender" header={false} bodyCard={false} bodyClassName="md:gap-2">
@@ -356,7 +370,11 @@ export function CalendarPage() {
             />
           )}
         />
-        <div className="flex-1 min-h-0 p-2">
+        <div
+          className="flex-1 min-h-0 p-2"
+          onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+          onDrop={dropIcs}
+        >
         <FullCalendar
           ref={calendarRef}
           plugins={[dayGridPlugin, timeGridPlugin, interactionPlugin, luxonPlugin]}

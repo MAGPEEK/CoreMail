@@ -24,7 +24,7 @@ import TableHeader from '@tiptap/extension-table-header';
 import TableCell from '@tiptap/extension-table-cell';
 import { TABLE_CELL_STYLE, TABLE_STYLE } from '../lib/composeFormat.js';
 import {
-  FontSizeExt, InlineImageExt, QuoteMarkerExt, SignatureBlockExt, SubscriptExt, SuperscriptExt, TextDirectionExt,
+  ComposeImageExt, FontSizeExt, QuoteMarkerExt, SignatureBlockExt, SubscriptExt, SuperscriptExt, TextDirectionExt,
 } from '../components/editorExtensions.js';
 import { TableEnterExt } from '../components/compose/tableGrow.js';
 
@@ -50,9 +50,15 @@ export const COMPOSE_EDITOR_CLASS = [
 /** Folds the quoted original (still part of the mail). */
 export const QUOTE_FOLDED_CLASS = '[&_.ProseMirror_blockquote[data-cm-quote]]:hidden';
 
-export function useComposeEditor(o: { label: string; placeholder: string; onPasteImage: (file: File) => void }) {
+export function useComposeEditor(o: {
+  label: string; placeholder: string; onPasteImage: (file: File) => void;
+  /** Whether external images of the quoted original may load through the image proxy (asked when an image is shown). */
+  showExternalImages?: () => boolean;
+}) {
   const paste = useRef(o.onPasteImage);
   paste.current = o.onPasteImage;
+  const showExternal = useRef(o.showExternalImages);
+  showExternal.current = o.showExternalImages;
   return useEditor({
     extensions: [
       StarterKit,
@@ -65,7 +71,7 @@ export function useComposeEditor(o: { label: string; placeholder: string; onPast
       FontFamilyExt,
       // Same as the signature editor: font sizes + images of signatures and quoted originals must survive
       FontSizeExt,
-      InlineImageExt,
+      ComposeImageExt.configure({ showExternal: () => showExternal.current?.() === true }),
       SignatureBlockExt,
       QuoteMarkerExt,
       Table.configure({ resizable: false, HTMLAttributes: { style: TABLE_STYLE } }),

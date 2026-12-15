@@ -9,6 +9,17 @@ export function imageProxyPath(url: string): string {
   return `/mail/image-proxy?url=${encodeURIComponent(url)}`;
 }
 
+/** One external image through the image proxy as a raster blob: URL (null: refused or failed). The caller revokes it. */
+export async function loadProxiedImage(url: string): Promise<string | null> {
+  try {
+    const blob = await fetchBlob(imageProxyPath(url));
+    const type = rasterImageType(blob.type);
+    return type ? URL.createObjectURL(new Blob([blob], { type })) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * "Show images": loads the external images of a mail through the server-side
  * image proxy (the CSP img-src does not allow arbitrary hosts, and the proxy
