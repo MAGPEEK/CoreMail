@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.9** — Import .ics files (drop on the calendar, button on mail attachments); external images in replies and forwards ([release notes](releases/v10.10.9.md)).
 - **v10.10.8** — Port 25 no longer locks up after a connection burst: refused connections are closed for good ([release notes](releases/v10.10.8.md)).
 - **v10.10.7** — DKIM key rotation without outage, CalDAV/CardDAV delta sync, safer restores, spam filter resilience, calendar and contacts fixes ([release notes](releases/v10.10.7.md)).
 - **v10.10.6** — DNS blocklist works again, MAPI share revocation takes effect at once, S/MIME no longer claims protection it does not give, large restores keep folders and flags ([release notes](releases/v10.10.6.md)).

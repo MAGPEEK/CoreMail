@@ -13,6 +13,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.9] — 2026-12-15 — Import .ics files, external images in replies and forwards
+
+### Added
+
+- **Import .ics files into the calendar.** Drag an `.ics` file onto the calendar page, or click "In Kalender übernehmen" on an `.ics` attachment in a mail. Recurring events keep their exceptions and time zones. Events that already exist in the calendar (same UID) are skipped. CalDAV clients see the imported events. Up to 500 events and 2 MB per file. API: `POST /api/v1/calendar/import`.
+
+### Fixed
+
+- **External images in replies and forwards.** The compose window now shows the external images of the quoted mail when you had already allowed images for that mail (or the sender is trusted). Recipients still get the original image addresses. Without that permission nothing is loaded.
+- Links in the signature and task-note editors are shown as links.
+
+### Upgrade
+
+No configuration changes needed.
+
+---
+
 ## [10.10.8] — 2026-12-15 — Port 25 no longer locks up after a connection burst
 
 ### Fixed
