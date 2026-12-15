@@ -1137,8 +1137,10 @@ calendarRouter.post('/import', express.text({ type: ['text/calendar', 'applicati
     text = raw.toString('utf8');
   }
 
-  const objects = splitIcsObjects(text, () => randomUUID());
+  // VTIMEZONEs are copied into every event that uses them: the stored total is capped (4× the input limit)
+  const objects = splitIcsObjects(text, () => randomUUID(), 4 * ICS_IMPORT_MAX_BYTES);
   if (!objects) { res.status(400).json({ error: 'Keine gültige iCalendar-Datei' }); return; }
+  if (objects === 'too-large') { res.status(413).json({ error: 'Datei zu groß: Zeitzonen-Daten zu umfangreich' }); return; }
   if (objects.length > ICS_IMPORT_MAX_EVENTS) {
     res.status(413).json({ error: `Zu viele Termine (max. ${ICS_IMPORT_MAX_EVENTS} pro Import)` });
     return;

@@ -25,7 +25,16 @@ installFakePrisma({
   ...policies,
   calendar: {
     findFirst: () => ({ id: 'cal1' }),
-    findUnique: (a) => ((a as { where: Row }).where['id'] === 'cal1' ? { id: 'cal1', userId: 'alice' } : null),
+    findUnique: (a) => ({
+      cal1: { id: 'cal1', userId: 'alice' },
+      calBobRead: { id: 'calBobRead', userId: 'bob' },
+      calCarol: { id: 'calCarol', userId: 'carol' },
+    } as Record<string, Row>)[String((a as { where: Row }).where['id'])] ?? null,
+  },
+  // bob shared calBobRead with alice read-only; carol shared nothing
+  calendarShare: {
+    findUnique: (a) => ((a as { where: { calendarId_granteeId: { calendarId: string } } }).where.calendarId_granteeId.calendarId === 'calBobRead'
+      ? { permission: 'READ' } : null),
   },
   calendarEvent: {
     findUnique: (a) => {
@@ -67,8 +76,8 @@ before(async () => {
 });
 after(() => { server.close(); rmSync(storeDir, { recursive: true, force: true }); });
 
-async function post(body: string, type: string): Promise<{ status: number; json: any }> {
-  const res = await fetch(base, {
+async function post(body: string, type: string, query = ''): Promise<{ status: number; json: any }> {
+  const res = await fetch(base + query, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': type },
     body,
@@ -130,4 +139,21 @@ test('oversized body is 413, not a calendar file is 400', async () => {
   assert.equal(big.status, 413);
   const junk = await post('hello', 'text/calendar');
   assert.equal(junk.status, 400);
+});
+
+test('target calendar: a READ share and someone else\'s calendar are refused (403), nothing stored', async () => {
+  const before = events.length;
+  assert.equal((await post(ics(SIMPLE.replace('simple-1', 'ro-1')), 'text/calendar', '?calendarId=calBobRead')).status, 403);
+  assert.equal((await post(ics(SIMPLE.replace('simple-1', 'fo-1')), 'text/calendar', '?calendarId=calCarol')).status, 403);
+  assert.equal((await post(JSON.stringify({ attachmentId: 'att1', calendarId: 'calCarol' }), 'application/json')).status, 403);
+  assert.equal(events.length, before);
+});
+
+test('VTIMEZONE padding referenced by 500 events is refused with 413, nothing stored', async () => {
+  const before = events.length;
+  const evs = Array.from({ length: 500 }, (_, i) => `BEGIN:VEVENT\r\nUID:pad-${i}\r\nDTSTART;TZID=Europe/Berlin:20270101T090000\r\nEND:VEVENT`);
+  const text = ics(...evs).replace('TZID:Europe/Berlin\r\n', `TZID:Europe/Berlin\r\nX-PAD:${'x'.repeat(1_900_000)}\r\n`);
+  const r = await post(text, 'text/calendar');
+  assert.equal(r.status, 413);
+  assert.equal(events.length, before);
 });
