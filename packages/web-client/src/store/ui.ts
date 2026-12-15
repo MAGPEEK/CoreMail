@@ -75,6 +75,8 @@ export interface ComposeContext {
   mailbox?: MailboxRef;
   /** 10.1: new mail from a template — its body (sanitised) goes before the signature, its Bcc into Bcc. */
   template?: { bodyHtml: string; bcc: string[] };
+  /** Reply / forward: the reader showed the original's external images, so the quote may load them (image proxy). */
+  showExternalImages?: boolean;
 }
 export type ComposeTabEntry = ComposeTab<ComposeContext>;
 

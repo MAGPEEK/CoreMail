@@ -167,6 +167,8 @@ export function MessageReader({ messageId }: Props) {
   const { runWithUndo } = useMailActions();
   const t = useT();
 
+  // the body's external images are shown (click, trusted sender, policy): the quote in compose may show them too
+  const [imagesShown, setImagesShown] = useState(false);
   /** Reply / reply all / forward with the quoted original (toolbar + shortcuts). */
   const doReply = (mode: 'reply' | 'replyAll' | 'forward'): boolean => {
     if (!msg) return false;
@@ -177,6 +179,7 @@ export function MessageReader({ messageId }: Props) {
     }
     openCompose({
       mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: quoted, mailbox: mailbox.ref,
+      showExternalImages: imagesShown,
       ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
     });
     return true;
@@ -503,6 +506,7 @@ export function MessageReader({ messageId }: Props) {
             attachments={msg.attachments}
             imageDecision={parseImageDecision(msg.externalImages)}
             sender={msg.fromAddr}
+            onShowExternalChange={setImagesShown}
             scrollClassName="flex-1 overflow-y-auto px-6 py-4"
             bodyClassName="prose prose-sm max-w-none"
           />

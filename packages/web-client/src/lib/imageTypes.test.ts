@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rasterImageType, mapLimit, MAX_PROXIED_IMAGES, PROXY_CONCURRENCY } from './imageTypes.ts';
+import { rasterImageType, mapLimit, MAX_PROXIED_IMAGES, PROXY_CONCURRENCY, isExternalImageSrc } from './imageTypes.ts';
 
 test('rasterImageType allows only raster images (no SVG/HTML blob documents)', () => {
   for (const t of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']) {
@@ -33,4 +33,13 @@ test('mapLimit keeps order, limits concurrency and maps failures to null', async
 test('image proxy limits', () => {
   assert.equal(MAX_PROXIED_IMAGES, 50);
   assert.equal(PROXY_CONCURRENCY, 4);
+});
+
+test('isExternalImageSrc: only http(s) sources go through the image proxy', () => {
+  assert.equal(isExternalImageSrc('https://example.com/a.png'), true);
+  assert.equal(isExternalImageSrc(' HTTP://example.com/a.png'), true);
+  assert.equal(isExternalImageSrc('cid:logo@x'), false);
+  assert.equal(isExternalImageSrc('data:image/png;base64,AAAA'), false);
+  assert.equal(isExternalImageSrc('blob:https://app/1'), false);
+  assert.equal(isExternalImageSrc(null), false);
 });

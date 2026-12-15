@@ -1,5 +1,7 @@
 import { Extension, Mark, Node, mergeAttributes, type Editor } from '@tiptap/react';
-import ImageExt from '@tiptap/extension-image';
+import ImageExt, { type ImageOptions } from '@tiptap/extension-image';
+import { isExternalImageSrc, MAX_PROXIED_IMAGES } from '../lib/imageTypes.js';
+import { loadProxiedImage } from '../hooks/useExternalImages.js';
 import { SIGNATURE_BLOCK_ATTR, signatureBlockHtml } from '../lib/signaturePick.js';
 import { QUOTE_ATTR } from '../lib/composeQuote.js';
 
@@ -74,10 +76,54 @@ export const TextDirectionExt = Extension.create({
 });
 
 /** Inline images (signature logos, quoted images) incl. data: URIs. */
-export const InlineImageExt = ImageExt.configure({
+const INLINE_IMAGE_OPTIONS = {
   inline: true,
   allowBase64: true,
   HTMLAttributes: { class: 'inline-block max-w-full h-auto' },
+};
+export const InlineImageExt = ImageExt.configure(INLINE_IMAGE_OPTIONS);
+
+/**
+ * Compose: like InlineImageExt, but external http(s) images (blocked by the CSP
+ * img-src) are shown through the authenticated image proxy as blob: URLs, and only
+ * when `showExternal()` says the user allowed images of that mail (the proxy fetch
+ * tells the sender the mail was opened). The node's `src` keeps the original URL,
+ * so the sent mail is unchanged. cid:/data: images render as before.
+ */
+export const ComposeImageExt = ImageExt.extend<
+  ImageOptions & { showExternal: () => boolean },
+  { urls: Map<string, Promise<string | null>> }
+>({
+  addOptions() {
+    return { ...INLINE_IMAGE_OPTIONS, showExternal: () => false };
+  },
+  addStorage() {
+    return { urls: new Map() };
+  },
+  onDestroy() {
+    for (const p of this.storage.urls.values()) void p.then((u) => { if (u) URL.revokeObjectURL(u); });
+  },
+  addNodeView() {
+    return ({ node, HTMLAttributes }) => {
+      const img = document.createElement('img');
+      for (const [k, v] of Object.entries(mergeAttributes(this.options.HTMLAttributes, HTMLAttributes))) {
+        if (k !== 'src' && v !== null && v !== undefined) img.setAttribute(k, String(v));
+      }
+      const src: unknown = node.attrs['src'];
+      if (!isExternalImageSrc(src)) {
+        if (typeof src === 'string') img.setAttribute('src', src);
+      } else if (this.options.showExternal()) {
+        const urls = this.storage.urls;
+        let loaded = urls.get(src);
+        if (!loaded && urls.size < MAX_PROXIED_IMAGES) {
+          loaded = loadProxiedImage(src);
+          urls.set(src, loaded);
+        }
+        void loaded?.then((u) => { if (u) img.src = u; });
+      }
+      return { dom: img };
+    };
+  },
 });
 
 /**

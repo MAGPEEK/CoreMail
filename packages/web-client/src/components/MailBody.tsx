@@ -97,11 +97,14 @@ interface MailBodyProps {
   imageDecision?: ExternalImageDecision | undefined;
   /** 9.4: sender address — "always show images from this sender". */
   sender?: string | undefined;
+  /** Whether the external images are shown (reply / forward may then show them in the quote). */
+  onShowExternalChange?: ((shown: boolean) => void) | undefined;
 }
 
 /** Renders a sanitized HTML mail body with the "external images blocked" banner. */
-export function MailBody({ messageId, html, attachments, scrollClassName, bodyClassName, imageDecision, sender }: MailBodyProps) {
+export function MailBody({ messageId, html, attachments, scrollClassName, bodyClassName, imageDecision, sender, onShowExternalChange }: MailBodyProps) {
   const mail = useMailHtml(html, attachments, messageId, imageDecision);
+  useEffect(() => { onShowExternalChange?.(mail.showExternal); }, [mail.showExternal, onShowExternalChange]);
   const qc = useQueryClient();
   const trustSender = () => {
     if (!sender) return;
