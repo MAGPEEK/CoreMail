@@ -31,6 +31,18 @@ export interface SmtpServerHandle {
 /** 10.5: the permanent block list (BCP → Angriffsschutz) — checked before anything else. */
 export const SMTP_BLOCKED_REPLY = '554 5.7.1 Access denied — your IP address is blocked\r\n';
 
+/**
+ * Refuses a connection before the session starts: reply, half-close, and destroy
+ * after `graceMs`. 10.10.8: `end()` alone is not enough — nothing reads a
+ * pre-session socket, so on Linux a peer that resets never surfaces as 'close',
+ * the fd stays open and the connection-limit slots it holds are never released.
+ */
+export function refuseConnection(socket: net.Socket, reply: string | null, graceMs = 2000): void {
+  if (reply && socket.writable) socket.write(reply);
+  socket.end();
+  setTimeout(() => socket.destroy(), graceMs).unref();
+}
+
 export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false, guard: ConnectGuard = connectGuard): SmtpServerHandle {
   function onConnection(socket: net.Socket): void {
     const ip = socket.remoteAddress ?? '0.0.0.0';
@@ -43,9 +55,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
     //     10.5 review: inbound MX (port 25, no AUTH required) applies manual entries only —
     //     an automatic repeat-offender entry must never bounce mail with a permanent 554.
     if (guard.isBlocked(ip, config.requireAuth ? 'client' : 'mx')) {
-      if (socket.writable) socket.write(SMTP_BLOCKED_REPLY);
-      socket.end();
-      setTimeout(() => socket.destroy(), 2000).unref();
+      refuseConnection(socket, SMTP_BLOCKED_REPLY);
       guard.refused(ip, 'smtp', 'blocked', { port: socket.localPort ?? 0 });
       return;
     }
@@ -63,10 +73,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
     // 0. Global connection limit for inbound MX traffic (SmtpSettings.maxConnections)
     if (caps.global !== null) {
       if (!acquireGlobalSlot(caps.global)) {
-        if (socket.writable) {
-          socket.write('421 4.3.2 Too many connections, try again later\r\n');
-        }
-        socket.end();
+        refuseConnection(socket, '421 4.3.2 Too many connections, try again later\r\n');
         return;
       }
       socket.once('close', () => releaseGlobalSlot());
@@ -74,10 +81,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
 
     // 1. Per-IP connection limit + new-connection rate (in-memory, synchronous)
     if (!checkAndTrackConnection(ip, Date.now(), caps.perIp)) {
-      if (socket.writable) {
-        socket.write('421 4.7.1 Too many connections from your IP\r\n');
-      }
-      socket.end();
+      refuseConnection(socket, '421 4.7.1 Too many connections from your IP\r\n');
       publishConnectionLimitEvent(ip, { reason: 'connection_limit', port: (socket.localPort ?? 0) });
       return;
     }
@@ -89,10 +93,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
     isAuthBanned(ip)
       .then((banned) => {
         if (banned) {
-          if (socket.writable) {
-            socket.write('421 4.7.1 Your IP is temporarily blocked due to too many failed authentication attempts\r\n');
-          }
-          socket.end();
+          refuseConnection(socket, '421 4.7.1 Your IP is temporarily blocked due to too many failed authentication attempts\r\n');
           guard.refused(ip, 'smtp', 'locked', { port: socket.localPort ?? 0 });
           return;
         }
@@ -101,10 +102,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
         const notes: TraceStage[] = [];
         return config.handlers.onConnect(ip, (n) => { if (notes.length < 4) notes.push(n); }).then((allowed) => {
           if (!allowed) {
-            if (socket.writable) {
-              socket.write('421 4.7.1 Access denied\r\n');
-            }
-            socket.end();
+            refuseConnection(socket, '421 4.7.1 Access denied\r\n');
             log.info({ ip }, 'Connection rejected by onConnect');
             return;
           }
@@ -113,10 +111,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
       })
       .catch((err) => {
         log.error({ ip, err }, 'onConnect handler threw — rejecting connection');
-        if (socket.writable) {
-          socket.write('421 4.3.0 Temporary failure\r\n');
-        }
-        socket.end();
+        refuseConnection(socket, '421 4.3.0 Temporary failure\r\n');
       });
   }
 
