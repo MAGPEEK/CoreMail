@@ -5,7 +5,7 @@
  * Loopback sockets with an injected guard (loopback itself is never blocked).
  * Run: node --import tsx --test src/core/connect-guard.test.ts (in packages/smtp-server)
  */
-import { test, after } from 'node:test';
+import { test, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import tls from 'node:tls';
@@ -155,4 +155,40 @@ test('refuseConnection closes the socket even if the peer never closes its side'
   assert.equal(closed, true, 'server socket must be destroyed after the grace period');
   client.destroy();
   await new Promise<void>((r) => server.close(() => r()));
+});
+
+// 10.10.8: a hanging pre-session check (here: onConnect never answers) is refused
+// after 30 s, and an answer that arrives later must not start a session.
+test('pre-session check: a hanging onConnect is refused after 30 s; a late answer starts no session', async () => {
+  let answer: (allowed: boolean) => void = () => undefined;
+  const cfg = config();
+  cfg.handlers = { ...cfg.handlers, onConnect: () => new Promise<boolean>((r) => { answer = r; }) };
+  const server = createSmtpServer(cfg, false, guard(false).guard).server;
+  const port = await listen(server);
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    client.on('error', () => undefined);
+    let data = '';
+    client.setEncoding('utf8').on('data', (c: string) => { data += c; });
+    // real time for the connect and the auth-ban lookup; onConnect then hangs
+    await new Promise<void>((r) => { const t = Date.now(); const spin = (): void => { if (Date.now() - t > 300) r(); else setImmediate(spin); }; spin(); });
+    assert.equal(data, '', 'no greeting while the connection check is pending');
+    mock.timers.tick(29_999);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(data, '', 'not refused before 30 s');
+    mock.timers.tick(1);
+    await new Promise<void>((r) => { const t = Date.now(); const spin = (): void => { if (data || Date.now() - t > 1000) r(); else setImmediate(spin); }; spin(); });
+    assert.match(data, /^421 4\.4\.2 /);
+    mock.timers.tick(2_000); // grace period of refuseConnection
+    await new Promise<void>((r) => { const t = Date.now(); const spin = (): void => { if (Date.now() - t > 200) r(); else setImmediate(spin); }; spin(); });
+    const open = await new Promise<number>((r) => server.getConnections((_e, n) => r(n)));
+    assert.equal(open, 0, 'the refused socket is destroyed');
+    answer(true); // the late answer
+    await new Promise<void>((r) => { const t = Date.now(); const spin = (): void => { if (Date.now() - t > 200) r(); else setImmediate(spin); }; spin(); });
+    assert.doesNotMatch(data, /220 /, 'a late answer must not start a session');
+    client.destroy();
+  } finally {
+    mock.timers.reset();
+  }
 });
