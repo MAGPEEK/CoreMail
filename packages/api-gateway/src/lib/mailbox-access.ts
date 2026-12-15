@@ -21,6 +21,7 @@ import {
   prisma, listAccessibleMailboxes, listVisibleForeignMailboxes, accessibleMailboxRef, folderAccessForUser, canReadFolder,
   type AccessibleMailbox, type FolderAccessDb, type MailboxAccessDb,
 } from '@coremail/storage';
+import { readableMailboxWhere } from './attachment-download.js';
 
 export interface SharedMailboxAccess {
   mailboxId: string;
@@ -98,4 +99,25 @@ export async function getFullAccessDelegatedMailbox(userId: string, mailboxId: s
 export async function canReadFolderOf(userId: string, folderId: string): Promise<boolean> {
   const hit = await folderAccessForUser(prisma as unknown as FolderAccessDb, userId, folderId);
   return hit !== null && canReadFolder(hit.access);
+}
+
+/**
+ * An attachment of a message the user may read: own, shared and delegated mailboxes,
+ * or a folder permission (w3) on the message's folder. Null = not found or no right.
+ * Used by the attachment download and the calendar .ics import.
+ */
+export async function findReadableAttachment(id: string, userId: string) {
+  const select = { id: true, filename: true, mimeType: true, size: true, storagePath: true } as const;
+  const viaMailbox = await prisma.attachment.findFirst({
+    where: { id, message: { deletedAt: null, folder: { mailbox: readableMailboxWhere(userId) } } },
+    select,
+  });
+  if (viaMailbox) return viaMailbox;
+  const row = await prisma.attachment.findFirst({
+    where: { id, message: { deletedAt: null } },
+    select: { ...select, message: { select: { folderId: true } } },
+  });
+  if (!row || !(await canReadFolderOf(userId, row.message.folderId))) return null;
+  const { message: _message, ...attachment } = row;
+  return attachment;
 }

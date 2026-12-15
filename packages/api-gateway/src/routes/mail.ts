@@ -15,7 +15,7 @@ import {
 } from '@coremail/storage';
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
 import {
-  createAttachmentDownloadHandler, readableMailboxWhere, contentDisposition,
+  createAttachmentDownloadHandler, contentDisposition,
 } from '../lib/attachment-download.js';
 import { getRedisClient, createBullMqConnection, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
@@ -25,7 +25,7 @@ import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
 import { withBodyLimit, checkRecipients, envelopeRecipients, deliveryReceiptDsn, maxRecipients, MAX_SEND_FILES } from '../lib/send-limits.js';
 import { createUserRateLimiter, envInt } from '../lib/user-rate-limit.js';
 import { resolveReplyHeaders, prismaReplyLookup, parseClientReferences } from '../lib/reply-headers.js';
-import { canReadFolderOf } from '../lib/mailbox-access.js';
+import { canReadFolderOf, findReadableAttachment } from '../lib/mailbox-access.js';
 import { rspamdControllerHeaders } from '../lib/rspamd-controller.js';
 import { createImageProxyHandler } from '../lib/image-proxy.js';
 import { enforceUploadPolicy } from '../lib/upload-policy.js';
@@ -624,22 +624,7 @@ mailRouter.delete('/messages/:id/snooze', async (req: Request, res: Response) =>
 // GET /api/v1/mail/attachments/:id — attachment download (own, shared, delegated
 // mailboxes; streamed from object storage; see lib/attachment-download.ts)
 mailRouter.get('/attachments/:id', createAttachmentDownloadHandler({
-  findAttachment: async (id, userId) => {
-    const select = { id: true, filename: true, mimeType: true, size: true, storagePath: true } as const;
-    const viaMailbox = await prisma.attachment.findFirst({
-      where: { id, message: { deletedAt: null, folder: { mailbox: readableMailboxWhere(userId) } } },
-      select,
-    });
-    if (viaMailbox) return viaMailbox;
-    // w3: a folder permission on the message's folder
-    const row = await prisma.attachment.findFirst({
-      where: { id, message: { deletedAt: null } },
-      select: { ...select, message: { select: { folderId: true } } },
-    });
-    if (!row || !(await canReadFolderOf(userId, row.message.folderId))) return null;
-    const { message: _message, ...attachment } = row;
-    return attachment;
-  },
+  findAttachment: findReadableAttachment,
   openStream: getObjectStream,
   // 9.4: blocked / save-only types of the reader's webmail policy
   policyFor: async (req) => (await effectiveWebmailPolicy(protocolSubject(req.apiUser!))).content,
