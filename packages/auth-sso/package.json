@@ -1,6 +1,6 @@
 {
   "name": "@coremail/auth-sso",
-  "version": "10.10.7",
+  "version": "10.10.8",
   "private": true,
   "type": "module",
   "exports": {

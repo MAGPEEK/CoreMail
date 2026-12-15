@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.8] — 2026-12-15 — Port 25 no longer locks up after a connection burst
+
+### Fixed
+
+- **Incoming mail stopped after a burst of connections.** CoreMail refused excess connections on port 25 correctly, but only half-closed them. On Linux the server then never noticed when the other side went away, so the refused connections kept counting against the connection limit. One burst from a scanner was enough to fill the limit of 100: from then on port 25 answered "421 Too many connections" to every mail server until a restart. Refused connections are now closed for good after 2 seconds. The bug dates back to 9.2; frequent restarts had hidden it.
+
+### Upgrade
+
+No configuration changes needed.
+
+---
+
 ## [10.10.7] — 2026-12-14 — Second review round: DKIM rotation, CalDAV delta sync, safer restores, spam filter resilience, calendar fixes
 
 ### Added
