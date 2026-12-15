@@ -21,7 +21,7 @@ const model = new Proxy({}, { get: () => async () => null });
 });
 const storage = await import('@coremail/storage');
 (globalThis as Record<string, unknown>)['__mailAuthRedis'] = storage.createMemoryAuthRedis();
-const { createSmtpServer, SMTP_BLOCKED_REPLY } = await import('./factory.js');
+const { createSmtpServer, refuseConnection, SMTP_BLOCKED_REPLY } = await import('./factory.js');
 const { selfSignedTestCert } = await import('../test-cert.js');
 type Config = import('./types.js').SmtpSessionConfig;
 const CERT = selfSignedTestCert();
@@ -112,4 +112,47 @@ test('10.5 review: port 25 asks for the mx surface (manual entries only), submis
   const r2 = await collect(sub, false);
   assert.equal(r2.data, SMTP_BLOCKED_REPLY, 'submission (587) refuses the auto-blocked IP');
   assert.deepEqual(surfaces, ['mx', 'client']);
+});
+
+// 10.10.8: a session that closes (here: unterminated line over the hard cap) must
+// release the socket even when the peer never answers our FIN.
+test('session close: an overlong line closes the socket even if the peer stays silent', async () => {
+  const server = createSmtpServer(config(), false, guard(false).guard).server;
+  const port = await listen(server);
+  const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+  client.on('error', () => undefined);
+  let data = '';
+  client.setEncoding('utf8').on('data', (c: string) => { data += c; });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.match(data, /^220 /);
+  client.write('X'.repeat(70 * 1024));
+  await new Promise((r) => setTimeout(r, 2800));
+  assert.match(data, /500 5\.5\.6 Line too long/);
+  const open = await new Promise<number>((r) => server.getConnections((_e, n) => r(n)));
+  assert.equal(open, 0, 'server must destroy the socket after the grace period');
+  client.destroy();
+});
+
+// 10.10.8: a refused pre-session socket must close even when the peer never
+// answers our FIN (on Linux a peer reset went unnoticed and the fd plus its
+// connection-limit slots leaked until restart).
+test('refuseConnection closes the socket even if the peer never closes its side', async () => {
+  let closed = false;
+  const server = net.createServer((s) => {
+    s.once('close', () => { closed = true; });
+    s.on('error', () => {});
+    refuseConnection(s, '421 4.3.2 Too many connections, try again later\r\n', 150);
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address() as net.AddressInfo;
+  // allowHalfOpen: the peer keeps its write side open and never ends — like a stalled scanner.
+  const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+  client.on('error', () => {});
+  let reply = '';
+  client.setEncoding('utf8').on('data', (d: string) => { reply += d; });
+  await new Promise((r) => setTimeout(r, 600));
+  assert.match(reply, /^421 4\.3\.2/);
+  assert.equal(closed, true, 'server socket must be destroyed after the grace period');
+  client.destroy();
+  await new Promise<void>((r) => server.close(() => r()));
 });

@@ -29,6 +29,9 @@ export interface SmtpServerHandle {
 }
 
 /** 10.5: the permanent block list (BCP → Angriffsschutz) — checked before anything else. */
+/** Upper bound for each pre-session check (auth-ban lookup, connection filter). */
+const PRE_SESSION_TIMEOUT_MS = 30_000;
+
 export const SMTP_BLOCKED_REPLY = '554 5.7.1 Access denied — your IP address is blocked\r\n';
 
 /**
@@ -47,7 +50,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
   function onConnection(socket: net.Socket): void {
     const ip = socket.remoteAddress ?? '0.0.0.0';
 
-    socket.once('error', (err) => {
+    socket.on('error', (err) => {
       log.debug({ ip, err }, 'Pre-session socket error');
     });
 
@@ -89,9 +92,26 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
     // Track connection release on socket close
     socket.once('close', () => releaseConnection(ip));
 
+    // 10.10.8: each pre-session check is bounded. Nothing reads the socket while they
+    // run, so a hanging Redis or filter call would otherwise hold the slots forever.
+    let checkTimer: NodeJS.Timeout | undefined;
+    const armCheckTimer = (): void => {
+      clearTimeout(checkTimer);
+      checkTimer = setTimeout(() => {
+        log.warn({ ip }, 'Pre-session check timed out — refusing connection');
+        refuseConnection(socket, '421 4.4.2 Temporary failure, try again later\r\n');
+      }, PRE_SESSION_TIMEOUT_MS);
+      checkTimer.unref();
+    };
+    /** Stops the timer; false when the socket was refused or closed meanwhile. */
+    const stillOpen = (): boolean => { clearTimeout(checkTimer); return !socket.destroyed && socket.writable; };
+    socket.once('close', () => clearTimeout(checkTimer));
+
     // 2. Auth-ban check (Redis, async) — runs before onConnect handler
+    armCheckTimer();
     isAuthBanned(ip)
       .then((banned) => {
+        if (!stillOpen()) return;
         if (banned) {
           refuseConnection(socket, '421 4.7.1 Your IP is temporarily blocked due to too many failed authentication attempts\r\n');
           guard.refused(ip, 'smtp', 'locked', { port: socket.localPort ?? 0 });
@@ -100,7 +120,9 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
         // 10.2: the connect-stage verdict travels with the session into the message trace.
         const connectedAt = new Date();
         const notes: TraceStage[] = [];
+        armCheckTimer();
         return config.handlers.onConnect(ip, (n) => { if (notes.length < 4) notes.push(n); }).then((allowed) => {
+          if (!stillOpen()) return;
           if (!allowed) {
             refuseConnection(socket, '421 4.7.1 Access denied\r\n');
             log.info({ ip }, 'Connection rejected by onConnect');
@@ -110,6 +132,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
         });
       })
       .catch((err) => {
+        if (!stillOpen()) return;
         log.error({ ip, err }, 'onConnect handler threw — rejecting connection');
         refuseConnection(socket, '421 4.3.0 Temporary failure\r\n');
       });

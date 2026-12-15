@@ -77,6 +77,8 @@ const T_COMMAND  = 5 * 60_000;
 const T_DATA     = 10 * 60_000;
 /** STARTTLS: the client must complete the TLS handshake within this time. */
 const T_TLS_HANDSHAKE = 60_000;
+/** How long a closing connection may wait for the peer before it is destroyed. */
+const CLOSE_GRACE_MS = 2_000;
 
 // RFC 5321 §4.5.3.1 — max command line length (octets)
 const MAX_LINE = 1000;
@@ -474,6 +476,17 @@ export class SmtpSession {
 
   // ─── Send ────────────────────────────────────────────────────────────────────
 
+  /**
+   * Half-closes after the final reply and destroys after a grace period.
+   * 10.10.8: end() alone leaked when the peer never answered our FIN (or reset
+   * while the socket was paused) — the fd and its connection-limit slots stayed.
+   */
+  private closeGracefully(): void {
+    const socket = this.socket;
+    socket.end();
+    setTimeout(() => socket.destroy(), CLOSE_GRACE_MS).unref();
+  }
+
   private send(line: string): void {
     if (isTarpitError(line)) this.permanentErrors++;
     if (this.socket.writable) {
@@ -491,7 +504,7 @@ export class SmtpSession {
       this.closing = true;
       this.clearTimer();
       this.send('554 5.5.0 SMTP protocol violation: client sent data before the greeting');
-      this.socket.end();
+      this.closeGracefully();
       log.info({ id: this.id, ip: this.ip }, 'SMTP: pre-greeting traffic — connection closed');
       return;
     }
@@ -686,7 +699,7 @@ export class SmtpSession {
     this.state = 'QUIT';
     this.clearTimer();
     this.send(`500 5.5.6 Line too long - closing connection`);
-    this.socket.end();
+    this.closeGracefully();
     log.warn({ id: this.id, ip: this.ip }, 'SMTP line exceeds hard limit — connection closed');
   }
 
@@ -1171,7 +1184,7 @@ export class SmtpSession {
     this.state = 'QUIT';
     this.clearTimer();
     this.send(`421 4.7.0 ${this.config.hostname} ${this.terminationNotice} - closing connection`);
-    this.socket.end();
+    this.closeGracefully();
     log.info({ id: this.id, ip: this.ip, notice: this.terminationNotice }, 'SMTP session closed after a credential change');
   }
 
@@ -1183,7 +1196,7 @@ export class SmtpSession {
     this.state = 'QUIT';
     this.clearTimer();
     this.send(`421 4.7.0 ${this.config.hostname} Too many authentication failures - closing connection`);
-    this.socket.end();
+    this.closeGracefully();
     log.warn({ id: this.id, ip: this.ip, failures: this.authFailures }, 'SMTP: AUTH failure limit reached — connection closed');
   }
 
@@ -1439,7 +1452,7 @@ export class SmtpSession {
     this.state = 'QUIT';
     this.clearTimer();
     this.send(`221 2.0.0 ${this.config.hostname} closing connection - goodbye`);
-    this.socket.end();
+    this.closeGracefully();
     log.debug({ id: this.id, ip: this.ip }, 'SMTP session quit');
   }
 }
