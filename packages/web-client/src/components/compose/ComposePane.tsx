@@ -183,12 +183,12 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const imageInput = useRef<HTMLInputElement>(null);
   const insertImageRef = useRef<(file: File) => void>(() => undefined);
 
+  const { original, originalId, loading: originalLoading } = useComposeOriginal({ mode, id: ctx.id, mailbox });
   const editor = useComposeEditor({
     label: t('compose_body'), placeholder: t('compose_body_placeholder'), onPasteImage: (f) => insertImageRef.current(f),
     // external images of the original only when the reader allowed them (reader click / trusted sender / policy)
     showExternalImages: () => ctx.showExternalImages === true || parseImageDecision(original?.externalImages) === 'load',
   });
-  const { original, originalId, loading: originalLoading } = useComposeOriginal({ mode, id: ctx.id, mailbox });
 
   const editorHtml = () => {
     if (editor && !editor.isDestroyed) lastHtml.current = editor.getHTML();
