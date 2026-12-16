@@ -68,7 +68,7 @@ async function moveOne(move: WbxmlElement, userId: string, mailboxId: string, de
 
   try {
     const { mapping, modSeq } = await prisma.$transaction((tx) => moveMessages(tx, [msg.id], dstFldId, {
-      targetMailboxId: mailboxId, sourceMailboxId: mailboxId,
+      targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: { folderId: srcFldId, deletedAt: null },
     }));
     if (mapping.length !== 1) return response(MOVE_STATUS.INVALID_SOURCE);
     // The device already holds the item in the destination (DstMsgId) at this modSeq:

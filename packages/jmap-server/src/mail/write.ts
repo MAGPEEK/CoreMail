@@ -5,7 +5,7 @@
  * webmail, IMAP IDLE, JMAP push).
  */
 import {
-  prisma, storeRawInFolder, moveMessages, setFlags, expunge, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
+  prisma, storeRawInFolder, moveMessages, modifyFlags, expunge, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
 } from '@coremail/storage';
 import { setError, type SetError } from '../errors.js';
 import type { AccountContext } from '../types.js';
@@ -45,7 +45,8 @@ export async function storeEmailFromRaw(
 }
 
 export interface FlagMove {
-  flags?: string[];
+  /** New flags from the current ones, called with the flags re-read under the mailbox lock. */
+  flags?: (current: string[]) => string[];
   folderId?: string;
 }
 
@@ -54,18 +55,26 @@ export async function applyEmailChange(
   msg: { id: string; folderId: string; flags: string[] },
   change: FlagMove,
 ): Promise<void> {
-  const newFlags = change.flags ?? msg.flags;
   const newFolder = change.folderId ?? msg.folderId;
-  const wasSeen = msg.flags.includes('\\Seen');
-  const isSeen = newFlags.includes('\\Seen');
+  const compute = change.flags;
 
   const mailboxId = account.mailboxId;
   await prisma.$transaction(async (tx) => {
+    // Read-modify-write under the mailbox lock (modifyFlags): a concurrent IMAP STORE is not lost.
+    let before = msg.flags;
+    let after = msg.flags;
+    if (compute) {
+      await modifyFlags(tx, [msg.id], (current) => {
+        before = current;
+        after = compute(current);
+        return after.length === current.length && after.every((f, i) => f === current[i]) ? null : after;
+      }, { mailboxId });
+    }
+    const wasSeen = before.includes('\\Seen');
+    const isSeen = after.includes('\\Seen');
     if (newFolder !== msg.folderId) {
       // Move: new UID in the target folder + new modSeq (RFC 6851 semantics for IMAP clients).
-      await moveMessages(tx, [msg.id], newFolder, {
-        targetMailboxId: mailboxId, sourceMailboxId: mailboxId, data: { flags: newFlags },
-      });
+      await moveMessages(tx, [msg.id], newFolder, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId });
       await tx.folder.update({
         where: { id: msg.folderId },
         data: { totalCount: { decrement: 1 }, ...(wasSeen ? {} : { unreadCount: { decrement: 1 } }) },
@@ -74,14 +83,11 @@ export async function applyEmailChange(
         where: { id: newFolder },
         data: { totalCount: { increment: 1 }, ...(isSeen ? {} : { unreadCount: { increment: 1 } }) },
       });
-    } else {
-      await setFlags(tx, [{ id: msg.id, flags: newFlags }], { mailboxId });
-      if (wasSeen !== isSeen) {
-        await tx.folder.update({
-          where: { id: msg.folderId },
-          data: { unreadCount: isSeen ? { decrement: 1 } : { increment: 1 } },
-        });
-      }
+    } else if (wasSeen !== isSeen) {
+      await tx.folder.update({
+        where: { id: msg.folderId },
+        data: { unreadCount: isSeen ? { decrement: 1 } : { increment: 1 } },
+      });
     }
   });
 }

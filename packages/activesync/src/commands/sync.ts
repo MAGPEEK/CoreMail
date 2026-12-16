@@ -1,5 +1,5 @@
 import { prisma } from '@coremail/storage/prisma';
-import { setFlags, setFollowUp, expunge, moveMessages, ensureCounterFloor, loadRawMessage } from '@coremail/storage';
+import { modifyFlags, setFollowUp, expunge, moveMessages, ensureCounterFloor, loadRawMessage } from '@coremail/storage';
 import { FLAG_CONVERSION_ERROR, flagOfMessage, parseClientFlag } from './flag.js';
 import { encodeWbxml, el, pel, getText, getChild, CP, type WbxmlElement } from '../wbxml.js';
 import { loadSyncWindow, isPrimingSyncKey, parseWindowSize, PRIMING_SYNC_KEY, type SyncWindowDb } from './sync-window.js';
@@ -147,10 +147,11 @@ async function applyClientCommands(commands: WbxmlElement, ctx: ClientCommandCon
       if (flag && !flag.ok) { responses.push(changeResponse(serverId, FLAG_CONVERSION_ERROR)); continue; }
       let modSeq: bigint | undefined;
       if (readEl) {
-        const flags = readEl.text === '1'
-          ? [...msg.flags.filter((f: string) => f !== '\\Seen'), '\\Seen']
-          : msg.flags.filter((f: string) => f !== '\\Seen');
-        const updated = await prisma.$transaction((tx) => setFlags(tx, [{ id: serverId, flags }], { mailboxId }));
+        // Computed from the flags re-read under the mailbox lock: a concurrent IMAP STORE survives.
+        const updated = await prisma.$transaction((tx) => modifyFlags(tx, [serverId], (current) => {
+          const rest = current.filter((f) => f !== '\\Seen');
+          return readEl.text === '1' ? [...rest, '\\Seen'] : rest;
+        }, { mailboxId }));
         modSeq = updated[0]?.modSeq;
       }
       if (flag?.ok) {
@@ -164,10 +165,12 @@ async function applyClientCommands(commands: WbxmlElement, ctx: ClientCommandCon
         const trash = ctx.deletesAsMoves && ctx.folderName !== 'Trash'
           ? await prisma.folder.findFirst({ where: { mailboxId, name: 'Trash' }, select: { id: true } })
           : null;
+        // Re-checked in the write: a message another client moved meanwhile stays where it is now.
+        const where = { folderId: collectionId, deletedAt: null };
         if (trash) {
-          await prisma.$transaction((tx) => moveMessages(tx, [serverId], trash.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId }));
+          await prisma.$transaction((tx) => moveMessages(tx, [serverId], trash.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where }));
         } else {
-          await prisma.$transaction((tx) => expunge(tx, [serverId], { mailboxId }));
+          await prisma.$transaction((tx) => expunge(tx, [serverId], { mailboxId, where }));
         }
       }
       if (deviceRowId) await forgetItems(deviceRowId, collectionId, [serverId]);

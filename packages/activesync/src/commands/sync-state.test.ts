@@ -278,3 +278,29 @@ test('review fix: an item hard-deleted by the deleted-items purge reaches the de
   assert.deepEqual(after.deletes, [], 'sent once; the item-state row is removed');
   assert.equal(db.tables['activeSyncItem']!.filter((r) => r['serverId'] === 'ghost').length, 0);
 });
+
+/** Runs `race(id)` right after the command read message `id` (a concurrent IMAP/JMAP write). */
+async function withRace<T>(race: (id: string) => void, fn: () => Promise<T>): Promise<T> {
+  const model = db['message'] as { findFirst: (a: { where?: { id?: unknown } }) => Promise<unknown> };
+  const original = model.findFirst;
+  model.findFirst = async (a) => { const r = await original(a); if (r && typeof a.where?.id === 'string') race(a.where.id); return r; };
+  try { return await fn(); } finally { model.findFirst = original; }
+}
+
+test('audit: a client Read change keeps a concurrent IMAP flag; a client Delete leaves a message moved meanwhile alone', async () => {
+  db.tables['folder']!.push({ id: 'audit', mailboxId: 'mb1', name: 'Audit' });
+  deliver('r1', 'audit');
+  deliver('r2', 'audit');
+  await sync('audit', '0');
+  let key = (await sync('audit', (await sync('audit', '1')).key)).key;
+
+  const c = await withRace((id) => { if (id === 'r1') msg('r1')['flags'] = ['$Concurrent']; },
+    () => sync('audit', key, [], [change('r1', '1')]));
+  assert.deepEqual([...(msg('r1')['flags'] as string[])].sort(), ['$Concurrent', '\\Seen'], 'the IMAP flag is not lost');
+  key = (await sync('audit', c.key)).key;
+
+  await withRace((id) => { if (id === 'r2') msg('r2')['folderId'] = 'archive'; },
+    () => sync('audit', key, [A(0x1e, '0')], [del('r2')]));
+  assert.equal(msg('r2')['deletedAt'], null, 'not expunged in the folder it was moved to');
+  assert.equal(msg('r2')['folderId'], 'archive');
+});

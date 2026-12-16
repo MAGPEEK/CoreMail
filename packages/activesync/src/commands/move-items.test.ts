@@ -69,3 +69,15 @@ test('batch: foreign destination, foreign source, deleted/unknown item, same fol
   assert.equal(row('b1')['folderId'], 'bob-inbox');
   assert.equal(db.tables['mailbox']![1]!['highestModSeq'], 7n, "Bob's mailbox untouched");
 });
+
+test('audit: a message moved by another client after the read is not moved again from its new folder', async () => {
+  db.tables['message']!.push({ id: 'race', folderId: 'inbox', uid: 6, modSeq: 18n, deletedAt: null });
+  const model = db['message'] as { findFirst: (a: unknown) => Promise<unknown> };
+  const original = model.findFirst;
+  model.findFirst = async (a) => { const r = await original(a); row('race')['folderId'] = 'bob-inbox'; return r; };
+  try {
+    const [r] = responses(decodeWbxml(await handleMoveItems(decodeWbxml(clientWbxml(M(0x05, [move('race', 'inbox', 'archive')]))), 'u1')));
+    assert.equal(kid(r, 'Status')?.text, MOVE_STATUS.INVALID_SOURCE);
+  } finally { model.findFirst = original; }
+  assert.equal(row('race')['folderId'], 'bob-inbox');
+});

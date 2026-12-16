@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
 import {
-  listAllowedSenderAddresses, createMessageInThread, threadForNewMessage, setFlags, loadRawMessage, parseRawMessage, storeRawMessage,
+  listAllowedSenderAddresses, createMessageInThread, threadForNewMessage, modifyFlags, loadRawMessage, parseRawMessage, storeRawMessage,
   truncateBodyColumn, uploadBuffer, attachmentKey, checkSendQuota, maxOutgoingMessageBytes, deferMailboxChanges,
   checkSubmissionLimits, afterForeignSend, consumeSendRate,
   type RawSourceMessage, type SendLimitVerdict, type SendRateDecision,
@@ -85,7 +85,7 @@ export const defaultSendMailDeps: SendMailDeps = {
   },
   markSource: async (source, flag) => {
     if (source.flags.includes(flag)) return;
-    await prisma.$transaction((tx) => setFlags(tx, [{ id: source.id, flags: [...source.flags, flag] }], { mailboxId: source.mailboxId }));
+    await prisma.$transaction((tx) => modifyFlags(tx, [source.id], (flags) => (flags.includes(flag) ? null : [...flags, flag]), { mailboxId: source.mailboxId }));
   },
 };
 
