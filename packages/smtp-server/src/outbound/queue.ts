@@ -372,7 +372,9 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
   const localByDomain = new Map<string, Promise<boolean>>();
   const isLocal = async (addr: string) => {
     if (addr.toLowerCase() === BARE_POSTMASTER) return true;
-    const domain = addr.slice(addr.lastIndexOf('@') + 1).toLowerCase();
+    const at = addr.lastIndexOf('@');
+    if (at < 0) return deps.isLocalAddress(addr); // a bare recipient is no domain key: never cached
+    const domain = addr.slice(at + 1).toLowerCase();
     let local = localByDomain.get(domain);
     if (!local) { local = deps.isLocalAddress(addr); localByDomain.set(domain, local); }
     return local;
