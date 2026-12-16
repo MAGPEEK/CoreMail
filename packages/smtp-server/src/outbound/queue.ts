@@ -11,7 +11,7 @@ import {
 } from '@coremail/storage';
 import { relayMessage, type RecipientFailure, type RelayResult, type DkimOptions, type RelayOptions } from './relay.js';
 import { relayStages } from '../handlers/trace-stages.js';
-import { extractSmtpCode, sendDsnBounce, sendSuccessDsn, rawSubjectAndId, type DsnOptions } from './dsn.js';
+import { extractSmtpCode, sendDsnBounce, sendSuccessDsn, rawSubjectAndId, jobDeliveryKey, type DsnOptions } from './dsn.js';
 import type { EnvelopeDsn } from '../core/dsn-params.js';
 import { domainVariants } from '../core/idn.js';
 import { BARE_POSTMASTER } from '../core/types.js';
@@ -702,7 +702,7 @@ const defaultOutboundDeps: OutboundDeps = {
     toJunk:   false,
     ...senderAuthForJob(job, raw),
     // Stable across the job's retries: rule forwards are not queued twice.
-    deliveryKey: `job:${job.messageId}`,
+    deliveryKey: jobDeliveryKey(job.messageId),
     ...(job.quarantineReleaseId ? { quarantineRelease: true } : {}),
     ...(job.systemNotice ? { systemNotice: true } : {}),
   }),

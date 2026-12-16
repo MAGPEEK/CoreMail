@@ -16,6 +16,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { storeInboundMessage } from '../handlers/message.js';
+import { expandRecipients } from '../handlers/expand.js';
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { formatRfc5322Date } from '../handlers/trace.js';
@@ -346,6 +347,9 @@ export async function sendDsnBounce(input: DsnOptions): Promise<void> {
   }
 }
 
+/** Delivery key of a queued job's local store; also the rule-forward dedup key base. */
+export const jobDeliveryKey = (messageId: string): string => `job:${messageId}`;
+
 /**
  * Stores a DSN in a local sender's mailbox; true when stored. If storing fails
  * (DB / object-store hiccup) the DSN goes to the outbound queue instead, which
@@ -364,12 +368,15 @@ export async function deliverLocalDsn(
   // forward claimed before a failed store is not queued a second time.
   const messageId = dsnQueueMessageId();
   try {
+    // The mailbox address the queue would store to (alias, case, IDN spelling):
+    // the rule-forward claim key includes it, and the store finds no alias.
+    const rcpt = (await expandRecipients([to]))[0] ?? to;
     await store(raw, {
       fromAddr: '',     // null sender for bounce (RFC 5321)
-      rcptTo:   to,
+      rcptTo:   rcpt,
       toJunk:   false,
       systemNotice: true, // 9.4: our own NDR passes the mailbox's sender lists / size limit
-      deliveryKey: `job:${messageId}`,
+      deliveryKey: jobDeliveryKey(messageId),
     });
     return true;
   } catch (err) {
