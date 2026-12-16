@@ -1495,7 +1495,12 @@ export async function handleFetch(
       emitted.add(key);
       return true;
     };
+    // Response budget per message: 2× the message (BODY[HEADER] + BODY[TEXT] + BODY[]) plus
+    // 64 KiB. Section literals are views into the message until toBuffer copies them; BINARY
+    // decodes a new buffer per item, so its decoded size counts. Checked after every item.
+    let literalBytes = 0;
     for (const item of items) {
+      const pushed = parts.length;
       switch (item.kind) {
         case 'UID': break;
         case 'FLAGS': if (once('FLAGS')) parts.push([`FLAGS ${flagList(flags)}`]); break;
@@ -1550,17 +1555,22 @@ export async function handleFetch(
             sendNo(session, tag, '[UNKNOWN-CTE] Unknown Content-Transfer-Encoding');
             return;
           }
+          literalBytes += data?.length ?? 0;
           if (item.kind === 'BINARY.SIZE') parts.push([`${label} ${data?.length ?? 0}`]);
           else parts.push(data === null ? [`${label} NIL`] : [`${label} `, ...binaryLiteral(applyPartial(data, item.partial))]);
           break;
         }
+      }
+      if (item.kind !== 'BINARY') for (const c of parts.slice(pushed).flat()) if (Buffer.isBuffer(c)) literalBytes += c.length;
+      if (cached && literalBytes > 2 * cached.raw.length + 65_536) {
+        sendNo(session, tag, '[LIMIT] FETCH response too large, request fewer body sections');
+        return;
       }
     }
     if (flagsChanged && once('FLAGS')) parts.push([`FLAGS ${flagList(flags)}`]);
     if (wantModSeq) parts.push([`MODSEQ (${msg.modSeq})`]);
     // Flags reported here count as known (no second unsolicited FETCH later).
     if (emitted.has('FLAGS')) markReported(view, msg.uid, msg.modSeq);
-
     session.socket.write(toBuffer([`* ${seqNum} FETCH (`, ...joinChunks(parts), ')\r\n']));
     // A client that does not read its responses must not make us buffer the whole set.
     await waitForOutputRoom(session);

@@ -253,3 +253,28 @@ test('10.9.6: clearRaw drops the cached messages of a session (SELECT / UNSELECT
   clearRaw(s);
   assert.notEqual(await getRaw(s, msg), first, 'loaded again after clearRaw');
 });
+
+test('FETCH: more than 32 body sections → BAD; responses above 2× the message + headers → NO [LIMIT]', async () => {
+  const offsets = (n: number): string => `(${Array.from({ length: n }, (_, i) => `BODY.PEEK[]<${i}.99999999>`).join(' ')})`;
+  assert.equal(parseFetchItems(offsets(32)).length, 32);
+  assert.throws(() => parseFetchItems(offsets(33)), /Too many body sections/);
+
+  const big = Buffer.concat([Buffer.from('Subject: big\r\n\r\n'), Buffer.alloc(200_000, 'x')]);
+  const { storagePath, size } = await storeRawMessage(big);
+  rows = [baseRow({ storagePath, rawSize: size })];
+  let sess = session();
+  await handleFetch(sess.s as never, 'A6', ['1', '(BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[])'], false);
+  assert.match(sess.text(), /A6 OK FETCH completed\r\n$/, 'header + text + whole message (2×) is served');
+  sess = session();
+  await handleFetch(sess.s as never, 'A7', ['1', offsets(3)], false);
+  assert.equal(sess.text(), 'A7 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
+
+  // BINARY decodes the part again for every offset: the decoded size counts, not the 1-octet partial
+  const b64 = Buffer.alloc(300_000, 7).toString('base64').replace(/.{76}/g, '$&\r\n');
+  const mixed = Buffer.from(`Subject: att\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64}\r\n--b--\r\n`);
+  const stored = await storeRawMessage(mixed);
+  rows = [baseRow({ storagePath: stored.storagePath, rawSize: stored.size })];
+  sess = session();
+  await handleFetch(sess.s as never, 'A9', ['1', '(BINARY.PEEK[2]<0.1> BINARY.PEEK[2]<1.1> BINARY.PEEK[2]<2.1> BINARY.PEEK[2]<3.1>)'], false);
+  assert.equal(sess.text(), 'A9 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
+});
