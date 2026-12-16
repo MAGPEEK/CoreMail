@@ -55,7 +55,8 @@ mkdir -p \
   "${COREMAIL_BASE}/data/postgres" \
   "${COREMAIL_BASE}/data/redis" \
   "${COREMAIL_BASE}/data/minio" \
-  "${COREMAIL_BASE}/data/objects"
+  "${COREMAIL_BASE}/data/objects" \
+  "${COREMAIL_BASE}/data/backups"
 # 10.4: secrets directory, written by the coremail container (docs/setup.md "Automatic secrets")
 if [ ! -d "${COREMAIL_BASE}/secrets" ]; then
   mkdir -m 700 "${COREMAIL_BASE}/secrets"

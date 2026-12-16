@@ -204,6 +204,8 @@ services:
       # Mail contents with OBJECT_STORAGE=filesystem. Only the objects
       # directory is mounted — the parent data/ also holds postgres/redis/minio.
       - /volume1/docker/coremail/data/objects:/data/objects
+      # Pre-migration pg_dump of the schema sync (COREMAIL_SCHEMA_BACKUP_DIR empty = /data/backups)
+      - /volume1/docker/coremail/data/backups:/data/backups
       # Secrets (coremail.env, setup-token) — include this directory in Hyper Backup
       - ${COREMAIL_SECRETS_PATH:-/volume1/docker/coremail/secrets}:/secrets
     # service_started only: the other containers wait for the password files

@@ -30,6 +30,7 @@ run_setup "${A}"
 check "fresh: random PEPPER" grep -Eq '^PEPPER=[0-9a-f]{64}$' "${A}/.env"
 check "fresh: no legacy password" bash -c "! grep -q 'CoreMail2024!' '${A}/.env'"
 check "fresh: BACKUP_ENCRYPTION_KEY" grep -q '^BACKUP_ENCRYPTION_KEY=' "${A}/.env"
+check "fresh: data/backups created" test -d "${A}/data/backups"
 
 # (b) existing installation with secrets/coremail.env: no legacy values in .env
 B="${TMP}/with-secrets"
