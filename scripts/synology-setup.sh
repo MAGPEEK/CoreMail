@@ -25,7 +25,7 @@
 set -euo pipefail
 
 # ── Configuration ─────────────────────────────────────────────────────────────
-COREMAIL_BASE="/volume1/docker/coremail"
+COREMAIL_BASE="${COREMAIL_BASE:-/volume1/docker/coremail}"  # override only for tests
 NAS_HOSTNAME="${NAS_HOSTNAME:-mail.local}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,7 +55,8 @@ mkdir -p \
   "${COREMAIL_BASE}/data/postgres" \
   "${COREMAIL_BASE}/data/redis" \
   "${COREMAIL_BASE}/data/minio" \
-  "${COREMAIL_BASE}/data/objects"
+  "${COREMAIL_BASE}/data/objects" \
+  "${COREMAIL_BASE}/data/backups"
 # 10.4: secrets directory, written by the coremail container (docs/setup.md "Automatic secrets")
 if [ ! -d "${COREMAIL_BASE}/secrets" ]; then
   mkdir -m 700 "${COREMAIL_BASE}/secrets"
@@ -89,6 +90,9 @@ set_env() {  # set_env KEY VALUE — only when KEY is not in .env yet
   return 1
 }
 LEGACY_SECRETS=""
+# 10.4+: the coremail container keeps the real secrets in secrets/coremail.env.
+# .env wins over that file, so nothing may be written here that it already holds.
+SECRETS_FILE="${COREMAIL_BASE}/secrets/coremail.env"
 if [ "${FRESH_INSTALL}" = "1" ]; then
   set_env JWT_SECRET "$(rnd 32)" || true
   set_env PEPPER "$(rnd 32)" || true
@@ -97,8 +101,12 @@ if [ "${FRESH_INSTALL}" = "1" ]; then
   # Fresh database: the app connects as a non-superuser role (postgres/02-app-role.sh)
   set_env COREMAIL_DB_USER coremail_app || true
   set_env COREMAIL_DB_PASSWORD "$(rnd 20)" || true
+elif [ -f "${SECRETS_FILE}" ]; then
+  echo "      ℹ Existing installation with ${SECRETS_FILE}:"
+  echo "        the container-managed secrets are kept — no legacy defaults written to ${ENV_FILE}."
 else
-  # Existing installation: data was created with the old Compose fallbacks.
+  # Existing installation without secrets/coremail.env (before 10.4): data was
+  # created with the old Compose fallbacks.
   # Changing them here would lock CoreMail out of its own database (Postgres
   # stores the password; PEPPER is part of every password hash). Write them
   # explicitly and warn.
@@ -117,8 +125,8 @@ else
   # Rotating only logs every user out once. If a key cannot be computed, the
   # old JWT_SECRET is kept (and reported) rather than losing 2FA or backups.
   LEGACY_JWT_DEFAULT='CHANGE-ME-openssl-rand-hex-32'
-  LEGACY_PEPPER="$(grep '^PEPPER=' "${ENV_FILE}" | head -1 | cut -d= -f2-)"
-  CURRENT_JWT="$(grep '^JWT_SECRET=' "${ENV_FILE}" | head -1 | cut -d= -f2-)"
+  LEGACY_PEPPER="$(grep '^PEPPER=' "${ENV_FILE}" | head -1 | cut -d= -f2- || true)"  # no match must not end the script (pipefail)
+  CURRENT_JWT="$(grep '^JWT_SECRET=' "${ENV_FILE}" | head -1 | cut -d= -f2- || true)"
   APP_IMAGE="$(grep -m1 'image: magpeek/coremail-app' "${REPO_ROOT}/infra/docker/docker-compose.synology.yml" | awk '{print $2}')"
   # legacy_key SALT INFO → 64 hex chars of HKDF-SHA256(<default JWT>\0<PEPPER>, SALT, INFO, 32)
   legacy_key() {
@@ -167,7 +175,9 @@ fi
 # Safe to (re)generate on every installation: only used at runtime
 set_env REDIS_PASSWORD "$(rnd 20)" || true
 set_env RSPAMD_CONTROLLER_PASSWORD "$(rnd 20)" || true
-if set_env BACKUP_ENCRYPTION_KEY "$(rnd 32)"; then
+if grep -qs '^BACKUP_ENCRYPTION_KEY=' "${SECRETS_FILE}"; then
+  :  # kept in secrets/coremail.env
+elif set_env BACKUP_ENCRYPTION_KEY "$(rnd 32)"; then
   echo "      ✓ BACKUP_ENCRYPTION_KEY generated — copy it from ${ENV_FILE} to a safe place OFF the NAS"
 fi
 echo "      ✓ secrets in ${ENV_FILE} (chmod 600)"

@@ -216,6 +216,11 @@ app:
     fsGroup: 1000
     seccompProfile:
       type: RuntimeDefault
+    # allowPrivilegeEscalation: false makes the kernel ignore node's file
+    # capability, so ports < 1024 are bound through this (namespaced, safe) sysctl.
+    sysctls:
+      - name: net.ipv4.ip_unprivileged_port_start
+        value: "0"
   securityContext:
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
