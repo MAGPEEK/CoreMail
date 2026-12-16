@@ -35,13 +35,14 @@ const appPasswords = [
   { id: 'ap2', userId: 'u1', hash: 'hash:A222-B222-C222-D222' },
 ];
 let listGate: Promise<void> | null = null;
+let userGate: Promise<void> | null = null;
 /** 9.4: ProtocolPolicy rows (protocol switches). */
 const policies: Array<Record<string, unknown>> = [];
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
   ...fakeProtocolPolicies(policies),
   domain: { findFirst: async () => ({ name: 'example.test' }) },
-  user: { findFirst: async ({ where }: { where: { email: string } }) => users.find((u) => u.email === where.email) ?? null },
+  user: { findFirst: async ({ where }: { where: { email: string } }) => { if (userGate) await userGate; return users.find((u) => u.email === where.email) ?? null; } },
   appPassword: {
     findMany: async ({ where }: { where: { userId: string } }) => appPasswords.filter((a) => a.userId === where.userId),
     update: async () => ({}),
@@ -261,6 +262,25 @@ describe('IMAP live sessions after credential changes', () => {
     await bob.waitClosed();
     for (let i = 0; i < 20 && imapLiveSessions.count('u1') > 0; i++) await new Promise((r) => setTimeout(r, 25));
     assert.equal(imapLiveSessions.count('u1'), 0);
+  });
+
+  test('a client that leaves during a slow credential check is not registered', async (t) => {
+    let release!: () => void;
+    userGate = new Promise<void>((r) => { release = r; });
+    try {
+      for (const command of ['LOGIN bob@example.test secret', `AUTHENTICATE PLAIN ${Buffer.from('\0bob@example.test\0secret').toString('base64')}`]) {
+        const bob = await connect(t);
+        bob.write(`L1 ${command}\r\n`);
+        await new Promise((r) => setTimeout(r, 50));
+        bob.socket.destroy();
+        await new Promise((r) => setTimeout(r, 100)); // the server's 'close' runs first
+      }
+      release();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(imapLiveSessions.count('u1'), 0);
+    } finally {
+      userGate = null;
+    }
   });
 });
 
