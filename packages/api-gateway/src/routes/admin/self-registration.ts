@@ -16,7 +16,7 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma } from '@coremail/storage';
+import { prisma, userMessageObjectKeys, releaseMessageObjectsQuietly } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { requireUnscoped, scopeOf, scopeParam } from '../../middleware/admin-scope.js';
 import { domainIdWhere } from '../../lib/admin-scope.js';
@@ -243,7 +243,9 @@ adminSelfRegistrationRouter.post('/pending/:id/reject', async (req: Request, res
     // an account an admin already activated elsewhere is a normal mailbox now — delete it there
     res.status(404).json({ error: 'Not found' }); return;
   }
+  const objectKeys = await userMessageObjectKeys(id);
   await prisma.user.delete({ where: { id } });
+  void releaseMessageObjectsQuietly(objectKeys);
   audit({
     actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
     action: 'auth.register.reject', targetType: 'mailbox', targetId: id, targetName: p.user.email,

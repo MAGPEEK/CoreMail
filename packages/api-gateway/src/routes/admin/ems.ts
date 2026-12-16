@@ -13,7 +13,7 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma, releaseProfilePhotoQuietly, releaseUserBackgroundQuietly } from '@coremail/storage';
+import { prisma, releaseProfilePhotoQuietly, releaseUserBackgroundQuietly, userMessageObjectKeys, releaseMessageObjectsQuietly } from '@coremail/storage';
 import { hashPassword } from '@coremail/core';
 import { checkPasswordPolicy, publishUserAuthChange, revokeAllSessions } from '@coremail/storage/auth';
 import { requireArea, requireRole } from '../../middleware/auth.js';
@@ -202,7 +202,9 @@ adminEmsRouter.delete('/mailboxes/:identity', async (req: Request, res: Response
   }
   if (req.apiUser?.userId === user.id) { res.status(409).json(SELF_DELETE); return; }
   if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
+  const objectKeys = await userMessageObjectKeys(user.id);
   await prisma.user.delete({ where: { id: user.id } });
+  void releaseMessageObjectsQuietly(objectKeys);
   await revokeAllSessions(user.id, { reason: 'deleted' });
   // the photo / background objects go with the account, as in DELETE /admin/mailboxes/:id
   await releaseProfilePhotoQuietly(user.photoKey);

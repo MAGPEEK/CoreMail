@@ -2,7 +2,7 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { z } from 'zod';
 import {
   prisma, resetQuotaCache, purgeRecoverableItems, getQuotaStatus, mailboxUsageBytes, recalculateAllUsedBytes, announceUserEvent, profilePhotoInfo, releaseProfilePhotoQuietly,
-  releaseUserBackgroundQuietly,
+  releaseUserBackgroundQuietly, userMessageObjectKeys, releaseMessageObjectsQuietly,
 } from '@coremail/storage';
 import { getMailboxPhotoHandler, deleteMailboxPhotoHandler } from '../../lib/profile-photo/admin.js';
 import { hashPassword, createLogger } from '@coremail/core';
@@ -425,7 +425,9 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
     res.status(409).json(SELF_DELETE); return;
   }
   if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
+  const objectKeys = await userMessageObjectKeys(id);
   await prisma.user.delete({ where: { id } });
+  void releaseMessageObjectsQuietly(objectKeys);
   // v7.1.0: access tokens + cached mail logins of the deleted user end now
   // (session rows are already gone via cascade; this sets the revocation mark).
   await revokeAllSessions(id, { reason: 'deleted' });

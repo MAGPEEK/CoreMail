@@ -270,3 +270,35 @@ test('10.9.6: bulk-provision reports a failure without the raw error text', asyn
     fake.models['mailbox'] = { findUnique: () => ({ id: 'mb1' }), create: () => ({ id: 'mb1' }) };
   }
 });
+
+test('deleting an account releases its raw and attachment objects after the cascade (failures only logged)', async () => {
+  users['gone'] = { id: 'gone', email: 'gone@ex.com', role: 'USER', active: true };
+  const order: string[] = [];
+  fake.models['message'] = {
+    findMany: (a) => {
+      order.push(`collect:${JSON.stringify((a as { where: Row }).where)}`);
+      return [
+        { storagePath: 'raw/ab/1.eml', attachments: [{ storagePath: 'attachments/x/1' }] },
+        { storagePath: 'raw/ab/1.eml', attachments: [] },
+        { storagePath: 'quarantine/q1', attachments: [] },
+      ];
+    },
+  };
+  const deleted: string[] = [];
+  (globalThis as Record<string, unknown>)['__objectStore'] = {
+    delete: async (k: string) => { order.push(`delete:${k}`); deleted.push(k); if (k.startsWith('attachments/')) throw new Error('store down'); },
+  };
+  const userDelete = fake.models['user']!['delete']!;
+  fake.models['user']!['delete'] = (a) => { order.push('user.delete'); return userDelete(a); };
+  try {
+    assert.equal((await call('DELETE', `${M}/gone`)).status, 200);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(order[0], 'collect:{"folder":{"mailbox":{"userId":"gone"}}}');
+    assert.equal(order[1], 'user.delete');
+    assert.deepEqual(deleted.sort(), ['attachments/x/1', 'raw/ab/1.eml'], 'unique keys, raw/ and attachments/ only');
+  } finally {
+    fake.models['user']!['delete'] = userDelete;
+    delete fake.models['message'];
+    delete (globalThis as Record<string, unknown>)['__objectStore'];
+  }
+});
