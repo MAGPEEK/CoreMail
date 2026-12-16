@@ -73,24 +73,26 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
       maxConnectionsPerIp: config.maxConnectionsPerIp,
     });
 
-    // 0. Global connection limit for inbound MX traffic (SmtpSettings.maxConnections)
-    if (caps.global !== null) {
-      if (!acquireGlobalSlot(caps.global)) {
-        refuseConnection(socket, '421 4.3.2 Too many connections, try again later\r\n');
-        return;
-      }
-      socket.once('close', () => releaseGlobalSlot());
-    }
-
-    // 1. Per-IP connection limit + new-connection rate (in-memory, synchronous)
+    // 0. Per-IP connection limit + new-connection rate (in-memory, synchronous).
+    //    First, so a refused socket never holds a global slot.
     if (!checkAndTrackConnection(ip, Date.now(), caps.perIp)) {
       refuseConnection(socket, '421 4.7.1 Too many connections from your IP\r\n');
       publishConnectionLimitEvent(ip, { reason: 'connection_limit', port: (socket.localPort ?? 0) });
       return;
     }
 
-    // Track connection release on socket close
-    socket.once('close', () => releaseConnection(ip));
+    // 1. Global connection limit for inbound MX traffic (SmtpSettings.maxConnections)
+    if (caps.global !== null && !acquireGlobalSlot(caps.global)) {
+      releaseConnection(ip);
+      refuseConnection(socket, '421 4.3.2 Too many connections, try again later\r\n');
+      return;
+    }
+
+    // Both slots are held: release them on socket close
+    socket.once('close', () => {
+      releaseConnection(ip);
+      if (caps.global !== null) releaseGlobalSlot();
+    });
 
     // 10.10.8: each pre-session check is bounded. Nothing reads the socket while they
     // run, so a hanging Redis or filter call would otherwise hold the slots forever.
