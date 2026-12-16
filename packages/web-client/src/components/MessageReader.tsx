@@ -1,20 +1,16 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Reply, ReplyAll, Forward, Trash2, Archive, Paperclip, Download, Printer, ListFilter, Mail,
+  Reply, ReplyAll, Forward, Trash2, Archive, Download, Printer, ListFilter, Mail,
   AlertOctagon, ShieldOff, Code, Pin, Flag, FlagOff, FolderInput, Clock, X, Tag, Undo2,
-  ShieldAlert, ShieldCheck, CalendarClock, CalendarPlus, CheckCircle, AlertCircle, RefreshCw, ArrowDown, Lock, Ban,
+  ShieldAlert, ShieldCheck, CalendarClock, CheckCircle, AlertCircle, RefreshCw, ArrowDown, Lock,
 } from 'lucide-react';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
-import { attachmentAccess, parseImageDecision } from '../lib/webmailFeatures.js';
 import { useRef, useState, type ReactNode } from 'react';
-import { textToQuotedHtml } from '../lib/mailHtml.js';
 import { api, downloadFile, fetchText } from '../api/client.js';
 import type { Message, Folder } from '../api/types.js';
 import { useUiStore } from '../store/ui.js';
 import { toastError } from '../lib/errors.js';
-import { MailBody } from './MailBody.js';
-import { isIcsFile } from '../lib/icsImport.js';
-import { importIcsAttachment, showIcsImport } from '../api/calendarImport.js';
+import { MessageContent, useReplyTo } from './MessageContent.js';
 import { CommandBar, type CommandGroup, type CommandItem } from './CommandBar.js';
 import { MoveToFolderDialog } from './MoveToFolderDialog.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
@@ -121,7 +117,6 @@ export function MessageReader({ messageId }: Props) {
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const webmail = useWebmailFeatures();
-  const policy = webmail.content; // 9.4: blocked attachment types
   const policyFeatures = webmail.features; // 9.4: module switches (categories)
   const { data: msg, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['message', messageId],
@@ -172,20 +167,7 @@ export function MessageReader({ messageId }: Props) {
   // the body's external images are shown (click, trusted sender, policy): the quote in compose may show them too
   const [imagesShown, setImagesShown] = useState(false);
   /** Reply / reply all / forward with the quoted original (toolbar + shortcuts). */
-  const doReply = (mode: 'reply' | 'replyAll' | 'forward'): boolean => {
-    if (!msg) return false;
-    const quoted = msg.bodyHtml || textToQuotedHtml(msg.bodyText ?? '');
-    if (mode !== 'forward' && !readOnly && !msg.flags.includes('\\Answered')) {
-      // Set \Answered flag when Reply/Reply all is used
-      patchMutation.mutate({ flags: [...msg.flags, '\\Answered'] });
-    }
-    openCompose({
-      mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: quoted, mailbox: mailbox.ref,
-      showExternalImages: imagesShown,
-      ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
-    });
-    return true;
-  };
+  const doReply = useReplyTo(msg, imagesShown);
   useShortcutHandlers({
     'mail.reply': () => doReply('reply'),
     'mail.replyAll': () => doReply('replyAll'),
@@ -465,64 +447,7 @@ export function MessageReader({ messageId }: Props) {
         )}
       </div>
 
-      {/* Attachments */}
-      {msg.attachments?.length > 0 && (
-        <div className="px-6 py-2 border-b border-line flex flex-wrap gap-2 shrink-0">
-          {msg.attachments.map((att) => (attachmentAccess(att.filename || '', policy) === 'blocked' ? (
-            // 9.4 webmail policy: this file type may not be downloaded
-            <span key={att.id} title={`${att.filename} — dieser Dateityp ist gesperrt`}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-fg-subtle cursor-not-allowed">
-              <Ban size={12} aria-hidden="true" />
-              {att.filename}
-              <span>(gesperrt)</span>
-            </span>
-          ) : (
-            // Fetch-to-blob with the Authorization header (a plain <a href> would
-            // reach GET /api/v1/mail/attachments/:id without a token → 401).
-            <button key={att.id} type="button" title={att.filename}
-              onClick={() => { downloadFile(`/mail/attachments/${att.id}`, att.filename || 'attachment').catch(toastError); }}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-fg-muted hover:bg-surface-3 transition-colors">
-              <Paperclip size={12} />
-              {att.filename}
-              <span className="text-fg-subtle">({Math.round(att.size / 1024)} KB)</span>
-              <Download size={11} className="text-fg-subtle" />
-            </button>
-          )))}
-          {msg.attachments.filter((att) => isIcsFile({ name: att.filename, type: att.mimeType })
-            && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
-            <button key={`ics-${att.id}`} type="button" title={`${att.filename} in den Standardkalender übernehmen`}
-              onClick={() => { importIcsAttachment(att.id).then(showIcsImport).catch(toastError); }}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-accent-fg hover:bg-surface-3 transition-colors">
-              <CalendarPlus size={12} aria-hidden="true" />
-              In Kalender übernehmen
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Body — with privacy images banner */}
-      {(() => {
-        // First: pre-process HTML so external images get blocked if needed
-        if (!msg.bodyHtml) {
-          return (
-            <div className="flex-1 overflow-y-auto px-6 py-4">
-              <pre className="text-sm text-fg-muted whitespace-pre-wrap font-sans">{msg.bodyText}</pre>
-            </div>
-          );
-        }
-        return (
-          <MailBody
-            messageId={msg.id}
-            html={msg.bodyHtml}
-            attachments={msg.attachments}
-            imageDecision={parseImageDecision(msg.externalImages)}
-            sender={msg.fromAddr}
-            onShowExternalChange={setImagesShown}
-            scrollClassName="flex-1 overflow-y-auto px-6 py-4"
-            bodyClassName="prose prose-sm max-w-none"
-          />
-        );
-      })()}
+      <MessageContent msg={msg} onShowExternalChange={setImagesShown} scrollClassName="flex-1 overflow-y-auto px-6 py-4" />
 
       {followUp.dialog}
       {moveOpen && (
