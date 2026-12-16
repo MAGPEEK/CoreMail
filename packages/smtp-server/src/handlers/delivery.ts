@@ -37,7 +37,7 @@ export interface DeliveryLedger {
  * quota / recipient gone / refused by the recipient's mail flow policy, 9.4) —
  * the failures need an NDR to the sender.
  */
-export type LocalOutcome = 'delivered' | 'quota' | 'unknown' | 'policy';
+export type LocalOutcome = 'delivered' | 'quota' | 'unknown' | 'policy' | 'withheld';
 
 export interface DeliveryDeps {
   /**
@@ -80,6 +80,7 @@ export function ledgerOutcome(entries: Set<string>, rcpt: string): LocalOutcome 
   if (entries.has(`quota:${rcpt}`)) return 'quota';
   if (entries.has(`unknown:${rcpt}`)) return 'unknown';
   if (entries.has(`policy:${rcpt}`)) return 'policy';
+  if (entries.has(`withheld:${rcpt}`)) return 'withheld';
   return null;
 }
 
@@ -164,7 +165,8 @@ export function outcomesByOriginal(
   outcomes: ReadonlyMap<string, LocalOutcome>,
 ): { delivered: string[]; quota: string[]; unknown: string[]; policy: string[] } {
   const state = new Map<string, LocalOutcome>();
-  const rank: Record<LocalOutcome, number> = { delivered: 0, quota: 1, policy: 2, unknown: 3 };
+  // 'withheld' (transport rule) is neither a delivery nor an NDR: it only blocks the success DSN.
+  const rank: Record<LocalOutcome, number> = { delivered: 0, withheld: 1, quota: 2, policy: 3, unknown: 4 };
   for (const [target, outcome] of outcomes) {
     for (const original of origins.get(target) ?? [target]) {
       const prev = state.get(original);

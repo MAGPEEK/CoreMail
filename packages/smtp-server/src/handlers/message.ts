@@ -60,12 +60,14 @@ export interface StoreOptions {
  *               stored; the caller sends an NDR (5.2.2)
  *  - 'policy'   9.4: refused by the mailbox's mail flow policy (accept-only-from,
  *               reject-from, receive size limit) — not stored; NDR (5.7.1)
+ *  - 'withheld' rejected or quarantined by a transport rule — not delivered; the
+ *               rule handled the sender (its own DSN), so no NDR and no success DSN
  */
-export type StoreResult = 'stored' | 'unknown' | 'quota' | 'policy';
+export type StoreResult = 'stored' | 'unknown' | 'quota' | 'policy' | 'withheld';
 
 /** Pure: the delivery-ledger outcome of a store result. */
 export function toLocalOutcome(result: StoreResult | void): LocalOutcome {
-  return result === 'unknown' || result === 'quota' || result === 'policy' ? result : 'delivered';
+  return !result || result === 'stored' ? 'delivered' : result;
 }
 
 export function storeInboundMessage(rawBuffer: Buffer, opts: StoreOptions): Promise<StoreResult> {
@@ -268,7 +270,9 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       ...(opts.quarantineRelease ? { quarantineRelease: true } : {}),
       trace:     trace.stages(),
     });
-    if (decision === 'stop') return 'stored';
+    if (decision === 'stop') {
+      return transportOutcome.rejected || (transportOutcome.quarantined && !opts.quarantineRelease) ? 'withheld' : 'stored';
+    }
     // If buffer modifications are needed: adjust buffer + re-parse
     if (
       transportOutcome.headerAdds.length > 0 ||

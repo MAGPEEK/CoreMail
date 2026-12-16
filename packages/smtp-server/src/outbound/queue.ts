@@ -440,6 +440,11 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
       policyLocal.push(rcpt);
       continue;
     }
+    if (result === 'withheld') {
+      // transport rule reject/quarantine: done, not delivered (no success DSN); the rule told the sender
+      bounced.add(rcpt);
+      continue;
+    }
     delivered.add(rcpt);
     log.info({ rcpt, jobId: job.id }, 'Local delivery (outbound → mailbox)');
   }
