@@ -102,3 +102,12 @@ test('command targets: a focused sub-row is that one message, a collapsed row it
   assert.deepEqual(listCommandTargets('grp-row-today', [], 'b2', null), [{ id: 'b2', single: true }]);
   assert.deepEqual(listCommandTargets(undefined, [], null, null), []);
 });
+
+test('Trash and Junk: every row is a single message', async () => {
+  const { singleMessageFolder } = await import('./conversationView.ts');
+  assert.equal(singleMessageFolder({ name: 'Trash' }), true);
+  assert.equal(singleMessageFolder({ name: 'Junk' }), true);
+  assert.equal(singleMessageFolder({ name: 'INBOX' }), false);
+  assert.equal(singleMessageFolder({ name: 'Sent' }), false);
+  assert.equal(singleMessageFolder(undefined), false);
+});

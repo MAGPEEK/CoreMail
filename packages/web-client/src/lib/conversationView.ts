@@ -94,3 +94,11 @@ export function listCommandTargets(
   if (focusedRowDomId?.startsWith('msg-row-')) return [{ id: focusedRowDomId.slice('msg-row-'.length), single: false }];
   return openId ? [{ id: openId, single: !openThreadId }] : [];
 }
+
+/**
+ * Trash and Junk list every message as its own row (no chevron, no count,
+ * single-message actions) — matched by folder name like the rest of the app.
+ */
+export function singleMessageFolder(folder: { name: string } | undefined): boolean {
+  return folder?.name === 'Trash' || folder?.name === 'Junk';
+}

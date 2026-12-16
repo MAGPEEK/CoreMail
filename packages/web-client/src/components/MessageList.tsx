@@ -46,7 +46,7 @@ import { formatDate, formatListDate } from '../lib/regionalFormat.js';
 import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
 import { conversationKey, sortParams } from '../lib/conversationOrder.js';
-import { cardStack, listCommandTargets, participantsLabel, showCount, threadActionBody, threadIdsInFolder, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
+import { cardStack, listCommandTargets, participantsLabel, showCount, singleMessageFolder, threadActionBody, threadIdsInFolder, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
 import { threadQuery, useThread } from '../hooks/useThread.js';
 import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
@@ -574,13 +574,14 @@ export function MessageList({ folderId, leading }: Props) {
   const listMessages = useMemo(() => flattenPages(listQuery.data?.pages), [listQuery.data]);
   const searchMessages = useMemo(() => flattenPages(searchQuery.data?.pages), [searchQuery.data]);
 
-  // 10.10: conversation rows by the id of their newest message (search stays flat)
+  // 10.10: conversation rows by the id of their newest message (search, Trash and Junk stay flat)
+  const flatRows = searching || singleMessageFolder(currentFolder);
   const convById = useMemo(() => {
     const map = new Map<string, ConversationSummary>();
-    if (searching) return map;
+    if (flatRows) return map;
     for (const page of listQuery.data?.pages ?? []) for (const c of page.conversations ?? []) map.set(c.latest.id, c);
     return map;
-  }, [searching, listQuery.data]);
+  }, [flatRows, listQuery.data]);
   /** The conversation of a row that holds more than one message in this folder — actions there act on the whole thread. */
   const threadRow = (id: string): ConversationSummary | undefined => {
     const c = convById.get(id);
