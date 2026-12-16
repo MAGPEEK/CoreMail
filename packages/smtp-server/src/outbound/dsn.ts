@@ -359,12 +359,17 @@ export async function deliverLocalDsn(
   // Lazy import: queue.ts imports this module (failed-job DSN).
   enqueue: (job: OutboundJob) => Promise<unknown> = async (job) => (await import('./queue.js')).enqueueOutbound(job),
 ): Promise<boolean> {
+  // One id for both paths: the queued fallback stores under `job:<messageId>`
+  // (queue.ts storeLocal), so the direct store uses the same key and an inbox-rule
+  // forward claimed before a failed store is not queued a second time.
+  const messageId = dsnQueueMessageId();
   try {
     await store(raw, {
       fromAddr: '',     // null sender for bounce (RFC 5321)
       rcptTo:   to,
       toJunk:   false,
       systemNotice: true, // 9.4: our own NDR passes the mailbox's sender lists / size limit
+      deliveryKey: `job:${messageId}`,
     });
     return true;
   } catch (err) {
@@ -372,7 +377,7 @@ export async function deliverLocalDsn(
   }
   try {
     await enqueue({
-      messageId:    dsnQueueMessageId(),
+      messageId,
       from:         '',                       // null sender (RFC 5321 §4.5.5)
       to:           [to],
       rawMessage:   raw.toString('base64'),

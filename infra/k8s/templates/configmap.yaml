@@ -119,6 +119,12 @@ data:
   {{- with $a.httpRedirectHttps | toString }}
   HTTP_REDIRECT_HTTPS: {{ . | quote }}
   {{- end }}
+  {{- with $a.httpMaxConnsPerIp | toString }}
+  HTTP_MAX_CONNS_PER_IP: {{ . | quote }}
+  {{- end }}
+  {{- with $a.httpConnExemptCidrs }}
+  HTTP_CONN_EXEMPT_CIDRS: {{ . | quote }}
+  {{- end }}
   {{- if $a.securityFilter.failOpen }}
   SECURITY_FILTER_FAIL_OPEN: "true"
   {{- end }}

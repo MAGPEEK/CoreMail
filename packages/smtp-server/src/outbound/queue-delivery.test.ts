@@ -262,3 +262,19 @@ test('10.9.6: an alias or mixed-case local recipient that was bounced is not bou
   assert.equal(h.bounces.length, 1);
   assert.deepEqual(h.bounces[0]?.originalTo, ['sales@corp.test', 'Old@corp.test']);
 });
+
+test('local vs remote is looked up once per domain, and the split stays exact', async () => {
+  const h = harness([(to) => ({ delivered: to, failures: [] })]);
+  const looked: string[] = [];
+  const isLocal = h.deps.isLocalAddress;
+  h.deps.isLocalAddress = async (a) => { looked.push(a); return isLocal(a); };
+  const local = Array.from({ length: 100 }, (_, i) => `u${i}@corp.test`);
+  const remote = Array.from({ length: 100 }, (_, i) => `r${i}@${i % 2 ? 'ext.test' : 'other.test'}`);
+  const to = local.flatMap((l, i) => [l, remote[i]!]);
+
+  await deliverOutboundJob(job([...to, 'sales@corp.test']), Buffer.from('x'), h.deps);
+
+  assert.equal(looked.length, 3, `one lookup per domain, got ${looked.length}`);
+  assert.deepEqual(h.stored, [...local, 'bob@corp.test']);
+  assert.deepEqual(h.relayed, [remote]);
+});

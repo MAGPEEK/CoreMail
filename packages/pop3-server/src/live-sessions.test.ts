@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { fakeProtocolPolicies } from '@coremail/storage/auth/testing';
 import net from 'node:net';
 import tls from 'node:tls';
+import { EventEmitter } from 'node:events';
 
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/coremail_test';
 process.env['JWT_SECRET'] ??= 'test-jwt-secret-0123456789abcdef0123456789';
@@ -66,7 +67,7 @@ storage.configureMailAuth({
   dummyHash: async () => 'hash:\0dummy',
   limits: { accountMaxFailures: 1000, ipMaxFailures: 1000 },
 });
-const { POP3Session, pop3LiveSessions, CREDENTIALS_CHANGED_ERR, POP3_DISABLED_ERR } = await import('./session.js');
+const { POP3Session, pop3LiveSessions, CREDENTIALS_CHANGED_ERR, POP3_DISABLED_ERR, PRE_AUTH_IDLE_MS, IDLE_TIMEOUT_MS } = await import('./session.js');
 const { selfSignedTestCert } = await import('./test-cert.js');
 const CERT = selfSignedTestCert();
 pop3LiveSessions.attachInvalidation();
@@ -260,5 +261,56 @@ describe('POP3 protocol switch (9.4)', () => {
     }
     await publish({ userId: 'u1', reason: 'protocol-access-change', disabledProtocols: ['mapi'] });
     await expectAlive(await login(t, 'bob@example.test', 'secret'));
+  });
+});
+
+/** Socket stand-in whose idle timeout runs on the (mockable) global setTimeout. */
+class FakeSocket extends EventEmitter {
+  out = '';
+  destroyed = false;
+  remoteAddress = '192.0.2.9';
+  encrypted = true; // counts as TLS, so USER/PASS are allowed
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  setEncoding() { return this; }
+  pause() { return this; }
+  resume() { return this; }
+  write(d: string) { this.out += d; return true; }
+  end(d?: string) { if (d) this.out += d; }
+  destroy() { if (!this.destroyed) { this.destroyed = true; clearTimeout(this.timer); this.emit('close'); } return this; }
+  setTimeout(ms: number, cb?: () => void) {
+    if (cb) this.once('timeout', cb);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.emit('timeout'), ms);
+    return this;
+  }
+  send(line: string) { this.emit('data', `${line}\r\n`); }
+}
+
+describe('POP3 idle timeout', () => {
+  const noLock = async () => ({ status: 'ok' as const, release: async () => {} });
+
+  test('an unauthenticated session is closed after 60 s', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = new FakeSocket();
+    new POP3Session(s as unknown as net.Socket, false, { lock: noLock }).start();
+    t.mock.timers.tick(PRE_AUTH_IDLE_MS - 1);
+    assert.doesNotMatch(s.out, /autologout/);
+    t.mock.timers.tick(1);
+    assert.match(s.out, /-ERR autologout/);
+  });
+
+  test('an authenticated session keeps the 10-minute autologout', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const s = new FakeSocket();
+    new POP3Session(s as unknown as net.Socket, true, { lock: noLock }).start();
+    s.send('USER carol@example.test');
+    s.send('PASS secret');
+    for (let i = 0; i < 100 && !/mailbox has/.test(s.out); i++) await new Promise<void>((r) => setImmediate(r));
+    assert.match(s.out, /\+OK mailbox has/);
+    t.mock.timers.tick(PRE_AUTH_IDLE_MS);
+    assert.doesNotMatch(s.out, /autologout/);
+    t.mock.timers.tick(IDLE_TIMEOUT_MS - PRE_AUTH_IDLE_MS);
+    assert.match(s.out, /-ERR autologout/);
+    s.destroy();
   });
 });

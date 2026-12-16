@@ -173,6 +173,7 @@ All values are documented in [`values.yaml`](values.yaml). The important ones:
 | `app.webauthn.*`, `app.vapid.*`, `app.jmapCorsOrigins`, `app.ldapAllowInsecure` | | map to `WEBAUTHN_*`, `VAPID_*`, `JMAP_CORS_ORIGINS`, `LDAP_ALLOW_INSECURE` |
 | `app.mailAuth.*` | app defaults | `MAIL_AUTH_*` brute-force limits; `exemptCidrs` → `MAIL_AUTH_EXEMPT_CIDRS`/`MAIL_CONN_EXEMPT_CIDRS` (`limitPrivateIps` was removed in chart 2.0) |
 | `app.deletedItemRetentionDays`, `app.quotaFullPermanent`, `app.httpRedirectHttps` | `""` (app defaults) | `DELETED_ITEM_RETENTION_DAYS`, `QUOTA_FULL_PERMANENT`, `HTTP_REDIRECT_HTTPS` (CoreMail >= 9.0) |
+| `app.httpMaxConnsPerIp`, `app.httpConnExemptCidrs` | `""` (300 / none) | `HTTP_MAX_CONNS_PER_IP`, `HTTP_CONN_EXEMPT_CIDRS` — if many users share one public IP (office NAT), add that range to `httpConnExemptCidrs` or raise `httpMaxConnsPerIp`, else phones lose push (`docs/api-gateway-security.md`) |
 | `app.securityFilter.failOpen`, `app.localSpoof.action`/`.allow`, `app.arcTrustedSealers` | `false` / `""` | `SECURITY_FILTER_FAIL_OPEN`, `LOCAL_SPOOF_ACTION`/`LOCAL_SPOOF_ALLOW`, `ARC_TRUSTED_SEALERS` (CoreMail >= 9.0, `docs/mail-security.md`) |
 | `app.extraEnv`, `.extraVolumes`, `.extraVolumeMounts` | `[]` | e.g. a GeoIP database (`GEOIP_DB_PATH`) or any other variable from `.env.example` |
 | `mailService.type` | `LoadBalancer` | or `NodePort` |

@@ -356,8 +356,9 @@ variables of the `coremail` container; restart the container after a change.
 Invalid values fall back to the default (logged at start); the effective values
 are logged once as `HTTP connection hardening active`. The bundled Compose files
 pass only the variables listed in the `coremail` service's `environment:`
-block; to change one of these, add it there (e.g.
-`HTTP_MAX_CONNS_PER_IP: ${HTTP_MAX_CONNS_PER_IP:-}`).
+block. `HTTP_MAX_CONNS_PER_IP` and `HTTP_CONN_EXEMPT_CIDRS` are passed already
+(set them in `.env`); to change another one, add it there the same way (e.g.
+`HTTP_MAX_CONNS: ${HTTP_MAX_CONNS:-}`).
 
 **Long-lived requests are not affected.** `requestTimeout` and
 `headersTimeout` bound only *receiving* a request. Once the request is complete,
@@ -416,6 +417,11 @@ users with two devices and a browser each need about 1500–2500 concurrent
 connections, hence `HTTP_MAX_CONNS=4000`. `HTTP_MAX_CONNS_PER_IP=300` leaves room
 for an office of about 50 users behind one NAT address; list larger offices in
 `HTTP_CONN_EXEMPT_CIDRS` (e.g. `HTTP_CONN_EXEMPT_CIDRS=203.0.113.10,198.51.100.0/28`).
+**If many users share one public IP (office NAT), add that range to
+`HTTP_CONN_EXEMPT_CIDRS` or raise `HTTP_MAX_CONNS_PER_IP`** — otherwise new
+connections from that office get `503` and phones lose push (Ping) first. In
+Compose set them in `.env`; in the Helm chart use `app.httpConnExemptCidrs` /
+`app.httpMaxConnsPerIp`.
 
 **Behind a reverse proxy (`TRUST_PROXY`).** On port 3000 the socket peer of
 every request is then the proxy, so the per-IP cap would count all clients as

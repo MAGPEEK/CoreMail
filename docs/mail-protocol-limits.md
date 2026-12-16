@@ -38,6 +38,10 @@ router can already need 50+ connections. The per-IP default is 50 since 9.0
   whole office (the per-account counter still applies, see below);
 * or raise `IMAP_MAX_CONNS_PER_IP` / `POP3_MAX_CONNS_PER_IP`.
 
+Webmail and ActiveSync have their own per-IP cap (`HTTP_MAX_CONNS_PER_IP`,
+default 300): list the same range in `HTTP_CONN_EXEMPT_CIDRS` or raise that cap,
+see [api-gateway-security.md](api-gateway-security.md).
+
 ## Timeouts and size caps (fixed)
 
 | Protocol | Rule |

@@ -66,7 +66,7 @@ export function attachWebSocket(
       }
       const release = pushConnectionGate.tryAcquire(user.userId, MAX_PUSH_CONNECTIONS);
       if (!release) {
-        socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         socket.destroy();
         return;
       }
