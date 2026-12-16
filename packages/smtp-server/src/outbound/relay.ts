@@ -30,6 +30,9 @@ const GREETING_TIMEOUT_MS   = 15_000;
 const SOCKET_TIMEOUT_MS     = 60_000;
 const CONFIG_CACHE_MS       = 60_000;
 
+/** MX hosts tried per domain and attempt, in order of preference. */
+const MAX_MX_HOSTS = 5;
+
 // ── DKIM configuration ────────────────────────────────────────────────────────
 
 export interface DkimOptions {
@@ -718,7 +721,8 @@ async function deliverToDomain(
   }
 
   let last: RelayResult | null = null;
-  for (const host of mx.hosts) {
+  // A hostile domain may list hundreds of MX hosts: only the 5 most preferred are tried.
+  for (const host of mx.hosts.slice(0, MAX_MX_HOSTS)) {
     // SSRF guard: never connect to an internal address chosen by remote DNS.
     const target = await resolveMxTarget(host, deps.resolveHost);
     if (target.kind === 'fail') {
