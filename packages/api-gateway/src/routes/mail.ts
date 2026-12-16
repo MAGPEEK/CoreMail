@@ -7,7 +7,7 @@ import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { Queue } from 'bullmq';
 import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
-  createMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
+  createMessageInThread, threadForNewMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
   checkSendQuota, reservedFolderPrefix, reservedFolderNameError, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
@@ -1364,8 +1364,10 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         // Raw-always storage (IMAP/POP3/JMAP serve these octets).
         const { storagePath } = await storeRawMessage(rawBuffer);
 
+        // conversation view: the Sent copy joins the thread it answers (resolved before the transaction)
+        const thread = await threadForNewMessage(mailbox.id, sentFolder.id, parsed);
         // UID + modSeq are allocated atomically by the message store.
-        const sentCopy = await prisma.$transaction((tx) => createMessage(tx, mailbox.id, sentFolder.id, {
+        const sentCopy = await prisma.$transaction((tx) => createMessageInThread(tx, mailbox.id, sentFolder.id, {
             flags:     ['\\Seen'],
             subject:   parsed.subject,
             fromAddr:  parsed.fromAddr,
@@ -1389,7 +1391,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
               scheduledStatus: 'PENDING',
               scheduledJobId:  queueJobId,
             } : {}),
-        }));
+        }, thread));
         await prisma.folder.update({
           where: { id: sentFolder.id },
           data: { changeKey: sentCopy.modSeq.toString() },

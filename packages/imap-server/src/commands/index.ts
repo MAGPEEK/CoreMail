@@ -1,5 +1,5 @@
 import {
-  prisma, createMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
+  prisma, createMessageInThread, threadForNewMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
   parseRawMessage, storeRawMessage, truncateBodyColumn, parseMimeTree, headerBytes, bodyBytes,
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
@@ -509,8 +509,12 @@ export async function handleAppend(
     ? bodyBytes(raw, tree).toString('utf8')
     : parsed.bodyText;
 
+  // conversation view: the thread is resolved before the transaction (never fails the APPEND)
+  const thread = await threadForNewMessage(folder.mailboxId, folder.id, {
+    ...parsed, mimeTypes: parsed.attachments.map((a) => a.mimeType),
+  });
   // UID + modSeq are allocated atomically by the message store.
-  const created = await prisma.$transaction((tx) => createMessage(tx, folder.mailboxId, folder.id, {
+  const created = await prisma.$transaction((tx) => createMessageInThread(tx, folder.mailboxId, folder.id, {
       subject:   parsed.subject,
       fromAddr:  parsed.fromAddr,
       fromName:  parsed.fromName,
@@ -529,7 +533,7 @@ export async function handleAppend(
       // RFC 9051 §6.3.12: the date-time argument sets the internal date.
       ...(internalDate ? { createdAt: internalDate } : {}),
       ...creatorOf(session, folder.target),
-  }));
+  }, thread));
   const newUid = created.uid;
 
   // Attachment rows (web client list/download); objects are stored per index.

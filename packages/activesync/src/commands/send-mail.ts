@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
 import {
-  listAllowedSenderAddresses, createMessage, setFlags, loadRawMessage, parseRawMessage, storeRawMessage,
+  listAllowedSenderAddresses, createMessageInThread, threadForNewMessage, setFlags, loadRawMessage, parseRawMessage, storeRawMessage,
   truncateBodyColumn, uploadBuffer, attachmentKey, checkSendQuota, maxOutgoingMessageBytes, deferMailboxChanges,
   checkSubmissionLimits, afterForeignSend, consumeSendRate,
   type RawSourceMessage, type SendLimitVerdict, type SendRateDecision,
@@ -395,8 +395,10 @@ async function storeSentCopy(userId: string, plan: EasSubmissionPlan): Promise<v
   if (!sentFolder) return;
   const parsed = await parseRawMessage(plan.raw);
   const { storagePath } = await storeRawMessage(plan.raw);
+  // conversation view: the Sent copy joins the thread it answers (resolved before the transaction)
+  const thread = await threadForNewMessage(mailbox.id, sentFolder.id, parsed);
   // UID + modSeq are allocated atomically by the message store.
-  const msg = await prisma.$transaction((tx) => createMessage(tx, mailbox.id, sentFolder.id, {
+  const msg = await prisma.$transaction((tx) => createMessageInThread(tx, mailbox.id, sentFolder.id, {
     flags: ['\\Seen'],
     subject: parsed.subject,
     fromAddr: parsed.fromAddr,
@@ -412,7 +414,7 @@ async function storeSentCopy(userId: string, plan: EasSubmissionPlan): Promise<v
     bodyHtml: truncateBodyColumn(parsed.bodyHtml),
     rawSize: plan.raw.length,
     storagePath,
-  }));
+  }, thread));
   for (const [index, att] of parsed.attachments.entries()) {
     const key = attachmentKey(msg.id, `${index}-${att.sha256.slice(0, 16)}`);
     await uploadBuffer(key, att.buffer, att.mimeType);
