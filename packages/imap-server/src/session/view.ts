@@ -17,6 +17,7 @@
  */
 import { prisma } from '@coremail/storage';
 import { flagList } from '../fetch/imap-string.js';
+import { type UidRange, mergeRanges } from './uid-set.js';
 import { type ImapSession, type SelectedMailbox, sendUntagged, sendOk } from './state.js';
 import { chunkRanges, rangesOf } from './uid-set.js';
 
@@ -132,21 +133,23 @@ export function resolveSet(view: SelectedMailbox, set: string, byUid: boolean): 
   }
   const uids = view.uids;
   if (uids.length === 0) return [];
-  const result = new Set<number>();
+  const result: number[] = [];
   const max = byUid ? lastUid(view) : uids.length;
-  for (const part of set.split(',')) {
+  const ranges: UidRange[] = set.split(',').map((part) => {
     const [a, b] = part.split(':') as [string, string | undefined];
     const first = a === '*' ? max : Number(a);
     const second = b === undefined ? first : b === '*' ? max : Number(b);
-    const lo = Math.min(first, second);
-    const hi = Math.max(first, second);
+    return [Math.min(first, second), Math.max(first, second)];
+  });
+  // Merged (disjoint, ascending) ranges: "1:*,1:*,…" walks the mailbox once, the output stays ascending and unique.
+  for (const [lo, hi] of mergeRanges(ranges)) {
     if (byUid) {
-      for (let i = lowerBound(uids, lo); i < uids.length && (uids[i] as number) <= hi; i++) result.add(uids[i] as number);
+      for (let i = lowerBound(uids, lo); i < uids.length && (uids[i] as number) <= hi; i++) result.push(uids[i] as number);
     } else {
-      for (let n = Math.max(lo, 1); n <= Math.min(hi, uids.length); n++) result.add(uids[n - 1] as number);
+      for (let n = Math.max(lo, 1); n <= Math.min(hi, uids.length); n++) result.push(uids[n - 1] as number);
     }
   }
-  return [...result].sort((x, y) => x - y);
+  return result;
 }
 
 /** Records the modSeq the client has just been told about (own STORE / FETCH). */

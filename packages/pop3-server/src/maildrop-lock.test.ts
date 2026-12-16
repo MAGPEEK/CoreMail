@@ -67,3 +67,26 @@ test('Redis unavailable: the lock is not granted (error), and the in-process slo
   assert.equal(b.status, 'ok');
   if (b.status === 'ok') await b.release();
 });
+
+test('Redis SET NX hangs: timeout answers error, frees the in-process slot, and a late SET is released', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { MAILDROP_LOCK_REDIS_TIMEOUT_MS } = await import('./maildrop-lock.js');
+  const realSet = redis.set;
+  let land!: () => void;
+  redis.set = function (key: string, value: string) {
+    return new Promise<'OK' | null>((resolve) => { land = () => { redis.store.set(key, value); resolve('OK'); }; });
+  };
+  try {
+    const pending = acquireMaildropLock('u6');
+    t.mock.timers.tick(MAILDROP_LOCK_REDIS_TIMEOUT_MS);
+    assert.equal((await pending).status, 'error');
+  } finally {
+    redis.set = realSet;
+  }
+  land(); // the hanging SET finally lands …
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(redis.store.has(maildropLockKey('u6')), false, '… and is deleted again');
+  const b = await acquireMaildropLock('u6');
+  assert.equal(b.status, 'ok', 'no [IN-USE] after the timeout');
+  if (b.status === 'ok') await b.release();
+});

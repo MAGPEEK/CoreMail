@@ -222,6 +222,22 @@ describe('POP3 live sessions after credential changes', () => {
     for (let i = 0; i < 20 && pop3LiveSessions.count('u1') > 0; i++) await new Promise((r) => setTimeout(r, 25));
     assert.equal(pop3LiveSessions.count('u1'), 0);
   });
+
+  test('a client that leaves while the login is still loading is not registered', async (t) => {
+    let release!: () => void;
+    dropGate = new Promise<void>((r) => { release = r; });
+    try {
+      const bob = await login(t, 'bob@example.test', 'secret', false);
+      await new Promise((r) => setTimeout(r, 50));
+      bob.socket.destroy();
+      await new Promise((r) => setTimeout(r, 100)); // the server's 'close' runs first
+      release();
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(pop3LiveSessions.count('u1'), 0);
+    } finally {
+      dropGate = null;
+    }
+  });
 });
 
 describe('POP3 protocol switch (9.4)', () => {

@@ -49,6 +49,17 @@ export type AcquireResult =
 
 const localHolders = new Set<string>();
 
+/** A hanging Redis must not keep the user in localHolders (every login [IN-USE]). */
+export const MAILDROP_LOCK_REDIS_TIMEOUT_MS = 5_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`maildrop lock timed out after ${ms} ms`)), ms);
+    timer.unref?.();
+    p.then((v) => { clearTimeout(timer); resolve(v); }, (e: unknown) => { clearTimeout(timer); reject(e instanceof Error ? e : new Error(String(e))); });
+  });
+}
+
 function resolveRedis(): LockRedis | null {
   if (globalThis.__pop3LockRedis !== undefined) return globalThis.__pop3LockRedis;
   return getRedisClient() as unknown as LockRedis;
@@ -64,10 +75,13 @@ export async function acquireMaildropLock(userId: string, ttlMs = MAILDROP_LOCK_
   const token = randomUUID();
   if (redis) {
     let got: 'OK' | null;
+    const pending = redis.set(key, token, 'PX', ttlMs, 'NX');
     try {
-      got = await redis.set(key, token, 'PX', ttlMs, 'NX');
+      got = await withTimeout(pending, MAILDROP_LOCK_REDIS_TIMEOUT_MS);
     } catch (err) {
       localHolders.delete(userId);
+      // A SET that still lands after the timeout must not hold the maildrop until its TTL.
+      pending.then((r) => (r === 'OK' ? redis.eval(RELEASE_SCRIPT, 1, key, token) : undefined)).catch(() => undefined);
       log.error({ err, userId }, 'POP3 maildrop lock: Redis unavailable');
       return { status: 'error' };
     }

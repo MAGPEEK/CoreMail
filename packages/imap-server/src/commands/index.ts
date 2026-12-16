@@ -1209,6 +1209,8 @@ async function loginUser(
     ip: session.socket.remoteAddress,
     protocol: 'imap',
   });
+  // The client left during the check: 'close' has already unregistered, a registration now would never be removed.
+  if (!session.socket.writable) return;
   switch (result.status) {
     case 'ok':
       // v8.1: concurrent sessions per user (per-protocol cap).

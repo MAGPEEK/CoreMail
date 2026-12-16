@@ -425,6 +425,8 @@ export class POP3Session {
         await this.unlock();
         throw err;
       }
+      // The client left while the maildrop loaded: 'close' has already run, a registration now would leak.
+      if (this.socket.destroyed) { await this.unlock(); return; }
       this.state = 'TRANSACTION';
       this.registerLive(result.method, result.appPasswordId, authStartedAt);
       log.info({ user: result.user.email, method: result.method, ip: this.socket.remoteAddress }, 'POP3 login success');

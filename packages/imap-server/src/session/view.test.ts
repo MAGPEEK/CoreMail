@@ -130,3 +130,19 @@ test('legacy folder rows stored in modified UTF-7 (<= 7.0.0) keep their name and
   assert.deepEqual([...displayNames(['Entw&APw-rfe', 'Entwürfe'])], [['Entw&APw-rfe', 'Entw&APw-rfe'], ['Entwürfe', 'Entwürfe']]);
   assert.deepEqual([...displayNames(['Entw&APw-rfe', 'Sent'])], [['Entw&APw-rfe', 'Entwürfe'], ['Sent', 'Sent']]);
 });
+
+test('repeated ranges ("1:*,1:*,…") resolve in one pass with the same result as a single range', () => {
+  const big = createView(folder, rows(Array.from({ length: 100_000 }, (_, i) => i * 2 + 1)), false);
+  const many = Array(16_000).fill('1:*').join(',');
+  for (const byUid of [false, true]) {
+    const started = performance.now();
+    const got = resolveSet(big, many, byUid);
+    assert.ok(performance.now() - started < 1_000, 'no per-range walk over the mailbox');
+    assert.deepEqual(got, resolveSet(big, '1:*', byUid));
+  }
+  const view = createView(folder, rows([5, 9, 12, 20]), false);
+  assert.deepEqual(resolveSet(view, '3,1,2:1,4,3', false), [5, 9, 12, 20], 'ascending and unique');
+  assert.deepEqual(resolveSet(view, '*,2,9:7', false), [9, 20]);
+  assert.deepEqual(resolveSet(view, '20,5:9,9,10:11,*', true), [5, 9, 20], 'adjacent and overlapping UID ranges');
+  assert.deepEqual(resolveSet(view, '13:19,4294967295', true), [20]);
+});
