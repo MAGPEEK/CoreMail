@@ -42,8 +42,8 @@ import { usePreferences, useRegional } from '../../store/preferences.js';
 import { quoteMailHtml, textToQuotedHtml } from '../../lib/mailHtml.js';
 import { replyThreading, safeLinkUrl } from '../../lib/compose.js';
 import {
-  buildQuoteHtml, forwardsSingleAttachments, isLongQuote, isReplyMode, prefixQuoteLines, quotePrefFor, quoteStartsFolded, quoteStyleFor,
-  quotedPart, subjectFor, textToParagraphsHtml,
+  buildQuoteHtml, composeBodyText, forwardsSingleAttachments, isLongQuote, isReplyMode, quotePrefFor, quoteStartsFolded, quoteStyleFor,
+  quotedPart, subjectFor, textToParagraphsHtml, type TextBlock,
 } from '../../lib/composeQuote.js';
 import { commitText, fromList, initialRecipients, recipientList, sendBlockers, type RecipientValue } from '../../lib/recipients.js';
 import {
@@ -195,16 +195,14 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     if (editor && !editor.isDestroyed) lastHtml.current = editor.getHTML();
     return lastHtml.current;
   };
-  // 10.10.12: plain-text format with "Mit Zitierlinie": every line of the quoted original starts with "> "
+  // 10.10.12: "Mit Zitierlinie": every line of the quoted original starts with "> " (both formats, also before switching to plain)
   const editorText = () => {
     if (!editor || editor.isDestroyed) return '';
-    if (!plainText) return editor.getText({ blockSeparator: '\n' });
-    const parts: string[] = [];
+    const blocks: TextBlock[] = [];
     editor.state.doc.forEach((n) => {
-      const text = n.textBetween(0, n.content.size, '\n', '\n');
-      parts.push(n.type.name === 'blockquote' && n.attrs['quote'] === 'prefix' ? prefixQuoteLines(text) : text);
+      blocks.push({ type: n.type.name, quote: n.attrs['quote'], text: n.textBetween(0, n.content.size, '\n', '\n') });
     });
-    return parts.join('\n');
+    return composeBodyText(blocks);
   };
 
   // ── Server draft ─────────────────────────────────────────────────────────────
@@ -288,7 +286,8 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
 
   // ── Body ─────────────────────────────────────────────────────────────────────
   // 10.10.12: Settings → Verfassen decides how the original is inserted
-  const quotePref = quotePrefFor(mode, composePrefs);
+  // frozen when the compose opens: a later pref change (settings, sync) must not re-key the attachment fetches
+  const [quotePref] = useState(() => quotePrefFor(mode, composePrefs));
   const quoteStyle = quoteStyleFor(quotePref);
   const quoteHtml = () => {
     if (mode === 'new' || !quoteStyle) return '';

@@ -278,3 +278,18 @@ test('local vs remote is looked up once per domain, and the split stays exact', 
   assert.deepEqual(h.stored, [...local, 'bob@corp.test']);
   assert.deepEqual(h.relayed, [remote]);
 });
+
+test('a bare recipient is looked up on its own and does not decide for its domain', async () => {
+  for (const to of [['corp.test', 'u@corp.test'], ['u@corp.test', 'corp.test']]) {
+    const h = harness([(rcpts) => ({ delivered: rcpts, failures: [] })]);
+    const looked: string[] = [];
+    // production isLocalAddress: no "@" is never local
+    h.deps.isLocalAddress = async (a) => { looked.push(a); return a.includes('@') && a.endsWith('@corp.test'); };
+
+    await deliverOutboundJob(job(to), Buffer.from('x'), h.deps);
+
+    assert.deepEqual(h.stored, ['u@corp.test'], `order ${to.join(',')}`);
+    assert.deepEqual(h.relayed, [['corp.test']]);
+    assert.deepEqual([...looked].sort(), ['corp.test', 'u@corp.test']);
+  }
+});

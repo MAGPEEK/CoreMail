@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LONG_QUOTE_CHARS, QUOTE_ATTR, buildQuoteHtml, initialBodyHtml, isLongQuote, isReplyMode, quoteHeaderLines,
+  LONG_QUOTE_CHARS, QUOTE_ATTR, buildQuoteHtml, composeBodyText, initialBodyHtml, isLongQuote, isReplyMode, quoteHeaderLines,
   forwardsSingleAttachments, originalEmlName, prefixQuoteLines, quotePrefFor, quoteStartsFolded, quoteStyleFor, quoteStyleOf,
   quotedPart, subjectFor, textToParagraphsHtml,
 } from './composeQuote.ts';
@@ -125,6 +125,7 @@ test('attach: .eml name is sanitised; a forward does not add single attachments'
   assert.equal(originalEmlName('Angebot 2026'), 'Angebot 2026.eml');
   assert.equal(originalEmlName('a/b\\c:d*e?"<f>|g\r\nh'), 'a b c d e f g h.eml');
   assert.equal(originalEmlName('../../etc/passwd'), 'etc passwd.eml');
+  assert.equal(originalEmlName('inv\u202eFDP.exe\u200e\u2066x\u2069'), 'inv FDP.exe x.eml');
   assert.equal(originalEmlName(''), 'message.eml');
   assert.equal(originalEmlName(undefined), 'message.eml');
   assert.equal(originalEmlName('x'.repeat(300)).length, 104);
@@ -132,4 +133,17 @@ test('attach: .eml name is sanitised; a forward does not add single attachments'
   assert.equal(forwardsSingleAttachments('forward', 'include'), true);
   assert.equal(forwardsSingleAttachments('forward', 'prefix'), true);
   assert.equal(forwardsSingleAttachments('reply', 'include'), false);
+});
+
+test('body text: a prefix quote gets "> " in either format, without leading empty lines', () => {
+  const blocks = [
+    { type: 'paragraph', quote: undefined, text: 'Hallo' },
+    { type: 'paragraph', quote: undefined, text: '' },
+    { type: 'blockquote', quote: 'prefix', text: '\n\n \nVon: a@b.test\nText\n\nEnde' },
+  ];
+  assert.equal(composeBodyText(blocks), 'Hallo\n\n> Von: a@b.test\n> Text\n>\n> Ende');
+  // include / indent quotes and other blocks stay as they are
+  assert.equal(composeBodyText([{ type: 'blockquote', quote: '', text: '\nx' }, { type: 'blockquote', quote: 'indent', text: 'y' }]), '\nx\ny');
+  assert.equal(composeBodyText([{ type: 'paragraph', quote: 'prefix', text: 'p' }]), 'p');
+  assert.equal(composeBodyText([]), '');
 });

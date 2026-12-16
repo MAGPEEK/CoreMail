@@ -422,6 +422,8 @@ export class POP3Session {
       if (this.socket.destroyed) { await this.unlock(); return; }
 
       this.userId = result.user.id;
+      // credentials verified: the authenticated delay from here on, a large maildrop may take longer than the pre-login 60 s
+      this.socket.setTimeout(IDLE_TIMEOUT_MS); // re-arms the autologout listener
       try {
         await this.loadMaildrop();
       } catch (err) {
@@ -431,7 +433,6 @@ export class POP3Session {
       // The client left while the maildrop loaded: 'close' has already run, a registration now would leak.
       if (this.socket.destroyed) { await this.unlock(); return; }
       this.state = 'TRANSACTION';
-      this.socket.setTimeout(IDLE_TIMEOUT_MS); // re-arms the autologout listener with the authenticated delay
       this.registerLive(result.method, result.appPasswordId, authStartedAt);
       log.info({ user: result.user.email, method: result.method, ip: this.socket.remoteAddress }, 'POP3 login success');
       this.send(`+OK mailbox has ${this.maildrop.length} messages`);
