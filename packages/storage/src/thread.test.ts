@@ -139,11 +139,13 @@ test('fallback: same subject without prefixes + overlapping partners joins (own 
   assert.equal(await threadForNewMessage('mb1', 'in', incoming({ fromAddr: 'bob@y.com', toAddrs: ['info@ex.com'] })), null);
 });
 
-test('fallback: the 30 days count from the newest message of the thread (a later reply with another subject)', async () => {
+test('fallback: only same-subject messages within 30 days of this one count (backfill: relative to the old date)', async () => {
   put('old', { threadId: 'T-old' }); // "Rechnung", day 0
   put('reply', { threadId: 'T-old', subject: 'Zahlung erhalten', date: new Date(T0 + 35 * DAY) });
-  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ subject: 'Re: Rechnung', date: new Date(T0 + 40 * DAY) })), 'T-old');
-  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ subject: 'Re: Rechnung', date: new Date(T0 + 66 * DAY) })), null);
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ subject: 'Re: Rechnung', date: new Date(T0 + 40 * DAY) })), null,
+    'the same-subject message is 40 days old: a later reply with another subject does not widen the window');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ subject: 'Re: Rechnung', date: new Date(T0 - 20 * DAY) })), 'T-old',
+    'an older message (backfill) within 30 days before it');
 });
 
 test('fallback: same subject but other partners stays apart; > 30 days stays apart; other mailbox ignored', async () => {
