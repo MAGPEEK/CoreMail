@@ -98,7 +98,7 @@ node scripts/e2e/run.mjs imap pop3       # single steps (state is kept in state.
 node --test scripts/e2e/repo-hygiene.test.mjs   # static regression checks (no stack needed)
 ```
 
-Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
+Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
 `attack` (10.6): a fresh account is locked by 11 wrong IMAPS logins (the 11th is refused as locked, the correct
 password too); `GET /api/v1/admin/security/protection/locks` lists the account lock (protocol `imap`, remaining
 time, 10 failures), the attack summary counts IMAP events and an `AUTH_LOCKOUT` event names the account; the
@@ -153,6 +153,11 @@ address and the team mailbox, the legacy `/user/signature` mirrors it, B cannot 
 it clears the defaults. 9.4 compose: `/compose/<draftId>` (a draft in its own window) serves the
 webmail, `GET /api/v1/mail/drafts/:id` loads the draft with its quote marker (B gets 404), `PUT`
 replaces it (new id, the old one 404), the draft is deleted again; see [compose.md](compose.md).
+`conversations` (10.10.15): A writes B (`E2E thread <ts>`), B answers through `POST /api/v1/mail/send`
+(`inReplyTo` = the INBOX row, `references` = its Message-ID), A answers that. B's INBOX
+`?view=conversations` has exactly one row for the thread (count 2, totalCount 3), `GET /threads/:id`
+returns the 3 mails (one in Sent), the thread action `read` affects 2; A's view: one row (count 1,
+totalCount 3), 2 mails in Sent, `read` affects 1. See [plans/conversation-view.md](plans/conversation-view.md).
 `rest` (9.4) additionally checks the preferences round trip (partial PATCH,
 400 on invalid values, `migrateFromLocal` ignored once written), `?markRead=false`, `?sort=&dir=`,
 `/auth/sessions` (current marked, ending another session, `revoke-others`) and the read-receipt
