@@ -96,3 +96,32 @@ test('a stored local DSN is not queued', async () => {
   assert.equal(stored, true);
   assert.equal(enqueued, 0);
 });
+
+test('a failed direct store and the queued fallback forward the DSN by inbox rule only once', async () => {
+  const { enqueueRuleForward } = await import('../handlers/rule-forward.js');
+  const claims = new Set<string>();
+  const forwards: unknown[] = [];
+  const ruleDeps = {
+    claim: async (k: string) => !claims.has(k) && !!claims.add(k),
+    release: async (k: string) => { claims.delete(k); },
+    enqueue: async (job: unknown) => { forwards.push(job); },
+  };
+  // storeInboundMessage stand-in: the inbox rule forwards under the delivery key.
+  let calls = 0;
+  const store = (async (raw: Buffer, o: { rcptTo: string; deliveryKey?: string }) => {
+    await enqueueRuleForward({
+      rawBuffer: raw, toAddress: 'fwd@ext.test', forwardingUser: { id: 'u1', email: 'alice@corp.test' },
+      mode: 'forward', originalFrom: '', dedupKey: o.deliveryKey, recipient: o.rcptTo,
+    }, ruleDeps);
+    if (++calls === 1) throw new Error('commit failed');
+    return 'stored' as const;
+  }) as unknown as NonNullable<Parameters<typeof deliverLocalDsn>[2]>;
+  // The outbound worker stores a queued job under `job:<messageId>` (queue.ts storeLocal).
+  const enqueue = async (job: { messageId: string; to: string[]; rawMessage?: string | undefined }) =>
+    store(Buffer.from(job.rawMessage ?? "", "base64"), { fromAddr: '', rcptTo: job.to[0]!, toJunk: false, deliveryKey: `job:${job.messageId}` });
+
+  assert.equal(await deliverLocalDsn(Buffer.from('DSN\r\n'), 'alice@corp.test', store, enqueue), false);
+  assert.equal(calls, 2, 'the fallback stored the DSN');
+  assert.equal(forwards.length, 1);
+  assert.equal(claims.size, 1);
+});
