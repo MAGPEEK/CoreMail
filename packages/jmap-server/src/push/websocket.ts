@@ -15,7 +15,7 @@ import { RequestError } from '../errors.js';
 import { sessionStateFor } from '../session.js';
 import { isJmapEnabled } from '../feature-flag.js';
 import { LIMITS } from '../settings.js';
-import { apiRequestGate, limitError } from '../request-limits.js';
+import { apiRequestGate, limitError, MAX_PUSH_CONNECTIONS, pushConnectionGate } from '../request-limits.js';
 import { accountsOf, buildStateChange, changeBus } from './bus.js';
 import { registerPushConnection, WS_CLOSE_CREDENTIALS_CHANGED, wsCloseReason } from './live.js';
 import type { JmapUser, JsonObject } from '../types.js';
@@ -26,6 +26,7 @@ export function attachWebSocket(
   server: Server,
   allowedOrigins: () => Promise<string[]> = async () => [],
   path = '/jmap/ws',
+  heartbeatMs = 30_000,
 ): void {
   const wss = new WebSocketServer({
     noServer: true,
@@ -63,12 +64,19 @@ export function attachWebSocket(
         socket.destroy();
         return;
       }
-      wss.handleUpgrade(req, socket, head, (ws) => handleConnection(ws, user));
+      const release = pushConnectionGate.tryAcquire(user.userId, MAX_PUSH_CONNECTIONS);
+      if (!release) {
+        socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      socket.once('close', release); // also when handleUpgrade aborts without a connection
+      wss.handleUpgrade(req, socket, head, (ws) => handleConnection(ws, user, heartbeatMs));
     })().catch((err) => { log.error({ err }, 'WS upgrade failed'); socket.destroy(); });
   });
 }
 
-function handleConnection(ws: WebSocket, user: JmapUser): void {
+function handleConnection(ws: WebSocket, user: JmapUser, heartbeatMs: number): void {
   let pushTypes: Set<string> | undefined;
   let pushEnabled = false;
   /** Accounts of the user when push was enabled — 10.9.6: changes of other accounts are dropped without a query. */
@@ -96,12 +104,17 @@ function handleConnection(ws: WebSocket, user: JmapUser): void {
   changeBus.on('change', onChange);
 
   let ticks = Math.floor(Math.random() * 10); // jitter: reconnect storms do not refresh in step
+  // 10.10.11: a peer that missed the last pong (gone without a close) is cut off; terminate → 'close' cleans up
+  let isAlive = true;
+  ws.on('pong', () => { isAlive = true; });
   const alive = setInterval(() => {
     if (ws.readyState !== ws.OPEN) return;
+    if (!isAlive) { ws.terminate(); return; }
+    isAlive = false;
     ws.ping();
     // 10.9.7: a mailbox shared with the user meanwhile is pushed within ~5 min, without a reconnect
     if (pushEnabled && ++ticks % 10 === 0) void resolveAccounts(user).then((a) => { mine = new Set(a.keys()); }).catch((err) => log.warn({ err }, 'ws accounts refresh'));
-  }, 30_000);
+  }, heartbeatMs);
 
   // v7.1.0: the connection ends when its credentials become invalid.
   let revoked = false;

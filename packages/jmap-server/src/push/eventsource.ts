@@ -6,11 +6,20 @@ import { createLogger } from '@coremail/core';
 import { resolveAccounts } from '../accounts.js';
 import { accountsOf, buildStateChange, changeBus } from './bus.js';
 import { registerPushConnection } from './live.js';
+import { MAX_PUSH_CONNECTIONS, pushConnectionGate } from '../request-limits.js';
 
 const log = createLogger('jmap:eventsource');
 
 export async function eventSourceHandler(req: Request, res: Response): Promise<void> {
   const user = req.jmapUser!;
+  const release = pushConnectionGate.tryAcquire(user.userId, MAX_PUSH_CONNECTIONS);
+  if (!release) {
+    res.status(429).type('application/problem+json').send(JSON.stringify({
+      type: 'urn:ietf:params:jmap:error:limit', status: 429, limit: 'maxPushConnections', detail: 'Too many push connections',
+    }));
+    return;
+  }
+  res.once('close', release); // every end of the stream (client gone, closeafter, credential change, error)
   const accounts = await resolveAccounts(user);
   const mine = accountsOf(accounts);
   const mineIds = new Set(mine.map((a) => a.accountId));
