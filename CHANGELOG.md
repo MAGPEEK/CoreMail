@@ -13,6 +13,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.10] — 2026-12-16 — IMAP/POP3 no longer crash on connection resets; security and mail-safety fixes
+
+### Security
+
+- **IMAP and POP3 no longer crash when a refused client resets the connection.** A client over the connection limit, or from a blocked or locked IP, could crash the IMAP or POP3 process by answering the refusal with a TCP reset. No login was needed. All open sessions of that service were dropped each time.
+- **An admin password reset now also removes the recovery address.** Before, an intruder's recovery address survived the reset, and "forgot password" handed the account back to them. The audit log records the removal.
+- **ActiveSync ItemOperations is capped:** at most 32 operations and 50 MB of data per request. Before, one request could fetch the same large attachment thousands of times and exhaust the server's memory.
+- **JMAP `Email/copy` is capped** at `maxObjectsInSet` entries per call, like `Email/set` and `Email/import`.
+
+### Fixed
+
+- **POP3 and IMAP close connections for good.** After QUIT/LOGOUT, an overlong line, an idle timeout or a credential change, the socket is destroyed after 2 seconds if the client does not close its side. This is the same fix 10.10.8 brought for SMTP. Before, such connections could fill the connection limit until ports 110/995 and 143/993 refused everyone.
+- **The IP lock check at connect has a 30-second limit** on IMAP and POP3. A hanging Redis no longer holds connections open forever.
+- **Scheduled mails keep their attachments.** Attachments of queued mails are now kept up to 400 days (before: 7). A mail scheduled more than 7 days ahead lost its attachments and was never sent. The storage rule is updated at the next start.
+- **"Retry" on a dead-lettered mail with attachments works.** The attachments are no longer deleted when delivery finally fails.
+
+### Upgrade
+
+No configuration changes needed.
+
+---
+
 ## [10.10.9] — 2026-12-15 — Import .ics files, external images in replies and forwards
 
 ### Added
