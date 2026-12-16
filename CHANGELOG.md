@@ -13,6 +13,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.11] — 2026-12-16 — Faster remote wipe, push limits, safer IMAP/POP3 logins and bounce notices
+
+### Security
+
+- **A remote wipe or block reaches the phone at once.** Before, a phone waiting in a long ActiveSync Ping only got the wipe on its next request, up to 59 minutes later. Now the admin action ends the waiting request, and the phone asks again and gets the wipe or block straight away.
+- **JMAP push is limited to 10 connections per user** (EventSource and WebSocket together). The 11th gets 429. Before, one user could open thousands of streams and make every new mail cost thousands of database queries.
+- **IMAP FETCH with thousands of repeated ranges no longer freezes the server.** A set like `1:*,1:*,…` repeated 16,000 times is merged first and costs no more than `1:*`.
+
+### Fixed
+
+- **A login that finishes after the client left no longer counts as a session.** Before, a phone that lost signal during IMAP LOGIN left a session behind that was never removed. After 20 of those, the account got `NO [LIMIT]` until a restart. POP3 had the same leak.
+- **POP3: a hanging Redis no longer blocks the mailbox.** The maildrop lock gives up after 5 seconds instead of answering `[IN-USE]` until Redis recovers.
+- **Bounce notices to your own users are not lost.** If storing the notice fails (a short database or storage hiccup), it goes through the outbound queue and is retried, instead of being dropped.
+- **JMAP WebSocket closes dead connections.** A client that stops answering the heartbeat is disconnected at the next check, not after about 15 minutes.
+- **Synology: Redis keeps an append-only file again**, so queued outbound mail survives a Redis crash. On the first start, an existing `dump.rdb` is converted once, so no queued mail is lost; this can make Redis report unhealthy for a moment.
+
+### Upgrade
+
+No configuration changes needed. Synology installs convert their Redis data once on the first start.
+
+---
+
 ## [10.10.10] — 2026-12-16 — IMAP/POP3 no longer crash on connection resets; security and mail-safety fixes
 
 ### Security

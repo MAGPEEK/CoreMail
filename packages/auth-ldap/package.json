@@ -1,6 +1,6 @@
 {
   "name": "@coremail/auth-ldap",
-  "version": "10.10.10",
+  "version": "10.10.11",
   "private": true,
   "type": "module",
   "exports": {
