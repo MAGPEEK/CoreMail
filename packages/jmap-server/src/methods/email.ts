@@ -7,7 +7,7 @@ import { CAP_MAIL } from '../capabilities.js';
 import { MethodError, cannotCalculateChanges, requestTooLarge, setError, type SetError } from '../errors.js';
 import { decodeEmailState, emailState, emailStateParts, encodeEmailState } from '../state.js';
 import { flagsToKeywords, isValidKeyword, keywordsToFlags } from '../mail/keywords.js';
-import { deriveMissingThreads } from '../mail/thread.js';
+import { deriveMissingThreads } from '@coremail/storage';
 import { buildRfc822, loadRawMessage, type BuildOptions } from '../mail/raw.js';
 import {
   invalidEmailProperties, parseMapOptions, toJmapEmail, type MappableMessage,

@@ -93,19 +93,14 @@ test('10.9.3: a failing attachment upload after the row is committed does not fa
   }
 });
 
-test('10.9.6 (JMAP): createdAt and a thread resolved inside the transaction; null makes the row its own thread root', async () => {
+test('10.9.6 (JMAP) + conversation view: createdAt kept; the thread is set with the row', async () => {
   const at = new Date('2026-01-02T03:04:05Z');
-  const seen: string[] = [];
-  const joined = await storeRawInFolder({
-    mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [], createdAt: at,
-    resolveThread: async (_tx, parsed) => { seen.push(parsed.messageId ?? ''); return 'thread-1'; },
-  });
-  assert.deepEqual(seen, ['<m1@example.test>']);
-  assert.equal(joined.threadId, 'thread-1');
-  assert.equal(joined.createdAt.getTime(), at.getTime());
-  const root = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [], resolveThread: async () => null });
-  assert.equal(root.threadId, root.id);
+  const root = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [], createdAt: at });
+  assert.equal(root.createdAt.getTime(), at.getTime());
+  assert.equal(root.threadId, root.id, 'nothing known: own thread root');
   assert.equal(db.messages.find((m) => m['id'] === root.id)!['threadId'], root.id);
-  const plain = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: RAW, flags: [] });
-  assert.equal(plain.threadId ?? null, null, 'without resolveThread the thread is derived later');
+  const reply = Buffer.from(RAW.toString('latin1').replace('Subject: Hello', 'Subject: Other')
+    .replace('Message-ID: <m1@example.test>', 'Message-ID: <m2@example.test>\r\nIn-Reply-To: <m1@example.test>'), 'latin1');
+  const joined = await storeRawInFolder({ mailboxId: 'mb1', folderId: 'sent', raw: reply, flags: [] });
+  assert.equal(joined.threadId, root.id, 'In-Reply-To joins the parent thread (subject changed)');
 });

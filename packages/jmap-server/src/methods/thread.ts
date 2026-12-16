@@ -1,5 +1,5 @@
 /**
- * Thread/* (RFC 8621 §3). Threads are derived (Message.threadId, see mail/thread.ts).
+ * Thread/* (RFC 8621 §3). Threads are derived (Message.threadId, see storage thread.ts).
  * Rows delivered by other writers without a threadId are derived first, so
  * membership and the state string always agree (RFC 8620 §1.6.2).
  */
@@ -8,7 +8,7 @@ import { registerMethod } from '../dispatcher.js';
 import { CAP_MAIL } from '../capabilities.js';
 import { cannotCalculateChanges, requestTooLarge } from '../errors.js';
 import { decodeEmailState, emailState, emailStateParts, encodeEmailState, type EmailStateParts } from '../state.js';
-import { deriveMissingThreads } from '../mail/thread.js';
+import { deriveMissingThreads } from '@coremail/storage';
 import { parseGetArgs } from './common.js';
 import { changedMessageIds, existedAt, parseMaxChanges, windowFloor, type WindowRow } from './email-changes.js';
 import type { JsonObject } from '../types.js';

@@ -19,10 +19,10 @@
 import type { Message } from '@prisma/client';
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { parseRawMessage, type ParsedMessage } from './mime/index.js';
+import { parseRawMessage } from './mime/index.js';
 import { storeRawMessage } from './raw-message-default.js';
 import { truncateBodyColumn } from './raw-message.js';
-import { createMessage, type MessageStoreTx } from './message-store.js';
+import { createMessageInThread, threadForNewMessage } from './thread.js';
 import { deferMailboxChanges } from './realtime/change-scope.js';
 import { attachmentKey, uploadBuffer } from './minio/index.js';
 
@@ -37,11 +37,6 @@ export interface StoreRawOptions {
   bccAddrs?: string[];
   /** Arrival time of the row (JMAP Email/import receivedAt); default now. */
   createdAt?: Date;
-  /**
-   * Thread of the new row, resolved inside the creating transaction (JMAP, RFC 8621 §3):
-   * null makes the row its own thread root. Without it threadId stays null (derived later).
-   */
-  resolveThread?: (tx: MessageStoreTx, parsed: ParsedMessage) => Promise<string | null>;
 }
 
 export function storeRawInFolder(opts: StoreRawOptions): Promise<Message> {
@@ -52,9 +47,12 @@ async function store(opts: StoreRawOptions): Promise<Message> {
   const parsed = await parseRawMessage(opts.raw);
   const { storagePath } = await storeRawMessage(opts.raw);
   const unread = !opts.flags.includes('\\Seen');
+  // conversation view: the thread (RFC 8621 §3) is set with the row, resolved before the transaction
+  const thread = await threadForNewMessage(opts.mailboxId, opts.folderId, {
+    ...parsed, mimeTypes: parsed.attachments.map((a) => a.mimeType),
+  });
   const msg = await prisma.$transaction(async (tx) => {
-    const thread = opts.resolveThread ? await opts.resolveThread(tx, parsed) : undefined;
-    const created = await createMessage(tx, opts.mailboxId, opts.folderId, {
+    const created = await createMessageInThread(tx, opts.mailboxId, opts.folderId, {
       flags: opts.flags,
       subject: parsed.subject,
       fromAddr: parsed.fromAddr,
@@ -73,14 +71,11 @@ async function store(opts: StoreRawOptions): Promise<Message> {
       rawSize: opts.raw.length,
       storagePath,
       ...(opts.createdAt ? { createdAt: opts.createdAt } : {}),
-      ...(thread ? { threadId: thread } : {}),
-    });
+    }, thread);
     await tx.folder.update({
       where: { id: opts.folderId },
       data: { totalCount: { increment: 1 }, ...(unread ? { unreadCount: { increment: 1 } } : {}), changeKey: created.modSeq.toString() },
     });
-    // own thread root: set in the same transaction, the row is never seen without it
-    if (thread === null) return tx.message.update({ where: { id: created.id }, data: { threadId: created.id } });
     return created;
   });
   for (const [index, att] of parsed.attachments.entries()) {

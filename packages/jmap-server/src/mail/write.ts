@@ -9,7 +9,6 @@ import {
 } from '@coremail/storage';
 import { setError, type SetError } from '../errors.js';
 import type { AccountContext } from '../types.js';
-import { resolveThreadId } from './thread.js';
 
 export interface StoredMessage {
   id: string;
@@ -35,13 +34,11 @@ export async function storeEmailFromRaw(
   const quotaError = await writeQuotaError(account.mailboxId, raw.length);
   if (quotaError) throw quotaError;
   // 10.9.6: the shared writer (raw object first, row + folder counters in one
-  // transaction, attachments best-effort). The thread (RFC 8621 §3) is assigned in
-  // the creating transaction: the row is never visible without its threadId.
+  // transaction, attachments best-effort). The writer sets the thread (RFC 8621 §3,
+  // storage thread.ts) with the row: it is never visible without its threadId.
   const msg = await storeRawInFolder({
     mailboxId: account.mailboxId, folderId, raw, flags,
     ...(receivedAt ? { createdAt: receivedAt } : {}),
-    resolveThread: (tx, parsed) => resolveThreadId(
-      { id: '', messageId: parsed.messageId, inReplyTo: parsed.inReplyTo, references: parsed.references }, account.mailboxId, tx),
   });
   const threadId = msg.threadId ?? msg.id;
   return { id: msg.id, folderId, threadId, size: raw.length };

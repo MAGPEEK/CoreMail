@@ -14,7 +14,7 @@
 import { prisma } from '@coremail/storage';
 import { unsupportedFilter, unsupportedSort, MethodError } from '../errors.js';
 import { flagVariants, hasKeywordFlag } from '../mail/keywords.js';
-import { deriveMissingThreads } from '../mail/thread.js';
+import { deriveMissingThreads } from '@coremail/storage';
 import { compareBy } from './common.js';
 import type { AccountContext, JsonObject } from '../types.js';
 
