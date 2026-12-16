@@ -17,10 +17,12 @@ import { translate, fmt } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { useUiStore } from '../store/ui.js';
 import {
-  mailApiBase, foldersQueryKey, isReadOnlyMailbox, READ_ONLY_HINT,
+  mailApiBase, mailboxKey, foldersQueryKey, isReadOnlyMailbox, READ_ONLY_HINT,
   type AccessibleMailboxEntry, type MailboxRef,
 } from '../lib/mailboxContext.js';
 import { ACCESSIBLE_MAILBOXES_KEY } from './useActiveMailbox.js';
+import { threadQuery } from './useThread.js';
+import { threadIdsInFolder } from '../lib/conversationView.js';
 
 type BulkBody = { ids: string[]; action: string; folderId?: string };
 
@@ -167,6 +169,12 @@ export function useMailActions() {
     if (refuseReadOnly(ref)) return false;
     if (body.action === 'delete' && body.folderId === folderIdByName('Trash', ref)
       && !window.confirm(fmt(translate('confirm_delete_permanent'), { n: count }))) return false;
+    // the open-message caches of the messages acted on, from the loaded thread (no thread loaded → no card of it open);
+    // read before the action — the refetched thread no longer lists moved ones
+    const affected = threadIdsInFolder(
+      qc.getQueryData<ThreadMessage[]>(threadQuery({ key: mailboxKey(ref), base: mailApiBase(ref) }, threadId).queryKey) ?? [],
+      body.folderId,
+    );
     try {
       await api.post(`${mailApiBase(ref)}/threads/${encodeURIComponent(threadId)}/actions`, body);
       if (body.action === 'move' && body.targetFolderId) useUiStore.getState().noteMoveTarget(body.targetFolderId);
@@ -176,8 +184,9 @@ export function useMailActions() {
       return false;
     } finally {
       invalidate(); // the thread cache lives under ['messages', 'thread', …]
+      for (const id of affected) void qc.invalidateQueries({ queryKey: ['message', id] });
     }
-  }, [folderIdByName, invalidate, refuseReadOnly]);
+  }, [folderIdByName, invalidate, qc, refuseReadOnly]);
 
   /**
    * Original folders of message ids, looked up in the cached message lists
