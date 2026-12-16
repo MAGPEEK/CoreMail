@@ -12,12 +12,17 @@
  *  - thread: every live row of the thread outside Trash / Junk, oldest first.
  * Callers do the access checks; `readable` limits the cross-folder parts
  * (totalCount, participants, thread rows) to folders the caller may read.
+ * A thread is loaded with its newest {@link THREAD_MESSAGE_CAP} rows at most
+ * (totalCount still counts them all).
  */
 import { prisma } from '@coremail/storage';
 
 type Row = Record<string, unknown>;
 type FindMany = (args: unknown) => Promise<Row[]>;
 const findMessages = (args: unknown): Promise<Row[]> => (prisma.message.findMany as unknown as FindMany)(args);
+
+/** Most rows of one thread loaded (thread view, participants of a list row): the newest ones. */
+export const THREAD_MESSAGE_CAP = 200;
 
 /** Top-level folders whose rows are not part of a conversation outside them. */
 export const HIDDEN_THREAD_FOLDERS = ['Trash', 'Junk'];
@@ -50,6 +55,14 @@ export function inThreads(tids: string[]): Row[] {
 export function threadFolders(mailboxId: string): Row {
   return { mailboxId, NOT: { parentId: null, name: { in: HIDDEN_THREAD_FOLDERS } } };
 }
+
+/** Thread rows of the mailbox the caller may read (in the query, so unreadable rows never take a capped slot). */
+async function threadRowsWhere(mailboxId: string, readable?: (folderId: string) => boolean): Promise<Row> {
+  if (!readable) return { deletedAt: null, folder: threadFolders(mailboxId) };
+  const ids = (await prisma.folder.findMany({ where: { mailboxId }, select: { id: true } })).map((f) => f.id).filter(readable);
+  return { deletedAt: null, folder: threadFolders(mailboxId), folderId: { in: ids } };
+}
+const NEWEST_FIRST = [{ date: 'desc' }, { id: 'desc' }];
 
 // Sort columns of the latest row (same fields as lib/message-sort.ts); only these fixed strings reach the SQL.
 const SORT_COLUMNS: Record<string, string> = { date: 'l."date"', from: 'l."fromAddr"', subject: 'l."subject"', size: 'l."rawSize"' };
@@ -120,17 +133,19 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
   if (o.flat) return { conversations: flatConversations(page, await findMessages({ where: { id: { in: page.map((r) => r.id) } }, select: o.select })), total };
   const tids = page.map((r) => r.tid);
   const snooze = o.snoozeFilter ? { OR: [{ snoozeUntil: null }, { snoozeUntil: { lte: new Date() } }] } : {};
-  const [latest, inFolder, everywhere] = await Promise.all([
+  const where = await threadRowsWhere(o.mailboxId, o.readable);
+  const [latest, inFolder, perThread] = await Promise.all([
     findMessages({ where: { id: { in: page.map((r) => r.id) } }, select: o.select }),
     findMessages({
       where: { folderId: o.folderId, deletedAt: null, AND: [snooze, { OR: inThreads(tids) }] },
       select: { id: true, threadId: true, flags: true, attachments: { select: { id: true } } },
     }),
-    findMessages({
-      where: { deletedAt: null, folder: threadFolders(o.mailboxId), OR: inThreads(tids) },
-      select: { id: true, threadId: true, folderId: true, fromAddr: true, date: true },
-      orderBy: [{ date: 'asc' }, { id: 'asc' }],
-    }),
+    // one capped query per thread of the page (a cap over all of them would let one big thread crowd out the rest)
+    Promise.all(tids.map(async (tid) => {
+      const t = { ...where, OR: inThreads([tid]) };
+      const rows = await findMessages({ where: t, select: { id: true, threadId: true, folderId: true, fromAddr: true, date: true }, orderBy: NEWEST_FIRST, take: THREAD_MESSAGE_CAP });
+      return { tid, rows, totalCount: rows.length < THREAD_MESSAGE_CAP ? rows.length : await prisma.message.count({ where: t as never }) };
+    })),
   ]);
   const here = new Map<string, { count: number; unread: number; hasAttachments: boolean; flagged: boolean }>();
   for (const m of inFolder) {
@@ -143,13 +158,13 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
     here.set(tidOf(m), s);
   }
   const across = new Map<string, { totalCount: number; participants: string[] }>();
-  for (const m of [...everywhere].sort(byDate)) {
-    if (o.readable && !o.readable(m['folderId'] as string)) continue;
-    const a = across.get(tidOf(m)) ?? { totalCount: 0, participants: [] };
-    a.totalCount++;
-    const from = String(m['fromAddr'] ?? '').trim().toLowerCase();
-    if (from && !a.participants.includes(from)) a.participants.push(from);
-    across.set(tidOf(m), a);
+  for (const { tid, rows, totalCount } of perThread) {
+    const participants: string[] = [];
+    for (const m of [...rows].sort(byDate)) {
+      const from = String(m['fromAddr'] ?? '').trim().toLowerCase();
+      if (from && !participants.includes(from)) participants.push(from);
+    }
+    across.set(tid, { totalCount, participants });
   }
   const byId = new Map(latest.map((m) => [m['id'] as string, m]));
   const conversations = page.flatMap(({ tid, id }) => {
@@ -183,15 +198,16 @@ function flatConversations(page: Array<{ id: string }>, rows: Row[]): Row[] {
 
 /**
  * ThreadMessage rows of a thread (summary + folderId / folderName / folderRole):
- * live rows outside Trash / Junk in folders the caller may read, oldest first.
- * Empty = not found (404 for the caller).
+ * live rows outside Trash / Junk in folders the caller may read, oldest first —
+ * the newest {@link THREAD_MESSAGE_CAP} of them. Empty = not found (404 for the caller).
  */
 export async function loadThread(mailboxId: string, threadId: string, select: Row, readable?: (folderId: string) => boolean): Promise<Row[]> {
-  const rows = (await findMessages({
-    where: { deletedAt: null, folder: threadFolders(mailboxId), OR: inThreads([threadId]) },
+  const rows = await findMessages({
+    where: { ...(await threadRowsWhere(mailboxId, readable)), OR: inThreads([threadId]) },
     select: { ...select, threadId: true, folderId: true, date: true },
-    orderBy: [{ date: 'asc' }, { id: 'asc' }],
-  })).filter((m) => !readable || readable(m['folderId'] as string));
+    orderBy: NEWEST_FIRST,
+    take: THREAD_MESSAGE_CAP,
+  });
   if (rows.length === 0) return [];
   const folders = await prisma.folder.findMany({
     where: { id: { in: [...new Set(rows.map((m) => m['folderId'] as string))] }, mailboxId },

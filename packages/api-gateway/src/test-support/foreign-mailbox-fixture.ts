@@ -242,9 +242,14 @@ installFakePrisma({
   },
   message: {
     findMany: (a) => {
-      const q = a as { where: Row; select?: Row };
+      const q = a as { where: Row; select?: Row; orderBy?: Row | Row[]; take?: number };
       if (q.select && 'subject' in q.select) summarySelects.push(q.select);
-      return messages.filter((m) => matches(m, q.where)).map((m) => ({ ...m }));
+      const found = messages.filter((m) => matches(m, q.where)).map((m) => ({ ...m }));
+      if (q.take === undefined) return found;
+      // capped queries (conversation view): orderBy + take honoured
+      const keys = (Array.isArray(q.orderBy) ? q.orderBy : q.orderBy ? [q.orderBy] : []).map((o) => Object.entries(o)[0]!);
+      const cmp = (x: unknown, y: unknown): number => (x instanceof Date && y instanceof Date ? x.getTime() - y.getTime() : String(x).localeCompare(String(y)));
+      return found.sort((x, y) => keys.reduce((r, [k, dir]) => r || cmp(x[k], y[k]) * (dir === 'desc' ? -1 : 1), 0)).slice(0, q.take);
     },
     findFirst: (a) => {
       messageFindFirstArgs.push(a as Row);

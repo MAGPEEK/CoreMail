@@ -141,6 +141,20 @@ test('Trash / Junk are flat: one conversation per row with its stored threadId; 
   assert.ok(!(msg('a1')['flags'] as string[]).includes('\\Seen'), 'the INBOX rows of the thread stay as they are');
 });
 
+test('a big thread loads its newest 200 rows; totalCount still counts them all', async () => {
+  for (let i = 0; i < 205; i++) {
+    addMessage(`big${i}`, 'f-alice-inbox', { threadId: 'big0', date: new Date(Date.UTC(2026, 10, 1, 0, i)), fromAddr: `p${i}@x.com` });
+  }
+  const t = tok('alice');
+  const list = await call('GET', `${OWN}/folders/f-alice-inbox/messages?view=conversations`, t);
+  const big = (list.json['conversations'] as Row[]).find((c) => c['threadId'] === 'big0')!;
+  assert.deepEqual([big['count'], big['totalCount'], (big['participants'] as string[]).length, (big['participants'] as string[])[0]],
+    [205, 205, 200, 'p5@x.com'], 'participants of the newest 200, oldest first');
+  const thread = await call('GET', `${OWN}/threads/big0`, t);
+  const ids = (thread.json['messages'] as Row[]).map((m) => m['id']);
+  assert.deepEqual([ids.length, ids[0], ids[199]], [200, 'big5', 'big204']);
+});
+
 test('shared mailbox (FULL_ACCESS): list, thread and actions scoped to the mailbox, audited', async () => {
   addMessage('x1', 'f-sm1-inbox', { threadId: 'x1', date: at(1), fromAddr: 'a@x.com' });
   addMessage('x2', 'f-sm1-proj', { threadId: 'x1', date: at(2), fromAddr: 'b@x.com' });
