@@ -79,6 +79,18 @@ export function buildQuoteHtml(
 export const prefixQuoteLines = (text: string): string =>
   text.split(/\r?\n/).map((l) => (l ? `> ${l}` : '>')).join('\n');
 
+/** A top-level block of the editor: node type, its quote attribute, its text. */
+export interface TextBlock { type: string; quote?: unknown; text: string }
+
+/**
+ * Text of the body (plain-text mail and the HTML mail's text alternative): a "prefix"
+ * quote gets "> " in front of every line, without the empty lines of its <hr> / empty first block.
+ */
+export const composeBodyText = (blocks: readonly TextBlock[]): string =>
+  blocks.map((b) => (b.type === 'blockquote' && b.quote === 'prefix'
+    ? prefixQuoteLines(b.text.replace(/^(?:[ \t]*\r?\n)+/, ''))
+    : b.text)).join('\n');
+
 /** The preference that applies to a mode (anything but reply / forward: include). */
 export function quotePrefFor(mode: ComposeMode | undefined, prefs: { replyQuote: ReplyQuote; forwardQuote: ForwardQuote }): ReplyQuote {
   return mode === 'forward' ? prefs.forwardQuote : isReplyMode(mode) ? prefs.replyQuote : 'include';

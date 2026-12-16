@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  LONG_QUOTE_CHARS, QUOTE_ATTR, buildQuoteHtml, initialBodyHtml, isLongQuote, isReplyMode, quoteHeaderLines,
+  LONG_QUOTE_CHARS, QUOTE_ATTR, buildQuoteHtml, composeBodyText, initialBodyHtml, isLongQuote, isReplyMode, quoteHeaderLines,
   forwardsSingleAttachments, originalEmlName, prefixQuoteLines, quotePrefFor, quoteStartsFolded, quoteStyleFor, quoteStyleOf,
   quotedPart, subjectFor, textToParagraphsHtml,
 } from './composeQuote.ts';
@@ -132,4 +132,17 @@ test('attach: .eml name is sanitised; a forward does not add single attachments'
   assert.equal(forwardsSingleAttachments('forward', 'include'), true);
   assert.equal(forwardsSingleAttachments('forward', 'prefix'), true);
   assert.equal(forwardsSingleAttachments('reply', 'include'), false);
+});
+
+test('body text: a prefix quote gets "> " in either format, without leading empty lines', () => {
+  const blocks = [
+    { type: 'paragraph', quote: undefined, text: 'Hallo' },
+    { type: 'paragraph', quote: undefined, text: '' },
+    { type: 'blockquote', quote: 'prefix', text: '\n\n \nVon: a@b.test\nText\n\nEnde' },
+  ];
+  assert.equal(composeBodyText(blocks), 'Hallo\n\n> Von: a@b.test\n> Text\n>\n> Ende');
+  // include / indent quotes and other blocks stay as they are
+  assert.equal(composeBodyText([{ type: 'blockquote', quote: '', text: '\nx' }, { type: 'blockquote', quote: 'indent', text: 'y' }]), '\nx\ny');
+  assert.equal(composeBodyText([{ type: 'paragraph', quote: 'prefix', text: 'p' }]), 'p');
+  assert.equal(composeBodyText([]), '');
 });
