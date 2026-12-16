@@ -1,5 +1,5 @@
 import {
-  prisma, createMessageInThread, threadForNewMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
+  prisma, createMessageInThread, threadForNewMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE, inBatches,
   parseRawMessage, storeRawMessage, truncateBodyColumn, parseMimeTree, headerBytes, bodyBytes,
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
@@ -647,10 +647,11 @@ export async function handleCopy(
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);
     return;
   }
-  // Fresh UIDs + one modSeq in the target, reserved atomically (never a stale uidNext).
-  const { mapping } = await prisma.$transaction((tx) => copyMessages(
-    tx, sourceMsgs.map((m) => m.id), target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
-  ));
+  // Fresh UIDs + one modSeq per batch in the target, reserved atomically (never a stale uidNext).
+  // One transaction per 1000 messages; a failing batch → NO, earlier copies stay (inBatches).
+  const mapping = await inBatches(sourceMsgs.map((m) => m.id), async (ids) => (await prisma.$transaction((tx) => copyMessages(
+    tx, ids, target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
+  ))).mapping);
   if (mapping.length > 0) await refreshCounters([target.id]);
 
   const copyUid = `[COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}]`;
@@ -713,13 +714,14 @@ export async function handleMove(
   const crossMailbox = target.mailboxId !== sourceMailboxId;
   // 10.9.4: only rows still live in the selected folder move — one another client
   // moved or expunged since loadMessages stays where it is (and is not reported).
-  const { mapping } = await prisma.$transaction((tx) => moveMessages(
-    tx, matched.map((m) => m.id), target.id,
+  // One transaction per 1000 messages; a failing batch → NO, earlier batches stay moved (inBatches).
+  const mapping = await inBatches(matched.map((m) => m.id), async (ids) => (await prisma.$transaction((tx) => moveMessages(
+    tx, ids, target.id,
     {
       targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
       ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
     },
-  ));
+  ))).mapping);
   if (mapping.length > 0) {
     await refreshCounters([view.folderId, target.id]);
     sendUntagged(session, `OK [COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}] Moved`);
@@ -1677,7 +1679,7 @@ export async function handleStore(
     return;
   }
 
-  // One new mailbox modSeq for the whole STORE (RFC 7162 §3.1: HIGHESTMODSEQ ≥ every MODSEQ).
+  // One new mailbox modSeq per batch of the STORE (RFC 7162 §3.1: HIGHESTMODSEQ ≥ every MODSEQ).
   // The flags read above only decide whether a write is needed: the new flags
   // are computed from the rows re-read under the mailbox lock (modifyFlags), so
   // concurrent "+FLAGS" from two clients both survive.
@@ -1685,14 +1687,15 @@ export async function handleStore(
   const mailboxId = selectedMailboxId(session, view);
   const fresh = new Map<string, { flags: string[]; modSeq: bigint }>();
   const conflicts = new Set<string>();
-  const stored = toWrite.length === 0 ? [] : await prisma.$transaction((tx) => modifyFlags(
-    tx, toWrite.map((c) => c.id), (flags, modSeq, id) => {
+  // One transaction per 1000 messages; a failing batch → NO, earlier batches stay stored (inBatches).
+  const stored = await inBatches(toWrite.map((c) => c.id), (ids) => prisma.$transaction((tx) => modifyFlags(
+    tx, ids, (flags, modSeq, id) => {
       fresh.set(id, { flags, modSeq });
       if (unchangedSince !== null && modSeq > unchangedSince) { conflicts.add(id); return null; }
       const updated = apply(flags);
       return differs(updated, flags) ? updated : null;
     }, { mailboxId },
-  ));
+  )));
   const storedById = new Map(stored.map((s) => [s.id, s]));
   for (const r of [...results]) {
     if (conflicts.has(r.id)) {

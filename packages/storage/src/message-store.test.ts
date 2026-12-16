@@ -522,3 +522,18 @@ test('realtime: changes recorded outside a transaction are published shortly aft
   await new Promise((r) => setTimeout(r, 150));
   assert.deepEqual(seen, [{ mailboxId: 'mb1', kinds: ['flags', 'folders'] }]);
 });
+
+test('inBatches: batches of WRITE_BATCH_SIZE in order; a failing batch leaves the earlier ones applied and throws', async () => {
+  const ids = Array.from({ length: 2500 }, (_, i) => `m${i}`);
+  const seen: number[] = [];
+  const out = await store.inBatches(ids, async (batch) => { seen.push(batch.length); return batch; });
+  assert.deepEqual(seen, [1000, 1000, 500]);
+  assert.deepEqual(out, ids);
+  const applied: string[] = [];
+  await assert.rejects(store.inBatches(ids, async (batch) => {
+    if (applied.length >= 1000) throw new Error('batch 2 failed');
+    applied.push(...batch);
+    return batch;
+  }), /batch 2 failed/);
+  assert.equal(applied.length, 1000, 'the first batch stays applied, the third never runs');
+});

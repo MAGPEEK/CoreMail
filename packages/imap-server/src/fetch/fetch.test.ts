@@ -29,12 +29,14 @@ const objects = new Map<string, Buffer>();
 
 interface Row { id: string; uid: number; modSeq: bigint; flags: string[]; storagePath: string | null; rawSize: number; [k: string]: unknown }
 let rows: Row[] = [];
+let transactions = 0;
 const prismaFake = {
   $on: () => undefined,
-  $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(prismaFake),
+  $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => { transactions++; return fn(prismaFake); },
   message: {
-    findMany: async (args?: { where?: { modSeq?: { gt: bigint } } }) => rows
+    findMany: async (args?: { where?: { modSeq?: { gt: bigint }; id?: { in?: string[] } } }) => rows
       .filter((r) => !args?.where?.modSeq || r.modSeq > args.where.modSeq.gt)
+      .filter((r) => !args?.where?.id?.in || args.where.id.in.includes(r.id))
       .map((r) => ({ ...r, flags: [...r.flags] })),
     // legacy-row bodies (commands/index.ts legacyBodies)
     findUnique: async ({ where }: { where: { id: string } }) => rows.find((x) => x.id === where.id) ?? null,
@@ -66,7 +68,7 @@ const { parseMimeTree, storeRawMessage } = await import('@coremail/storage');
 const { parseFetchItems, parseSection, sectionLabel, FetchParseError } = await import('./fetch-items.js');
 const { extractSection, applyPartial, renderBodyStructure, renderEnvelope, envelopeFromDb, envelopeFromHeaders } = await import('./render.js');
 const { toBuffer, imapString, flagList, mailboxName } = await import('./imap-string.js');
-const { handleFetch } = await import('../commands/index.js');
+const { handleFetch, handleStore } = await import('../commands/index.js');
 
 const str = (chunks: Array<string | Buffer>): string => toBuffer(chunks).toString('utf8');
 const section = (spec: string): string => {
@@ -277,4 +279,14 @@ test('FETCH: more than 32 body sections → BAD; responses above 2× the message
   sess = session();
   await handleFetch(sess.s as never, 'A9', ['1', '(BINARY.PEEK[2]<0.1> BINARY.PEEK[2]<1.1> BINARY.PEEK[2]<2.1> BINARY.PEEK[2]<3.1>)'], false);
   assert.equal(sess.text(), 'A9 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
+});
+
+test('UID STORE 1:* on 2500 messages runs in batches of 1000 ids, one transaction each', async () => {
+  rows = Array.from({ length: 2500 }, (_, i) => baseRow({ id: `s${i}`, uid: i + 1, modSeq: 1n }));
+  const { s, text } = session();
+  transactions = 0;
+  await handleStore(s as never, 'A8', ['1:*', '+FLAGS.SILENT', '(\\Flagged)'], true);
+  assert.match(text(), /A8 OK STORE completed\r\n$/);
+  assert.equal(transactions, 3);
+  assert.ok(rows.every((r) => r.flags.includes('\\Flagged')));
 });
