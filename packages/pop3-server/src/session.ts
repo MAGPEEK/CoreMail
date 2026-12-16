@@ -138,8 +138,20 @@ export class POP3Session {
     socket.setTimeout(IDLE_TIMEOUT_MS, () => {
       if (this.socket !== socket) return;
       this.closed = true;
-      socket.end('-ERR autologout: idle for too long\r\n');
+      this.closeGracefully('-ERR autologout: idle for too long\r\n');
     });
+  }
+
+  /**
+   * Half-closes (optionally with a last line) and destroys after a grace period.
+   * end() alone leaked when the peer never answered our FIN or reset — the fd
+   * and its connection-limit slots stayed (same fix as SMTP closeGracefully).
+   */
+  private closeGracefully(data?: string): void {
+    const socket = this.socket;
+    if (data) socket.end(data);
+    else socket.end();
+    setTimeout(() => socket.destroy(), 2000).unref();
   }
 
   private send(line: string) {
@@ -177,7 +189,7 @@ export class POP3Session {
     // A client that never sends CRLF must not grow the buffer without limit.
     if (this.buf.length > MAX_PENDING_CHARS) {
       this.closed = true;
-      this.socket.end('-ERR line too long\r\n');
+      this.closeGracefully('-ERR line too long\r\n');
       return;
     }
     this.lines.push(...lines);
@@ -269,7 +281,7 @@ export class POP3Session {
       }
       this.send(reply);
       this.closed = true;
-      this.socket.end();
+      this.closeGracefully();
       return;
     }
 
@@ -451,7 +463,7 @@ export class POP3Session {
       if (this.closed) return;
       this.send(message);
       this.closed = true;
-      this.socket.end();
+      this.closeGracefully();
     });
   }
 

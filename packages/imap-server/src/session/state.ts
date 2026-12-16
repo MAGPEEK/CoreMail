@@ -229,6 +229,16 @@ export async function waitForOutputRoom(session: ImapSession): Promise<void> {
   }
 }
 
+/**
+ * Half-closes (optionally with a last line) and destroys after a grace period.
+ * end() alone leaked when the peer never answered our FIN or reset — the fd
+ * and its connection-limit slots stayed (same fix as SMTP closeGracefully).
+ */
+export function closeGracefully(socket: ImapSocket, data?: string): void {
+  socket.end(data);
+  setTimeout(() => socket.destroy(), 2000).unref();
+}
+
 export function send(session: ImapSession, line: string): void {
   session.socket.write(`${line}\r\n`);
 }

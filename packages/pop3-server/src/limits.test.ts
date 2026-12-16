@@ -165,3 +165,66 @@ test('v8.1 review: the default per-IP cap is 50 (NAT offices)', { skip: !!proces
   assert.equal(over.ok, false);
   for (const release of releases) release();
 });
+
+// ── peer resets, graceful close, lock-check timeout ─────────────────────────
+
+/** Fails the test if anything reached uncaughtException (the RST used to crash the process). */
+function trapUncaught(t: TestContext): unknown[] {
+  const caught: unknown[] = [];
+  const onErr = (err: unknown) => { caught.push(err); };
+  process.on('uncaughtException', onErr);
+  t.after(() => process.off('uncaughtException', onErr));
+  return caught;
+}
+
+test('a peer that answers the refusal with a TCP RST does not crash the process', async (t) => {
+  const caught = trapUncaught(t);
+  for (const blocked of [true, false]) {
+    const limiter = new ConnectionLimiter({ maxPerIp: 1, maxTotal: 100 });
+    const g = fakeGuard({ blocked });
+    const server = net.createServer((raw) => { if (admitConnection(raw, false, limiter, g.guard)) raw.write('+OK ready\r\n'); });
+    const port = await listen(t, server);
+    const first = blocked ? null : await open(port); // holds the only slot
+    t.after(() => first?.socket.destroy());
+    if (first) await waitFor(() => first.data.startsWith('+OK'));
+    // allowHalfOpen: the client does not answer the server's FIN, so the RST reaches a live socket
+    const c = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    c.on('error', () => undefined);
+    await new Promise((r) => c.once('data', r));
+    c.resetAndDestroy();
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.deepEqual(caught, []);
+});
+
+test('QUIT and an overlong line destroy the connection even if the peer never closes its side', async (t) => {
+  let serverSide!: Promise<void>;
+  const server = net.createServer((s) => {
+    serverSide = new Promise((r) => s.once('close', () => r()));
+    new POP3Session(s, false).start();
+  });
+  const port = await listen(t, server);
+  for (const input of ['QUIT\r\n', 'x'.repeat(9000)]) {
+    // allowHalfOpen: the client never answers the server's FIN, only a destroy ends the server socket
+    const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    t.after(() => socket.destroy());
+    socket.on('error', () => undefined);
+    await new Promise((r) => socket.once('data', r));
+    socket.write(input);
+    await Promise.race([serverSide, new Promise((_r, rej) => setTimeout(() => rej(new Error(`still open after ${input.slice(0, 4)}`)), 3500))]);
+  }
+});
+
+test('the connect-time lock check fails open after 30 s when the guard never answers', { timeout: 10_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const guard = { isBlocked: () => false, lockedFor: () => new Promise<number>(() => undefined), refused: () => undefined };
+  const raw = { remoteAddress: '192.0.2.1', destroyed: false } as net.Socket;
+  let settled: boolean | undefined;
+  const pending = refuseIfLocked(raw, false, guard).then((r) => { settled = r; });
+  t.mock.timers.tick(29_999);
+  await Promise.resolve();
+  assert.equal(settled, undefined);
+  t.mock.timers.tick(1);
+  await pending;
+  assert.equal(settled, false);
+});

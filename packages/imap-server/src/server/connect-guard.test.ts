@@ -104,3 +104,61 @@ test('implicit TLS (993): blocked and locked IPs are dropped on the raw socket, 
   assert.equal(r.secure, true);
   assert.match(r.data, /^\* OK /);
 });
+
+// ── peer resets, graceful close, lock-check timeout ─────────────────────────
+
+test('a peer that answers the BYE with a TCP RST does not crash the process (blocked, over the limit)', async (t) => {
+  const caught: unknown[] = [];
+  const onErr = (err: unknown) => { caught.push(err); };
+  process.on('uncaughtException', onErr);
+  t.after(() => process.off('uncaughtException', onErr));
+  for (const blocked of [true, false]) {
+    const limiter = new core.ConnectionLimiter({ maxPerIp: 1, maxTotal: 100 });
+    const port = await listen(t, createImapServer(undefined, { connectGuard: guard({ blocked }).guard, limiter }));
+    const first = blocked ? null : net.connect(port, '127.0.0.1'); // holds the only slot
+    if (first) { t.after(() => first.destroy()); await new Promise((r) => first.once('data', r)); }
+    // allowHalfOpen: the client does not answer the server's FIN, so the RST reaches a live socket
+    const c = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    c.on('error', noop);
+    const bye = await new Promise<string>((r) => c.once('data', (d) => r(String(d))));
+    assert.match(bye, /^\* BYE/);
+    c.resetAndDestroy();
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.deepEqual(caught, []);
+});
+
+test('LOGOUT and an overlong line destroy the connection even if the peer never closes its side', async (t) => {
+  const server = createImapServer(undefined, { connectGuard: guard({}).guard });
+  let serverSide!: Promise<void>;
+  server.on('connection', (s: net.Socket) => { serverSide = new Promise((r) => s.once('close', () => r())); });
+  const port = await listen(t, server);
+  for (const input of ['a LOGOUT\r\n', 'x'.repeat(9000)]) {
+    // allowHalfOpen: the client never answers the server's FIN, only a destroy ends the server socket
+    const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    t.after(() => socket.destroy());
+    socket.on('error', noop);
+    await new Promise((r) => socket.once('data', r));
+    socket.write(input);
+    await Promise.race([serverSide, new Promise((_r, rej) => setTimeout(() => rej(new Error(`still open after ${input.slice(0, 8)}`)), 3500))]);
+  }
+});
+
+test('the connect-time lock check fails open after 30 s when the guard never answers', { timeout: 10_000 }, async (t) => {
+  let asked = false;
+  const g = { isBlocked: () => false, lockedFor: () => { asked = true; return new Promise<number>(noop); }, refused: noop };
+  const port = await listen(t, createImapServer(undefined, { connectGuard: g }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = net.connect(port, '127.0.0.1');
+  t.after(() => c.destroy());
+  let data = '';
+  c.on('data', (d) => { data += String(d); });
+  const until = async (cond: () => boolean): Promise<void> => { while (!cond()) await new Promise((r) => setImmediate(r)); };
+  await until(() => asked);
+  t.mock.timers.tick(29_999);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(data, '', 'no greeting before the timeout');
+  t.mock.timers.tick(1);
+  await until(() => data.includes('\r\n'));
+  assert.match(data, /^\* OK \[CAPABILITY /);
+});
