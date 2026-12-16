@@ -20,7 +20,7 @@ import type { Density, ReadingPane } from '../store/ui.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
 import type { RulePreset } from '../api/rule-types.js';
 import { api, downloadFile, fetchText } from '../api/client.js';
-import type { MessagesResponse, MessageSummary, MessageFilter, Folder, Category, ConversationsResponse, ConversationSummary } from '../api/types.js';
+import type { Message, MessagesResponse, MessageSummary, MessageFilter, Folder, Category, ConversationsResponse, ConversationSummary } from '../api/types.js';
 import { useUiStore, useUiPrefs } from '../store/ui.js';
 import { nextPageOffset, flattenPages, pageQuery } from '../lib/paging.js';
 import { toastError } from '../lib/errors.js';
@@ -702,7 +702,8 @@ export function MessageList({ folderId, leading }: Props) {
 
   // ── Targets + undoable actions (shared with the keyboard shortcuts) ─────────
   const locate = (id: string): MessageLocation => ({
-    id, folderId: displayMessages.find((m) => m.id === id)?.folderId ?? folderId,
+    // 10.10: a message opened from an expanded conversation may live in another folder
+    id, folderId: displayMessages.find((m) => m.id === id)?.folderId ?? qc.getQueryData<Message>(['message', id])?.folderId ?? folderId,
   });
   /** The message a keyboard command is about: the focused row (arrow keys move focus only), else the open one. */
   const anchorId = (): string | undefined => rowWithFocus() ?? selectedMessageId ?? undefined;
@@ -1236,7 +1237,7 @@ export function MessageList({ folderId, leading }: Props) {
                 folders={folders}
                 readOnly={readOnly}
                 conversation={conv}
-                senderLabel={conv ? participantsLabel(conv.participants, ownAddrs, meLabel, { [msg.fromAddr.toLowerCase()]: msg.fromName ?? '' }) : undefined}
+                senderLabel={conv && showCount(conv.totalCount) ? participantsLabel(conv.participants, ownAddrs, meLabel) : undefined}
                 expanded={open}
                 onToggleExpand={conv ? () => toggleThread(conv.threadId) : undefined}
               />
