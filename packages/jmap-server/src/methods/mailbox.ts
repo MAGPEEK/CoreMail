@@ -4,7 +4,7 @@
  * (CoreMail keeps no thread counters).
  */
 import { createsParentCycle } from './mailbox-tree.js';
-import { prisma, reservedFolderPrefix, announceFolderListChange, deleteFolderMovingMail, renewFolders } from '@coremail/storage';
+import { prisma, reservedFolderPrefix, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, announceFolderListChange, deleteFolderMovingMail, renewFolders } from '@coremail/storage';
 import { registerMethod } from '../dispatcher.js';
 import { CAP_MAIL } from '../capabilities.js';
 import { cannotCalculateChanges, setError, unsupportedFilter, unsupportedSort } from '../errors.js';
@@ -179,6 +179,7 @@ registerMethod('Mailbox/set', CAP_MAIL, async (args, ctx) => {
     // 9.1: names under an IMAP namespace prefix ("Shared/", "Other Users/") are reserved.
     const reservedCreate = reservedFolderPrefix(name);
     if (reservedCreate) { notCreated[cid] = setError('invalidProperties', `names starting with "${reservedCreate}/" are reserved for shared and delegated mailboxes`, ['name']); continue; }
+    if (isRecoverableItemsName(name)) { notCreated[cid] = setError('invalidProperties', RECOVERABLE_ITEMS_NAME_ERROR, ['name']); continue; }
     if (!name || name.length > 100 || /[/\\]/.test(name)) { notCreated[cid] = setError('invalidProperties', 'name invalid', ['name']); continue; }
     if (obj['role'] !== undefined && obj['role'] !== null) { notCreated[cid] = setError('invalidProperties', 'role cannot be set', ['role']); continue; }
     let parentId: string | null = null;
@@ -225,6 +226,7 @@ registerMethod('Mailbox/set', CAP_MAIL, async (args, ctx) => {
     const renamed = name !== (f.displayName || f.name);
     const reservedUpdate = renamed ? reservedFolderPrefix(name) : null;
     if (reservedUpdate) { notUpdated[id] = setError('invalidProperties', `names starting with "${reservedUpdate}/" are reserved for shared and delegated mailboxes`, ['name']); continue; }
+    if (renamed && isRecoverableItemsName(name)) { notUpdated[id] = setError('invalidProperties', RECOVERABLE_ITEMS_NAME_ERROR, ['name']); continue; }
     if (!name || (renamed && (name.length > 100 || /[/\\]/.test(name)))) { notUpdated[id] = setError('invalidProperties', 'name invalid', ['name']); continue; }
     let parentId: string | null = null;
     if (typeof next['parentId'] === 'string') {

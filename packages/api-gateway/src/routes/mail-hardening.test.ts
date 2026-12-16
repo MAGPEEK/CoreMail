@@ -150,6 +150,20 @@ test('9.1: folder names under "Shared/" / "Other Users/" are reserved; renaming 
   assert.deepEqual(folderUpdates, [{ name: 'Old shared stuff', displayName: 'Old shared stuff' }]);
 });
 
+test('"Recoverable Items…" names (skipped by quota and retention) are refused on create and rename', async () => {
+  const t = tok('u1');
+  for (const name of ['Recoverable Items', 'recoverable items', 'RECOVERABLE ITEMSx']) {
+    const c = await call('POST', '/api/v1/mail/folders', { token: t, body: { name } });
+    assert.equal(c.status, 400, name);
+    assert.equal(c.json['code'], 'RESERVED_FOLDER_NAME', name);
+  }
+  folderUpdates.length = 0;
+  const r = await call('PATCH', '/api/v1/mail/folders/a', { token: t, body: { name: 'Recoverable Items' } });
+  assert.equal(r.status, 400);
+  assert.match(String(r.json['error']), /reserved for the system/);
+  assert.deepEqual(folderUpdates, []);
+});
+
 test('POST /mail/send: recipient limits + per-user rate limit', async () => {
   const t = tok('u4');
   const many = Array.from({ length: 501 }, (_, i) => `r${i}@ex.com`);

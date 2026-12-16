@@ -58,7 +58,7 @@ import { Router, type Router as RouterType, type Request, type Response, type Ne
 import { z } from 'zod';
 import {
   prisma, moveMessages, setFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
-  reservedFolderPrefix, reservedFolderNameError, loadMailboxFolderAccess, accessToFolder, listableFolders,
+  reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, loadMailboxFolderAccess, accessToFolder, listableFolders,
   canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder,
   canAdministerFolder, hasWriteRightSomewhere, folderRightsView, reparentedFolders, subfolderAuthorizer, folderNameCollision,
   isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
@@ -197,6 +197,7 @@ async function messageIn<T extends { folderId: string }>(f: Foreign, found: T | 
 
 function rejectFolderName(name: string | undefined, res: Response): boolean {
   if (name === undefined) return false;
+  if (isRecoverableItemsName(name)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return true; }
   const prefix = reservedFolderPrefix(name);
   if (prefix) { res.status(400).json({ error: reservedFolderNameError(prefix), code: 'RESERVED_FOLDER_NAME' }); return true; }
   if (SYSTEM_FOLDER_NAMES.has(name)) { res.status(400).json({ error: 'Reservierter Systemordner-Name' }); return true; }

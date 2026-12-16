@@ -225,3 +225,11 @@ test('object purge: dry-run deletes nothing, off skips, only raw/ and attachment
   assert.equal(objectPurgeMode({ DELETED_ITEM_PURGE_OBJECTS: 'dry-run' }), 'dry-run');
   assert.equal(objectPurgeMode({ DELETED_ITEM_PURGE_OBJECTS: 'off' }), 'off');
 });
+test('isRecoverableItemsName: every name the quota and retention skip, any case; others pass', () => {
+  for (const n of ['Recoverable Items', 'recoverable items', ' RECOVERABLE ITEMS/Deletions', 'Recoverable Items.Hide', 'Recoverable ItemsX']) {
+    assert.equal(r.isRecoverableItemsName(n), true, n);
+  }
+  for (const n of ['INBOX/Recoverable Items', 'Recoverable', 'My Recoverable Items', 'Projects']) {
+    assert.equal(r.isRecoverableItemsName(n), false, n);
+  }
+});

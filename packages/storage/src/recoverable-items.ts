@@ -41,6 +41,19 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_DELETED_ITEM_RETENTION_DAYS = 30;
 export const RECOVERABLE_ROOT = 'Recoverable Items';
 export const RECOVERABLE_DELETIONS = 'Recoverable Items/Deletions';
+
+/**
+ * Quota usage and the retention worker skip every folder whose name starts with
+ * "Recoverable Items" (Folder has no system role column), so users and clients
+ * must not create or rename a folder to such a name (any case, any separator).
+ * Not part of reservedFolderPrefix: backup restore must keep recreating the tree.
+ */
+export function isRecoverableItemsName(name: string): boolean {
+  return name.trim().toLowerCase().startsWith(RECOVERABLE_ROOT.toLowerCase());
+}
+
+/** User-facing error for a refused "Recoverable Items…" folder name. */
+export const RECOVERABLE_ITEMS_NAME_ERROR = `Folder names starting with "${RECOVERABLE_ROOT}" are reserved for the system`;
 /** Folders a restore never targets by default (restored items go to INBOX instead). */
 const NO_RESTORE_TARGET = new Set(['Trash']);
 

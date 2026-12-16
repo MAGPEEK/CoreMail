@@ -9,7 +9,7 @@ import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
   createMessageInThread, threadForNewMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
-  checkSendQuota, reservedFolderPrefix, reservedFolderNameError, submissionLimitsForUser, consumeSendRate,
+  checkSendQuota, reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
   normalizeSensitivity, sensitivityHeaders, type Sensitivity,
 } from '@coremail/storage';
@@ -192,6 +192,7 @@ const CreateFolderSchema = z.object({
  */
 function rejectReservedFolderName(name: unknown, res: Response): boolean {
   if (typeof name !== 'string') return false;
+  if (isRecoverableItemsName(name)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return true; }
   const prefix = reservedFolderPrefix(name);
   if (!prefix) return false;
   res.status(400).json({ error: reservedFolderNameError(prefix), code: 'RESERVED_FOLDER_NAME' });

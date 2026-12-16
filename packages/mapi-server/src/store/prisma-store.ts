@@ -18,7 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
 import {
-  prisma, listAccessibleMailboxes, ensureMailboxProvisioned, directoryIdFromLegacyDn, reservedFolderPrefix,
+  prisma, listAccessibleMailboxes, ensureMailboxProvisioned, directoryIdFromLegacyDn, reservedFolderPrefix, isRecoverableItemsName,
   DEFAULT_FOLDERS, deleteFolderMovingMail, loadRawMessage, parseRawMessage, downloadBuffer, storeRawInFolder,
   expunge, modifyFlags, moveMessages, copyMessages, isMailboxWriteBlocked, checkSendQuota,
   listAllowedSenderAddresses, isSenderAddressAllowed, normalizeSenderAddress, buildRfc822FromFields, submissionLimitsForUser,
@@ -255,7 +255,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
 
     async createFolder(mailbox, parent, displayName) {
       const name = parent ? `${parent.name}.${displayName}` : displayName;
-      if (reservedFolderPrefix(name)) return 'invalid-name';
+      if (reservedFolderPrefix(name) || isRecoverableItemsName(name)) return 'invalid-name';
       if (!parent && TOP_LEVEL_DEFAULTS.has(name.toLowerCase())) return 'exists';
       const dup = await prisma.folder.findFirst({ where: { mailboxId: mailbox.mailboxId, name }, select: { id: true } });
       if (dup) return 'exists';
@@ -476,7 +476,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
 
     async renameFolder(mailbox, folderId, parent, displayName) {
       const name = parent ? `${parent.name}.${displayName}` : displayName;
-      if (reservedFolderPrefix(name)) return 'invalid-name';
+      if (reservedFolderPrefix(name) || isRecoverableItemsName(name)) return 'invalid-name';
       if (!parent && TOP_LEVEL_DEFAULTS.has(name.toLowerCase())) return 'exists';
       const folders = await prisma.folder.findMany({ where: { mailboxId: mailbox.mailboxId }, select: { id: true, name: true } });
       const folder = folders.find((f) => f.id === folderId);

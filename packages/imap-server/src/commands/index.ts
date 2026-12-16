@@ -4,6 +4,7 @@ import {
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
   hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters, renewFolders,
+  isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR,
   type FolderAccess, type FolderTreeNode, type RawSourceMessage,
 } from '@coremail/storage';
 import { type Chunk, flagList, isValidFlag, literal, joinChunks, toBuffer } from '../fetch/imap-string.js';
@@ -247,6 +248,7 @@ export async function handleCreate(
   if (!resolved.ok) { sendNo(session, tag, reservedNamePerm(session, rawName)); return; }
   const { target } = resolved;
   const name = target.folderName;
+  if (isRecoverableItemsName(name)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_NAME_ERROR}`); return; }
   if (!(await mayCreateFolderNamed(target, name))) { sendNo(session, tag, NOPERM); return; }
   if (name === 'INBOX') {
     sendNo(session, tag, '[ALREADYEXISTS] INBOX cannot be created');
@@ -356,6 +358,7 @@ export async function handleRename(
     sendNo(session, tag, '[NONEXISTENT] Mailbox does not exist');
     return;
   }
+  if (isRecoverableItemsName(newName)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_NAME_ERROR}`); return; }
   if (newName === oldName || newName.startsWith(`${oldName}${DELIMITER}`)) {
     sendNo(session, tag, '[CANNOT] A mailbox cannot be renamed into itself');
     return;

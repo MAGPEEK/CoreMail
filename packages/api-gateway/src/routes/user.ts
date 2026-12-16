@@ -4,7 +4,7 @@ import { patchSchema } from '../lib/zod-compat.js';
 import { createLogger, hashPassword } from '@coremail/core';
 import {
   prisma, expunge, countRegexConditions, MAX_REGEX_CONDITIONS_PER_USER, saveOofSettings, getQuotaStatus,
-  reservedFolderPrefix, reservedFolderNameError, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
+  reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
   profilePhotoInfo,
 } from '@coremail/storage';
 import { invalidRegexConditionMessage } from '../lib/rule-validation.js';
@@ -940,6 +940,7 @@ userRouter.post('/shared-mailboxes/:id/folders', async (req: Request, res: Respo
     res.status(400).json({ error: 'displayName erforderlich' }); return;
   }
   // 9.1: no names under an IMAP namespace prefix ("Shared/", "Other Users/").
+  if (isRecoverableItemsName(displayName)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return; }
   const reserved = reservedFolderPrefix(displayName);
   if (reserved) { res.status(400).json({ error: reservedFolderNameError(reserved), code: 'RESERVED_FOLDER_NAME' }); return; }
   // `name` is the internal IMAP name — we use the displayName and replace problematic characters
@@ -998,6 +999,7 @@ userRouter.patch('/shared-mailboxes/:id/folders/:folderId', async (req: Request,
 
   // 9.1: a new name must not start with an IMAP namespace prefix (renaming away is fine).
   if (typeof displayName === 'string') {
+    if (isRecoverableItemsName(displayName)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return; }
     const reserved = reservedFolderPrefix(displayName);
     if (reserved) { res.status(400).json({ error: reservedFolderNameError(reserved), code: 'RESERVED_FOLDER_NAME' }); return; }
   }
