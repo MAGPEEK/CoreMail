@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.12** — Antwort- und Weiterleitungsoptionen wie in Outlook (einschließen, einrücken, Zitierlinie, anfügen, nicht einschließen); POP3-Zeitlimit vor der Anmeldung; weniger Abfragen beim Versand; Gateway-Verbindungsgrenzen werden durchgereicht ([Release-Notes](releases/v10.10.12.md)).
 - **v10.10.11** — Fern-Löschen erreicht das Handy sofort; Grenzen für JMAP-Push; IMAP-FETCH-Bereiche zusammengefasst; Anmelde- und Sperr-Fixes für IMAP/POP3; Unzustellbar-Meldungen werden wiederholt; Synology-Redis mit AOF ([Release-Notes](releases/v10.10.11.md)).
 - **v10.10.10** — IMAP/POP3 überstehen Verbindungsabbrüche und schließen Verbindungen endgültig; Admin-Reset entfernt die Wiederherstellungsadresse; geplante Mails behalten Anhänge; Grenzen für ActiveSync und JMAP ([Release-Notes](releases/v10.10.10.md)).
 - **v10.10.9** — .ics-Dateien importieren (in den Kalender ziehen, Knopf am Mail-Anhang); externe Bilder beim Antworten und Weiterleiten ([Release-Notes](releases/v10.10.9.md)).

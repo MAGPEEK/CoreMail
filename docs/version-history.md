@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.12** — Reply and forward options like Outlook (include, indent, quote line, attach, none); POP3 pre-login timeout; fewer outbound lookups; gateway connection knobs passed through ([release notes](releases/v10.10.12.md)).
 - **v10.10.11** — Remote wipe reaches the phone at once; JMAP push limits; IMAP FETCH range merge; IMAP/POP3 login and lock fixes; bounce notices retried; Synology Redis AOF ([release notes](releases/v10.10.11.md)).
 - **v10.10.10** — IMAP/POP3 survive connection resets and close connections for good; admin reset removes the recovery address; scheduled mails keep attachments; ActiveSync and JMAP request caps ([release notes](releases/v10.10.10.md)).
 - **v10.10.9** — Import .ics files (drop on the calendar, button on mail attachments); external images in replies and forwards ([release notes](releases/v10.10.9.md)).

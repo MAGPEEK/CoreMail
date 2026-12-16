@@ -13,6 +13,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.12] — 2026-12-16 — Reply and forward options like Outlook; POP3, outbound and gateway fixes
+
+### Added
+
+- **Reply and forward options, like Outlook.** Under Settings → Compose you choose how the original mail is inserted, separately for replies and for forwards:
+  - **Include the original text** (default, as before): your text on top, the original with its header block below.
+  - **Include and indent**: the original is indented.
+  - **Include with a quote line**: a vertical line on the left of the original; in plain-text mails every quoted line starts with "> ".
+  - **Attach the original message**: no quote in the text; the original is attached as an `.eml` file. A forward then carries the original's attachments inside that file.
+  - **Do not include** (replies only): no quote; the reply still belongs to the conversation.
+
+  Indent and quote line are sent as inline styles, so Outlook and Gmail show them the same way. Nothing changes until you pick another option.
+
+### Fixed
+
+- **POP3 drops silent clients after 60 seconds before login** (was 10 minutes), like IMAP. Scanners no longer hold connection slots for long.
+- **Mails to many recipients need far fewer database lookups.** The outbound queue checks local vs remote once per domain instead of once per recipient.
+- **`HTTP_MAX_CONNS_PER_IP` and `HTTP_CONN_EXEMPT_CIDRS` now reach the gateway** from the Compose files and the Helm chart (`app.httpMaxConnsPerIp`, `app.httpConnExemptCidrs`). Before, they were not passed through. If many users share one public IP (office NAT), add that range to `HTTP_CONN_EXEMPT_CIDRS` or raise the limit; otherwise phones can lose push.
+- A bounce notice to a local sender is forwarded by an inbox rule only once, also when its delivery had to be retried.
+- The JMAP WebSocket "too many connections" answer closes the connection cleanly.
+
+### Upgrade
+
+No configuration changes needed. Offices behind one shared public IP should set `HTTP_CONN_EXEMPT_CIDRS`.
+
+---
+
 ## [10.10.11] — 2026-12-16 — Faster remote wipe, push limits, safer IMAP/POP3 logins and bounce notices
 
 ### Security
