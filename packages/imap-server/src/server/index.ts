@@ -467,11 +467,10 @@ async function dispatchCommand(session: ImapSession, segments: CommandSegment[])
       argTokens = argTokens.slice(1);
     }
   }
-  const args = argTokens.map(tokenToArg);
-
   log.debug({ id: session.id, cmd, tag }, 'IMAP command');
 
   try {
+    const args = argTokens.map(tokenToArg);
     // v9.1: the permission for a selected shared / delegated mailbox is re-checked
     // before every command (cached ≤ 30 s; writes re-read it). Revoked → the
     // mailbox is closed ("* OK [CLOSED]") and commands that need it get NOPERM.
