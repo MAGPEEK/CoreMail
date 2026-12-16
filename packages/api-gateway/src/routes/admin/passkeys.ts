@@ -42,7 +42,7 @@ import {
 } from '@coremail/storage/auth';
 import { getRpConfig, invalidateRpConfigCache, passkeyReadiness } from '@coremail/storage/auth/webauthn';
 import { requireArea } from '../../middleware/auth.js';
-import { canManageAccount } from '../../lib/rbac.js';
+import { mayManageAccount } from '../../lib/rbac.js';
 import { requireUnscoped, scopeParam } from '../../middleware/admin-scope.js';
 import { audit, auditContext } from '../../lib/audit.js';
 import { publicBaseUrl } from '../sso.js';
@@ -190,7 +190,7 @@ async function loadTarget(req: Request, res: Response, write: boolean | 'recover
   }
   if (write) {
     const actor = req.apiUser!;
-    if (actor.userId !== user.id && !canManageAccount(actor.role, user.role)) {
+    if (actor.userId !== user.id && !(await mayManageAccount(actor.role, user))) {
       res.status(403).json({ error: 'Only Organization Management may change the sign-in of admin accounts', code: 'FORBIDDEN_ROLE' });
       return null;
     }

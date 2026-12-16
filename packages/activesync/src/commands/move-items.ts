@@ -10,7 +10,7 @@
  * between classes or between mail and a PIM class is an invalid destination (Status 2).
  */
 import { prisma } from '@coremail/storage/prisma';
-import { moveMessages } from '@coremail/storage';
+import { moveMessages, isRecoverableItemsName } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { encodeWbxml, el, getText, type WbxmlElement } from '../wbxml.js';
 import { forgetItems, markKnown } from './item-state.js';
@@ -55,10 +55,12 @@ async function moveOne(move: WbxmlElement, userId: string, mailboxId: string, de
   // Both folders must belong to the caller's own mailbox (no cross-mailbox moves).
   const [src, dst] = await Promise.all([
     prisma.folder.findFirst({ where: { id: srcFldId, mailboxId, mailbox: { userId } }, select: { id: true, mailboxId: true } }),
-    prisma.folder.findFirst({ where: { id: dstFldId, mailboxId, mailbox: { userId } }, select: { id: true, mailboxId: true } }),
+    prisma.folder.findFirst({ where: { id: dstFldId, mailboxId, mailbox: { userId } }, select: { id: true, mailboxId: true, name: true } }),
   ]);
   if (!src || src.mailboxId !== mailboxId) return response(MOVE_STATUS.INVALID_SOURCE);
   if (!dst || dst.mailboxId !== mailboxId) return response(MOVE_STATUS.INVALID_DESTINATION);
+  // quota and retention skip "Recoverable Items…": no user move into it
+  if (isRecoverableItemsName(dst.name)) return response(MOVE_STATUS.INVALID_DESTINATION);
 
   const msg = await prisma.message.findFirst({
     where: { id: srcMsgId, folderId: srcFldId, deletedAt: null },

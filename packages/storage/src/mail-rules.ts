@@ -2,6 +2,7 @@ import { prisma } from './prisma/index.js';
 import { moveMessages, touchMessages } from './message-store.js';
 import type { ParsedMessage } from './mime/index.js';
 import { deliveredImportance } from './importance.js';
+import { isRecoverableItemsName } from './recoverable-items.js';
 import { createLogger } from '@coremail/core';
 import {
   matchRulePattern, createRulePatternBudget, evaluateRulePattern, withRuleBudget, ruleMessageStepBudget, type RulePatternBudget,
@@ -217,14 +218,15 @@ async function executeActions(
         const folder = await prisma.folder.findFirst({
           where: { id: action.folderId, mailbox: { userId } },
         });
-        if (folder) outcome.targetFolderId = folder.id;
+        // quota and retention skip "Recoverable Items…": a rule never files mail there
+        if (folder && !isRecoverableItemsName(folder.name)) outcome.targetFolderId = folder.id;
         break;
       }
       case 'copyTo': {
         const folder = await prisma.folder.findFirst({
           where: { id: action.folderId, mailbox: { userId } },
         });
-        if (folder && !outcome.copyTargets.includes(folder.id)) {
+        if (folder && !isRecoverableItemsName(folder.name) && !outcome.copyTargets.includes(folder.id)) {
           outcome.copyTargets.push(folder.id);
         }
         break;

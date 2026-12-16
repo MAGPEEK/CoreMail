@@ -9,7 +9,7 @@ import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
   createMessageInThread, threadForNewMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
-  checkSendQuota, reservedFolderPrefix, reservedFolderNameError, submissionLimitsForUser, consumeSendRate,
+  checkSendQuota, reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
   normalizeSensitivity, sensitivityHeaders, type Sensitivity,
 } from '@coremail/storage';
@@ -190,8 +190,16 @@ const CreateFolderSchema = z.object({
  * ("Shared/", "Other Users/", any case) — such a personal folder could never be
  * selected over IMAP. Renaming an existing one AWAY from the prefix stays possible.
  */
+/** Quota and retention skip "Recoverable Items…": a user move/copy there answers 400 (also foreign-mailbox.ts). */
+export function rejectRecoverableTarget(folderName: string, res: Response): boolean {
+  if (!isRecoverableItemsName(folderName)) return false;
+  res.status(400).json({ error: RECOVERABLE_ITEMS_TARGET_ERROR, code: 'RECOVERABLE_ITEMS_TARGET' });
+  return true;
+}
+
 function rejectReservedFolderName(name: unknown, res: Response): boolean {
   if (typeof name !== 'string') return false;
+  if (isRecoverableItemsName(name)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return true; }
   const prefix = reservedFolderPrefix(name);
   if (!prefix) return false;
   res.status(400).json({ error: reservedFolderNameError(prefix), code: 'RESERVED_FOLDER_NAME' });
@@ -418,13 +426,56 @@ const BulkActionSchema = z.object({
 mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
   const parsed = BulkActionSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
-  await bulkAction(req, res, parsed.data.ids, parsed.data.action, parsed.data.folderId);
+  const userId = req.apiUser!.userId;
+  const trains = parsed.data.action === 'spam' || parsed.data.action === 'notSpam';
+  const release = trains ? await claimSpamTraining(userId) : null;
+  if (trains && !release) {
+    res.status(429).json({ error: 'Spam training of your previous selection is still running — please try again in a moment', code: 'SPAM_TRAINING_RUNNING' });
+    return;
+  }
+  let training: Promise<void> | undefined;
+  try {
+    training = (await bulkAction(req, res, parsed.data.ids, parsed.data.action, parsed.data.folderId))?.training;
+  } finally {
+    if (release) void (training ?? Promise.resolve()).finally(release);
+  }
 });
+
+/** Minimal ioredis surface of the spam-training lock — tests install `globalThis.__spamTrainingRedis`. */
+interface SpamTrainingRedis {
+  set(key: string, value: string, px: 'PX', ttlMs: number, nx: 'NX'): Promise<'OK' | null>;
+  eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
+}
+/** A crashed training frees the user after this long. */
+export const SPAM_TRAINING_TTL_MS = 10 * 60_000;
+const RELEASE_IF_OWNER = 'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+const spamTrainingRedis = (): SpamTrainingRedis =>
+  (globalThis as { __spamTrainingRedis?: SpamTrainingRedis }).__spamTrainingRedis ?? (getRedisClient() as unknown as SpamTrainingRedis);
+
+/**
+ * One spam training (rspamd learn of every message of the selection) per user
+ * across gateway instances: Redis `spam-training:<userId>` (SET NX PX, owner
+ * token, compare-and-delete when the training ends). Returns the release, or
+ * null while another one runs. Redis unavailable: not limited (logged).
+ */
+async function claimSpamTraining(userId: string): Promise<(() => void) | null> {
+  const key = `spam-training:${userId}`;
+  const token = crypto.randomUUID();
+  try {
+    if (await spamTrainingRedis().set(key, token, 'PX', SPAM_TRAINING_TTL_MS, 'NX') !== 'OK') return null;
+  } catch (err) {
+    log.warn({ err }, 'Spam training lock: Redis unavailable — training not limited');
+    return () => undefined;
+  }
+  return () => { void spamTrainingRedis().eval(RELEASE_IF_OWNER, 1, key, token).catch((err: unknown) => log.warn({ err }, 'Spam training lock not released (expires by TTL)')); };
+}
 
 type BulkAction = z.infer<typeof BulkActionSchema>['action'];
 
 /** The bulk actions on own messages (also the thread actions): answers `{ ok, affected }` or an error. */
-async function bulkAction(req: Request, res: Response, ids: string[], action: BulkAction, targetFolderId: string | undefined): Promise<void> {
+async function bulkAction(
+  req: Request, res: Response, ids: string[], action: BulkAction, targetFolderId: string | undefined,
+): Promise<{ training: Promise<void> | undefined } | void> {
   const userId = req.apiUser!.userId;
 
   // Authorize: own messages only
@@ -444,6 +495,7 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
     prisma.$transaction((tx) => moveMessages(tx, ids, targetId, {
       targetMailboxId: mailboxId, sourceMailboxId: mailboxId, ...(data ? { data } : {}),
     }));
+  let training: Promise<void> | undefined;
 
   switch (action) {
     case 'read':
@@ -483,6 +535,7 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
         where: { id: targetFolderId, mailbox: { userId } },
       });
       if (!target) { res.status(404).json({ error: 'Zielordner nicht gefunden' }); return; }
+      if (rejectRecoverableTarget(target.name, res)) return;
       await moveTo(target.id, ownedIds);
       break;
     }
@@ -544,7 +597,7 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
         }
       })();
       // rspamd Bayes learning (fire and forget) — improves spam detection over time
-      void rspamdLearnBatch(ownedIds, 'learnspam', req.apiUser!.userId);
+      training = rspamdLearnBatch(ownedIds, 'learnspam', req.apiUser!.userId);
       break;
     }
     case 'notSpam': {
@@ -570,12 +623,13 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
         }
       })();
       // rspamd Bayes learning: mark as ham
-      void rspamdLearnBatch(ownedIds, 'learnham', req.apiUser!.userId);
+      training = rspamdLearnBatch(ownedIds, 'learnham', req.apiUser!.userId);
       break;
     }
   }
 
   res.json({ ok: true, affected: ownedIds.length });
+  return { training };
 }
 
 // ── Conversation view: a whole thread (lib/conversations.ts) ─────────────────
@@ -827,13 +881,14 @@ mailRouter.patch('/messages/:id', async (req: Request, res: Response) => {
   }
   if (parsed.data.flags) newFlags = parsed.data.flags;
 
-  let targetFolder: { id: string; mailboxId: string } | null = null;
+  let targetFolder: { id: string; mailboxId: string; name: string } | null = null;
   if (parsed.data.folderId) {
     targetFolder = await prisma.folder.findFirst({
       where: { id: parsed.data.folderId, mailbox: { userId: req.apiUser!.userId } },
-      select: { id: true, mailboxId: true },
+      select: { id: true, mailboxId: true, name: true },
     });
     if (!targetFolder) { res.status(404).json({ error: 'Target folder not found' }); return; }
+    if (targetFolder.id !== msg.folderId && rejectRecoverableTarget(targetFolder.name, res)) return;
   }
 
   // Flag change → new modSeq; move → new UID in the target folder + new modSeq.

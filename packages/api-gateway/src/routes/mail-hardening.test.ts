@@ -24,9 +24,10 @@ const folders: Record<string, { id: string; name: string; parentId: string | nul
   legacy: { id: 'legacy', name: 'Shared/old', parentId: null, mailboxId: 'mb1', owner: 'u1' },
   b: { id: 'b', name: 'B', parentId: 'a', mailboxId: 'mb1', owner: 'u1' },
   other: { id: 'other', name: 'X', parentId: null, mailboxId: 'mb2', owner: 'u2' },
+  rec: { id: 'rec', name: 'Recoverable Items/Deletions', parentId: null, mailboxId: 'mb1', owner: 'u1' },
 };
 const folderUpdates: Row[] = [];
-installFakePrisma({
+const fakeDb = installFakePrisma({
   folder: {
     findFirst: (a) => {
       const q = a as { where: { id?: string; mailbox?: { userId?: string }; mailboxId?: string; name?: string } };
@@ -54,6 +55,13 @@ const counters = new Map<string, number>();
 (globalThis as Record<string, unknown>)['__rateLimitRedis'] = {
   incr: async (k: string) => { const n = (counters.get(k) ?? 0) + 1; counters.set(k, n); return n; },
   expire: async () => 1,
+};
+// spam-training lock (SET NX PX + compare-and-delete), shared like Redis across gateway instances
+const locks = new Map<string, string>();
+const lockTtls: number[] = [];
+(globalThis as Record<string, unknown>)['__spamTrainingRedis'] = {
+  set: async (k: string, v: string, _px: string, ttl: number) => { lockTtls.push(ttl); if (locks.has(k)) return null; locks.set(k, v); return 'OK'; },
+  eval: async (_s: string, _n: number, k: string, v: string) => { if (locks.get(k) !== v) return 0; locks.delete(k); return 1; },
 };
 
 const express = (await import('express')).default;
@@ -150,6 +158,20 @@ test('9.1: folder names under "Shared/" / "Other Users/" are reserved; renaming 
   assert.deepEqual(folderUpdates, [{ name: 'Old shared stuff', displayName: 'Old shared stuff' }]);
 });
 
+test('"Recoverable Items…" names (skipped by quota and retention) are refused on create and rename', async () => {
+  const t = tok('u1');
+  for (const name of ['Recoverable Items', 'recoverable items', 'RECOVERABLE ITEMSx']) {
+    const c = await call('POST', '/api/v1/mail/folders', { token: t, body: { name } });
+    assert.equal(c.status, 400, name);
+    assert.equal(c.json['code'], 'RESERVED_FOLDER_NAME', name);
+  }
+  folderUpdates.length = 0;
+  const r = await call('PATCH', '/api/v1/mail/folders/a', { token: t, body: { name: 'Recoverable Items' } });
+  assert.equal(r.status, 400);
+  assert.match(String(r.json['error']), /reserved for the system/);
+  assert.deepEqual(folderUpdates, []);
+});
+
 test('POST /mail/send: recipient limits + per-user rate limit', async () => {
   const t = tok('u4');
   const many = Array.from({ length: 501 }, (_, i) => `r${i}@ex.com`);
@@ -182,4 +204,57 @@ test('GET /mail/image-proxy: authenticated and SSRF-checked', async () => {
   assert.equal((await call('GET', `/api/v1/mail/image-proxy?url=${encodeURIComponent('http://127.0.0.1:3000/api')}`, { token: t })).status, 403);
   assert.equal((await call('GET', `/api/v1/mail/image-proxy?url=${encodeURIComponent('file:///etc/passwd')}`, { token: t })).status, 400);
   assert.equal((await call('GET', '/api/v1/mail/image-proxy', { token: t })).status, 400);
+});
+
+test('spam training: one running job per user, a second spam/notSpam request is 429 until it ends', async () => {
+  const t = tok('u7');
+  let release!: () => void;
+  const gate = new Promise<null>((r) => { release = () => r(null); });
+  const saved = { ...fakeDb.models };
+  fakeDb.models['message'] = {
+    ...saved['message'],
+    findMany: () => [{ id: 'm1', folderId: 'inbox', flags: [], fromAddr: 'x@spam.test' }],
+    findFirst: () => gate, // rspamdLearnBatch loads the message: held until release()
+  };
+  fakeDb.models['mailbox'] = { ...saved['mailbox'], findFirst: () => ({ id: 'mb7' }) };
+  fakeDb.models['folder'] = { ...saved['folder'], findFirst: (a) => ((a as { where: { name?: string } }).where.name ? { id: 'sys', name: 'x', mailboxId: 'mb7' } : null) };
+  try {
+    const first = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'spam' } });
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    const second = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } });
+    assert.deepEqual([second.status, second.json['code']], [429, 'SPAM_TRAINING_RUNNING']);
+    assert.ok(locks.has('spam-training:u7'), 'held in Redis (holds across gateway instances)');
+    assert.equal(lockTtls[0], 10 * 60_000, 'a crashed training frees the user after 10 min');
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: tok('u8'), body: { ids: ['m1'], action: 'spam' } })).status, 200, 'other users are not blocked');
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(locks.has('spam-training:u7'), false, 'released when the training ends');
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } })).status, 200, 'free again');
+  } finally {
+    release();
+    Object.assign(fakeDb.models, saved);
+  }
+});
+
+test('moving mail into a "Recoverable Items…" folder (bulk and single) is refused: 400, nothing moved', async () => {
+  const t = tok('u1');
+  const saved = { ...fakeDb.models };
+  const moves: unknown[] = [];
+  fakeDb.models['message'] = {
+    ...saved['message'],
+    findMany: () => [{ id: 'm1', folderId: 'inbox', flags: [] }],
+    findFirst: () => ({ id: 'm1', folderId: 'inbox', flags: [] }),
+    update: (a) => { moves.push(a); return {}; },
+  };
+  fakeDb.models['mailbox'] = { ...saved['mailbox'], findFirst: () => ({ id: 'mb1' }) };
+  try {
+    const bulk = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'move', folderId: 'rec' } });
+    assert.deepEqual([bulk.status, bulk.json['code']], [400, 'RECOVERABLE_ITEMS_TARGET']);
+    const single = await call('PATCH', '/api/v1/mail/messages/m1', { token: t, body: { folderId: 'rec' } });
+    assert.deepEqual([single.status, single.json['code']], [400, 'RECOVERABLE_ITEMS_TARGET']);
+    assert.deepEqual(moves, []);
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'move', folderId: 'a' } })).status, 200, 'other folders still work');
+  } finally {
+    Object.assign(fakeDb.models, saved);
+  }
 });

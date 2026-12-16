@@ -101,7 +101,7 @@ let server: Server;
 let base = '';
 before(async () => {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' })); // the gateway's signed-in JSON limit (lib/json-body.ts)
   app.use('/api/v1/calendar', calendarRouter);
   await new Promise<void>((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/calendar`;
@@ -134,6 +134,13 @@ test('POST all-day: date-only values, exclusive end, allDay persisted, valid iCa
   assert.equal(parsed.attendees.length, 0, 'no CRLF injection');
   assert.match(String(row['icalData']), /DTSTAMP:\d{8}T\d{6}Z/);
   assert.match(String(row['icalData']), /DTEND;VALUE=DATE:20260502/);
+});
+
+test('POST refuses oversized summary, location and description (400)', async () => {
+  const ev = { calendarId: 'cal1', summary: 'S', dtStart: '2026-05-04T08:00:00Z', dtEnd: '2026-05-04T09:00:00Z' };
+  for (const extra of [{ summary: 'x'.repeat(1001) }, { location: 'x'.repeat(1001) }, { description: 'x'.repeat(200_001) }]) {
+    assert.equal((await call('POST', '/events', { ...ev, ...extra })).status, 400, Object.keys(extra)[0]);
+  }
 });
 
 test('POST with rrule persists rrule + recurring; invalid RRULE is rejected', async () => {

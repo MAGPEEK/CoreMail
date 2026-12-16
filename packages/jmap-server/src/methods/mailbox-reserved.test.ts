@@ -63,3 +63,12 @@ test('Mailbox/set update: renaming into a reserved prefix is refused', async () 
   assert.match(nu['f-work']!.description, /"Shared\/" are reserved/);
   assert.deepEqual(writes, []);
 });
+
+test('Mailbox/set: "Recoverable Items…" names (skipped by quota and retention) are refused on create and rename', async () => {
+  const c = await set({ create: { a: { name: 'Recoverable Items' }, b: { name: 'recoverable itemsX' } } });
+  const nc = c['notCreated'] as Record<string, { type: string; description: string }>;
+  for (const k of ['a', 'b']) assert.match(nc[k]?.description ?? '', /reserved for the system/, k);
+  const u = await set({ update: { 'f-work': { name: 'RECOVERABLE ITEMS' } } });
+  assert.match((u['notUpdated'] as Record<string, { description: string }>)['f-work']!.description, /reserved for the system/);
+  assert.deepEqual(writes, []);
+});

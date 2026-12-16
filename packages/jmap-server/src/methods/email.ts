@@ -1,7 +1,7 @@
 /**
  * Email/* (RFC 8621 §4): get, changes, query, queryChanges, set, copy, import, parse.
  */
-import { prisma, parseRawMessage } from '@coremail/storage';
+import { prisma, parseRawMessage, isRecoverableItemsName, RECOVERABLE_ITEMS_TARGET_ERROR } from '@coremail/storage';
 import { registerMethod } from '../dispatcher.js';
 import { CAP_MAIL } from '../capabilities.js';
 import { MethodError, cannotCalculateChanges, requestTooLarge, setError, type SetError } from '../errors.js';
@@ -117,13 +117,15 @@ function strList(v: unknown): string[] {
  * mailboxIds → the one folder (CoreMail stores each email in exactly one mailbox,
  * maxMailboxesPerEmail = 1). None → invalidProperties, more → tooManyMailboxes.
  */
-async function singleFolder(mbIds: unknown, mailboxId: string, resolveId: (id: string) => string): Promise<string> {
+async function singleFolder(mbIds: unknown, mailboxId: string, resolveId: (id: string) => string, currentFolderId?: string): Promise<string> {
   if (!mbIds || typeof mbIds !== 'object' || Array.isArray(mbIds)) throw setError('invalidProperties', 'mailboxIds required', ['mailboxIds']);
   const folderIds = Object.entries(mbIds as JsonObject).filter(([, v]) => v === true).map(([k]) => resolveId(k));
   if (folderIds.length === 0) throw setError('invalidProperties', 'an email must be in exactly one mailbox', ['mailboxIds']);
   if (folderIds.length > 1) throw setError('tooManyMailboxes', 'CoreMail stores each email in exactly one mailbox', ['mailboxIds']);
-  const folder = await prisma.folder.findFirst({ where: { id: folderIds[0]!, mailboxId }, select: { id: true } });
+  const folder = await prisma.folder.findFirst({ where: { id: folderIds[0]!, mailboxId }, select: { id: true, name: true } });
   if (!folder) throw setError('invalidProperties', 'mailbox not found', ['mailboxIds']);
+  // quota and retention skip "Recoverable Items…": no email is put there (one already there may stay)
+  if (folder.id !== currentFolderId && isRecoverableItemsName(folder.name)) throw setError('forbidden', RECOVERABLE_ITEMS_TARGET_ERROR, ['mailboxIds']);
   return folder.id;
 }
 
@@ -320,7 +322,7 @@ async function updateOne(account: AccountContext, ctx: { resolveId(id: string): 
   if (!kw || typeof kw !== 'object' || Array.isArray(kw)) throw setError('invalidProperties', 'keywords must be an object', ['keywords']);
   const invalidKw = Object.keys(kw).filter((k) => !isValidKeyword(k));
   if (invalidKw.length) throw setError('invalidProperties', `invalid keyword ${invalidKw[0]}`, ['keywords']);
-  const folderId = await singleFolder(next['mailboxIds'], account.mailboxId, (x) => ctx.resolveId(x));
+  const folderId = await singleFolder(next['mailboxIds'], account.mailboxId, (x) => ctx.resolveId(x), msg.folderId);
   // The patch is applied again to the flags read under the mailbox lock, so a concurrent
   // IMAP/EAS change of another flag is kept. Unchanged custom flags keep their IMAP
   // spelling; non-JMAP system flags (e.g. \Recent) are kept.

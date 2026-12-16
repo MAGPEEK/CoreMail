@@ -30,9 +30,12 @@ export function noteColorToStore(value: string, stored: string | null): string |
   return canonicalNoteColor(value);
 }
 
+/** Notes per user; a create beyond it answers 409 NOTE_LIMIT. */
+export const MAX_NOTES_PER_USER = 10_000;
+
 const NoteSchema = z.object({
-  subject: z.string().min(1),
-  body: z.string().optional().default(''),
+  subject: z.string().min(1).max(1000),
+  body: z.string().max(200_000).optional().default(''),
   // Checked against the known colours in the handlers (noteColorToStore)
   color: z.string().max(40).optional().default('YELLOW'),
   // 9.5: category names (the user's category list, as for mail)
@@ -80,6 +83,10 @@ notesRouter.post('/', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request', ...firstIssue(parsed.error) }); return; }
   const color = noteColorToStore(parsed.data.color, null);
   if (!color) { res.status(400).json(UNKNOWN_COLOR); return; }
+  if (await prisma.note.count({ where: { userId: req.apiUser!.userId } }) >= MAX_NOTES_PER_USER) {
+    res.status(409).json({ error: `Note limit reached (${MAX_NOTES_PER_USER}) — delete notes before adding new ones`, code: 'NOTE_LIMIT' });
+    return;
+  }
 
   const note = await prisma.note.create({
     data: { userId: req.apiUser!.userId, ...parsed.data, color, categories: normalizeCategories(parsed.data.categories) },

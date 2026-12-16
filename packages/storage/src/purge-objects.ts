@@ -100,3 +100,27 @@ export async function deleteUnreferencedObjects(
   }
   return { deleted, kept, failed, mode };
 }
+
+/**
+ * Raw/attachment object keys of every message (tombstones included) in the
+ * mailbox of `userId`. Collect them BEFORE deleting the account: the cascade
+ * removes the rows, never the objects.
+ */
+export async function userMessageObjectKeys(userId: string): Promise<string[]> {
+  const rows = await prisma.message.findMany({
+    where: { folder: { mailbox: { userId } } },
+    select: { storagePath: true, attachments: { select: { storagePath: true } } },
+  });
+  return purgeCandidateKeys(rows);
+}
+
+/**
+ * After an account deletion: deletes the collected objects no row references
+ * any more, in the background (a large mailbox must not hold the request).
+ * A failure is logged, never thrown.
+ */
+export function releaseMessageObjectsQuietly(keys: readonly string[]): Promise<void> {
+  return deleteUnreferencedObjects(keys).then(() => undefined, (err: unknown) => {
+    log.warn({ err, keys: keys.length }, 'Objects of a deleted account not released');
+  });
+}

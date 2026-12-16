@@ -155,6 +155,14 @@ export function putMailFlowHandler(kind: MailFlowKind) {
     }
     const parsed = parseMailFlowPatch(req.body, kind, target.addresses);
     if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+    // An admin must not route another mailbox's mail to one of their own addresses (ORGANIZATION_MANAGEMENT excepted).
+    if (parsed.patch.forwardTo && actor.role !== 'ORGANIZATION_MANAGEMENT') {
+      const self = await loadTarget('user', actor.userId);
+      if (self?.addresses.includes(parsed.patch.forwardTo)) {
+        res.status(403).json({ error: 'Nur die Organisationsverwaltung darf an die eigene Adresse weiterleiten', code: 'FORWARD_TO_SELF' });
+        return;
+      }
+    }
     // 10.5 review: a domain-scoped admin caps the per-mailbox send rate at the global value
     if (kind === 'user' && isScoped(scopeOf(req))) {
       const capError = sendRateCapError(parsed.patch, await loadSendRateSettings());

@@ -4,7 +4,7 @@ import { patchSchema } from '../lib/zod-compat.js';
 import { createLogger, hashPassword } from '@coremail/core';
 import {
   prisma, expunge, countRegexConditions, MAX_REGEX_CONDITIONS_PER_USER, saveOofSettings, getQuotaStatus,
-  reservedFolderPrefix, reservedFolderNameError, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
+  reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
   profilePhotoInfo,
 } from '@coremail/storage';
 import { invalidRegexConditionMessage } from '../lib/rule-validation.js';
@@ -18,6 +18,7 @@ import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxe
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
 import { auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
 import { emptyFolder } from '../lib/empty-folder.js';
+import { parsePaging } from './mail.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
 import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
@@ -876,9 +877,7 @@ userRouter.get('/shared-mailboxes/:id/folders', async (req: Request, res: Respon
 // GET /api/v1/user/shared-mailboxes/:id/folders/:folderId/messages?limit&offset
 userRouter.get('/shared-mailboxes/:id/folders/:folderId/messages', async (req: Request, res: Response) => {
   const { id, folderId } = req.params as { id: string; folderId: string };
-  const q = req.query as Record<string, string>;
-  const limit  = Math.min(parseInt(q['limit']  ?? '50', 10), 200);
-  const offset = parseInt(q['offset'] ?? '0', 10);
+  const { limit, offset } = parsePaging(req.query);
 
   const access = await getReadableSharedMailbox(req.apiUser!.userId, id);
   if (!access) { res.status(403).json({ error: 'Kein Lese-Zugriff auf diese Mailbox' }); return; }
@@ -940,6 +939,7 @@ userRouter.post('/shared-mailboxes/:id/folders', async (req: Request, res: Respo
     res.status(400).json({ error: 'displayName erforderlich' }); return;
   }
   // 9.1: no names under an IMAP namespace prefix ("Shared/", "Other Users/").
+  if (isRecoverableItemsName(displayName)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return; }
   const reserved = reservedFolderPrefix(displayName);
   if (reserved) { res.status(400).json({ error: reservedFolderNameError(reserved), code: 'RESERVED_FOLDER_NAME' }); return; }
   // `name` is the internal IMAP name — we use the displayName and replace problematic characters
@@ -998,6 +998,7 @@ userRouter.patch('/shared-mailboxes/:id/folders/:folderId', async (req: Request,
 
   // 9.1: a new name must not start with an IMAP namespace prefix (renaming away is fine).
   if (typeof displayName === 'string') {
+    if (isRecoverableItemsName(displayName)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return; }
     const reserved = reservedFolderPrefix(displayName);
     if (reserved) { res.status(400).json({ error: reservedFolderNameError(reserved), code: 'RESERVED_FOLDER_NAME' }); return; }
   }

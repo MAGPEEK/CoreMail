@@ -58,7 +58,7 @@ import { Router, type Router as RouterType, type Request, type Response, type Ne
 import { z } from 'zod';
 import {
   prisma, moveMessages, setFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
-  reservedFolderPrefix, reservedFolderNameError, loadMailboxFolderAccess, accessToFolder, listableFolders,
+  reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, loadMailboxFolderAccess, accessToFolder, listableFolders,
   canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder,
   canAdministerFolder, hasWriteRightSomewhere, folderRightsView, reparentedFolders, subfolderAuthorizer, folderNameCollision,
   isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
@@ -81,7 +81,7 @@ import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
-import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter } from './mail.js';
+import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter, rejectRecoverableTarget } from './mail.js';
 import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
@@ -197,6 +197,7 @@ async function messageIn<T extends { folderId: string }>(f: Foreign, found: T | 
 
 function rejectFolderName(name: string | undefined, res: Response): boolean {
   if (name === undefined) return false;
+  if (isRecoverableItemsName(name)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return true; }
   const prefix = reservedFolderPrefix(name);
   if (prefix) { res.status(400).json({ error: reservedFolderNameError(prefix), code: 'RESERVED_FOLDER_NAME' }); return true; }
   if (SYSTEM_FOLDER_NAMES.has(name)) { res.status(400).json({ error: 'Reservierter Systemordner-Name' }); return true; }
@@ -594,12 +595,13 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     }
     if (parsed.data.flags) flags = parsed.data.flags;
 
-    let target: { id: string } | null = null;
+    let target: { id: string; name: string } | null = null;
     if (parsed.data.folderId) {
-      target = await prisma.folder.findFirst({ where: { id: parsed.data.folderId, mailboxId: f.entry.mailboxId }, select: { id: true } });
+      target = await prisma.folder.findFirst({ where: { id: parsed.data.folderId, mailboxId: f.entry.mailboxId }, select: { id: true, name: true } });
       if (!target) { res.status(404).json({ error: 'Zielordner nicht gefunden' }); return; }
     }
     const moving = target !== null && target.id !== msg.folderId;
+    if (moving && rejectRecoverableTarget(target!.name, res)) return;
     const source = accessOf(f, msg.folderId);
     const own = ownItem(f, msg);
     const flagsChanged = flags.length !== msg.flags.length || flags.some((fl) => !msg.flags.includes(fl));
@@ -693,6 +695,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
         if (!targetFolderId) { res.status(400).json({ error: 'folderId erforderlich' }); return; }
         const target = await prisma.folder.findFirst({ where: { id: targetFolderId, mailboxId } });
         if (!target) { res.status(404).json({ error: 'Zielordner nicht gefunden' }); return; }
+        if (rejectRecoverableTarget(target.name, res)) return;
         if (!deletable() || !canCreateItems(accessOf(f, target.id))) { refuse(f, res); return; }
         await moveTo(target.id, found);
         auditWrite(kind, req, f, 'mailbox.foreign.message.move', { ids: found, count: found.length, toFolderId: target.id, bulk: true });
@@ -769,12 +772,13 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const sourceMailboxId = into ? own.id : f.entry.mailboxId;
     const targetMailboxId = into ? f.entry.mailboxId : own.id;
 
-    const target = await prisma.folder.findFirst({ where: { id: folderId, mailboxId: targetMailboxId }, select: { id: true } });
+    const target = await prisma.folder.findFirst({ where: { id: folderId, mailboxId: targetMailboxId }, select: { id: true, name: true } });
     const targetAccess = target && into ? accessOf(f, target.id) : null;
     if (!target || (targetAccess && !canSeeFolder(targetAccess) && !canReadFolder(targetAccess))) {
       res.status(404).json({ error: 'Zielordner nicht gefunden' }); return;
     }
     if (targetAccess && !canCreateItems(targetAccess)) { refuse(f, res); return; }
+    if (rejectRecoverableTarget(target.name, res)) return;
     // Other ids (other mailboxes, unreadable folders, already in the target) are silently ignored
     const messages = (await prisma.message.findMany({
       where: { id: { in: ids }, deletedAt: null, folder: { mailboxId: sourceMailboxId }, NOT: { folderId: target.id } },

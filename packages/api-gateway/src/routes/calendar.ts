@@ -985,11 +985,11 @@ const AttendeeSchema = z.object({
 });
 const EventSchema = z.object({
   calendarId: z.string(),
-  summary: z.string().min(1),
+  summary: z.string().min(1).max(1000),
   dtStart: z.string(),
   dtEnd: z.string(),
-  description: z.string().optional(),
-  location: z.string().optional(),
+  description: z.string().max(200_000).optional(),
+  location: z.string().max(1000).optional(),
   allDay: z.boolean().default(false),
   recurring: z.boolean().default(false),
   // RFC 5545 RECUR value (optionally prefixed with "RRULE:"); null/"" on PUT removes it

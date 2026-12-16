@@ -34,6 +34,8 @@ t['selfRegistrationInvite'] = new FakeTable(() => ({
 const auditRows: Record<string, unknown>[] = [];
 t['auditLog'] = { create: async (a: { data: Record<string, unknown> }) => { auditRows.push(a.data); return a.data; } };
 t['$transaction'] = (fn: (tx: unknown) => unknown) => fn(db);
+// a rejected account's mailbox objects are collected before the delete (none here)
+t['message'] = { findMany: async () => [] };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 

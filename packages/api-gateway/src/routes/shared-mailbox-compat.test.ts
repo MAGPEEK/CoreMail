@@ -35,6 +35,10 @@ test('compat reads: folder array, {total, messages}, message with folder, no mar
   assert.deepEqual([list.json['total'], (list.json['messages'] as Row[]).map((m) => m['id'])], [1, ['m-sm1']]);
   assert.equal((list.json['messages'] as Row[])[0]!['bodyText'], 'hi', 'bodyText still in the list');
   assert.equal((await call('GET', `${OLD('sm1')}/folders/f-sm2-inbox/messages`, t)).status, 404);
+  // parsePaging: a negative limit is clamped to 1, a non-numeric offset is 0
+  const odd = await call('GET', `${OLD('sm1')}/folders/f-sm1-inbox/messages?limit=-5&offset=abc`, t);
+  assert.equal(odd.status, 200);
+  assert.deepEqual((odd.json['messages'] as Row[]).map((m) => m['id']), ['m-sm1']);
 
   const open = await call('GET', `${OLD('sm1')}/messages/m-sm1`, t);
   assert.equal(open.status, 200);

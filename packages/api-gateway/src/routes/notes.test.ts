@@ -29,8 +29,10 @@ const matches = (r: Row, w: Row): boolean => Object.entries(w).every(([k, v]) =>
     create: async (a: { data: Row }) => { const row = { id: `n${++seq}`, ...a.data, updatedAt: new Date() }; notes.push(row); return row; },
     update: async (a: { where: Row; data: Row }) => Object.assign(notes.find((n) => matches(n, a.where))!, a.data),
     delete: async () => ({}),
+    count: async () => countOverride ?? notes.length,
   },
 };
+let countOverride: number | undefined;
 
 const express = (await import('express')).default;
 const { signAccessToken } = await import('@coremail/core');
@@ -41,7 +43,7 @@ let server: Server;
 let base = '';
 before(async () => {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' })); // the gateway's signed-in JSON limit (lib/json-body.ts)
   app.use('/api/v1/notes', notesRouter);
   await new Promise<void>((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/notes`;
@@ -93,4 +95,18 @@ test('a note with a pre-9.5 colour can be saved with that colour; known colours 
   assert.deepEqual([created.status, created.json.color], [201, 'PINK']);
   const refused = await call('POST', '/', { subject: 'x', color: 'ORANGE' });
   assert.deepEqual([refused.status, refused.json.field], [400, 'color']);
+});
+
+test('size limits: subject 1000, body 200000 (400); per-user note cap answers 409 NOTE_LIMIT', async () => {
+  assert.equal((await call('POST', '/', { subject: 'x'.repeat(1001) })).status, 400);
+  assert.equal((await call('POST', '/', { subject: 's', body: 'x'.repeat(200_001) })).status, 400);
+  const id = notes[0]!['id'];
+  assert.equal((await call('PUT', `/${String(id)}`, { body: 'x'.repeat(200_001) })).status, 400);
+  const before = notes.length;
+  countOverride = 10_000;
+  try {
+    const r = await call('POST', '/', { subject: 'one too many' });
+    assert.deepEqual([r.status, r.json.code], [409, 'NOTE_LIMIT']);
+    assert.equal(notes.length, before);
+  } finally { countOverride = undefined; }
 });

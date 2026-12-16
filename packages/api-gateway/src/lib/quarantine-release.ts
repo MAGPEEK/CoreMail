@@ -14,7 +14,7 @@
  */
 import crypto from 'node:crypto';
 import {
-  QUARANTINE_RELEASE_HEADER, VIRUS_SCAN_HEADER, RULE_FORWARDED_HEADER, internalHeadersExcept, prependHeader, quarantineEnvelope, stripHeaders,
+  QUARANTINE_RELEASE_HEADER, VIRUS_SCAN_HEADER, RULE_FORWARDED_HEADER, internalHeadersExcept, prependHeader, quarantineEnvelope, stripHeaders, isNotFound,
 } from '@coremail/storage';
 
 export interface QuarantineRow {
@@ -74,7 +74,9 @@ export async function releaseQuarantine(id: string, actorId: string, deps: Relea
   let raw: Buffer;
   try {
     raw = await deps.download(item.rawPath);
-  } catch {
+  } catch (err) {
+    // quarantine/ objects expire after 90 days (object-store EXPIRY_RULES); the row may outlive them
+    if (isNotFound(err)) throw new ReleaseError(410, 'The quarantined message has expired from storage and can no longer be released');
     throw new ReleaseError(502, 'Raw message not available in object storage');
   }
 

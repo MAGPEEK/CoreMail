@@ -18,7 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
 import {
-  prisma, listAccessibleMailboxes, ensureMailboxProvisioned, directoryIdFromLegacyDn, reservedFolderPrefix,
+  prisma, listAccessibleMailboxes, ensureMailboxProvisioned, directoryIdFromLegacyDn, reservedFolderPrefix, isRecoverableItemsName, RECOVERABLE_ITEMS_TARGET_ERROR,
   DEFAULT_FOLDERS, deleteFolderMovingMail, loadRawMessage, parseRawMessage, downloadBuffer, storeRawInFolder,
   expunge, modifyFlags, moveMessages, copyMessages, isMailboxWriteBlocked, checkSendQuota,
   listAllowedSenderAddresses, isSenderAddressAllowed, normalizeSenderAddress, buildRfc822FromFields, submissionLimitsForUser,
@@ -29,6 +29,7 @@ import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
 import { createRedisLocalIdStore, type LocalIdRedis, type LocalIdStore } from './local-ids.js';
 import { isServerMessageId, LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
+import { Ec, RopError } from '../rop/codes.js';
 import {
   MailboxFullError,
   type ComposedMessage, type FolderRecord, type FolderTarget, type MailboxRef, type MailStore, type MapiUser,
@@ -125,6 +126,12 @@ export function buildMime(m: ComposedMessage, from: { address: string; name: str
     replyTo: null, messageId: `<${randomUUID()}@${domainOf(from.address)}>`, inReplyTo: m.inReplyTo,
     date, bodyText: m.bodyText, bodyHtml: m.bodyHtml,
   }, m.attachments);
+}
+
+/** Quota and retention skip "Recoverable Items…": no client move, copy or save puts mail there. */
+async function refuseRecoverableTarget(folderId: string): Promise<void> {
+  const folder = await prisma.folder.findUnique({ where: { id: folderId }, select: { name: true } });
+  if (folder && isRecoverableItemsName(folder.name)) throw new RopError(Ec.AccessDenied, RECOVERABLE_ITEMS_TARGET_ERROR);
 }
 
 function unique(addresses: readonly string[]): string[] {
@@ -255,7 +262,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
 
     async createFolder(mailbox, parent, displayName) {
       const name = parent ? `${parent.name}.${displayName}` : displayName;
-      if (reservedFolderPrefix(name)) return 'invalid-name';
+      if (reservedFolderPrefix(name) || isRecoverableItemsName(name)) return 'invalid-name';
       if (!parent && TOP_LEVEL_DEFAULTS.has(name.toLowerCase())) return 'exists';
       const dup = await prisma.folder.findFirst({ where: { mailboxId: mailbox.mailboxId, name }, select: { id: true } });
       if (dup) return 'exists';
@@ -347,6 +354,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     async moveOrCopy(source: FolderTarget, target: FolderTarget, uids, copy) {
       const rows = await liveRows(source.folderId, uids);
       if (rows.length === 0) return 0;
+      await refuseRecoverableTarget(target.folderId);
       // 10.9.6: a copy or a move into another mailbox adds bytes there — the hard quota applies (as IMAP COPY/MOVE)
       const grows = copy || source.mailbox.mailboxId !== target.mailbox.mailboxId;
       if (grows && await deps.writeBlocked(target.mailbox.mailboxId, rows.reduce((n, r) => n + r.rawSize, 0))) throw new MailboxFullError();
@@ -374,6 +382,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async saveDraft(mailbox, folderId, message, replaces) {
+      if (replaces?.folderId !== folderId) await refuseRecoverableTarget(folderId);
       if (await deps.writeBlocked(mailbox.mailboxId)) throw new MailboxFullError();
       const raw = buildMime(message, { address: message.from ?? mailbox.email, name: message.from ? '' : mailbox.displayName }, deps.now());
       // one announcement once the new draft is complete and the replaced one is gone
@@ -465,6 +474,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async importMessage(mailbox, folderId, message, opts) {
+      await refuseRecoverableTarget(folderId);
       if (await deps.writeBlocked(mailbox.mailboxId)) throw new MailboxFullError();
       const own = message.from === null;
       const raw = buildMime(message, { address: message.from ?? mailbox.email, name: own ? mailbox.displayName : '' }, opts.date ?? deps.now());
@@ -476,7 +486,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
 
     async renameFolder(mailbox, folderId, parent, displayName) {
       const name = parent ? `${parent.name}.${displayName}` : displayName;
-      if (reservedFolderPrefix(name)) return 'invalid-name';
+      if (reservedFolderPrefix(name) || isRecoverableItemsName(name)) return 'invalid-name';
       if (!parent && TOP_LEVEL_DEFAULTS.has(name.toLowerCase())) return 'exists';
       const folders = await prisma.folder.findMany({ where: { mailboxId: mailbox.mailboxId }, select: { id: true, name: true } });
       const folder = folders.find((f) => f.id === folderId);

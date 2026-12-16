@@ -184,6 +184,7 @@ test('createFolder: subfolders get "Parent.Name", default names and duplicates a
   assert.equal(typeof sub === 'object' && sub.name, 'INBOX.Projects');
   assert.equal(await store.createFolder(OWN, inbox, 'Projects'), 'exists');
   assert.equal(await store.createFolder(OWN, null, 'sent'), 'exists');
+  assert.equal(await store.createFolder(OWN, null, 'recoverable items'), 'invalid-name', 'quota/retention skip this tree');
   assert.equal(typeof (await store.createFolder(OWN, null, 'Clients')), 'object');
   await settle();
   assert.ok(events.some((e) => e['mailboxId'] === 'mb1' && (e['kinds'] as string[]).includes('folders')), 'the folder list change is announced');
@@ -340,6 +341,7 @@ test('renameFolder: the folder and its subfolders follow; collisions, default na
   assert.ok(events.some((e) => (e['kinds'] as string[]).includes('folders')), 'the folder list change is announced');
   assert.equal(await store.renameFolder(OWN, p.id, null, 'Archive'), 'exists');
   assert.equal(await store.renameFolder(OWN, p.id, null, 'sent'), 'exists', 'default names stay reserved');
+  assert.equal(await store.renameFolder(OWN, p.id, null, 'Recoverable Items'), 'invalid-name', 'quota/retention skip this tree');
   assert.equal(await store.renameFolder(OWN, p.id, { ...sub, name: 'Clients.Q4' }, 'Loop'), 'invalid-name');
   assert.equal(await store.renameFolder(OWN, 'nope', null, 'X'), 'not-found');
 });

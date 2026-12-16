@@ -27,7 +27,9 @@ installFakePrisma({
     findUnique: (a) => {
       const q = a as { where: Row; select?: Row };
       const id = String(q.where['id']);
-      if (id.startsWith('actor-')) return { id, role: id.slice(6), active: true };
+      if (id.startsWith('actor-')) {
+        return { id, role: id.slice(6), active: true, email: `${id.slice(6)}@ex.com`, ...(q.select?.['aliases'] ? { aliases: [{ address: 'Me-Alias@ex.com' }] } : {}) };
+      }
       const u = users[id];
       return u ? { ...applySelect(u, q.select), ...(q.select?.['aliases'] ? { aliases: [] } : {}) } : null;
     },
@@ -158,6 +160,18 @@ test('mail flow of admin mailboxes is Organization Management only; HELP_DESK ha
   assert.equal((await call('PUT', '/api/v1/admin/mailboxes/adm/mail-flow', { hiddenFromGal: true }, 'RECIPIENT_MANAGEMENT')).status, 403);
   assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { hiddenFromGal: true }, 'HELP_DESK')).status, 403);
   assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { hiddenFromGal: true }, 'RECIPIENT_MANAGEMENT')).status, 200);
+});
+
+test('forwarding a mailbox to the acting admin\'s own address or alias is Organization Management only', async () => {
+  for (const forwardTo of ['RECIPIENT_MANAGEMENT@ex.com', 'me-alias@ex.com']) {
+    const r = await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo }, 'RECIPIENT_MANAGEMENT');
+    assert.deepEqual([r.status, r.json['code']], [403, 'FORWARD_TO_SELF'], forwardTo);
+    const s = await call('PUT', '/api/v1/admin/shared-mailboxes/sm1/mail-flow', { forwardTo }, 'RECIPIENT_MANAGEMENT');
+    assert.equal(s.json['code'], 'FORWARD_TO_SELF', `shared: ${forwardTo}`);
+  }
+  assert.deepEqual(policies, {}, 'nothing stored');
+  assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo: 'out@partner.example' }, 'RECIPIENT_MANAGEMENT')).status, 200);
+  assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo: 'ORGANIZATION_MANAGEMENT@ex.com' })).status, 200, 'ORG may');
 });
 
 test('shared mailboxes: mail flow without send limits, forward to an own alias refused, sent-copy switches, autoMap on grants', async () => {
