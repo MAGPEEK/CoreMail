@@ -292,6 +292,7 @@ export function delayDsnDue(job: Pick<OutboundJobLike, 'data' | 'timestamp' | 'o
 }
 
 export interface OutboundDeps {
+  /** Is the address's domain a local (active) domain? Cached per domain within a job. */
   isLocalAddress(addr: string): Promise<boolean>;
   expand(addrs: string[]): Promise<string[]>;
   /** 'unknown' = no such local mailbox → bounced (5.1.1), never dropped silently. */
@@ -367,7 +368,15 @@ export async function deliverOutboundJob(job: OutboundJobLike, buffer: Buffer, d
     }, deps.bounce);
     for (const r of sent) notified.add(r);
   };
-  const isLocal = async (addr: string) => addr.toLowerCase() === BARE_POSTMASTER || deps.isLocalAddress(addr);
+  // isLocalAddress decides by domain only: one lookup per distinct domain per job, not per recipient.
+  const localByDomain = new Map<string, Promise<boolean>>();
+  const isLocal = async (addr: string) => {
+    if (addr.toLowerCase() === BARE_POSTMASTER) return true;
+    const domain = addr.slice(addr.lastIndexOf('@') + 1).toLowerCase();
+    let local = localByDomain.get(domain);
+    if (!local) { local = deps.isLocalAddress(addr); localByDomain.set(domain, local); }
+    return local;
+  };
 
   // Split → expand local recipients (aliases, postmaster) → split again.
   const localRcpts: string[] = [];
