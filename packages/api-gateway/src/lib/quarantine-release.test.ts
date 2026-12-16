@@ -34,7 +34,11 @@ function deps(): Deps {
       return 1;
     },
     unclaim: async (id) => { Object.assign(rows.get(id)!, { released: false, releasedBy: null, releasedAt: null }); },
-    download: async (path) => { if (path !== 'quarantine/q1.eml') throw new Error('missing'); return RAW; },
+    download: async (path) => {
+      if (path === 'quarantine/expired.eml') throw Object.assign(new Error('NoSuchKey'), { code: 'NoSuchKey' });
+      if (path !== 'quarantine/q1.eml') throw new Error('missing');
+      return RAW;
+    },
     enqueue: async (job) => { if (failEnqueue) throw new Error('redis down'); jobs.push(job); return `job-${jobs.length}`; },
     isLocalAddress: async (a) => a.endsWith('@corp.test'),
   };
@@ -91,6 +95,10 @@ test('unknown id → 404; missing raw → 502 and not marked released', async ()
   await assert.rejects(releaseQuarantine('nope', 'a', deps()), (e: unknown) => e instanceof ReleaseError && e.status === 404);
   rows.get('q1')!.rawPath = 'quarantine/gone.eml';
   await assert.rejects(releaseQuarantine('q1', 'a', deps()), (e: unknown) => e instanceof ReleaseError && e.status === 502);
+  assert.equal(rows.get('q1')!.released, false);
+  // the object expired (lifecycle rule) while the row stayed: 410, not a storage error
+  rows.get('q1')!.rawPath = 'quarantine/expired.eml';
+  await assert.rejects(releaseQuarantine('q1', 'a', deps()), (e: unknown) => e instanceof ReleaseError && e.status === 410 && /expired/.test(e.message));
   assert.equal(rows.get('q1')!.released, false);
 });
 
