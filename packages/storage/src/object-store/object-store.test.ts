@@ -253,13 +253,18 @@ describe('expiry cleaner', () => {
     };
     for (const k of Object.values(keys)) await fs.put(k, k === keys.oldRaw ? Buffer.from('keep me') : Buffer.from(k));
     for (const k of [keys.oldOutbound, keys.oldQuarantine, keys.oldUpload, keys.oldRaw, keys.oldAtt]) utimesSync(fs.pathFor(k), old, old);
+    // outbound-queue keeps 400 days (scheduled sends up to 365 days ahead): 10 days old stays, 401 days old goes
+    const veryOld = new Date(Date.now() - 401 * 86400_000);
+    utimesSync(fs.pathFor(keys.oldOutbound), veryOld, veryOld);
+    await fs.put('outbound-queue/job3/0', Buffer.from('x'));
+    utimesSync(fs.pathFor('outbound-queue/job3/0'), old, old);
     const r = await runExpiryCleanup(fs);
     assert.equal(r.perPrefix['outbound-queue/'], 1);
     assert.equal(r.perPrefix['jmap-upload/'], 1);
     assert.equal(r.perPrefix['quarantine/'], 0, 'quarantine keeps 90 days');
     const left = await collect(fs.list(''));
     assert.ok(!left.includes(keys.oldOutbound) && !left.includes(keys.oldUpload));
-    for (const k of [keys.newOutbound, keys.oldQuarantine, keys.youngQuarantine, keys.oldRaw, keys.oldAtt]) assert.ok(left.includes(k), k);
+    for (const k of ['outbound-queue/job3/0', keys.newOutbound, keys.oldQuarantine, keys.youngQuarantine, keys.oldRaw, keys.oldAtt]) assert.ok(left.includes(k), k);
     assert.ok(!existsSync(join(root, 'outbound-queue', 'job1')), 'empty job directory pruned');
     assert.ok(existsSync(join(root, 'outbound-queue')), 'prefix directory itself stays');
     // 100 days later the quarantine object expires as well.
