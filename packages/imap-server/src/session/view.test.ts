@@ -144,5 +144,5 @@ test('repeated ranges ("1:*,1:*,…") resolve in one pass with the same result a
   assert.deepEqual(resolveSet(view, '3,1,2:1,4,3', false), [5, 9, 12, 20], 'ascending and unique');
   assert.deepEqual(resolveSet(view, '*,2,9:7', false), [9, 20]);
   assert.deepEqual(resolveSet(view, '20,5:9,9,10:11,*', true), [5, 9, 20], 'adjacent and overlapping UID ranges');
-  assert.deepEqual(resolveSet(view, '13:19,4294967295', true), [20]);
+  assert.deepEqual(resolveSet(view, '13:19,4294967295', true), [], 'no UID in either range');
 });
