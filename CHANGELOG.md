@@ -17,7 +17,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
-- **Clearer refusal for help desk:** when help desk (or another admin below Organization Management) tries to change, delete, or reset MFA or passkeys of a normal account that holds access to an administrator's mailbox or calendar, the refusal now says exactly that (code `ADMIN_ACCESS_HOLDER`) instead of "Only Organization Management may modify admin accounts". The rule itself is unchanged since 10.10.16.
+- **Clearer refusal for help desk:** when help desk (or another admin below Organization Management) tries to change or delete a normal account, or change its MFA policy, trusted devices or passkeys, when that account holds access to an administrator's mailbox or calendar, the refusal now says exactly that (code `ADMIN_ACCESS_HOLDER`) instead of "Only Organization Management may modify admin accounts". The rule itself is unchanged since 10.10.16.
 
 ---
 

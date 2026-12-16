@@ -127,7 +127,7 @@ test('HELP_DESK on every mailbox route: read + PUT /:id + POST /:id/revoke-sessi
   for (const { method, path } of routes) {
     const body = method === 'PUT' && path === '/:id' ? { active: true } : {};
     const r = await call(method, `/api/v1/admin/mailboxes${concrete(path)}`, 'HELP_DESK', body);
-    if (allowed(method, path)) assert.notEqual(r.json['code'], 'FORBIDDEN_ROLE', `${method} ${path} must be allowed (got ${r.status})`);
+    if (allowed(method, path)) assert.notEqual(r.status, 403, `${method} ${path} must be allowed (got ${r.status})`);
     else assert.deepEqual([r.status, r.json['code']], [403, 'FORBIDDEN_ROLE'], `${method} ${path} must be refused for HELP_DESK`);
   }
   // reserved paths are never treated as ids, whatever the spelling
