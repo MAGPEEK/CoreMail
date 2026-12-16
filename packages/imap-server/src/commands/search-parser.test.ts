@@ -143,3 +143,12 @@ test('sequence-set helpers', () => {
   assert.equal(parseSearchDate('31-Dec-2025'), Date.UTC(2025, 11, 31) / 86_400_000);
   assert.equal(parseSearchDate('2025-12-31'), null);
 });
+
+test('a search program is limited to 1000 keys and 64 levels of NOT/OR/list nesting (BAD)', () => {
+  assert.doesNotThrow(() => parse(Array(1000).fill('SEEN').join(' ')));
+  assert.throws(() => parse(Array(1001).fill('SEEN').join(' ')), /Too many search keys/);
+  assert.throws(() => parse('OR SEEN DRAFT '.repeat(400)), /Too many search keys/);
+  assert.doesNotThrow(() => parse(`${'NOT '.repeat(64)}SEEN`));
+  assert.throws(() => parse(`${'NOT '.repeat(65)}SEEN`), SearchSyntaxError);
+  assert.throws(() => parse(`${'NOT '.repeat(5000)}SEEN`), /nested too deeply/);
+});
