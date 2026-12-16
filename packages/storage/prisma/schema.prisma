@@ -875,6 +875,7 @@ model Message {
   @@index([retentionExpiresAt])
   @@index([softDeletedAt])
   @@index([threadId])
+  @@index([folderId, threadId]) // conversation view: one row per thread in a folder
   @@index([flagStatus])
   // 10.2: trigram GIN index for the substring search (ILIKE '%…%') of the search
   // suggestions and /mail/search (subject, sender name, sender address). Maintained
