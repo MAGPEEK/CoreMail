@@ -16,7 +16,7 @@ import { getRaw, clearRaw, type CachedRaw } from '../fetch/raw-cache.js';
 import { createLogger } from '@coremail/core';
 import {
   type ImapSession,
-  sendOk, sendNo, sendBad, sendUntagged, send, refreshCapabilities, waitForOutputRoom,
+  sendOk, sendNo, sendBad, sendUntagged, send, refreshCapabilities, waitForOutputRoom, closeGracefully,
 } from '../session/state.js';
 import {
   createView, loadViewRows, syncStampOf, seqOf, lastUid, resolveSet, isValidSequenceSet, markReported, reportExpunged,
@@ -181,7 +181,7 @@ export async function handleLogout(session: ImapSession, tag: string): Promise<v
   sendUntagged(session, 'BYE IMAP4rev1 Server logging out');
   sendOk(session, tag, 'LOGOUT completed');
   session.state = 'LOGOUT';
-  session.socket.end();
+  closeGracefully(session.socket);
 }
 
 // ─────────────────────────────────────────────

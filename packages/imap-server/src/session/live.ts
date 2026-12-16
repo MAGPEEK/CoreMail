@@ -6,7 +6,7 @@
  * 9.4: they also end when IMAP is switched off for the account.
  */
 import { LiveConnectionRegistry, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent, type LiveCredential } from '@coremail/core';
-import type { ImapSession } from './state.js';
+import { closeGracefully, type ImapSession } from './state.js';
 
 export const imapLiveSessions = new LiveConnectionRegistry('imap');
 
@@ -54,8 +54,7 @@ export function terminateForCredentialChange(session: ImapSession, event?: AuthI
     session.selected = null;
     const socket = session.socket;
     if (socket.writable) socket.write(`* ${bye}\r\n`);
-    socket.end();
-    setTimeout(() => socket.destroy(), 2000).unref();
+    closeGracefully(socket);
   };
   if (session.busy) session.afterCommand = run;
   else run();

@@ -4,7 +4,7 @@ import { getRedisClient, CHANNEL_MAILBOX_CHANGES, parseMailboxChange, createLogg
 import { idleWakes } from './idle-push.js';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import {
-  createSession, sendUntagged, refreshCapabilities, waitForOutputRoom,
+  createSession, sendUntagged, refreshCapabilities, waitForOutputRoom, closeGracefully,
   type ImapSession,
 } from '../session/state.js';
 import {
@@ -53,6 +53,8 @@ const SELECTED_STATE_COMMANDS = new Set([
 // 64 KiB matches common server defaults (e.g. Dovecot imap_max_line_length)
 // and is well above the 8192 octets RFC 7162 §4 asks servers to accept.
 const MAX_UNTERMINATED_LINE = 64 * 1024;
+/** The connect-time lock check (Redis) fails open after this long, like SMTP's pre-session checks. */
+const LOCK_CHECK_TIMEOUT_MS = 30_000;
 
 // Module-level hostname — updated via setImapHostname() when settings change
 let _hostname = 'mail.localhost';
@@ -143,7 +145,7 @@ export function createImapServer(tlsConfig?: ImapTlsConfig, options: ImapServerO
         literalsAllowed: () => !session.idleActive && !session.saslMech,
         sendContinuation: () => { session.socket.write('+ Ready for literal data\r\n'); },
         onLineTooLong: () => {
-          session.socket.end('* BYE Line too long\r\n');
+          closeGracefully(session.socket, '* BYE Line too long\r\n');
           log.warn({ id: session.id, ip }, 'IMAP line exceeds hard limit — connection closed');
         },
         onLiteral: (segments, size, sync, tooLarge) => checkLiteral(session, segments, size, sync, tooLarge),
@@ -287,7 +289,11 @@ export function createImapServer(tlsConfig?: ImapTlsConfig, options: ImapServerO
    * resolves true when the connection was refused. Never rejects (fail open).
    */
   const refuseIfLocked = async (raw: net.Socket): Promise<boolean> => {
-    const ttl = await guard.lockedFor(raw.remoteAddress).catch(() => 0);
+    let timer: NodeJS.Timeout | undefined;
+    const ttl = await Promise.race([
+      guard.lockedFor(raw.remoteAddress).catch(() => 0),
+      new Promise<number>((r) => { timer = setTimeout(() => r(0), LOCK_CHECK_TIMEOUT_MS); }),
+    ]).finally(() => clearTimeout(timer));
     if (ttl <= 0 || raw.destroyed) return false;
     log.info({ ip: raw.remoteAddress, retryAfterSec: ttl }, 'IMAP connection rejected — IP is auth-locked');
     refuse(raw, IMAP_LOCKED_BYE);
@@ -301,6 +307,8 @@ export function createImapServer(tlsConfig?: ImapTlsConfig, options: ImapServerO
    * when the TCP connection closes.
    */
   const admit = (raw: net.Socket): boolean => {
+    // A peer that resets after our BYE must not crash the process (no session 'error' listener yet).
+    raw.on('error', () => {});
     // 10.5: the permanent block list (BCP → Angriffsschutz) before anything else.
     if (guard.isBlocked(raw.remoteAddress)) {
       log.info({ ip: raw.remoteAddress }, 'IMAP connection rejected — IP is on the block list');
@@ -369,7 +377,7 @@ async function checkLiteral(
       : `${tag} NO [TOOBIG] Literal exceeds the maximum message size\r\n`);
     if (sync) return 'drop';
     // A non-synchronizing literal is already on its way — close the connection.
-    session.socket.end('* BYE Literal too large\r\n');
+    closeGracefully(session.socket, '* BYE Literal too large\r\n');
     return 'close';
   }
   const command = tokens[1]?.type === 'atom' ? tokens[1].value.toUpperCase() : '';
@@ -377,7 +385,7 @@ async function checkLiteral(
   if (!session.isTls && (command === 'LOGIN' || command === 'AUTHENTICATE')) {
     session.socket.write(`${tag} NO [PRIVACYREQUIRED] Authentication requires TLS - use STARTTLS or port 993\r\n`);
     if (sync) return 'drop';
-    session.socket.end('* BYE Credentials over plaintext\r\n');
+    closeGracefully(session.socket, '* BYE Credentials over plaintext\r\n');
     return 'close';
   }
   if (sync && command === 'APPEND' && tokens.length >= 3) {
