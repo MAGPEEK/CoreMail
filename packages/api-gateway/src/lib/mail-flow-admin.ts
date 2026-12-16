@@ -16,6 +16,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import {
   prisma, loadMailFlowPolicy, saveMailFlowPolicy, parseSenderList, isMailAddress, loadSendRateSettings,
+  addressVariants, domainVariants, isPostmasterAddress, resolvePostmaster,
   MAX_FLOW_SIZE_MB, MAX_FLOW_RECIPIENTS, MAX_SENDER_LIST_ENTRIES, MAX_FLOW_MESSAGES_PER_HOUR, MAX_FLOW_RECIPIENTS_PER_HOUR,
   type MailFlowOwner, type MailFlowSettings, type SendRateSettings,
 } from '@coremail/storage';
@@ -127,6 +128,48 @@ async function loadTarget(kind: MailFlowKind, id: string): Promise<Target | null
   return s ? { owner: { sharedMailboxId: s.id }, email: s.email, addresses: [s.email, ...s.aliases.map((a) => a.address)].map((a) => a.toLowerCase()), role: null } : null;
 }
 
+type Recipient = { userId: string } | { sharedMailboxId: string };
+
+/**
+ * The local mailboxes a forward to `address` may land in, resolved as delivery does
+ * (smtp-server expand.ts): either IDN spelling, alias → its mailbox, user or shared
+ * mailbox, postmaster@<local domain> → the administrator delivery picks when no active
+ * mailbox has that name. Empty for an external or unknown address. Inactive aliases and
+ * mailboxes count too (the forward outlives a later re-activation), and never shadow
+ * the postmaster fallback that delivery uses meanwhile.
+ */
+async function forwardRecipients(address: string): Promise<Recipient[]> {
+  const variants = addressVariants(address);
+  const byEmail = async (emails: string[]): Promise<Recipient[]> => {
+    const [user, shared] = await Promise.all([
+      prisma.user.findFirst({ where: { email: { in: emails } }, select: { id: true } }),
+      prisma.sharedMailbox.findFirst({ where: { email: { in: emails } }, select: { id: true } }),
+    ]);
+    return [...(user ? [{ userId: user.id }] : []), ...(shared ? [{ sharedMailboxId: shared.id }] : [])];
+  };
+  const alias = await prisma.emailAlias.findFirst({ where: { address: { in: variants } }, select: { targetUserId: true, targetSharedId: true } });
+  const out: Recipient[] = [
+    ...(alias?.targetUserId ? [{ userId: alias.targetUserId }] : []),
+    ...(alias?.targetSharedId ? [{ sharedMailboxId: alias.targetSharedId }] : []),
+    ...await byEmail(variants),
+  ];
+  if (!isPostmasterAddress(address)) return out;
+  const domain = address.slice(address.lastIndexOf('@') + 1);
+  if (!await prisma.domain.findFirst({ where: { name: { in: domainVariants(domain) } }, select: { id: true } })) return out;
+  const admin = await resolvePostmaster(prisma, address);
+  return admin ? [...out, ...await byEmail([admin])] : out;
+}
+
+/** True when mail to `recipient` reaches `actorId`: their own mailbox, or a shared mailbox they hold any permission on. */
+async function reachesActor(recipient: Recipient, actorId: string): Promise<boolean> {
+  if ('userId' in recipient) return recipient.userId === actorId;
+  const [perm, folderGrant] = await Promise.all([
+    prisma.sharedMailboxPerm.findFirst({ where: { sharedMailboxId: recipient.sharedMailboxId, userId: actorId }, select: { id: true } }),
+    prisma.folderPermission.findFirst({ where: { granteeId: actorId, mailbox: { sharedBoxId: recipient.sharedMailboxId } }, select: { id: true } }),
+  ]);
+  return !!(perm || folderGrant);
+}
+
 /** Pure: the API view of a policy (send limits only for user mailboxes). */
 export function mailFlowView(policy: MailFlowSettings, kind: MailFlowKind): Partial<MailFlowSettings> {
   if (kind === 'user') return policy;
@@ -155,13 +198,12 @@ export function putMailFlowHandler(kind: MailFlowKind) {
     }
     const parsed = parseMailFlowPatch(req.body, kind, target.addresses);
     if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
-    // An admin must not route another mailbox's mail to one of their own addresses (ORGANIZATION_MANAGEMENT excepted).
-    if (parsed.patch.forwardTo && actor.role !== 'ORGANIZATION_MANAGEMENT') {
-      const self = await loadTarget('user', actor.userId);
-      if (self?.addresses.includes(parsed.patch.forwardTo)) {
-        res.status(403).json({ error: 'Nur die Organisationsverwaltung darf an die eigene Adresse weiterleiten', code: 'FORWARD_TO_SELF' });
-        return;
-      }
+    // An admin must not route another mailbox's mail to themselves — their own mailbox or a shared
+    // mailbox they hold a permission on — under any spelling (ORGANIZATION_MANAGEMENT excepted).
+    if (parsed.patch.forwardTo && actor.role !== 'ORGANIZATION_MANAGEMENT'
+      && (await Promise.all((await forwardRecipients(parsed.patch.forwardTo)).map((r) => reachesActor(r, actor.userId)))).some(Boolean)) {
+      res.status(403).json({ error: 'Nur die Organisationsverwaltung darf an die eigene Adresse oder ein Postfach mit eigenem Zugriff weiterleiten', code: 'FORWARD_TO_SELF' });
+      return;
     }
     // 10.5 review: a domain-scoped admin caps the per-mailbox send rate at the global value
     if (kind === 'user' && isScoped(scopeOf(req))) {
