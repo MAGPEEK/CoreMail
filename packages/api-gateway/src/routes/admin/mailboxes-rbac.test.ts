@@ -33,8 +33,14 @@ const users: Record<string, Row> = {
     id: 'u2', email: 'eve@ex.com', displayName: 'Eve', role: 'USER', active: true,
     quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
   },
+  // a USER holding only a share of an admin's calendar
+  u3: {
+    id: 'u3', email: 'cal@ex.com', displayName: 'Cal', role: 'USER', active: true,
+    quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
+  },
 };
 const delegateQueries: Row[] = [];
+const calendarShareQueries: Row[] = [];
 const shared: Row = { id: 'sm1', email: 'team@ex.com', quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB) };
 const sharedUpdates: Row[] = [];
 
@@ -62,6 +68,7 @@ installFakePrisma({
   userMfa: { findUnique: () => ({ totpEnabled: true, backupCodes: [] }) },
   webAuthnCredential: { findMany: () => [] },
   mailboxDelegate: { findFirst: (a) => { const q = a as { where: Row }; delegateQueries.push(q.where); return q.where['granteeId'] === 'u2' ? { id: 'd1' } : null; } },
+  calendarShare: { findFirst: (a) => { const q = a as { where: Row }; calendarShareQueries.push(q.where); return q.where['granteeId'] === 'u3' ? { id: 'cs1' } : null; } },
 });
 
 const express = (await import('express')).default;
@@ -185,4 +192,13 @@ test('HELP_DESK may not manage a USER holding a delegation on an admin mailbox; 
   assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u2', 'RECIPIENT_MANAGEMENT')).json['code'], 'FORBIDDEN_ROLE');
   assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u1', 'HELP_DESK', { active: true })).json['code'], 'FORBIDDEN_ROLE');
   assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u2', 'ORGANIZATION_MANAGEMENT', { active: true })).json['code'], 'FORBIDDEN_ROLE');
+});
+
+test('HELP_DESK may not manage a USER holding a share of an admin calendar; ORGANIZATION_MANAGEMENT may', async () => {
+  calendarShareQueries.length = 0;
+  const refused = await call('PUT', '/api/v1/admin/mailboxes/u3', 'HELP_DESK', { password: 'N3w-Passw0rd!long' });
+  assert.deepEqual([refused.status, refused.json['code']], [403, 'FORBIDDEN_ROLE']);
+  assert.deepEqual(calendarShareQueries[0], { granteeId: 'u3', calendar: { user: { role: { not: 'USER' } } } });
+  assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u3', 'RECIPIENT_MANAGEMENT')).json['code'], 'FORBIDDEN_ROLE');
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u3', 'ORGANIZATION_MANAGEMENT', { active: true })).json['code'], 'FORBIDDEN_ROLE');
 });
