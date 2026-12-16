@@ -631,7 +631,7 @@ async function start() {
     else log.info(ctx, 'Object storage ready');
     if (r.driver === 'filesystem' || r.lifecycle === false) {
       startObjectStorageCleaner(getObjectStore(), getRedisClient() as unknown as CleanerRedis);
-      log.info({ driver: r.driver }, 'Object storage expiry cleaner scheduled (outbound-queue 7 d, quarantine 90 d, jmap-upload 7 d)');
+      log.info({ driver: r.driver }, 'Object storage expiry cleaner scheduled (outbound-queue 400 d, quarantine 90 d, jmap-upload 7 d)');
     }
   }).catch((err) => log.error({ err }, 'Object storage check failed'));
   log.info({ port: PORT }, 'API Gateway listening');

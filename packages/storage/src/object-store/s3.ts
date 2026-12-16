@@ -26,7 +26,8 @@ declare global {
 
 /** Lifecycle rules of the temporary prefixes (the filesystem driver's cleaner uses the same table). */
 export const EXPIRY_RULES: ReadonlyArray<{ id: string; prefix: string; days: number }> = [
-  { id: 'coremail-outbound-queue-7d', prefix: 'outbound-queue/', days: 7 },
+  // 400 d: scheduled sends may lie 365 days ahead; the worker deletes on delivery, this is the safety net.
+  { id: 'coremail-outbound-queue-400d', prefix: 'outbound-queue/', days: 400 },
   { id: 'coremail-quarantine-90d', prefix: 'quarantine/', days: 90 },
   // JMAP blob uploads (RFC 8620 §6.1) — clients must reference the blob promptly.
   { id: 'coremail-jmap-upload-7d', prefix: 'jmap-upload/', days: 7 },

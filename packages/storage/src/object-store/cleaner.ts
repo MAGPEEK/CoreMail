@@ -1,6 +1,6 @@
 /**
  * Periodic expiry of temporary objects — the filesystem equivalent of the S3
- * lifecycle rules (outbound-queue 7 d, quarantine 90 d, jmap-upload 7 d,
+ * lifecycle rules (outbound-queue 400 d, quarantine 90 d, jmap-upload 7 d,
  * backups 365 d). Also used for S3 providers that refuse lifecycle rules.
  *
  * One run per interval across all processes/instances: Redis lock

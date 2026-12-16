@@ -116,6 +116,22 @@ test('failed handler: no bounce while retries remain; on give-up only the still-
   assert.equal(h.bounces[0]?.recipients?.[0]?.status, '4.3.0');
 });
 
+test('final failure keeps the queued attachments (the admin Retry of a dead letter needs them)', async () => {
+  const deleted: string[] = [];
+  globalThis.__objectStore = { delete: async (k: string) => { deleted.push(k); } } as unknown as typeof globalThis.__objectStore;
+  try {
+    const h = harness([]);
+    const j = job(['grey@ext.test']);
+    j.data.message = { subject: 's', attachments: [{ minioPath: 'outbound-queue/j1/0' }] } as unknown as NonNullable<Job['data']['message']>;
+    const r = handleFailedJob({ ...j, attemptsMade: 5 }, new Error('451 4.3.0 try later'), h.deps);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(r.final, true);
+    assert.deepEqual(deleted, []);
+  } finally {
+    globalThis.__objectStore = undefined;
+  }
+});
+
 // v8.0 review: a redirect keeps the original (possibly forged) sender → no backscatter.
 test('a job from a redirect rule is never bounced to an external sender (now or on give-up)', async () => {
   const h = harness([

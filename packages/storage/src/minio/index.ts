@@ -80,7 +80,7 @@ export function backupKey(jobId: string, format: string): string {
 }
 
 /**
- * Object key for an attachment of an outbound queue job (expires after 7 days;
+ * Object key for an attachment of an outbound queue job (expires after 400 days;
  * deleted by the worker after delivery). `name` is made a safe key segment —
  * pass an index rather than the user's file name.
  */
