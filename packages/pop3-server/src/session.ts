@@ -57,7 +57,9 @@ export const CREDENTIALS_CHANGED_ERR = '-ERR [AUTH] Credentials changed, please 
 export const POP3_DISABLED_ERR = '-ERR [AUTH] POP3 access is disabled for this account';
 
 /** RFC 1939 §3: the autologout timer must be at least 10 minutes. */
-const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+export const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+/** Before login a silent client is dropped after 60 s, like IMAP (PRE_AUTH_IDLE_MS). */
+export const PRE_AUTH_IDLE_MS = 60_000;
 /** Max octets buffered without a line break (commands are ≤ 512 octets). */
 const MAX_PENDING_CHARS = 8 * 1024;
 /** RFC 2449 §4: a command line is at most 512 octets including CRLF. */
@@ -131,11 +133,12 @@ export class POP3Session {
   }
 
   /**
-   * RFC 1939 §3: inactivity autologout timer (≥ 10 minutes). No UPDATE state:
+   * RFC 1939 §3: inactivity autologout timer (≥ 10 minutes once authenticated;
+   * 60 s in AUTHORIZATION, so a silent scanner frees its slot). No UPDATE state:
    * messages marked as deleted stay in the maildrop.
    */
   private armIdleTimer(socket: net.Socket | tls.TLSSocket): void {
-    socket.setTimeout(IDLE_TIMEOUT_MS, () => {
+    socket.setTimeout(this.state === 'AUTHORIZATION' ? PRE_AUTH_IDLE_MS : IDLE_TIMEOUT_MS, () => {
       if (this.socket !== socket) return;
       this.closed = true;
       this.closeGracefully('-ERR autologout: idle for too long\r\n');
@@ -428,6 +431,7 @@ export class POP3Session {
       // The client left while the maildrop loaded: 'close' has already run, a registration now would leak.
       if (this.socket.destroyed) { await this.unlock(); return; }
       this.state = 'TRANSACTION';
+      this.socket.setTimeout(IDLE_TIMEOUT_MS); // re-arms the autologout listener with the authenticated delay
       this.registerLive(result.method, result.appPasswordId, authStartedAt);
       log.info({ user: result.user.email, method: result.method, ip: this.socket.remoteAddress }, 'POP3 login success');
       this.send(`+OK mailbox has ${this.maildrop.length} messages`);
