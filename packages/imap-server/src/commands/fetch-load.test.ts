@@ -20,7 +20,7 @@ const messages = Array.from({ length: COUNT }, (_, i) => ({
 }));
 
 type UidFilter = { in?: number[]; gte?: number; lte?: number; gt?: number };
-interface FindArgs { where: { uid?: UidFilter; modSeq?: { gt: bigint } }; select?: Record<string, unknown>; orderBy?: unknown }
+interface FindArgs { where: { uid?: UidFilter; modSeq?: { gt: bigint }; flags?: { has: string } }; select?: Record<string, unknown>; orderBy?: unknown }
 const calls: FindArgs[] = [];
 const matches = (u: number, f?: UidFilter): boolean => !f
   || ((f.in === undefined || f.in.includes(u)) && (f.gte === undefined || u >= f.gte)
@@ -32,7 +32,8 @@ const matches = (u: number, f?: UidFilter): boolean => !f
     count: async () => COUNT,
     findMany: async (args: FindArgs) => {
       calls.push(args);
-      return messages.filter((m) => matches(m.uid, args.where.uid) && (!args.where.modSeq || m.modSeq > args.where.modSeq.gt))
+      return messages.filter((m) => matches(m.uid, args.where.uid) && (!args.where.modSeq || m.modSeq > args.where.modSeq.gt)
+        && (!args.where.flags || m.flags.includes(args.where.flags.has)))
         .map((m) => (args.select ? Object.fromEntries(Object.keys(args.select).filter((k) => k in m).map((k) => [k, m[k as keyof typeof m]])) : m));
     },
   },
@@ -102,4 +103,18 @@ test('content FETCH of a legacy row (no stored raw object) still rebuilds it fro
   } finally {
     (legacy as { storagePath: string | null }).storagePath = saved;
   }
+});
+
+test('EXPUNGE reads only the \\Deleted rows of the folder, never every message of the view', async () => {
+  const { handleExpunge } = await import('./index.js');
+  let out = '';
+  const session = createSession({ write: (s: string) => { out += s; return true; } } as never, true);
+  session.state = 'SELECTED';
+  session.selected = createView({ id: 'f1', name: 'INBOX', uidValidity: 1 }, messages, false);
+  calls.length = 0;
+  await handleExpunge(session, 'A1');
+  const first = calls[0] as unknown as { where: Record<string, unknown>; select: Record<string, unknown> };
+  assert.deepEqual(first.where, { folderId: 'f1', deletedAt: null, flags: { has: '\\Deleted' } });
+  assert.deepEqual(Object.keys(first.select).sort(), ['createdBy', 'id', 'uid']);
+  assert.match(out, /^A1 OK EXPUNGE completed/m);
 });

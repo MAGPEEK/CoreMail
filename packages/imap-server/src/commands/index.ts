@@ -1762,8 +1762,10 @@ export async function handleExpunge(session: ImapSession, tag: string, uidSet?: 
 
   // Only messages the client knows about (its view) are candidates — w3: and
   // only those the user may delete (all, or their own).
-  const candidates = uidSet !== undefined ? resolveSet(view, uidSet, true) : view.uids;
-  const toDelete = expungeable(session, access, (await loadMessages(view.folderId, candidates, false)).filter((m) => hasFlag(m.flags, '\\Deleted')));
+  const candidates = new Set(uidSet !== undefined ? resolveSet(view, uidSet, true) : view.uids);
+  // Only the \Deleted rows are read (like CLOSE), never the whole folder.
+  const deleted = await prisma.message.findMany({ where: stillDeletedIn(view.folderId), select: { id: true, uid: true, createdBy: true } });
+  const toDelete = expungeable(session, access, deleted.filter((m) => candidates.has(m.uid)));
   if (toDelete.length > 0) await expungeDeleted(session, view, toDelete.map((m) => m.id));
   // The EXPUNGE responses (ours and those of other clients) come from the view sync.
   await completeWithUpdates(session, tag, uidSet !== undefined ? 'UID EXPUNGE completed' : 'EXPUNGE completed', true, true);
