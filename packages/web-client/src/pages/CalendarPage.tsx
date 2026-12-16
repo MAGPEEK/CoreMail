@@ -281,14 +281,48 @@ export function CalendarPage() {
 
   // Print only the calendar: the class on <html> hides the app chrome (index.css @media print);
   // FullCalendar's own print layout prints the whole day/week/month, not the scrolled window.
+  // _beforeprint/_afterprint are FullCalendar-internal (pinned 6.1.20): re-check on upgrade.
+  const beginPrintLayout = () => {
+    document.documentElement.classList.add('coremail-printing');
+    const fc = calendarRef.current?.getApi();
+    fc?.trigger('_beforeprint');
+    fc?.updateSize();
+  };
+  const endPrintLayout = () => {
+    const fc = calendarRef.current?.getApi();
+    fc?.trigger('_afterprint');
+    document.documentElement.classList.remove('coremail-printing');
+    fc?.updateSize();
+  };
+  // Ctrl+P / browser menu: no time to wait, the browser lays out right after beforeprint
+  useEffect(() => {
+    let ownJob = false;
+    const before = () => {
+      if (document.documentElement.classList.contains('coremail-printing')) return; // the Print button prepared it
+      ownJob = true;
+      beginPrintLayout();
+    };
+    const after = () => {
+      if (!ownJob) return;
+      ownJob = false;
+      endPrintLayout();
+    };
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => {
+      window.removeEventListener('beforeprint', before);
+      window.removeEventListener('afterprint', after);
+    };
+    // the helpers only read the calendar ref
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const printCalendar = () => {
-    const root = document.documentElement;
-    if (root.classList.contains('coremail-printing')) return; // a print job is already being prepared
-    const fc = () => calendarRef.current?.getApi();
+    if (document.documentElement.classList.contains('coremail-printing')) return; // a print job is already being prepared
     const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
     void printWhenReady({
-      begin: () => { root.classList.add('coremail-printing'); fc()?.trigger('_beforeprint'); fc()?.updateSize(); },
-      end: () => { fc()?.trigger('_afterprint'); root.classList.remove('coremail-printing'); fc()?.updateSize(); },
+      begin: beginPrintLayout,
+      end: endPrintLayout,
       nextFrame: frame,
       fontsReady: () => document.fonts?.ready ?? Promise.resolve(),
       pending: () => queryClient.isFetching({ queryKey: ['calendar-events'] }) + queryClient.isFetching({ queryKey: ['tasks', 'due'] }) > 0,
