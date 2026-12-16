@@ -30,9 +30,14 @@ const objects = new Map<string, Buffer>();
 interface Row { id: string; uid: number; modSeq: bigint; flags: string[]; storagePath: string | null; rawSize: number; [k: string]: unknown }
 let rows: Row[] = [];
 let transactions = 0;
+let lastTimeout: number | undefined;
 const prismaFake = {
   $on: () => undefined,
-  $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => { transactions++; return fn(prismaFake); },
+  $transaction: async <T>(fn: (tx: unknown) => Promise<T>, opts?: { timeout?: number }): Promise<T> => {
+    transactions++;
+    lastTimeout = opts?.timeout;
+    return fn(prismaFake);
+  },
   message: {
     findMany: async (args?: { where?: { modSeq?: { gt: bigint }; id?: { in?: string[] } } }) => rows
       .filter((r) => !args?.where?.modSeq || r.modSeq > args.where.modSeq.gt)
@@ -68,7 +73,7 @@ const { parseMimeTree, storeRawMessage } = await import('@coremail/storage');
 const { parseFetchItems, parseSection, sectionLabel, FetchParseError } = await import('./fetch-items.js');
 const { extractSection, applyPartial, renderBodyStructure, renderEnvelope, envelopeFromDb, envelopeFromHeaders } = await import('./render.js');
 const { toBuffer, imapString, flagList, mailboxName } = await import('./imap-string.js');
-const { handleFetch, handleStore } = await import('../commands/index.js');
+const { handleFetch, handleStore, handleCopy } = await import('../commands/index.js');
 
 const str = (chunks: Array<string | Buffer>): string => toBuffer(chunks).toString('utf8');
 const section = (spec: string): string => {
@@ -289,4 +294,27 @@ test('UID STORE 1:* on 2500 messages runs in batches of 1000 ids, one transactio
   assert.match(text(), /A8 OK STORE completed\r\n$/);
   assert.equal(transactions, 3);
   assert.ok(rows.every((r) => r.flags.includes('\\Flagged')));
+});
+
+test('UID COPY of 2500 messages stays one transaction (atomic, RFC 9051 §6.4.7) with a timeout scaled to the size', async () => {
+  rows = Array.from({ length: 2500 }, (_, i) => baseRow({ id: `c${i}`, uid: i + 1, modSeq: 1n }));
+  const fake = prismaFake as unknown as Record<string, Record<string, unknown>>;
+  const saved = { folder: fake['folder']!['findFirst'], create: fake['message']!['create'] };
+  fake['folder']!['findFirst'] = async () => ({ id: 'f2', name: 'Archive', mailboxId: 'mb1', mailbox: { id: 'mb1', uidValidity: 9, highestModSeq: 50n } });
+  fake['message']!['create'] = async (a: { data: Row }) => ({ id: `new-${a.data.uid}` });
+  fake['folder']!['update'] = async () => ({ uidNext: 2501 });
+  fake['mailbox']!['findUnique'] = async () => null;
+  try {
+    const { s, text } = session();
+    transactions = 0;
+    await handleCopy(s as never, 'C1', ['1:*', 'Archive'], true);
+    assert.match(text(), /C1 OK \[COPYUID 9 /);
+    assert.equal(transactions, 1);
+    assert.equal(lastTimeout, 30_000);
+  } finally {
+    fake['folder']!['findFirst'] = saved.folder;
+    fake['message']!['create'] = saved.create;
+    delete fake['folder']!['update'];
+    delete fake['mailbox']!['findUnique'];
+  }
 });

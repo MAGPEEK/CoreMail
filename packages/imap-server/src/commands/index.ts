@@ -647,11 +647,12 @@ export async function handleCopy(
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);
     return;
   }
-  // Fresh UIDs + one modSeq per batch in the target, reserved atomically (never a stale uidNext).
-  // One transaction per 1000 messages; a failing batch → NO, earlier copies stay (inBatches).
-  const mapping = await inBatches(sourceMsgs.map((m) => m.id), async (ids) => (await prisma.$transaction((tx) => copyMessages(
-    tx, ids, target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
-  ))).mapping);
+  // Fresh UIDs + one modSeq in the target, reserved atomically (never a stale uidNext).
+  // RFC 9051 §6.4.7: a failed COPY leaves the target unchanged (a retry must not duplicate),
+  // so one transaction — not batches — with a timeout scaled to the number of messages.
+  const { mapping } = await prisma.$transaction((tx) => copyMessages(
+    tx, sourceMsgs.map((m) => m.id), target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
+  ), { timeout: Math.min(120_000, 5_000 + sourceMsgs.length * 10), maxWait: 10_000 });
   if (mapping.length > 0) await refreshCounters([target.id]);
 
   const copyUid = `[COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}]`;
@@ -715,21 +716,30 @@ export async function handleMove(
   // 10.9.4: only rows still live in the selected folder move — one another client
   // moved or expunged since loadMessages stays where it is (and is not reported).
   // One transaction per 1000 messages; a failing batch → NO, earlier batches stay moved (inBatches).
-  const mapping = await inBatches(matched.map((m) => m.id), async (ids) => (await prisma.$transaction((tx) => moveMessages(
-    tx, ids, target.id,
-    {
-      targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
-      ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
-    },
-  ))).mapping);
+  const mapping: Array<{ oldUid: number; newUid: number }> = [];
+  try {
+    await inBatches(matched.map((m) => m.id), async (ids) => {
+      const moved = (await prisma.$transaction((tx) => moveMessages(
+        tx, ids, target.id,
+        {
+          targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
+          ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
+        },
+      ))).mapping;
+      mapping.push(...moved);
+      return moved;
+    });
+  } finally {
+    // 9.4: moving out of a foreign folder (also into the own mailbox) is audited — also the
+    // batches already moved when a later one fails.
+    auditImapAccess(session, selectedAccess(session) ?? target.target.foreign, 'mailbox.foreign.message.move', {
+      count: mapping.length, from: view.folderName, to: target.target.folderName,
+    });
+  }
   if (mapping.length > 0) {
     await refreshCounters([view.folderId, target.id]);
     sendUntagged(session, `OK [COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}] Moved`);
   }
-  // 9.4: moving out of a foreign folder (also into the own mailbox) is audited.
-  auditImapAccess(session, selectedAccess(session) ?? target.target.foreign, 'mailbox.foreign.message.move', {
-    count: mapping.length, from: view.folderName, to: target.target.folderName,
-  });
   // RFC 6851 §3.3: EXPUNGE responses for the moved messages. Nothing to expunge
   // when moving into the same folder.
   reportExpunged(session, view, new Set(mapping.map((m) => m.oldUid)));
