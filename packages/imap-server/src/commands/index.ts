@@ -1515,9 +1515,11 @@ export async function handleFetch(
       return true;
     };
     // Response budget per message: 2× the message (BODY[HEADER] + BODY[TEXT] + BODY[]) plus
-    // 64 KiB. Section literals are views into the message until toBuffer copies them; BINARY
-    // decodes a new buffer per item, so its decoded size counts. Checked after every item.
+    // 64 KiB, counted as the octets sent. Section literals are views into the message until
+    // toBuffer copies them; BINARY decodes each part once per message (`decoded`) and its items
+    // are views into that buffer, so decoding stays bounded by the message size. Checked after every item.
     let literalBytes = 0;
+    const decoded = new Map<string, Buffer | null>();
     for (const item of items) {
       const pushed = parts.length;
       switch (item.kind) {
@@ -1567,20 +1569,21 @@ export async function handleFetch(
           if (!once(label)) break;
           let data: Buffer | null;
           try {
-            data = binarySection(cached!.raw, cached!.tree(), item.path);
+            data = decoded.has(path) ? (decoded.get(path) ?? null) : binarySection(cached!.raw, cached!.tree(), item.path);
+            decoded.set(path, data);
           } catch (err) {
             if (!(err instanceof UnknownCteError)) throw err;
             // RFC 3516 §4.3: the part's encoding cannot be decoded.
             sendNo(session, tag, '[UNKNOWN-CTE] Unknown Content-Transfer-Encoding');
             return;
           }
-          literalBytes += data?.length ?? 0;
           if (item.kind === 'BINARY.SIZE') parts.push([`${label} ${data?.length ?? 0}`]);
           else parts.push(data === null ? [`${label} NIL`] : [`${label} `, ...binaryLiteral(applyPartial(data, item.partial))]);
           break;
         }
       }
-      if (item.kind !== 'BINARY') for (const c of parts.slice(pushed).flat()) if (Buffer.isBuffer(c)) literalBytes += c.length;
+      // Counts the octets actually sent: a BINARY partial counts its slice, BINARY.SIZE counts nothing.
+      for (const c of parts.slice(pushed).flat()) if (Buffer.isBuffer(c)) literalBytes += c.length;
       if (cached && literalBytes > 2 * cached.raw.length + 65_536) {
         sendNo(session, tag, '[LIMIT] FETCH response too large, request fewer body sections');
         return;

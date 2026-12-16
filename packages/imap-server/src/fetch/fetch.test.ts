@@ -276,14 +276,25 @@ test('FETCH: more than 32 body sections → BAD; responses above 2× the message
   await handleFetch(sess.s as never, 'A7', ['1', offsets(3)], false);
   assert.equal(sess.text(), 'A7 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
 
-  // BINARY decodes the part again for every offset: the decoded size counts, not the 1-octet partial
-  const b64 = Buffer.alloc(300_000, 7).toString('base64').replace(/.{76}/g, '$&\r\n');
+});
+
+test('FETCH budget counts the BINARY octets sent: partial slices, not the decoded part; BINARY.SIZE nothing', async () => {
+  // A 7 MB part in a ~10 MB message: three 3 MB slices plus its size stay below 2× the message.
+  const MB = 1024 * 1024;
+  const b64 = Buffer.alloc(7 * MB, 7).toString('base64').replace(/.{76}/g, '$&\r\n');
   const mixed = Buffer.from(`Subject: att\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64}\r\n--b--\r\n`);
   const stored = await storeRawMessage(mixed);
   rows = [baseRow({ storagePath: stored.storagePath, rawSize: stored.size })];
-  sess = session();
-  await handleFetch(sess.s as never, 'A9', ['1', '(BINARY.PEEK[2]<0.1> BINARY.PEEK[2]<1.1> BINARY.PEEK[2]<2.1> BINARY.PEEK[2]<3.1>)'], false);
-  assert.equal(sess.text(), 'A9 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
+  const sess = session();
+  await handleFetch(sess.s as never, 'A9', ['1', `(BINARY.SIZE[2] BINARY.PEEK[2]<0.${3 * MB}> BINARY.PEEK[2]<${3 * MB}.${3 * MB}> BINARY.PEEK[2]<${6 * MB}.${3 * MB}>)`], false);
+  const t = sess.text();
+  assert.match(t, /A9 OK FETCH completed\r\n$/);
+  assert.match(t, new RegExp(`BINARY\\.SIZE\\[2\\] ${7 * MB} `));
+  assert.match(t, new RegExp(`BINARY\\[2\\]<${6 * MB}> \\{${MB}\\}\\r\\n`), 'the last slice holds the remaining 1 MB');
+  // 32 partials of one part: the part is decoded once per message, every slice is served
+  const many = session();
+  await handleFetch(many.s as never, 'A10', ['1', `(${Array.from({ length: 32 }, (_, i) => `BINARY.PEEK[2]<${i}.1>`).join(' ')})`], false);
+  assert.match(many.text(), /BINARY\[2\]<31> \{1\}\r\n\x07\)\r\nA10 OK FETCH completed\r\n$/);
 });
 
 test('UID STORE 1:* on 2500 messages runs in batches of 1000 ids, one transaction each', async () => {
