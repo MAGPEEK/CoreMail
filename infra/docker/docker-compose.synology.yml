@@ -358,7 +358,11 @@ services:
           docker-entrypoint.sh redis-server --dir /data --port 0 --unixsocket /tmp/aof-init.sock --appendonly no --save "" & pid=$$!
           until redis-cli -s /tmp/aof-init.sock ping 2>/dev/null | grep -q PONG; do kill -0 "$$pid" 2>/dev/null || exit 1; sleep 1; done
           redis-cli -s /tmp/aof-init.sock config set appendonly yes >/dev/null || exit 1
-          until [ -f /data/appendonlydir/appendonly.aof.manifest ] && redis-cli -s /tmp/aof-init.sock info persistence | grep -q '^aof_rewrite_in_progress:0'; do sleep 1; done
+          until [ -f /data/appendonlydir/appendonly.aof.manifest ] && redis-cli -s /tmp/aof-init.sock info persistence | grep -q '^aof_rewrite_in_progress:0'; do
+            kill -0 "$$pid" 2>/dev/null || { echo "redis: conversion instance died" >&2; exit 1; }
+            redis-cli -s /tmp/aof-init.sock info persistence | grep -q '^aof_last_bgrewrite_status:err' && { echo "redis: AOF rewrite failed" >&2; kill "$$pid"; exit 1; }
+            sleep 1
+          done
           redis-cli -s /tmp/aof-init.sock shutdown nosave >/dev/null 2>&1
           wait
         fi
