@@ -4,7 +4,7 @@ import {
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
   hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters, renewFolders,
-  isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR,
+  isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR,
   type FolderAccess, type FolderTreeNode, type RawSourceMessage,
 } from '@coremail/storage';
 import { type Chunk, flagList, isValidFlag, literal, joinChunks, toBuffer } from '../fetch/imap-string.js';
@@ -421,6 +421,7 @@ export async function appendTargetCheck(session: ImapSession, name: string): Pro
   const folder = await findTargetFolder(session, name, true);
   if (!folder) return '[TRYCREATE] Mailbox does not exist';
   if (!canCreateItems(folder.access)) return NOPERM;
+  if (isRecoverableItemsName(folder.name)) return `[CANNOT] ${RECOVERABLE_ITEMS_TARGET_ERROR}`;
   return null;
 }
 
@@ -496,6 +497,7 @@ export async function handleAppend(
     return;
   }
   if (!canCreateItems(folder.access)) { sendNo(session, tag, NOPERM); return; }
+  if (isRecoverableItemsName(folder.name)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_TARGET_ERROR}`); return; }
   // v8.1 hard quota (of the target mailbox) (ProhibitSendReceiveQuota): RFC 9208 §4.3 / RFC 5530 [OVERQUOTA].
   if (await isMailboxWriteBlocked(folder.mailboxId, raw.length)) {
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);
@@ -639,6 +641,7 @@ export async function handleCopy(
   const target = await findTargetFolder(session, args[1], true);
   if (!target) { sendNo(session, tag, '[TRYCREATE] Target mailbox does not exist'); return; }
   if (!canCreateItems(target.access)) { sendNo(session, tag, NOPERM); return; }
+  if (isRecoverableItemsName(target.name)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_TARGET_ERROR}`); return; }
 
   const sourceMsgs = await loadMessages(view.folderId, resolveSet(view, seqSet, byUid), false);
   if (sourceMsgs.length === 0) {
@@ -694,6 +697,7 @@ export async function handleMove(
   const target = await findTargetFolder(session, args[1], true);
   if (!target) { sendNo(session, tag, '[TRYCREATE] Target mailbox does not exist'); return; }
   if (!canCreateItems(target.access)) { sendNo(session, tag, NOPERM); return; }
+  if (isRecoverableItemsName(target.name)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_TARGET_ERROR}`); return; }
   const sourceMailboxId = selectedMailboxId(session, view);
 
   const matched = await loadMessages(view.folderId, resolveSet(view, seqSet, byUid), false);

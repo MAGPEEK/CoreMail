@@ -9,7 +9,7 @@ import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
   createMessageInThread, threadForNewMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
-  checkSendQuota, reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, submissionLimitsForUser, consumeSendRate,
+  checkSendQuota, reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
   normalizeSensitivity, sensitivityHeaders, type Sensitivity,
 } from '@coremail/storage';
@@ -190,6 +190,13 @@ const CreateFolderSchema = z.object({
  * ("Shared/", "Other Users/", any case) — such a personal folder could never be
  * selected over IMAP. Renaming an existing one AWAY from the prefix stays possible.
  */
+/** Quota and retention skip "Recoverable Items…": a user move/copy there answers 400 (also foreign-mailbox.ts). */
+export function rejectRecoverableTarget(folderName: string, res: Response): boolean {
+  if (!isRecoverableItemsName(folderName)) return false;
+  res.status(400).json({ error: RECOVERABLE_ITEMS_TARGET_ERROR, code: 'RECOVERABLE_ITEMS_TARGET' });
+  return true;
+}
+
 function rejectReservedFolderName(name: unknown, res: Response): boolean {
   if (typeof name !== 'string') return false;
   if (isRecoverableItemsName(name)) { res.status(400).json({ error: RECOVERABLE_ITEMS_NAME_ERROR, code: 'RESERVED_FOLDER_NAME' }); return true; }
@@ -528,6 +535,7 @@ async function bulkAction(
         where: { id: targetFolderId, mailbox: { userId } },
       });
       if (!target) { res.status(404).json({ error: 'Zielordner nicht gefunden' }); return; }
+      if (rejectRecoverableTarget(target.name, res)) return;
       await moveTo(target.id, ownedIds);
       break;
     }
@@ -873,13 +881,14 @@ mailRouter.patch('/messages/:id', async (req: Request, res: Response) => {
   }
   if (parsed.data.flags) newFlags = parsed.data.flags;
 
-  let targetFolder: { id: string; mailboxId: string } | null = null;
+  let targetFolder: { id: string; mailboxId: string; name: string } | null = null;
   if (parsed.data.folderId) {
     targetFolder = await prisma.folder.findFirst({
       where: { id: parsed.data.folderId, mailbox: { userId: req.apiUser!.userId } },
-      select: { id: true, mailboxId: true },
+      select: { id: true, mailboxId: true, name: true },
     });
     if (!targetFolder) { res.status(404).json({ error: 'Target folder not found' }); return; }
+    if (targetFolder.id !== msg.folderId && rejectRecoverableTarget(targetFolder.name, res)) return;
   }
 
   // Flag change → new modSeq; move → new UID in the target folder + new modSeq.

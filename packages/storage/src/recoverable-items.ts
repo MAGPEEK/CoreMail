@@ -54,6 +54,9 @@ export function isRecoverableItemsName(name: string): boolean {
 
 /** User-facing error for a refused "Recoverable Items…" folder name. */
 export const RECOVERABLE_ITEMS_NAME_ERROR = `Folder names starting with "${RECOVERABLE_ROOT}" are reserved for the system`;
+
+/** User-facing error for a move, copy or append into a "Recoverable Items…" folder (only deletion and recovery write there). */
+export const RECOVERABLE_ITEMS_TARGET_ERROR = `Messages cannot be moved, copied or added to "${RECOVERABLE_ROOT}" folders`;
 /** Folders a restore never targets by default (restored items go to INBOX instead). */
 const NO_RESTORE_TARGET = new Set(['Trash']);
 

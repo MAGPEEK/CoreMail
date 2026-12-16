@@ -24,6 +24,7 @@ const folders: Record<string, { id: string; name: string; parentId: string | nul
   legacy: { id: 'legacy', name: 'Shared/old', parentId: null, mailboxId: 'mb1', owner: 'u1' },
   b: { id: 'b', name: 'B', parentId: 'a', mailboxId: 'mb1', owner: 'u1' },
   other: { id: 'other', name: 'X', parentId: null, mailboxId: 'mb2', owner: 'u2' },
+  rec: { id: 'rec', name: 'Recoverable Items/Deletions', parentId: null, mailboxId: 'mb1', owner: 'u1' },
 };
 const folderUpdates: Row[] = [];
 const fakeDb = installFakePrisma({
@@ -231,6 +232,29 @@ test('spam training: one running job per user, a second spam/notSpam request is 
     assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } })).status, 200, 'free again');
   } finally {
     release();
+    Object.assign(fakeDb.models, saved);
+  }
+});
+
+test('moving mail into a "Recoverable Items…" folder (bulk and single) is refused: 400, nothing moved', async () => {
+  const t = tok('u1');
+  const saved = { ...fakeDb.models };
+  const moves: unknown[] = [];
+  fakeDb.models['message'] = {
+    ...saved['message'],
+    findMany: () => [{ id: 'm1', folderId: 'inbox', flags: [] }],
+    findFirst: () => ({ id: 'm1', folderId: 'inbox', flags: [] }),
+    update: (a) => { moves.push(a); return {}; },
+  };
+  fakeDb.models['mailbox'] = { ...saved['mailbox'], findFirst: () => ({ id: 'mb1' }) };
+  try {
+    const bulk = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'move', folderId: 'rec' } });
+    assert.deepEqual([bulk.status, bulk.json['code']], [400, 'RECOVERABLE_ITEMS_TARGET']);
+    const single = await call('PATCH', '/api/v1/mail/messages/m1', { token: t, body: { folderId: 'rec' } });
+    assert.deepEqual([single.status, single.json['code']], [400, 'RECOVERABLE_ITEMS_TARGET']);
+    assert.deepEqual(moves, []);
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'move', folderId: 'a' } })).status, 200, 'other folders still work');
+  } finally {
     Object.assign(fakeDb.models, saved);
   }
 });
