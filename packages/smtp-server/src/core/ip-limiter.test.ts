@@ -45,3 +45,16 @@ test('the new-connection window is pruned for idle IPs', () => {
   pruneConnTimestamps(t0 + 61_000);
   assert.equal(trackedConnRateIps(), 0);
 });
+
+// Audit: refused connects were recorded too, so a flooding IP grew its list
+// without bound and kept itself locked out with every refused attempt.
+test('refused connects are not recorded: the window ends 60 s after the last allowed connect', () => {
+  const ip = '198.51.100.200';
+  const t0 = 70_000_000;
+  let allowed = 0;
+  for (let i = 0; i < 30; i++) if (checkAndTrackConnection(ip, t0, 1000)) allowed++;
+  assert.equal(allowed, 30, 'the rate limit (30/min) is unchanged');
+  for (let i = 0; i < 100; i++) assert.equal(checkAndTrackConnection(ip, t0 + 30_000, 1000), false);
+  assert.equal(checkAndTrackConnection(ip, t0 + 60_001, 1000), true, 'allowed once the recorded connects left the window');
+  for (let i = 0; i < 31; i++) releaseConnection(ip);
+});
