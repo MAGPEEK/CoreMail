@@ -53,7 +53,7 @@ const SELECTED_STATE_COMMANDS = new Set([
 // 64 KiB matches common server defaults (e.g. Dovecot imap_max_line_length)
 // and is well above the 8192 octets RFC 7162 §4 asks servers to accept.
 const MAX_UNTERMINATED_LINE = 64 * 1024;
-/** The connect-time lock check (Redis) fails open after this long, like SMTP's pre-session checks. */
+/** The connect-time lock check (Redis) gives up after this long and fails open (admits the client). */
 const LOCK_CHECK_TIMEOUT_MS = 30_000;
 
 // Module-level hostname — updated via setImapHostname() when settings change

@@ -61,7 +61,7 @@ export function admitConnection(
 export const POP3_BLOCKED_REPLY = '-ERR [SYS/PERM] access denied\r\n';
 export const POP3_LOCKED_REPLY = '-ERR [SYS/TEMP] too many failed logins from your address, try again later\r\n';
 
-/** The connect-time lock check (Redis) fails open after this long, like SMTP's pre-session checks. */
+/** The connect-time lock check (Redis) gives up after this long and fails open (admits the client). */
 export const LOCK_CHECK_TIMEOUT_MS = 30_000;
 
 function refuse(raw: net.Socket, implicitTls: boolean, reply: string): void {
