@@ -21,6 +21,9 @@ export type TimeFormat = '24h' | '12h';
 export type MarkReadMode = 'immediately' | 'delay' | 'manual';
 export type ReceiptPolicy = 'never' | 'ask' | 'always';
 export type ComposeFormat = 'html' | 'plain';
+/** 10.10.12: how the original is inserted when replying / forwarding. */
+export type ForwardQuote = 'include' | 'indent' | 'prefix' | 'attach';
+export type ReplyQuote = ForwardQuote | 'none';
 export type WeekStart = 0 | 1 | 6;
 
 export interface SignatureDefaults { newId: string | null; replyId: string | null }
@@ -40,7 +43,10 @@ export interface UserPreferences {
     markRead: MarkReadMode; markReadDelaySec: number;
     requestReceipts: ReceiptPolicy; answerReceipts: ReceiptPolicy; emptyTrashOnLogout: boolean;
   };
-  compose: { format: ComposeFormat; fontFamily: string; fontSize: string; attachmentReminder: boolean; composeFormatBar: boolean };
+  compose: {
+    format: ComposeFormat; fontFamily: string; fontSize: string; attachmentReminder: boolean; composeFormatBar: boolean;
+    replyQuote: ReplyQuote; forwardQuote: ForwardQuote;
+  };
   calendar: {
     workDays: number[]; workStart: string; workEnd: string; weekStart: WeekStart;
     defaultReminderMinutes: number | null; slotMinutes: 5 | 10 | 15 | 30 | 60; defaultEventMinutes: number;
@@ -79,7 +85,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     markRead: 'immediately', markReadDelaySec: 5,
     requestReceipts: 'never', answerReceipts: 'ask', emptyTrashOnLogout: false,
   },
-  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true },
+  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true, replyQuote: 'include', forwardQuote: 'include' },
   calendar: {
     workDays: [1, 2, 3, 4, 5], workStart: '08:00', workEnd: '17:00', weekStart: 1,
     defaultReminderMinutes: 15, slotMinutes: 30, defaultEventMinutes: 30,

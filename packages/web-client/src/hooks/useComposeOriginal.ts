@@ -10,7 +10,7 @@ import toast from 'react-hot-toast';
 import { api, fetchBlob } from '../api/client.js';
 import type { Message } from '../api/types.js';
 import { mailApiBase, type MailboxRef } from '../lib/mailboxContext.js';
-import { isReplyMode, type ComposeMode } from '../lib/composeQuote.js';
+import { isReplyMode, originalEmlName, type ComposeMode } from '../lib/composeQuote.js';
 import { fmt, translate } from '../i18n/useT.js';
 
 export function useComposeOriginal(o: { mode: ComposeMode; id: string | undefined; mailbox: MailboxRef }) {
@@ -59,6 +59,49 @@ export function useForwardAttachments(o: {
     return () => {
       if (done) return;
       // Unmounted / re-run before the files arrived → allow a fresh attempt
+      cancelled = true;
+      attached.current = false;
+      setLoading(false);
+    };
+  }, [o.enabled, o.original]);
+  return loading;
+}
+
+/**
+ * 10.10.12 "Ursprüngliche Nachricht anfügen": the original as `<subject>.eml`
+ * (message/rfc822), once. A failed fetch is a toast; composing goes on.
+ */
+export function useOriginalAsAttachment(o: {
+  enabled: boolean;
+  original: Message | undefined;
+  mailbox: MailboxRef;
+  add: (files: File[]) => void;
+}): boolean {
+  const [loading, setLoading] = useState(false);
+  const attached = useRef(false);
+  const add = useRef(o.add);
+  add.current = o.add;
+  useEffect(() => {
+    if (!o.enabled || !o.original || attached.current) return;
+    attached.current = true;
+    const { id, subject } = o.original;
+    let cancelled = false;
+    let done = false;
+    setLoading(true);
+    fetchBlob(`${mailApiBase(o.mailbox)}/messages/${id}/raw`)
+      .then((blob) => {
+        if (cancelled) return;
+        done = true;
+        add.current([new File([blob], originalEmlName(subject), { type: 'message/rfc822' })]);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        done = true;
+        toast.error(translate('settings_quote_attach_failed'));
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => {
+      if (done) return;
       cancelled = true;
       attached.current = false;
       setLoading(false);

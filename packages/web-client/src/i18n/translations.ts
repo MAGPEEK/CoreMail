@@ -2232,6 +2232,59 @@ const shellUiIt: Record<keyof typeof shellUiDe, string> = {
   contacts_detail_actions:           'Azioni contatto',
 };
 
+// ── Reply / forward quote options (10.10.12, Settings → Verfassen) ───────────
+const quoteUiDe = {
+  settings_quote_group:              'Antworten und Weiterleiten',
+  settings_quote_reply:              'Beim Antworten',
+  settings_quote_forward:            'Beim Weiterleiten',
+  settings_quote_include:            'Ursprünglichen Text einschließen',
+  settings_quote_indent:             'Einschließen und einrücken',
+  settings_quote_prefix:             'Mit Zitierlinie einschließen',
+  settings_quote_attach:             'Ursprüngliche Nachricht anfügen',
+  settings_quote_none:               'Nicht einschließen',
+  settings_quote_hint:               'Im Nur-Text-Format steht bei „Mit Zitierlinie“ ein „> “ vor jeder zitierten Zeile.',
+  settings_quote_attach_failed:       'Die ursprüngliche Nachricht konnte nicht angehängt werden',
+} as const;
+
+const quoteUiEn: Record<keyof typeof quoteUiDe, string> = {
+  settings_quote_group:              'Replies and forwards',
+  settings_quote_reply:              'When replying',
+  settings_quote_forward:            'When forwarding',
+  settings_quote_include:            'Include original message text',
+  settings_quote_indent:             'Include and indent original message text',
+  settings_quote_prefix:             'Include original text with a quote line',
+  settings_quote_attach:             'Attach original message',
+  settings_quote_none:               'Do not include original message',
+  settings_quote_hint:               'In plain-text format, "With quote line" puts "> " in front of every quoted line.',
+  settings_quote_attach_failed:       'The original message could not be attached',
+};
+
+const quoteUiEs: Record<keyof typeof quoteUiDe, string> = {
+  settings_quote_group:              'Respuestas y reenvíos',
+  settings_quote_reply:              'Al responder',
+  settings_quote_forward:            'Al reenviar',
+  settings_quote_include:            'Incluir el texto del mensaje original',
+  settings_quote_indent:             'Incluir y sangrar el texto original',
+  settings_quote_prefix:             'Incluir el texto original con una línea de cita',
+  settings_quote_attach:             'Adjuntar el mensaje original',
+  settings_quote_none:               'No incluir el mensaje original',
+  settings_quote_hint:               'En formato de texto sin formato, con «línea de cita» se antepone «> » a cada línea citada.',
+  settings_quote_attach_failed:       'No se pudo adjuntar el mensaje original',
+};
+
+const quoteUiIt: Record<keyof typeof quoteUiDe, string> = {
+  settings_quote_group:              'Risposte e inoltri',
+  settings_quote_reply:              'Quando si risponde',
+  settings_quote_forward:            'Quando si inoltra',
+  settings_quote_include:            'Includi il testo del messaggio originale',
+  settings_quote_indent:             'Includi e rientra il testo originale',
+  settings_quote_prefix:             'Includi il testo originale con una linea di citazione',
+  settings_quote_attach:             'Allega il messaggio originale',
+  settings_quote_none:               'Non includere il messaggio originale',
+  settings_quote_hint:               'Nel formato solo testo, con «linea di citazione» ogni riga citata inizia con «> ».',
+  settings_quote_attach_failed:       'Impossibile allegare il messaggio originale',
+};
+
 const de = {
   ...shellUiDe,
   ...mailUiDe,
@@ -2245,6 +2298,7 @@ const de = {
   ...templateUiDe,
   ...searchUiDe,
   ...registerUiDe,
+  ...quoteUiDe,
   ...ssprUiDe,
   // General
   language:                'Sprache',
@@ -2622,6 +2676,7 @@ const en: Record<TranslationKey, string> = {
   ...templateUiEn,
   ...searchUiEn,
   ...registerUiEn,
+  ...quoteUiEn,
   ...totpSetupUiEn,
   ...ssprUiEn,
   language:                'Language',
@@ -2986,6 +3041,7 @@ const es: Record<TranslationKey, string> = {
   ...templateUiEn,
   ...searchUiEn,
   ...registerUiEs,
+  ...quoteUiEs,
   ...totpSetupUiEs,
   ...ssprUiEs,
   language:                'Idioma',
@@ -3349,6 +3405,7 @@ const it: Record<TranslationKey, string> = {
   ...templateUiEn,
   ...searchUiEn,
   ...registerUiIt,
+  ...quoteUiIt,
   ...totpSetupUiIt,
   ...ssprUiIt,
   language:                'Lingua',

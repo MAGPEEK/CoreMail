@@ -158,3 +158,14 @@ test('jwtSubject reads base64url payloads; garbage → null', () => {
   assert.equal(jwtSubject('nope'), null);
   assert.equal(jwtSubject(null), null);
 });
+
+test('replyQuote / forwardQuote: include by default, an older stored copy gets the default, a wrong kind falls back', () => {
+  assert.equal(DEFAULT_PREFERENCES.compose.replyQuote, 'include');
+  assert.equal(DEFAULT_PREFERENCES.compose.forwardQuote, 'include');
+  const old = normalizePreferences({ compose: { format: 'plain' } });
+  assert.equal(old.compose.replyQuote, 'include');
+  assert.equal(old.compose.forwardQuote, 'include');
+  assert.equal(normalizePreferences({ compose: { replyQuote: 'none', forwardQuote: 'attach' } }).compose.replyQuote, 'none');
+  assert.equal(normalizePreferences({ compose: { forwardQuote: 3 } }).compose.forwardQuote, 'include');
+  assert.equal(applyPatch(DEFAULT_PREFERENCES, { compose: { replyQuote: 'prefix' } }).compose.replyQuote, 'prefix');
+});

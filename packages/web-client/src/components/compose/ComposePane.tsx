@@ -32,7 +32,7 @@ import { hasQuotedOriginal } from '../editorExtensions.js';
 import { COMPOSE_EDITOR_CLASS, QUOTE_FOLDED_CLASS, useComposeEditor } from '../../hooks/useComposeEditor.js';
 import { TableGrowHandles } from './TableGrowHandles.js';
 import { useComposeSender } from '../../hooks/useComposeSender.js';
-import { useComposeOriginal, useForwardAttachments } from '../../hooks/useComposeOriginal.js';
+import { useComposeOriginal, useForwardAttachments, useOriginalAsAttachment } from '../../hooks/useComposeOriginal.js';
 import { useComposeSignature } from '../../hooks/useComposeSignature.js';
 import { useComposeDraft } from '../../hooks/useComposeDraft.js';
 import { useWebmailFeatures } from '../../hooks/useWebmailFeatures.js';
@@ -42,7 +42,8 @@ import { usePreferences, useRegional } from '../../store/preferences.js';
 import { quoteMailHtml, textToQuotedHtml } from '../../lib/mailHtml.js';
 import { replyThreading, safeLinkUrl } from '../../lib/compose.js';
 import {
-  buildQuoteHtml, isLongQuote, isReplyMode, quoteStartsFolded, quotedPart, subjectFor, textToParagraphsHtml,
+  buildQuoteHtml, forwardsSingleAttachments, isLongQuote, isReplyMode, prefixQuoteLines, quotePrefFor, quoteStartsFolded, quoteStyleFor,
+  quotedPart, subjectFor, textToParagraphsHtml,
 } from '../../lib/composeQuote.js';
 import { commitText, fromList, initialRecipients, recipientList, sendBlockers, type RecipientValue } from '../../lib/recipients.js';
 import {
@@ -194,7 +195,17 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     if (editor && !editor.isDestroyed) lastHtml.current = editor.getHTML();
     return lastHtml.current;
   };
-  const editorText = () => (editor && !editor.isDestroyed ? editor.getText({ blockSeparator: '\n' }) : '');
+  // 10.10.12: plain-text format with "Mit Zitierlinie": every line of the quoted original starts with "> "
+  const editorText = () => {
+    if (!editor || editor.isDestroyed) return '';
+    if (!plainText) return editor.getText({ blockSeparator: '\n' });
+    const parts: string[] = [];
+    editor.state.doc.forEach((n) => {
+      const text = n.textBetween(0, n.content.size, '\n', '\n');
+      parts.push(n.type.name === 'blockquote' && n.attrs['quote'] === 'prefix' ? prefixQuoteLines(text) : text);
+    });
+    return parts.join('\n');
+  };
 
   // ── Server draft ─────────────────────────────────────────────────────────────
   const payload = (): ComposePayload => {
@@ -276,8 +287,11 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const touch = () => saver.touch();
 
   // ── Body ─────────────────────────────────────────────────────────────────────
+  // 10.10.12: Settings → Verfassen decides how the original is inserted
+  const quotePref = quotePrefFor(mode, composePrefs);
+  const quoteStyle = quoteStyleFor(quotePref);
   const quoteHtml = () => {
-    if (mode === 'new') return '';
+    if (mode === 'new' || !quoteStyle) return '';
     const body = ctx.bodyHtml || (original ? (original.bodyHtml || textToQuotedHtml(original.bodyText ?? '')) : '');
     if (!body) return '';
     // Sender, recipients, subject and body of the original are untrusted: escaped / sanitised
@@ -290,7 +304,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       subject: original?.subject ?? ctx.subject,
     }, quoteMailHtml(body), {
       from: t('compose_q_from'), sent: t('compose_q_sent'), to: t('compose_q_to'), cc: t('compose_q_cc'), subject: t('compose_q_subject'),
-    }, (d) => formatLongDateTime(d, regional));
+    }, (d) => formatLongDateTime(d, regional), quoteStyle);
   };
   const waiting = (!!originalId && originalLoading) || sender.pending;
   const signature = useComposeSignature({
@@ -318,11 +332,21 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     editor.commands.focus('start');
   }, [editor]);
 
-  const forwardLoading = useForwardAttachments({
-    enabled: mode === 'forward' && (!restore || !!restore.forwardPending),
+  const addFetched = (files: File[]) => setAttachments((prev) => addAttachments([], [...files, ...prev]).list);
+  const filesPending = !restore || !!restore.forwardPending;
+  // a forward with "Ursprüngliche Nachricht anfügen" carries the single attachments inside the .eml
+  const forwardAttachLoading = useForwardAttachments({
+    enabled: forwardsSingleAttachments(mode, quotePref) && filesPending,
     original,
-    add: (files) => setAttachments((prev) => addAttachments([], [...files, ...prev]).list),
+    add: addFetched,
   });
+  const originalAttachLoading = useOriginalAsAttachment({
+    enabled: mode !== 'new' && quotePref === 'attach' && filesPending,
+    original,
+    mailbox,
+    add: addFetched,
+  });
+  const forwardLoading = forwardAttachLoading || originalAttachLoading;
   forwardLoadingRef.current = forwardLoading;
 
   // Reply (all): An / Cc again once the original (the list has no Cc) or the own address is known

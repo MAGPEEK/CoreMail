@@ -166,8 +166,8 @@ export function collectA11yItems(doc: DocLike): A11yItem[] {
   let lastLink: { item: Extract<A11yItem, { kind: 'link' }>; end: number } | null = null;
   doc.descendants((node, pos) => {
     const name = node.type.name;
-    // the quoted original (QuoteMarkerExt: attribute `quote` = '')
-    if (name === 'blockquote' && node.attrs['quote'] === '') return false;
+    // the quoted original (QuoteMarkerExt: attribute `quote` set)
+    if (name === 'blockquote' && node.attrs['quote'] != null) return false;
     if (name === 'image') items.push({ kind: 'image', pos, alt: typeof node.attrs['alt'] === 'string' ? node.attrs['alt'] : null });
     if (name === 'table') items.push({ kind: 'table', pos, headerRow: hasHeaderRow(node) });
     if (node.isTextblock) items.push({ kind: 'block', pos, text: node.textContent });

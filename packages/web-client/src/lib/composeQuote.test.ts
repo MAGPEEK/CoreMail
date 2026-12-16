@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LONG_QUOTE_CHARS, QUOTE_ATTR, buildQuoteHtml, initialBodyHtml, isLongQuote, isReplyMode, quoteHeaderLines,
-  quoteStartsFolded, quotedPart, subjectFor, textToParagraphsHtml,
+  forwardsSingleAttachments, originalEmlName, prefixQuoteLines, quotePrefFor, quoteStartsFolded, quoteStyleFor, quoteStyleOf,
+  quotedPart, subjectFor, textToParagraphsHtml,
 } from './composeQuote.ts';
 import { ownText } from './attachmentReminder.ts';
 
@@ -84,4 +85,51 @@ test('quotedPart finds the marked quote of a saved body; text to paragraphs is e
   assert.equal(quotedPart(`<p>neu</p><blockquote>eigenes Zitat</blockquote>${quote}`), quote);
   assert.equal(quotedPart('<p>ohne</p><blockquote>x</blockquote>'), '');
   assert.equal(textToParagraphsHtml('a <b>\nzwei'), '<p>a &lt;b&gt;</p><p>zwei</p>');
+});
+
+test('quote styles: attribute value and inline style per style, header block stays', () => {
+  const src = { fromAddr: 'x@example.test', subject: 'S' };
+  const include = buildQuoteHtml(src, '<p>o</p>', LABELS, fmtDate);
+  assert.equal(include, buildQuoteHtml(src, '<p>o</p>', LABELS, fmtDate, 'include'));
+  assert.ok(include.startsWith('<blockquote data-cm-quote=""><hr>'));
+  const indent = buildQuoteHtml(src, '<p>o</p>', LABELS, fmtDate, 'indent');
+  assert.ok(indent.startsWith('<blockquote data-cm-quote="indent" style="margin:0 0 0 2em"><hr><p><strong>Von:</strong>'));
+  const prefix = buildQuoteHtml(src, '<p>o</p>', LABELS, fmtDate, 'prefix');
+  assert.ok(prefix.startsWith('<blockquote data-cm-quote="prefix" style="margin:0;padding-left:1em;border-left:2px solid #b5c4df"><hr>'));
+  for (const q of [indent, prefix]) {
+    assert.ok(q.endsWith('<p>o</p></blockquote>'));
+    // everything that finds the quote by its marker still does
+    assert.equal(quotedPart(`<p>neu</p>${q}`), q);
+    assert.doesNotMatch(ownText(`<p>neu</p>${q}`), /Von|\bo\b/);
+    assert.ok(quoteStartsFolded('reply', q.replace('<p>o</p>', `<p>${'x'.repeat(LONG_QUOTE_CHARS + 1)}</p>`)));
+  }
+  assert.deepEqual(['include', 'indent', 'prefix', 'x', null].map((a) => quoteStyleOf(a)), ['include', 'indent', 'prefix', 'include', 'include']);
+});
+
+test('plain text: "> " in front of every line, empty lines get ">"', () => {
+  assert.equal(prefixQuoteLines('a\n\nb'), '> a\n>\n> b');
+  assert.equal(prefixQuoteLines('a\r\nb'), '> a\n> b');
+  assert.equal(prefixQuoteLines('> alt'), '> > alt');
+});
+
+test('preference by mode; none / attach put no quote in the text', () => {
+  const prefs = { replyQuote: 'none', forwardQuote: 'attach' } as const;
+  assert.equal(quotePrefFor('reply', prefs), 'none');
+  assert.equal(quotePrefFor('replyAll', prefs), 'none');
+  assert.equal(quotePrefFor('forward', prefs), 'attach');
+  assert.equal(quotePrefFor('new', prefs), 'include');
+  assert.deepEqual((['include', 'indent', 'prefix', 'attach', 'none'] as const).map(quoteStyleFor), ['include', 'indent', 'prefix', null, null]);
+});
+
+test('attach: .eml name is sanitised; a forward does not add single attachments', () => {
+  assert.equal(originalEmlName('Angebot 2026'), 'Angebot 2026.eml');
+  assert.equal(originalEmlName('a/b\\c:d*e?"<f>|g\r\nh'), 'a b c d e f g h.eml');
+  assert.equal(originalEmlName('../../etc/passwd'), 'etc passwd.eml');
+  assert.equal(originalEmlName(''), 'message.eml');
+  assert.equal(originalEmlName(undefined), 'message.eml');
+  assert.equal(originalEmlName('x'.repeat(300)).length, 104);
+  assert.equal(forwardsSingleAttachments('forward', 'attach'), false);
+  assert.equal(forwardsSingleAttachments('forward', 'include'), true);
+  assert.equal(forwardsSingleAttachments('forward', 'prefix'), true);
+  assert.equal(forwardsSingleAttachments('reply', 'include'), false);
 });
