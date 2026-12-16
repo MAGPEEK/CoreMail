@@ -179,9 +179,46 @@
   .coremail-printing [data-coremail-toolbar] {
     display: none !important;
   }
+  /* Print is always light: the dark theme's neutral tokens fall back to the light values. */
+  :root.dark.coremail-printing {
+    color-scheme: light;
+    --canvas: 255 255 255;
+    --surface: 255 255 255;
+    --surface-2: 246 247 249;
+    --surface-3: 232 234 238;
+    --fg: 17 24 39;
+    --fg-muted: 75 85 99;
+    --fg-subtle: 93 100 112;
+    --line: 226 229 233;
+    --line-strong: 122 129 141;
+    --color-accent-fg: 0 109 119;
+    --cm-oof-edge: #3d1554;
+  }
+  /* The app shell is viewport-high with overflow hidden/auto: every container of the grid, and
+     FullCalendar's own scrollers, grow to their content so nothing is cut at the screen edge. */
+  .coremail-printing,
+  .coremail-printing :has(.fc),
+  .coremail-printing .fc-view-harness,
+  .coremail-printing .fc-scroller,
+  .coremail-printing .fc-scroller-harness {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .coremail-printing .fc-view-harness { padding-bottom: 0 !important; }
+  .coremail-printing .fc-view-harness-active > .fc-view,
+  .coremail-printing .fc-scroller-liquid-absolute { position: static !important; }
   .coremail-printing .fc {
-    page-break-inside: avoid;
     color: black !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .coremail-printing .fc-event,
+  .coremail-printing .fc-daygrid-body tr,
+  .coremail-printing .fc-timegrid-slots tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   .coremail-printing .fc-event {
     border: 1px solid #888 !important;

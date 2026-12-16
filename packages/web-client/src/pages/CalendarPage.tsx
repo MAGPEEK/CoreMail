@@ -25,6 +25,7 @@ import { CalendarNavBar } from '../components/calendar/CalendarNavBar.js';
 import { PaneCard } from '../components/PaneCard.js';
 import { FOLDER_PANE_CLASS } from '../lib/paneLayout.js';
 import { parseAction, type CalendarAction } from '../lib/calendarToolbar.js';
+import { printWhenReady } from '../lib/calendarPrint.js';
 import {
   CalendarToolbar,
   FILTER_DEFAULT,
@@ -278,15 +279,27 @@ export function CalendarPage() {
     setShareDialogOpen(true);
   };
 
-  // v3.18.21: Print only the calendar (sidebar, toolbar, app chrome hidden via print:hidden
-  // in print.css). The class on <html> lets FullCalendar render full-width for the print job.
+  // Print only the calendar: the class on <html> hides the app chrome (index.css @media print);
+  // FullCalendar's own print layout prints the whole day/week/month, not the scrolled window.
   const printCalendar = () => {
-    document.documentElement.classList.add('coremail-printing');
-    window.print();
-    // Cleanup after the print dialog (both on cancel and after printing)
-    setTimeout(() => {
-      document.documentElement.classList.remove('coremail-printing');
-    }, 500);
+    const root = document.documentElement;
+    if (root.classList.contains('coremail-printing')) return; // a print job is already being prepared
+    const fc = () => calendarRef.current?.getApi();
+    const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    void printWhenReady({
+      begin: () => { root.classList.add('coremail-printing'); fc()?.trigger('_beforeprint'); fc()?.updateSize(); },
+      end: () => { fc()?.trigger('_afterprint'); root.classList.remove('coremail-printing'); fc()?.updateSize(); },
+      nextFrame: frame,
+      fontsReady: () => document.fonts?.ready ?? Promise.resolve(),
+      pending: () => queryClient.isFetching({ queryKey: ['calendar-events'] }) + queryClient.isFetching({ queryKey: ['tasks', 'due'] }) > 0,
+      print: () => window.print(),
+      onAfterPrint: (cb) => {
+        window.addEventListener('afterprint', cb);
+        return () => window.removeEventListener('afterprint', cb);
+      },
+      setTimer: (cb, ms) => { window.setTimeout(cb, ms); },
+      now: () => Date.now(),
+    }).catch(toastError);
   };
 
   const newEvent = () => setEventDialog({ mode: 'create', defaults: { calendarId: defaultWritableCalId } });
