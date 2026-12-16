@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.14** — Quote-line hint text names the option by its full label in all languages ([release notes](releases/v10.10.14.md)).
 - **v10.10.13** — Bounce notices to alias addresses are stored and forwarded once; English quote-line hint ([release notes](releases/v10.10.13.md)).
 - **v10.10.12** — Reply and forward options like Outlook (include, indent, quote line, attach, none); POP3 pre-login timeout; fewer outbound lookups; gateway connection knobs passed through ([release notes](releases/v10.10.12.md)).
 - **v10.10.11** — Remote wipe reaches the phone at once; JMAP push limits; IMAP FETCH range merge; IMAP/POP3 login and lock fixes; bounce notices retried; Synology Redis AOF ([release notes](releases/v10.10.11.md)).

@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.14] — 2026-12-16 — Consistent quote-line hint text
+
+### Fixed
+
+- The hint under Settings → Compose names the "quote line" option by its full label in German, Spanish and Italian too (English was fixed in 10.10.13).
+
+### Upgrade
+
+No configuration changes needed.
+
+---
+
 ## [10.10.13] — 2026-12-16 — Bounce notices to alias addresses; English hint text
 
 ### Fixed

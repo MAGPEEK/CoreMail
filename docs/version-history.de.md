@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.14** — Hinweistext zur Zitierlinie nennt die Option in allen Sprachen mit vollem Namen ([Release-Notes](releases/v10.10.14.md)).
 - **v10.10.13** — Unzustellbar-Meldungen an Alias-Adressen kommen an und werden nur einmal weitergeleitet; englischer Hinweistext ([Release-Notes](releases/v10.10.13.md)).
 - **v10.10.12** — Antwort- und Weiterleitungsoptionen wie in Outlook (einschließen, einrücken, Zitierlinie, anfügen, nicht einschließen); POP3-Zeitlimit vor der Anmeldung; weniger Abfragen beim Versand; Gateway-Verbindungsgrenzen werden durchgereicht ([Release-Notes](releases/v10.10.12.md)).
 - **v10.10.11** — Fern-Löschen erreicht das Handy sofort; Grenzen für JMAP-Push; IMAP-FETCH-Bereiche zusammengefasst; Anmelde- und Sperr-Fixes für IMAP/POP3; Unzustellbar-Meldungen werden wiederholt; Synology-Redis mit AOF ([Release-Notes](releases/v10.10.11.md)).

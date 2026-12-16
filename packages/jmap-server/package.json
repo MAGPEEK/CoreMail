@@ -1,6 +1,6 @@
 {
   "name": "@coremail/jmap-server",
-  "version": "10.10.13",
+  "version": "10.10.14",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",
