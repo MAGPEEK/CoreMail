@@ -92,6 +92,9 @@ describe('RFC 3461 parameter values', () => {
     assert.equal(parseOrcpt(';a@x'), null);
     assert.equal(parseOrcpt('rfc822;'), null);
     assert.equal(parseOrcpt(`rfc822;${'a'.repeat(500)}`), null);
+    // Audit: a code point above U+10FFFF threw a RangeError — the RCPT got no reply.
+    assert.equal(parseOrcpt('utf-8;a\\x{110000}@x.test'), null);
+    assert.deepEqual(parseOrcpt('utf-8;a\\x{10FFFF}@x.test'), { type: 'utf-8', address: 'a\u{10FFFF}@x.test' });
     assert.equal(parseEnvid('abc+0Ddef'), null, 'decoded ENVID must be printable');
     assert.equal(parseEnvid('Q+2B1'), 'Q+1');
   });
