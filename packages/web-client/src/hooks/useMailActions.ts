@@ -9,7 +9,7 @@ import { useCallback } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
-import type { Folder, MessagesResponse } from '../api/types.js';
+import type { Folder, MessagesResponse, ThreadActionBody } from '../api/types.js';
 import { toastError } from '../lib/errors.js';
 import { planUndo, splitDelete, type MessageLocation, type MailUndoableAction } from '../lib/undo-stack.js';
 import { showUndoToast } from '../components/UndoToast.js';
@@ -158,6 +158,28 @@ export function useMailActions() {
   }, [bulk, invalidate, refuseReadOnly]);
 
   /**
+   * 10.10: an action on a whole conversation in one folder (POST /threads/:id/actions,
+   * no undo). Deleting inside Trash is permanent and asks first, like single mails.
+   * `count` = messages of the thread in that folder (confirmation text).
+   */
+  const threadAction = useCallback(async (threadId: string, body: ThreadActionBody, count = 1): Promise<boolean> => {
+    const ref = activeRef();
+    if (refuseReadOnly(ref)) return false;
+    if (body.action === 'delete' && body.folderId === folderIdByName('Trash', ref)
+      && !window.confirm(fmt(translate('confirm_delete_permanent'), { n: count }))) return false;
+    try {
+      await api.post(`${mailApiBase(ref)}/threads/${encodeURIComponent(threadId)}/actions`, body);
+      if (body.action === 'move' && body.targetFolderId) useUiStore.getState().noteMoveTarget(body.targetFolderId);
+      return true;
+    } catch (err) {
+      toastError(err);
+      return false;
+    } finally {
+      invalidate(); // the thread cache lives under ['messages', 'thread', …]
+    }
+  }, [folderIdByName, invalidate, refuseReadOnly]);
+
+  /**
    * Original folders of message ids, looked up in the cached message lists
    * (folder pages and search results); unknown ids fall back to `fallbackFolderId`.
    */
@@ -196,5 +218,5 @@ export function useMailActions() {
     }
   }, [bulk, invalidate, refuseReadOnly]);
 
-  return { runWithUndo, deletePermanently, setState, invalidate, locateIds, markFolderRead };
+  return { runWithUndo, deletePermanently, setState, threadAction, invalidate, locateIds, markFolderRead };
 }

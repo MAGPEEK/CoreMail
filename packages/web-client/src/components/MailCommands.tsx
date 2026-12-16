@@ -144,8 +144,11 @@ export function useMoveMenu(moveTo: (folderId: string) => void, other: () => voi
   };
 }
 
-/** The selection bar: shown instead of the filter row while messages are checked. */
-export function SelectionBar() {
+/**
+ * The selection bar: shown instead of the filter row while messages are checked.
+ * 10.10: `onMoveTo` = the list's move (conversation rows move their whole thread).
+ */
+export function SelectionBar({ onMoveTo }: { onMoveTo?: (folderId: string) => void } = {}) {
   const t = useT();
   const { selectedIds, selectedMessageId, selectedFolderId, clearSelection, setSelectedMessage } = useUiStore();
   const mailbox = useActiveMailbox();
@@ -182,7 +185,10 @@ export function SelectionBar() {
 
   const categoryMenu = useCategoryMenu(known, invalidate);
   const moveMenu = useMoveMenu(
-    (folderId) => { void runWithUndo('move', locateIds(targets, selectedFolderId ?? ''), folderId).then((done) => { if (done) leaveTargets(); }); },
+    (folderId) => {
+      if (onMoveTo) onMoveTo(folderId);
+      else void runWithUndo('move', locateIds(targets, selectedFolderId ?? ''), folderId).then((done) => { if (done) leaveTargets(); });
+    },
     () => { dispatchShortcut('mail.move'); },
   );
   const snooze = (until: Date) => {

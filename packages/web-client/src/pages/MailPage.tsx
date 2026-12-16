@@ -18,6 +18,7 @@ import { useUiStore, useUiPrefs } from '../store/ui.js';
 import { api } from '../api/client.js';
 import type { Folder } from '../api/types.js';
 import { useMailActions } from '../hooks/useMailActions.js';
+import { threadActionBody } from '../lib/conversationView.js';
 import { EmptyReader } from '../components/Skeleton.js';
 import { useActiveMailbox, ACCESSIBLE_MAILBOXES_KEY } from '../hooks/useActiveMailbox.js';
 import { useMailDeepLink } from '../hooks/useMailDeepLink.js';
@@ -153,7 +154,7 @@ export function MailPage() {
     }
   }, [folders, selectedFolderId, setSelectedFolder]);
 
-  const { runWithUndo, locateIds } = useMailActions();
+  const { runWithUndo, locateIds, threadAction } = useMailActions();
 
   const reparentFolder = useMutation({
     mutationFn: ({ id, parentId, mailboxKey: key }: { id: string; parentId: string | null; mailboxKey: string }) =>
@@ -208,7 +209,7 @@ export function MailPage() {
   const handleDragEnd = (e: DragEndEvent) => {
     setActiveDrag(null);
     const overData = e.over?.data?.current as { kind?: string; folderId?: string; mailbox?: string } | undefined;
-    const activeData = e.active.data?.current as { kind?: string; messageId?: string; folderId?: string; mailbox?: string } | undefined;
+    const activeData = e.active.data?.current as { kind?: string; messageId?: string; threadId?: string; folderId?: string; mailbox?: string } | undefined;
     if (!overData || overData.kind !== 'folder' || !overData.folderId) return;
     if (!activeData) return;
     // 9.3: folders move only inside their own mailbox, and only with write access;
@@ -254,6 +255,13 @@ export function MailPage() {
     // Mail onto folder = move
     if (activeData.kind === 'message' && activeData.messageId) {
       const draggedId = activeData.messageId;
+      // 10.10: a conversation row dragged alone moves its whole thread in this folder
+      const threadMove = activeData.threadId && !selectedIds.has(draggedId) && selectedFolderId
+        ? threadActionBody('move', selectedFolderId, overData.folderId) : null;
+      if (activeData.threadId && threadMove) {
+        void threadAction(activeData.threadId, threadMove);
+        return;
+      }
       const ids = selectedIds.has(draggedId) ? Array.from(selectedIds) : [draggedId];
       // Undo (8 s, also `z`) moves each mail back to the folder it came from
       void runWithUndo('move', locateIds(ids, selectedFolderId ?? ''), overData.folderId);

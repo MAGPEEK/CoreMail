@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useDraggable } from '@dnd-kit/core';
@@ -7,7 +7,7 @@ import {
   Paperclip, Pin, Archive, Trash2, Mail, MailOpen, Flag, FlagOff,
   Forward, Reply, ReplyAll, AlertOctagon, Clock, FolderInput, ShieldOff, Download, Code, Tag,
   Search, X, ListFilter, Settings, ShieldAlert, CalendarClock, CheckCircle2, ChevronDown,
-  RefreshCw, SlidersHorizontal, ArrowUp, ArrowDown,
+  RefreshCw, SlidersHorizontal, ArrowUp, ArrowDown, ChevronRight,
 } from 'lucide-react';
 import { CommandBar, type CommandItem } from './CommandBar.js';
 import { SelectionBar } from './MailCommands.js';
@@ -20,7 +20,7 @@ import type { Density, ReadingPane } from '../store/ui.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
 import type { RulePreset } from '../api/rule-types.js';
 import { api, downloadFile, fetchText } from '../api/client.js';
-import type { MessagesResponse, MessageSummary, MessageFilter, Folder, Category } from '../api/types.js';
+import type { MessagesResponse, MessageSummary, MessageFilter, Folder, Category, ConversationsResponse, ConversationSummary } from '../api/types.js';
 import { useUiStore, useUiPrefs } from '../store/ui.js';
 import { nextPageOffset, flattenPages, pageQuery } from '../lib/paging.js';
 import { toastError } from '../lib/errors.js';
@@ -46,6 +46,9 @@ import { formatDate, formatListDate } from '../lib/regionalFormat.js';
 import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
 import { conversationKey, sortParams } from '../lib/conversationOrder.js';
+import { cardStack, participantsLabel, showCount, threadActionBody, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
+import { threadQuery, useThread } from '../hooks/useThread.js';
+import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { useSearchCombobox } from '../hooks/useSearchSuggest.js';
@@ -86,6 +89,8 @@ function ListDate({ iso }: { iso: string }) {
 }
 
 interface MenuState { x: number; y: number; items: ContextMenuItem[] }
+/** A command target; 10.10: `single` = the open message itself, not its conversation row. */
+type Target = MessageLocation & { single?: boolean };
 
 function MessageRow({
   msg,
@@ -100,8 +105,18 @@ function MessageRow({
   readOnly = false,
   tabStop,
   rowIndex,
+  conversation,
+  senderLabel,
+  expanded = false,
+  onToggleExpand,
 }: {
   msg: MessageSummary;
+  /** 10.10: conversation view — the row stands for this thread (msg = its newest message here) */
+  conversation?: ConversationSummary | undefined;
+  /** 10.10: sender column of a conversation row (participants, own address as "Ich") */
+  senderLabel?: string | undefined;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   /** 1-based position in the grid (the list loads page by page) */
   rowIndex: number;
   selected: boolean;
@@ -119,7 +134,8 @@ function MessageRow({
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `msg:${msg.id}`,
-    data: { kind: 'message', messageId: msg.id, folderId: msg.id /* fallback */ },
+    // 10.10: a conversation row with several messages here moves the whole thread (MailPage)
+    data: { kind: 'message', messageId: msg.id, folderId: msg.id /* fallback */, ...(conversation && conversation.count > 1 ? { threadId: conversation.threadId } : {}) },
     disabled: readOnly,
   });
   const roTitle = (t: string) => (readOnly ? READ_ONLY_HINT : t);
@@ -130,17 +146,19 @@ function MessageRow({
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ariaKeys = useAriaKeys();
 
-  const isUnread = !msg.flags.includes('\\Seen');
+  // 10.10: a conversation row is bold / flagged / has a clip when any of its messages here does
+  const isUnread = conversation ? conversation.unread > 0 : !msg.flags.includes('\\Seen');
   // 9.4: follow-up flag — flagged (with due date in the tooltip) or completed
   const t = useT();
   const regional = useRegional();
-  const followUp = followUpStatusOf(msg);
+  const followUp = conversation && conversation.count > 1 ? (conversation.flagged ? 'flagged' : 'none') : followUpStatusOf(msg);
   const isFlagged = followUp === 'flagged';
   const flagTitle = followUp === 'complete' ? t('flag_completed')
     : isFlagged && msg.flagDueAt ? t('flag_due_on').replace('{date}', formatDate(new Date(msg.flagDueAt), regional))
       : isFlagged ? t('flag_flagged') : t('mail_cmd_flag');
   const isReplied = msg.flags.includes('\\Answered');
-  const hasAttachments = msg.attachments.length > 0;
+  const hasAttachments = conversation ? conversation.hasAttachments : msg.attachments.length > 0;
+  const threaded = !!conversation && showCount(conversation.totalCount);
   const isPinned = !!msg.pinnedAt;
   const isSnoozed = msg.snoozeUntil && new Date(msg.snoozeUntil) > new Date();
   // v3.18.6: Spam indicator — rspamd score ≥ 3.0 (junk threshold)
@@ -186,6 +204,25 @@ function MessageRow({
       {/* 10.1: unread = 3 px accent bar on the left (plus accent subject / time) */}
       {isUnread && <span aria-hidden="true" className="absolute left-0 top-1 bottom-1 w-[3px] rounded-r-full bg-accent" />}
       <div role="gridcell" className="flex items-center gap-2.5">
+        {/* 10.10: conversation — chevron (toggles only) and the message count */}
+        {conversation && threaded && (
+          <span className="flex items-center gap-0.5 shrink-0 -ml-1">
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onToggleExpand?.(); }}
+              tabIndex={tabStop ? 0 : -1}
+              aria-expanded={expanded}
+              aria-label={t(expanded ? 'conv_collapse' : 'conv_expand')}
+              title={t(expanded ? 'conv_collapse' : 'conv_expand')}
+              className="w-6 h-6 flex items-center justify-center rounded text-fg-subtle hover:text-fg hover:bg-surface-2"
+            >
+              <ChevronRight size={14} aria-hidden="true" className={`transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
+            </button>
+            <span className={`text-xs ${isUnread ? 'font-semibold text-fg' : 'text-fg-subtle'}`} title={fmt(t('conv_count'), { count: conversation.totalCount })}>
+              ({conversation.totalCount})
+            </span>
+          </span>
+        )}
         {/* Checkbox (24 px target around the 16 px box) */}
         <button
           onClick={onToggleCheck}
@@ -241,7 +278,7 @@ function MessageRow({
             <span className={`text-sm truncate flex items-center gap-1 ${isUnread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
               {isUnread && <span className="sr-only">{t('mail_cmd_unread')}: </span>}
               {isPinned && <Pin size={11} className="text-accent-fg shrink-0" />}
-              <span className="truncate">{msg.fromAddr}</span>
+              <span className="truncate">{senderLabel ?? msg.fromAddr}</span>
             </span>
             <div className="flex items-center gap-1 shrink-0">
               {isReplied && <span title="Beantwortet"><Reply size={12} className="text-info-fg" /></span>}
@@ -322,6 +359,56 @@ function MessageRow({
   );
 }
 
+/**
+ * 10.10: the messages of an expanded conversation row, newest first — sender,
+ * snippet, date and (other folders) the folder name; a click opens the message.
+ */
+function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen }: {
+  threadId: string;
+  folderId: string;
+  folders: Folder[];
+  own: string[];
+  selectedId: string | null;
+  onOpen: (id: string) => void;
+}) {
+  const t = useT();
+  const { data, isLoading, isError } = useThread(threadId);
+  const status = isLoading ? t('conv_loading') : isError ? t('conv_load_error') : null;
+  if (status) return <div role="row" className="pl-14 pr-3 py-1.5 border-b border-line text-xs text-fg-subtle"><span role="gridcell">{status}</span></div>;
+  return (
+    <div role="rowgroup" aria-label={t('conv_messages')}>
+      {cardStack(data ?? [], 'newestFirst').map((m) => {
+        const unread = !m.flags.includes('\\Seen');
+        const open = () => onOpen(m.id);
+        return (
+          <div
+            key={m.id}
+            id={`sub-row-${m.id}`}
+            role="row"
+            tabIndex={-1}
+            aria-selected={m.id === selectedId}
+            onClick={open}
+            onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); open(); } }}
+            className={`pl-14 pr-3 py-1 border-b border-line text-xs cursor-pointer transition-colors duration-150 ${
+              m.id === selectedId ? 'bg-accent/10' : 'hover:bg-surface-2'}`}
+          >
+            <div role="gridcell" className="flex items-center gap-2 min-w-0">
+              <span className={`w-28 shrink-0 truncate ${unread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
+                {participantsLabel([m.fromAddr], own, t('conv_me'), m.fromName ? { [m.fromAddr.toLowerCase()]: m.fromName } : {})}
+              </span>
+              <span className="flex-1 min-w-0 truncate text-fg-subtle">
+                {m.preview || m.subject || t('conv_no_subject')}
+                {m.folderId !== folderId && <span className="ml-1.5 text-fg-subtle">({folders.find((f) => f.id === m.folderId)?.displayName ?? m.folderName})</span>}
+              </span>
+              <span className="shrink-0 text-fg-subtle"><ListDate iso={m.date} /></span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function FilterTab({ value, label, active, onSelect }: {
   value: MessageFilter;
   label: string;
@@ -358,7 +445,7 @@ export function MessageList({ folderId, leading }: Props) {
   const { selectedMessageId, setSelectedMessage, selectedIds, toggleSelection, selectAll, clearSelection, filter, setFilter, openCompose } = useUiStore();
   const { density, readingPane, setReadingPane, setDensity, setGroupByConversation } = useUiPrefs();
   const t = useT();
-  const { runWithUndo, deletePermanently, setState, markFolderRead } = useMailActions();
+  const { runWithUndo, deletePermanently, setState, threadAction, markFolderRead } = useMailActions();
   const updatePrefs = usePreferences((s) => s.update);
   const followUp = useFollowUp();
   // 9.3: own, shared or delegated mailbox — same API shapes, different base
@@ -406,10 +493,15 @@ export function MessageList({ folderId, leading }: Props) {
   // Folder listing — paged via ?limit=&offset= (infinite scroll)
   // 9.4: sort order from Settings → Ansicht (server-side, so paging stays correct)
   const { sortBy, sortDir, groupByConversation } = usePreferences((s) => s.prefs.view);
+  // 10.10: "group by conversation" lists the server's threads (one row each, rows = their newest message)
   const listQuery = useInfiniteQuery({
-    queryKey: ['messages', folderId, sortBy, sortDir],
-    queryFn: ({ pageParam }) =>
-      api.get<MessagesResponse>(`${base}/folders/${folderId}/messages?${pageQuery(pageParam)}&${sortParams(sortBy, sortDir)}`),
+    queryKey: ['messages', folderId, groupByConversation ? 'conversations' : 'flat', sortBy, sortDir],
+    queryFn: ({ pageParam }): Promise<MessagesResponse & Partial<ConversationPage>> => {
+      const url = `${base}/folders/${folderId}/messages?${pageQuery(pageParam)}&${sortParams(sortBy, sortDir)}`;
+      return groupByConversation
+        ? api.get<ConversationsResponse>(`${url}&view=conversations`).then(toConversationPage)
+        : api.get<MessagesResponse>(url);
+    },
     initialPageParam: 0,
     getNextPageParam: nextPageOffset,
     enabled: !!folderId,
@@ -454,14 +546,48 @@ export function MessageList({ folderId, leading }: Props) {
   const listMessages = useMemo(() => flattenPages(listQuery.data?.pages), [listQuery.data]);
   const searchMessages = useMemo(() => flattenPages(searchQuery.data?.pages), [searchQuery.data]);
 
+  // 10.10: conversation rows by the id of their newest message (search stays flat)
+  const convById = useMemo(() => {
+    const map = new Map<string, ConversationSummary>();
+    if (searching) return map;
+    for (const page of listQuery.data?.pages ?? []) for (const c of page.conversations ?? []) map.set(c.latest.id, c);
+    return map;
+  }, [searching, listQuery.data]);
+  /** The conversation of a row that holds more than one message in this folder — actions there act on the whole thread. */
+  const threadRow = (id: string): ConversationSummary | undefined => {
+    const c = convById.get(id);
+    return c && c.count > 1 ? c : undefined;
+  };
+  const isUnreadRow = (m: MessageSummary) => { const c = convById.get(m.id); return c ? c.unread > 0 : !m.flags.includes('\\Seen'); };
+  const isFlaggedRow = (m: MessageSummary) => { const c = threadRow(m.id); return c ? c.flagged : m.flags.includes('\\Flagged'); };
+
   // Quick filter tabs (unread/flagged/attachments) apply to the loaded rows
   const displayMessages = useMemo(() => {
     const list = searching ? searchMessages : listMessages;
-    if (filter === 'unread')       return list.filter((m) => !m.flags.includes('\\Seen'));
-    if (filter === 'flagged')      return list.filter((m) => m.flags.includes('\\Flagged'));
-    if (filter === 'attachments')  return list.filter((m) => m.attachments.length > 0);
+    const conv = (m: MessageSummary) => (searching ? undefined : convById.get(m.id));
+    if (filter === 'unread')       return list.filter((m) => { const c = conv(m); return c ? c.unread > 0 : !m.flags.includes('\\Seen'); });
+    if (filter === 'flagged')      return list.filter((m) => conv(m)?.flagged ?? m.flags.includes('\\Flagged'));
+    if (filter === 'attachments')  return list.filter((m) => conv(m)?.hasAttachments ?? m.attachments.length > 0);
     return list;
-  }, [searching, searchMessages, listMessages, filter]);
+  }, [searching, searchMessages, listMessages, filter, convById]);
+
+  // 10.10: expanded conversation rows; "Ich" = the own address and the shared / delegated mailbox shown
+  const [expandedThreads, setExpandedThreads] = useState<ReadonlySet<string>>(new Set());
+  const toggleThread = (threadId: string, open?: boolean) => setExpandedThreads((cur) => {
+    const next = new Set(cur);
+    if (open ?? !next.has(threadId)) next.add(threadId); else next.delete(threadId);
+    return next;
+  });
+  const ownEmail = useOwnEmail();
+  const ownAddrs = useMemo(() => [ownEmail, mailbox.entry?.email ?? ''], [ownEmail, mailbox.entry?.email]);
+  const meLabel = t('conv_me');
+  const { selectedThreadId, openThread } = useUiStore();
+  /** Opens a row: a conversation with more than one message (any folder) in the conversation pane, else the message. */
+  const openRow = (id: string | null) => {
+    const c = id ? convById.get(id) : undefined;
+    if (id && c && showCount(c.totalCount)) openThread(id, c.threadId);
+    else setSelectedMessage(id);
+  };
 
   // Infinite scroll: load the next page when the sentinel at the end becomes visible
   useEffect(() => {
@@ -538,6 +664,13 @@ export function MessageList({ folderId, leading }: Props) {
         return;
       }
     }
+    // 10.10: → expands, ← collapses the focused conversation row
+    const conv = convById.get(row.id.replace('msg-row-', ''));
+    if (conv && showCount(conv.totalCount) && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      e.preventDefault();
+      toggleThread(conv.threadId, e.key === 'ArrowRight');
+      return;
+    }
     const idx = navIds.indexOf(row.id);
     const to = listTarget(e.key, idx, navIds.length);
     if (to === null || to === idx) return;
@@ -574,12 +707,15 @@ export function MessageList({ folderId, leading }: Props) {
   /** The message a keyboard command is about: the focused row (arrow keys move focus only), else the open one. */
   const anchorId = (): string | undefined => rowWithFocus() ?? selectedMessageId ?? undefined;
   /** Checked messages, else the focused row, else the open one. */
-  const currentTargets = (): MessageLocation[] => {
+  const currentTargets = (): Target[] => {
     const anchor = anchorId();
-    const ids = useUiStore.getState().selectedIds.size > 0
+    const checked = useUiStore.getState().selectedIds.size > 0;
+    const ids = checked
       ? [...useUiStore.getState().selectedIds]
       : anchor ? [anchor] : [];
-    return ids.map(locate);
+    // 10.10: the open message alone (opened from an expanded conversation) is not its whole row
+    const single = !checked && rowWithFocus() === undefined && !selectedThreadId;
+    return ids.map((id) => (single ? { ...locate(id), single } : locate(id)));
   };
 
   /** After the open mail leaves the list, the next one opens. */
@@ -598,15 +734,45 @@ export function MessageList({ folderId, leading }: Props) {
       if (neighbour) focusRow(neighbour);
     }
     if (selectedMessageId && gone.has(selectedMessageId)) {
-      setSelectedMessage(neighbourOf(selectedMessageId));
+      openRow(neighbourOf(selectedMessageId));
     }
     clearSelection();
   };
 
-  const undoable = (action: 'delete' | 'archive' | 'spam' | 'move', items: MessageLocation[], target?: string) => {
+  // ── 10.10: collapsed conversation rows act on their whole thread in this folder ──
+  const threadOf = (item: Target) => (item.single ? undefined : threadRow(item.id));
+  /** POST /threads/:id/actions for every conversation row among the targets; true when any succeeded. */
+  const runOnThreads = (cmd: ThreadCommand, threads: ConversationSummary[], target?: string | null) =>
+    Promise.all(threads.map((c) => {
+      const body = threadActionBody(cmd, folderId, target);
+      return body ? threadAction(c.threadId, body, c.count) : Promise.resolve(false);
+    })).then((r) => r.some(Boolean));
+  /** Conversation rows replaced by their messages in this folder (spam / permanent delete have no thread action). */
+  const expandThreads = async (items: Target[]): Promise<MessageLocation[]> => (await Promise.all(items.map(async (i) => {
+    const c = threadOf(i);
+    if (!c) return [i];
+    const msgs = await qc.fetchQuery(threadQuery(mailbox, c.threadId));
+    return msgs.filter((m) => m.folderId === folderId).map((m) => ({ id: m.id, folderId }));
+  }))).flat();
+  const archiveFolderId = folders.find((f) => f.name === 'Archive')?.id ?? null;
+
+  const undoable = (action: 'delete' | 'archive' | 'spam' | 'move', items: Target[], target?: string) => {
     if (items.length === 0) return false;
-    void runWithUndo(action, items, target).then((done) => { if (done) selectAfterRemoval(items.map((i) => i.id)); });
+    const threads = items.flatMap((i) => threadOf(i) ?? []);
+    const plain = items.filter((i) => !threadOf(i));
+    const done = threads.length === 0 ? runWithUndo(action, items, target)
+      : action === 'spam' ? expandThreads(items).then((all) => runWithUndo('spam', all))
+        : Promise.all([
+          runOnThreads(action, threads, action === 'archive' ? archiveFolderId : target),
+          plain.length ? runWithUndo(action, plain, target) : false,
+        ]).then(([a, b]) => a || b);
+    void done.then((ok) => { if (ok) selectAfterRemoval(items.map((i) => i.id)); });
     return true;
+  };
+  /** read / unread / flag / unflag — conversation rows via the thread action, the others as before. */
+  const setRowState = (action: 'read' | 'unread' | 'flag' | 'unflag', items: Target[]) => {
+    void runOnThreads(action, items.flatMap((i) => threadOf(i) ?? []));
+    void setState(action, items.filter((i) => !threadOf(i)).map((i) => i.id));
   };
 
   const scrollToRow = (id: string) => {
@@ -616,7 +782,7 @@ export function MessageList({ folderId, leading }: Props) {
     if (!id) return false;
     const focusFollows = rowWithFocus() !== undefined;
     clearSelection();
-    setSelectedMessage(id);
+    openRow(id);
     scrollToRow(id);
     if (focusFollows) focusRow(id);
     return true;
@@ -644,7 +810,7 @@ export function MessageList({ folderId, leading }: Props) {
     'mail.deletePermanent': () => {
       const items = currentTargets();
       if (!items.length) return false;
-      void deletePermanently(items).then((done) => { if (done) selectAfterRemoval(items.map((i) => i.id)); });
+      void expandThreads(items).then(deletePermanently).then((done) => { if (done) selectAfterRemoval(items.map((i) => i.id)); });
       return true;
     },
     'mail.move': () => {
@@ -656,12 +822,12 @@ export function MessageList({ folderId, leading }: Props) {
     'mail.flag': () => {
       const items = currentTargets();
       if (!items.length) return false;
-      const allFlagged = items.every((i) => displayMessages.find((m) => m.id === i.id)?.flags.includes('\\Flagged'));
-      void setState(allFlagged ? 'unflag' : 'flag', items.map((i) => i.id));
+      const allFlagged = items.every((i) => { const m = displayMessages.find((d) => d.id === i.id); return !!m && (i.single ? m.flags.includes('\\Flagged') : isFlaggedRow(m)); });
+      setRowState(allFlagged ? 'unflag' : 'flag', items);
       return true;
     },
-    'mail.markRead': () => { const ids = currentTargets().map((i) => i.id); void setState('read', ids); return ids.length > 0; },
-    'mail.markUnread': () => { const ids = currentTargets().map((i) => i.id); void setState('unread', ids); return ids.length > 0; },
+    'mail.markRead': () => { const items = currentTargets(); setRowState('read', items); return items.length > 0; },
+    'mail.markUnread': () => { const items = currentTargets(); setRowState('unread', items); return items.length > 0; },
     'mail.next': () => {
       const anchor = anchorId();
       const idx = anchor ? orderedIds.indexOf(anchor) : -1;
@@ -705,8 +871,18 @@ export function MessageList({ folderId, leading }: Props) {
     const isUnread = !msg.flags.includes('\\Seen');
     const isFlagged = msg.flags.includes('\\Flagged');
     const loc: MessageLocation = { id: msg.id, folderId: msg.folderId ?? folderId };
+    const thread = threadRow(msg.id);
 
-    if (action === 'archive' || action === 'delete') {
+    if (thread) {
+      // 10.10: the row stands for the conversation in this folder
+      if (action === 'read') setRowState(isUnreadRow(msg) ? 'read' : 'unread', [loc]);
+      else if (action === 'flag') setRowState(isFlaggedRow(msg) ? 'unflag' : 'flag', [loc]);
+      else {
+        void runOnThreads(action, [thread], archiveFolderId).then((done) => {
+          if (done && msg.id === selectedMessageId) setSelectedMessage(null);
+        });
+      }
+    } else if (action === 'archive' || action === 'delete') {
       void runWithUndo(action, [loc]).then((done) => {
         if (done && msg.id === selectedMessageId) setSelectedMessage(null);
       });
@@ -720,8 +896,13 @@ export function MessageList({ folderId, leading }: Props) {
   };
 
   const buildMessageMenu = (msg: MessageSummary): ContextMenuItem[] => {
-    const isUnread = !msg.flags.includes('\\Seen');
-    const isFlagged = msg.flags.includes('\\Flagged');
+    // 10.10: a conversation row (several messages here) — read / flag / move / junk / delete act on the thread
+    const thread = threadRow(msg.id);
+    const isUnread = isUnreadRow(msg);
+    const isFlagged = isFlaggedRow(msg);
+    const loc: MessageLocation = { id: msg.id, folderId: msg.folderId ?? folderId };
+    const setRead = () => (thread ? setRowState(isUnread ? 'read' : 'unread', [loc]) : patchMutation.mutate({ id: msg.id, body: { read: isUnread } }));
+    const toggleFlag = () => (thread ? setRowState(isFlagged ? 'unflag' : 'flag', [loc]) : patchMutation.mutate({ id: msg.id, body: { flagged: !isFlagged } }));
     const isPinned = !!msg.pinnedAt;
     const isSnoozed = !!(msg.snoozeUntil && new Date(msg.snoozeUntil) > new Date());
 
@@ -731,7 +912,7 @@ export function MessageList({ folderId, leading }: Props) {
         label: f.displayName ?? f.name,
         icon: <FolderInput size={14} style={f.color ? { color: f.color } : undefined} />,
         onClick: () => {
-          void runWithUndo('move', [{ id: msg.id, folderId: msg.folderId ?? folderId }], f.id).then((done) => {
+          void (thread ? runOnThreads('move', [thread], f.id) : runWithUndo('move', [loc], f.id)).then((done) => {
             if (done && msg.id === selectedMessageId) setSelectedMessage(null);
           });
         },
@@ -762,7 +943,7 @@ export function MessageList({ folderId, leading }: Props) {
     };
     const ownOnly = (item: ContextMenuItem): ContextMenuItem[] => (foreign ? [] : [item]);
     return [
-      { label: 'Öffnen',           icon: <Mail size={14} />,    onClick: () => setSelectedMessage(msg.id) },
+      { label: 'Öffnen',           icon: <Mail size={14} />,    onClick: () => openRow(msg.id) },
       { type: 'divider' },
       { label: 'Antworten',        icon: <Reply size={14} />,   onClick: () => openCompose({ mode: 'reply', id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr }) },
       { label: 'Allen antworten',  icon: <ReplyAll size={14} />,onClick: () => openCompose({ mode: 'replyAll', id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, toAddrs: msg.toAddrs }) },
@@ -770,12 +951,12 @@ export function MessageList({ folderId, leading }: Props) {
       { type: 'divider' },
       w({ label: isUnread ? 'Als gelesen markieren' : 'Als ungelesen markieren',
         icon: isUnread ? <MailOpen size={14} /> : <Mail size={14} />,
-        onClick: () => patchMutation.mutate({ id: msg.id, body: { read: isUnread } }) }),
+        onClick: setRead }),
       // 9.4: own mailbox — "Kennzeichnen" submenu (due dates, reminder, complete); shared: toggle
-      foreign
+      foreign || thread
         ? w({ label: isFlagged ? 'Kennzeichnung aufheben' : 'Kennzeichnen',
           icon: isFlagged ? <FlagOff size={14} /> : <Flag size={14} />,
-          onClick: () => patchMutation.mutate({ id: msg.id, body: { flagged: !isFlagged } }) })
+          onClick: toggleFlag })
         : { label: 'Kennzeichnen', icon: <Flag size={14} />, children: followUp.menu([{
             id: msg.id, flagStatus: followUpStatusOf(msg),
             flagStartAt: msg.flagStartAt ?? null, flagDueAt: msg.flagDueAt ?? null, flagReminderAt: msg.flagReminderAt ?? null,
@@ -820,7 +1001,7 @@ export function MessageList({ folderId, leading }: Props) {
       w(isJunkFolder
         ? { label: 'Kein Junk', icon: <ShieldOff size={14} />, onClick: () => bulkMutation.mutate({ ids: [msg.id], action: 'notSpam' }) }
         : { label: 'Als Junk markieren', icon: <AlertOctagon size={14} />, onClick: () => {
-            void runWithUndo('spam', [{ id: msg.id, folderId: msg.folderId ?? folderId }]).then((done) => {
+            void (thread ? expandThreads([loc]) : Promise.resolve([loc])).then((items) => runWithUndo('spam', items)).then((done) => {
               if (done && msg.id === selectedMessageId) setSelectedMessage(null);
             });
           } }),
@@ -864,7 +1045,7 @@ export function MessageList({ folderId, leading }: Props) {
       return;
     }
     clearSelection();
-    setSelectedMessage(msg.id);
+    openRow(msg.id);
   };
 
   const handleContextMenu = (msg: MessageSummary) => (e: React.MouseEvent) => {
@@ -1008,7 +1189,7 @@ export function MessageList({ folderId, leading }: Props) {
           aria-label={t('list_select_all')}
           title={t('list_select_all')}
         />
-        {selectedIds.size > 0 ? <SelectionBar /> : (
+        {selectedIds.size > 0 ? <SelectionBar onMoveTo={(target) => { undoable('move', currentTargets(), target); }} /> : (
           <div role="group" aria-label={t('list_filter_label')} className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
             <FilterTab value="all" label="Alle" active={filter === 'all'} onSelect={setFilter} />
             <FilterTab value="unread" label="Ungelesen" active={filter === 'unread'} onSelect={setFilter} />
@@ -1036,9 +1217,12 @@ export function MessageList({ folderId, leading }: Props) {
           >
           {(() => {
             let rowIndex = 0;
-            const row = (msg: MessageSummary) => (
+            const row = (msg: MessageSummary) => {
+              const conv = convById.get(msg.id);
+              const open = !!conv && showCount(conv.totalCount) && expandedThreads.has(conv.threadId);
+              return (
+              <Fragment key={msg.id}>
               <MessageRow
-                key={msg.id}
                 rowIndex={++rowIndex}
                 msg={msg}
                 tabStop={msg.id === tabStopId}
@@ -1051,8 +1235,19 @@ export function MessageList({ folderId, leading }: Props) {
                 density={density}
                 folders={folders}
                 readOnly={readOnly}
+                conversation={conv}
+                senderLabel={conv ? participantsLabel(conv.participants, ownAddrs, meLabel, { [msg.fromAddr.toLowerCase()]: msg.fromName ?? '' }) : undefined}
+                expanded={open}
+                onToggleExpand={conv ? () => toggleThread(conv.threadId) : undefined}
               />
-            );
+              {conv && open && (
+                <ThreadSubRows threadId={conv.threadId} folderId={folderId} folders={folders} own={ownAddrs}
+                  selectedId={selectedThreadId ? null : selectedMessageId}
+                  onOpen={(id) => { clearSelection(); setSelectedMessage(id); }} />
+              )}
+              </Fragment>
+              );
+            };
             if (!runs) return displayMessages.map(row);
             return runs.map((run) => {
               const open = !collapsedGroups?.includes(run.group);

@@ -91,6 +91,8 @@ interface UiState {
   selectedFolderId: string | null;
   selectedFolderSource: FolderSelectionSource;
   selectedMessageId: string | null;
+  /** 10.10: conversation shown in the reading pane (conversation view), null = a single message */
+  selectedThreadId: string | null;
   /** 9.3: mailbox shown in the mail view (own / shared / delegated) */
   activeMailbox: MailboxRef;
   /** 9.4: open drafts (tab strip) and the one shown in the reading pane */
@@ -119,6 +121,8 @@ interface UiState {
   /** Switches the mail view to another mailbox (its INBOX is selected once loaded). */
   setActiveMailbox: (ref: MailboxRef) => void;
   setSelectedMessage: (id: string | null) => void;
+  /** 10.10: opens a conversation (messageId = its row in the list) in the reading pane. */
+  openThread: (messageId: string, threadId: string) => void;
   /** Opens a draft (shown, or in the strip with `background`); returns its tab key. */
   openCompose: (ctx?: Partial<ComposeContext>, opts?: OpenOptions) => string;
   activateCompose: (key: string) => void;
@@ -137,6 +141,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   selectedFolderId: null,
   selectedFolderSource: 'tree',
   selectedMessageId: null,
+  selectedThreadId: null,
   activeMailbox: OWN_MAILBOX,
   compose: NO_COMPOSE,
   sidebarCollapsed: false,
@@ -158,6 +163,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       selectedFolderId: id,
       selectedFolderSource: source,
       selectedMessageId: null,
+      selectedThreadId: null,
       selectedIds: new Set(),
       lastSelectedId: null,
       filter: 'all',
@@ -169,6 +175,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       selectedFolderId: null,
       selectedFolderSource: 'tree',
       selectedMessageId: null,
+      selectedThreadId: null,
       selectedIds: new Set(),
       lastSelectedId: null,
       filter: 'all',
@@ -177,7 +184,13 @@ export const useUiStore = create<UiState>((set, get) => ({
   // Opening another mail while a draft is shown puts the draft into the tab strip
   setSelectedMessage: (id) => set((s) => ({
     selectedMessageId: id,
+    selectedThreadId: null,
     compose: onMessageSelected(s.compose, s.selectedMessageId, id),
+  })),
+  openThread: (messageId, threadId) => set((s) => ({
+    selectedMessageId: messageId,
+    selectedThreadId: threadId,
+    compose: onMessageSelected(s.compose, s.selectedMessageId, messageId),
   })),
   openCompose: (ctx, opts) => {
     const key = `compose-${++composeSeq}`;
