@@ -28,7 +28,13 @@ const users: Record<string, Row> = {
     id: 'u1', email: 'bob@ex.com', displayName: 'Bob', role: 'USER', active: true,
     quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
   },
+  // a USER holding a delegation on an admin's mailbox
+  u2: {
+    id: 'u2', email: 'eve@ex.com', displayName: 'Eve', role: 'USER', active: true,
+    quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
+  },
 };
+const delegateQueries: Row[] = [];
 const shared: Row = { id: 'sm1', email: 'team@ex.com', quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB) };
 const sharedUpdates: Row[] = [];
 
@@ -55,6 +61,7 @@ installFakePrisma({
   // 10.6: the admin MFA rule reads the factors through getAuthFactors (userMfa + webAuthnCredential)
   userMfa: { findUnique: () => ({ totpEnabled: true, backupCodes: [] }) },
   webAuthnCredential: { findMany: () => [] },
+  mailboxDelegate: { findFirst: (a) => { const q = a as { where: Row }; delegateQueries.push(q.where); return q.where['granteeId'] === 'u2' ? { id: 'd1' } : null; } },
 });
 
 const express = (await import('express')).default;
@@ -168,4 +175,14 @@ test('partial quota-level PUTs are validated against the stored values', async (
   assert.equal(sharedUpdates.length, 0);
   assert.equal((await call('PUT', '/api/v1/admin/shared-mailboxes/sm1', t, { quotaWarningBytes: 40 * MB })).status, 200);
   assert.equal((await call('PUT', '/api/v1/admin/shared-mailboxes/missing', t, { quotaWarningBytes: 1 })).status, 404);
+});
+
+test('HELP_DESK may not manage a USER holding a delegation on an admin mailbox; ORGANIZATION_MANAGEMENT may', async () => {
+  delegateQueries.length = 0;
+  const refused = await call('PUT', '/api/v1/admin/mailboxes/u2', 'HELP_DESK', { password: 'N3w-Passw0rd!long' });
+  assert.deepEqual([refused.status, refused.json['code']], [403, 'FORBIDDEN_ROLE']);
+  assert.deepEqual(delegateQueries[0], { granteeId: 'u2', mailbox: { user: { role: { not: 'USER' } } } });
+  assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u2', 'RECIPIENT_MANAGEMENT')).json['code'], 'FORBIDDEN_ROLE');
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u1', 'HELP_DESK', { active: true })).json['code'], 'FORBIDDEN_ROLE');
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u2', 'ORGANIZATION_MANAGEMENT', { active: true })).json['code'], 'FORBIDDEN_ROLE');
 });

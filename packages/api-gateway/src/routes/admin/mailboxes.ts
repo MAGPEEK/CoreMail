@@ -8,7 +8,7 @@ import { getMailboxPhotoHandler, deleteMailboxPhotoHandler } from '../../lib/pro
 import { hashPassword, createLogger } from '@coremail/core';
 import { checkPasswordPolicy, publishUserAuthChange, removeRecoveryEmail, revokeAllSessions } from '@coremail/storage/auth';
 import { requireArea } from '../../middleware/auth.js';
-import { canAssignRole, canManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
+import { canAssignRole, canManageAccount, mayManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
 import { ensureMailboxProvisioned } from '../../lib/provision-mailbox.js';
 import { audit, auditContext } from '../../lib/audit.js';
 import { quotaLevelError, quotaLevelPatchError } from '../../lib/quota-levels.js';
@@ -332,7 +332,7 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
   if (!canAssignRole(actor.role, parsed.data.role, user.role)) {
     forbidden(res, 'Only Organization Management may change roles'); return;
   }
-  if (!isSelf && !canManageAccount(actor.role, user.role)) {
+  if (!isSelf && !(await mayManageAccount(actor.role, { id, role: user.role }))) {
     forbidden(res, 'Only Organization Management may modify admin accounts'); return;
   }
 
@@ -417,7 +417,7 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
 
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, role: true, active: true, photoKey: true, backgroundKey: true } });
   if (!user) { res.status(404).json({ error: 'Mailbox not found' }); return; }
-  if (!canManageAccount(req.apiUser?.role, user.role)) {
+  if (!(await mayManageAccount(req.apiUser?.role, user))) {
     forbidden(res, 'Only Organization Management may delete admin accounts'); return;
   }
   // e.g. a bulk delete with the own row selected

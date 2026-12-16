@@ -46,6 +46,7 @@
  * and render read-only forms. ROLE_PERMISSIONS (below) is the per-role view of
  * this matrix and the one the guards consult.
  */
+import { prisma } from '@coremail/storage';
 
 export const USER_ROLES = [
   'USER', 'HELP_DESK', 'RECIPIENT_MANAGEMENT', 'COMPLIANCE_MANAGEMENT',
@@ -250,6 +251,24 @@ export function mailboxUpdateFields(role: string | undefined): ReadonlySet<strin
 export function canManageAccount(actorRole: string | undefined, targetRole: string | undefined): boolean {
   if (actorRole === 'ORGANIZATION_MANAGEMENT') return true;
   return (targetRole ?? 'USER') === 'USER';
+}
+
+/**
+ * canManageAccount plus the delegate rule: an actor other than
+ * ORGANIZATION_MANAGEMENT may not manage (password, sign-in, delete) a USER who
+ * holds a delegation or a personal folder permission on an admin's mailbox —
+ * taking over that user would reach the admin's mail. Shared mailboxes have no
+ * owning user, so their rights never reach an admin mailbox.
+ */
+export async function mayManageAccount(actorRole: string | undefined, target: { id: string; role: string | null | undefined }): Promise<boolean> {
+  if (!canManageAccount(actorRole, target.role ?? undefined)) return false;
+  if (actorRole === 'ORGANIZATION_MANAGEMENT') return true;
+  const adminMailbox = { user: { role: { not: 'USER' as const } } };
+  const [delegation, folderGrant] = await Promise.all([
+    prisma.mailboxDelegate.findFirst({ where: { granteeId: target.id, mailbox: adminMailbox }, select: { id: true } }),
+    prisma.folderPermission.findFirst({ where: { granteeId: target.id, mailbox: adminMailbox }, select: { id: true } }),
+  ]);
+  return !delegation && !folderGrant;
 }
 
 /**
