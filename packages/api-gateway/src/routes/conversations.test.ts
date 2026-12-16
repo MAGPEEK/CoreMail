@@ -191,7 +191,7 @@ test('page SQL: sort column and direction only from the fixed map; snooze clause
   assert.ok(byFrom.includes('"snoozeUntil" IS NULL'));
   assert.ok(conversationPageSql({ sort: 'size' }, false).includes('l."rawSize" DESC'));
   assert.ok(conversationPageSql({ sort: 'subject', dir: 'asc' }, false).includes('l."subject" ASC'));
-  assert.ok(/LIMIT \$2 OFFSET \$3$/.test(conversationPageSql({}, false)), 'paging only as bound parameters');
+  assert.ok(/LIMIT \$2::int OFFSET \$3::int$/.test(conversationPageSql({}, false)), 'paging only as bound parameters');
   assert.ok(conversationTotalSql(true).includes('COUNT(DISTINCT COALESCE("threadId", "id"))'));
   assert.ok(!conversationTotalSql(false).includes('snoozeUntil'));
 });

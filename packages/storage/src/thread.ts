@@ -127,15 +127,13 @@ async function fallbackThreadId(msg: ThreadNode, mailboxId: string, db: Db, assi
     .filter((f) => !isJunk(f)).map((f) => f.id);
   const at = (msg.date ?? new Date()).getTime();
   const window = THREAD_FALLBACK_DAYS * DAY_MS;
-  // shortcut: a thread qualifies through a same-subject message inside the window, not through
-  // a newer reply with a changed subject — upgrade if users report missed joins.
   const candidates = await db.message.findMany({
     where: {
       folderId: { in: folderIds }, deletedAt: null, id: { not: msg.id },
       subject: { contains: key, mode: 'insensitive' },
-      date: { gte: new Date(at - window), lte: new Date(at + window) },
+      date: { lte: new Date(at + window) },
     },
-    select: { id: true, threadId: true, subject: true, fromAddr: true, toAddrs: true, ccAddrs: true },
+    select: { id: true, threadId: true, subject: true, fromAddr: true, toAddrs: true, ccAddrs: true, date: true },
     orderBy: [{ date: 'desc' }, { id: 'asc' }],
     take: FALLBACK_SCAN,
   });
@@ -144,7 +142,17 @@ async function fallbackThreadId(msg: ThreadNode, mailboxId: string, db: Db, assi
     const theirs = partnersOf(c, own);
     if (![...partners].some((p) => theirs.has(p))) continue;
     const t = c.threadId ?? assigned.get(c.id); // a row of the same backfill batch: its pending thread
-    if (t) return t;
+    if (!t) continue;
+    // the window counts from the NEWEST row of the thread (a later reply may carry another subject)
+    let newest = c.date.getTime();
+    if (at - newest > window) {
+      const [last] = await db.message.findMany({
+        where: { folderId: { in: folderIds }, deletedAt: null, OR: [{ threadId: t }, { id: t }] },
+        select: { date: true }, orderBy: { date: 'desc' }, take: 1,
+      });
+      if (last) newest = Math.max(newest, last.date.getTime());
+    }
+    if (at - newest <= window) return t;
   }
   return null;
 }

@@ -68,7 +68,7 @@ WITH v AS (
 )
 SELECT l.tid, l."id" FROM l JOIN p USING (tid)
  ORDER BY p.pinned DESC NULLS LAST, ${SORT_COLUMNS[field]} ${dir}${field !== 'date' ? ', l."date" DESC' : ''}, l."id" ASC
- LIMIT $2 OFFSET $3`;
+ LIMIT $2::int OFFSET $3::int`;
 }
 
 /** Thread count statement ($1 folderId). */

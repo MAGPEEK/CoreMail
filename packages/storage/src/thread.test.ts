@@ -139,6 +139,13 @@ test('fallback: same subject without prefixes + overlapping partners joins (own 
   assert.equal(await threadForNewMessage('mb1', 'in', incoming({ fromAddr: 'bob@y.com', toAddrs: ['info@ex.com'] })), null);
 });
 
+test('fallback: the 30 days count from the newest message of the thread (a later reply with another subject)', async () => {
+  put('old', { threadId: 'T-old' }); // "Rechnung", day 0
+  put('reply', { threadId: 'T-old', subject: 'Zahlung erhalten', date: new Date(T0 + 35 * DAY) });
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ subject: 'Re: Rechnung', date: new Date(T0 + 40 * DAY) })), 'T-old');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ subject: 'Re: Rechnung', date: new Date(T0 + 66 * DAY) })), null);
+});
+
 test('fallback: same subject but other partners stays apart; > 30 days stays apart; other mailbox ignored', async () => {
   put('a', { threadId: 'T-a' });
   assert.equal(await threadForNewMessage('mb1', 'in', incoming({ fromAddr: 'carol@z.com' })), null, 'two "Rechnung" mails of different senders');
