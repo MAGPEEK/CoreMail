@@ -147,6 +147,13 @@ app:
   # the ingress are recognised as HTTPS when trustProxy is in effect; set "false"
   # if TLS ends elsewhere and the redirect loops.
   httpRedirectHttps: ""
+  # HTTP_MAX_CONNS_PER_IP (default 300) / HTTP_CONN_EXEMPT_CIDRS: open web and
+  # ActiveSync connections per client IP. If many users share one public IP
+  # (office NAT), add that range to httpConnExemptCidrs or raise
+  # httpMaxConnsPerIp, else phones lose push. Behind the ingress the per-IP cap
+  # does not apply to the trusted proxy (trustProxy).
+  httpMaxConnsPerIp: ""
+  httpConnExemptCidrs: ""
   securityFilter:
     # SECURITY_FILTER_FAIL_OPEN: true = accept mail unscanned when the content
     # pipeline fails internally (default false = defer with 451)

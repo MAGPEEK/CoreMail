@@ -135,6 +135,8 @@ services:
       COREMAIL_ALLOWED_ORIGINS:    ${COREMAIL_ALLOWED_ORIGINS:-}
       AUDIT_EXPORT_SIGNING_KEY:    ${AUDIT_EXPORT_SIGNING_KEY:-}
       HTTP_REDIRECT_HTTPS:         ${HTTP_REDIRECT_HTTPS:-false}   # TLS ends at the DSM portal; see docs/api-gateway-security.md
+      HTTP_MAX_CONNS_PER_IP:       ${HTTP_MAX_CONNS_PER_IP:-}
+      HTTP_CONN_EXEMPT_CIDRS:      ${HTTP_CONN_EXEMPT_CIDRS:-}   # office NAT: see docs/api-gateway-security.md
       HTTPS_PUBLIC_PORT:           ${HTTPS_PUBLIC_PORT:-}
       MAIL_SEND_MAX_RECIPIENTS:    ${MAIL_SEND_MAX_RECIPIENTS:-}
       MAIL_SEND_RATE_LIMIT:        ${MAIL_SEND_RATE_LIMIT:-}
