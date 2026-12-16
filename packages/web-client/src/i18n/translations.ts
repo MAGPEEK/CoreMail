@@ -2255,7 +2255,7 @@ const quoteUiEn: Record<keyof typeof quoteUiDe, string> = {
   settings_quote_prefix:             'Include original text with a quote line',
   settings_quote_attach:             'Attach original message',
   settings_quote_none:               'Do not include original message',
-  settings_quote_hint:               'In plain-text format, "With quote line" puts "> " in front of every quoted line.',
+  settings_quote_hint:               'In plain-text format, "Include original text with a quote line" puts "> " in front of every quoted line.',
   settings_quote_attach_failed:       'The original message could not be attached',
 };
 
