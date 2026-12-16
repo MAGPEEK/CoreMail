@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.16** — Kalender-Druck druckt den ganzen Kalender; Sicherheitskorrekturen für SMTP, IMAP, ActiveSync, JMAP, Admin-Rechte und Deployment ([Release-Notes](releases/v10.10.16.md)).
 - **v10.10.15** — Konversationsansicht wie in Outlook und Gmail: eine aufklappbare Zeile pro Verlauf, mit eigenen gesendeten Antworten; Verläufe aus den Antwort-Kopfzeilen ([Release-Notes](releases/v10.10.15.md)).
 - **v10.10.14** — Hinweistext zur Zitierlinie nennt die Option in allen Sprachen mit vollem Namen ([Release-Notes](releases/v10.10.14.md)).
 - **v10.10.13** — Unzustellbar-Meldungen an Alias-Adressen kommen an und werden nur einmal weitergeleitet; englischer Hinweistext ([Release-Notes](releases/v10.10.13.md)).

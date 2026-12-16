@@ -1,6 +1,6 @@
 {
   "name": "@coremail/backup-service",
-  "version": "10.10.15",
+  "version": "10.10.16",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",

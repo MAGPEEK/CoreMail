@@ -13,6 +13,45 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.16] — 2026-12-16 — Calendar printing and security fixes
+
+### Fixed
+
+- **Calendar printing** now prints the whole calendar: the full day (0–24 h) in day and week view, all weeks in month view, event colours on white, also from the dark theme. Before, the print or PDF showed only the part visible on screen, cut at the edge. Works from the Print button and from Ctrl+P.
+
+### Security
+
+- **SMTP:**
+  - Incoming mail is collected in 64 KB blocks instead of one buffer per line, so a mail made of millions of empty lines can no longer use gigabytes of memory.
+  - Port 465: the per-IP connection limit now applies before the TLS handshake, and a handshake must finish within 10 seconds.
+  - Port 25: the per-IP limit is checked before a global connection slot is taken, so refused connections no longer block other senders.
+  - Outbound: at most 5 MX hosts are tried per domain. A temporary failure followed by a refused private-IP backup MX is now retried instead of bounced.
+  - A message rejected or quarantined by a transport rule no longer counts as delivered and sends no success notice.
+  - An invalid ORCPT parameter gets a 501 reply instead of no reply.
+- **IMAP:**
+  - FETCH accepts at most 32 body sections per command and stops a response that grows past twice the message size.
+  - SEARCH accepts at most 1000 keys and 64 nesting levels; very deep parentheses get a BAD reply instead of no reply.
+  - STORE and MOVE on very large folders run in batches of 1000 messages; COPY stays all-or-nothing with a longer time limit.
+  - EXPUNGE reads only the deleted messages.
+- **ActiveSync and JMAP:** flag changes no longer overwrite a change made at the same time by another client. Sync responses after a bulk move are sent in pages. Delete and move check that the message is still in the folder.
+- **Recoverable Items:** users can no longer create a folder with this name or move, copy or file mail into it (webmail, IMAP, JMAP, ActiveSync, MAPI, mail rules). Before, such a folder escaped the mailbox quota and retention.
+- **Admin rights:**
+  - Help desk can no longer reset the password or MFA of an account that holds delegated or folder rights on an administrator's mailbox.
+  - An administrator can no longer set a forward to their own address.
+- **Data:** deleting an account now also removes its stored mail files. Notes and calendar events have size limits; a user can have at most 10,000 notes. Spam training runs one job per user at a time. Releasing a quarantined mail whose file has expired answers "no longer available".
+
+### Deployment
+
+- **Synology setup script:** on an existing installation with `secrets/coremail.env`, it no longer writes the old default passwords to `.env` (which overrode the real secrets).
+- **Synology:** the database backup taken before schema changes is now stored in `data/backups` on the NAS and survives container updates.
+- **Helm:** the app pod sets `net.ipv4.ip_unprivileged_port_start=0`, so the mail ports below 1024 also bind on runtimes that do not allow it by default.
+
+### Upgrade
+
+No configuration changes needed. A new database index on scheduled messages is added automatically.
+
+---
+
 ## [10.10.15] — 2026-12-16 — Conversation view like Outlook and Gmail
 
 ### Added
