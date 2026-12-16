@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueries, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useDraggable } from '@dnd-kit/core';
 import toast from 'react-hot-toast';
@@ -363,8 +363,10 @@ function MessageRow({
  * 10.10: the messages of an expanded conversation row, newest first — sender,
  * snippet, date and (other folders) the folder name; a click opens the message.
  */
-function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen }: {
+function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen, firstRowIndex }: {
   threadId: string;
+  /** aria-rowindex of the first sub-row (the grid counts them like message rows) */
+  firstRowIndex: number;
   folderId: string;
   folders: Folder[];
   own: string[];
@@ -377,7 +379,7 @@ function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen }:
   if (status) return <div role="row" className="pl-14 pr-3 py-1.5 border-b border-line text-xs text-fg-subtle"><span role="gridcell">{status}</span></div>;
   return (
     <div role="rowgroup" aria-label={t('conv_messages')}>
-      {cardStack(data ?? [], 'newestFirst').map((m) => {
+      {cardStack(data ?? [], 'newestFirst').map((m, i) => {
         const unread = !m.flags.includes('\\Seen');
         const open = () => onOpen(m.id);
         return (
@@ -385,6 +387,7 @@ function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen }:
             key={m.id}
             id={`sub-row-${m.id}`}
             role="row"
+            aria-rowindex={firstRowIndex + i}
             tabIndex={-1}
             aria-selected={m.id === selectedId}
             onClick={open}
@@ -619,9 +622,25 @@ export function MessageList({ folderId, leading }: Props) {
   );
   const orderedIds = useMemo(() => visibleMessages.map((m) => m.id), [visibleMessages]);
   /** DOM ids of the grid rows in visual order (group headers + messages) — the arrow keys walk them. */
-  const navIds = useMemo(() => (runs
-    ? runs.flatMap((r) => [groupRowId(r.key), ...(collapsedGroups?.includes(r.group) ? [] : r.items.map((m) => `msg-row-${m.id}`))])
-    : orderedIds.map((id) => `msg-row-${id}`)), [runs, collapsedGroups, orderedIds]);
+  // 10.10: an expanded conversation row is followed by its sub-rows (newest first, as ThreadSubRows renders them)
+  const expandedQueries = useQueries({ queries: [...expandedThreads].map((id) => threadQuery(mailbox, id)) });
+  const subRowIds = useMemo(() => {
+    const map = new Map<string, string[]>();
+    [...expandedThreads].forEach((id, i) => {
+      const data = expandedQueries[i]?.data;
+      if (data) map.set(id, cardStack(data, 'newestFirst').map((m) => `sub-row-${m.id}`));
+    });
+    return map;
+  }, [expandedThreads, expandedQueries]);
+  /** DOM ids of a message row and, when expanded, its sub-rows. */
+  const rowNavIds = (id: string): string[] => {
+    const c = convById.get(id);
+    const subs = c && showCount(c.totalCount) && expandedThreads.has(c.threadId) ? subRowIds.get(c.threadId) ?? [] : [];
+    return [`msg-row-${id}`, ...subs];
+  };
+  const navIds = (runs
+    ? runs.flatMap((r) => [groupRowId(r.key), ...(collapsedGroups?.includes(r.group) ? [] : r.items.flatMap((m) => rowNavIds(m.id)))])
+    : orderedIds.flatMap(rowNavIds));
 
   // Roving tabindex of the grid: the row (or group header) that last had focus, else the open one, else the first
   const [focusedRowId, setFocusedRowId] = useState<string | null>(null);
@@ -1242,7 +1261,7 @@ export function MessageList({ folderId, leading }: Props) {
                 onToggleExpand={conv ? () => toggleThread(conv.threadId) : undefined}
               />
               {conv && open && (
-                <ThreadSubRows threadId={conv.threadId} folderId={folderId} folders={folders} own={ownAddrs}
+                <ThreadSubRows threadId={conv.threadId} firstRowIndex={(() => { const first = rowIndex + 1; rowIndex += subRowIds.get(conv.threadId)?.length ?? 0; return first; })()} folderId={folderId} folders={folders} own={ownAddrs}
                   selectedId={selectedThreadId ? null : selectedMessageId}
                   onOpen={(id) => { clearSelection(); setSelectedMessage(id); }} />
               )}
