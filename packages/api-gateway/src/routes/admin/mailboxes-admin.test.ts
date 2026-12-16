@@ -27,6 +27,7 @@ const auditRows: Row[] = [];
 
 const domains: Record<string, Row> = { d1: { id: 'd1', name: 'ex.com' }, d2: { id: 'd2', name: 'other.org' } };
 
+let recovery: Record<string, Row> = {};
 const fake = installFakePrisma({
   user: {
     findUnique: (a) => {
@@ -65,6 +66,10 @@ const fake = installFakePrisma({
   sharedMailboxPerm: { deleteMany: () => ({ count: 0 }), createMany: () => ({ count: 1 }), findMany: () => [] },
   session: { findMany: () => [], deleteMany: () => ({ count: 0 }), updateMany: () => ({ count: 0 }) },
   appPassword: { findMany: () => [], deleteMany: () => ({ count: 0 }) },
+  recoveryEmail: {
+    findUnique: (a) => recovery[String((a as { where: Row }).where['userId'])] ?? null,
+    deleteMany: (a) => { const id = String((a as { where: Row }).where['userId']); const had = id in recovery; delete recovery[id]; return { count: had ? 1 : 0 }; },
+  },
   serverSettings: { findUnique: () => ({ id: 'singleton', minPasswordLength: 8, requireMfaForAdmins: false, auditLogEnabled: true }) },
   auditLog: { create: (a) => { auditRows.push((a as { data: Row }).data); return {}; } },
 });
@@ -199,6 +204,22 @@ test('a role change writes an always-logged user.role audit entry with the old/n
   assert.equal(auditRows.filter((a) => a['action'] === 'user.role.change').length, 0);
   const { ALWAYS_AUDIT } = await import('../../lib/audit.js');
   assert.ok(ALWAYS_AUDIT.test('user.role.change'));
+});
+
+test('an admin password reset removes the recovery address (an intruder must not reset back)', async () => {
+  recovery = { u1: { id: 'r1', userId: 'u1', address: 'evil@attacker.test', verifiedAt: new Date() } };
+  const r = await call('PUT', `${M}/u1`, { password: 'correct-horse-9' });
+  assert.equal(r.status, 200);
+  assert.equal(recovery['u1'], undefined, 'recovery address removed');
+  await new Promise((res) => setTimeout(res, 50));
+  const row = auditRows.find((a) => a['action'] === 'auth.password-reset.admin');
+  assert.ok(row, 'audited');
+  assert.equal(row['targetId'], 'u1');
+  assert.match(JSON.stringify(row['changes']), /"recoveryEmailRemoved":true/);
+  // other edits leave it alone
+  recovery = { u1: { id: 'r1', userId: 'u1', address: 'me@else.test', verifiedAt: new Date() } };
+  assert.equal((await call('PUT', `${M}/u1`, { displayName: 'Bob' })).status, 200);
+  assert.ok(recovery['u1']);
 });
 
 test('RBAC page data: role-assignments readable by every organisation-area role, minimal fields', async () => {
