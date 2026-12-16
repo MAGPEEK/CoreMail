@@ -150,3 +150,23 @@ test('default emptyFolder deletes the folder rows through the message store in o
   assert.equal(n, 1);
   assert.equal(txCalls.length, 1);
 });
+test('more than MAX_IO_OPERATIONS ops → the extra ones get Status 2, nothing loaded', async () => {
+  const { MAX_IO_OPERATIONS } = await import('./item-operations.js');
+  const res = await run(...Array.from({ length: MAX_IO_OPERATIONS + 1 }, () => fetchAtt('att-pdf')));
+  assert.equal(res.length, MAX_IO_OPERATIONS + 1);
+  for (const f of res.slice(0, MAX_IO_OPERATIONS)) assert.equal(status(f), '1');
+  assert.equal(status(res[MAX_IO_OPERATIONS]!), '2');
+  assert.equal(find(res[MAX_IO_OPERATIONS]!, 'Data', CP.ItemOperations), undefined);
+});
+
+test('cumulative response bytes past MAX_IO_RESPONSE_BYTES → later Fetches get Status 8 without loading', async () => {
+  const { MAX_IO_RESPONSE_BYTES } = await import('./item-operations.js');
+  let reads = 0;
+  const big = Buffer.alloc(Math.ceil(MAX_IO_RESPONSE_BYTES * 3 / 4) + 3);
+  const bigDeps = { ...deps, readAttachment: async () => { reads++; return big; } };
+  const req = decodeWbxml(clientWbxml([20, 0x05, [fetchAtt('att-pdf'), fetchAtt('att-pdf'), fetchAtt('att-logo')]]));
+  const tree = decodeWbxml(await handleItemOperations(req, 'u1', bigDeps));
+  const res = (find(tree, 'Response', CP.ItemOperations)!.children ?? []).filter((c) => typeof c !== 'string') as ReturnType<typeof decodeWbxml>[];
+  assert.deepEqual(res.map(status), ['1', '8', '8']);
+  assert.equal(reads, 1);
+});

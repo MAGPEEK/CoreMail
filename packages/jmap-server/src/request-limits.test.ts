@@ -222,6 +222,21 @@ describe('Blob/upload method', () => {
   });
 });
 
+describe('Email/copy method', () => {
+  test('more than maxObjectsInSet creates → requestTooLarge, before any lookup', async () => {
+    const { CAP_MAIL } = await import('./capabilities.js');
+    const { LIMITS } = await import('./limits.js');
+    await import('./methods/email.js');
+    const accounts = new Map([['a', account('a')], ['b', account('b')]]);
+    const create = Object.fromEntries(Array.from({ length: LIMITS.maxObjectsInSet + 1 }, (_, i) => [`c${i}`, { id: 'm1', mailboxIds: { x: true } }]));
+    const req = parseRequest({ using: [CAP_CORE, CAP_MAIL], methodCalls: [['Email/copy', { fromAccountId: 'a', accountId: 'b', create }, 'c0']] });
+    const res = await processRequest(req, user, accounts, 's');
+    const [name, args] = res.methodResponses[0]!;
+    assert.equal(name, 'error');
+    assert.equal((args as Row)['type'], 'requestTooLarge');
+  });
+});
+
 describe('blob ids of soft-deleted messages', () => {
   test('m-, a- and p- blob ids only resolve live messages', async () => {
     queries.length = 0;

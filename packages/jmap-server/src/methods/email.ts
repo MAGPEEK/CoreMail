@@ -389,11 +389,13 @@ registerMethod('Email/copy', CAP_MAIL, async (args, ctx) => {
   const to = ctx.account(args['accountId']);
   if (from.accountId === to.accountId) throw new MethodError('invalidArguments', 'fromAccountId must differ from accountId');
   if (to.readOnly) throw new MethodError('accountReadOnly');
+  const create = (args['create'] ?? {}) as Record<string, JsonObject>;
+  if (typeof create !== 'object' || Array.isArray(create)) throw new MethodError('invalidArguments', 'create must be an object');
+  if (Object.keys(create).length > LIMITS.maxObjectsInSet) throw requestTooLarge();
   const fromOld = await emailState(from.mailboxId);
   const toOld = await emailState(to.mailboxId);
   assertState(typeof args['ifFromInState'] === 'string' ? args['ifFromInState'] : null, fromOld);
   assertState(typeof args['ifInState'] === 'string' ? args['ifInState'] : null, toOld);
-  const create = (args['create'] ?? {}) as Record<string, JsonObject>;
   const created: JsonObject = {}; const notCreated: JsonObject = {};
   const copiedSourceIds: string[] = [];
   for (const [cid, obj] of Object.entries(create)) {
