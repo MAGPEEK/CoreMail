@@ -742,9 +742,10 @@ export async function handleMove(
     auditImapAccess(session, selectedAccess(session) ?? target.target.foreign, 'mailbox.foreign.message.move', {
       count: mapping.length, from: view.folderName, to: target.target.folderName,
     });
+    // Batches already moved stay moved: total/unread must follow them also when a later batch fails.
+    if (mapping.length > 0) await refreshCounters([view.folderId, target.id]);
   }
   if (mapping.length > 0) {
-    await refreshCounters([view.folderId, target.id]);
     sendUntagged(session, `OK [COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}] Moved`);
   }
   // RFC 6851 §3.3: EXPUNGE responses for the moved messages. Nothing to expunge

@@ -73,7 +73,7 @@ const { parseMimeTree, storeRawMessage } = await import('@coremail/storage');
 const { parseFetchItems, parseSection, sectionLabel, FetchParseError } = await import('./fetch-items.js');
 const { extractSection, applyPartial, renderBodyStructure, renderEnvelope, envelopeFromDb, envelopeFromHeaders } = await import('./render.js');
 const { toBuffer, imapString, flagList, mailboxName } = await import('./imap-string.js');
-const { handleFetch, handleStore, handleCopy } = await import('../commands/index.js');
+const { handleFetch, handleStore, handleCopy, handleMove } = await import('../commands/index.js');
 
 const str = (chunks: Array<string | Buffer>): string => toBuffer(chunks).toString('utf8');
 const section = (spec: string): string => {
@@ -327,5 +327,36 @@ test('UID COPY of 2500 messages stays one transaction (atomic, RFC 9051 §6.4.7)
     fake['message']!['create'] = saved.create;
     delete fake['folder']!['update'];
     delete fake['mailbox']!['findUnique'];
+  }
+});
+
+test('UID MOVE: a failing second batch → the moved first batch still refreshes total/unread of both folders', async () => {
+  rows = Array.from({ length: 1500 }, (_, i) => baseRow({ id: `v${i}`, uid: i + 1, modSeq: 1n }));
+  const fake = prismaFake as unknown as Record<string, unknown> & Record<'folder' | 'message' | 'mailbox', Record<string, unknown>>;
+  const saved = { tx: fake['$transaction'], folder: fake.folder['findFirst'], create: fake.message['create'] };
+  const recounted: string[][] = [];
+  let batch = 0;
+  fake['$transaction'] = async (arg: unknown) => {
+    if (Array.isArray(arg)) return Promise.all(arg); // recountFolders: [lock, recount]
+    if (++batch === 2) throw new Error('batch 2 failed');
+    return (arg as (tx: unknown) => Promise<unknown>)(prismaFake);
+  };
+  fake['$queryRawUnsafe'] = async (_sql: string, ids: string[]) => { recounted.push(ids); return []; };
+  fake['$executeRawUnsafe'] = async () => 0;
+  fake.folder['findFirst'] = async () => ({ id: 'f2', name: 'Archive', mailboxId: 'mb1', mailbox: { id: 'mb1', uidValidity: 9, highestModSeq: 50n } });
+  fake.folder['update'] = async () => ({ uidNext: 1501 });
+  fake.mailbox['findUnique'] = async () => null;
+  try {
+    const { s } = session();
+    await assert.rejects(handleMove(s as never, 'M1', ['1:*', 'Archive'], true), /batch 2 failed/);
+    assert.deepEqual(recounted, [['f1', 'f2']]);
+  } finally {
+    fake['$transaction'] = saved.tx;
+    fake.folder['findFirst'] = saved.folder;
+    fake.message['create'] = saved.create;
+    delete fake['$queryRawUnsafe'];
+    delete fake['$executeRawUnsafe'];
+    delete fake.folder['update'];
+    delete fake.mailbox['findUnique'];
   }
 });
