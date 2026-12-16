@@ -3,7 +3,6 @@ import ImageExt, { type ImageOptions } from '@tiptap/extension-image';
 import { isExternalImageSrc, MAX_PROXIED_IMAGES } from '../lib/imageTypes.js';
 import { loadProxiedImage } from '../hooks/useExternalImages.js';
 import { SIGNATURE_BLOCK_ATTR, signatureBlockHtml } from '../lib/signaturePick.js';
-import { QUOTE_ATTR } from '../lib/composeQuote.js';
 
 /**
  * Custom font-size extension (TipTap has no standard extension for this):
@@ -144,26 +143,8 @@ export const SignatureBlockExt = Node.create({
   },
 });
 
-/**
- * 9.4: marks the quoted original of a reply / forward (`<blockquote data-cm-quote>`,
- * lib/composeQuote.ts) so it survives editing and reopened drafts — the compose
- * area folds a long quote by this marker.
- */
-export const QuoteMarkerExt = Extension.create({
-  name: 'quoteMarker',
-  addGlobalAttributes() {
-    return [{
-      types: ['blockquote'],
-      attributes: {
-        quote: {
-          default: null,
-          parseHTML: (el: HTMLElement) => (el.hasAttribute(QUOTE_ATTR) ? '' : null),
-          renderHTML: (attrs: Record<string, unknown>) => (attrs['quote'] === '' ? { [QUOTE_ATTR]: '' } : {}),
-        },
-      },
-    }];
-  },
-});
+// Lives in lib/ so the editor round trip can be unit-tested (plain node)
+export { QuoteMarkerExt } from '../lib/quoteMarkerExt.js';
 
 type Doc = Editor['state']['doc'];
 
@@ -173,7 +154,7 @@ export function hasQuotedOriginal(editor: Editor | null): boolean {
   if (!doc) return false;
   for (let i = 0; i < doc.childCount; i++) {
     const child = doc.child(i);
-    if (child.type.name === 'blockquote' && child.attrs['quote'] === '') return true;
+    if (child.type.name === 'blockquote' && child.attrs['quote'] != null) return true;
   }
   return false;
 }

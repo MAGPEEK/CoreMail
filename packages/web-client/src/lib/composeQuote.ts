@@ -7,6 +7,7 @@
  * the original body must already be sanitised (lib/mailHtml.ts quoteMailHtml).
  */
 import { escapeHtml } from './mailHtmlCss.ts';
+import type { ForwardQuote, ReplyQuote } from './preferences.ts';
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 
@@ -51,13 +52,50 @@ export function quoteHeaderLines(src: QuoteSource, labels: QuoteLabels, formatDa
   return lines.filter(([, v]) => v.trim().length > 0);
 }
 
+/** 10.10.12: how the quote is drawn; the value of data-cm-quote (include = empty). */
+export type QuoteStyle = 'include' | 'indent' | 'prefix';
+
+/** Inline styles, so recipients without our CSS (Outlook, Gmail) see the same indent / line. */
+export const QUOTE_STYLE_CSS: Record<Exclude<QuoteStyle, 'include'>, string> = {
+  indent: 'margin:0 0 0 2em',
+  prefix: 'margin:0;padding-left:1em;border-left:2px solid #b5c4df',
+};
+
+/** The style of a data-cm-quote value (unknown value: include). */
+export const quoteStyleOf = (attr: string | null): QuoteStyle => (attr === 'indent' || attr === 'prefix' ? attr : 'include');
+
 /** The quoted original: separator, header block, then the (sanitised) original body. */
-export function buildQuoteHtml(src: QuoteSource, sanitizedBody: string, labels: QuoteLabels, formatDate: (d: Date) => string): string {
+export function buildQuoteHtml(
+  src: QuoteSource, sanitizedBody: string, labels: QuoteLabels, formatDate: (d: Date) => string, style: QuoteStyle = 'include',
+): string {
   const header = quoteHeaderLines(src, labels, formatDate)
     .map(([k, v]) => `<strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}`)
     .join('<br>');
-  return `<blockquote ${QUOTE_ATTR}=""><hr><p>${header}</p>${sanitizedBody || '<p></p>'}</blockquote>`;
+  const attrs = style === 'include' ? `${QUOTE_ATTR}=""` : `${QUOTE_ATTR}="${style}" style="${QUOTE_STYLE_CSS[style]}"`;
+  return `<blockquote ${attrs}><hr><p>${header}</p>${sanitizedBody || '<p></p>'}</blockquote>`;
 }
+
+/** Plain-text format: "> " in front of every line (empty lines: just ">"). */
+export const prefixQuoteLines = (text: string): string =>
+  text.split(/\r?\n/).map((l) => (l ? `> ${l}` : '>')).join('\n');
+
+/** The preference that applies to a mode (anything but reply / forward: include). */
+export function quotePrefFor(mode: ComposeMode | undefined, prefs: { replyQuote: ReplyQuote; forwardQuote: ForwardQuote }): ReplyQuote {
+  return mode === 'forward' ? prefs.forwardQuote : isReplyMode(mode) ? prefs.replyQuote : 'include';
+}
+
+/** The quote style for the text; none / attach: no quote in the text. */
+export const quoteStyleFor = (pref: ReplyQuote): QuoteStyle | null => (pref === 'none' || pref === 'attach' ? null : pref);
+
+/** Safe file name of the attached original: subject without path / control characters, plus .eml. */
+export function originalEmlName(subject: string | undefined): string {
+  const base = (subject ?? '').replace(/[\x00-\x1f\x7f\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+/, '').slice(0, 100).trim();
+  return `${base || 'message'}.eml`;
+}
+
+/** A forward fetches the original's single attachments unless the original itself is attached (they are inside the .eml). */
+export const forwardsSingleAttachments = (mode: ComposeMode | undefined, pref: ReplyQuote): boolean =>
+  mode === 'forward' && pref !== 'attach';
 
 /**
  * Body of a new compose: an empty line to type in (10.1: or the body of the

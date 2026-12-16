@@ -36,6 +36,9 @@ export const COMPOSE_EDITOR_CLASS = [
   '[&_.ProseMirror_h3]:text-base [&_.ProseMirror_h3]:font-semibold [&_.ProseMirror_h3]:mb-1 [&_.ProseMirror_h3]:mt-2',
   '[&_.ProseMirror_blockquote]:border-l-4 [&_.ProseMirror_blockquote]:border-line-strong [&_.ProseMirror_blockquote]:pl-4 [&_.ProseMirror_blockquote]:text-fg-subtle [&_.ProseMirror_blockquote]:italic [&_.ProseMirror_blockquote]:my-2',
   '[&_.ProseMirror_blockquote[data-cm-quote]]:border-l-0 [&_.ProseMirror_blockquote[data-cm-quote]]:pl-0 [&_.ProseMirror_blockquote[data-cm-quote]]:not-italic [&_.ProseMirror_blockquote[data-cm-quote]]:text-fg-muted',
+  // 10.10.12: indent / quote line (the inline style of the saved mail carries the same values)
+  '[&_.ProseMirror_blockquote[data-cm-quote=indent]]:!ml-8',
+  '[&_.ProseMirror_blockquote[data-cm-quote=prefix]]:!border-l-2 [&_.ProseMirror_blockquote[data-cm-quote=prefix]]:border-line-strong [&_.ProseMirror_blockquote[data-cm-quote=prefix]]:!pl-4',
   '[&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ul]:my-1',
   '[&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ol]:pl-6 [&_.ProseMirror_ol]:my-1',
   '[&_.ProseMirror_li]:my-0.5',

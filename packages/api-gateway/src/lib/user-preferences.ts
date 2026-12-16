@@ -86,6 +86,9 @@ const FIELDS = {
     fontSize: z.enum(['', '10px', '12px', '14px', '16px', '18px']),
     attachmentReminder: z.boolean(),
     composeFormatBar: z.boolean(),
+    // 10.10.12: how the original is inserted when replying / forwarding
+    replyQuote: z.enum(['include', 'indent', 'prefix', 'attach', 'none']),
+    forwardQuote: z.enum(['include', 'indent', 'prefix', 'attach']),
   },
   calendar: {
     workDays: z.array(z.number().int().min(0).max(6)).max(7).refine((d) => new Set(d).size === d.length, 'duplicate day'),
@@ -139,7 +142,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = Object.freeze({
     markRead: 'immediately', markReadDelaySec: 5,
     requestReceipts: 'never', answerReceipts: 'ask', emptyTrashOnLogout: false,
   },
-  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true },
+  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true, replyQuote: 'include', forwardQuote: 'include' },
   calendar: {
     workDays: [1, 2, 3, 4, 5], workStart: '08:00', workEnd: '17:00', weekStart: 1,
     defaultReminderMinutes: 15, slotMinutes: 30, defaultEventMinutes: 30,

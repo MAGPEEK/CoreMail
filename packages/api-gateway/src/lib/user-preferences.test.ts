@@ -157,3 +157,22 @@ test('10.1 both preference tables stay in step (api-gateway ↔ web-client) and 
   const backgrounds = (await import(`${webDir}backgroundPrefs.ts`)) as { BUILTIN_BACKGROUND_IDS: readonly string[] };
   assert.deepEqual([...backgrounds.BUILTIN_BACKGROUND_IDS], [...BUILTIN_BACKGROUNDS]);
 });
+
+test('compose.replyQuote / forwardQuote: include by default, missing field gets it, only the allowed values', () => {
+  assert.equal(DEFAULT_PREFERENCES.compose.replyQuote, 'include');
+  assert.equal(DEFAULT_PREFERENCES.compose.forwardQuote, 'include');
+  const old = readPreferences({ compose: { format: 'plain' } });
+  assert.equal(old.compose.replyQuote, 'include', 'stored before the field existed');
+  assert.equal(old.compose.forwardQuote, 'include');
+  assert.equal(readPreferences({ compose: { replyQuote: 'none', forwardQuote: 'attach' } }).compose.replyQuote, 'none');
+  assert.equal(readPreferences({ compose: { forwardQuote: 'none' } }).compose.forwardQuote, 'include', 'none is not a forward option');
+  assert.equal(readPreferences({ compose: { replyQuote: 'bogus' } }).compose.replyQuote, 'include');
+  for (const v of ['include', 'indent', 'prefix', 'attach', 'none']) {
+    assert.equal(PreferencesPatchSchema.safeParse({ compose: { replyQuote: v } }).success, true, v);
+  }
+  assert.equal(PreferencesPatchSchema.safeParse({ compose: { forwardQuote: 'none' } }).success, false);
+  assert.equal(PreferencesPatchSchema.safeParse({ compose: { replyQuote: 'bogus' } }).success, false);
+  const p = applyPreferencesPatch(readPreferences({}), { compose: { forwardQuote: 'prefix' } }, new Date('2026-02-03T04:05:06Z'));
+  assert.equal(p.compose.forwardQuote, 'prefix');
+  assert.equal(p.compose.replyQuote, 'include');
+});
