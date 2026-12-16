@@ -111,3 +111,19 @@ test('Trash and Junk: every row is a single message', async () => {
   assert.equal(singleMessageFolder({ name: 'Sent' }), false);
   assert.equal(singleMessageFolder(undefined), false);
 });
+
+test('sub-row / card sender: name with address, "Ich" only for own mail outside Inbox / Junk', async () => {
+  const { threadSender } = await import('./conversationView.ts');
+  const own = ['me@x.de', ''];
+  const msg = (fromAddr: string, folderRole: string | null, fromName?: string) => ({ fromAddr, folderRole, fromName });
+  assert.deepEqual(threadSender(msg('alice@x.de', 'inbox', 'Alice'), own, 'Ich'), { name: 'Alice', addr: 'alice@x.de' });
+  assert.deepEqual(threadSender(msg('alice@x.de', null), own, 'Ich'), { name: 'alice@x.de', addr: null });
+  // spoofed own address in the Inbox / Junk: the address, not "Ich"
+  assert.deepEqual(threadSender(msg('Me@X.de', 'inbox', 'Me'), own, 'Ich'), { name: 'Me', addr: 'Me@X.de' });
+  assert.deepEqual(threadSender(msg('me@x.de', 'junk'), own, 'Ich'), { name: 'me@x.de', addr: null });
+  // own address in a custom folder or Archive, any sender in Sent / Drafts (aliases)
+  assert.deepEqual(threadSender(msg('me@x.de', null, 'Me'), own, 'Ich'), { name: 'Ich', addr: null });
+  assert.deepEqual(threadSender(msg('me@x.de', 'archive'), own, 'Ich'), { name: 'Ich', addr: null });
+  assert.deepEqual(threadSender(msg('alias@x.de', 'sent', 'Me'), own, 'Ich'), { name: 'Ich', addr: null });
+  assert.deepEqual(threadSender(msg('alias@x.de', 'drafts'), own, 'Ich'), { name: 'Ich', addr: null });
+});

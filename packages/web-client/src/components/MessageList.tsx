@@ -53,6 +53,7 @@ import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { useSearchCombobox } from '../hooks/useSearchSuggest.js';
 import { SearchSuggestList } from './SearchSuggestList.js';
+import { ThreadSender } from './ThreadSender.js';
 
 /** DOM id of the suggestion listbox of the list's search field (10.2). */
 const LIST_SEARCH_SUGGESTIONS_ID = 'msglist-search-suggestions';
@@ -424,9 +425,7 @@ function ThreadSubRow({ m, rowIndex, folderId, folders, own, selected, onOpen, r
         selected ? 'bg-accent/10' : 'hover:bg-surface-2'} ${isDragging ? 'opacity-30' : ''}`}
     >
       <div role="gridcell" className="flex items-center gap-2 min-w-0">
-        <span className={`w-28 shrink-0 truncate ${unread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
-          {participantsLabel([m.fromAddr], own, t('conv_me'), m.fromName ? { [m.fromAddr.toLowerCase()]: m.fromName } : {})}
-        </span>
+        <ThreadSender m={m} own={own} className={`w-28 shrink-0 ${unread ? 'font-semibold text-fg' : 'text-fg-muted'}`} />
         <span className="flex-1 min-w-0 truncate text-fg-subtle">
           {m.preview || m.subject || t('conv_no_subject')}
           {m.folderId !== folderId && <span className="ml-1.5 text-fg-subtle">({folders.find((f) => f.id === m.folderId)?.displayName ?? m.folderName})</span>}

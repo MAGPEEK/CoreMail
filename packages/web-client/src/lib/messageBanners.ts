@@ -36,3 +36,10 @@ export function messageBanners(m: BannerInput): Banners {
     scheduled: !!m.scheduledAt && !!m.scheduledStatus,
   };
 }
+
+/** Headline of the spam banner — also the tooltip of the spam mark on conversation sub-rows and cards. */
+export function spamBannerTitle(spam: NonNullable<Banners['spam']>): string {
+  return spam === 'high' ? 'Diese Nachricht wurde als Spam erkannt — möglicherweise gefährlich.'
+    : spam === 'junk' ? 'Diese Nachricht liegt im Junk-Ordner.'
+      : 'Diese Nachricht zeigt Spam-Signale.';
+}

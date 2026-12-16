@@ -13,7 +13,7 @@ import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import { useMailActions } from '../hooks/useMailActions.js';
 import { useReadReceipt } from '../hooks/useReadBehaviour.js';
 import { translate, useT } from '../i18n/useT.js';
-import { messageBanners } from '../lib/messageBanners.js';
+import { messageBanners, spamBannerTitle } from '../lib/messageBanners.js';
 import { useUiStore } from '../store/ui.js';
 
 export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder | undefined }) {
@@ -68,11 +68,7 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
             <ShieldAlert size={16} className={isHighRisk ? 'text-danger-fg shrink-0' : 'text-warning-fg shrink-0'} />
             <div className="flex-1 min-w-0">
               <p className="font-semibold leading-tight">
-                {isHighRisk
-                  ? 'Diese Nachricht wurde als Spam erkannt — möglicherweise gefährlich.'
-                  : banners.spam === 'junk'
-                    ? 'Diese Nachricht liegt im Junk-Ordner.'
-                    : 'Diese Nachricht zeigt Spam-Signale.'}
+                {spamBannerTitle(banners.spam)}
               </p>
               <p className="text-xs leading-tight">
                 {score !== null

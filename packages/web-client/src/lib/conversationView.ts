@@ -102,3 +102,17 @@ export function listCommandTargets(
 export function singleMessageFolder(folder: { name: string } | undefined): boolean {
   return folder?.name === 'Trash' || folder?.name === 'Junk';
 }
+
+/**
+ * Sender of a conversation sub-row / card: the display name with the address,
+ * or the address alone. "Ich" for a message in Sent / Drafts, or from an own
+ * address outside Inbox / Junk — a spoofed own address in the Inbox keeps its address.
+ */
+export function threadSender(
+  m: { fromAddr: string; fromName?: string | undefined; folderRole: string | null }, own: readonly string[], me: string,
+): { name: string; addr: string | null } {
+  const role = m.folderRole;
+  const fromOwn = own.some((a) => !!a && a.toLowerCase() === m.fromAddr.toLowerCase());
+  if (role === 'sent' || role === 'drafts' || (fromOwn && role !== 'inbox' && role !== 'junk')) return { name: me, addr: null };
+  return m.fromName ? { name: m.fromName, addr: m.fromAddr } : { name: m.fromAddr, addr: null };
+}

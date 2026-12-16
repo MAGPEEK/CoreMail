@@ -35,3 +35,10 @@ test('banners: reading pane and conversation cards render the one shared compone
     assert.doesNotMatch(read(f), /Spam-Signale|Lesebestätigung|cancel-scheduled|draft_banner/, f);
   }
 });
+
+test('spam banner headline: one text per kind (banner and the conversation spam mark)', async () => {
+  const { spamBannerTitle } = await import('./messageBanners.ts');
+  assert.match(spamBannerTitle('high'), /möglicherweise gefährlich/);
+  assert.match(spamBannerTitle('junk'), /Junk-Ordner/);
+  assert.match(spamBannerTitle('signals'), /Spam-Signale/);
+});
