@@ -76,3 +76,21 @@ export function threadActionBody(cmd: ThreadCommand, folderId: string, target?: 
   }
   return { folderId, action: cmd };
 }
+
+/** A command target: `single` = that message alone, not the conversation row it heads. */
+export interface RowTarget { id: string; single: boolean }
+
+/**
+ * What a list command (Del, Shift+Del, junk, move, flag, read) acts on:
+ * the checked rows, else the focused row — a sub-row (`sub-row-…`) is that one
+ * message, a collapsed row (`msg-row-…`) its thread in this folder — else the
+ * open message (alone, unless a conversation is open in the reading pane).
+ */
+export function listCommandTargets(
+  focusedRowDomId: string | undefined, checkedIds: readonly string[], openId: string | null, openThreadId: string | null,
+): RowTarget[] {
+  if (checkedIds.length > 0) return checkedIds.map((id) => ({ id, single: false }));
+  if (focusedRowDomId?.startsWith('sub-row-')) return [{ id: focusedRowDomId.slice('sub-row-'.length), single: true }];
+  if (focusedRowDomId?.startsWith('msg-row-')) return [{ id: focusedRowDomId.slice('msg-row-'.length), single: false }];
+  return openId ? [{ id: openId, single: !openThreadId }] : [];
+}

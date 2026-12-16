@@ -9,7 +9,7 @@ import { useCallback } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
-import type { Folder, MessagesResponse, ThreadActionBody } from '../api/types.js';
+import type { Folder, MessagesResponse, ThreadActionBody, ThreadMessage } from '../api/types.js';
 import { toastError } from '../lib/errors.js';
 import { planUndo, splitDelete, type MessageLocation, type MailUndoableAction } from '../lib/undo-stack.js';
 import { showUndoToast } from '../components/UndoToast.js';
@@ -185,7 +185,12 @@ export function useMailActions() {
    */
   const locateIds = useCallback((ids: string[], fallbackFolderId: string): MessageLocation[] => {
     const known = new Map<string, string>();
-    for (const [, data] of qc.getQueriesData<InfiniteData<MessagesResponse>>({ queryKey: ['messages'] })) {
+    for (const [, data] of qc.getQueriesData<InfiniteData<MessagesResponse> | ThreadMessage[]>({ queryKey: ['messages'] })) {
+      // 10.10: a thread (['messages', 'thread', …]) is a plain array of its messages in all folders
+      if (Array.isArray(data)) {
+        for (const m of data) if (!known.has(m.id)) known.set(m.id, m.folderId);
+        continue;
+      }
       for (const page of data?.pages ?? []) {
         for (const m of page.messages ?? []) if (m.folderId && !known.has(m.id)) known.set(m.id, m.folderId);
       }

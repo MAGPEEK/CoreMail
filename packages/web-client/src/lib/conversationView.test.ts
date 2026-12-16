@@ -86,3 +86,19 @@ test('collapsed row: junk, permanent delete and cross-mailbox drag use the threa
   assert.deepEqual(threadIdsInFolder(thread, 'inbox'), ['a', 'c']);
   assert.deepEqual(threadIdsInFolder(thread, 'archive'), []);
 });
+
+test('command targets: a focused sub-row is that one message, a collapsed row its thread', async () => {
+  const { listCommandTargets } = await import('./conversationView.ts');
+  // conversation A open in the reading pane, focus on a sub-row of conversation B → only that message
+  assert.deepEqual(listCommandTargets('sub-row-b2', [], 'a3', 'thread-a'), [{ id: 'b2', single: true }]);
+  // focus on a collapsed conversation row → the thread in this folder
+  assert.deepEqual(listCommandTargets('msg-row-b3', [], 'a3', 'thread-a'), [{ id: 'b3', single: false }]);
+  // checked rows win over focus
+  assert.deepEqual(listCommandTargets('sub-row-b2', ['x', 'y'], null, null), [{ id: 'x', single: false }, { id: 'y', single: false }]);
+  // no focus: the open conversation row, or the open message alone
+  assert.deepEqual(listCommandTargets(undefined, [], 'a3', 'thread-a'), [{ id: 'a3', single: false }]);
+  assert.deepEqual(listCommandTargets(undefined, [], 'b2', null), [{ id: 'b2', single: true }]);
+  // focus on a date group header: falls back to the open message
+  assert.deepEqual(listCommandTargets('grp-row-today', [], 'b2', null), [{ id: 'b2', single: true }]);
+  assert.deepEqual(listCommandTargets(undefined, [], null, null), []);
+});
