@@ -38,7 +38,7 @@ import {
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
-import { isWebmailFeatureEnabled } from '@coremail/storage';
+import { isWebmailFeatureEnabled, deleteOutboundAttachments } from '@coremail/storage';
 
 export const replyLookup = prismaReplyLookup(
   prisma as unknown as Parameters<typeof prismaReplyLookup>[0],
@@ -1434,8 +1434,11 @@ mailRouter.post('/messages/:id/cancel-scheduled', async (req: Request, res: Resp
     try {
       const job = await getOutboundQueue().getJob(msg.scheduledJobId);
       if (job) {
+        const data = job.data;
         await job.remove();
         jobRemoved = true;
+        // the stored attachment copies would otherwise wait for the 400-day lifecycle rule
+        await deleteOutboundAttachments(data).catch((e: unknown) => log.warn({ err: e, jobId: msg.scheduledJobId }, 'Attachment cleanup failed'));
       }
     } catch (err) {
       log.warn({ err, jobId: msg.scheduledJobId }, 'BullMQ job remove failed — message is marked CANCELLED anyway');
