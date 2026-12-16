@@ -8,9 +8,12 @@
  *  - list: one SQL statement picks the page (newest row per thread in the folder,
  *    sorted like the flat list, pinned threads first), one counts the threads; the
  *    per-thread figures come from plain queries over the page's threads only.
+ *    Top-level Trash / Junk are listed flat: every row is its own conversation.
  *  - thread: every live row of the thread outside Trash / Junk, oldest first.
  * Callers do the access checks; `readable` limits the cross-folder parts
  * (totalCount, participants, thread rows) to folders the caller may read.
+ * A thread is loaded with its newest {@link THREAD_MESSAGE_CAP} rows at most
+ * (totalCount still counts them all).
  */
 import { prisma } from '@coremail/storage';
 
@@ -18,12 +21,20 @@ type Row = Record<string, unknown>;
 type FindMany = (args: unknown) => Promise<Row[]>;
 const findMessages = (args: unknown): Promise<Row[]> => (prisma.message.findMany as unknown as FindMany)(args);
 
+/** Most rows of one thread loaded (thread view, participants of a list row): the newest ones. */
+export const THREAD_MESSAGE_CAP = 200;
+
 /** Top-level folders whose rows are not part of a conversation outside them. */
 export const HIDDEN_THREAD_FOLDERS = ['Trash', 'Junk'];
 
 const ROLE_BY_NAME: Record<string, string> = {
   INBOX: 'inbox', Drafts: 'drafts', Sent: 'sent', Trash: 'trash', Junk: 'junk', Archive: 'archive',
 };
+
+/** Top-level Trash / Junk: listed flat, every row its own conversation. */
+export function isHiddenThreadFolder(f: { name: string; parentId: string | null }): boolean {
+  return !f.parentId && HIDDEN_THREAD_FOLDERS.includes(f.name);
+}
 
 /** Role of a system folder (as JMAP names it), null for any other folder. */
 export function folderRole(f: { name: string; parentId: string | null }): string | null {
@@ -45,19 +56,31 @@ export function threadFolders(mailboxId: string): Row {
   return { mailboxId, NOT: { parentId: null, name: { in: HIDDEN_THREAD_FOLDERS } } };
 }
 
+/** Thread rows of the mailbox the caller may read (in the query, so unreadable rows never take a capped slot). */
+async function threadRowsWhere(mailboxId: string, readable?: (folderId: string) => boolean): Promise<Row> {
+  if (!readable) return { deletedAt: null, folder: threadFolders(mailboxId) };
+  const ids = (await prisma.folder.findMany({ where: { mailboxId }, select: { id: true } })).map((f) => f.id).filter(readable);
+  return { deletedAt: null, folder: threadFolders(mailboxId), folderId: { in: ids } };
+}
+const NEWEST_FIRST = [{ date: 'desc' }, { id: 'desc' }];
+
 // Sort columns of the latest row (same fields as lib/message-sort.ts); only these fixed strings reach the SQL.
 const SORT_COLUMNS: Record<string, string> = { date: 'l."date"', from: 'l."fromAddr"', subject: 'l."subject"', size: 'l."rawSize"' };
 // Snoozed rows are hidden in INBOX (stored as UTC timestamps without zone)
 const SNOOZE_SQL = `AND ("snoozeUntil" IS NULL OR "snoozeUntil" <= (now() AT TIME ZONE 'UTC'))`;
 
+/** Grouping key of a row: its thread, or (flat folder, Trash / Junk) the row itself. */
+const tidSql = (flat: boolean): string => (flat ? '"id"' : 'COALESCE("threadId", "id")');
+
 /** Page statement ($1 folderId, $2 limit, $3 offset): the newest row of every thread of the page. */
-export function conversationPageSql(query: Record<string, unknown>, snoozeFilter: boolean): string {
+export function conversationPageSql(query: Record<string, unknown>, snoozeFilter: boolean, flat = false): string {
   const raw = String(query['sort'] ?? 'date');
   const field = raw in SORT_COLUMNS ? raw : 'date';
   const dir = query['dir'] === 'asc' ? 'ASC' : 'DESC';
+  // shortcut: groups the whole folder per page (fine to ~50k rows per folder); for bigger folders add an expression index on (folderId, COALESCE(threadId,id), date)
   return `/* conversations:page */
 WITH v AS (
-  SELECT "id", COALESCE("threadId", "id") AS tid, "date", "fromAddr", "subject", "rawSize", "pinnedAt"
+  SELECT "id", ${tidSql(flat)} AS tid, "date", "fromAddr", "subject", "rawSize", "pinnedAt"
     FROM "messages"
    WHERE "folderId" = $1 AND "deletedAt" IS NULL ${snoozeFilter ? SNOOZE_SQL : ''}
 ), l AS (
@@ -72,9 +95,9 @@ SELECT l.tid, l."id" FROM l JOIN p USING (tid)
 }
 
 /** Thread count statement ($1 folderId). */
-export function conversationTotalSql(snoozeFilter: boolean): string {
+export function conversationTotalSql(snoozeFilter: boolean, flat = false): string {
   return `/* conversations:total */
-SELECT COUNT(DISTINCT COALESCE("threadId", "id"))::int AS total
+SELECT COUNT(DISTINCT ${tidSql(flat)})::int AS total
   FROM "messages"
  WHERE "folderId" = $1 AND "deletedAt" IS NULL ${snoozeFilter ? SNOOZE_SQL : ''}`;
 }
@@ -92,6 +115,8 @@ export interface ConversationListOptions {
   select: Row;
   /** Folders whose rows count for totalCount / participants (default: all). */
   readable?: (folderId: string) => boolean;
+  /** Trash / Junk ({@link isHiddenThreadFolder}): every row is its own conversation. */
+  flat?: boolean;
 }
 
 const tidOf = (m: Row): string => (m['threadId'] as string | null) ?? (m['id'] as string);
@@ -101,24 +126,27 @@ const byDate = (a: Row, b: Row): number =>
 /** ConversationSummary page of a folder: `{ conversations, total }` (latest = raw summary row). */
 export async function listConversations(o: ConversationListOptions): Promise<{ conversations: Row[]; total: number }> {
   const [page, totals] = await Promise.all([
-    prisma.$queryRawUnsafe<Array<{ tid: string; id: string }>>(conversationPageSql(o.query, o.snoozeFilter), o.folderId, o.limit, o.offset),
-    prisma.$queryRawUnsafe<Array<{ total: number }>>(conversationTotalSql(o.snoozeFilter), o.folderId),
+    prisma.$queryRawUnsafe<Array<{ tid: string; id: string }>>(conversationPageSql(o.query, o.snoozeFilter, o.flat), o.folderId, o.limit, o.offset),
+    prisma.$queryRawUnsafe<Array<{ total: number }>>(conversationTotalSql(o.snoozeFilter, o.flat), o.folderId),
   ]);
   const total = Number(totals[0]?.total ?? 0);
   if (page.length === 0) return { conversations: [], total };
+  if (o.flat) return { conversations: flatConversations(page, await findMessages({ where: { id: { in: page.map((r) => r.id) } }, select: o.select })), total };
   const tids = page.map((r) => r.tid);
   const snooze = o.snoozeFilter ? { OR: [{ snoozeUntil: null }, { snoozeUntil: { lte: new Date() } }] } : {};
-  const [latest, inFolder, everywhere] = await Promise.all([
+  const where = await threadRowsWhere(o.mailboxId, o.readable);
+  const [latest, inFolder, perThread] = await Promise.all([
     findMessages({ where: { id: { in: page.map((r) => r.id) } }, select: o.select }),
     findMessages({
       where: { folderId: o.folderId, deletedAt: null, AND: [snooze, { OR: inThreads(tids) }] },
       select: { id: true, threadId: true, flags: true, attachments: { select: { id: true } } },
     }),
-    findMessages({
-      where: { deletedAt: null, folder: threadFolders(o.mailboxId), OR: inThreads(tids) },
-      select: { id: true, threadId: true, folderId: true, fromAddr: true, date: true },
-      orderBy: [{ date: 'asc' }, { id: 'asc' }],
-    }),
+    // one capped query per thread of the page (a cap over all of them would let one big thread crowd out the rest)
+    Promise.all(tids.map(async (tid) => {
+      const t = { ...where, OR: inThreads([tid]) };
+      const rows = await findMessages({ where: t, select: { id: true, threadId: true, folderId: true, fromAddr: true, date: true }, orderBy: NEWEST_FIRST, take: THREAD_MESSAGE_CAP });
+      return { tid, rows, totalCount: rows.length < THREAD_MESSAGE_CAP ? rows.length : await prisma.message.count({ where: t as never }) };
+    })),
   ]);
   const here = new Map<string, { count: number; unread: number; hasAttachments: boolean; flagged: boolean }>();
   for (const m of inFolder) {
@@ -131,13 +159,13 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
     here.set(tidOf(m), s);
   }
   const across = new Map<string, { totalCount: number; participants: string[] }>();
-  for (const m of [...everywhere].sort(byDate)) {
-    if (o.readable && !o.readable(m['folderId'] as string)) continue;
-    const a = across.get(tidOf(m)) ?? { totalCount: 0, participants: [] };
-    a.totalCount++;
-    const from = String(m['fromAddr'] ?? '').trim().toLowerCase();
-    if (from && !a.participants.includes(from)) a.participants.push(from);
-    across.set(tidOf(m), a);
+  for (const { tid, rows, totalCount } of perThread) {
+    const participants: string[] = [];
+    for (const m of [...rows].sort(byDate)) {
+      const from = String(m['fromAddr'] ?? '').trim().toLowerCase();
+      if (from && !participants.includes(from)) participants.push(from);
+    }
+    across.set(tid, { totalCount, participants });
   }
   const byId = new Map(latest.map((m) => [m['id'] as string, m]));
   const conversations = page.flatMap(({ tid, id }) => {
@@ -153,17 +181,34 @@ export async function listConversations(o: ConversationListOptions): Promise<{ c
   return { conversations, total };
 }
 
+/** Trash / Junk: one conversation per row, its threadId as stored (null → own id), figures of the row alone. */
+function flatConversations(page: Array<{ id: string }>, rows: Row[]): Row[] {
+  const byId = new Map(rows.map((m) => [m['id'] as string, m]));
+  return page.flatMap(({ id }) => {
+    const row = byId.get(id);
+    if (!row) return []; // expunged between the two statements
+    const flags = (row['flags'] as string[] | undefined) ?? [];
+    const from = String(row['fromAddr'] ?? '').trim().toLowerCase();
+    return [{
+      threadId: tidOf(row), latest: { ...row, threadId: tidOf(row) }, count: 1, totalCount: 1,
+      unread: flags.includes('\\Seen') ? 0 : 1, participants: from ? [from] : [],
+      hasAttachments: ((row['attachments'] as unknown[] | undefined) ?? []).length > 0, flagged: flags.includes('\\Flagged'),
+    }];
+  });
+}
+
 /**
  * ThreadMessage rows of a thread (summary + folderId / folderName / folderRole):
- * live rows outside Trash / Junk in folders the caller may read, oldest first.
- * Empty = not found (404 for the caller).
+ * live rows outside Trash / Junk in folders the caller may read, oldest first —
+ * the newest {@link THREAD_MESSAGE_CAP} of them. Empty = not found (404 for the caller).
  */
 export async function loadThread(mailboxId: string, threadId: string, select: Row, readable?: (folderId: string) => boolean): Promise<Row[]> {
-  const rows = (await findMessages({
-    where: { deletedAt: null, folder: threadFolders(mailboxId), OR: inThreads([threadId]) },
+  const rows = await findMessages({
+    where: { ...(await threadRowsWhere(mailboxId, readable)), OR: inThreads([threadId]) },
     select: { ...select, threadId: true, folderId: true, date: true },
-    orderBy: [{ date: 'asc' }, { id: 'asc' }],
-  })).filter((m) => !readable || readable(m['folderId'] as string));
+    orderBy: NEWEST_FIRST,
+    take: THREAD_MESSAGE_CAP,
+  });
   if (rows.length === 0) return [];
   const folders = await prisma.folder.findMany({
     where: { id: { in: [...new Set(rows.map((m) => m['folderId'] as string))] }, mailboxId },

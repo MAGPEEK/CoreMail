@@ -242,9 +242,14 @@ installFakePrisma({
   },
   message: {
     findMany: (a) => {
-      const q = a as { where: Row; select?: Row };
+      const q = a as { where: Row; select?: Row; orderBy?: Row | Row[]; take?: number };
       if (q.select && 'subject' in q.select) summarySelects.push(q.select);
-      return messages.filter((m) => matches(m, q.where)).map((m) => ({ ...m }));
+      const found = messages.filter((m) => matches(m, q.where)).map((m) => ({ ...m }));
+      if (q.take === undefined) return found;
+      // capped queries (conversation view): orderBy + take honoured
+      const keys = (Array.isArray(q.orderBy) ? q.orderBy : q.orderBy ? [q.orderBy] : []).map((o) => Object.entries(o)[0]!);
+      const cmp = (x: unknown, y: unknown): number => (x instanceof Date && y instanceof Date ? x.getTime() - y.getTime() : String(x).localeCompare(String(y)));
+      return found.sort((x, y) => keys.reduce((r, [k, dir]) => r || cmp(x[k], y[k]) * (dir === 'desc' ? -1 : 1), 0)).slice(0, q.take);
     },
     findFirst: (a) => {
       messageFindFirstArgs.push(a as Row);
@@ -331,7 +336,8 @@ installFakePrisma({
         && (!sql.includes('snoozeUntil') || m['snoozeUntil'] == null || (m['snoozeUntil'] as Date) <= now));
       const latest = new Map<string, Row>();
       for (const m of live) {
-        const tid = (m['threadId'] as string | null | undefined) ?? (m['id'] as string);
+        // Trash / Junk (flat): the row itself is the group
+        const tid = !sql.includes('COALESCE') ? m['id'] as string : (m['threadId'] as string | null | undefined) ?? (m['id'] as string);
         const cur = latest.get(tid);
         if (!cur || (m['date'] as Date) > (cur['date'] as Date)) latest.set(tid, m);
       }

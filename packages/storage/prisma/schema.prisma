@@ -868,6 +868,7 @@ model Message {
   @@index([folderId, date])
   @@index([folderId, modSeq])
   @@index([messageId])
+  @@index([inReplyTo]) // thread assignment: an earlier-arrived reply to a new message (storage thread.ts)
   @@index([storagePath]) // 10.10.2: object purge checks references per key
   @@index([deletedAt])
   @@index([snoozeUntil])

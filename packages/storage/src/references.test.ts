@@ -267,6 +267,7 @@ describe('backfill', () => {
     assert.equal(r.batches, 3);
     assert.equal(r.more, false);
     assert.ok(held.has(bf.REFERENCES_BACKFILL_LOCK_KEY));
+    assert.ok(held.has(bf.REFERENCES_BACKFILL_PASS_KEY), 'a complete pass is marked for the thread backfill');
     // Another instance in the same interval does nothing.
     assert.equal(await bf.runLockedReferencesBackfill(redis, { deps }), null);
   });
@@ -277,6 +278,7 @@ describe('backfill', () => {
     const r = await bf.runLockedReferencesBackfill(redis, { batchSize: 2, pauseMs: 0, maxBatches: 10, deps });
     assert.equal(r!.batches, 1);
     assert.equal(r!.failed, 2);
+    assert.equal(r!.more, true, 'pass not complete: no marker');
   });
 
   test('REFERENCES_BACKFILL switch (default on) and a disabled job is a no-op', () => {

@@ -33,7 +33,7 @@ import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRef
 import { emptyFolder } from '../lib/empty-folder.js';
 import { markReadRequested } from '../lib/mark-read.js';
 import { messageOrderBy } from '../lib/message-sort.js';
-import { listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
+import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
@@ -753,7 +753,7 @@ mailRouter.get('/folders/:folderId/messages', async (req: Request, res: Response
   if (req.query['view'] === 'conversations') {
     const { conversations, total } = await listConversations({
       mailboxId: folder.mailboxId, folderId, snoozeFilter: folder.name === 'INBOX', query: req.query, limit, offset,
-      select: MESSAGE_SUMMARY_SELECT,
+      select: MESSAGE_SUMMARY_SELECT, flat: isHiddenThreadFolder(folder),
     });
     res.json({ conversations: conversations.map((c) => ({ ...c, latest: summaryOut(c['latest']) })), total, limit, offset });
     return;

@@ -117,6 +117,44 @@ test('own thread actions: only the thread rows of the given folder; move / delet
   assert.equal(msg('a1')['folderId'], 'f-alice-archive');
 });
 
+test('Trash / Junk are flat: one conversation per row with its stored threadId; thread actions there reach the rows', async () => {
+  aliceMail();
+  addMessage('a7', 'f-alice-trash', { threadId: 'a1', date: at(6), fromAddr: 'Eve@X.com', flags: ['\\Seen', '\\Flagged'] });
+  addMessage('t2', 'f-alice-trash', { threadId: null, date: at(5), fromAddr: 'dora@x.com' });
+  const t = tok('alice');
+  const r = await call('GET', `${OWN}/folders/f-alice-trash/messages?view=conversations`, t);
+  assert.equal(r.status, 200);
+  assert.equal(r.json['total'], 3, 'every row counts');
+  assert.deepEqual((r.json['conversations'] as Row[]).map((c) => [
+    c['threadId'], (c['latest'] as Row)['id'], (c['latest'] as Row)['threadId'], c['count'], c['totalCount'], c['unread'], c['participants'], c['flagged'],
+  ]), [
+    ['a1', 'a7', 'a1', 1, 1, 0, ['eve@x.com'], true],
+    ['t2', 't2', 't2', 1, 1, 1, ['dora@x.com'], false],
+    ['a1', 'a4', 'a1', 1, 1, 1, ['trash@x.com'], false],
+  ]);
+  const junk = await call('GET', `${OWN}/folders/f-alice-junk/messages?view=conversations`, t);
+  assert.deepEqual((junk.json['conversations'] as Row[]).map((c) => [c['threadId'], c['count'], c['totalCount']]), [['a1', 1, 1]]);
+  // the thread's rows in Trash (hidden from the thread view) are still reachable by a thread action there
+  const read = await call('POST', `${OWN}/threads/a1/actions`, t, { folderId: 'f-alice-trash', action: 'read' });
+  assert.deepEqual([read.status, read.json['affected']], [200, 2]);
+  assert.ok((msg('a4')['flags'] as string[]).includes('\\Seen'));
+  assert.ok(!(msg('a1')['flags'] as string[]).includes('\\Seen'), 'the INBOX rows of the thread stay as they are');
+});
+
+test('a big thread loads its newest 200 rows; totalCount still counts them all', async () => {
+  for (let i = 0; i < 205; i++) {
+    addMessage(`big${i}`, 'f-alice-inbox', { threadId: 'big0', date: new Date(Date.UTC(2026, 10, 1, 0, i)), fromAddr: `p${i}@x.com` });
+  }
+  const t = tok('alice');
+  const list = await call('GET', `${OWN}/folders/f-alice-inbox/messages?view=conversations`, t);
+  const big = (list.json['conversations'] as Row[]).find((c) => c['threadId'] === 'big0')!;
+  assert.deepEqual([big['count'], big['totalCount'], (big['participants'] as string[]).length, (big['participants'] as string[])[0]],
+    [205, 205, 200, 'p5@x.com'], 'participants of the newest 200, oldest first');
+  const thread = await call('GET', `${OWN}/threads/big0`, t);
+  const ids = (thread.json['messages'] as Row[]).map((m) => m['id']);
+  assert.deepEqual([ids.length, ids[0], ids[199]], [200, 'big5', 'big204']);
+});
+
 test('shared mailbox (FULL_ACCESS): list, thread and actions scoped to the mailbox, audited', async () => {
   addMessage('x1', 'f-sm1-inbox', { threadId: 'x1', date: at(1), fromAddr: 'a@x.com' });
   addMessage('x2', 'f-sm1-proj', { threadId: 'x1', date: at(2), fromAddr: 'b@x.com' });
@@ -194,4 +232,7 @@ test('page SQL: sort column and direction only from the fixed map; snooze clause
   assert.ok(/LIMIT \$2::int OFFSET \$3::int$/.test(conversationPageSql({}, false)), 'paging only as bound parameters');
   assert.ok(conversationTotalSql(true).includes('COUNT(DISTINCT COALESCE("threadId", "id"))'));
   assert.ok(!conversationTotalSql(false).includes('snoozeUntil'));
+  // Trash / Junk: grouped by the row itself
+  assert.ok(conversationPageSql({}, false, true).includes('SELECT "id", "id" AS tid'));
+  assert.ok(conversationTotalSql(false, true).includes('COUNT(DISTINCT "id")'));
 });

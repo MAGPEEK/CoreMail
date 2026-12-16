@@ -38,7 +38,8 @@ const db = {
     findMany: async ({ where }: { where: Row }) => { queries++; return rows.filter((r) => matches(r, where)).sort(byCreated); },
   },
 };
-const { resolveThreadId, threadForNewMessage, backfillThreads, deriveMissingThreads } = await import('./thread.js');
+const { resolveThreadId, threadForNewMessage, backfillThreads, deriveMissingThreads, runLockedThreadBackfill, startThreadBackfill, THREAD_BACKFILL_LOCK_KEY } = await import('./thread.js');
+const { REFERENCES_BACKFILL_PASS_KEY } = await import('./references-backfill.js');
 
 const add = (id: string, messageId: string, threadId: string | null, extra: Row = {}): void => {
   rows.push({ id, messageId, threadId, inReplyTo: null, references: null, mailboxId: 'mb1', createdAt: rows.length, ...extra });
@@ -120,14 +121,34 @@ const incoming = (m: Partial<Parameters<typeof threadForNewMessage>[2]> = {}) =>
   fromAddr: 'alice@x.com', toAddrs: ['me@ex.com'], ccAddrs: [] as string[], date: new Date(T0 + DAY), ...m,
 });
 
-test('store time: In-Reply-To joins the parent thread, also with a changed subject', async () => {
+test('store time: In-Reply-To joins the parent thread — a participant also with a changed subject', async () => {
+  put('p', { threadId: 'T-p' }); // from alice@x.com
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'ganz anders', fromAddr: 'Alice@X.com' })), 'T-p');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'AW: Rechnung', fromAddr: 'zed@y.com' })), 'T-p',
+    'same subject key: anyone');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: '', fromAddr: 'zed@y.com' })), 'T-p',
+    'an empty subject key counts as equal');
+});
+
+test('forged In-Reply-To / References: a stranger with another subject starts its own thread', async () => {
   put('p', { threadId: 'T-p' });
-  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'ganz anders', fromAddr: 'zed@y.com' })), 'T-p');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Gewinnspiel', fromAddr: 'zed@y.com' })), null);
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ references: ['<p@x>'], subject: 'Gewinnspiel', fromAddr: 'zed@y.com' })), null);
+  // a participant of another row of that thread (here Cc of the reply) joins
+  put('r', { threadId: 'T-p', subject: 'Re: Rechnung', ccAddrs: ['Zed@Y.com'] });
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Gewinnspiel', fromAddr: 'zed@y.com' })), 'T-p');
+  // the mailbox's own message (Sent / Drafts, any From) always joins; a stranger in INBOX does not
+  assert.equal(await threadForNewMessage('mb1', 'sent', incoming({ inReplyTo: '<p@x>', subject: 'Neues Thema', fromAddr: 'other@ex.com' })), 'T-p');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Neues Thema', fromAddr: 'carol@z.com', toAddrs: ['me@ex.com'] })), null);
+  // a forged From of the mailbox itself (address or alias, any case) in INBOX does not count as a participant
+  for (const fromAddr of ['me@ex.com', 'INFO@ex.com']) {
+    assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Gewinnspiel', fromAddr })), null, fromAddr);
+  }
 });
 
 test('store time: References with the parent missing → the known grandparent', async () => {
   put('gp', { threadId: 'T-gp' });
-  const t = await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<gone@x>', references: ['<gp@x>', '<gone@x>'], subject: 'x', fromAddr: 'zed@y.com' }));
+  const t = await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<gone@x>', references: ['<gp@x>', '<gone@x>'], subject: 'Re: Rechnung', fromAddr: 'zed@y.com' }));
   assert.equal(t, 'T-gp');
 });
 
@@ -205,4 +226,79 @@ test('immutability: a thread set meanwhile by another process is kept (where thr
     await deriveMissingThreads('mb1', { quiet: true });
   } finally { tx.updateMany = original; }
   assert.equal(store.messages[0]!['threadId'], 'T-other-process');
+});
+
+test('backfill: a row that throws is logged and skipped once in the pass, the rest goes on', async () => {
+  put('root', { threadId: null, createdAt: new Date(T0 + 1) });
+  put('bad', { threadId: null, inReplyTo: '<boom@x>', createdAt: new Date(T0 + 2) });
+  put('reply', { threadId: null, inReplyTo: '<root@x>', createdAt: new Date(T0 + 3) });
+  put('late', { threadId: null, subject: 'Anderes', createdAt: new Date(T0 + 4) });
+  const msgs = (globalThis as unknown as { __prisma: { message: { findFirst: (a: { where: Row }) => Promise<unknown> } } }).__prisma.message;
+  const original = msgs.findFirst;
+  let throws = 0;
+  msgs.findFirst = async (a) => { if (a.where['messageId'] === '<boom@x>') { throws++; throw new Error('db hiccup'); } return original(a); };
+  try {
+    assert.equal(await backfillThreads({ batchSize: 2 }), 3);
+  } finally { msgs.findFirst = original; }
+  const tid = (id: string) => store.messages.find((m) => m['id'] === id)!['threadId'];
+  assert.deepEqual(['root', 'bad', 'reply', 'late'].map(tid), ['root', null, 'root', 'late']);
+  assert.equal(throws, 1, 'not retried in the same pass');
+  assert.equal(await backfillThreads(), 1, 'the next pass picks it up');
+});
+
+/** Redis fake: SET NX PX / GET / EVAL of the token scripts. */
+function fakeRedis() {
+  const kv = new Map<string, string>();
+  return {
+    kv,
+    set: async (key: string, value: string, _px: 'PX', _ttl: number, _nx: 'NX'): Promise<'OK' | null> => {
+      if (kv.has(key)) return null;
+      kv.set(key, value);
+      return 'OK';
+    },
+    get: async (key: string): Promise<string | null> => kv.get(key) ?? null,
+    eval: async (script: string, _n: number, key: string, token: string): Promise<number> => {
+      if (kv.get(key) !== token) return 0;
+      if (script.includes("'del'")) kv.delete(key);
+      return 1;
+    },
+  };
+}
+
+test('locked backfill: one instance at a time, the lock is released after the pass', async () => {
+  put('root', { threadId: null });
+  const redis = fakeRedis();
+  redis.kv.set(THREAD_BACKFILL_LOCK_KEY, 'other-instance');
+  assert.equal(await runLockedThreadBackfill(redis), null);
+  assert.equal(store.messages[0]!['threadId'], null, 'nothing done while another instance holds the lock');
+  redis.kv.delete(THREAD_BACKFILL_LOCK_KEY);
+  assert.equal(await runLockedThreadBackfill(redis), 1);
+  assert.equal(store.messages[0]!['threadId'], 'root');
+  assert.equal(redis.kv.has(THREAD_BACKFILL_LOCK_KEY), false, 'released');
+});
+
+test('startThreadBackfill waits for the References backfill pass (not with REFERENCES_BACKFILL=off)', async () => {
+  put('root', { threadId: null });
+  const redis = fakeRedis();
+  const tid = (id: string) => store.messages.find((m) => m['id'] === id)!['threadId'];
+  /** Polls (up to 2 s) until `ok`; false on timeout. */
+  const until = async (ok: () => boolean): Promise<boolean> => {
+    for (let i = 0; i < 200 && !ok(); i++) await new Promise((res) => setTimeout(res, 10));
+    return ok();
+  };
+  let polls = 0;
+  const get = redis.get;
+  redis.get = async (key) => { polls++; return get(key); };
+  const h = startThreadBackfill(redis, { initialDelayMs: 0, retryMs: 5, env: {} });
+  try {
+    assert.ok(await until(() => polls >= 3), 'the job keeps asking for the References pass');
+    assert.equal(tid('root'), null, 'References not complete yet');
+    redis.kv.set(REFERENCES_BACKFILL_PASS_KEY, new Date().toISOString());
+    assert.ok(await until(() => tid('root') === 'root'));
+  } finally { h.stop(); }
+  put('more', { threadId: null, subject: 'Anderes' });
+  const off = startThreadBackfill(fakeRedis(), { initialDelayMs: 0, retryMs: 5, env: { REFERENCES_BACKFILL: 'off' } });
+  try {
+    assert.ok(await until(() => tid('more') === 'more'));
+  } finally { off.stop(); }
 });

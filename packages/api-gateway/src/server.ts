@@ -10,7 +10,7 @@ import {
   connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters, EXPIRY_RULES,
   getObjectStore, getStorageHealth, peekStorageHealth, startObjectStorageCleaner, type CleanerRedis,
   startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis,
-  startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis, startThreadBackfill,
+  startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis, startThreadBackfill, type ThreadBackfillRedis,
   migratePrivateKeysAtRestLocked, type PrivateKeyMigrationRedis,
   startWebmailPolicySubscriber,
 } from '@coremail/storage';
@@ -742,10 +742,10 @@ async function start() {
   // threading); REFERENCES_BACKFILL=on (default) | off. Redis-locked.
   startReferencesBackfill(getRedisClient() as unknown as BackfillRedis);
 
-  // conversation view: one-time thread assignment for mail stored without a threadId
-  // (batches of 1000, oldest first, progress logged). Every instance may run it: each
-  // write is `where threadId: null`, so concurrent runs never overwrite a thread.
-  startThreadBackfill();
+  // conversation view: thread assignment for mail stored without a threadId (one pass
+  // per start, batches of 1000, oldest first, progress logged). Redis-locked (one
+  // instance at a time); starts once the References backfill completed a pass.
+  startThreadBackfill(getRedisClient() as unknown as ThreadBackfillRedis);
 
   // 9.5: one-time backfill of the structured contact columns of contacts stored
   // before 9.5 (updatedAt / changeKey kept: no client-visible change). Redis-locked,
