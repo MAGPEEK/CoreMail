@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatDate, formatTime, formatListDate, formatDateTime, zonedParts, type RegionalSettings } from './regionalFormat.ts';
 import { autoReadDelayMs, receiptAction, receiptRequestOption, MDN_SENT_FLAG } from './readBehaviour.ts';
-import { conversationKey, orderForDisplay, sortParams } from './conversationOrder.ts';
+import { conversationKey, sortParams } from './conversationOrder.ts';
 import { attachmentKeyword, needsAttachmentReminder } from './attachmentReminder.ts';
 import {
   mailPath, parseMailPath, calendarEventPath, contactPath, itemIdFromPath,
@@ -98,16 +98,7 @@ test('receiptAction: policy, own mailbox only, junk and answered never, always o
   assert.deepEqual(receiptRequestOption('always'), { visible: true, checked: true });
 });
 
-test('conversation order: grouped at the first message position, inner order per setting', () => {
-  const msgs = [
-    { id: '1', subject: 'Re: Plan', date: '2026-01-03T00:00:00Z' },
-    { id: '2', subject: 'Other', date: '2026-01-02T12:00:00Z' },
-    { id: '3', subject: 'Plan', date: '2026-01-01T00:00:00Z' },
-    { id: '4', subject: 'AW: re: plan', date: '2026-01-02T00:00:00Z' },
-  ];
-  assert.deepEqual(orderForDisplay(msgs, false, 'newestFirst').map((m) => m.id), ['1', '2', '3', '4']);
-  assert.deepEqual(orderForDisplay(msgs, true, 'newestFirst').map((m) => m.id), ['1', '4', '3', '2']);
-  assert.deepEqual(orderForDisplay(msgs, true, 'oldestFirst').map((m) => m.id), ['3', '4', '1', '2']);
+test('conversation key (n/p keys) and sort parameters', () => {
   assert.equal(conversationKey('Fwd: WG: Hallo'), 'hallo');
   assert.equal(sortParams('from', 'asc'), 'sort=from&dir=asc');
   assert.equal(sortParams('date', 'x'), 'sort=date&dir=desc');

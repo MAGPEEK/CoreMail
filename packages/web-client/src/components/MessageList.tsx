@@ -45,7 +45,7 @@ import { usePreferences, useRegional } from '../store/preferences.js';
 import { formatDate, formatListDate } from '../lib/regionalFormat.js';
 import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
-import { conversationKey, orderForDisplay, sortParams } from '../lib/conversationOrder.js';
+import { conversationKey, sortParams } from '../lib/conversationOrder.js';
 import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { useSearchCombobox } from '../hooks/useSearchSuggest.js';
@@ -405,7 +405,7 @@ export function MessageList({ folderId, leading }: Props) {
 
   // Folder listing — paged via ?limit=&offset= (infinite scroll)
   // 9.4: sort order from Settings → Ansicht (server-side, so paging stays correct)
-  const { sortBy, sortDir, groupByConversation, conversationOrder } = usePreferences((s) => s.prefs.view);
+  const { sortBy, sortDir, groupByConversation } = usePreferences((s) => s.prefs.view);
   const listQuery = useInfiniteQuery({
     queryKey: ['messages', folderId, sortBy, sortDir],
     queryFn: ({ pageParam }) =>
@@ -456,12 +456,12 @@ export function MessageList({ folderId, leading }: Props) {
 
   // Quick filter tabs (unread/flagged/attachments) apply to the loaded rows
   const displayMessages = useMemo(() => {
-    const list = searching ? searchMessages : orderForDisplay(listMessages, groupByConversation, conversationOrder);
+    const list = searching ? searchMessages : listMessages;
     if (filter === 'unread')       return list.filter((m) => !m.flags.includes('\\Seen'));
     if (filter === 'flagged')      return list.filter((m) => m.flags.includes('\\Flagged'));
     if (filter === 'attachments')  return list.filter((m) => m.attachments.length > 0);
     return list;
-  }, [searching, searchMessages, listMessages, filter, groupByConversation, conversationOrder]);
+  }, [searching, searchMessages, listMessages, filter]);
 
   // Infinite scroll: load the next page when the sentinel at the end becomes visible
   useEffect(() => {

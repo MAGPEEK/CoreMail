@@ -75,6 +75,8 @@ export interface MessageSummary {
   categories?: Category[];
   /** Folder of the message (always set by list + search endpoints since v6.0) */
   folderId?: string;
+  /** Conversation (RFC 5322 threading; the message's own id when it has none) */
+  threadId: string;
   /** 9.4: follow-up flag ('none' on pre-9.4 rows — lib/followUp.ts derives it from \Flagged) */
   flagStatus?: FollowUpStatus;
   flagStartAt?: string | null;
@@ -136,6 +138,40 @@ export interface MessagesResponse {
   offset: number;
   /** Search only: parsed operators (from:, is:unread, …) for the chip row */
   chips?: SearchChip[];
+}
+
+/** One row of the conversation view: GET /folders/:id/messages?view=conversations. */
+export interface ConversationSummary {
+  threadId: string;
+  /** newest message of the thread in this folder */
+  latest: MessageSummary;
+  /** messages of the thread in this folder */
+  count: number;
+  /** messages of the thread in all folders except Trash / Junk */
+  totalCount: number;
+  /** unread messages in this folder */
+  unread: number;
+  /** senders of the thread (lower-case addresses, first appearance first, no duplicates) */
+  participants: string[];
+  hasAttachments: boolean;
+  flagged: boolean;
+}
+
+export interface ConversationsResponse {
+  conversations: ConversationSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** A message of GET /threads/:threadId (all folders except Trash / Junk, date ascending). */
+export type ThreadMessage = MessageSummary & { folderId: string; folderName: string; folderRole: string | null };
+
+/** Body of POST /threads/:threadId/actions — acts on the thread's messages in folderId. */
+export interface ThreadActionBody {
+  folderId: string;
+  action: 'read' | 'unread' | 'flag' | 'unflag' | 'move' | 'delete';
+  targetFolderId?: string;
 }
 
 export interface SearchChip {
