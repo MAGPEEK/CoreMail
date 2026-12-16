@@ -1,6 +1,6 @@
 # CoreMail Helm chart
 
-Deploys CoreMail (default: 10.10.12) on Kubernetes the same way as the reference
+Deploys CoreMail (default: 10.10.13) on Kubernetes the same way as the reference
 Docker Compose setup (`infra/docker/docker-compose.yml`): **one app pod**
 running `magpeek/coremail-app` (all services under supervisord), plus
 PostgreSQL, Redis (with authentication), MinIO (`pgsty/minio`, pinned by digest),
@@ -9,8 +9,8 @@ with a PVC) or an external endpoint.
 
 | | |
 |---|---|
-| Chart version | `3.10.12` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
-| App version | `10.10.12` → image `magpeek/coremail-app:10.10.12` |
+| Chart version | `3.10.13` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
+| App version | `10.10.13` → image `magpeek/coremail-app:10.10.13` |
 | Kubernetes | ≥ 1.25 |
 | Chart dependencies | none (installs without access to third-party chart repositories) |
 

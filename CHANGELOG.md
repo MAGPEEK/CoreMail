@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.13] — 2026-12-16 — Bounce notices to alias addresses; English hint text
+
+### Fixed
+
+- **Bounce notices to an alias address arrive again.** When a mail sent from an alias address bounced, CoreMail stored the notice directly under the alias, found no mailbox and dropped it, while the log still said "delivered". The alias is now resolved to its mailbox first, like the queue does. An inbox rule that forwards such a notice also forwards it only once, whatever the spelling of the address (alias, upper/lower case).
+- The English hint under Settings → Compose names the "quote line" option by its full label.
+
+### Upgrade
+
+No configuration changes needed.
+
+---
+
 ## [10.10.12] — 2026-12-16 — Reply and forward options like Outlook; POP3, outbound and gateway fixes
 
 ### Added
