@@ -77,6 +77,7 @@ export function conversationPageSql(query: Record<string, unknown>, snoozeFilter
   const raw = String(query['sort'] ?? 'date');
   const field = raw in SORT_COLUMNS ? raw : 'date';
   const dir = query['dir'] === 'asc' ? 'ASC' : 'DESC';
+  // shortcut: groups the whole folder per page (fine to ~50k rows per folder); for bigger folders add an expression index on (folderId, COALESCE(threadId,id), date)
   return `/* conversations:page */
 WITH v AS (
   SELECT "id", ${tidSql(flat)} AS tid, "date", "fromAddr", "subject", "rawSize", "pinnedAt"
