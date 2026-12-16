@@ -26,6 +26,9 @@ export interface Transaction {
   from: string;
   rcptTo: string[];
   data: Buffer[];
+  /** Partly filled 64 KB chunk not yet in `data` (DATA lines and small BDAT chunks are collected here). */
+  tail?: Buffer | undefined;
+  tailLen?: number;
   size: number;
   /** MAIL … SMTPUTF8 (RFC 6531). */
   smtputf8: boolean;

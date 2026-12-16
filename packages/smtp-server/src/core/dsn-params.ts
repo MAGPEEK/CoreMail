@@ -103,9 +103,16 @@ export function parseOrcpt(value: string): { type: string; address: string } | n
   let address: string | null;
   if (type.toLowerCase() === 'utf-8') {
     // RFC 6533 utf-8-addr-xtext: UTF-8 as is, "\x{HEX}" for specials.
+    // A code point above U+10FFFF is invalid (fromCodePoint would throw): 501.
+    let invalid = false;
     address = /[\x00-\x20]/.test(raw)
       ? null
-      : raw.replace(/\\x\{([0-9A-Fa-f]{1,6})\}/g, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)));
+      : raw.replace(/\\x\{([0-9A-Fa-f]{1,6})\}/g, (m, hex: string) => {
+        const cp = parseInt(hex, 16);
+        if (cp > 0x10ffff) { invalid = true; return m; }
+        return String.fromCodePoint(cp);
+      });
+    if (invalid) address = null;
   } else {
     address = decodeXtext(raw);
   }

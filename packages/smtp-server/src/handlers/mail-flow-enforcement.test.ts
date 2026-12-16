@@ -22,6 +22,7 @@ const user = {
 const mailbox = { id: 'mb1', folders: [{ id: 'f-in', name: 'INBOX' }, { id: 'f-junk', name: 'Junk' }] };
 let policyRow: W | null = null;
 let created = 0;
+let transportRules: W[] = [];
 
 (globalThis as unknown as { __prisma: unknown }).__prisma = {
   $on: () => undefined,
@@ -44,6 +45,9 @@ let created = 0;
   serverSettings: { findUnique: async () => ({ quotaWarningPercent: 80, quotaProhibitSendPercent: 90, publicHostname: 'mail.corp.test' }) },
   message: { aggregate: async () => ({ _sum: { rawSize: 0 } }), create: async () => { created++; return {}; } },
   systemLog: { create: async () => ({}) },
+  transportRule: { findMany: async () => transportRules },
+  smimeSettings: { findUnique: none },
+  blacklist: { findFirst: none },
 };
 
 const storage = await import('@coremail/storage');
@@ -52,12 +56,14 @@ const { submissionLimitReply } = await import('../submission/handler.js');
 const { storeInboundMessage, toLocalOutcome } = await import('./message.js');
 const { planAdminForward, forwardSource, inboxRuleForwardOpts, enqueueRuleForward } = await import('./rule-forward.js');
 const { outcomesByOriginal, ledgerEntry, ledgerOutcome } = await import('./delivery.js');
+const { notifyLocalOutcomes } = await import('./local-notify.js');
 const { deliverOutboundJob, runForeignSendOnce } = await import('../outbound/queue.js');
 const { policyRefusedDsn, bouncePolicyLocal, POLICY_REFUSED_DIAGNOSTIC } = await import('./local-delivery.js');
 
 beforeEach(() => {
   policyRow = null;
   created = 0;
+  transportRules = [];
   storage.resetQuotaCache();
 });
 
@@ -85,6 +91,48 @@ test('local delivery: a refused sender (header From:) or an oversized message is
   assert.equal(toLocalOutcome('policy'), 'policy');
   assert.equal(toLocalOutcome('stored'), 'delivered');
   assert.equal(toLocalOutcome(undefined), 'delivered');
+});
+
+// Audit: a transport-rule reject (or quarantine) returned 'stored' and counted as
+// delivered — a NOTIFY=SUCCESS sender got a "delivered" DSN for a dropped message.
+test('a transport-rule reject is not delivered: no success DSN and no NDR', async () => {
+  transportRules = [{ id: 'r1', name: 'block', conditions: [], actions: [{ type: 'reject', value: '' }], priority: 0, enabled: true }];
+  const raw = Buffer.from('From: x@ext.test\r\nTo: bob@corp.test\r\nSubject: s\r\n\r\nbody\r\n');
+  const result = await storeInboundMessage(raw, { fromAddr: '', rcptTo: 'bob@corp.test', toJunk: false });
+  assert.equal(created, 0, 'nothing written');
+  const outcome = toLocalOutcome(result);
+  assert.notEqual(outcome, 'delivered');
+  const outcomes = new Map([['bob@corp.test', outcome]]);
+  assert.equal(ledgerOutcome(new Set([ledgerEntry('bob@corp.test', outcome)]), 'bob@corp.test'), outcome, 'a retry does not run the rule again');
+  const sent: string[] = [];
+  const record = (kind: string) => (async () => { sent.push(kind); return []; }) as never;
+  await notifyLocalOutcomes({
+    from: 'alice@corp.test', originals: ['bob@corp.test'], origins: new Map(), outcomes,
+    dsn: { rcpts: { 'bob@corp.test': { notify: ['SUCCESS'] } } }, hostname: 'mx', deliveredRaw: raw, ndrRaw: raw,
+  }, { successDsn: record('success'), bounceUnknown: record('unknown'), bounceQuota: record('quota'), bouncePolicy: record('policy') });
+  assert.deepEqual(sent, []);
+
+  // the outbound worker's local delivery (webmail, rule forwards, quarantine release)
+  type Deps = Parameters<typeof deliverOutboundJob>[2];
+  type Job = Parameters<typeof deliverOutboundJob>[0];
+  const bounces: unknown[] = [];
+  const deps: Deps = {
+    isLocalAddress: async (a) => a.endsWith('@corp.test'),
+    expand: async (a) => a,
+    storeLocal: async (_raw, _from, rcpt) => (rcpt === 'bob@corp.test' ? 'withheld' : 'stored'),
+    resolveDkim: async () => ({}),
+    relay: async () => ({ delivered: [], failures: [] }),
+    bounce: async (o) => { bounces.push(o); },
+    hostname: async () => 'mail.corp.test',
+  };
+  const j: Job = {
+    id: 'j-withheld', data: { messageId: 'm2', from: 'alice@corp.test', to: ['bob@corp.test', 'eve@corp.test'], rawMessage: '' },
+    attemptsMade: 0, opts: { attempts: 5 }, updateData: async (d) => { j.data = d; },
+  };
+  await deliverOutboundJob(j, Buffer.from('Subject: hi\r\n\r\nx'), deps);
+  assert.deepEqual(bounces, [], 'no NDR from the worker');
+  assert.deepEqual(j.data.deliveredRcpts, ['eve@corp.test'], 'bob is not counted as delivered');
+  assert.deepEqual(j.data.bouncedRcpts, ['bob@corp.test'], 'bob is done (no retry, no give-up NDR)');
 });
 
 test('DATA: refused only when EVERY local recipient refuses and there is no external one', async () => {

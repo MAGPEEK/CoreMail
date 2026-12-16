@@ -26,6 +26,28 @@ import type { TraceStage } from '@coremail/storage';
 /** 10.2: RCPT-stage trace notes kept per transaction (one per recipient, capped). */
 const MAX_TX_NOTES = 20;
 
+/** DATA/BDAT octets are collected in chunks of this size: one Buffer per line costs ~145 B overhead. */
+const DATA_CHUNK = 64 * 1024;
+
+/** Moves the partly filled chunk into `tx.data`. */
+function flushData(tx: Transaction): void {
+  if (tx.tail && tx.tailLen) tx.data.push(tx.tail.subarray(0, tx.tailLen));
+  tx.tail = undefined;
+  tx.tailLen = 0;
+}
+
+/** Appends octets (a latin1 string or a Buffer) to the transaction, in order. */
+function appendData(tx: Transaction, part: string | Buffer): void {
+  if ((tx.tailLen ?? 0) + part.length > DATA_CHUNK) flushData(tx);
+  if (part.length >= DATA_CHUNK) {
+    tx.data.push(typeof part === 'string' ? Buffer.from(part, 'latin1') : part);
+    return;
+  }
+  const tail = (tx.tail ??= Buffer.allocUnsafe(DATA_CHUNK));
+  const pos = tx.tailLen ?? 0;
+  tx.tailLen = pos + (typeof part === 'string' ? tail.write(part, pos, 'latin1') : part.copy(tail, pos));
+}
+
 /** Facts the server factory knows before the session starts (10.2 message trace). */
 export interface SessionInit {
   connectedAt?: Date;
@@ -672,7 +694,7 @@ export class SmtpSession {
       this.send('552 5.3.4 Message exceeds size limit');
       return;
     }
-    tx.data.push(data);
+    appendData(tx, data);
     if (!chunk.last) {
       this.state = 'BDAT';
       this.send(`250 2.0.0 ${chunk.size} octets received`);
@@ -741,7 +763,7 @@ export class SmtpSession {
     // Transparency (RFC 5321 §4.5.2): the first character of a line that starts
     // with a period is deleted — not only for "..".
     const actual = line.startsWith('.') ? line.slice(1) : line;
-    const raw = Buffer.from(actual + '\r\n', 'binary');
+    const raw = actual + '\r\n'; // binary string: one char per octet
 
     if (this.transaction) {
       this.transaction.size += raw.length;
@@ -752,11 +774,13 @@ export class SmtpSession {
         // buffered and discard further lines until "." arrives.
         this.dataOverflow = true;
         this.transaction.data = [];
+        this.transaction.tail = undefined;
+        this.transaction.tailLen = 0;
         this.resetTimer(T_DATA);
         return;
       }
 
-      this.transaction.data.push(raw);
+      appendData(this.transaction, raw);
     }
   }
 
@@ -772,6 +796,7 @@ export class SmtpSession {
       return;
     }
 
+    flushData(tx);
     const raw = Buffer.concat(tx.data);
     const from = tx.from;
     const to = [...tx.rcptTo];

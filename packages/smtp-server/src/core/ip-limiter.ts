@@ -96,13 +96,13 @@ export function checkAndTrackConnection(rawIp: string, now = Date.now(), maxPerI
   // 2. New-Connection-Rate (Sliding Window)
   const windowStart = now - RATE_WINDOW_MS;
   const timestamps = (newConnTimestamps.get(ip) ?? []).filter((t) => t > windowStart);
-  timestamps.push(now);
   newConnTimestamps.set(ip, timestamps);
-
-  if (timestamps.length > NEW_CONN_PER_MIN) {
-    log.warn({ ip, rate: timestamps.length, limit: NEW_CONN_PER_MIN }, 'SMTP: new-connection rate exceeded');
+  // A refused connect is not recorded: the list stays at most NEW_CONN_PER_MIN long.
+  if (timestamps.length >= NEW_CONN_PER_MIN) {
+    log.warn({ ip, rate: timestamps.length + 1, limit: NEW_CONN_PER_MIN }, 'SMTP: new-connection rate exceeded');
     return false;
   }
+  timestamps.push(now);
 
   // Increment counters
   activeConns.set(ip, current + 1);

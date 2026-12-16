@@ -141,3 +141,57 @@ describe('incremental CRLF search', () => {
     assert.match(socket.out, /^250-mx\.example\.test/m);
   });
 });
+
+// Audit: one Buffer per DATA line cost ~145 B of overhead each (25 MB of empty
+// lines ≈ 1.9 GB). Lines are now collected into 64 KB chunks.
+describe('DATA/BDAT accumulation in chunks', () => {
+  type Tx = { data: Buffer[] } | null;
+  const txOf = (session: unknown): Tx => (session as { transaction: Tx }).transaction;
+
+  test('many short lines give few buffers and byte-identical content', async (t) => {
+    const { socket, messages, session } = open(25 * 1024 * 1024);
+    t.after(() => socket.emit('close'));
+    await toData(socket);
+    const lines = ['', '..x', '.', 'a\x80\xff', 'plain'];
+    let sent = '';
+    let expected = '';
+    for (let i = 0; i < 200_000; i++) {
+      const line = lines[i % lines.length]!;
+      // a lone "." would end DATA: send it stuffed
+      const wire = line === '.' ? '..' : line;
+      sent += wire + '\r\n';
+      expected += (wire.startsWith('.') ? wire.slice(1) : wire) + '\r\n';
+      if (sent.length > 16 * 1024) { socket.feed(sent); sent = ''; }
+    }
+    socket.feed(sent);
+    const buffers = txOf(session)!.data.length;
+    assert.ok(buffers <= Math.ceil(expected.length / (64 * 1024)) + 1, `${buffers} buffers for ${expected.length} octets`);
+    socket.feed('.\r\n');
+    await socket.waitFor('250');
+    assert.equal(messages.length, 1);
+    assert.ok(messages[0]!.equals(Buffer.from(expected, 'latin1')), 'content differs');
+  });
+
+  test('many tiny BDAT chunks give few buffers and byte-identical content', async (t) => {
+    const { socket, messages, session } = open(1024 * 1024);
+    t.after(() => socket.emit('close'));
+    await socket.waitFor('220');
+    socket.feed('EHLO c.example.test\r\nMAIL FROM:<a@example.test>\r\nRCPT TO:<postmaster@example.test>\r\n');
+    await socket.waitFor('250 2\\.1\\.5');
+    let expected = '';
+    let wire = '';
+    for (let i = 0; i < 5_000; i++) {
+      const octet = String.fromCharCode(i % 256);
+      expected += octet;
+      wire += `BDAT 1\r\n${octet}`;
+    }
+    socket.feed(wire);
+    const end = Date.now() + 3000;
+    while ((socket.out.match(/^250 2\.0\.0 1 octets/gm) ?? []).length < 5_000 && Date.now() < end) await new Promise((r) => setImmediate(r));
+    assert.ok(txOf(session)!.data.length <= 2, `${txOf(session)!.data.length} buffers`);
+    socket.feed('BDAT 3 LAST\r\nend');
+    expected += 'end';
+    while (messages.length === 0 && Date.now() < end + 3000) await new Promise((r) => setImmediate(r));
+    assert.ok(messages[0]!.equals(Buffer.from(expected, 'latin1')), 'content differs');
+  });
+});

@@ -73,24 +73,28 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
       maxConnectionsPerIp: config.maxConnectionsPerIp,
     });
 
-    // 0. Global connection limit for inbound MX traffic (SmtpSettings.maxConnections)
-    if (caps.global !== null) {
-      if (!acquireGlobalSlot(caps.global)) {
-        refuseConnection(socket, '421 4.3.2 Too many connections, try again later\r\n');
-        return;
-      }
-      socket.once('close', () => releaseGlobalSlot());
-    }
-
-    // 1. Per-IP connection limit + new-connection rate (in-memory, synchronous)
-    if (!checkAndTrackConnection(ip, Date.now(), caps.perIp)) {
+    // 0. Per-IP connection limit + new-connection rate (in-memory, synchronous).
+    //    First, so a refused socket never holds a global slot. Implicit TLS (465)
+    //    counts on the raw socket before the handshake instead (below).
+    const trackIp = !implicitTls;
+    if (trackIp && !checkAndTrackConnection(ip, Date.now(), caps.perIp)) {
       refuseConnection(socket, '421 4.7.1 Too many connections from your IP\r\n');
       publishConnectionLimitEvent(ip, { reason: 'connection_limit', port: (socket.localPort ?? 0) });
       return;
     }
 
-    // Track connection release on socket close
-    socket.once('close', () => releaseConnection(ip));
+    // 1. Global connection limit for inbound MX traffic (SmtpSettings.maxConnections)
+    if (caps.global !== null && !acquireGlobalSlot(caps.global)) {
+      if (trackIp) releaseConnection(ip);
+      refuseConnection(socket, '421 4.3.2 Too many connections, try again later\r\n');
+      return;
+    }
+
+    // Both slots are held: release them on socket close
+    socket.once('close', () => {
+      if (trackIp) releaseConnection(ip);
+      if (caps.global !== null) releaseGlobalSlot();
+    });
 
     // 10.10.8: each pre-session check is bounded. Nothing reads the socket while they
     // run, so a hanging Redis or filter call would otherwise hold the slots forever.
@@ -145,12 +149,24 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
       throw new Error('createSmtpServer: implicitTls=true but config.tls is not set');
     }
     // TLS 1.2+ unless this listener allows old clients (TLS 1.0/1.1).
-    server = tls.createServer(tlsServerOptions(config.tls, config.allowLegacyTls === true), onConnection);
+    // A silent client may hold the handshake for 10 s, not Node's default 120 s.
+    server = tls.createServer({ ...tlsServerOptions(config.tls, config.allowLegacyTls === true), handshakeTimeout: 10_000 }, onConnection);
     // 10.5: a blocked IP is dropped on the raw TCP socket — before the TLS handshake.
     server.on('connection', (raw: net.Socket) => {
-      if (!guard.isBlocked(raw.remoteAddress, config.requireAuth ? 'client' : 'mx')) return;
-      raw.destroy();
-      guard.refused(raw.remoteAddress, 'smtp', 'blocked', { port: raw.localPort ?? 0 });
+      if (guard.isBlocked(raw.remoteAddress, config.requireAuth ? 'client' : 'mx')) {
+        raw.destroy();
+        guard.refused(raw.remoteAddress, 'smtp', 'blocked', { port: raw.localPort ?? 0 });
+        return;
+      }
+      // The per-IP limit is checked here too, so handshakes cannot pile up (no 421 before TLS).
+      const ip = raw.remoteAddress ?? '0.0.0.0';
+      const { perIp } = connectionCaps({ submission: config.requireAuth, ip, maxConnectionsPerIp: config.maxConnectionsPerIp });
+      if (!checkAndTrackConnection(ip, Date.now(), perIp)) {
+        raw.destroy();
+        publishConnectionLimitEvent(ip, { reason: 'connection_limit', port: raw.localPort ?? 0 });
+        return;
+      }
+      raw.once('close', () => releaseConnection(ip));
     });
     // 9.3: handshake failures on 465 (e.g. the client rejects the certificate)
     server.on('tlsClientError', (err: Error, s: tls.TLSSocket) => {
