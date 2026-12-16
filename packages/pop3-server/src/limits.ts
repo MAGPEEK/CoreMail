@@ -36,6 +36,8 @@ export const pop3ConnectionLimiter = new ConnectionLimiter({
 export function admitConnection(
   raw: net.Socket, implicitTls: boolean, limiter: ConnectionLimiter = pop3ConnectionLimiter, guard: ConnectGuard = connectGuard,
 ): boolean {
+  // A peer that resets after our reply must not crash the process (no session 'error' listener yet).
+  raw.on('error', () => {});
   // 10.5: the permanent block list (BCP → Angriffsschutz) before anything else.
   if (guard.isBlocked(raw.remoteAddress)) {
     log.info({ ip: raw.remoteAddress }, 'POP3 connection rejected — IP is on the block list');
@@ -59,6 +61,9 @@ export function admitConnection(
 export const POP3_BLOCKED_REPLY = '-ERR [SYS/PERM] access denied\r\n';
 export const POP3_LOCKED_REPLY = '-ERR [SYS/TEMP] too many failed logins from your address, try again later\r\n';
 
+/** The connect-time lock check (Redis) fails open after this long, like SMTP's pre-session checks. */
+export const LOCK_CHECK_TIMEOUT_MS = 30_000;
+
 function refuse(raw: net.Socket, implicitTls: boolean, reply: string): void {
   if (implicitTls) raw.destroy();
   else raw.end(reply);
@@ -70,7 +75,11 @@ function refuse(raw: net.Socket, implicitTls: boolean, reply: string): void {
  * Resolves true when the connection was refused; never rejects (fail open).
  */
 export async function refuseIfLocked(raw: net.Socket, implicitTls: boolean, guard: ConnectGuard = connectGuard): Promise<boolean> {
-  const ttl = await guard.lockedFor(raw.remoteAddress).catch(() => 0);
+  let timer: NodeJS.Timeout | undefined;
+  const ttl = await Promise.race([
+    guard.lockedFor(raw.remoteAddress).catch(() => 0),
+    new Promise<number>((r) => { timer = setTimeout(() => r(0), LOCK_CHECK_TIMEOUT_MS); }),
+  ]).finally(() => clearTimeout(timer));
   if (ttl <= 0 || raw.destroyed) return false;
   log.info({ ip: raw.remoteAddress, retryAfterSec: ttl }, 'POP3 connection rejected — IP is auth-locked');
   refuse(raw, implicitTls, POP3_LOCKED_REPLY);
