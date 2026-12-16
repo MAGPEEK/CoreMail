@@ -55,6 +55,13 @@ const counters = new Map<string, number>();
   incr: async (k: string) => { const n = (counters.get(k) ?? 0) + 1; counters.set(k, n); return n; },
   expire: async () => 1,
 };
+// spam-training lock (SET NX PX + compare-and-delete), shared like Redis across gateway instances
+const locks = new Map<string, string>();
+const lockTtls: number[] = [];
+(globalThis as Record<string, unknown>)['__spamTrainingRedis'] = {
+  set: async (k: string, v: string, _px: string, ttl: number) => { lockTtls.push(ttl); if (locks.has(k)) return null; locks.set(k, v); return 'OK'; },
+  eval: async (_s: string, _n: number, k: string, v: string) => { if (locks.get(k) !== v) return 0; locks.delete(k); return 1; },
+};
 
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
@@ -215,9 +222,12 @@ test('spam training: one running job per user, a second spam/notSpam request is 
     assert.equal(first.status, 200, JSON.stringify(first.json));
     const second = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } });
     assert.deepEqual([second.status, second.json['code']], [429, 'SPAM_TRAINING_RUNNING']);
+    assert.ok(locks.has('spam-training:u7'), 'held in Redis (holds across gateway instances)');
+    assert.equal(lockTtls[0], 10 * 60_000, 'a crashed training frees the user after 10 min');
     assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: tok('u8'), body: { ids: ['m1'], action: 'spam' } })).status, 200, 'other users are not blocked');
     release();
     await new Promise((r) => setTimeout(r, 20));
+    assert.equal(locks.has('spam-training:u7'), false, 'released when the training ends');
     assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } })).status, 200, 'free again');
   } finally {
     release();

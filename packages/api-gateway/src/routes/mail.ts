@@ -421,27 +421,47 @@ mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
   const userId = req.apiUser!.userId;
   const trains = parsed.data.action === 'spam' || parsed.data.action === 'notSpam';
-  if (trains) {
-    if (spamTrainingUsers.has(userId)) {
-      res.status(429).json({ error: 'Spam training of your previous selection is still running — please try again in a moment', code: 'SPAM_TRAINING_RUNNING' });
-      return;
-    }
-    spamTrainingUsers.add(userId);
+  const release = trains ? await claimSpamTraining(userId) : null;
+  if (trains && !release) {
+    res.status(429).json({ error: 'Spam training of your previous selection is still running — please try again in a moment', code: 'SPAM_TRAINING_RUNNING' });
+    return;
   }
   let training: Promise<void> | undefined;
   try {
     training = (await bulkAction(req, res, parsed.data.ids, parsed.data.action, parsed.data.folderId))?.training;
   } finally {
-    if (trains) void (training ?? Promise.resolve()).finally(() => spamTrainingUsers.delete(userId));
+    if (release) void (training ?? Promise.resolve()).finally(release);
   }
 });
 
+/** Minimal ioredis surface of the spam-training lock — tests install `globalThis.__spamTrainingRedis`. */
+interface SpamTrainingRedis {
+  set(key: string, value: string, px: 'PX', ttlMs: number, nx: 'NX'): Promise<'OK' | null>;
+  eval(script: string, numKeys: number, ...args: string[]): Promise<unknown>;
+}
+/** A crashed training frees the user after this long. */
+export const SPAM_TRAINING_TTL_MS = 10 * 60_000;
+const RELEASE_IF_OWNER = 'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+const spamTrainingRedis = (): SpamTrainingRedis =>
+  (globalThis as { __spamTrainingRedis?: SpamTrainingRedis }).__spamTrainingRedis ?? (getRedisClient() as unknown as SpamTrainingRedis);
+
 /**
- * Users whose spam training (rspamd learn of every message of the selection) is
- * still running: one at a time per user, a second spam/notSpam request is 429.
- * shortcut: per gateway instance — with N replicas a user can run up to N; move to a Redis key if that matters.
+ * One spam training (rspamd learn of every message of the selection) per user
+ * across gateway instances: Redis `spam-training:<userId>` (SET NX PX, owner
+ * token, compare-and-delete when the training ends). Returns the release, or
+ * null while another one runs. Redis unavailable: not limited (logged).
  */
-const spamTrainingUsers = new Set<string>();
+async function claimSpamTraining(userId: string): Promise<(() => void) | null> {
+  const key = `spam-training:${userId}`;
+  const token = crypto.randomUUID();
+  try {
+    if (await spamTrainingRedis().set(key, token, 'PX', SPAM_TRAINING_TTL_MS, 'NX') !== 'OK') return null;
+  } catch (err) {
+    log.warn({ err }, 'Spam training lock: Redis unavailable — training not limited');
+    return () => undefined;
+  }
+  return () => { void spamTrainingRedis().eval(RELEASE_IF_OWNER, 1, key, token).catch((err: unknown) => log.warn({ err }, 'Spam training lock not released (expires by TTL)')); };
+}
 
 type BulkAction = z.infer<typeof BulkActionSchema>['action'];
 
