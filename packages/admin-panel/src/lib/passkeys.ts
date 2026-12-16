@@ -19,6 +19,7 @@ const CODE_KEYS: Record<string, string> = {
   LAST_PASSKEY: 'pk_err_last_passkey',
   MFA_NOT_VERIFIED: 'pk_err_mfa_not_verified',
   FORBIDDEN_ROLE: 'pk_err_forbidden_role',
+  ADMIN_ACCESS_HOLDER: 'pk_err_admin_access_holder',
 };
 
 export function passkeyErrorKey(code: string | undefined): string {
