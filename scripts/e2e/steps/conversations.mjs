@@ -27,7 +27,7 @@ export async function run(state) {
     assert(full.status === 200, `open ${row.id}: ${full.status}`);
     const r = await http('POST', `${M}/send`, {
       token: tok,
-      body: { to: [to], subject: subj, bodyText: 'e2e thread reply', inReplyTo: row.id, ...(full.json?.messageId ? { references: [full.json.messageId] } : {}) },
+      body: { to: [to], subject: subj, bodyText: 'e2e thread reply', inReplyTo: row.id, ...(/^<[^<>]+>$/.test(full.json?.messageId ?? '') ? { references: [full.json.messageId] } : {}) },
     });
     assert(r.status === 200, `send ${r.status} ${r.text.slice(0, 200)}`);
   };
