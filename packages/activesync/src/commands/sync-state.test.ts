@@ -304,3 +304,23 @@ test('audit: a client Read change keeps a concurrent IMAP flag; a client Delete 
   assert.equal(msg('r2')['deletedAt'], null, 'not expunged in the folder it was moved to');
   assert.equal(msg('r2')['folderId'], 'archive');
 });
+
+test('audit: a bulk move into a folder (one modSeq) reaches the device in WindowSize pages with k:id keys', async () => {
+  db.tables['folder']!.push({ id: 'bulk', mailboxId: 'mb1', name: 'Bulk' });
+  await sync('bulk', '0');
+  let key = (await sync('bulk', '1')).key;
+  for (let i = 1; i <= 5; i++) deliver(`b${i}`, 'inbox');
+  await tx((t) => storage.moveMessages(t, ['b1', 'b2', 'b3', 'b4', 'b5'], 'bulk', { targetMailboxId: 'mb1', sourceMailboxId: 'mb1' }));
+  const got: string[] = [];
+  const keys: string[] = [];
+  for (let round = 0; round < 6; round++) {
+    const r = await sync('bulk', key, [A(0x15, '2')]);
+    assert.ok(r.adds.length <= 2, `page of ${r.adds.length}`);
+    if (r.adds.length === 0) break;
+    got.push(...r.adds);
+    keys.push(r.key);
+    key = r.key;
+  }
+  assert.deepEqual(got, ['b1', 'b2', 'b3', 'b4', 'b5']);
+  assert.match(keys[0]!, /^\d+:b2$/);
+});

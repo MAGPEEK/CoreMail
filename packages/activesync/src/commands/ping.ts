@@ -203,7 +203,8 @@ export async function handlePing(
     const now = (await highest(mailboxId)) + 1n;
     for (const f of folders.filter((x) => x.mailboxId === mailboxId)) {
       const key = syncKeys[f.id];
-      baseline.set(f.id, key && /^\d{1,20}$/.test(key) && key !== '0' ? BigInt(key) : now);
+      const k = key && key !== '0' ? /^(\d{1,20})(?::|$)/.exec(key) : null; // "k" or the cursor "k:id" (sync-window.ts)
+      baseline.set(f.id, k ? BigInt(k[1]!) : now);
     }
   }
 

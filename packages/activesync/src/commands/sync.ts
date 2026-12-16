@@ -2,7 +2,7 @@ import { prisma } from '@coremail/storage/prisma';
 import { modifyFlags, setFollowUp, expunge, moveMessages, ensureCounterFloor, loadRawMessage } from '@coremail/storage';
 import { FLAG_CONVERSION_ERROR, flagOfMessage, parseClientFlag } from './flag.js';
 import { encodeWbxml, el, pel, getText, getChild, CP, type WbxmlElement } from '../wbxml.js';
-import { loadSyncWindow, isPrimingSyncKey, parseWindowSize, PRIMING_SYNC_KEY, type SyncWindowDb } from './sync-window.js';
+import { loadSyncWindow, isPrimingSyncKey, parseWindowSize, syncKeyModSeq, PRIMING_SYNC_KEY, type SyncWindowDb } from './sync-window.js';
 import {
   parseBodyOptions, chooseBodyPreference, buildEmailProperties, filterCutoff, EAS_ATTACHMENT_SELECT,
   type BodyPreference, type EasAttachment, type EasMessage, type LoadRaw,
@@ -342,7 +342,7 @@ export async function handleSync(
     const adds = messages.filter((m) => !known.has(m.id) && !(cutoff && m.date < cutoff));
     const changes = messages.filter((m) => { const k = known.get(m.id); return k !== undefined && k < m.modSeq; });
     const departed = deviceRowId
-      ? await departedItems(deviceRowId, mailboxId, collectionId, BigInt(clientSyncKey), BigInt(newSyncKey), { includeVanished: false })
+      ? await departedItems(deviceRowId, mailboxId, collectionId, syncKeyModSeq(clientSyncKey), syncKeyModSeq(newSyncKey), { includeVanished: false })
       : [];
     // Purged rows: no modSeq marks them, so the SyncKey may not change — the Delete is
     // sent and the item-state rows are removed right away (not via the pending state).
