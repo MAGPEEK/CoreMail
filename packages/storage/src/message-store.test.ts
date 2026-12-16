@@ -282,6 +282,13 @@ test('copyMessages never reuses source UIDs and duplicates attachment rows', asy
   assert.equal(byId('a')['uid'], 1);
 });
 
+test('conversation view: a copy inside the same mailbox keeps the thread of its source', async () => {
+  byId('a')['threadId'] = 'T-a';
+  const { mapping } = await prisma.$transaction((tx) => store.copyMessages(tx, ['a', 'b'], 'archive'));
+  assert.equal(byId(mapping.find((m) => m.id === 'a')!.newId)['threadId'], 'T-a');
+  assert.equal(byId(mapping.find((m) => m.id === 'b')!.newId)['threadId'] ?? null, null, 'no thread yet: derived later');
+});
+
 test('setFlags bumps message modSeq and mailbox HIGHESTMODSEQ (CONDSTORE invariant)', async () => {
   const out = await prisma.$transaction((tx) => store.setFlags(tx, [{ id: 'a', flags: ['\\Seen'] }, { id: 'b', flags: [] }]));
   assert.deepEqual(out.map((o) => o.modSeq), [4n, 4n]);

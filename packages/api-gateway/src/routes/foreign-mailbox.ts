@@ -26,6 +26,9 @@
  *   DELETE /messages/:messageId[?hard=true]                          delete
  *   POST   /messages/bulk        {ids, action, folderId?}            edit / move / delete
  *   POST   /messages/transfer    {ids, direction, folderId}         10.10: move to / from the OWN mailbox
+ *   GET    /folders/:folderId/messages?view=conversations             read (one row per thread)
+ *   GET    /threads/:threadId                                         readable folders (no Trash / Junk)
+ *   POST   /threads/:threadId/actions {folderId, action, targetFolderId?}  like /messages/bulk
  *
  * The mailbox is resolved through lib/mailbox-access.ts (mailbox-level grants of
  * `listAccessibleMailboxes()` plus — w3 — mailboxes reached through folder
@@ -78,7 +81,8 @@ import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
-import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, parsePaging, suggestRateLimiter } from './mail.js';
+import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter } from './mail.js';
+import { listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
 
@@ -455,6 +459,15 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const snoozeFilter = found.folder.name === 'INBOX'
       ? { OR: [{ snoozeUntil: null }, { snoozeUntil: { lte: new Date() } }] }
       : {};
+    // conversation view: totalCount / participants only from folders the caller may read
+    if (req.query['view'] === 'conversations') {
+      const { conversations, total } = await listConversations({
+        mailboxId: f.entry.mailboxId, folderId, snoozeFilter: found.folder.name === 'INBOX', query: req.query, limit, offset,
+        select: FOREIGN_SUMMARY_SELECT, readable: (id) => canReadFolder(accessOf(f, id)),
+      });
+      res.json({ conversations: conversations.map((c) => ({ ...c, latest: { ...(c['latest'] as object), categories: [] } })), total, limit, offset });
+      return;
+    }
     const where = { folderId, deletedAt: null, ...snoozeFilter };
     const [messages, total] = await Promise.all([
       prisma.message.findMany({
@@ -466,7 +479,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       }),
       prisma.message.count({ where }),
     ]);
-    res.json({ messages: messages.map((m) => ({ ...m, categories: [] })), total, limit, offset });
+    res.json({ messages: messages.map((m) => ({ ...withThreadId(m), categories: [] })), total, limit, offset });
   });
 
   r.get('/search', auth, async (req: Request, res: Response) => {
@@ -500,7 +513,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       prisma.message.count({ where: where as any }),
     ]);
-    res.json({ messages: messages.map((m) => ({ ...m, categories: [] })), total, limit, offset, chips });
+    res.json({ messages: messages.map((m) => ({ ...withThreadId(m), categories: [] })), total, limit, offset, chips });
   });
 
   // 10.2: suggestions while typing (lib/search-suggest.ts) — exactly the folders
@@ -536,7 +549,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       await prisma.$transaction((tx) => setFlags(tx, [{ id: msg.id, flags: [...msg.flags, '\\Seen'] }], { mailboxId: f.entry.mailboxId }));
     }
     // 9.4: external images follow the reader's webmail policy and trusted senders
-    res.json({ ...msg, externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
+    res.json({ ...withThreadId(msg), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
   });
 
   r.get('/messages/:messageId/raw', auth, async (req: Request, res: Response) => {
@@ -639,7 +652,13 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     if (!f) return;
     const parsed = BulkActionSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
-    const { ids, action } = parsed.data;
+    await bulkAction(req, res, f, parsed.data.ids, parsed.data.action, parsed.data.folderId);
+  });
+
+  /** The bulk actions (also the thread actions): same rights, audit and counters for both. */
+  async function bulkAction(
+    req: Request, res: Response, f: Foreign, ids: string[], action: z.infer<typeof BulkActionSchema>['action'], targetFolderId: string | undefined,
+  ): Promise<void> {
     const mailboxId = f.entry.mailboxId;
 
     // Only messages of THIS mailbox in folders the caller may read — other ids are silently ignored
@@ -671,8 +690,8 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
         break;
       }
       case 'move': {
-        if (!parsed.data.folderId) { res.status(400).json({ error: 'folderId erforderlich' }); return; }
-        const target = await prisma.folder.findFirst({ where: { id: parsed.data.folderId, mailboxId } });
+        if (!targetFolderId) { res.status(400).json({ error: 'folderId erforderlich' }); return; }
+        const target = await prisma.folder.findFirst({ where: { id: targetFolderId, mailboxId } });
         if (!target) { res.status(404).json({ error: 'Zielordner nicht gefunden' }); return; }
         if (!deletable() || !canCreateItems(accessOf(f, target.id))) { refuse(f, res); return; }
         await moveTo(target.id, found);
@@ -708,6 +727,30 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       }
     }
     res.json({ ok: true, affected: found.length });
+  }
+
+  // ── Conversation view: a whole thread (lib/conversations.ts) ──────────────
+  r.get('/threads/:threadId', auth, async (req: Request, res: Response) => {
+    const f = await resolve(kind, req, res, 'read');
+    if (!f) return;
+    const { threadId } = req.params as { threadId: string };
+    // only folders the caller may read: a thread elsewhere in the mailbox is a 404 (no oracle)
+    const messages = await loadThread(f.entry.mailboxId, threadId, FOREIGN_SUMMARY_SELECT, (id) => canReadFolder(accessOf(f, id)));
+    if (!messages.length) { res.status(404).json({ error: 'Verlauf nicht gefunden' }); return; }
+    res.json({ messages: messages.map((m) => ({ ...m, categories: [] })) });
+  });
+
+  r.post('/threads/:threadId/actions', auth, async (req: Request, res: Response) => {
+    const f = await resolve(kind, req, res, 'write');
+    if (!f) return;
+    const { threadId } = req.params as { threadId: string };
+    const parsed = ThreadActionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
+    const found = await folderIn(f, parsed.data.folderId, res);
+    if (!found) return;
+    const ids = canReadFolder(found.access) ? await threadIdsInFolder(found.folder.id, threadId) : [];
+    if (!ids.length) { res.status(404).json({ error: 'Keine Nachrichten gefunden' }); return; }
+    await bulkAction(req, res, f, ids, parsed.data.action, parsed.data.targetFolderId);
   });
 
   // 10.10: webmail drag & drop between this mailbox and the caller's own. Moving out

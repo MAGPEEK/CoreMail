@@ -1,4 +1,4 @@
-import { prisma, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey, applyMailRules, applyTransportRules, applyOutcomeToBuffer, processITipInbound, deliveredImportance, createMessage, deferMailboxChanges, createRulePatternBudget, ruleMessageStepBudget, checkReceiveQuota, recordDelivery, loadMailFlowPolicy, deliveryRefusal, headerFromAddress, addressVariants, createTraceRecorder, type SenderAuth, type QuotaOwner, type MailFlowOwner, type TransportOutcome, type TraceStage } from '@coremail/storage';
+import { prisma, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey, applyMailRules, applyTransportRules, applyOutcomeToBuffer, processITipInbound, deliveredImportance, createMessage, createMessageInThread, threadForNewMessage, deferMailboxChanges, createRulePatternBudget, ruleMessageStepBudget, checkReceiveQuota, recordDelivery, loadMailFlowPolicy, deliveryRefusal, headerFromAddress, addressVariants, createTraceRecorder, type SenderAuth, type QuotaOwner, type MailFlowOwner, type TransportOutcome, type TraceStage } from '@coremail/storage';
 import type { LocalOutcome } from './delivery.js';
 import { getRedisClient, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { verifyIncomingSmime, decryptIncomingSmime } from '../smime/index.js';
@@ -458,14 +458,20 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   // rule); unreadCount only when a rule did not already mark the mail as read.
   const mailboxId = mailbox.id;
   const incrementUnread = ruleFlags.includes('\\Seen') ? 0 : 1;
+  // conversation view: the thread is resolved before the transaction (never fails the delivery);
+  // a null envelope sender or a notice of this server never joins by subject
+  const thread = await threadForNewMessage(mailboxId, ruleFolderId, {
+    ...parsed, systemNotice: opts.systemNotice === true || opts.fromAddr === '',
+    mimeTypes: parsed.attachments.map((a) => a.mimeType),
+  });
   const message = await prisma.$transaction(async (tx) => {
-    const created = await createMessage(tx, mailboxId, ruleFolderId, {
+    const created = await createMessageInThread(tx, mailboxId, ruleFolderId, {
       ...baseData,
       ...(rulePinned ? { pinnedAt: new Date() } : {}),
       ...(smimeHeader ? { smimeMeta: smimeHeader } : {}),
       // v3.18.6: persist rspamd score — for frontend spam banner and score badge
       ...(typeof opts.spamScore === 'number' ? { spamScore: opts.spamScore } : {}),
-    });
+    }, thread);
     await tx.folder.update({
       where: { id: ruleFolderId },
       data: {
@@ -508,7 +514,8 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     if (copyFolderId === ruleFolderId) continue; // already the main copy
     try {
       const copy = await prisma.$transaction(async (tx) => {
-        const created = await createMessage(tx, mailboxId, copyFolderId, baseData);
+        // a rule copy is the same mail: same conversation
+        const created = await createMessage(tx, mailboxId, copyFolderId, message.threadId ? { ...baseData, threadId: message.threadId } : baseData);
         await tx.folder.update({
           where: { id: copyFolderId },
           data: { totalCount: { increment: 1 }, unreadCount: { increment: 1 } },

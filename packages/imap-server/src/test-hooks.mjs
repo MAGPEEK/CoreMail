@@ -31,6 +31,11 @@ const storageUrl = (p) => new URL(`../../storage/src/${p}`, import.meta.url).hre
 
 const STUB_SOURCE = `
 export * from '${MESSAGE_STORE_URL}';
+// conversation view (storage thread.ts): no thread lookup in the protocol fake — rows stay unthreaded
+import { createMessage as createMessageForThread } from '${MESSAGE_STORE_URL}';
+export const threadForNewMessage = async () => undefined;
+export const createMessageInThread = (tx, mailboxId, folderId, data, thread) =>
+  createMessageForThread(tx, mailboxId, folderId, thread ? { ...data, threadId: thread } : data);
 import { createMailCredentialVerifier, createMemoryAuthRedis } from '${MAIL_AUTH_CORE_URL}';
 export { createMemoryAuthRedis, normalizeIp, isPrivateOrLoopbackIp, createExemptIpMatcher } from '${MAIL_AUTH_CORE_URL}';
 export * from '${new URL('../../core/src/net/connection-limiter.ts', import.meta.url).href}';

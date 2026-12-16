@@ -561,11 +561,14 @@ export async function copyMessages(
   }) as Array<Message & { attachments?: Array<Record<string, unknown>> }>;
   if (src.length === 0) return { mapping: [], modSeq: null };
   const targetMailboxId = opts.targetMailboxId ?? await mailboxOfFolder(tx, targetFolderId);
+  // conversation view: a copy inside the same mailbox stays in its thread (threads are per mailbox)
+  const keepThread = src.some((m) => m.threadId) && await mailboxOfFolder(tx, src[0]!.folderId) === targetMailboxId;
   const { firstUid, modSeq } = await allocate(tx, targetMailboxId, src.length, targetFolderId);
   const mapping: Array<UidMapping & { newId: string }> = [];
   for (const [i, m] of src.entries()) {
     const base: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(m)) if (!NON_COPY_FIELDS.has(k)) base[k] = v;
+    if (keepThread && m.threadId) base['threadId'] = m.threadId;
     const atts = withAttachments ? (m.attachments ?? []) : [];
     const newUid = firstUid + i;
     const overrideFlags = opts.data?.flags;

@@ -7,7 +7,7 @@ import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { Queue } from 'bullmq';
 import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
-  createMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
+  createMessageInThread, threadForNewMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
   checkSendQuota, reservedFolderPrefix, reservedFolderNameError, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
@@ -33,6 +33,7 @@ import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRef
 import { emptyFolder } from '../lib/empty-folder.js';
 import { markReadRequested } from '../lib/mark-read.js';
 import { messageOrderBy } from '../lib/message-sort.js';
+import { listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
@@ -417,8 +418,13 @@ const BulkActionSchema = z.object({
 mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
   const parsed = BulkActionSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
+  await bulkAction(req, res, parsed.data.ids, parsed.data.action, parsed.data.folderId);
+});
 
-  const { ids, action } = parsed.data;
+type BulkAction = z.infer<typeof BulkActionSchema>['action'];
+
+/** The bulk actions on own messages (also the thread actions): answers `{ ok, affected }` or an error. */
+async function bulkAction(req: Request, res: Response, ids: string[], action: BulkAction, targetFolderId: string | undefined): Promise<void> {
   const userId = req.apiUser!.userId;
 
   // Authorize: own messages only
@@ -472,9 +478,9 @@ mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
       break;
     }
     case 'move': {
-      if (!parsed.data.folderId) { res.status(400).json({ error: 'folderId erforderlich' }); return; }
+      if (!targetFolderId) { res.status(400).json({ error: 'folderId erforderlich' }); return; }
       const target = await prisma.folder.findFirst({
-        where: { id: parsed.data.folderId, mailbox: { userId } },
+        where: { id: targetFolderId, mailbox: { userId } },
       });
       if (!target) { res.status(404).json({ error: 'Zielordner nicht gefunden' }); return; }
       await moveTo(target.id, ownedIds);
@@ -570,6 +576,34 @@ mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
   }
 
   res.json({ ok: true, affected: ownedIds.length });
+}
+
+// ── Conversation view: a whole thread (lib/conversations.ts) ─────────────────
+/** Body of POST /threads/:threadId/actions (also foreign-mailbox.ts). */
+export const ThreadActionSchema = z.object({
+  folderId: z.string().min(1),
+  action: z.enum(['read', 'unread', 'flag', 'unflag', 'move', 'delete']),
+  targetFolderId: z.string().min(1).optional(),
+});
+
+// GET /api/v1/mail/threads/:threadId — every message of the thread outside Trash / Junk, oldest first
+mailRouter.get('/threads/:threadId', async (req: Request, res: Response) => {
+  const { threadId } = req.params as { threadId: string };
+  const mailbox = await prisma.mailbox.findFirst({ where: { userId: req.apiUser!.userId }, select: { id: true } });
+  const messages = mailbox ? await loadThread(mailbox.id, threadId, MESSAGE_SUMMARY_SELECT) : [];
+  if (!messages.length) { res.status(404).json({ error: 'Thread not found' }); return; }
+  res.json({ messages: messages.map(summaryOut) });
+});
+
+// POST /api/v1/mail/threads/:threadId/actions — the bulk action on the thread's messages in ONE folder
+mailRouter.post('/threads/:threadId/actions', async (req: Request, res: Response) => {
+  const { threadId } = req.params as { threadId: string };
+  const parsed = ThreadActionSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
+  const folder = await prisma.folder.findFirst({ where: { id: parsed.data.folderId, mailbox: { userId: req.apiUser!.userId } }, select: { id: true } });
+  const ids = folder ? await threadIdsInFolder(folder.id, threadId) : [];
+  if (!ids.length) { res.status(404).json({ error: 'Keine Nachrichten gefunden' }); return; }
+  await bulkAction(req, res, ids, parsed.data.action, parsed.data.targetFolderId);
 });
 
 // POST /api/v1/mail/folders/:id/read-all — mark every unread message of the folder read
@@ -688,11 +722,17 @@ export const MESSAGE_SUMMARY_SELECT = {
   spamScore: true, scheduledAt: true, scheduledStatus: true, folderId: true,
   // 9.4: follow-up flag (list icon, due date, "Gekennzeichnete Elemente")
   flagStatus: true, flagStartAt: true, flagDueAt: true, flagReminderAt: true, flagCompletedAt: true,
+  // conversation view: null (not threaded yet) is answered as the row's own id (withThreadId)
+  threadId: true,
   attachments: { select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true } },
   categories: { select: { category: { select: { id: true, name: true, color: true } } } },
 } as const;
 
-// GET /api/v1/mail/folders/:folderId/messages?limit=&offset=
+/** MessageSummary as answered: threadId never null, the categories relation flattened. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const summaryOut = (m: any) => ({ ...withThreadId(m), categories: m.categories?.map((c: any) => c.category) ?? [] });
+
+// GET /api/v1/mail/folders/:folderId/messages?limit=&offset=[&view=conversations]
 mailRouter.get('/folders/:folderId/messages', async (req: Request, res: Response) => {
   const { folderId } = req.params as { folderId: string };
   const { limit, offset } = parsePaging(req.query);
@@ -709,6 +749,16 @@ mailRouter.get('/folders/:folderId/messages', async (req: Request, res: Response
     ? { OR: [{ snoozeUntil: null }, { snoozeUntil: { lte: now } }] }
     : {};
 
+  // conversation view: one row per thread (lib/conversations.ts)
+  if (req.query['view'] === 'conversations') {
+    const { conversations, total } = await listConversations({
+      mailboxId: folder.mailboxId, folderId, snoozeFilter: folder.name === 'INBOX', query: req.query, limit, offset,
+      select: MESSAGE_SUMMARY_SELECT,
+    });
+    res.json({ conversations: conversations.map((c) => ({ ...c, latest: summaryOut(c['latest']) })), total, limit, offset });
+    return;
+  }
+
   const [messages, total] = await Promise.all([
     prisma.message.findMany({
       where: { folderId, deletedAt: null, ...snoozeFilter },
@@ -721,14 +771,7 @@ mailRouter.get('/folders/:folderId/messages', async (req: Request, res: Response
     prisma.message.count({ where: { folderId, deletedAt: null, ...snoozeFilter } }),
   ]);
 
-  // Flatten the categories relation
-  const flat = messages.map((m) => ({
-    ...m,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    categories: (m as any).categories?.map((c: any) => c.category) ?? [],
-  }));
-
-  res.json({ messages: flat, total, limit, offset });
+  res.json({ messages: messages.map(summaryOut), total, limit, offset });
 });
 
 // GET /api/v1/mail/messages/:id — full message
@@ -748,7 +791,7 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
   }
 
   // 9.4: what the webmail does with external images (webmail policy + trusted senders)
-  res.json({ ...msg, externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
+  res.json({ ...withThreadId(msg), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
 });
 
 // PATCH /api/v1/mail/messages/:id — update flags / move
@@ -1364,8 +1407,10 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
         // Raw-always storage (IMAP/POP3/JMAP serve these octets).
         const { storagePath } = await storeRawMessage(rawBuffer);
 
+        // conversation view: the Sent copy joins the thread it answers (resolved before the transaction)
+        const thread = await threadForNewMessage(mailbox.id, sentFolder.id, parsed);
         // UID + modSeq are allocated atomically by the message store.
-        const sentCopy = await prisma.$transaction((tx) => createMessage(tx, mailbox.id, sentFolder.id, {
+        const sentCopy = await prisma.$transaction((tx) => createMessageInThread(tx, mailbox.id, sentFolder.id, {
             flags:     ['\\Seen'],
             subject:   parsed.subject,
             fromAddr:  parsed.fromAddr,
@@ -1389,7 +1434,7 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
               scheduledStatus: 'PENDING',
               scheduledJobId:  queueJobId,
             } : {}),
-        }));
+        }, thread));
         await prisma.folder.update({
           where: { id: sentFolder.id },
           data: { changeKey: sentCopy.modSeq.toString() },
@@ -1500,13 +1545,7 @@ mailRouter.get('/search', async (req: Request, res: Response) => {
     prisma.message.count({ where: where as any }),
   ]);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const flat = messages.map((m: any) => ({
-    ...m,
-    categories: m.categories?.map((c: any) => c.category) ?? [],
-  }));
-
-  res.json({ messages: flat, total, limit, offset, chips });
+  res.json({ messages: messages.map(summaryOut), total, limit, offset, chips });
 });
 
 // GET /api/v1/mail/search/suggest?q= — 10.2: suggestions while typing (people +

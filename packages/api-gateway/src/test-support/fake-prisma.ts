@@ -40,8 +40,14 @@ export function installFakePrisma(models: ModelOverrides = {}): { models: ModelO
       }
       if (prop === 'then') return undefined;
       // 10.10.3: the locked folder recount (storage folder-counters.ts) through the
-      // test's own message.count / folder.update — the lock statement is a no-op
-      if (prop === '$queryRawUnsafe') return async () => [];
+      // test's own message.count / folder.update — the lock statement is a no-op.
+      // Conversation view: other statements via models.$raw.queryRawUnsafe(sql, ...values)
+      if (prop === '$queryRawUnsafe') {
+        return async (...a: unknown[]) => {
+          const o = state.models['$raw']?.['queryRawUnsafe'];
+          return o ? o(...a) : [];
+        };
+      }
       if (prop === '$executeRawUnsafe') {
         return async (_sql: string, ids: string[]) => {
           const message = modelProxy('message') as Record<string, (a: unknown) => Promise<unknown>>;

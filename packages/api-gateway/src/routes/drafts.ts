@@ -41,7 +41,7 @@ import { isoDateTime } from '../lib/zod-compat.js';
 import type { SendMailOptions } from 'nodemailer';
 import {
   prisma, parseRawMessage, storeRawMessage, truncateBodyColumn, attachmentKey, uploadBuffer,
-  downloadBuffer, deleteObject, loadRawMessage, createMessage, expunge, moveMessages, touchMessages,
+  downloadBuffer, deleteObject, loadRawMessage, createMessageInThread, threadForNewMessage, expunge, moveMessages, touchMessages,
   nextModSeq, parseDraftFields, draftSenderMode, encodeDraftPending, DRAFTS_FOLDER, DRAFT_FLAG, DRAFT_PENDING_HEADER,
   supersedeDraftVersion, releaseUnreferencedObjects, checkReceiveQuota, importanceMailOption, sensitivityHeaders,
 } from '@coremail/storage';
@@ -295,13 +295,15 @@ async function writeDraft(
     });
   }
 
+  // conversation view: a draft of a reply sits in the thread it answers (resolved before the transaction)
+  const thread = await threadForNewMessage(drafts.mailboxId, drafts.id, parsed);
   let created: { id: string; createdAt: Date };
   let released: Awaited<ReturnType<typeof supersedeDraftVersion>> = { rawKeys: [], attachmentKeys: [] };
   try {
     created = await prisma.$transaction(async (tx) => {
       // createMessage takes the mailbox row lock first: concurrent replaces of
       // the same draft are serialized and the loser sees it gone.
-      const msg = await createMessage(tx, drafts.mailboxId, drafts.id, {
+      const msg = await createMessageInThread(tx, drafts.mailboxId, drafts.id, {
         flags: [DRAFT_FLAG, '\\Seen'],
         subject: parsed.subject,
         fromAddr: parsed.fromAddr,
@@ -320,7 +322,7 @@ async function writeDraft(
         rawSize: raw.length,
         storagePath,
         ...(attachmentRows.length ? { attachments: { create: attachmentRows } } : {}),
-      });
+      }, thread);
       if (previous) {
         const live = await tx.message.findFirst({
           where: { id: previous.id, folderId: drafts.id, deletedAt: null },
