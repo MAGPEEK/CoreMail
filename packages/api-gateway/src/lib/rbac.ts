@@ -46,6 +46,7 @@
  * and render read-only forms. ROLE_PERMISSIONS (below) is the per-role view of
  * this matrix and the one the guards consult.
  */
+import type { Response } from 'express';
 import { prisma } from '@coremail/storage';
 
 export const USER_ROLES = [
@@ -272,6 +273,30 @@ export async function mayManageAccount(actorRole: string | undefined, target: { 
     prisma.calendarShare.findFirst({ where: { granteeId: target.id, calendar: { user: notUser } }, select: { id: true } }),
   ]);
   return !delegation && !folderGrant && !calendarShare;
+}
+
+export const ADMIN_ACCESS_HOLDER = {
+  error: "This account has access to an administrator's mailbox or calendar – only Organization Management may change it.",
+  code: 'ADMIN_ACCESS_HOLDER',
+} as const;
+
+/**
+ * mayManageAccount for routes: sends the 403 and returns true when refused —
+ * FORBIDDEN_ROLE with `adminMessage` for an admin target, ADMIN_ACCESS_HOLDER
+ * for a USER that only the delegate rule protects.
+ */
+export async function refuseManageAccount(
+  res: Response, actorRole: string | undefined, target: { id: string; role: string | null | undefined }, adminMessage: string,
+): Promise<boolean> {
+  if (!canManageAccount(actorRole, target.role ?? undefined)) {
+    res.status(403).json({ error: adminMessage, code: 'FORBIDDEN_ROLE' });
+    return true;
+  }
+  if (!(await mayManageAccount(actorRole, target))) {
+    res.status(403).json(ADMIN_ACCESS_HOLDER);
+    return true;
+  }
+  return false;
 }
 
 /**

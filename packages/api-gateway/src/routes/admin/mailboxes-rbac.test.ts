@@ -187,18 +187,22 @@ test('partial quota-level PUTs are validated against the stored values', async (
 test('HELP_DESK may not manage a USER holding a delegation on an admin mailbox; ORGANIZATION_MANAGEMENT may', async () => {
   delegateQueries.length = 0;
   const refused = await call('PUT', '/api/v1/admin/mailboxes/u2', 'HELP_DESK', { password: 'N3w-Passw0rd!long' });
-  assert.deepEqual([refused.status, refused.json['code']], [403, 'FORBIDDEN_ROLE']);
+  assert.deepEqual([refused.status, refused.json['code']], [403, 'ADMIN_ACCESS_HOLDER']);
   assert.deepEqual(delegateQueries[0], { granteeId: 'u2', mailbox: { user: { role: { not: 'USER' } } } });
-  assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u2', 'RECIPIENT_MANAGEMENT')).json['code'], 'FORBIDDEN_ROLE');
-  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u1', 'HELP_DESK', { active: true })).json['code'], 'FORBIDDEN_ROLE');
-  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u2', 'ORGANIZATION_MANAGEMENT', { active: true })).json['code'], 'FORBIDDEN_ROLE');
+  assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u2', 'RECIPIENT_MANAGEMENT')).json['code'], 'ADMIN_ACCESS_HOLDER');
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u1', 'HELP_DESK', { active: true })).status, 403);
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u2', 'ORGANIZATION_MANAGEMENT', { active: true })).status, 403);
 });
 
 test('HELP_DESK may not manage a USER holding a share of an admin calendar; ORGANIZATION_MANAGEMENT may', async () => {
   calendarShareQueries.length = 0;
   const refused = await call('PUT', '/api/v1/admin/mailboxes/u3', 'HELP_DESK', { password: 'N3w-Passw0rd!long' });
-  assert.deepEqual([refused.status, refused.json['code']], [403, 'FORBIDDEN_ROLE']);
+  assert.deepEqual([refused.status, refused.json['code'], refused.json['error']], [403, 'ADMIN_ACCESS_HOLDER',
+    "This account has access to an administrator's mailbox or calendar – only Organization Management may change it."]);
   assert.deepEqual(calendarShareQueries[0], { granteeId: 'u3', calendar: { user: { role: { not: 'USER' } } } });
-  assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u3', 'RECIPIENT_MANAGEMENT')).json['code'], 'FORBIDDEN_ROLE');
-  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u3', 'ORGANIZATION_MANAGEMENT', { active: true })).json['code'], 'FORBIDDEN_ROLE');
+  assert.equal((await call('DELETE', '/api/v1/admin/mailboxes/u3', 'RECIPIENT_MANAGEMENT')).json['code'], 'ADMIN_ACCESS_HOLDER');
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u3', 'ORGANIZATION_MANAGEMENT', { active: true })).status, 403);
+  // an admin target keeps the role message
+  const admin = await call('DELETE', '/api/v1/admin/mailboxes/actor-SERVER_MANAGEMENT', 'RECIPIENT_MANAGEMENT');
+  assert.deepEqual([admin.status, admin.json['code'], admin.json['error']], [403, 'FORBIDDEN_ROLE', 'Only Organization Management may delete admin accounts']);
 });
