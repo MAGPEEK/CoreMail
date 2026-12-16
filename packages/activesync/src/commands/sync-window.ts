@@ -7,6 +7,10 @@
  * read BEFORE the message query — a change committed after that read has a
  * modSeq ≥ upper and is delivered with the next Sync, never skipped.
  *
+ * A key `k:id` is a cursor inside one change number: the client has seen every change
+ * below `k` plus the rows of `k` up to message id `id`. A bulk move/copy/STORE gives
+ * thousands of rows one modSeq; they are paged by id instead of sent in one response.
+ *
  * Before v6.x the key was `Date.now()` while SMTP/IMAP/JMAP wrote small counter
  * modSeqs, so `modSeq > key` never matched and incremental sync delivered nothing.
  * Keys that are not decimal or lie beyond the current counter (e.g. old Date.now()
@@ -50,15 +54,32 @@ export function isPrimingSyncKey(key: string | undefined): boolean {
   return key === undefined || key === '' || key === '0';
 }
 
-export type ParsedSyncKey = { kind: 'delta'; since: bigint } | { kind: 'invalid' };
+/** Where a sync key resumes: modSeq ≥ `since`, and within `since` only ids after `afterId`. */
+export interface SyncCursor { since: bigint; afterId?: string }
+export type ParsedSyncKey = ({ kind: 'delta' } & SyncCursor) | { kind: 'invalid' };
 
-/** `'0'`/empty = initial sync (everything); otherwise the lower modSeq bound. */
+// "<modSeq>" or "<modSeq>:<message id>" (≤ 61 chars, EAS allows 64)
+const SYNC_KEY = /^(\d{1,20})(?::([A-Za-z0-9_-]{1,40}))?$/;
+
+/** `'0'`/empty = initial sync (everything); otherwise the lower modSeq bound (and cursor). */
 export function parseSyncKey(key: string | undefined, upper: bigint): ParsedSyncKey {
   if (key === undefined || key === '' || key === '0') return { kind: 'delta', since: 0n };
-  if (!/^\d{1,20}$/.test(key)) return { kind: 'invalid' };
-  const since = BigInt(key);
+  const m = SYNC_KEY.exec(key);
+  if (!m) return { kind: 'invalid' };
+  const since = BigInt(m[1]!);
   if (since > upper) return { kind: 'invalid' };
-  return { kind: 'delta', since };
+  return m[2] ? { kind: 'delta', since, afterId: m[2] } : { kind: 'delta', since };
+}
+
+/** modSeq bound of a key parseSyncKey accepted (departed-items range). */
+export function syncKeyModSeq(key: string): bigint {
+  return BigInt(/^\d+/.exec(key)?.[0] ?? '0');
+}
+
+/** Message filter for the changes in [cursor, upper). */
+export function changeRange(cursor: SyncCursor, upper: bigint): Record<string, unknown> {
+  if (cursor.afterId === undefined) return { modSeq: { gte: cursor.since, lt: upper } };
+  return { OR: [{ modSeq: cursor.since, id: { gt: cursor.afterId } }, { modSeq: { gt: cursor.since, lt: upper } }] };
 }
 
 const SELECT = {
@@ -94,12 +115,12 @@ export async function estimateSyncWindow(
   const range = await syncRange(db, opts);
   if (range.status !== 'ok') return range;
   const estimate = await db.message.count({
-    where: { folderId: opts.folderId, deletedAt: null, modSeq: { gte: range.since, lt: range.upper } },
+    where: { folderId: opts.folderId, deletedAt: null, ...changeRange(range, range.upper) },
   });
   return { status: 'ok', estimate };
 }
 
-export type SyncRange = { status: 'ok'; since: bigint; upper: bigint } | { status: 'invalid' } | { status: 'not-primed' };
+export type SyncRange = ({ status: 'ok'; upper: bigint } & SyncCursor) | { status: 'invalid' } | { status: 'not-primed' };
 
 /** The modSeq range [since, upper) a Sync with `clientSyncKey` covers (no WindowSize cut). */
 export async function syncRange(
@@ -111,7 +132,7 @@ export async function syncRange(
   const upper = (mbx?.highestModSeq ?? 0n) + 1n;
   const key = parseSyncKey(opts.clientSyncKey, upper);
   if (key.kind === 'invalid') return { status: 'invalid' };
-  return { status: 'ok', since: key.since, upper };
+  return { status: 'ok', since: key.since, ...(key.afterId ? { afterId: key.afterId } : {}), upper };
 }
 
 export type SyncWindow =
@@ -120,7 +141,7 @@ export type SyncWindow =
 
 /**
  * Messages of `folderId` changed since `clientSyncKey`, oldest change first, at most
- * `windowSize` (all messages sharing the boundary modSeq stay together).
+ * `windowSize` (a page ends before the boundary modSeq, or inside it with a `k:id` key).
  */
 export async function loadSyncWindow(
   db: SyncWindowDb,
@@ -132,9 +153,8 @@ export async function loadSyncWindow(
   const key = parseSyncKey(opts.clientSyncKey, upper);
   if (key.kind === 'invalid') return { status: 'invalid' };
 
-  const base = { folderId: opts.folderId, deletedAt: null };
   const rows = await db.message.findMany({
-    where: { ...base, modSeq: { gte: key.since, lt: upper } },
+    where: { folderId: opts.folderId, deletedAt: null, ...changeRange(key, upper) },
     orderBy: [{ modSeq: 'asc' }, { id: 'asc' }],
     take: windowSize + 1,
     select: SELECT,
@@ -149,11 +169,7 @@ export async function loadSyncWindow(
   if (page.length > 0) {
     return { status: 'ok', messages: page, newSyncKey: boundary.toString(), moreAvailable: true };
   }
-  // Every row of the window shares one modSeq → deliver that whole group.
-  const group = await db.message.findMany({
-    where: { ...base, modSeq: boundary },
-    orderBy: [{ id: 'asc' }],
-    select: SELECT,
-  });
-  return { status: 'ok', messages: group, newSyncKey: (boundary + 1n).toString(), moreAvailable: boundary + 1n < upper };
+  // Every row of the window shares one modSeq (bulk move/copy/STORE) → page inside it by id.
+  const window = rows.slice(0, windowSize);
+  return { status: 'ok', messages: window, newSyncKey: `${boundary}:${window[windowSize - 1]!.id}`, moreAvailable: true };
 }

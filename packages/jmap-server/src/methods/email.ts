@@ -310,19 +310,27 @@ async function updateOne(account: AccountContext, ctx: { resolveId(id: string): 
   if (!msg) throw setError('notFound');
   const bad = Object.keys(patch).map((k) => k.split('/')[0]!).filter((k) => k !== 'keywords' && k !== 'mailboxIds');
   if (bad.length) throw setError('invalidProperties', 'only keywords and mailboxIds are mutable', [...new Set(bad)]);
+  const patched = (flags: string[]): JsonObject =>
+    applyPatch({ keywords: flagsToKeywords(flags), mailboxIds: { [msg.folderId]: true } }, patch);
   let next: JsonObject;
   try {
-    next = applyPatch({ keywords: flagsToKeywords(msg.flags), mailboxIds: { [msg.folderId]: true } }, patch);
+    next = patched(msg.flags);
   } catch (e) { throw setError('invalidPatch', e instanceof Error ? e.message : undefined); }
   const kw = next['keywords'];
   if (!kw || typeof kw !== 'object' || Array.isArray(kw)) throw setError('invalidProperties', 'keywords must be an object', ['keywords']);
   const invalidKw = Object.keys(kw).filter((k) => !isValidKeyword(k));
   if (invalidKw.length) throw setError('invalidProperties', `invalid keyword ${invalidKw[0]}`, ['keywords']);
   const folderId = await singleFolder(next['mailboxIds'], account.mailboxId, (x) => ctx.resolveId(x));
-  // unchanged custom flags keep their IMAP spelling; non-JMAP system flags (e.g. \Recent) are kept
-  const newFlags = keywordsToFlags(kw as JsonObject, msg.flags);
-  for (const f of msg.flags) if (f.startsWith('\\') && !JMAP_SYSTEM_FLAGS.has(f)) newFlags.push(f);
-  await applyEmailChange(account, msg, { flags: [...new Set(newFlags)], folderId });
+  // The patch is applied again to the flags read under the mailbox lock, so a concurrent
+  // IMAP/EAS change of another flag is kept. Unchanged custom flags keep their IMAP
+  // spelling; non-JMAP system flags (e.g. \Recent) are kept.
+  const flags = (current: string[]): string[] => {
+    const newFlags = keywordsToFlags(patched(current)['keywords'] as JsonObject, current);
+    for (const f of current) if (f.startsWith('\\') && !JMAP_SYSTEM_FLAGS.has(f)) newFlags.push(f);
+    return [...new Set(newFlags)];
+  };
+  const keywordsPatched = Object.keys(patch).some((k) => k.split('/')[0] === 'keywords');
+  await applyEmailChange(account, msg, { ...(keywordsPatched ? { flags } : {}), folderId });
 }
 
 function isSetError(e: unknown): e is SetError {

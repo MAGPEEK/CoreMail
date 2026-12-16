@@ -32,6 +32,13 @@ test('rejects unbalanced parentheses', () => {
   assert.throws(() => tokenize(['A1 NOOP )']), ImapParseError);
 });
 
+test('caps list nesting at 64 levels (deeper input would overflow the recursive rendering)', () => {
+  const nested = (n: number): string => `A1 SEARCH ${'('.repeat(n)}ALL${')'.repeat(n)}`;
+  assert.equal(tokenToArg(tokenize([nested(64)])[2] as Token).length, 64 * 2 + 3);
+  assert.throws(() => tokenize([nested(65)]), /nested too deeply/);
+  assert.throws(() => tokenize([nested(4000)]), ImapParseError);
+});
+
 test('keeps bracketed sections inside one atom', () => {
   const tokens = tokenize(['A1 FETCH 1 (BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)] UID)']);
   assert.equal(tokenToArg(tokens[3] as Token), '(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM)] UID)');

@@ -16,7 +16,7 @@
 import { prisma } from '@coremail/storage/prisma';
 import { ensureCounterFloor } from '@coremail/storage';
 import { encodeWbxml, getChild, getText, pel, CP, type WbxmlElement } from '../wbxml.js';
-import { estimateSyncWindow, syncRange, type SyncEstimateDb } from './sync-window.js';
+import { changeRange, estimateSyncWindow, syncRange, type SyncEstimateDb } from './sync-window.js';
 import { filterCutoff, parseBodyOptions, parseFilterType } from './body.js';
 import { knownItems } from './item-state.js';
 import { departedItems } from './sync.js';
@@ -100,7 +100,7 @@ export async function handleGetItemEstimate(
     const filterType = requestFilterType(col) ?? storedOptions(syncKeys, folder.id)?.filterType;
     const cutoff = filterCutoff(filterType, now());
     const rows = await prisma.message.findMany({
-      where: { folderId: folder.id, deletedAt: null, modSeq: { gte: range.since, lt: range.upper } },
+      where: { folderId: folder.id, deletedAt: null, ...changeRange(range, range.upper) },
       select: { id: true, modSeq: true, date: true },
     });
     const known = await knownItems(device.id, folder.id, rows.map((r) => r.id));

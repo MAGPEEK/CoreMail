@@ -1,5 +1,5 @@
 import {
-  prisma, createMessageInThread, threadForNewMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
+  prisma, createMessageInThread, threadForNewMessage, copyMessages, moveMessages, modifyFlags, expunge, verifyMailCredentials, isMailboxWriteBlocked, OVER_QUOTA_MESSAGE, inBatches,
   parseRawMessage, storeRawMessage, truncateBodyColumn, parseMimeTree, headerBytes, bodyBytes,
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
@@ -648,9 +648,11 @@ export async function handleCopy(
     return;
   }
   // Fresh UIDs + one modSeq in the target, reserved atomically (never a stale uidNext).
+  // RFC 9051 §6.4.7: a failed COPY leaves the target unchanged (a retry must not duplicate),
+  // so one transaction — not batches — with a timeout scaled to the number of messages.
   const { mapping } = await prisma.$transaction((tx) => copyMessages(
     tx, sourceMsgs.map((m) => m.id), target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
-  ));
+  ), { timeout: Math.min(120_000, 5_000 + sourceMsgs.length * 10), maxWait: 10_000 });
   if (mapping.length > 0) await refreshCounters([target.id]);
 
   const copyUid = `[COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}]`;
@@ -713,21 +715,31 @@ export async function handleMove(
   const crossMailbox = target.mailboxId !== sourceMailboxId;
   // 10.9.4: only rows still live in the selected folder move — one another client
   // moved or expunged since loadMessages stays where it is (and is not reported).
-  const { mapping } = await prisma.$transaction((tx) => moveMessages(
-    tx, matched.map((m) => m.id), target.id,
-    {
-      targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
-      ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
-    },
-  ));
+  // One transaction per 1000 messages; a failing batch → NO, earlier batches stay moved (inBatches).
+  const mapping: Array<{ oldUid: number; newUid: number }> = [];
+  try {
+    await inBatches(matched.map((m) => m.id), async (ids) => {
+      const moved = (await prisma.$transaction((tx) => moveMessages(
+        tx, ids, target.id,
+        {
+          targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
+          ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
+        },
+      ))).mapping;
+      mapping.push(...moved);
+      return moved;
+    });
+  } finally {
+    // 9.4: moving out of a foreign folder (also into the own mailbox) is audited — also the
+    // batches already moved when a later one fails.
+    auditImapAccess(session, selectedAccess(session) ?? target.target.foreign, 'mailbox.foreign.message.move', {
+      count: mapping.length, from: view.folderName, to: target.target.folderName,
+    });
+  }
   if (mapping.length > 0) {
     await refreshCounters([view.folderId, target.id]);
     sendUntagged(session, `OK [COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}] Moved`);
   }
-  // 9.4: moving out of a foreign folder (also into the own mailbox) is audited.
-  auditImapAccess(session, selectedAccess(session) ?? target.target.foreign, 'mailbox.foreign.message.move', {
-    count: mapping.length, from: view.folderName, to: target.target.folderName,
-  });
   // RFC 6851 §3.3: EXPUNGE responses for the moved messages. Nothing to expunge
   // when moving into the same folder.
   reportExpunged(session, view, new Set(mapping.map((m) => m.oldUid)));
@@ -1495,7 +1507,12 @@ export async function handleFetch(
       emitted.add(key);
       return true;
     };
+    // Response budget per message: 2× the message (BODY[HEADER] + BODY[TEXT] + BODY[]) plus
+    // 64 KiB. Section literals are views into the message until toBuffer copies them; BINARY
+    // decodes a new buffer per item, so its decoded size counts. Checked after every item.
+    let literalBytes = 0;
     for (const item of items) {
+      const pushed = parts.length;
       switch (item.kind) {
         case 'UID': break;
         case 'FLAGS': if (once('FLAGS')) parts.push([`FLAGS ${flagList(flags)}`]); break;
@@ -1550,17 +1567,22 @@ export async function handleFetch(
             sendNo(session, tag, '[UNKNOWN-CTE] Unknown Content-Transfer-Encoding');
             return;
           }
+          literalBytes += data?.length ?? 0;
           if (item.kind === 'BINARY.SIZE') parts.push([`${label} ${data?.length ?? 0}`]);
           else parts.push(data === null ? [`${label} NIL`] : [`${label} `, ...binaryLiteral(applyPartial(data, item.partial))]);
           break;
         }
+      }
+      if (item.kind !== 'BINARY') for (const c of parts.slice(pushed).flat()) if (Buffer.isBuffer(c)) literalBytes += c.length;
+      if (cached && literalBytes > 2 * cached.raw.length + 65_536) {
+        sendNo(session, tag, '[LIMIT] FETCH response too large, request fewer body sections');
+        return;
       }
     }
     if (flagsChanged && once('FLAGS')) parts.push([`FLAGS ${flagList(flags)}`]);
     if (wantModSeq) parts.push([`MODSEQ (${msg.modSeq})`]);
     // Flags reported here count as known (no second unsolicited FETCH later).
     if (emitted.has('FLAGS')) markReported(view, msg.uid, msg.modSeq);
-
     session.socket.write(toBuffer([`* ${seqNum} FETCH (`, ...joinChunks(parts), ')\r\n']));
     // A client that does not read its responses must not make us buffer the whole set.
     await waitForOutputRoom(session);
@@ -1667,7 +1689,7 @@ export async function handleStore(
     return;
   }
 
-  // One new mailbox modSeq for the whole STORE (RFC 7162 §3.1: HIGHESTMODSEQ ≥ every MODSEQ).
+  // One new mailbox modSeq per batch of the STORE (RFC 7162 §3.1: HIGHESTMODSEQ ≥ every MODSEQ).
   // The flags read above only decide whether a write is needed: the new flags
   // are computed from the rows re-read under the mailbox lock (modifyFlags), so
   // concurrent "+FLAGS" from two clients both survive.
@@ -1675,14 +1697,15 @@ export async function handleStore(
   const mailboxId = selectedMailboxId(session, view);
   const fresh = new Map<string, { flags: string[]; modSeq: bigint }>();
   const conflicts = new Set<string>();
-  const stored = toWrite.length === 0 ? [] : await prisma.$transaction((tx) => modifyFlags(
-    tx, toWrite.map((c) => c.id), (flags, modSeq, id) => {
+  // One transaction per 1000 messages; a failing batch → NO, earlier batches stay stored (inBatches).
+  const stored = await inBatches(toWrite.map((c) => c.id), (ids) => prisma.$transaction((tx) => modifyFlags(
+    tx, ids, (flags, modSeq, id) => {
       fresh.set(id, { flags, modSeq });
       if (unchangedSince !== null && modSeq > unchangedSince) { conflicts.add(id); return null; }
       const updated = apply(flags);
       return differs(updated, flags) ? updated : null;
     }, { mailboxId },
-  ));
+  )));
   const storedById = new Map(stored.map((s) => [s.id, s]));
   for (const r of [...results]) {
     if (conflicts.has(r.id)) {
@@ -1752,8 +1775,10 @@ export async function handleExpunge(session: ImapSession, tag: string, uidSet?: 
 
   // Only messages the client knows about (its view) are candidates — w3: and
   // only those the user may delete (all, or their own).
-  const candidates = uidSet !== undefined ? resolveSet(view, uidSet, true) : view.uids;
-  const toDelete = expungeable(session, access, (await loadMessages(view.folderId, candidates, false)).filter((m) => hasFlag(m.flags, '\\Deleted')));
+  const candidates = new Set(uidSet !== undefined ? resolveSet(view, uidSet, true) : view.uids);
+  // Only the \Deleted rows are read (like CLOSE), never the whole folder.
+  const deleted = await prisma.message.findMany({ where: stillDeletedIn(view.folderId), select: { id: true, uid: true, createdBy: true } });
+  const toDelete = expungeable(session, access, deleted.filter((m) => candidates.has(m.uid)));
   if (toDelete.length > 0) await expungeDeleted(session, view, toDelete.map((m) => m.id));
   // The EXPUNGE responses (ours and those of other clients) come from the view sync.
   await completeWithUpdates(session, tag, uidSet !== undefined ? 'UID EXPUNGE completed' : 'EXPUNGE completed', true, true);

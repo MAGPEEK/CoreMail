@@ -99,12 +99,19 @@ class Cursor {
   }
 }
 
-function parseKey(c: Cursor): SearchKey {
+/** Bounds of a search program: parsing, evaluation and the hasModseq/needsBody walks recurse per level. */
+export const MAX_SEARCH_KEYS = 1000;
+export const MAX_SEARCH_DEPTH = 64;
+interface Budget { keys: number }
+
+function parseKey(c: Cursor, budget: Budget, depth: number): SearchKey {
+  if (++budget.keys > MAX_SEARCH_KEYS) throw new SearchSyntaxError(`Too many search keys (at most ${MAX_SEARCH_KEYS})`);
+  if (depth > MAX_SEARCH_DEPTH) throw new SearchSyntaxError(`Search program nested too deeply (at most ${MAX_SEARCH_DEPTH})`);
   const token = c.next();
   if (!token) throw new SearchSyntaxError('Missing search key');
   if (token.type === 'list') {
     if (token.items.length === 0) throw new SearchSyntaxError('Empty search key list');
-    return andOf(parseKeys(new Cursor(token.items)));
+    return andOf(parseKeys(new Cursor(token.items), budget, depth + 1));
   }
   if (token.type !== 'atom') throw new SearchSyntaxError('Unexpected string in search program');
 
@@ -123,8 +130,8 @@ function parseKey(c: Cursor): SearchKey {
     return { op: 'date', field: dateKey[0], cmp: dateKey[1], day };
   }
   switch (name) {
-    case 'NOT': return { op: 'not', key: parseKey(c) };
-    case 'OR': { const left = parseKey(c); const right = parseKey(c); return { op: 'or', left, right }; }
+    case 'NOT': return { op: 'not', key: parseKey(c, budget, depth + 1) };
+    case 'OR': { const left = parseKey(c, budget, depth + 1); const right = parseKey(c, budget, depth + 1); return { op: 'or', left, right }; }
     case 'KEYWORD':
     case 'UNKEYWORD':
       return { op: 'flag', flag: c.atom(name), set: name === 'KEYWORD' };
@@ -160,9 +167,9 @@ function parseKey(c: Cursor): SearchKey {
   throw new SearchSyntaxError(`Unknown search key ${token.value}`);
 }
 
-function parseKeys(c: Cursor): SearchKey[] {
+function parseKeys(c: Cursor, budget: Budget, depth: number): SearchKey[] {
   const keys: SearchKey[] = [];
-  while (!c.done) keys.push(parseKey(c));
+  while (!c.done) keys.push(parseKey(c, budget, depth));
   return keys;
 }
 
@@ -202,7 +209,7 @@ export function parseSearch(tokens: Token[]): SearchProgram {
     charset = c.string('CHARSET').toUpperCase();
   }
 
-  const keys = parseKeys(c);
+  const keys = parseKeys(c, { keys: 0 }, 0);
   if (keys.length === 0) throw new SearchSyntaxError('Missing search key');
   return { returnOptions, charset, key: andOf(keys) };
 }

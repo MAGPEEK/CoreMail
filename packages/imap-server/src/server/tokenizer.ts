@@ -22,6 +22,9 @@ export type CommandSegment = string | Buffer;
 
 export class ImapParseError extends Error {}
 
+/** Deepest list nesting a command may use (renderToken / tokenToArg recurse once per level). */
+export const MAX_LIST_DEPTH = 64;
+
 // "{n}" / "{n+}", and the literal8 form "~{n}" (RFC 3516 / RFC 9051 APPEND with BINARY).
 const LITERAL_MARKER = /~?\{(\d+)(\+?)\}$/;
 
@@ -62,7 +65,10 @@ export function tokenize(segments: readonly CommandSegment[]): Token[] {
     while (i < text.length) {
       const ch = text[i] as string;
       if (ch === ' ') { i++; continue; }
-      if (ch === '(') { const list: Token = { type: 'list', items: [] }; top().push(list); stack.push(list.items); i++; continue; }
+      if (ch === '(') {
+        if (stack.length > MAX_LIST_DEPTH) throw new ImapParseError('Lists nested too deeply');
+        const list: Token = { type: 'list', items: [] }; top().push(list); stack.push(list.items); i++; continue;
+      }
       if (ch === ')') {
         if (stack.length === 1) throw new ImapParseError('Unbalanced ")"');
         stack.pop(); i++; continue;

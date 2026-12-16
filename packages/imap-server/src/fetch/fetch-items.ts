@@ -29,6 +29,9 @@ export type FetchItem =
 
 export class FetchParseError extends Error {}
 
+/** BODY[...] / BINARY[...] items one FETCH may ask for. */
+export const MAX_SECTION_ITEMS = 32;
+
 const SIMPLE = new Set<string>([
   'UID', 'FLAGS', 'INTERNALDATE', 'RFC822.SIZE', 'ENVELOPE', 'BODYSTRUCTURE', 'BODY', 'MODSEQ',
   'RFC822', 'RFC822.HEADER', 'RFC822.TEXT',
@@ -149,5 +152,9 @@ export function parseFetchItems(input: string): FetchItem[] {
     items.push({ kind: upper as SimpleItem });
   }
   if (items.length === 0) throw new FetchParseError('Missing FETCH data items');
+  // Each BODY[...]<o.n> / BINARY[...] with another offset is one more copy of the content in the response.
+  if (items.filter((it) => it.kind === 'SECTION' || it.kind === 'BINARY').length > MAX_SECTION_ITEMS) {
+    throw new FetchParseError(`Too many body sections (at most ${MAX_SECTION_ITEMS})`);
+  }
   return items;
 }

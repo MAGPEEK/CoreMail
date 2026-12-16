@@ -61,6 +61,24 @@ const seenIn = (flags: readonly string[] | undefined): boolean => flags?.include
 /** Interactive transaction client (or the root client for single-statement use). */
 export type MessageStoreTx = Prisma.TransactionClient;
 
+/** Message ids per transaction of a bulk write (IMAP STORE/COPY/MOVE over a whole folder). */
+export const WRITE_BATCH_SIZE = 1000;
+
+/**
+ * Runs `run` on consecutive batches of `ids` (order kept) and concatenates the results.
+ * The caller opens one transaction per batch, so `UID STORE 1:* +FLAGS` on 20k messages
+ * neither runs into the transaction timeout nor holds the mailbox row lock all along;
+ * each batch is a complete write (own modSeq, counters, change event).
+ * Partial failure: batches committed before the failing one stay applied and the error
+ * propagates — the IMAP command answers NO, and the next command's view sync reports
+ * the applied changes (FETCH FLAGS / EXPUNGE) to the client.
+ */
+export async function inBatches<T>(ids: readonly string[], run: (batch: string[]) => Promise<T[]>, size = WRITE_BATCH_SIZE): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(...await run(ids.slice(i, i + size)));
+  return out;
+}
+
 export interface Allocation {
   /** First UID of the reserved block (`count` consecutive UIDs). */
   firstUid: number;
