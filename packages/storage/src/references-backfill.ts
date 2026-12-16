@@ -15,6 +15,8 @@
  *    (Redis lock `storage:references-backfill:lock`, refreshed with a token check
  *    between batches and released with compare-and-delete), with pauses between
  *    batches and a long idle interval once a pass over the table is complete.
+ *    A complete pass sets {@link REFERENCES_BACKFILL_PASS_KEY} (the thread
+ *    backfill, storage thread.ts, waits for it).
  *
  * Only the header section of the stored raw object is read (streamed, stops at
  * the blank line). Rows without a raw object (legacy rows; the reconstruction
@@ -62,6 +64,9 @@ export const REFERENCES_BACKFILL_IDLE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** Pause between two batches of one run (low priority). */
 export const REFERENCES_BACKFILL_PAUSE_MS = 250;
 export const REFERENCES_BACKFILL_LOCK_KEY = 'storage:references-backfill:lock';
+/** Set (shared by all instances) once a background pass reached the end of the table. */
+export const REFERENCES_BACKFILL_PASS_KEY = 'storage:references-backfill:pass-complete';
+const PASS_KEY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Read failures after which a row is skipped until its failure counter expires. */
 export const REFERENCES_BACKFILL_MAX_ATTEMPTS = 3;
 /** Lifetime of a failure counter (from the first failure). */
@@ -486,7 +491,13 @@ export async function runLockedReferencesBackfill(
       total.failed += r.failed;
       total.skipped += r.skipped;
       if (r.cursor) cursor = r.cursor;
-      if (r.exhausted) { cursor = null; total.more = false; break; }
+      if (r.exhausted) {
+        cursor = null;
+        total.more = false;
+        await redis.set(REFERENCES_BACKFILL_PASS_KEY, new Date().toISOString(), 'PX', PASS_KEY_TTL_MS, 'NX')
+          .catch((err: unknown) => log.debug({ err }, 'references backfill: pass marker not written'));
+        break;
+      }
       // Only read failures in this batch: the object store is probably down — stop
       // the run (the cursor has moved on; the next run continues after it).
       if (r.failed > 0 && r.filled === 0) break;

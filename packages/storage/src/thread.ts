@@ -22,13 +22,16 @@
  * never fails a delivery) and create the row with it ({@link createMessageInThread}).
  * Rows without one (older rows, restore, notices) are derived by
  * {@link deriveMissingThreads} — lazily by JMAP before any thread-dependent read
- * and once in the background ({@link backfillThreads}). threadId is immutable
+ * and once per start in the background ({@link startThreadBackfill}: Redis-locked,
+ * after the References backfill). threadId is immutable
  * once set (RFC 8621 §4.1.1): every write is guarded by `threadId: null`.
  */
+import { randomUUID } from 'node:crypto';
 import type { Message } from '@prisma/client';
 import { createLogger } from '@coremail/core/logger';
 import { prisma } from './prisma/index.js';
 import { splitReferences } from './references.js';
+import { REFERENCES_BACKFILL_PASS_KEY, referencesBackfillEnabled } from './references-backfill.js';
 import { createMessage, touchMessages, type MessageStoreTx, type NewMessageData } from './message-store.js';
 
 const log = createLogger('storage:thread');
@@ -339,7 +342,13 @@ export async function deriveMissingThreads(
     const node: ThreadNode = {
       ...m, systemNotice: isSystemNotice({ fromAddr: m.fromAddr, mimeTypes: m.attachments.map((a) => a.mimeType) }), ownMessage: isOwnFolder(m.folder),
     };
-    assigned.set(m.id, (await resolveThreadId(node, mailboxId, prisma, assigned)) ?? m.id);
+    try {
+      assigned.set(m.id, (await resolveThreadId(node, mailboxId, prisma, assigned)) ?? m.id);
+    } catch (err) {
+      if (!opts.quiet) throw err;
+      // backfill: this row stays without a thread for this pass, the others go on
+      log.warn({ err, messageId: m.id, mailboxId }, 'Thread backfill: row skipped');
+    }
   }
   const byThread = new Map<string, string[]>();
   for (const [id, t] of assigned) byThread.set(t, [...(byThread.get(t) ?? []), id]);
@@ -355,39 +364,112 @@ export async function deriveMissingThreads(
 }
 
 /**
- * One-time backfill of rows without a thread: batches of {@link THREAD_DERIVE_BATCH},
+ * One pass over the rows without a thread: batches of {@link THREAD_DERIVE_BATCH},
  * oldest first (parents get their ids before their children), no modSeq change.
- * Safe in several processes at once (every write is `where threadId: null`).
- * Returns the number of rows assigned.
+ * A cursor (createdAt, id) walks the table once: a row that fails is logged and
+ * left for the next pass, never retried in this one. Safe in several processes at
+ * once (every write is `where threadId: null`). `keepGoing` is asked before every
+ * batch (false: stop, e.g. the lock is lost). Returns the number of rows assigned.
  */
-export async function backfillThreads(opts: { batchSize?: number } = {}): Promise<number> {
+export async function backfillThreads(opts: { batchSize?: number; keepGoing?: () => Promise<boolean> } = {}): Promise<number> {
   const batchSize = opts.batchSize ?? THREAD_DERIVE_BATCH;
   let total = 0;
-  let lastFirst: string | undefined;
+  let after: { createdAt: Date; id: string } | null = null;
   for (;;) {
-    const rows = await prisma.message.findMany({
-      where: { threadId: null, deletedAt: null },
+    if (opts.keepGoing && !(await opts.keepGoing())) { log.warn({ assigned: total }, 'Thread backfill stopped: lock lost'); break; }
+    const rows: Array<{ id: string; createdAt: Date; folder: { mailboxId: string } }> = await prisma.message.findMany({
+      where: {
+        threadId: null, deletedAt: null,
+        ...(after ? { OR: [{ createdAt: { gt: after.createdAt } }, { createdAt: after.createdAt, id: { gt: after.id } }] } : {}),
+      },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: batchSize,
-      select: { id: true, folder: { select: { mailboxId: true } } },
+      select: { id: true, createdAt: true, folder: { select: { mailboxId: true } } },
     });
-    // nothing left, or the same rows again (nothing could be written): stop
-    if (!rows.length || rows[0]!.id === lastFirst) break;
-    lastFirst = rows[0]!.id;
+    if (!rows.length) break;
+    after = { createdAt: rows[rows.length - 1]!.createdAt, id: rows[rows.length - 1]!.id };
     const byMailbox = new Map<string, string[]>();
     for (const r of rows) byMailbox.set(r.folder.mailboxId, [...(byMailbox.get(r.folder.mailboxId) ?? []), r.id]);
     for (const [mailboxId, ids] of byMailbox) {
-      total += (await deriveMissingThreads(mailboxId, { ids, limit: ids.length, quiet: true })).size;
+      try {
+        total += (await deriveMissingThreads(mailboxId, { ids, limit: ids.length, quiet: true })).size;
+      } catch (err) {
+        log.warn({ err, mailboxId, rows: ids.length }, 'Thread backfill: rows skipped in this pass');
+      }
     }
     log.info({ batch: rows.length, assigned: total }, 'Thread backfill progress');
+    if (rows.length < batchSize) break;
   }
   if (total > 0) log.info({ assigned: total }, 'Thread backfill complete');
   return total;
 }
 
-/** Starts {@link backfillThreads} once in the background (after `delayMs`); errors are logged. */
-export function startThreadBackfill(delayMs = 60_000): void {
-  setTimeout(() => {
-    backfillThreads().catch((err: unknown) => log.warn({ err }, 'Thread backfill stopped — runs again at the next start'));
-  }, delayMs).unref();
+export const THREAD_BACKFILL_LOCK_KEY = 'storage:thread-backfill:lock';
+const THREAD_BACKFILL_LOCK_TTL_MS = 2 * 60_000;
+const THREAD_BACKFILL_RETRY_MS = 60_000;
+
+/** Minimal Redis surface (ioredis-compatible). Without `eval` the lock is neither refreshed nor released. */
+export interface ThreadBackfillRedis {
+  set(key: string, value: string, px: 'PX', ttl: number, nx: 'NX'): Promise<'OK' | null>;
+  get(key: string): Promise<string | null>;
+  eval?(script: string, numKeys: number, ...args: Array<string | number>): Promise<unknown>;
+}
+
+const REFRESH_LOCK_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
+const RELEASE_LOCK_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/**
+ * One {@link backfillThreads} pass under the Redis lock `storage:thread-backfill:lock`
+ * (refreshed with a token check before every batch, released with compare-and-delete).
+ * Null when another instance holds the lock.
+ */
+export async function runLockedThreadBackfill(redis: ThreadBackfillRedis, opts: { batchSize?: number; lockTtlMs?: number } = {}): Promise<number | null> {
+  const ttl = opts.lockTtlMs ?? THREAD_BACKFILL_LOCK_TTL_MS;
+  const token = randomUUID();
+  if (await redis.set(THREAD_BACKFILL_LOCK_KEY, token, 'PX', ttl, 'NX') !== 'OK') return null;
+  const canEval = typeof redis.eval === 'function';
+  try {
+    return await backfillThreads({
+      ...(opts.batchSize ? { batchSize: opts.batchSize } : {}),
+      // without EVAL the lock just expires: a second instance may then run too (harmless, writes are guarded)
+      keepGoing: async () => !canEval || Number(await redis.eval!(REFRESH_LOCK_SCRIPT, 1, THREAD_BACKFILL_LOCK_KEY, token, ttl).catch(() => 0)) === 1,
+    });
+  } finally {
+    if (canEval) {
+      await redis.eval!(RELEASE_LOCK_SCRIPT, 1, THREAD_BACKFILL_LOCK_KEY, token)
+        .catch((err: unknown) => log.debug({ err }, 'thread backfill: lock release failed (expires by TTL)'));
+    }
+  }
+}
+
+/**
+ * Starts one locked backfill pass per process start, once the References backfill
+ * has completed a pass ({@link REFERENCES_BACKFILL_PASS_KEY}; not awaited with
+ * REFERENCES_BACKFILL=off) — the References chain decides the thread of a reply
+ * whose parent is missing. Another instance holding the lock → retried later (the
+ * pass after it is short). Errors are logged; the next start runs again.
+ */
+export function startThreadBackfill(
+  redis: ThreadBackfillRedis,
+  opts: { initialDelayMs?: number; retryMs?: number; env?: Record<string, string | undefined> } = {},
+): { stop(): void } {
+  const waitForReferences = referencesBackfillEnabled(opts.env);
+  const retry = opts.retryMs ?? THREAD_BACKFILL_RETRY_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  const schedule = (ms: number): void => {
+    if (stopped) return;
+    timer = setTimeout(() => { void tick(); }, ms);
+    timer.unref?.();
+  };
+  const tick = async (): Promise<void> => {
+    try {
+      if (waitForReferences && !(await redis.get(REFERENCES_BACKFILL_PASS_KEY))) { schedule(retry); return; }
+      if ((await runLockedThreadBackfill(redis)) === null) schedule(retry);
+    } catch (err) {
+      log.warn({ err }, 'Thread backfill stopped — runs again at the next start');
+    }
+  };
+  schedule(opts.initialDelayMs ?? 60_000);
+  return { stop: () => { stopped = true; if (timer) clearTimeout(timer); } };
 }
