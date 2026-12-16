@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Reply, ReplyAll, Forward, Trash2, Archive, Download, Printer, ListFilter, Mail,
   AlertOctagon, ShieldOff, Code, Pin, Flag, FlagOff, FolderInput, Clock, X, Tag, Undo2,
-  ShieldAlert, ShieldCheck, CalendarClock, CheckCircle, AlertCircle, RefreshCw, ArrowDown, Lock,
+  AlertCircle, RefreshCw, ArrowDown, Lock,
 } from 'lucide-react';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { useRef, useState, type ReactNode } from 'react';
@@ -11,6 +11,7 @@ import type { Message, Folder } from '../api/types.js';
 import { useUiStore } from '../store/ui.js';
 import { toastError } from '../lib/errors.js';
 import { MessageContent, useReplyTo } from './MessageContent.js';
+import { MessageBanners } from './MessageBanners.js';
 import { CommandBar, type CommandGroup, type CommandItem } from './CommandBar.js';
 import { MoveToFolderDialog } from './MoveToFolderDialog.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
@@ -24,13 +25,13 @@ import { ContactHoverCard } from './ContactHoverCard.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { MessageReaderSkeleton } from './Skeleton.js';
 import { Modal } from './Modal.js';
-import { translate, useT } from '../i18n/useT.js';
+import { useT } from '../i18n/useT.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import {
   READER_ICONS, READER_PRIMARY, readerIconStates, readerOverflowActions,
   type ReaderAction, type ReaderActionId, type ReaderIconId,
 } from '../lib/mailCommands.js';
-import { useAutoMarkRead, useReadReceipt } from '../hooks/useReadBehaviour.js';
+import { useAutoMarkRead } from '../hooks/useReadBehaviour.js';
 import { useRegional } from '../store/preferences.js';
 import { formatLongDateTime } from '../lib/regionalFormat.js';
 import { importanceBadge } from '../lib/importance.js';
@@ -104,7 +105,7 @@ function SensitivityBadge({ value }: { value: string | null | undefined }) {
 
 export function MessageReader({ messageId }: Props) {
   const qc = useQueryClient();
-  const { openCompose, setSelectedMessage, selectedFolderId } = useUiStore();
+  const { setSelectedMessage, selectedFolderId } = useUiStore();
   // 9.3: own, shared or delegated mailbox — same API shapes, different base
   const mailbox = useActiveMailbox();
   const { base, readOnly, foreign } = mailbox;
@@ -131,11 +132,6 @@ export function MessageReader({ messageId }: Props) {
   });
   const regional = useRegional();
   useAutoMarkRead(msg, base, readOnly);
-  const receipt = useReadReceipt(msg, {
-    ownMailbox: !foreign,
-    // the message's own folder (search results span folders)
-    inJunk: folders.find((f) => f.id === (msg?.folderId ?? selectedFolderId))?.name === 'Junk',
-  });
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['messages'] });
@@ -152,11 +148,6 @@ export function MessageReader({ messageId }: Props) {
 
   const patchMutation = useMutation({
     mutationFn: (body: Record<string, unknown>) => api.patch(`${base}/messages/${messageId}`, body),
-    onSettled: invalidate,
-  });
-
-  const cancelScheduledMutation = useMutation({
-    mutationFn: () => api.post(`/mail/messages/${messageId}/cancel-scheduled`, {}),
     onSettled: invalidate,
   });
 
@@ -295,112 +286,7 @@ export function MessageReader({ messageId }: Props) {
     <div className="flex-1 flex flex-col bg-surface overflow-hidden">
       <CommandBar label={t('reader_actions_label')} groups={actionGroups} dividers={false} className="px-3 py-2 border-b border-line shrink-0 coremail-no-print" />
 
-      {/* Spam banner. Visible when rspamd score ≥ 3.0 OR the mail is in the junk folder */}
-      {(() => {
-        const score = msg.spamScore ?? null;
-        const showSpamBanner = (score !== null && score >= 3.0) || isJunkFolder;
-        if (!showSpamBanner) return null;
-        const isHighRisk = (score !== null && score >= 6.0);
-        return (
-          <div className={`px-4 py-2.5 border-b shrink-0 flex items-center gap-2.5 text-sm ${
-            isHighRisk
-              ? 'bg-danger-bg border-danger-line text-danger-fg'
-              : 'bg-warning-bg border-warning-line text-warning-fg'
-          }`}>
-            <ShieldAlert size={16} className={isHighRisk ? 'text-danger-fg shrink-0' : 'text-warning-fg shrink-0'} />
-            <div className="flex-1 min-w-0">
-              <p className="font-semibold leading-tight">
-                {isHighRisk
-                  ? 'Diese Nachricht wurde als Spam erkannt — möglicherweise gefährlich.'
-                  : isJunkFolder
-                    ? 'Diese Nachricht liegt im Junk-Ordner.'
-                    : 'Diese Nachricht zeigt Spam-Signale.'}
-              </p>
-              <p className="text-xs leading-tight">
-                {score !== null
-                  ? <>rspamd-Score: <strong className="font-mono">{score.toFixed(2)}</strong> · Links nicht ohne Prüfung anklicken</>
-                  : <>Klicken Sie unten auf „Kein Spam", falls diese Nachricht fälschlicherweise als Junk erkannt wurde.</>}
-              </p>
-            </div>
-            {isJunkFolder ? (
-              <button
-                onClick={() => { bulkMutation.mutate({ ids: [msg.id], action: 'notSpam' }); setSelectedMessage(null); }}
-                disabled={readOnly}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface text-fg border border-line-strong rounded hover:bg-surface-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                title={readOnly ? t('mail_hint_read_only') : t('reader_not_spam_tip')}
-              >
-                <ShieldCheck size={13} /> {t('reader_not_spam')}
-              </button>
-            ) : (
-              <button
-                onClick={() => withUndo('spam')}
-                disabled={readOnly}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface text-fg border border-line-strong rounded hover:bg-surface-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                title={readOnly ? t('mail_hint_read_only') : t('reader_as_junk_tip')}
-              >
-                <AlertOctagon size={13} /> {t('reader_as_junk')}
-              </button>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* 9.4: read receipt requested (Settings → Lesen: "fragen") */}
-      {receipt.action === 'ask' && (
-        <div className="px-4 py-2.5 border-b border-line shrink-0 flex items-center gap-2.5 text-sm bg-surface-2 text-fg">
-          <span className="flex-1">{msg.dispositionNotificationTo} hat eine Lesebestätigung angefordert.</span>
-          <button type="button" className="btn-primary text-xs" disabled={receipt.pending} onClick={receipt.send}>Senden</button>
-          <button type="button" className="btn-secondary text-xs" disabled={receipt.pending} onClick={receipt.ignore}>Nicht senden</button>
-        </div>
-      )}
-
-      {/* Draft (own Drafts folder): continue editing in compose (server draft) */}
-      {!foreign && currentFolder?.name === 'Drafts' && !msg.scheduledStatus && (
-        <div className="px-4 py-2.5 border-b shrink-0 flex items-center gap-2.5 text-sm bg-warning-bg border-warning-line text-warning-fg">
-          <span className="flex-1">{translate('draft_banner')}</span>
-          <button
-            type="button"
-            className="btn-primary text-xs"
-            onClick={() => openCompose({ mode: 'new', draftId: msg.id })}
-          >
-            {translate('draft_edit')}
-          </button>
-        </div>
-      )}
-
-      {/* Scheduled send banner — visible for PENDING/SENT/CANCELLED */}
-      {msg.scheduledAt && msg.scheduledStatus && (
-        <div className={`px-4 py-2.5 border-b shrink-0 flex items-center gap-2.5 text-sm ${
-          msg.scheduledStatus === 'PENDING'   ? 'bg-info-bg border-info-line text-info-fg' :
-          msg.scheduledStatus === 'SENT'      ? 'bg-success-bg border-success-line text-success-fg' :
-                                                 'bg-surface-2 border-line text-fg-muted'
-        }`}>
-          {msg.scheduledStatus === 'PENDING' && <CalendarClock size={16} className="text-info-fg shrink-0" />}
-          {msg.scheduledStatus === 'SENT'    && <CheckCircle  size={16} className="text-success-fg shrink-0" />}
-          {msg.scheduledStatus === 'CANCELLED' && <X size={16} className="text-fg-subtle shrink-0" />}
-          <div className="flex-1 min-w-0">
-            <p className="font-semibold leading-tight">
-              {msg.scheduledStatus === 'PENDING'   ? 'Diese Nachricht wird geplant gesendet' :
-               msg.scheduledStatus === 'SENT'      ? 'Geplanter Versand abgeschlossen' :
-                                                     'Geplanter Versand abgebrochen'}
-            </p>
-            <p className="text-xs leading-tight">
-              {msg.scheduledStatus === 'PENDING' ? 'Versand am ' : 'War geplant für '}
-              <strong>{new Date(msg.scheduledAt).toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' })}</strong>
-            </p>
-          </div>
-          {msg.scheduledStatus === 'PENDING' && !foreign && (
-            <button
-              onClick={() => cancelScheduledMutation.mutate()}
-              disabled={cancelScheduledMutation.isPending}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface text-fg border border-line-strong rounded hover:bg-surface-2 transition-colors disabled:opacity-50"
-              title="Planung abbrechen — Mail wird nicht gesendet"
-            >
-              <X size={13} /> Planung abbrechen
-            </button>
-          )}
-        </div>
-      )}
+      <MessageBanners msg={msg} folder={currentFolder} />
 
       {/* Header */}
       <div className="px-6 py-4 border-b border-line shrink-0 animate-page-in">

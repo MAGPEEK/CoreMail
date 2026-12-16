@@ -4,13 +4,14 @@
  * älteste zuerst"). The first card is open, the others are one-line cards
  * (sender, snippet, date); a click opens one. An open card shows the message
  * body unchanged (MessageContent) with its own Reply / Reply all / Forward and
- * marks only itself read (Settings → Lesen, like the single reading pane).
+ * marks only itself read (Settings → Lesen, like the single reading pane);
+ * the reading pane's banners (MessageBanners) show per card.
  */
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, Forward, RefreshCw, Reply, ReplyAll } from 'lucide-react';
 import { api } from '../api/client.js';
-import type { Message, ThreadMessage } from '../api/types.js';
+import type { Folder, Message, ThreadMessage } from '../api/types.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { useAutoMarkRead } from '../hooks/useReadBehaviour.js';
@@ -21,6 +22,7 @@ import { cardStack, defaultOpenId, participantsLabel } from '../lib/conversation
 import { formatListDate, formatLongDateTime } from '../lib/regionalFormat.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
 import { MessageContent, useReplyTo } from './MessageContent.js';
+import { MessageBanners } from './MessageBanners.js';
 import { MessageReaderSkeleton } from './Skeleton.js';
 
 /** Sender of a card: display name, the own address(es) as "Ich". */
@@ -37,7 +39,9 @@ function OpenCard({ summary, active }: { summary: ThreadMessage; active: boolean
   const regional = useRegional();
   const ariaKeys = useAriaKeys();
   const senderLabel = useSenderLabel();
-  const { base, readOnly } = useActiveMailbox();
+  const mailbox = useActiveMailbox();
+  const { base, readOnly } = mailbox;
+  const { data: folders = [] } = useQuery({ queryKey: mailbox.foldersKey, queryFn: () => api.get<Folder[]>(`${base}/folders`) });
   const { data: msg, isError } = useQuery({
     queryKey: ['message', summary.id],
     // the card marks read itself (immediately / after a delay / manually), like the reading pane
@@ -76,7 +80,13 @@ function OpenCard({ summary, active }: { summary: ThreadMessage; active: boolean
           ))}
         </div>
       </div>
-      {msg ? <MessageContent msg={msg} onShowExternalChange={setImagesShown} scrollClassName="px-6 py-4" />
+      {msg ? (
+        <>
+          {/* spam / receipt / draft / scheduled — judged by the message's own folder */}
+          <MessageBanners msg={msg} folder={folders.find((f) => f.id === summary.folderId)} />
+          <MessageContent msg={msg} onShowExternalChange={setImagesShown} scrollClassName="px-6 py-4" />
+        </>
+      )
         : <p role={isError ? 'alert' : 'status'} className="px-6 py-3 text-xs text-fg-subtle">{t(isError ? 'conv_load_error' : 'conv_loading')}</p>}
     </article>
   );
