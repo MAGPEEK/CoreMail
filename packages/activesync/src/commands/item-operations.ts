@@ -32,6 +32,16 @@ export const IO_STATUS = {
   BadRange: '8', UnknownStore: '9', InvalidAttachment: '15', AccessDenied: '16',
 } as const;
 
+/** Per-request caps: each Fetch loads a whole object and every result stays in memory until the end. */
+export const MAX_IO_OPERATIONS = 32;
+export const MAX_IO_RESPONSE_BYTES = 50 * 1024 * 1024;
+
+/** Payload size of a result tree (base64 data, bodies). */
+function payloadBytes(el: WbxmlElement | string): number {
+  if (typeof el === 'string') return el.length;
+  return (el.text?.length ?? 0) + (el.bytes?.length ?? 0) + (el.children ?? []).reduce((n, c) => n + payloadBytes(c), 0);
+}
+
 export interface ItemOperationsDeps {
   /** Attachment of a message in one of the user's folders (not deleted), else null. */
   findAttachment(id: string, userId: string): Promise<{ mimeType: string; size: number; storagePath: string | null } | null>;
@@ -151,9 +161,15 @@ export async function handleItemOperations(
     return encodeWbxml(pel(CP.ItemOperations, 'ItemOperations', [pel(CP.ItemOperations, 'Status', IO_STATUS.ProtocolError)]));
   }
   const results: WbxmlElement[] = [];
+  let count = 0, bytes = 0;
   for (const op of body.children ?? []) {
     if (typeof op === 'string') continue;
-    if (op.name === 'Fetch') {
+    // past a cap: status only, nothing loaded
+    const capped = ++count > MAX_IO_OPERATIONS ? IO_STATUS.ProtocolError
+      : op.name === 'Fetch' && bytes >= MAX_IO_RESPONSE_BYTES ? IO_STATUS.BadRange : null;
+    if (capped) {
+      results.push(pel(CP.ItemOperations, op.name === 'EmptyFolderContents' ? op.name : 'Fetch', [pel(CP.ItemOperations, 'Status', capped)]));
+    } else if (op.name === 'Fetch') {
       const ref = getText(op, 'FileReference');
       const collectionId = getText(op, 'CollectionId');
       const serverId = getText(op, 'ServerId');
@@ -167,6 +183,7 @@ export async function handleItemOperations(
         // LongId (Search results) and document library links are not supported
         results.push(pel(CP.ItemOperations, 'Fetch', [pel(CP.ItemOperations, 'Status', IO_STATUS.ProtocolError)]));
       }
+      bytes += payloadBytes(results[results.length - 1]!);
     } else if (op.name === 'EmptyFolderContents') {
       results.push(await emptyFolderContents(op, userId, deps));
     } else {
