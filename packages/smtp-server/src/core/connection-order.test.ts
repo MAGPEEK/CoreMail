@@ -2,6 +2,7 @@
  * Audit: connection limits in createSmtpServer.
  *  - Port 25: the per-IP check runs before the global slot is taken, so a
  *    refused socket never holds a global slot.
+ *  - Port 465: the per-IP limit is counted on the raw socket, before the TLS handshake.
  * Loopback is exempt from the limits, so each test socket gets a public
  * remoteAddress assigned before the factory sees it.
  * Run: node --import tsx --test src/core/connection-order.test.ts (in packages/smtp-server)
@@ -9,11 +10,13 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import tls from 'node:tls';
 
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/coremail_test';
 process.env['JWT_SECRET'] ??= 'test-jwt-secret-0123456789abcdef0123456789';
 process.env['PEPPER'] ??= 'test-pepper-0123456789abcdef0123456789abcd';
 process.env['LOG_LEVEL'] ??= 'error';
+process.env['SMTP_MAX_CONNS_PER_IP'] = '1'; // submission per-IP limit (465 test)
 
 const model = new Proxy({}, { get: () => async () => null });
 (globalThis as Record<string, unknown>)['__prisma'] = new Proxy({}, {
@@ -70,4 +73,37 @@ test('port 25: a socket refused by the per-IP limit does not hold a global slot'
   assert.match(await firstLine(port), /^421 4\.7\.1 /, 'second connection from X: per-IP limit');
   assert.equal(openConnectionCount(), 1, 'the refused socket holds no global slot');
   assert.match(await firstLine(port), /^220 /, 'Y still gets the second global slot');
+});
+
+/** Implicit-TLS connect; resolves with the first reply line, or on close. */
+function tlsFirstLine(port: number): Promise<{ secure: boolean; line: string; socket: tls.TLSSocket }> {
+  return new Promise((resolve) => {
+    const s = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+    sockets.push(s);
+    let secure = false;
+    let data = '';
+    s.setEncoding('utf8');
+    s.on('error', () => undefined);
+    s.on('secureConnect', () => { secure = true; });
+    s.on('data', (c: string) => { data += c; if (data.includes('\r\n')) resolve({ secure, line: data.split('\r\n')[0]!, socket: s }); });
+    s.on('close', () => resolve({ secure, line: data, socket: s }));
+  });
+}
+
+test('port 465: the per-IP limit refuses before the TLS handshake and is released on close', async () => {
+  const port = await listen(
+    createSmtpServer({ ...config(), requireAuth: true }, true, guard).server,
+    ['203.0.113.10', '203.0.113.10', '203.0.113.10'],
+  );
+  const first = await tlsFirstLine(port);
+  assert.equal(first.secure, true);
+  assert.match(first.line, /^220 /);
+  const second = await tlsFirstLine(port);
+  assert.equal(second.secure, false, 'over the limit: dropped before the handshake');
+  assert.equal(second.line, '');
+  await new Promise<void>((r) => { first.socket.once('close', () => r()); first.socket.destroy(); });
+  await new Promise((r) => setTimeout(r, 100));
+  const third = await tlsFirstLine(port);
+  assert.equal(third.secure, true, 'the slot was released when the first session closed');
+  assert.match(third.line, /^220 /);
 });
