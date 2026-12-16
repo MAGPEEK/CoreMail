@@ -23,7 +23,7 @@ const user = (id: string, email: string) => ({
   id, email, displayName: id, domainId: 'd1', role: 'USER', active: true,
   passwordHash: 'hash:secret', authSource: 'LOCAL', mailbox: null, mfa: null,
 });
-const users = [user('u1', 'bob@example.com'), user('u2', 'carol@example.com')];
+const users = [user('u1', 'bob@example.com'), user('u2', 'carol@example.com'), user('u3', 'dave@example.com')];
 /** 9.4: ProtocolPolicy rows (protocol switches). */
 const policies: Array<Record<string, unknown>> = [];
 (globalThis as Record<string, unknown>)['__prisma'] = {
@@ -235,4 +235,69 @@ test('10.9.6: WebSocket push drops changes of accounts the user does not see wit
     c.ws.close();
     fake['sharedMailboxPerm']!.findMany = original;
   }
+});
+
+const { pushConnectionGate, MAX_PUSH_CONNECTIONS } = await import('../request-limits.js');
+describe('10.10.11: push connection limits', () => {
+  const dave = basic('dave@example.com', 'secret');
+  const es = () => fetch(`http://127.0.0.1:${port}/jmap/eventsource?types=*&closeafter=no&ping=0`, { headers: { authorization: dave } });
+  const until = async (cond: () => boolean): Promise<void> => {
+    for (let i = 0; i < 80 && !cond(); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(cond());
+  };
+
+  test('at most 10 push connections per user (EventSource + WebSocket); a closed one frees its slot', async () => {
+    assert.equal(MAX_PUSH_CONNECTIONS, 10);
+    const sockets: WsConn[] = [];
+    const streams: Response[] = [];
+    try {
+      for (let i = 0; i < 5; i++) sockets.push(await openWs(dave));
+      for (let i = 0; i < 5; i++) { const r = await es(); assert.equal(r.status, 200); streams.push(r); }
+      assert.equal(pushConnectionGate.count('u3'), 10);
+      const over = await es();
+      assert.equal(over.status, 429);
+      assert.equal(((await over.json()) as { type: string }).type, 'urn:ietf:params:jmap:error:limit');
+      await assert.rejects(openWs(dave), /Unexpected server response: 429/);
+      // another user is not affected
+      const carol = await openWs(basic('carol@example.com', 'secret'));
+      carol.ws.close();
+      // one closes → a new one is accepted
+      sockets.pop()!.ws.close();
+      await until(() => pushConnectionGate.count('u3') === 9);
+      sockets.push(await openWs(dave));
+      await streams.pop()!.body!.cancel();
+      await until(() => pushConnectionGate.count('u3') === 9);
+      const again = await es();
+      assert.equal(again.status, 200);
+      streams.push(again);
+    } finally {
+      for (const s of sockets) s.ws.close();
+      for (const s of streams) await s.body!.cancel().catch(() => undefined);
+    }
+    await until(() => pushConnectionGate.count('u3') === 0);
+  });
+
+  test('a WebSocket that does not answer the ping is terminated after two heartbeats and cleaned up', async () => {
+    const srv = http.createServer();
+    attachWebSocket(srv, async () => [], '/jmap/ws', 50);
+    srv.listen(0, '127.0.0.1');
+    await new Promise((r) => srv.once('listening', r));
+    try {
+      const url = `ws://127.0.0.1:${(srv.address() as AddressInfo).port}/jmap/ws`;
+      const started = Date.now();
+      const dead = new WebSocket(url, 'jmap', { headers: { authorization: dave }, autoPong: false });
+      const live = new WebSocket(url, 'jmap', { headers: { authorization: dave } });
+      const closed = new Promise<number>((r) => dead.once('close', (code) => r(code)));
+      await Promise.all([dead, live].map((w) => new Promise((r, j) => { w.once('open', r); w.once('error', j); })));
+      assert.equal(await closed, 1006, 'terminated, no close frame');
+      assert.ok(Date.now() - started >= 90, 'not before the second tick');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(live.readyState, WebSocket.OPEN, 'a peer that answers stays');
+      live.close();
+      await until(() => pushConnectionGate.count('u3') === 0 && jmapLiveConnections.count('u3') === 0);
+    } finally {
+      srv.closeAllConnections();
+      srv.close();
+    }
+  });
 });

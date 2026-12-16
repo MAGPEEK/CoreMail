@@ -15,7 +15,8 @@
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '@coremail/storage';
-import { createLogger } from '@coremail/core';
+import { createLogger, DEVICE_ACCESS_CHANGE } from '@coremail/core';
+import { publishUserAuthChange } from '@coremail/storage/auth';
 import { requireArea } from '../../middleware/auth.js';
 import { canManageAccount } from '../../lib/rbac.js';
 import { scopeOf, scopeParam } from '../../middleware/admin-scope.js';
@@ -94,6 +95,8 @@ adminMobileRouter.patch('/devices/:id/status', requireManageableOwner, async (re
       where: { id }, data: { status: p.data.status }, select: SELECT,
     });
     log.info({ id, status: p.data.status }, 'Device status updated');
+    // 10.10.11: a waiting Ping (up to 59 min) ends now; the device's next request meets the block (129)
+    if (p.data.status !== 'OK') await publishUserAuthChange(item.user.id, DEVICE_ACCESS_CHANGE);
     res.json(item);
   } catch { res.status(404).json({ error: 'Not found' }); }
 });
@@ -110,6 +113,8 @@ adminMobileRouter.post('/devices/:id/wipe', requireManageableOwner, async (req: 
     where: { id }, data: { status: 'WIPED', remoteWipeAt: new Date(), remoteWipeAckAt: null }, select: SELECT,
   });
   log.warn({ id, deviceId: device.deviceId, userId: device.userId }, 'Remote wipe initiated');
+  // 10.10.11: end a waiting Ping now, so the wipe (140 → Provision) does not wait for the heartbeat
+  await publishUserAuthChange(device.userId, DEVICE_ACCESS_CHANGE);
   res.json({ message: 'Remote wipe requested — the device is wiped when it next connects', device: item });
 });
 

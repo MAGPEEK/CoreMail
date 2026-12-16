@@ -139,6 +139,19 @@ describe('ActiveSync Ping after credential changes', () => {
     }
   });
 
+  test('10.10.11 device blocked / wiped: the Ping ends at once with Status 1, no 401; another user\'s keeps running', async () => {
+    const bob = ping('bob@example.com', 'pw');
+    const carol = ping('carol@example.com', 'pw', 1);
+    await settle();
+    await publish({ userId: 'u1', reason: 'device-access-change' }); // what the admin wipe / block route publishes
+    const r = await bob;
+    assert.equal(r.status, 200);
+    const { decodeWbxml, getText } = await import('../wbxml.js');
+    assert.equal(getText(decodeWbxml(Buffer.from(await r.arrayBuffer())), 'Status'), '1');
+    assert.equal(await pending(carol, 100), true);
+    assert.equal((await carol).status, 200);
+  });
+
   test('finished Pings leave the registry', async () => {
     await (await ping('bob@example.com', 'pw', 1)).arrayBuffer();
     assert.equal(easLiveRequests.count('u1'), 0);

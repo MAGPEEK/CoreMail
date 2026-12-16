@@ -288,6 +288,18 @@ test('review: devices and aliases of admin accounts are ORGANIZATION_MANAGEMENT-
   assert.equal((await call('org', 'PATCH', '/mobile/devices/devAdm/status', { status: 'OK' })).status, 200);
 });
 
+test('10.10.11: wipe and block end the owner\'s waiting ActiveSync Ping (device-access-change), OK does not', async () => {
+  events.length = 0;
+  assert.equal((await call('rmA', 'PATCH', '/mobile/devices/devA/status', { status: 'OK' })).status, 200);
+  assert.deepEqual(events, [], 're-admitting a device ends nothing');
+  assert.equal((await call('rmA', 'PATCH', '/mobile/devices/devA/status', { status: 'BLOCKED' })).status, 200);
+  assert.deepEqual(events, [{ userId: 'ua1', reason: 'device-access-change' }]);
+  events.length = 0;
+  assert.equal((await call('rmA', 'POST', '/mobile/devices/devA/wipe', {})).status, 200);
+  assert.deepEqual(events, [{ userId: 'ua1', reason: 'device-access-change' }]);
+  await call('rmA', 'PATCH', '/mobile/devices/devA/status', { status: 'OK' });
+});
+
 test('review: shared-mailbox permissions — no self-grant except ORGANIZATION_MANAGEMENT', async () => {
   const self = await call('rmA', 'POST', '/shared-mailboxes/smA/permissions', { userId: 'rmA', permissions: ['FULL_ACCESS'] });
   assert.deepEqual([self.status, self.json['code']], [403, 'FORBIDDEN_ROLE'], 'scoped recipient admin, grantee itself (in scope)');

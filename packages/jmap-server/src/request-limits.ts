@@ -44,6 +44,9 @@ export class ConcurrencyGate {
 
 export const apiRequestGate = new ConcurrencyGate();
 export const uploadGate = new ConcurrencyGate();
+/** 10.10.11: open push connections (EventSource + WebSocket together) per user — each one runs buildStateChange per change. */
+export const pushConnectionGate = new ConcurrencyGate();
+export const MAX_PUSH_CONNECTIONS = 10;
 
 export function limitError(limit: string): RequestError {
   return new RequestError('limit', 400, `Too many concurrent requests (${limit})`, { limit });
