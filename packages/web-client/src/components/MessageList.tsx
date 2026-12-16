@@ -46,7 +46,7 @@ import { formatDate, formatListDate } from '../lib/regionalFormat.js';
 import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
 import { conversationKey, sortParams } from '../lib/conversationOrder.js';
-import { cardStack, participantsLabel, showCount, threadActionBody, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
+import { cardStack, participantsLabel, showCount, threadActionBody, threadIdsInFolder, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
 import { threadQuery, useThread } from '../hooks/useThread.js';
 import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
@@ -134,8 +134,8 @@ function MessageRow({
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `msg:${msg.id}`,
-    // 10.10: a conversation row with several messages here moves the whole thread (MailPage)
-    data: { kind: 'message', messageId: msg.id, folderId: msg.id /* fallback */, ...(conversation && conversation.count > 1 ? { threadId: conversation.threadId } : {}) },
+    // 10.10: a collapsed conversation row with several messages here moves the whole thread (MailPage)
+    data: { kind: 'message', messageId: msg.id, folderId: msg.id /* fallback */, ...(conversation && conversation.count > 1 && !expanded ? { threadId: conversation.threadId } : {}) },
     disabled: readOnly,
   });
   const roTitle = (t: string) => (readOnly ? READ_ONLY_HINT : t);
@@ -753,7 +753,7 @@ export function MessageList({ folderId, leading }: Props) {
     const c = threadOf(i);
     if (!c) return [i];
     const msgs = await qc.fetchQuery(threadQuery(mailbox, c.threadId));
-    return msgs.filter((m) => m.folderId === folderId).map((m) => ({ id: m.id, folderId }));
+    return threadIdsInFolder(msgs, folderId).map((id) => ({ id, folderId }));
   }))).flat();
   const archiveFolderId = folders.find((f) => f.name === 'Archive')?.id ?? null;
 

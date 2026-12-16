@@ -52,6 +52,15 @@ export function defaultOpenId(messages: readonly { id: string; date: string }[],
   return cardStack(messages, order)[0]?.id;
 }
 
+/**
+ * The messages a collapsed row stands for: the thread's messages in this
+ * folder — the set the thread actions change, also used where the contract has
+ * no thread action (junk, permanent delete, drag into another mailbox).
+ */
+export function threadIdsInFolder(messages: readonly { id: string; folderId: string }[], folderId: string): string[] {
+  return messages.filter((m) => m.folderId === folderId).map((m) => m.id);
+}
+
 /** Commands of the toolbar, context menu and keys that act on a whole collapsed row. */
 export type ThreadCommand = 'read' | 'unread' | 'flag' | 'unflag' | 'delete' | 'move' | 'archive';
 

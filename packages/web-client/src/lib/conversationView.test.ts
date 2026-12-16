@@ -77,3 +77,12 @@ test('i18n: every conv_ text exists in German, English, Spanish and Italian', as
   assert.equal(translations.de.conv_me, 'Ich');
   assert.equal(translations.en.conv_me, 'Me');
 });
+
+test('collapsed row: junk, permanent delete and cross-mailbox drag use the thread messages of this folder', async () => {
+  const { threadIdsInFolder } = await import('./conversationView.ts');
+  const thread = [
+    { id: 'a', folderId: 'inbox' }, { id: 'b', folderId: 'sent' }, { id: 'c', folderId: 'inbox' },
+  ];
+  assert.deepEqual(threadIdsInFolder(thread, 'inbox'), ['a', 'c']);
+  assert.deepEqual(threadIdsInFolder(thread, 'archive'), []);
+});

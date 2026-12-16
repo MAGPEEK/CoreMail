@@ -19,7 +19,9 @@ import { useUiStore, useUiPrefs } from '../store/ui.js';
 import { api } from '../api/client.js';
 import type { Folder } from '../api/types.js';
 import { useMailActions } from '../hooks/useMailActions.js';
-import { threadActionBody } from '../lib/conversationView.js';
+import { threadActionBody, threadIdsInFolder } from '../lib/conversationView.js';
+import { threadQuery } from '../hooks/useThread.js';
+import { toastError } from '../lib/errors.js';
 import { EmptyReader } from '../components/Skeleton.js';
 import { useActiveMailbox, ACCESSIBLE_MAILBOXES_KEY } from '../hooks/useActiveMailbox.js';
 import { useMailDeepLink } from '../hooks/useMailDeepLink.js';
@@ -230,6 +232,15 @@ export function MailPage() {
       return;
     }
     if (transfer && activeData.messageId) {
+      // 10.10: a collapsed conversation row transfers the thread's messages in this folder
+      if (activeData.threadId && !selectedIds.has(activeData.messageId) && selectedFolderId) {
+        const from = selectedFolderId;
+        const target = overData.folderId;
+        void qc.fetchQuery(threadQuery(mailbox, activeData.threadId))
+          .then((msgs) => transferMessages.mutate({ ...transfer, ids: threadIdsInFolder(msgs, from), folderId: target }))
+          .catch(toastError);
+        return;
+      }
       const ids = selectedIds.has(activeData.messageId) ? Array.from(selectedIds) : [activeData.messageId];
       transferMessages.mutate({ ...transfer, ids, folderId: overData.folderId });
       clearSelection();
