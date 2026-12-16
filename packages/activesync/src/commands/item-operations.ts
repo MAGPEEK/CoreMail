@@ -29,7 +29,7 @@ import { fetchPimItem, type FetchedPimItem } from '../pim/fetch.js';
 // itemoperations:Status ([MS-ASCMD] 2.2.3.177.7)
 export const IO_STATUS = {
   Success: '1', ProtocolError: '2', ServerError: '3', NotFound: '6',
-  BadRange: '8', UnknownStore: '9', InvalidAttachment: '15', AccessDenied: '16',
+  BadRange: '8', UnknownStore: '9', TooLarge: '11', InvalidAttachment: '15', AccessDenied: '16',
 } as const;
 
 /** Per-request caps: each Fetch loads a whole object and every result stays in memory until the end. */
@@ -166,9 +166,9 @@ export async function handleItemOperations(
     if (typeof op === 'string') continue;
     // past a cap: status only, nothing loaded
     const capped = ++count > MAX_IO_OPERATIONS ? IO_STATUS.ProtocolError
-      : op.name === 'Fetch' && bytes >= MAX_IO_RESPONSE_BYTES ? IO_STATUS.BadRange : null;
+      : op.name === 'Fetch' && bytes >= MAX_IO_RESPONSE_BYTES ? IO_STATUS.TooLarge : null;
     if (capped) {
-      results.push(pel(CP.ItemOperations, op.name === 'EmptyFolderContents' ? op.name : 'Fetch', [pel(CP.ItemOperations, 'Status', capped)]));
+      results.push(pel(CP.ItemOperations, op.name === 'EmptyFolderContents' || op.name === 'Move' ? op.name : 'Fetch', [pel(CP.ItemOperations, 'Status', capped)]));
     } else if (op.name === 'Fetch') {
       const ref = getText(op, 'FileReference');
       const collectionId = getText(op, 'CollectionId');

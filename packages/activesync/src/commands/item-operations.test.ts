@@ -157,9 +157,13 @@ test('more than MAX_IO_OPERATIONS ops → the extra ones get Status 2, nothing l
   for (const f of res.slice(0, MAX_IO_OPERATIONS)) assert.equal(status(f), '1');
   assert.equal(status(res[MAX_IO_OPERATIONS]!), '2');
   assert.equal(find(res[MAX_IO_OPERATIONS]!, 'Data', CP.ItemOperations), undefined);
+  // an operation past the cap is answered under its own name
+  const moved = await run(...Array.from({ length: MAX_IO_OPERATIONS }, () => fetchAtt('att-pdf')), [20, 0x16, [[20, 0x18, 'c1']]]);
+  assert.equal(moved[MAX_IO_OPERATIONS]!.name, 'Move');
+  assert.equal(status(moved[MAX_IO_OPERATIONS]!), '2');
 });
 
-test('cumulative response bytes past MAX_IO_RESPONSE_BYTES → later Fetches get Status 8 without loading', async () => {
+test('cumulative response bytes past MAX_IO_RESPONSE_BYTES → later Fetches get Status 11 without loading', async () => {
   const { MAX_IO_RESPONSE_BYTES } = await import('./item-operations.js');
   let reads = 0;
   const big = Buffer.alloc(Math.ceil(MAX_IO_RESPONSE_BYTES * 3 / 4) + 3);
@@ -167,6 +171,6 @@ test('cumulative response bytes past MAX_IO_RESPONSE_BYTES → later Fetches get
   const req = decodeWbxml(clientWbxml([20, 0x05, [fetchAtt('att-pdf'), fetchAtt('att-pdf'), fetchAtt('att-logo')]]));
   const tree = decodeWbxml(await handleItemOperations(req, 'u1', bigDeps));
   const res = (find(tree, 'Response', CP.ItemOperations)!.children ?? []).filter((c) => typeof c !== 'string') as ReturnType<typeof decodeWbxml>[];
-  assert.deepEqual(res.map(status), ['1', '8', '8']);
+  assert.deepEqual(res.map(status), ['1', '11', '11']);
   assert.equal(reads, 1);
 });
