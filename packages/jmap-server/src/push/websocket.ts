@@ -71,6 +71,7 @@ export function attachWebSocket(
         return;
       }
       socket.once('close', release); // also when handleUpgrade aborts without a connection
+      if (socket.destroyed) release(); // reset during authentication: 'close' already fired
       wss.handleUpgrade(req, socket, head, (ws) => handleConnection(ws, user, heartbeatMs));
     })().catch((err) => { log.error({ err }, 'WS upgrade failed'); socket.destroy(); });
   });

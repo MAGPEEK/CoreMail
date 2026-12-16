@@ -20,6 +20,7 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
     return;
   }
   res.once('close', release); // every end of the stream (client gone, closeafter, credential change, error)
+  if (req.socket.destroyed) { release(); return; } // client left during authentication: 'close' already fired
   const accounts = await resolveAccounts(user);
   const mine = accountsOf(accounts);
   const mineIds = new Set(mine.map((a) => a.accountId));

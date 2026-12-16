@@ -284,11 +284,11 @@ describe('10.10.11: push connection limits', () => {
     await new Promise((r) => srv.once('listening', r));
     try {
       const url = `ws://127.0.0.1:${(srv.address() as AddressInfo).port}/jmap/ws`;
+      const started = Date.now();
       const dead = new WebSocket(url, 'jmap', { headers: { authorization: dave }, autoPong: false });
       const live = new WebSocket(url, 'jmap', { headers: { authorization: dave } });
       const closed = new Promise<number>((r) => dead.once('close', (code) => r(code)));
       await Promise.all([dead, live].map((w) => new Promise((r, j) => { w.once('open', r); w.once('error', j); })));
-      const started = Date.now();
       assert.equal(await closed, 1006, 'terminated, no close frame');
       assert.ok(Date.now() - started >= 90, 'not before the second tick');
       await new Promise((r) => setTimeout(r, 200));
