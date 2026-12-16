@@ -419,13 +419,36 @@ const BulkActionSchema = z.object({
 mailRouter.post('/messages/bulk', async (req: Request, res: Response) => {
   const parsed = BulkActionSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
-  await bulkAction(req, res, parsed.data.ids, parsed.data.action, parsed.data.folderId);
+  const userId = req.apiUser!.userId;
+  const trains = parsed.data.action === 'spam' || parsed.data.action === 'notSpam';
+  if (trains) {
+    if (spamTrainingUsers.has(userId)) {
+      res.status(429).json({ error: 'Spam training of your previous selection is still running — please try again in a moment', code: 'SPAM_TRAINING_RUNNING' });
+      return;
+    }
+    spamTrainingUsers.add(userId);
+  }
+  let training: Promise<void> | undefined;
+  try {
+    training = (await bulkAction(req, res, parsed.data.ids, parsed.data.action, parsed.data.folderId))?.training;
+  } finally {
+    if (trains) void (training ?? Promise.resolve()).finally(() => spamTrainingUsers.delete(userId));
+  }
 });
+
+/**
+ * Users whose spam training (rspamd learn of every message of the selection) is
+ * still running: one at a time per user, a second spam/notSpam request is 429.
+ * shortcut: per gateway instance — with N replicas a user can run up to N; move to a Redis key if that matters.
+ */
+const spamTrainingUsers = new Set<string>();
 
 type BulkAction = z.infer<typeof BulkActionSchema>['action'];
 
 /** The bulk actions on own messages (also the thread actions): answers `{ ok, affected }` or an error. */
-async function bulkAction(req: Request, res: Response, ids: string[], action: BulkAction, targetFolderId: string | undefined): Promise<void> {
+async function bulkAction(
+  req: Request, res: Response, ids: string[], action: BulkAction, targetFolderId: string | undefined,
+): Promise<{ training: Promise<void> | undefined } | void> {
   const userId = req.apiUser!.userId;
 
   // Authorize: own messages only
@@ -445,6 +468,7 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
     prisma.$transaction((tx) => moveMessages(tx, ids, targetId, {
       targetMailboxId: mailboxId, sourceMailboxId: mailboxId, ...(data ? { data } : {}),
     }));
+  let training: Promise<void> | undefined;
 
   switch (action) {
     case 'read':
@@ -545,7 +569,7 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
         }
       })();
       // rspamd Bayes learning (fire and forget) — improves spam detection over time
-      void rspamdLearnBatch(ownedIds, 'learnspam', req.apiUser!.userId);
+      training = rspamdLearnBatch(ownedIds, 'learnspam', req.apiUser!.userId);
       break;
     }
     case 'notSpam': {
@@ -571,12 +595,13 @@ async function bulkAction(req: Request, res: Response, ids: string[], action: Bu
         }
       })();
       // rspamd Bayes learning: mark as ham
-      void rspamdLearnBatch(ownedIds, 'learnham', req.apiUser!.userId);
+      training = rspamdLearnBatch(ownedIds, 'learnham', req.apiUser!.userId);
       break;
     }
   }
 
   res.json({ ok: true, affected: ownedIds.length });
+  return { training };
 }
 
 // ── Conversation view: a whole thread (lib/conversations.ts) ─────────────────

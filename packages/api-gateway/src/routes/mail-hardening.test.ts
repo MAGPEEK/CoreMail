@@ -26,7 +26,7 @@ const folders: Record<string, { id: string; name: string; parentId: string | nul
   other: { id: 'other', name: 'X', parentId: null, mailboxId: 'mb2', owner: 'u2' },
 };
 const folderUpdates: Row[] = [];
-installFakePrisma({
+const fakeDb = installFakePrisma({
   folder: {
     findFirst: (a) => {
       const q = a as { where: { id?: string; mailbox?: { userId?: string }; mailboxId?: string; name?: string } };
@@ -196,4 +196,31 @@ test('GET /mail/image-proxy: authenticated and SSRF-checked', async () => {
   assert.equal((await call('GET', `/api/v1/mail/image-proxy?url=${encodeURIComponent('http://127.0.0.1:3000/api')}`, { token: t })).status, 403);
   assert.equal((await call('GET', `/api/v1/mail/image-proxy?url=${encodeURIComponent('file:///etc/passwd')}`, { token: t })).status, 400);
   assert.equal((await call('GET', '/api/v1/mail/image-proxy', { token: t })).status, 400);
+});
+
+test('spam training: one running job per user, a second spam/notSpam request is 429 until it ends', async () => {
+  const t = tok('u7');
+  let release!: () => void;
+  const gate = new Promise<null>((r) => { release = () => r(null); });
+  const saved = { ...fakeDb.models };
+  fakeDb.models['message'] = {
+    ...saved['message'],
+    findMany: () => [{ id: 'm1', folderId: 'inbox', flags: [], fromAddr: 'x@spam.test' }],
+    findFirst: () => gate, // rspamdLearnBatch loads the message: held until release()
+  };
+  fakeDb.models['mailbox'] = { ...saved['mailbox'], findFirst: () => ({ id: 'mb7' }) };
+  fakeDb.models['folder'] = { ...saved['folder'], findFirst: (a) => ((a as { where: { name?: string } }).where.name ? { id: 'sys', name: 'x', mailboxId: 'mb7' } : null) };
+  try {
+    const first = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'spam' } });
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    const second = await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } });
+    assert.deepEqual([second.status, second.json['code']], [429, 'SPAM_TRAINING_RUNNING']);
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: tok('u8'), body: { ids: ['m1'], action: 'spam' } })).status, 200, 'other users are not blocked');
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1'], action: 'notSpam' } })).status, 200, 'free again');
+  } finally {
+    release();
+    Object.assign(fakeDb.models, saved);
+  }
 });
