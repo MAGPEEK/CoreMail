@@ -18,6 +18,7 @@ import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxe
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
 import { auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
 import { emptyFolder } from '../lib/empty-folder.js';
+import { parsePaging } from './mail.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
 import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
 
@@ -876,9 +877,7 @@ userRouter.get('/shared-mailboxes/:id/folders', async (req: Request, res: Respon
 // GET /api/v1/user/shared-mailboxes/:id/folders/:folderId/messages?limit&offset
 userRouter.get('/shared-mailboxes/:id/folders/:folderId/messages', async (req: Request, res: Response) => {
   const { id, folderId } = req.params as { id: string; folderId: string };
-  const q = req.query as Record<string, string>;
-  const limit  = Math.min(parseInt(q['limit']  ?? '50', 10), 200);
-  const offset = parseInt(q['offset'] ?? '0', 10);
+  const { limit, offset } = parsePaging(req.query);
 
   const access = await getReadableSharedMailbox(req.apiUser!.userId, id);
   if (!access) { res.status(403).json({ error: 'Kein Lese-Zugriff auf diese Mailbox' }); return; }
