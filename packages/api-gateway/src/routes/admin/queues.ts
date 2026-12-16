@@ -14,7 +14,9 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { Queue, type Job } from 'bullmq';
 import { z } from 'zod';
 import { createBullMqConnection, createLogger, getRedisClient, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
-import { prisma, adminRetryJobData, invalidateQueueSettingsCache } from '@coremail/storage';
+import {
+  prisma, adminRetryJobData, invalidateQueueSettingsCache, deleteOutboundAttachments, cleanJobsWithAttachments,
+} from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 
 const log = createLogger('admin:queues');
@@ -141,6 +143,25 @@ export async function adminRetryJob(
   await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
 }
 
+/** Admin delete of one job; its stored attachments go with it (dead letters keep them for a retry). */
+export async function adminRemoveJob(job: Pick<Job, 'id' | 'data' | 'remove'>): Promise<void> {
+  const data = job.data as Parameters<typeof deleteOutboundAttachments>[0];
+  await job.remove();
+  await deleteOutboundAttachments(data).catch((err: unknown) => log.warn({ err, id: job.id }, 'Attachment cleanup failed'));
+}
+
+const FLUSH_PAGE = 5000;
+
+/** Admin flush of one state, page by page so the removed jobs' attachments can be deleted too. */
+export async function adminFlushQueue(q: Pick<Queue, 'getJobs' | 'clean'>, state: 'failed' | 'delayed' | 'completed' | 'wait'): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const n = (await cleanJobsWithAttachments(q, 0, FLUSH_PAGE, state)).length;
+    total += n;
+    if (n < FLUSH_PAGE) return total;
+  }
+}
+
 /**
  * "Retry now" for one job: a dead letter (failed) is retried with a fresh
  * retry window; a job waiting for its next attempt (delayed — the "Retry"
@@ -204,7 +225,7 @@ adminQueuesRouter.delete('/jobs/:id', async (req: Request, res: Response) => {
     await withQueue(async (q) => {
       const job = await q.getJob(id);
       if (!job) { res.status(404).json({ error: 'Job nicht gefunden' }); return; }
-      await job.remove();
+      await adminRemoveJob(job);
       log.info({ id }, 'Queue job removed');
       res.status(204).end();
     });
@@ -224,7 +245,7 @@ adminQueuesRouter.post('/flush', async (req: Request, res: Response) => {
 
   try {
     await withQueue(async (q) => {
-      await q.clean(0, 0, p.data.state === 'waiting' ? 'wait' : p.data.state as 'failed' | 'delayed' | 'completed');
+      await adminFlushQueue(q, p.data.state === 'waiting' ? 'wait' : p.data.state);
     });
     log.info({ state: p.data.state }, 'Queue flushed');
     res.json({ ok: true });

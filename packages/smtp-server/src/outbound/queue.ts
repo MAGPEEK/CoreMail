@@ -3,7 +3,7 @@ import { Readable } from 'stream';
 import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { createBullMqConnection, createLogger } from '@coremail/core';
 import {
-  prisma, downloadBuffer, deleteObject, buildOutboundJobOptions, getOutboundJobOptions, loadQueueSettings, isExpiredInQueue,
+  prisma, downloadBuffer, deleteOutboundAttachments, buildOutboundJobOptions, getOutboundJobOptions, loadQueueSettings, isExpiredInQueue,
   outboundRetryDelay, queueStartMs, receiptAddressOf, afterForeignSend, importanceMailOption, normalizeImportance,
   CRLF_STREAM_TRANSPORT, RULE_FORWARDED_HEADER,
   normalizeSensitivity, sensitivityHeaders, createTraceRecorder, traceStage,
@@ -225,9 +225,7 @@ export async function buildRawFromMessage(
 
 /** Clean up a queue job's MinIO attachments after successful delivery. */
 async function cleanupMinioAttachments(msg: StructuredMessage): Promise<void> {
-  await Promise.allSettled(
-    msg.attachments.map((att) => deleteObject(att.minioPath))
-  );
+  await deleteOutboundAttachments({ message: msg });
 }
 
 // ── BullMQ queue ──────────────────────────────────────────────────────────────
@@ -955,8 +953,8 @@ export function handleFailedJob(
 
   let bounceList: RecipientFailure[] = [];
   if (final) {
-    // Attachments stay: the admin "Retry" of a dead letter needs them; the
-    // outbound-queue/ expiry rule (object-store EXPIRY_RULES) removes them later.
+    // Attachments stay: the admin "Retry" of a dead letter needs them. Deleted when the
+    // dead letter is removed (admin delete/flush, dead-letter cleaner), else the expiry rule.
     // QueueSettings.notifyOnDeadLetter → notice to the admins (throttled)
     void deadLetter({
       jobId:    String(job.id ?? ''),

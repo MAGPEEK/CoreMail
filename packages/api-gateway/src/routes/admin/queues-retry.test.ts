@@ -10,7 +10,10 @@ import { installFakePrisma, setTestEnv } from '../../test-support/fake-prisma.js
 setTestEnv();
 installFakePrisma({});
 
-const { adminRetryJob, adminRetryOrPromoteJob } = await import('./queues.js');
+const deleted: string[] = [];
+(globalThis as unknown as { __objectStore: unknown }).__objectStore = { delete: async (key: string) => { deleted.push(key); } };
+
+const { adminRetryJob, adminRetryOrPromoteJob, adminRemoveJob, adminFlushQueue } = await import('./queues.js');
 const { isExpiredInQueue } = await import('@coremail/storage');
 
 test('adminRetryJob sets expiryBaseMs before retrying and resets the attempts', async () => {
@@ -51,4 +54,28 @@ test('"Retry now" promotes a delayed job and retries a dead letter; other states
   const active = mk('active');
   assert.equal(await adminRetryOrPromoteJob(active.job as never), false);
   assert.deepEqual(active.calls, []);
+});
+
+test('admin delete removes the job, then its stored attachments', async () => {
+  deleted.length = 0;
+  const calls: string[] = [];
+  const job = {
+    id: 'j1',
+    data: { message: { attachments: [{ minioPath: 'outbound-queue/j1/a.pdf' }, { minioPath: 'outbound-queue/j1/b.png' }] } },
+    async remove() { calls.push('remove'); },
+  };
+  await adminRemoveJob(job as never);
+  assert.deepEqual(calls, ['remove']);
+  assert.deepEqual(deleted.sort(), ['outbound-queue/j1/a.pdf', 'outbound-queue/j1/b.png']);
+});
+
+test('admin flush deletes the attachments of the removed jobs only', async () => {
+  deleted.length = 0;
+  const att = (id: string) => ({ id, data: { message: { attachments: [{ minioPath: `outbound-queue/${id}/x` }] } } });
+  const q = {
+    getJobs: async () => [att('a'), att('b')],
+    clean: async (grace: number, limit: number, state: string) => { assert.deepEqual([grace, limit, state], [0, 5000, 'failed']); return ['a']; },
+  };
+  assert.equal(await adminFlushQueue(q as never, 'failed'), 1);
+  assert.deepEqual(deleted, ['outbound-queue/a/x']);
 });

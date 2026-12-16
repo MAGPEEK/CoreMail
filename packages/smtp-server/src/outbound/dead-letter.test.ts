@@ -16,6 +16,9 @@ let queueSettingsRow: Record<string, unknown> | null = null;
   queueSettings: { findUnique: async () => queueSettingsRow },
 };
 
+const deleted: string[] = [];
+(globalThis as unknown as { __objectStore: unknown }).__objectStore = { delete: async (key: string) => { deleted.push(key); } };
+
 const { notifyDeadLetter, buildDeadLetterNotice, cleanQueueOnce } = await import('./dead-letter.js');
 
 const INFO = { jobId: 'j1', from: 'alice@local.example', to: ['x@ext.example'], subject: 'Report\r\nBcc: evil@x', reason: '550 User unknown', smtpCode: 550, attempts: 1 };
@@ -46,7 +49,7 @@ test('notifyOnDeadLetter=false → nothing; throttle → only the first notice',
 
 test('cleaner uses completedRetentionHours and only flushes dead letters with autoFlushDead', async () => {
   const calls: Array<[number, number, string]> = [];
-  const queue = { clean: async (grace: number, limit: number, type: string) => { calls.push([grace, limit, type]); return ['a']; } };
+  const queue = { getJobs: async () => [], clean: async (grace: number, limit: number, type: string) => { calls.push([grace, limit, type]); return ['a']; } };
   queueSettingsRow = { completedRetentionHours: 2, autoFlushDead: false, deadLetterRetentionDays: 3 };
   await cleanQueueOnce(queue as never);
   assert.deepEqual(calls, [[2 * 3_600_000, 1000, 'completed']]);
@@ -54,4 +57,19 @@ test('cleaner uses completedRetentionHours and only flushes dead letters with au
   queueSettingsRow = { completedRetentionHours: 2, autoFlushDead: true, deadLetterRetentionDays: 3 };
   await cleanQueueOnce(queue as never);
   assert.deepEqual(calls, [[2 * 3_600_000, 1000, 'completed'], [3 * 86_400_000, 1000, 'failed']]);
+});
+
+test('cleaner deletes the attachments of exactly the dead letters clean() removed', async () => {
+  deleted.length = 0;
+  queueSettingsRow = { completedRetentionHours: 2, autoFlushDead: true, deadLetterRetentionDays: 3 };
+  const job = (id: string) => ({ id, data: { message: { attachments: [{ minioPath: `outbound-queue/${id}/a.pdf` }] } } });
+  const getJobsCalls: unknown[] = [];
+  const queue = {
+    getJobs: async (...a: unknown[]) => { getJobsCalls.push(a); return a[0] && (a[0] as string[])[0] === 'failed' ? [job('old'), job('young')] : []; },
+    // 'young' is inside the grace period → not removed; 'other' was not a candidate
+    clean: async (_g: number, _l: number, type: string) => (type === 'failed' ? ['old', 'other'] : []),
+  };
+  assert.deepEqual(await cleanQueueOnce(queue as never), { completed: 0, failed: 2 });
+  assert.deepEqual(getJobsCalls, [[['failed'], 0, 999, true]]);
+  assert.deepEqual(deleted, ['outbound-queue/old/a.pdf']);
 });

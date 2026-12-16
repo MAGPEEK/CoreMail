@@ -13,7 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Queue } from 'bullmq';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { prisma, loadQueueSettings, invalidateQueueSettingsCache, queueCleanPlan } from '@coremail/storage';
+import { prisma, loadQueueSettings, invalidateQueueSettingsCache, queueCleanPlan, cleanJobsWithAttachments } from '@coremail/storage';
 
 const log = createLogger('smtp:dead-letter');
 
@@ -108,17 +108,18 @@ const defaultDeps: DeadLetterDeps = {
 };
 
 /** One cleaner run with the current settings. */
-export async function cleanQueueOnce(queue: Pick<Queue, 'clean'>): Promise<{ completed: number; failed: number }> {
+export async function cleanQueueOnce(queue: Pick<Queue, 'clean' | 'getJobs'>): Promise<{ completed: number; failed: number }> {
   invalidateQueueSettingsCache();
   const plan = queueCleanPlan(await loadQueueSettings());
   const completed = (await queue.clean(plan.completedGraceMs, 1000, 'completed')).length;
-  const failed = plan.failedGraceMs !== null ? (await queue.clean(plan.failedGraceMs, 1000, 'failed')).length : 0;
+  // dead letters keep their attachments (admin retry) until they are removed here
+  const failed = plan.failedGraceMs !== null ? (await cleanJobsWithAttachments(queue, plan.failedGraceMs, 1000, 'failed')).length : 0;
   if (completed || failed) log.info({ completed, failed }, 'Queue cleaner removed old jobs');
   return { completed, failed };
 }
 
 /** Starts the periodic cleaner; returns a stop function. */
-export function startQueueMaintenance(queue: Pick<Queue, 'clean'>): () => void {
+export function startQueueMaintenance(queue: Pick<Queue, 'clean' | 'getJobs'>): () => void {
   const run = () => { void cleanQueueOnce(queue).catch((err: unknown) => log.warn({ err }, 'Queue cleaner failed')); };
   const first = setTimeout(run, 60_000);
   const timer = setInterval(run, CLEAN_INTERVAL_MS);

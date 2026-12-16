@@ -18,6 +18,7 @@
  * changed retention values apply to jobs that were enqueued earlier.
  */
 import { prisma } from './prisma/index.js';
+import { deleteObject } from './minio/index.js';
 
 export interface QueueSettingsLike {
   maxRetryAttempts: number;
@@ -214,4 +215,34 @@ export function invalidateQueueSettingsCache(): void {
 /** BullMQ options for a new `smtp-outbound` job from the current QueueSettings. */
 export async function getOutboundJobOptions(): Promise<OutboundJobOptions> {
   return buildOutboundJobOptions(await loadQueueSettings());
+}
+
+// ── Stored attachments of outbound jobs ───────────────────────────────────────
+
+type OutboundJobDataLike = { message?: { attachments?: Array<{ minioPath?: string }> } | null } | null | undefined;
+type CleanState = 'completed' | 'wait' | 'delayed' | 'failed';
+
+/** Best effort: deletes the stored attachment copies of an outbound job (job.data). */
+export async function deleteOutboundAttachments(data: OutboundJobDataLike): Promise<void> {
+  const paths = (data?.message?.attachments ?? []).map((a) => a.minioPath).filter((p): p is string => !!p);
+  await Promise.allSettled(paths.map((p) => deleteObject(p)));
+}
+
+/**
+ * queue.clean() that also deletes the attachments of exactly the jobs it removed.
+ * clean() returns only ids, so the candidates are read first, oldest first as
+ * clean() walks them. A removed job missing from the candidates keeps its files
+ * (the object-store expiry rule takes them); a job that was not removed never loses them.
+ */
+export async function cleanJobsWithAttachments(
+  queue: {
+    getJobs(types: CleanState[], start: number, end: number, asc: boolean): Promise<Array<{ id?: string; data?: unknown } | undefined>>;
+    clean(grace: number, limit: number, type: CleanState): Promise<string[]>;
+  },
+  graceMs: number, limit: number, state: CleanState,
+): Promise<string[]> {
+  const candidates = await queue.getJobs([state], 0, limit - 1, true);
+  const removed = new Set(await queue.clean(graceMs, limit, state));
+  await Promise.all(candidates.map((j) => (j?.id && removed.has(j.id) ? deleteOutboundAttachments(j.data as OutboundJobDataLike) : undefined)));
+  return [...removed];
 }
