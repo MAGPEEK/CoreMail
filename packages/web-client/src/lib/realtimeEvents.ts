@@ -59,6 +59,7 @@ function mailboxPlan(d: Obj): RealtimePlan {
     if (folderIds.length) {
       for (const id of folderIds) invalidate.push(['messages', id]);
       invalidate.push(['messages', 'search']);
+      invalidate.push(['messages', 'thread']); // 10.10: open conversations span folders
     } else {
       invalidate.push(['messages']);
     }

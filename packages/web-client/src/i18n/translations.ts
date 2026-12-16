@@ -1331,6 +1331,59 @@ const totpSetupUiIt: Record<keyof typeof totpSetupUiDe, string> = {
   totp_confirm_rate_limited:   'Troppe richieste in poco tempo: il codice non è ancora stato verificato. Attenda qualche minuto e confermi con un nuovo codice della stessa app. Non avvii di nuovo la configurazione, altrimenti la voce scansionata non sarà più valida.',
 };
 
+// ── Conversation view (10.10, MessageList / ConversationReader) ─────────────
+const convUiDe = {
+  conv_me:              'Ich',
+  conv_expand:          'Verlauf aufklappen',
+  conv_collapse:        'Verlauf zuklappen',
+  conv_count:           '{count} Nachrichten im Verlauf',
+  conv_messages:        'Nachrichten des Verlaufs',
+  conv_reader:          'Verlauf: {subject}',
+  conv_loading:         'Verlauf wird geladen …',
+  conv_load_error:      'Der Verlauf konnte nicht geladen werden.',
+  conv_no_subject:      '(Kein Betreff)',
+  conv_retry:           'Erneut versuchen',
+} as const;
+
+const convUiEn: Record<keyof typeof convUiDe, string> = {
+  conv_me:              'Me',
+  conv_expand:          'Expand conversation',
+  conv_collapse:        'Collapse conversation',
+  conv_count:           '{count} messages in the conversation',
+  conv_messages:        'Messages of the conversation',
+  conv_reader:          'Conversation: {subject}',
+  conv_loading:         'Loading conversation …',
+  conv_load_error:      'The conversation could not be loaded.',
+  conv_no_subject:      '(No subject)',
+  conv_retry:           'Try again',
+};
+
+const convUiEs: Record<keyof typeof convUiDe, string> = {
+  conv_me:              'Yo',
+  conv_expand:          'Expandir conversación',
+  conv_collapse:        'Contraer conversación',
+  conv_count:           '{count} mensajes en la conversación',
+  conv_messages:        'Mensajes de la conversación',
+  conv_reader:          'Conversación: {subject}',
+  conv_loading:         'Cargando conversación …',
+  conv_load_error:      'No se pudo cargar la conversación.',
+  conv_no_subject:      '(Sin asunto)',
+  conv_retry:           'Reintentar',
+};
+
+const convUiIt: Record<keyof typeof convUiDe, string> = {
+  conv_me:              'Io',
+  conv_expand:          'Espandi conversazione',
+  conv_collapse:        'Comprimi conversazione',
+  conv_count:           '{count} messaggi nella conversazione',
+  conv_messages:        'Messaggi della conversazione',
+  conv_reader:          'Conversazione: {subject}',
+  conv_loading:         'Caricamento conversazione …',
+  conv_load_error:      'Impossibile caricare la conversazione.',
+  conv_no_subject:      '(Nessun oggetto)',
+  conv_retry:           'Riprova',
+};
+
 // ── Self-registration (10.6, pages/RegisterPage.tsx) ─────────────────────────
 const registerUiDe = {
   auth_register_link:            'Konto erstellen',
@@ -2292,6 +2345,7 @@ const de = {
   ...setupUiDe,
   ...mfaEnforceUiDe,
   ...totpSetupUiDe,
+  ...convUiDe,
   ...composeUiDe,
   ...followUpUiDe,
   ...layoutUiDe,
@@ -2678,6 +2732,7 @@ const en: Record<TranslationKey, string> = {
   ...registerUiEn,
   ...quoteUiEn,
   ...totpSetupUiEn,
+  ...convUiEn,
   ...ssprUiEn,
   language:                'Language',
   language_de:             'German',
@@ -3043,6 +3098,7 @@ const es: Record<TranslationKey, string> = {
   ...registerUiEs,
   ...quoteUiEs,
   ...totpSetupUiEs,
+  ...convUiEs,
   ...ssprUiEs,
   language:                'Idioma',
   language_de:             'Alemán',
@@ -3407,6 +3463,7 @@ const it: Record<TranslationKey, string> = {
   ...registerUiIt,
   ...quoteUiIt,
   ...totpSetupUiIt,
+  ...convUiIt,
   ...ssprUiIt,
   language:                'Lingua',
   language_de:             'Tedesco',

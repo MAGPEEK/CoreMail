@@ -1,0 +1,38 @@
+/**
+ * Which banners an open message shows above its body — the reading pane and
+ * every open card of the conversation pane (10.10) use the same decision
+ * (components/MessageBanners.tsx). No imports — unit-tested.
+ */
+export interface BannerInput {
+  /** rspamd score at delivery (null = not scanned) */
+  spamScore: number | null | undefined;
+  inJunkFolder: boolean;
+  inDraftsFolder: boolean;
+  /** shared / delegated mailbox shown */
+  foreign: boolean;
+  scheduledAt?: string | null | undefined;
+  scheduledStatus?: string | null | undefined;
+  /** useReadReceipt's action ('ask' shows the banner) */
+  receiptAction: string;
+}
+
+export interface Banners {
+  /** high risk (score ≥ 6), in the junk folder, or spam signals (score ≥ 3); null = no banner */
+  spam: 'high' | 'junk' | 'signals' | null;
+  receipt: boolean;
+  /** own Drafts folder: "continue editing" */
+  draft: boolean;
+  /** scheduled send (pending / sent / cancelled) */
+  scheduled: boolean;
+}
+
+export function messageBanners(m: BannerInput): Banners {
+  const score = m.spamScore ?? null;
+  const spamShown = (score !== null && score >= 3.0) || m.inJunkFolder;
+  return {
+    spam: !spamShown ? null : score !== null && score >= 6.0 ? 'high' : m.inJunkFolder ? 'junk' : 'signals',
+    receipt: m.receiptAction === 'ask',
+    draft: !m.foreign && m.inDraftsFolder && !m.scheduledStatus,
+    scheduled: !!m.scheduledAt && !!m.scheduledStatus,
+  };
+}

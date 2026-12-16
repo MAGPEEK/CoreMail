@@ -4,7 +4,7 @@ import { realtimePlan, parseEventData, InvalidationBatch, REALTIME_EVENTS, type 
 
 test('mailbox (own): folder list, lists of the changed folders, search, message, quota', () => {
   assert.deepEqual(realtimePlan('mailbox', { mailbox: 'own', kinds: ['messages'], folderIds: ['f1', 'f2'] }).invalidate, [
-    ['folders'], ['messages', 'f1'], ['messages', 'f2'], ['messages', 'search'], ['message'],
+    ['folders'], ['messages', 'f1'], ['messages', 'f2'], ['messages', 'search'], ['messages', 'thread'], ['message'],
     ['user-quota'], ['user-storage'], ['recoverable'],
   ]);
 });
@@ -15,7 +15,7 @@ test('mailbox: flags only → no quota; unknown folders → every list', () => {
 
 test('mailbox: shared / delegated keys; a folder-list change only refreshes that folder list', () => {
   assert.deepEqual(realtimePlan('mailbox', { mailbox: 'shared:s1', kinds: ['messages'], folderIds: ['f9'] }).invalidate, [
-    ['folders', 'shared:s1'], ['messages', 'f9'], ['messages', 'search'], ['message'], ['shared-mailbox-quota', 's1'],
+    ['folders', 'shared:s1'], ['messages', 'f9'], ['messages', 'search'], ['messages', 'thread'], ['message'], ['shared-mailbox-quota', 's1'],
   ]);
   assert.deepEqual(realtimePlan('mailbox', { mailbox: 'delegated:mb2', kinds: ['folders'] }).invalidate, [['folders', 'delegated:mb2']]);
   assert.deepEqual(realtimePlan('mailbox', { mailbox: 'bogus', kinds: ['folders'] }).invalidate, [['folders']], 'invalid key → own');

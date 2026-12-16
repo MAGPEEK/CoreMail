@@ -9,6 +9,7 @@ import toast from 'react-hot-toast';
 import { FolderTree } from '../components/FolderTree.js';
 import { MessageList } from '../components/MessageList.js';
 import { MessageReader } from '../components/MessageReader.js';
+import { ConversationReader } from '../components/ConversationReader.js';
 import { NewMailButton } from '../components/MailCommands.js';
 import { PageShell } from '../components/PageShell.js';
 import { ComposePane } from '../components/compose/ComposePane.js';
@@ -18,6 +19,9 @@ import { useUiStore, useUiPrefs } from '../store/ui.js';
 import { api } from '../api/client.js';
 import type { Folder } from '../api/types.js';
 import { useMailActions } from '../hooks/useMailActions.js';
+import { threadActionBody, threadIdsInFolder } from '../lib/conversationView.js';
+import { threadQuery } from '../hooks/useThread.js';
+import { toastError } from '../lib/errors.js';
 import { EmptyReader } from '../components/Skeleton.js';
 import { useActiveMailbox, ACCESSIBLE_MAILBOXES_KEY } from '../hooks/useActiveMailbox.js';
 import { useMailDeepLink } from '../hooks/useMailDeepLink.js';
@@ -102,7 +106,7 @@ interface ActiveDrag {
 
 export function MailPage() {
   const qc = useQueryClient();
-  const { selectedFolderId, selectedMessageId, selectedIds, setSelectedFolder, setSelectedMessage, clearSelection } = useUiStore();
+  const { selectedFolderId, selectedMessageId, selectedThreadId, selectedIds, setSelectedFolder, setSelectedMessage, clearSelection } = useUiStore();
   const mode = useLayoutMode();
   const templates = useTemplatePicker();
   const [foldersShown, setFoldersShown] = useState(false);
@@ -153,7 +157,7 @@ export function MailPage() {
     }
   }, [folders, selectedFolderId, setSelectedFolder]);
 
-  const { runWithUndo, locateIds } = useMailActions();
+  const { runWithUndo, locateIds, threadAction } = useMailActions();
 
   const reparentFolder = useMutation({
     mutationFn: ({ id, parentId, mailboxKey: key }: { id: string; parentId: string | null; mailboxKey: string }) =>
@@ -208,7 +212,7 @@ export function MailPage() {
   const handleDragEnd = (e: DragEndEvent) => {
     setActiveDrag(null);
     const overData = e.over?.data?.current as { kind?: string; folderId?: string; mailbox?: string } | undefined;
-    const activeData = e.active.data?.current as { kind?: string; messageId?: string; folderId?: string; mailbox?: string } | undefined;
+    const activeData = e.active.data?.current as { kind?: string; messageId?: string; threadId?: string; folderId?: string; mailbox?: string } | undefined;
     if (!overData || overData.kind !== 'folder' || !overData.folderId) return;
     if (!activeData) return;
     // 9.3: folders move only inside their own mailbox, and only with write access;
@@ -228,6 +232,15 @@ export function MailPage() {
       return;
     }
     if (transfer && activeData.messageId) {
+      // 10.10: a collapsed conversation row transfers the thread's messages in this folder
+      if (activeData.threadId && !selectedIds.has(activeData.messageId) && selectedFolderId) {
+        const from = selectedFolderId;
+        const target = overData.folderId;
+        void qc.fetchQuery(threadQuery(mailbox, activeData.threadId))
+          .then((msgs) => transferMessages.mutate({ ...transfer, ids: threadIdsInFolder(msgs, from), folderId: target }))
+          .catch(toastError);
+        return;
+      }
       const ids = selectedIds.has(activeData.messageId) ? Array.from(selectedIds) : [activeData.messageId];
       transferMessages.mutate({ ...transfer, ids, folderId: overData.folderId });
       clearSelection();
@@ -254,6 +267,13 @@ export function MailPage() {
     // Mail onto folder = move
     if (activeData.kind === 'message' && activeData.messageId) {
       const draggedId = activeData.messageId;
+      // 10.10: a conversation row dragged alone moves its whole thread in this folder
+      const threadMove = activeData.threadId && !selectedIds.has(draggedId) && selectedFolderId
+        ? threadActionBody('move', selectedFolderId, overData.folderId) : null;
+      if (activeData.threadId && threadMove) {
+        void threadAction(activeData.threadId, threadMove);
+        return;
+      }
       const ids = selectedIds.has(draggedId) ? Array.from(selectedIds) : [draggedId];
       // Undo (8 s, also `z`) moves each mail back to the folder it came from
       void runWithUndo('move', locateIds(ids, selectedFolderId ?? ''), overData.folderId);
@@ -277,7 +297,8 @@ export function MailPage() {
   const readerPanel = composePanel ?? (selectedMessageId && selectedIds.size === 0 ? (
     <section key={selectedMessageId} aria-label={t('mail_region_content')} className={`flex-1 animate-page-in flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>
       {contentStrip}
-      <MessageReader messageId={selectedMessageId} />
+      {/* 10.10: a conversation (conversation view) or a single message */}
+      {selectedThreadId ? <ConversationReader threadId={selectedThreadId} /> : <MessageReader messageId={selectedMessageId} />}
     </section>
   ) : (
     <section aria-label={t('mail_region_content')} className={`flex-1 flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>

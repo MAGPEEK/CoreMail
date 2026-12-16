@@ -1,0 +1,114 @@
+/**
+ * The body of an open message — attachments (webmail policy, ICS import) and
+ * the sanitized body with the external-image consent (MailBody) — plus the
+ * reply / forward action. Shared by the reading pane (MessageReader) and the
+ * cards of the conversation pane (10.10, ConversationReader).
+ */
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Ban, CalendarPlus, Download, Paperclip } from 'lucide-react';
+import { api, downloadFile } from '../api/client.js';
+import type { Message } from '../api/types.js';
+import { importIcsAttachment, showIcsImport } from '../api/calendarImport.js';
+import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
+import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
+import { isIcsFile } from '../lib/icsImport.js';
+import { textToQuotedHtml } from '../lib/mailHtml.js';
+import { attachmentAccess, parseImageDecision } from '../lib/webmailFeatures.js';
+import { toastError } from '../lib/errors.js';
+import { useUiStore } from '../store/ui.js';
+import { MailBody } from './MailBody.js';
+
+/** Reply / reply all / forward with the quoted original; sets \Answered on a reply. */
+export function useReplyTo(msg: Message | undefined, imagesShown: boolean): (mode: 'reply' | 'replyAll' | 'forward') => boolean {
+  const qc = useQueryClient();
+  const openCompose = useUiStore((s) => s.openCompose);
+  const mailbox = useActiveMailbox();
+  const { base, readOnly } = mailbox;
+  const patch = useMutation({
+    mutationFn: (body: Record<string, unknown>) => api.patch(`${base}/messages/${msg?.id}`, body),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['messages'] });
+      void qc.invalidateQueries({ queryKey: ['folders'] });
+      void qc.invalidateQueries({ queryKey: ['message', msg?.id] });
+    },
+  });
+  return (mode) => {
+    if (!msg) return false;
+    const quoted = msg.bodyHtml || textToQuotedHtml(msg.bodyText ?? '');
+    if (mode !== 'forward' && !readOnly && !msg.flags.includes('\\Answered')) {
+      // Set \Answered flag when Reply/Reply all is used
+      patch.mutate({ flags: [...msg.flags, '\\Answered'] });
+    }
+    openCompose({
+      mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: quoted, mailbox: mailbox.ref,
+      showExternalImages: imagesShown,
+      ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
+    });
+    return true;
+  };
+}
+
+export function MessageContent({ msg, onShowExternalChange, scrollClassName }: {
+  msg: Message;
+  onShowExternalChange: (shown: boolean) => void;
+  /** classes of the body's container (the reading pane scrolls it, a card does not) */
+  scrollClassName: string;
+}) {
+  const policy = useWebmailFeatures().content; // 9.4: blocked attachment types
+  return (
+    <>
+      {/* Attachments */}
+      {msg.attachments?.length > 0 && (
+        <div className="px-6 py-2 border-b border-line flex flex-wrap gap-2 shrink-0">
+          {msg.attachments.map((att) => (attachmentAccess(att.filename || '', policy) === 'blocked' ? (
+            // 9.4 webmail policy: this file type may not be downloaded
+            <span key={att.id} title={`${att.filename} — dieser Dateityp ist gesperrt`}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-fg-subtle cursor-not-allowed">
+              <Ban size={12} aria-hidden="true" />
+              {att.filename}
+              <span>(gesperrt)</span>
+            </span>
+          ) : (
+            // Fetch-to-blob with the Authorization header (a plain <a href> would
+            // reach GET /api/v1/mail/attachments/:id without a token → 401).
+            <button key={att.id} type="button" title={att.filename}
+              onClick={() => { downloadFile(`/mail/attachments/${att.id}`, att.filename || 'attachment').catch(toastError); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-fg-muted hover:bg-surface-3 transition-colors">
+              <Paperclip size={12} />
+              {att.filename}
+              <span className="text-fg-subtle">({Math.round(att.size / 1024)} KB)</span>
+              <Download size={11} className="text-fg-subtle" />
+            </button>
+          )))}
+          {msg.attachments.filter((att) => isIcsFile({ name: att.filename, type: att.mimeType })
+            && attachmentAccess(att.filename || '', policy) !== 'blocked').map((att) => (
+            <button key={`ics-${att.id}`} type="button" title={`${att.filename} in den Standardkalender übernehmen`}
+              onClick={() => { importIcsAttachment(att.id).then(showIcsImport).catch(toastError); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-2 border border-line rounded text-xs text-accent-fg hover:bg-surface-3 transition-colors">
+              <CalendarPlus size={12} aria-hidden="true" />
+              In Kalender übernehmen
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Body — with privacy images banner */}
+      {!msg.bodyHtml ? (
+        <div className={scrollClassName}>
+          <pre className="text-sm text-fg-muted whitespace-pre-wrap font-sans">{msg.bodyText}</pre>
+        </div>
+      ) : (
+        <MailBody
+          messageId={msg.id}
+          html={msg.bodyHtml}
+          attachments={msg.attachments}
+          imageDecision={parseImageDecision(msg.externalImages)}
+          sender={msg.fromAddr}
+          onShowExternalChange={onShowExternalChange}
+          scrollClassName={scrollClassName}
+          bodyClassName="prose prose-sm max-w-none"
+        />
+      )}
+    </>
+  );
+}
