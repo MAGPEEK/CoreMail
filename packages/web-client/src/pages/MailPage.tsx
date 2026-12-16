@@ -9,6 +9,7 @@ import toast from 'react-hot-toast';
 import { FolderTree } from '../components/FolderTree.js';
 import { MessageList } from '../components/MessageList.js';
 import { MessageReader } from '../components/MessageReader.js';
+import { ConversationReader } from '../components/ConversationReader.js';
 import { NewMailButton } from '../components/MailCommands.js';
 import { PageShell } from '../components/PageShell.js';
 import { ComposePane } from '../components/compose/ComposePane.js';
@@ -103,7 +104,7 @@ interface ActiveDrag {
 
 export function MailPage() {
   const qc = useQueryClient();
-  const { selectedFolderId, selectedMessageId, selectedIds, setSelectedFolder, setSelectedMessage, clearSelection } = useUiStore();
+  const { selectedFolderId, selectedMessageId, selectedThreadId, selectedIds, setSelectedFolder, setSelectedMessage, clearSelection } = useUiStore();
   const mode = useLayoutMode();
   const templates = useTemplatePicker();
   const [foldersShown, setFoldersShown] = useState(false);
@@ -285,7 +286,8 @@ export function MailPage() {
   const readerPanel = composePanel ?? (selectedMessageId && selectedIds.size === 0 ? (
     <section key={selectedMessageId} aria-label={t('mail_region_content')} className={`flex-1 animate-page-in flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>
       {contentStrip}
-      <MessageReader messageId={selectedMessageId} />
+      {/* 10.10: a conversation (conversation view) or a single message */}
+      {selectedThreadId ? <ConversationReader threadId={selectedThreadId} /> : <MessageReader messageId={selectedMessageId} />}
     </section>
   ) : (
     <section aria-label={t('mail_region_content')} className={`flex-1 flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>

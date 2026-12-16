@@ -1342,6 +1342,7 @@ const convUiDe = {
   conv_loading:         'Verlauf wird geladen …',
   conv_load_error:      'Der Verlauf konnte nicht geladen werden.',
   conv_no_subject:      '(Kein Betreff)',
+  conv_retry:           'Erneut versuchen',
 } as const;
 
 const convUiEn: Record<keyof typeof convUiDe, string> = {
@@ -1354,6 +1355,7 @@ const convUiEn: Record<keyof typeof convUiDe, string> = {
   conv_loading:         'Loading conversation …',
   conv_load_error:      'The conversation could not be loaded.',
   conv_no_subject:      '(No subject)',
+  conv_retry:           'Try again',
 };
 
 const convUiEs: Record<keyof typeof convUiDe, string> = {
@@ -1366,6 +1368,7 @@ const convUiEs: Record<keyof typeof convUiDe, string> = {
   conv_loading:         'Cargando conversación …',
   conv_load_error:      'No se pudo cargar la conversación.',
   conv_no_subject:      '(Sin asunto)',
+  conv_retry:           'Reintentar',
 };
 
 const convUiIt: Record<keyof typeof convUiDe, string> = {
@@ -1378,6 +1381,7 @@ const convUiIt: Record<keyof typeof convUiDe, string> = {
   conv_loading:         'Caricamento conversazione …',
   conv_load_error:      'Impossibile caricare la conversazione.',
   conv_no_subject:      '(Nessun oggetto)',
+  conv_retry:           'Riprova',
 };
 
 // ── Self-registration (10.6, pages/RegisterPage.tsx) ─────────────────────────
