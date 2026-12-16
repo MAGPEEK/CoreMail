@@ -335,8 +335,10 @@ services:
     image: redis:7-alpine
     container_name: coremail-redis
     restart: unless-stopped
-    # No --appendonly (creates a subdirectory, permission problem on Synology)
-    # RDB snapshots write only a single dump.rdb → no permission problems
+    # AOF (+ RDB snapshots) so queued mail jobs survive a crash. Redis 7 keeps the AOF in
+    # /data/appendonlydir; redis (UID 999) could not create it on the Synology volume, so the
+    # script creates it as root first, and docker-entrypoint.sh chowns /data (subdirectory included)
+    # to redis before dropping privileges — the same handling that lets dump.rdb be written.
     # Password: REDIS_PASSWORD from .env, else the secrets directory
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -349,13 +351,14 @@ services:
         done
         REDIS_PASSWORD="$${REDIS_PASSWORD:-$$(cat /run/coremail/redis-password)}" || exit 1
         [ -n "$$REDIS_PASSWORD" ] || { echo "redis: no REDIS_PASSWORD and no /run/coremail/redis-password" >&2; exit 1; }
-        exec docker-entrypoint.sh redis-server --save 900 1 --save 300 10 --save 60 10000 --requirepass "$$REDIS_PASSWORD"
+        mkdir -p /data/appendonlydir || exit 1
+        exec docker-entrypoint.sh redis-server --dir /data --appendonly yes --save 900 1 --save 300 10 --save 60 10000 --requirepass "$$REDIS_PASSWORD"
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     volumes:
       - /volume1/docker/coremail/data/redis:/data
       - ${COREMAIL_SECRETS_PATH:-/volume1/docker/coremail/secrets}:/run/coremail:ro
-    user: "0:0"   # Start as root so dump.rdb can be written to the Synology volume
+    user: "0:0"   # Start as root: creates appendonlydir and lets the entrypoint chown /data
     healthcheck:
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD:-$$(cat /run/coremail/redis-password)}\" redis-cli ping | grep -q PONG"]
       interval: 10s
