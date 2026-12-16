@@ -21,6 +21,7 @@ import { prisma } from '@coremail/storage';
 import { formatRfc5322Date } from '../handlers/trace.js';
 import { rcptDsn, wantsNotification, type DsnKind, type EnvelopeDsn } from '../core/dsn-params.js';
 import { domainVariants } from '../core/idn.js';
+import type { OutboundJob } from './queue.js';
 
 const log = createLogger('smtp:dsn');
 
@@ -337,20 +338,50 @@ export async function sendDsnBounce(input: DsnOptions): Promise<void> {
     return;
   }
 
-  try {
-    await storeInboundMessage(raw, {
-      fromAddr: '',     // null sender for bounce (RFC 5321)
-      rcptTo:   opts.originalFrom,
-      toJunk:   false,
-      systemNotice: true, // 9.4: our own NDR passes the mailbox's sender lists / size limit
-    });
+  if (await deliverLocalDsn(raw, opts.originalFrom)) {
     log.info(
       { to: opts.originalFrom, code: opts.smtpCode, originalMessageId: opts.originalMessageId, action: opts.action ?? 'failed' },
       'DSN delivered',
     );
-  } catch (err) {
-    log.error({ err, to: opts.originalFrom }, 'DSN delivery failed');
   }
+}
+
+/**
+ * Stores a DSN in a local sender's mailbox; true when stored. If storing fails
+ * (DB / object-store hiccup) the DSN goes to the outbound queue instead, which
+ * delivers local recipients locally and retries; its null sender is never
+ * bounced. Never throws.
+ */
+export async function deliverLocalDsn(
+  raw: Buffer,
+  to: string,
+  store: typeof storeInboundMessage = storeInboundMessage,
+  // Lazy import: queue.ts imports this module (failed-job DSN).
+  enqueue: (job: OutboundJob) => Promise<unknown> = async (job) => (await import('./queue.js')).enqueueOutbound(job),
+): Promise<boolean> {
+  try {
+    await store(raw, {
+      fromAddr: '',     // null sender for bounce (RFC 5321)
+      rcptTo:   to,
+      toJunk:   false,
+      systemNotice: true, // 9.4: our own NDR passes the mailbox's sender lists / size limit
+    });
+    return true;
+  } catch (err) {
+    log.warn({ err, to }, 'DSN delivery failed, handing it to the outbound queue');
+  }
+  try {
+    await enqueue({
+      messageId:    dsnQueueMessageId(),
+      from:         '',                       // null sender (RFC 5321 §4.5.5)
+      to:           [to],
+      rawMessage:   raw.toString('base64'),
+      systemNotice: true,
+    });
+  } catch (err) {
+    log.error({ err, to }, 'DSN delivery and enqueue failed');
+  }
+  return false;
 }
 
 /**
