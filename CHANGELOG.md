@@ -13,6 +13,29 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.15] — 2026-12-16 — Conversation view like Outlook and Gmail
+
+### Added
+
+- **Conversation view, like Outlook and Gmail.** Turn on "Group by conversation" (Settings → View, or the list menu) and every conversation is one row in the mail list:
+  - The row shows the number of mails, all participants (yourself as "Me"), the newest subject, and stays bold while a mail in it is unread.
+  - The arrow expands it: you see every mail of the conversation, also your own replies from Sent Items (with the folder name).
+  - The reading pane stacks the conversation: the newest mail is open, older ones are one-line cards you can open. Reply and forward act on the card. Spam, draft and read-receipt notices show on every card.
+  - Read/unread, flag, move, delete, junk and drag-and-drop on a collapsed row act on the whole conversation in the current folder.
+  - Works in shared and delegated mailboxes with the same permissions as single mails.
+- **How mails are matched:** by their reply headers (In-Reply-To / References), so a reply with a changed subject still belongs. Mails without these headers join a conversation only when the subject (without Re:/AW:/Fwd:) and the people match and they are at most 30 days apart. Junk and system notices never join other mails.
+- All new mail gets its conversation when it is stored (SMTP, IMAP, ActiveSync, webmail, JMAP). Existing mail is matched once by a background job after the update.
+
+### Changed
+
+- The old "group by conversation" only sorted mails with the same subject next to each other; it is replaced by the view above. The setting stays off by default.
+
+### Upgrade
+
+No configuration changes needed. A new database index is added automatically. After the update, a background job assigns conversations to existing mail in batches; large installations see it in the log for a while.
+
+---
+
 ## [10.10.14] — 2026-12-16 — Consistent quote-line hint text
 
 ### Fixed
