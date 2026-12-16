@@ -955,12 +955,8 @@ export function handleFailedJob(
 
   let bounceList: RecipientFailure[] = [];
   if (final) {
-    // Clean up MinIO attachments only on permanent failure (retries need them)
-    if (job.data.message?.attachments.length) {
-      void cleanupMinioAttachments(job.data.message).catch(
-        (e: unknown) => log.warn({ err: e, jobId: job.id }, 'MinIO cleanup failed')
-      );
-    }
+    // Attachments stay: the admin "Retry" of a dead letter needs them; the
+    // outbound-queue/ expiry rule (object-store EXPIRY_RULES) removes them later.
     // QueueSettings.notifyOnDeadLetter → notice to the admins (throttled)
     void deadLetter({
       jobId:    String(job.id ?? ''),
