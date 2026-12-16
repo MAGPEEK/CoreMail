@@ -128,6 +128,21 @@ test('at most the 5 most preferred MX hosts are tried', async () => {
   assert.equal(r.failures[0]?.permanent, false);
 });
 
+test('a temporary failure is retried even when a private backup MX is refused after it', async () => {
+  const deps: Deps = {
+    config: async () => MX_CONFIG,
+    resolveMx: async () => [{ exchange: 'mx1.ext.test', priority: 1 }, { exchange: 'backup.ext.test', priority: 2 }],
+    resolveHost: async (host) => [host === 'mx1.ext.test' ? '93.184.216.34' : '10.0.0.5'],
+    send: async () => { throw smtpErr('Message failed', '451 4.3.0 Try again later'); },
+  };
+
+  const r = await relayMessage(Buffer.from('x'), 'a@corp.test', ['b@ext.test'], {}, deps);
+
+  assert.deepEqual(r.failures.map((f) => [f.status, f.permanent]), [['4.3.0', false]], 'retry, not a 5.4.4 bounce');
+  assert.equal(r.hops?.at(-1)?.host, 'backup.ext.test');
+  assert.equal(r.hops?.at(-1)?.permanent, true, 'the refused host keeps its own trace entry');
+});
+
 test('smarthost: certificate verified against the host when TLS or credentials are used; explicit opt-out only', () => {
   const cfg = { ...MX_CONFIG, mode: 'smarthost' as const, smarthostHost: 'relay.provider.test', smarthostUsername: 'u', smarthostPassword: 'p' };
 

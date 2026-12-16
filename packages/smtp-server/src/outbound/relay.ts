@@ -727,8 +727,10 @@ async function deliverToDomain(
     const target = await resolveMxTarget(host, deps.resolveHost);
     if (target.kind === 'fail') {
       log.warn({ domain, mx: host, reason: target.failure.message }, 'MX host refused');
-      last = { delivered: [], failures: recipients.map((rcpt) => ({ rcpt, ...target.failure })) };
-      hops.push(hopOf({ mode: 'mx', domain, host }, last, {}, new Date(), 0));
+      const refused: RelayResult = { delivered: [], failures: recipients.map((rcpt) => ({ rcpt, ...target.failure })) };
+      hops.push(hopOf({ mode: 'mx', domain, host }, refused, {}, new Date(), 0));
+      // A refused (private) host never turns an earlier temporary failure into a bounce.
+      if (!last || !target.failure.permanent) last = refused;
       continue;
     }
     const options = mxTransportOptions(target.address ?? host, heloName, dkimCfg);
