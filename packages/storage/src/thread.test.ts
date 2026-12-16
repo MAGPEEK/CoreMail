@@ -120,14 +120,30 @@ const incoming = (m: Partial<Parameters<typeof threadForNewMessage>[2]> = {}) =>
   fromAddr: 'alice@x.com', toAddrs: ['me@ex.com'], ccAddrs: [] as string[], date: new Date(T0 + DAY), ...m,
 });
 
-test('store time: In-Reply-To joins the parent thread, also with a changed subject', async () => {
+test('store time: In-Reply-To joins the parent thread — a participant also with a changed subject', async () => {
+  put('p', { threadId: 'T-p' }); // from alice@x.com
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'ganz anders', fromAddr: 'Alice@X.com' })), 'T-p');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'AW: Rechnung', fromAddr: 'zed@y.com' })), 'T-p',
+    'same subject key: anyone');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: '', fromAddr: 'zed@y.com' })), 'T-p',
+    'an empty subject key counts as equal');
+});
+
+test('forged In-Reply-To / References: a stranger with another subject starts its own thread', async () => {
   put('p', { threadId: 'T-p' });
-  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'ganz anders', fromAddr: 'zed@y.com' })), 'T-p');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Gewinnspiel', fromAddr: 'zed@y.com' })), null);
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ references: ['<p@x>'], subject: 'Gewinnspiel', fromAddr: 'zed@y.com' })), null);
+  // a participant of another row of that thread (here Cc of the reply) joins
+  put('r', { threadId: 'T-p', subject: 'Re: Rechnung', ccAddrs: ['Zed@Y.com'] });
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Gewinnspiel', fromAddr: 'zed@y.com' })), 'T-p');
+  // the mailbox's own message (Sent / Drafts, any From) always joins; a stranger in INBOX does not
+  assert.equal(await threadForNewMessage('mb1', 'sent', incoming({ inReplyTo: '<p@x>', subject: 'Neues Thema', fromAddr: 'other@ex.com' })), 'T-p');
+  assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Neues Thema', fromAddr: 'carol@z.com', toAddrs: ['me@ex.com'] })), null);
 });
 
 test('store time: References with the parent missing → the known grandparent', async () => {
   put('gp', { threadId: 'T-gp' });
-  const t = await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<gone@x>', references: ['<gp@x>', '<gone@x>'], subject: 'x', fromAddr: 'zed@y.com' }));
+  const t = await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<gone@x>', references: ['<gp@x>', '<gone@x>'], subject: 'Re: Rechnung', fromAddr: 'zed@y.com' }));
   assert.equal(t, 'T-gp');
 });
 

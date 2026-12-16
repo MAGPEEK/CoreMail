@@ -6,6 +6,9 @@
  *  - otherwise the nearest known ancestor of its References chain
  *    (`Message.references`, v9.1; the parent chain when the direct parent is
  *    not in the mailbox) → its thread
+ *    — both only when the match is plausible ({@link headerThread}: same subject,
+ *    a sender who already takes part in the thread, or the mailbox's own message);
+ *    a forged header starts its own thread
  *  - otherwise an earlier-arrived reply to this message (inReplyTo = our
  *    Message-ID) that already has a thread → that thread (parent after child)
  *  - otherwise (fallback, no header match): a message with the same subject
@@ -46,9 +49,15 @@ export interface ThreadNode {
   date?: Date;
   /** Null sender, DSN, read receipt: never joined by the fallback. */
   systemNotice?: boolean;
+  /** Written by the mailbox itself (a row of its top-level Sent / Drafts): a header match always joins. */
+  ownMessage?: boolean;
 }
 
-const PARENT_SELECT = { id: true, threadId: true, messageId: true, inReplyTo: true, references: true } as const;
+const PARENT_SELECT = {
+  id: true, threadId: true, messageId: true, inReplyTo: true, references: true,
+  subject: true, fromAddr: true, toAddrs: true, ccAddrs: true, folder: { select: { name: true, parentId: true } },
+} as const;
+type ParentRow = ThreadNode & { threadId: string | null; folder?: { name: string; parentId: string | null } };
 
 function referenceList(refs: ThreadNode['references']): string[] {
   if (!refs) return [];
@@ -61,12 +70,16 @@ export const THREAD_DERIVE_BATCH = 1000;
 export const THREAD_FALLBACK_DAYS = 30;
 /** Fallback rule: same-subject candidates looked at (newest first). */
 const FALLBACK_SCAN = 50;
+/** Header gate: newest rows of the parent's thread whose addresses are looked at. */
+const PARTICIPANT_SCAN = 200;
 const MAX_DEPTH = 50;
 const DAY_MS = 86_400_000;
 
 /** Folders whose messages never share a thread (top-level, name unique per mailbox). */
 export const JUNK_FOLDER_NAME = 'Junk';
 const isJunk = (f: { name: string; parentId: string | null }): boolean => f.name === JUNK_FOLDER_NAME && f.parentId === null;
+/** Top-level Sent / Drafts: their rows are written by the mailbox itself. */
+const isOwnFolder = (f: { name: string; parentId: string | null }): boolean => f.parentId === null && (f.name === 'Sent' || f.name === 'Drafts');
 const notJunk = (mailboxId: string) => ({ mailboxId, NOT: { name: JUNK_FOLDER_NAME, parentId: null } });
 
 /** Subject without reply/forward prefixes (same set as web-client conversationOrder.ts conversationKey). */
@@ -164,7 +177,7 @@ export async function resolveThreadId(
       select: PARENT_SELECT,
       orderBy: { createdAt: 'asc' },
     });
-    if (parent) return threadOfAncestor(parent, mailboxId, db, assigned, depth);
+    if (parent) return headerThread(msg, parent, mailboxId, db, assigned, depth);
   }
   // The direct parent is not here: the nearest ancestor of the References chain
   // that is (one query for the whole chain).
@@ -181,7 +194,7 @@ export async function resolveThreadId(
       const pos = row.messageId ? ancestors.lastIndexOf(row.messageId) : -1;
       if (pos > bestPos) { best = row; bestPos = pos; } // first-arrived row wins a tie (asc order)
     }
-    if (best) return threadOfAncestor(best, mailboxId, db, assigned, depth);
+    if (best) return headerThread(msg, best, mailboxId, db, assigned, depth);
   }
   if (msg.messageId) {
     const child = await db.message.findFirst({
@@ -191,11 +204,48 @@ export async function resolveThreadId(
     });
     if (child?.threadId) return child.threadId;
   }
+  if (depth > 0) return null; // an ancestor resolved on the way: header links only (as before)
   return fallbackThreadId(msg, mailboxId, db, assigned); // null: the caller uses the message's own id
 }
 
+/**
+ * Thread of a header match (In-Reply-To / References), or null (own root) for a
+ * forged one. The match joins only if (a) the subject keys are equal (an empty key
+ * counts as equal), (c) the message is written by the mailbox itself, or (b) its
+ * sender is already a participant (From / To / Cc) of the parent's thread.
+ */
+async function headerThread(
+  msg: ThreadNode,
+  parent: ParentRow,
+  mailboxId: string,
+  db: Db,
+  assigned: Map<string, string>,
+  depth: number,
+): Promise<string | null> {
+  const thread = await threadOfAncestor(parent, mailboxId, db, assigned, depth);
+  // no subject known (callers without the parsed fields): the header alone decides, as before
+  if (msg.subject === undefined || parent.subject === undefined) return thread;
+  const key = threadSubjectKey(msg.subject);
+  const parentKey = threadSubjectKey(parent.subject);
+  if (!key || !parentKey || key === parentKey) return thread; // (a)
+  if (msg.ownMessage) return thread; // (c)
+  const from = (msg.fromAddr ?? '').trim().toLowerCase();
+  if (!from) return null;
+  const takesPart = (r: { fromAddr?: string | null; toAddrs?: readonly string[] | null; ccAddrs?: readonly string[] | null }): boolean =>
+    [r.fromAddr ?? '', ...(r.toAddrs ?? []), ...(r.ccAddrs ?? [])].some((a) => a.trim().toLowerCase() === from);
+  // (b): the parent itself first (in a backfill batch its thread may exist only in `assigned`)
+  if (takesPart(parent)) return thread;
+  const rows = await db.message.findMany({
+    where: { folder: notJunk(mailboxId), OR: [{ threadId: thread }, { id: thread }] },
+    select: { fromAddr: true, toAddrs: true, ccAddrs: true },
+    orderBy: [{ date: 'desc' }, { id: 'asc' }],
+    take: PARTICIPANT_SCAN,
+  });
+  return rows.some(takesPart) ? thread : null;
+}
+
 async function threadOfAncestor(
-  parent: ThreadNode & { threadId: string | null },
+  parent: ParentRow,
   mailboxId: string,
   db: Db,
   assigned: Map<string, string>,
@@ -203,7 +253,8 @@ async function threadOfAncestor(
 ): Promise<string> {
   const known = parent.threadId ?? assigned.get(parent.id);
   if (known) return known;
-  const t = (await resolveThreadId(parent, mailboxId, db, assigned, depth + 1)) ?? parent.id;
+  const node = parent.folder ? { ...parent, ownMessage: isOwnFolder(parent.folder) } : parent;
+  const t = (await resolveThreadId(node, mailboxId, db, assigned, depth + 1)) ?? parent.id;
   assigned.set(parent.id, t);
   return t;
 }
@@ -234,7 +285,7 @@ export async function threadForNewMessage(mailboxId: string, folderId: string, m
   try {
     const folder = await prisma.folder.findUnique({ where: { id: folderId }, select: { name: true, parentId: true } });
     if (!folder || isJunk(folder)) return null;
-    return await resolveThreadId({ id: '', ...m, systemNotice: m.systemNotice || isSystemNotice(m) }, mailboxId);
+    return await resolveThreadId({ id: '', ...m, systemNotice: m.systemNotice || isSystemNotice(m), ownMessage: isOwnFolder(folder) }, mailboxId);
   } catch (err) {
     log.warn({ err, mailboxId }, 'Thread not resolved — the row is threaded later');
     return undefined;
@@ -286,7 +337,7 @@ export async function deriveMissingThreads(
     if (assigned.has(m.id)) continue;
     if (isJunk(m.folder)) { assigned.set(m.id, m.id); continue; }
     const node: ThreadNode = {
-      ...m, systemNotice: isSystemNotice({ fromAddr: m.fromAddr, mimeTypes: m.attachments.map((a) => a.mimeType) }),
+      ...m, systemNotice: isSystemNotice({ fromAddr: m.fromAddr, mimeTypes: m.attachments.map((a) => a.mimeType) }), ownMessage: isOwnFolder(m.folder),
     };
     assigned.set(m.id, (await resolveThreadId(node, mailboxId, prisma, assigned)) ?? m.id);
   }
