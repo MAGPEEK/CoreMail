@@ -140,6 +140,10 @@ test('forged In-Reply-To / References: a stranger with another subject starts it
   // the mailbox's own message (Sent / Drafts, any From) always joins; a stranger in INBOX does not
   assert.equal(await threadForNewMessage('mb1', 'sent', incoming({ inReplyTo: '<p@x>', subject: 'Neues Thema', fromAddr: 'other@ex.com' })), 'T-p');
   assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Neues Thema', fromAddr: 'carol@z.com', toAddrs: ['me@ex.com'] })), null);
+  // a forged From of the mailbox itself (address or alias, any case) in INBOX does not count as a participant
+  for (const fromAddr of ['me@ex.com', 'INFO@ex.com']) {
+    assert.equal(await threadForNewMessage('mb1', 'in', incoming({ inReplyTo: '<p@x>', subject: 'Gewinnspiel', fromAddr })), null, fromAddr);
+  }
 });
 
 test('store time: References with the parent missing → the known grandparent', async () => {
@@ -276,19 +280,25 @@ test('locked backfill: one instance at a time, the lock is released after the pa
 test('startThreadBackfill waits for the References backfill pass (not with REFERENCES_BACKFILL=off)', async () => {
   put('root', { threadId: null });
   const redis = fakeRedis();
-  const settle = () => new Promise((res) => setTimeout(res, 30));
+  const tid = (id: string) => store.messages.find((m) => m['id'] === id)!['threadId'];
+  /** Polls (up to 2 s) until `ok`; false on timeout. */
+  const until = async (ok: () => boolean): Promise<boolean> => {
+    for (let i = 0; i < 200 && !ok(); i++) await new Promise((res) => setTimeout(res, 10));
+    return ok();
+  };
+  let polls = 0;
+  const get = redis.get;
+  redis.get = async (key) => { polls++; return get(key); };
   const h = startThreadBackfill(redis, { initialDelayMs: 0, retryMs: 5, env: {} });
   try {
-    await settle();
-    assert.equal(store.messages[0]!['threadId'], null, 'References not complete yet');
+    assert.ok(await until(() => polls >= 3), 'the job keeps asking for the References pass');
+    assert.equal(tid('root'), null, 'References not complete yet');
     redis.kv.set(REFERENCES_BACKFILL_PASS_KEY, new Date().toISOString());
-    await settle();
-    assert.equal(store.messages[0]!['threadId'], 'root');
+    assert.ok(await until(() => tid('root') === 'root'));
   } finally { h.stop(); }
   put('more', { threadId: null, subject: 'Anderes' });
   const off = startThreadBackfill(fakeRedis(), { initialDelayMs: 0, retryMs: 5, env: { REFERENCES_BACKFILL: 'off' } });
   try {
-    await settle();
-    assert.equal(store.messages.find((m) => m['id'] === 'more')!['threadId'], 'more');
+    assert.ok(await until(() => tid('more') === 'more'));
   } finally { off.stop(); }
 });

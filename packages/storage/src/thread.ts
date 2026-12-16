@@ -233,7 +233,8 @@ async function headerThread(
   if (!key || !parentKey || key === parentKey) return thread; // (a)
   if (msg.ownMessage) return thread; // (c)
   const from = (msg.fromAddr ?? '').trim().toLowerCase();
-  if (!from) return null;
+  // the own address is in nearly every thread row: a forged From of the mailbox (not in Sent / Drafts) never counts
+  if (!from || (await ownAddresses(mailboxId, db)).has(from)) return null;
   const takesPart = (r: { fromAddr?: string | null; toAddrs?: readonly string[] | null; ccAddrs?: readonly string[] | null }): boolean =>
     [r.fromAddr ?? '', ...(r.toAddrs ?? []), ...(r.ccAddrs ?? [])].some((a) => a.trim().toLowerCase() === from);
   // (b): the parent itself first (in a backfill batch its thread may exist only in `assigned`)
