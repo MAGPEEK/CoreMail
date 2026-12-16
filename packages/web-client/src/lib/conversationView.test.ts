@@ -86,3 +86,44 @@ test('collapsed row: junk, permanent delete and cross-mailbox drag use the threa
   assert.deepEqual(threadIdsInFolder(thread, 'inbox'), ['a', 'c']);
   assert.deepEqual(threadIdsInFolder(thread, 'archive'), []);
 });
+
+test('command targets: a focused sub-row is that one message, a collapsed row its thread', async () => {
+  const { listCommandTargets } = await import('./conversationView.ts');
+  // conversation A open in the reading pane, focus on a sub-row of conversation B → only that message
+  assert.deepEqual(listCommandTargets('sub-row-b2', [], 'a3', 'thread-a'), [{ id: 'b2', single: true }]);
+  // focus on a collapsed conversation row → the thread in this folder
+  assert.deepEqual(listCommandTargets('msg-row-b3', [], 'a3', 'thread-a'), [{ id: 'b3', single: false }]);
+  // checked rows win over focus
+  assert.deepEqual(listCommandTargets('sub-row-b2', ['x', 'y'], null, null), [{ id: 'x', single: false }, { id: 'y', single: false }]);
+  // no focus: the open conversation row, or the open message alone
+  assert.deepEqual(listCommandTargets(undefined, [], 'a3', 'thread-a'), [{ id: 'a3', single: false }]);
+  assert.deepEqual(listCommandTargets(undefined, [], 'b2', null), [{ id: 'b2', single: true }]);
+  // focus on a date group header: falls back to the open message
+  assert.deepEqual(listCommandTargets('grp-row-today', [], 'b2', null), [{ id: 'b2', single: true }]);
+  assert.deepEqual(listCommandTargets(undefined, [], null, null), []);
+});
+
+test('Trash and Junk: every row is a single message', async () => {
+  const { singleMessageFolder } = await import('./conversationView.ts');
+  assert.equal(singleMessageFolder({ name: 'Trash' }), true);
+  assert.equal(singleMessageFolder({ name: 'Junk' }), true);
+  assert.equal(singleMessageFolder({ name: 'INBOX' }), false);
+  assert.equal(singleMessageFolder({ name: 'Sent' }), false);
+  assert.equal(singleMessageFolder(undefined), false);
+});
+
+test('sub-row / card sender: name with address, "Ich" only for own mail outside Inbox / Junk', async () => {
+  const { threadSender } = await import('./conversationView.ts');
+  const own = ['me@x.de', ''];
+  const msg = (fromAddr: string, folderRole: string | null, fromName?: string) => ({ fromAddr, folderRole, fromName });
+  assert.deepEqual(threadSender(msg('alice@x.de', 'inbox', 'Alice'), own, 'Ich'), { name: 'Alice', addr: 'alice@x.de' });
+  assert.deepEqual(threadSender(msg('alice@x.de', null), own, 'Ich'), { name: 'alice@x.de', addr: null });
+  // spoofed own address in the Inbox / Junk: the address, not "Ich"
+  assert.deepEqual(threadSender(msg('Me@X.de', 'inbox', 'Me'), own, 'Ich'), { name: 'Me', addr: 'Me@X.de' });
+  assert.deepEqual(threadSender(msg('me@x.de', 'junk'), own, 'Ich'), { name: 'me@x.de', addr: null });
+  // own address in a custom folder or Archive, any sender in Sent / Drafts (aliases)
+  assert.deepEqual(threadSender(msg('me@x.de', null, 'Me'), own, 'Ich'), { name: 'Ich', addr: null });
+  assert.deepEqual(threadSender(msg('me@x.de', 'archive'), own, 'Ich'), { name: 'Ich', addr: null });
+  assert.deepEqual(threadSender(msg('alias@x.de', 'sent', 'Me'), own, 'Ich'), { name: 'Ich', addr: null });
+  assert.deepEqual(threadSender(msg('alias@x.de', 'drafts'), own, 'Ich'), { name: 'Ich', addr: null });
+});

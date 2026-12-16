@@ -9,7 +9,7 @@ import { useCallback } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
-import type { Folder, MessagesResponse, ThreadActionBody } from '../api/types.js';
+import type { Folder, MessagesResponse, ThreadActionBody, ThreadMessage } from '../api/types.js';
 import { toastError } from '../lib/errors.js';
 import { planUndo, splitDelete, type MessageLocation, type MailUndoableAction } from '../lib/undo-stack.js';
 import { showUndoToast } from '../components/UndoToast.js';
@@ -17,10 +17,12 @@ import { translate, fmt } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { useUiStore } from '../store/ui.js';
 import {
-  mailApiBase, foldersQueryKey, isReadOnlyMailbox, READ_ONLY_HINT,
+  mailApiBase, mailboxKey, foldersQueryKey, isReadOnlyMailbox, READ_ONLY_HINT,
   type AccessibleMailboxEntry, type MailboxRef,
 } from '../lib/mailboxContext.js';
 import { ACCESSIBLE_MAILBOXES_KEY } from './useActiveMailbox.js';
+import { threadQuery } from './useThread.js';
+import { threadIdsInFolder } from '../lib/conversationView.js';
 
 type BulkBody = { ids: string[]; action: string; folderId?: string };
 
@@ -167,6 +169,12 @@ export function useMailActions() {
     if (refuseReadOnly(ref)) return false;
     if (body.action === 'delete' && body.folderId === folderIdByName('Trash', ref)
       && !window.confirm(fmt(translate('confirm_delete_permanent'), { n: count }))) return false;
+    // the open-message caches of the messages acted on, from the loaded thread (no thread loaded → no card of it open);
+    // read before the action — the refetched thread no longer lists moved ones
+    const affected = threadIdsInFolder(
+      qc.getQueryData<ThreadMessage[]>(threadQuery({ key: mailboxKey(ref), base: mailApiBase(ref) }, threadId).queryKey) ?? [],
+      body.folderId,
+    );
     try {
       await api.post(`${mailApiBase(ref)}/threads/${encodeURIComponent(threadId)}/actions`, body);
       if (body.action === 'move' && body.targetFolderId) useUiStore.getState().noteMoveTarget(body.targetFolderId);
@@ -176,8 +184,9 @@ export function useMailActions() {
       return false;
     } finally {
       invalidate(); // the thread cache lives under ['messages', 'thread', …]
+      for (const id of affected) void qc.invalidateQueries({ queryKey: ['message', id] });
     }
-  }, [folderIdByName, invalidate, refuseReadOnly]);
+  }, [folderIdByName, invalidate, qc, refuseReadOnly]);
 
   /**
    * Original folders of message ids, looked up in the cached message lists
@@ -185,7 +194,12 @@ export function useMailActions() {
    */
   const locateIds = useCallback((ids: string[], fallbackFolderId: string): MessageLocation[] => {
     const known = new Map<string, string>();
-    for (const [, data] of qc.getQueriesData<InfiniteData<MessagesResponse>>({ queryKey: ['messages'] })) {
+    for (const [, data] of qc.getQueriesData<InfiniteData<MessagesResponse> | ThreadMessage[]>({ queryKey: ['messages'] })) {
+      // 10.10: a thread (['messages', 'thread', …]) is a plain array of its messages in all folders
+      if (Array.isArray(data)) {
+        for (const m of data) if (!known.has(m.id)) known.set(m.id, m.folderId);
+        continue;
+      }
       for (const page of data?.pages ?? []) {
         for (const m of page.messages ?? []) if (m.folderId && !known.has(m.id)) known.set(m.id, m.folderId);
       }

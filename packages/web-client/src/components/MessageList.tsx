@@ -20,7 +20,7 @@ import type { Density, ReadingPane } from '../store/ui.js';
 import { RuleEditorModal } from './RuleEditorModal.js';
 import type { RulePreset } from '../api/rule-types.js';
 import { api, downloadFile, fetchText } from '../api/client.js';
-import type { Message, MessagesResponse, MessageSummary, MessageFilter, Folder, Category, ConversationsResponse, ConversationSummary } from '../api/types.js';
+import type { Message, MessagesResponse, MessageSummary, MessageFilter, Folder, Category, ConversationsResponse, ConversationSummary, ThreadMessage } from '../api/types.js';
 import { useUiStore, useUiPrefs } from '../store/ui.js';
 import { nextPageOffset, flattenPages, pageQuery } from '../lib/paging.js';
 import { toastError } from '../lib/errors.js';
@@ -46,13 +46,14 @@ import { formatDate, formatListDate } from '../lib/regionalFormat.js';
 import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
 import { conversationKey, sortParams } from '../lib/conversationOrder.js';
-import { cardStack, participantsLabel, showCount, threadActionBody, threadIdsInFolder, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
+import { cardStack, listCommandTargets, participantsLabel, showCount, singleMessageFolder, threadActionBody, threadIdsInFolder, toConversationPage, type ConversationPage, type ThreadCommand } from '../lib/conversationView.js';
 import { threadQuery, useThread } from '../hooks/useThread.js';
 import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { listTarget, tabStopIndex } from '../lib/rovingFocus.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { useSearchCombobox } from '../hooks/useSearchSuggest.js';
 import { SearchSuggestList } from './SearchSuggestList.js';
+import { ThreadSender } from './ThreadSender.js';
 
 /** DOM id of the suggestion listbox of the list's search field (10.2). */
 const LIST_SEARCH_SUGGESTIONS_ID = 'msglist-search-suggestions';
@@ -363,7 +364,7 @@ function MessageRow({
  * 10.10: the messages of an expanded conversation row, newest first — sender,
  * snippet, date and (other folders) the folder name; a click opens the message.
  */
-function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen, firstRowIndex }: {
+function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen, firstRowIndex, readOnly }: {
   threadId: string;
   /** aria-rowindex of the first sub-row (the grid counts them like message rows) */
   firstRowIndex: number;
@@ -372,6 +373,7 @@ function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen, f
   own: string[];
   selectedId: string | null;
   onOpen: (id: string) => void;
+  readOnly: boolean;
 }) {
   const t = useT();
   const { data, isLoading, isError } = useThread(threadId);
@@ -379,35 +381,57 @@ function ThreadSubRows({ threadId, folderId, folders, own, selectedId, onOpen, f
   if (status) return <div role="row" className="pl-14 pr-3 py-1.5 border-b border-line text-xs text-fg-subtle"><span role="gridcell">{status}</span></div>;
   return (
     <div role="rowgroup" aria-label={t('conv_messages')}>
-      {cardStack(data ?? [], 'newestFirst').map((m, i) => {
-        const unread = !m.flags.includes('\\Seen');
-        const open = () => onOpen(m.id);
-        return (
-          <div
-            key={m.id}
-            id={`sub-row-${m.id}`}
-            role="row"
-            aria-rowindex={firstRowIndex + i}
-            tabIndex={-1}
-            aria-selected={m.id === selectedId}
-            onClick={open}
-            onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); open(); } }}
-            className={`pl-14 pr-3 py-1 border-b border-line text-xs cursor-pointer transition-colors duration-150 ${
-              m.id === selectedId ? 'bg-accent/10' : 'hover:bg-surface-2'}`}
-          >
-            <div role="gridcell" className="flex items-center gap-2 min-w-0">
-              <span className={`w-28 shrink-0 truncate ${unread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
-                {participantsLabel([m.fromAddr], own, t('conv_me'), m.fromName ? { [m.fromAddr.toLowerCase()]: m.fromName } : {})}
-              </span>
-              <span className="flex-1 min-w-0 truncate text-fg-subtle">
-                {m.preview || m.subject || t('conv_no_subject')}
-                {m.folderId !== folderId && <span className="ml-1.5 text-fg-subtle">({folders.find((f) => f.id === m.folderId)?.displayName ?? m.folderName})</span>}
-              </span>
-              <span className="shrink-0 text-fg-subtle"><ListDate iso={m.date} /></span>
-            </div>
-          </div>
-        );
-      })}
+      {cardStack(data ?? [], 'newestFirst').map((m, i) => (
+        <ThreadSubRow key={m.id} m={m} rowIndex={firstRowIndex + i} folderId={folderId} folders={folders} own={own}
+          selected={m.id === selectedId} onOpen={() => onOpen(m.id)} readOnly={readOnly} />
+      ))}
+    </div>
+  );
+}
+
+/** One message of an expanded conversation; dragged, it moves that message alone. */
+function ThreadSubRow({ m, rowIndex, folderId, folders, own, selected, onOpen, readOnly }: {
+  m: ThreadMessage;
+  rowIndex: number;
+  folderId: string;
+  folders: Folder[];
+  own: string[];
+  selected: boolean;
+  onOpen: () => void;
+  readOnly: boolean;
+}) {
+  const t = useT();
+  // no threadId in the data: MailPage moves exactly this message
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `sub:${m.id}`, data: { kind: 'message', messageId: m.id }, disabled: readOnly,
+  });
+  const unread = !m.flags.includes('\\Seen');
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      id={`sub-row-${m.id}`}
+      role="row"
+      aria-roledescription={undefined}
+      aria-pressed={undefined}
+      aria-disabled={undefined}
+      aria-rowindex={rowIndex}
+      tabIndex={-1}
+      aria-selected={selected}
+      onClick={onOpen}
+      onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); onOpen(); } }}
+      className={`pl-14 pr-3 py-1 border-b border-line text-xs cursor-pointer transition-colors duration-150 ${
+        selected ? 'bg-accent/10' : 'hover:bg-surface-2'} ${isDragging ? 'opacity-30' : ''}`}
+    >
+      <div role="gridcell" className="flex items-center gap-2 min-w-0">
+        <ThreadSender m={m} own={own} className={`w-28 shrink-0 ${unread ? 'font-semibold text-fg' : 'text-fg-muted'}`} />
+        <span className="flex-1 min-w-0 truncate text-fg-subtle">
+          {m.preview || m.subject || t('conv_no_subject')}
+          {m.folderId !== folderId && <span className="ml-1.5 text-fg-subtle">({folders.find((f) => f.id === m.folderId)?.displayName ?? m.folderName})</span>}
+        </span>
+        <span className="shrink-0 text-fg-subtle"><ListDate iso={m.date} /></span>
+      </div>
     </div>
   );
 }
@@ -448,7 +472,7 @@ export function MessageList({ folderId, leading }: Props) {
   const { selectedMessageId, setSelectedMessage, selectedIds, toggleSelection, selectAll, clearSelection, filter, setFilter, openCompose } = useUiStore();
   const { density, readingPane, setReadingPane, setDensity, setGroupByConversation } = useUiPrefs();
   const t = useT();
-  const { runWithUndo, deletePermanently, setState, threadAction, markFolderRead } = useMailActions();
+  const { runWithUndo, deletePermanently, setState, threadAction, markFolderRead, locateIds } = useMailActions();
   const updatePrefs = usePreferences((s) => s.update);
   const followUp = useFollowUp();
   // 9.3: own, shared or delegated mailbox — same API shapes, different base
@@ -549,13 +573,14 @@ export function MessageList({ folderId, leading }: Props) {
   const listMessages = useMemo(() => flattenPages(listQuery.data?.pages), [listQuery.data]);
   const searchMessages = useMemo(() => flattenPages(searchQuery.data?.pages), [searchQuery.data]);
 
-  // 10.10: conversation rows by the id of their newest message (search stays flat)
+  // 10.10: conversation rows by the id of their newest message (search, Trash and Junk stay flat)
+  const flatRows = searching || singleMessageFolder(currentFolder);
   const convById = useMemo(() => {
     const map = new Map<string, ConversationSummary>();
-    if (searching) return map;
+    if (flatRows) return map;
     for (const page of listQuery.data?.pages ?? []) for (const c of page.conversations ?? []) map.set(c.latest.id, c);
     return map;
-  }, [searching, listQuery.data]);
+  }, [flatRows, listQuery.data]);
   /** The conversation of a row that holds more than one message in this folder — actions there act on the whole thread. */
   const threadRow = (id: string): ConversationSummary | undefined => {
     const c = convById.get(id);
@@ -664,6 +689,12 @@ export function MessageList({ folderId, leading }: Props) {
     const id = active.closest('[role="row"]')?.id ?? '';
     return id.startsWith('msg-row-') ? id.replace('msg-row-', '') : undefined;
   };
+  /** DOM id of the grid row (message row, sub-row or group header) that holds the keyboard focus, if any. */
+  const focusedRowDomId = (): string | undefined => {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !scrollRef.current?.contains(active)) return undefined;
+    return active.closest('[role="row"]')?.id || undefined;
+  };
   const handleGridFocus = (e: React.FocusEvent) => {
     const el = e.target as HTMLElement;
     if (el.getAttribute('role') !== 'row') return;
@@ -722,21 +753,18 @@ export function MessageList({ folderId, leading }: Props) {
   // ── Targets + undoable actions (shared with the keyboard shortcuts) ─────────
   const locate = (id: string): MessageLocation => ({
     // 10.10: a message opened from an expanded conversation may live in another folder
-    id, folderId: displayMessages.find((m) => m.id === id)?.folderId ?? qc.getQueryData<Message>(['message', id])?.folderId ?? folderId,
+    id, folderId: displayMessages.find((m) => m.id === id)?.folderId ?? qc.getQueryData<Message>(['message', id])?.folderId
+      ?? locateIds([id], folderId)[0]!.folderId,
   });
+  /** A list row's message, or a sub-row's (expanded conversations). */
+  const findMessage = (id: string): MessageSummary | undefined =>
+    displayMessages.find((m) => m.id === id) ?? expandedQueries.flatMap((q) => q.data ?? []).find((m) => m.id === id);
   /** The message a keyboard command is about: the focused row (arrow keys move focus only), else the open one. */
   const anchorId = (): string | undefined => rowWithFocus() ?? selectedMessageId ?? undefined;
-  /** Checked messages, else the focused row, else the open one. */
-  const currentTargets = (): Target[] => {
-    const anchor = anchorId();
-    const checked = useUiStore.getState().selectedIds.size > 0;
-    const ids = checked
-      ? [...useUiStore.getState().selectedIds]
-      : anchor ? [anchor] : [];
-    // 10.10: the open message alone (opened from an expanded conversation) is not its whole row
-    const single = !checked && rowWithFocus() === undefined && !selectedThreadId;
-    return ids.map((id) => (single ? { ...locate(id), single } : locate(id)));
-  };
+  /** Checked messages, else the focused row (a sub-row: that message alone), else the open one. */
+  const currentTargets = (): Target[] =>
+    listCommandTargets(focusedRowDomId(), [...useUiStore.getState().selectedIds], selectedMessageId, selectedThreadId)
+      .map(({ id, single }) => (single ? { ...locate(id), single } : locate(id)));
 
   /** After the open mail leaves the list, the next one opens. */
   const selectAfterRemoval = (removed: string[]) => {
@@ -842,7 +870,7 @@ export function MessageList({ folderId, leading }: Props) {
     'mail.flag': () => {
       const items = currentTargets();
       if (!items.length) return false;
-      const allFlagged = items.every((i) => { const m = displayMessages.find((d) => d.id === i.id); return !!m && (i.single ? m.flags.includes('\\Flagged') : isFlaggedRow(m)); });
+      const allFlagged = items.every((i) => { const m = findMessage(i.id); return !!m && (i.single ? m.flags.includes('\\Flagged') : isFlaggedRow(m)); });
       setRowState(allFlagged ? 'unflag' : 'flag', items);
       return true;
     },
@@ -1262,7 +1290,7 @@ export function MessageList({ folderId, leading }: Props) {
               />
               {conv && open && (
                 <ThreadSubRows threadId={conv.threadId} firstRowIndex={(() => { const first = rowIndex + 1; rowIndex += subRowIds.get(conv.threadId)?.length ?? 0; return first; })()} folderId={folderId} folders={folders} own={ownAddrs}
-                  selectedId={selectedThreadId ? null : selectedMessageId}
+                  selectedId={selectedThreadId ? null : selectedMessageId} readOnly={readOnly}
                   onOpen={(id) => { clearSelection(); setSelectedMessage(id); }} />
               )}
               </Fragment>

@@ -76,3 +76,43 @@ export function threadActionBody(cmd: ThreadCommand, folderId: string, target?: 
   }
   return { folderId, action: cmd };
 }
+
+/** A command target: `single` = that message alone, not the conversation row it heads. */
+export interface RowTarget { id: string; single: boolean }
+
+/**
+ * What a list command (Del, Shift+Del, junk, move, flag, read) acts on:
+ * the checked rows, else the focused row — a sub-row (`sub-row-…`) is that one
+ * message, a collapsed row (`msg-row-…`) its thread in this folder — else the
+ * open message (alone, unless a conversation is open in the reading pane).
+ */
+export function listCommandTargets(
+  focusedRowDomId: string | undefined, checkedIds: readonly string[], openId: string | null, openThreadId: string | null,
+): RowTarget[] {
+  if (checkedIds.length > 0) return checkedIds.map((id) => ({ id, single: false }));
+  if (focusedRowDomId?.startsWith('sub-row-')) return [{ id: focusedRowDomId.slice('sub-row-'.length), single: true }];
+  if (focusedRowDomId?.startsWith('msg-row-')) return [{ id: focusedRowDomId.slice('msg-row-'.length), single: false }];
+  return openId ? [{ id: openId, single: !openThreadId }] : [];
+}
+
+/**
+ * Trash and Junk list every message as its own row (no chevron, no count,
+ * single-message actions) — matched by folder name like the rest of the app.
+ */
+export function singleMessageFolder(folder: { name: string } | undefined): boolean {
+  return folder?.name === 'Trash' || folder?.name === 'Junk';
+}
+
+/**
+ * Sender of a conversation sub-row / card: the display name with the address,
+ * or the address alone. "Ich" for a message in Sent / Drafts, or from an own
+ * address outside Inbox / Junk — a spoofed own address in the Inbox keeps its address.
+ */
+export function threadSender(
+  m: { fromAddr: string; fromName?: string | undefined; folderRole: string | null }, own: readonly string[], me: string,
+): { name: string; addr: string | null } {
+  const role = m.folderRole;
+  const fromOwn = own.some((a) => !!a && a.toLowerCase() === m.fromAddr.toLowerCase());
+  if (role === 'sent' || role === 'drafts' || (fromOwn && role !== 'inbox' && role !== 'junk')) return { name: me, addr: null };
+  return m.fromName ? { name: m.fromName, addr: m.fromAddr } : { name: m.fromAddr, addr: null };
+}

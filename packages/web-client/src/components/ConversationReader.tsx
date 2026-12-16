@@ -18,20 +18,26 @@ import { useAutoMarkRead } from '../hooks/useReadBehaviour.js';
 import { useAriaKeys, useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useThread } from '../hooks/useThread.js';
 import { fmt, useT } from '../i18n/useT.js';
-import { cardStack, defaultOpenId, participantsLabel } from '../lib/conversationView.js';
+import { cardStack, defaultOpenId, threadSender } from '../lib/conversationView.js';
 import { formatListDate, formatLongDateTime } from '../lib/regionalFormat.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
 import { MessageContent, useReplyTo } from './MessageContent.js';
 import { MessageBanners } from './MessageBanners.js';
 import { MessageReaderSkeleton } from './Skeleton.js';
+import { ThreadSender } from './ThreadSender.js';
 
-/** Sender of a card: display name, the own address(es) as "Ich". */
-function useSenderLabel(): (m: { fromAddr: string; fromName?: string | undefined }) => string {
-  const t = useT();
+/** The own address and the shared / delegated mailbox shown ("Ich"). */
+function useOwnAddrs(): string[] {
   const ownEmail = useOwnEmail();
   const mailbox = useActiveMailbox();
-  const own = useMemo(() => [ownEmail, mailbox.entry?.email ?? ''], [ownEmail, mailbox.entry?.email]);
-  return (m) => participantsLabel([m.fromAddr], own, t('conv_me'), m.fromName ? { [m.fromAddr.toLowerCase()]: m.fromName } : {});
+  return useMemo(() => [ownEmail, mailbox.entry?.email ?? ''], [ownEmail, mailbox.entry?.email]);
+}
+
+/** Sender name of a card: display name or address, own mail as "Ich" (threadSender). */
+function useSenderLabel(): (m: ThreadMessage) => string {
+  const t = useT();
+  const own = useOwnAddrs();
+  return (m) => threadSender(m, own, t('conv_me')).name;
 }
 
 function OpenCard({ summary, active }: { summary: ThreadMessage; active: boolean }) {
@@ -96,7 +102,7 @@ export function ConversationReader({ threadId }: { threadId: string }) {
   const t = useT();
   const regional = useRegional();
   const order = usePreferences((s) => s.prefs.view.conversationOrder);
-  const senderLabel = useSenderLabel();
+  const own = useOwnAddrs();
   const { data, isLoading, isFetching, refetch } = useThread(threadId);
   /** cards opened by the user (null = only the default one) and the one opened last */
   const [opened, setOpened] = useState<string[] | null>(null);
@@ -135,7 +141,7 @@ export function ConversationReader({ threadId }: { threadId: string }) {
         ) : (
           <button key={m.id} type="button" aria-expanded={false} onClick={() => expand(m.id)}
             className="w-full text-left px-6 py-2.5 border-b border-line flex items-center gap-3 text-sm hover:bg-surface-2 transition-colors">
-            <span className={`w-40 shrink-0 truncate ${m.flags.includes('\\Seen') ? 'text-fg-muted' : 'font-semibold text-fg'}`}>{senderLabel(m)}</span>
+            <ThreadSender m={m} own={own} className={`w-40 shrink-0 ${m.flags.includes('\\Seen') ? 'text-fg-muted' : 'font-semibold text-fg'}`} />
             <span className="flex-1 min-w-0 truncate text-fg-subtle">{m.preview || m.subject || t('conv_no_subject')}</span>
             <span className="shrink-0 text-xs text-fg-subtle">{formatListDate(new Date(m.date), new Date(), regional, 'Gestern')}</span>
           </button>
