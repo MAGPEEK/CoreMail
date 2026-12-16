@@ -64,6 +64,7 @@ export * from './submission-limits.js';
 export * from './submission-rate.js';
 export * from './importance.js';
 export * from './idn.js';
+export * from './postmaster.js';
 export * from './mime/crlf.js';
 export * from './sensitivity.js';
 export * from './follow-up.js';

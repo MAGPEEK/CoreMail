@@ -256,19 +256,22 @@ export function canManageAccount(actorRole: string | undefined, targetRole: stri
 /**
  * canManageAccount plus the delegate rule: an actor other than
  * ORGANIZATION_MANAGEMENT may not manage (password, sign-in, delete) a USER who
- * holds a delegation or a personal folder permission on an admin's mailbox —
- * taking over that user would reach the admin's mail. Shared mailboxes have no
- * owning user, so their rights never reach an admin mailbox.
+ * holds a delegation, a personal folder permission or a calendar share on an
+ * admin's mailbox or calendar — taking over that user would reach the admin's
+ * mail or calendar. Shared mailboxes have no owning user, so their rights never
+ * reach an admin mailbox.
  */
 export async function mayManageAccount(actorRole: string | undefined, target: { id: string; role: string | null | undefined }): Promise<boolean> {
   if (!canManageAccount(actorRole, target.role ?? undefined)) return false;
   if (actorRole === 'ORGANIZATION_MANAGEMENT') return true;
-  const adminMailbox = { user: { role: { not: 'USER' as const } } };
-  const [delegation, folderGrant] = await Promise.all([
+  const notUser = { role: { not: 'USER' as const } };
+  const adminMailbox = { user: notUser };
+  const [delegation, folderGrant, calendarShare] = await Promise.all([
     prisma.mailboxDelegate.findFirst({ where: { granteeId: target.id, mailbox: adminMailbox }, select: { id: true } }),
     prisma.folderPermission.findFirst({ where: { granteeId: target.id, mailbox: adminMailbox }, select: { id: true } }),
+    prisma.calendarShare.findFirst({ where: { granteeId: target.id, calendar: { user: notUser } }, select: { id: true } }),
   ]);
-  return !delegation && !folderGrant;
+  return !delegation && !folderGrant && !calendarShare;
 }
 
 /**

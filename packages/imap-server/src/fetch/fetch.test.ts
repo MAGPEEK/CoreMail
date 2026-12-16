@@ -73,7 +73,7 @@ const { parseMimeTree, storeRawMessage } = await import('@coremail/storage');
 const { parseFetchItems, parseSection, sectionLabel, FetchParseError } = await import('./fetch-items.js');
 const { extractSection, applyPartial, renderBodyStructure, renderEnvelope, envelopeFromDb, envelopeFromHeaders } = await import('./render.js');
 const { toBuffer, imapString, flagList, mailboxName } = await import('./imap-string.js');
-const { handleFetch, handleStore, handleCopy } = await import('../commands/index.js');
+const { handleFetch, handleStore, handleCopy, handleMove } = await import('../commands/index.js');
 
 const str = (chunks: Array<string | Buffer>): string => toBuffer(chunks).toString('utf8');
 const section = (spec: string): string => {
@@ -276,14 +276,25 @@ test('FETCH: more than 32 body sections → BAD; responses above 2× the message
   await handleFetch(sess.s as never, 'A7', ['1', offsets(3)], false);
   assert.equal(sess.text(), 'A7 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
 
-  // BINARY decodes the part again for every offset: the decoded size counts, not the 1-octet partial
-  const b64 = Buffer.alloc(300_000, 7).toString('base64').replace(/.{76}/g, '$&\r\n');
+});
+
+test('FETCH budget counts the BINARY octets sent: partial slices, not the decoded part; BINARY.SIZE nothing', async () => {
+  // A 7 MB part in a ~10 MB message: three 3 MB slices plus its size stay below 2× the message.
+  const MB = 1024 * 1024;
+  const b64 = Buffer.alloc(7 * MB, 7).toString('base64').replace(/.{76}/g, '$&\r\n');
   const mixed = Buffer.from(`Subject: att\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64}\r\n--b--\r\n`);
   const stored = await storeRawMessage(mixed);
   rows = [baseRow({ storagePath: stored.storagePath, rawSize: stored.size })];
-  sess = session();
-  await handleFetch(sess.s as never, 'A9', ['1', '(BINARY.PEEK[2]<0.1> BINARY.PEEK[2]<1.1> BINARY.PEEK[2]<2.1> BINARY.PEEK[2]<3.1>)'], false);
-  assert.equal(sess.text(), 'A9 NO [LIMIT] FETCH response too large, request fewer body sections\r\n');
+  const sess = session();
+  await handleFetch(sess.s as never, 'A9', ['1', `(BINARY.SIZE[2] BINARY.PEEK[2]<0.${3 * MB}> BINARY.PEEK[2]<${3 * MB}.${3 * MB}> BINARY.PEEK[2]<${6 * MB}.${3 * MB}>)`], false);
+  const t = sess.text();
+  assert.match(t, /A9 OK FETCH completed\r\n$/);
+  assert.match(t, new RegExp(`BINARY\\.SIZE\\[2\\] ${7 * MB} `));
+  assert.match(t, new RegExp(`BINARY\\[2\\]<${6 * MB}> \\{${MB}\\}\\r\\n`), 'the last slice holds the remaining 1 MB');
+  // 32 partials of one part: the part is decoded once per message, every slice is served
+  const many = session();
+  await handleFetch(many.s as never, 'A10', ['1', `(${Array.from({ length: 32 }, (_, i) => `BINARY.PEEK[2]<${i}.1>`).join(' ')})`], false);
+  assert.match(many.text(), /BINARY\[2\]<31> \{1\}\r\n\x07\)\r\nA10 OK FETCH completed\r\n$/);
 });
 
 test('UID STORE 1:* on 2500 messages runs in batches of 1000 ids, one transaction each', async () => {
@@ -316,5 +327,36 @@ test('UID COPY of 2500 messages stays one transaction (atomic, RFC 9051 §6.4.7)
     fake['message']!['create'] = saved.create;
     delete fake['folder']!['update'];
     delete fake['mailbox']!['findUnique'];
+  }
+});
+
+test('UID MOVE: a failing second batch → the moved first batch still refreshes total/unread of both folders', async () => {
+  rows = Array.from({ length: 1500 }, (_, i) => baseRow({ id: `v${i}`, uid: i + 1, modSeq: 1n }));
+  const fake = prismaFake as unknown as Record<string, unknown> & Record<'folder' | 'message' | 'mailbox', Record<string, unknown>>;
+  const saved = { tx: fake['$transaction'], folder: fake.folder['findFirst'], create: fake.message['create'] };
+  const recounted: string[][] = [];
+  let batch = 0;
+  fake['$transaction'] = async (arg: unknown) => {
+    if (Array.isArray(arg)) return Promise.all(arg); // recountFolders: [lock, recount]
+    if (++batch === 2) throw new Error('batch 2 failed');
+    return (arg as (tx: unknown) => Promise<unknown>)(prismaFake);
+  };
+  fake['$queryRawUnsafe'] = async (_sql: string, ids: string[]) => { recounted.push(ids); return []; };
+  fake['$executeRawUnsafe'] = async () => 0;
+  fake.folder['findFirst'] = async () => ({ id: 'f2', name: 'Archive', mailboxId: 'mb1', mailbox: { id: 'mb1', uidValidity: 9, highestModSeq: 50n } });
+  fake.folder['update'] = async () => ({ uidNext: 1501 });
+  fake.mailbox['findUnique'] = async () => null;
+  try {
+    const { s } = session();
+    await assert.rejects(handleMove(s as never, 'M1', ['1:*', 'Archive'], true), /batch 2 failed/);
+    assert.deepEqual(recounted, [['f1', 'f2']]);
+  } finally {
+    fake['$transaction'] = saved.tx;
+    fake.folder['findFirst'] = saved.folder;
+    fake.message['create'] = saved.create;
+    delete fake['$queryRawUnsafe'];
+    delete fake['$executeRawUnsafe'];
+    delete fake.folder['update'];
+    delete fake.mailbox['findUnique'];
   }
 });

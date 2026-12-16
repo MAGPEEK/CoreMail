@@ -21,6 +21,14 @@ let sharedRows: Record<string, Row> = {};
 const auditRows: Row[] = [];
 const sharedUpdates: Row[] = [];
 const permCreates: Row[] = [];
+// 10.10.16 review: forward targets are resolved like delivery (aliases, postmaster, shared-mailbox grants)
+let aliasRows: Array<{ address: string; targetUserId?: string; targetSharedId?: string }> = [];
+let permRows: Array<{ sharedMailboxId: string; userId: string }> = [];
+let postmasterAdmin: string | null = null;
+const ACTOR_ROLES = ['RECIPIENT_MANAGEMENT', 'ORGANIZATION_MANAGEMENT', 'HELP_DESK'];
+const inList = (w: unknown, value: string): boolean => (typeof w === 'string' ? w === value : ((w as { in?: string[] } | undefined)?.in ?? []).includes(value));
+// resolvePostmaster asks for active mailboxes only
+const activeOk = (w: Row, x: Row): boolean => w['active'] === undefined || (x['active'] ?? true) === w['active'];
 
 installFakePrisma({
   user: {
@@ -33,7 +41,22 @@ installFakePrisma({
       const u = users[id];
       return u ? { ...applySelect(u, q.select), ...(q.select?.['aliases'] ? { aliases: [] } : {}) } : null;
     },
+    findFirst: (a) => {
+      const w = (a as { where: Row }).where;
+      if (w['role']) return postmasterAdmin ? { email: postmasterAdmin } : null;
+      const actor = ACTOR_ROLES.find((r) => inList(w['email'], `${r.toLowerCase()}@ex.com`));
+      if (actor) return { id: `actor-${actor}` };
+      const u = Object.values(users).find((x) => inList(w['email'], String(x['email'])) && activeOk(w, x));
+      return u ? { id: u['id'] } : null;
+    },
   },
+  emailAlias: {
+    findFirst: (a) => {
+      const w = (a as { where: Row }).where;
+      return aliasRows.find((x) => inList(w['address'], x.address)) ?? null;
+    },
+  },
+  domain: { findFirst: (a) => (inList((a as { where: Row }).where['name'], 'ex.com') ? { id: 'd1' } : null) },
   sharedMailbox: {
     findUnique: (a) => {
       const q = a as { where: Row; select?: Row };
@@ -41,6 +64,11 @@ installFakePrisma({
       return s ? { ...applySelect(s, q.select), ...(q.select?.['aliases'] ? { aliases: [{ address: 'info@ex.com' }] } : {}) } : null;
     },
     update: (a) => { const q = a as { data: Row }; sharedUpdates.push(q.data); return { id: 'sm1', ...q.data }; },
+    findFirst: (a) => {
+      const w = (a as { where: Row }).where;
+      const s = Object.values(sharedRows).find((x) => inList(w['email'], String(x['email'])) && activeOk(w, x));
+      return s ? { id: s['id'] } : null;
+    },
   },
   mailFlowPolicy: {
     findUnique: (a) => policies[JSON.stringify((a as { where: Row }).where)] ?? null,
@@ -55,6 +83,10 @@ installFakePrisma({
     deleteMany: () => ({ count: 0 }),
     createMany: (a) => { permCreates.push(...((a as { data: Row[] }).data)); return { count: 1 }; },
     findMany: () => [],
+    findFirst: (a) => {
+      const w = (a as { where: Row }).where;
+      return permRows.find((x) => x.sharedMailboxId === w['sharedMailboxId'] && x.userId === w['userId']) ?? null;
+    },
   },
   serverSettings: { findUnique: () => ({ id: 'singleton', auditLogEnabled: true, requireMfaForAdmins: false }) },
   auditLog: { create: (a) => { auditRows.push((a as { data: Row }).data); return {}; } },
@@ -95,6 +127,9 @@ beforeEach(() => {
     adm: { id: 'adm', email: 'root@ex.com', role: 'ORGANIZATION_MANAGEMENT', active: true },
   };
   sharedRows = { sm1: { id: 'sm1', email: 'team@ex.com' } };
+  aliasRows = [{ address: 'me-alias@ex.com', targetUserId: 'actor-RECIPIENT_MANAGEMENT' }];
+  permRows = [];
+  postmasterAdmin = null;
   policies = {};
   auditRows.length = 0;
   sharedUpdates.length = 0;
@@ -172,6 +207,33 @@ test('forwarding a mailbox to the acting admin\'s own address or alias is Organi
   assert.deepEqual(policies, {}, 'nothing stored');
   assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo: 'out@partner.example' }, 'RECIPIENT_MANAGEMENT')).status, 200);
   assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo: 'ORGANIZATION_MANAGEMENT@ex.com' })).status, 200, 'ORG may');
+});
+
+test('forward-to-self: postmaster@<local domain> without a mailbox resolves to the admin delivery picks', async () => {
+  const put = (forwardTo: string) => call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo }, 'RECIPIENT_MANAGEMENT');
+  postmasterAdmin = 'root@ex.com';
+  assert.equal((await put('postmaster@ex.com')).status, 200, 'postmaster reaches another admin');
+  postmasterAdmin = 'recipient_management@ex.com';
+  assert.equal((await put('PostMaster@ex.com')).json['code'], 'FORWARD_TO_SELF', 'postmaster reaches the acting admin');
+  assert.equal((await put('postmaster@partner.example')).status, 200, 'not a local domain: external');
+  users['pm'] = { id: 'pm', email: 'postmaster@ex.com', role: 'USER', active: true };
+  assert.equal((await put('postmaster@ex.com')).status, 200, 'an own postmaster mailbox is delivered as is');
+  users['pm']!['active'] = false;
+  assert.equal((await put('postmaster@ex.com')).json['code'], 'FORWARD_TO_SELF', 'an inactive one does not shadow the admin delivery picks meanwhile');
+});
+
+test('forward-to-self: a shared mailbox the acting admin holds any permission on is refused, also via its alias', async () => {
+  sharedRows['sm2'] = { id: 'sm2', email: 'ops@ex.com' };
+  aliasRows.push({ address: 'ops-alias@ex.com', targetSharedId: 'sm2' });
+  const put = (forwardTo: string) => call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo }, 'RECIPIENT_MANAGEMENT');
+  assert.equal((await put('ops@ex.com')).status, 200, 'no permission: allowed');
+  permRows.push({ sharedMailboxId: 'sm2', userId: 'actor-RECIPIENT_MANAGEMENT' });
+  aliasRows.push({ address: 'ops@bücher.example', targetSharedId: 'sm2' }); // stored as U-label, forwarded to as A-label
+  for (const forwardTo of ['OPS@ex.com', 'ops-alias@ex.com', 'ops@XN--bcher-kva.example']) {
+    const r = await put(forwardTo);
+    assert.deepEqual([r.status, r.json['code']], [403, 'FORWARD_TO_SELF'], forwardTo);
+  }
+  assert.equal((await call('PUT', '/api/v1/admin/mailboxes/u1/mail-flow', { forwardTo: 'ops@ex.com' })).status, 200, 'ORG may');
 });
 
 test('shared mailboxes: mail flow without send limits, forward to an own alias refused, sent-copy switches, autoMap on grants', async () => {

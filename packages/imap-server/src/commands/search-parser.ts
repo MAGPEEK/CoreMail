@@ -130,8 +130,9 @@ function parseKey(c: Cursor, budget: Budget, depth: number): SearchKey {
     return { op: 'date', field: dateKey[0], cmp: dateKey[1], day };
   }
   switch (name) {
-    case 'NOT': return { op: 'not', key: parseKey(c, budget, depth + 1) };
-    case 'OR': { const left = parseKey(c, budget, depth + 1); const right = parseKey(c, budget, depth + 1); return { op: 'or', left, right }; }
+    // NOT/OR do not count as nesting: clients send long `OR a OR b …` chains; the key cap bounds them.
+    case 'NOT': return { op: 'not', key: parseKey(c, budget, depth) };
+    case 'OR': { const left = parseKey(c, budget, depth); const right = parseKey(c, budget, depth); return { op: 'or', left, right }; }
     case 'KEYWORD':
     case 'UNKEYWORD':
       return { op: 'flag', flag: c.atom(name), set: name === 'KEYWORD' };

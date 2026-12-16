@@ -206,6 +206,7 @@ export interface FakePrisma {
   recoveryEmail: FakeTable;
   mailboxDelegate: FakeTable;
   folderPermission: FakeTable;
+  calendarShare: FakeTable;
   webAuthnCredential: FakeTable;
   passkeyRecoveryToken: FakeTable;
   passkeyPolicy: FakeTable;
@@ -328,6 +329,8 @@ export function createFakePrisma(): FakePrisma {
   }), ['id', 'userId', 'pendingTokenHash']);
   p.mailboxDelegate = new FakeTable(() => ({ autoMap: true, grantedAt: new Date(), grantedBy: 'admin' }));
   p.folderPermission = new FakeTable(() => ({ applyToSubfolders: false, grantedBy: 'admin', grantedAt: new Date() }));
+  // the delegate rule (api-gateway rbac.ts mayManageAccount) also reads calendar shares
+  p.calendarShare = new FakeTable(() => ({ comment: null, localColor: null, sortOrder: 0, createdAt: new Date() }));
   // 10.6: passkeys / security keys, recovery links, passkey switches, audit rows
   p.webAuthnCredential = new FakeTable(() => ({
     signCount: 0n, transports: [], userHandle: null, kind: 'passkey', discoverable: null, uvInitialized: false,

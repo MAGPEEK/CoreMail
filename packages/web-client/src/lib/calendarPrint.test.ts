@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PRINT_CLEANUP_FALLBACK_MS, PRINT_FETCH_WAIT_MS, printWhenReady, type PrintSteps } from './calendarPrint.ts';
 
-function fake(opts: { pendingFrames?: number; throwOnPrint?: boolean } = {}) {
+function fake(opts: { pendingFrames?: number; throwOnPrint?: boolean; onFonts?: () => void } = {}) {
   const log: string[] = [];
   let clock = 0;
   let pendingLeft = opts.pendingFrames ?? 0;
@@ -12,7 +12,7 @@ function fake(opts: { pendingFrames?: number; throwOnPrint?: boolean } = {}) {
     begin: () => log.push('begin'),
     end: () => log.push('end'),
     nextFrame: async () => { log.push('frame'); clock += 16; if (pendingLeft > 0) pendingLeft--; },
-    fontsReady: async () => { log.push('fonts'); },
+    fontsReady: async () => { log.push('fonts'); opts.onFonts?.(); },
     pending: () => pendingLeft > 0,
     print: () => { log.push('print'); if (opts.throwOnPrint) throw new Error('blocked'); },
     onAfterPrint: (cb) => { after = cb; return () => { after = null; log.push('off'); }; },
@@ -55,4 +55,11 @@ test('a failing print() restores the layout and reports the error', async () => 
   const f = fake({ throwOnPrint: true });
   await assert.rejects(printWhenReady(f.s), /blocked/);
   assert.deepEqual(f.log.slice(-2), ['off', 'end']);
+});
+
+test('the page unmounts while waiting: no print(), the layout is restored', async () => {
+  const ac = new AbortController();
+  const f = fake({ pendingFrames: Number.POSITIVE_INFINITY, onFonts: () => ac.abort() });
+  await printWhenReady(f.s, ac.signal);
+  assert.deepEqual(f.log, ['begin', 'fonts', 'frame', 'frame', 'end']);
 });

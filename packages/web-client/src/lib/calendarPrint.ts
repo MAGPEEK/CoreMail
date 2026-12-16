@@ -24,7 +24,8 @@ export interface PrintSteps {
 export const PRINT_FETCH_WAIT_MS = 5000;
 export const PRINT_CLEANUP_FALLBACK_MS = 2000;
 
-export async function printWhenReady(s: PrintSteps): Promise<void> {
+/** `signal` aborts the wait (the page unmounted): no print(), the layout is restored. */
+export async function printWhenReady(s: PrintSteps, signal?: AbortSignal): Promise<void> {
   s.begin();
   let ended = false;
   let off = () => {};
@@ -37,10 +38,14 @@ export async function printWhenReady(s: PrintSteps): Promise<void> {
   try {
     await s.fontsReady();
     const until = s.now() + PRINT_FETCH_WAIT_MS;
-    while (s.pending() && s.now() < until) await s.nextFrame();
+    while (s.pending() && s.now() < until && !signal?.aborted) await s.nextFrame();
     // two frames: the first runs layout for the print width, the second is painted
     await s.nextFrame();
     await s.nextFrame();
+    if (signal?.aborted) {
+      finish();
+      return;
+    }
     off = s.onAfterPrint(finish);
     s.print();
   } catch (e) {

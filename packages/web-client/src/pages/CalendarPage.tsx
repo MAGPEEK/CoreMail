@@ -294,6 +294,8 @@ export function CalendarPage() {
     document.documentElement.classList.remove('coremail-printing');
     fc?.updateSize();
   };
+  // The Print button's job in preparation; unmounting aborts it (no print, layout restored).
+  const printJob = useRef<AbortController | null>(null);
   // Ctrl+P / browser menu: no time to wait, the browser lays out right after beforeprint
   useEffect(() => {
     let ownJob = false;
@@ -312,6 +314,7 @@ export function CalendarPage() {
     return () => {
       window.removeEventListener('beforeprint', before);
       window.removeEventListener('afterprint', after);
+      printJob.current?.abort();
     };
     // the helpers only read the calendar ref
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -320,6 +323,7 @@ export function CalendarPage() {
   const printCalendar = () => {
     if (document.documentElement.classList.contains('coremail-printing')) return; // a print job is already being prepared
     const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    printJob.current = new AbortController();
     void printWhenReady({
       begin: beginPrintLayout,
       end: endPrintLayout,
@@ -333,7 +337,7 @@ export function CalendarPage() {
       },
       setTimer: (cb, ms) => { window.setTimeout(cb, ms); },
       now: () => Date.now(),
-    }).catch(toastError);
+    }, printJob.current.signal).catch(toastError);
   };
 
   const newEvent = () => setEventDialog({ mode: 'create', defaults: { calendarId: defaultWritableCalId } });

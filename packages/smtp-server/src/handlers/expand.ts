@@ -1,5 +1,4 @@
-import { prisma } from '@coremail/storage';
-import { BARE_POSTMASTER } from '../core/types.js';
+import { prisma, isPostmasterAddress, resolvePostmaster } from '@coremail/storage';
 import { domainVariants, isNonAscii } from '../core/idn.js';
 
 /** True when a domain may have a second IDN spelling (U-label or "xn--" A-label). */
@@ -37,36 +36,8 @@ export async function isLocalDomainAddress(address: string): Promise<boolean> {
   return !!found;
 }
 
-/** Roles whose (oldest active) member receives mail for postmaster (RFC 5321 §4.5.1). */
-const POSTMASTER_ROLES = ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'] as const;
-
-/** True for `<Postmaster>` and `postmaster@<domain>` (case-insensitive). */
-export function isPostmasterAddress(address: string): boolean {
-  const lower = address.toLowerCase();
-  return lower === BARE_POSTMASTER || lower.startsWith(`${BARE_POSTMASTER}@`);
-}
-
-/**
- * Mailbox that receives postmaster mail when no user, shared mailbox or alias
- * with that address exists: the oldest active administrator. Null when the
- * address itself is a mailbox (it is then delivered as is) or no admin exists.
- */
-export async function resolvePostmaster(address: string): Promise<string | null> {
-  const email = address.toLowerCase();
-  if (email !== BARE_POSTMASTER) {
-    const [user, shared] = await Promise.all([
-      prisma.user.findFirst({ where: { email, active: true }, select: { id: true } }),
-      prisma.sharedMailbox.findFirst({ where: { email, active: true }, select: { id: true } }),
-    ]);
-    if (user || shared) return null;
-  }
-  const admin = await prisma.user.findFirst({
-    where: { active: true, role: { in: [...POSTMASTER_ROLES] } },
-    orderBy: { createdAt: 'asc' },
-    select: { email: true },
-  });
-  return admin?.email.toLowerCase() ?? null;
-}
+/** postmaster resolution is shared with the admin API (storage postmaster.ts). */
+export { isPostmasterAddress };
 
 /**
  * Resolves recipient addresses:
@@ -131,7 +102,7 @@ async function expandOne(email: string): Promise<string[]> {
 
     // 2. postmaster without an own mailbox
     if (isPostmasterAddress(normalised)) {
-      const admin = await resolvePostmaster(normalised);
+      const admin = await resolvePostmaster(prisma, normalised);
       if (admin) {
         result.push(admin);
         return result;
