@@ -2242,7 +2242,7 @@ const quoteUiDe = {
   settings_quote_prefix:             'Mit Zitierlinie einschließen',
   settings_quote_attach:             'Ursprüngliche Nachricht anfügen',
   settings_quote_none:               'Nicht einschließen',
-  settings_quote_hint:               'Im Nur-Text-Format steht bei „Mit Zitierlinie“ ein „> “ vor jeder zitierten Zeile.',
+  settings_quote_hint:               'Im Nur-Text-Format steht bei „Mit Zitierlinie einschließen“ ein „> “ vor jeder zitierten Zeile.',
   settings_quote_attach_failed:       'Die ursprüngliche Nachricht konnte nicht angehängt werden',
 } as const;
 
@@ -2268,7 +2268,7 @@ const quoteUiEs: Record<keyof typeof quoteUiDe, string> = {
   settings_quote_prefix:             'Incluir el texto original con una línea de cita',
   settings_quote_attach:             'Adjuntar el mensaje original',
   settings_quote_none:               'No incluir el mensaje original',
-  settings_quote_hint:               'En formato de texto sin formato, con «línea de cita» se antepone «> » a cada línea citada.',
+  settings_quote_hint:               'En formato de texto sin formato, con «Incluir el texto original con una línea de cita» se antepone «> » a cada línea citada.',
   settings_quote_attach_failed:       'No se pudo adjuntar el mensaje original',
 };
 
@@ -2281,7 +2281,7 @@ const quoteUiIt: Record<keyof typeof quoteUiDe, string> = {
   settings_quote_prefix:             'Includi il testo originale con una linea di citazione',
   settings_quote_attach:             'Allega il messaggio originale',
   settings_quote_none:               'Non includere il messaggio originale',
-  settings_quote_hint:               'Nel formato solo testo, con «linea di citazione» ogni riga citata inizia con «> ».',
+  settings_quote_hint:               'Nel formato solo testo, con «Includi il testo originale con una linea di citazione» ogni riga citata inizia con «> ».',
   settings_quote_attach_failed:       'Impossibile allegare il messaggio originale',
 };
 
