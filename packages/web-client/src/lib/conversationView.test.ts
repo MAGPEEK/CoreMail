@@ -68,3 +68,12 @@ test('conversation page: rows keep the flat page shape (latest messages) for pag
   assert.equal(page.conversations[0]!.threadId, 't1');
   assert.equal(page.total, 1);
 });
+
+test('i18n: every conv_ text exists in German, English, Spanish and Italian', async () => {
+  const { translations } = await import('../i18n/translations.ts');
+  const keys = Object.keys(translations.de).filter((k) => k.startsWith('conv_')) as (keyof typeof translations.de)[];
+  assert.ok(keys.length >= 9);
+  for (const k of keys) for (const lang of ['de', 'en', 'es', 'it'] as const) assert.ok(translations[lang][k]?.length, `${lang}.${k}`);
+  assert.equal(translations.de.conv_me, 'Ich');
+  assert.equal(translations.en.conv_me, 'Me');
+});
