@@ -321,6 +321,25 @@ installFakePrisma({
   // 10.2: tagged-template raw queries (search suggestions) are recorded, no rows
   $raw: {
     queryRaw: (...a) => { rawQueries.push(a); return []; },
+    // conversation view (lib/conversations.ts): the page / total statements over the rows
+    // here (newest per thread, date order only); every other statement → no rows
+    queryRawUnsafe: (sql, folderId, limit, offset) => {
+      if (typeof sql !== 'string' || !sql.includes('/* conversations:')) return [];
+      rawQueries.push([sql, folderId, limit, offset]);
+      const now = new Date();
+      const live = messages.filter((m) => m['folderId'] === folderId && m['deletedAt'] == null
+        && (!sql.includes('snoozeUntil') || m['snoozeUntil'] == null || (m['snoozeUntil'] as Date) <= now));
+      const latest = new Map<string, Row>();
+      for (const m of live) {
+        const tid = (m['threadId'] as string | null | undefined) ?? (m['id'] as string);
+        const cur = latest.get(tid);
+        if (!cur || (m['date'] as Date) > (cur['date'] as Date)) latest.set(tid, m);
+      }
+      if (sql.includes('conversations:total')) return [{ total: latest.size }];
+      const asc = /l\."date" ASC/.test(sql);
+      return [...latest].sort(([, a], [, b]) => ((a['date'] as Date).getTime() - (b['date'] as Date).getTime()) * (asc ? 1 : -1))
+        .slice(Number(offset), Number(offset) + Number(limit)).map(([tid, m]) => ({ tid, id: m['id'] }));
+    },
   },
 });
 
