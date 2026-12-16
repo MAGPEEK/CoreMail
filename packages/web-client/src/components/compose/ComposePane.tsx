@@ -288,7 +288,8 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
 
   // ── Body ─────────────────────────────────────────────────────────────────────
   // 10.10.12: Settings → Verfassen decides how the original is inserted
-  const quotePref = quotePrefFor(mode, composePrefs);
+  // frozen when the compose opens: a later pref change (settings, sync) must not re-key the attachment fetches
+  const [quotePref] = useState(() => quotePrefFor(mode, composePrefs));
   const quoteStyle = quoteStyleFor(quotePref);
   const quoteHtml = () => {
     if (mode === 'new' || !quoteStyle) return '';
