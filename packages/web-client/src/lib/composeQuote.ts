@@ -99,9 +99,9 @@ export function quotePrefFor(mode: ComposeMode | undefined, prefs: { replyQuote:
 /** The quote style for the text; none / attach: no quote in the text. */
 export const quoteStyleFor = (pref: ReplyQuote): QuoteStyle | null => (pref === 'none' || pref === 'attach' ? null : pref);
 
-/** Safe file name of the attached original: subject without path / control characters, plus .eml. */
+/** Safe file name of the attached original: subject without path / control / bidi direction characters, plus .eml. */
 export function originalEmlName(subject: string | undefined): string {
-  const base = (subject ?? '').replace(/[\x00-\x1f\x7f\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+/, '').slice(0, 100).trim();
+  const base = (subject ?? '').replace(/[\x00-\x1f\x7f‎‏‪-‮⁦-⁩\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s]+/, '').slice(0, 100).trim();
   return `${base || 'message'}.eml`;
 }
 

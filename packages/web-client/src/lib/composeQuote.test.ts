@@ -125,6 +125,7 @@ test('attach: .eml name is sanitised; a forward does not add single attachments'
   assert.equal(originalEmlName('Angebot 2026'), 'Angebot 2026.eml');
   assert.equal(originalEmlName('a/b\\c:d*e?"<f>|g\r\nh'), 'a b c d e f g h.eml');
   assert.equal(originalEmlName('../../etc/passwd'), 'etc passwd.eml');
+  assert.equal(originalEmlName('inv\u202eFDP.exe\u200e\u2066x\u2069'), 'inv FDP.exe x.eml');
   assert.equal(originalEmlName(''), 'message.eml');
   assert.equal(originalEmlName(undefined), 'message.eml');
   assert.equal(originalEmlName('x'.repeat(300)).length, 104);
