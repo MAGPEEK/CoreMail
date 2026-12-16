@@ -335,8 +335,12 @@ services:
     image: redis:7-alpine
     container_name: coremail-redis
     restart: unless-stopped
-    # No --appendonly (creates a subdirectory, permission problem on Synology)
-    # RDB snapshots write only a single dump.rdb → no permission problems
+    # AOF (+ RDB snapshots) so queued mail jobs survive a crash. Redis 7 keeps the AOF in
+    # /data/appendonlydir. Started as root, docker-entrypoint.sh chowns everything under /data
+    # to redis before dropping privileges (and aborts if it cannot), so redis may create that
+    # subdirectory just as it writes dump.rdb.
+    # One-time switch of an RDB-only install: with AOF on and no AOF yet Redis starts EMPTY and
+    # ignores dump.rdb, so a temporary instance loads dump.rdb and writes the first AOF from it.
     # Password: REDIS_PASSWORD from .env, else the secrets directory
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -349,13 +353,22 @@ services:
         done
         REDIS_PASSWORD="$${REDIS_PASSWORD:-$$(cat /run/coremail/redis-password)}" || exit 1
         [ -n "$$REDIS_PASSWORD" ] || { echo "redis: no REDIS_PASSWORD and no /run/coremail/redis-password" >&2; exit 1; }
-        exec docker-entrypoint.sh redis-server --save 900 1 --save 300 10 --save 60 10000 --requirepass "$$REDIS_PASSWORD"
+        if [ -s /data/dump.rdb ] && [ ! -f /data/appendonlydir/appendonly.aof.manifest ]; then
+          echo "redis: converting dump.rdb to the append-only file (one-time)"
+          docker-entrypoint.sh redis-server --dir /data --port 0 --unixsocket /tmp/aof-init.sock --appendonly no --save "" & pid=$$!
+          until redis-cli -s /tmp/aof-init.sock ping 2>/dev/null | grep -q PONG; do kill -0 "$$pid" 2>/dev/null || exit 1; sleep 1; done
+          redis-cli -s /tmp/aof-init.sock config set appendonly yes >/dev/null || exit 1
+          until [ -f /data/appendonlydir/appendonly.aof.manifest ] && redis-cli -s /tmp/aof-init.sock info persistence | grep -q '^aof_rewrite_in_progress:0'; do sleep 1; done
+          redis-cli -s /tmp/aof-init.sock shutdown nosave >/dev/null 2>&1
+          wait
+        fi
+        exec docker-entrypoint.sh redis-server --dir /data --appendonly yes --save 900 1 --save 300 10 --save 60 10000 --requirepass "$$REDIS_PASSWORD"
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     volumes:
       - /volume1/docker/coremail/data/redis:/data
       - ${COREMAIL_SECRETS_PATH:-/volume1/docker/coremail/secrets}:/run/coremail:ro
-    user: "0:0"   # Start as root so dump.rdb can be written to the Synology volume
+    user: "0:0"   # Start as root so the entrypoint chowns /data to redis (dump.rdb, appendonlydir)
     healthcheck:
       test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD:-$$(cat /run/coremail/redis-password)}\" redis-cli ping | grep -q PONG"]
       interval: 10s

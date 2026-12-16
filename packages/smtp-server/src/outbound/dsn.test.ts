@@ -11,7 +11,7 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 (globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
-const { buildDsnMessage, extractSmtpCode, dsnQueueMessageId } = await import('./dsn.js');
+const { buildDsnMessage, extractSmtpCode, dsnQueueMessageId, deliverLocalDsn } = await import('./dsn.js');
 
 const BASE = {
   originalFrom: 'alice@corp.test',
@@ -70,4 +70,29 @@ test('two DSNs queued in the same millisecond get distinct queue message ids (Bu
   } finally {
     Date.now = realNow;
   }
+});
+
+test('a DSN to a local sender that cannot be stored goes to the outbound queue once, with the null sender', async () => {
+  const raw = Buffer.from('DSN\r\n');
+  const jobs: Array<Record<string, unknown>> = [];
+  const stored = await deliverLocalDsn(raw, 'alice@corp.test',
+    async () => { throw new Error('db down'); },
+    async (job) => { jobs.push(job as unknown as Record<string, unknown>); });
+
+  assert.equal(stored, false);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0]!['from'], '');
+  assert.deepEqual(jobs[0]!['to'], ['alice@corp.test']);
+  assert.equal(jobs[0]!['rawMessage'], raw.toString('base64'));
+  assert.equal(jobs[0]!['systemNotice'], true);
+});
+
+test('a stored local DSN is not queued', async () => {
+  let enqueued = 0;
+  const stored = await deliverLocalDsn(Buffer.from('DSN\r\n'), 'alice@corp.test',
+    async () => 'stored' as const,
+    async () => { enqueued++; });
+
+  assert.equal(stored, true);
+  assert.equal(enqueued, 0);
 });

@@ -121,6 +121,8 @@ export interface OutboundJob {
    * passed to a next hop that advertises DSN.
    */
   dsn?: EnvelopeDsn;
+  /** A DSN of this server (outbound/dsn.ts): local delivery passes the mailbox's sender lists / size limit. */
+  systemNotice?: boolean;
   // ── Delivery progress (written by the worker, survives retries) ──────────
   /** Recipients (after alias expansion) that were stored or accepted remotely. */
   deliveredRcpts?: string[];
@@ -691,6 +693,7 @@ const defaultOutboundDeps: OutboundDeps = {
     // Stable across the job's retries: rule forwards are not queued twice.
     deliveryKey: `job:${job.messageId}`,
     ...(job.quarantineReleaseId ? { quarantineRelease: true } : {}),
+    ...(job.systemNotice ? { systemNotice: true } : {}),
   }),
   // The key of the header-From (else envelope-from) domain — every local-domain mail is signed.
   resolveDkim: (job, raw) => resolveJobDkim(job, raw),
