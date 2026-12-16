@@ -331,7 +331,8 @@ installFakePrisma({
         && (!sql.includes('snoozeUntil') || m['snoozeUntil'] == null || (m['snoozeUntil'] as Date) <= now));
       const latest = new Map<string, Row>();
       for (const m of live) {
-        const tid = (m['threadId'] as string | null | undefined) ?? (m['id'] as string);
+        // Trash / Junk (flat): the row itself is the group
+        const tid = !sql.includes('COALESCE') ? m['id'] as string : (m['threadId'] as string | null | undefined) ?? (m['id'] as string);
         const cur = latest.get(tid);
         if (!cur || (m['date'] as Date) > (cur['date'] as Date)) latest.set(tid, m);
       }

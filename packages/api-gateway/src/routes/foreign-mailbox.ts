@@ -82,7 +82,7 @@ import {
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
 import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter } from './mail.js';
-import { listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
+import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
 
@@ -463,7 +463,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     if (req.query['view'] === 'conversations') {
       const { conversations, total } = await listConversations({
         mailboxId: f.entry.mailboxId, folderId, snoozeFilter: found.folder.name === 'INBOX', query: req.query, limit, offset,
-        select: FOREIGN_SUMMARY_SELECT, readable: (id) => canReadFolder(accessOf(f, id)),
+        select: FOREIGN_SUMMARY_SELECT, readable: (id) => canReadFolder(accessOf(f, id)), flat: isHiddenThreadFolder(found.folder),
       });
       res.json({ conversations: conversations.map((c) => ({ ...c, latest: { ...(c['latest'] as object), categories: [] } })), total, limit, offset });
       return;
