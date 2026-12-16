@@ -191,6 +191,16 @@ test('9.4 protocol-access-change ends only connections on a disabled protocol, a
   assert.equal(connectionAffected({ ...e, userId: 'u2' }, conn('password', { protocol: 'imap' })), false);
 });
 
+test('10.10.11 device-access-change ends only the user\'s ActiveSync connections', () => {
+  const e = ev('device-access-change');
+  for (const c of ['password', 'app_password', 'external', 'unknown'] as const) {
+    assert.equal(connectionAffected(e, conn(c, { protocol: 'activesync' })), true, `${c} on activesync`);
+    assert.equal(connectionAffected(e, conn(c, { protocol: 'imap' })), false, `${c} on imap`);
+  }
+  assert.equal(connectionAffected(e, conn('token', { protocol: 'jmap', sessionId: 's1', issuedAt: 1 })), false);
+  assert.equal(connectionAffected({ ...e, userId: 'u2' }, conn('password', { protocol: 'activesync' })), false);
+});
+
 test('registry: a protocol switch terminates the IMAP session, POP3 stays', () => {
   const reg = new LiveConnectionRegistry('t');
   const ended: string[] = [];

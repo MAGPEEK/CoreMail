@@ -11,7 +11,7 @@
  * connectionAffected() decides which connections are terminated; terminate()
  * is protocol specific (IMAP BYE, POP3 -ERR, SMTP 421, EAS 401, WS close).
  */
-import { issuedBeforeMark, onAuthInvalidation, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent } from './invalidation.js';
+import { DEVICE_ACCESS_CHANGE, issuedBeforeMark, onAuthInvalidation, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent } from './invalidation.js';
 import { createLogger } from '../logger/index.js';
 
 const log = createLogger('auth:live');
@@ -84,6 +84,8 @@ export function connectionAffected(event: AuthInvalidationEvent, conn: LiveConne
   if (reason === PROTOCOL_ACCESS_CHANGE) {
     return conn.protocol !== undefined && (event.disabledProtocols ?? []).includes(conn.protocol);
   }
+  // 10.10.11: a blocked / wiped device ends the user's ActiveSync requests, nothing else
+  if (reason === DEVICE_ACCESS_CHANGE) return conn.protocol === 'activesync';
 
   if (credential === 'token') {
     if (conn.sessionId && event.sessionIds?.includes(conn.sessionId)) return true;

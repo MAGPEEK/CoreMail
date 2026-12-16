@@ -39,6 +39,8 @@ export type AuthInvalidationReason =
   | 'protocol-access-change'
   /** 10.6: the user's MFA policy override changed (no credential change; caches only). */
   | 'mfa-policy-change'
+  /** 10.10.11: an ActiveSync device of the user was blocked or wiped (see DEVICE_ACCESS_CHANGE). */
+  | 'device-access-change'
   | (string & {});
 
 /**
@@ -48,6 +50,13 @@ export type AuthInvalidationReason =
  * protocols end, no credential becomes invalid.
  */
 export const PROTOCOL_ACCESS_CHANGE = 'protocol-access-change';
+
+/**
+ * 10.10.11: reason of the event published when an admin blocks or wipes an ActiveSync
+ * device. Only the user's ActiveSync live requests end (a waiting Ping answers Status 1);
+ * the device's next request then meets the device policy (129 / 140).
+ */
+export const DEVICE_ACCESS_CHANGE = 'device-access-change';
 
 /**
  * "Revoke all" mark: tokens issued before it are revoked, except those of

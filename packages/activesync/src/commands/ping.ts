@@ -2,7 +2,7 @@ import { prisma } from '@coremail/storage/prisma';
 import { encodeWbxml, el, getText, getChild, type WbxmlElement } from '../wbxml.js';
 import type { Response } from 'express';
 import {
-  PROTOCOL_ACCESS_CHANGE, CHANNEL_MAILBOX_CHANGES, USER_EVENTS_PATTERN, createLogger, getRedisClient, parseMailboxChange, userIdOfChannel,
+  DEVICE_ACCESS_CHANGE, PROTOCOL_ACCESS_CHANGE, CHANNEL_MAILBOX_CHANGES, USER_EVENTS_PATTERN, createLogger, getRedisClient, parseMailboxChange, userIdOfChannel,
 } from '@coremail/core';
 import { easLiveRequests, sendEasDisabled, type EasCredentialInfo } from '../live-sessions.js';
 import { knownItems } from './item-state.js';
@@ -241,8 +241,9 @@ export async function handlePing(
   const deadline = Date.now() + heartbeat * 1000;
   // v7.1.0: credential change → wake up and answer 401; client gone → stop polling.
   // 9.4: ActiveSync switched off → 403.
+  // 10.10.11: device blocked / wiped by an admin → Status 1; the next request meets the device policy (129 / 140).
   // (asserted: the terminate callback assigns it, control-flow narrowing cannot see that)
-  let revoked = false as false | 'credentials' | 'protocol';
+  let revoked = false as false | 'credentials' | 'protocol' | 'device';
   let aborted = false;
   let wake: (() => void) | null = null;
   const unregister = easLiveRequests.register({
@@ -251,7 +252,7 @@ export async function handlePing(
     protocol: 'activesync',
     ...(auth.appPasswordId ? { appPasswordId: auth.appPasswordId } : {}),
     terminate: (event) => {
-      revoked = event.reason === PROTOCOL_ACCESS_CHANGE ? 'protocol' : 'credentials';
+      revoked = event.reason === PROTOCOL_ACCESS_CHANGE ? 'protocol' : event.reason === DEVICE_ACCESS_CHANGE ? 'device' : 'credentials';
       wake?.();
     },
   }, auth.authStartedAt);
@@ -296,6 +297,10 @@ export async function handlePing(
 
   if (revoked === 'protocol') {
     sendEasDisabled(res);
+    return;
+  }
+  if (revoked === 'device') {
+    send(res, [el('Status', PING_STATUS.EXPIRED)]);
     return;
   }
   if (revoked) {
