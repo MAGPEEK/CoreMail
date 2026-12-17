@@ -27,8 +27,8 @@ import {
 } from '../../../packages/mapi-server/src/testing/mapi-client.ts';
 
 const SMTP_ADDRESS = 0x39fe001f;
-/** Below Top of Information Store: the default folders under their MAPI names + the Outbox. */
-const OUTLOOK_DEFAULT_FOLDERS = ['Inbox', 'Drafts', 'Sent Items', 'Deleted Items', 'Junk Email', 'Archive', 'Outbox'];
+/** Below Top of Information Store: the default folders under their MAPI names, the Outbox and (10.10.18) the desktop client special folders. */
+const OUTLOOK_DEFAULT_FOLDERS = ['Inbox', 'Drafts', 'Sent Items', 'Deleted Items', 'Junk Email', 'Archive', 'Outbox', 'Calendar', 'Contacts', 'Journal', 'Notes', 'Tasks'];
 
 /** Autodiscover v1 (mail account schema) as a MAPI desktop client asks for it (X-MapiHttpCapability). */
 async function autodiscover(email, password) {

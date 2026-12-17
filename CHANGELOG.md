@@ -13,6 +13,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.10.18] — 2026-12-18 — Desktop client over MAPI: start, mail, shared mailboxes
+
+### Fixed
+
+- **MAPI over HTTP — a desktop client now starts:**
+  - The special folders Calendar, Contacts, Journal, Notes and Tasks (empty, no items yet) and a Reminders search folder below Finder exist; their entry IDs are on the root folder and the Inbox (MS-OXOSFLD) and travel with the Inbox in the cached-mode hierarchy download.
+  - New ROPs: `GetAddressTypes`, `SetSpooler`, `GetTransportFolder`, `OptionsData`, `GetReceiveFolderTable`, `GetStoreState`, `GetPerUserLongTermIds`, `GetPropertiesList`, `FindRow`, `SetSearchCriteria`, `GetSearchCriteria`.
+  - Folder pointers the client sets on the root folder or the Inbox (`PidTagAdditionalRenEntryIds`, `PidTagAdditionalRenEntryIdsEx`, `PidTagFreeBusyEntryIds`) are kept per mailbox (Redis hash `mapi:folder-pointers:<mailboxId>`), so the client no longer creates its helper folders again on every start.
+  - The debug log of a failed ROP now includes the request's scalar fields (no content).
+  - `DeleteProperties` / `DeletePropertiesNoReplicate` (a client repeating the unknown ROP stalled the mail download) and an empty `GetPermissionsTable`; the receive folder table has the IPC row (root folder); `FindRow` work per Execute is bounded.
+  - A mail folder named like a server-provided folder beside it (e.g. "Notes") is shown as "Notes (mail)" instead of a second "Notes"; only the mailbox owner's client may store folder pointers.
+  - Deleting a folder works: `MoveFolder` moves user folders (also into Deleted Items); default and special folders stay put. `RemoveAllRecipients` and `SetPropertiesNoReplicate` work like their siblings.
+  - Every other ROP of MS-OXCROPS is parsed and answered with ecNotSupported on its own, so one unknown operation no longer fails the whole request buffer (the client retried such buffers endlessly — slow folder switching, endless loading).
+  - Replying to a mail addresses the sender's address, not only the name: messages carry the sender's One-Off EntryID and search key (MS-OXCDATA 2.2.5.1). Mails a client downloaded before keep the old properties until the folder is synchronized again.
+  - Address book name search (`GetMatches` with a filter) reads the client's filter values correctly; it failed with "multi-value count … exceeds the buffer".
+- **Autodiscover:** no public folder hint any more (CoreMail has no public folders; a desktop client asked to configure a `publicfolder@` account). With MAPI over HTTP the answer lists the mapped (auto-mapped or added) shared and delegated mailboxes as `AlternativeMailbox` (MS-OXDSCLI: Type, DisplayName, SmtpAddress, OwnerSmtpAddress), and an address of such a mailbox the caller may open is answered with its MAPI endpoints — the desktop client shows them automatically. Every other foreign address keeps the same error answer.
+
+---
+
 ## [10.10.17] — 2026-12-16 — Clearer help desk refusal
 
 ### Fixed

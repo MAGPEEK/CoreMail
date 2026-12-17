@@ -1,6 +1,6 @@
 {
   "name": "@coremail/security-filter",
-  "version": "10.10.17",
+  "version": "10.10.18",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

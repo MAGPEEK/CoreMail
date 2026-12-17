@@ -20,7 +20,8 @@ import { writePropertyRow } from '../../props/row.js';
 import { NameKind, readPropertyName, writePropertyName, type PropertyName } from '../../props/named.js';
 import { folderBag, storeBag } from '../../objects/props.js';
 import { ensureContent } from './content.js';
-import { folderNode, refreshView } from './common.js';
+import { folderNode, keepFolderPointers, refreshView } from './common.js';
+import { SpecialCounter } from '../../ids.js';
 import { messageBagWithRecipients } from './message.js';
 import type { ServerObject } from '../../objects/state.js';
 
@@ -161,11 +162,29 @@ export const ropSetProperties = defineRop<SetReq>({
         if (v.tag === Tag.AttachDataBinary && Buffer.isBuffer(v.value)) obj.attachment.data = v.value;
         else setProperty(obj.attachment.props, v.tag, v.value);
       }
-    } else if (obj.kind !== 'folder' && obj.kind !== 'logon') {
+    } else if (obj.kind === 'folder') {
+      await keepFolderPointers(ctx.store, obj.logon, folderNode(obj.logon, obj.counter), req.values);
+    } else if (obj.kind === 'logon') {
+      // MS-OXOSFLD 2.2.5: PidTagAdditionalRenEntryIdsEx lives on the store object.
+      await keepFolderPointers(ctx.store, obj.logon, folderNode(obj.logon, SpecialCounter.Root), req.values);
+    } else {
       throw new RopError(Ec.NotSupported, `${obj.kind} objects have no properties`);
     }
     // Folder and store properties are not stored by CoreMail; the change is accepted without effect.
     return okResponse(RopId.SetProperties, req.inputIndex).u16(0).toBuffer();
+  },
+});
+
+/** Same request and response as RopSetProperties (MS-OXCROPS 2.2.8.6); CoreMail has no replication to skip. */
+export const ropSetPropertiesNoReplicate = defineRop<SetReq>({
+  id: RopId.SetPropertiesNoReplicate,
+  name: 'RopSetPropertiesNoReplicate',
+  parse: (r) => ropSetProperties.parse(r) as SetReq,
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const out = await ropSetProperties.execute(ctx, req);
+    if (out) out[0] = RopId.SetPropertiesNoReplicate;
+    return out;
   },
 });
 
@@ -238,6 +257,74 @@ export const ropGetNamesFromPropertyIds = defineRop<NamesFromIdsReq>({
   },
 });
 
+// ── RopGetPropertiesList ─────────────────────────────────────────────────────
+
+interface ListReq { inputIndex: number }
+
+/** The property tags the object has (MS-OXCPRPT 2.2.8). */
+export const ropGetPropertiesList = defineRop<ListReq>({
+  id: RopId.GetPropertiesList,
+  name: 'RopGetPropertiesList',
+  parse: (r) => ({ inputIndex: r.u8() }),
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const bag = await bagOf(ctx, objectAt(ctx, req.inputIndex));
+    const tags = [...bag.keys()];
+    const w = okResponse(RopId.GetPropertiesList, req.inputIndex).u16(tags.length);
+    for (const t of tags) w.u32(t);
+    if (w.length > ctx.budget) throw new NeedsMoreSpace(w.length);
+    return w.toBuffer();
+  },
+});
+
+// ── RopDeleteProperties / RopDeletePropertiesNoReplicate ─────────────────────
+
+const MAX_DELETE_TAGS = 4096;
+
+interface DeleteReq { inputIndex: number; tags: number[] }
+
+/**
+ * Removes properties of a message or attachment being edited (MS-OXCPRPT 3.2.5.5 / 3.2.5.6;
+ * the NoReplicate variant differs only for replication). Folder and store properties are
+ * not stored by CoreMail, so there it is accepted without effect, like RopSetProperties.
+ */
+function deletePropertiesRop(id: number, name: string): RopDef {
+  return defineRop<DeleteReq>({
+    id,
+    name,
+    parse(r) {
+      const inputIndex = r.u8();
+      const n = r.u16();
+      if (n > MAX_DELETE_TAGS) throw new RopError(Ec.TooComplex, 'too many property tags');
+      const tags: number[] = [];
+      for (let i = 0; i < n; i++) tags.push(r.u32());
+      return { inputIndex, tags };
+    },
+    responseIndex: (req) => req.inputIndex,
+    async execute(ctx, req) {
+      const obj = objectAt(ctx, req.inputIndex);
+      let bag: PropertyBag | null = null;
+      if (obj.kind === 'message') {
+        assertWritable(obj.logon);
+        if (obj.message.readOnly || obj.message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
+        bag = obj.message.props;
+      } else if (obj.kind === 'attachment') {
+        assertWritable(obj.logon);
+        bag = obj.attachment.props;
+      } else if (obj.kind !== 'folder' && obj.kind !== 'logon') {
+        throw new RopError(Ec.NotSupported, `${obj.kind} objects have no properties`);
+      }
+      if (bag) for (const t of req.tags) for (const k of [...bag.keys()]) if (propIdOf(k) === propIdOf(t)) bag.delete(k);
+      return okResponse(id, req.inputIndex).u16(0).toBuffer();
+    },
+  });
+}
+
+export const ropDeleteProperties = deletePropertiesRop(RopId.DeleteProperties, 'RopDeleteProperties');
+export const ropDeletePropertiesNoReplicate = deletePropertiesRop(RopId.DeletePropertiesNoReplicate, 'RopDeletePropertiesNoReplicate');
+
 export const propertyRops: RopDef[] = [
-  ropGetPropertiesSpecific, ropGetPropertiesAll, ropSetProperties, ropGetPropertyIdsFromNames, ropGetNamesFromPropertyIds,
+  ropDeleteProperties, ropDeletePropertiesNoReplicate,
+  ropGetPropertiesList,
+  ropGetPropertiesSpecific, ropGetPropertiesAll, ropSetProperties, ropSetPropertiesNoReplicate, ropGetPropertyIdsFromNames, ropGetNamesFromPropertyIds,
 ];

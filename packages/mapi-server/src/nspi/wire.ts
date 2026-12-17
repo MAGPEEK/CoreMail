@@ -16,6 +16,7 @@ import { BufferReader, WireFormatError } from '../wire/reader.js';
 import { BufferWriter } from '../wire/writer.js';
 import { PropType, propTypeOf, MULTI_VALUE_FLAG } from '../props/tags.js';
 import { fromFileTime, toFileTime, toLatin1, type PropValue } from '../props/values.js';
+import type { RestrictionFormat } from '../props/restriction.js';
 
 export const AB_TRUE = 0xff;
 export const AB_FALSE = 0x00;
@@ -184,6 +185,20 @@ export function readAbTaggedValue(r: BufferReader): { tag: number; value: PropVa
   const id = r.u16();
   return { tag: ((id << 16) | type) >>> 0, value: readAbValue(r, type) };
 }
+
+/**
+ * The GetMatches Filter (MS-OXCMAPIHTTP 2.2.5.5.1 only points to MS-OXCDATA
+ * 2.12): And/Or counts read as 32 bits (MS-OXCDATA 2.12.1.2, 2.12.2.2). Before
+ * the TaggedValue of a content / property restriction a presence byte is read
+ * (FALSE 0x00 = no value), then an AddressBookTaggedPropertyValue (2.2.1.2,
+ * with HasValue). The presence byte is not in the specs: it is inferred from a
+ * live client's bytes and matches the NSPI pointer lpProp (MS-OXNSPI 2.2.5.3,
+ * 2.2.5.4).
+ */
+export const AB_RESTRICTION: RestrictionFormat = {
+  wideCounts: true,
+  taggedValue: (r, propTag) => (r.u8() === AB_FALSE ? { tag: propTag, value: null } : readAbTaggedValue(r)),
+};
 
 // ── Rows and value lists ─────────────────────────────────────────────────────
 

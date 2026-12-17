@@ -105,7 +105,9 @@ export interface SortOrder { tag: number; descending: boolean }
 export type TableSource =
   | { kind: 'hierarchy'; folderCounter: bigint; depth: boolean }
   | { kind: 'contents'; folderCounter: bigint; associated: boolean }
-  | { kind: 'attachments'; message: MessageState };
+  | { kind: 'attachments'; message: MessageState }
+  /** 10.10.18: folder permissions as a desktop client reads them; empty (permissions are managed in webmail/BCP). */
+  | { kind: 'permissions' };
 
 export interface TableState {
   source: TableSource;

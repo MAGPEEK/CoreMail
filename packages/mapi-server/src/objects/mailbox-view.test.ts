@@ -29,11 +29,11 @@ test('other folders keep their own display name; a nested "Sent" is no role fold
     folder('in', 'INBOX', 'Posteingang'),
     folder('p', 'Projekte', 'Projekte'),
     folder('ps', 'Projekte.Sent', 'Sent', 'p'),
-    folder('n', 'Notes', ''),
+    folder('n', 'Projektnotizen', ''),
   ]);
   assert.equal(view.ofRecord('p')?.displayName, 'Projekte');
   assert.equal(view.ofRecord('ps')?.displayName, 'Sent');
   assert.equal(view.ofRecord('ps')?.role, null);
-  assert.equal(view.ofRecord('n')?.displayName, 'Notes', 'empty display name → folder name');
+  assert.equal(view.ofRecord('n')?.displayName, 'Projektnotizen', 'empty display name → folder name');
   assert.equal(view.role('sent'), undefined);
 });

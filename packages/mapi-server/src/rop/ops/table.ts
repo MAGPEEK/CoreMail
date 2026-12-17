@@ -37,6 +37,7 @@ const QUERY_HEADER = 9;
 
 async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState): Promise<PropertyBag[]> {
   const src = table.source;
+  if (src.kind === 'permissions') return [];
   if (src.kind === 'attachments') {
     return src.message.attachments.filter((a) => a.saved).map((a) => a.props);
   }
@@ -263,6 +264,63 @@ export const ropSeekRow = defineRop<SeekReq>({
   },
 });
 
+// ── RopFindRow ───────────────────────────────────────────────────────────────
+
+const FIND_BACKWARD = 0x01;
+/** Rows RopFindRow may test per Execute (all FindRows of it together). */
+export const MAX_FIND_ROW_CHECKS = 200_000;
+const findRowChecks = new WeakMap<object, { n: number }>();
+
+interface FindReq { inputIndex: number; flags: number; restriction: Buffer; origin: number }
+
+/**
+ * First row from the origin (forward) or before it (backward) that matches the
+ * restriction (MS-OXCTABL 3.2.5.13): the cursor moves to that row, which is returned
+ * with the table's columns; no match → ecNotFound. Bookmarks other than the three
+ * predefined ones are not kept, so a custom bookmark origin starts at the cursor.
+ */
+export const ropFindRow = defineRop<FindReq>({
+  id: RopId.FindRow,
+  name: 'RopFindRow',
+  parse(r) {
+    const inputIndex = r.u8();
+    const flags = r.u8();
+    const restriction = r.bytes(r.u16());
+    if (restriction.length > 0) parseRestriction(new BufferReader(restriction)); // validated at parse time
+    const origin = r.u8();
+    r.bytes(r.u16()); // Bookmark
+    return { inputIndex, flags, restriction, origin };
+  },
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const { logon, table } = objectOf(ctx, req.inputIndex, 'table');
+    if (table.columns.length === 0) throw new RopError(Ec.NullObject, 'RopSetColumns first');
+    const restriction = req.restriction.length > 0 ? parseRestriction(new BufferReader(req.restriction)) : null;
+    if (restriction && restrictionNodeCount(restriction) > MAX_RESTRICTION_NODES) {
+      throw new RopError(Ec.TooComplex, 'restriction has too many nodes');
+    }
+    const rows = await loadTableRows(ctx, logon, table);
+    const base = req.origin === ORIGIN_BEGINNING ? 0 : req.origin === ORIGIN_END ? rows.length : table.position;
+    const backward = (req.flags & FIND_BACKWARD) !== 0;
+    // One Execute may hold many FindRows over a cached table: the rows tested per Execute are bounded.
+    const checked = findRowChecks.get(ctx.handles) ?? { n: 0 };
+    findRowChecks.set(ctx.handles, checked);
+    const matches = (i: number): boolean => {
+      if (++checked.n > MAX_FIND_ROW_CHECKS) throw new RopError(Ec.TooComplex, 'too many rows searched in one Execute');
+      return !restriction || evaluateRestriction(restriction, (t) => lookupProperty(rows[i]!, t));
+    };
+    let found = -1;
+    if (backward) { for (let i = base - 1; i >= 0; i--) if (matches(i)) { found = i; break; } }
+    else { for (let i = base; i < rows.length; i++) if (matches(i)) { found = i; break; } }
+    if (found < 0) throw new RopError(Ec.NotFound, 'no matching row');
+    const w = okResponse(RopId.FindRow, req.inputIndex).u8(0).u8(1); // RowNoLongerVisible, HasRowData
+    writePropertyRow(w, table.columns, (c) => tableLookup(rows[found]!, c));
+    if (w.length > ctx.budget) throw new NeedsMoreSpace(w.length);
+    table.position = found; // only once the row is sent: a retry after BufferTooSmall finds it again
+    return w.toBuffer();
+  },
+});
+
 interface PositionReq { inputIndex: number }
 
 export const ropQueryPosition = defineRop<PositionReq>({
@@ -277,4 +335,4 @@ export const ropQueryPosition = defineRop<PositionReq>({
   },
 });
 
-export const tableRops: RopDef[] = [ropSetColumns, ropSortTable, ropRestrict, ropQueryRows, ropSeekRow, ropQueryPosition];
+export const tableRops: RopDef[] = [ropSetColumns, ropSortTable, ropRestrict, ropQueryRows, ropSeekRow, ropQueryPosition, ropFindRow];

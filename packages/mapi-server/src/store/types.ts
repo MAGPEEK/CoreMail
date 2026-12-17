@@ -3,6 +3,7 @@
  * production implementation is prisma-store.ts (message-store, raw message
  * storage, object store, BullMQ); ROP handlers only see this interface.
  */
+import type { FolderPointerValue } from './folder-pointers.js';
 
 /** The authenticated account of a MAPI session. */
 export interface MapiUser {
@@ -181,6 +182,9 @@ export interface MailStore {
   reserveLocalIds(mailboxId: string, count: number): Promise<bigint>;
   /** Client-assigned IDs whose objects the server stored under its own ID. */
   replacedLocalIds(mailboxId: string): Promise<Set<bigint>>;
+  /** 10.10.18: entry IDs of the folders the client created itself (store/folder-pointers.ts). */
+  folderPointers(mailboxId: string): Promise<Map<number, FolderPointerValue>>;
+  setFolderPointers(mailboxId: string, values: ReadonlyMap<number, FolderPointerValue>): Promise<void>;
   addReplacedLocalIds(mailboxId: string, ids: readonly bigint[]): Promise<void>;
   /** The first GLOBCNT RopGetLocalReplicaIds has not handed out yet (null: the counter is unknown). */
   localIdsHandedOutBelow(mailboxId: string): Promise<bigint | null>;

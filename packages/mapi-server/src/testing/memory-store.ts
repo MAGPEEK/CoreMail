@@ -8,6 +8,7 @@ import type {
   MailboxRef, MailStore, MapiObjectTarget, MapiUser, MessageContent, MessageSummary, NewMessage, SubmissionLimits, SubmitResult,
   SyncRow,
 } from '../store/types.js';
+import type { FolderPointerValue } from '../store/folder-pointers.js';
 import { LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
 
@@ -336,6 +337,16 @@ export class MemoryStore implements MailStore {
       bind(o);
       this.mapiObjects.push(o);
     }
+  }
+
+  readonly pointers = new Map<string, Map<number, FolderPointerValue>>();
+
+  async folderPointers(mailboxId: string): Promise<Map<number, FolderPointerValue>> {
+    return new Map(this.pointers.get(mailboxId) ?? []);
+  }
+
+  async setFolderPointers(mailboxId: string, values: ReadonlyMap<number, FolderPointerValue>): Promise<void> {
+    this.pointers.set(mailboxId, new Map([...(this.pointers.get(mailboxId) ?? []), ...values]));
   }
 
   async replacedLocalIds(mailboxId: string): Promise<Set<bigint>> {

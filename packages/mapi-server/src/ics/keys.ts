@@ -15,7 +15,7 @@
  *    version a client uploaded (MapiObject.pcl), sorted SizedXids.
  *
  * ID ranges of replica 1 (GLOBCNT values):
- *    1 … 10                      special folders
+ *    1 … 15                      special folders
  *    1 … 2^32-1                  messages (UIDs)
  *    2^32 … 0x7EFF_FFFF_FFFF     IDs handed to the client (RopGetLocalReplicaIds)
  *    0x7F00_0000_0000 …          unsaved messages of a session
@@ -171,11 +171,17 @@ export function contentPcl(g: StoreGuids, m: Pick<MessageSummary, 'createdModSeq
   return m.pcl ? parsePcl(m.pcl) : [storeXid(g, m.createdModSeq)];
 }
 
+/**
+ * 10.10.18: the Inbox's folderChange also carries the special folder entry IDs; the salt gives
+ * the Inbox a new CN once, so a client that synchronized it before downloads them.
+ */
+const INBOX_CN_SALT: Readonly<Record<string, string>> = { inbox: '\u0000special-entry-ids-2' };
+
 /** CN of a folder's hierarchy state (what folderChange carries). */
 export function folderChangeNumber(node: FolderNode): bigint {
   const identity = node.record?.id ?? `special:${node.counter}`;
   const h = createHash('sha256')
-    .update(`mapi-folder-cn:${identity}\u0000${node.displayName}\u0000${node.parentCounter ?? ''}\u0000${node.containerClass ?? ''}\u0000${node.hidden}`)
+    .update(`mapi-folder-cn:${identity}\u0000${node.displayName}\u0000${node.parentCounter ?? ''}\u0000${node.containerClass ?? ''}\u0000${node.hidden}${INBOX_CN_SALT[node.role ?? ''] ?? ''}${node.pointerDigest ? `\u0000${node.pointerDigest}` : ''}`)
     .digest();
   return FOLDER_CN_BIT | (BigInt(h.readUIntBE(0, 6)) & (FOLDER_CN_BIT - 1n));
 }

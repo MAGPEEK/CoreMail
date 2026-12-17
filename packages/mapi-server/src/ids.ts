@@ -35,7 +35,18 @@ export const SpecialCounter = {
   Finder: 8n,
   Views: 9n,
   Shortcuts: 10n,
+  // 10.10.18: the folders a desktop client needs at start (MS-OXOSFLD); no content yet.
+  Calendar: 11n,
+  Contacts: 12n,
+  Journal: 13n,
+  Notes: 14n,
+  Tasks: 15n,
+  /** Search folder below Finder (PidTagRemindersOnlineEntryId); empty until items have reminders. */
+  Reminders: 16n,
 } as const;
+
+/** Highest counter of a special folder. */
+export const LAST_SPECIAL_COUNTER = SpecialCounter.Reminders;
 
 const DB_FOLDER_BIT = 0x8000_0000_0000n;
 const COUNTER_MASK = 0xffff_ffff_ffffn;

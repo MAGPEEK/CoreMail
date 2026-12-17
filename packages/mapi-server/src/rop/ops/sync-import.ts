@@ -42,7 +42,7 @@ import {
 import { emptyState, type IcsState, type SyncKind } from '../../ics/state.js';
 import { MAX_LOCAL_IDS_PER_REQUEST, MAX_LOCAL_IDS_PER_SESSION } from '../../store/local-ids.js';
 import { composeMessage } from './compose.js';
-import { folderNode, folderRecordId, keepMessageId, refreshView } from './common.js';
+import { folderNode, folderRecordId, keepFolderPointers, keepMessageId, refreshView } from './common.js';
 import type { StoreGuids } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { ImportTarget, LogonState, MessageState, SyncUpload } from '../../objects/state.js';
@@ -299,6 +299,7 @@ export const ropImportHierarchyChange = defineRop<ImportHierarchyReq>({
     }
     let changed: string | null = null; // the folder row whose new state the client has
     if (existing) {
+      await keepFolderPointers(ctx.store, logon, existing, req.values);
       await updateFolder(ctx.store, logon, existing, parent, name);
       changed = existing.record?.id ?? null;
     } else {
@@ -329,7 +330,7 @@ async function createFolder(store: MailStore, logon: LogonState, siblings: Folde
 }
 
 /** Rename / move of a stored folder; special and default folders keep their place and name. */
-async function updateFolder(store: MailStore, logon: LogonState, node: FolderNode, parent: FolderNode, name: string): Promise<void> {
+export async function updateFolder(store: MailStore, logon: LogonState, node: FolderNode, parent: FolderNode, name: string): Promise<void> {
   if (node.displayName === name && node.parentCounter === parent.counter) return;
   if (!node.record || node.role) throw new RopError(Ec.AccessDenied, 'this folder cannot be renamed or moved');
   const result = await store.renameFolder(logon.mailbox, node.record.id, parent.record, name);

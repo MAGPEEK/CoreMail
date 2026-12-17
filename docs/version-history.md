@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.10.18** — Desktop clients over MAPI start and load mail; shared mailboxes appear automatically; folder deletion and replies work ([release notes](releases/v10.10.18.md)).
 - **v10.10.17** — Clearer refusal for help desk on accounts with access to an admin mailbox or calendar ([release notes](releases/v10.10.17.md)).
 - **v10.10.16** — Calendar printing prints the whole calendar; security fixes for SMTP, IMAP, ActiveSync, JMAP, admin rights and deployment ([release notes](releases/v10.10.16.md)).
 - **v10.10.15** — Conversation view like Outlook and Gmail: one expandable row per conversation, incl. own sent replies; conversations from reply headers ([release notes](releases/v10.10.15.md)).

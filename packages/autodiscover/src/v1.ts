@@ -2,7 +2,8 @@ import type { Request, Response } from 'express';
 import { createLogger, PROTO_VERIFIED_HEADER } from '@coremail/core';
 import {
   prisma, verifyMailCredentials, clientIpInfoFromRequest, effectiveProtocolAccess, legacyDnFor, mapiEndpointsFor, mapiHttpsTrusted,
-  type MailAuthUser, type MapiEndpoints, type ProtocolAccess,
+  listAccessibleMailboxes, isMailboxMapped,
+  type AccessibleMailbox, type MailAuthUser, type MapiEndpoints, type ProtocolAccess,
 } from '@coremail/storage';
 import { getServerConfig, ServerConfigUnavailableError, type ServerConfig } from './settings.js';
 import { SMTPS_PORT } from './v2.js';
@@ -34,6 +35,10 @@ const log = createLogger('autodiscover:v1');
 //    MS-OXDSCLI 3.2.5.1) when the client asks for it (X-MapiHttpCapability ≥ 1),
 //    the account's `mapi` switch is on and HTTPS has a trusted certificate
 //    (storage mapiHttpsTrusted). IMAP / SMTP blocks stay as they are.
+//  - 10.10.18: with mapiHttp the own answer lists the mapped (auto-mapped or added)
+//    shared / delegated mailboxes as <AlternativeMailbox Type=Delegate>; the client
+//    then asks for each mailbox address, which is answered (mapiHttp only) when the
+//    caller may open that mailbox — otherwise the same Error 500 as above.
 //
 // Never EXCH / EXPR / EXHTTP blocks (MS-OXDSCLI 3.2.5.1 forbids EXCH/EXPR next to
 // mapiHttp; they make the client attempt a binary MAPI/RPC connection, v3.18.39) and
@@ -213,6 +218,30 @@ function outlookProtocolBlock(protocol: OutlookProtocol, email: string, cfg: Ser
       </Protocol>`;
 }
 
+/** A mailbox the outlook answer describes: the <User> of the answer or an <AlternativeMailbox>. */
+export interface OutlookMailbox { displayName: string; legacyDn: string; email: string }
+
+/** A foreign mailbox as the MAPI logon knows it (LegacyDN = shared mailbox id or owner user id), or null. */
+export function foreignOutlookMailbox(a: AccessibleMailbox): OutlookMailbox | null {
+  const directoryId = a.sharedMailboxId ?? a.ownerUserId;
+  return directoryId ? { displayName: a.displayName, legacyDn: legacyDnFor(directoryId), email: a.email } : null;
+}
+
+/**
+ * MS-OXDSCLI 2.2.4.1.1.2.5 <AlternativeMailbox> (Type Delegate): the client opens it next to
+ * the account and runs Autodiscover for SmtpAddress to find its server. Schema order Type,
+ * DisplayName, SmtpAddress, OwnerSmtpAddress; LegacyDN/Server MUST NOT appear with SmtpAddress.
+ */
+function alternativeMailboxBlock(m: OutlookMailbox): string {
+  return `
+      <AlternativeMailbox>
+        <Type>Delegate</Type>
+        <DisplayName>${escapeXml(m.displayName)}</DisplayName>
+        <SmtpAddress>${escapeXml(m.email)}</SmtpAddress>
+        <OwnerSmtpAddress>${escapeXml(m.email)}</OwnerSmtpAddress>
+      </AlternativeMailbox>`;
+}
+
 /**
  * Mail account (outlook/2006a) schema response. The account is always described by its PRIMARY
  * address — also when the client asked for one of its aliases: the mail
@@ -222,31 +251,31 @@ function outlookProtocolBlock(protocol: OutlookProtocol, email: string, cfg: Ser
  * another round trip and a client prompt.) 9.4: only `protocols` (the
  * account's enabled ones, outlookProtocols()) get a <Protocol> block; `mapi`
  * adds the mapiHttp block first (the LegacyDN is the DN the MAPI Connect
- * names, storage legacyDnFor).
+ * names, storage legacyDnFor). 10.10.18: `subject` describes a foreign mailbox
+ * instead of the account (callers pass no protocols then), `alternatives` are
+ * listed after the protocol blocks.
  */
-export function buildOutlookResponse(user: MailAuthUser, cfg: ServerConfig, protocols: OutlookProtocol[], mapi: MapiEndpoints | null = null): string {
+export function buildOutlookResponse(
+  user: MailAuthUser, cfg: ServerConfig, protocols: OutlookProtocol[], mapi: MapiEndpoints | null = null,
+  subject: OutlookMailbox | null = null, alternatives: OutlookMailbox[] = [],
+): string {
   // LTSC 2019/2021/2024 desktop clients (v3.18.38): <User><LegacyDN> is mandatory.
-  // The LegacyDN carries the caller's own id — the response only ever describes
-  // the authenticated account itself.
+  // The LegacyDN carries the caller's own id unless `subject` is a foreign mailbox the
+  // caller may open (10.10.18; the MAPI logon resolves that DN the same way).
   const email = user.email;
-  const webHost = (() => {
-    try { return new URL(cfg.owaUrl).hostname; } catch { return cfg.smtpHost; }
-  })();
+  const who = subject ?? { displayName: user.displayName || email, legacyDn: legacyDnFor(user.id), email };
   return `<?xml version="1.0" encoding="utf-8"?>
 <Autodiscover xmlns="${NS_RESPONSE}">
   <Response xmlns="${NS_OUTLOOK}">
     <User>
-      <DisplayName>${escapeXml(user.displayName || email)}</DisplayName>
-      <LegacyDN>${escapeXml(legacyDnFor(user.id))}</LegacyDN>
-      <AutoDiscoverSMTPAddress>${escapeXml(email)}</AutoDiscoverSMTPAddress>
+      <DisplayName>${escapeXml(who.displayName)}</DisplayName>
+      <LegacyDN>${escapeXml(who.legacyDn)}</LegacyDN>
+      <AutoDiscoverSMTPAddress>${escapeXml(who.email)}</AutoDiscoverSMTPAddress>
     </User>
     <Account>
       <AccountType>email</AccountType>
       <Action>settings</Action>
-      <MicrosoftOnline>False</MicrosoftOnline>${mapi ? mapiHttpBlock(mapi) : ''}${protocols.map((p) => outlookProtocolBlock(p, email, cfg)).join('')}
-      <PublicFolderInformation>
-        <SmtpAddress>publicfolder@${escapeXml(webHost.replace(/^mail\./, ''))}</SmtpAddress>
-      </PublicFolderInformation>
+      <MicrosoftOnline>False</MicrosoftOnline>${mapi ? mapiHttpBlock(mapi) : ''}${protocols.map((p) => outlookProtocolBlock(p, email, cfg)).join('')}${alternatives.map(alternativeMailboxBlock).join('')}
     </Account>
   </Response>
 </Autodiscover>`;
@@ -433,28 +462,46 @@ export async function handleAutodiscoverV1(req: Request, res: Response): Promise
     res.status(503).send('Service Unavailable');
     return;
   }
-  if (!own) {
-    // Same answer for other users, unknown accounts and foreign domains.
+  // Same answer for other users, unknown accounts and foreign domains — and (10.10.18)
+  // for a shared / delegated mailbox the caller may open unless mapiHttp is announced.
+  const notOwn = (): void => {
     log.debug({ userId: auth.user.id }, 'Autodiscover v1: address is not the caller\'s own → Error 500');
-    return sendError(res, ERROR.notFound);
-  }
+    sendError(res, ERROR.notFound);
+  };
+  if (!own && parsed.schema !== 'outlook') return notOwn();
 
   let cfg: ServerConfig;
   let access: ProtocolAccess;
   let mapi: MapiEndpoints | null = null;
+  let foreign: OutlookMailbox | null = null;
+  let alternatives: OutlookMailbox[] = [];
   try {
     cfg = await getServerConfig();
     // 9.4: only protocols that are switched on for the account are announced.
     access = await effectiveProtocolAccess({ id: auth.user.id, domainId: auth.user.domainId });
     if (parsed.schema === 'outlook') mapi = await mapiAnnouncement(req, access, cfg, auth.user.id);
+    if (mapi && !own) {
+      const wanted = email.toLowerCase();
+      const hit = (await listAccessibleMailboxes(prisma, auth.user.id)).find((a) => a.email === wanted);
+      foreign = hit ? foreignOutlookMailbox(hit) : null;
+    } else if (mapi) {
+      alternatives = await mappedForeignMailboxes(auth.user.id);
+    }
   } catch (err) {
     if (!(err instanceof ServerConfigUnavailableError)) log.error({ err }, 'Autodiscover v1: protocol switches not readable');
     res.set('Retry-After', '30');
     res.status(503).send('Service Unavailable');
     return;
   }
+  if (!own && !foreign) return notOwn();
 
-  log.info({ userId: auth.user.id, schema: parsed.schema, method: req.method, mapiHttp: mapi !== null }, 'Autodiscover v1 request (authenticated)');
+  log.info({ userId: auth.user.id, schema: parsed.schema, method: req.method, mapiHttp: mapi !== null, foreign: foreign !== null }, 'Autodiscover v1 request (authenticated)');
+  if (foreign) {
+    // A mailbox the caller may open: mapiHttp only (the internet-mail protocols log in as the caller's own account).
+    res.set('Content-Type', 'text/xml; charset=utf-8');
+    res.send(buildOutlookResponse(auth.user, cfg, [], mapi, foreign));
+    return;
+  }
   if (parsed.schema === 'mobilesync') {
     if (!access.activesync) return sendError(res, ERROR.protocolDisabled);
     res.set('Content-Type', 'text/xml; charset=utf-8');
@@ -464,5 +511,21 @@ export async function handleAutodiscoverV1(req: Request, res: Response): Promise
   const protocols = outlookProtocols(access);
   if (protocols.length === 0 && !mapi) return sendError(res, ERROR.protocolDisabled);
   res.set('Content-Type', 'text/xml; charset=utf-8');
-  res.send(buildOutlookResponse(auth.user, cfg, protocols, mapi));
+  res.send(buildOutlookResponse(auth.user, cfg, protocols, mapi, null, alternatives));
+}
+
+/**
+ * The foreign mailboxes mapped for the user (auto-mapped or added, storage
+ * isMailboxMapped — the same set as the webmail folder pane and IMAP LIST). A
+ * database error propagates (503): unlike IMAP LIST, a partial list would make
+ * the client drop mailboxes the user added.
+ */
+async function mappedForeignMailboxes(userId: string): Promise<OutlookMailbox[]> {
+  const all = await listAccessibleMailboxes(prisma, userId);
+  let added = new Set<string>();
+  if (!all.every((a) => a.autoMap)) {
+    const s = await prisma.userSettings.findUnique({ where: { userId }, select: { addedSharedMailboxes: true } });
+    added = new Set(s?.addedSharedMailboxes ?? []);
+  }
+  return all.filter((a) => isMailboxMapped(a, added)).map(foreignOutlookMailbox).filter((m): m is OutlookMailbox => m !== null);
 }

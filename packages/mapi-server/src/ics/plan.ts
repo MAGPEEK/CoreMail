@@ -32,7 +32,7 @@
 import { intersect, rangesOf, subtract, union, type Range } from './globset.js';
 import { folderChangeNumber, messageCounter } from './keys.js';
 import { emptyState, type IcsState } from './state.js';
-import { SpecialCounter, type StoreGuids } from '../ids.js';
+import { LAST_SPECIAL_COUNTER, SpecialCounter, type StoreGuids } from '../ids.js';
 import type { FolderNode, MailboxView } from '../objects/mailbox-view.js';
 import type { MessageSummary, SyncRow } from '../store/types.js';
 
@@ -40,7 +40,7 @@ const SEEN = '\\Seen';
 const FULL_CHANGE_FLAGS = ['\\Answered', '$Forwarded', '\\Draft'];
 const UID_RANGE: Range = { low: 1n, high: 0xffff_ffffn };
 const FOLDER_RANGES: Range[] = [
-  { low: SpecialCounter.Root, high: SpecialCounter.Shortcuts },
+  { low: SpecialCounter.Root, high: LAST_SPECIAL_COUNTER },
   { low: 0x8000_0000_0000n, high: 0xffff_ffff_ffffn },
 ];
 

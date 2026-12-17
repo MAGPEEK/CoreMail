@@ -18,6 +18,7 @@ import { applyContent, attachmentBag, folderBag, messageSummaryBag, recipientsFr
 import { tagForUnicodePreference, type PropertyBag } from '../props/bag.js';
 import { ObjectType, Tag } from '../props/tags.js';
 import { makeId } from '../ids.js';
+import { isPropError } from '../props/values.js';
 import { has, SyncExtraFlag, SyncFlag, type PropertyFilter, type SyncConfig } from './config.js';
 import { Marker, FxWriter, type FxPiece } from './fx-stream.js';
 import { replidIdset, MetaTag } from './state.js';
@@ -112,6 +113,12 @@ export async function messageChange(ctx: MessageChangeContext, m: MessageSummary
   return w.pieces;
 }
 
+const SPECIAL_ENTRY_ID_TAGS = [
+  Tag.IpmDraftsEntryId, Tag.IpmAppointmentEntryId, Tag.IpmContactEntryId, Tag.IpmJournalEntryId,
+  Tag.IpmNoteEntryId, Tag.IpmTaskEntryId, Tag.AdditionalRenEntryIds, Tag.RemindersOnlineEntryId,
+  Tag.AdditionalRenEntryIdsEx, Tag.FreeBusyEntryIds,
+];
+
 /** folderChange of a folder below the synchronization root `root`. */
 export function folderChange(logon: LogonState, node: FolderNode, root: bigint, config: SyncConfig): FxPiece[] {
   const unicode = has(config.flags, SyncFlag.Unicode);
@@ -132,6 +139,11 @@ export function folderChange(logon: LogonState, node: FolderNode, root: bigint, 
   if (node.containerClass) w.prop(tagForUnicodePreference(Tag.ContainerClass, unicode), node.containerClass);
   w.prop(Tag.AttributeHidden, node.hidden);
   w.prop(Tag.FolderType, bag.get(Tag.FolderType)!);
+  // The Inbox carries the entry IDs of the special folders (MS-OXOSFLD); a cached-mode client reads them from its copy.
+  for (const t of SPECIAL_ENTRY_ID_TAGS) {
+    const v = bag.get(t);
+    if (v !== undefined && !isPropError(v)) w.prop(t, v);
+  }
   return w.pieces;
 }
 

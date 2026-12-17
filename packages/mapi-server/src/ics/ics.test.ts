@@ -217,6 +217,15 @@ test('initial contents sync: every message with header, properties, recipients a
   assert.equal(first!.header.get(ICS.ChangeNumber), makeId(a.summary.modSeq), 'CN → PidTagChangeNumber = modSeq');
   assert.equal(first!.header.get(0x0e080003), 1234, 'MessageSize');
   assert.equal(first!.props.get(TAG.Body), 'Hello first');
+  // 10.10.18: a reply needs the sender's One-Off EntryID (MS-OXCDATA 2.2.5.1) and search key in the cached copy.
+  const pick = (t: number): unknown => first!.props.get(t) ?? first!.header.get(t);
+  const entryId = pick(0x0c190102) as Buffer;
+  assert.ok(Buffer.isBuffer(entryId), 'PidTagSenderEntryId');
+  assert.deepEqual(pick(0x00410102), entryId, 'PidTagSentRepresentingEntryId');
+  assert.equal(entryId.subarray(4, 20).toString('hex'), '812b1fa4bea310199d6e00dd010f5402', 'one-off ProviderUID');
+  assert.equal(entryId.readUInt16BE(22), 0x0190, 'M | U | L');
+  assert.ok(entryId.toString('utf16le', 24).split('\u0000').includes(a.summary.fromAddr), 'address in the EntryID');
+  assert.equal((pick(0x0c1d0102) as Buffer).toString('latin1'), `SMTP:${a.summary.fromAddr.toUpperCase()}\u0000`);
   assert.deepEqual(first!.recipients.map((r) => r.get(TAG.SmtpAddress)), ['x@example.test', 'y@example.test']);
   assert.equal((second!.props.get(ICS.MessageFlags) as number) & 1, 1, 'read');
   assert.equal(second!.attachments.length, 1);
@@ -321,6 +330,11 @@ test('hierarchy sync: the folder tree (parents first, empty parent key at the ro
   assert.ok(names.indexOf('Inbox') < names.indexOf('Projects'), 'parents before children');
   const inboxRow = folders.find((f) => f.get(TAG.DisplayName) === 'Inbox')!;
   assert.equal((inboxRow.get(ICS.ParentSourceKey) as Buffer).length, 0, 'child of the synchronization root');
+  // 10.10.18: a cached-mode client finds Calendar, Contacts, Journal, Notes and Tasks through the Inbox it synchronized.
+  for (const name of ['Calendar', 'Contacts', 'Journal', 'Notes', 'Tasks']) assert.ok(names.includes(name), name);
+  const pimIds = [0x36d00102, 0x36d10102, 0x36d20102, 0x36d30102, 0x36d40102].map((t) => inboxRow.get(t) as Buffer);
+  assert.ok(pimIds.every((b) => Buffer.isBuffer(b) && b.length === 46), 'special folder entry IDs on the Inbox');
+  assert.equal((inboxRow.get(0x36d81102) as Buffer[]).length, 5, 'AdditionalRenEntryIds');
   assert.deepEqual(folders.find((f) => f.get(TAG.DisplayName) === 'Projects')!.get(ICS.ParentSourceKey), inboxRow.get(ICS.SourceKey));
   const state = decodeIcsStream(initialStream).state;
   assert.equal(state.has(ICS.CnsetRead), false, 'hierarchy state: IdsetGiven + CnsetSeen only');

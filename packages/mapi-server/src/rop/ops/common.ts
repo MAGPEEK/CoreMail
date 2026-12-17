@@ -5,11 +5,36 @@ import { MailboxView, type FolderNode } from '../../objects/mailbox-view.js';
 import { messageCounter } from '../../ics/keys.js';
 import type { LogonState } from '../../objects/state.js';
 import type { MailStore, MessageSummary } from '../../store/types.js';
+import { pointerValues } from '../../store/folder-pointers.js';
+import { createLogger } from '@coremail/core';
+
+const pointerLog = createLogger('mapi:rop');
 
 /** Reloads the folder tree of a logon (counts, new or deleted folders). */
 export async function refreshView(store: MailStore, logon: LogonState): Promise<MailboxView> {
-  logon.view = new MailboxView(await store.listFolders(logon.mailbox.mailboxId));
+  const [folders, pointers] = await Promise.all([
+    store.listFolders(logon.mailbox.mailboxId),
+    store.folderPointers(logon.mailbox.mailboxId).catch((err: unknown) => {
+      pointerLog.warn({ err }, 'folder pointers not readable; served without them');
+      return new Map();
+    }),
+  ]);
+  logon.view = new MailboxView(folders, pointers);
   return logon.view;
+}
+
+/**
+ * 10.10.18: keeps the folder pointers a client sets on the root folder or the Inbox
+ * (store/folder-pointers.ts); other folders and tags are accepted without effect, as before.
+ */
+export async function keepFolderPointers(store: MailStore, logon: LogonState, node: FolderNode, values: ReadonlyArray<{ tag: number; value: unknown }>): Promise<void> {
+  if (node.special !== 'root' && node.role !== 'inbox') return;
+  const pointers = pointerValues(values);
+  // Only the mailbox owner's client: a delegate's profile must not move the owner's helper folders.
+  if (pointers.size === 0 || logon.mailbox.kind !== 'own') return;
+  await store.setFolderPointers(logon.mailbox.mailboxId, pointers);
+  pointerLog.info({ mailboxId: logon.mailbox.mailboxId, tags: [...pointers.keys()].map((t) => t.toString(16)) }, 'folder pointers stored');
+  await refreshView(store, logon);
 }
 
 /** The global counter of a folder/message ID of this store. */

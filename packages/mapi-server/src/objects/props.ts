@@ -31,6 +31,7 @@ const RIGHTS_READ_ONLY = 0x00000001 | 0x00000400;
 
 const FOLDER_TYPE_ROOT = 0;
 const FOLDER_TYPE_GENERIC = 1;
+const FOLDER_TYPE_SEARCH = 2;
 
 export function storeBag(logon: LogonState): PropertyBag {
   const { guids, mailbox, view } = logon;
@@ -58,6 +59,7 @@ export function storeBag(logon: LogonState): PropertyBag {
   const trash = view.role('trash');
   if (sent) bag.set(Tag.IpmSentMailEntryId, fe(sent.counter));
   if (trash) bag.set(Tag.IpmWastebasketEntryId, fe(trash.counter));
+  for (const [t, v] of view.pointers) bag.set(t, v); // PidTagAdditionalRenEntryIdsEx lives here too (MS-OXOSFLD 2.2.5)
   return bag;
 }
 
@@ -76,7 +78,7 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.ChangeKey, folderChange);
   bag.set(Tag.PredecessorChangeList, predecessorChangeList(folderChange));
   bag.set(Tag.ObjectType, ObjectType.Folder);
-  bag.set(Tag.FolderType, node.special === 'root' ? FOLDER_TYPE_ROOT : FOLDER_TYPE_GENERIC);
+  bag.set(Tag.FolderType, node.special === 'root' ? FOLDER_TYPE_ROOT : node.special === 'reminders' ? FOLDER_TYPE_SEARCH : FOLDER_TYPE_GENERIC);
   bag.set(Tag.ContentCount, node.record?.totalCount ?? 0);
   bag.set(Tag.ContentUnreadCount, node.record?.unreadCount ?? 0);
   bag.set(Tag.Subfolders, children.length > 0);
@@ -97,8 +99,21 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
     bag.set(Tag.ParentSourceKey, sourceKey(guids, node.parentCounter));
   }
   if (node.special === 'root' || node.role === 'inbox') {
+    // Special folder entry IDs a desktop client reads from the root folder and the Inbox (MS-OXOSFLD).
+    const fe = (c: bigint): Buffer => folderEntryId(guids, c);
     const drafts = view.role('drafts');
-    if (drafts) bag.set(Tag.IpmDraftsEntryId, folderEntryId(guids, drafts.counter));
+    if (drafts) bag.set(Tag.IpmDraftsEntryId, fe(drafts.counter));
+    bag.set(Tag.IpmAppointmentEntryId, fe(SpecialCounter.Calendar));
+    bag.set(Tag.IpmContactEntryId, fe(SpecialCounter.Contacts));
+    bag.set(Tag.IpmJournalEntryId, fe(SpecialCounter.Journal));
+    bag.set(Tag.IpmNoteEntryId, fe(SpecialCounter.Notes));
+    bag.set(Tag.IpmTaskEntryId, fe(SpecialCounter.Tasks));
+    const junk = view.role('junk');
+    const none = Buffer.alloc(0);
+    bag.set(Tag.AdditionalRenEntryIds, [none, none, none, none, junk ? fe(junk.counter) : none]);
+    bag.set(Tag.RemindersOnlineEntryId, fe(SpecialCounter.Reminders));
+    // What the client stored for the folders it created itself wins (store/folder-pointers.ts).
+    for (const [t, v] of view.pointers) bag.set(t, v);
   }
   return bag;
 }
@@ -175,6 +190,15 @@ export function messageSummaryBag(logon: LogonState, folderCounter: bigint, m: M
   bag.set(Tag.SentRepresentingEmailAddress, m.fromAddr);
   bag.set(Tag.SentRepresentingAddressType, 'SMTP');
   bag.set(Tag.SentRepresentingSmtpAddress, m.fromAddr);
+  // A reply addresses the sender through these; without them the client has only the name.
+  if (m.fromAddr) {
+    const entryId = oneOffEntryId(senderName, m.fromAddr);
+    const searchKey = smtpSearchKey(m.fromAddr);
+    bag.set(Tag.SenderEntryId, entryId);
+    bag.set(Tag.SentRepresentingEntryId, entryId);
+    bag.set(Tag.SenderSearchKey, searchKey);
+    bag.set(Tag.SentRepresentingSearchKey, searchKey);
+  }
   bag.set(Tag.DisplayTo, m.toAddrs.join('; '));
   bag.set(Tag.DisplayCc, m.ccAddrs.join('; '));
   bag.set(Tag.Importance, 1);
@@ -184,6 +208,25 @@ export function messageSummaryBag(logon: LogonState, folderCounter: bigint, m: M
   if (m.messageIdHeader) bag.set(Tag.InternetMessageId, m.messageIdHeader);
   if (m.inReplyTo) bag.set(Tag.InReplyToId, m.inReplyTo);
   return bag;
+}
+
+/** MS-OXCDATA 2.2.5.1 ProviderUID of a One-Off EntryID. */
+const ONE_OFF_PROVIDER = Buffer.from('812b1fa4bea310199d6e00dd010f5402', 'hex');
+/** M (pure MIME) | U (Unicode strings) | L (no address book lookup), in the spec's bit order (big-endian). */
+const ONE_OFF_FLAGS = 0x0100 | 0x0080 | 0x0010;
+
+/** One-Off EntryID of an SMTP recipient (MS-OXCDATA 2.2.5.1). */
+export function oneOffEntryId(displayName: string, address: string): Buffer {
+  const z = (s: string): Buffer => Buffer.from(`${s}\u0000`, 'utf16le');
+  const head = Buffer.alloc(24);
+  ONE_OFF_PROVIDER.copy(head, 4); // Flags 0, ProviderUID, Version 0
+  head.writeUInt16BE(ONE_OFF_FLAGS, 22);
+  return Buffer.concat([head, z(displayName || address), z('SMTP'), z(address)]);
+}
+
+/** Search key "ADDRTYPE:ADDRESS" in upper case, null-terminated. */
+export function smtpSearchKey(address: string): Buffer {
+  return Buffer.from(`SMTP:${address.toUpperCase()}\u0000`, 'latin1');
 }
 
 const NATIVE_BODY_PLAIN = 1;

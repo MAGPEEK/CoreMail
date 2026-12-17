@@ -34,6 +34,17 @@ const users = [user('cuidA', 'alice@example.com', 'Alice <A&B>'), user('cuidSECR
 const aliases = [{ id: 'al1', address: 'info@example.com', targetUserId: 'cuidA' }, { id: 'al2', address: 'boss@example.com', targetUserId: 'cuidSECRETB' }];
 /** 9.4: ProtocolPolicy rows (protocol switches). */
 const policies: Array<Record<string, unknown>> = [];
+/** 10.10.18: foreign mailboxes alice may open (SharedMailboxPerm / MailboxDelegate rows) and her added ones. */
+const sharedBox = (id: string, email: string, displayName: string) => ({ id, email, displayName, active: true, mailbox: { id: `mb-${id}` } });
+const sharedPerms = [
+  { userId: 'cuidA', permission: 'FULL_ACCESS', autoMap: true, sharedMailbox: sharedBox('smSupport', 'support@example.com', 'Support & Co') },
+  { userId: 'cuidA', permission: 'READ_ONLY', autoMap: false, sharedMailbox: sharedBox('smSales', 'sales@example.com', 'Sales') },
+  { userId: 'cuidSECRETB', permission: 'FULL_ACCESS', autoMap: true, sharedMailbox: sharedBox('smBoard', 'board@example.com', 'Board') },
+];
+const delegations = [
+  { granteeId: 'cuidA', permission: 'FULL_ACCESS', autoMap: true, mailbox: { id: 'mb-cuidSECRETB', user: { id: 'cuidSECRETB', email: 'ceo@example.com', displayName: 'Chief Exec', active: true } } },
+];
+const accessState = { delegated: false, added: [] as string[] };
 
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
@@ -56,6 +67,12 @@ const policies: Array<Record<string, unknown>> = [];
   },
   systemLog: { create: async () => { state.systemLogs++; return {}; } },
   certificate: { findFirst: async () => state.httpsCert },
+  sharedMailboxPerm: { findMany: async ({ where }: { where: { userId: string } }) => sharedPerms.filter((p) => p.userId === where.userId) },
+  mailboxDelegate: {
+    findMany: async ({ where }: { where: { granteeId: string } }) =>
+      accessState.delegated ? delegations.filter((d) => d.granteeId === where.granteeId) : [],
+  },
+  userSettings: { findUnique: async () => ({ addedSharedMailboxes: accessState.added }) },
 };
 const storage = await import('@coremail/storage');
 (globalThis as Record<string, unknown>)['__mailAuthRedis'] = storage.createMemoryAuthRedis();
@@ -156,6 +173,8 @@ test('without AcceptableResponseSchema the outlook schema is used; a missing add
   const r = await post(requestXml(null, null));
   assert.equal(r.status, 200);
   assert.match(r.text, /<AutoDiscoverSMTPAddress>alice@example\.com<\/AutoDiscoverSMTPAddress>/);
+  // 10.10.18: no public folder hint (CoreMail has none; a desktop client asked to configure a publicfolder@ account)
+  assert.doesNotMatch(r.text, /PublicFolderInformation|publicfolder@/i);
 });
 
 test('namespace prefixes and XML entities in the request are understood', async () => {
@@ -413,4 +432,86 @@ test('9.4: mapiHttpVersion (X-MapiHttpCapability) and the mapiHttp block are pur
   for (const v of [undefined, '', '0', 'x1', '1.5']) assert.equal(mapiHttpVersion(v), null, String(v));
   assert.equal(mapiHttpBlock({ mailStore: 'https://h.example.com/mapi/emsmdb/', addressBook: 'https://h.example.com/mapi/nspi/?a&b' })
     .includes('https://h.example.com/mapi/nspi/?a&amp;b'), true, 'URLs are XML-escaped');
+});
+
+// ── 10.10.18: shared / delegated mailboxes for MAPI clients (MS-OXDSCLI AlternativeMailbox) ──
+
+async function postMapiFor(email: string, capability: string | null = '1') {
+  const res = await fetch(`${base}/Autodiscover/Autodiscover.xml`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/xml', Authorization: basic('alice@example.com'), ...(capability !== null ? { 'X-MapiHttpCapability': capability } : {}) },
+    body: requestXml(email),
+    signal: AbortSignal.timeout(5000),
+  });
+  return { status: res.status, text: await res.text() };
+}
+const SUPPORT_DN = '/o=CoreMail/ou=Exchange Administrative Group (FYDIBOHF23SPDLT)/cn=Recipients/cn=smSupport';
+
+test('10.10.18 own answer with mapiHttp: auto-mapped and added mailboxes as AlternativeMailbox, unmapped ones not', async () => {
+  await withMapi({ mapi: 'ON' }, TRUSTED, async () => {
+    const r = await postMapi('1');
+    assert.equal(r.status, 200);
+    assert.ok(r.text.includes(`
+      <AlternativeMailbox>
+        <Type>Delegate</Type>
+        <DisplayName>Support &amp; Co</DisplayName>
+        <SmtpAddress>support@example.com</SmtpAddress>
+        <OwnerSmtpAddress>support@example.com</OwnerSmtpAddress>
+      </AlternativeMailbox>
+    </Account>`), r.text);
+    assert.match(r.text, /<\/Protocol>\s*<AlternativeMailbox>/, 'after the protocol blocks');
+    assert.doesNotMatch(r.text, /sales@example\.com/, 'not auto-mapped and not added');
+    assert.doesNotMatch(r.text, /board@example\.com/, 'another user\'s grant');
+    assert.match(r.text, /<AutoDiscoverSMTPAddress>alice@example\.com<\/AutoDiscoverSMTPAddress>/);
+
+    accessState.added = ['shared:smSales'];
+    accessState.delegated = true;
+    try {
+      const more = await postMapi('1');
+      assert.match(more.text, /<SmtpAddress>sales@example\.com<\/SmtpAddress>/, 'added by the user');
+      assert.match(more.text, /<SmtpAddress>ceo@example\.com<\/SmtpAddress>/, 'delegated');
+      // MS-OXDSCLI 2.2.4.1.1.2.5.2: no LegacyDN (or Server) next to SmtpAddress.
+      assert.doesNotMatch(more.text, /<AlternativeMailbox>(?:(?!<\/AlternativeMailbox>)[\s\S])*<(?:LegacyDN|Server)>/);
+      assert.equal((more.text.match(/<AlternativeMailbox>/g) ?? []).length, 3);
+    } finally {
+      accessState.added = [];
+      accessState.delegated = false;
+    }
+  });
+});
+
+test('10.10.18 own answer without mapiHttp: no AlternativeMailbox', async () => {
+  const off = await postMapi('1'); // MAPI switch off (default)
+  assert.doesNotMatch(off.text, /AlternativeMailbox/);
+  await withMapi({ mapi: 'ON' }, TRUSTED, async () => {
+    assert.doesNotMatch((await postMapi(null)).text, /AlternativeMailbox/, 'no capability header');
+  });
+});
+
+test('10.10.18 a mailbox the caller may open: mapiHttp-only answer with its LegacyDN; without access or mapiHttp the same Error 500', async () => {
+  await withMapi({ mapi: 'ON' }, TRUSTED, async () => {
+    const r = await postMapiFor('Support@Example.com');
+    assert.equal(r.status, 200);
+    assert.match(r.text, /<DisplayName>Support &amp; Co<\/DisplayName>/);
+    assert.ok(r.text.includes(`<LegacyDN>${SUPPORT_DN}</LegacyDN>`), r.text);
+    assert.match(r.text, /<AutoDiscoverSMTPAddress>support@example\.com<\/AutoDiscoverSMTPAddress>/);
+    assert.ok(r.text.includes(`<MicrosoftOnline>False</MicrosoftOnline>${MAPI_BLOCK}\n    </Account>`), r.text);
+    assert.doesNotMatch(r.text, /<Protocol>|<Type>IMAP|<Type>SMTP|AlternativeMailbox|alice@example\.com|cuidA\b/);
+    // also a mailbox the user did not map (access, not listing, decides)
+    assert.match((await postMapiFor('sales@example.com')).text, /<AutoDiscoverSMTPAddress>sales@example\.com</);
+
+    const reference = await postMapiFor('nobody@example.com');
+    assert.match(reference.text, /<ErrorCode>500<\/ErrorCode>/);
+    const noAccess = await postMapiFor('board@example.com');
+    const noCapability = await postMapiFor('support@example.com', null);
+    const ceo = await postMapiFor('ceo@example.com'); // delegation not granted
+    const mobile = await post(requestXml('support@example.com', NS_MOBILESYNC));
+    for (const x of [noAccess, noCapability, ceo, mobile]) {
+      assert.equal(x.status, 200);
+      assert.equal(withoutTime(x.text), withoutTime(reference.text));
+    }
+  });
+  const mapiOff = await postMapiFor('support@example.com');
+  assert.match(mapiOff.text, /<ErrorCode>500<\/ErrorCode>/);
+  assert.doesNotMatch(mapiOff.text, /Support|smSupport/);
 });

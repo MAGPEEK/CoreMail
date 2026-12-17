@@ -160,4 +160,62 @@ export const ropRegisterNotification = defineRop<RegisterReq>({
   },
 });
 
-export const logonRops: RopDef[] = [ropLogon, ropRelease, ropGetReceiveFolder, ropRegisterNotification];
+// ── RopGetReceiveFolderTable, RopGetStoreState, RopGetPerUserLongTermIds ─────
+
+interface IndexReq2 { inputIndex: number }
+
+/** Message classes delivered to the Inbox (every class: CoreMail has one receive folder). */
+const RECEIVE_CLASSES = ['', 'IPM', 'REPORT.IPM'];
+
+/**
+ * Rows: StandardPropertyRow (flag 0x00) with PidTagFolderId, PidTagMessageClass
+ * (PtypString8) and PidTagLastModificationTime, in that order (MS-OXCROPS 2.2.3.4.2).
+ */
+export const ropGetReceiveFolderTable = defineRop<IndexReq2>({
+  id: RopId.GetReceiveFolderTable,
+  name: 'RopGetReceiveFolderTable',
+  parse: (r) => ({ inputIndex: r.u8() }),
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const { logon } = objectOf(ctx, req.inputIndex, 'logon');
+    const inbox = logon.view.role('inbox');
+    if (!inbox) throw new RopError(Ec.NotFound, 'mailbox has no Inbox');
+    const w = okResponse(RopId.GetReceiveFolderTable, req.inputIndex);
+    // MS-OXCSTOR 3.2.3: the IPC class is received by the root folder.
+    const rows: Array<[bigint, string]> = [...RECEIVE_CLASSES.map((c): [bigint, string] => [inbox.counter, c]), [SpecialCounter.Root, 'IPC']];
+    w.u32(rows.length);
+    for (const [counter, cls] of rows) w.u8(0x00).u64(makeId(counter)).asciiZ(cls, 'ascii').u64(GWART_TIME);
+    return w.toBuffer();
+  },
+});
+
+/** StoreState 0: no search folder of the store has had its criteria changed (MS-OXCSTOR 2.2.1.5.2). */
+export const ropGetStoreState = defineRop<IndexReq2>({
+  id: RopId.GetStoreState,
+  name: 'RopGetStoreState',
+  parse: (r) => ({ inputIndex: r.u8() }),
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    objectOf(ctx, req.inputIndex, 'logon');
+    return okResponse(RopId.GetStoreState, req.inputIndex).u32(0).toBuffer();
+  },
+});
+
+interface PerUserReq { inputIndex: number; databaseGuid: Buffer }
+
+/** Per-user read state of public folders: CoreMail has none, so the list is empty. */
+export const ropGetPerUserLongTermIds = defineRop<PerUserReq>({
+  id: RopId.GetPerUserLongTermIds,
+  name: 'RopGetPerUserLongTermIds',
+  parse: (r) => ({ inputIndex: r.u8(), databaseGuid: r.bytes(16) }),
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    objectOf(ctx, req.inputIndex, 'logon');
+    return okResponse(RopId.GetPerUserLongTermIds, req.inputIndex).u16(0).toBuffer();
+  },
+});
+
+export const logonRops: RopDef[] = [
+  ropLogon, ropRelease, ropGetReceiveFolder, ropRegisterNotification,
+  ropGetReceiveFolderTable, ropGetStoreState, ropGetPerUserLongTermIds,
+];

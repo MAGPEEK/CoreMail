@@ -27,6 +27,7 @@ import {
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
 import { createRedisLocalIdStore, type LocalIdRedis, type LocalIdStore } from './local-ids.js';
+import { createRedisFolderPointerStore, type FolderPointerRedis, type FolderPointerStore } from './folder-pointers.js';
 import { isServerMessageId, LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
 import { Ec, RopError } from '../rop/codes.js';
@@ -153,6 +154,8 @@ export interface PrismaStoreDeps {
   audit: (event: MailboxAccessEvent) => Promise<unknown>;
   /** Client-assigned IDs of cached mode (Redis, shared by every instance). */
   localIds: LocalIdStore;
+  /** 10.10.18: folder pointers a desktop client stores (Redis). */
+  pointers?: FolderPointerStore;
   /** 10.5: hourly send rate of the user (counts when allowed). Default: storage consumeSendRate. */
   sendRate?: (userId: string, recipients: number) => Promise<SendRateDecision>;
 }
@@ -172,6 +175,7 @@ export const defaultStoreDeps: PrismaStoreDeps = {
   },
   audit: recordMailboxAccess,
   localIds: createRedisLocalIdStore(() => getRedisClient() as unknown as LocalIdRedis),
+  pointers: createRedisFolderPointerStore(() => getRedisClient() as unknown as FolderPointerRedis),
 };
 
 export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): MailStore {
@@ -515,6 +519,8 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       return deps.localIds.reserve(mailboxId, count, (top?.clientId ?? 0n) + 1n);
     },
     replacedLocalIds: (mailboxId) => deps.localIds.replaced(mailboxId),
+    folderPointers: (mailboxId) => (deps.pointers ?? defaultStoreDeps.pointers!).get(mailboxId),
+    setFolderPointers: (mailboxId, values) => (deps.pointers ?? defaultStoreDeps.pointers!).set(mailboxId, values),
     addReplacedLocalIds: (mailboxId, ids) => deps.localIds.addReplaced(mailboxId, ids),
     localIdsHandedOutBelow: (mailboxId) => deps.localIds.handedOutBelow(mailboxId),
 

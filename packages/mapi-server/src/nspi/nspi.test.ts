@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { BufferReader } from '../wire/reader.js';
 import { BufferWriter } from '../wire/writer.js';
 import { PropType, Tag } from '../props/tags.js';
+import { parseRestriction } from '../props/restriction.js';
 import { readAbValue, readStat, writeAbRow, writeAbValue, writeAbValueList, writeStat, type Stat } from './wire.js';
 import {
   buildBindResponse, buildTableResponse, parseBind, parseGetMatches, parseResolveNames, parseSeekEntries,
@@ -92,17 +93,50 @@ test('Bind request / response bodies', () => {
   assert.equal(r.toString('hex'), `0000000000000000${NSPI_SERVER_GUID.toString('hex')}00000000`);
 });
 
-test('GetMatches request: the filter uses 32-bit counts and 32-bit binary counts (MAPI over HTTP context)', () => {
-  const anr = `04 04 1f000c36 1f000c36 ${utf16z('bo')}`;
-  const and = `00 02000000 ${anr} 08 1f00fe39`;
-  const body = hex(`00000000 01 ${STAT_HEX} 00 00000000 01 ${and} 00 32000000 01 01000000 1f000130 00000000`);
-  const req = parseGetMatches(body);
+// GetMatches Filter: 32-bit And/Or counts; the TaggedValue of a content / property restriction is the
+// NSPI pointer lpProp: presence byte, then an AddressBookTaggedPropertyValue with HasValue (wire.ts AB_RESTRICTION).
+const gmBody = (filter: string): Buffer =>
+  hex(`00000000 01 ${STAT_HEX} 00 00000000 01 ${filter} 00 32000000 01 01000000 1f000130 00000000`);
+
+test('GetMatches request: 32-bit And count, PidTagAnr property and content restrictions with PtypString values', () => {
+  const anr = `04 04 1f000c36 ff 1f000c36 ff${utf16z('Stefan')}`;
+  // Consistent with the bytes in the live log: the former parser failed here with "multi-value count 5504822" (36 ff 53 00).
+  assert.ok(hex(anr).includes(hex('36ff5300')));
+  const content = `03 0100 0100 1f000130 ff 1f000130 ff${utf16z('bo')}`;
+  const req = parseGetMatches(gmBody(`00 03000000 ${anr} ${content} 08 1f00fe39`));
   assert.equal(req.rowCount, 50);
   assert.deepEqual(req.columns, [0x3001001f]);
-  assert.equal(req.filter?.type, 'and');
-  const items = req.filter?.type === 'and' ? req.filter.items : [];
-  assert.equal(items.length, 2);
-  assert.deepEqual(items[0], { type: 'property', relop: 4, tag: 0x360c001f, value: { tag: 0x360c001f, value: 'bo' } });
+  assert.deepEqual(req.filter, { type: 'and', items: [
+    { type: 'property', relop: 4, tag: 0x360c001f, value: { tag: 0x360c001f, value: 'Stefan' } },
+    { type: 'content', fuzzyLow: 1, fuzzyHigh: 1, tag: 0x3001001f, value: { tag: 0x3001001f, value: 'bo' } },
+    { type: 'exist', tag: 0x39fe001f },
+  ] });
+});
+
+test('GetMatches request: multi-valued, binary and absent restriction values', () => {
+  const proxies = `04 04 1f100f80 ff 1f100f80 ff 02000000 ff${utf16z('SMTP:a@x.test')} ff${utf16z('smtp:b@x.test')}`;
+  const entryId = '04 04 0201ff0f ff 0201ff0f ff 03000000 aabbcc';
+  const none = '04 05 1f000130 00';
+  const req = parseGetMatches(gmBody(`01 03000000 ${proxies} ${entryId} ${none}`));
+  assert.deepEqual(req.filter, { type: 'or', items: [
+    { type: 'property', relop: 4, tag: 0x800f101f, value: { tag: 0x800f101f, value: ['SMTP:a@x.test', 'smtp:b@x.test'] } },
+    { type: 'property', relop: 4, tag: 0x0fff0102, value: { tag: 0x0fff0102, value: Buffer.from([0xaa, 0xbb, 0xcc]) } },
+    { type: 'property', relop: 5, tag: 0x3001001f, value: { tag: 0x3001001f, value: null } },
+  ] });
+  const book = new AddressBook(RECORDS);
+  const anr = parseGetMatches(gmBody(`04 04 1f000c36 ff 1f000c36 ff${utf16z('ca')}`)).filter!;
+  assert.deepEqual(book.filter(book.table, anr).map((e) => e.id), ['u-carol'], 'decoded end to end into ANR');
+});
+
+test('ROP restrictions keep their format: 16-bit And count, plain TaggedValue, 16-bit binary and 32-bit multi-value counts', () => {
+  const rop = hex(`00 0300 04 04 1f000c36 1f000c36 ${utf16z('bo')} 04 04 0201ff0f 0201ff0f 0200 aabb 04 04 1f100f80 1f100f80 01000000 ${utf16z('x')}`);
+  const r = new BufferReader(rop);
+  assert.deepEqual(parseRestriction(r), { type: 'and', items: [
+    { type: 'property', relop: 4, tag: 0x360c001f, value: { tag: 0x360c001f, value: 'bo' } },
+    { type: 'property', relop: 4, tag: 0x0fff0102, value: { tag: 0x0fff0102, value: Buffer.from([0xaa, 0xbb]) } },
+    { type: 'property', relop: 4, tag: 0x800f101f, value: { tag: 0x800f101f, value: ['x'] } },
+  ] });
+  assert.equal(r.remaining, 0);
 });
 
 test('ResolveNames and SeekEntries request bodies', () => {
@@ -243,7 +277,7 @@ test('GetMatches: ANR filter → MIDs + rows; more matches than requested → Ta
   const ctx = ctxOf(book);
   const req = (s: Stat, needle: string, rowCount: number): Buffer => body((w) => {
     w.u32(0); withStat(w, s).u8(0).u32(0).u8(1);
-    w.u8(0x04).u8(0x04).u32(AbTag.Anr).u32(AbTag.Anr).utf16Z(needle);
+    w.u8(0x04).u8(0x04).u32(AbTag.Anr).u8(0xff).u32(AbTag.Anr).u8(0xff).utf16Z(needle);
     w.u8(0).u32(rowCount).u8(1).u32(1).u32(Tag.SmtpAddress).u32(0);
   });
   const hit = new BufferReader(await NSPI_OPERATIONS['GetMatches']!(req(STAT, 'bob', 10), ctx));

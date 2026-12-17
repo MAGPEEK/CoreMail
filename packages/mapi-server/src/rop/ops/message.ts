@@ -256,6 +256,28 @@ export const ropModifyRecipients = defineRop<ModifyReq>({
   },
 });
 
+// ── RopRemoveAllRecipients ───────────────────────────────────────────────────
+
+/** MS-OXCROPS 2.2.6.4: InputHandleIndex, Reserved (4). Same write checks as RopModifyRecipients. */
+export const ropRemoveAllRecipients = defineRop<{ inputIndex: number }>({
+  id: RopId.RemoveAllRecipients,
+  name: 'RopRemoveAllRecipients',
+  parse(r: BufferReader) {
+    const inputIndex = r.u8();
+    r.u32(); // Reserved
+    return { inputIndex };
+  },
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
+    assertWritable(logon);
+    if (message.readOnly || message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
+    await ensureContent(ctx.store, message); // a later content load must not bring the stored recipients back
+    message.recipients = [];
+    return okResponse(RopId.RemoveAllRecipients, req.inputIndex).toBuffer();
+  },
+});
+
 /** SMTP address of a recipient row: PidTagSmtpAddress, an SMTP address, or a resolved X500 DN. */
 async function recipientAddress(store: MailStore, row: ParsedRecipientRow): Promise<string | null> {
   const smtp = stringProp(row.props, Tag.SmtpAddress);
@@ -416,6 +438,6 @@ export const ropSaveChangesAttachment = defineRop<SaveAttachmentReq>({
 });
 
 export const messageRops: RopDef[] = [
-  ropOpenMessage, ropCreateMessage, ropSaveChangesMessage, ropModifyRecipients, ropSetMessageReadFlag,
+  ropOpenMessage, ropCreateMessage, ropSaveChangesMessage, ropModifyRecipients, ropRemoveAllRecipients, ropSetMessageReadFlag,
   ropSubmitMessage, ropGetAttachmentTable, ropOpenAttachment, ropCreateAttachment, ropSaveChangesAttachment,
 ];

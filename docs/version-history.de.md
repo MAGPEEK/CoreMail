@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.10.18** — Desktop-Clients über MAPI starten und laden Mails; freigegebene Postfächer erscheinen automatisch; Ordner löschen und Antworten funktionieren ([Release-Notes](releases/v10.10.18.md)).
 - **v10.10.17** — Klarere Ablehnung für den Helpdesk bei Konten mit Zugriff auf Postfach oder Kalender eines Admins ([Release-Notes](releases/v10.10.17.md)).
 - **v10.10.16** — Kalender-Druck druckt den ganzen Kalender; Sicherheitskorrekturen für SMTP, IMAP, ActiveSync, JMAP, Admin-Rechte und Deployment ([Release-Notes](releases/v10.10.16.md)).
 - **v10.10.15** — Konversationsansicht wie in Outlook und Gmail: eine aufklappbare Zeile pro Verlauf, mit eigenen gesendeten Antworten; Verläufe aus den Antwort-Kopfzeilen ([Release-Notes](releases/v10.10.15.md)).

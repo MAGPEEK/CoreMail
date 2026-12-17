@@ -1,8 +1,8 @@
 /**
  * Restrictions (MS-OXCDATA 2.12): parsing and in-memory evaluation against a
- * row's properties. In ROP buffers (RopRestrict) the count fields are 16 bits;
- * the address book filter of MAPI over HTTP (GetMatches) is read with 32-bit
- * counts and 32-bit binary value counts (WIDE_RESTRICTION).
+ * row's properties. In ROP buffers (RopRestrict) the count fields are 16 bits
+ * (ROP_RESTRICTION); the address book filter of MAPI over HTTP (GetMatches)
+ * has its own format (nspi/wire.ts AB_RESTRICTION).
  * Nesting is capped so a hostile request cannot exhaust the stack.
  * Unsupported tests (regular expressions, distribution-list membership,
  * sub-object restrictions over recipients/attachments) evaluate to false.
@@ -32,10 +32,15 @@ const FL_LOOSE = 0x0004;
 
 const MAX_DEPTH = 32;
 
-/** Serialization variant (MS-OXCDATA 2.12): count width and binary value count width. */
-export interface RestrictionFormat { readonly wide: boolean }
-export const ROP_RESTRICTION: RestrictionFormat = { wide: false };
-export const WIDE_RESTRICTION: RestrictionFormat = { wide: true };
+/**
+ * Serialization variant (MS-OXCDATA 2.12): the And/Or count width and how a
+ * TaggedValue is read (`propTag`: the restriction's own tag, 0 in a comment).
+ */
+export interface RestrictionFormat {
+  readonly wideCounts: boolean;
+  readonly taggedValue: (r: BufferReader, propTag: number) => TaggedValue;
+}
+export const ROP_RESTRICTION: RestrictionFormat = { wideCounts: false, taggedValue: (r) => readTaggedValue(r) };
 
 export function parseRestriction(r: BufferReader, format: RestrictionFormat = ROP_RESTRICTION, depth = 0): Restriction {
   if (depth > MAX_DEPTH) throw new WireFormatError('restriction nested too deeply');
@@ -43,7 +48,7 @@ export function parseRestriction(r: BufferReader, format: RestrictionFormat = RO
   const sub = (): Restriction => parseRestriction(r, format, depth + 1);
   switch (kind) {
     case 0x00: case 0x01: {
-      const n = format.wide ? r.u32() : r.u16();
+      const n = format.wideCounts ? r.u32() : r.u16();
       if (n > r.remaining) throw new WireFormatError(`restriction count ${n} exceeds the buffer`);
       const items: Restriction[] = [];
       for (let i = 0; i < n; i++) items.push(sub());
@@ -53,11 +58,13 @@ export function parseRestriction(r: BufferReader, format: RestrictionFormat = RO
     case 0x03: {
       const fuzzyLow = r.u16();
       const fuzzyHigh = r.u16();
-      return { type: 'content', fuzzyLow, fuzzyHigh, tag: r.u32(), value: readTaggedValue(r, format.wide) };
+      const tag = r.u32();
+      return { type: 'content', fuzzyLow, fuzzyHigh, tag, value: format.taggedValue(r, tag) };
     }
     case 0x04: {
       const relop = r.u8();
-      return { type: 'property', relop, tag: r.u32(), value: readTaggedValue(r, format.wide) };
+      const tag = r.u32();
+      return { type: 'property', relop, tag, value: format.taggedValue(r, tag) };
     }
     case 0x05: { const relop = r.u8(); const tag1 = r.u32(); return { type: 'compare', relop, tag1, tag2: r.u32() }; }
     case 0x06: { const mode = r.u8(); const tag = r.u32(); return { type: 'bitmask', mode, tag, mask: r.u32() }; }
@@ -67,7 +74,7 @@ export function parseRestriction(r: BufferReader, format: RestrictionFormat = RO
     case 0x0a: {
       const n = r.u8();
       const values: TaggedValue[] = [];
-      for (let i = 0; i < n; i++) values.push(readTaggedValue(r, format.wide));
+      for (let i = 0; i < n; i++) values.push(format.taggedValue(r, 0));
       const present = r.u8();
       return { type: 'comment', values, item: present ? sub() : null };
     }

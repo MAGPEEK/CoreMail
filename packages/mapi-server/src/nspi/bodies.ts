@@ -6,9 +6,9 @@
  */
 import { BufferReader } from '../wire/reader.js';
 import { BufferWriter } from '../wire/writer.js';
-import { parseRestriction, WIDE_RESTRICTION, type Restriction } from '../props/restriction.js';
+import { parseRestriction, type Restriction } from '../props/restriction.js';
 import {
-  AB_TRUE, readAbTaggedValue, readMidArray, readOptionalMidArray, readOptionalNames, readOptionalStat,
+  AB_RESTRICTION, AB_TRUE, readAbTaggedValue, readMidArray, readOptionalMidArray, readOptionalNames, readOptionalStat,
   readOptionalTagArray, writeAbRow, writeAbValueList, writeOptionalMidArray, writeStat, writeTagArray,
   type AbCell, type Stat,
 } from './wire.js';
@@ -70,7 +70,7 @@ export function parseGetMatches(body: Buffer): GetMatchesRequest {
   const state = readOptionalStat(r);
   const mids = readOptionalMidArray(r);
   r.u32(); // InterfaceOptionFlags
-  const filter = r.u8() !== 0 ? parseRestriction(r, WIDE_RESTRICTION) : null;
+  const filter = r.u8() !== 0 ? parseRestriction(r, AB_RESTRICTION) : null;
   const propertyName = r.u8() !== 0 ? { guid: r.bytes(16), id: r.u32() } : null;
   const rowCount = r.u32();
   const columns = readOptionalTagArray(r);
