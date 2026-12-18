@@ -4,7 +4,7 @@ import {
   Building2, Shield, Wrench,
   AlertTriangle, Info,
   Eye, RefreshCw, Globe, Mail,
-  ToggleLeft, ToggleRight,
+  ToggleLeft, ToggleRight, History,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Link } from 'react-router-dom';
@@ -43,6 +43,11 @@ interface GlobalSettings {
   apiRateLimitEnvOverrides?:   string[];
   mailboxAccessAuditEnabled?:       boolean;
   mailboxAccessAuditRetentionDays?: number;
+  // 10.13: log retention in days (0 = keep)
+  systemLogRetentionDays?: number;
+  mailFlowRetentionDays?:  number;
+  dnsblHitRetentionDays?:  number;
+  auditLogRetentionDays?:  number;
   // Maintenance
   maintenanceMode:    boolean;
   maintenanceMessage: string;
@@ -52,7 +57,12 @@ interface GlobalSettings {
 }
 
 /** Schema defaults (prisma ServerSettings) shown in the hint lines. */
-const DEFAULTS = { minPasswordLength: 8, inactivityTimeoutMinutes: 30, mailboxAccessAuditRetentionDays: 180 } as const;
+const DEFAULTS = {
+  minPasswordLength: 8, inactivityTimeoutMinutes: 30, mailboxAccessAuditRetentionDays: 180,
+  systemLogRetentionDays: 0, mailFlowRetentionDays: 0, dnsblHitRetentionDays: 0, auditLogRetentionDays: 0,
+} as const;
+/** 10.13: the audit log is kept forever (0) or at least this long (server refuses less). */
+const AUDIT_MIN_RETENTION_DAYS = 365;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function fmtDate(iso: string) {
@@ -73,6 +83,10 @@ function groupsOf(cfg: GlobalSettings) {
       ...rateLimitForm(cfg),
       mailboxAccessAuditEnabled: cfg.mailboxAccessAuditEnabled ?? true,
       mailboxAccessAuditRetentionDays: cfg.mailboxAccessAuditRetentionDays ?? DEFAULTS.mailboxAccessAuditRetentionDays,
+      systemLogRetentionDays: cfg.systemLogRetentionDays ?? DEFAULTS.systemLogRetentionDays,
+      mailFlowRetentionDays: cfg.mailFlowRetentionDays ?? DEFAULTS.mailFlowRetentionDays,
+      dnsblHitRetentionDays: cfg.dnsblHitRetentionDays ?? DEFAULTS.dnsblHitRetentionDays,
+      auditLogRetentionDays: cfg.auditLogRetentionDays ?? DEFAULTS.auditLogRetentionDays,
     },
     maint: { maintenanceMode: cfg.maintenanceMode, maintenanceMessage: cfg.maintenanceMessage },
   };
@@ -359,6 +373,36 @@ export function SettingsPage() {
               min={0} max={3650} unit={t('settings_sec_mbx_audit_days')} dflt={DEFAULTS.mailboxAccessAuditRetentionDays} />
           </FieldGroup>
         </details>
+      </Section>
+
+      {/* ══ 10.13: LOG RETENTION (saved with the security group) ════════════════ */}
+      <Section icon={History} title={t('logret_title')} description={t('logret_desc')}>
+        {sec.systemLogRetentionDays === 0 && sec.mailFlowRetentionDays === 0 && sec.dnsblHitRetentionDays === 0 && (
+          <div role="note" className="flex items-start gap-2 mb-3 text-xs text-fg-muted bg-surface-2 border border-line rounded px-3 py-2">
+            <Info size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+            {t('logret_unlimited_note')}
+          </div>
+        )}
+        <FieldGroup label={t('logret_system')} hint={t('logret_system_hint')} htmlFor="set-ret-system">
+          <NumberInput id="set-ret-system" value={sec.systemLogRetentionDays} onChange={(v) => updSec('systemLogRetentionDays', v)}
+            min={0} max={3650} unit={t('logret_days')} dflt={DEFAULTS.systemLogRetentionDays} />
+        </FieldGroup>
+        <FieldGroup label={t('logret_mailflow')} hint={t('logret_mailflow_hint')} htmlFor="set-ret-mailflow">
+          <NumberInput id="set-ret-mailflow" value={sec.mailFlowRetentionDays} onChange={(v) => updSec('mailFlowRetentionDays', v)}
+            min={0} max={3650} unit={t('logret_days')} dflt={DEFAULTS.mailFlowRetentionDays} />
+        </FieldGroup>
+        <FieldGroup label={t('logret_dnsbl')} hint={t('logret_dnsbl_hint')} htmlFor="set-ret-dnsbl">
+          <NumberInput id="set-ret-dnsbl" value={sec.dnsblHitRetentionDays} onChange={(v) => updSec('dnsblHitRetentionDays', v)}
+            min={0} max={3650} unit={t('logret_days')} dflt={DEFAULTS.dnsblHitRetentionDays} />
+        </FieldGroup>
+        <FieldGroup label={t('logret_audit')} hint={t('logret_audit_hint')} htmlFor="set-ret-audit">
+          <NumberInput id="set-ret-audit" value={sec.auditLogRetentionDays} onChange={(v) => updSec('auditLogRetentionDays', v)}
+            min={0} max={3650} unit={sec.auditLogRetentionDays === 0 ? `${t('logret_days')} (${t('logret_forever')})` : t('logret_days')} dflt={DEFAULTS.auditLogRetentionDays} />
+          {sec.auditLogRetentionDays > 0 && sec.auditLogRetentionDays < AUDIT_MIN_RETENTION_DAYS && (
+            <p role="alert" className="text-xs text-danger-fg">{t('logret_audit_min')}</p>
+          )}
+        </FieldGroup>
+        <p className="text-xs text-fg-subtle pt-3">{t('logret_attack_note')}</p>
       </Section>
 
       {/* ══ SECTION 3: MAINTENANCE MODE ═══════════════════════════════════════ */}

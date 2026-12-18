@@ -299,3 +299,14 @@ describe('prepared message (unauthenticated device)', () => {
     assert.throws(() => prepareRelayedMessage(raw, { ip: DEVICE_IP, to: [REMOTE], hostname: 'mx.example.com' }), /554 5\.4\.6/);
   });
 });
+
+test('10.13: the device-relay wrapper keeps the base onReject (port-25 rejection log)', () => {
+  const seen: string[] = [];
+  const base: Handlers = {
+    onConnect: async () => true, onMailFrom: async () => null, onRcptTo: async () => null, onMessage: async () => undefined,
+    onReject: (r) => { seen.push(r.reply); },
+  };
+  const h = withDeviceRelay(base, 25, {} as Deps);
+  h.onReject!({ stage: 'rcpt', reply: '550 5.1.1 User unknown', ip: EXTERNAL_IP, helo: 'x', authenticated: false });
+  assert.deepEqual(seen, ['550 5.1.1 User unknown']);
+});

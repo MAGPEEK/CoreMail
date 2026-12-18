@@ -108,6 +108,8 @@ const FIELDS = {
   // 10.1: webmail layout
   appearance: {
     background: z.string().regex(BACKGROUND).nullable(),
+    // 10.13: BCP display size of an admin (root font size; the webmail does not use it)
+    bcpScale: z.enum(['small', 'medium', 'large']),
   },
   // DEPRECATED (10.7): the webmail has no ribbon any more. `ribbon.collapsed` stays
   // in the table (tolerant read, PATCH still accepted) so older clients and stored
@@ -149,7 +151,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = Object.freeze({
     showWeekNumbers: true, hiddenCalendarIds: [],
   },
   signatures: { defaults: {} },
-  appearance: { background: null },
+  appearance: { background: null, bcpScale: 'small' },
   ribbon: { collapsed: false },
   folders: { favorites: ['INBOX', 'Sent', 'Drafts', 'Trash'] },
 }) as UserPreferences;

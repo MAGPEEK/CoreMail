@@ -117,11 +117,14 @@ function OverviewTab({ d, t, lang, onOpen, renderStatus }: { d: TraceDetail; t: 
           </span>
         </Field>
         <Field label={t('mt_sender')}>{o.sender || '–'}</Field>
+        {o.headerFrom && <Field label={t('mfl_header_from')}>{o.headerFrom}</Field>}
         <Field label={t('mt_recipients')}>
           {o.recipients.length ? <ul className="space-y-0.5">{o.recipients.map((r) => <li key={r}>{r}</li>)}</ul> : '–'}
         </Field>
         <Field label={t('mt_subject')}>{o.subject || t('mt_no_subject')}</Field>
         {o.messageId && <Field label={t('mt_message_id')}><span className="font-mono text-xs">{o.messageId}</span></Field>}
+        {o.traceId && <Field label={t('mfl_trace_id')}><span className="font-mono text-xs">{o.traceId}</span></Field>}
+        {o.tls && <Field label={t('mfl_tls')}>{o.tls}</Field>}
         {o.size !== null && <Field label={t('mt_size')}>{formatBytes(o.size, lang)}</Field>}
         {o.spamScore && <Field label={t('mt_spam_score')}>{o.spamScore}</Field>}
         {o.reason && <Field label={t('mt_reason')}><span className="text-danger-fg">{o.reason}</span></Field>}

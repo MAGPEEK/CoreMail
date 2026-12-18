@@ -14,7 +14,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { createLogger } from '@coremail/core';
-import { prisma } from '@coremail/storage';
+import { prisma, recordOwnerAction, type OwnerAuditAction } from '@coremail/storage';
 import {
   verifyReauth, reauthErrorBody, getMfaChallenge, mfaEnrolmentOffered, MFA_NOT_OFFERED_CODE, getAuthFactors,
 } from '@coremail/storage/auth';
@@ -57,6 +57,11 @@ async function requireEnrolmentOffered(res: Response, userId: string): Promise<b
   if (await mfaEnrolmentOffered(userId)) return true;
   res.status(403).json({ error: 'Two-factor authentication is not offered for this account', code: MFA_NOT_OFFERED_CODE });
   return false;
+}
+
+/** 10.13: owner action audit of a factor change (never the secret or the codes). */
+function auditMfa(req: Request, userId: string, action: OwnerAuditAction): void {
+  void recordOwnerAction({ userId, action, ipAddress: req.ip, userAgent: req.get('user-agent') });
 }
 
 type Handler = (req: Request, res: Response, userId: string) => Promise<void>;
@@ -118,6 +123,7 @@ mfaRouter.post('/totp/confirm', authed(async (req, res, userId) => {
   }
   if (r === 'no-setup') { res.status(409).json({ error: 'No pending TOTP setup — start the setup again', code: 'TOTP_NO_SETUP' }); return; }
   if (r === 'invalid') { res.status(400).json({ error: 'Invalid TOTP code', code: 'TOTP_INVALID_CODE' }); return; }
+  auditMfa(req, userId, 'user.mfa.totp.enable');
   res.json({ ok: true });
 }));
 
@@ -125,6 +131,7 @@ mfaRouter.delete('/totp', authed(async (req, res, userId) => {
   if (!(await requireReauth(req, res, userId))) return;
   await disableTotp(userId);
   log.info({ userId }, 'TOTP disabled');
+  auditMfa(req, userId, 'user.mfa.totp.disable');
   res.json({ ok: true });
 }));
 
@@ -133,6 +140,7 @@ mfaRouter.post('/backup-codes/generate', authed(async (req, res, userId) => {
   if (!(await requireReauth(req, res, userId))) return;
   const codes = await generateBackupCodes(userId);
   log.info({ userId }, 'Backup codes regenerated');
+  auditMfa(req, userId, 'user.mfa.backup-codes.generate');
   res.json({ codes });
 }));
 

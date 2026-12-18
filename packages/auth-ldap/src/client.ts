@@ -4,6 +4,7 @@
  */
 import type { ConnectionOptions } from 'node:tls';
 import { Client } from 'ldapts';
+import { readBindPassword } from './bind-password.js';
 
 export type LdapAttrValue = string | string[] | Buffer | Buffer[];
 export interface LdapEntry {
@@ -46,7 +47,8 @@ export interface LdapSettings {
   baseDN: string;
   userDN: string;
   bindDN: string;
-  bindPassword: string;
+  /** Stored value (10.13: `enc:v1:` or legacy plain) — decrypted only by serviceBind(). */
+  bindPasswordStored: string;
   userFilter: string;
   groupFilter: string | null;
   attributeMap: LdapAttributeMap;
@@ -95,7 +97,9 @@ export function toLdapSettings(row: LdapConfigRow): LdapSettings {
     baseDN: row.baseDN,
     userDN: row.userDN || row.baseDN,
     bindDN: row.bindDN,
-    bindPassword: row.bindPassword,
+    // 10.13 review: kept encrypted here — decrypting before the enabled/account checks let an
+    // unreadable value turn every login (LOCAL too) into "unavailable" (no failed attempt counted)
+    bindPasswordStored: row.bindPassword,
     userFilter: row.userFilter || '(sAMAccountName={{username}})',
     groupFilter: row.groupFilter ?? null,
     attributeMap,
@@ -158,11 +162,16 @@ export async function openClient(s: LdapSettings): Promise<LdapClientLike> {
   return c;
 }
 
-/** Opens a client and binds with the configured service account. */
+/**
+ * Opens a client and binds with the configured service account. The stored bind
+ * password is decrypted only here, right before the bind — throws
+ * LdapBindPasswordDecryptError (before connecting) when it is unreadable.
+ */
 export async function serviceBind(s: LdapSettings): Promise<LdapClientLike> {
+  const { password } = readBindPassword(s.bindPasswordStored);
   const c = await openClient(s);
   try {
-    await c.bind(s.bindDN, s.bindPassword);
+    await c.bind(s.bindDN, password);
   } catch (err) {
     await c.unbind().catch(() => undefined);
     throw err;

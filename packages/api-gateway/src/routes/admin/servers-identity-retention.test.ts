@@ -71,7 +71,11 @@ installFakePrisma({
     },
   },
   retentionPolicyTag: { findFirst: () => null },
-  retentionPolicy: { findUnique: () => ({ id: 'pol1', action: 'ARCHIVE', targetFolder: null }), update: (a) => ({ id: 'pol1', ...(a as { data: Row }).data }) },
+  retentionPolicy: {
+    findUnique: () => ({ id: 'pol1', action: 'ARCHIVE', targetFolder: null }),
+    update: (a) => ({ id: 'pol1', ...(a as { data: Row }).data }),
+    create: (a) => ({ id: 'pol2', ...(a as { data: Row }).data }),
+  },
   retentionPolicyAssignment: {
     findMany: () => [
       { id: 'a1', target: 'GLOBAL', targetId: '' },
@@ -195,6 +199,19 @@ test('retention: PUT policy validates action / scope instead of failing with 500
   assert.equal((await call('PUT', '/api/v1/admin/compliance/retention/pol1', 'COMPLIANCE_MANAGEMENT', { scope: 'X' })).status, 400);
   assert.equal((await call('PUT', '/api/v1/admin/compliance/retention/pol1', 'COMPLIANCE_MANAGEMENT', { action: 'MOVE_TO_FOLDER' })).status, 400, 'needs targetFolder');
   assert.equal((await call('PUT', '/api/v1/admin/compliance/retention/pol1', 'COMPLIANCE_MANAGEMENT', { name: 'ok', enabled: false })).status, 200);
+});
+
+test('retention (10.13): includeInactive must be a boolean; stored on POST and PUT, left out = unchanged', async () => {
+  const P = '/api/v1/admin/compliance/retention';
+  assert.equal((await call('POST', P, 'COMPLIANCE_MANAGEMENT', { name: 'x', retentionDays: 0, includeInactive: 'yes' })).status, 400);
+  assert.equal((await call('PUT', `${P}/pol1`, 'COMPLIANCE_MANAGEMENT', { includeInactive: 1 })).status, 400);
+  const created = await call('POST', P, 'COMPLIANCE_MANAGEMENT', { name: 'x', retentionDays: 0, includeInactive: true });
+  assert.equal(created.status, 201);
+  assert.equal(created.json['includeInactive'], true);
+  const off = await call('PUT', `${P}/pol1`, 'COMPLIANCE_MANAGEMENT', { includeInactive: false });
+  assert.equal(off.status, 200);
+  assert.equal(off.json['includeInactive'], false);
+  assert.equal('includeInactive' in (await call('PUT', `${P}/pol1`, 'COMPLIANCE_MANAGEMENT', { name: 'y' })).json, false);
 });
 
 test('retention: assignments carry readable labels; picker lists domains + users', async () => {

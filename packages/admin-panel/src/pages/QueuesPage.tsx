@@ -10,7 +10,7 @@ import toast from 'react-hot-toast';
 import { Toggle } from '../components/Toggle.js';
 import { useT } from '../i18n/useT.js';
 import { Can, WriteGuard } from '../components/Can.js';
-import { PageHeader } from '../components/PageHeader.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SubNav } from '../components/SubNav.js';
 import { SaveBar } from '../components/SaveBar.js';
 import { DataTable, type Column } from '../components/DataTable.js';
@@ -736,7 +736,7 @@ export function QueuesPage() {
 
       {/* ── Content ───────────────────────────────────────────────────── */}
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 max-w-6xl mx-auto">
+        <div className={PAGE_CLASS}>
           <PageHeader
             titleKey="nav_queues"
             description={t('mox_q_desc')}

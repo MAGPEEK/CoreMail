@@ -925,6 +925,25 @@ describe('permission changes take effect on a live session', () => {
     assert.match(r.tagged, /NO \[NOPERM\]/);
   });
 
+  test('10.13: after a revoked grant the folders leave LIST / LSUB and the names a client cached answer like missing mailboxes (also a new session)', async (t) => {
+    const { client, db, loginAs } = await login(t);
+    assert.equal(untagged(await client.cmd('LIST "" "*"'), /team@example\.test/).length, 4, 'listed while granted');
+    db.sharedPerms = db.sharedPerms.filter((p) => !(p.userId === 'u1' && p.sharedMailboxId === 's1'));
+    applyAuthInvalidation({ userId: 'u1', reason: 'permission-change' });
+    for (const c of [client, await loginAs('bob@example.test')]) {
+      for (const cmd of ['LIST "" "*"', 'LSUB "" "*"', 'LIST "" "Shared/*"', 'LIST (SUBSCRIBED) "" "*"']) {
+        const r = await c.cmd(cmd);
+        assert.equal(r.status, 'OK', cmd);
+        assert.equal(untagged(r, /team@example\.test/).length, 0, `${cmd}: ${r.raw}`);
+      }
+      for (const cmd of [`SELECT ${TEAM}`, `EXAMINE ${TEAM}`, `STATUS ${TEAM} (MESSAGES UIDNEXT)`, 'SELECT "Shared/team@example.test/Projects"']) {
+        const r = await c.cmd(cmd);
+        assert.match(r.tagged, /NO \[NONEXISTENT\]/, `${cmd}: ${r.tagged}`);
+        assert.doesNotMatch(r.raw, /MESSAGES \d|EXISTS/, cmd);
+      }
+    }
+  });
+
   test('10.12.1: a deactivated owner closes the delegate\'s IDLE on the owner\'s folder at once; another owner\'s event does not wake it', async (t) => {
     setIdlePollInterval(60_000);
     const { client, db } = await login(t);

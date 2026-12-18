@@ -31,6 +31,7 @@ import { createImageProxyHandler } from '../lib/image-proxy.js';
 import { enforceUploadPolicy } from '../lib/upload-policy.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
 import { emptyFolder } from '../lib/empty-folder.js';
+import { auditOwner } from '../lib/owner-audit.js';
 import { markReadRequested } from '../lib/mark-read.js';
 import { messageOrderBy } from '../lib/message-sort.js';
 import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
@@ -39,7 +40,7 @@ import {
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
-import { isWebmailFeatureEnabled, deleteOutboundAttachments } from '@coremail/storage';
+import { isWebmailFeatureEnabled, deleteOutboundAttachments, recordMailFlow, newTraceId } from '@coremail/storage';
 
 export const replyLookup = prismaReplyLookup(
   prisma as unknown as Parameters<typeof prismaReplyLookup>[0],
@@ -407,7 +408,9 @@ mailRouter.post('/folders/:id/empty', async (req: Request, res: Response) => {
   if (!folder) { res.status(404).json({ error: 'Folder not found' }); return; }
 
   if (folder.name === 'Trash' || folder.name === 'Junk') {
-    res.json({ ok: true, deleted: await emptyFolder(folder.mailboxId, id) });
+    const deleted = await emptyFolder(folder.mailboxId, id);
+    auditOwner(req, 'mailbox.owner.delete-permanent', { source: 'empty-folder', folder: folder.name, count: deleted });
+    res.json({ ok: true, deleted });
     return;
   }
 
@@ -553,6 +556,7 @@ async function bulkAction(
       const notInTrash = messages.filter((m) => m.folderId !== trash?.id).map((m) => m.id);
       if (inTrash.length) {
         await prisma.$transaction((tx) => expunge(tx, inTrash, { mailboxId, where: { deletedAt: null } }));
+        auditOwner(req, 'mailbox.owner.delete-permanent', { source: 'bulk', folder: 'Trash', count: inTrash.length });
       }
       if (notInTrash.length && trash) {
         await moveTo(trash.id, notInTrash);
@@ -918,6 +922,7 @@ mailRouter.delete('/messages/:id', async (req: Request, res: Response) => {
   if (hard) {
     // v8.1: "permanent" delete keeps a tombstone (Recover deleted items)
     await prisma.$transaction((tx) => expunge(tx, [id], { mailboxId }));
+    auditOwner(req, 'mailbox.owner.delete-permanent', { source: 'message', folderId: msg.folderId, count: 1 });
   } else {
     // Move to Trash (new UID + modSeq), or soft-delete when there is no Trash
     const trash = await prisma.folder.findFirst({ where: { mailboxId, name: 'Trash' } });
@@ -1384,9 +1389,11 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
       ...(input.importance && input.importance !== 'normal' ? { importance: input.importance } : {}),
       ...(input.sensitivity && input.sensitivity !== 'normal' ? { sensitivity: input.sensitivity } : {}),
     };
+    const traceId = newTraceId(); // 10.13: correlation id of this message (MAIL_FLOW trace.id)
     try {
       await getOutboundQueue().add('send', {
         messageId:    jobId,
+        traceId,
         from:         effectiveFromEmail,
         to:           smtpRecipients,
         senderUserId: user.id,
@@ -1402,23 +1409,21 @@ export async function performSend(userId: string, input: SendRequest): Promise<S
     }
 
     // ── MAIL_FLOW — ACCEPTED log ──────────────────────────────────────────────
-    void prisma.systemLog.create({
-      data: {
-        level:    'INFO',
-        service:  'api-gateway',
-        category: 'MAIL_FLOW',
-        message:  `Sent: ${user.email} → ${smtpRecipients.join(', ')}`,
-        userId:   user.id,
-        metadata: {
-          sender:    user.email,
-          recipient: smtpRecipients.join(', '),
-          subject,
-          status:    'ACCEPTED',
-          messageId: jobId,
-          direction: 'OUTBOUND',
-        },
-      },
-    }).catch((e: unknown) => log.error({ err: e }, 'MAIL_FLOW log write failed'));
+    void recordMailFlow({
+      service:      'api-gateway',
+      message:      `Sent: ${user.email} → ${smtpRecipients.join(', ')}`,
+      userId:       user.id,
+      direction:    'OUTBOUND',
+      status:       'ACCEPTED',
+      envelopeFrom: effectiveFromEmail,
+      recipients:   smtpRecipients,
+      headerFrom:   effectiveFromEmail,
+      subject,
+      messageId:    msgId,
+      queueId:      jobId,
+      protocol:     'web',
+      traceId,
+    });
 
     if (input.afterEnqueue) {
       try {

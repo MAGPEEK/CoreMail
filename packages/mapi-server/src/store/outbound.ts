@@ -12,6 +12,8 @@ export const OUTBOUND_QUEUE_NAME = 'smtp-outbound';
 
 export interface RawOutboundJob {
   messageId: string;
+  /** 10.13: correlation id of the message (MAIL_FLOW trace.id). */
+  traceId?: string;
   from: string;
   to: string[];
   senderUserId: string;

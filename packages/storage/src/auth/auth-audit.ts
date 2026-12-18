@@ -7,6 +7,7 @@
  */
 import { createLogger } from '@coremail/core';
 import { prisma } from '../prisma/index.js';
+import { emitAuditRow } from '../log-forwarding/ecs.js';
 
 const log = createLogger('auth:audit');
 
@@ -50,6 +51,7 @@ export async function writeAuthAudit(e: AuthAuditEntry): Promise<void> {
         ...(e.errorMsg !== undefined ? { errorMsg: e.errorMsg } : {}),
       },
     });
+    emitAuditRow(e); // 10.13: log forwarding (SIEM)
   } catch (err) {
     log.error({ err, action: e.action }, 'auth audit write failed');
   }

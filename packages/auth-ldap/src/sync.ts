@@ -178,7 +178,7 @@ export async function syncLdapUsers(domainId: string, opts: LdapSyncOptions = {}
     if (takeover) { data['authSource'] = 'LDAP'; data['passwordHash'] = null; }
     const deactivate = disabled && existing.active; // planned, applied after the safety check
     const reactivate = !disabled && !existing.active && existing.deactivatedBySync;
-    if (reactivate) { data['active'] = true; data['deactivatedBySync'] = false; }
+    if (reactivate) { data['active'] = true; data['deactivatedBySync'] = false; data['deactivatedAt'] = null; }
     if (Object.keys(data).length > 0) {
       await prisma.user.update({ where: { id: existing.id }, data });
       if (!deactivate && !reactivate) result.updated++;
@@ -229,7 +229,7 @@ export async function syncLdapUsers(domainId: string, opts: LdapSyncOptions = {}
         }
         orgAdmins--;
       }
-      await prisma.user.update({ where: { id: u.id }, data: { active: false, deactivatedBySync: true } });
+      await prisma.user.update({ where: { id: u.id }, data: { active: false, deactivatedBySync: true, deactivatedAt: new Date() } });
       await revokeAllSessions(u.id, { reason: u.reason });
       // 10.12.1: delegates and folder grantees lose the mailbox at once
       await publishMailboxPermissionChange(await ownerMailboxGrantees(u.id));

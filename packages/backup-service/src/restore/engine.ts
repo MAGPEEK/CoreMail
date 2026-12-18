@@ -26,7 +26,7 @@ import {
 import { createLogger } from '@coremail/core';
 import { openZip, ZipEntryTooLargeError, type ZipEntry } from './zip-reader.js';
 import { readMbox } from './mbox-reader.js';
-import { MANIFEST_NAME, maxManifestBytes, parseManifest, type ManifestLookup } from '../export/manifest.js';
+import { MANIFEST_NAME, MANIFEST_HASH_NAME, maxManifestBytes, parseManifest, type ManifestLookup } from '../export/manifest.js';
 import { folderSegments, sanitizeFlags, targetFolderName, validRestoreFolder, type RestoreMode } from './source.js';
 import { restoredInternalDate } from './internal-date.js';
 import { emptyAddressBookCounts, isAddressBookEntry, type AddressBookCounts } from './address-book.js';
@@ -101,7 +101,7 @@ export async function* zipItems(path: string, limits: RestoreLimits, counts: Res
       }
     }
     for (const entry of zip.entries) {
-      if (entry.name === MANIFEST_NAME || entry.name.endsWith('/') || isAddressBookEntry(entry.name)) continue;
+      if (entry.name === MANIFEST_NAME || entry.name === MANIFEST_HASH_NAME || entry.name.endsWith('/') || isAddressBookEntry(entry.name)) continue;
       if (!entry.name.startsWith('mail/') || !entry.name.toLowerCase().endsWith('.eml')) {
         counts.otherEntries++;
         continue;

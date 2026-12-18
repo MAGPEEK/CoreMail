@@ -9,7 +9,7 @@ import { api } from '../api/client.js';
 import toast from 'react-hot-toast';
 import { Toggle as ToggleSwitch } from '../components/Toggle.js';
 import { Can, WriteGuard } from '../components/Can.js';
-import { PageHeader } from '../components/PageHeader.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SaveBar } from '../components/SaveBar.js';
 import { SubNav } from '../components/SubNav.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
@@ -722,7 +722,7 @@ export function LdapPage() {
       />
 
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 max-w-6xl mx-auto">
+        <div className={PAGE_CLASS}>
           <PageHeader titleKey="nav_ldap" description={t('aux_ldap_desc')}
             action={(
               <>

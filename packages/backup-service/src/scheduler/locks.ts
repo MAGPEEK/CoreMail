@@ -26,6 +26,8 @@ export const EXTEND_SCRIPT =
 export const LOCK_KEYS = {
   retentionRun: 'backup:retention:run',
   retentionSlot: 'backup:retention:slot',
+  /** 10.13 review: one retention preview per policy at a time (across instances). */
+  retentionPreview: (policyId: string) => `backup:retention:preview:${policyId}`,
   scheduleRun: (scheduleId: string) => `backup:schedule:run:${scheduleId}`,
   scheduleSlot: (scheduleId: string) => `backup:schedule:slot:${scheduleId}`,
   /** 9.3: one restore per target mailbox at a time (held until the restore job ended). */

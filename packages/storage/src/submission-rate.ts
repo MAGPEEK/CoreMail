@@ -43,6 +43,7 @@
  */
 import { createLogger, getRedisClient, CHANNEL_ADMIN_ATTACK } from '@coremail/core';
 import { prisma } from './prisma/index.js';
+import { emitAuditRow } from './log-forwarding/ecs.js';
 import { loadMailFlowPolicy } from './mail-flow.js';
 import { addressVariants } from './idn.js';
 import { notifyMailboxInbox } from './internal-notify.js';
@@ -482,17 +483,18 @@ export async function reportSendRateHit(hit: SendRateHit): Promise<void> {
 
     // Audit (respects the global audit switch like every other non-critical action)
     if (settings?.auditLogEnabled !== false) {
-      await prisma.auditLog.create({
-        data: {
-          actorId: hit.userId, actorEmail: account,
-          action: 'mail.send.rate-limited',
-          targetType: 'user', targetId: hit.userId, targetName: account,
-          ...(hit.ipAddress ? { ipAddress: hit.ipAddress } : {}),
-          changes: detail as never,
-          success: false,
-          errorMsg: `send rate limit exceeded (${hit.reason})`,
-        },
-      }).catch((err: unknown) => log.error({ err }, 'Send rate audit entry failed'));
+      const rateRow = {
+        actorId: hit.userId, actorEmail: account,
+        action: 'mail.send.rate-limited',
+        targetType: 'user', targetId: hit.userId, targetName: account,
+        ...(hit.ipAddress ? { ipAddress: hit.ipAddress } : {}),
+        changes: detail as never,
+        success: false,
+        errorMsg: `send rate limit exceeded (${hit.reason})`,
+      };
+      await prisma.auditLog.create({ data: rateRow })
+        .then(() => emitAuditRow(rateRow)) // 10.13: log forwarding (SIEM)
+        .catch((err: unknown) => log.error({ err }, 'Send rate audit entry failed'));
     }
 
     // Attack event (BCP dashboard: live via CHANNEL_ADMIN_ATTACK, history in attack_events)

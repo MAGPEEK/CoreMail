@@ -67,6 +67,25 @@ export interface SmtpHandlers {
    * backwards compatibility; SmtpSession always passes it.
    */
   onMessage(raw: Buffer, from: string, to: string[], authUser: AuthUser | null, ip: string, meta?: MessageMeta): Promise<void>;
+  /**
+   * 10.13: told about every 4yz/5yz reply to MAIL FROM, RCPT TO and the end of
+   * DATA/BDAT (pre-queue rejection log). Optional; must not throw or block.
+   */
+  onReject?(r: SmtpRejectInfo): void;
+}
+
+/** A refused MAIL FROM / RCPT TO / message (see SmtpHandlers.onReject). */
+export interface SmtpRejectInfo {
+  stage: 'mail' | 'rcpt' | 'data';
+  /** The reply line sent. */
+  reply: string;
+  ip: string;
+  helo: string;
+  authenticated: boolean;
+  from?: string;
+  recipients?: string[];
+  /** Correlation id of the message (DATA stage). */
+  traceId?: string;
 }
 
 /** Session data a handler needs for the trace header (RFC 5321 §4.4). */
@@ -82,6 +101,8 @@ export interface MessageMeta {
   hostname: string;
   /** Session id (trace header `id` clause, logs). */
   sessionId: string;
+  /** 10.13: correlation id of this message (generated at the end of DATA/BDAT; internal, never a header). */
+  traceId?: string;
   /** SMTPUTF8 / BODY / DSN parameters and the transfer mode (optional for other callers). */
   envelope?: MessageEnvelope;
   /** 10.2: connection facts for the message trace (optional for other callers). */

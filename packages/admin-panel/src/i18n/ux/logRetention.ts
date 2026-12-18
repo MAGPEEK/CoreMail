@@ -1,0 +1,36 @@
+// 10.13: BCP Einstellungen → "Aufbewahrung der Protokolle" (storage log-retention.ts)
+export const logRetentionDe = {
+  logret_title:          'Aufbewahrung der Protokolle',
+  logret_desc:           'Wie lange Einträge aufbewahrt werden. Ältere Einträge werden einmal täglich gelöscht; 0 bedeutet unbegrenzt.',
+  logret_system:         'Systemprotokoll',
+  logret_system_hint:    'Meldungen der Dienste (ohne Nachrichtenfluss).',
+  logret_mailflow:       'Nachrichtenfluss',
+  logret_mailflow_hint:  'Zustell- und Versandeinträge einschließlich Nachrichtenverfolgung.',
+  logret_dnsbl:          'DNSBL-Treffer',
+  logret_dnsbl_hint:     'Treffer der Sperrlisten-Abfragen eingehender Verbindungen.',
+  logret_audit:          'Audit-Log',
+  logret_audit_hint:     '0 = unbegrenzt (empfohlen). Wenn Sie einen Wert festlegen, beträgt er mindestens 365 Tage, damit Prüfungen ein volles Jahr nachvollziehen können. Einträge des Postfachzugriffs-Protokolls folgen ihrer eigenen Aufbewahrung.',
+  logret_audit_min:      'Mindestens 365 Tage oder 0 (unbegrenzt) — kürzere Werte werden nicht gespeichert.',
+  logret_days:           'Tage',
+  logret_forever:        'unbegrenzt',
+  logret_unlimited_note: 'Protokolle werden unbegrenzt aufbewahrt — legen Sie Fristen fest, z. B. 90 Tage.',
+  logret_attack_note:    'Angriffsereignisse werden über die Umgebungsvariable ATTACK_EVENT_RETENTION_DAYS aufbewahrt (Standard: 90 Tage).',
+};
+
+export const logRetentionEn: Record<keyof typeof logRetentionDe, string> = {
+  logret_title:          'Log retention',
+  logret_desc:           'How long entries are kept. Older entries are deleted once a day; 0 means unlimited.',
+  logret_system:         'System log',
+  logret_system_hint:    'Messages of the services (without mail flow).',
+  logret_mailflow:       'Mail flow',
+  logret_mailflow_hint:  'Delivery and sending entries including message trace.',
+  logret_dnsbl:          'DNSBL hits',
+  logret_dnsbl_hint:     'Block list hits of incoming connections.',
+  logret_audit:          'Audit log',
+  logret_audit_hint:     '0 = unlimited (recommended). If you set a value, it is at least 365 days so that audits can trace a full year. Mailbox access log entries follow their own retention.',
+  logret_audit_min:      'At least 365 days or 0 (unlimited) — shorter values are not saved.',
+  logret_days:           'days',
+  logret_forever:        'unlimited',
+  logret_unlimited_note: 'Logs are kept without limit — set retention periods, e.g. 90 days.',
+  logret_attack_note:    'Attack events are kept according to the environment variable ATTACK_EVENT_RETENTION_DAYS (default: 90 days).',
+};

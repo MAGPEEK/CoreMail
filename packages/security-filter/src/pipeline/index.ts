@@ -162,6 +162,8 @@ export interface ConnectionContext {
   rcptCount?: number;
   /** SMTP AUTH user of the session, when authenticated. */
   authUser?: string;
+  /** 10.13: correlation id of the message (logged with the verdict; message trace). */
+  traceId?: string;
 }
 
 /** Injectable stage implementations (tests replace them; production uses the real modules). */

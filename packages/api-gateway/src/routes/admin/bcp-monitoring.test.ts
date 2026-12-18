@@ -50,6 +50,7 @@ function logMatches(r: Row, where: Row): boolean {
     if (typeof cond !== 'object') return v === cond;
     const c = cond as Row;
     if ('in' in c) return (c['in'] as unknown[]).includes(v);
+    if ('notIn' in c) return !(c['notIn'] as unknown[]).includes(v);
     if ('not' in c) return v !== c['not'];
     if ('lte' in c) return (v as Date).getTime() <= (c['lte'] as Date).getTime();
     throw new Error(`unsupported condition ${k}`);
@@ -120,9 +121,12 @@ test('dashboard: widgets with data of other areas follow the role', () => {
 
 test('logs: MAIL_FLOW entries only with compliance access; free-text service filter', () => {
   const q = LogsQuerySchema.parse({ service: 'smtp' });
-  assert.deepEqual(buildLogsWhere(q, false), { service: { contains: 'smtp', mode: 'insensitive' }, category: { not: 'MAIL_FLOW' } });
+  assert.deepEqual(buildLogsWhere(q, false), { service: { contains: 'smtp', mode: 'insensitive' }, category: { notIn: ['MAIL_FLOW', 'SMTP_REJECT'] } });
   assert.deepEqual(buildLogsWhere(q, true), { service: { contains: 'smtp', mode: 'insensitive' } });
   assert.deepEqual(buildLogsWhere(LogsQuerySchema.parse({ category: 'MAIL_FLOW' }), false)['category'], { in: [] });
+  // 10.13: pre-queue rejection rows name senders and recipients too
+  assert.deepEqual(buildLogsWhere(LogsQuerySchema.parse({ category: 'SMTP_REJECT' }), false)['category'], { in: [] });
+  assert.equal(buildLogsWhere(LogsQuerySchema.parse({ category: 'SMTP_REJECT' }), true)['category'], 'SMTP_REJECT');
   assert.equal(buildLogsWhere(LogsQuerySchema.parse({ category: 'SYSTEM' }), false)['category'], 'SYSTEM');
   assert.equal(LogsQuerySchema.safeParse({ from: 'yesterday-ish' }).success, false);
   assert.equal(LogsQuerySchema.safeParse({ limit: '0' }).success, false);
@@ -133,7 +137,7 @@ test('logs route: invalid date → 400 (not a Prisma 500); VIEW_ONLY_ORG query h
   assert.equal((await call('GET', '/logs?from=nope', 'SERVER_MANAGEMENT')).status, 400);
   logQueries.length = 0;
   assert.equal((await call('GET', '/logs', 'VIEW_ONLY_ORG')).status, 200);
-  assert.deepEqual((logQueries[0]!['where'] as Row)['category'], { not: 'MAIL_FLOW' });
+  assert.deepEqual((logQueries[0]!['where'] as Row)['category'], { notIn: ['MAIL_FLOW', 'SMTP_REJECT'] });
   assert.equal((await call('DELETE', '/logs/purge?before=garbage', 'SERVER_MANAGEMENT')).status, 400);
 });
 

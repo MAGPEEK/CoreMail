@@ -29,6 +29,7 @@ import { handleMeetingResponse } from './commands/meeting-response.js';
 import { handleResolveRecipients } from './commands/resolve-recipients.js';
 import { getObjectStream } from '@coremail/storage/minio';
 import { waitForObjectStorage, clearMessageSizeLimitCache, isWebmailPolicyReload, invalidateWebmailPolicyCache } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { authenticatedBody } from './body-limit.js';
 
 const log = createLogger('activesync');
@@ -243,6 +244,7 @@ void initRuntimeLogLevel('activesync', { aliases: ['eas'] }); // BCP per-service
 // v7.1.0: credential changes end the user's Ping long-polls with 401.
 easLiveRequests.attachInvalidation();
 startAuthInvalidationSubscriber();
+startLogForwarding('activesync'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
 // 10.9.6: waiting Pings are woken by mailbox / user change events (60 s fallback re-check).
 try {
   startPingWakeBus();

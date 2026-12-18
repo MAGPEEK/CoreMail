@@ -10,10 +10,17 @@
  *
  * Reads from the SystemLog table (category='MAIL_FLOW').
  * The SMTP server writes a log entry there for every mail.
+ *
+ * 10.13: rows are written in the ECS-like schema 2 (storage mail-flow-log.ts).
+ * Compatibility: `metadata` keeps the 10.12 shape (flat, string values; a
+ * schema-2 row is projected onto it by `legacyMetadata()`); the normalised view
+ * of `mailFlowView()` (old and new rows read alike, numbers as numbers, header
+ * From, TLS, correlation id) is sent under the new key `flow`. `?traceId=`
+ * finds every row of one message.
  */
 import type { Readable } from 'node:stream';
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
-import { prisma, getObjectStream, sanitizeTrace, type TraceStage } from '@coremail/storage';
+import { prisma, getObjectStream, sanitizeTrace, mailFlowView, validTraceId, MAIL_FLOW_SCHEMA, type TraceStage } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { csvCellQuoted } from '../../lib/export-safety.js';
 import { redactorOf, scopeOf } from '../../middleware/admin-scope.js';
@@ -28,7 +35,64 @@ import {
 
 export const adminMessageTraceRouter: RouterType = Router();
 
-export interface TraceFilter { sender?: string; recipient?: string; subject?: string; status?: string }
+export interface TraceFilter { sender?: string; recipient?: string; subject?: string; status?: string; traceId?: string }
+
+/**
+ * Pure (10.13): a MAIL_FLOW row's metadata as the API returns it — the flat
+ * view of either schema, plus the raw `trace` (validated where it is read).
+ * Apply exactly once per row (the view is not a stored schema).
+ */
+export function traceMetadata(metadata: unknown): Record<string, unknown> {
+  const trace = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>)['trace'] : undefined;
+  return { ...mailFlowView(metadata), ...(trace !== undefined ? { trace } : {}) };
+}
+
+// the fixed fields of a MailFlowView — everything else in a view is a writer extra
+const VIEW_FIELDS = new Set(['schema', 'direction', 'status', 'reason', 'sender', 'headerFrom', 'recipients', 'recipient', 'subject',
+  'messageId', 'storedMessageId', 'queueId', 'queueIds', 'jobId', 'attempt', 'size', 'spamScore', 'smtpCode', 'tlsVersion', 'tlsCipher',
+  'protocol', 'traceId', 'trace']);
+
+/**
+ * Pure (10.13 review): the stored metadata in the shape of the 10.12 API —
+ * a row written before 10.13 unchanged; a schema-2 row projected onto the old
+ * flat keys with their old types (strings) and meaning (`messageId` = the queue
+ * tracking id when there is one, else the Message-ID header; `headerMessageId`
+ * next to a tracking id). The raw `trace` stays, as before.
+ */
+export function legacyMetadata(raw: unknown): Record<string, unknown> {
+  const m = metaOf(raw);
+  if (m['schema'] !== MAIL_FLOW_SCHEMA) return m;
+  const v = mailFlowView(m);
+  const extras = Object.fromEntries(Object.entries(v).filter(([k]) => !VIEW_FIELDS.has(k)));
+  const text = (x: number | null) => (x === null ? '' : String(x));
+  return {
+    ...extras,
+    sender: v.sender, recipient: v.recipient, subject: v.subject, status: v.status,
+    messageId: v.queueId || v.messageId,
+    ...(v.queueId && v.messageId ? { headerMessageId: v.messageId } : {}),
+    ...(v.queueIds.length ? { queueTrackingIds: v.queueIds.join(',') } : {}),
+    ...(v.jobId ? { jobId: v.jobId } : {}),
+    ...(v.attempt !== null ? { attempt: text(v.attempt) } : {}),
+    ...(v.size !== null ? { size: text(v.size) } : {}),
+    ...(v.spamScore !== null ? { spamScore: text(v.spamScore) } : {}),
+    ...(v.smtpCode !== null ? { smtpCode: text(v.smtpCode) } : {}),
+    ...(v.reason ? { reason: v.reason } : {}),
+    ...(v.storedMessageId ? { storedMessageId: v.storedMessageId } : {}),
+    ...(v.protocol ? { protocol: v.protocol } : {}),
+    direction: v.direction,
+    ...(m['trace'] !== undefined ? { trace: m['trace'] } : {}),
+  };
+}
+
+/** Rows with their metadata normalised (traceMetadata) — the stored value kept as `raw` for legacyMetadata. */
+function normalised<T extends { metadata: unknown }>(rows: T[]): Array<T & { raw: unknown }> {
+  return rows.map((r) => ({ ...r, metadata: traceMetadata(r.metadata), raw: r.metadata }));
+}
+
+/** A list row as the API sends it: `metadata` in the 10.12 shape, the normalised view as `flow`. */
+function apiRow<T extends { metadata: unknown; raw: unknown }>({ raw, metadata, ...rest }: T): Omit<T, 'raw' | 'metadata'> & { metadata: Record<string, unknown>; flow: unknown } {
+  return { ...rest, metadata: legacyMetadata(raw), flow: metadata };
+}
 
 /**
  * Post-filter on the MAIL_FLOW metadata — shared by the list and the CSV export
@@ -43,6 +107,7 @@ export function matchesTraceFilter(metadata: unknown, f: TraceFilter): boolean {
   if (!has('recipient', f.recipient)) return false;
   if (!has('subject', f.subject)) return false;
   if (f.status && m['status'] !== f.status) return false;
+  if (f.traceId && m['traceId'] !== f.traceId) return false;
   return true;
 }
 adminMessageTraceRouter.use(requireArea('compliance'));
@@ -67,9 +132,13 @@ export function traceRowInScope(scope: AdminScope, metadata: unknown): boolean {
  * addresses of other hosted domains in its metadata and message text read
  * "(andere Domain)". Scoped searches match the redacted row (no oracle).
  */
-export function redactTraceRow<T extends { metadata: unknown; message?: string }>(r: AddressRedactor, row: T): T {
+export function redactTraceRow<T extends { metadata: unknown; message?: string; raw?: unknown }>(r: AddressRedactor, row: T): T {
   if (!r.active) return row;
-  return { ...row, metadata: r.deep(row.metadata), ...(typeof row.message === 'string' ? { message: r.text(row.message) } : {}) };
+  return {
+    ...row, metadata: r.deep(row.metadata),
+    ...('raw' in row ? { raw: r.deep(row.raw) } : {}),
+    ...(typeof row.message === 'string' ? { message: r.text(row.message) } : {}),
+  };
 }
 
 /** The rows a scoped admin may see, redacted (organisation-wide: unchanged). */
@@ -120,10 +189,14 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 adminMessageTraceRouter.get('/', async (req: Request, res: Response) => {
   const q = req.query;
   // status: ACCEPTED | DELIVERED | JUNK | QUARANTINE | REJECTED | DEFERRED
-  const filter: TraceFilter = { sender: str(q['sender']), recipient: str(q['recipient']), subject: str(q['subject']), status: str(q['status']) };
+  const traceId = str(q['traceId']).trim();
+  if (traceId && !validTraceId(traceId)) { res.status(400).json({ error: 'Invalid traceId' }); return; }
+  const filter: TraceFilter = { sender: str(q['sender']), recipient: str(q['recipient']), subject: str(q['subject']), status: str(q['status']), traceId };
   const { page, limit } = tracePage(q['page'], q['limit']);
   const w = traceWhere(str(q['from']), str(q['to']));
   if ('error' in w) { res.status(400).json({ error: w.error }); return; }
+  // 10.13: the correlation id is matched in the database (all rows of one message, not only the newest scan window)
+  if (traceId) w.where['metadata'] = { path: ['trace', 'id'], equals: traceId };
   const select = { id: true, timestamp: true, level: true, message: true, metadata: true, userId: true } as const;
 
   const scope = scopeOf(req);
@@ -133,39 +206,43 @@ adminMessageTraceRouter.get('/', async (req: Request, res: Response) => {
       prisma.systemLog.findMany({ where: w.where, orderBy: { timestamp: 'desc' }, skip: (page - 1) * limit, take: limit, select }),
       prisma.systemLog.count({ where: w.where }),
     ]);
-    res.json({ items, total, page, limit, truncated: false });
+    res.json({ items: normalised(items).map(apiRow), total, page, limit, truncated: false });
     return;
   }
 
-  const rows = await prisma.systemLog.findMany({ where: w.where, orderBy: { timestamp: 'desc' }, take: TRACE_SCAN_LIMIT, select });
+  const rows = normalised(await prisma.systemLog.findMany({ where: w.where, orderBy: { timestamp: 'desc' }, take: TRACE_SCAN_LIMIT, select }));
   const { items, total } = pageFiltered(visibleRows(scope, await redactorOf(req), rows), filter, page, limit);
-  res.json({ items, total, page, limit, truncated: rows.length >= TRACE_SCAN_LIMIT });
+  res.json({ items: items.map(apiRow), total, page, limit, truncated: rows.length >= TRACE_SCAN_LIMIT });
 });
 
 // ── GET /export ───────────────────────────────────────────────────────────────
 adminMessageTraceRouter.get('/export', async (req: Request, res: Response) => {
   const q = req.query;
   const sender = str(q['sender']), recipient = str(q['recipient']), subject = str(q['subject']), status = str(q['status']);
+  const traceId = str(q['traceId']).trim();
+  if (traceId && !validTraceId(traceId)) { res.status(400).json({ error: 'Invalid traceId' }); return; }
   const w = traceWhere(str(q['from']), str(q['to']));
   if ('error' in w) { res.status(400).json({ error: w.error }); return; }
+  if (traceId) w.where['metadata'] = { path: ['trace', 'id'], equals: traceId };
 
-  const rows = await prisma.systemLog.findMany({
+  const rows = normalised(await prisma.systemLog.findMany({
     where: w.where, orderBy: { timestamp: 'desc' }, take: TRACE_SCAN_LIMIT,
     select: { timestamp: true, message: true, metadata: true },
-  });
+  }));
 
   const scope = scopeOf(req);
   const filtered = visibleRows(scope, await redactorOf(req), rows)
-    .filter((r) => matchesTraceFilter(r.metadata, { sender, recipient, subject, status }));
+    .filter((r) => matchesTraceFilter(r.metadata, { sender, recipient, subject, status, traceId }));
 
-  const header = 'Zeitstempel,Absender,Empfänger,Betreff,Status,MessageId\r\n';
+  const header = 'Zeitstempel,Absender,Empfänger,Betreff,Status,MessageId,Header-From,TraceId\r\n';
   const lines = filtered.map(r => {
-    const m = (r.metadata ?? {}) as Record<string, string>;
-    const esc = (s: string) => csvCellQuoted(s ?? ''); // formula-safe (lib/export-safety.ts)
+    const m: Record<string, unknown> = { ...metaOf(r.metadata), messageId: legacyMetadata(r.raw)['messageId'] }; // MessageId column: 10.12 meaning
+    const esc = (s: unknown) => csvCellQuoted(typeof s === 'string' ? s : ''); // formula-safe (lib/export-safety.ts)
     return [
       esc(new Date(r.timestamp).toISOString()),
-      esc(m['sender'] ?? ''), esc(m['recipient'] ?? ''),
-      esc(m['subject'] ?? ''), esc(m['status'] ?? ''), esc(m['messageId'] ?? ''),
+      esc(m['sender']), esc(m['recipient']),
+      esc(m['subject']), esc(m['status']), esc(m['messageId']),
+      esc(m['headerFrom']), esc(m['traceId']),
     ].join(',');
   });
 
@@ -193,10 +270,15 @@ const metaStr = (m: Record<string, unknown>, key: string): string => (typeof m[k
  */
 export function correlationKeys(row: { messageId?: string | null; metadata: unknown }): string[] {
   const m = metaOf(row.metadata);
-  const keys = [row.messageId ?? '', metaStr(m, 'messageId'), metaStr(m, 'headerMessageId'), ...metaStr(m, 'queueTrackingIds').split(',')]
+  // flat keys of the old rows and of the traceMetadata view (10.13: queueId / queueIds / traceId)
+  const queueIds = Array.isArray(m['queueIds']) ? (m['queueIds'] as unknown[]).filter((x): x is string => typeof x === 'string') : [];
+  const keys = [
+    metaStr(m, 'traceId'), row.messageId ?? '', metaStr(m, 'messageId'), metaStr(m, 'headerMessageId'), metaStr(m, 'queueId'),
+    ...queueIds, ...metaStr(m, 'queueTrackingIds').split(','),
+  ]
     .map((k) => k.trim())
     .filter((k) => k.length >= 6 && k.length <= 255);
-  return [...new Set(keys)].slice(0, 6);
+  return [...new Set(keys)].slice(0, 8);
 }
 
 /** Pure: does `candidate` share a correlation key with `row`? */
@@ -328,7 +410,8 @@ adminMessageTraceRouter.get('/:id', async (req: Request, res: Response) => {
   const id = String(req.params['id'] ?? '');
   const select = { id: true, timestamp: true, level: true, message: true, metadata: true, messageId: true } as const;
   const scope = scopeOf(req);
-  const row = ID_RE.test(id) ? await prisma.systemLog.findFirst({ where: { id, category: 'MAIL_FLOW' }, select }) : null;
+  const found = ID_RE.test(id) ? await prisma.systemLog.findFirst({ where: { id, category: 'MAIL_FLOW' }, select }) : null;
+  const row = found ? normalised([found])[0]! : null;
   // Out of scope answers exactly like an unknown id (no existence oracle).
   if (!row || !traceRowInScope(scope, row.metadata)) { res.status(404).json(OUT_OF_SCOPE_NOT_FOUND); return; }
   const redact = await redactorOf(req);
@@ -344,12 +427,16 @@ adminMessageTraceRouter.get('/:id', async (req: Request, res: Response) => {
         { messageId: { in: keys } },
         ...keys.map((k) => ({ metadata: { path: ['messageId'], equals: k } })),
         ...keys.map((k) => ({ metadata: { path: ['headerMessageId'], equals: k } })),
+        // 10.13 rows: RFC Message-ID, queue tracking id, correlation id
+        ...keys.map((k) => ({ metadata: { path: ['email', 'message_id'], equals: k } })),
+        ...keys.map((k) => ({ metadata: { path: ['queue', 'id'], equals: k } })),
+        ...keys.map((k) => ({ metadata: { path: ['trace', 'id'], equals: k } })),
       ],
     },
     orderBy: { timestamp: 'asc' },
     take: RELATED_LIMIT + 1,
     select,
-  });
+  }).then(normalised);
   const related = candidates.filter((c) => c.id !== row.id && isRelated(row, c) && traceRowInScope(scope, c.metadata)).slice(0, RELATED_LIMIT);
 
   const trace = sanitizeTrace(metaOf(row.metadata)['trace']);
@@ -388,13 +475,17 @@ adminMessageTraceRouter.get('/:id', async (req: Request, res: Response) => {
 
   // Everything an admin sees goes through the redactor (scoped: other hosted domains' addresses).
   res.json(redact.deep({
-    entry: { id: row.id, timestamp: row.timestamp, level: row.level, message: row.message, metadata: plainMetadata(row.metadata) },
+    entry: {
+      id: row.id, timestamp: row.timestamp, level: row.level, message: row.message,
+      metadata: plainMetadata(legacyMetadata(row.raw)), flow: plainMetadata(row.metadata),
+    },
     direction,
     trace: trace ? { stages: withRuleNames(trace.stages, names) } : null,
     related: related.map((r, i) => {
       const tr = relatedTraces[i];
       return {
-        id: r.id, timestamp: r.timestamp, level: r.level, message: r.message, metadata: plainMetadata(r.metadata),
+        id: r.id, timestamp: r.timestamp, level: r.level, message: r.message,
+        metadata: plainMetadata(legacyMetadata(r.raw)), flow: plainMetadata(r.metadata),
         trace: tr ? { stages: withRuleNames(tr.stages, names) } : null,
       };
     }),

@@ -20,6 +20,7 @@ export * from './invalidation.js';
 export * from './notify.js';
 export * from './refresh-cookie.js';
 export * from './last-login.js';
+export * from './sign-in-events.js';
 export * from './web-access.js';
 export * from './mfa-enforcement.js';
 export * from './mfa-policy.js';

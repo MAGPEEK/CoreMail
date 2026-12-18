@@ -29,6 +29,7 @@
  *   POST   /api/v1/admin/compliance/retention/:id/assignments
  *   DELETE /api/v1/admin/compliance/retention/:id/assignments/:aid
  *   POST   /api/v1/admin/compliance/retention/run                — run MFA now
+ *   POST   /api/v1/admin/compliance/retention/:id/preview        — 10.13: dry run of one policy (nothing written)
  *   GET    /api/v1/admin/compliance/retention/targets?q=         — domains + users for assignments
  *   GET    /api/v1/admin/compliance/retention/runs               — MFA run history
  */
@@ -267,6 +268,8 @@ adminRetentionRouter.post('/', async (req: Request, res: Response) => {
     targetFolder,
     scope,
     enabled,
+    countFromDeactivation,
+    includeInactive,
   } = req.body as {
     name?: string;
     description?: string;
@@ -275,8 +278,18 @@ adminRetentionRouter.post('/', async (req: Request, res: Response) => {
     targetFolder?: string;
     scope?: string;
     enabled?: boolean;
+    countFromDeactivation?: unknown;
+    includeInactive?: unknown;
   };
 
+  if (countFromDeactivation !== undefined && typeof countFromDeactivation !== 'boolean') {
+    res.status(400).json({ error: 'countFromDeactivation must be a boolean' });
+    return;
+  }
+  if (includeInactive !== undefined && typeof includeInactive !== 'boolean') {
+    res.status(400).json({ error: 'includeInactive must be a boolean' });
+    return;
+  }
   if (!name || retentionDays === undefined || retentionDays === null) {
     res.status(400).json({ error: 'name and retentionDays are required' });
     return;
@@ -314,6 +327,8 @@ adminRetentionRouter.post('/', async (req: Request, res: Response) => {
       ...(targetFolder ? { targetFolder } : {}),
       scope: (scope as 'ALL_ITEMS' | 'INBOX' | 'SENT_ITEMS' | 'DELETED_ITEMS' | 'JUNK') ?? 'ALL_ITEMS',
       enabled: enabled ?? true,
+      ...(countFromDeactivation !== undefined ? { countFromDeactivation } : {}),
+      ...(includeInactive !== undefined ? { includeInactive } : {}),
       createdBy: req.apiUser!.userId,
     },
     include: { _count: { select: { assignments: true } } },
@@ -349,7 +364,7 @@ adminRetentionRouter.get('/:id', async (req: Request, res: Response) => {
 adminRetentionRouter.put('/:id', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
   const {
-    name, description, retentionDays, action, targetFolder, scope, enabled,
+    name, description, retentionDays, action, targetFolder, scope, enabled, countFromDeactivation, includeInactive,
   } = req.body as {
     name?: string;
     description?: string;
@@ -358,7 +373,17 @@ adminRetentionRouter.put('/:id', async (req: Request, res: Response) => {
     targetFolder?: string;
     scope?: string;
     enabled?: boolean;
+    countFromDeactivation?: unknown;
+    includeInactive?: unknown;
   };
+  if (countFromDeactivation !== undefined && typeof countFromDeactivation !== 'boolean') {
+    res.status(400).json({ error: 'countFromDeactivation must be a boolean' });
+    return;
+  }
+  if (includeInactive !== undefined && typeof includeInactive !== 'boolean') {
+    res.status(400).json({ error: 'includeInactive must be a boolean' });
+    return;
+  }
 
   const existing = await prisma.retentionPolicy.findUnique({ where: { id } });
   if (!existing) {
@@ -398,6 +423,8 @@ adminRetentionRouter.put('/:id', async (req: Request, res: Response) => {
       ...(targetFolder !== undefined ? { targetFolder } : {}),
       ...(scope !== undefined ? { scope: scope as 'ALL_ITEMS' | 'INBOX' | 'SENT_ITEMS' | 'DELETED_ITEMS' | 'JUNK' } : {}),
       ...(enabled !== undefined ? { enabled } : {}),
+      ...(countFromDeactivation !== undefined ? { countFromDeactivation } : {}),
+      ...(includeInactive !== undefined ? { includeInactive } : {}),
     },
     include: { _count: { select: { assignments: true } } },
   });
@@ -540,6 +567,32 @@ adminRetentionRouter.delete('/:id/assignments/:aid', async (req: Request, res: R
   }
   await prisma.retentionPolicyAssignment.delete({ where: { id: aid } });
   res.json({ ok: true });
+});
+
+/**
+ * POST /api/v1/admin/compliance/retention/:id/preview
+ * 10.13: dry run of one policy (treated as enabled, merged with the other enabled
+ * policies) over the mailboxes it reaches: counts per mailbox / folder (complete)
+ * and a sample (capped). Nothing is written but a run row (dryRun, policyId).
+ * Synchronous; the backup-service bounds it (RETENTION_PREVIEW_MAX_SEC, default 240 s).
+ * One preview per policy at a time: 409 PREVIEW_RUNNING while one runs.
+ */
+adminRetentionRouter.post('/:id/preview', async (req: Request, res: Response) => {
+  const { id } = req.params as { id: string };
+  const backupServiceUrl = process.env['BACKUP_SERVICE_URL'] ?? 'http://localhost:3004';
+  try {
+    const response = await fetch(`${backupServiceUrl}/internal/retention/preview/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...internalAuthHeaders() },
+    });
+    if (response.status === 404 || response.status === 400) { res.status(404).json({ error: 'Retention policy not found' }); return; }
+    // 10.13 review: one preview per policy at a time (backup-service lock)
+    if (response.status === 409) { res.status(409).json({ error: 'Für diese Richtlinie läuft bereits eine Vorschau', code: 'PREVIEW_RUNNING' }); return; }
+    if (!response.ok) { res.status(502).json({ error: 'Retention preview failed', detail: `backup-service HTTP ${response.status}` }); return; }
+    res.json(await response.json());
+  } catch (err) {
+    res.status(503).json({ error: 'Backup service unavailable', detail: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 /**

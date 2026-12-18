@@ -76,8 +76,8 @@ export function moveByStep(
 
 /**
  * Packs the shown cards (in order) into rows of 12 at their natural width. A row the
- * next card no longer fits into is widened to 12, evenly when possible, else the last
- * card takes the rest — so no order leaves a hole.
+ * next card no longer fits into is widened to 12, one column at a time from the last
+ * card back — so no order leaves a hole.
  */
 export function layoutRows(shown: readonly WidgetId[]): { id: WidgetId; span: number }[][] {
   const rows: { id: WidgetId; span: number }[][] = [];
@@ -85,9 +85,10 @@ export function layoutRows(shown: readonly WidgetId[]): { id: WidgetId; span: nu
   let used = 0;
   const close = () => {
     if (!row.length) return;
-    const rest = 12 - used;
-    if (rest % row.length === 0) row.forEach((c) => { c.span += rest / row.length; });
-    else row[row.length - 1]!.span += rest;
+    // 10.13.0: spread the rest one column at a time from the last card back, so
+    // the cards of a widened row stay close in width (no single stretched card)
+    let rest = 12 - used;
+    for (let i = row.length - 1; rest > 0; i = (i - 1 + row.length) % row.length) { row[i]!.span += 1; rest--; }
     rows.push(row); row = []; used = 0;
   };
   for (const id of shown) {

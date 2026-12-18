@@ -240,10 +240,13 @@ test('10.12.1 review: an admin change of `active` clears deactivatedBySync (the 
   fake.models['folderPermission'] = { findMany: () => [] };
   try {
     assert.equal((await call('PUT', `${M}/ext`, { active: true })).status, 200);
-    assert.deepEqual(writes.at(-1)!.data, { active: true, deactivatedBySync: false });
+    assert.deepEqual(writes.at(-1)!.data, { active: true, deactivatedBySync: false, deactivatedAt: null });
     users['ext']!['active'] = true;
     assert.equal((await call('PUT', `${M}/ext`, { active: false })).status, 200);
-    assert.deepEqual(writes.at(-1)!.data, { active: false, deactivatedBySync: false });
+    // 10.13: deactivation time for deactivation-based retention
+    const { deactivatedAt, ...rest } = writes.at(-1)!.data as Record<string, unknown>;
+    assert.deepEqual(rest, { active: false, deactivatedBySync: false });
+    assert.ok(deactivatedAt instanceof Date);
     // an unchanged value leaves the flag alone
     assert.equal((await call('PUT', `${M}/ext`, { active: true })).status, 200);
     assert.deepEqual(writes.at(-1)!.data, { active: true });

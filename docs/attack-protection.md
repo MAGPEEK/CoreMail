@@ -209,6 +209,28 @@ events**, not attempts: one address contributes at most 10 per minute across
 all protocols (a burst of 100 IMAP failures shows as about 10), while every
 lock is recorded. The lock list and its counters (`GET /locks`) are exact.
 
+10.13 — what the sampling drops is counted: every recorded event is also
+forwarded (`emitLogEvent`, category `security`, action
+`security.<type>`), and once a minute the events dropped by the budgets
+become one `SystemLog` row (category `SECURITY`, service `security-events`,
+"x security events not stored individually", top client addresses) plus the event
+`security.events.suppressed` (`flushSuppressed()` of the recorder, storage
+`log-sampler.ts`). The same per-minute cap and summary apply to the
+pre-queue SMTP rejections (docs/smtp.md, `SMTP_REJECT`).
+
+10.13 — successful sign-ins are forwarded, not stored: `emitLogEvent` with
+category `authentication`, action `user.login`, outcome success, `user`,
+`source.ip`, `network.protocol` (`web` or the mail protocol) and
+`authentication.method` (`password`, `app-password`, `passkey`, `sso`,
+`external`). Web / API sessions report from `issueSession()` (storage
+`auth/sessions.ts`; SSO via `auth-sso` with `signInMethod: 'sso'`), mail
+protocols from `verifyMailCredentials()` (storage `mail-auth.ts`). No database
+row is written per IMAP / POP3 / SMTP login (`User.lastLoginAt` stays the only
+persisted "last sign-in"). Mail-protocol sign-ins of the same user, protocol,
+address and method are forwarded at most once per 5 minutes and process
+(ActiveSync, DAV and MAPI send credentials with every request); web sign-ins
+are always forwarded.
+
 The page (10.6) refreshes all its parts every 30 seconds and with the button at
 the top (the icon turns while loading), shows when the data was last refreshed
 („Zuletzt aktualisiert …"), „Keine Angriffe in den letzten 24 h." when nothing

@@ -15,8 +15,8 @@ export interface LdapTestResult {
 }
 
 export async function testLdapConnection(row: LdapConfigRow, lookupEmail?: string): Promise<LdapTestResult> {
-  const s = toLdapSettings(row);
   const steps: LdapTestResult['steps'] = [];
+  const s = toLdapSettings(row); // 10.13: an unreadable bind password fails in serviceBind below
   const transport = s.ssl ? 'LDAPS' : s.startTls ? 'StartTLS' : 'unencrypted';
   let client;
   try {

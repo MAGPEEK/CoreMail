@@ -14,7 +14,8 @@
  *  - MFA: a user with TOTP enabled or WebAuthn credentials can NOT use the
  *    primary password on a mail protocol — only app passwords work. A correct
  *    primary password is reported as `mfa_app_password_required` (and counts
- *    as a failed attempt).
+ *    as a failed attempt). 10.13: for a directory account (LDAP …) a correct
+ *    directory password (external verifier) gets the same answer.
  *  - Brute-force protection shared by all protocols: Redis failure counters per
  *    client IP and per account, lockout with exponential backoff, checked on
  *    every attempt. A successful login resets the ACCOUNT counter only — never
@@ -1319,7 +1320,22 @@ export function createMailCredentialVerifier(deps: MailAuthDeps): MailCredential
       // MFA accounts: app passwords only.
       const apId = await matchAppPassword();
       if (apId) return succeed('app_password', apId);
-      const primaryOk = user.passwordHash ? await safeVerify(password, user.passwordHash) : (await burnDummy(password), false);
+      let primaryOk = user.passwordHash ? await safeVerify(password, user.passwordHash) : (await burnDummy(password), false);
+      // 10.13: a directory account (LDAP …) gets the same hint, only after its directory password verified
+      const mfaAuthSource = user.authSource ?? 'LOCAL';
+      if (!primaryOk && mfaAuthSource !== 'LOCAL') {
+        for (const ext of externals()) {
+          try {
+            primaryOk = await ext({ id: user.id, email: user.email, authSource: mfaAuthSource }, password, ctx);
+          } catch (error) {
+            log?.error({ err: error, protocol: ctx.protocol }, 'mail-auth: external verifier error');
+            await core.release(ipId, acctId, claim, false);
+            report('error', email, user.id);
+            return { status: 'error', error };
+          }
+          if (primaryOk) break;
+        }
+      }
       return fail(primaryOk ? 'mfa_app_password_required' : 'invalid', user.id);
     }
 

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { Queue } from 'bullmq';
 import {
   checkSendQuota, checkSubmissionLimits, consumeSendRate, listAllowedSenderAddresses, prisma,
+  recordMailFlow, newTraceId, rawHeaderFacts,
   type SendLimitVerdict, type SendRateDecision,
 } from '@coremail/storage';
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
@@ -243,22 +244,27 @@ export function releaseTime(params: Record<string, string | null> | null, now: D
 
 async function enqueue(account: AccountContext, ctx: MethodContext, c: CreateInput & { raw: Buffer }, jobId: string): Promise<void> {
   const delay = Math.max(0, c.sendAt.getTime() - Date.now());
+  const traceId = newTraceId(); // 10.13: correlation id (MAIL_FLOW trace.id)
   await outboundQueue().add('send', {
     messageId: jobId,
+    traceId,
     from: c.envelope.mailFrom.email,
     to: c.envelope.rcptTo.map((r) => r.email),
     senderUserId: account.ownerUserId ?? ctx.user.userId,
     ...foreignSendFields(account),
     rawMessage: stripBccHeader(c.raw).toString('base64'),
   }, { ...(await getOutboundJobOptions()), jobId, ...(delay > 0 ? { delay } : {}) });
-  void prisma.systemLog.create({
-    data: {
-      level: 'INFO', service: 'jmap-server', category: 'MAIL_FLOW',
-      message: `Sent (JMAP): ${c.envelope.mailFrom.email} → ${c.envelope.rcptTo.map((r) => r.email).join(', ')}`,
-      userId: ctx.user.userId,
-      metadata: { sender: c.envelope.mailFrom.email, recipient: c.envelope.rcptTo.map((r) => r.email).join(', '), status: 'ACCEPTED', messageId: jobId, direction: 'OUTBOUND', protocol: 'JMAP' },
-    },
-  }).catch((e: unknown) => log.warn({ err: e }, 'MAIL_FLOW log write failed'));
+  const facts = rawHeaderFacts(c.raw);
+  void recordMailFlow({
+    service: 'jmap-server',
+    message: `Sent (JMAP): ${c.envelope.mailFrom.email} → ${c.envelope.rcptTo.map((r) => r.email).join(', ')}`,
+    userId: ctx.user.userId,
+    direction: 'OUTBOUND', status: 'ACCEPTED',
+    envelopeFrom: c.envelope.mailFrom.email,
+    recipients: c.envelope.rcptTo.map((r) => r.email),
+    headerFrom: facts.headerFrom, subject: facts.subject, messageId: facts.messageId,
+    size: c.raw.length, queueId: jobId, protocol: 'JMAP', traceId,
+  });
 }
 
 registerMethod('EmailSubmission/get', CAP_SUBMISSION, async (args, ctx) => {

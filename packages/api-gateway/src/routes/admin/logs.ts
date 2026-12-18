@@ -27,9 +27,16 @@ export const LogsQuerySchema = z.object({
 });
 
 /**
+ * Categories that name senders and recipients of mail (compliance area):
+ * MAIL_FLOW (message trace) and, 10.13, SMTP_REJECT (pre-queue rejections).
+ */
+export const MAIL_DATA_CATEGORIES = ['MAIL_FLOW', 'SMTP_REJECT'] as const;
+const HIDDEN_MAIL_DATA = { notIn: [...MAIL_DATA_CATEGORIES] };
+
+/**
  * Prisma `where` for the log viewer. MAIL_FLOW entries name sender, recipient
  * and subject of every mail (the message trace data, compliance area): a role
- * without compliance access does not get them here either.
+ * without compliance access does not get them here either (nor SMTP_REJECT).
  */
 export function buildLogsWhere(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlow: boolean): Record<string, unknown> {
   const where: Record<string, unknown> = {};
@@ -38,8 +45,8 @@ export function buildLogsWhere(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlo
   if (q.level) where['level'] = q.level;
   if (q.category) where['category'] = q.category;
   if (!canSeeMailFlow) {
-    if (q.category === 'MAIL_FLOW') where['category'] = { in: [] };
-    else if (!q.category) where['category'] = { not: 'MAIL_FLOW' };
+    if ((MAIL_DATA_CATEGORIES as readonly string[]).includes(q.category ?? '')) where['category'] = { in: [] };
+    else if (!q.category) where['category'] = HIDDEN_MAIL_DATA;
   }
   if (q.q) where['message'] = { contains: q.q, mode: 'insensitive' };
   if (q.ack === 'open') where['acknowledgedAt'] = null;
@@ -99,7 +106,7 @@ export const AcknowledgeBodySchema = z.union([
 
 /** Visibility of a log entry for the caller (same rule as the GET list). */
 function visibleWhere(req: Request): Record<string, unknown> {
-  return areaAccess(req.apiUser?.role, 'compliance') !== null ? {} : { category: { not: 'MAIL_FLOW' } };
+  return areaAccess(req.apiUser?.role, 'compliance') !== null ? {} : { category: HIDDEN_MAIL_DATA };
 }
 
 function ackData(req: Request): { acknowledgedAt: Date; acknowledgedById: string } {

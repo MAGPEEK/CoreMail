@@ -182,7 +182,7 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
       ...(DisplayName !== undefined ? { displayName: DisplayName } : {}),
       ...(ProhibitSendQuota !== undefined ? { quotaBytes: BigInt(ProhibitSendQuota) } : {}),
       // 10.12.1: an admin's decision on `active` is never undone by the LDAP sync
-      ...(IsEnabled !== undefined ? { active: IsEnabled, ...(IsEnabled !== user.active ? { deactivatedBySync: false } : {}) } : {}),
+      ...(IsEnabled !== undefined ? { active: IsEnabled, ...(IsEnabled !== user.active ? { deactivatedBySync: false, deactivatedAt: IsEnabled ? null : new Date() } : {}) } : {}),
     },
   });
   // v7.1.0: same semantics as PUT /admin/mailboxes/:id — disabling ends all

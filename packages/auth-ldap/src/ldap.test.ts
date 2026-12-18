@@ -486,3 +486,59 @@ test('10.12.1: a directory outage is no wrong password — web and mail sign-in 
   assert.deepEqual(await ldap.ldapAuthDecision('alice@example.com', 'nope'), { ok: false, reason: 'wrong_password' });
   assert.equal(await sauth.authenticatePassword('alice@example.com', 'nope'), null);
 });
+
+// ── 10.13: bind password at rest ──────────────────────────────────────────────
+
+test('10.13 bind password: encrypt/decrypt roundtrip, never plain in the stored value', () => {
+  const stored = ldap.encryptBindPassword(SERVICE_PW);
+  assert.ok(stored.startsWith('enc:v1:'));
+  assert.ok(!stored.includes(SERVICE_PW));
+  assert.deepEqual(ldap.readBindPassword(stored), { password: SERVICE_PW, needsReencrypt: false });
+  assert.notEqual(ldap.encryptBindPassword(SERVICE_PW), stored, 'random IV');
+});
+
+test('10.13 bind password: legacy plain value works, the migration encrypts it once, logins keep working', async () => {
+  assert.deepEqual(ldap.readBindPassword(SERVICE_PW), { password: SERVICE_PW, needsReencrypt: true });
+  assert.equal((await ldap.ldapAuthDecision('alice@example.com', 'alice-pw')).ok, true, 'legacy plain value binds');
+  assert.deepEqual(await ldap.migrateLdapBindPasswords(), { encrypted: 1, current: 0, unreadable: 0 });
+  const stored = db.ldapConfig.rows[0]!['bindPassword'] as string;
+  assert.ok(stored.startsWith('enc:v1:'));
+  assert.deepEqual(await ldap.migrateLdapBindPasswords(), { encrypted: 0, current: 1, unreadable: 0 }, 'idempotent');
+  binds.length = 0;
+  assert.equal((await ldap.ldapAuthDecision('alice@example.com', 'alice-pw')).ok, true, 'encrypted value binds');
+  assert.deepEqual(binds[0], { dn: SERVICE_DN, password: SERVICE_PW }, 'the service bind gets the plain password');
+});
+
+test('10.13 bind password: an unreadable value is left alone and fails closed (no login verdict, test reports it)', async () => {
+  const bad = 'enc:v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA:AAAA';
+  await db.ldapConfig.update({ where: { domainId }, data: { bindPassword: bad } });
+  assert.throws(() => ldap.readBindPassword(bad), ldap.LdapBindPasswordDecryptError);
+  assert.deepEqual(await ldap.migrateLdapBindPasswords(), { encrypted: 0, current: 0, unreadable: 1 });
+  assert.equal(db.ldapConfig.rows[0]!['bindPassword'], bad);
+  await assert.rejects(ldap.authenticateLdap('alice@example.com', 'alice-pw'), (err: unknown) => sauth.isAuthenticatorUnavailable(err));
+  const r = await ldap.testLdapConnection(db.ldapConfig.rows[0] as never);
+  assert.equal(r.success, false);
+  assert.match(r.message, /re-enter the bind password/);
+});
+
+test('10.13 review: an unreadable bind password never turns LOCAL or LDAP-off logins into "unavailable"', async () => {
+  await db.ldapConfig.update({ where: { domainId }, data: { bindPassword: 'enc:v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA:AAAA' } });
+  for (const n of sauth.listAuthenticators()) sauth.unregisterAuthenticator(n);
+  sauth.registerAuthenticator(ldap.ldapAuthenticator());
+  await db.user.create({ data: { email: 'loc@example.com', authSource: 'LOCAL', passwordHash: 'x', domainId } });
+  // LOCAL account: refused without any bind (a counted failed attempt, not "unavailable")
+  assert.deepEqual(await ldap.ldapAuthDecision('loc@example.com', 'guess'), { ok: false, reason: 'local_account' });
+  assert.equal(await sauth.authenticatePassword('loc@example.com', 'guess'), null);
+  // LOCAL account with the takeover opt-in: the decrypt failure is a refusal too
+  await db.ldapConfig.update({ where: { domainId }, data: { allowLocalTakeover: true } });
+  assert.deepEqual(await ldap.ldapAuthDecision('loc@example.com', 'guess'), { ok: false, reason: 'not_configured' });
+  assert.equal(await sauth.authenticatePassword('loc@example.com', 'guess'), null);
+  // LDAP switched off: the stored value is never read
+  await db.ldapConfig.update({ where: { domainId }, data: { enabled: false } });
+  assert.deepEqual(await ldap.ldapAuthDecision('alice@example.com', 'alice-pw'), { ok: false, reason: 'not_configured' });
+  assert.equal(await sauth.authenticatePassword('alice@example.com', 'alice-pw'), null);
+  assert.equal(binds.length, 0, 'no bind attempted');
+  // a bind that is really needed (directory account, LDAP on) stays a temporary failure
+  await db.ldapConfig.update({ where: { domainId }, data: { enabled: true } });
+  await assert.rejects(sauth.authenticatePassword('alice@example.com', 'alice-pw'), (err: unknown) => sauth.isAuthenticatorUnavailable(err));
+});

@@ -38,9 +38,11 @@ export interface TransportActionContext {
   quarantineRelease?: boolean;
   /** 10.2: message-trace stages so far — the quarantine row carries them. */
   trace?: readonly TraceStage[];
+  /** 10.13: correlation id — carried into the quarantine row and redirect copies. */
+  traceId?: string;
 }
 
-export interface ExtraDeliveryOptions { skipTransportRules: true }
+export interface ExtraDeliveryOptions { skipTransportRules: true; traceId?: string }
 
 export interface TransportActionDeps {
   sendDsn: (opts: {
@@ -50,7 +52,7 @@ export interface TransportActionDeps {
   }) => Promise<void>;
   quarantine: (input: {
     raw: Buffer; from: string; recipients: string[]; reason: 'POLICY';
-    details: Record<string, unknown>; spamScore?: number; trace?: readonly TraceStage[];
+    details: Record<string, unknown>; spamScore?: number; trace?: readonly TraceStage[]; traceId?: string;
   }) => Promise<string>;
   /** Local delivery of an extra recipient (storeInboundMessage). */
   /** Returns the store result: an over-quota or unknown target is bounced, never dropped silently. */
@@ -62,7 +64,7 @@ export interface TransportActionDeps {
   /** NDR (5.7.1) for rule-added local recipients refused by their mailbox restrictions. Default: bouncePolicyLocal. */
   bouncePolicy?: (raw: Buffer, fromAddr: string, rcpts: string[]) => Promise<void>;
   /** External delivery via the BullMQ 'smtp-outbound' queue (rawMessage). */
-  enqueueExternal: (raw: Buffer, fromAddr: string, to: string[]) => Promise<void>;
+  enqueueExternal: (raw: Buffer, fromAddr: string, to: string[], traceId?: string) => Promise<void>;
   isLocalAddress: (addr: string) => Promise<boolean>;
   /** Alias expansion for local extra recipients. */
   expand: (addrs: string[]) => Promise<string[]>;
@@ -163,6 +165,7 @@ export async function handleTransportOutcome(
       details:    { source: 'transport-rule', ruleIds: outcome.appliedRuleIds },
       ...(ctx.spamScore !== undefined ? { spamScore: ctx.spamScore } : {}),
       ...(ctx.trace ? { trace: ctx.trace } : {}),
+      ...(ctx.traceId ? { traceId: ctx.traceId } : {}),
     });
     log.info({ rcptTo: ctx.rcptTo, from: ctx.fromAddr, quarantineId: id, ruleIds: outcome.appliedRuleIds },
       'Mail moved to quarantine by TransportRule');
@@ -194,7 +197,7 @@ export async function handleTransportOutcome(
       try {
         // expanded per address: a failed target releases only the claim of its own address
         for (const addr of await deps.expand([rcpt])) {
-          const result = await deps.storeLocal(extraRaw, ctx.fromAddr, addr, { skipTransportRules: true });
+          const result = await deps.storeLocal(extraRaw, ctx.fromAddr, addr, { skipTransportRules: true, ...(ctx.traceId ? { traceId: ctx.traceId } : {}) });
           if (result === 'unknown') unknown.push(addr);
           if (result === 'quota') full.push(addr);
           if (result === 'policy') refused.push(addr);
@@ -220,7 +223,7 @@ export async function handleTransportOutcome(
     }
     if (external.length > 0) {
       try {
-        await deps.enqueueExternal(extraRaw, ctx.fromAddr, external);
+        await deps.enqueueExternal(extraRaw, ctx.fromAddr, external, ctx.traceId);
       } catch (err) {
         log.error({ err, external }, 'TransportRule extra external delivery failed — deferring the message');
         failed.push(...external);
@@ -266,10 +269,11 @@ const defaultDeps: TransportActionDeps = {
     const { bouncePolicyLocal } = await import('./local-delivery.js');
     await bouncePolicyLocal(raw, fromAddr, rcpts);
   },
-  enqueueExternal: async (raw, fromAddr, to) => {
+  enqueueExternal: async (raw, fromAddr, to, traceId) => {
     const { enqueueOutbound } = await import('../outbound/queue.js');
     await enqueueOutbound({
       messageId:  crypto.randomUUID(),
+      ...(traceId ? { traceId } : {}),
       from:       fromAddr,
       to,
       rawMessage: raw.toString('base64'),

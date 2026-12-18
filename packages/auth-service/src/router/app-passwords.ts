@@ -2,7 +2,7 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { z } from 'zod';
 import { createLogger } from '@coremail/core';
 import { notifySecurityEvent, reauthErrorBody, verifyReauth } from '@coremail/storage/auth';
-import { featureDisabledBody, isWebmailFeatureEnabled } from '@coremail/storage';
+import { featureDisabledBody, isWebmailFeatureEnabled, recordOwnerAction } from '@coremail/storage';
 import {
   createAppPassword,
   listAppPasswords,
@@ -76,6 +76,11 @@ appPasswordRouter.post('/', async (req: Request, res: Response) => {
   }
 
   const result = await createAppPassword(userId, parsed.data.name);
+  // 10.13: owner action audit — the name only, never the password
+  void recordOwnerAction({
+    userId, action: 'user.app-password.create', changes: { appPasswordId: result.id, name: parsed.data.name },
+    ipAddress: req.ip, userAgent: req.get('user-agent'),
+  });
   void notifySecurityEvent({
     userId,
     subject: 'Security notice: a new app password was created',
@@ -95,5 +100,9 @@ appPasswordRouter.delete('/:id', async (req: Request, res: Response) => {
 
   const ok = await deleteAppPassword(userId, req.params['id'] ?? '');
   if (!ok) { res.status(404).json({ error: 'Not found' }); return; }
+  void recordOwnerAction({
+    userId, action: 'user.app-password.revoke', changes: { appPasswordId: req.params['id'] ?? '' },
+    ipAddress: req.ip, userAgent: req.get('user-agent'),
+  });
   res.json({ ok: true });
 });

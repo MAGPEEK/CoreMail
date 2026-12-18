@@ -168,3 +168,17 @@ test('9.4: Webmail off → account-security routes 403 PROTOCOL_DISABLED, admins
   }
   assert.equal((await call('GET', '/auth/app-passwords', undefined, String(userLogin.body['accessToken']))).status, 200);
 });
+
+test('10.13 owner audit: create and revoke write user.app-password.* rows without the password', async () => {
+  const login = await call('POST', '/auth/login', { email: 'bob@example.com', password: PW });
+  const token = String(login.body['accessToken']);
+  const created = await call('POST', '/auth/app-passwords', { name: 'audited', currentPassword: PW }, token);
+  assert.equal(created.status, 201);
+  assert.equal((await call('DELETE', `/auth/app-passwords/${String(created.body['id'])}`, undefined, token)).status, 200);
+  await new Promise((r) => setTimeout(r, 50)); // the audit write is fire-and-forget
+  const rows = (db as unknown as { auditLog: { rows: Array<Record<string, unknown>> } }).auditLog.rows;
+  const mine = rows.filter((r) => String(r['action']).startsWith('user.app-password.') && JSON.stringify(r['changes']).includes(String(created.body['id'])));
+  assert.deepEqual(mine.map((r) => r['action']), ['user.app-password.create', 'user.app-password.revoke']);
+  assert.ok(mine.every((r) => r['actorEmail'] === 'bob@example.com'));
+  assert.ok(!JSON.stringify(mine).includes(String(created.body['password'])));
+});

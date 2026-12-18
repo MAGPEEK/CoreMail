@@ -21,7 +21,10 @@ export interface TraceEntry {
   timestamp: string;
   level: string;
   message: string;
+  /** Stored facts in the 10.12 API shape (kept for API compatibility). */
   metadata: Record<string, unknown> | null;
+  /** 10.13: the normalised view (any schema; numbers as numbers, header From, TLS, trace id) — read this. */
+  flow?: Record<string, unknown> | null;
 }
 
 export interface ReceivedHop {
@@ -131,7 +134,10 @@ export function stageTls(stage: TraceStage): { encrypted: boolean; text: string 
   }
   if (stage.stage === 'remote' && typeof d['tls'] === 'string') {
     const encrypted = d['tls'] === 'starttls' || d['tls'] === 'implicit';
-    return { encrypted, text: d['tls'] === 'starttls' ? 'STARTTLS' : d['tls'] === 'implicit' ? 'TLS' : '' };
+    const mode = d['tls'] === 'starttls' ? 'STARTTLS' : d['tls'] === 'implicit' ? 'TLS' : '';
+    // 10.13: negotiated protocol / cipher of the connection, when recorded
+    const text = [mode, d['tlsVersion'], d['tlsCipher']].filter((x) => typeof x === 'string' && x).join(' · ');
+    return { encrypted, text };
   }
   return null;
 }
@@ -170,24 +176,30 @@ export function plainValue(key: string, value: DetailValue, lang: 'de' | 'en' = 
 }
 
 const str = (m: Record<string, unknown> | null, k: string): string => (m && typeof m[k] === 'string' ? m[k] as string : '');
+/** A stored number (10.13 rows) or numeric string (older rows) as text; '' when not recorded. */
+const numText = (m: Record<string, unknown> | null, k: string): string =>
+  m && typeof m[k] === 'number' && Number.isFinite(m[k]) ? String(m[k]) : str(m, k);
 
-/** Pure: the overview facts of an entry (strings as stored; empty = not recorded). */
+/** Pure: the overview facts of an entry (empty = not recorded). */
 export function overviewOf(entry: TraceEntry): {
-  messageId: string; sender: string; recipients: string[]; subject: string; size: number | null; status: string;
-  reason: string; spamScore: string; attempt: string;
+  messageId: string; sender: string; headerFrom: string; recipients: string[]; subject: string; size: number | null; status: string;
+  reason: string; spamScore: string; attempt: string; traceId: string; tls: string;
 } {
-  const m = entry.metadata;
-  const size = Number.parseInt(str(m, 'size'), 10);
+  const m = entry.flow ?? entry.metadata; // 10.13 server: always `flow`
+  const size = Number.parseInt(numText(m, 'size'), 10);
   return {
     messageId: str(m, 'headerMessageId') || str(m, 'messageId'),
     sender: str(m, 'sender'),
+    headerFrom: str(m, 'headerFrom'),
     recipients: str(m, 'recipient').split(',').map((r) => r.trim()).filter(Boolean),
     subject: str(m, 'subject'),
     size: Number.isFinite(size) ? size : null,
     status: str(m, 'status'),
     reason: str(m, 'reason'),
-    spamScore: str(m, 'spamScore'),
-    attempt: str(m, 'attempt'),
+    spamScore: numText(m, 'spamScore'),
+    attempt: numText(m, 'attempt'),
+    traceId: str(m, 'traceId'),
+    tls: [str(m, 'tlsVersion'), str(m, 'tlsCipher')].filter(Boolean).join(' · '),
   };
 }
 

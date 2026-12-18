@@ -1,25 +1,69 @@
-import { Sun, Moon, Monitor, Mail, ChevronDown, LogOut, Languages } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Sun, Moon, Monitor, Mail, ChevronDown, LogOut, Languages, ZoomIn } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { usePopoverDismiss } from './usePopoverDismiss.js';
 import { useThemeStore, resolveIsDark, type ThemeMode } from '../store/theme.js';
 import { useLanguageStore, type Lang } from '../store/language.js';
-import { getToken, logoutSession } from '../api/client.js';
+import { apiFetch, getToken, logoutSession } from '../api/client.js';
+import { DISPLAY_SCALES, applyScale, parseScale, rememberScale, storedScale, type DisplayScale } from '../lib/displayScale.js';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { useBranding } from '../hooks/useBranding.js';
 import { BrandLogo } from './BrandLogo.js';
 
 // ── JWT payload without jsonwebtoken (base64 decode only, no verify) ──────────
-function decodeJwtPayload(token: string): { email?: string; role?: string } {
+function decodeJwtPayload(token: string): { email?: string; role?: string; sub?: string } {
   try {
     const payload = token.split('.')[1] ?? '';
     return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as {
       email?: string;
       role?: string;
+      sub?: string;
     };
   } catch {
     return {};
   }
+}
+
+const PREFS_PATH = '/api/v1/user/preferences';
+
+/**
+ * 10.13: the admin's display size (lib/displayScale.ts). Local value first, then
+ * the roaming preference; a refused or failed request (e.g. 403 with Webmail off)
+ * keeps the local value.
+ */
+function useDisplayScale(userId: string | null): [DisplayScale, (s: DisplayScale) => void] {
+  const [scale, setScale] = useState<DisplayScale>(() => storedScale(userId));
+  const chosen = useRef(false); // a choice made while the GET runs wins over its answer
+  useEffect(() => {
+    if (!userId) return;
+    let live = true;
+    chosen.current = false;
+    const local = storedScale(userId);
+    setScale(local);
+    applyScale(local);
+    void apiFetch(PREFS_PATH)
+      .then(async (res) => {
+        if (!res.ok || !live) return;
+        const body = await res.json() as { preferences?: { appearance?: { bcpScale?: unknown } } };
+        const server = parseScale(body.preferences?.appearance?.bcpScale);
+        if (!server || !live || chosen.current) return;
+        setScale(server);
+        applyScale(server);
+        rememberScale(server, userId);
+      })
+      .catch(() => { /* keep the local value */ });
+    return () => { live = false; };
+  }, [userId]);
+
+  const choose = (next: DisplayScale) => {
+    chosen.current = true;
+    setScale(next);
+    applyScale(next);
+    rememberScale(next, userId);
+    void apiFetch(PREFS_PATH, { method: 'PATCH', body: JSON.stringify({ preferences: { appearance: { bcpScale: next } } }) })
+      .catch(() => { /* stays local */ });
+  };
+  return [scale, choose];
 }
 
 function formatRole(role: string): string {
@@ -44,7 +88,8 @@ export function TopBar() {
   usePopoverDismiss(profileOpen, () => setProfileOpen(false), profileTriggerRef, profilePanelRef);
 
   const token = getToken();
-  const { email = '', role: tokenRole = '' } = token ? decodeJwtPayload(token) : {};
+  const { email = '', role: tokenRole = '', sub: userId = null } = token ? decodeJwtPayload(token) : {};
+  const [scale, chooseScale] = useDisplayScale(userId);
   // The effective role (server: stricter of token and current DB role) wins over the token claim
   const role = usePermissions().role ?? tokenRole;
   const initials = email.charAt(0).toUpperCase() || '?';
@@ -159,6 +204,36 @@ export function TopBar() {
                   {t('topbar_lang_save')}
                 </button>
               </div>
+
+              {/* 10.13: display size — applies at once, no save step */}
+              <fieldset className="px-4 py-3 border-b border-line">
+                <legend className="float-left w-full flex items-center gap-1.5 text-xs font-semibold text-fg-subtle mb-2">
+                  <ZoomIn size={12} aria-hidden="true" />
+                  {t('topbar_scale')}
+                </legend>
+                <div className="clear-left flex gap-2">
+                  {DISPLAY_SCALES.map((s) => (
+                    <label
+                      key={s}
+                      className={`flex-1 flex items-center justify-center py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent-fg ${
+                        scale === s
+                          ? 'border-accent bg-accent/10 text-accent-fg'
+                          : 'border-line-strong text-fg-muted hover:bg-surface-2'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="bcp-display-scale"
+                        value={s}
+                        checked={scale === s}
+                        onChange={() => chooseScale(s)}
+                        className="sr-only"
+                      />
+                      {t(`topbar_scale_${s}`)}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
 
               {/* Logout */}
               <button

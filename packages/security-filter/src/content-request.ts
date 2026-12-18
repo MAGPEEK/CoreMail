@@ -28,6 +28,8 @@ export function parseContentContext(header: string): ConnectionContext | null {
   const helo = str(b['helo'], 512);
   const hostname = str(b['hostname'], 255);
   const authUser = str(b['authUser'], 512);
+  // 10.13: correlation id — same shape storage accepts (TRACE_ID_RE), anything else is dropped
+  const traceId = str(b['traceId'], 64);
   const rcptCount = typeof b['rcptCount'] === 'number' && Number.isInteger(b['rcptCount']) && b['rcptCount'] >= 0
     ? b['rcptCount'] : undefined;
   return {
@@ -39,6 +41,7 @@ export function parseContentContext(header: string): ConnectionContext | null {
     ...(helo ? { helo } : {}),
     ...(hostname ? { hostname } : {}),
     ...(authUser ? { authUser } : {}),
+    ...(traceId && /^[A-Za-z0-9_-]{8,64}$/.test(traceId) ? { traceId } : {}),
   };
 }
 

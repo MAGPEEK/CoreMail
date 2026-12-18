@@ -21,6 +21,7 @@ import {
   installProcessGuards, installAsyncErrorHandling, resolveBindHost,
 } from '@coremail/core';
 import { connectDatabase, waitForObjectStorage, clearMessageSizeLimitCache, startWebmailPolicySubscriber } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { jmapAuthMiddleware } from './auth.js';
 import { resolveAccounts } from './accounts.js';
 import { parseRequest, processRequest } from './dispatcher.js';
@@ -62,6 +63,7 @@ async function main(): Promise<void> {
   // WebSocket / EventSource push connections of the user end.
   jmapLiveConnections.attachInvalidation();
   startAuthInvalidationSubscriber();
+  startLogForwarding('jmap-server'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   startWebmailPolicySubscriber(); // 9.4: the app-password module switch applies to Basic logins at once
 
   try {

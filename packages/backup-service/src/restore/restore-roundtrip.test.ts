@@ -510,3 +510,37 @@ test('wrong / missing key: decryption fails before anything is restored, with a 
   assert.match(String(j['errorMsg']), /beschädigt oder kein gültiges ZIP/);
   assert.equal(messagesOf(dst.id).length, 0);
 });
+
+test('10.13: ZIP export evidence — every entry hashed in the manifest, manifest hash file, case reference', async () => {
+  resetMessageStoreCache();
+  const { openZip } = await import('./zip-reader.js');
+  const { MANIFEST_NAME, MANIFEST_HASH_NAME, sha256Hex, parseCaseReference } = await import('../export/manifest.js');
+  const zipPath = join(dir, 'alice-evidence.zip');
+  await exportZip('alice', null, zipPath, undefined, { caseReference: 'AZ 2026/17' });
+  const zip = await openZip(zipPath);
+  try {
+    const read = async (name: string) => zip.read(zip.entries.find((e) => e.name === name)!, 64 * 1024 * 1024);
+    const manifestBuf = await read(MANIFEST_NAME);
+    const hashLine = (await read(MANIFEST_HASH_NAME)).toString('utf8');
+    assert.equal(hashLine, `${sha256Hex(manifestBuf)}  ${MANIFEST_NAME}\n`, 'sha256sum format');
+    const m = JSON.parse(manifestBuf.toString('utf8')) as { caseReference?: string; messages: Array<{ path: string; sha256?: string }>; files?: Array<{ path: string; sha256: string; size: number }> };
+    assert.equal(m.caseReference, 'AZ 2026/17');
+    assert.ok(m.messages.length > 0);
+    for (const msg of m.messages) assert.equal(msg.sha256, sha256Hex(await read(msg.path)), msg.path);
+    assert.ok((m.files ?? []).length > 0, 'contacts are listed');
+    for (const f of m.files ?? []) {
+      const buf = await read(f.path);
+      assert.equal(f.sha256, sha256Hex(buf));
+      assert.equal(f.size, buf.length);
+    }
+    const listed = new Set([MANIFEST_NAME, MANIFEST_HASH_NAME, ...m.messages.map((x) => x.path), ...(m.files ?? []).map((x) => x.path)]);
+    assert.deepEqual(zip.entries.filter((e) => !e.name.endsWith('/') && !listed.has(e.name)).map((e) => e.name), [], 'every entry is hashed');
+  } finally {
+    await zip.close();
+  }
+  assert.deepEqual(parseCaseReference('  x  '), { ok: true, value: 'x' });
+  assert.deepEqual(parseCaseReference(''), { ok: true, value: null });
+  assert.equal(parseCaseReference('a'.repeat(101)).ok, false);
+  assert.equal(parseCaseReference('a\nb').ok, false);
+  assert.equal(parseCaseReference(5).ok, false);
+});

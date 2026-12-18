@@ -154,6 +154,9 @@ test('X-Filter-Context validation', () => {
   assert.equal(parseContentContext('{"senderIp":"not-an-ip"}'), null);
   assert.deepEqual(parseContentContext(JSON.stringify({ senderIp: '192.0.2.1', mailFrom: 'a@b.c', rcpts: ['x@y.z', 5], helo: 'h', hostname: 'mx', authUser: 7 })),
     { senderIp: '192.0.2.1', mailFrom: 'a@b.c', rcptTo: 'x@y.z', rcpts: ['x@y.z'], helo: 'h', hostname: 'mx' });
+  // 10.13: the correlation id is kept when well-formed, dropped otherwise
+  assert.equal(parseContentContext(JSON.stringify({ senderIp: '192.0.2.1', traceId: '0b5d4c1e-9a7f-4c55-b1b2-3c4d5e6f7a8b' }))?.traceId, '0b5d4c1e-9a7f-4c55-b1b2-3c4d5e6f7a8b');
+  assert.equal(parseContentContext(JSON.stringify({ senderIp: '192.0.2.1', traceId: 'bad id\n' }))?.traceId, undefined);
 });
 
 test('an unexpected pipeline error defers by default; SECURITY_FILTER_FAIL_OPEN=true accepts', () => {

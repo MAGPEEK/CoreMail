@@ -1,4 +1,4 @@
-import { prisma, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey, applyMailRules, applyTransportRules, applyOutcomeToBuffer, processITipInbound, deliveredImportance, createMessage, createMessageInThread, threadForNewMessage, deferMailboxChanges, createRulePatternBudget, ruleMessageStepBudget, checkReceiveQuota, recordDelivery, loadMailFlowPolicy, deliveryRefusal, headerFromAddress, addressVariants, createTraceRecorder, type SenderAuth, type QuotaOwner, type MailFlowOwner, type TransportOutcome, type TraceStage } from '@coremail/storage';
+import { prisma, recordMailFlow, parseRawMessage, uploadBuffer, storeRawMessage, truncateBodyColumn, attachmentKey, applyMailRules, applyTransportRules, applyOutcomeToBuffer, processITipInbound, deliveredImportance, createMessage, createMessageInThread, threadForNewMessage, deferMailboxChanges, createRulePatternBudget, ruleMessageStepBudget, checkReceiveQuota, recordDelivery, loadMailFlowPolicy, deliveryRefusal, headerFromAddress, addressVariants, createTraceRecorder, type SenderAuth, type QuotaOwner, type MailFlowOwner, type TransportOutcome, type TraceStage } from '@coremail/storage';
 import type { LocalOutcome } from './delivery.js';
 import { getRedisClient, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { verifyIncomingSmime, decryptIncomingSmime } from '../smime/index.js';
@@ -49,6 +49,8 @@ export interface StoreOptions {
    * delivery stages and stores them in `metadata.trace`.
    */
   trace?: readonly TraceStage[];
+  /** 10.13: correlation id of the message (MAIL_FLOW trace.id; carried into rule forwards). */
+  traceId?: string;
 }
 
 /**
@@ -269,6 +271,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       ...(opts.spamScore !== undefined ? { spamScore: opts.spamScore } : {}),
       ...(opts.quarantineRelease ? { quarantineRelease: true } : {}),
       trace:     trace.stages(),
+      ...(opts.traceId ? { traceId: opts.traceId } : {}),
     });
     if (decision === 'stop') {
       return transportOutcome.rejected || (transportOutcome.quarantined && !opts.quarantineRelease) ? 'withheld' : 'stored';
@@ -314,6 +317,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       originalFrom:   opts.fromAddr,
       dedupKey:       opts.deliveryKey,
       recipient:      opts.rcptTo,
+      traceId:        opts.traceId,
     });
     trace.add('admin-forward', 'info', { to: adminForward.to, keepCopy: adminForward.keepCopy });
     if (!adminForward.keepCopy) {
@@ -394,7 +398,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
   } else if (user) {
     const requests = inboxRuleForwardOpts(ruleForwards, {
       source: outgoingSource, user: { id: user.id, email: user.email },
-      originalFrom: opts.fromAddr, dedupKey: opts.deliveryKey, recipient: opts.rcptTo,
+      originalFrom: opts.fromAddr, dedupKey: opts.deliveryKey, recipient: opts.rcptTo, traceId: opts.traceId,
     });
     let rateLimited = 0;
     for (const request of requests) if ((await enqueueRuleForward(request)) === 'rate-limited') rateLimited++;
@@ -617,29 +621,24 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     ...(smimeDecrypted ? { smimeDecrypted: true } : {}),
     ...(smimeHeader && !smimeDecrypted ? { smimeSigned: true } : {}),
   });
-  void prisma.systemLog.create({
-    data: {
-      level: 'INFO',
-      service: 'smtp-server',
-      category: 'MAIL_FLOW',
-      message: `Inbound: ${opts.fromAddr} → ${opts.rcptTo}`,
-      ...(ownerType === 'user' && user ? { userId: user.id } : {}),
-      ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
-      metadata: {
-        sender: opts.fromAddr,
-        recipient: opts.rcptTo,
-        subject: parsed.subject ?? '',
-        status: opts.toJunk ? 'JUNK' : 'DELIVERED',
-        messageId: parsed.messageId ?? '',
-        size: String(effectiveBuffer.length),
-        spamScore: opts.spamScore !== undefined ? String(opts.spamScore) : '',
-        direction: 'INBOUND',
-        // 10.2 message trace: the stored copy (Zustellweg) + what CoreMail did
-        storedMessageId: message.id,
-        trace: trace.toJSON(),
-      },
-    },
-  }).catch((err: unknown) => log.error({ err }, 'MAIL_FLOW log failed'));
+  void recordMailFlow({
+    service: 'smtp-server',
+    message: `Inbound: ${opts.fromAddr} → ${opts.rcptTo}`,
+    ...(ownerType === 'user' && user ? { userId: user.id } : {}),
+    direction: 'INBOUND',
+    status: opts.toJunk ? 'JUNK' : 'DELIVERED',
+    envelopeFrom: opts.fromAddr,
+    recipients: [opts.rcptTo],
+    headerFrom: parsed.fromAddr || null,
+    subject: parsed.subject ?? '',
+    messageId: parsed.messageId ?? null,
+    size: effectiveBuffer.length,
+    ...(opts.spamScore !== undefined ? { spamScore: opts.spamScore } : {}),
+    // 10.2 message trace: the stored copy (Zustellweg) + what CoreMail did
+    storedMessageId: message.id,
+    traceId: opts.traceId,
+    trace: trace.toJSON(),
+  });
 
   log.info(
     { rcptTo: opts.rcptTo, folder: folder.name, uid, size: effectiveBuffer.length },

@@ -3,13 +3,21 @@
  *
  * What the MFA does per run:
  *   1. Resolve the mailboxes of every enabled policy: GLOBAL (all active users and
- *      shared mailboxes), DOMAIN (users and shared mailboxes of the domain), USER.
+ *      shared mailboxes; 10.13: deactivated / pending accounts and inactive shared
+ *      mailboxes too only when the policy has `includeInactive` — opt-in, existing
+ *      policies keep the 10.12 reach), DOMAIN (users and shared mailboxes of the
+ *      domain, active or not), USER.
  *      Mailboxes without a policy are processed too when a user put a personal tag
  *      on one of their folders or items (personal tags are offered to every user).
- *   2. Tags of several policies are merged per mailbox; for the same slot (the DPT,
- *      or the RPT of one default folder) the most specific assignment wins
- *      (USER > DOMAIN > GLOBAL), then the longest retention period, then the tag id
- *      — deterministic, never "whichever policy the database returned first".
+ *   2. Conflict rule — tags of several policies are merged per mailbox; for the
+ *      same slot (the DPT, or the RPT of one default folder) the most specific
+ *      assignment wins (USER > DOMAIN > GLOBAL), then the longest retention period
+ *      (the safer choice), then the smaller tag id — deterministic, never "whichever
+ *      policy the database returned first". Slots are independent: a USER policy
+ *      with only a Junk RPT still gets the DPT of a GLOBAL policy (docs/retention.md).
+ *      10.13: a policy with `countFromDeactivation` measures the age of an item of
+ *      a deactivated account from User.deactivatedAt (an item delivered later: from
+ *      its delivery), so its period runs from the deactivation.
  *   3. Effective tag of an item, nearest first:
  *        personal tag on the item
  *        → personal tag on its folder, else the RPT of its folder when that is a
@@ -33,6 +41,11 @@
  *      purged; anything in "Recoverable Items/Purges" is purged.
  *   6. Throttling: RETENTION_WORK_CYCLE_SEC (default 24 h) per run; the run also
  *      stops between pages when its cluster lock is lost (AbortSignal).
+ *   7. 10.13 evidence: every written batch (≤ BATCH_SIZE items of one tag in one
+ *      folder) gets one AuditLog row (actor "System", `retention.batch.delete|move|mark`,
+ *      target = mailbox, tag, count, the first AUDIT_ID_CAP message ids) and the
+ *      same event for the log forwarder. A dry run (RETENTION_DRY_RUN) and a preview
+ *      (previewRetentionPolicy) count everything and write nothing but their run row.
  *
  * Every message write goes through the message store (moveMessages, touchMessages,
  * expunge — atomic UID/modSeq, realtime publish after commit); rows are removed
@@ -45,7 +58,7 @@
 import { prisma } from '@coremail/storage/prisma';
 import {
   moveMessages, touchMessages, expunge, purgeRecoverableItems, refreshFolderCounters,
-  deletedItemRetentionDays, folderParents, folderPath, announceFolderListChange,
+  deletedItemRetentionDays, folderParents, folderPath, announceFolderListChange, emitLogEvent,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { retentionDecision } from './expiry.js';
@@ -59,11 +72,18 @@ const ARCHIVE_NAME          = 'Archive';
 const DAY_MS                = 86_400_000;
 /** Messages read per page of a folder. */
 const PAGE_SIZE             = 2000;
-/** Messages written per transaction. */
+/** Messages written per transaction (and per audit row). */
 const BATCH_SIZE            = 500;
+/** Message ids listed in one batch audit row (the row always has the full count). */
+export const AUDIT_ID_CAP   = 200;
+/** Items listed in a preview response (the counts are never capped). */
+export const PREVIEW_SAMPLE_CAP = 200;
+/** Mailboxes listed in a preview response (largest first; the totals cover all). */
+export const PREVIEW_MAILBOX_CAP = 500;
 
 export interface RetentionRunResult {
   runId:              string;
+  dryRun:             boolean;
   policiesProcessed:  number;
   mailboxesScanned:   number;
   itemsScanned:       number;
@@ -93,6 +113,8 @@ export interface EffectiveTag {
   folderTarget: string | null;
   /** Legacy MOVE_TO_FOLDER: name of the target folder. */
   targetFolder?: string | null;
+  /** 10.13: from a policy with countFromDeactivation (age of a deactivated account's items from its deactivation). */
+  fromDeactivation?: boolean;
 }
 
 interface TagRow {
@@ -107,6 +129,9 @@ export interface PolicyRow {
   action: string;
   targetFolder: string | null;
   scope: string;
+  countFromDeactivation?: boolean;
+  /** 10.13: a GLOBAL assignment reaches inactive accounts and shared mailboxes too (opt-in). */
+  includeInactive?: boolean;
   assignments: Array<{ target: string; targetId: string }>;
   policyTags: Array<{ tag: TagRow }>;
 }
@@ -150,10 +175,20 @@ export function legacyTag(p: Pick<PolicyRow, 'id' | 'name' | 'retentionDays' | '
 /** Pure: the DPT / RPT tags a policy contributes (enabled ones; personal tags apply from folders and items). */
 export function policyTagsOf(p: PolicyRow): EffectiveTag[] {
   const legacy = legacyTag(p);
-  if (legacy) return [legacy];
-  return p.policyTags
+  const tags = legacy ? [legacy] : p.policyTags
     .map((pt) => toTag(pt.tag))
     .filter((t) => t.enabled && (t.type === 'DPT' || (t.type === 'RPT' && t.folderTarget !== null && t.folderTarget !== 'ALL_OTHER')));
+  return p.countFromDeactivation ? tags.map((t) => ({ ...t, fromDeactivation: true })) : tags;
+}
+
+/**
+ * Pure (10.13): the time an item's retention period counts from — its delivery,
+ * or for a tag of a countFromDeactivation policy on a deactivated account the
+ * deactivation (an item delivered after it: its delivery).
+ */
+export function ageBasis(deliveredAt: Date, tag: Pick<EffectiveTag, 'fromDeactivation'>, deactivatedAt: Date | null | undefined): Date {
+  if (!tag.fromDeactivation || !deactivatedAt || Number.isNaN(deactivatedAt.getTime())) return deliveredAt;
+  return deactivatedAt.getTime() > deliveredAt.getTime() ? deactivatedAt : deliveredAt;
 }
 
 export interface MergedTags {
@@ -259,34 +294,145 @@ export function itemTag(itemTagId: string | null, rule: FolderRule, tagsById: Re
 
 // ── Public Entry ─────────────────────────────────────────────────────────────
 
+/** Per mailbox and folder: what a preview found (10.13). */
+export interface PreviewCounts { archive: number; softDelete: number; hardDelete: number; mark: number }
+export interface PreviewFolder extends PreviewCounts { folderId: string; folder: string }
+export interface PreviewMailbox extends PreviewCounts { mailboxId: string; owner: string | null; folders: PreviewFolder[] }
+export interface PreviewSample {
+  mailboxId: string; owner: string | null; folder: string; messageId: string;
+  deliveredAt: string; expiresAt: string; action: keyof PreviewCounts; tag: string;
+}
+export interface RetentionPreview {
+  runId: string;
+  policyId: string;
+  totals: PreviewCounts & { mailboxes: number; itemsScanned: number };
+  /** Largest first, at most PREVIEW_MAILBOX_CAP; `mailboxesTotal` counts all with a planned action. */
+  mailboxes: PreviewMailbox[];
+  mailboxesTotal: number;
+  /** At most PREVIEW_SAMPLE_CAP items. */
+  sample: PreviewSample[];
+  throttled: boolean;
+  errors: string[];
+}
+
+const emptyCounts = (): PreviewCounts => ({ archive: 0, softDelete: 0, hardDelete: 0, mark: 0 });
+
+/** Collects preview counts (never capped) and a capped sample. */
+class PreviewCollector {
+  private readonly boxes = new Map<string, PreviewMailbox & { byFolder: Map<string, PreviewFolder> }>();
+  readonly sample: PreviewSample[] = [];
+
+  add(mailboxId: string, owner: string | null, folder: FolderNode, action: keyof PreviewCounts, n: number): void {
+    let box = this.boxes.get(mailboxId);
+    if (!box) { box = { mailboxId, owner, folders: [], byFolder: new Map(), ...emptyCounts() }; this.boxes.set(mailboxId, box); }
+    let f = box.byFolder.get(folder.id);
+    if (!f) { f = { folderId: folder.id, folder: folder.name, ...emptyCounts() }; box.byFolder.set(folder.id, f); box.folders.push(f); }
+    f[action] += n;
+    box[action] += n;
+  }
+
+  addSample(s: PreviewSample): void {
+    if (this.sample.length < PREVIEW_SAMPLE_CAP) this.sample.push(s);
+  }
+
+  /** Mailboxes with a planned action, largest first (all of them; the caller caps the list). */
+  mailboxes(): PreviewMailbox[] {
+    const size = (c: PreviewCounts) => c.archive + c.softDelete + c.hardDelete + c.mark;
+    return [...this.boxes.values()]
+      .map(({ byFolder: _f, ...b }) => ({ ...b, folders: [...b.folders].sort((x, y) => size(y) - size(x)) }))
+      .sort((a, b) => size(b) - size(a));
+  }
+}
+
+interface ExecuteOptions {
+  dryRun: boolean;
+  signal?: AbortSignal;
+  /** Preview of one policy: only the mailboxes it reaches (treated as enabled), no sweep, nothing written. */
+  previewPolicyId?: string;
+  maxSeconds?: number;
+}
+
 export async function runRetentionPolicies(signal?: AbortSignal): Promise<RetentionRunResult> {
-  const dryRun = process.env['RETENTION_DRY_RUN'] === 'true';
-  const workCycleSec = positiveInt(process.env['RETENTION_WORK_CYCLE_SEC'], 86_400);
+  return (await execute({ dryRun: process.env['RETENTION_DRY_RUN'] === 'true', ...(signal ? { signal } : {}) })).result;
+}
+
+/**
+ * 10.13: "Vorschau" of one policy from the admin panel — the planner over every
+ * mailbox the policy reaches, with the policy treated as enabled and merged with
+ * the other enabled policies exactly like a real run (so the numbers are what
+ * enabling / keeping it would do). Writes nothing but a run row (dryRun, policyId).
+ * Counts are complete; the response lists at most PREVIEW_MAILBOX_CAP mailboxes
+ * and PREVIEW_SAMPLE_CAP sample items. Null when the policy does not exist.
+ * Bounded by RETENTION_PREVIEW_MAX_SEC (default 240 s, then `throttled`).
+ */
+export async function previewRetentionPolicy(policyId: string, signal?: AbortSignal): Promise<RetentionPreview | null> {
+  const maxSeconds = positiveInt(process.env['RETENTION_PREVIEW_MAX_SEC'], 240);
+  const out = await execute({ dryRun: true, previewPolicyId: policyId, maxSeconds, ...(signal ? { signal } : {}) });
+  if (!out.preview) return null;
+  const all = out.preview.mailboxes();
+  const totals = all.reduce((t, m) => {
+    t.archive += m.archive; t.softDelete += m.softDelete; t.hardDelete += m.hardDelete; t.mark += m.mark;
+    return t;
+  }, { ...emptyCounts(), mailboxes: out.result.mailboxesScanned, itemsScanned: out.result.itemsScanned });
+  return {
+    runId: out.result.runId,
+    policyId,
+    totals,
+    mailboxes: all.slice(0, PREVIEW_MAILBOX_CAP),
+    mailboxesTotal: all.length,
+    sample: out.preview.sample,
+    throttled: out.result.throttled,
+    errors: out.result.errors,
+  };
+}
+
+async function execute(opts: ExecuteOptions): Promise<{ result: RetentionRunResult; preview: PreviewCollector | null }> {
+  const { dryRun } = opts;
+  const workCycleSec = Math.min(positiveInt(process.env['RETENTION_WORK_CYCLE_SEC'], 86_400), opts.maxSeconds ?? Infinity);
   const deletionsDays = deletedItemRetentionDays();
+  const preview = opts.previewPolicyId ? new PreviewCollector() : null;
+
+  let policies: PolicyRow[] = [];
+  if (opts.previewPolicyId) {
+    // resolved before the run row exists: an unknown policy leaves no run behind
+    policies = await loadPolicies();
+    if (!policies.some((p) => p.id === opts.previewPolicyId)) {
+      const p = await prisma.retentionPolicy.findFirst({
+        where: { id: opts.previewPolicyId },
+        include: { assignments: true, policyTags: { include: { tag: true } } },
+      }) as unknown as PolicyRow | null;
+      if (!p) return { result: emptyResult('', dryRun), preview: null };
+      policies.push(p);
+    }
+  }
+
   const run = await prisma.managedFolderRun.create({
-    data: { workCycleSeconds: workCycleSec, startedAt: new Date() },
+    data: {
+      workCycleSeconds: workCycleSec, startedAt: new Date(), dryRun,
+      ...(opts.previewPolicyId ? { policyId: opts.previewPolicyId } : {}),
+    },
   });
   const startMs = Date.now();
-  const result: RetentionRunResult = {
-    runId: run.id,
-    policiesProcessed: 0, mailboxesScanned: 0, itemsScanned: 0,
-    itemsArchived: 0, itemsSoftDeleted: 0, itemsHardDeleted: 0, itemsMarked: 0,
-    throttled: false, errors: [],
+  const result = emptyResult(run.id, dryRun);
+  const ctx: RunContext = {
+    dryRun, deadlineMs: startMs + workCycleSec * 1000, result, owners: new Map(), preview,
+    ...(opts.signal ? { signal: opts.signal } : {}),
   };
-  const ctx: RunContext = { dryRun, deadlineMs: startMs + workCycleSec * 1000, result, ...(signal ? { signal } : {}) };
 
-  log.info({ dryRun, workCycleSec, deletionsDays }, 'MFA run started');
+  log.info({ dryRun, workCycleSec, deletionsDays, previewPolicyId: opts.previewPolicyId }, 'MFA run started');
 
   try {
-    const policies = await prisma.retentionPolicy.findMany({
-      where: { enabled: true },
-      include: { assignments: true, policyTags: { include: { tag: true } } },
-    }) as unknown as PolicyRow[];
+    if (!opts.previewPolicyId) policies = await loadPolicies();
     const tagsById = new Map((await prisma.retentionTag.findMany({
       select: { id: true, name: true, type: true, action: true, retentionDays: true, folderTarget: true, enabled: true },
     })).map((t) => [t.id, toTag(t as TagRow)]));
 
-    const perMailbox = await resolvePoliciesPerMailbox(policies, tagsById);
+    const perMailbox = await resolvePoliciesPerMailbox(policies, tagsById, ctx.owners);
+    if (opts.previewPolicyId) {
+      for (const [mailboxId, applicable] of perMailbox) {
+        if (!applicable.some((a) => a.policy.id === opts.previewPolicyId)) perMailbox.delete(mailboxId);
+      }
+    }
     result.policiesProcessed = policies.length;
 
     for (const [mailboxId, applicable] of perMailbox) {
@@ -302,7 +448,8 @@ export async function runRetentionPolicies(signal?: AbortSignal): Promise<Retent
       }
     }
 
-    if (!stopped(ctx)) await sweepRecoverableItems(deletionsDays, ctx);
+    // the recovery sweep is not policy-specific: a preview leaves it out
+    if (!preview && !stopped(ctx)) await sweepRecoverableItems(deletionsDays, ctx);
   } catch (err) {
     log.error({ err }, 'MFA run aborted with error');
     result.errors.push(err instanceof Error ? err.message : String(err));
@@ -317,20 +464,42 @@ export async function runRetentionPolicies(signal?: AbortSignal): Promise<Retent
       itemsArchived:    result.itemsArchived,
       itemsSoftDeleted: result.itemsSoftDeleted,
       itemsHardDeleted: result.itemsHardDeleted,
+      itemsMarked:      result.itemsMarked,
       throttled:        result.throttled,
       ...(result.errors.length > 0 ? { errorMessage: result.errors.join('; ').slice(0, 4000) } : {}),
     },
   });
 
   log.info(result, 'MFA run finished');
-  return result;
+  return { result, preview };
 }
+
+function emptyResult(runId: string, dryRun: boolean): RetentionRunResult {
+  return {
+    runId, dryRun,
+    policiesProcessed: 0, mailboxesScanned: 0, itemsScanned: 0,
+    itemsArchived: 0, itemsSoftDeleted: 0, itemsHardDeleted: 0, itemsMarked: 0,
+    throttled: false, errors: [],
+  };
+}
+
+async function loadPolicies(): Promise<PolicyRow[]> {
+  return await prisma.retentionPolicy.findMany({
+    where: { enabled: true },
+    include: { assignments: true, policyTags: { include: { tag: true } } },
+  }) as unknown as PolicyRow[];
+}
+
+/** Owner of a mailbox (audit target name; deactivation time of a deactivated user account). */
+interface OwnerInfo { email: string | null; deactivatedAt: Date | null }
 
 interface RunContext {
   dryRun: boolean;
   deadlineMs: number;
   signal?: AbortSignal;
   result: RetentionRunResult;
+  owners: Map<string, OwnerInfo>;
+  preview: PreviewCollector | null;
 }
 
 /** True (and the run marked throttled / failed) when the work cycle is over or the lock was lost. */
@@ -352,42 +521,58 @@ function positiveInt(raw: string | undefined, fallback: number): number {
 
 interface Applicable { policy: PolicyRow; rank: number }
 
+type OwnerRow = { id: string; email?: string; active?: boolean; deactivatedAt?: Date | null; mailbox: { id: string } | null };
+const USER_OWNER = { id: true, email: true, active: true, deactivatedAt: true, mailbox: { select: { id: true } } } as const;
+const SHARED_OWNER = { id: true, email: true, mailbox: { select: { id: true } } } as const;
+
 async function resolvePoliciesPerMailbox(
   policies: PolicyRow[],
   tagsById: ReadonlyMap<string, EffectiveTag>,
+  owners: Map<string, OwnerInfo> = new Map(),
 ): Promise<Map<string, Applicable[]>> {
   const byMailbox = new Map<string, Map<string, Applicable>>();
-  const add = (mailboxId: string | null | undefined, policy: PolicyRow, rank: number): void => {
+  const add = (o: OwnerRow | null | undefined, policy: PolicyRow, rank: number): void => {
+    const mailboxId = o?.mailbox?.id;
     if (!mailboxId) return;
+    if (!owners.has(mailboxId)) {
+      owners.set(mailboxId, {
+        email: o.email ?? null,
+        deactivatedAt: o.active === false && o.deactivatedAt instanceof Date ? o.deactivatedAt : null,
+      });
+    }
     const list = byMailbox.get(mailboxId) ?? new Map<string, Applicable>();
     const cur = list.get(policy.id);
     if (!cur || rank > cur.rank) list.set(policy.id, { policy, rank });
     byMailbox.set(mailboxId, list);
   };
-  type Owner = { mailbox: { id: string } | null };
-  let globalOwners: Owner[] | null = null;
+  // [active only, all] — loaded once each, on first use
+  const globalOwners: [OwnerRow[] | null, OwnerRow[] | null] = [null, null];
+  const loadGlobalOwners = async (includeInactive: boolean): Promise<OwnerRow[]> => {
+    const i = includeInactive ? 1 : 0;
+    const where = includeInactive ? {} : { active: true };
+    return globalOwners[i] ??= [
+      ...await prisma.user.findMany({ where, select: USER_OWNER }),
+      ...await prisma.sharedMailbox.findMany({ where, select: SHARED_OWNER }),
+    ];
+  };
 
   for (const policy of policies) {
     for (const a of policy.assignments) {
       const rank = ASSIGNMENT_RANK[a.target];
       if (rank === undefined) continue;
       if (a.target === 'GLOBAL') {
-        globalOwners ??= [
-          ...await prisma.user.findMany({ where: { active: true }, select: { id: true, mailbox: { select: { id: true } } } }),
-          ...await prisma.sharedMailbox.findMany({ where: { active: true }, select: { id: true, mailbox: { select: { id: true } } } }),
-        ];
-        for (const o of globalOwners) add(o.mailbox?.id, policy, rank);
+        // 10.13: inactive accounts / shared mailboxes only with the policy's opt-in
+        for (const o of await loadGlobalOwners(policy.includeInactive === true)) add(o, policy, rank);
       } else if (a.target === 'DOMAIN' && a.targetId) {
         const dom = await prisma.domain.findUnique({ where: { name: a.targetId }, select: { id: true } });
         if (!dom) continue;
-        const owners: Owner[] = [
-          ...await prisma.user.findMany({ where: { domainId: dom.id }, select: { id: true, mailbox: { select: { id: true } } } }),
-          ...await prisma.sharedMailbox.findMany({ where: { domainId: dom.id }, select: { id: true, mailbox: { select: { id: true } } } }),
+        const domOwners: OwnerRow[] = [
+          ...await prisma.user.findMany({ where: { domainId: dom.id }, select: USER_OWNER }),
+          ...await prisma.sharedMailbox.findMany({ where: { domainId: dom.id }, select: SHARED_OWNER }),
         ];
-        for (const o of owners) add(o.mailbox?.id, policy, rank);
+        for (const o of domOwners) add(o, policy, rank);
       } else if (a.target === 'USER' && a.targetId) {
-        const u = await prisma.user.findUnique({ where: { id: a.targetId }, select: { id: true, mailbox: { select: { id: true } } } });
-        add(u?.mailbox?.id, policy, rank);
+        add(await prisma.user.findUnique({ where: { id: a.targetId }, select: USER_OWNER }), policy, rank);
       }
     }
   }
@@ -416,6 +601,8 @@ async function resolvePoliciesPerMailbox(
 
 type Bucket = 'archive' | 'softDelete' | 'hardDelete' | `folder:${string}`;
 
+const PREVIEW_ACTION: Record<string, keyof PreviewCounts> = { archive: 'archive', softDelete: 'softDelete', hardDelete: 'hardDelete' };
+
 async function applyForMailbox(
   mailboxId: string,
   merged: MergedTags,
@@ -430,6 +617,7 @@ async function applyForMailbox(
   const archive = folders.find((f) => f.name === ARCHIVE_NAME) ?? folders.find((f) => f.displayName === 'Archiv') ?? null;
   const byName = (name: string) => folders.find((f) => f.name === name) ?? folders.find((f) => f.displayName === name) ?? null;
   const anyPersonal = [...tagsById.values()].some((t) => t.type === 'PERSONAL');
+  const owner = ctx.owners.get(mailboxId) ?? null;
   const touched = new Set<string>();
   let foldersCreated = false;
   let deletionsId: string | null = folders.find((f) => f.name === RECOVERABLE_DELETIONS)?.id ?? null;
@@ -461,13 +649,15 @@ async function applyForMailbox(
         cursor = page[page.length - 1]!.id;
         ctx.result.itemsScanned += page.length;
 
-        const buckets = new Map<Bucket, string[]>();
-        const marks: Array<{ id: string; expiresAt: Date }> = [];
+        // per bucket AND tag: one audit row names exactly one tag
+        const buckets = new Map<string, { bucket: Bucket; tag: EffectiveTag; ids: string[] }>();
+        const marks = new Map<string, { tag: EffectiveTag; items: Array<{ id: string; expiresAt: Date }> }>();
         const now = new Date();
         for (const m of page) {
           const tag = itemTag(m.retentionTagId, rule, tagsById);
           if (!tag || !tag.enabled) continue;
-          const { expired, expiresAt } = retentionDecision(m.createdAt, tag, now, m.restoredAt);
+          const basis = ageBasis(m.createdAt, tag, owner?.deactivatedAt);
+          const { expired, expiresAt } = retentionDecision(basis, tag, now, m.restoredAt);
           if (!expired || !expiresAt) continue;
           let bucket: Bucket | null = null;
           switch (tag.action) {
@@ -483,17 +673,32 @@ async function applyForMailbox(
             case 'DELETE_AND_ALLOW_RECOVERY': bucket = 'softDelete'; break;
             case 'PERMANENTLY_DELETE': bucket = 'hardDelete'; break;
             case 'MARK_AS_PAST_RETENTION_LIMIT':
-              if (m.retentionExpiresAt?.getTime() !== expiresAt.getTime()) marks.push({ id: m.id, expiresAt });
+              if (m.retentionExpiresAt?.getTime() !== expiresAt.getTime()) {
+                const e = marks.get(tag.id) ?? { tag, items: [] };
+                e.items.push({ id: m.id, expiresAt });
+                marks.set(tag.id, e);
+                ctx.preview?.addSample(sampleOf(mailboxId, owner, folder, m, expiresAt, 'mark', tag));
+              }
               break;
           }
-          if (bucket) buckets.set(bucket, [...(buckets.get(bucket) ?? []), m.id]);
+          if (bucket) {
+            const key = `${bucket}|${tag.id}`;
+            const e = buckets.get(key) ?? { bucket, tag, ids: [] };
+            e.ids.push(m.id);
+            buckets.set(key, e);
+            ctx.preview?.addSample(sampleOf(mailboxId, owner, folder, m, expiresAt, PREVIEW_ACTION[bucket] ?? 'archive', tag));
+          }
         }
 
-        for (const [bucket, ids] of buckets) {
+        for (const { bucket, tag, ids } of buckets.values()) {
+          const kind = PREVIEW_ACTION[bucket] ?? 'archive';
+          ctx.preview?.add(mailboxId, owner?.email ?? null, folder, kind, ids.length);
           for (const chunk of chunks(ids, BATCH_SIZE)) {
             if (bucket === 'hardDelete') {
               if (ctx.dryRun) { ctx.result.itemsHardDeleted += chunk.length; continue; }
-              ctx.result.itemsHardDeleted += await hardDelete(mailboxId, chunk);
+              const n = await hardDelete(mailboxId, chunk);
+              ctx.result.itemsHardDeleted += n;
+              await auditBatch(ctx, mailboxId, 'delete', chunk, n, { mode: 'permanent', ...tagFields(tag), folder: folder.name });
             } else if (bucket === 'softDelete') {
               if (!ctx.dryRun) {
                 const target = await deletionsFolder();
@@ -501,26 +706,32 @@ async function applyForMailbox(
                   targetMailboxId: mailboxId, sourceMailboxId: mailboxId, data: { softDeletedAt: new Date() },
                 }));
                 touched.add(target);
+                await auditBatch(ctx, mailboxId, 'delete', chunk, chunk.length, { mode: 'recoverable', ...tagFields(tag), folder: folder.name });
               }
               ctx.result.itemsSoftDeleted += chunk.length;
             } else {
-              const target = bucket === 'archive' ? archive!.id : bucket.slice('folder:'.length);
+              const target = bucket === 'archive' ? archive! : folders.find((f) => f.id === bucket.slice('folder:'.length))!;
               if (!ctx.dryRun) {
-                await prisma.$transaction((tx) => moveMessages(tx, chunk, target, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId }));
-                touched.add(target);
+                await prisma.$transaction((tx) => moveMessages(tx, chunk, target.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId }));
+                touched.add(target.id);
+                await auditBatch(ctx, mailboxId, 'move', chunk, chunk.length, { ...tagFields(tag), folder: folder.name, targetFolder: target.name });
               }
               ctx.result.itemsArchived += chunk.length;
             }
             if (!ctx.dryRun) touched.add(folder.id);
           }
         }
-        for (const part of chunks(marks, BATCH_SIZE)) {
-          if (!ctx.dryRun) {
-            await prisma.$transaction(async (tx) => {
-              for (const { id, expiresAt } of part) await touchMessages(tx, [id], { retentionExpiresAt: expiresAt }, { mailboxId });
-            });
+        for (const { tag, items } of marks.values()) {
+          ctx.preview?.add(mailboxId, owner?.email ?? null, folder, 'mark', items.length);
+          for (const part of chunks(items, BATCH_SIZE)) {
+            if (!ctx.dryRun) {
+              await prisma.$transaction(async (tx) => {
+                for (const { id, expiresAt } of part) await touchMessages(tx, [id], { retentionExpiresAt: expiresAt }, { mailboxId });
+              });
+              await auditBatch(ctx, mailboxId, 'mark', part.map((p) => p.id), part.length, { ...tagFields(tag), folder: folder.name });
+            }
+            ctx.result.itemsMarked += part.length;
           }
-          ctx.result.itemsMarked += part.length;
         }
         if (page.length < PAGE_SIZE) break;
       }
@@ -529,6 +740,59 @@ async function applyForMailbox(
     if (touched.size > 0) await refreshFolderCounters(touched);
     if (foldersCreated) announceFolderListChange(mailboxId);
   }
+}
+
+function sampleOf(
+  mailboxId: string, owner: OwnerInfo | null, folder: FolderNode,
+  m: { id: string; createdAt: Date }, expiresAt: Date, action: keyof PreviewCounts, tag: EffectiveTag,
+): PreviewSample {
+  return {
+    mailboxId, owner: owner?.email ?? null, folder: folder.name, messageId: m.id,
+    deliveredAt: m.createdAt.toISOString(), expiresAt: expiresAt.toISOString(), action, tag: tag.name,
+  };
+}
+
+const tagFields = (tag: EffectiveTag): Record<string, unknown> => ({
+  tagId: tag.id, tag: tag.name, tagAction: tag.action, retentionDays: tag.retentionDays,
+  ...(tag.fromDeactivation ? { countFromDeactivation: true } : {}),
+});
+
+/**
+ * 10.13: one AuditLog row per written batch (actor "System"; written directly —
+ * retention evidence never depends on the audit-log toggle) plus the same event
+ * for the log forwarder. A failed audit write never undoes the batch: it is
+ * recorded as a run error so the run history shows the gap.
+ */
+async function auditBatch(
+  ctx: RunContext, mailboxId: string, kind: 'delete' | 'move' | 'mark',
+  ids: readonly string[], count: number, details: Record<string, unknown>,
+): Promise<void> {
+  const action = `retention.batch.${kind}`;
+  const owner = ctx.owners.get(mailboxId)?.email ?? null;
+  const changes = {
+    runId: ctx.result.runId, count, ...details,
+    messageIds: ids.slice(0, AUDIT_ID_CAP),
+    ...(ids.length > AUDIT_ID_CAP ? { messageIdsTotal: ids.length } : {}),
+  };
+  try {
+    await prisma.auditLog.create({
+      data: {
+        actorEmail: 'System', action, targetType: 'mailbox', targetId: mailboxId,
+        ...(owner ? { targetName: owner } : {}),
+        changes: changes as never, success: true,
+      },
+    });
+  } catch (err) {
+    log.error({ err, mailboxId, action }, 'Retention audit row not written');
+    ctx.result.errors.push(`Mailbox ${mailboxId}: audit row for ${action} (${count}) not written`);
+  }
+  emitLogEvent({
+    category: 'audit', action, outcome: 'success',
+    fields: {
+      user: { name: 'System' },
+      coremail: { mailbox: { id: mailboxId, ...(owner ? { owner } : {}) }, retention: changes },
+    },
+  });
 }
 
 /** Removes live rows for good: expunge (message store: modSeq, realtime), then purge (rows, item state, objects). */
@@ -554,7 +818,7 @@ async function sweepRecoverableItems(deletionsDays: number, ctx: RunContext): Pr
     for (const df of deletionFolders) {
       if (stopped(ctx)) return;
       try {
-        await purgeFolder(df, { softDeletedAt: { lt: cutoff } }, ctx);
+        await purgeFolder(df, { softDeletedAt: { lt: cutoff } }, ctx, 'deletions');
       } catch (err) {
         log.error({ err, mailboxId: df.mailboxId }, 'Recoverable items sweep failed');
         ctx.result.errors.push(`Mailbox ${df.mailboxId}: sweep: ${err instanceof Error ? err.message : String(err)}`);
@@ -566,7 +830,7 @@ async function sweepRecoverableItems(deletionsDays: number, ctx: RunContext): Pr
   for (const pf of purgeFolders) {
     if (stopped(ctx)) return;
     try {
-      await purgeFolder(pf, {}, ctx);
+      await purgeFolder(pf, {}, ctx, 'purges');
     } catch (err) {
       log.error({ err, mailboxId: pf.mailboxId }, 'Purges sweep failed');
       ctx.result.errors.push(`Mailbox ${pf.mailboxId}: purge: ${err instanceof Error ? err.message : String(err)}`);
@@ -574,19 +838,36 @@ async function sweepRecoverableItems(deletionsDays: number, ctx: RunContext): Pr
   }
 }
 
-async function purgeFolder(f: { id: string; mailboxId: string }, where: { softDeletedAt?: { lt: Date } }, ctx: RunContext): Promise<void> {
+/**
+ * Removes the matching rows of a Recoverable Items folder in batches. Pages by id
+ * (10.13: a dry run counts every row — it used to stop after the first 500).
+ */
+async function purgeFolder(
+  f: { id: string; mailboxId: string }, where: { softDeletedAt?: { lt: Date } }, ctx: RunContext, source: 'deletions' | 'purges',
+): Promise<void> {
+  let cursor: string | undefined;
   for (;;) {
     const ids = (await prisma.message.findMany({
-      where: { folderId: f.id, deletedAt: null, ...where },
+      where: { folderId: f.id, deletedAt: null, ...where, ...(cursor ? { id: { gt: cursor } } : {}) },
       select: { id: true },
+      orderBy: { id: 'asc' },
       take: BATCH_SIZE,
     })).map((m) => m.id);
     if (ids.length === 0) return;
-    if (ctx.dryRun) { ctx.result.itemsHardDeleted += ids.length; return; }
-    ctx.result.itemsHardDeleted += await hardDelete(f.mailboxId, ids);
+    cursor = ids[ids.length - 1];
+    if (ctx.dryRun) {
+      ctx.result.itemsHardDeleted += ids.length;
+    } else {
+      const n = await hardDelete(f.mailboxId, ids);
+      ctx.result.itemsHardDeleted += n;
+      await auditBatch(ctx, f.mailboxId, 'delete', ids, n, {
+        mode: 'purge', source, ...(where.softDeletedAt ? { deletedBefore: where.softDeletedAt.lt.toISOString() } : {}),
+      });
+    }
     if (ids.length < BATCH_SIZE || stopped(ctx)) return;
   }
 }
+
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 

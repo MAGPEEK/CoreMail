@@ -195,5 +195,16 @@ test('admin SSO + LDAP responses never contain secrets', async () => {
   await fetch(`${base}/api/v1/admin/ldap/${domainId}`, {
     method: 'PUT', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...ldapBody, bindPassword: '' }),
   });
-  assert.equal(db.ldapConfig.rows[0]!['bindPassword'], 'ldap-bind-secret');
+  // 10.13: stored encrypted at rest, decrypts to the saved password
+  const stored = db.ldapConfig.rows[0]!['bindPassword'] as string;
+  assert.ok(stored.startsWith('enc:v1:') && !stored.includes('ldap-bind-secret'));
+  const { readBindPassword } = await import('@coremail/auth-ldap');
+  assert.equal(readBindPassword(stored).password, 'ldap-bind-secret');
+  assert.ok(!one.includes('enc:v1:'));
+  // a value that looks like ciphertext is refused (it would be stored unencrypted)
+  const looksEncrypted = await fetch(`${base}/api/v1/admin/ldap/${domainId}`, {
+    method: 'PUT', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...ldapBody, bindPassword: 'enc:v1:x' }),
+  });
+  assert.equal(looksEncrypted.status, 400);
+  assert.equal(db.ldapConfig.rows[0]!['bindPassword'], stored);
 });

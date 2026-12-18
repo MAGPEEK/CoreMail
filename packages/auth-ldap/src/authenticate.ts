@@ -28,6 +28,7 @@ import {
   AuthenticatorUnavailableError, isSelfRegisteredAccount, reportRefusedAccountLink, revokeOnAccountLink, type ExternalAuthenticator,
 } from '@coremail/storage/auth';
 import { buildLoginFilter } from './filter.js';
+import { LdapBindPasswordDecryptError } from './bind-password.js';
 import {
   attrFirst, attrId, attrValues, isSizeLimitError, mailAttr, nameAttr, openClient, serviceBind, toLdapSettings, uidAttr,
   type LdapSettings,
@@ -103,6 +104,12 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
     svc = await serviceBind(settings);
   } catch (err) {
     log.error({ err, domainId }, 'LDAP service bind failed');
+    // 10.13 review: an unreadable stored bind password is no verdict for a directory
+    // account, but a LOCAL account (takeover opt-in) already got its local verdict —
+    // a refusal keeps its failed attempts counted instead of "unavailable"
+    if (err instanceof LdapBindPasswordDecryptError && existing?.authSource === 'LOCAL') {
+      return { ok: false, reason: 'not_configured' };
+    }
     return { ok: false, reason: 'error' };
   }
 
@@ -237,8 +244,9 @@ export async function verifyLdapMailPassword(email: string, password: string): P
 /**
  * Adapter to the ExternalPasswordVerifier signature of the shared mail
  * credential check (verifyMailCredentials). It is only consulted for existing
- * non-LOCAL users without MFA; only LDAP accounts are checked, and the bind
- * must resolve to the same CoreMail user.
+ * non-LOCAL users; only LDAP accounts are checked, and the bind must resolve to
+ * the same CoreMail user. 10.13: for an MFA account a successful bind only
+ * selects the answer `mfa_app_password_required` (never a login).
  */
 export const ldapMailPasswordVerifier: ExternalPasswordVerifier = async (user, password) => {
   if (user.authSource !== 'LDAP') return false;

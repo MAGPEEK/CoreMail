@@ -89,7 +89,7 @@ async function forward(
   upstreamPath: string,
   bodyText?: string,
   contentType?: string,
-): Promise<void> {
+): Promise<number> {
   try {
     const url = `${BACKUP_URL}${upstreamPath}`;
     const headers: Record<string, string> = {
@@ -106,8 +106,10 @@ async function forward(
     const ct = upstream.headers.get('content-type');
     if (ct) res.setHeader('Content-Type', ct);
     res.send(text);
+    return upstream.status;
   } catch {
     upstreamUnavailable(res);
+    return 503;
   }
 }
 
@@ -136,14 +138,20 @@ adminBackupsRouter.post('/full', async (req: Request, res: Response) => {
 });
 
 // v3.18.26 — per-mailbox backup
+// 10.13: admin mailbox export evidence — format and optional case reference in the audit row
 adminBackupsRouter.post('/mailbox/:userId', async (req: Request, res: Response) => {
   const { userId } = req.params as { userId: string };
+  const b = (req.body ?? {}) as { format?: unknown; caseReference?: unknown };
   audit({
     actorId: req.apiUser!.userId,
     actorEmail: req.apiUser!.email,
     action: 'backup.mailbox.trigger',
     targetType: 'user',
     targetId: userId,
+    changes: {
+      format: typeof b.format === 'string' ? b.format : 'zip',
+      ...(typeof b.caseReference === 'string' && b.caseReference.trim() ? { caseReference: b.caseReference.trim().slice(0, 100) } : {}),
+    },
     ...auditContext(req),
   });
   const body = JSON.stringify(req.body ?? {});
@@ -169,6 +177,22 @@ adminBackupsRouter.get('/users/:userId/folders', async (req: Request, res: Respo
 // 9.1.x — encryption key state (source + key id, never the key) for the BCP
 adminBackupsRouter.get('/encryption', async (req: Request, res: Response) => {
   await forward(req, res, 'GET', '/backup/admin/encryption');
+});
+
+// 10.13 — S3 Object Lock for stored backups (settings + bucket capability); the
+// backup-service lets only ORGANIZATION_MANAGEMENT change it
+adminBackupsRouter.get('/object-lock', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', '/backup/admin/object-lock');
+});
+
+adminBackupsRouter.put('/object-lock', async (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const changes = { enabled: b['enabled'], mode: b['mode'], days: b['days'] };
+  const status = await forward(req, res, 'PUT', '/backup/admin/object-lock', JSON.stringify(changes));
+  // audited only once the backup-service accepted it (a refused PUT changed nothing)
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.object-lock.update', targetType: 'backup_settings', changes, ...auditContext(req) });
+  }
 });
 
 // v3.18.26 — backup schedules CRUD
@@ -218,6 +242,24 @@ adminBackupsRouter.delete('/schedules/:id', async (req: Request, res: Response) 
 // v3.18.28: download (stream proxy to the backup-service)
 adminBackupsRouter.get('/download/:jobId', async (req: Request, res: Response) => {
   const { jobId } = req.params as { jobId: string };
+  // 10.13: explicit row with the job's owner, case reference and archive hash (export evidence)
+  const job = await prisma.backupJob.findUnique({
+    where: { id: jobId }, select: { userId: true, scope: true, caseReference: true, sha256: true },
+  }).catch(() => null);
+  audit({
+    actorId: req.apiUser!.userId,
+    actorEmail: req.apiUser!.email,
+    action: 'backup.job.download',
+    targetType: 'backup_job',
+    targetId: jobId,
+    ...(job ? {
+      changes: {
+        scope: job.scope, ...(job.userId ? { userId: job.userId } : {}),
+        ...(job.caseReference ? { caseReference: job.caseReference } : {}), ...(job.sha256 ? { sha256: job.sha256 } : {}),
+      },
+    } : {}),
+    ...auditContext(req),
+  });
   try {
     const upstream = await fetch(`${BACKUP_URL}/backup/admin/download/${encodeURIComponent(jobId)}`, {
       method: 'GET',

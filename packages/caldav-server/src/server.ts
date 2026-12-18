@@ -6,6 +6,7 @@ import {
   startAuthInvalidationSubscriber,
 } from '@coremail/core';
 import { connectDatabase, startWebmailPolicySubscriber } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { davAuthMiddleware, davFeatureGate } from './auth.js';
 import { davBodyParsers } from './body.js';
 import { caldavRouter } from './caldav/index.js';
@@ -24,6 +25,7 @@ async function main() {
   await connectDatabase();
   // v7.1.0: session revocations from other services (Bearer token checks)
   startAuthInvalidationSubscriber();
+  startLogForwarding('caldav-server'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   startWebmailPolicySubscriber(); // 9.4: calendar / contacts module switches apply at once
   void initRuntimeLogLevel('caldav-server', { aliases: ['caldav', 'carddav', 'dav'] }); // BCP per-service log level
   // v5.6.0: initJwtKeys() removed (back to HS256)

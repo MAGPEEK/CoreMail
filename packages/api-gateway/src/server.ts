@@ -9,11 +9,12 @@ import { httpHardening, httpServerOptions, hardenHttpServer, guardedRequestHandl
 import {
   connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters, EXPIRY_RULES,
   getObjectStore, getStorageHealth, peekStorageHealth, startObjectStorageCleaner, type CleanerRedis,
-  startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis,
+  startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis, startLogRetentionPurger, type LogPurgeRedis,
   startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis, startThreadBackfill, type ThreadBackfillRedis,
   migratePrivateKeysAtRestLocked, type PrivateKeyMigrationRedis,
   startWebmailPolicySubscriber,
 } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import {
   getRedisClient, createLogger, startAuthInvalidationSubscriber,
   installAsyncErrorHandling, installProcessGuards, errorMiddleware, parseTrustProxy, verifyAccessToken,
@@ -74,7 +75,7 @@ import { setupFollowUpRouter } from './routes/setup-followup.js';
 import { authRouter } from './routes/auth.js';
 import { selfRegistrationRouter } from './routes/self-registration.js';
 import { ssoRouter } from './routes/sso.js';
-import { startLdapSyncScheduler } from '@coremail/auth-ldap';
+import { migrateLdapBindPasswords, startLdapSyncScheduler } from '@coremail/auth-ldap';
 import { registerLdapSyncNotifier } from './lib/ldap-sync-notify.js';
 import { retentionTagsRouter } from './routes/retention-tags.js';
 import { requireAuth, requireSseAuth } from './middleware/auth.js';
@@ -601,6 +602,7 @@ async function start() {
   mcpLiveConnections.attachInvalidation();
   startMcpSettingsSubscriber(); // switch / allowlist changes of other gateway instances
   startAuthInvalidationSubscriber();
+  startLogForwarding('api-gateway'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   // 10.5: block list / exceptions cache + reload subscriber; notice flusher + purge
   startAttackProtection();
   startAttackProtectionWorker();
@@ -687,6 +689,11 @@ async function start() {
   void encryptStoredPrivateKeys().catch(err =>
     log.error({ err }, 'Encrypting stored certificate private keys failed — retried at the next start'),
   );
+  // 10.13: LDAP bind passwords stored in clear before 10.13 (idempotent, compare-and-set; counts only)
+  void migrateLdapBindPasswords().then(r => {
+    if (r.unreadable > 0) log.error({ ...r }, 'LDAP bind passwords that cannot be decrypted with the configured key — re-enter them in the BCP');
+    else if (r.encrypted > 0) log.info({ ...r }, 'Stored LDAP bind passwords encrypted at rest');
+  }).catch(err => log.error({ err }, 'Encrypting stored LDAP bind passwords failed — retried at the next start'));
 
   // v3.18.35+36: URL synchronization. When the admin changed publicHostname
   // (e.g. from mail.local to mail.<real-domain>), the derived URLs were not
@@ -731,6 +738,9 @@ async function start() {
   // 9.4: mailbox access audit retention (ServerSettings.mailboxAccessAuditRetentionDays,
   // 0 = keep) — hourly purge of mailbox.foreign.* audit entries. Redis-locked.
   startMailboxAccessAuditPurger(getRedisClient() as unknown as AccessPurgeRedis);
+  // 10.13: log retention (ServerSettings.*RetentionDays, 0 = keep) — daily, batched,
+  // SystemLog / MAIL_FLOW / DnsblHit / AuditLog (storage log-retention.ts). Redis-locked.
+  startLogRetentionPurger(getRedisClient() as unknown as LogPurgeRedis);
   // 10.10.5: quarantine rows outlive their message file (object lifecycle) — they could not
   // be released and the list grew without end. Hourly, idempotent, indexed (createdAt).
   const quarantineDays = EXPIRY_RULES.find((r) => r.prefix === 'quarantine/')!.days;

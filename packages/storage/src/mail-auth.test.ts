@@ -37,12 +37,15 @@ function fixture() {
       passwordHash: 'hash:secret', authSource: 'LOCAL', mfa: null, mailbox: null },
     { id: 'u-ldap', email: 'ldap@example.test', displayName: 'Ldap', domainId: 'd1', role: 'USER', active: true,
       passwordHash: null, authSource: 'LDAP', mfa: null, mailbox: null },
+    { id: 'u-ldapmfa', email: 'ldapmfa@example.test', displayName: 'LdapMfa', domainId: 'd1', role: 'USER', active: true,
+      passwordHash: null, authSource: 'LDAP', mfa: { totpEnabled: true }, mailbox: null },
   ];
   const appPasswords = [
     { id: 'ap-plain', userId: 'u-plain', hash: 'hash:A001-B001-C001-D001' },
     { id: 'ap-totp', userId: 'u-totp', hash: 'hash:A002-B002-C002-D002' },
     { id: 'ap-key', userId: 'u-webauthn', hash: 'hash:A003-B003-C003-D003' },
     { id: 'ap-gone', userId: 'u-gone', hash: 'hash:A004-B004-C004-D004' },
+    { id: 'ap-ldapmfa', userId: 'u-ldapmfa', hash: 'hash:A005-B005-C005-D005' },
   ];
   const calls = { verify: [] as string[], lastUsed: [] as string[], userQueries: [] as unknown[] };
   const state = { dbDown: false, primaryDomain: 'example.test' as string | null };
@@ -381,6 +384,25 @@ describe('external verifier extension point (LDAP hook)', () => {
       assert.deepEqual(seen, ['ldap@example.test']);
     } finally {
       unregisterExternalPasswordVerifier('test');
+    }
+  });
+
+  test('10.13: directory account with MFA gets the app-password hint only after a correct directory password', async () => {
+    const { verifier } = fixture();
+    registerExternalPasswordVerifier('test', async (_user, password) => password === 'dir-pw');
+    try {
+      assert.equal((await verifier.verify('ldapmfa@example.test', 'dir-pw', ctx())).status, 'mfa_app_password_required');
+      assert.equal((await verifier.verify('ldapmfa@example.test', 'wrong', ctx())).status, 'invalid');
+      const ok = await verifier.verify('ldapmfa@example.test', 'A005-B005-C005-D005', ctx());
+      assert.ok(ok.status === 'ok' && ok.method === 'app_password');
+    } finally {
+      unregisterExternalPasswordVerifier('test');
+    }
+    registerExternalPasswordVerifier('boom', async () => { throw new Error('ldap down'); });
+    try {
+      assert.equal((await fixture().verifier.verify('ldapmfa@example.test', 'dir-pw', ctx())).status, 'error');
+    } finally {
+      unregisterExternalPasswordVerifier('boom');
     }
   });
 

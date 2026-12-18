@@ -25,13 +25,14 @@
  * On/off: ServerSettings.auditLogEnabled AND mailboxAccessAuditEnabled.
  * Retention: ServerSettings.mailboxAccessAuditRetentionDays (0 = keep), purged
  * hourly by {@link startMailboxAccessAuditPurger} — only `mailbox.foreign.*`
- * rows; other audit entries are never purged.
+ * rows; the general audit retention (log-retention.ts) never touches them.
  *
  * Recording never throws: an audit failure must not break mail access.
  */
 import { randomUUID } from 'node:crypto';
 import { createLogger, peekRedisClient } from '@coremail/core';
 import { prisma } from './prisma/index.js';
+import { emitAuditRow } from './log-forwarding/ecs.js';
 
 const log = createLogger('storage:mailbox-access-audit');
 
@@ -235,7 +236,8 @@ export function resetLocalAccessClaims(): void {
 const defaultDeps: AccessAuditDeps = {
   enabled: async () => (await mailboxAccessAuditSettings()).enabled,
   claim: (key, ttlSec) => claimShared(key, ttlSec),
-  write: (row) => prisma.auditLog.create({ data: { ...row, changes: row.changes as never } }),
+  // 10.13: every written row is also handed to the log forwarder (SIEM)
+  write: (row) => prisma.auditLog.create({ data: { ...row, changes: row.changes as never } }).then(() => emitAuditRow(row)),
 };
 
 /**

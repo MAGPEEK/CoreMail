@@ -246,6 +246,81 @@ summary; for outbound mail CoreMail → each host the queue connected to. Scope
 and redaction: see `docs/rbac.md`.
 
 Not recorded: the client's reverse DNS at connect time (CoreMail does no PTR
-lookup in the SMTP path), the TLS version / cipher of outbound connections
-(nodemailer reports only that STARTTLS was used), and rows for local recipients
-refused at delivery (unknown, over quota, mailbox policy — they get an NDR).
+lookup in the SMTP path) and rows for local recipients refused at delivery
+(unknown, over quota, mailbox policy — they get an NDR). Since 10.13 the TLS
+version / cipher of outbound connections is recorded (see below).
+
+### Mail-flow schema 2, correlation id (10.13)
+
+New MAIL_FLOW rows are written only through `recordMailFlow()` (storage
+`mail-flow-log.ts`) — smtp-server (inbound, quarantine, device relay,
+submission, queue worker), api-gateway REST send, JMAP, MAPI and ActiveSync.
+`metadata` is ECS-like with `schema: 2`:
+
+| Field | Meaning |
+|---|---|
+| `envelope.from` | envelope sender (MAIL FROM, '' = null sender) |
+| `email.from.address` | header From: (array, one entry) — separate from the envelope |
+| `email.to.address` | recipients of the row (array) |
+| `email.subject`, `email.message_id` | Subject and the RFC 5322 Message-ID (the only meaning of "message id"; also the row's `messageId` column) |
+| `email.local_id` | id of the stored copy (Message row) |
+| `size`, `spamScore`, `smtp.code` | numbers |
+| `direction`, `status`, `reason` | as before |
+| `tls.version`, `tls.cipher` | outbound: the last remote connection of the attempt |
+| `queue.id` / `queue.ids` / `queue.jobId` / `queue.attempt` | queue tracking id(s), job, attempt |
+| `protocol`, `client.ip` | submission protocol (web, JMAP, MAPI, EAS), client address |
+| `trace` | `{ v: 1, stages, id }` — `id` is the correlation id |
+
+Older rows stay as they are; the reader `mailFlowView()` turns either schema
+into one flat view (`sender`, `headerFrom`, `recipients`/`recipient`,
+`messageId` = RFC id, `queueId`, `queueIds`, `size`, `traceId`, `tlsVersion` …;
+a pre-10.13 `messageId` without "@" is read as the queue tracking id). The
+message-trace API (list, detail) returns this view under the key `flow`; `metadata`
+keeps the 10.12 shape for API clients — a pre-10.13 row exactly as stored, a
+schema-2 row projected onto the old flat keys with string values (`messageId` = the
+queue tracking id when there is one, else the Message-ID header; `headerMessageId`,
+`queueTrackingIds`, `attempt`, `size`, `spamScore`, `smtpCode` as before). The CSV
+export keeps its first six columns (MessageId with the old meaning) and appends
+`Header-From` and `TraceId`.
+
+**Correlation id**: one id per message, generated at SMTP DATA (session
+`MessageMeta.traceId`) or at the REST / JMAP / MAPI / EAS submit, stored in
+`trace.id` of every row of the message. It travels in the outbound queue job
+(`OutboundJob.traceId`), in the security-filter content request
+(`X-Filter-Context.traceId`, logged with the verdict), into the store, rule and
+admin forwards and transport-rule redirects. It is never written into the
+message. Search: `GET /api/v1/admin/message-trace?traceId=<id>` (database match
+on `trace.id`), BCP field „Verfolgungs-ID"; the detail view relates rows by it
+(plus Message-ID and queue ids for older rows). Jobs queued before 10.13 carry
+none. Outbound TLS: `outbound/relay.ts` observes the TLS socket of a send
+(`withTlsObserver`) because nodemailer does not report protocol or cipher.
+
+Every row is also forwarded (`emitLogEvent`, category `mailflow`, action
+`email.<status>`; docs/log-forwarding.md).
+
+### Pre-queue rejections (SMTP_REJECT, 10.13)
+
+What the port-25 session refuses before a message is queued is recorded as a
+compact `SystemLog` row with category `SMTP_REJECT` (level INFO; storage
+`smtp-rejections.ts`): connect-time blocks of the security-filter connection
+check (DNSBL, GeoIP, IP blacklist), MAIL FROM refusals (declared size), RCPT
+refusals (unknown recipient,
+greylisting, sender lists, mail-flow policy, too many recipients) and refused
+messages at DATA (SPF/DMARC, content verdict, size, loop). Metadata:
+`stage`, `reason` (connect-block, greylisting, unknown-recipient,
+too-many-recipients, loop, quota, size, sender-auth, sender-refused, content,
+policy, temporary, other — classified from the reply), `reply`, `smtp.code`,
+`source.ip`, `helo`, `envelope.from`, `email.to.address` (at most 20),
+`trace.id` at DATA. Every stored rejection is also forwarded
+(`smtp.<stage>.rejected`, category `mailflow`, outcome failure); rows are capped at
+`SMTP_REJECT_LOG_PER_IP_PER_MIN` (20) per client IP and
+`SMTP_REJECT_LOG_PER_MIN` (600) per process and minute. Once a minute the
+suppressed ones become one summary row ("x more suppressed", top addresses)
+and the event `smtp.rejections.suppressed` — the suppressed rejections are not
+forwarded one by one either. The BCP log viewer filters them
+with „Kategorie → Vor Annahme abgewiesen (SMTP)"; like MAIL_FLOW they name
+senders and recipients and are shown only with compliance access
+(`GET /admin/logs?category=SMTP_REJECT`). Retention: the system-log setting.
+Only port-25 sessions report (`SmtpHandlers.onReject`); refusals on the
+submission ports and the shared-lockout / block-list refusals before the
+session are security events (docs/attack-protection.md).

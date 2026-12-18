@@ -11,7 +11,7 @@ import { WriteGuard } from '../components/Can.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { setBranding } from '../hooks/useBranding.js';
 import { useT } from '../i18n/useT.js';
-import { PageHeader } from '../components/PageHeader.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SaveBar } from '../components/SaveBar.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
 import {
@@ -269,7 +269,7 @@ export function BrandingPage() {
   });
 
   return (
-    <div className="px-6 pt-6 max-w-7xl">
+    <div className={`${PAGE_CLASS} pb-0`}>
       {header(
         <button type="button" className="btn-secondary" onClick={() => void reset()} disabled={!canWrite || saving || resetting}>
           {resetting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />}

@@ -72,6 +72,7 @@ export const NAV: NavEntry[] = [
     items: [
       { path: '/rbac',            labelKey: 'nav_rbac' },
       { path: '/audit-log',       labelKey: 'nav_audit_log' },
+      { path: '/log-forwarding',  labelKey: 'nav_log_forwarding' }, // 10.13
       { path: '/retention',       labelKey: 'nav_retention' },
       { path: '/backups',         labelKey: 'nav_backups' },
       { path: '/compliance-info', labelKey: 'nav_info' },

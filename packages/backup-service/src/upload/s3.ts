@@ -1,4 +1,7 @@
-import { S3Client, PutObjectCommand, ListObjectsV2Command, HeadBucketCommand, CreateBucketCommand, DeleteObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client, ListObjectsV2Command, HeadBucketCommand, CreateBucketCommand, DeleteObjectCommand, GetObjectCommand,
+  GetObjectLockConfigurationCommand, HeadObjectCommand,
+} from '@aws-sdk/client-s3';
 import type { Readable } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
 import { stat } from 'node:fs/promises';
@@ -8,6 +11,11 @@ import {
   type BackupKeyring,
 } from '../crypto/backup-crypto.js';
 import { backupS3Options } from './config.js';
+import { prisma } from '@coremail/storage';
+import {
+  checkDeletable, objectLockParams, objectLockSettingsOf,
+  type BucketLockState, type ObjectLockSettings,
+} from './object-lock.js';
 
 const log = createLogger('backup:s3');
 
@@ -23,6 +31,72 @@ export function backupKeyring(): BackupKeyring {
 }
 
 const BUCKET = process.env['BACKUP_BUCKET'] ?? 'coremail-backups';
+
+const httpStatusOf = (err: unknown): number | undefined => (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+
+let _lockState: { at: number; state: BucketLockState } | null = null;
+const LOCK_STATE_TTL_MS = 5 * 60_000;
+
+/**
+ * 10.13: does the backup bucket have S3 Object Lock? (GetObjectLockConfiguration,
+ * cached 5 min). CoreMail never enables it on an existing bucket.
+ */
+export async function bucketLockState(force = false): Promise<BucketLockState> {
+  if (!force && _lockState && Date.now() - _lockState.at < LOCK_STATE_TTL_MS) return _lockState.state;
+  let state: BucketLockState;
+  try {
+    const out = await getClient().send(new GetObjectLockConfigurationCommand({ Bucket: BUCKET }));
+    state = out.ObjectLockConfiguration?.ObjectLockEnabled === 'Enabled' ? { available: true } : { available: false, reason: 'not-enabled' };
+  } catch (err) {
+    const name = (err as { name?: string })?.name ?? '';
+    // no lock configuration on the bucket (S3: ObjectLockConfigurationNotFoundError; MinIO: 404)
+    if (/ObjectLockConfigurationNotFound|NotImplemented/i.test(name) || httpStatusOf(err) === 404 || httpStatusOf(err) === 403) {
+      // 403: no right to read the lock configuration; S3 still enforces any object lock on delete
+      state = { available: false, reason: 'not-enabled' };
+    } else {
+      log.warn({ err }, 'Backup bucket Object Lock state not readable');
+      return { available: false, reason: 'unreachable', detail: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  _lockState = { at: Date.now(), state };
+  return state;
+}
+
+/** 10.13: Object Lock settings (BackupSettings singleton; defaults when never saved). */
+export async function loadObjectLockSettings(): Promise<ObjectLockSettings> {
+  return objectLockSettingsOf(await prisma.backupSettings.findUnique({ where: { id: 'singleton' } }));
+}
+
+/**
+ * Retention parameters for a new backup object. Fail-closed: with Object Lock
+ * switched on, a bucket that cannot (or no longer) lock objects stops the upload
+ * instead of storing an unprotected backup.
+ */
+async function lockParamsForUpload(): Promise<ReturnType<typeof objectLockParams>> {
+  const settings = await loadObjectLockSettings();
+  if (!settings.enabled) return {};
+  const state = await bucketLockState();
+  if (!state.available) {
+    throw new Error('Objektsperre ist eingeschaltet, aber der Backup-Bucket unterstützt sie nicht (Bucket ohne Object Lock oder nicht erreichbar) — Sicherung nicht gespeichert');
+  }
+  return objectLockParams(settings, state);
+}
+
+/**
+ * 10.13: throws BackupObjectLockedError while the object is under retention or a
+ * legal hold. Only asked when the bucket has Object Lock (otherwise no object can be locked).
+ */
+export async function assertDeletable(s3Key: string): Promise<void> {
+  // 10.13 review: fail-closed — an unreadable lock state refuses the delete (checkDeletable)
+  await checkDeletable(s3Key, () => bucketLockState(), async () => {
+    try {
+      return await getClient().send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key }));
+    } catch (err) {
+      if (httpStatusOf(err) === 404) return 'gone' as const; // gone already
+      throw err;
+    }
+  });
+}
 
 /**
  * v3.18.26 bugfix: called on service start. Prevents
@@ -81,6 +155,7 @@ export async function uploadToS3(
   const keyring = backupKeyring();
   const fileSize = (await stat(localPath)).size;
   const storedKey = `${s3Key}${ENCRYPTED_SUFFIX}`;
+  const lock = await lockParamsForUpload();
 
   log.info({ s3Key: storedKey, fileSize }, 'Uploading encrypted backup to S3');
 
@@ -98,6 +173,8 @@ export async function uploadToS3(
         'encryption': ENCRYPTION_METADATA,
         'plain-content-type': contentType,
       },
+      // 10.13: retention per object when Object Lock is on (the SDK adds the required checksums)
+      ...lock,
     },
     partSize: 10 * 1024 * 1024, // 10 MB parts
     leavePartsOnError: false,
@@ -210,6 +287,8 @@ export async function openBackupDownload(s3Key: string): Promise<{ stream: Reada
  * v3.18.28: delete an object from S3.
  */
 export async function deleteObject(s3Key: string): Promise<void> {
+  // 10.13: never "delete" a locked object (on a lock bucket it would only get a delete marker)
+  await assertDeletable(s3Key);
   const client = getClient();
   await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: s3Key }));
 }

@@ -120,6 +120,18 @@ test('10.1 appearance.background: null = organisation default; none / custom / k
   assert.equal(readPreferences({ appearance: { background: 'builtin:forest' } }).appearance.background, 'builtin:forest');
 });
 
+test('10.13 appearance.bcpScale: small (default) | medium | large only', () => {
+  assert.equal(DEFAULT_PREFERENCES.appearance.bcpScale, 'small');
+  for (const ok of ['small', 'medium', 'large']) {
+    assert.equal(PreferencesPatchSchema.safeParse({ appearance: { bcpScale: ok } }).success, true, ok);
+  }
+  for (const bad of ['huge', '', null, 1.25]) {
+    assert.equal(PreferencesPatchSchema.safeParse({ appearance: { bcpScale: bad } }).success, false, String(bad));
+  }
+  assert.equal(readPreferences({ appearance: { bcpScale: 'huge' } }).appearance.bcpScale, 'small');
+  assert.equal(readPreferences({ appearance: { background: 'none', bcpScale: 'large' } }).appearance.bcpScale, 'large');
+});
+
 test('10.1 ribbon: collapsed boolean only (the layout choice was removed in 10.2)', () => {
   assert.deepEqual(DEFAULT_PREFERENCES.ribbon, { collapsed: false });
   assert.equal(PreferencesPatchSchema.safeParse({ ribbon: { collapsed: true } }).success, true);

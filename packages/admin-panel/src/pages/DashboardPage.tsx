@@ -19,7 +19,7 @@ import { useDashboardStore, WIDGET_CATALOG, type WidgetId } from '../store/dashb
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { ServedCertWarning } from '../components/ServedCert.js';
-import { PageHeader } from '../components/PageHeader.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { CertificateSetupCard } from '../components/CertificateSetupCard.js';
 import { protocolLabel } from '../lib/attackProtection.js';
 import { layoutRows, moveByStep, moveCard, sortByOrder, spanClass } from '../lib/dashboardOrder.js';
@@ -1100,7 +1100,7 @@ export function DashboardPage() {
   return (
     <CardDndContext.Provider value={cardDnd}>
     <div aria-live="polite" className="sr-only">{liveMsg}</div>
-    <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
+    <div className={`${PAGE_CLASS} space-y-6`}>
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <PageHeader
@@ -1136,7 +1136,7 @@ export function DashboardPage() {
       <CertificateSetupCard />
 
       {/* ── Cards: one flowing 12-column grid in the user's `order` ─────────── */}
-      <div className="grid grid-cols-12 grid-flow-row-dense items-start gap-x-4 gap-y-6">
+      <div className="grid grid-cols-12 items-stretch gap-x-4 gap-y-6">
         {cardRows.flat().map(({ id, span }) => (
           <DraggableCard key={id} id={id} className={spanClass(id, span)}>{slots[id]}</DraggableCard>
         ))}

@@ -13,7 +13,7 @@ import { smtpGreetingPreview } from '../lib/smtpBanner.js';
 import { WriteGuard } from '../components/Can.js';
 import { DeviceRelaySection } from '../components/DeviceRelaySection.js';
 import { SendRateSection } from '../components/SendRateSection.js';
-import { PageHeader } from '../components/PageHeader.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SubNav, type SubNavGroup } from '../components/SubNav.js';
 import { SaveBar } from '../components/SaveBar.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
@@ -832,7 +832,7 @@ export function SmtpConfigPage() {
       <SubNav label={t('nav_smtp_config')} groups={groups} active={section} onSelect={(id) => { void select(id); }} />
 
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 max-w-6xl mx-auto">
+        <div className={PAGE_CLASS}>
           <PageHeader titleKey="nav_smtp_config" description={t('smx_smtp_page_desc')} />
           {/* Geräte-Relay has its own settings row and API */}
           {section === 'devicerelay' && <DeviceRelaySection />}

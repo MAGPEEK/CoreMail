@@ -89,6 +89,23 @@ const db: Record<string, Row[]> = {
           stage('remote', 'ok', { mode: 'mx', domain: 'ext.test', host: 'mx1.ext.test', address: '93.184.216.34', port: 25, tls: 'starttls', code: 250, response: '250 2.0.0 OK' }, 89),
         ] },
       } },
+    // 10.13 schema 2: REST accept row and delivered queue row of one message, tied by trace.id
+    { id: 'lAcc2', category: 'MAIL_FLOW', timestamp: at(100), level: 'INFO', message: 'Sent', messageId: '<out2@a.example>', userId: 'ua1',
+      metadata: {
+        schema: 2, direction: 'OUTBOUND', status: 'ACCEPTED', envelope: { from: 'ua1@a.example' },
+        email: { from: { address: ['ua1@a.example'] }, to: { address: ['y@ext.test'] }, subject: 'Neu', message_id: '<out2@a.example>' },
+        queue: { id: 'api-job-777777' }, protocol: 'web', trace: { v: 1, stages: [], id: 'trace-0000-aaaa' },
+      } },
+    { id: 'lDel2', category: 'MAIL_FLOW', timestamp: at(110), level: 'INFO', message: 'Delivered', messageId: '<out2@a.example>', userId: 'ua1',
+      metadata: {
+        schema: 2, direction: 'OUTBOUND', status: 'DELIVERED', envelope: { from: 'ua1@a.example' },
+        email: { from: { address: ['ua1@a.example'] }, to: { address: ['y@ext.test'] }, subject: 'Neu', message_id: '<out2@a.example>' },
+        size: 2048, smtp: { code: 250 }, tls: { version: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' },
+        queue: { id: 'api-job-777777', jobId: 'api-job-777777', attempt: 1 },
+        trace: { v: 1, id: 'trace-0000-aaaa', stages: [
+          stage('remote', 'ok', { mode: 'mx', domain: 'ext.test', host: 'mx1.ext.test', port: 25, tls: 'starttls', tlsVersion: 'TLSv1.3', code: 250 }, 109),
+        ] },
+      } },
     // an unrelated entry far away in time with the same tracking id must not be listed
     { id: 'lOld', category: 'MAIL_FLOW', timestamp: new Date('2025-01-01T00:00:00Z'), level: 'INFO', message: 'old', messageId: 'api-job-123456', userId: 'ua1',
       metadata: { sender: 'ua1@a.example', recipient: 'x@ext.test', status: 'DELIVERED', messageId: 'api-job-123456', direction: 'OUTBOUND' } },
@@ -201,6 +218,49 @@ test('outbound detail: queue attempts correlated by tracking id within the time 
   const acc = await call('coA', '/message-trace/lAcc');
   assert.deepEqual((acc.json['related'] as Row[]).map((x) => x['id']), ['lDef', 'lDel']);
   assert.equal(acc.json['trace'], null, 'entries written before 10.2 have no trace');
+});
+
+test('10.13: schema-2 rows read as the flat view (`flow`); related by trace id; ?traceId= finds every row of the message', async () => {
+  const r = await call('coA', '/message-trace/lAcc2');
+  assert.equal(r.status, 200);
+  assert.deepEqual((r.json['related'] as Row[]).map((x) => x['id']), ['lDel2']);
+  const del = (r.json['related'] as Row[])[0]!['flow'] as Row;
+  assert.deepEqual([del['sender'], del['headerFrom'], del['recipient'], del['messageId'], del['queueId'], del['size'], del['smtpCode'], del['tlsVersion'], del['traceId']],
+    ['ua1@a.example', 'ua1@a.example', 'y@ext.test', '<out2@a.example>', 'api-job-777777', 2048, 250, 'TLSv1.3', 'trace-0000-aaaa']);
+  const entry = r.json['entry'] as Row;
+  assert.equal((entry['metadata'] as Row)['trace'], undefined, 'trace is sent separately');
+  assert.equal((entry['flow'] as Row)['trace'], undefined, 'trace is sent separately');
+
+  const list = await call('coA', '/message-trace?traceId=trace-0000-aaaa');
+  assert.deepEqual((list.json['items'] as Row[]).map((x) => x['id']).sort(), ['lAcc2', 'lDel2']);
+  assert.equal(((list.json['items'] as Row[])[0]!['flow'] as Row)['schema'], 2);
+  assert.equal((await call('coA', '/message-trace?traceId=bad%20id')).status, 400);
+
+  // old rows keep reading the same through the view (queue id vs. RFC Message-ID)
+  const old = await call('org', '/message-trace?status=DEFERRED');
+  const m = ((old.json['items'] as Row[])[0]!['flow']) as Row;
+  assert.deepEqual([m['schema'], m['queueId'], m['messageId'], m['attempt']], [1, 'api-job-123456', '<out1@a.example>', 1]);
+});
+
+test('10.13 review: `metadata` keeps the 10.12.1 shape — old rows unchanged, schema-2 rows projected onto the old keys', async () => {
+  // a row written before 10.13: exactly the stored metadata (list incl. trace, detail without it)
+  const stored = db['systemLog']!.find((x) => x['id'] === 'lDef')!['metadata'] as Row;
+  const old = await call('org', '/message-trace?status=DEFERRED');
+  assert.deepEqual((old.json['items'] as Row[])[0]!['metadata'], JSON.parse(JSON.stringify(stored)));
+  const { trace: _t, ...storedPlain } = stored;
+  assert.deepEqual(((await call('org', '/message-trace/lDef')).json['entry'] as Row)['metadata'], JSON.parse(JSON.stringify(storedPlain)));
+
+  // a schema-2 row: the old flat keys with string values and the old meaning of messageId
+  const list = await call('org', '/message-trace?traceId=trace-0000-aaaa');
+  const del = (list.json['items'] as Row[]).find((x) => x['id'] === 'lDel2')!['metadata'] as Row;
+  assert.deepEqual({ ...del, trace: undefined }, {
+    sender: 'ua1@a.example', recipient: 'y@ext.test', subject: 'Neu', status: 'DELIVERED', direction: 'OUTBOUND',
+    messageId: 'api-job-777777', headerMessageId: '<out2@a.example>', jobId: 'api-job-777777', attempt: '1', size: '2048', smtpCode: '250',
+    trace: undefined,
+  });
+  assert.equal(((del['trace'] as Row)['stages'] as Row[]).length, 1, 'the raw trace stays in the list, as before');
+  const acc = (list.json['items'] as Row[]).find((x) => x['id'] === 'lAcc2')!['metadata'] as Row;
+  assert.deepEqual([acc['messageId'], acc['headerMessageId'], acc['protocol']], ['api-job-777777', '<out2@a.example>', 'web']);
 });
 
 test('pure: correlation keys, direction, outbound hops, rule names', () => {

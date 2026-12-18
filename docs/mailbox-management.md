@@ -58,6 +58,25 @@ Open clients drop the mailbox then:
 | MAPI | on the event, or at the latest 30 s later at the next Execute |
 | JMAP push | EventSource re-resolves the accounts on the grantee's `permission-change` (a revoked account's changes stop, a new grant is pushed) and at the latest every 30 s; the WebSocket re-resolves them on each flush (a new grant every 10th heartbeat) |
 
+#### What a client may still show after a revocation (10.13 analysis)
+
+From then on the server serves nothing of the revoked mailbox:
+
+| Path | Server answer after the revocation |
+|---|---|
+| IMAP | `LIST` / `LSUB` no longer contain its `Shared/…` / `Other Users/…` folders; `SELECT`, `EXAMINE`, `STATUS` of a name the client remembers: `NO [NONEXISTENT]` (like a mailbox that never existed) |
+| MAPI | `RopLogon` to its LegacyDN: `ecLoginPerm`. IDs a cached-mode client kept from that store (folder / message IDs, source keys, EntryIDs) name nothing on the user's own logon: folders resolve only through the logon's own folder tree, EntryIDs and source keys only with the logon's mailbox / replica GUID (`ecNotFound`) |
+| Autodiscover | no `AlternativeMailbox` for it; a request for its address gets the same Error 500 as an unknown address |
+| JMAP / REST / EAS | the account / mailbox is gone from every request (EAS never serves foreign mailboxes) |
+
+A refused logon or `SELECT` writes no `mailbox.foreign.*` audit row (only access that happened is audited).
+
+What the user may still see are **local copies on the device**, never fresh data:
+
+* **Desktop mail client with MAPI, cached mode** — the copy of the shared mailbox in the local offline file stays readable until the client drops the store. An auto-mapped mailbox is dropped at the client's next Autodiscover refresh (a restart of the client triggers one). A mailbox the user added by hand (account settings → additional mailboxes) or set up as a separate account is never dropped by the server: the user removes it there. Until then the client shows it as disconnected; nothing new arrives and nothing syncs back.
+* **IMAP clients** — local (offline) folder copies stay until the client's next folder-list refresh notices that the folders are gone. Some clients then delete them, others keep them as local folders that the user deletes by hand.
+* **Copies made while access existed** — messages the user copied or moved from the shared mailbox into the own mailbox, or saved locally, are the user's own data and stay.
+
 ### Sent items in the shared mailbox
 
 `SharedMailbox.sentCopySendAs` / `sentCopySendOnBehalf` (default off). When on, a
@@ -200,8 +219,8 @@ the delegating user); `changes` holds `mailboxId`, `source`
   global audit switch `auditLogEnabled`; BCP → Einstellungen → Sicherheit.
 * **Retention** — `ServerSettings.mailboxAccessAuditRetentionDays` (default 180,
   0 = keep): the api-gateway purges older `mailbox.foreign.*` rows hourly
-  (Redis lock `storage:mailbox-access-audit-purge:lock`). Other audit entries are
-  never purged.
+  (Redis lock `storage:mailbox-access-audit-purge:lock`). The general audit
+  retention (10.13, docs/audit-log.md) never touches these rows.
 * **Admin view** — BCP → Audit-Log, filter "Postfachzugriffe"
   (`GET /api/v1/admin/audit-log?category=mailbox-access`).
 * **Owner view** — webmail Settings → Sicherheit → "Zugriffe auf mein Postfach"
@@ -361,4 +380,5 @@ Bearbeiten → "Ordnerberechtigungen".
   api-gateway `routes/folder-permissions.test.ts`; imap-server `commands/acl-rights.test.ts`,
   `server/imap-shared.test.ts` ("w3: folder permissions"), `server/imap-protocol.test.ts` (SETACL);
   webmail / BCP `lib/folderPermissions.test.ts`; e2e step `folder-permissions`
+* revocation: mapi-server `session/foreign-access.test.ts` (logon drop, 30 s re-check, IDs of a revoked store on the own logon, `ecLoginPerm`), imap-server `server/imap-shared.test.ts` ("permission changes take effect on a live session"), autodiscover `v1-response.test.ts` (AlternativeMailbox / Error 500)
 * e2e step `mailbox-mgmt` (GAL hidden, forwarding with / without copy, reject-from 550 on port 25, send-as copy in `Shared/<box>/Sent`, From of the own Sent copy of a webmail send as, audit filter, auto-mapping)

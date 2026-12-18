@@ -15,7 +15,8 @@ import { SessionRegistry } from './registry.js';
 import { applyForeignAccessChange, FOREIGN_RECHECK_MS, revalidateIfDue, sessionsConcerned } from './foreign-access.js';
 import { MemoryRedis } from '../testing/memory-redis.js';
 import { MemoryStore } from '../testing/memory-store.js';
-import { decodeLogon, ropInput, ropOutput, responseHead, Writer, type Reader } from '../testing/mapi-client.js';
+import { decodeLogon, rop, ropInput, ropOutput, responseHead, Writer, type Reader } from '../testing/mapi-client.js';
+import { folderCounterForRow, globcntOf, makeId, replicaGuid } from '../ids.js';
 import type { MailboxRef } from '../store/types.js';
 import type { MapiSession } from './session.js';
 
@@ -52,7 +53,7 @@ async function setup(foreign: MailboxRef) {
   const r = await run(openFolder(1, 1, 2, shared[4]!), openFolder(0, 0, 3, own[4]!));
   assert.equal(responseHead(r).returnValue, 0); r.u8(); r.u8();
   assert.equal(responseHead(r).returnValue, 0); r.u8(); r.u8();
-  return { store, sessions, session, run };
+  return { store, sessions, session, run, own, shared };
 }
 
 const SHARED: MailboxRef = { mailboxId: 'mbS', kind: 'shared', email: 'team@example.test', displayName: 'Team', readOnly: false, directoryId: 'sm1' };
@@ -143,4 +144,45 @@ test('10.12.1 review: a logon id reused while the re-check awaits is not dropped
   assert.equal(await revalidateIfDue(session, store, session.foreignCheckedAt + FOREIGN_RECHECK_MS), 0);
   assert.equal(session.logons.has(1), true, 'the new logon stays');
   assert.notEqual(session.logons.get(1), checked);
+});
+
+/** MS-OXCFXICS source key: replica GUID + 6-byte global counter. */
+function sourceKeyOf(mailboxId: string, globcnt: bigint): Buffer {
+  const b = Buffer.alloc(22);
+  replicaGuid(mailboxId).copy(b, 0);
+  b.writeUIntBE(Number(globcnt), 16, 6);
+  return b;
+}
+
+test('10.13: IDs a cached-mode client remembers from a revoked shared mailbox name nothing on the own logon; a new logon is ecLoginPerm', async () => {
+  const { store, sessions, run, own, shared } = await setup(SHARED);
+  const secret = store.addMessage(store.folderByName('mbS', 'Archive').id, { subject: 'TOPSECRET' });
+  const archive = (await store.listFolders('mbS')).find((f) => f.name === 'Archive')!;
+  const archiveFid = makeId(folderCounterForRow(archive.id));
+  const mid = makeId(BigInt(secret.summary.uid));
+  // control: the IDs are right while the grant exists (shared logon 1, handle 1)
+  const openOnShared = new Writer().u8(RopId.OpenMessage).u8(1).u8(1).u8(4).u16(1252).u64(archiveFid).u8(0).u64(mid).toBuffer();
+  assert.equal(responseHead(await run(openOnShared)).returnValue, 0, 'readable while the grant exists');
+
+  store.access.set('u1', []);
+  assert.equal(await applyForeignAccessChange({ userId: 'u1', reason: 'permission-change' }, { sessions, store }), 1);
+  const NOT_FOUND = 0x8004010f;
+  // own logon (handle 0): the shared folder / message IDs, also inside an own folder
+  assert.equal(responseHead(await run(rop.openFolder(0, 4, archiveFid))).returnValue, NOT_FOUND, 'OpenFolder of a support folder ID');
+  assert.equal(responseHead(await run(rop.openFolder(0, 4, shared[4]!))).returnValue, NOT_FOUND, 'OpenFolder of the support Inbox ID');
+  assert.equal(responseHead(await run(rop.openMessage(0, 4, archiveFid, mid))).returnValue, NOT_FOUND, 'OpenMessage in a support folder');
+  assert.equal(responseHead(await run(rop.openMessage(0, 4, own[4]!, mid))).returnValue, NOT_FOUND, 'a support message ID in the own Inbox');
+  // ICS upload of the own Inbox naming the support message by its (support-replica) source keys: nothing moves
+  const opened = await run(rop.openFolder(0, 4, own[4]!), rop.openCollector(4, 5, true),
+    rop.importMessageMove(5, sourceKeyOf('mbS', globcntOf(archiveFid)), sourceKeyOf('mbS', BigInt(secret.summary.uid)), sourceKeyOf('mb1', 0x7000_0000_0001n)));
+  assert.equal(responseHead(opened).returnValue, 0); opened.u8(); opened.u8();
+  assert.equal(responseHead(opened).returnValue, 0);
+  assert.equal(responseHead(opened).returnValue, NOT_FOUND, 'SynchronizationImportMessageMove from the support mailbox');
+  // crafted: the own replica GUID with the support folder counter — the own folder tree has no such folder
+  const crafted = await run(rop.importMessageMove(5, sourceKeyOf('mb1', globcntOf(archiveFid)), sourceKeyOf('mb1', BigInt(secret.summary.uid)), sourceKeyOf('mb1', 0x7000_0000_0002n)));
+  assert.equal(responseHead(crafted).returnValue, NOT_FOUND, 'own GUID, support folder counter');
+  assert.equal(secret.summary.folderId, archive.id);
+  assert.equal(secret.deleted, false);
+  // the client's next logon to the support store (its LegacyDN): refused, so it cannot sync the copy
+  assert.equal(decodeLogon(await run(logon(1, 1, DN + SHARED.directoryId))).returnValue, 0x3f2, 'ecLoginPerm');
 });

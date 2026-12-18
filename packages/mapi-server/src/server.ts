@@ -15,6 +15,7 @@ import {
   LiveConnectionRegistry, resolveBindHost, startAuthInvalidationSubscriber, type CounterStore,
 } from '@coremail/core';
 import { connectDatabase, waitForObjectStorage, startWebmailPolicySubscriber } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { createApp } from './app.js';
 import { authenticate } from './http/auth.js';
 import { SessionRegistry, type SessionRedis } from './session/registry.js';
@@ -49,6 +50,7 @@ async function main(): Promise<void> {
   const live = new LiveConnectionRegistry('mapi');
   live.attachInvalidation();
   startAuthInvalidationSubscriber();
+  startLogForwarding('mapi-server'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   startWebmailPolicySubscriber(); // 9.4: the app-password module switch applies to MAPI logins at once
 
   const sessions = new SessionRegistry({

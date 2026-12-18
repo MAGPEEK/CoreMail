@@ -3,7 +3,7 @@ import { prisma } from '@coremail/storage/prisma';
 import {
   listAllowedSenderAddresses, createMessageInThread, threadForNewMessage, modifyFlags, loadRawMessage, parseRawMessage, storeRawMessage,
   truncateBodyColumn, uploadBuffer, attachmentKey, checkSendQuota, maxOutgoingMessageBytes, deferMailboxChanges,
-  checkSubmissionLimits, afterForeignSend, consumeSendRate,
+  checkSubmissionLimits, afterForeignSend, consumeSendRate, recordMailFlow, newTraceId, rawHeaderFacts,
   type RawSourceMessage, type SendLimitVerdict, type SendRateDecision,
 } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
@@ -331,8 +331,10 @@ export async function submitCompose(
 
     // Enqueue first: only a queued mail is reported as sent.
     const jobId = `eas-${randomUUID()}`;
+    const traceId = newTraceId(); // 10.13: correlation id (MAIL_FLOW trace.id)
     await deps.enqueue({
       messageId:    jobId,
+      traceId,
       from:         plan.envelopeFrom,
       to:           plan.recipients,
       senderUserId: userId,
@@ -341,17 +343,13 @@ export async function submitCompose(
     claimed = false; // sent: the key stays claimed
     log.info({ userId, command, jobId, from: plan.envelopeFrom, rcpt: plan.recipients.length }, 'EAS mail enqueued');
 
-    void prisma.systemLog.create({
-      data: {
-        level: 'INFO', service: 'activesync', category: 'MAIL_FLOW',
-        message: `Sent (EAS): ${plan.envelopeFrom} → ${plan.recipients.join(', ')}`,
-        userId,
-        metadata: {
-          sender: plan.envelopeFrom, recipient: plan.recipients.join(', '), subject: plan.subject,
-          status: 'ACCEPTED', messageId: jobId, direction: 'OUTBOUND', protocol: 'EAS',
-        },
-      },
-    }).catch((err: unknown) => log.warn({ err }, 'MAIL_FLOW log write failed'));
+    const facts = rawHeaderFacts(plan.raw);
+    void recordMailFlow({
+      service: 'activesync', message: `Sent (EAS): ${plan.envelopeFrom} → ${plan.recipients.join(', ')}`, userId,
+      direction: 'OUTBOUND', status: 'ACCEPTED', envelopeFrom: plan.envelopeFrom, recipients: plan.recipients,
+      headerFrom: facts.headerFrom, subject: plan.subject, messageId: facts.messageId,
+      size: plan.raw.length, queueId: jobId, protocol: 'EAS', traceId,
+    });
 
     if (source) {
       await deps.markSource(source, command === 'SmartReply' ? '\\Answered' : '$Forwarded').catch((err: unknown) =>

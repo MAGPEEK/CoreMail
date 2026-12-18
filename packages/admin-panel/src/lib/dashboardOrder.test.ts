@@ -74,3 +74,13 @@ test('a saved pre-10.12.1 order migrates to the layout it showed', () => {
   assert.deepEqual(migrated.slice(11), ['recent-errors', 'recent-audit', 'attack-events', 'recent-logins', 'system-strip']);
   assert.equal(new Set(migrated).size, 16);
 });
+
+test('a widened row spreads the rest evenly, from the last card back', () => {
+  // server-info 4 + server-resources 4, then mails-chart (8) no longer fits → 6 + 6
+  assert.deepEqual(rowsOf(['server-info', 'server-resources', 'mails-chart']), [
+    ['server-info:6', 'server-resources:6'],
+    ['mails-chart:12'],
+  ]);
+  // 4 + 3 + 3 (rest 2) → 4 + 4 + 4
+  assert.deepEqual(rowsOf(['queue-status', 'kpi-users', 'kpi-domains', 'mails-chart'])[0], ['queue-status:4', 'kpi-users:4', 'kpi-domains:4']);
+});

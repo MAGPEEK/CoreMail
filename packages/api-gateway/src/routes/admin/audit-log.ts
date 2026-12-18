@@ -7,6 +7,7 @@
  *   GET /api/v1/admin/audit-log               — list (filterable, paginated)
  *   GET /api/v1/admin/audit-log/export.csv    — CSV export (all filters)
  *   GET /api/v1/admin/audit-log/export.pdf    — PDF export (all filters, capped at 1000 rows)
+ *   GET /api/v1/admin/audit-log/export.jsonl  — JSON Lines, oldest first, `since` cursor (10.13, SIEM pull)
  *   GET /api/v1/admin/audit-log/stats         — Statistics dashboard
  *   POST /api/v1/admin/audit-log/verify-export — check an export's signature (v8.1)
  *
@@ -20,6 +21,7 @@
 import express, { Router, type Router as RouterType, type Request, type Response } from 'express';
 import PDFDocument from 'pdfkit';
 import { prisma } from '@coremail/storage/prisma';
+import { addressHmacKey, redactValue } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { csvCell, exportSignature, verifyExportSignature } from '../../lib/export-safety.js';
 import { redactorOf, requireUnscoped, scopeOf } from '../../middleware/admin-scope.js';
@@ -402,6 +404,7 @@ adminAuditLogRouter.get('/export.csv', async (req: Request, res: Response) => {
     'success',
     'errorMsg',
     'changes',
+    'requestId', // 10.13 (last, so existing column positions stay)
   ].join(',');
 
   const csvRows = entries.map((e) =>
@@ -418,6 +421,7 @@ adminAuditLogRouter.get('/export.csv', async (req: Request, res: Response) => {
       e.success ? 'true' : 'false',
       csvEscape(e.errorMsg ?? ''),
       csvEscape(e.changes ? JSON.stringify(e.changes) : ''),
+      csvEscape(e.requestId ?? ''),
     ].join(','),
   );
 
@@ -455,21 +459,7 @@ adminAuditLogRouter.get('/export.json', async (req: Request, res: Response) => {
       filters,
       schemaVersion: '1.0',
     },
-    entries: entries.map((e) => ({
-      id:         e.id,
-      timestamp:  e.timestamp.toISOString(),
-      actorId:    e.actorId,
-      actorEmail: e.actorEmail,
-      action:     e.action,
-      targetType: e.targetType,
-      targetId:   e.targetId,
-      targetName: e.targetName,
-      ipAddress:  e.ipAddress,
-      userAgent:  e.userAgent,
-      success:    e.success,
-      errorMsg:   e.errorMsg,
-      changes:    e.changes,
-    })),
+    entries: entries.map(exportEntry),
   };
   const payload = JSON.stringify(payloadObj, null, 2);
   const signature = exportSignature(payload);
@@ -481,6 +471,123 @@ adminAuditLogRouter.get('/export.json', async (req: Request, res: Response) => {
   res.setHeader('X-CoreMail-Export-Entries', String(entries.length));
   res.setHeader('X-CoreMail-Export-Generated-At', new Date().toISOString());
   res.setHeader('Access-Control-Expose-Headers', 'X-CoreMail-Signature, X-CoreMail-Export-Entries, X-CoreMail-Export-Generated-At');
+  res.send(payload);
+});
+
+/** Pure: one exported entry (JSON and JSON Lines exports). */
+export function exportEntry(e: AuditRow): Record<string, unknown> {
+  return {
+    id:         e.id,
+    timestamp:  e.timestamp.toISOString(),
+    actorId:    e.actorId,
+    actorEmail: e.actorEmail,
+    action:     e.action,
+    targetType: e.targetType,
+    targetId:   e.targetId,
+    targetName: e.targetName,
+    ipAddress:  e.ipAddress,
+    userAgent:  e.userAgent,
+    requestId:  e.requestId,
+    success:    e.success,
+    errorMsg:   e.errorMsg,
+    changes:    e.changes,
+  };
+}
+
+// ─── GET /api/v1/admin/audit-log/export.jsonl ───────────────────────────────
+// 10.13: JSON Lines for SIEM pulls (docs/log-forwarding.md). Oldest first in
+// (timestamp, id) order. `since` = an ISO time (entries at or after it) or the
+// id of the last entry received (entries strictly after it — the
+// X-CoreMail-Export-Next-Cursor of the previous page; an unknown id answers 400).
+// `limit` 1–10000 (default 1000); X-CoreMail-Export-Has-More says whether the
+// page was full. `addresses=hmac` replaces every address by the keyed HMAC the
+// log forwarder uses. Same filters, scope and redaction rules as the other
+// exports; signed like them. A row committed late with an earlier timestamp can
+// fall behind a cursor — overlap the pulls (e.g. `since` = last time − 1 min).
+
+export const JSONL_DEFAULT_LIMIT = 1000;
+export const JSONL_MAX_LIMIT = 10_000;
+
+/** Pure: page size of a JSON Lines export (garbage → default). */
+export function jsonlLimit(raw: string | undefined): number {
+  const n = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(n) ? Math.min(Math.max(n, 1), JSONL_MAX_LIMIT) : JSONL_DEFAULT_LIMIT;
+}
+
+export type SinceCursor = { at: Date } | { afterId: string };
+
+/** Pure: the `since` parameter — null = none, 'invalid' = unusable. */
+export function parseSince(raw: string | undefined): SinceCursor | null | 'invalid' {
+  if (raw === undefined || raw === '') return null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+    const at = new Date(raw);
+    return Number.isNaN(at.getTime()) ? 'invalid' : { at };
+  }
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? { afterId: raw } : 'invalid';
+}
+
+/** Pure: entries strictly after `anchor` in (timestamp, id) order. */
+export function afterRowWhere(anchor: { timestamp: Date; id: string }): Record<string, unknown> {
+  return { OR: [{ timestamp: { gt: anchor.timestamp } }, { timestamp: anchor.timestamp, id: { gt: anchor.id } }] };
+}
+
+/**
+ * Pure (10.13 review): the lookup of an id cursor — for a scoped admin only an
+ * entry of its scope, so an id outside it answers like an unknown id (no
+ * existence or timestamp oracle).
+ */
+export function cursorAnchorWhere(id: string, targets: AuditScopeTargets | null): Record<string, unknown> {
+  return targets ? andWhere({ id }, auditScopeWhere(targets)) : { id };
+}
+
+adminAuditLogRouter.get('/export.jsonl', async (req: Request, res: Response) => {
+  const filters = requestFilters(req, res);
+  if (!filters) return;
+  const q = stringQuery(req.query);
+  const since = parseSince(q['since']);
+  if (since === 'invalid') { res.status(400).json({ error: 'since: an ISO time or the id of an entry', code: 'INVALID_CURSOR' }); return; }
+  const addresses = q['addresses'] ?? 'clear';
+  if (addresses !== 'clear' && addresses !== 'hmac') { res.status(400).json({ error: 'addresses must be clear or hmac', code: 'INVALID_FILTER' }); return; }
+
+  const targets = await auditScopeTargets(req);
+  let cursor: Record<string, unknown> = {};
+  if (since && 'at' in since) cursor = { timestamp: { gte: since.at } };
+  else if (since) {
+    const anchor = await prisma.auditLog.findFirst({ where: cursorAnchorWhere(since.afterId, targets), select: { id: true, timestamp: true } });
+    if (!anchor) { res.status(400).json({ error: 'Unknown cursor', code: 'INVALID_CURSOR' }); return; }
+    cursor = afterRowWhere(anchor);
+  }
+  const limit = jsonlLimit(q['limit']);
+  // scoped admins: text filters run on the redacted entries (no oracle), like readEntries
+  const textInMemory = !!targets && hasTextFilter(filters);
+  const { actorEmail: _actor, searchText: _search, ...withoutText } = filters;
+  let where = andWhere(buildWhere(textInMemory ? withoutText : filters), cursor);
+  if (targets) where = andWhere(where, auditScopeWhere(targets));
+  const rows = await prisma.auditLog.findMany({ where, orderBy: [{ timestamp: 'asc' }, { id: 'asc' }], take: limit });
+
+  let entries = rows;
+  if (targets) {
+    const redactor = await redactorOf(req);
+    entries = rows.map((e) => redactAuditEntry(redactor, e));
+    if (textInMemory) entries = entries.filter((e) => matchesAuditText(e, filters));
+  }
+  const key = addresses === 'hmac' ? addressHmacKey() : null;
+  const payload = entries
+    .map((e) => JSON.stringify(addresses === 'hmac' ? redactValue(exportEntry(e), { addresses: 'hmac', subject: true }, key) : exportEntry(e)))
+    .map((line) => `${line}\n`).join('');
+  const last = rows[rows.length - 1];
+  const dateStr = new Date().toISOString().slice(0, 10);
+
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="audit-log-${dateStr}.jsonl"`);
+  res.setHeader('X-CoreMail-Signature', exportSignature(payload));
+  res.setHeader('X-CoreMail-Export-Entries', String(entries.length));
+  // the cursor is the last entry SCANNED (a scoped text filter may skip entries of the page)
+  if (last) res.setHeader('X-CoreMail-Export-Next-Cursor', last.id);
+  res.setHeader('X-CoreMail-Export-Has-More', rows.length === limit ? 'true' : 'false');
+  res.setHeader('X-CoreMail-Export-Generated-At', new Date().toISOString());
+  res.setHeader('Access-Control-Expose-Headers',
+    'X-CoreMail-Signature, X-CoreMail-Export-Entries, X-CoreMail-Export-Next-Cursor, X-CoreMail-Export-Has-More, X-CoreMail-Export-Generated-At');
   res.send(payload);
 });
 
@@ -539,6 +646,7 @@ adminAuditLogRouter.get('/export.pdf', async (req: Request, res: Response) => {
     { label: 'Aktion',    width: 130 },
     { label: 'Ziel',      width: 220 },
     { label: 'Status',    width: 60  },
+    { label: 'Request-ID', width: 100 }, // 10.13
   ];
   const startX = doc.page.margins.left;
   const tableWidth = cols.reduce((sum, c) => sum + c.width, 0);
@@ -579,6 +687,7 @@ adminAuditLogRouter.get('/export.pdf', async (req: Request, res: Response) => {
       e.action,
       target || '—',
       e.success ? 'OK' : 'FAIL',
+      e.requestId ?? '—',
     ];
 
     if (!e.success) {

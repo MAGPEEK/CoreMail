@@ -279,6 +279,12 @@ test('submit: queue job (envelope incl. Bcc, raw without Bcc), Sent copy, draft 
   assert.deepEqual(sentRows[0]!['flags'], ['\\Seen']);
   assert.ok(db.messages.find((m) => m['id'] === draft.id)!['deletedAt'] instanceof Date);
   assert.equal(logs.length, 1);
+  // 10.13: ECS-like MAIL_FLOW row correlated with the queue job by trace.id
+  const meta = (logs[0] as { data: { metadata: Record<string, any> } }).data.metadata;
+  assert.equal(meta['schema'], 2);
+  assert.match(String(job.traceId), /^[0-9a-f-]{36}$/);
+  assert.equal(meta['trace']['id'], job.traceId);
+  assert.deepEqual([meta['queue']['id'], meta['protocol']], [job.messageId, 'MAPI']);
 });
 
 test('submit with DeleteAfterSubmit (saveCopy false) files no Sent copy; send as a shared mailbox', async () => {

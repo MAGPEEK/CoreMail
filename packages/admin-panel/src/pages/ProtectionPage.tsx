@@ -1276,7 +1276,7 @@ export function ProtectionPage() {
       />
 
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 max-w-6xl mx-auto">
+        <div className={PAGE_CLASS}>
           <PageHeader titleKey="nav_protection" description={t('smx_protection_desc')} />
           {!props && (
             <div className="text-sm text-fg-subtle">{t('smx_settings_loading')}</div>

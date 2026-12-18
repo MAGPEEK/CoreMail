@@ -23,6 +23,7 @@ import {
 } from '@coremail/core';
 import {
   prisma, addressesOf, parseHeaderFields, findBodyStart, stripHeaders, INTERNAL_MAIL_HEADERS,
+  recordMailFlow, newTraceId, headerFromAddress,
 } from '@coremail/storage';
 import { BARE_POSTMASTER, type SmtpHandlers, type AuthUser, type MessageMeta } from '../core/types.js';
 import { expandRecipientsWithOrigins, isLocalDomainAddress } from '../handlers/expand.js';
@@ -217,12 +218,15 @@ export interface RelayScanRequest {
   to: string[];
   hostname: string;
   helo?: string;
+  /** 10.13: correlation id (logged with the verdict). */
+  traceId?: string;
 }
 
 /** POST /check/malware (attachment filter + ClamAV) of the security-filter. */
 function scanRelayed(raw: Buffer, s: RelayScanRequest): Promise<ContentFilterVerdict> {
   return callContentFilter(SECURITY_FILTER_URL, '/check/malware', raw, asciiJson(filterContext({
     senderIp: s.ip, mailFrom: s.from, rcpts: s.to, hostname: s.hostname, ...(s.helo ? { helo: s.helo } : {}),
+    ...(s.traceId ? { traceId: s.traceId } : {}),
   })));
 }
 
@@ -243,6 +247,7 @@ export interface RelayDelivery {
 async function deliverRelayed(d: RelayDelivery, isLocal: (a: string) => Promise<boolean>): Promise<void> {
   const hostname = d.meta?.hostname ?? defaultHostname();
   const raw = d.raw;
+  const traceId = d.meta?.traceId ?? newTraceId(); // 10.13: correlation id
 
   const local: string[] = [];
   const external: string[] = [];
@@ -262,6 +267,7 @@ async function deliverRelayed(d: RelayDelivery, isLocal: (a: string) => Promise<
       const result = await storeInboundMessage(raw, {
         fromAddr: d.from, rcptTo: rcpt, toJunk: false, deliveryKey: attemptKey,
         senderAuth: { authenticatedSender: d.from },
+        traceId,
       });
       return toLocalOutcome(result);
     },
@@ -269,6 +275,7 @@ async function deliverRelayed(d: RelayDelivery, isLocal: (a: string) => Promise<
       const jobDsn = dsnForRecipients(dsn, rcpts);
       await enqueueOutbound({
         messageId: crypto.randomUUID(),
+        traceId,
         from: d.from,
         to: rcpts,
         rawMessage: raw.toString('base64'),
@@ -280,25 +287,19 @@ async function deliverRelayed(d: RelayDelivery, isLocal: (a: string) => Promise<
     from: d.from, originals: local, origins, outcomes, dsn, hostname, deliveredRaw: raw, ndrRaw: raw,
   });
 
-  void prisma.systemLog.create({
-    data: {
-      level: 'INFO',
-      service: 'smtp-server',
-      category: 'MAIL_FLOW',
-      message: `Device relay: ${d.from} → ${d.to.join(', ')}`,
-      metadata: {
-        sender: d.from,
-        recipient: d.to.join(', '),
-        status: 'ACCEPTED',
-        size: String(raw.length),
-        localCount: String(local.length),
-        externalCount: String(external.length),
-        direction: 'OUTBOUND',
-        relay: 'device',
-        ip: d.ip,
-      },
-    },
-  }).catch((err: unknown) => log.error({ err }, 'MAIL_FLOW log failed'));
+  void recordMailFlow({
+    service: 'smtp-server',
+    message: `Device relay: ${d.from} → ${d.to.join(', ')}`,
+    direction: 'OUTBOUND',
+    status: 'ACCEPTED',
+    envelopeFrom: d.from,
+    recipients: d.to,
+    headerFrom: headerFromAddress(raw),
+    size: raw.length,
+    clientIp: d.ip,
+    traceId,
+    extra: { localCount: local.length, externalCount: external.length, relay: 'device' },
+  });
   log.info({ from: d.from, ip: d.ip, local: local.length, external: external.length }, 'Device relay: message accepted');
 }
 
@@ -434,7 +435,7 @@ export function withDeviceRelay(base: SmtpHandlers, listenerPort: number, deps: 
     // The malware checks cannot inspect larger bodies — never relay unscanned.
     if (prepared.length > CONTENT_FILTER_MAX_BYTES) throw new Error('552 5.3.4 Message too big for content inspection');
     const outcome = relayScanOutcome(
-      await deps.scan(prepared, { ip, from, to, hostname, ...(meta?.helo ? { helo: meta.helo } : {}) }),
+      await deps.scan(prepared, { ip, from, to, hostname, ...(meta?.helo ? { helo: meta.helo } : {}), ...(meta?.traceId ? { traceId: meta.traceId } : {}) }),
       hostname,
     );
     if (outcome.kind === 'refuse') {
@@ -460,5 +461,6 @@ export function withDeviceRelay(base: SmtpHandlers, listenerPort: number, deps: 
     await relay(raw, from, to, ip, meta);
   }
 
-  return { onConnect: base.onConnect, onMailFrom: base.onMailFrom, onRcptTo, onMessage };
+  // 10.13: the pre-queue rejection log of the base handlers stays in place
+  return { onConnect: base.onConnect, onMailFrom: base.onMailFrom, onRcptTo, onMessage, ...(base.onReject ? { onReject: base.onReject } : {}) };
 }

@@ -8,6 +8,11 @@ import { monitoringDe, monitoringEn } from './ux/monitoring.ts';
 import { complianceDe, complianceEn } from './ux/compliance.ts';
 import { recipientsDe, recipientsEn } from './ux/recipients.ts';
 import { archiveDe, archiveEn } from './ux/archive.ts';
+import { logRetentionDe, logRetentionEn } from './ux/logRetention.ts';
+import { logForwardingDe, logForwardingEn } from './ux/logForwarding.ts';
+import { retentionEvidenceDe, retentionEvidenceEn } from './ux/retentionEvidence.ts';
+import { displayScaleDe, displayScaleEn } from './ux/displayScale.ts';
+import { mailFlowLogDe, mailFlowLogEn } from './ux/mailFlowLog.ts';
 
 // ── 10.6: passkeys (login page, Authentifizierung → Passkeys, mailbox dialog) ─
 const passkeyBcpDe = {
@@ -357,6 +362,11 @@ const de = {
   ...complianceDe,
   ...recipientsDe,
   ...archiveDe,
+  ...logRetentionDe,
+  ...logForwardingDe,
+  ...retentionEvidenceDe,
+  ...displayScaleDe,
+  ...mailFlowLogDe,
   ...httpsCheckDe,
   ...proxyHintsDe,
   // ── Navigation — Single entries ──────────────────────────────────────────
@@ -2054,6 +2064,11 @@ const en: { [K in keyof DE]: string } = {
   ...complianceEn,
   ...recipientsEn,
   ...archiveEn,
+  ...logRetentionEn,
+  ...logForwardingEn,
+  ...retentionEvidenceEn,
+  ...displayScaleEn,
+  ...mailFlowLogEn,
   ...httpsCheckEn,
   ...proxyHintsEn,
   // ── Navigation — Single entries ──────────────────────────────────────────

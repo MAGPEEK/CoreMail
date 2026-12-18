@@ -9,9 +9,40 @@
  * `mail/<folder>/<uid>.eml` with the flag \Seen. Additions stay optional, so
  * the format version stays 1. Pure.
  */
+import { createHash } from 'node:crypto';
 import type { ContactGroupMember } from '@coremail/storage';
 
 export const MANIFEST_NAME = 'coremail-manifest.json';
+/**
+ * 10.13: SHA-256 of the manifest in `sha256sum` format next to it, so the
+ * manifest (and through its per-file hashes every entry) can be verified with
+ * standard tools: `sha256sum -c coremail-manifest.sha256`.
+ */
+export const MANIFEST_HASH_NAME = 'coremail-manifest.sha256';
+
+/** Max. length of an export's case reference. */
+export const CASE_REFERENCE_MAX = 100;
+
+export const sha256Hex = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
+
+/** Content of MANIFEST_HASH_NAME for a manifest JSON. */
+export function manifestHashLine(manifestJson: string): string {
+  return `${sha256Hex(manifestJson)}  ${MANIFEST_NAME}\n`;
+}
+
+/**
+ * Validates an optional case reference (export evidence): absent / empty → null,
+ * otherwise trimmed, at most CASE_REFERENCE_MAX characters, no control characters.
+ */
+export function parseCaseReference(v: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (v === undefined || v === null) return { ok: true, value: null };
+  if (typeof v !== 'string') return { ok: false, error: 'caseReference must be a string' };
+  const s = v.trim();
+  if (!s) return { ok: true, value: null };
+  if (s.length > CASE_REFERENCE_MAX) return { ok: false, error: `caseReference: at most ${CASE_REFERENCE_MAX} characters` };
+  if (/[\u0000-\u001f\u007f]/.test(s)) return { ok: false, error: 'caseReference: control characters are not allowed' };
+  return { ok: true, value: s };
+}
 
 /** 9.3 review: the manifest is read (and JSON-parsed) only up to a limit — at least 16 MiB. */
 export const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
@@ -38,6 +69,15 @@ export interface ManifestMessage {
   /** 9.5: internal date (when the message arrived in the mailbox, ISO); absent before 9.5. */
   internalDate?: string;
   size: number;
+  /** 10.13: SHA-256 (hex) of the entry's bytes; absent before 10.13. */
+  sha256?: string;
+}
+
+/** 10.13: a non-mail entry of the archive (contacts, calendars) with its hash. */
+export interface ManifestFile {
+  path: string;
+  size: number;
+  sha256: string;
 }
 
 /** 9.5: one contact group of the archive (`contacts/<id>.vcf`). */
@@ -55,6 +95,10 @@ export interface BackupManifest {
   folders: string[];
   messages: ManifestMessage[];
   contactGroups?: ManifestContactGroup[];
+  /** 10.13: every other entry with its hash (contacts, contact groups, calendars). */
+  files?: ManifestFile[];
+  /** 10.13: case reference of an admin export. */
+  caseReference?: string;
 }
 
 const iso = (d: Date): string => (Number.isNaN(d.getTime()) ? new Date(0) : d).toISOString();
@@ -65,10 +109,21 @@ export class ManifestBuilder {
   private readonly folderIndex = new Map<string, number>();
   private readonly messages: ManifestMessage[] = [];
   private readonly contactGroups: ManifestContactGroup[] = [];
+  private readonly files: ManifestFile[] = [];
 
-  constructor(private readonly userId: string, private readonly createdAt: Date = new Date()) {}
+  constructor(
+    private readonly userId: string,
+    private readonly createdAt: Date = new Date(),
+    private readonly caseReference: string | null = null,
+  ) {}
 
-  add(path: string, folder: string, flags: string[], date: Date, size: number, internalDate?: Date): void {
+  /** 10.13: records a non-mail entry with its hash. */
+  addFile(path: string, content: Buffer | string): void {
+    const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    this.files.push({ path, size: buf.length, sha256: sha256Hex(buf) });
+  }
+
+  add(path: string, folder: string, flags: string[], date: Date, size: number, internalDate?: Date, sha256?: string): void {
     let idx = this.folderIndex.get(folder);
     if (idx === undefined) {
       idx = this.folders.length;
@@ -79,6 +134,7 @@ export class ManifestBuilder {
       path, folder: idx, flags: [...flags], date: iso(date),
       ...(internalDate && !Number.isNaN(internalDate.getTime()) ? { internalDate: internalDate.toISOString() } : {}),
       size,
+      ...(sha256 ? { sha256 } : {}),
     });
   }
 
@@ -97,6 +153,8 @@ export class ManifestBuilder {
       folders: [...this.folders],
       messages: this.messages,
       ...(this.contactGroups.length ? { contactGroups: this.contactGroups } : {}),
+      ...(this.files.length ? { files: this.files } : {}),
+      ...(this.caseReference ? { caseReference: this.caseReference } : {}),
     };
   }
 }

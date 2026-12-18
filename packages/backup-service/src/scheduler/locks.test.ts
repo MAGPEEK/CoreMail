@@ -13,7 +13,7 @@ process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'x'.repeat(40);
 process.env['PEPPER'] ??= 'y'.repeat(40);
 (globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined };
-const { retentionTick, scheduleTick, runRetentionLocked, startRetentionRun } = await import('./index.js');
+const { retentionTick, scheduleTick, runRetentionLocked, startRetentionRun, previewRetentionExclusive } = await import('./index.js');
 
 class FakeRedis implements LockRedis {
   store = new Map<string, { value: string; expiresAt: number }>();
@@ -38,7 +38,7 @@ class FakeRedis implements LockRedis {
 }
 
 const deferred = () => { let resolve!: () => void; const p = new Promise<void>((r) => { resolve = r; }); return { p, resolve }; };
-const fakeResult = { runId: 'r', policiesProcessed: 0, mailboxesScanned: 0, itemsScanned: 0, itemsArchived: 0, itemsSoftDeleted: 0, itemsHardDeleted: 0, itemsMarked: 0, throttled: false, errors: [] };
+const fakeResult = { runId: 'r', dryRun: false, policiesProcessed: 0, mailboxesScanned: 0, itemsScanned: 0, itemsArchived: 0, itemsSoftDeleted: 0, itemsHardDeleted: 0, itemsMarked: 0, throttled: false, errors: [] };
 
 test('fireSlot rounds to the nearest minute (tolerates clock skew between instances)', () => {
   assert.equal(fireSlot(10 * 60_000 - 20_000), 10);
@@ -133,4 +133,18 @@ test('startRetentionRun (10.9.6): answers once the run holds the lock, not when 
   await new Promise((res) => setImmediate(res));
   assert.equal(finished, true);
   assert.equal(r.store.has(LOCK_KEYS.retentionRun), false, 'lock released after the run');
+});
+
+test('previewRetentionExclusive (10.13 review): one preview per policy at a time; other policies and later previews run', async () => {
+  const r = new FakeRedis();
+  const gate = deferred();
+  const fake = { policyId: 'p1' } as never;
+  const first = previewRetentionExclusive('p1', r, async () => { await gate.p; return fake; });
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(await previewRetentionExclusive('p1', r, async () => fake), { ran: false }, 'second preview of p1 refused');
+  assert.equal((await previewRetentionExclusive('p2', r, async () => null)).ran, true, 'another policy is independent');
+  gate.resolve();
+  assert.deepEqual(await first, { ran: true, value: fake });
+  assert.equal(r.store.has(LOCK_KEYS.retentionPreview('p1')), false, 'lock released');
+  assert.equal((await previewRetentionExclusive('p1', r, async () => fake)).ran, true);
 });

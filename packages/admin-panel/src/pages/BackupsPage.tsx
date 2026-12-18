@@ -1,4 +1,7 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { SaveBar } from '../components/SaveBar.js';
+import { useUnsavedChanges } from '../hooks/useUnsavedChanges.js';
+import { errorMessage } from '../lib/errors.js';
 import { Modal } from '../components/Modal.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { Tabs, type TabItem } from '../components/Tabs.js';
@@ -74,6 +77,9 @@ interface BackupJob {
   messageCount: number | null;
   triggeredBy: string;
   createdAt: string;
+  /** 10.13: export evidence — optional case reference and the archive's SHA-256 */
+  caseReference?: string | null;
+  sha256?: string | null;
   /** 9.3: restore counts / heartbeat / target folder */
   progressMeta?: unknown;
 }
@@ -95,6 +101,13 @@ interface BackupSchedule {
 interface UserItem { id: string; email: string; displayName: string | null }
 interface EncryptionState { encrypted: boolean; keySource: 'env' | 'derived' | null; keyId?: string; decryptKeys?: number; error?: string }
 interface S3BackupObject { key: string; size: number; lastModified: string }
+// 10.13: GET /admin/backups/object-lock (backup-service upload/object-lock.ts)
+type LockMode = 'GOVERNANCE' | 'COMPLIANCE';
+interface ObjectLockSettings { enabled: boolean; mode: LockMode; days: number }
+interface ObjectLockState {
+  settings: ObjectLockSettings;
+  bucket: { available: true } | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string };
+}
 
 const STATUS_LABEL: Record<string, { label: TranslationKey; color: string; icon: React.ReactNode }> = {
   PENDING:    { label: 'arx_bk_st_pending',   color: 'text-fg-subtle',  icon: <Clock      size={13} /> },
@@ -206,8 +219,10 @@ export function BackupsPage() {
   });
 
   const triggerMailboxBackup = useMutation({
-    mutationFn: (vars: { userId: string; format: 'zip' | 'mbox' }) =>
-      api.post<{ jobId: string; userEmail: string }>(`/admin/backups/mailbox/${vars.userId}`, { format: vars.format }),
+    mutationFn: (vars: { userId: string; format: 'zip' | 'mbox'; caseReference: string }) =>
+      api.post<{ jobId: string; userEmail: string }>(`/admin/backups/mailbox/${vars.userId}`, {
+        format: vars.format, ...(vars.caseReference.trim() ? { caseReference: vars.caseReference.trim() } : {}),
+      }),
     onSuccess: (r) => {
       toast.success(t('arx_bk_mailbox_started').replace('{email}', r.userEmail));
       void qc.invalidateQueries({ queryKey: ['admin-backups-jobs'] });
@@ -324,7 +339,7 @@ export function BackupsPage() {
       key: 'scope', header: t('bk_col_scope'), sortValue: (j) => `${j.scope} ${j.userId ? userEmailById(j.userId) : ''}`, className: 'text-xs',
       cell: (j) => (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-surface-2 rounded text-fg-muted">
-          {jobScopeLabel(j.scope)}{j.userId ? ` · ${userEmailById(j.userId)}` : ''}
+          {jobScopeLabel(j.scope)}{j.userId ? ` · ${userEmailById(j.userId)}` : ''}{j.caseReference ? ` · ${j.caseReference}` : ''}
         </span>
       ),
     },
@@ -518,7 +533,7 @@ export function BackupsPage() {
           users={users}
           onFullBackup={() => triggerFullBackup.mutate()}
           fullPending={triggerFullBackup.isPending}
-          onMailboxBackup={(uid, fmt) => triggerMailboxBackup.mutate({ userId: uid, format: fmt })}
+          onMailboxBackup={(uid, fmt, caseReference) => triggerMailboxBackup.mutate({ userId: uid, format: fmt, caseReference })}
           mailboxPending={triggerMailboxBackup.isPending}
         />
       )}
@@ -604,6 +619,9 @@ export function BackupsPage() {
           </div>
         </div>
       )}
+
+      {/* 10.13: S3 Object Lock (servers read; only ORGANIZATION_MANAGEMENT may change it) */}
+      {tab === 'schedules' && caps.operations && <ObjectLockCard canWrite={role === 'ORGANIZATION_MANAGEMENT'} />}
 
       {/* TAB: Backup archive (formerly "S3 snapshots") */}
       {tab === 'archive' && (
@@ -718,12 +736,13 @@ function ActionsTab(props: {
   users: UserItem[];
   onFullBackup: () => void;
   fullPending: boolean;
-  onMailboxBackup: (userId: string, format: 'zip' | 'mbox') => void;
+  onMailboxBackup: (userId: string, format: 'zip' | 'mbox', caseReference: string) => void;
   mailboxPending: boolean;
 }) {
   const t = useT();
   const [mailboxUserId, setMailboxUserId] = useState('');
   const [mailboxFormat, setMailboxFormat] = useState<'zip' | 'mbox'>('zip');
+  const [caseReference, setCaseReference] = useState('');
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -790,9 +809,21 @@ function ActionsTab(props: {
               <option value="mbox">{t('arx_bk_fmt_mbox')}</option>
             </select>
           </div>
+          <div>
+            <label htmlFor="bk-mailbox-case" className="block text-xs font-medium text-fg-muted mb-1">{t('rte_case_reference')}</label>
+            <input
+              id="bk-mailbox-case"
+              value={caseReference}
+              maxLength={100}
+              onChange={(e) => setCaseReference(e.target.value)}
+              aria-describedby="bk-mailbox-case-hint"
+              className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg"
+            />
+            <p id="bk-mailbox-case-hint" className="text-[11px] text-fg-subtle mt-1">{t('rte_case_reference_hint')}</p>
+          </div>
           <Can action="backupMailboxData">
           <button
-            onClick={() => props.onMailboxBackup(mailboxUserId, mailboxFormat)}
+            onClick={() => props.onMailboxBackup(mailboxUserId, mailboxFormat, caseReference)}
             disabled={!mailboxUserId || props.mailboxPending}
             className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-sm bg-accent hover:bg-accent/90 text-white rounded disabled:opacity-50 mt-2"
           >
@@ -802,6 +833,77 @@ function ActionsTab(props: {
           </Can>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── 10.13: S3 Object Lock card (Zeitpläne tab) ─────────────────────────────
+function ObjectLockCard({ canWrite }: { canWrite: boolean }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const { data } = useQuery<ObjectLockState>({
+    queryKey: ['admin-backups-object-lock'],
+    queryFn: () => api.get<ObjectLockState>('/admin/backups/object-lock'),
+    staleTime: 60_000,
+    meta: { silentError: true },
+  });
+  const [form, setForm] = useState<ObjectLockSettings | null>(null);
+  useEffect(() => { if (data) setForm(data.settings); }, [data]);
+  const save = useMutation({
+    mutationFn: (s: ObjectLockSettings) => api.put<ObjectLockState>('/admin/backups/object-lock', s),
+    onSuccess: () => { toast.success(t('rte_lock_saved')); void qc.invalidateQueries({ queryKey: ['admin-backups-object-lock'] }); },
+  });
+  const dirty = !!data && !!form && (form.enabled !== data.settings.enabled || form.mode !== data.settings.mode || form.days !== data.settings.days);
+  useUnsavedChanges(dirty);
+  if (!data || !form) return null;
+  const unavailable = !data.bucket.available;
+  // enabling needs a lock-capable bucket; switching it off always works
+  const locked = !canWrite || (unavailable && !data.settings.enabled);
+  const daysValid = Number.isInteger(form.days) && form.days >= 1 && form.days <= 3650;
+  return (
+    <div className="bg-surface border border-line rounded p-5 mt-3 space-y-3">
+      <div className="flex items-start gap-3">
+        <ShieldCheck size={20} className="text-accent-fg mt-0.5" aria-hidden="true" />
+        <div>
+          <h3 className="text-sm font-semibold text-fg">{t('rte_lock_title')}</h3>
+          <p className="text-xs text-fg-subtle mt-1">{t('rte_lock_desc')}</p>
+        </div>
+      </div>
+      {!data.bucket.available && (
+        <div role="status" className="flex items-start gap-2 px-3 py-2 rounded border border-warning-line bg-warning-bg text-warning-fg text-xs">
+          <AlertCircle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{t(data.bucket.reason === 'not-enabled' ? 'rte_lock_unavailable_not_enabled' : 'rte_lock_unavailable_unreachable')}</span>
+        </div>
+      )}
+      {!canWrite && <p className="text-xs text-fg-subtle">{t('rte_lock_readonly')}</p>}
+      <fieldset disabled={locked} className="space-y-3 disabled:opacity-60">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} className="accent-accent" />
+          <span className="text-sm text-fg-muted">{t('rte_lock_enabled')}</span>
+        </label>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="bk-lock-mode" className="block text-xs font-medium text-fg-muted mb-1">{t('rte_lock_mode')}</label>
+            <select id="bk-lock-mode" value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value as LockMode })}
+              className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg">
+              <option value="GOVERNANCE">{t('rte_lock_mode_governance')}</option>
+              <option value="COMPLIANCE">{t('rte_lock_mode_compliance')}</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="bk-lock-days" className="block text-xs font-medium text-fg-muted mb-1">{t('rte_lock_days')}</label>
+            <input id="bk-lock-days" type="number" min={1} max={3650} value={form.days}
+              onChange={(e) => setForm({ ...form, days: Number(e.target.value) })}
+              className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg" />
+          </div>
+        </div>
+        {form.enabled && form.mode === 'COMPLIANCE' && <p className="text-xs text-warning-fg">{t('rte_lock_compliance_warn')}</p>}
+      </fieldset>
+      {dirty && (
+        <SaveBar count={1} saving={save.isPending} canWrite={canWrite && daysValid}
+          error={save.error ? errorMessage(save.error) : null}
+          onSave={() => save.mutate(form)} onDiscard={() => { save.reset(); setForm(data.settings); }} />
+      )}
     </div>
   );
 }

@@ -87,3 +87,38 @@ test('an invalid content-filter answer defers the message (451) instead of deliv
   assert.deepEqual(interpretContentFilterResponse(200, { action: 'accept', spamScore: 1.5, junkFolder: false }),
     { kind: 'ok', result: { action: 'accept', junkFolder: false, spamScore: 1.5 } });
 });
+
+test('10.13: a connect block and a refused RCPT become pre-queue rejection records', async () => {
+  const { setSmtpRejectionRecorder } = await import('@coremail/storage');
+  const seen: Array<Record<string, unknown>> = [];
+  setSmtpRejectionRecorder({ record: async (r) => { seen.push({ ...r }); return true; }, flush: async () => undefined });
+  try {
+    globalThis.fetch = (async () => ({ status: 200, json: async () => ({ action: 'reject', reason: 'Listed in zen.example' }) })) as unknown as typeof fetch;
+    assert.equal(await inboundHandlers.onConnect('198.51.100.7'), false);
+    inboundHandlers.onReject!({ stage: 'rcpt', reply: '550 5.1.1 User unknown', ip: '198.51.100.8', helo: 'mx.ext.test', authenticated: false, from: 'a@ext.test', recipients: ['x@corp.test'] });
+  } finally {
+    setSmtpRejectionRecorder(null);
+  }
+  assert.deepEqual(seen, [
+    { stage: 'connect', reason: 'connect-block', reply: '421 4.7.1 Access denied: Listed in zen.example', ip: '198.51.100.7' },
+    { stage: 'rcpt', reply: '550 5.1.1 User unknown', ip: '198.51.100.8', helo: 'mx.ext.test', from: 'a@ext.test', recipients: ['x@corp.test'] },
+  ]);
+});
+
+test('10.13: a content-filter reject is one MAIL_FLOW row, not also an SMTP_REJECT row; other DATA refusals are recorded', async () => {
+  const { setSmtpRejectionRecorder } = await import('@coremail/storage');
+  const seen: Array<Record<string, unknown>> = [];
+  setSmtpRejectionRecorder({ record: async (r) => { seen.push({ ...r }); return true; }, flush: async () => undefined });
+  try {
+    globalThis.fetch = (async () => ({ status: 200, json: async () => ({ action: 'reject', reason: 'DMARC policy' }) })) as unknown as typeof fetch;
+    const meta = { ...META, traceId: '11111111-2222-4333-8444-555555555555' };
+    const raw = Buffer.from('From: a@ext.test\r\nSubject: s\r\n\r\nx\r\n');
+    await assert.rejects(inboundHandlers.onMessage(raw, 'a@ext.test', ['bob@corp.test'], null, '192.0.2.1', meta), /550 5\.7\.1 DMARC policy/);
+    const report = { stage: 'data' as const, reply: '550 5.7.1 DMARC policy', ip: '192.0.2.1', helo: 'mx.ext.test', authenticated: false, traceId: meta.traceId };
+    inboundHandlers.onReject!(report);
+    inboundHandlers.onReject!({ ...report, reply: '554 5.4.6 Too many hops', traceId: '99999999-2222-4333-8444-555555555555' });
+  } finally {
+    setSmtpRejectionRecorder(null);
+  }
+  assert.deepEqual(seen.map((r) => r['reply']), ['554 5.4.6 Too many hops']);
+});

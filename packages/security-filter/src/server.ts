@@ -9,6 +9,7 @@ import {
   installProcessGuards, installAsyncErrorHandling, errorMiddleware, resolveBindHost,
 } from '@coremail/core';
 import { connectDatabase, prisma } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import {
   runContentChecks,
   runMalwareChecks,
@@ -132,10 +133,15 @@ function contentStageHandler(
     }
 
     try {
-      res.json(await run(rawMessage, ctx, effectiveConfig()));
+      const result = await run(rawMessage, ctx, effectiveConfig());
+      // 10.13: the verdict with the message's correlation id (message trace ↔ filter log)
+      const line = { traceId: ctx.traceId, action: result.action, reason: result.reason };
+      if (result.action === 'accept') log.debug(line, `${label} verdict`);
+      else log.info(line, `${label} verdict`);
+      res.json(result);
     } catch (err) {
       const fallback = contentErrorResult();
-      log.error({ err, action: fallback.action }, `${label} error`);
+      log.error({ err, action: fallback.action, traceId: ctx.traceId }, `${label} error`);
       res.json(fallback);
     }
   };
@@ -209,6 +215,7 @@ const PORT = parseInt(process.env['PORT'] ?? '3002', 10);
 
 async function main() {
   await connectDatabase();
+  startLogForwarding('security-filter'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   void initRuntimeLogLevel('security-filter', { aliases: [] }); // BCP per-service log level
 
   // Load security settings from DB

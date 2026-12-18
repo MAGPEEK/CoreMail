@@ -2,8 +2,12 @@ import type { ReactNode } from 'react';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 
-/** 10.12: one content width for settings and list pages (the dashboard may be wider). */
-export const PAGE_CLASS = 'p-6 max-w-6xl mx-auto';
+/**
+ * The one content container of every BCP page, dashboard included (10.12; 10.13:
+ * full width next to the sidebar, about 80 % of it on large screens ≥ 1536 px).
+ * Narrow forms keep their own inner max widths; cards follow the page width.
+ */
+export const PAGE_CLASS = 'p-6 mx-auto w-full max-w-[max(80%,72rem)]';
 
 interface PageHeaderProps {
   /** The page's sidebar label key (lib/navMap.ts) — the title is the sidebar name. */

@@ -21,8 +21,12 @@ type Row = Record<string, unknown>;
 const { createFake, emptyDb } = await import('../../../storage/src/test-support/mailbox-fake.js');
 const db = emptyDb();
 const fake = createFake(db) as Record<string, Record<string, unknown>>;
-const extra = { policies: [] as Row[], tags: [] as Row[], domains: [] as Row[], runs: [] as Row[] };
-fake['retentionPolicy'] = { findMany: async ({ where }: { where?: Row } = {}) => extra.policies.filter((p) => where?.['enabled'] === undefined || p['enabled'] === where['enabled']) };
+const extra = { policies: [] as Row[], tags: [] as Row[], domains: [] as Row[], runs: [] as Row[], audits: [] as Row[] };
+fake['retentionPolicy'] = {
+  findMany: async ({ where }: { where?: Row } = {}) => extra.policies.filter((p) => where?.['enabled'] === undefined || p['enabled'] === where['enabled']),
+  findFirst: async ({ where }: { where: Row }) => extra.policies.find((p) => p['id'] === where['id']) ?? null,
+};
+fake['auditLog'] = { create: async ({ data }: { data: Row }) => { extra.audits.push(data); return data; } };
 fake['retentionTag'] = { findMany: async () => extra.tags.map((t) => ({ ...t })) };
 fake['domain'] = { findUnique: async ({ where }: { where: Row }) => extra.domains.find((d) => d['name'] === where['name']) ?? null };
 fake['managedFolderRun'] = {
@@ -34,7 +38,8 @@ fake['activeSyncItem'] = { deleteMany: async () => ({ count: 0 }) };
 
 const { setMailboxChangePublisher } = await import('@coremail/storage');
 const {
-  runRetentionPolicies, mergePolicyTags, legacyTag, folderRules, itemTag, policyTagsOf,
+  runRetentionPolicies, previewRetentionPolicy, mergePolicyTags, legacyTag, folderRules, itemTag, policyTagsOf, ageBasis,
+  AUDIT_ID_CAP, PREVIEW_SAMPLE_CAP,
 } = await import('./worker.js');
 
 const DAY = 86_400_000;
@@ -230,7 +235,7 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
     msg('a-trash-ancient', 'alice-Trash', 2000);
     msg('a-trash-tomb', 'alice-Trash', 2000, { deletedAt: new Date() }); // tombstone: not the MFA's business
     msg('b-junk-old', 'bob-Junk', 20); // USER policy keeps bob's junk for a year
-    msg('c-junk-old', 'carol-Junk', 20); // inactive user: GLOBAL does not reach her
+    msg('c-junk-old', 'carol-Junk', 20); // deactivated user — GLOBAL without includeInactive skips her
     msg('t-junk-old', 'team-Junk', 20); // GLOBAL reaches shared mailboxes
     msg('t-inbox-old', 'team-INBOX', 400);
     const aliceBefore = modSeqOf('mb-alice');
@@ -251,7 +256,7 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
     assert.ok(row('a-trash-ancient')!['softDeletedAt'] instanceof Date);
     assert.equal(folderOf('a-trash-tomb'), 'alice-Trash');
     assert.equal(folderOf('b-junk-old'), 'bob-Junk');
-    assert.equal(folderOf('c-junk-old'), 'carol-Junk');
+    assert.ok(row('c-junk-old'), 'GLOBAL without includeInactive: active accounts only (as in 10.12)');
     assert.equal(row('t-junk-old'), undefined);
     assert.equal(folderOf('t-inbox-old'), 'team-Archive');
     assert.equal(folderByName('mb-bob', 'Recoverable Items'), undefined, 'no Recoverable Items folders where nothing was deleted');
@@ -260,7 +265,7 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
     assert.ok(modSeqOf('mb-alice') > aliceBefore);
     assert.ok((row('a-inbox-old')!['uid'] as number) >= 10_000);
     assert.ok((row('a-inbox-old')!['modSeq'] as bigint) > aliceBefore);
-    assert.equal(modSeqOf('mb-carol'), 100n, 'untouched mailbox: no write');
+    assert.equal(modSeqOf('mb-bob'), 100n, 'untouched mailbox: no write');
     // folder counters follow the moves
     assert.equal(db.folders.find((f) => f['id'] === archive)!['totalCount'], 2);
     // realtime: the writes published mailbox changes
@@ -269,7 +274,7 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
     assert.equal(r.itemsArchived, 3);
     assert.equal(r.itemsSoftDeleted, 2);
     assert.equal(r.itemsHardDeleted, 2);
-    assert.equal(r.mailboxesScanned, 3, 'alice, bob, team');
+    assert.equal(r.mailboxesScanned, 3, 'alice, bob, team (carol is deactivated)');
     assert.deepEqual(r.errors, []);
     const run = extra.runs[0]!;
     assert.ok(run['completedAt'] instanceof Date);
@@ -353,6 +358,28 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
     assert.equal(r.mailboxesScanned, 1);
   });
 
+  test('includeInactive (10.13): GLOBAL reaches deactivated / pending accounts and inactive shared mailboxes only when set', async () => {
+    orgFixture();
+    db.users.push({ id: 'pend', email: 'pend@example.com', domainId: 'd1', active: false, deactivatedAt: null }); // pending registration
+    db.sharedMailboxes.push({ id: 'old', email: 'old@example.com', domainId: 'd1', active: false });
+    mailbox('mb-pend', { userId: 'pend' });
+    mailbox('mb-old', { sharedBoxId: 'old' });
+    for (const mb of ['pend', 'old']) folder(`${mb}-Junk`, `mb-${mb}`, 'Junk');
+    extra.policies.length = 0;
+    const junk = extra.tags.find((t) => t['id'] === 'rpt-junk-14')!;
+    extra.policies.push(policy('org', [junk], [{ target: 'GLOBAL' }]));
+    for (const mb of ['alice', 'carol', 'pend', 'old']) msg(`${mb}-junk`, `${mb}-Junk`, 20);
+
+    await runRetentionPolicies();
+    assert.equal(row('alice-junk'), undefined, 'active account reached');
+    for (const mb of ['carol', 'pend', 'old']) assert.ok(row(`${mb}-junk`), `${mb}: not reached without includeInactive`);
+
+    extra.policies[0]!['includeInactive'] = true;
+    const r = await runRetentionPolicies();
+    for (const mb of ['carol', 'pend', 'old']) assert.equal(row(`${mb}-junk`), undefined, `${mb}: reached with includeInactive`);
+    assert.equal(r.itemsHardDeleted, 3);
+  });
+
   test('legacy policy keeps its scope; DOMAIN assignment reaches users and shared mailboxes of that domain only', async () => {
     orgFixture();
     extra.policies.length = 0;
@@ -411,5 +438,134 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
     } finally {
       delete process.env['RETENTION_DRY_RUN'];
     }
+  });
+});
+
+// ── 10.13: evidence, preview, deactivation ──────────────────────────────────
+
+describe('retention evidence (10.13)', () => {
+  beforeEach(reset);
+
+  function oneUser(id: string, active = true, deactivatedAt: Date | null = null): void {
+    db.users.push({ id, email: `${id}@example.com`, domainId: 'd1', active, deactivatedAt });
+    mailbox(`mb-${id}`, { userId: id });
+    for (const name of ['INBOX', 'Junk', 'Archive']) folder(`${id}-${name}`, `mb-${id}`, name);
+  }
+
+  test('ageBasis: deactivation counts only for flagged tags and never before delivery', () => {
+    const delivered = new Date('2026-01-01T00:00:00Z');
+    const deact = new Date('2026-06-01T00:00:00Z');
+    assert.equal(ageBasis(delivered, { fromDeactivation: true }, deact), deact);
+    assert.equal(ageBasis(delivered, { fromDeactivation: false }, deact), delivered);
+    assert.equal(ageBasis(delivered, { fromDeactivation: true }, null), delivered);
+    const later = new Date('2026-07-01T00:00:00Z');
+    assert.equal(ageBasis(later, { fromDeactivation: true }, deact), later, 'delivered after the deactivation: from delivery');
+  });
+
+  test('one audit row per batch and tag: System actor, mailbox target, ids capped, full count', async () => {
+    oneUser('u');
+    const junk = tag('junk-14', 'RPT', 'PERMANENTLY_DELETE', 14, 'JUNK_EMAIL');
+    const inbox = tag('inbox-1y', 'RPT', 'MOVE_TO_ARCHIVE', 365, 'INBOX');
+    extra.tags.push(junk, inbox);
+    extra.policies.push(policy('p', [junk, inbox], [{ target: 'GLOBAL' }]));
+    for (let i = 0; i < 250; i++) msg(`j${String(i).padStart(3, '0')}`, 'u-Junk', 20);
+    msg('in-old', 'u-INBOX', 400);
+
+    const r = await runRetentionPolicies();
+    assert.deepEqual(r.errors, []);
+    const del = extra.audits.filter((a) => a['action'] === 'retention.batch.delete');
+    const move = extra.audits.filter((a) => a['action'] === 'retention.batch.move');
+    assert.equal(del.length, 1);
+    assert.equal(move.length, 1);
+    const c = del[0]!['changes'] as Row;
+    assert.equal(del[0]!['actorEmail'], 'System');
+    assert.equal(del[0]!['targetType'], 'mailbox');
+    assert.equal(del[0]!['targetId'], 'mb-u');
+    assert.equal(del[0]!['targetName'], 'u@example.com');
+    assert.equal(c['count'], 250);
+    assert.equal(c['mode'], 'permanent');
+    assert.equal(c['tag'], 'junk-14');
+    assert.equal(c['runId'], r.runId);
+    assert.equal((c['messageIds'] as string[]).length, AUDIT_ID_CAP);
+    assert.equal(c['messageIdsTotal'], 250);
+    assert.equal((move[0]!['changes'] as Row)['targetFolder'], 'Archive');
+    const run = extra.runs[0]!;
+    assert.equal(run['dryRun'], false);
+    assert.equal(run['itemsMarked'], 0);
+  });
+
+  test('RETENTION_DRY_RUN: no audit rows, run marked dryRun; the sweep counts beyond 500', async () => {
+    oneUser('u');
+    folder('u-RI', 'mb-u', 'Recoverable Items');
+    folder('u-RIP', 'mb-u', 'Recoverable Items/Purges', 'u-RI');
+    for (let i = 0; i < 620; i++) msg(`p${String(i).padStart(4, '0')}`, 'u-RIP', 1);
+    process.env['RETENTION_DRY_RUN'] = 'true';
+    try {
+      const r = await runRetentionPolicies();
+      assert.equal(r.itemsHardDeleted, 620, 'counted completely (was capped at 500)');
+      assert.equal(r.dryRun, true);
+      assert.equal(extra.runs[0]!['dryRun'], true);
+      assert.equal(extra.audits.length, 0);
+      assert.equal(db.messages.length, 620);
+    } finally {
+      delete process.env['RETENTION_DRY_RUN'];
+    }
+    const real = await runRetentionPolicies();
+    assert.equal(real.itemsHardDeleted, 620);
+    assert.deepEqual(extra.audits.map((a) => (a['changes'] as Row)['count']), [500, 120]);
+    assert.equal((extra.audits[0]!['changes'] as Row)['mode'], 'purge');
+  });
+
+  test('preview: a disabled policy, only its mailboxes, full counts, capped sample, no writes', async () => {
+    extra.domains.push({ id: 'd1', name: 'example.com' });
+    oneUser('a');
+    oneUser('b');
+    const del = tag('dpt-30', 'DPT', 'DELETE_AND_ALLOW_RECOVERY', 30);
+    extra.tags.push(del);
+    extra.policies.push({ ...policy('p-off', [del], [{ target: 'USER', targetId: 'a' }]), enabled: false });
+    for (let i = 0; i < 260; i++) msg(`a${String(i).padStart(3, '0')}`, 'a-INBOX', 100);
+    msg('b-old', 'b-INBOX', 100);
+    const seq = modSeqOf('mb-a');
+
+    const p = await previewRetentionPolicy('p-off');
+    assert.ok(p);
+    assert.equal(p.totals.softDelete, 260);
+    assert.equal(p.totals.mailboxes, 1, 'only the mailboxes the policy reaches');
+    assert.equal(p.mailboxesTotal, 1);
+    assert.equal(p.mailboxes[0]!.owner, 'a@example.com');
+    assert.equal(p.mailboxes[0]!.folders[0]!.folder, 'INBOX');
+    assert.equal(p.mailboxes[0]!.folders[0]!.softDelete, 260);
+    assert.equal(p.sample.length, PREVIEW_SAMPLE_CAP);
+    assert.equal(p.sample[0]!.action, 'softDelete');
+    assert.equal(modSeqOf('mb-a'), seq, 'nothing written');
+    assert.equal(folderByName('mb-a', 'Recoverable Items/Deletions'), undefined);
+    assert.equal(extra.audits.length, 0);
+    const run = extra.runs[0]!;
+    assert.equal(run['dryRun'], true);
+    assert.equal(run['policyId'], 'p-off');
+
+    assert.equal(await previewRetentionPolicy('missing'), null);
+    assert.equal(extra.runs.length, 1, 'an unknown policy leaves no run row');
+  });
+
+  test('countFromDeactivation: a deactivated account keeps its items for the period after the deactivation', async () => {
+    oneUser('gone', false, new Date(Date.now() - 10 * DAY));
+    oneUser('left', false, new Date(Date.now() - 40 * DAY));
+    oneUser('here');
+    const del = tag('dpt-30', 'DPT', 'PERMANENTLY_DELETE', 30);
+    extra.tags.push(del);
+    extra.policies.push({ ...policy('leavers', [del], [{ target: 'GLOBAL' }]), countFromDeactivation: true, includeInactive: true });
+    msg('gone-old', 'gone-INBOX', 400);
+    msg('left-old', 'left-INBOX', 400);
+    msg('left-new', 'left-INBOX', 5); // delivered after the deactivation: counts from delivery
+    msg('here-old', 'here-INBOX', 400);
+
+    await runRetentionPolicies();
+    assert.ok(row('gone-old'), 'deactivated 10 days ago: within 30 days of the deactivation');
+    assert.equal(row('left-old'), undefined, 'deactivated 40 days ago');
+    assert.ok(row('left-new'));
+    assert.equal(row('here-old'), undefined, 'active account: age from delivery as usual');
+    const audit = extra.audits.find((a) => a['targetId'] === 'mb-left')!;
+    assert.equal((audit['changes'] as Row)['countFromDeactivation'], true);
   });
 });

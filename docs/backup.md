@@ -63,6 +63,14 @@ without heartbeat for 15 minutes is marked `FAILED`. Jobs of the restarted host 
   `full-backup/<day>/<runId>/shared/<email>.zip.enc` (restored into the shared mailbox by default).
 - Download in the BCP (decrypted on the fly) or offline:
   `BACKUP_ENCRYPTION_KEY=<64 hex> node scripts/decrypt-backup.mjs in.zip.enc out.zip`.
+- **Evidence (10.13):** the ZIP manifest lists a `sha256` for every message and a `files` array
+  (`path`, `sha256`) for contacts, groups and calendars; `coremail-manifest.sha256` holds the hash
+  of `coremail-manifest.json` (`sha256sum -c coremail-manifest.sha256` checks it). The job stores
+  the SHA-256 of the whole archive (`BackupJob.sha256`). An optional **case reference**
+  ("Aktenzeichen", at most 100 characters, no control characters) is stored on the job and in the
+  manifest (`caseReference`). Starting an export writes the audit row `backup.mailbox.trigger`
+  (format, case reference), downloading it `backup.job.download` (owner, case reference, archive
+  hash); an archive download stays `backup.archive.download`. The restore ignores the hash file.
 
 ## 3. Restore (BCP → Backup & Restore → Wiederherstellen)
 
@@ -164,6 +172,27 @@ the dump contains private keys and password hashes).
 
 If only mailboxes are lost, a restore from the mailbox backups (section 3) is enough.
 
+## 4a. Object Lock (S3, 10.13)
+
+BCP → Backup & Restore → Zeitpläne → "Objektsperre für Sicherungen" (`GET/PUT
+/api/v1/admin/backups/object-lock`; reading needs area servers, changing it ORGANIZATION_MANAGEMENT;
+audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `GOVERNANCE` or
+`COMPLIANCE`, period 1–3650 days.
+
+- Applied **per object at upload** (`ObjectLockMode` + `ObjectLockRetainUntilDate`), only when the
+  backup bucket has Object Lock enabled — checked with `GetObjectLockConfiguration` (cached 5 min).
+  CoreMail never enables Object Lock on a bucket (S3 allows it only at bucket creation): create the
+  bucket with Object Lock and point `BACKUP_BUCKET` at it.
+- Bucket without Object Lock, filesystem storage or an unreachable store: the card shows
+  "Nicht verfügbar" and switching it on is refused (409). If it is on and the bucket loses the
+  capability, uploads fail instead of storing unprotected backups.
+- Deleting a locked backup (schedule expiry, job or archive delete in the BCP) is refused with the
+  date until which it is locked (409) — in both modes, also when the storage would let a privileged
+  user bypass GOVERNANCE. Schedule expiry skips locked objects and removes them on a later run.
+- When the lock state cannot be checked (store unreachable, bucket or object head not readable),
+  nothing is deleted: job and archive deletes answer 503 `LOCK_STATE_UNKNOWN` and keep the job row
+  (fail-closed; try again once the store answers).
+
 ## 5. What is not covered by the built-in backups
 
 | Not covered | Do this |
@@ -179,7 +208,9 @@ If only mailboxes are lost, a restore from the mailbox backups (section 3) is en
   empty mailbox, byte-exact, folders, flags, attachments, internal dates, contacts + groups,
   second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator
   date, manifest additions), `retention/expiry.test.ts` (restore grace period), `restore/readers.test.ts` (ZIP/ZIP64/CRC, mboxrd), `restore/source.test.ts`,
-  `scheduler/automation.test.ts`.
+  `scheduler/automation.test.ts`, `upload/object-lock.test.ts` and `scheduler/retention-purge.test.ts`
+  (10.13: lock settings, refusal of locked deletes), the 10.13 ZIP evidence test in
+  `restore/restore-roundtrip.test.ts` (per-file hashes, manifest hash, case reference).
 - e2e step `backup` (docs/e2e.md): mailbox backup of B → restore of the stored archive into A →
   IMAP sees the messages byte-exact with flags and the original INTERNALDATE, re-run and upload add nothing, recommended schedules,
   system backup run-now (`PGDMP`).

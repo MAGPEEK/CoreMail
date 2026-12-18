@@ -48,7 +48,7 @@ const mailFlow = () => ({ hiddenFromGal: false, forwardTo: null, forwardKeepCopy
 
 const jwt = () => {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${b64({ alg: 'none' })}.${b64({ exp: Math.floor(Date.now() / 1000) + 86_400 })}.x`;
+  return `${b64({ alg: 'none' })}.${b64({ sub: 'admin1', email: 'admin@example.test', exp: Math.floor(Date.now() / 1000) + 86_400 })}.x`;
 };
 
 /** MOCK_NO_GRANTS=1 answers the folder overview without any grant (empty state of the folder list). */
@@ -220,6 +220,11 @@ function route(method, url, body) {
     return { ...certView(c), protocolApplied: true };
   }
   if (path === '/auth/refresh') return { accessToken: jwt() };
+  // 10.13: roaming preferences — only the BCP display size is modelled
+  if (path === '/user/preferences') {
+    if (method === 'PATCH') state.bcpScale = body.preferences?.appearance?.bcpScale ?? state.bcpScale;
+    return { preferences: { appearance: { background: null, bcpScale: state.bcpScale ?? 'small' } } };
+  }
   if (path === '/admin/me/permissions') {
     const areas = Object.fromEntries(['dashboard', 'organisation', 'identity', 'servers', 'recipients', 'domains', 'hygiene', 'compliance'].map((a) => [a, 'write']));
     return { role: 'ORGANIZATION_MANAGEMENT', areas, scope: { kind: 'organisation' }, mfaVerified: true };

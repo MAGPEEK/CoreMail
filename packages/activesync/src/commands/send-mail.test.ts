@@ -85,6 +85,12 @@ test('opaque 8-bit MIME is queued byte-exact (no UTF-8 round trip)', async () =>
   assert.equal(status(await handleSendMail(composeReq('SendMail', MIME), 'u1', 'SendMail', d)), SENT);
   assert.equal(jobs.length, 1);
   assert.ok(Buffer.from(jobs[0]!.rawMessage, 'base64').equals(MIME), 'rawMessage must be the client octets');
+  // 10.13: the MAIL_FLOW row carries the RFC Message-ID, the queue id and the job's correlation id
+  await new Promise((r) => setImmediate(r));
+  const row = db.tables['systemLog']!.at(-1)!;
+  const meta = row['metadata'] as { schema: number; email: { message_id: string }; queue: { id: string }; trace: { id: string } };
+  assert.deepEqual([meta.schema, meta.email.message_id, meta.queue.id, row['messageId']], [2, '<x1@example.com>', jobs[0]!.messageId, '<x1@example.com>']);
+  assert.equal(meta.trace.id, jobs[0]!.traceId);
 });
 
 test('ClientId: a retried SendMail is not sent twice (Status 118); a failed send can be retried', async () => {

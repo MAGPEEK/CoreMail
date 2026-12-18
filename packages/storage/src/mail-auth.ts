@@ -41,6 +41,7 @@ import { randomBytes } from 'node:crypto';
 import { createLogger, getRedisClient, hashPassword, verifyPassword } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { recordLastLogin } from './auth/last-login.js';
+import { emitSignIn } from './auth/sign-in-events.js';
 import { isProtocolAllowed, type AccessProtocol } from './protocol-access.js';
 import { isWebmailFeatureEnabled } from './webmail-policy.js';
 import { mailPrimaryPasswordBlocked } from './auth/mfa-enforcement.js';
@@ -177,6 +178,11 @@ export async function verifyMailCredentials(
     }
     // 8.x: User.lastLoginAt (throttled, fire-and-forget)
     void recordLastLogin(result.user.id);
+    // 10.13: successful sign-in → log forwarder only (no row per IMAP/POP3/SMTP login)
+    emitSignIn({
+      userId: result.user.id, email: result.user.email, ip: ctx.ip ?? '', protocol: ctx.protocol,
+      method: result.method === 'app_password' ? 'app-password' : result.method,
+    });
     return result;
   } catch (error) {
     log.error({ err: error, protocol: ctx.protocol }, 'mail-auth: unexpected error');

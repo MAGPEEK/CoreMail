@@ -26,7 +26,7 @@ import {
   announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders, isWebmailFeatureEnabled,
   freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
   deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar, eventForViewer,
-  eventHiddenFromGrantees, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
+  eventHiddenFromGrantees, recordMailFlow, newTraceId, rawHeaderFacts, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
 import { createRedisLocalIdStore, type LocalIdRedis, type LocalIdStore } from './local-ids.js';
@@ -534,15 +534,15 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       const foreign = from !== normalizeSenderAddress(user.email)
         ? { foreignSendSource: 'mapi' as const, ...(mailbox.kind === 'shared' && opts.saveCopy ? { foreignSendAuditOnly: true as const } : {}) }
         : {};
-      await deps.enqueue({ messageId: jobId, from, to: recipients, senderUserId: user.userId, rawMessage: raw.toString('base64'), ...foreign });
+      const traceId = newTraceId(); // 10.13: correlation id (MAIL_FLOW trace.id)
+      await deps.enqueue({ messageId: jobId, traceId, from, to: recipients, senderUserId: user.userId, rawMessage: raw.toString('base64'), ...foreign });
       log.info({ userId: user.userId, jobId, rcpt: recipients.length }, 'MAPI mail enqueued');
-      void prisma.systemLog.create({
-        data: {
-          level: 'INFO', service: 'mapi-server', category: 'MAIL_FLOW',
-          message: `Sent (MAPI): ${from} → ${recipients.join(', ')}`, userId: user.userId,
-          metadata: { sender: from, recipient: recipients.join(', '), subject: message.subject, status: 'ACCEPTED', messageId: jobId, direction: 'OUTBOUND', protocol: 'MAPI' },
-        },
-      }).catch((err: unknown) => log.warn({ err }, 'MAIL_FLOW log write failed'));
+      void recordMailFlow({
+        service: 'mapi-server', message: `Sent (MAPI): ${from} → ${recipients.join(', ')}`, userId: user.userId,
+        direction: 'OUTBOUND', status: 'ACCEPTED', envelopeFrom: from, recipients,
+        headerFrom: from, subject: message.subject, messageId: rawHeaderFacts(raw).messageId,
+        size: raw.length, queueId: jobId, protocol: 'MAPI', traceId,
+      });
 
       // The mail is queued: failures below must not make the client send it again.
       try {

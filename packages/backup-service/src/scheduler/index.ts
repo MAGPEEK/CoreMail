@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unlink, stat } from 'node:fs/promises';
 import { prisma, notifyUserInbox, recalculateAllUsedBytes } from '@coremail/storage';
-import { runRetentionPolicies, type RetentionRunResult } from '../retention/worker.js';
+import { runRetentionPolicies, previewRetentionPolicy, type RetentionRunResult, type RetentionPreview } from '../retention/worker.js';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { exportZip } from '../export/zip.js';
 import { exportMbox } from '../export/mbox.js';
@@ -16,6 +16,7 @@ import { claimSlot, withLock, LOCK_KEYS, type LockRedis, type LockResult } from 
 import { runInBackground, classifyError, type JobOutcome } from './run-helpers.js';
 import { runSystemBackup } from './system-backup.js';
 import { JobHeartbeat } from './job-progress.js';
+import { fileSha256 } from '../restore/job.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
 export { runSystemBackup } from './system-backup.js';
@@ -29,6 +30,21 @@ function lockRedis(): LockRedis {
 /** Retention runs (cron or manual) never overlap cluster-wide. */
 export function runRetentionLocked(r: LockRedis = lockRedis(), run: () => Promise<RetentionRunResult> = runRetentionPolicies): Promise<LockResult<RetentionRunResult>> {
   return withLock(r, LOCK_KEYS.retentionRun, run, { onRenewError: (err) => log.warn({ err }, 'Retention lock renewal failed') });
+}
+
+/**
+ * 10.13 review: a retention preview while no other preview of the same policy
+ * runs (a dry run scans every reached mailbox — repeated clicks must not stack).
+ * `{ ran: false }` = one is already running (→ 409 PREVIEW_RUNNING).
+ */
+export function previewRetentionExclusive(
+  policyId: string,
+  r: LockRedis = lockRedis(),
+  preview: (policyId: string, signal?: AbortSignal) => Promise<RetentionPreview | null> = previewRetentionPolicy,
+): Promise<LockResult<RetentionPreview | null>> {
+  return withLock(r, LOCK_KEYS.retentionPreview(policyId), (signal) => preview(policyId, signal), {
+    ttlMs: 2 * 60_000, onRenewError: (err) => log.warn({ err, policyId }, 'Retention preview lock renewal failed'),
+  });
 }
 
 /**
@@ -63,6 +79,8 @@ export async function retentionTick(
   const out = await runRetentionLocked(r, run);
   if (out.ran) {
     log.info(out.value, 'Retention policy run complete');
+    // 10.13: a failed run alerts the admins like a failed scheduled backup
+    if (out.value.errors.length > 0) await notifyRetentionFailure(out.value);
     // 10.9.7: stored mailbox sizes follow the purge (the admin list shows them; inactive users never refresh them)
     await recalculateAllUsedBytes().catch((err: unknown) => log.warn({ err }, 'Mailbox sizes not recalculated'));
   }
@@ -118,6 +136,7 @@ export function startBackupScheduler() {
         if (outcome !== 'ran') log.info({ outcome }, 'Scheduled retention run skipped (handled by another instance or still running)');
       } catch (err) {
         log.error({ err }, 'Retention policy run failed');
+        await notifyRetentionFailure({ runId: null, errors: [err instanceof Error ? err.message : String(err)] });
       }
     },
     null,
@@ -270,30 +289,66 @@ const NOTIFY_THROTTLE_SEC = 6 * 3600;
  * schedule every 6 hours.
  */
 export async function notifyBackupFailure(schedule: Pick<ScheduleRow, 'id' | 'name' | 'scope'>, outcome: JobOutcome): Promise<number> {
+  const n = await notifyAdmins(`backup:notify:${schedule.id}`, ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'], 'CoreMail Backup',
+    (host) => failureNotice(schedule, outcome, host));
+  if (n > 0) log.warn({ scheduleId: schedule.id, admins: n, status: outcome.status }, 'Backup failure notice sent to admins');
+  return n;
+}
+
+/**
+ * 10.13: a failed retention run (any error: a mailbox, an audit row, a lost lock)
+ * → notice to the ORGANIZATION_MANAGEMENT / COMPLIANCE_MANAGEMENT admins, at
+ * most once every 6 hours (same channel as backup failures).
+ */
+export async function notifyRetentionFailure(run: { runId: string | null; errors: string[]; dryRun?: boolean }): Promise<number> {
+  const n = await notifyAdmins('retention:notify', ['ORGANIZATION_MANAGEMENT', 'COMPLIANCE_MANAGEMENT'], 'CoreMail Aufbewahrung',
+    (host) => retentionFailureNotice(run, host));
+  if (n > 0) log.warn({ runId: run.runId, admins: n }, 'Retention failure notice sent to admins');
+  return n;
+}
+
+/** Pure: subject + text of a retention failure notice. */
+export function retentionFailureNotice(run: { runId: string | null; errors: string[]; dryRun?: boolean }, hostname: string): { subject: string; bodyText: string } {
+  const lines = [
+    `Der Aufbewahrungslauf${run.dryRun ? ' (Probelauf)' : ''} auf ${hostname} ist mit Fehlern beendet worden.`,
+    '',
+    ...run.errors.slice(0, 10).map((e) => `Fehler: ${e.slice(0, 300)}`),
+    ...(run.errors.length > 10 ? [`… und ${run.errors.length - 10} weitere`] : []),
+    ...(run.runId ? [`Lauf: ${run.runId}`] : []),
+    '',
+    'Details: BCP → Compliance → Aufbewahrung → Läufe.',
+  ];
+  return { subject: 'Aufbewahrungslauf fehlgeschlagen', bodyText: lines.join('\n') };
+}
+
+/** Internal notice into the INBOX of up to 20 active admins of the given roles, throttled per key. */
+async function notifyAdmins(
+  throttleKey: string, roles: string[], fromName: string,
+  notice: (host: string) => { subject: string; bodyText: string },
+): Promise<number> {
   try {
     const redis = getRedisClient() as unknown as { set(k: string, v: string, ex: 'EX', s: number, nx: 'NX'): Promise<string | null> };
-    if ((await redis.set(`backup:notify:${schedule.id}`, '1', 'EX', NOTIFY_THROTTLE_SEC, 'NX')) !== 'OK') return 0;
+    if ((await redis.set(throttleKey, '1', 'EX', NOTIFY_THROTTLE_SEC, 'NX')) !== 'OK') return 0;
     const admins = await prisma.user.findMany({
-      where: { active: true, role: { in: ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'] } },
+      where: { active: true, role: { in: roles as never } },
       select: { id: true },
       take: 20,
     });
     const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } }).catch(() => null);
     const host = settings?.publicHostname ?? 'CoreMail';
-    const notice = failureNotice(schedule, outcome, host);
+    const n = notice(host);
     for (const a of admins) {
       await notifyUserInbox({
         recipientUserId: a.id,
-        fromName: 'CoreMail Backup',
+        fromName,
         fromAddr: `postmaster@${host}`,
-        subject: notice.subject,
-        bodyText: notice.bodyText,
+        subject: n.subject,
+        bodyText: n.bodyText,
       });
     }
-    log.warn({ scheduleId: schedule.id, admins: admins.length, status: outcome.status }, 'Backup failure notice sent to admins');
     return admins.length;
   } catch (err) {
-    log.error({ err, scheduleId: schedule.id }, 'Backup failure notice could not be sent');
+    log.error({ err, throttleKey }, 'Admin failure notice could not be sent');
     return 0;
   }
 }
@@ -552,6 +607,8 @@ export async function runSingleMailboxBackup(opts: {
   folderIds?: string[] | null;
   triggeredBy?: string;
   scheduleId?: string;
+  /** 10.13: case reference of an admin export (validated by the caller), stored on the job and in the manifest. */
+  caseReference?: string | null;
 }): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
   const startedAt = new Date();
   const job = await prisma.backupJob.create({
@@ -562,6 +619,7 @@ export async function runSingleMailboxBackup(opts: {
       status: 'RUNNING',
       triggeredBy: opts.triggeredBy ?? 'MANUAL',
       ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+      ...(opts.caseReference ? { caseReference: opts.caseReference } : {}),
       startedAt,
     },
   });
@@ -578,8 +636,10 @@ export async function runSingleMailboxBackup(opts: {
       if (opts.format === 'mbox') {
         messageCount = (await exportMbox(opts.userId, folderIds, outPath)).messageCount;
       } else {
-        messageCount = (await exportZip(opts.userId, folderIds, outPath)).messageCount;
+        messageCount = (await exportZip(opts.userId, folderIds, outPath, undefined, { caseReference: opts.caseReference ?? null })).messageCount;
       }
+      // 10.13: hash of the archive as the admin downloads it (decrypted) — export evidence
+      const sha256 = await fileSha256(outPath);
 
       const s3Key = `mailbox/${opts.userId}/${Date.now()}.${opts.format === 'mbox' ? 'mbox' : 'zip'}`;
       const contentType = opts.format === 'mbox' ? 'application/mbox' : 'application/zip';
@@ -601,6 +661,7 @@ export async function runSingleMailboxBackup(opts: {
           durationMs: finishedAt.getTime() - startedAt.getTime(),
           sizeBytes: BigInt(fileSize),
           messageCount,
+          sha256,
           progressMeta: { ...meta, phase: 'done' } as never,
         },
       });

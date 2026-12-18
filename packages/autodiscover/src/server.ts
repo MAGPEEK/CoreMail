@@ -6,6 +6,7 @@ import {
   installProcessGuards, installAsyncErrorHandling, errorMiddleware, resolveBindHost,
 } from '@coremail/core';
 import { connectDatabase, invalidateProtocolAccessCache, startWebmailPolicySubscriber } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { createAutodiscoverApp } from './app.js';
 import { invalidateSettingsCache } from './settings.js';
 import { invalidateAutoconfigCache } from './autoconfig.js';
@@ -19,6 +20,7 @@ const PORT = parseInt(process.env['AUTODISCOVER_PORT'] ?? '8081', 10);
 
 async function main() {
   await connectDatabase();
+  startLogForwarding('autodiscover'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   void initRuntimeLogLevel('autodiscover', { aliases: [] }); // BCP per-service log level
   startWebmailPolicySubscriber(); // 9.4: the app-password module switch applies to Autodiscover logins at once
 

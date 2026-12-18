@@ -14,6 +14,7 @@
  */
 
 import { prisma } from '@coremail/storage/prisma';
+import { emitAuditRow } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import type { Request } from 'express';
 
@@ -28,6 +29,8 @@ export interface AuditEntry {
   targetName?: string;
   ipAddress?: string;
   userAgent?: string;
+  /** 10.13: X-Request-Id of the request (auditContext sets it) */
+  requestId?: string;
   changes?: Record<string, unknown>;
   success?: boolean;
   errorMsg?: string;
@@ -84,7 +87,8 @@ async function isAuditEnabled(): Promise<boolean> {
 // 10.12.1 review: restores write mailbox content ('backups.restore.post', 'backups.import.post', the explicit
 // 'backup.restore' / 'backup.mbox.import'); 'ldap.' = LDAP connection changes (who may sign in, which accounts
 // the sync deactivates), manual syncs and the forced sync 'ldap.sync.force'.
-export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.retention\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.)/i;
+// 10.13: 'compliance.log-forwarding.' (where audit / security / mail-flow events are sent, test sends).
+export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.(retention|log-forwarding)\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|object-lock\.update)$)/i;
 
 /**
  * Write an audit log entry asynchronously (fire-and-forget).
@@ -121,18 +125,24 @@ export async function auditNow(entry: AuditEntry): Promise<void> {
       ...(entry.targetName !== undefined ? { targetName: entry.targetName } : {}),
       ...(entry.ipAddress !== undefined ? { ipAddress: entry.ipAddress } : {}),
       ...(entry.userAgent !== undefined ? { userAgent: entry.userAgent } : {}),
+      ...(entry.requestId !== undefined ? { requestId: entry.requestId } : {}),
       ...(entry.changes !== undefined ? { changes: entry.changes as unknown as Record<string, string> } : {}),
       success: entry.success ?? true,
       ...(entry.errorMsg !== undefined ? { errorMsg: entry.errorMsg } : {}),
     },
   });
+  // 10.13: every written row is also handed to the log forwarder (SIEM)
+  emitAuditRow(entry);
 }
 
 /**
  * Extract audit context from an Express request.
+ * 10.13: also the request id (X-Request-Id, set or validated by the requestId middleware).
  */
-export function auditContext(req: Request): Pick<AuditEntry, 'ipAddress' | 'userAgent'> {
+export function auditContext(req: Request): Pick<AuditEntry, 'ipAddress' | 'userAgent' | 'requestId'> {
+  const requestId = req.get('x-request-id');
   return {
+    ...(requestId ? { requestId } : {}),
     // v6: req.ip honours TRUST_PROXY; the raw X-Forwarded-For header is
     // client-controlled and must never be recorded as the actor IP.
     ipAddress: req.ip ?? req.socket?.remoteAddress ?? '',
@@ -148,7 +158,7 @@ export function auditContext(req: Request): Pick<AuditEntry, 'ipAddress' | 'user
  * is audited themselves — otherwise an admin could exfiltrate data without a trace.
  */
 export const AUDIT_SENSITIVE_GET = [
-  /^\/audit-log\/export\.(csv|pdf|json)$/i,
+  /^\/audit-log\/export\.(csv|pdf|jsonl?)$/i, // 10.13: jsonl (SIEM pull with a `since` cursor)
   /^\/audit-log\/anomalies$/i,
   // 8.0.x: backup downloads hand out mailbox content
   /^\/backups\/download\/[^/]+\/?$/i,

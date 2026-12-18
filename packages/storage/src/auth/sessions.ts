@@ -27,6 +27,7 @@ import { webLoginBlocked, type WebSurface } from './web-access.js';
 import { sessionSurfaceOf } from './refresh-cookie.js';
 import type { IncomingHttpHeaders } from 'node:http';
 import { recordLastLogin } from './last-login.js';
+import { emitSignIn } from './sign-in-events.js';
 import { revokeMcpTokensOfUser } from './mcp-tokens.js';
 import { deviceSurfaceOf, revokeTrustedDevicesOfUser, type DeviceSurface } from './trusted-devices.js';
 import { IP_VERIFIED_HEADER, normalizeIp } from '../mail-auth-core.js';
@@ -111,7 +112,12 @@ function accessToken(user: SessionUser, sessionId: string, mfaVerified: boolean)
 export async function issueSession(
   user: SessionUser,
   /** 10.6: `authMethod` 'passkey' for the usernameless passkey sign-in (default 'password'). */
-  opts: ClientInfo & { mfaVerified: boolean; authMethod?: 'password' | 'passkey' | undefined },
+  opts: ClientInfo & {
+    mfaVerified: boolean;
+    authMethod?: 'password' | 'passkey' | undefined;
+    /** 10.13: sign-in event only (not stored) — 'sso' for an IdP login. */
+    signInMethod?: 'sso' | undefined;
+  },
 ): Promise<TokenPair> {
   const sessionId = randomUUID();
   const refreshToken = signRefreshToken(user.id, sessionId);
@@ -129,6 +135,12 @@ export async function issueSession(
   });
   // 8.x: every web/API/SSO login ends here → User.lastLoginAt (throttled, fire-and-forget)
   void recordLastLogin(user.id);
+  // 10.13: successful sign-in → log forwarder (no extra row)
+  emitSignIn({
+    userId: user.id, email: user.email, ip: opts.ip, protocol: 'web',
+    method: opts.signInMethod ?? opts.authMethod ?? 'password', mfa: opts.mfaVerified,
+    userAgent: opts.userAgent, surface: opts.surface,
+  });
   return { accessToken: accessToken(user, sessionId, opts.mfaVerified), refreshToken, expiresIn: config.JWT_ACCESS_TTL };
 }
 

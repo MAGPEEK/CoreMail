@@ -24,6 +24,7 @@
  */
 import { createLogger, getRedisClient, peekRedisClient, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
 import { prisma } from './prisma/index.js';
+import { emitAuditRow } from './log-forwarding/ecs.js';
 import {
   LOCKOUT_KEYS, accountLockId, createExemptIpMatcher, ipLockIdOf, isPrivateOrLoopbackIp,
   type LockInfo, type LockoutEvent,
@@ -569,13 +570,14 @@ export async function addAutoBlock(
     await prisma.ipAccessRule.create({
       data: { kind: 'BLOCK', cidr: c.cidr, note: AUTO_BLOCK_NOTE, auto: true, expiresAt, createdBy: null },
     });
-    await prisma.auditLog.create({
-      data: {
-        actorEmail: 'system', action: 'security.ip.autoblock', targetType: 'ip', targetName: c.cidr,
-        changes: { locks, days, step: prior + 1, expiresAt: expiresAt?.toISOString() ?? null },
-        success: true,
-      },
-    }).catch((err: unknown) => log.warn({ err }, 'audit row of an automatic block not written'));
+    const autoBlockRow = {
+      actorEmail: 'system', action: 'security.ip.autoblock', targetType: 'ip', targetName: c.cidr,
+      changes: { locks, days, step: prior + 1, expiresAt: expiresAt?.toISOString() ?? null },
+      success: true,
+    };
+    await prisma.auditLog.create({ data: autoBlockRow })
+      .then(() => emitAuditRow(autoBlockRow)) // 10.13: log forwarding (SIEM)
+      .catch((err: unknown) => log.warn({ err }, 'audit row of an automatic block not written'));
     await publishIpAccessReload();
     recordSecurityEvent({ type: 'IP_AUTO_BLOCKED', ip, protocol, important: true, detail: { locks, days, step: prior + 1, cidr: c.cidr } });
     if (settings.notifyEnabled) {

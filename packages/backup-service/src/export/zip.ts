@@ -1,7 +1,7 @@
 import archiver from 'archiver';
 import { createWriteStream } from 'node:fs';
 import { exportEmlStream } from './mbox.js';
-import { ManifestBuilder, MANIFEST_NAME } from './manifest.js';
+import { ManifestBuilder, MANIFEST_NAME, MANIFEST_HASH_NAME, manifestHashLine, sha256Hex } from './manifest.js';
 import { prisma, membersFromJson } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 
@@ -16,12 +16,16 @@ const log = createLogger('backup:zip');
  * `fileCount` counts every file except the manifest; `messageCount` only the mails.
  * 10.9.3: `mailboxId` (full backup) exports that mailbox; userId null = a
  * shared mailbox (mail only: it has no address book and no calendars).
+ * 10.13: every entry's SHA-256 is in the manifest (messages: `sha256`, other
+ * entries: `files`), the manifest's own hash in `coremail-manifest.sha256`, and an
+ * admin export's case reference in the manifest (`opts.caseReference`).
  */
 export async function exportZip(
   userId: string | null,
   folderIds: string[] | null,
   outPath: string,
-  mailboxId?: string
+  mailboxId?: string,
+  opts: { caseReference?: string | null } = {},
 ): Promise<{ fileCount: number; messageCount: number; sizeBytes: number }> {
   return new Promise((resolve, reject) => {
     const output = createWriteStream(outPath);
@@ -40,11 +44,11 @@ export async function exportZip(
 
     // Run async generator and append entries
     (async () => {
-      const manifest = new ManifestBuilder(userId ?? '');
+      const manifest = new ManifestBuilder(userId ?? '', new Date(), opts.caseReference ?? null);
       for await (const entry of exportEmlStream(userId, folderIds, mailboxId)) {
         const name = `mail/${entry.filename}`;
         archive.append(entry.content, { name });
-        manifest.add(name, entry.folder, entry.flags, entry.date, entry.content.length, entry.internalDate);
+        manifest.add(name, entry.folder, entry.flags, entry.date, entry.content.length, entry.internalDate, sha256Hex(entry.content));
         fileCount++;
         messageCount++;
       }
@@ -56,6 +60,7 @@ export async function exportZip(
       for (const c of contacts) {
         if (c.vcardData) {
           archive.append(c.vcardData, { name: `contacts/${c.id}.vcf` });
+          manifest.addFile(`contacts/${c.id}.vcf`, c.vcardData);
           fileCount++;
         }
       }
@@ -64,6 +69,7 @@ export async function exportZip(
         if (!g.vcardData) continue;
         const name = `contacts/${g.id}.vcf`;
         archive.append(g.vcardData, { name });
+        manifest.addFile(name, g.vcardData);
         manifest.addContactGroup(name, membersFromJson(g.members));
         fileCount++;
       }
@@ -78,12 +84,15 @@ export async function exportZip(
         for (const ev of cal.events) {
           if (ev.icalData) {
             archive.append(ev.icalData, { name: `calendar/${calName}/${ev.id}.ics` });
+            manifest.addFile(`calendar/${calName}/${ev.id}.ics`, ev.icalData);
             fileCount++;
           }
         }
       }
 
-      archive.append(JSON.stringify(manifest.build()), { name: MANIFEST_NAME });
+      const manifestJson = JSON.stringify(manifest.build());
+      archive.append(manifestJson, { name: MANIFEST_NAME });
+      archive.append(manifestHashLine(manifestJson), { name: MANIFEST_HASH_NAME });
       await archive.finalize();
     })().catch(reject);
   });

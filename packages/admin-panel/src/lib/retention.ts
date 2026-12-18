@@ -22,8 +22,13 @@ export function tagChangePlan(existing: Iterable<string>, selected: Iterable<str
  * scope) are sent ONLY when creating — editing a legacy policy used to reset
  * them to 0/ARCHIVE/ALL_ITEMS and silently switched the policy off.
  */
-export function policyBody(form: { name: string; description: string; enabled: boolean }, isEdit: boolean): Record<string, unknown> {
-  const base = { name: form.name.trim(), description: form.description, enabled: form.enabled };
+export function policyBody(form: { name: string; description: string; enabled: boolean; countFromDeactivation?: boolean; includeInactive?: boolean }, isEdit: boolean): Record<string, unknown> {
+  const base = {
+    name: form.name.trim(), description: form.description, enabled: form.enabled,
+    // 10.13: optional per-policy flag; absent = the stored value stays
+    ...(form.countFromDeactivation !== undefined ? { countFromDeactivation: form.countFromDeactivation } : {}),
+    ...(form.includeInactive !== undefined ? { includeInactive: form.includeInactive } : {}),
+  };
   return isEdit ? base : { ...base, retentionDays: 0, action: 'ARCHIVE', scope: 'ALL_ITEMS' };
 }
 

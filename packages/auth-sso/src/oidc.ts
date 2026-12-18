@@ -446,7 +446,7 @@ export async function exchangeSsoCode(code: string, cookie: string | undefined, 
   const blocked = await maintenanceBlock(user.role);
   if (blocked) return { kind: 'maintenance', message: blocked };
   if (await webLoginBlocked(user, client.surface)) return { kind: 'protocol_disabled' };
-  const tokens = await issueSession(user, { ...client, mfaVerified: o.mfaVerified });
+  const tokens = await issueSession(user, { ...client, mfaVerified: o.mfaVerified, signInMethod: 'sso' });
   log.info({ userId: user.id, source: 'oidc' }, 'Login successful (SSO)');
   return { kind: 'tokens', tokens };
 }

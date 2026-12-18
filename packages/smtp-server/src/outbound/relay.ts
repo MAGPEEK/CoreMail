@@ -1,6 +1,8 @@
 import nodemailer from 'nodemailer';
 import { promises as dns } from 'dns';
 import { isIP } from 'net';
+import tls from 'node:tls';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createLogger, isBlockedAddress, normalizeIp } from '@coremail/core';
 import { prisma } from '@coremail/storage/prisma';
 import { hasDsnRequest, rcptDsn, type EnvelopeDsn } from '../core/dsn-params.js';
@@ -106,6 +108,9 @@ export interface RelayHop {
   port?: number;
   /** Transport security of the connection, when known. */
   tls?: 'starttls' | 'implicit' | 'none';
+  /** 10.13: negotiated TLS protocol and cipher, when TLS was used. */
+  tlsVersion?: string;
+  tlsCipher?: string;
   /** Remote reply code (null = network/DNS error). */
   code?: number | null;
   /** Remote reply text (one line, capped). */
@@ -123,6 +128,45 @@ export interface SendConnection {
   address?: string;
   port?: number;
   tls?: 'starttls' | 'implicit' | 'none';
+  /** 10.13: negotiated TLS protocol / cipher (observeTlsSockets). */
+  tlsVersion?: string;
+  tlsCipher?: string;
+}
+
+const tlsObserver = new AsyncLocalStorage<SendConnection>();
+let tlsHooked = false;
+
+/**
+ * 10.13: records protocol and cipher of the TLS socket a send opens.
+ * shortcut: nodemailer exposes neither the socket nor the cipher, so
+ * tls.connect is wrapped once; the wrapper only listens (same socket, same
+ * arguments) and only inside the async context of a send. Upgrade when
+ * nodemailer reports the negotiated TLS parameters itself.
+ */
+export function observeTlsSockets(): void {
+  if (tlsHooked) return;
+  tlsHooked = true;
+  const original = tls.connect;
+  const wrapped = function (this: unknown, ...args: unknown[]): tls.TLSSocket {
+    const socket = (original as (...a: unknown[]) => tls.TLSSocket).apply(this, args);
+    const conn = tlsObserver.getStore();
+    if (conn) {
+      socket.once('secureConnect', () => {
+        const version = socket.getProtocol();
+        const cipher = socket.getCipher()?.name;
+        if (version) conn.tlsVersion = version;
+        if (cipher) conn.tlsCipher = cipher;
+      });
+    }
+    return socket;
+  };
+  (tls as { connect: unknown }).connect = wrapped;
+}
+
+/** Runs `fn` with TLS observation into `conn` (see observeTlsSockets). */
+export function withTlsObserver<T>(conn: SendConnection, fn: () => Promise<T>): Promise<T> {
+  observeTlsSockets();
+  return tlsObserver.run(conn, fn);
 }
 
 /**
@@ -462,7 +506,8 @@ const defaultRelayDeps: RelayDeps = {
     } as Parameters<typeof nodemailer.createTransport>[0]);
     try {
       // `dsn`: nodemailer adds RET/ENVID/NOTIFY/ORCPT only when the next hop advertises DSN.
-      return await transporter.sendMail({ envelope, raw, ...(dsn ? { dsn } : {}) }) as SendInfo;
+      const send = () => transporter.sendMail({ envelope, raw, ...(dsn ? { dsn } : {}) }) as Promise<SendInfo>;
+      return await (observe ? withTlsObserver(conn, send) : send());
     } finally {
       observe?.(conn);
     }
@@ -575,6 +620,8 @@ export function hopOf(base: HopBase, r: Pick<RelayResult, 'delivered' | 'failure
     ...(address ? { address } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(conn.tls ? { tls: conn.tls } : {}),
+    ...(conn.tlsVersion ? { tlsVersion: conn.tlsVersion } : {}),
+    ...(conn.tlsCipher ? { tlsCipher: conn.tlsCipher } : {}),
     ...(code !== undefined ? { code } : {}),
     ...(reply ? { response: oneLine(reply).slice(0, 300) } : {}),
     delivered: r.delivered.length,

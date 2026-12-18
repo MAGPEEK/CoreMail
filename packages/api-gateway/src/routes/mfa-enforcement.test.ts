@@ -208,3 +208,18 @@ test('pure helpers: enrolment allow-list and the MFA policy diff', () => {
   assert.deepEqual(mfaPolicyChange({ requireMfaForAllUsers: true }, { requireMfaForAllUsers: true }, now), { changes: {}, since: null });
   assert.equal(mfaPolicyChange({ requireMfaForAllUsers: true }, { requireMfaForAllUsers: false }, now).since, null);
 });
+
+test('10.13 PUT /admin/settings/security: log retention — audit minimum, audited diff', async () => {
+  await addUser('org@example.com', { role: 'ORGANIZATION_MANAGEMENT' });
+  await db.serverSettings.create({ data: { id: 'singleton' } });
+  const org = await login('org@example.com');
+  assert.equal((await call('PUT', '/api/v1/admin/settings/security', org, { auditLogRetentionDays: 30 })).status, 400, 'audit minimum 365');
+  assert.equal((await call('PUT', '/api/v1/admin/settings/security', org, { systemLogRetentionDays: -1 })).status, 400);
+  const r = await call('PUT', '/api/v1/admin/settings/security', org, { auditLogRetentionDays: 400, systemLogRetentionDays: 90, dnsblHitRetentionDays: 7 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(db.serverSettings.rows[0]!['auditLogRetentionDays'], 400);
+  await new Promise((res) => setTimeout(res, 20));
+  const entry = auditRows.find((a) => a['action'] === 'settings.log-retention.update');
+  assert.ok(entry, 'retention change audited');
+  assert.deepEqual(entry!['changes'], { systemLogRetentionDays: { from: '0', to: '90' }, dnsblHitRetentionDays: { from: '0', to: '7' }, auditLogRetentionDays: { from: '0', to: '400' } });
+});

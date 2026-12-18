@@ -14,7 +14,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { SmtpSession, isTarpitError } from './session.js';
 import { selfSignedTestCert } from '../test-cert.js';
-import type { AuthUser, EsmtpExtensions, MessageMeta, SmtpSessionConfig } from './types.js';
+import type { AuthUser, EsmtpExtensions, MessageMeta, SmtpRejectInfo, SmtpSessionConfig } from './types.js';
 
 // ─── Test harness ────────────────────────────────────────────────────────────
 
@@ -136,6 +136,8 @@ interface HarnessOptions {
   onMessage?: () => Promise<void>;
   /** Receives the server-side session (flow-control assertions). */
   onSession?: (session: SmtpSession) => void;
+  /** 10.13: receives the pre-queue rejection reports. */
+  onReject?: (r: SmtpRejectInfo) => void;
 }
 
 const VALID_USER: AuthUser = { id: 'u1', email: 'user@example.test' };
@@ -170,6 +172,7 @@ async function connect(t: TestContext, options: HarnessOptions = {}): Promise<Ha
         recorded.messages.push({ raw, from, to, authUser, ...(meta ? { meta } : {}) });
         if (options.onMessage) await options.onMessage();
       },
+      ...(options.onReject ? { onReject: options.onReject } : {}),
     },
     ...(options.auth
       ? {
@@ -698,6 +701,35 @@ describe('MAIL FROM / RCPT TO parsing (RFC 5321 §4.1.1.2–3)', () => {
 
     assert.equal(rcpt.text, '550 5.1.1 User unknown');
     assert.equal(data.code, 503);
+  });
+
+  test('10.13: refused RCPT / message / size are reported to onReject with the reply sent', async (t) => {
+    const reports: SmtpRejectInfo[] = [];
+    const { client, recorded } = await connectReady(t, {
+      onRcptTo: async (to) => (to.startsWith('nobody') ? '5.1.1 User unknown' : null),
+      onMessage: async () => { throw new Error('5.7.1 Message rejected'); },
+      onReject: (r) => reports.push(r),
+    });
+    await client.cmd('MAIL FROM:<alice@example.test>');
+    await client.cmd('RCPT TO:<nobody@example.test>');
+    await client.cmd('RCPT TO:<bob@example.test>');
+    await client.cmd('DATA');
+    const data = await client.cmd('Subject: x\r\n\r\nbody\r\n.');
+    const size = await client.cmd('MAIL FROM:<big@example.test> SIZE=999999');
+
+    assert.equal(data.code, 554);
+    assert.equal(size.code, 552);
+    assert.deepEqual(reports.map((r) => [r.stage, r.reply.slice(0, 9), r.from ?? null, r.recipients ?? null]), [
+      ['rcpt', '550 5.1.1', 'alice@example.test', ['nobody@example.test']],
+      ['data', '554 5.7.1', 'alice@example.test', ['bob@example.test']],
+      ['mail', '552 5.3.4', 'big@example.test', null],
+    ]);
+    assert.equal(reports[0]!.ip, '127.0.0.1');
+    assert.equal(reports[0]!.helo, 'client.example.test');
+    assert.equal(reports[0]!.authenticated, false);
+    // the message's correlation id reaches onMessage and the rejection report
+    assert.match(String(recorded.messages[0]!.meta?.traceId), /^[0-9a-f-]{36}$/);
+    assert.equal(reports[1]!.traceId, recorded.messages[0]!.meta?.traceId);
   });
 
   test('a transient handler rejection ("4.3.0 …") is sent with a 4yz reply code', async (t) => {

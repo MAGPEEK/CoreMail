@@ -6,6 +6,7 @@ import { createLogger, generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTl
 import { getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD } from '@coremail/core/redis';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import { prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, waitForObjectStorage, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { POP3Session, setPop3Hostname, pop3LiveSessions, TLS_HANDSHAKE_MS } from './session.js';
 import { admitConnection, invalidExemptEntries, refuseIfLocked } from './limits.js';
 
@@ -335,6 +336,7 @@ async function main() {
   // v7.1.0: credential changes end the user's live POP3 sessions (-ERR [AUTH]).
   pop3LiveSessions.attachInvalidation();
   startAuthInvalidationSubscriber();
+  startLogForwarding('pop3-server'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   startWebmailPolicySubscriber(); // 9.4: the app-password module switch applies to POP3 logins at once
   startAttackProtection(); // 10.5: block list / locked IPs refused at connect (BCP → Angriffsschutz)
   // v7.1: never serve mails whose raw objects are missing (OBJECT_STORAGE switched without migration)

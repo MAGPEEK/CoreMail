@@ -9,7 +9,7 @@
  */
 import crypto from 'crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { prisma, uploadBuffer, quarantineKey, createTraceRecorder, type QuarantineReason, type TraceStage } from '@coremail/storage';
+import { prisma, uploadBuffer, quarantineKey, createTraceRecorder, recordMailFlow, headerFromAddress, type QuarantineReason, type TraceStage } from '@coremail/storage';
 
 const log = createLogger('smtp:quarantine');
 
@@ -23,6 +23,8 @@ export interface QuarantineInput {
   spamScore?: number;
   /** 10.2: message-trace stages so far (session, content checks); the quarantine stage is added. */
   trace?:     readonly TraceStage[];
+  /** 10.13: correlation id of the message (MAIL_FLOW trace.id). */
+  traceId?:   string;
 }
 
 export interface QuarantineDeps {
@@ -83,28 +85,24 @@ export async function quarantineMessage(input: QuarantineInput, deps: Quarantine
     outcome: 'quarantine', reason: input.reason,
     ...(typeof input.details?.['virusName'] === 'string' ? { virusName: input.details['virusName'] } : {}),
   });
-  void prisma.systemLog.create({
-    data: {
-      level: 'WARN',
-      service: 'smtp-server',
-      category: 'MAIL_FLOW',
-      message: `Quarantined: ${input.from} → ${recipients.join(', ')}`,
-      ...(headers.messageId ? { messageId: headers.messageId } : {}),
-      metadata: {
-        sender: input.from,
-        recipient: recipients.join(', '),
-        subject: headers.subject,
-        status: 'QUARANTINE',
-        messageId: headers.messageId,
-        size: String(input.raw.length),
-        spamScore: input.spamScore !== undefined ? String(input.spamScore) : '',
-        reason: input.reason,
-        direction: 'INBOUND',
-        quarantineId: id,
-        trace: trace.toJSON(),
-      },
-    },
-  }).catch((err: unknown) => log.error({ err }, 'MAIL_FLOW log failed'));
+  void recordMailFlow({
+    service: 'smtp-server',
+    level: 'WARN',
+    message: `Quarantined: ${input.from} → ${recipients.join(', ')}`,
+    direction: 'INBOUND',
+    status: 'QUARANTINE',
+    envelopeFrom: input.from,
+    recipients,
+    headerFrom: headerFromAddress(input.raw),
+    subject: headers.subject,
+    messageId: headers.messageId || null,
+    size: input.raw.length,
+    ...(input.spamScore !== undefined ? { spamScore: input.spamScore } : {}),
+    reason: input.reason,
+    traceId: input.traceId,
+    trace: trace.toJSON(),
+    extra: { quarantineId: id },
+  });
 
   log.warn({ id, reason: input.reason, from: input.from, recipients }, 'Message quarantined');
 

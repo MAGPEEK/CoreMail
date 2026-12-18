@@ -50,3 +50,22 @@ test('10.10.2: all expired jobs go in one run; each mailbox keeps its newest arc
   assert.equal(jobs.filter((j) => j.createdAt.getTime() === day(40).getTime()).length, users - 10);
   assert.equal(deleted.length, removed);
 });
+
+test('10.13: an expired backup still under Object Lock retention is kept (job row and object)', async () => {
+  jobs.length = 0;
+  const day = (n: number) => new Date(Date.UTC(2026, 0, 1 + n));
+  const { BackupObjectLockedError } = await import('../upload/object-lock.js');
+  jobs.push(
+    { id: 'old-locked', scheduleId: 'l', userId: 'u1', status: 'COMPLETED', createdAt: day(1), downloadUrl: 'k/locked.zip', progressMeta: null },
+    { id: 'old-free', scheduleId: 'l', userId: 'u2', status: 'COMPLETED', createdAt: day(1), downloadUrl: 'k/free.zip', progressMeta: null },
+    { id: 'new-1', scheduleId: 'l', userId: 'u1', status: 'COMPLETED', createdAt: day(40), downloadUrl: 'k/n1.zip', progressMeta: null },
+    { id: 'new-2', scheduleId: 'l', userId: 'u2', status: 'COMPLETED', createdAt: day(40), downloadUrl: 'k/n2.zip', progressMeta: null },
+  );
+  const removed = await purgeExpiredScheduleBackups('l', 30, day(41), {
+    since: day(0),
+    deleteObject: async (k) => { if (k === 'k/locked.zip') throw new BackupObjectLockedError(k, day(60), 'COMPLIANCE'); },
+  });
+  assert.equal(removed, 1);
+  assert.ok(jobs.some((j) => j.id === 'old-locked'), 'locked backup kept until its retention ends');
+  assert.ok(!jobs.some((j) => j.id === 'old-free'));
+});

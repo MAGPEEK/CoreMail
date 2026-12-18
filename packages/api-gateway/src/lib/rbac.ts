@@ -24,6 +24,7 @@
  *  hygiene       /security, /security/attacks, /quarantine,                 HYGIENE_MANAGEMENT    VIEW_ONLY_ORG
  *                /transport-rules, /ems/transport-rules
  *  compliance    /compliance/retention, /audit-log, /message-trace          COMPLIANCE_MANAGEMENT —  (VIEW_ONLY_ORG excluded: personal data)
+ *                /compliance/log-forwarding (10.13)
  *
  * Special rules (enforced in the routes, see canManageAccount / canAssignRole):
  *  - HELP_DESK may additionally PUT /mailboxes/:id with ONLY `password` (and

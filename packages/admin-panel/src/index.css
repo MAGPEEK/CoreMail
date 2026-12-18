@@ -13,10 +13,12 @@
     margin: 0;
     padding: 0;
     font-family: "Segoe UI", system-ui, sans-serif;
-    font-size: 14px;
+    font-size: 1rem;
     color: rgb(var(--fg));
     background: rgb(var(--canvas));
   }
+  /* 10.13: the root size is the display size (lib/displayScale.ts sets it inline; 14px = Klein) */
+  html { font-size: 14px; }
 
   /* SC 2.4.7 / 2.4.11: a visible focus indicator on every focusable element */
   :focus-visible {

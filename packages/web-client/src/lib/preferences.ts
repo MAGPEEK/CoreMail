@@ -54,7 +54,11 @@ export interface UserPreferences {
   };
   signatures: { defaults: Record<string, SignatureDefaults> };
   /** 10.1: webmail background — none | custom | builtin:<id>; null = the organisation default (lib/backgroundPrefs.ts) */
-  appearance: { background: string | null };
+  appearance: {
+    background: string | null;
+    /** 10.13: BCP display size of an admin — kept in step with the server table, unused by the webmail */
+    bcpScale: 'small' | 'medium' | 'large';
+  };
   /**
    * 10.1: the ribbon above the mail view.
    * @deprecated 10.7 — the webmail has no ribbon any more; the value is still read
@@ -92,7 +96,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     showWeekNumbers: true, hiddenCalendarIds: [],
   },
   signatures: { defaults: {} },
-  appearance: { background: null },
+  appearance: { background: null, bcpScale: 'small' },
   ribbon: { collapsed: false },
   folders: { favorites: ['INBOX', 'Sent', 'Drafts', 'Trash'] },
 };

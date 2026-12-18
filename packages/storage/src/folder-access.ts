@@ -21,6 +21,7 @@
  * runs this module unchanged against an in-memory fake.
  */
 import { listAccessibleMailboxes, type AccessibleMailbox, type MailboxAccessDb } from './mailbox-access.js';
+import { emitAuditRow } from './log-forwarding/ecs.js';
 import {
   ALL_FOLDER_RIGHTS, DEFAULT_GRANTEE_KEY, NO_FOLDER_ACCESS, READ_ONLY_FLOOR, FolderRight,
   applicableGrant, canAdministerFolder, canReadFolder, canSeeFolder, computeFolderRights, descendantFolderIds, hasAnyWriteRight,
@@ -521,7 +522,10 @@ export async function setFolderPermissions(
     return changes;
   };
   // One transaction: the read of the current entries, the writes and the audit rows.
-  return db.$transaction ? db.$transaction((tx) => apply(tx as FolderPermissionWriteDb)) : apply(db);
+  const changes = await (db.$transaction ? db.$transaction((tx) => apply(tx as FolderPermissionWriteDb)) : apply(db));
+  // 10.13: handed to the log forwarder (SIEM) only after the commit
+  for (const change of changes) emitAuditRow(permissionAuditRow(folder, change, actor));
+  return changes;
 }
 
 /** Pure: the audit row of one permission change. */

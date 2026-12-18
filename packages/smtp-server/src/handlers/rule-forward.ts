@@ -75,7 +75,7 @@ export function forwardSource(
  */
 export function inboxRuleForwardOpts(
   forwards: ReadonlyArray<{ address: string; mode: 'forward' | 'redirect' }>,
-  ctx: { source: Buffer; user: { id: string; email: string }; originalFrom: string; dedupKey?: string | undefined; recipient: string },
+  ctx: { source: Buffer; user: { id: string; email: string }; originalFrom: string; dedupKey?: string | undefined; recipient: string; traceId?: string | undefined },
 ): RuleForwardOpts[] {
   return forwards.map((fwd) => ({
     rawBuffer:      ctx.source,
@@ -86,6 +86,7 @@ export function inboxRuleForwardOpts(
     dedupKey:       ctx.dedupKey,
     recipient:      ctx.recipient,
     countSendRate:  true, // 10.5 review: the user's own rules count against their send rate
+    ...(ctx.traceId ? { traceId: ctx.traceId } : {}),
   }));
 }
 
@@ -110,6 +111,8 @@ export interface RuleForwardOpts {
    * inbox rules; the admin forwarding (MailFlowPolicy) is an admin setting.
    */
   countSendRate?: boolean | undefined;
+  /** 10.13: correlation id of the mail being forwarded (message trace). */
+  traceId?: string | undefined;
 }
 
 export interface RuleForwardDeps {
@@ -204,6 +207,7 @@ export async function enqueueRuleForward(opts: RuleForwardOpts, deps: RuleForwar
   try {
     await deps.enqueue({
       messageId:  randomUUID(),
+      ...(opts.traceId ? { traceId: opts.traceId } : {}),
       from:       envelopeFrom,
       to:         [opts.toAddress],
       rawMessage: raw.toString('base64'),

@@ -34,6 +34,7 @@ import { RbacPage } from './pages/RbacPage.js';
 // eDiscovery & Legal Hold completely removed in v3.18.5
 // Journaling feature completely removed in v3.13.6
 import { RetentionPage } from './pages/RetentionPage.js';
+import { LogForwardingPage } from './pages/LogForwardingPage.js';
 import { AuditLogPage } from './pages/AuditLogPage.js';
 // PublicFoldersPage completely removed in v3.18.31
 import { ComplianceInfoPage } from './pages/ComplianceInfoPage.js';
@@ -57,6 +58,7 @@ import { ForbiddenPage } from './pages/ForbiddenPage.js';
 import { useT } from './i18n/useT.js';
 import { ApiError } from './lib/errors.js';
 import { useInactivityLogout } from './hooks/useInactivityLogout.js';
+import { applyScale, storedScale } from './lib/displayScale.js';
 import './index.css';
 
 function toastError(err: unknown) {
@@ -276,6 +278,9 @@ function HomeRedirect() {
   return <Navigate to={firstAllowedPath(areas)} replace />;
 }
 
+// 10.13: the last used display size before the first render (TopBar syncs the admin's own value)
+applyScale(storedScale(null));
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ThemeApplier />
@@ -314,6 +319,7 @@ createRoot(document.getElementById('root')!).render(
                   <Route path="/rbac"           element={<RbacPage />} />
                   <Route path="/retention"      element={<RetentionPage />} />
                   <Route path="/audit-log"     element={<AuditLogPage />} />
+                  <Route path="/log-forwarding" element={<LogForwardingPage />} />
                   {/* /oauth-clients route removed in v5.6.0 (OAuth2 dropped entirely) */}
                   {/* /public-folders route removed in v3.18.31 */}
                   {/* /reports removed in the 9.1 BCP review (static placeholder data; the dashboard shows the real mail flow) */}

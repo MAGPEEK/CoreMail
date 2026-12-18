@@ -12,12 +12,13 @@
  *
  * v6.1: the sync really syncs (@coremail/auth-ldap syncLdapUsers) and the test
  * really binds; bindPassword is never returned (only `hasBindPassword`).
+ * 10.13: bindPassword is stored encrypted at rest (input starting with `enc:v1:` → 400).
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma } from '@coremail/storage';
+import { prisma, isEncryptedPrivateKey } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { runLdapSyncLocked, testLdapConnection, LdapSyncBusyError } from '@coremail/auth-ldap';
+import { encryptBindPassword, runLdapSyncLocked, testLdapConnection, LdapSyncBusyError } from '@coremail/auth-ldap';
 import { requireArea } from '../../middleware/auth.js';
 import { publicLdapConfig } from '../../lib/secrets.js';
 import { invalidInputMessage } from '../../lib/zod-message.js';
@@ -101,7 +102,13 @@ adminLdapRouter.put('/:domainId', async (req: Request, res: Response) => {
 
   const existing = await prisma.ldapConfig.findUnique({ where: { domainId }, select: { id: true } });
   const { bindPassword, tlsCaCert, groupFilter, ...rest } = p.data;
-  const pw = bindPassword && bindPassword.length > 0 ? bindPassword : undefined;
+  if (bindPassword && isEncryptedPrivateKey(bindPassword)) {
+    // would be stored unencrypted as if it were ciphertext (encryptBindPassword keeps enc:v1: values)
+    res.status(400).json({ error: 'Ungültiges Bind-Passwort' });
+    return;
+  }
+  // 10.13: stored encrypted at rest (@coremail/auth-ldap bind-password.ts)
+  const pw = bindPassword && bindPassword.length > 0 ? encryptBindPassword(bindPassword) : undefined;
   if (!existing && !pw) { res.status(400).json({ error: 'Bind-Passwort erforderlich' }); return; }
 
   const data = {

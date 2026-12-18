@@ -18,6 +18,10 @@ export {
   type LdapSyncResult, type LdapSyncOptions, type LdapSyncBlockedNotice, type LdapSyncBlockedNotifier, type SyncLock,
 } from './sync.js';
 export { testLdapConnection, type LdapTestResult } from './connection-test.js';
+export {
+  encryptBindPassword, readBindPassword, migrateLdapBindPasswords, LdapBindPasswordDecryptError,
+  type LdapBindPasswordMigrationResult,
+} from './bind-password.js';
 export { escapeLdapFilterValue, buildUserFilter, buildLoginFilter, buildSyncFilter } from './filter.js';
 export {
   setLdapClientFactory, toLdapSettings, transportSecurityError,

@@ -52,7 +52,7 @@ test('the page title is the sidebar name: <PageHeader titleKey> == sidebar label
 
 test('Organisation & Compliance holds permissions, audit, retention, backups and system information', () => {
   const group = NAV.filter(isNavGroup).find((g) => g.groupKey === 'nav_group_compliance')!;
-  assert.deepEqual(group.items.map((i) => i.path), ['/rbac', '/audit-log', '/retention', '/backups', '/compliance-info']);
+  assert.deepEqual(group.items.map((i) => i.path), ['/rbac', '/audit-log', '/log-forwarding', '/retention', '/backups', '/compliance-info']);
   const monitoring = NAV.filter(isNavGroup).find((g) => g.groupKey === 'nav_group_monitoring')!;
   assert.ok(monitoring.items.some((i) => i.path === '/logs'), 'Systemprotokolle under Status & Monitoring');
 });

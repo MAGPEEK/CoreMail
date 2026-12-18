@@ -20,7 +20,7 @@ process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] ??= 'error';
-(globalThis as Record<string, unknown>)['__prisma'] ??= { $on: () => undefined };
+(globalThis as Record<string, unknown>)['__prisma'] ??= { $on: () => undefined, backupSettings: { findUnique: async () => null } };
 
 const { runPgDump, pgDumpTimeoutMs, uploadTimeoutMs } = await import('./system-backup.js');
 const { JobHeartbeat, isStalled, lastProgress, stallTimeoutMs } = await import('./job-progress.js');

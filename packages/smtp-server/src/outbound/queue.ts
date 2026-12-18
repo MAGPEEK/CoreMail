@@ -6,7 +6,7 @@ import {
   prisma, downloadBuffer, deleteOutboundAttachments, buildOutboundJobOptions, getOutboundJobOptions, loadQueueSettings, isExpiredInQueue,
   outboundRetryDelay, queueStartMs, receiptAddressOf, afterForeignSend, importanceMailOption, normalizeImportance,
   CRLF_STREAM_TRANSPORT, RULE_FORWARDED_HEADER,
-  normalizeSensitivity, sensitivityHeaders, createTraceRecorder, traceStage,
+  normalizeSensitivity, sensitivityHeaders, createTraceRecorder, traceStage, recordMailFlow, headerFromAddress,
   type TraceRecorder, type TraceStage,
 } from '@coremail/storage';
 import { relayMessage, type RecipientFailure, type RelayResult, type DkimOptions, type RelayOptions } from './relay.js';
@@ -89,6 +89,13 @@ export interface StructuredMessage {
 
 export interface OutboundJob {
   messageId:      string;    // tracking ID (not the email Message-ID)
+  /**
+   * 10.13: correlation id of the message (SMTP DATA / REST / JMAP / MAPI / EAS
+   * submit; a rule forward keeps the id of the mail it forwards). Stored in the
+   * MAIL_FLOW rows as trace.id, never written into the message. Jobs queued
+   * before 10.13 have none.
+   */
+  traceId?:       string;
   from:           string;    // SMTP-Envelope MAIL FROM
   to:             string[];  // SMTP envelope RCPT TO (all: To + CC + BCC)
   senderUserId?:  string;    // for S/MIME auto-sign
@@ -710,6 +717,7 @@ const defaultOutboundDeps: OutboundDeps = {
     deliveryKey: jobDeliveryKey(job.messageId),
     ...(job.quarantineReleaseId ? { quarantineRelease: true } : {}),
     ...(job.systemNotice ? { systemNotice: true } : {}),
+    ...(job.traceId ? { traceId: job.traceId } : {}),
   }),
   // The key of the header-From (else envelope-from) domain — every local-domain mail is signed.
   resolveDkim: (job, raw) => resolveJobDkim(job, raw),
@@ -774,13 +782,16 @@ export function attemptTraceOf(err: unknown): { stages: TraceStage[]; headerMess
   return err && typeof err === 'object' ? attemptTraces.get(err) : undefined;
 }
 
-/** Pure: correlation keys of an outbound MAIL_FLOW row (queue job id, attempt, header Message-ID). */
-export function outboundTraceFields(job: Pick<OutboundJobLike, 'id' | 'attemptsMade'>, headerMessageId?: string | null, attemptsMadeIsFinal = false): Record<string, string> {
-  return {
-    ...(job.id ? { jobId: String(job.id) } : {}),
-    attempt: String(attemptsMadeIsFinal ? job.attemptsMade : job.attemptsMade + 1),
-    ...(headerMessageId ? { headerMessageId } : {}),
-  };
+/** 10.13 pure: TLS protocol / cipher of the last remote connection of an attempt (trace stage `remote`). */
+export function tlsOfStages(stages: readonly TraceStage[]): { version?: string; cipher?: string } | undefined {
+  for (let i = stages.length - 1; i >= 0; i--) {
+    const s = stages[i]!;
+    if (s.stage !== 'remote') continue;
+    const version = typeof s.detail?.['tlsVersion'] === 'string' ? s.detail['tlsVersion'] : undefined;
+    const cipher = typeof s.detail?.['tlsCipher'] === 'string' ? s.detail['tlsCipher'] : undefined;
+    if (version || cipher) return { ...(version ? { version } : {}), ...(cipher ? { cipher } : {}) };
+  }
+  return undefined;
 }
 
 export function startOutboundWorker(): Worker<OutboundJob> {
@@ -879,31 +890,32 @@ export function startOutboundWorker(): Worker<OutboundJob> {
       }
 
       // ── MAIL_FLOW log ─────────────────────────────────────────────────────
-      void prisma.systemLog.create({
-        data: {
-          level:     'INFO',
-          service:   'smtp-server',
-          category:  'MAIL_FLOW',
-          message:   `Delivered: ${from} → ${summary.delivered.join(', ')}`,
-          messageId: job.data.messageId,
-          ...(job.data.senderUserId ? { userId: job.data.senderUserId } : {}),
-          metadata: {
-            sender:        from,
-            recipient:     summary.delivered.join(', '),
-            subject:       job.data.message?.subject ?? '',
-            status:        'DELIVERED',
-            messageId:     job.data.messageId,
-            size:          String(buffer.length),
-            localRcpts:    summary.local.join(', '),
-            externalRcpts: summary.external.join(', '),
-            bouncedRcpts:  summary.bounced.join(', '),
-            direction:     'OUTBOUND',
-            // 10.2 message trace: correlation keys + what this attempt did
-            ...outboundTraceFields(job, headerMessageId),
-            trace:         trace.toJSON(),
-          },
+      const subjectOf = job.data.message?.subject ?? rawSubjectAndId(buffer).subject;
+      void recordMailFlow({
+        service:      'smtp-server',
+        message:      `Delivered: ${from} → ${summary.delivered.join(', ')}`,
+        ...(job.data.senderUserId ? { userId: job.data.senderUserId } : {}),
+        direction:    'OUTBOUND',
+        status:       'DELIVERED',
+        envelopeFrom: from,
+        recipients:   summary.delivered,
+        headerFrom:   headerFromAddress(buffer),
+        subject:      subjectOf,
+        messageId:    headerMessageId ?? null,
+        size:         buffer.length,
+        // 10.2 message trace: correlation keys + what this attempt did
+        queueId:      job.data.messageId,
+        ...(job.id ? { jobId: String(job.id) } : {}),
+        attempt:      job.attemptsMade + 1,
+        tls:          tlsOfStages(trace.stages()),
+        traceId:      job.data.traceId,
+        trace:        trace.toJSON(),
+        extra: {
+          localRcpts:    summary.local.join(', '),
+          externalRcpts: summary.external.join(', '),
+          bouncedRcpts:  summary.bounced.join(', '),
         },
-      }).catch((e: unknown) => log.error({ err: e }, 'MAIL_FLOW log failed'));
+      });
 
       log.info({ jobId: job.id, to }, 'Message delivered');
 
@@ -1043,29 +1055,26 @@ export function handleFailedJob(
     maxAttempts: attemptsMax,
   });
 
-  void prisma.systemLog.create({
-    data: {
-      level:    final ? 'ERROR' : 'WARN',
-      service:  'smtp-server',
-      category: 'MAIL_FLOW',
-      message:  `${final ? 'Failed' : 'Deferred'}: ${job.data.from} → ${job.data.to.join(', ')}${smtpCode ? ` [${smtpCode}]` : ''}`,
-      messageId: job.data.messageId,
-      ...(job.data.senderUserId ? { userId: job.data.senderUserId } : {}),
-      metadata: {
-        sender:    job.data.from,
-        recipient: job.data.to.join(', '),
-        subject:   job.data.message?.subject ?? '',
-        status:    final ? 'REJECTED' : 'DEFERRED',
-        messageId: job.data.messageId,
-        reason:    err.message,
-        smtpCode:  smtpCode !== null ? String(smtpCode) : '',
-        direction: 'OUTBOUND',
-        ...outboundTraceFields(job, attempt?.headerMessageId ?? job.data.message?.messageId, true),
-        attempt:   String(job.attemptsMade),
-        trace:     trace.toJSON(),
-      },
-    },
-  }).catch(() => {});
+  void recordMailFlow({
+    service:      'smtp-server',
+    level:        final ? 'ERROR' : 'WARN',
+    message:      `${final ? 'Failed' : 'Deferred'}: ${job.data.from} → ${job.data.to.join(', ')}${smtpCode ? ` [${smtpCode}]` : ''}`,
+    ...(job.data.senderUserId ? { userId: job.data.senderUserId } : {}),
+    direction:    'OUTBOUND',
+    status:       final ? 'REJECTED' : 'DEFERRED',
+    envelopeFrom: job.data.from,
+    recipients:   job.data.to,
+    subject:      job.data.message?.subject ?? '',
+    messageId:    attempt?.headerMessageId ?? job.data.message?.messageId ?? null,
+    reason:       err.message,
+    smtpCode,
+    queueId:      job.data.messageId,
+    ...(job.id ? { jobId: String(job.id) } : {}),
+    attempt:      job.attemptsMade,
+    tls:          tlsOfStages(trace.stages()),
+    traceId:      job.data.traceId,
+    trace:        trace.toJSON(),
+  });
 
   return { final, bounced: bounceList.map((f) => f.rcpt) };
 }

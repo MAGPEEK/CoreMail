@@ -1,0 +1,109 @@
+/**
+ * 10.13: optional S3 Object Lock for stored backups (pure, unit-testable).
+ *
+ * CoreMail never switches Object Lock on for a bucket: it only works on a bucket
+ * created with Object Lock (S3 / MinIO `--with-lock`). When the bucket has it and
+ * the admin enabled it (BackupSettings), every uploaded backup object gets a
+ * retention (mode GOVERNANCE | COMPLIANCE, retain-until = upload + days). Deleting
+ * a backup (admin action or schedule expiry) is refused while an object is still
+ * under retention — on a versioned lock bucket a plain delete would only add a
+ * delete marker and the UI would claim a deletion that did not happen.
+ */
+
+export type ObjectLockMode = 'GOVERNANCE' | 'COMPLIANCE';
+export const OBJECT_LOCK_MODES: readonly ObjectLockMode[] = ['GOVERNANCE', 'COMPLIANCE'];
+/** Retention days an admin may set (1 day … 10 years). */
+export const OBJECT_LOCK_MAX_DAYS = 3650;
+
+export interface ObjectLockSettings {
+  enabled: boolean;
+  mode: ObjectLockMode;
+  days: number;
+}
+
+export const DEFAULT_OBJECT_LOCK: ObjectLockSettings = { enabled: false, mode: 'GOVERNANCE', days: 30 };
+
+/** Object Lock state of the backup bucket. */
+export type BucketLockState =
+  | { available: true }
+  /** not-enabled: the bucket was created without Object Lock; unreachable: storage not configured / error. */
+  | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string };
+
+export class BackupObjectLockedError extends Error {
+  constructor(readonly key: string, readonly retainUntil: Date, readonly mode: string) {
+    super(mode === 'LEGAL_HOLD'
+      ? 'Die Sicherung ist im Speicher per Legal Hold gesperrt und kann nicht gelöscht werden'
+      : `Die Sicherung ist bis ${retainUntil.toISOString().slice(0, 10)} per Objektsperre (${mode}) geschützt und kann erst danach gelöscht werden`);
+    this.name = 'BackupObjectLockedError';
+  }
+}
+
+/** 10.13 review: the Object Lock state of a backup could not be determined — nothing is deleted. */
+export class BackupLockStateUnknownError extends Error {
+  constructor(readonly key: string, detail?: string) {
+    super(`Der Sperrstatus der Sicherung im Speicher ist nicht prüfbar${detail ? ` (${detail})` : ''} — es wird nichts gelöscht. Bitte später erneut versuchen.`);
+    this.name = 'BackupLockStateUnknownError';
+  }
+}
+
+type HeadLike = Parameters<typeof activeRetention>[0];
+
+/**
+ * Throws when an object must not be deleted (fail-closed): BackupObjectLockedError
+ * while a retention or legal hold is active, BackupLockStateUnknownError when the
+ * bucket's lock state or the object's head cannot be read. `head` resolves to
+ * 'gone' for a missing object. A bucket without Object Lock needs no head check.
+ */
+export async function checkDeletable(
+  key: string, lockState: () => Promise<BucketLockState>, head: () => Promise<HeadLike | 'gone'>, now: Date = new Date(),
+): Promise<void> {
+  const state = await lockState();
+  if (!state.available) {
+    if (state.reason === 'unreachable') throw new BackupLockStateUnknownError(key, state.detail);
+    return;
+  }
+  let h: HeadLike | 'gone';
+  try { h = await head(); } catch (err) { throw new BackupLockStateUnknownError(key, err instanceof Error ? err.message : String(err)); }
+  if (h === 'gone') return;
+  const r = activeRetention(h, now);
+  if (r) throw new BackupObjectLockedError(key, r.until, r.mode);
+}
+
+/** Settings row (or nothing) → settings with valid values. */
+export function objectLockSettingsOf(row: { objectLockEnabled?: boolean; objectLockMode?: string; objectLockDays?: number } | null | undefined): ObjectLockSettings {
+  if (!row) return { ...DEFAULT_OBJECT_LOCK };
+  const mode = OBJECT_LOCK_MODES.includes(row.objectLockMode as ObjectLockMode) ? row.objectLockMode as ObjectLockMode : 'GOVERNANCE';
+  const days = Number.isInteger(row.objectLockDays) && row.objectLockDays! >= 1 && row.objectLockDays! <= OBJECT_LOCK_MAX_DAYS ? row.objectLockDays! : DEFAULT_OBJECT_LOCK.days;
+  return { enabled: row.objectLockEnabled === true, mode, days };
+}
+
+/** Validates a PUT body (all three fields required). */
+export function parseObjectLockInput(body: unknown): { ok: true; value: ObjectLockSettings } | { ok: false; error: string } {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  if (typeof b['enabled'] !== 'boolean') return { ok: false, error: 'enabled must be a boolean' };
+  if (!OBJECT_LOCK_MODES.includes(b['mode'] as ObjectLockMode)) return { ok: false, error: 'mode must be GOVERNANCE or COMPLIANCE' };
+  const days = b['days'];
+  if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > OBJECT_LOCK_MAX_DAYS) {
+    return { ok: false, error: `days must be an integer from 1 to ${OBJECT_LOCK_MAX_DAYS}` };
+  }
+  return { ok: true, value: { enabled: b['enabled'], mode: b['mode'] as ObjectLockMode, days } };
+}
+
+/** PutObject / CreateMultipartUpload parameters for a new backup object ({} = no retention). */
+export function objectLockParams(
+  settings: ObjectLockSettings, bucket: BucketLockState, now: Date = new Date(),
+): { ObjectLockMode?: ObjectLockMode; ObjectLockRetainUntilDate?: Date } {
+  if (!settings.enabled || !bucket.available) return {};
+  return { ObjectLockMode: settings.mode, ObjectLockRetainUntilDate: new Date(now.getTime() + settings.days * 86_400_000) };
+}
+
+/** The retention of an object (HeadObject) that still blocks a delete, or null. */
+export function activeRetention(
+  head: { ObjectLockRetainUntilDate?: Date | undefined; ObjectLockMode?: string | undefined; ObjectLockLegalHoldStatus?: string | undefined },
+  now: Date = new Date(),
+): { until: Date; mode: string } | null {
+  if (head.ObjectLockLegalHoldStatus === 'ON') return { until: new Date(8_640_000_000_000_000), mode: 'LEGAL_HOLD' };
+  const until = head.ObjectLockRetainUntilDate;
+  if (!(until instanceof Date) || Number.isNaN(until.getTime()) || until.getTime() <= now.getTime()) return null;
+  return { until, mode: head.ObjectLockMode ?? 'GOVERNANCE' };
+}

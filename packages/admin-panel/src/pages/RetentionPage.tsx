@@ -8,7 +8,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Archive, Plus, Pencil, Trash2, Tag, ListChecks, Play, Loader2, Globe, User as UserIcon,
   X, Folder as FolderIcon, AlertCircle,
-  Sparkles, Inbox, Send, Mail as MailIcon, ShieldCheck, FileText, Clock,
+  Sparkles, Inbox, Send, Mail as MailIcon, ShieldCheck, FileText, Clock, Eye,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
@@ -45,6 +45,10 @@ interface RetentionPolicy {
   targetFolder?: string;
   scope: 'ALL_ITEMS' | 'INBOX' | 'SENT_ITEMS' | 'DELETED_ITEMS' | 'JUNK';
   enabled: boolean;
+  /** 10.13: deactivated accounts count the age from User.deactivatedAt */
+  countFromDeactivation?: boolean;
+  /** 10.13: a GLOBAL assignment reaches inactive accounts / shared mailboxes too */
+  includeInactive?: boolean;
   createdAt: string;
   _count?: { assignments: number };
   policyTags?: { policyId: string; tagId: string; tag: RetentionTag }[];
@@ -61,6 +65,126 @@ interface ManagedFolderRun {
   itemsHardDeleted: number;
   throttled: boolean;
   errorMessage: string | null;
+  /** 10.13: preview / RETENTION_DRY_RUN run (nothing written) */
+  dryRun?: boolean;
+  itemsMarked?: number;
+  policyId?: string | null;
+}
+
+// 10.13: response of POST /compliance/retention/:id/preview (backup-service RetentionPreview)
+type PreviewAction = 'archive' | 'softDelete' | 'hardDelete' | 'mark';
+type PreviewCounts = Record<PreviewAction, number>;
+interface RetentionPreview {
+  runId: string;
+  totals: PreviewCounts & { mailboxes: number; itemsScanned: number };
+  mailboxes: (PreviewCounts & { mailboxId: string; owner: string | null; folders: (PreviewCounts & { folderId: string; folder: string })[] })[];
+  mailboxesTotal: number;
+  sample: { mailboxId: string; owner: string | null; folder: string; messageId: string; deliveredAt: string; expiresAt: string; action: PreviewAction; tag: string }[];
+  throttled: boolean;
+  errors: string[];
+}
+const PREVIEW_ACTIONS: [PreviewAction, TranslationKey][] = [
+  ['archive', 'rte_act_archive'], ['softDelete', 'rte_act_softDelete'], ['hardDelete', 'rte_act_hardDelete'], ['mark', 'rte_act_mark'],
+];
+
+function RunStats({ run }: { run: ManagedFolderRun }) {
+  const t = useT();
+  if (!run.completedAt) return <>{t('arx_rt_run_open')}</>;
+  return (
+    <>
+      {run.dryRun && <span className="inline-flex items-center px-1.5 py-0.5 mr-1 rounded text-[10px] font-semibold bg-info-bg text-info-fg">{t('rte_dry_run')}</span>}
+      {t('arx_rt_run_stats')
+        .replace('{mb}', String(run.mailboxesScanned)).replace('{items}', String(run.itemsScanned))
+        .replace('{arch}', String(run.itemsArchived)).replace('{del}', String(run.itemsSoftDeleted + run.itemsHardDeleted))}
+      {run.itemsMarked ? ` · ${t('rte_marked').replace('{n}', String(run.itemsMarked))}` : ''}
+      {run.throttled ? ` · ${t('arx_rt_run_throttled')}` : ''}
+    </>
+  );
+}
+
+function PreviewModal({ policy, onClose }: { policy: RetentionPolicy; onClose: () => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const titleId = useId();
+  const { data, isLoading, error } = useQuery<RetentionPreview>({
+    queryKey: ['admin-retention-preview', policy.id],
+    queryFn: async () => {
+      try { return await api.post<RetentionPreview>(`/admin/compliance/retention/${policy.id}/preview`, {}); }
+      finally { void qc.invalidateQueries({ queryKey: ['admin-retention-runs'] }); }
+    },
+    retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  const total = data ? PREVIEW_ACTIONS.reduce((n, [a]) => n + data.totals[a], 0) : 0;
+  const counts = (c: PreviewCounts) => PREVIEW_ACTIONS.filter(([a]) => c[a] > 0).map(([a, k]) => `${t(k)}: ${c[a]}`).join(' · ');
+  return (
+    <Modal onClose={onClose} labelledBy={titleId}
+      overlayClassName="fixed inset-0 bg-scrim/40 flex items-center justify-center z-50 p-4"
+      className="bg-surface rounded-lg shadow-xl w-full max-w-3xl max-h-[90vh] flex flex-col">
+      <div className="px-6 py-4 border-b border-line flex items-center justify-between shrink-0">
+        <h2 id={titleId} className="text-base font-semibold text-fg">{t('rte_preview_title').replace('{name}', policy.name)}</h2>
+        <button type="button" onClick={onClose} aria-label={t('action_close')} className="text-fg-subtle hover:text-fg-muted"><X size={18} /></button>
+      </div>
+      <div className="px-6 py-4 space-y-4 overflow-y-auto flex-1 text-sm">
+        <p className="text-xs text-fg-subtle">{t('rte_preview_hint')}</p>
+        {isLoading && <p role="status" className="flex items-center gap-2 text-fg-muted"><Loader2 size={14} className="animate-spin" aria-hidden="true" /> {t('rte_preview_running')}</p>}
+        {error && <p role="alert" className="text-danger-fg">{t('rte_preview_failed').replace('{msg}', errorMessage(error))}</p>}
+        {data && (
+          <>
+            <p className="text-fg-muted">
+              {t('rte_preview_totals').replace('{mb}', String(data.totals.mailboxes)).replace('{items}', String(data.totals.itemsScanned))}
+              {total > 0 && ` · ${counts(data.totals)}`}
+            </p>
+            {data.throttled && <p role="status" className="px-3 py-2 rounded border border-warning-line bg-warning-bg text-warning-fg text-xs">{t('rte_preview_throttled')}</p>}
+            {data.errors.length > 0 && <p role="alert" className="text-xs text-danger-fg">{data.errors.join(' · ')}</p>}
+            {total === 0 ? <p className="text-fg-subtle italic">{t('rte_preview_none')}</p> : (
+              <>
+                <div>
+                  <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-1">
+                    {t('rte_preview_mailboxes').replace('{shown}', String(data.mailboxes.length)).replace('{total}', String(data.mailboxesTotal))}
+                  </p>
+                  <ul className="space-y-1">
+                    {data.mailboxes.map((m) => (
+                      <li key={m.mailboxId} className="text-xs">
+                        <span className="font-medium text-fg">{m.owner ?? m.mailboxId}</span> <span className="text-fg-muted">— {counts(m)}</span>
+                        <ul className="ml-4 text-fg-subtle">
+                          {m.folders.map((f) => <li key={f.folderId}>{f.folder}: {counts(f)}</li>)}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-1">{t('rte_preview_sample').replace('{n}', String(data.sample.length))}</p>
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-fg-subtle border-b border-line">
+                        <th className="py-1 pr-2">{t('rte_col_mailbox')}</th><th className="py-1 pr-2">{t('rte_col_folder')}</th>
+                        <th className="py-1 pr-2">{t('rte_col_delivered')}</th><th className="py-1 pr-2">{t('rte_col_due')}</th>
+                        <th className="py-1 pr-2">{t('rte_col_action')}</th><th className="py-1">{t('rte_col_tag')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.sample.map((s) => (
+                        <tr key={s.messageId} className="border-b border-line text-fg-muted">
+                          <td className="py-1 pr-2">{s.owner ?? s.mailboxId}</td><td className="py-1 pr-2">{s.folder}</td>
+                          <td className="py-1 pr-2 whitespace-nowrap">{new Date(s.deliveredAt).toLocaleDateString('de-DE')}</td>
+                          <td className="py-1 pr-2 whitespace-nowrap">{new Date(s.expiresAt).toLocaleDateString('de-DE')}</td>
+                          <td className="py-1 pr-2">{t(PREVIEW_ACTIONS.find(([a]) => a === s.action)?.[1] ?? 'rte_act_mark')}</td><td className="py-1">{s.tag}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <div className="px-6 py-4 border-t border-line flex justify-end shrink-0">
+        <button onClick={onClose} className="px-4 py-2 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">{t('action_close')}</button>
+      </div>
+    </Modal>
+  );
 }
 
 interface PolicyAssignment { id: string; target: 'GLOBAL' | 'DOMAIN' | 'USER'; targetId: string; label?: string }
@@ -599,6 +723,8 @@ function PolicyModal({ policy, allTags, onClose }: { policy: RetentionPolicy | n
     name:             policy?.name ?? '',
     description:      policy?.description ?? '',
     enabled:          policy?.enabled ?? true,
+    countFromDeactivation: policy?.countFromDeactivation ?? false,
+    includeInactive: policy?.includeInactive ?? false,
   });
   const [selectedTags, setSelectedTags] = useState<Set<string>>(
     new Set((policy?.policyTags ?? []).map((pt) => pt.tagId)),
@@ -681,6 +807,22 @@ function PolicyModal({ policy, allTags, onClose }: { policy: RetentionPolicy | n
             <span className="text-sm text-fg-muted">{t('arx_enabled')}</span>
           </label>
 
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.countFromDeactivation} onChange={(e) => set('countFromDeactivation', e.target.checked)} className="accent-accent mt-0.5" />
+            <span>
+              <span className="block text-sm text-fg-muted">{t('rte_count_from_deactivation')}</span>
+              <span className="block text-[11px] text-fg-subtle">{t('rte_count_from_deactivation_hint')}</span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" checked={form.includeInactive} onChange={(e) => set('includeInactive', e.target.checked)} className="accent-accent mt-0.5" />
+            <span>
+              <span className="block text-sm text-fg-muted">{t('rte_include_inactive')}</span>
+              <span className="block text-[11px] text-fg-subtle">{t('rte_include_inactive_hint')}</span>
+            </span>
+          </label>
+
           <div className="border-t border-line pt-4">
             <div className="flex items-center justify-between mb-2">
               <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t('arx_rt_assign_tags')}</p>
@@ -744,6 +886,7 @@ export function RetentionPage() {
   const [tagModal, setTagModal] = useState<'create' | RetentionTag | null>(null);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [assignPolicy, setAssignPolicy] = useState<RetentionPolicy | null>(null);
+  const [previewPolicy, setPreviewPolicy] = useState<RetentionPolicy | null>(null);
 
   const { data: runs = [] } = useQuery<ManagedFolderRun[]>({
     queryKey: ['admin-retention-runs'],
@@ -824,15 +967,32 @@ export function RetentionPage() {
       </>} />
 
       {lastRun && (
-        <p className="text-xs text-fg-subtle mb-3">
-          {t('arx_rt_last_run')}: {new Date(lastRun.startedAt).toLocaleString('de-DE')}
-          {lastRun.completedAt
-            ? ` · ${t('arx_rt_run_stats')
-              .replace('{mb}', String(lastRun.mailboxesScanned)).replace('{items}', String(lastRun.itemsScanned))
-              .replace('{arch}', String(lastRun.itemsArchived)).replace('{del}', String(lastRun.itemsSoftDeleted + lastRun.itemsHardDeleted))}${lastRun.throttled ? ` · ${t('arx_rt_run_throttled')}` : ''}`
-            : ` · ${t('arx_rt_run_open')}`}
+        <p className="text-xs text-fg-subtle mb-1">
+          {t('arx_rt_last_run')}: {new Date(lastRun.startedAt).toLocaleString('de-DE')} · <RunStats run={lastRun} />
           {lastRun.errorMessage && <span className="text-danger-fg"> · {lastRun.errorMessage}</span>}
         </p>
+      )}
+      {/* 10.13: run history with dry-run badge, marked count and error */}
+      {runs.length > 1 && (
+        <details className="text-xs text-fg-subtle mb-3">
+          <summary className="cursor-pointer hover:text-fg-muted">{t('rte_history')} ({runs.length})</summary>
+          <table className="w-full mt-2">
+            <thead>
+              <tr className="text-left border-b border-line">
+                <th className="py-1 pr-3">{t('rte_col_started')}</th><th className="py-1 pr-3">{t('rte_col_result')}</th><th className="py-1">{t('rte_col_error')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((r) => (
+                <tr key={r.id} className="border-b border-line align-top">
+                  <td className="py-1 pr-3 whitespace-nowrap">{new Date(r.startedAt).toLocaleString('de-DE')}</td>
+                  <td className="py-1 pr-3"><RunStats run={r} /></td>
+                  <td className="py-1 text-danger-fg">{r.errorMessage ?? ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
       )}
 
       <Tabs label={t('nav_retention')} active={tab} onSelect={setTab} tabs={[
@@ -896,6 +1056,8 @@ export function RetentionPage() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-1">
+                      <button aria-label={t('rte_preview')} title={t('rte_preview')} onClick={() => setPreviewPolicy(p)}
+                        className="p-1.5 text-fg-subtle hover:text-accent-fg hover:bg-accent/10 rounded"><Eye size={13} /></button>
                       <button aria-label={t('action_edit')} onClick={() => setPolicyModal(p)}
                         className="p-1.5 text-fg-subtle hover:text-accent-fg hover:bg-accent/10 rounded"><Pencil size={13} /></button>
                       <button aria-label={t('action_delete')} onClick={() => void askDeletePolicy(p)}
@@ -982,6 +1144,7 @@ export function RetentionPage() {
       {tagModal !== null && <TagModal tag={tagModal === 'create' ? null : tagModal} onClose={() => setTagModal(null)} />}
       {templatePickerOpen && <TemplatePickerModal onClose={() => setTemplatePickerOpen(false)} />}
       {assignPolicy && <AssignmentsModal policy={assignPolicy} onClose={() => setAssignPolicy(null)} />}
+      {previewPolicy && <PreviewModal policy={previewPolicy} onClose={() => setPreviewPolicy(null)} />}
     </div>
   );
 }

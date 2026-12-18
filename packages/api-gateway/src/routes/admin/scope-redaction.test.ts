@@ -190,6 +190,14 @@ test('audit log: CSV / JSON / PDF exports are redacted as well; statistics stay 
   assert.equal((await call('coA', '/audit-log/stats')).json['code'], 'SCOPE_ORG_ONLY');
 });
 
+test('audit log JSONL (10.13 review): an id cursor outside the scope answers like an unknown id', async () => {
+  const foreign = await call('coA', '/audit-log/export.jsonl?since=auForeign');
+  const unknown = await call('coA', '/audit-log/export.jsonl?since=no-such-entry');
+  assert.deepEqual([foreign.status, foreign.text], [400, unknown.text]);
+  assert.equal((await call('coA', '/audit-log/export.jsonl?since=auFirst')).status, 200, 'an entry of the scope is a valid cursor');
+  assert.equal((await call('org', '/audit-log/export.jsonl?since=auForeign')).status, 200, 'organisation-wide: every entry');
+});
+
 test('delegations, shared-mailbox and folder permissions: grantees of other domains redacted', async () => {
   const del = await call('rmA', '/mailboxes/ua1/delegates');
   assert.equal(del.status, 200);

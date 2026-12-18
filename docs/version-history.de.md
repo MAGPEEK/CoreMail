@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.13.0** — Log-Weiterleitung an ein SIEM (Syslog/Webhook, ECS); Verfolgungs-ID und Schema 2 für den Mailfluss, protokollierte SMTP-Ablehnungen; einstellbare Aufbewahrung der Protokolle; Nachweise zur Aufbewahrung (Audit je Paket, Vorschau, Alarm-Mail, Export-Prüfsummen, S3 Object Lock); LDAP-Bind-Passwort verschlüsselt; Ansichtsgröße pro Admin und breitere Seiten im BCP ([Release-Notes](releases/v10.13.0.md)).
 - **v10.12.1** — Entzogene Berechtigungen greifen auf allen Protokollen (MAPI-Nachprüfung, JMAP-Push, IMAP IDLE, Deaktivierung des Inhabers); verschiebbare Kacheln im BCP-Dashboard; maskierte Benutzernamen bei Fehlanmeldungen in Logs; An Entwürfe angehängte Nachrichten aus Desktop-Clients über MAPI werden mitgesendet; engere Grenzen für den Verfügbarkeitsdienst und die REST-Frei/Gebucht-Abfrage; ältere Termine mit unbekannter Klassifizierung gelten als privat ([Release-Notes](releases/v10.12.1.md)).
 - **v10.12.0** — Geteilte Kalender, gelöschte Termine und Frei/Gebucht-Zeiten von Kollegen für Desktop-Clients über MAPI; Fehler im BCP quittieren; Frei/Gebucht innerhalb der Domain sichtbar; übersichtlichere Webmail und BCP ([Release-Notes](releases/v10.12.0.md)).
 - **v10.11.1** — Antworten und Weiterleiten aus Desktop-Clients über MAPI, schnellerer Ordnerwechsel, RTF-Notizen, Korrekturen im BCP ([Release-Notes](releases/v10.11.1.md)).

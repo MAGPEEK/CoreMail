@@ -197,12 +197,14 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 
 | Route | Decision |
 |---|---|
-| `GET /audit-log`, `/export.csv`, `/export.json`, `/export.pdf` | filter: entries whose `targetId` is an object of the scope (user, its mailbox, shared mailbox and its mailbox, alias, domain), whose `targetName` names an address of the scope's domains, or whose actor is the admin itself; addresses of other domains redacted (see "Addresses of other domains") |
+| `GET /audit-log`, `/export.csv`, `/export.json`, `/export.pdf`, `/export.jsonl` (10.13) | filter: entries whose `targetId` is an object of the scope (user, its mailbox, shared mailbox and its mailbox, alias, domain), whose `targetName` names an address of the scope's domains, or whose actor is the admin itself; addresses of other domains redacted (see "Addresses of other domains") |
 | `GET /audit-log/stats`, `GET /audit-log/anomalies` | org |
 | `POST /audit-log/verify-export` | unchanged (checks a file, returns no data) |
 | `GET /message-trace`, `GET /message-trace/export` (mail-flow log) | filter: sender or a recipient in the scope's domains (always the filtered scan, `TRACE_SCAN_LIMIT`); addresses of other domains redacted |
 | `GET /message-trace/:id` (10.2 detail) | by id: an entry whose sender and recipients are all outside the scope answers 404 like an unknown id; related entries are filtered the same way; the stored original for the delivery path is only read from a mailbox (user / Shared Mailbox) of the scope's domains; addresses of other domains redacted |
 | `/compliance/retention*` | org |
+| `POST /compliance/retention/:id/preview` (10.13: dry run of one policy) | org (part of `/compliance/retention*`; area compliance write) |
+| `GET/PUT /compliance/log-forwarding`, `POST /compliance/log-forwarding/test` (10.13: SIEM forwarding, docs/log-forwarding.md) | org (`requireUnscoped`) — the targets receive the events of every domain; area compliance (COMPLIANCE_MANAGEMENT, Organization Management; VIEW_ONLY_ORG excluded); `PUT` audited as `settings.log-forwarding.update` (from/to diff, the webhook secret only as `secretChanged`; always logged); BCP page `/log-forwarding` is in `UNSCOPED_ONLY_PATHS` |
 
 ### dashboard
 
@@ -227,6 +229,12 @@ Every route of `/settings` (except the public `GET /settings/public`),
 `GET/PUT /webmail-policies`, `PUT /mcp/settings`, `/setup-state` (10.4.2: the dashboard card
 "Zertifikat einrichten"; area servers — read for the state, which read-only roles always get
 without the card, write for "Später"): **org**.
+
+10.13: `GET/PUT /backups/object-lock` (S3 Object Lock for stored backups) is part of `/backups` →
+**org**, area servers; the backup-service lets only ORGANIZATION_MANAGEMENT `PUT` it (a
+COMPLIANCE retention cannot be shortened by anyone). `POST /backups/mailbox/:userId` takes an
+optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
+audit row `backup.job.download` (job owner, case reference, archive SHA-256).
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP
@@ -255,6 +263,11 @@ it); every change is audited as `settings.mfa-policy.update` with a from/to diff
 (docs/user-settings.md, "MFA enforcement"). 10.6: `GET/PUT /settings/mfa-policy` (the
 Authentifizierung page, docs/mfa-policy.md) — same area and audit action; the legacy fields of
 `PUT /settings/security` keep working and write the new columns too.
+
+10.13: the log retention fields (`systemLogRetentionDays`, `mailFlowRetentionDays`,
+`dnsblHitRetentionDays`, `auditLogRetentionDays`) are part of `PUT /settings/security` — no new
+route, same organisation write decision; every change is audited as
+`settings.log-retention.update` with a from/to diff (always logged, docs/audit-log.md).
 
 ### MFA exceptions and remembered devices (10.6, docs/mfa-policy.md)
 
@@ -355,7 +368,7 @@ unredacted view).
 | `GET /quarantine`, `GET /quarantine/:id` | other recipients (`details`), the sender, preview headers; `search` never matches a hidden sender |
 | `GET /message-trace`, `GET /message-trace/export` | metadata (sender, recipients, …) and message text; the sender / recipient / subject filters match the redacted row |
 | `GET /message-trace/:id` | the whole answer: metadata, message text, every processing stage detail, related entries, Received hops (`for`, …) and the Authentication-Results summary |
-| `GET /audit-log`, `/export.csv`, `/export.json`, `/export.pdf` | actor e-mail, target name, error text and every string, list element and key of `changes`; `actorEmail` / `searchText` filters run on the redacted entries over the newest 5000 entries of the scope (`truncated: true` in the list when the scan was capped) |
+| `GET /audit-log`, `/export.csv`, `/export.json`, `/export.pdf`, `/export.jsonl` (10.13) | actor e-mail, target name, error text and every string, list element and key of `changes`; `actorEmail` / `searchText` filters run on the redacted entries over the newest 5000 entries of the scope (`truncated: true` in the list when the scan was capped) |
 
 **Audit log scope filter**: an entry belongs to the scope when its `targetId` is
 an object of the scope, when its actor is the admin itself, or when its

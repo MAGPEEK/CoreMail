@@ -181,6 +181,8 @@ const MOUNT_AREAS: Record<string, { area: AdminArea | null; get: string; write?:
   '/backups':              { area: 'servers',      get: '/jobs' },
   '/logs':                 { area: 'servers',      get: '/levels' },
   '/compliance/retention': { area: 'compliance',   get: '/', write: ['POST', '/'] },
+  // 10.13: log forwarding (SIEM)
+  '/compliance/log-forwarding': { area: 'compliance', get: '/', write: ['PUT', '/'] },
   '/audit-log':            { area: 'compliance',   get: '/stats' },
   '/servers':              { area: 'servers',      get: '/settings', write: ['PUT', '/settings'] },
   '/services':             { area: 'servers',      get: '/overview' },

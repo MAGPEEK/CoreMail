@@ -15,7 +15,10 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { prisma, clearMessageSizeLimitCache, invalidateMailboxAccessAuditSettings } from '@coremail/storage';
+import {
+  prisma, clearMessageSizeLimitCache, invalidateMailboxAccessAuditSettings, invalidateOwnerAuditSettings,
+  validAuditRetentionDays, LOG_RETENTION_DEFAULTS, LOG_RETENTION_MAX_DAYS, AUDIT_MIN_RETENTION_DAYS, type LogRetentionSettings,
+} from '@coremail/storage';
 import {
   ADMIN_MFA_RULES, MFA_ADMIN_GRACE_MAX_DAYS, MFA_GRACE_DAYS_BOUNDS, MFA_POLICY_LEVELS, MFA_REMEMBER_DAYS_BOUNDS,
   MFA_SETTINGS_SELECT, invalidateMfaEnforcementCache, legacySwitchesToPolicy, levelFromDb, mfaPolicyProblem,
@@ -119,6 +122,14 @@ export const SecuritySchema = z.object({
   // retention of its entries in days (0 = keep)
   mailboxAccessAuditEnabled:       z.boolean(),
   mailboxAccessAuditRetentionDays: z.number().int().min(0).max(3650),
+  // 10.13: log retention in days (storage log-retention.ts; 0 = keep forever).
+  // The audit log: 0 or at least AUDIT_MIN_RETENTION_DAYS.
+  systemLogRetentionDays:     z.number().int().min(0).max(LOG_RETENTION_MAX_DAYS),
+  mailFlowRetentionDays:      z.number().int().min(0).max(LOG_RETENTION_MAX_DAYS),
+  dnsblHitRetentionDays:      z.number().int().min(0).max(LOG_RETENTION_MAX_DAYS),
+  auditLogRetentionDays:      z.number().int().refine(validAuditRetentionDays, {
+    message: `0 (keep forever) or ${AUDIT_MIN_RETENTION_DAYS}–${LOG_RETENTION_MAX_DAYS} days`,
+  }),
 }).partial();
 
 export const MaintenanceSchema = z.object({
@@ -166,6 +177,23 @@ export function mfaPolicyChange(
   }
   const switchedOn = data.requireMfaForAllUsers === true && (before?.requireMfaForAllUsers ?? false) !== true;
   return { changes, since: switchedOn ? now : null };
+}
+
+/** 10.13: the log retention fields of the security section (audited as `settings.log-retention.update`). */
+export const LOG_RETENTION_FIELDS = Object.keys(LOG_RETENTION_DEFAULTS) as Array<keyof LogRetentionSettings>;
+
+/** 10.13: the audit diff of a security save's log retention fields (empty = unchanged). */
+export function logRetentionChange(
+  before: Partial<Record<keyof LogRetentionSettings, unknown>> | null,
+  data: Partial<Record<keyof LogRetentionSettings, unknown>>,
+): Record<string, { from: string; to: string }> {
+  const changes: Record<string, { from: string; to: string }> = {};
+  for (const k of LOG_RETENTION_FIELDS) {
+    if (data[k] === undefined) continue;
+    const from = before?.[k] ?? LOG_RETENTION_DEFAULTS[k];
+    if (from !== data[k]) changes[k] = { from: String(from), to: String(data[k]) };
+  }
+  return changes;
 }
 
 /** Tell the other services (fire-and-forget; a missing Redis must not fail the save). */
@@ -238,7 +266,10 @@ adminGlobalSettingsRouter.put('/security', async (req: Request, res: Response) =
   // logged via ALWAYS_AUDIT („audit.*" + „settings.*").
   const before = await prisma.serverSettings.findUnique({
     where: { id: 'singleton' },
-    select: { auditLogEnabled: true, ...MFA_SETTINGS_SELECT },
+    select: {
+      auditLogEnabled: true, ...MFA_SETTINGS_SELECT,
+      systemLogRetentionDays: true, mailFlowRetentionDays: true, dnsblHitRetentionDays: true, auditLogRetentionDays: true,
+    },
   });
   const auditFlagChanged = parsed.data.auditLogEnabled !== undefined
     && (before?.auditLogEnabled ?? true) !== parsed.data.auditLogEnabled;
@@ -270,6 +301,21 @@ adminGlobalSettingsRouter.put('/security', async (req: Request, res: Response) =
   }
   invalidateMfaEnforcementCache(); // 10.5: this process at once; other services within 15 s
 
+  // 10.13: log retention changes — always audited (ALWAYS_AUDIT `settings.`)
+  const retention = logRetentionChange(before, parsed.data);
+  if (Object.keys(retention).length > 0) {
+    const user = req.apiUser;
+    audit({
+      ...(user?.userId !== undefined ? { actorId: user.userId } : {}),
+      ...(user?.email !== undefined ? { actorEmail: user.email } : {}),
+      action: 'settings.log-retention.update',
+      targetType: 'settings',
+      targetId: 'log_retention',
+      changes: retention,
+      ...auditContext(req),
+    });
+  }
+
   if (auditFlagChanged) {
     const user = (req as Request & { apiUser?: { userId: string; email: string } }).apiUser;
     audit({
@@ -290,6 +336,7 @@ adminGlobalSettingsRouter.put('/security', async (req: Request, res: Response) =
 
   // Invalidate the audit middleware cache so the toggle takes effect immediately.
   invalidateAuditCache();
+  invalidateOwnerAuditSettings(); // 10.13: the owner action audit follows the toggle too
   // 9.4: the API rate limit applies at once (otherwise within the 60 s refresh)
   await reloadApiRateLimitConfig();
   invalidateMailboxAccessAuditSettings(); // 9.4: this process; other services re-read within 60 s

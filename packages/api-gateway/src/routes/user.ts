@@ -18,6 +18,7 @@ import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxe
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
 import { auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
 import { emptyFolder } from '../lib/empty-folder.js';
+import { auditOwner, auditRuleChange } from '../lib/owner-audit.js';
 import { parsePaging } from './mail.js';
 import { MAX_SIGNATURE_HTML, saveLegacySignature } from '../lib/signatures.js';
 import { clientMailHost, clientWebHost, mailboxDomain } from '../lib/client-mail-hosts.js';
@@ -354,7 +355,8 @@ userRouter.delete('/folders/:id/empty', async (req: Request, res: Response) => {
   const folder = await prisma.folder.findFirst({ where: { id, mailboxId: mailbox.id } });
   if (!folder) { res.status(404).json({ error: 'Folder not found' }); return; }
 
-  await emptyFolder(mailbox.id, id);
+  const deleted = await emptyFolder(mailbox.id, id);
+  auditOwner(req, 'mailbox.owner.delete-permanent', { source: 'empty-folder', folder: folder.name, count: deleted });
   res.json({ ok: true });
 });
 
@@ -491,6 +493,7 @@ userRouter.post('/rules', async (req: Request, res: Response) => {
       matchAll: parsed.data.matchAll,
     },
   });
+  auditRuleChange(req, 'mailbox.owner.rule.create', null, rule, rule.id);
   res.status(201).json(rule);
 });
 
@@ -516,6 +519,7 @@ userRouter.put('/rules/:id', async (req: Request, res: Response) => {
     where: { id },
     data: parsed.data as Parameters<typeof prisma.mailRule.update>[0]['data'],
   });
+  auditRuleChange(req, 'mailbox.owner.rule.update', rule, updated, id);
   res.json(updated);
 });
 
@@ -528,6 +532,7 @@ userRouter.patch('/rules/:id/toggle', async (req: Request, res: Response) => {
     where: { id },
     data: { enabled: !rule.enabled },
   });
+  auditRuleChange(req, 'mailbox.owner.rule.update', rule, updated, id);
   res.json(updated);
 });
 
@@ -593,6 +598,7 @@ userRouter.delete('/rules/:id', async (req: Request, res: Response) => {
   const rule = await prisma.mailRule.findFirst({ where: { id, userId: req.apiUser!.userId } });
   if (!rule) { res.status(404).json({ error: 'Rule not found' }); return; }
   await prisma.mailRule.delete({ where: { id } });
+  auditRuleChange(req, 'mailbox.owner.rule.delete', rule, null, id);
   res.json({ ok: true });
 });
 

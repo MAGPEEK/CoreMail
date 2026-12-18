@@ -199,6 +199,13 @@ Mail protocols: `verifyLdapMailPassword(email, password)` resolves to
 `registerLdapMailVerifier()` (= `registerExternalPasswordVerifier('ldap', ldapMailPasswordVerifier)`
 from `@coremail/storage`).
 
+MFA (10.13): an LDAP account with CoreMail MFA enrolled uses app passwords on the
+mail protocols, like a local MFA account. When it signs in with its directory password,
+the directory is asked first; only a correct directory password gets the same result as
+a local MFA account (`verifyMailCredentials` status `mfa_app_password_required`, shown by
+each protocol exactly as for local accounts) and it still counts as a failed login. A
+wrong password stays `invalid`; a directory outage stays a temporary failure.
+
 Directory outage (10.12.1): a service bind, search or user bind that fails for any
 other reason than invalid credentials (connection refused / reset, timeout, busy …)
 is no verdict. `authenticateLdap` and the mail verifier throw an
@@ -264,3 +271,27 @@ entries) and optionally looks up one login address (DN, mail match, ambiguity).
 
 The bind password is never returned by the admin API (`hasBindPassword` instead);
 an empty `bindPassword` on update keeps the stored one.
+
+### Bind password at rest (10.13)
+
+`LdapConfig.bindPassword` is stored encrypted (`enc:v1:<iv>:<tag>:<ciphertext>`,
+AES-256-GCM) with the storage helper for secrets at rest — the same key as the
+certificate private keys and TOTP secrets (`MFA_ENCRYPTION_KEY`, or derived from
+`JWT_SECRET` + `PEPPER` without it). `@coremail/auth-ldap` `bind-password.ts`:
+`encryptBindPassword()` on save (`PUT /api/v1/admin/ldap/:domainId`; an input that
+starts with `enc:v1:` is refused with 400), `readBindPassword()` in `serviceBind()` —
+only right before a service bind, never for a disabled LDAP configuration or a login
+that is refused before the directory is asked (LOCAL account, unknown domain).
+
+- A value saved before 10.13 (plain) keeps working and is encrypted once at api-gateway
+  start (`migrateLdapBindPasswords()`: idempotent, compare-and-set, logs counts only).
+  A value encrypted with the fallback key is re-encrypted once `MFA_ENCRYPTION_KEY` is set.
+- If the key is lost or changed, the stored password cannot be decrypted: login,
+  sync and the connection test fail closed (login of a directory account = temporary
+  failure, no counted failed login; the test names the cause) until an admin enters the
+  bind password again in the BCP. A LOCAL account (also with `allowLocalTakeover`)
+  never gets the temporary failure: its failed logins are counted as usual.
+- **Downgrade / key change:** after 10.13 the stored value is encrypted. Going back to
+  10.12.x (which reads it as a plain password) or changing the key for secrets at rest
+  (`MFA_ENCRYPTION_KEY`, or `JWT_SECRET` / `PEPPER` without it) makes the service bind fail — re-enter the bind password in
+  the BCP (LDAP page of the domain) afterwards.

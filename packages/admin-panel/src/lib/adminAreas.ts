@@ -46,6 +46,7 @@ export const PATH_AREA: Record<string, AdminArea | null> = {
   'transport-rules':  'hygiene',
   'retention':        'compliance',
   'audit-log':        'compliance',
+  'log-forwarding':   'compliance', // 10.13: organisation-wide only (UNSCOPED_ONLY_PATHS)
   'message-trace':    'compliance',
   'compliance-info':  null,
   // 10.3: every admin manages its own MCP tokens there; the switch needs servers write (server-side)

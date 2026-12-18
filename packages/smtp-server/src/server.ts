@@ -8,6 +8,7 @@ import {
   startAuthInvalidationSubscriber, resolveBindAddress, listenWithRecovery,
 } from '@coremail/core';
 import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, invalidateQueueSettingsCache, maxMessageBytesFrom, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { createSmtpServer } from './core/factory.js';
 import { smtpLiveSessions } from './core/live-sessions.js';
 import { inboundTarpitMaxDelayMs } from './core/session.js';
@@ -492,6 +493,7 @@ async function main(): Promise<void> {
   // v7.1.0: credential changes end the user's authenticated submission sessions (421).
   smtpLiveSessions.attachInvalidation();
   startAuthInvalidationSubscriber();
+  startLogForwarding('smtp-server'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   startWebmailPolicySubscriber(); // 9.4: the app-password module switch applies to SMTP AUTH at once
   startAttackProtection(); // 10.5: block list / exceptions at connect (BCP → Angriffsschutz)
   // v7.1: refuses to open listeners while the object storage misses the referenced objects

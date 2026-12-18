@@ -53,6 +53,9 @@ test('the content filter receives MAIL FROM, HELO, our host name and all recipie
 
   await assert.rejects(inboundHandlers.onMessage(raw, 'a@ext.test', ['bob@corp.test', 'carol@corp.test'], null, '192.0.2.1', META), /550 5\.7\.1 stop/);
 
+  // 10.13: a correlation id travels with the message (generated when the session gave none)
+  assert.match(String(ctx['traceId']), /^[0-9a-f-]{36}$/);
+  delete ctx['traceId'];
   assert.deepEqual(ctx, { senderIp: '192.0.2.1', mailFrom: 'a@ext.test', rcptTo: 'bob@corp.test', rcpts: ['bob@corp.test', 'carol@corp.test'], hostname: 'mx.corp.test', helo: 'mx.ext.test' });
   assert.doesNotMatch(scanned, /MX\.CORP\.TEST; dmarc=pass/);
   assert.match(scanned, /Authentication-Results: other\.example; spf=fail/);

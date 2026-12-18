@@ -19,7 +19,7 @@ import tls from 'node:tls';
 import crypto from 'node:crypto';
 import { createLogger, safeAccountLabel, tlsServerOptions, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent } from '@coremail/core';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
-import type { SmtpState, AuthMechanism, AuthUser, Transaction, SmtpSessionConfig, MessageMeta, EsmtpExtensions, MessageConnection } from './types.js';
+import type { SmtpState, AuthMechanism, AuthUser, Transaction, SmtpSessionConfig, MessageMeta, EsmtpExtensions, MessageConnection, SmtpRejectInfo } from './types.js';
 import { DEFAULT_ESMTP_EXTENSIONS } from './types.js';
 import type { TraceStage } from '@coremail/storage';
 
@@ -692,6 +692,7 @@ export class SmtpSession {
       this.transaction = null;
       this.state = 'READY';
       this.send('552 5.3.4 Message exceeds size limit');
+      this.reportReject('data', '552 5.3.4 Message exceeds size limit', { from: tx.from, recipients: [...tx.rcptTo] });
       return;
     }
     appendData(tx, data);
@@ -741,10 +742,12 @@ export class SmtpSession {
         // command mode with the transaction discarded.
         this.dataOverflow = false;
         this.enqueueCommand(() => {
+          const tx = this.transaction;
           this.transaction = null;
           this.state = 'READY';
           this.resetTimer(this.commandTimeout());
           this.send('552 5.3.4 Message exceeds size limit');
+          this.reportReject('data', '552 5.3.4 Message exceeds size limit', tx ? { from: tx.from, recipients: [...tx.rcptTo] } : {});
         });
         return;
       }
@@ -823,8 +826,19 @@ export class SmtpSession {
       // reply (a reply line carries exactly one code, RFC 5321 §4.2); a bare
       // enhanced code keeps its class. Anything else is an internal error:
       // a fixed 451 text, never the raw message (multi-line, internals).
-      this.send(isReplyError(msg) ? formatRejectReply(msg, 554, 451) : '451 4.3.0 Temporary local problem, try again later');
+      const reply = isReplyError(msg) ? formatRejectReply(msg, 554, 451) : '451 4.3.0 Temporary local problem, try again later';
+      this.send(reply);
+      this.reportReject('data', reply, { from, recipients: to, ...(meta.traceId ? { traceId: meta.traceId } : {}) });
       log.error({ id: this.id, err }, 'onMessage handler error');
+    }
+  }
+
+  /** 10.13: tells the handler about a refused MAIL / RCPT / message (pre-queue rejection log). */
+  private reportReject(stage: SmtpRejectInfo['stage'], reply: string, extra: Pick<SmtpRejectInfo, 'from' | 'recipients' | 'traceId'> = {}): void {
+    try {
+      this.config.handlers.onReject?.({ stage, reply, ip: this.ip, helo: this.greeting, authenticated: this.authUser !== null, ...extra });
+    } catch (err) {
+      log.warn({ id: this.id, err }, 'onReject handler error');
     }
   }
 
@@ -837,6 +851,8 @@ export class SmtpSession {
       : `${base}${this.tlsUpgraded ? 'S' : ''}${this.authUser ? 'A' : ''}` as MessageMeta['protocol'];
     return {
       helo: this.greeting, protocol, hostname: this.config.hostname, sessionId: this.id,
+      // 10.13: one correlation id per message (filter, store, queue, MAIL_FLOW rows)
+      traceId: crypto.randomUUID(),
       envelope: {
         smtputf8: tx.smtputf8,
         body: tx.body,
@@ -1349,13 +1365,16 @@ export class SmtpSession {
     const declaredSize = Number(parsed.params.get('SIZE') ?? '0');
     if (declaredSize > this.config.maxSize) {
       this.send('552 5.3.4 Message exceeds maximum size');
+      this.reportReject('mail', '552 5.3.4 Message exceeds maximum size', { from: addr });
       return;
     }
 
     try {
       const reject = await this.config.handlers.onMailFrom(addr, this.ip, this.authUser);
       if (reject !== null) {
-        this.send(formatRejectReply(reject, 550, 451));
+        const reply = formatRejectReply(reject, 550, 451);
+        this.send(reply);
+        this.reportReject('mail', reply, { from: addr });
         return;
       }
     } catch (err) {
@@ -1392,7 +1411,9 @@ export class SmtpSession {
     }
 
     if (tx.rcptTo.length >= this.config.maxRcpt) {
-      this.send(`452 4.5.3 Too many recipients (max ${this.config.maxRcpt})`);
+      const reply = `452 4.5.3 Too many recipients (max ${this.config.maxRcpt})`;
+      this.send(reply);
+      this.reportReject('rcpt', reply, { from: tx.from });
       return;
     }
 
@@ -1418,7 +1439,9 @@ export class SmtpSession {
         if (notes.length < MAX_TX_NOTES) notes.push(n);
       });
       if (reject !== null) {
-        this.send(formatRejectReply(reject, 550, 451));
+        const reply = formatRejectReply(reject, 550, 451);
+        this.send(reply);
+        this.reportReject('rcpt', reply, { from: tx.from, recipients: [addr] });
         return;
       }
     } catch (err) {

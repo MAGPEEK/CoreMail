@@ -8,6 +8,7 @@ import {
 } from '@coremail/core';
 import { namespaceConfig } from './commands/namespaces.js';
 import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import { applyAuthInvalidation, createImapServer, setImapHostname, setImapMaxMessageSize, type ImapTlsConfig } from './server/index.js';
 import { imapLiveSessions } from './session/live.js';
 import { invalidExemptEntries } from './server/limits.js';
@@ -319,6 +320,7 @@ async function main() {
   // re-checks the selected foreign mailbox of the user's IDLE sessions at once.
   onAuthInvalidation((e) => applyAuthInvalidation(e));
   startAuthInvalidationSubscriber();
+  startLogForwarding('imap-server'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   startWebmailPolicySubscriber(); // 9.4: the app-password module switch applies to IMAP logins at once
   startAttackProtection(); // 10.5: block list / locked IPs refused at connect (BCP → Angriffsschutz)
   const ns = namespaceConfig();

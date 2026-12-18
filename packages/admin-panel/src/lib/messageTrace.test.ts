@@ -73,6 +73,14 @@ test('overview facts from the metadata; older entries are recognised', () => {
   } });
   assert.deepEqual([o.messageId, o.recipients, o.size, o.attempt], ['<m@b.test>', ['c@d.test', 'e@f.test'], 2048, '2']);
   assert.equal(overviewOf({ id: 'y', timestamp: AT, level: 'INFO', message: '', metadata: null }).size, null);
+  // 10.13 view (`flow`, read before `metadata`): numbers, header From, correlation id, outbound TLS
+  const n = overviewOf({ id: 'z', timestamp: AT, level: 'INFO', message: '', metadata: { sender: 'legacy@b.test', size: '1' }, flow: {
+    schema: 2, sender: 'bounce@b.test', headerFrom: 'a@b.test', recipient: 'c@d.test', size: 4096, spamScore: 0, attempt: 1,
+    traceId: 'trace-1234-abcd', tlsVersion: 'TLSv1.3', tlsCipher: 'TLS_AES_256_GCM_SHA384',
+  } });
+  assert.deepEqual([n.size, n.spamScore, n.attempt, n.headerFrom, n.traceId, n.tls],
+    [4096, '0', '1', 'a@b.test', 'trace-1234-abcd', 'TLSv1.3 · TLS_AES_256_GCM_SHA384']);
+  assert.deepEqual(stageTls({ stage: 'remote', at: AT, result: 'ok', detail: { tls: 'starttls', tlsVersion: 'TLSv1.3' } }), { encrypted: true, text: 'STARTTLS · TLSv1.3' });
   assert.equal(hasFewerDetails({ trace: null }), true);
   assert.equal(hasFewerDetails({ trace: { stages: [{ stage: 'spam', at: AT, result: 'ok' }] } }), false);
   assert.equal(resultOf('bogus'), 'info');

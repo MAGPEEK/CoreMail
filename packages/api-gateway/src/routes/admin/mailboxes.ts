@@ -360,7 +360,7 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
       ...(displayName ? { displayName } : {}),
       ...(role ? { role } : {}),
       // 10.12.1: an admin's decision on `active` is never undone by the LDAP sync
-      ...(active !== undefined ? { active, ...(active !== user.active ? { deactivatedBySync: false } : {}) } : {}),
+      ...(active !== undefined ? { active, ...(active !== user.active ? { deactivatedBySync: false, deactivatedAt: active ? null : new Date() } : {}) } : {}),
       ...(quotaBytes !== undefined ? { quotaBytes: BigInt(quotaBytes) } : {}),
       ...(quotaWarningBytes !== undefined ? { quotaWarningBytes: quotaWarningBytes === null ? null : BigInt(quotaWarningBytes) } : {}),
       ...(quotaProhibitSendBytes !== undefined ? { quotaProhibitSendBytes: quotaProhibitSendBytes === null ? null : BigInt(quotaProhibitSendBytes) } : {}),

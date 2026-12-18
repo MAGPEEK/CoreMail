@@ -193,3 +193,28 @@ test('smarthost: a rejected certificate fails with a message naming SMARTHOST_TL
   assert.equal(r.failures[0]!.permanent, false, 'deferred, not bounced');
   assert.match(r.failures[0]!.message, /SMARTHOST_TLS_INSECURE=true/);
 });
+
+test('10.13: the TLS observer records protocol and cipher only inside a send', async () => {
+  const tls = (await import('node:tls')).default;
+  const { selfSignedTestCert } = await import('../test-cert.js');
+  const { withTlsObserver } = await import('./relay.js');
+  const server = tls.createServer({ ...selfSignedTestCert() }, (s) => s.end());
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  const open = (): Promise<void> => new Promise((resolve, reject) => {
+    const s = tls.connect({ port, host: '127.0.0.1', rejectUnauthorized: false }, () => { s.end(); resolve(); });
+    s.once('error', reject);
+  });
+  try {
+    const conn: { tlsVersion?: string; tlsCipher?: string } = {};
+    await withTlsObserver(conn, open);
+    assert.match(conn.tlsVersion ?? '', /^TLSv1\.[23]$/);
+    assert.ok(conn.tlsCipher);
+    conn.tlsVersion = 'unchanged';
+    await open(); // outside withTlsObserver: nothing is recorded
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(conn.tlsVersion, 'unchanged');
+  } finally {
+    server.close();
+  }
+});

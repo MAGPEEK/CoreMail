@@ -11,7 +11,7 @@ import { createLogger } from '@coremail/core';
 import {
   prisma, checkHeaderSenderIdentity, isSenderAddressAllowed, listAllowedSenderAddresses, checkSendQuota,
   stripHeaders, INTERNAL_MAIL_HEADERS, checkUserSendLimits, afterForeignSend, createTraceRecorder, type SendLimitVerdict,
-  consumeSendRate, peekSendRate, type SendRateDecision,
+  consumeSendRate, peekSendRate, type SendRateDecision, recordMailFlow, newTraceId, headerFromAddress,
 } from '@coremail/storage';
 import { sessionStages, aliasStage } from '../handlers/trace-stages.js';
 import { storeInboundMessage, toLocalOutcome } from '../handlers/message.js';
@@ -225,6 +225,8 @@ async function onMessage(
 
   // 10.2 message trace: session (port, TLS, AUTH user), sender checks, aliases.
   const trace = createTraceRecorder(sessionStages(ip, meta));
+  // 10.13: one correlation id for the submission, its local copies and queue jobs
+  const traceId = meta?.traceId ?? newTraceId();
   trace.add('submission', 'ok', { authUser: authUser.email, senderAllowed: true, local: localRcpts.length, external: externalRcpts.length });
   const aliases = aliasStage(origins);
   if (aliases) trace.push(aliases);
@@ -246,6 +248,7 @@ async function onMessage(
         fromAddr: from, rcptTo: rcpt, toJunk: false, deliveryKey: attemptKey,
         senderAuth: { authenticatedSender: from },
         trace: trace.stages(),
+        traceId,
       });
       return toLocalOutcome(result);
     },
@@ -256,6 +259,7 @@ async function onMessage(
       const trackingId = crypto.randomUUID();
       const jobId = await enqueueOutbound({
         messageId: trackingId,
+        traceId,
         from,
         to: rcpts,
         rawMessage: submittedRaw.toString('base64'),
@@ -280,30 +284,25 @@ async function onMessage(
 
   // MAIL_FLOW — message flow tracing (outbound ACCEPTED)
   const headers = extractRawHeaders(raw);
-  void prisma.systemLog.create({
-    data: {
-      level: 'INFO',
-      service: 'smtp-server',
-      category: 'MAIL_FLOW',
-      message: `Sent: ${from} → ${to.join(', ')}`,
-      ...(authUser ? { userId: authUser.id } : {}),
-      ...(headers.messageId ? { messageId: headers.messageId } : {}),
-      metadata: {
-        sender: from,
-        recipient: to.join(', '),
-        subject: headers.subject,
-        status: 'ACCEPTED',
-        messageId: headers.messageId,
-        size: String(raw.length),
-        localCount: String(localRcpts.length),
-        externalCount: String(externalRcpts.length),
-        direction: 'OUTBOUND',
-        // 10.2 message trace: the queue rows of this submission carry these tracking ids
-        ...(queueIds.length ? { queueTrackingIds: queueIds.join(', ') } : {}),
-        trace: trace.toJSON(),
-      },
-    },
-  }).catch((err: unknown) => log.error({ err }, 'MAIL_FLOW log failed'));
+  void recordMailFlow({
+    service: 'smtp-server',
+    message: `Sent: ${from} → ${to.join(', ')}`,
+    ...(authUser ? { userId: authUser.id } : {}),
+    direction: 'OUTBOUND',
+    status: 'ACCEPTED',
+    envelopeFrom: from,
+    recipients: to,
+    headerFrom: headerFromAddress(raw),
+    subject: headers.subject,
+    messageId: headers.messageId || null,
+    size: raw.length,
+    clientIp: ip,
+    // 10.2 message trace: the queue rows of this submission carry these tracking ids
+    queueIds,
+    traceId,
+    trace: trace.toJSON(),
+    extra: { localCount: localRcpts.length, externalCount: externalRcpts.length },
+  });
 
   log.info(
     { from, local: localRcpts.length, external: externalRcpts.length },

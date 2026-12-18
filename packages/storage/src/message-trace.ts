@@ -33,7 +33,12 @@ export type TraceStage = {
 export type MessageTrace = {
   v: 1;
   stages: TraceStage[];
+  /** 10.13: correlation id of the message (SMTP DATA / submit → filter → store → queue); internal, never a mail header. */
+  id?: string;
 };
+
+/** Shape of a correlation id (uuid or a similar token). */
+export const TRACE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 export const TRACE_LIMITS = Object.freeze({
   /** Stages per row. */
@@ -155,6 +160,8 @@ export function sanitizeTrace(value: unknown): MessageTrace | null {
   if (!value || typeof value !== 'object') return null;
   const raw = (value as { stages?: unknown }).stages;
   if (!Array.isArray(raw)) return null;
+  const rawId = (value as { id?: unknown }).id;
+  const id = typeof rawId === 'string' && TRACE_ID_RE.test(rawId) ? rawId : undefined;
   const stages: TraceStage[] = [];
   for (const s of raw.slice(0, TRACE_LIMITS.stages)) {
     if (!s || typeof s !== 'object') continue;
@@ -166,7 +173,7 @@ export function sanitizeTrace(value: unknown): MessageTrace | null {
     const ms = typeof o['ms'] === 'number' && Number.isFinite(o['ms']) && o['ms'] >= 0 ? Math.round(o['ms']) : undefined;
     stages.push({ stage: o['stage'], at: new Date(o['at']).toISOString(), ...(ms !== undefined ? { ms } : {}), result, ...(detail ? { detail } : {}) });
   }
-  return stages.length > 0 ? { v: 1, stages } : null;
+  return stages.length > 0 ? { v: 1, stages, ...(id ? { id } : {}) } : null;
 }
 
 // ─── RFC 8601 Authentication-Results ────────────────────────────────────────

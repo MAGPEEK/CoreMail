@@ -10,7 +10,8 @@
 import { createLogger } from '@coremail/core';
 import {
   prisma, stripHeaders, INTERNAL_MAIL_HEADERS, checkReceiveQuotaForAddress, recipientSenderRefusal, mailFlowForRecipient,
-  deliveryRefusal, headerFromAddress, createTraceRecorder, type SenderAuth, type DeliveryFacts, type MailFlowSettings,
+  deliveryRefusal, headerFromAddress, createTraceRecorder, recordMailFlow, recordSmtpRejection, newTraceId,
+  type SenderAuth, type DeliveryFacts, type MailFlowSettings,
 } from '@coremail/storage';
 import { filterDecisionStage, sessionStages, contentFilterStages, aliasStage } from '../handlers/trace-stages.js';
 import type { TraceNoteSink } from '../core/types.js';
@@ -21,7 +22,7 @@ import { quarantineMessage } from '../handlers/quarantine.js';
 import { virusScanHeaderLine } from './virus-scan-header.js';
 import { spamHeaderLines, SPAM_HEADER_PATTERNS } from './spam-header.js';
 import { expandRecipientsWithOrigins, isPostmasterAddress, canonicalRecipient, isLocalDomainAddress } from '../handlers/expand.js';
-import { BARE_POSTMASTER, type SmtpHandlers, type AuthUser, type MessageMeta } from '../core/types.js';
+import { BARE_POSTMASTER, type SmtpHandlers, type AuthUser, type MessageMeta, type SmtpRejectInfo } from '../core/types.js';
 import {
   buildReceivedHeader, countReceived, prependHeader, MAX_RECEIVED_HOPS, stripOwnAuthResults, sanitizeAuthHeaders,
 } from '../handlers/trace.js';
@@ -73,8 +74,32 @@ async function onConnect(ip: string, note?: TraceNoteSink): Promise<boolean> {
     log.error({ ip, detail: decision.detail }, 'Security filter unavailable (connect stage) — failing open');
   } else if (decision.kind === 'block') {
     log.info({ ip, action: decision.action, reason: decision.reason }, 'Inbound connection blocked');
+    // 10.13: pre-queue rejection log (the session answers 421 4.7.1 Access denied)
+    recordSmtpRejection({ stage: 'connect', reason: 'connect-block', reply: `421 4.7.1 Access denied: ${decision.reason}`, ip });
   }
   return connectionAllowed(decision);
+}
+
+/**
+ * 10.13: messages whose content-filter rejection already wrote a MAIL_FLOW
+ * REJECTED row (by correlation id) — the session's DATA report for them is not
+ * recorded a second time. Bounded: an id the session never reports ages out.
+ */
+const mailFlowRejected = new Set<string>();
+function markMailFlowRejected(traceId: string): void {
+  if (mailFlowRejected.size >= 1000) mailFlowRejected.delete(mailFlowRejected.values().next().value as string);
+  mailFlowRejected.add(traceId);
+}
+
+/** 10.13: every refused MAIL / RCPT / message of a port-25 session → pre-queue rejection log. */
+function onReject(r: SmtpRejectInfo): void {
+  if (r.stage === 'data' && r.traceId && mailFlowRejected.delete(r.traceId)) return;
+  recordSmtpRejection({
+    stage: r.stage, reply: r.reply, ip: r.ip, helo: r.helo,
+    ...(r.from !== undefined ? { from: r.from } : {}),
+    ...(r.recipients ? { recipients: r.recipients } : {}),
+    ...(r.traceId ? { traceId: r.traceId } : {}),
+  });
 }
 
 async function greylistDecision(ip: string, from: string, rcpt: string, note?: TraceNoteSink): Promise<ConnectionFilterDecision> {
@@ -174,6 +199,8 @@ async function onMessage(
   meta?: MessageMeta,
 ): Promise<void> {
   const hostname = meta?.hostname ?? (process.env['SMTP_HOSTNAME']?.trim() || 'mail.localhost');
+  // 10.13: the message's correlation id (filter, store, rule forwards, MAIL_FLOW rows)
+  const traceId = meta?.traceId ?? newTraceId();
   // Internal CoreMail headers (storage INTERNAL_MAIL_HEADERS: rule-forward loop,
   // virus-scan verdict, quarantine-release trace, …) are never accepted
   // from outside — strip them before filtering, quarantine or delivery. Same
@@ -228,6 +255,7 @@ async function onMessage(
     hostname,
     ...(meta?.helo ? { helo: meta.helo } : {}),
     ...(authUser ? { authUser: authUser.email } : {}),
+    traceId,
   })));
   if (verdict.kind === 'unavailable') {
     log.error({ from, detail: verdict.detail }, 'Content filter answer invalid — message deferred');
@@ -244,27 +272,14 @@ async function onMessage(
   if (filterResult.action === 'reject') {
     const headers = extractRawHeaders(raw);
     trace.add('delivery', 'fail', { outcome: 'rejected', reply: `550 5.7.1 ${filterResult.reason ?? 'Message rejected'}` });
-    void prisma.systemLog.create({
-      data: {
-        level: 'WARN',
-        service: 'smtp-server',
-        category: 'MAIL_FLOW',
-        message: `Rejected: ${from} → ${to[0] ?? ''}`,
-        ...(headers.messageId ? { messageId: headers.messageId } : {}),
-        metadata: {
-          sender: from,
-          recipient: to.join(', '),
-          subject: headers.subject,
-          status: 'REJECTED',
-          messageId: headers.messageId,
-          size: String(raw.length),
-          spamScore: filterResult.spamScore !== undefined ? String(filterResult.spamScore) : '',
-          reason: filterResult.reason ?? 'Message rejected',
-          direction: 'INBOUND',
-          trace: trace.toJSON(),
-        },
-      },
-    }).catch((err: unknown) => log.error({ err }, 'MAIL_FLOW log failed'));
+    void recordMailFlow({
+      service: 'smtp-server', level: 'WARN', message: `Rejected: ${from} → ${to[0] ?? ''}`,
+      direction: 'INBOUND', status: 'REJECTED', envelopeFrom: from, recipients: to,
+      headerFrom: headerFromAddress(raw), subject: headers.subject, messageId: headers.messageId,
+      size: raw.length, ...(filterResult.spamScore !== undefined ? { spamScore: filterResult.spamScore } : {}),
+      reason: filterResult.reason ?? 'Message rejected', clientIp: ip, traceId, trace: trace.toJSON(),
+    });
+    markMailFlowRejected(traceId);
     throw new Error(`550 5.7.1 ${filterResult.reason ?? 'Message rejected'}`);
   }
 
@@ -291,6 +306,7 @@ async function onMessage(
       },
       ...(filterResult.spamScore !== undefined ? { spamScore: filterResult.spamScore } : {}),
       trace: trace.stages(),
+      traceId,
     });
     return;
   }
@@ -329,6 +345,7 @@ async function onMessage(
         senderAuth,
         ...(filterResult.spamScore !== undefined ? { spamScore: filterResult.spamScore } : {}),
         trace: trace.stages(),
+        traceId,
       });
       return toLocalOutcome(result);
     },
@@ -381,7 +398,7 @@ export const FILTER_CONTEXT_MAX_RCPTS = 100;
  * HTTP header limit (431) and defer the message forever.
  */
 export function filterContext(c: {
-  senderIp: string; mailFrom: string; rcpts: string[]; hostname: string; helo?: string; authUser?: string;
+  senderIp: string; mailFrom: string; rcpts: string[]; hostname: string; helo?: string; authUser?: string; traceId?: string;
 }): Record<string, unknown> {
   const capped = c.rcpts.length > FILTER_CONTEXT_MAX_RCPTS;
   return {
@@ -393,6 +410,8 @@ export function filterContext(c: {
     hostname: c.hostname,
     ...(c.helo ? { helo: c.helo } : {}),
     ...(c.authUser ? { authUser: c.authUser } : {}),
+    // 10.13: correlation id, logged with the filter verdict
+    ...(c.traceId ? { traceId: c.traceId } : {}),
   };
 }
 
@@ -403,6 +422,7 @@ export const inboundHandlers: SmtpHandlers = {
   onMailFrom,
   onRcptTo,
   onMessage,
+  onReject,
 };
 
 // ── Helper: verifyRecipient ───────────────────────────────────────────────────

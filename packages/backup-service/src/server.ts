@@ -2,6 +2,7 @@ import { initRuntimeLogLevel } from '@coremail/core';
 import express from 'express';
 import { z } from 'zod';
 import { connectDatabase } from '@coremail/storage';
+import { startLogForwarding } from '@coremail/storage';
 import {
   getRedisClient, createLogger,
   installProcessGuards, installAsyncErrorHandling, errorMiddleware, requireInternal, resolveBindHost,
@@ -10,9 +11,14 @@ import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
-  startScheduleBackup, finishScheduleRun, jobObjectKeys,
+  startScheduleBackup, finishScheduleRun, jobObjectKeys, previewRetentionExclusive,
 } from './scheduler/index.js';
-import { listBackups, ensureBackupBucket, openBackupDownload, deleteObject, backupKeyring, streamObject } from './upload/s3.js';
+import { parseCaseReference } from './export/manifest.js';
+import {
+  listBackups, ensureBackupBucket, openBackupDownload, deleteObject, backupKeyring, streamObject,
+  bucketLockState, loadObjectLockSettings, assertDeletable,
+} from './upload/s3.js';
+import { BackupLockStateUnknownError, BackupObjectLockedError, parseObjectLockInput } from './upload/object-lock.js';
 import { BackupDecryptError, BackupKeyConfigError, openDecryptedStream } from './crypto/backup-crypto.js';
 import { prepareUploadedFile } from './restore/import-file.js';
 import { parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
@@ -114,11 +120,14 @@ app.post('/backup/admin/mailbox/:userId', requireAdmin, async (req, res) => {
     res.status(400).json({ error: 'format must be mbox or zip' });
     return;
   }
+  // 10.13: optional case reference (export evidence: job + manifest)
+  const caseRef = parseCaseReference((req.body as { caseReference?: unknown })?.caseReference);
+  if (!caseRef.ok) { res.status(400).json({ error: caseRef.error }); return; }
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true } });
   if (!user) { res.status(404).json({ error: 'User not found' }); return; }
   try {
-    const { jobId } = await runSingleMailboxBackup({ userId, format, triggeredBy: 'MANUAL' });
-    res.status(202).json({ message: 'Mailbox backup started', jobId, userEmail: user.email });
+    const { jobId } = await runSingleMailboxBackup({ userId, format, triggeredBy: 'MANUAL', caseReference: caseRef.value });
+    res.status(202).json({ message: 'Mailbox backup started', jobId, userEmail: user.email, caseReference: caseRef.value });
   } catch (err) {
     log.error({ err, userId }, 'Manual mailbox backup failed to start');
     res.status(500).json({ error: 'Failed to start backup', detail: err instanceof Error ? err.message : String(err) });
@@ -149,6 +158,39 @@ app.get('/backup/admin/encryption', requireAdmin, (_req, res) => {
   } catch (err) {
     res.json({ encrypted: false, keySource: null, error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+// 10.13 — S3 Object Lock for stored backups: settings + the bucket's capability.
+// `bucket.available=false` (reason not-enabled | unreachable) = the feature is unavailable;
+// CoreMail never enables Object Lock on an existing bucket.
+app.get('/backup/admin/object-lock', requireAdmin, async (_req, res) => {
+  const [settings, bucket] = await Promise.all([loadObjectLockSettings(), bucketLockState(true)]);
+  res.json({ settings, bucket });
+});
+
+// PUT — ORGANIZATION_MANAGEMENT only (COMPLIANCE mode cannot be shortened by anyone).
+// Switching it on needs a bucket with Object Lock (409 otherwise).
+app.put('/backup/admin/object-lock', requireAdmin, async (req, res) => {
+  if ((req as AuthedRequest).role !== 'ORGANIZATION_MANAGEMENT') {
+    res.status(403).json({ error: 'Die Objektsperre darf nur die Organisationsverwaltung ändern' });
+    return;
+  }
+  const parsed = parseObjectLockInput(req.body);
+  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+  const bucket = await bucketLockState(true);
+  if (parsed.value.enabled && !bucket.available) {
+    res.status(409).json({
+      error: bucket.reason === 'not-enabled'
+        ? 'Der Backup-Bucket wurde ohne Objektsperre (Object Lock) angelegt — sie lässt sich nur für einen neuen Bucket einschalten'
+        : 'Der Backup-Speicher ist nicht erreichbar — Objektsperre nicht prüfbar',
+      bucket,
+    });
+    return;
+  }
+  const v = parsed.value;
+  const data = { objectLockEnabled: v.enabled, objectLockMode: v.mode, objectLockDays: v.days, updatedBy: (req as AuthedRequest).userId };
+  await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data }, update: data });
+  res.json({ settings: v, bucket });
 });
 
 // v3.18.26 — backup schedules CRUD (DB-driven instead of env variable)
@@ -310,7 +352,7 @@ app.delete('/backup/admin/archive', requireAdmin, async (req, res) => {
   if (!key) { res.status(400).json({ error: 'key query param required' }); return; }
   if (!isSafeArchiveKey(key)) { res.status(400).json({ error: 'Invalid archive key' }); return; }
   try {
-    await deleteObject(key);
+    await deleteObject(key); // 10.13: refuses an object under Object Lock retention
     // Null out BackupJob records with this downloadUrl (cosmetic, optional)
     await prisma.backupJob.updateMany({
       where: { downloadUrl: key },
@@ -319,6 +361,8 @@ app.delete('/backup/admin/archive', requireAdmin, async (req, res) => {
     log.info({ key }, 'Archive object deleted');
     res.json({ ok: true });
   } catch (err) {
+    if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
+    if (err instanceof BackupLockStateUnknownError) { res.status(503).json({ error: err.message, code: 'LOCK_STATE_UNKNOWN' }); return; }
     log.error({ err, key }, 'Archive delete failed');
     res.status(500).json({ error: 'Delete failed', detail: err instanceof Error ? err.message : String(err) });
   }
@@ -332,6 +376,16 @@ app.delete('/backup/admin/jobs/:id', requireAdmin, async (req, res) => {
   // a running restore keeps writing into the mailbox — deleting its row would only hide it
   if (job.scope === 'restore' && (RUNNING_STATUSES as readonly string[]).includes(job.status)) {
     res.status(409).json({ error: 'Die Wiederherstellung läuft noch — der Job kann erst nach ihrem Ende gelöscht werden' });
+    return;
+  }
+  // 10.13: a job whose objects are still under Object Lock retention is not deleted at all;
+  // review: neither when the lock state cannot be checked (fail-closed, 503)
+  try {
+    for (const key of jobObjectKeys(job)) await assertDeletable(key);
+  } catch (err) {
+    if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
+    log.warn({ err, jobId: id }, 'Object Lock state not checkable — job not deleted');
+    res.status(503).json({ error: err instanceof BackupLockStateUnknownError ? err.message : 'Der Sperrstatus der Sicherung ist nicht prüfbar — es wird nichts gelöscht', code: 'LOCK_STATE_UNKNOWN' });
     return;
   }
   // Delete the S3 object(s) if present (best-effort, no throw on errors; 9.3: + companion objects)
@@ -386,6 +440,24 @@ app.post('/internal/retention/run', requireInternal(), async (_req, res) => {
   } catch (err) {
     log.error({ err }, 'Manual retention run failed');
     res.status(500).json({ error: 'Retention run failed' });
+  }
+});
+
+// 10.13 — POST /internal/retention/preview/:policyId — dry run of one policy (nothing
+// written but a run row with dryRun + policyId); synchronous, bounded by
+// RETENTION_PREVIEW_MAX_SEC. Not under the run lock: it never writes mail.
+app.post('/internal/retention/preview/:policyId', requireInternal(), async (req, res) => {
+  const { policyId } = req.params as { policyId: string };
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(policyId)) { res.status(400).json({ error: 'Invalid policy id' }); return; }
+  try {
+    // 10.13 review: one preview per policy at a time
+    const out = await previewRetentionExclusive(policyId);
+    if (!out.ran) { res.status(409).json({ error: 'Für diese Richtlinie läuft bereits eine Vorschau', code: 'PREVIEW_RUNNING' }); return; }
+    if (!out.value) { res.status(404).json({ error: 'Retention policy not found' }); return; }
+    res.json(out.value);
+  } catch (err) {
+    log.error({ err, policyId }, 'Retention preview failed');
+    res.status(500).json({ error: 'Retention preview failed' });
   }
 });
 
@@ -571,6 +643,7 @@ app.use(errorMiddleware(log));
 
 async function start() {
   await connectDatabase();
+  startLogForwarding('backup-service'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   void initRuntimeLogLevel('backup-service', { aliases: ['backup'] }); // BCP per-service log level
   // v5.6.0: initJwtKeys() removed (back to HS256)
   getRedisClient();

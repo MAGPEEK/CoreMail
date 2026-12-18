@@ -96,6 +96,10 @@ export function LogsPage() {
   const [service, setService] = useState('');
   const [q, setQ] = useState('');
   const [ack, setAck] = useState<'all' | 'open' | 'acknowledged'>('all');
+  // 10.13: mail-data categories (rejections, mail flow) are compliance data — only offered with that access
+  const [category, setCategory] = useState('');
+  const { can } = usePermissions();
+  const canSeeMailData = can('compliance');
   const [offset, setOffset] = useState(0);
   // Any filter change starts again at the first page.
   const filter = <T,>(setter: (v: T) => void) => (v: T) => { setter(v); setOffset(0); };
@@ -105,9 +109,10 @@ export function LogsPage() {
   if (service.trim()) params.set('service', service.trim());
   if (q.trim()) params.set('q', q.trim());
   if (ack !== 'all') params.set('ack', ack);
+  if (category) params.set('category', category);
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['admin-logs', level, service.trim(), q.trim(), ack, offset],
+    queryKey: ['admin-logs', level, service.trim(), q.trim(), ack, category, offset],
     queryFn: () => api.get<LogsResponse>(`/admin/logs?${params}`),
     refetchInterval: 15_000,
     placeholderData: (prev) => prev,
@@ -175,6 +180,13 @@ export function LogsPage() {
               <option value="open">{t('log_filter_ack_open')}</option>
               <option value="acknowledged">{t('log_filter_ack_done')}</option>
             </select>
+            {canSeeMailData && (
+              <select className="input w-56" value={category} onChange={(e) => filter(setCategory)(e.target.value)} aria-label={t('mfl_category')}>
+                <option value="">{t('mfl_category_all')}</option>
+                <option value="SMTP_REJECT">{t('mfl_category_reject')}</option>
+                <option value="MAIL_FLOW">{t('mfl_category_mailflow')}</option>
+              </select>
+            )}
             <input className="input w-44" placeholder={t('log_filter_service')} aria-label={t('log_filter_service')} value={service} onChange={(e) => filter(setService)(e.target.value)} />
           </>
         )}

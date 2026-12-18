@@ -12,7 +12,14 @@ import { DataTable, type Column } from '../components/DataTable.js';
 
 interface TraceItem {
   id: string; timestamp: string; level: string; message: string;
-  metadata: Record<string, string> | null;
+  // 10.13: the normalised view of the API (size / spamScore are numbers); `metadata` keeps the 10.12 shape
+  flow: Record<string, unknown> | null;
+}
+
+/** A metadata value as display text ('' when not recorded). */
+function text(m: Record<string, unknown>, key: string): string {
+  const v = m[key];
+  return typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : '';
 }
 
 // Status labels with translation
@@ -53,6 +60,7 @@ export function MessageTracePage() {
   const [recipient, setRecipient] = useState('');
   const [subject, setSubject]     = useState('');
   const [status, setStatus]       = useState('');
+  const [traceId, setTraceId]     = useState('');
   const [fromDate, setFromDate]   = useState('');
   const [toDate, setToDate]       = useState('');
   const [page, setPage]           = useState(1);
@@ -62,7 +70,7 @@ export function MessageTracePage() {
   // datetime-local values are local time → sent as ISO instants.
   const currentFilters = () => {
     const iso = (v: string) => { const d = v ? new Date(v) : null; return d && !Number.isNaN(d.getTime()) ? d.toISOString() : ''; };
-    return { sender: sender.trim(), recipient: recipient.trim(), subject: subject.trim(), status, from: iso(fromDate), to: iso(toDate) };
+    return { sender: sender.trim(), recipient: recipient.trim(), subject: subject.trim(), status, traceId: traceId.trim(), from: iso(fromDate), to: iso(toDate) };
   };
   const [applied, setApplied] = useState(currentFilters);
 
@@ -80,9 +88,9 @@ export function MessageTracePage() {
   }
   function handleReset() {
     setSender(''); setRecipient(''); setSubject('');
-    setStatus(''); setFromDate(''); setToDate('');
+    setStatus(''); setTraceId(''); setFromDate(''); setToDate('');
     setPage(1);
-    setApplied({ sender: '', recipient: '', subject: '', status: '', from: '', to: '' });
+    setApplied({ sender: '', recipient: '', subject: '', status: '', traceId: '', from: '', to: '' });
   }
 
   const items = data?.items ?? [];
@@ -113,12 +121,12 @@ export function MessageTracePage() {
     {
       key: 'route', header: t('mox_mt_col_route'),
       cell: (item) => {
-        const m = item.metadata ?? {};
+        const m = item.flow ?? {};
         return (
           <div className="flex items-center gap-1 text-sm">
-            <span className="text-fg-muted">{m['sender'] || '–'}</span>
+            <span className="text-fg-muted">{text(m, 'sender') || '–'}</span>
             <ArrowRight size={12} className="text-fg-subtle shrink-0" aria-hidden="true" />
-            <span className="text-fg-muted">{m['recipient'] || '–'}</span>
+            <span className="text-fg-muted">{text(m, 'recipient') || '–'}</span>
           </div>
         );
       },
@@ -126,28 +134,30 @@ export function MessageTracePage() {
     {
       key: 'subject', header: t('mt_subject'),
       cell: (item) => {
-        const m = item.metadata ?? {};
-        const subj = m['subject'] || t('mt_no_subject');
+        const m = item.flow ?? {};
+        const subj = text(m, 'subject') || t('mt_no_subject');
+        const messageId = text(m, 'messageId');
         return (
           <>
             <p className="text-sm text-fg-muted truncate max-w-[200px]" title={subj}>{subj}</p>
-            {m['messageId'] && (
-              <p className="text-xs text-fg-subtle font-mono truncate max-w-[200px]" title={m['messageId']}>{m['messageId']}</p>
+            {messageId && (
+              <p className="text-xs text-fg-subtle font-mono truncate max-w-[200px]" title={messageId}>{messageId}</p>
             )}
           </>
         );
       },
     },
-    { key: 'status', header: t('mt_status'), cell: (item) => <StatusBadge status={item.metadata?.['status'] ?? ''} /> },
+    { key: 'status', header: t('mt_status'), cell: (item) => <StatusBadge status={text(item.flow ?? {}, 'status')} /> },
     {
       key: 'details', header: t('mox_mt_col_details'), className: 'text-xs text-fg-subtle',
       cell: (item) => {
-        const m = item.metadata ?? {};
+        const m = item.flow ?? {};
+        const reason = text(m, 'reason'), spamScore = text(m, 'spamScore'), size = Number.parseInt(text(m, 'size'), 10);
         return (
           <>
-            {m['reason'] && <span className="text-danger-fg">{m['reason']}</span>}
-            {m['spamScore'] && <span> {t('mox_mt_spam')} {m['spamScore']}</span>}
-            {m['size'] && <span> {Math.round(parseInt(m['size']) / 1024)} KB</span>}
+            {reason && <span className="text-danger-fg">{reason}</span>}
+            {spamScore && <span> {t('mox_mt_spam')} {spamScore}</span>}
+            {Number.isFinite(size) && <span> {Math.round(size / 1024)} KB</span>}
           </>
         );
       },
@@ -197,6 +207,11 @@ export function MessageTracePage() {
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </select>
+          </div>
+          <div>
+            <label htmlFor="mt-trace-id" className="field-label">{t('mfl_trace_id')}</label>
+            <input id="mt-trace-id" value={traceId} onChange={e => setTraceId(e.target.value)}
+              onKeyDown={onEnter} className="input font-mono" spellCheck={false} autoComplete="off" />
           </div>
           <div>
             <label htmlFor="mt-from" className="field-label">{t('mox_mt_from_date')}</label>

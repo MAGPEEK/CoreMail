@@ -18,6 +18,7 @@ export const OUTBOUND_QUEUE_NAME = 'smtp-outbound';
 
 export interface RawOutboundJob {
   messageId:    string;   // tracking ID
+  traceId?:     string;   // 10.13: correlation id (MAIL_FLOW trace.id)
   from:         string;   // envelope MAIL FROM
   to:           string[]; // envelope RCPT TO (To + Cc + Bcc)
   senderUserId: string;   // S/MIME auto-sign + MAIL_FLOW log

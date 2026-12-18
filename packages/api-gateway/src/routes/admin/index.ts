@@ -18,6 +18,7 @@ import { adminLogsRouter } from './logs.js';
 import { adminBackupsRouter } from './backups.js';
 import { adminEmsRouter } from './ems.js';
 import { adminRetentionRouter } from './retention.js';
+import { adminLogForwardingRouter } from './log-forwarding.js';
 import { adminAuditLogRouter } from './audit-log.js';
 import { adminServersRouter } from './servers.js';
 import { adminServicesRouter } from './services.js';
@@ -64,6 +65,8 @@ export const ADMIN_MOUNTS: ReadonlyArray<readonly [string, Router]> = [
   ['/logs',                 adminLogsRouter],
   ['/ems',                  adminEmsRouter],
   ['/compliance/retention', adminRetentionRouter],
+  // 10.13: log forwarding to a SIEM (area compliance, organisation-wide admins only)
+  ['/compliance/log-forwarding', adminLogForwardingRouter],
   ['/audit-log',            adminAuditLogRouter],
   ['/servers',              adminServersRouter],
   ['/services',             adminServicesRouter],

@@ -17,7 +17,7 @@ const { filterDecisionStage, sessionStages, contentFilterStages, aliasStage, rel
 const { parseContentChecks, interpretContentFilterResponse } = await import('../inbound/connection-filter.js');
 const { relayMessage, nodemailerConnectionLogger } = await import('../outbound/relay.js');
 const { connectionFacts } = await import('../core/session.js');
-const { queuedStage, withAttemptTrace, attemptTraceOf, outboundTraceFields, deliverOutboundJob } = await import('../outbound/queue.js');
+const { queuedStage, withAttemptTrace, attemptTraceOf, tlsOfStages, deliverOutboundJob } = await import('../outbound/queue.js');
 const { createTraceRecorder, traceStage } = await import('@coremail/storage');
 
 const AT = new Date('2026-11-20T10:00:00Z');
@@ -193,7 +193,13 @@ test('queue attempt trace: queued stage, DKIM, MX + remote, DSN; remembered on t
     updateData: async () => undefined,
   };
   assert.deepEqual([queuedStage(job).stage, queuedStage(job).detail?.['attempt'], queuedStage(job).at], ['queued', 2, new Date(now).toISOString()]);
-  assert.deepEqual(outboundTraceFields(job, '<m@corp.test>'), { jobId: 'job-1', attempt: '2', headerMessageId: '<m@corp.test>' });
+  // 10.13: the MAIL_FLOW row takes TLS version / cipher from the last remote connection
+  assert.deepEqual(tlsOfStages([
+    { stage: 'remote', at: '', result: 'warn', detail: { tlsVersion: 'TLSv1.2', tlsCipher: 'A' } },
+    { stage: 'remote', at: '', result: 'ok', detail: { tlsVersion: 'TLSv1.3', tlsCipher: 'TLS_AES_256_GCM_SHA384' } },
+    { stage: 'dsn', at: '', result: 'info' },
+  ]), { version: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384' });
+  assert.equal(tlsOfStages([{ stage: 'remote', at: '', result: 'ok', detail: { tls: 'none' } }]), undefined);
   const trace = createTraceRecorder([queuedStage(job)]);
   const deps = {
     isLocalAddress: async () => false,

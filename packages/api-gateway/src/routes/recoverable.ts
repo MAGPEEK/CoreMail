@@ -32,6 +32,7 @@ import {
 import { requireAuth } from '../middleware/auth.js';
 import { getWritableSharedMailbox, getFullAccessDelegatedMailbox } from '../lib/mailbox-access.js';
 import { audit, auditContext } from '../lib/audit.js';
+import { auditOwner } from '../lib/owner-audit.js';
 
 const IdsSchema = z.object({
   ids: z.array(z.string().min(1).max(64)).min(1).max(1000),
@@ -112,6 +113,8 @@ export function createRecoverableRouter(opts: RecoverableRouterOpts): RouterType
     if (!mailboxId) return;
     const purged = await purgeRecoverableItems(mailboxId, parsed.data.ids);
     auditForeign(req, 'mailbox.recoverable.purge', mailboxId, { purged, ids: parsed.data.ids.length, mailboxId });
+    // 10.13: a purge in the caller's own mailbox is an owner action
+    if (!opts.auditTarget) auditOwner(req, 'mailbox.owner.purge', { purged, ids: parsed.data.ids.length });
     res.json({ ok: true, purged });
   });
 

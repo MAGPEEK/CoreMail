@@ -173,6 +173,8 @@ export function relayStages(hops: readonly RelayHop[]): TraceStage[] {
       ...(h.address ? { address: h.address } : {}),
       ...(h.port !== undefined ? { port: h.port } : {}),
       ...(h.tls ? { tls: h.tls } : {}),
+      ...(h.tlsVersion ? { tlsVersion: h.tlsVersion } : {}),
+      ...(h.tlsCipher ? { tlsCipher: h.tlsCipher } : {}),
       ...(h.code !== undefined && h.code !== null ? { code: h.code } : {}),
       ...(h.response ? { response: h.response } : {}),
       delivered: h.delivered,
