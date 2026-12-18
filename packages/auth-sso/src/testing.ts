@@ -36,6 +36,8 @@ export class FakeIdp {
   private server: Server | null = null;
   issuer = '';
   tokenRequests = 0;
+  /** Fields merged into the discovery document (e.g. a multi-tenant issuer, an http jwks_uri). */
+  discoveryOverride: Record<string, unknown> = {};
 
   constructor(readonly clientId: string, readonly clientSecret: string) {}
 
@@ -93,6 +95,7 @@ export class FakeIdp {
         code_challenge_methods_supported: ['S256'],
         scopes_supported: ['openid', 'email', 'profile'],
         token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
+        ...this.discoveryOverride,
       });
     }
     if (req.method === 'GET' && path === '/jwks') {

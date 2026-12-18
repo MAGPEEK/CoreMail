@@ -52,7 +52,7 @@ export const TAG = {
   IpmSubtreeEntryId: 0x35e00102, EntryId: 0x0fff0102, Html: 0x10130102,
 };
 
-export type Value = number | bigint | boolean | string | Buffer | string[] | { error: number } | undefined;
+export type Value = number | bigint | boolean | string | Buffer | string[] | Buffer[] | { error: number } | undefined;
 
 export function writeValue(w: Writer, type: number, v: Value): void {
   if (type === PT.Integer32 || type === PT.ErrorCode) w.u32(v as number);
@@ -62,6 +62,7 @@ export function writeValue(w: Writer, type: number, v: Value): void {
   else if (type === (0x1000 | PT.String)) { w.u32((v as string[]).length); for (const x of v as string[]) w.utf16Z(x); }
   else if (type === PT.String8) w.asciiZ(v as string);
   else if (type === PT.Binary) { w.u16((v as Buffer).length); w.bytes(v as Buffer); }
+  else if (type === (0x1000 | PT.Binary)) { w.u32((v as Buffer[]).length); for (const x of v as Buffer[]) w.u16(x.length).bytes(x); }
   else throw new Error(`client cannot encode type ${type}`);
 }
 
@@ -72,6 +73,8 @@ export function readValue(r: Reader, type: number): Value {
   if (type === PT.String) return r.utf16Z();
   if (type === PT.String8) return r.asciiZ();
   if (type === PT.Binary) return r.bytes(r.u16());
+  if (type === (0x1000 | PT.Binary)) return Array.from({ length: r.u32() }, () => r.bytes(r.u16()));
+  if (type === (0x1000 | PT.String)) return Array.from({ length: r.u32() }, () => r.utf16Z());
   throw new Error(`client cannot decode type ${type}`);
 }
 

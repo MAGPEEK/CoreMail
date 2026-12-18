@@ -21,16 +21,31 @@ connection test). HTTP routes live in the api-gateway.
 4. "Discovery testen" fetches the discovery document server-side and shows issuer,
    endpoints, JWKS, PKCE S256 support and ID-token algorithms.
 
+Discovery policy (10.13.1, `discoveryProblem()` in auth-sso), checked when a provider is
+saved (400 with a German message), by "Discovery testen" and again before every login (a
+provider saved by an older version that breaks a rule cannot be used: start and callback
+answer `provider_unavailable`, the log names the reason):
+
+- **Single tenant only.** A discovery URL whose first path segment is `common`,
+  `organizations` or `consumers`, or an issuer containing `{tenantid}`, is refused:
+  through such an endpoint accounts of any organisation could sign in, and their `email`
+  claim is not controlled by your organisation. Use the tenant-specific URL
+  (`https://login.microsoftonline.com/<tenant-id>/v2.0/.well-known/openid-configuration`).
+- **https only.** The discovery URL and the discovered `authorization_endpoint`,
+  `token_endpoint` and `jwks_uri` must use https; plain http only to a loopback host
+  (an IdP on the same machine). When the IdP cannot be reached while saving, the URL
+  checks apply and the document is checked at the first login.
+
 Provider settings (`OidcProvider`):
 
 | Field | Default | Meaning |
 |---|---|---|
 | `active` | true | Shown on the login pages |
 | `scopes` | `openid email profile` | Must contain `openid` |
-| `claimMap.email` / `claimMap.name` | `email` / `name` | Claims for address and display name |
+| `claimMap.email` / `claimMap.name` | `email` / `name` | Claims for address and display name. 10.13.1: with `requireEmailVerified` on, `email_verified` only vouches for the `email` claim — a provider that maps another claim (`upn`, `preferred_username` …) must also send that same address as `email` with `email_verified=true`, otherwise the login is refused (`email_unverified`) |
 | `forcedDomains` | `[]` | Allowed e-mail domains; empty = only the provider's own domain. Every domain must also exist (active) in CoreMail |
 | `requireEmailVerified` | true | `email_verified` must be `true`. Switch off only for IdPs that never send it (Entra ID) and then restrict `forcedDomains` and use a single-tenant discovery URL |
-| `autoProvision` | true | Unknown users are created (authSource OIDC) and their mailbox is provisioned |
+| `autoProvision` | true | Unknown users are created (authSource OIDC) and their mailbox is provisioned. 10.13.1: the address rules of self-registration apply — an address that is an alias or a shared mailbox, or a reserved name (`postmaster`, `abuse`, `admin`, `noreply` … with or without `.`/`-`/`_`), gets no account (`no_account`) |
 | `allowLinking` | false | Existing LOCAL/LDAP accounts with the same verified address may log in via SSO (the account is not converted). Since v9.0 the account is bound to the IdP subject of its first SSO login; another subject with the same address gets `account_mismatch` |
 | `requireMfa` | false | Users with CoreMail MFA enrolled must enter their code after the IdP (linked LOCAL/LDAP accounts with MFA enrolled always must, unless the IdP reports MFA in `amr` — see [MFA](#mfa)) |
 
@@ -38,7 +53,9 @@ Provider settings (`OidcProvider`):
 
 ```
 GET  /auth/sso/providers                 public: [{ id, name }] of active providers
-GET  /auth/sso/:id/start?target=mwa|bcp  302 → IdP; sets cookie cm_sso
+GET  /auth/sso/:id/start?target=mwa|bcp  302 → IdP; sets cookie cm_sso (10.13.1: on another
+                                         host name than the public base URL first one 302
+                                         to the same path there, `canonical=1`)
 GET  /auth/sso/:id/callback              302 → /sso/callback?code=…  (BCP: /bcp/sso/callback)
                                          errors → /login?sso_error=<reason> (/bcp/login)
 POST /auth/sso/exchange { code }         → same body as POST /auth/login
@@ -48,6 +65,10 @@ POST /auth/sso/exchange { code }         → same body as POST /auth/login
   State, nonce, verifier and redirect URI are stored in Redis for 10 minutes under
   `sha256(state)`; the record is **bound to the browser** via the `cm_sso` cookie
   (HttpOnly, SameSite=Lax, Path=/auth/sso, Secure on https — only its SHA-256 is stored).
+  10.13.1: a start in a browser that already holds a `cm_sso` cookie reuses it, so a
+  second tab does not break the first tab's flow. The cookie must be set on the host the
+  IdP returns to: a start on another host name (e.g. the server's IP or an internal name)
+  is redirected once to the public base URL before the cookie is set.
 - The state is consumed exactly once (also when the callback fails), so replays fail.
 - The ID token is validated by openid-client: signature via the discovery JWKS,
   `iss`, `aud`, `exp`/`iat`, `nonce`; the code exchange sends the PKCE verifier.
@@ -69,8 +90,14 @@ POST /auth/sso/exchange { code }         → same body as POST /auth/login
 - The callback never puts tokens into a URL: it issues a one-time code (60 s, Redis,
   single use, bound to the same cookie). The SPA posts it to `/auth/sso/exchange` and
   receives a normal CoreMail session (rotating refresh token) or an MFA challenge.
-- Rate limit: start/callback/exchange 60 per 15 min per IP (`ssoRateLimit`); the
-  provider list is exempt.
+- Rate limit: start/callback/exchange 300 per 15 min per IP (`ssoRateLimit`; 10.13.1:
+  raised from 60 for offices behind one NAT address); the provider list is exempt.
+- Errors after the state was read keep the flow's target: a BCP sign-in always returns
+  to `/bcp/login`. The webmail callback page shows every second factor of the account
+  (passkey / security key, authenticator code, backup code) and German texts for
+  expired codes (`SSO_INVALID`), rate limits and a switched-off webmail.
+- Provider changes in the BCP (`sso.*`) are always audited, also with the audit log
+  switched off.
 
 ### MFA
 
@@ -93,6 +120,15 @@ docs/mfa-policy.md) / `MFA_NOT_VERIFIED`. 10.6: "`requireMfaForAdmins` on" means
 rule of the policy model applies to the account (admin rule or the admin's own "Pflicht" exception). Set
 `OIDC_TRUST_IDP_MFA_FOR_ADMINS=true` (default `false`) to trust `amr` for admins
 again — only effective for providers with `requireMfa` off.
+
+SSO-only admins (10.13.1): an account without a CoreMail password cannot enrol a CoreMail
+factor (no password for the re-authentication, no passkeys). For such an account an
+MFA-verified session satisfies the admin rule, also after the grace period — so with
+`OIDC_TRUST_IDP_MFA_FOR_ADMINS=true`, `requireMfa` off and an IdP that reports MFA in
+`amr`, SSO-only admins keep the admin API (BCP, CLI, MCP). Without that the session
+stays unverified and the admin API answers `MFA_REQUIRED` once the grace period ends.
+Accounts that can enrol a factor are unchanged. The BCP SSO page explains this next to
+"CoreMail-MFA zusätzlich verlangen".
 
 "MFA für alle Benutzer erzwingen" (10.5, docs/user-settings.md) uses the same trust: an SSO
 session that is MFA verified by the rules above satisfies the enforcement; otherwise the account

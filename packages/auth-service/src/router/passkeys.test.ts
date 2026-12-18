@@ -95,7 +95,7 @@ async function registerViaApi(token: string, a = soft(), name = 'Laptop') {
 async function signIn(a: InstanceType<typeof SoftAuthenticator>, opts: { web?: boolean; bcp?: boolean; noCookie?: boolean } = {}) {
   const o = await call('POST', '/auth/passkey/login/options', {}, { web: opts.web ?? true, bcp: opts.bcp ?? false });
   assert.equal(o.status, 200, JSON.stringify(o.body));
-  const flowCookie = o.cookies.find((c) => c.startsWith('cm_pk='));
+  const flowCookie = o.cookies.find((c) => c.startsWith(opts.bcp ? 'cm_pk_bcp=' : 'cm_pk='));
   assert.ok(flowCookie && /HttpOnly/.test(flowCookie) && /SameSite=Strict/.test(flowCookie) && /Path=\/auth\/passkey/.test(flowCookie));
   const cookie = flowCookie.split(';')[0];
   return call('POST', '/auth/passkey/login/verify', { flowId: o.body['flowId'], response: a.assert(o.body['publicKey'] as Json) }, {
@@ -137,6 +137,8 @@ test('registration needs re-authentication; sign-in issues the refresh cookie an
   assert.equal(core.verifyAccessToken(String(r.body['accessToken']))?.mfaVerified, true);
   const bcp = await signIn(a, { bcp: true });
   assert.ok(bcp.cookies.some((c) => c.startsWith('cm_rt_bcp=')));
+  assert.ok(bcp.cookies.some((c) => c.startsWith('cm_pk_bcp=;')), 'BCP flow cookie cleared');
+  assert.ok(!bcp.cookies.some((c) => c.startsWith('cm_pk=')), 'the webmail flow cookie is left alone');
   assert.equal(db.session.rows.filter((s) => s['authMethod'] === 'passkey' && s['userId'] === id).length, 2);
 });
 
@@ -153,6 +155,25 @@ test('sign-in: the flow is bound to the cm_pk cookie of the browser that asked f
   const o3 = await call('POST', '/auth/passkey/login/options', {});
   const c3 = o3.cookies.find((c) => c.startsWith('cm_pk='))!.split(';')[0];
   assert.equal((await call('POST', '/auth/passkey/login/verify', { response: a.assert(o3.body['publicKey'] as Json) }, { cookie: c3 })).status, 200);
+});
+
+test('10.13.1 sign-in: webmail and BCP flows in one browser do not replace each other (cm_pk / cm_pk_bcp)', async () => {
+  const { token } = await userWithSession();
+  const { a } = await registerViaApi(token);
+  const web = await call('POST', '/auth/passkey/login/options', {}, { web: true });
+  const bcp = await call('POST', '/auth/passkey/login/options', {}, { web: true, bcp: true });
+  const webCookie = web.cookies.find((c) => c.startsWith('cm_pk='))!.split(';')[0]!;
+  const bcpCookie = bcp.cookies.find((c) => c.startsWith('cm_pk_bcp='))!.split(';')[0]!;
+  const jar = `${webCookie}; ${bcpCookie}`; // both cookies share Path=/auth/passkey
+  const r1 = await call('POST', '/auth/passkey/login/verify', { flowId: bcp.body['flowId'], response: a.assert(bcp.body['publicKey'] as Json) }, { web: true, bcp: true, cookie: jar });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  const r2 = await call('POST', '/auth/passkey/login/verify', { flowId: web.body['flowId'], response: a.assert(web.body['publicKey'] as Json) }, { web: true, cookie: jar });
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+  // the BCP does not accept the webmail cookie for its flow
+  const w2 = await call('POST', '/auth/passkey/login/options', {}, { web: true });
+  const w2Cookie = w2.cookies.find((c) => c.startsWith('cm_pk='))!.split(';')[0]!;
+  const r3 = await call('POST', '/auth/passkey/login/verify', { flowId: w2.body['flowId'], response: a.assert(w2.body['publicKey'] as Json) }, { web: true, bcp: true, cookie: w2Cookie });
+  assert.equal(r3.body['code'], 'PASSKEY_CHALLENGE_EXPIRED');
 });
 
 test('rename, delete with re-auth, passkey re-auth for an app password, signal data', async () => {

@@ -2447,6 +2447,9 @@ const de = {
   auth_sso_err_account_mismatch: 'Dieses Konto ist mit einer anderen Identität verknüpft.',
   auth_sso_err_no_account: 'Für diese Adresse existiert kein Konto.',
   auth_sso_err_maintenance: 'Der Server befindet sich im Wartungsmodus.',
+  auth_sso_err_missing_code: 'Die Anmeldung konnte nicht abgeschlossen werden: Der Anmeldecode fehlt. Bitte starten Sie die Anmeldung erneut.',
+  auth_sso_err_rate_limited: 'Zu viele Anmeldeversuche. Bitte versuchen Sie es in einigen Minuten erneut.',
+  auth_sso_err_webmail_disabled: 'Webmail ist für dieses Konto deaktiviert. Bitte wenden Sie sich an Ihren Administrator.',
 
   // Mail
   new_mail:                'Neue E-Mail',
@@ -2830,6 +2833,9 @@ const en: Record<TranslationKey, string> = {
   auth_sso_err_account_mismatch: 'This account is linked to a different identity.',
   auth_sso_err_no_account: 'No account exists for this address.',
   auth_sso_err_maintenance: 'The server is in maintenance mode.',
+  auth_sso_err_missing_code: 'Sign-in could not be completed: the sign-in code is missing. Please start the sign-in again.',
+  auth_sso_err_rate_limited: 'Too many sign-in attempts. Please try again in a few minutes.',
+  auth_sso_err_webmail_disabled: 'Webmail is disabled for this account. Please contact your administrator.',
 
   new_mail:                'New email',
   inbox:                   'Inbox',
@@ -3201,6 +3207,9 @@ const es: Record<TranslationKey, string> = {
   auth_sso_err_account_mismatch: 'Esta cuenta está vinculada a otra identidad.',
   auth_sso_err_no_account: 'No existe ninguna cuenta para esta dirección.',
   auth_sso_err_maintenance: 'El servidor está en modo de mantenimiento.',
+  auth_sso_err_missing_code: 'No se pudo completar el inicio de sesión: falta el código. Vuelva a iniciar sesión.',
+  auth_sso_err_rate_limited: 'Demasiados intentos de inicio de sesión. Vuelva a intentarlo en unos minutos.',
+  auth_sso_err_webmail_disabled: 'El correo web está desactivado para esta cuenta. Póngase en contacto con su administrador.',
 
   new_mail:                'Nuevo correo',
   inbox:                   'Bandeja de entrada',
@@ -3571,6 +3580,9 @@ const it: Record<TranslationKey, string> = {
   auth_sso_err_account_mismatch: 'Questo account è collegato a un\'altra identità.',
   auth_sso_err_no_account: 'Non esiste alcun account per questo indirizzo.',
   auth_sso_err_maintenance: 'Il server è in modalità manutenzione.',
+  auth_sso_err_missing_code: 'Impossibile completare l\'accesso: manca il codice di accesso. Avviare di nuovo l\'accesso.',
+  auth_sso_err_rate_limited: 'Troppi tentativi di accesso. Riprovare tra qualche minuto.',
+  auth_sso_err_webmail_disabled: 'La webmail è disattivata per questo account. Contattare l\'amministratore.',
 
   new_mail:                'Nuova e-mail',
   inbox:                   'Posta in arrivo',

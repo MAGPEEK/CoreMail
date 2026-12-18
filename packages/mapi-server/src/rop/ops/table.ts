@@ -13,7 +13,7 @@
 import { Ec, RopError, RopId } from '../codes.js';
 import { assertMemory, defineRop, NeedsMoreSpace, objectOf, okResponse, type RopContext, type RopDef } from '../context.js';
 import { lookupProperty, type LookupResult, type PropertyBag } from '../../props/bag.js';
-import { compareValues, evaluateRestriction, parseRestriction, restrictionNodeCount } from '../../props/restriction.js';
+import { compareValues, describeRestriction, evaluateRestriction, parseRestriction, restrictionNodeCount } from '../../props/restriction.js';
 import { writePropertyRow } from '../../props/row.js';
 import { PropType, propTypeOf, Tag } from '../../props/tags.js';
 import { BufferReader } from '../../wire/reader.js';
@@ -24,7 +24,18 @@ import { folderNode, refreshView } from './common.js';
 import { calendarItems } from './calendar.js';
 import { appointmentOf } from '../../objects/appointment.js';
 import { associatedBag } from '../../objects/associated.js';
-import type { LogonState, SortOrder, TableState } from '../../objects/state.js';
+import { FREEBUSY_ITEMS_KEY } from '../../ids.js';
+import type { LogonState, SortOrder, TableSource, TableState } from '../../objects/state.js';
+import { createLogger } from '@coremail/core';
+
+const log = createLogger('mapi:rop');
+
+/** A table's source for debug logs. */
+function describeSource(src: TableSource): string {
+  if (src.kind === 'contents') return `contents(${src.folderCounter}${src.associated ? ',associated' : ''})`;
+  if (src.kind === 'hierarchy') return `hierarchy(${src.folderCounter})`;
+  return src.kind;
+}
 
 const TABLE_STATUS_COMPLETE = 0x00;
 const ORIGIN_BEGINNING = 0x00;
@@ -40,7 +51,7 @@ const QUERY_HEADER = 9;
 
 async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState): Promise<PropertyBag[]> {
   const src = table.source;
-  if (src.kind === 'permissions') return [];
+  if (src.kind === 'permissions' || src.kind === 'rules') return [];
   if (src.kind === 'attachments') {
     return src.message.attachments.filter((a) => a.saved).map((a) => a.props);
   }
@@ -63,6 +74,11 @@ async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState)
     return (await calendarItems(ctx.store, logon, node.calendar.id))
       .map((i) => appointmentOf(logon, node.counter, i.counter, i.record, now)?.props)
       .filter((bag): bag is PropertyBag => bag !== undefined);
+  }
+  if (node.special === 'freebusy') {
+    // 10.13.1: the Delegate Information object, a property bag kept like FAI messages
+    const rows = await ctx.store.listAssociated(logon.mailbox.mailboxId, FREEBUSY_ITEMS_KEY);
+    return rows.map((r) => associatedBag(logon.guids, logon.named, r, node.counter));
   }
   if (!node.record) return [];
   const messages = await ctx.store.listMessages(node.record.id);
@@ -325,7 +341,13 @@ export const ropFindRow = defineRop<FindReq>({
     let found = -1;
     if (backward) { for (let i = base - 1; i >= 0; i--) if (matches(i)) { found = i; break; } }
     else { for (let i = base; i < rows.length; i++) if (matches(i)) { found = i; break; } }
-    if (found < 0) throw new RopError(Ec.NotFound, 'no matching row');
+    if (found < 0) {
+      // 10.13.1: which table and properties a client looked for (diagnosing client errors after a miss)
+      if (log.isLevelEnabled('debug')) {
+        log.debug({ table: describeSource(table.source), rows: rows.length, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: no matching row');
+      }
+      throw new RopError(Ec.NotFound, 'no matching row');
+    }
     const w = okResponse(RopId.FindRow, req.inputIndex).u8(0).u8(1); // RowNoLongerVisible, HasRowData
     writePropertyRow(w, table.columns, (c) => tableLookup(rows[found]!, c));
     if (w.length > ctx.budget) throw new NeedsMoreSpace(w.length);

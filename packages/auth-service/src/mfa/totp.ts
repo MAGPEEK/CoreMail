@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { prisma } from '@coremail/storage';
-import { decryptMfaSecret, encryptMfaSecret, publishUserAuthChange, verifyUserTotp } from '@coremail/storage/auth';
+import { decryptMfaSecret, encryptMfaSecret, publishUserAuthChange, revokeAllSessions, verifyUserTotp } from '@coremail/storage/auth';
 import { createLogger } from '@coremail/core';
 
 const log = createLogger('auth:totp');
@@ -88,10 +88,16 @@ export async function verifyTotp(userId: string, code: string): Promise<boolean>
   return verifyUserTotp(userId, code);
 }
 
-export async function disableTotp(userId: string): Promise<void> {
+/**
+ * Turns TOTP off. 10.13.1: like a removed passkey, the factor may have been abused
+ * elsewhere — every OTHER session of the user ends (`keepSessionId` = the caller's).
+ */
+export async function disableTotp(userId: string, keepSessionId?: string | null): Promise<void> {
   await prisma.userMfa.updateMany({
     where: { userId },
     data: { totpSecret: null, totpEnabled: false, totpLastUsedStep: null },
   });
   await publishUserAuthChange(userId, 'mfa-change');
+  await revokeAllSessions(userId, { ...(keepSessionId ? { exceptSessionId: keepSessionId } : {}), reason: 'totp-disabled' })
+    .catch((err: unknown) => log.error({ err, userId }, 'Revoking the other sessions after disabling TOTP failed'));
 }

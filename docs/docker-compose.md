@@ -191,7 +191,7 @@ call fails quietly (logged). Sender block lists still work.
 |---|---|---|
 | `minio` | `minio` | Bundled MinIO, console on `127.0.0.1:9001`. Needed for `OBJECT_STORAGE=minio` (mail from before 8.0) and as the default target of the built-in backup service. `coremail` waits for it only when the profile is active. |
 | `backup` | `pg-backup` | `postgres:16-alpine` running `infra/docker/pg-backup/pg-backup.sh`: a `pg_dump` (custom format) every `PG_BACKUP_INTERVAL_HOURS` (24) into `PG_BACKUP_DIR` (default: volume `pg-backups`), first one `PG_BACKUP_START_DELAY_MIN` (10) minutes after start, keeps `PG_BACKUP_KEEP_DAYS` (14). Runs as root without capabilities, read-only root file system. Healthy = a dump younger than two intervals exists. |
-| `geoip` | `geoip` | `ghcr.io/maxmind/geoipupdate` refreshes `GeoLite2-Country.mmdb` every 72 h into the volume `geoip-data`, mounted read-only into `coremail` at `/usr/share/GeoIP`. Needs a free MaxMind account (`GEOIPUPDATE_ACCOUNT_ID`, `GEOIPUPDATE_LICENSE_KEY`). The filter loads the file on first use — after an update run `docker exec coremail supervisorctl restart security-filter`. |
+| `geoip` | `geoip` | `ghcr.io/maxmind/geoipupdate` refreshes `GeoLite2-Country.mmdb` every 72 h into the volume `geoip-data`, mounted read-only into `coremail` at `/usr/share/GeoIP`. Needs a free MaxMind account (`GEOIPUPDATE_ACCOUNT_ID`, `GEOIPUPDATE_LICENSE_KEY`). The filter loads the file on first use — after an update run `docker exec coremail supervisorctl restart security-filter api-gateway`. Without this profile the image's DB-IP Lite file (CC BY 4.0) is used; a GeoLite2 file wins when present (docs/attack-protection.md). |
 
 **Resource limits** (all overridable in `.env`):
 

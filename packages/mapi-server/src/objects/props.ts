@@ -7,7 +7,7 @@ import { legacyDnFor } from '@coremail/storage';
 import type { PropertyBag } from '../props/bag.js';
 import { Tag, ObjectType, MessageFlag, RecipientKind } from '../props/tags.js';
 import {
-  makeId, folderEntryId, messageEntryId, addressBookEntryId, objectKey, SpecialCounter,
+  makeId, folderEntryId, messageEntryId, addressBookEntryId, objectKey, SpecialCounter, FREEBUSY_ITEMS_KEY,
 } from '../ids.js';
 import { changeKey, changeNumberId, downloadPcl, folderChangeNumber, messageCounter, predecessorChangeList, sourceKey } from '../ics/keys.js';
 import type { FolderNode } from './mailbox-view.js';
@@ -83,7 +83,8 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.PredecessorChangeList, predecessorChangeList(folderChange));
   bag.set(Tag.ObjectType, ObjectType.Folder);
   bag.set(Tag.FolderType, node.special === 'root' ? FOLDER_TYPE_ROOT : node.special === 'reminders' ? FOLDER_TYPE_SEARCH : FOLDER_TYPE_GENERIC);
-  bag.set(Tag.ContentCount, node.record?.totalCount ?? node.calendar?.eventCount ?? 0);
+  // 10.13.1: Freebusy Data's messages are kept in the FAI store under their own key
+  bag.set(Tag.ContentCount, node.record?.totalCount ?? node.calendar?.eventCount ?? (node.special === 'freebusy' ? view.associatedCount(FREEBUSY_ITEMS_KEY) : 0));
   bag.set(Tag.ContentUnreadCount, node.record?.unreadCount ?? 0);
   bag.set(Tag.AssociatedContentCount, view.associatedCount(node.counter));
   bag.set(Tag.Subfolders, children.length > 0);

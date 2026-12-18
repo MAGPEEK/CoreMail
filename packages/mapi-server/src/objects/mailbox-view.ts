@@ -10,6 +10,10 @@
  * calendar of the owner is a subfolder of it (appointments: objects/appointment.ts, writes: rop/ops/calendar.ts).
  * 10.12: so are the calendars other users shared with the user ("[Geteilt] <name>"); a delegated
  * logon shows the delegator's calendars.
+ * 10.13.1: "Freebusy Data" below Root is the delegate data folder (MS-OXODLGT 2.2.1); its
+ * messages (the Delegate Information object "LocalFreebusy") are kept as property bags like FAI
+ * messages (ids.ts FREEBUSY_ITEMS_KEY). Being a special folder it has no database row, so no
+ * other protocol (webmail, IMAP, ActiveSync, JMAP) ever lists it.
  * The Outbox only holds messages being sent in the current session (a message
  * created there lives in memory until it is submitted). Recoverable-items
  * folders are not part of the tree.
@@ -22,7 +26,7 @@ import { pointerDigest, type FolderPointerValue } from '../store/folder-pointers
 export type SpecialFolder =
   | 'root' | 'deferredAction' | 'spoolerQueue' | 'ipmSubtree' | 'outbox'
   | 'commonViews' | 'schedule' | 'finder' | 'views' | 'shortcuts'
-  | 'calendar' | 'contacts' | 'journal' | 'notes' | 'tasks' | 'reminders';
+  | 'calendar' | 'contacts' | 'journal' | 'notes' | 'tasks' | 'reminders' | 'freebusy';
 
 export type FolderRole = 'inbox' | 'drafts' | 'sent' | 'trash' | 'junk' | 'archive';
 
@@ -53,6 +57,7 @@ const SPECIALS: ReadonlyArray<{ special: SpecialFolder; counter: bigint; parent:
   { special: 'finder', counter: SpecialCounter.Finder, parent: SpecialCounter.Root, name: 'Finder', hidden: true, cls: null },
   { special: 'views', counter: SpecialCounter.Views, parent: SpecialCounter.Root, name: 'Views', hidden: true, cls: null },
   { special: 'shortcuts', counter: SpecialCounter.Shortcuts, parent: SpecialCounter.Root, name: 'Shortcuts', hidden: true, cls: null },
+  { special: 'freebusy', counter: SpecialCounter.FreebusyData, parent: SpecialCounter.Root, name: 'Freebusy Data', hidden: true, cls: null },
   { special: 'outbox', counter: SpecialCounter.Outbox, parent: SpecialCounter.IpmSubtree, name: 'Outbox', hidden: false, cls: 'IPF.Note' },
   { special: 'calendar', counter: SpecialCounter.Calendar, parent: SpecialCounter.IpmSubtree, name: 'Calendar', hidden: false, cls: 'IPF.Appointment' },
   { special: 'contacts', counter: SpecialCounter.Contacts, parent: SpecialCounter.IpmSubtree, name: 'Contacts', hidden: false, cls: 'IPF.Contact' },

@@ -641,7 +641,7 @@ docker exec coremail ss -tlnp
 - [ ] Automatic backup configured and restore tested
 - [ ] Log level set to `warn` or `error` for production
 - [ ] VAPID keys generated (for browser push notifications, optional)
-- [ ] GeoIP filter configured (MaxMind account, optional)
+- [ ] GeoIP country filter configured (optional; the image ships the DB-IP Lite database, a MaxMind GeoLite2 file is optional)
 
 ---
 

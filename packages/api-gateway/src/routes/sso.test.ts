@@ -51,6 +51,11 @@ beforeEach(async () => {
   for (const t of ['user', 'userMfa', 'session', 'domain', 'oidcProvider', 'ldapConfig', 'mailbox', 'folder', 'calendar', 'serverSettings'] as const) db[t].rows = [];
   redis.store.clear();
   invalidateOidcClient();
+  // 10.13.1: the auto-provisioning address check reads shared mailboxes and aliases (none by default)
+  Object.assign(db as unknown as Record<string, unknown>, {
+    sharedMailbox: { findUnique: async () => null },
+    emailAlias: { findUnique: async () => null },
+  });
   domainId = (await db.domain.create({ data: { name: 'example.com' } }))['id'] as string;
   providerId = (await db.oidcProvider.create({
     data: { domainId, name: 'Entra ID', discoveryUrl: idp.discoveryUrl, clientId: idp.clientId, clientSecret: idp.clientSecret },
@@ -133,10 +138,10 @@ test('v8.1: exchange for browser clients sets the refresh cookie (cm_rt / cm_rt_
 });
 
 test('BCP target redirects into /bcp; errors land on the login page', async () => {
-  const ok = await browserLogin('bcp', { email: 'admin@example.com', email_verified: true });
+  const ok = await browserLogin('bcp', { email: 'boss@example.com', email_verified: true });
   assert.match(ok.location, /^\/bcp\/sso\/callback\?code=/);
 
-  const bad = await browserLogin('bcp', { email: 'admin@example.com', email_verified: false });
+  const bad = await browserLogin('bcp', { email: 'boss@example.com', email_verified: false });
   assert.equal(bad.location, '/bcp/login?sso_error=email_unverified');
 
   // callback without the cookie / with a used state
@@ -207,4 +212,109 @@ test('admin SSO + LDAP responses never contain secrets', async () => {
   });
   assert.equal(looksEncrypted.status, 400);
   assert.equal(db.ldapConfig.rows[0]!['bindPassword'], stored);
+});
+
+// ── 10.13.1 review fixes ──────────────────────────────────────────────────────
+
+async function adminAuth(): Promise<Record<string, string>> {
+  const admin = await db.user.create({ data: { email: 'root@example.com', role: 'ORGANIZATION_MANAGEMENT', domainId } });
+  const { accessToken } = await sauth.issueSession(
+    { id: admin['id'] as string, email: 'root@example.com', role: 'ORGANIZATION_MANAGEMENT', domainId },
+    { ip: '127.0.0.1', userAgent: 't', mfaVerified: true },
+  );
+  return { Authorization: `Bearer ${accessToken}` };
+}
+
+test('10.13.1: admin API refuses multi-tenant and non-https discovery URLs with a German message', async () => {
+  const auth = await adminAuth();
+  const body = (discoveryUrl: string) => ({ domainId, name: 'X', discoveryUrl, clientId: 'c', clientSecret: 's' });
+  for (const seg of ['common', 'organizations', 'consumers']) {
+    const r = await postJson('/api/v1/admin/sso/providers', body(`https://login.microsoftonline.com/${seg}/v2.0/.well-known/openid-configuration`), auth);
+    assert.equal(r.status, 400, seg);
+    assert.match(String(r.body['error']), /Mehrmandanten-Endpunkte .*mandantenspezifische Discovery-URL/);
+  }
+  const http = await postJson('/api/v1/admin/sso/providers', body('http://idp.example.com/.well-known/openid-configuration'), auth);
+  assert.equal(http.status, 400);
+  assert.match(String(http.body['error']), /HTTPS/);
+  const put = await fetch(`${base}/api/v1/admin/sso/providers/${providerId}`, {
+    method: 'PUT', headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ discoveryUrl: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration' }),
+  });
+  assert.equal(put.status, 400);
+  assert.equal(db.oidcProvider.rows.length, 1, 'nothing saved');
+
+  // the discovered document is checked too (issuer {tenantid}, http endpoints)
+  for (const override of [{ issuer: 'https://login.microsoftonline.com/{tenantid}/v2.0' }, { jwks_uri: 'http://idp.example.com/jwks' }]) {
+    idp.discoveryOverride = override;
+    try {
+      const saved = await postJson('/api/v1/admin/sso/providers', body(idp.discoveryUrl), auth);
+      assert.equal(saved.status, 400, JSON.stringify(override));
+      const disc = await postJson('/api/v1/admin/sso/test-discovery', { discoveryUrl: idp.discoveryUrl }, auth);
+      assert.equal(disc.body['success'], false);
+      assert.match(String(disc.body['message']), /Mehrmandanten|HTTPS/);
+    } finally {
+      idp.discoveryOverride = {};
+    }
+  }
+  assert.equal(db.oidcProvider.rows.length, 1);
+  // a loopback http IdP stays allowed (same machine)
+  assert.equal((await postJson('/api/v1/admin/sso/providers', body(idp.discoveryUrl), auth)).status, 201);
+});
+
+test('10.13.1: SSO provider changes are always audited (like ldap.*)', async () => {
+  const { ALWAYS_AUDIT, buildAction } = await import('../lib/audit.js');
+  const id = 'c' + 'd'.repeat(24);
+  for (const [method, path] of [['POST', '/sso/providers'], ['PUT', `/sso/providers/${id}`], ['DELETE', `/sso/providers/${id}`]] as const) {
+    const { action } = buildAction(method, path);
+    assert.ok(action.startsWith('sso.providers.') && ALWAYS_AUDIT.test(action), action);
+  }
+});
+
+test('10.13.1: auto-provisioning refuses reserved names, aliases and shared-mailbox addresses', async () => {
+  const shared = [{ id: 'sh1', email: 'team@example.com' }];
+  const aliases = [{ id: 'al1', address: 'sales@example.com' }];
+  const t = db as unknown as Record<string, unknown>;
+  t['sharedMailbox'] = { findUnique: async (a: { where: { email: string } }) => shared.find((r) => r.email === a.where.email) ?? null };
+  t['emailAlias'] = { findUnique: async (a: { where: { address: string } }) => aliases.find((r) => r.address === a.where.address) ?? null };
+  for (const email of ['postmaster@example.com', 'no.reply@example.com', 'team@example.com', 'sales@example.com']) {
+    const { location } = await browserLogin('mwa', { email, email_verified: true });
+    assert.equal(location, '/login?sso_error=no_account', email);
+  }
+  assert.equal(db.user.rows.length, 0);
+  const ok = await browserLogin('mwa', { email: 'alice@example.com', email_verified: true });
+  assert.match(ok.location, /^\/sso\/callback\?code=/);
+});
+
+test('10.13.1: start on another host name goes to the public base URL first (once), keeping the target', async () => {
+  const saved = process.env['COREMAIL_PUBLIC_URL'];
+  process.env['COREMAIL_PUBLIC_URL'] = 'https://mail.example.com';
+  try {
+    const r = await get(`/auth/sso/${providerId}/start?target=bcp`);
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), `https://mail.example.com/auth/sso/${providerId}/start?target=bcp&canonical=1`);
+    assert.equal(r.headers.get('set-cookie'), null, 'no binding cookie on the wrong host');
+    // the second hop never redirects again (a proxy hiding the host cannot loop)
+    const again = await get(`/auth/sso/${providerId}/start?target=bcp&canonical=1`);
+    assert.equal(again.status, 302);
+    assert.match(again.headers.get('set-cookie') ?? '', /^cm_sso=/);
+    assert.ok(!(again.headers.get('location') ?? '').startsWith('https://mail.example.com/auth/sso'));
+  } finally {
+    process.env['COREMAIL_PUBLIC_URL'] = saved;
+  }
+});
+
+test('10.13.1: a second start in the same browser reuses the binding cookie', async () => {
+  const first = await get(`/auth/sso/${providerId}/start`);
+  const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0]!;
+  const second = await get(`/auth/sso/${providerId}/start`, cookie);
+  assert.equal((second.headers.get('set-cookie') ?? '').split(';')[0], cookie);
+  const b1 = idp.authorize(first.headers.get('location')!, { sub: 's1', claims: { email: 'alice@example.com', email_verified: true } });
+  const cb1 = await get(`/auth/sso/${providerId}/callback?code=${b1.code}&state=${b1.state}`, cookie);
+  assert.match(cb1.headers.get('location') ?? '', /^\/sso\/callback\?code=/, 'the first tab still completes');
+});
+
+test('10.13.1: exchange errors carry a code (SSO_INVALID) for the login pages', async () => {
+  const r = await postJson('/auth/sso/exchange', { code: 'x'.repeat(43) });
+  assert.equal(r.status, 401);
+  assert.equal(r.body['code'], 'SSO_INVALID');
 });

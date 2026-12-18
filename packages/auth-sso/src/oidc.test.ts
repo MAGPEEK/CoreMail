@@ -35,6 +35,7 @@ beforeEach(async () => {
   for (const t of ['user', 'userMfa', 'session', 'domain', 'oidcProvider', 'mailbox', 'folder', 'calendar', 'serverSettings'] as const) db[t].rows = [];
   redis.store.clear();
   sso.invalidateOidcClient();
+  sso.setProvisioningAddressGuard(async () => true); // 10.13.1: the api-gateway registers the real check
   storageAuth.invalidateMfaEnforcementCache(); // 10.6: the MFA policy is cached 15 s
   domainId = (await db.domain.create({ data: { name: 'example.com' } }))['id'] as string;
   await db.domain.create({ data: { name: 'other.org' } });
@@ -355,4 +356,114 @@ test('describeDiscovery summarizes the discovery document', async () => {
   assert.equal(d.issuer, idp.issuer);
   assert.equal(d.pkceS256, true);
   assert.equal(d.jwksUri, `${idp.issuer}/jwks`);
+});
+
+// ── 10.13.1 review fixes ──────────────────────────────────────────────────────
+
+test('10.13.1: discovery policy — multi-tenant URLs/issuers and non-https endpoints are refused', () => {
+  const ms = 'https://login.microsoftonline.com';
+  for (const seg of ['common', 'organizations', 'consumers', 'Common']) {
+    assert.equal(sso.discoveryProblem(`${ms}/${seg}/v2.0/.well-known/openid-configuration`), 'multi_tenant', seg);
+  }
+  assert.equal(sso.discoveryProblem(`${ms}/0b8f2a5e-1111-2222-3333-444455556666/v2.0/.well-known/openid-configuration`), null);
+  assert.equal(sso.discoveryProblem('https://kc.example.com/realms/common/.well-known/openid-configuration'), null, 'only the first path segment');
+  assert.equal(sso.discoveryProblem('https://idp.example.com/.well-known/openid-configuration', { issuer: `${ms}/{tenantid}/v2.0` }), 'multi_tenant');
+  assert.equal(sso.discoveryProblem('http://idp.example.com/.well-known/openid-configuration'), 'insecure_url');
+  assert.equal(sso.discoveryProblem('ftp://idp.example.com/x'), 'insecure_url');
+  for (const loop of ['http://127.0.0.1:8080/x', 'http://localhost/x', 'http://[::1]:9/x']) assert.equal(sso.discoveryProblem(loop), null, loop);
+  for (const k of ['authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
+    assert.equal(sso.discoveryProblem('https://idp.example.com/d', { issuer: 'https://idp.example.com', [k]: 'http://idp.example.com/x' }), 'insecure_url', k);
+  }
+});
+
+test('10.13.1: a stored multi-tenant / http provider is refused at runtime (no login)', async () => {
+  // discovery URL refused before any request
+  await db.oidcProvider.update({ where: { id: providerId }, data: { discoveryUrl: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration' } });
+  assert.deepEqual(await sso.startSso(providerId, 'mwa', BASE), { ok: false, error: 'provider_unavailable' });
+  await db.oidcProvider.update({ where: { id: providerId }, data: { discoveryUrl: 'http://idp.example.com/.well-known/openid-configuration' } });
+  sso.invalidateOidcClient();
+  assert.deepEqual(await sso.startSso(providerId, 'mwa', BASE), { ok: false, error: 'provider_unavailable' });
+  await db.oidcProvider.update({ where: { id: providerId }, data: { discoveryUrl: idp.discoveryUrl } });
+
+  // discovered document: multi-tenant issuer, http JWKS
+  for (const override of [{ issuer: 'https://login.microsoftonline.com/{tenantid}/v2.0' }, { jwks_uri: 'http://idp.example.com/jwks' }]) {
+    idp.discoveryOverride = override;
+    sso.invalidateOidcClient();
+    try {
+      assert.deepEqual(await sso.startSso(providerId, 'mwa', BASE), { ok: false, error: 'provider_unavailable' }, JSON.stringify(override));
+      await assert.rejects(sso.describeDiscovery(idp.discoveryUrl), sso.DiscoveryPolicyError);
+    } finally {
+      idp.discoveryOverride = {};
+    }
+  }
+  // a flow started before the provider became unusable ends at the callback
+  sso.invalidateOidcClient();
+  const s = await begin();
+  const back = idp.authorize(s.url, verifiedAlice);
+  idp.discoveryOverride = { token_endpoint: 'http://idp.example.com/token' };
+  sso.invalidateOidcClient();
+  try {
+    assert.deepEqual(await sso.completeSsoCallback(providerId, { code: back.code, state: back.state }, s.cookie, CLIENT),
+      { ok: false, error: 'provider_unavailable', target: 'mwa' });
+  } finally {
+    idp.discoveryOverride = {};
+  }
+  assert.equal(db.user.rows.length, 0);
+});
+
+test('10.13.1: auto-provisioning refuses addresses the address check rejects (and without a check)', async () => {
+  const seen: string[] = [];
+  sso.setProvisioningAddressGuard(async (email) => { seen.push(email); return email !== 'postmaster@example.com'; });
+  const pm = { sub: 'sub-pm', claims: { email: 'postmaster@example.com', email_verified: true } };
+  assert.deepEqual((await flow(pm)).cb, { ok: false, error: 'no_account', target: 'mwa' });
+  assert.equal(db.user.rows.length, 0);
+  assert.ok((await flow(verifiedAlice)).cb.ok);
+  assert.deepEqual(seen, ['postmaster@example.com', 'alice@example.com']);
+  // an existing account is not re-checked (it is mapped, not created)
+  assert.ok((await flow(verifiedAlice)).cb.ok);
+  assert.equal(seen.length, 2);
+  // fails closed: no registered check → no account is created
+  sso.setProvisioningAddressGuard(null);
+  assert.equal(((await flow({ sub: 'b', claims: { email: 'bob@example.com', email_verified: true } })).cb as { error?: string }).error, 'no_account');
+});
+
+test('10.13.1: email_verified only vouches for the email claim; a mapped claim must equal a verified email', async () => {
+  await db.oidcProvider.update({ where: { id: providerId }, data: { claimMap: { email: 'upn' } } });
+  const upn = (claims: Record<string, unknown>) => ({ sub: 'sub-u', claims: { upn: 'alice@example.com', ...claims } });
+  for (const c of [{ email_verified: true }, { email: 'mallory@example.com', email_verified: true }, { email: 'alice@example.com', email_verified: false }]) {
+    assert.equal(((await flow(upn(c))).cb as { error?: string }).error, 'email_unverified', JSON.stringify(c));
+  }
+  assert.ok((await flow(upn({ email: 'Alice@Example.com', email_verified: true }))).cb.ok);
+  // check switched off: the mapped claim is used as is (operator decision)
+  db.user.rows = [];
+  await db.oidcProvider.update({ where: { id: providerId }, data: { requireEmailVerified: false } });
+  assert.ok((await flow(upn({}))).cb.ok);
+});
+
+test('10.13.1: a second tab reuses the binding cookie — both flows complete', async () => {
+  const first = await begin();
+  const second = await sso.startSso(providerId, 'mwa', BASE, first.cookie);
+  assert.ok(second.ok);
+  assert.equal((second as { cookie: string }).cookie, first.cookie);
+  const b1 = idp.authorize(first.url, verifiedAlice);
+  const b2 = idp.authorize((second as { url: string }).url, verifiedAlice);
+  assert.ok((await sso.completeSsoCallback(providerId, { code: b1.code, state: b1.state }, first.cookie, CLIENT)).ok);
+  assert.ok((await sso.completeSsoCallback(providerId, { code: b2.code, state: b2.state }, first.cookie, CLIENT)).ok);
+  // a malformed cookie is never reused
+  const fresh = await sso.startSso(providerId, 'mwa', BASE, 'short');
+  assert.notEqual((fresh as { cookie: string }).cookie, 'short');
+});
+
+test('10.13.1: an unexpected error after the state check keeps the flow target (BCP → BCP login)', async () => {
+  const s = await sso.startSso(providerId, 'bcp', BASE);
+  assert.ok(s.ok);
+  const back = idp.authorize(s.url, verifiedAlice);
+  const orig = db.domain.findUnique;
+  db.domain.findUnique = (() => { throw new Error('db down'); }) as typeof orig;
+  try {
+    assert.deepEqual(await sso.completeSsoCallback(providerId, { code: back.code, state: back.state }, s.cookie, CLIENT),
+      { ok: false, error: 'token_invalid', target: 'bcp' });
+  } finally {
+    db.domain.findUnique = orig;
+  }
 });

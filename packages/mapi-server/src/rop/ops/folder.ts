@@ -17,7 +17,7 @@ import {
   assertWritable, defineRop, objectAt, objectOf, okResponse, putObject, type RopContext, type RopDef,
 } from '../context.js';
 import { HANDLE_UNUSED } from '../handles.js';
-import { makeId } from '../../ids.js';
+import { FREEBUSY_ITEMS_KEY, makeId } from '../../ids.js';
 import { BufferWriter } from '../../wire/writer.js';
 import { counterOf, folderNode, folderRecordId, messagesByIds, refreshView } from './common.js';
 import { loadTableRows } from './table.js';
@@ -83,9 +83,10 @@ export const ropCreateFolder = defineRop<CreateReq>({
     const parent = folderNode(logon, counter);
     // 10.11: a folder under Calendar is a calendar
     const inCalendar = parent.special === 'calendar' && parent.calendar !== undefined;
-    if (!parent.record && parent.special !== 'ipmSubtree' && !inCalendar) throw new RopError(Ec.AccessDenied, 'folders cannot be created here');
-
     const existing = view.children(parent.counter).find((c) => c.displayName.toLowerCase() === name.toLowerCase());
+    // 10.13.1: a folder the server provides (Freebusy Data below Root, MS-OXODLGT 3.1.4.1) is opened (OpenExisting)
+    // or a duplicate like any other; nothing new is created outside the IPM subtree.
+    if (!existing && !parent.record && parent.special !== 'ipmSubtree' && !inCalendar) throw new RopError(Ec.AccessDenied, 'folders cannot be created here');
     let created = false;
     let target = existing;
     if (!target && inCalendar) {
@@ -180,24 +181,34 @@ function openTable(kind: 'hierarchy' | 'contents'): RopDef {
 
 export const ropGetHierarchyTable = openTable('hierarchy');
 
+/** A table of a folder that has no rows (request: indexes and TableFlags; response: ReturnValue only). */
+function emptyFolderTable(id: number, name: string, kind: 'permissions' | 'rules'): RopDef {
+  return defineRop<TableReq>({
+    id,
+    name,
+    parse: (r) => ({ inputIndex: r.u8(), outputIndex: r.u8(), tableFlags: r.u8() }),
+    responseIndex: (req) => req.outputIndex,
+    async execute(ctx, req) {
+      const { logon } = objectOf(ctx, req.inputIndex, 'folder');
+      const table: TableState = { source: { kind }, columns: [], sort: [], restriction: null, position: 0, rows: null, notify: false };
+      putObject(ctx, req.outputIndex, { kind: 'table', logon, table });
+      return okResponse(id, req.outputIndex).toBuffer();
+    },
+  });
+}
+
 /**
  * RopGetPermissionsTable (MS-OXCPERM): an empty table, so a desktop client's permissions
  * dialog opens. shortcut: permissions are not mapped to MAPI rows; map FolderPermission when MAPI should manage them.
  */
-export const ropGetPermissionsTable = defineRop<TableReq>({
-  id: RopId.GetPermissionsTable,
-  name: 'RopGetPermissionsTable',
-  parse: (r) => ({ inputIndex: r.u8(), outputIndex: r.u8(), tableFlags: r.u8() }),
-  responseIndex: (req) => req.outputIndex,
-  async execute(ctx, req) {
-    const { logon } = objectOf(ctx, req.inputIndex, 'folder');
-    const table: TableState = {
-      source: { kind: 'permissions' }, columns: [], sort: [], restriction: null, position: 0, rows: null, notify: false,
-    };
-    putObject(ctx, req.outputIndex, { kind: 'table', logon, table });
-    return okResponse(RopId.GetPermissionsTable, req.outputIndex).toBuffer();
-  },
-});
+export const ropGetPermissionsTable = emptyFolderTable(RopId.GetPermissionsTable, 'RopGetPermissionsTable', 'permissions');
+
+/**
+ * 10.13.1: RopGetRulesTable (MS-OXORULE 2.2.2, 3.2.5.2): an empty rules table, so a desktop client
+ * that looks for its rules (e.g. the delegate rule, MS-OXODLGT 2.2.3) reads zero rows instead of failing.
+ * CoreMail's inbox rules stay managed in webmail; RopModifyRules is still ecNotSupported.
+ */
+export const ropGetRulesTable = emptyFolderTable(RopId.GetRulesTable, 'RopGetRulesTable', 'rules');
 export const ropGetContentsTable = openTable('contents');
 
 // ── RopDeleteMessages / RopMoveCopyMessages ──────────────────────────────────
@@ -252,6 +263,8 @@ export async function deleteFolderMessages(store: MailStore, logon: LogonState, 
   } else if (rest.length > 0 && node.record) {
     const uids = [...(await store.findMessagesByCounters(node.record.id, rest)).values()].map((m) => m.uid);
     deleted += await store.deleteMessages(logon.mailbox, node.record.id, uids);
+  } else if (rest.length > 0 && node.special === 'freebusy') {
+    deleted += await store.deleteAssociated(logon.mailbox, FREEBUSY_ITEMS_KEY, rest); // 10.13.1: the Delegate Information object
   }
   return deleted;
 }
@@ -479,4 +492,5 @@ export const ropGetSearchCriteria = defineRop<GetSearchReq>({
 export const folderRops: RopDef[] = [
   ropOpenFolder, ropCreateFolder, ropDeleteFolder, ropGetHierarchyTable, ropGetContentsTable,
   ropDeleteMessages, ropMoveCopyMessages, ropMoveFolder, ropCopyFolder, ropSetSearchCriteria, ropGetSearchCriteria, ropGetPermissionsTable,
+  ropGetRulesTable,
 ];

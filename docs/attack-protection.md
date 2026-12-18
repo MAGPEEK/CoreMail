@@ -239,6 +239,39 @@ dashboard's „Aktualisieren" also refreshes the attack widget (before 10.6 it
 refreshed only the dashboard data; the widget kept its state until its own
 30-second poll or a live event).
 
+## IP countries (10.13.1)
+
+The page and the dashboard widget show the country after each attacking,
+locked or blocked address — „203.0.113.5 · Deutschland" (German country name,
+the ISO code as tooltip). The API adds `country` (ISO 3166-1 alpha-2 or `null`)
+to the entries of `GET /locks` (`ips[]`, `accounts[]`), `GET /rules` (only
+entries that cover one address — a range such as a `/24` may span countries)
+and `GET /admin/security/attacks/summary` (`topIps[]`, `latestEvents[]`).
+Private, loopback and unknown addresses get `null` and show no country; a
+missing or unreadable database is never an error.
+
+Lookup: storage `geoip.ts` (`ipCountry()`), shared with the security-filter's
+country filter. It opens the first existing file of
+
+1. `GEOIP_DB_PATH` (if set and present),
+2. `/usr/share/GeoIP/GeoLite2-Country.mmdb` (the compose `geoip` profile mounts it),
+3. `/usr/share/dbip/dbip-country-lite.mmdb` — shipped in the app image,
+
+once per process on first use (reader kept in memory, about the file's size).
+
+Data: [DB-IP.com](https://db-ip.com) "IP to Country Lite", licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) — the page carries
+the attribution „IP-Geolokalisierung: DB-IP.com". Updates: every release image
+ships the file of its build month (`infra/docker/fetch-geoip.mjs` in the
+`geoip` stage of `Dockerfile.app`; the previous month when the current one is
+not published yet; the build fails only when both are unavailable). Release
+builds pass `--build-arg GEOIP_MONTH=YYYY-MM` (`scripts/docker-push.sh`, the
+publish workflow) so a cached build layer never ships an old file. For newer
+data between releases mount a file and point `GEOIP_DB_PATH` at it, or mount a
+GeoLite2 Country file (it takes precedence); restart the services afterwards
+(`supervisorctl restart api-gateway security-filter`). With the shipped file
+the security-filter's country filter works without a MaxMind account.
+
 ## Notifications
 
 When an IP or an account is locked, an IP is put on the block list
@@ -264,9 +297,9 @@ see [rbac.md](rbac.md).
 
 | Method + path (`/api/v1/admin/security/protection`) | Purpose | Audit |
 |---|---|---|
-| `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days); 503 without Redis | — |
+| `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days, `country` since 10.13.1); 503 without Redis | — |
 | `POST /locks/release` `{scope: ip\|account, id, resetStrikes?}` | deletes lock + failure counter + info (+ backoff level and repeat counter with `resetStrikes`); `id` = IP (an IPv6 address or its `/64`), account hash or e-mail | `security.lock.release` |
-| `GET /rules` | block list + exceptions, the caller's IP, the env exemptions | — |
+| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.13.1), the caller's IP, the env exemptions | — |
 | `POST /rules` `{kind, cidr, note?, expiresInDays?, confirmOwnIp?}` | add an entry (validation above) | `security.ip-rule.create` |
 | `DELETE /rules/:id` | remove an entry | `security.ip-rule.delete` |
 | `GET /settings`, `PUT /settings` | notifications + repeat offenders (+ the effective recipient) | `security.protection.settings.update` |

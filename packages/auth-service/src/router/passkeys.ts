@@ -4,7 +4,7 @@
  * Public (/auth/passkey, own per-IP limiter in the gateway):
  *   GET  /status            { enabled }  — show the "sign in with a passkey" button
  *   POST /login/options     → { flowId, publicKey }; the flow is bound to the HttpOnly
- *                             SameSite=Strict cookie cm_pk (Path=/auth/passkey, 300 s)
+ *                             SameSite=Strict cookie cm_pk (BCP: cm_pk_bcp; Path=/auth/passkey, 300 s)
  *   POST /login/verify      { flowId?, response } → session (cm_rt / cm_rt_bcp like
  *                             /auth/login) or PASSKEY_UNKNOWN / PASSKEY_NOT_ELIGIBLE /
  *                             PASSKEYS_DISABLED / PROTOCOL_DISABLED / maintenance /
@@ -26,7 +26,7 @@ import { z } from 'zod';
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import {
-  clientInfoOf, deleteCredential, isSecureRequest, isWebClient, listCredentials, loadPasskeyServerPolicy,
+  clientInfoOf, deleteCredential, isBcpClient, isSecureRequest, isWebClient, listCredentials, loadPasskeyServerPolicy,
   passkeysAllowedFor, passkeysEnabledAnywhere, readCookie, renameCredential, tokenPairResponse,
 } from '@coremail/storage/auth';
 import {
@@ -40,12 +40,19 @@ import { requireReauth } from './mfa.js';
 const log = createLogger('auth:passkeys');
 
 export const PASSKEY_FLOW_COOKIE = 'cm_pk';
+/** 10.13.1: the BCP has its own flow cookie (like cm_rt_bcp) — a webmail sign-in no longer ends a BCP one. */
+export const PASSKEY_FLOW_COOKIE_BCP = 'cm_pk_bcp';
 const FLOW_COOKIE_PATH = '/auth/passkey';
 const FLOW_TTL = 300;
 
+/** No read fallback to cm_pk for the BCP: a flow lives 300 s, so only sign-ins in flight during the update restart. */
+function flowCookieName(req: Request): string {
+  return isBcpClient(req.headers) ? PASSKEY_FLOW_COOKIE_BCP : PASSKEY_FLOW_COOKIE;
+}
+
 function flowCookie(req: Request, value: string, maxAge: number): string {
   const expires = maxAge <= 0 ? '; Expires=Thu, 01 Jan 1970 00:00:00 GMT' : '';
-  return `${PASSKEY_FLOW_COOKIE}=${value}; Path=${FLOW_COOKIE_PATH}; Max-Age=${maxAge}${expires}; HttpOnly; SameSite=Strict${isSecureRequest(req) ? '; Secure' : ''}`;
+  return `${flowCookieName(req)}=${value}; Path=${FLOW_COOKIE_PATH}; Max-Age=${maxAge}${expires}; HttpOnly; SameSite=Strict${isSecureRequest(req) ? '; Secure' : ''}`;
 }
 
 const ERROR_STATUS: Record<PasskeyErrorCode, number> = {
@@ -111,7 +118,7 @@ passkeyPublicRouter.post('/login/verify', safe(async (req, res) => {
   if (!parsed.success || parsed.data.response === undefined) { res.status(400).json({ error: 'Invalid request' }); return; }
   // The flow is bound to the browser that asked for it: the cookie must carry the
   // same flow id (browsers always send it; other clients may send only the cookie).
-  const cookie = readCookie(req.headers, PASSKEY_FLOW_COOKIE);
+  const cookie = readCookie(req.headers, flowCookieName(req));
   const flowId = parsed.data.flowId ?? cookie;
   if (!flowId || (cookie && cookie !== flowId) || (!cookie && isWebClient(req.headers))) {
     res.append('Set-Cookie', flowCookie(req, '', 0));

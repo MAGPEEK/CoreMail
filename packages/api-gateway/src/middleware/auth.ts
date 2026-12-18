@@ -276,12 +276,22 @@ export const ADMIN_MFA_GRACE_HEADER = 'X-CoreMail-Mfa-Grace-Until';
  * `graceUntil` set — the BCP shows a prompt), afterwards 403 MFA_REQUIRED. An
  * enrolled admin needs an MFA-verified session (MFA_NOT_VERIFIED) as before.
  * `allowGrace: false` (MCP tokens) refuses during the grace period too.
+ * 10.13.1: an OIDC account that cannot enrol a CoreMail factor (SSO-only: no
+ * password to confirm an enrolment, no passkeys) satisfies the rule with an
+ * MFA-verified session — the IdP's MFA, trusted for admins only with
+ * OIDC_TRUST_IDP_MFA_FOR_ADMINS=true (auth-sso). Before, such admins were
+ * locked out of the admin API for good once the grace period ended. Accounts
+ * that can enrol are unchanged.
  * Throws on database errors (callers fail closed).
  */
 export async function adminMfaCheck(
   userId: string, mfaVerified: boolean | undefined, opts: { allowGrace?: boolean } = {},
 ): Promise<{ refusal: AdminMfaRefusal | null; graceUntil?: Date }> {
-  const { status } = await adminMfaEnforcementFor(userId);
+  const { status, canEnrol } = await adminMfaEnforcementFor(userId);
+  if ((status.state === 'grace' || status.state === 'required') && mfaVerified === true && !canEnrol
+    && (await prisma.user.findUnique({ where: { id: userId }, select: { authSource: true } }))?.authSource === 'OIDC') {
+    return { refusal: null };
+  }
   switch (status.state) {
     case 'off':
       return { refusal: null };

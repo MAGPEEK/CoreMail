@@ -51,3 +51,14 @@ test('10.6: events section — error, loading, empty state, list (an error is ne
   // a failed refresh keeps showing the last data
   assert.equal(eventsView({ byProtocol: [{ protocol: 'web', count: 1 }], total24h: 1 }, true), 'list');
 });
+
+test('10.13.1 country: German names, ISO-only input, unknown / private → nothing', async () => {
+  const { countryName, countrySuffix } = await import('./attackProtection.ts');
+  assert.equal(countryName('DE'), 'Deutschland');
+  assert.equal(countryName('US'), 'Vereinigte Staaten');
+  assert.equal(`203.0.113.5${countrySuffix('DE')}`, '203.0.113.5 · Deutschland');
+  for (const bad of [null, undefined, '', 'de', 'DEU', 'D1', 'ZZ', 'XQ']) {
+    assert.equal(countrySuffix(bad), '', String(bad));
+  }
+  assert.equal(countryName(null), null);
+});

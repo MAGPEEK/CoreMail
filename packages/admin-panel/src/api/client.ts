@@ -389,7 +389,7 @@ export async function loginAdmin(email: string, password: string): Promise<Login
     body: JSON.stringify({ email, password }),
   });
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: 'Login failed' })) as { error?: string; message?: string; code?: string };
+    const body = await res.json().catch(() => ({})) as { error?: string; message?: string; code?: string };
     if (body.error === 'maintenance') throw new Error(body.message ?? 'Wartungsmodus aktiv');
     if (body.code === 'ACCOUNT_LOCKED') throw new Error('Zu viele fehlgeschlagene Anmeldeversuche. Bitte versuchen Sie es später erneut.');
     if (body.code === 'LOGIN_UNAVAILABLE') throw new Error('Die Anmeldung ist vorübergehend nicht möglich. Bitte versuchen Sie es in Kürze erneut.');

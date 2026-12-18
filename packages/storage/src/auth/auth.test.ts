@@ -286,7 +286,7 @@ test('mfa: TOTP code completes the login once; session is mfaVerified; challenge
   assert.equal(o.kind, 'tokens');
   assert.equal(db.session.rows[0]!['mfaVerified'], true);
   const again = await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client);
-  assert.equal(again.kind, 'mfa_failed');
+  assert.equal(again.kind, 'mfa_expired');
 });
 
 test('mfa: TOTP replay — the same code cannot be used twice', async () => {
@@ -308,15 +308,50 @@ test('mfa: 5 failed attempts exhaust and delete the challenge', async () => {
   assert.deepEqual(fifth, { kind: 'mfa_failed', exhausted: true });
   assert.equal(auth.loginOutcomeToHttp(fifth).body['code'], 'MFA_CHALLENGE_EXHAUSTED');
   // Even the right code no longer works for this challenge
-  assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client)).kind, 'mfa_failed');
+  assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client)).kind, 'mfa_expired');
+});
+
+test('10.13.1 mfa: an expired challenge answers MFA_CHALLENGE_EXPIRED and is no failure', async () => {
+  const u = await addUser('alice@example.com');
+  await enableTotp(u['id'] as string);
+  const ct = await challengeFor();
+  redis.store.delete(`${auth.MFA_CHALLENGE_PREFIX}${ct}`); // the 10-minute TTL ran out
+  for (let i = 0; i < auth.MFA_MAX_IP_FAILURES + 5; i++) {
+    const o = await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client);
+    assert.deepEqual(o, { kind: 'mfa_expired' });
+  }
+  const http = auth.loginOutcomeToHttp({ kind: 'mfa_expired' });
+  assert.equal(http.status, 401);
+  assert.equal(http.body['code'], 'MFA_CHALLENGE_EXPIRED');
+  // neither the IP budget nor the account lockout was charged: a new sign-in completes
+  assert.equal((await auth.completeMfaLogin({ challengeToken: await challengeFor(), code: auth.totpCode(SECRET) }, client)).kind, 'tokens');
+});
+
+test('10.13.1 mfa: a maintenance refusal after the challenge does not burn the backup code', async () => {
+  const u = await addUser('alice@example.com');
+  const uid = u['id'] as string;
+  await enableTotp(uid);
+  const [code] = await auth.regenerateBackupCodes(uid);
+  const ct = await challengeFor();
+  await db.serverSettings.create({ data: { id: 'singleton', maintenanceMode: true, maintenanceMessage: 'Back soon' } });
+  assert.deepEqual(await auth.completeMfaLogin({ challengeToken: ct, code: code! }, client), { kind: 'maintenance', message: 'Back soon' });
+  assert.equal((db.userMfa.rows[0]!['backupCodes'] as string[]).length, 10, 'backup code kept');
+  db.serverSettings.rows = [];
+  assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: code! }, client)).kind, 'tokens', 'same challenge and code work afterwards');
+});
+
+test('10.13.1 login: a wrong password carries the code INVALID_CREDENTIALS', () => {
+  const http = auth.loginOutcomeToHttp({ kind: 'invalid' });
+  assert.equal(http.status, 401);
+  assert.equal(http.body['code'], 'INVALID_CREDENTIALS');
+  assert.equal(http.body['error'], 'Invalid credentials', 'English error kept for API clients');
 });
 
 test('mfa: per-IP failure limit blocks further verifications', async () => {
   const u = await addUser('alice@example.com');
   await enableTotp(u['id'] as string);
-  for (let i = 0; i < auth.MFA_MAX_IP_FAILURES; i++) {
-    await auth.completeMfaLogin({ challengeToken: 'f'.repeat(64), code: '000000' }, client);
-  }
+  // 10.13.1: unknown challenge tokens no longer count — fill the IP budget directly
+  for (let i = 0; i < auth.MFA_MAX_IP_FAILURES; i++) await auth.claimMfaIpAttempt(client.ip);
   const ct = await challengeFor();
   assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client)).kind, 'mfa_ip_blocked');
   assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, { ...client, ip: '198.51.100.1' })).kind, 'tokens');

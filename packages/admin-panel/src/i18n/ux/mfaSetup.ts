@@ -1,0 +1,43 @@
+// 10.13.1: TOTP setup on the BCP MFA page (components/TotpSetupCard.tsx) — for admins
+// whose webmail access is off, the webmail settings are no way to enrol.
+export const mfaSetupDe = {
+  mfa_setup_title:          'Authenticator-App hier einrichten',
+  mfa_setup_intro:          'Richten Sie die Zwei-Faktor-Anmeldung direkt hier ein. Bestätigen Sie den Start mit Ihrem aktuellen Passwort.',
+  mfa_setup_password:       'Aktuelles Passwort',
+  mfa_setup_start:          'Einrichtung starten',
+  mfa_setup_replaced:       'Eine frühere, nicht abgeschlossene Einrichtung wurde ersetzt. Löschen Sie deren Eintrag in der App.',
+  mfa_setup_step1:          '1. Scannen Sie den QR-Code mit Ihrer Authenticator-App:',
+  mfa_setup_qr_alt:         'QR-Code für die Authenticator-App',
+  mfa_setup_manual:         'Oder geben Sie den geheimen Schlüssel manuell ein:',
+  mfa_setup_step2:          '2. Geben Sie den 6-stelligen Code aus der App ein:',
+  mfa_setup_code:           '6-stelliger Code',
+  mfa_setup_confirm:        'Aktivieren',
+  mfa_setup_done:           'Die Zwei-Faktor-Anmeldung ist aktiv.',
+  mfa_setup_codes:          'Backup-Codes',
+  mfa_setup_codes_hint:     'Bewahren Sie diese Codes sicher auf. Sie werden nur jetzt angezeigt; jeder Code gilt einmal, wenn Ihr Gerät nicht verfügbar ist.',
+  mfa_setup_codes_failed:   'Die Backup-Codes konnten nicht erzeugt werden. Sie können sie später im Webmail neu erzeugen.',
+  mfa_setup_copy:           'Alle kopieren',
+  mfa_setup_copied:         'Kopiert',
+  mfa_setup_continue:       'Weiter — neu anmelden',
+};
+
+export const mfaSetupEn: Record<keyof typeof mfaSetupDe, string> = {
+  mfa_setup_title:          'Set up an authenticator app here',
+  mfa_setup_intro:          'Set up two-factor sign-in right here. Confirm the start with your current password.',
+  mfa_setup_password:       'Current password',
+  mfa_setup_start:          'Start setup',
+  mfa_setup_replaced:       'An earlier, unfinished setup was replaced. Delete its entry in the app.',
+  mfa_setup_step1:          '1. Scan the QR code with your authenticator app:',
+  mfa_setup_qr_alt:         'QR code for the authenticator app',
+  mfa_setup_manual:         'Or enter the secret key manually:',
+  mfa_setup_step2:          '2. Enter the 6-digit code from the app:',
+  mfa_setup_code:           '6-digit code',
+  mfa_setup_confirm:        'Activate',
+  mfa_setup_done:           'Two-factor sign-in is active.',
+  mfa_setup_codes:          'Backup codes',
+  mfa_setup_codes_hint:     'Keep these codes safe. They are shown only now; each code works once when your device is not available.',
+  mfa_setup_codes_failed:   'The backup codes could not be generated. You can generate them later in the webmail.',
+  mfa_setup_copy:           'Copy all',
+  mfa_setup_copied:         'Copied',
+  mfa_setup_continue:       'Continue — sign in again',
+};

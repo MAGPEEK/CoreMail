@@ -16,6 +16,8 @@ import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { fmt, useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { confirmDialog } from '../lib/confirm.js';
+import { deleteAlreadyDone } from '../lib/calendarDelete.js';
+import { toastError } from '../lib/errors.js';
 
 /**
  * Event dialog of the calendar (create & edit).
@@ -328,13 +330,20 @@ export function EventEditDialog({
   });
 
   const deleteMut = useMutation({
-    mutationFn: () => api.delete(`/calendar/events/${eventId}${occurrenceQuery}`),
+    // 10.13.1: a 404 means the event is already gone — done from the user's view
+    mutationFn: () => api.delete(`/calendar/events/${eventId}${occurrenceQuery}`)
+      .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; }),
     onSuccess: () => {
       toast.success(t(isOccurrence ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
+      // Drop (not invalidate) the open dialog's own detail query: a refetch would GET the
+      // deleted event, get 404 and toast "Event not found" through the global QueryCache.
+      const own = ['event', eventId, occurrence];
+      void qc.cancelQueries({ queryKey: own, exact: true });
+      qc.removeQueries({ queryKey: own, exact: true });
       invalidate();
       onClose();
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => toastError(e),
   });
 
   const canSave = summary.trim().length > 0 && !!startDate && !!endDate &&

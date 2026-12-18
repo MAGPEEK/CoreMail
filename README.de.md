@@ -136,3 +136,8 @@ Einen Fehler gefunden oder fehlt dir eine Funktion? Eröffne ein Issue auf [GitH
 ## Lizenz
 
 MIT — siehe [LICENSE](LICENSE).
+
+Daten von Dritten im App-Image: IP-Geolokalisierung von
+[DB-IP.com](https://db-ip.com) („IP to Country Lite", Lizenz
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) — siehe
+[docs/attack-protection.md](docs/attack-protection.md).

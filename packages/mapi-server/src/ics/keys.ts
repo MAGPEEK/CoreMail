@@ -15,7 +15,7 @@
  *    version a client uploaded (MapiObject.pcl), sorted SizedXids.
  *
  * ID ranges of replica 1 (GLOBCNT values):
- *    1 … 15                      special folders
+ *    1 … 17                      special folders
  *    1 … 2^32-1                  messages (UIDs)
  *    2^32 … 0x7EFF_FFFF_FFFF     IDs handed to the client (RopGetLocalReplicaIds)
  *    0x7F00_0000_0000 …          unsaved messages of a session

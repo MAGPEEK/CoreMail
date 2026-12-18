@@ -172,6 +172,36 @@ test('locks: account locks are listed with the e-mail; release removes them and 
   assert.equal((await call('POST', '/locks/release', 'HYGIENE_MANAGEMENT', { scope: 'nope', id: 'x' })).status, 400);
 });
 
+test('10.13.1 country: locks and single-address rules carry the GeoIP country, ranges and unknown IPs null', async () => {
+  const g = globalThis as { __geoipReader?: { get(ip: string): unknown } | null };
+  const countries: Record<string, string> = { '192.0.2.10': 'DE', '203.0.113.7': 'NL', '2001:db8:1:2::': 'FR', '2001:db8:7::': 'IT' };
+  g.__geoipReader = { get: (ip: string) => (countries[ip] ? { country: { iso_code: countries[ip] } } : null) };
+  try {
+    await lockSomething();
+    // IPv6 is locked per /64 — the country of the /64's network address
+    const lockout = storage.createLoginLockout({ redis: redis as never, limits: { accountMaxFailures: 2, ipMaxFailures: 2 }, protocol: 'imap' });
+    await lockout.fail('bob@ex.com', '2001:db8:1:2::5');
+    await lockout.fail('bob@ex.com', '2001:db8:1:2::5');
+    const locks = await call('GET', '/locks', 'VIEW_ONLY_ORG');
+    const ipCountries = Object.fromEntries((locks.json['ips'] as Row[]).map((l) => [l['id'], l['country']]));
+    assert.deepEqual(ipCountries, { '192.0.2.10': 'DE', '2001:db8:1:2::/64': 'FR' });
+    const alice = (locks.json['accounts'] as Row[]).find((l) => l['account'] === 'alice@ex.com');
+    assert.equal(alice!['country'], 'DE');
+    for (const cidr of ['203.0.113.7', '203.0.113.0/24', '198.18.0.9', '2001:db8:7::/64', '2001:db8:7::/48']) {
+      assert.equal((await call('POST', '/rules', 'HYGIENE_MANAGEMENT', { kind: 'BLOCK', cidr })).status, 201, cidr);
+    }
+    const block = (await call('GET', '/rules', 'VIEW_ONLY_ORG')).json['block'] as Row[];
+    const byCidr = Object.fromEntries(block.map((r) => [r['cidr'], r['country']]));
+    assert.deepEqual(byCidr, {
+      '203.0.113.7/32': 'NL', '203.0.113.0/24': null, '198.18.0.9/32': null, '2001:db8:7::/64': 'IT', '2001:db8:7::/48': null,
+    });
+    g.__geoipReader = null; // no database: never an error
+    assert.equal(((await call('GET', '/locks', 'VIEW_ONLY_ORG')).json['ips'] as Row[])[0]!['country'], null);
+  } finally {
+    delete g.__geoipReader;
+  }
+});
+
 test('locks: Redis down → 503', async () => {
   setProtectionRedisForTests({ scan: async () => { throw new Error('down'); } } as never);
   assert.equal((await call('GET', '/locks', 'HYGIENE_MANAGEMENT')).status, 503);

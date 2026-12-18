@@ -28,13 +28,17 @@ differs from "CoreMail", otherwise the organisation name as before; the Apple pr
 
 ## Where to set it
 
-- **BCP → Organisation → Branding**. The form is grouped into cards: *Identität* (product name and
-  the one logo upload), *Farben* (primary colour, header colour, user accent colour), *Webmail*
-  (default background), *Anmeldeseite* (background image, welcome text, footer links, "Powered
-  by") and a collapsed *Erweitert* card for the optional overrides — a separate logo for the dark
-  mode and an own favicon. *Erweitert* opens by itself when one of them is set. The preview on the
-  right (below the form on narrower screens) switches between *Webmail* / *Anmeldeseite* and
-  *hell* / *dunkel*.
+- **BCP → Organisation → Branding** (10.13.1 layout). One page with three sections and an in-page
+  section nav on the left: *Logo & Farben* (first product name, logo, logo for dark surfaces,
+  favicon — each image a compact row — then the main colour; header colour and the user accent
+  switch under the collapsed *Weitere Farboptionen*, open by itself when one of them is set or
+  holds an error),
+  *Anmeldeseite* (background image, welcome text, footer links edited in a side panel, "Powered
+  by") and *Webmail* (default background, chosen in a dialog). The sticky preview on the right
+  (below the form when space is short) follows the active section — *Logo & Farben* (browser tab
+  with favicon, logo on light and dark surfaces, and below it the webmail preview with the
+  colours), *Webmail* or *Anmeldeseite* — and switches *hell* /
+  *dunkel*; the view can also be picked by hand.
 - **One save for everything**: image changes are part of the unsaved draft like every other field.
   A chosen file is only previewed in the browser and a removal only marked; the sticky bar at the
   bottom shows the number of unsaved changes and offers *Speichern*, *Änderungen verwerfen* and

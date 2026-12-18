@@ -77,28 +77,35 @@ export function decodeAssociated(data: Buffer, named: NamedPropertyMap): Propert
   return bag;
 }
 
-/** A stored FAI message with its computed properties (contents table row, RopOpenMessage). */
-export function associatedBag(guids: StoreGuids, named: NamedPropertyMap, r: AssociatedRecord): PropertyBag {
+/**
+ * A stored FAI message with its computed properties (contents table row, RopOpenMessage).
+ * 10.13.1: `normalIn` = the folder of a normal message kept in this store (Freebusy Data, whose
+ * messages are stored under ids.ts FREEBUSY_ITEMS_KEY): served as a normal message of that folder.
+ */
+export function associatedBag(guids: StoreGuids, named: NamedPropertyMap, r: AssociatedRecord, normalIn?: bigint): PropertyBag {
   const bag = decodeAssociated(r.props, named);
-  const flags = bag.get(Tag.MessageFlags);
-  bag.set(Tag.MessageFlags, ((typeof flags === 'number' ? flags : MessageFlag.Read) & ~MessageFlag.Unsent) | MessageFlag.Associated);
+  const folder = normalIn ?? r.folderCounter;
+  const associated = normalIn === undefined;
+  const stored = bag.get(Tag.MessageFlags);
+  const flags = (typeof stored === 'number' ? stored : MessageFlag.Read) & ~MessageFlag.Unsent;
+  bag.set(Tag.MessageFlags, associated ? flags | MessageFlag.Associated : flags & ~MessageFlag.Associated);
   bag.set(Tag.Mid, makeId(r.counter));
   bag.set(Tag.InstID, makeId(r.counter));
   bag.set(Tag.InstanceNum, 0);
   bag.set(Tag.RowType, 1);
-  bag.set(Tag.FolderId, makeId(r.folderCounter));
-  bag.set(Tag.ParentFolderId, makeId(r.folderCounter));
-  bag.set(Tag.EntryId, messageEntryId(guids, r.folderCounter, r.counter));
-  bag.set(Tag.ParentEntryId, folderEntryId(guids, r.folderCounter));
-  bag.set(Tag.RecordKey, messageEntryId(guids, r.folderCounter, r.counter));
+  bag.set(Tag.FolderId, makeId(folder));
+  bag.set(Tag.ParentFolderId, makeId(folder));
+  bag.set(Tag.EntryId, messageEntryId(guids, folder, r.counter));
+  bag.set(Tag.ParentEntryId, folderEntryId(guids, folder));
+  bag.set(Tag.RecordKey, messageEntryId(guids, folder, r.counter));
   bag.set(Tag.InstanceKey, objectKey('fai-instance', r.counter.toString()));
   bag.set(Tag.SourceKey, sourceKey(guids, r.counter));
-  bag.set(Tag.ParentSourceKey, sourceKey(guids, r.folderCounter));
+  bag.set(Tag.ParentSourceKey, sourceKey(guids, folder));
   // 10.11: the stored version's change number (mailbox modSeq counter), as for stored mail
   bag.set(Tag.ChangeKey, changeKey(guids, r.changeNumber));
   bag.set(Tag.PredecessorChangeList, downloadPcl(guids, { modSeq: r.changeNumber, pcl: r.pcl }));
   bag.set(Tag.ChangeNumber, changeNumberId(r.changeNumber));
-  bag.set(Tag.Associated, true);
+  bag.set(Tag.Associated, associated);
   bag.set(Tag.ObjectType, ObjectType.Message);
   bag.set(Tag.CreationTime, r.createdAt);
   bag.set(Tag.LastModificationTime, r.updatedAt);

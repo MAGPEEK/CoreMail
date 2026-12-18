@@ -217,7 +217,9 @@ test('POST /auth/mfa/webauthn/auth/start requires a valid MFA challengeToken (no
     data: { userId: id, credentialId: 'Y3JlZDE', publicKey: Buffer.from('AAAA', 'base64'), algorithm: -7, rpId: 'mail.example.org', kind: 'security_key', name: 'key' },
   });
   assert.equal((await call('POST', '/auth/mfa/webauthn/auth/start', { userId: id })).status, 400);
-  assert.equal((await call('POST', '/auth/mfa/webauthn/auth/start', { challengeToken: 'a'.repeat(64) })).status, 401);
+  const expired = await call('POST', '/auth/mfa/webauthn/auth/start', { challengeToken: 'a'.repeat(64) });
+  assert.equal(expired.status, 401);
+  assert.equal(expired.body['code'], 'MFA_CHALLENGE_EXPIRED', '10.13.1: a code, not only an English message');
 
   const ch = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
   assert.equal(ch.body['method'], 'webauthn');
@@ -236,7 +238,41 @@ test('POST /auth/mfa/webauthn/auth/start requires a valid MFA challengeToken (no
   db.userMfa.rows = [];
   await db.userMfa.create({ data: { userId: id, totpSecret: sauth.encryptMfaSecret('JBSWY3DPEHPK3PXP'), totpEnabled: true } });
   const ch2 = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
-  assert.equal((await call('POST', '/auth/mfa/webauthn/auth/start', { challengeToken: ch2.body['challengeToken'] })).status, 401);
+  const noKey = await call('POST', '/auth/mfa/webauthn/auth/start', { challengeToken: ch2.body['challengeToken'] });
+  assert.equal(noKey.status, 401);
+  assert.equal(noKey.body['code'], 'WEBAUTHN_UNAVAILABLE');
+});
+
+test('10.13.1: /auth/mfa/verify on an expired challenge → 401 MFA_CHALLENGE_EXPIRED; a wrong password → INVALID_CREDENTIALS', async () => {
+  const { id } = await userWithSession();
+  await db.userMfa.upsert({ where: { userId: id }, create: { userId: id, totpSecret: sauth.encryptMfaSecret('JBSWY3DPEHPK3PXP'), totpEnabled: true }, update: {} });
+  const ch = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
+  redis.store.delete(`${sauth.MFA_CHALLENGE_PREFIX}${String(ch.body['challengeToken'])}`);
+  const r = await call('POST', '/auth/mfa/verify', { challengeToken: ch.body['challengeToken'], code: sauth.totpCode('JBSWY3DPEHPK3PXP') });
+  assert.equal(r.status, 401);
+  assert.equal(r.body['code'], 'MFA_CHALLENGE_EXPIRED');
+  const wrong = await call('POST', '/auth/login', { email: 'alice@example.com', password: 'nope' });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.body['code'], 'INVALID_CREDENTIALS');
+});
+
+test('10.13.1: disabling TOTP ends the other sessions of the account, the calling one stays', async () => {
+  const { id, token } = await userWithSession();
+  const other = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
+  assert.equal(db.session.rows.length, 2);
+  await db.userMfa.upsert({ where: { userId: id }, create: { userId: id, totpSecret: sauth.encryptMfaSecret('JBSWY3DPEHPK3PXP'), totpEnabled: true }, update: {} });
+  const events: string[] = [];
+  const off = core.onAuthInvalidation((e) => { if (e.userId === id) events.push(String(e.reason)); });
+  try {
+    assert.equal((await call('DELETE', '/auth/mfa/totp', { currentPassword: PW }, token)).status, 200);
+  } finally {
+    off();
+  }
+  const keep = core.verifyAccessToken(token)!.sessionId;
+  assert.deepEqual(db.session.rows.map((s) => s['id']), [keep]);
+  assert.ok(events.includes('mfa-change') && events.includes('totp-disabled'), JSON.stringify(events));
+  assert.equal((await call('GET', '/auth/mfa/status', undefined, String(other.body['accessToken']))).status, 401, 'the other session is refused');
+  assert.equal((await call('GET', '/auth/mfa/status', undefined, token)).status, 200, 'the calling session stays');
 });
 
 test('auth-service /auth/login, /auth/refresh, /auth/logout delegate to the shared login service', async () => {

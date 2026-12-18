@@ -318,7 +318,7 @@ export async function login(email: string, password: string): Promise<LoginResul
     body: JSON.stringify({ email, password }),
   });
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: 'Login failed' })) as { error: string; message?: string; code?: string };
+    const body = await res.json().catch(() => ({})) as { error?: string; message?: string; code?: string };
     // Maintenance mode: pass message as prefix so LoginPage can detect it
     if (body.error === 'maintenance') {
       throw new Error(`maintenance:${body.message ?? 'Wartungsmodus aktiv'}`);
@@ -328,11 +328,8 @@ export async function login(email: string, password: string): Promise<LoginResul
     }
     // 9.4: Webmail off; 10.6: passkey-only account (told only after a correct password)
     // 10.8: LOGIN_THROTTLED carries `retryAfter` (the login page shows a countdown)
-    if (body.code === 'PROTOCOL_DISABLED' || body.code === 'PASSWORD_LOGIN_DISABLED' || body.code === 'LOGIN_THROTTLED'
-      || body.code === 'LOGIN_UNAVAILABLE') {
-      throw apiErrorFromBody(body, res.status);
-    }
-    throw new Error(body.error);
+    // 10.13.1: everything else too — INVALID_CREDENTIALS gets its German text instead of the English `error`
+    throw apiErrorFromBody(body, res.status, 'Anmeldung fehlgeschlagen');
   }
   const data = await res.json() as LoginResult | { accessToken: string; refreshToken?: string };
   if ('accessToken' in data) return { accessToken: data.accessToken, refreshToken: data.refreshToken ?? '' };
@@ -378,7 +375,7 @@ async function postMfaVerify(body: Record<string, unknown>): Promise<TokenPair> 
 /**
  * Verifies the MFA step. `code` is a 6-digit TOTP code or a backup code
  * (XXXX-XXXX; the server ignores dashes/spaces/case).
- * Errors carry `code` MFA_INVALID_CODE / MFA_CHALLENGE_EXHAUSTED (→ back to login).
+ * Errors carry `code` MFA_INVALID_CODE / MFA_CHALLENGE_EXHAUSTED / MFA_CHALLENGE_EXPIRED (→ back to login).
  */
 export function verifyMfa(challengeToken: string, code: string, rememberDevice = false): Promise<TokenPair> {
   // 10.6: rememberDevice = "Auf diesem Gerät nicht mehr fragen" (honoured only when the policy allows it)

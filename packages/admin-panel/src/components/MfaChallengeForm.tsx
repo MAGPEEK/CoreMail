@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, KeyRound } from 'lucide-react';
 import { verifyMfaAdmin, verifyMfaAdminWebAuthn, startMfaWebAuthn, type MfaMethod } from '../api/client.js';
 import { ApiError } from '../lib/errors.js';
+import { mfaChallengeGone } from '../lib/mfaChallenge.js';
 import { webauthnAuthenticate, webauthnErrorMessage, webauthnSupported } from '../lib/webauthn.js';
 import { useT } from '../i18n/useT.js';
 import { throttleSecondsOf } from '../lib/loginThrottle.js';
@@ -61,7 +62,8 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
     try {
       onSuccess(await fn());
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'MFA_CHALLENGE_EXHAUSTED') {
+      // too many wrong codes or the 10-minute challenge expired → back to the password step
+      if (err instanceof ApiError && mfaChallengeGone(err.code)) {
         onBack(err.message);
         return;
       }

@@ -2,13 +2,14 @@
  * Admin — security attack events
  *
  * GET  /api/v1/admin/security/attacks     — attack events (paginated, filterable)
- * GET  /api/v1/admin/security/attacks/summary — summary (last 24 h)
+ * GET  /api/v1/admin/security/attacks/summary — summary (last 24 h); 10.13.1: topIps[] and
+ *      latestEvents[] carry `country` (ISO 3166-1 alpha-2 or null, local GeoIP database)
  * DELETE /api/v1/admin/security/attacks   — delete all events before a given date
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { isoDateTime } from '../../lib/zod-compat.js';
-import { prisma } from '@coremail/storage';
+import { prisma, siteCountry } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { requireUnscoped } from '../../middleware/admin-scope.js';
 import { createLogger } from '@coremail/core';
@@ -112,12 +113,12 @@ adminSecurityAttacksRouter.get('/summary', async (_req: Request, res: Response) 
     total24h,
     total1h,
     byType: byType.map((b) => ({ type: b.type, count: b._count.id })),
-    topIps: topIps.map((b) => ({ ip: b.ip, count: b._count.id })),
+    topIps: topIps.map((b) => ({ ip: b.ip, country: siteCountry(b.ip), count: b._count.id })),
     byProtocol: mergeProtocolCounts(
       byProtocolRaw.map((b) => ({ key: b.protocol ?? 'unknown', count: b._count.id })),
       byLegacyService.map((b) => ({ key: b.service, count: b._count.id })),
     ),
-    latestEvents: latestEvents.map((e) => ({ ...e, protocol: e.protocol ?? e.service })),
+    latestEvents: latestEvents.map((e) => ({ ...e, protocol: e.protocol ?? e.service, country: siteCountry(e.ip) })),
     isUnderAttack: total1h >= 10, // heuristic: >= 10 events in 1h
   });
 });

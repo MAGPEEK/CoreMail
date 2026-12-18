@@ -15,7 +15,10 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { z } from 'zod';
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { describeDiscovery, invalidateOidcClient, ssoRedirectUri } from '@coremail/auth-sso';
+import {
+  DiscoveryPolicyError, describeDiscovery, invalidateOidcClient, isMultiTenantUrl, isSecureIdpUrl, ssoRedirectUri,
+  type DiscoveryProblem,
+} from '@coremail/auth-sso';
 import { requireArea } from '../../middleware/auth.js';
 import { publicBaseUrl } from '../sso.js';
 import { invalidInputMessage } from '../../lib/zod-message.js';
@@ -25,7 +28,32 @@ export const adminSsoRouter: RouterType = Router();
 adminSsoRouter.use(requireArea('identity'));
 
 const domainList = z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)).max(100);
-const httpsUrl = z.string().url().refine((u) => /^https?:\/\//i.test(u), 'http(s) URL required');
+/** 10.13.1: German texts of the discovery policy (auth-sso discoveryProblem). */
+export const DISCOVERY_PROBLEM_TEXT: Record<DiscoveryProblem, string> = {
+  multi_tenant: 'Mehrmandanten-Endpunkte (common, organizations, consumers, {tenantid}) sind nicht erlaubt — '
+    + 'über sie könnten sich Konten beliebiger Organisationen anmelden. Verwenden Sie die mandantenspezifische '
+    + 'Discovery-URL Ihrer Organisation (mit Ihrer Mandanten-ID).',
+  insecure_url: 'Der Identitätsanbieter muss über HTTPS erreichbar sein (Discovery-, Autorisierungs-, Token- und '
+    + 'JWKS-Endpunkt; HTTP nur für localhost).',
+};
+// 10.13.1: https only (http for loopback), never a multi-tenant endpoint
+const httpsUrl = z.string().url()
+  .refine(isSecureIdpUrl, DISCOVERY_PROBLEM_TEXT.insecure_url)
+  .refine((u) => !isMultiTenantUrl(u), DISCOVERY_PROBLEM_TEXT.multi_tenant);
+
+/**
+ * 10.13.1: the discovered document of a URL being saved (issuer, endpoints) —
+ * null when it passes or cannot be fetched now (then auth-sso refuses it at
+ * every login until it passes).
+ */
+async function discoveredProblem(discoveryUrl: string): Promise<string | null> {
+  try {
+    await describeDiscovery(discoveryUrl);
+    return null;
+  } catch (err) {
+    return err instanceof DiscoveryPolicyError ? DISCOVERY_PROBLEM_TEXT[err.problem] : null;
+  }
+}
 
 /** forcedDomains entries that are not CoreMail domains (9.1.x: rejected with 400). */
 export async function unknownDomains(names: string[]): Promise<string[]> {
@@ -102,6 +130,8 @@ adminSsoRouter.post('/providers', async (req: Request, res: Response) => {
   if (!domain) { res.status(404).json({ error: 'Domain nicht gefunden' }); return; }
   const unknown = await unknownDomains(p.data.forcedDomains);
   if (unknown.length) { res.status(400).json({ error: `Unbekannte Domain(s): ${unknown.join(', ')} — erst unter Domains anlegen` }); return; }
+  const problem = await discoveredProblem(p.data.discoveryUrl);
+  if (problem) { res.status(400).json({ error: problem }); return; }
 
   const provider = await prisma.oidcProvider.create({ data: p.data });
   log.info({ id: provider.id, name: p.data.name, domainId: p.data.domainId }, 'OIDC provider created');
@@ -131,6 +161,10 @@ adminSsoRouter.put('/providers/:id', async (req: Request, res: Response) => {
   if (p.data.forcedDomains) {
     const unknown = await unknownDomains(p.data.forcedDomains);
     if (unknown.length) { res.status(400).json({ error: `Unbekannte Domain(s): ${unknown.join(', ')} — erst unter Domains anlegen` }); return; }
+  }
+  if (p.data.discoveryUrl) {
+    const problem = await discoveredProblem(p.data.discoveryUrl);
+    if (problem) { res.status(400).json({ error: problem }); return; }
   }
   const { clientSecret, ...rest } = p.data;
   const data: Record<string, unknown> = {};
@@ -176,6 +210,7 @@ async function discoveryResult(discoveryUrl: string, providerId?: string) {
       ...(providerId ? { redirectUri: ssoRedirectUri(await publicBaseUrl(), providerId) } : {}),
     };
   } catch (err) {
+    if (err instanceof DiscoveryPolicyError) return { success: false, message: DISCOVERY_PROBLEM_TEXT[err.problem] };
     return { success: false, message: `Discovery fehlgeschlagen: ${(err as Error).message}` };
   }
 }
@@ -193,7 +228,7 @@ adminSsoRouter.post('/providers/:id/test', async (req: Request, res: Response) =
 // ── POST /test-discovery ──────────────────────────────────────────────────────
 adminSsoRouter.post('/test-discovery', async (req: Request, res: Response) => {
   const p = z.object({ discoveryUrl: httpsUrl }).safeParse(req.body);
-  if (!p.success) { res.status(400).json({ error: 'Ungültige Discovery-URL' }); return; }
+  if (!p.success) { res.status(400).json({ error: invalidInputMessage(p.error, 'Ungültige Discovery-URL') }); return; }
   res.json(await discoveryResult(p.data.discoveryUrl));
 });
 

@@ -48,7 +48,9 @@ import { useRegional } from '../store/preferences.js';
 import { formatDateTime } from '../lib/regionalFormat.js';
 import { QueryState, SkeletonRows } from '../components/QueryState.js';
 import { confirmDialog } from '../lib/confirm.js';
-import { webauthnRegister, webauthnErrorMessage, webauthnSupported } from '../lib/webauthn.js';
+import { webauthnAuthenticate, webauthnRegister, webauthnErrorMessage, webauthnSupported } from '../lib/webauthn.js';
+import { reauthBodyOf, reauthChoices, reusableReauth, type ReauthBody } from '../lib/reauthChoices.js';
+import { listPasskeys, reauthOptions } from '../api/passkeys.js';
 import { useThemeStore, ACCENT_COLORS, useUiPrefs, type ThemeMode, type Density, type ReadingPane } from '../store/ui.js';
 import { useAuthStore } from '../store/auth.js';
 import { useLanguageStore } from '../store/language.js';
@@ -899,6 +901,8 @@ interface MfaStatus {
   webauthnCount: number;
   /** 10.6: second-factor-only security keys (webauthnCount also counts passkeys) */
   securityKeyCount?: number;
+  /** 10.6: passkeys (they can confirm changes, security keys cannot) */
+  passkeyCount?: number;
   backupCodesCount: number;
 }
 
@@ -924,15 +928,15 @@ async function authFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** JSON body helper for re-authenticated MFA changes (`currentPassword`). */
-function withPassword(currentPassword: string, extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({ ...extra, currentPassword });
+/** JSON body helper for re-authenticated MFA changes (password, code or passkey — lib/reauthChoices.ts). */
+function withReauth(reauth: ReauthBody, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({ ...extra, ...reauth });
 }
 
 interface ReauthRequest {
   title: string;
   confirmLabel: string;
-  run: (currentPassword: string) => Promise<void>;
+  run: (reauth: ReauthBody) => Promise<void>;
 }
 
 /**
@@ -955,8 +959,9 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
   const [keyBusy, setKeyBusy] = useState(false);
   const digitRefs = useRef<(HTMLInputElement | null)[]>([]);
   // Password entered when starting the TOTP wizard — reused for the backup codes
-  // generated right after the confirmation (no second prompt).
-  const setupPasswordRef = useRef<string>('');
+  // generated right after the confirmation (no second prompt). 10.13.1: a code or a
+  // passkey cannot be reused (reusableReauth) — then the backup codes ask again.
+  const setupReauthRef = useRef<ReauthBody | null>(null);
 
   // 10.6: policy "off" → no new factor is offered (enrolled ones stay and can be removed)
   const { data: enforcement } = useMfaEnforcement();
@@ -972,6 +977,9 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
     queryFn: () => api.get<{ email: string }>('/user/profile'),
     enabled: !email,
   });
+  // 10.13.1: the same query as the passkeys panel — passkey-only accounts get no password field
+  const { data: passkeyList } = useQuery({ queryKey: ['passkeys'], queryFn: listPasskeys, staleTime: 0 });
+  const choices = reauthChoices(mfaStatus, passkeyList?.passwordLoginDisabled, webauthnSupported());
 
   const invalidateStatus = () => {
     void qc.invalidateQueries({ queryKey: ['mfa-status'] });
@@ -981,33 +989,42 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
   const startTotpSetup = () => setReauth({
     title: t('spg_totp_setup'),
     confirmLabel: t('spg_next'),
-    run: async (currentPassword) => {
+    run: async (reauth) => {
       const data = await authFetch<TotpSetupData>('/auth/mfa/totp/setup', {
-        method: 'POST', body: withPassword(currentPassword, { accountName: email ?? profile?.email }),
+        method: 'POST', body: withReauth(reauth, { accountName: email ?? profile?.email }),
       });
-      setupPasswordRef.current = currentPassword;
+      setupReauthRef.current = reusableReauth(reauth);
       setSetupData(data);
       setTotpStep('setup');
     },
   });
 
   const confirmMutation = useMutation({
+    // the confirmation needs no re-authentication (the code of the new secret proves the setup)
     mutationFn: (code: string) =>
       authFetch<{ ok: boolean }>('/auth/mfa/totp/confirm', {
         method: 'POST',
-        body: withPassword(setupPasswordRef.current, { code, ...(setupData?.setupId ? { setupId: setupData.setupId } : {}) }),
+        body: JSON.stringify({ code, ...(setupData?.setupId ? { setupId: setupData.setupId } : {}) }),
       }),
     onSuccess: async () => {
+      const reauth = setupReauthRef.current;
+      setupReauthRef.current = null;
+      if (!reauth) {
+        // 10.13.1: confirmed with a code or a passkey (single use) — the backup codes ask again
+        toast.success(t('spg_totp_enabled'));
+        setTotpStep('idle');
+        invalidateStatus();
+        regenerateBackupCodes();
+        return;
+      }
       try {
         const data = await authFetch<{ codes: string[] }>('/auth/mfa/backup-codes/generate', {
-          method: 'POST', body: withPassword(setupPasswordRef.current),
+          method: 'POST', body: withReauth(reauth),
         });
         setBackupCodes(data.codes);
       } catch (err) {
         toast.error(fmt(t('spg_backup_codes_failed'), { error: (err as Error).message }));
         setBackupCodes([]);
-      } finally {
-        setupPasswordRef.current = '';
       }
       setTotpStep('done');
       invalidateStatus();
@@ -1020,7 +1037,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
       if (failure.restart) {
         // the scanned QR code belongs to a replaced setup — back to the start (the message stays)
         setSetupData(null);
-        setupPasswordRef.current = '';
+        setupReauthRef.current = null;
         setTotpStep('idle');
         return;
       }
@@ -1031,8 +1048,8 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
   const disableTotp = () => setReauth({
     title: t('spg_totp_disable'),
     confirmLabel: t('spg_totp_disable'),
-    run: async (currentPassword) => {
-      await authFetch<{ ok: boolean }>('/auth/mfa/totp', { method: 'DELETE', body: withPassword(currentPassword) });
+    run: async (reauth) => {
+      await authFetch<{ ok: boolean }>('/auth/mfa/totp', { method: 'DELETE', body: withReauth(reauth) });
       toast.success(t('spg_totp_disabled'));
       setTotpStep('idle');
       setSetupData(null);
@@ -1045,9 +1062,9 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
   const regenerateBackupCodes = () => setReauth({
     title: t('spg_backup_regen'),
     confirmLabel: t('spg_backup_regen_confirm'),
-    run: async (currentPassword) => {
+    run: async (reauth) => {
       const data = await authFetch<{ codes: string[] }>('/auth/mfa/backup-codes/generate', {
-        method: 'POST', body: withPassword(currentPassword),
+        method: 'POST', body: withReauth(reauth),
       });
       setRegenCodes(data.codes);
       toast.success(t('spg_backup_regen_done'));
@@ -1059,12 +1076,12 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
   const registerSecurityKey = () => setReauth({
     title: t('spg_key_add_title'),
     confirmLabel: t('spg_next'),
-    run: async (currentPassword) => {
+    run: async (reauth) => {
       setKeyBusy(true);
       try {
         const accountEmail = email ?? profile?.email ?? '';
         const options = await authFetch<unknown>('/auth/mfa/webauthn/register/start', {
-          method: 'POST', body: withPassword(currentPassword, { email: accountEmail }),
+          method: 'POST', body: withReauth(reauth, { email: accountEmail }),
         });
         let response: Record<string, unknown>;
         try {
@@ -1073,7 +1090,8 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
           throw new Error(webauthnErrorMessage(err));
         }
         await authFetch<{ ok: boolean }>('/auth/mfa/webauthn/register/finish', {
-          method: 'POST', body: withPassword(currentPassword, { response, name: keyName.trim() || t('spg_key_default_name') }),
+          // the start already re-authenticated; finish checks the registration challenge
+          method: 'POST', body: JSON.stringify({ response, name: keyName.trim() || t('spg_key_default_name') }),
         });
         toast.success(t('spg_key_registered'));
         invalidateStatus();
@@ -1371,7 +1389,20 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
         <PasswordPromptDialog
           title={reauth.title}
           confirmLabel={reauth.confirmLabel}
-          onConfirm={reauth.run}
+          allowPassword={choices.password}
+          allowMfaCode={choices.mfaCode}
+          onPasskey={choices.passkey ? async () => {
+            // 10.13.1: like the passkeys panel — a passkey assertion confirms the change
+            const opts = await reauthOptions();
+            let response: unknown;
+            try {
+              response = await webauthnAuthenticate(opts.publicKey);
+            } catch (err) {
+              throw new Error(webauthnErrorMessage(err));
+            }
+            await reauth.run({ webauthnFlowId: opts.flowId, webauthnResponse: response });
+          } : undefined}
+          onConfirm={(secret, kind) => reauth.run(reauthBodyOf(secret, kind))}
           onClose={() => setReauth(null)}
         />
       )}

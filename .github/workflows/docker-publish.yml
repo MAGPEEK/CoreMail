@@ -83,12 +83,20 @@ jobs:
             org.opencontainers.image.vendor=MAGPEEK
             org.opencontainers.image.licenses=MIT
 
+      # 10.13.1: month of the shipped DB-IP country database — a new month busts the
+      # cached download layer (gha cache), so every build ships the current file.
+      - name: GeoIP database month
+        id: geoip
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: infra/docker/Dockerfile.app
+          build-args: |
+            GEOIP_MONTH=${{ steps.geoip.outputs.month }}
           # Pull requests push nothing and build amd64 only (the QEMU arm64
           # build is slow and has hung on PR runs). main and tags: amd64 + arm64.
           platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}

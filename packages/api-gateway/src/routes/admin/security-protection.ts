@@ -11,6 +11,10 @@
  * DELETE /api/v1/admin/security/protection/rules/:id      audit security.ip-rule.delete
  * GET    /api/v1/admin/security/protection/settings       notifications + repeat-offender escalation
  * PUT    /api/v1/admin/security/protection/settings       audit security.protection.settings.update
+ *
+ * 10.13.1: lock and rule entries carry `country` (ISO 3166-1 alpha-2 or null) from the
+ * local GeoIP database (storage geoip.ts); rules only when they cover one address
+ * or one IPv6 /64.
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -20,7 +24,7 @@ import {
   listActiveLocks, releaseLock, lockIdOf, resetRepeatCounter,
   loadAttackProtectionSettings, saveAttackProtectionSettings, attackNoticeRecipients,
   invalidateAttackProtectionSettings, ATTACK_PROTECTION_LIMITS, MAX_IP_RULES_PER_KIND, REPEAT_LOCK_WINDOW_SEC,
-  createExemptIpMatcher, normalizeIp,
+  createExemptIpMatcher, normalizeIp, siteCountry,
   type LockScanRedis, type AttackProtectionSettings,
 } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
@@ -48,7 +52,7 @@ interface RuleRow {
   expiresAt: Date | null; createdBy: string | null; createdAt: Date;
 }
 const ruleView = (r: RuleRow, now = Date.now()) => ({
-  id: r.id, kind: r.kind, cidr: r.cidr, note: r.note, auto: r.auto,
+  id: r.id, kind: r.kind, cidr: r.cidr, country: siteCountry(r.cidr), note: r.note, auto: r.auto,
   expiresAt: r.expiresAt?.toISOString() ?? null, createdBy: r.createdBy, createdAt: r.createdAt.toISOString(),
   expired: r.expiresAt !== null && r.expiresAt.getTime() <= now,
 });
@@ -58,7 +62,8 @@ const ruleView = (r: RuleRow, now = Date.now()) => ({
 adminSecurityProtectionRouter.get('/locks', async (_req: Request, res: Response) => {
   try {
     const r = await listActiveLocks(lockRedis(), { max: 500 });
-    res.json({ ...r, repeatWindowDays: REPEAT_LOCK_WINDOW_SEC / 86_400 });
+    const withCountry = (l: (typeof r.ips)[number]) => ({ ...l, country: siteCountry(l.ip) });
+    res.json({ ...r, ips: r.ips.map(withCountry), accounts: r.accounts.map(withCountry), repeatWindowDays: REPEAT_LOCK_WINDOW_SEC / 86_400 });
   } catch (err) {
     log.warn({ err }, 'lock view failed — Redis unavailable?');
     res.status(503).json({ error: 'Sperren können nicht gelesen werden (Redis nicht erreichbar)', code: 'REDIS_UNAVAILABLE' });

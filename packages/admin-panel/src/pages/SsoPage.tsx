@@ -63,7 +63,7 @@ type Section = 'providers' | 'info';
 // Template buttons: the labels name the provider whose URL pattern they fill in (functional, not marketing).
 const PRESET_PROVIDERS: { name: string; url: string; hintKey?: TranslationKey; requireEmailVerified?: boolean }[] = [
   { name: 'Microsoft Entra ID', url: 'https://login.microsoftonline.com/{tenant-id}/v2.0/.well-known/openid-configuration',
-    hintKey: 'aux_sso_preset_no_verified_hint', requireEmailVerified: false },
+    hintKey: 'aux_sso_preset_entra_hint', requireEmailVerified: false },
   { name: 'Keycloak',  url: 'https://keycloak.example.com/realms/{realm}/.well-known/openid-configuration' },
   { name: 'Authentik', url: 'https://authentik.example.com/application/o/{slug}/.well-known/openid-configuration' },
   { name: 'Google Workspace', url: 'https://accounts.google.com/.well-known/openid-configuration' },
@@ -258,7 +258,7 @@ function ProviderForm({
           {row(t('aux_sso_active'), t('aux_sso_active_hint'), 'active')}
           {row(t('aux_sso_autoprov'), t('aux_sso_autoprov_hint'), 'autoProvision')}
           {row(t('aux_sso_linking'), t('aux_sso_linking_hint'), 'allowLinking')}
-          {row(t('aux_sso_require_mfa'), t('aux_sso_require_mfa_hint'), 'requireMfa')}
+          {row(t('aux_sso_require_mfa'), `${t('aux_sso_require_mfa_hint')} ${t('aux_sso_admin_mfa_hint')}`, 'requireMfa')}
         </div>
 
         {/* 10.12: rarely changed fields */}

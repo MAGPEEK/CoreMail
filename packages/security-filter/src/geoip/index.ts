@@ -1,24 +1,8 @@
-import * as maxmind from '@maxmind/geoip2-node';
 import { createLogger } from '@coremail/core';
-import { existsSync } from 'fs';
+import { ipCountry } from '@coremail/storage';
 import { normalizeSenderIp } from '../dnsbl/answer.js';
 
 const log = createLogger('security-filter:geoip');
-
-const DB_PATH = process.env['GEOIP_DB_PATH'] ?? '/usr/share/GeoIP/GeoLite2-Country.mmdb';
-
-let _reader: maxmind.ReaderModel | null = null;
-
-async function getReader(): Promise<maxmind.ReaderModel | null> {
-  if (_reader) return _reader;
-  if (!existsSync(DB_PATH)) {
-    log.warn({ path: DB_PATH }, 'GeoIP database not found — country filtering disabled');
-    return null;
-  }
-  _reader = await maxmind.Reader.open(DB_PATH);
-  log.info({ path: DB_PATH }, 'GeoIP database loaded');
-  return _reader;
-}
 
 export interface CountryConfig {
   mode: 'whitelist' | 'blacklist';
@@ -39,20 +23,9 @@ export async function checkCountry(
     return { allowed: true };
   }
 
-  const reader = await getReader();
-  if (!reader) {
-    return { allowed: true }; // fail open if no DB
-  }
-
-  let countryCode: string | undefined;
-  try {
-    const response = reader.country(normalizeSenderIp(ip));
-    countryCode = response.country?.isoCode ?? undefined;
-  } catch {
-    // IP not in database (private/loopback) — allow
-    return { allowed: true };
-  }
-
+  // 10.13.1: shared lookup (GEOIP_DB_PATH → GeoLite2 → shipped DB-IP Lite). No database,
+  // private/loopback or an unknown range → no country → allowed (fail open, as before).
+  const countryCode = ipCountry(normalizeSenderIp(ip));
   if (!countryCode) {
     return { allowed: true };
   }

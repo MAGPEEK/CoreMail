@@ -6,7 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRopOutput, parseRopInput } from './buffer.js';
-import { executeRopBuffer, MAX_LOADS_PER_EXECUTE, SLOW_EXECUTE_MS, type ExecuteLog } from './engine.js';
+import { describeRequest, executeRopBuffer, MAX_LOADS_PER_EXECUTE, SLOW_EXECUTE_MS, type ExecuteLog } from './engine.js';
+import { legacyDnFor } from '@coremail/storage';
 import { ROP_REGISTRY } from './registry.js';
 import { Ec, RopId } from './codes.js';
 import { HANDLE_UNUSED } from './handles.js';
@@ -66,6 +67,12 @@ test('RopLogon to a mailbox without access: ecLoginPerm failure response', async
   const out = ropOutput(await run([rop.logon(0, '/o=CoreMail/ou=X/cn=Recipients/cn=someone-else')], [HANDLE_UNUSED]));
   assert.deepEqual(responseHead(out.responses), { ropId: RopId.Logon, index: 0, returnValue: Ec.LoginPerm });
   assert.equal(out.handles[0], HANDLE_UNUSED);
+});
+
+test('10.13.1: the debug view of a failed RopLogon keeps the whole Essdn (the id after the 80-character prefix)', () => {
+  const essdn = legacyDnFor('cmxhs48af000yxgryql8orx2s');
+  assert.equal(describeRequest({ essdn, data: Buffer.alloc(3) }).essdn, essdn);
+  assert.equal(describeRequest({ data: Buffer.alloc(3) }).data, '<3 bytes>');
 });
 
 test('RopRelease has no response and frees the handle; a released handle then fails ecInvalidObject', async () => {

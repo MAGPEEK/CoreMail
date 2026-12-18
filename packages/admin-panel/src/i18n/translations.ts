@@ -13,6 +13,7 @@ import { logForwardingDe, logForwardingEn } from './ux/logForwarding.ts';
 import { retentionEvidenceDe, retentionEvidenceEn } from './ux/retentionEvidence.ts';
 import { displayScaleDe, displayScaleEn } from './ux/displayScale.ts';
 import { mailFlowLogDe, mailFlowLogEn } from './ux/mailFlowLog.ts';
+import { mfaSetupDe, mfaSetupEn } from './ux/mfaSetup.ts';
 
 // ── 10.6: passkeys (login page, Authentifizierung → Passkeys, mailbox dialog) ─
 const passkeyBcpDe = {
@@ -367,6 +368,7 @@ const de = {
   ...retentionEvidenceDe,
   ...displayScaleDe,
   ...mailFlowLogDe,
+  ...mfaSetupDe,
   ...httpsCheckDe,
   ...proxyHintsDe,
   // ── Navigation — Single entries ──────────────────────────────────────────
@@ -464,13 +466,13 @@ const de = {
   auth_completing:         'Anmeldung wird abgeschlossen…',
   mfa_req_title:           'Zwei-Faktor-Authentifizierung erforderlich',
   mfa_req_text:            'Ihr Konto hat Administrator-Rechte. Aus Sicherheitsgründen ist die Aktivierung der Zwei-Faktor-Authentifizierung (2FA) verpflichtend, bevor Sie das Admin-Panel weiter nutzen können.',
-  mfa_req_howto:           'So aktivieren Sie 2FA:',
+  mfa_req_howto:           'Alternativ im Webmail (dort auch Sicherheitsschlüssel und Passkeys):',
   mfa_req_step_open:       'Webmail öffnen',
   mfa_req_step_settings:   'Einstellungen → Konto & Sicherheit → Passwort & MFA',
   mfa_req_step_setup:      'Authenticator-App (TOTP) oder Sicherheitsschlüssel einrichten',
   mfa_req_step_recheck:    'Hier „Erneut prüfen“ wählen und sich mit dem zweiten Faktor neu anmelden',
   mfa_req_recheck:         'Erneut prüfen',
-  mfa_req_webmail_note:    'Das Webmail bleibt dafür nutzbar: Melden Sie sich dort an und richten Sie unter Einstellungen → Konto & Sicherheit → Passwort & MFA eine Authenticator-App oder einen Sicherheitsschlüssel ein.',
+  mfa_req_webmail_note:    'Richten Sie unten direkt hier eine Authenticator-App ein — das geht auch, wenn das Webmail für Ihr Konto deaktiviert ist. Danach melden Sie sich mit dem zweiten Faktor neu an.',
 
   // ── TopBar ───────────────────────────────────────────────────────────────
   topbar_brand:           'CoreMail BCP',
@@ -1862,6 +1864,7 @@ const de = {
   ap_unlocked:                'Sperre aufgehoben',
   ap_reset_strikes:           'Beim Entsperren auch die Stufe zurücksetzen',
   ap_locks_truncated:         'Es werden nur die ersten 500 Sperren angezeigt.',
+  ap_geoip_attribution:       'IP-Geolokalisierung:',
   ap_protocols_title:         'Ereignisse je Protokoll (24 h)',
   ap_protocols_none:          'Keine Angriffe in den letzten 24 h.',
   ap_last_refresh:            'Zuletzt aktualisiert:',
@@ -2069,6 +2072,7 @@ const en: { [K in keyof DE]: string } = {
   ...retentionEvidenceEn,
   ...displayScaleEn,
   ...mailFlowLogEn,
+  ...mfaSetupEn,
   ...httpsCheckEn,
   ...proxyHintsEn,
   // ── Navigation — Single entries ──────────────────────────────────────────
@@ -2166,13 +2170,13 @@ const en: { [K in keyof DE]: string } = {
   auth_completing:         'Completing sign-in…',
   mfa_req_title:           'Two-factor authentication required',
   mfa_req_text:            'Your account has administrator rights. For security reasons, two-factor authentication (2FA) must be enabled before you can continue to use the admin panel.',
-  mfa_req_howto:           'How to enable 2FA:',
+  mfa_req_howto:           'Alternatively in the webmail (security keys and passkeys too):',
   mfa_req_step_open:       'Open the webmail',
   mfa_req_step_settings:   'Settings → Account & security → Password & MFA',
   mfa_req_step_setup:      'Set up an authenticator app (TOTP) or a security key',
   mfa_req_step_recheck:    'Choose “Check again” here and sign in again with the second factor',
   mfa_req_recheck:         'Check again',
-  mfa_req_webmail_note:    'The webmail stays usable for this: sign in there and set up an authenticator app or a security key under Settings → Account & security → Password & MFA.',
+  mfa_req_webmail_note:    'Set up an authenticator app right here below — this also works when the webmail is turned off for your account. Then sign in again with the second factor.',
 
   // ── TopBar ───────────────────────────────────────────────────────────────
   topbar_brand:           'CoreMail BCP',
@@ -3562,6 +3566,7 @@ const en: { [K in keyof DE]: string } = {
   ap_unlocked:                'Lock lifted',
   ap_reset_strikes:           'Also reset the level when unlocking',
   ap_locks_truncated:         'Only the first 500 locks are shown.',
+  ap_geoip_attribution:       'IP geolocation:',
   ap_protocols_title:         'Events per protocol (24 h)',
   ap_protocols_none:          'No attacks in the last 24 h.',
   ap_last_refresh:            'Last refreshed:',

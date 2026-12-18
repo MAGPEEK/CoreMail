@@ -22,13 +22,19 @@ import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { ApiError } from '../lib/errors.js';
 import {
-  AUTO_REFRESH_MS, EXPIRY_CHOICES, eventsView, formatRemaining, lastRefreshedAt, looksLikeCidr, protocolLabel,
+  AUTO_REFRESH_MS, EXPIRY_CHOICES, GEOIP_ATTRIBUTION_URL, countrySuffix, eventsView, formatRemaining, lastRefreshedAt, looksLikeCidr, protocolLabel,
   type ActiveLockView, type IpRuleView, type LocksView, type ProtectionSettingsView, type RulesView,
 } from '../lib/attackProtection.js';
 
 type T = ReturnType<typeof useT>;
 
 interface AttackSummary { byProtocol?: Array<{ protocol: string; count: number }>; total24h?: number }
+
+/** 10.13.1: " · Deutschland" after an IP (ISO code as tooltip); nothing when unknown. */
+function CountryTag({ code }: { code: string | null | undefined }) {
+  const text = countrySuffix(code);
+  return text ? <span className="font-sans text-fg-subtle" title={code ?? undefined}>{text}</span> : null;
+}
 
 const fmt = (iso: string | null): string => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
 
@@ -62,8 +68,8 @@ function LockTable({ title, locks, scope, canWrite, busy, onUnlock, t }: {
                 return (
                   <tr key={`${l.scope}:${l.id}`} className="border-b border-line last:border-0 align-top">
                     <td className="py-2 pr-3">
-                      <div className="font-mono text-fg break-all">{name}</div>
-                      {scope === 'account' && l.ip && <div className="text-xs text-fg-subtle font-mono">{l.ip}</div>}
+                      <div className="font-mono text-fg break-all">{name}{scope === 'ip' && <CountryTag code={l.country} />}</div>
+                      {scope === 'account' && l.ip && <div className="text-xs text-fg-subtle font-mono">{l.ip}<CountryTag code={l.country} /></div>}
                     </td>
                     <td className="py-2 pr-3 text-fg-muted">
                       {l.failures !== null ? `${l.failures} ${t('ap_failures')}` : '—'} · {protocolLabel(l.protocol)}
@@ -180,7 +186,7 @@ function RuleSection({ kind, rules, callerIp, canWrite, onAdd, onRemove, adding,
               {rules.map((r) => (
                 <tr key={r.id} className="border-b border-line last:border-0 align-top">
                   <td className="py-2 pr-3">
-                    <code className="font-mono text-fg">{r.cidr}</code>
+                    <code className="font-mono text-fg">{r.cidr}</code><CountryTag code={r.country} />
                     {r.auto && <span className="ml-2 text-xs px-1.5 py-0.5 rounded-full bg-warning-bg text-warning-fg">{t('ap_auto_badge')}</span>}
                   </td>
                   <td className="py-2 pr-3 text-fg-muted break-words">{r.note || '—'}</td>
@@ -432,6 +438,11 @@ export function AttackProtectionPage() {
             {locks.data.truncated && <p className="text-xs text-fg-subtle">{t('ap_locks_truncated')}</p>}
           </>
         )}
+        {/* CC BY 4.0 attribution of the IP countries (also shown in the rule lists) — always visible */}
+        <p className="text-xs text-fg-subtle">
+          {t('ap_geoip_attribution')}{' '}
+          <a href={GEOIP_ATTRIBUTION_URL} target="_blank" rel="noopener noreferrer" className="underline hover:text-fg">DB-IP.com</a>
+        </p>
       </section>
 
       {/* Events per protocol (24 h) */}

@@ -23,7 +23,7 @@ import {
 import { valueBytes } from '../../objects/footprint.js';
 import { lookupProperty, setProperty, stringProp, type PropertyBag } from '../../props/bag.js';
 import { MessageFlag, RecipientKind, Tag, propIdOf } from '../../props/tags.js';
-import { makeId } from '../../ids.js';
+import { FREEBUSY_ITEMS_KEY, makeId } from '../../ids.js';
 import { isLocalReplicaId, messageCounter } from '../../ics/keys.js';
 import { appointmentMessage, appointmentOf, snapshotOf } from '../../objects/appointment.js';
 import { AppointmentWriteError, appointmentBag, newAppointment, patchedAppointment } from '../../objects/appointment-write.js';
@@ -45,7 +45,7 @@ import {
   APPOINTMENT_RECIPIENT_COLUMNS, readRecipientRow, writeSmtpRecipientRow, writeTypedString, type ParsedRecipientRow,
 } from './recipients.js';
 import type { ImportTarget, LogonState, MessageState, RecipientState, TableState } from '../../objects/state.js';
-import { MailboxFullError, MAX_ASSOCIATED_BYTES, MAX_ASSOCIATED_PER_FOLDER, type CalendarEventRecord, type MailStore } from '../../store/types.js';
+import { MailboxFullError, MAX_ASSOCIATED_BYTES, MAX_ASSOCIATED_PER_FOLDER, type AssociatedRecord, type CalendarEventRecord, type MailStore } from '../../store/types.js';
 import type { BufferReader } from '../../wire/reader.js';
 
 const OPEN_READ_ONLY = 0x00;
@@ -142,14 +142,18 @@ export async function findMessages(
   const out: Array<MessageState | null> = counters.map(() => null);
   const missing = (): number[] => out.flatMap((m, i) => (m ? [] : [i]));
   if (counters.some(isLocalReplicaId)) {
-    // A folder-associated message (its ID comes from the client range, like cached-mode IDs).
-    const fai = new Map((await store.listAssociated(logon.mailbox.mailboxId, folderCounter)).map((r) => [r.counter, r]));
+    // A folder-associated message (its ID comes from the client range, like cached-mode IDs);
+    // 10.13.1: or a normal message of Freebusy Data, kept the same way under its own key.
+    const mailboxId = logon.mailbox.mailboxId;
+    const bags = new Map<bigint, { r: AssociatedRecord; associated: boolean }>();
+    if (node.special === 'freebusy') for (const r of await store.listAssociated(mailboxId, FREEBUSY_ITEMS_KEY)) bags.set(r.counter, { r, associated: false });
+    for (const r of await store.listAssociated(mailboxId, folderCounter)) bags.set(r.counter, { r, associated: true });
     counters.forEach((counter, i) => {
-      const row = isLocalReplicaId(counter) ? fai.get(counter) : undefined;
-      if (!row) return;
+      const hit = isLocalReplicaId(counter) ? bags.get(counter) : undefined;
+      if (!hit) return;
       out[i] = {
-        folderCounter, counter, summary: null, props: associatedBag(logon.guids, logon.named, row), recipients: [], attachments: [],
-        nextAttachNum: 0, readOnly, contentLoaded: true, submitted: false, associated: true, imported: null,
+        folderCounter, counter, summary: null, props: associatedBag(logon.guids, logon.named, hit.r, hit.associated ? undefined : folderCounter),
+        recipients: [], attachments: [], nextAttachNum: 0, readOnly, contentLoaded: true, submitted: false, associated: hit.associated, imported: null,
       };
     });
   }
@@ -186,9 +190,20 @@ export async function findMessages(
   return out;
 }
 
+/**
+ * The subject parts of RopOpenMessage; 10.13.1: a message the client gave only
+ * PidTagSubjectPrefix / PidTagNormalizedSubject (the Delegate Information object "LocalFreebusy",
+ * which a client recognizes by this NormalizedSubject, MS-OXODLGT 4.1.3.1) answers with those.
+ */
+function subjectParts(props: PropertyBag): { prefix: string; normalized: string } {
+  const subject = stringProp(props, Tag.Subject);
+  if (subject !== undefined) return splitSubject(subject);
+  return { prefix: stringProp(props, Tag.SubjectPrefix) ?? '', normalized: stringProp(props, Tag.NormalizedSubject) ?? '' };
+}
+
 /** The tail RopOpenMessage and RopOpenEmbeddedMessage share: names flag, subject, recipient rows. */
 function openResponse(w: BufferWriter, message: MessageState, budget: number): Buffer {
-  const { prefix, normalized } = splitSubject(stringProp(message.props, Tag.Subject) ?? '');
+  const { prefix, normalized } = subjectParts(message.props);
   w.u8([...message.props.keys()].some((t) => propIdOf(t) >= 0x8000) ? 1 : 0);
   writeTypedString(w, prefix);
   writeTypedString(w, normalized);
@@ -300,8 +315,11 @@ export const ropCreateMessage = defineRop<CreateReq>({
     const folderCounter = counterOf(req.folderId);
     const node = folderNode(logon, folderCounter);
     // 10.11: folder-associated messages may live in any folder; appointments in a calendar of the own mailbox.
+    // 10.13.1: the Delegate Information object in Freebusy Data (MS-OXODLGT 3.1.4.2).
     const calendar = req.associated ? undefined : node.calendar;
-    if (!req.associated && !node.record && node.special !== 'outbox' && !calendar) throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
+    if (!req.associated && !node.record && node.special !== 'outbox' && node.special !== 'freebusy' && !calendar) {
+      throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
+    }
     if (calendar) assertCalendarWritable(logon, calendar);
     const counter = ctx.session.nextDraftCounter();
     const message: MessageState = {
@@ -342,7 +360,15 @@ function importSaved(logon: LogonState, message: MessageState, imp: Extract<Impo
   message.imported = { ...imp, clientId: null };
 }
 
-/** 10.11: stores a folder-associated message (its properties only; objects/associated.ts). */
+/** 10.13.1: a normal message of Freebusy Data (the Delegate Information object), kept as a property bag like FAI. */
+export function isFreebusyItem(logon: LogonState, message: MessageState): boolean {
+  return !message.associated && logon.view.get(message.folderCounter)?.special === 'freebusy';
+}
+
+/**
+ * 10.11: stores a folder-associated message (its properties only; objects/associated.ts);
+ * 10.13.1: also a normal message of Freebusy Data, under FREEBUSY_ITEMS_KEY.
+ */
 async function persistAssociated(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
   const props = encodeAssociated(message.props, logon.named);
   if (props.length > MAX_ASSOCIATED_BYTES) throw new RopError(Ec.QuotaExceeded, `associated message over ${MAX_ASSOCIATED_BYTES} bytes`);
@@ -353,7 +379,8 @@ async function persistAssociated(store: MailStore, logon: LogonState, message: M
   let stored = isLocalReplicaId(message.counter) ? message.counter : null;
   const keep = stored === null && imp?.clientId != null && await keepableClientId(store, mailboxId, imp.clientId);
   if (keep) stored = imp!.clientId;
-  const saved = await store.saveAssociated(logon.mailbox, message.folderCounter, stored, props, { keepCounter: keep, pcl: imp?.pcl ?? null });
+  const key = message.associated ? message.folderCounter : FREEBUSY_ITEMS_KEY;
+  const saved = await store.saveAssociated(logon.mailbox, key, stored, props, { keepCounter: keep, pcl: imp?.pcl ?? null });
   if (saved === 'folder-full') throw new RopError(Ec.QuotaExceeded, `more than ${MAX_ASSOCIATED_PER_FOLDER} associated messages in the folder`);
   const replaced = stored === null && imp?.clientId != null;
   if (replaced && isLocalReplicaId(imp.clientId!)) await store.addReplacedLocalIds(mailboxId, [imp.clientId!]);
@@ -363,7 +390,7 @@ async function persistAssociated(store: MailStore, logon: LogonState, message: M
 }
 
 async function persistDraft(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
-  if (message.associated) return persistAssociated(store, logon, message);
+  if (message.associated || isFreebusyItem(logon, message)) return persistAssociated(store, logon, message);
   const node = folderNode(logon, message.folderCounter);
   if (!node.record || !isDraft(message)) return;
   const composed = await composeMessage(store, message);
@@ -466,7 +493,7 @@ export const ropSaveChangesMessage = defineRop<SaveReq>({
     await refreshView(ctx.store, logon);
     // a dropped import (conflict, object gone) writes nothing; appointments and FAI messages have their own writers
     if (message.imported?.kind === 'dropped') { /* the server version stays */ }
-    else if (message.associated) await persistAssociated(ctx.store, logon, message);
+    else if (message.associated || isFreebusyItem(logon, message)) await persistAssociated(ctx.store, logon, message);
     else if (message.appointment) await persistAppointment(ctx, logon, message);
     else if (message.imported) await saveImported(ctx.store, logon, message);
     else await persistDraft(ctx.store, logon, message);
@@ -626,7 +653,7 @@ export const ropSubmitMessage = defineRop<SubmitReq>({
     const cls = stringProp(message.props, Tag.MessageClass) ?? '';
     const meeting = isMeetingClass(cls) ? meetingKindOf(cls) : null;
     if (isMeetingClass(cls) && (!meeting || logon.mailbox.kind !== 'own')) throw new RopError(Ec.NotSupported, 'this meeting message cannot be sent');
-    if (message.associated) throw new RopError(Ec.AccessDenied, 'folder associated information cannot be sent');
+    if (message.associated || isFreebusyItem(logon, message)) throw new RopError(Ec.AccessDenied, 'folder associated information cannot be sent');
     if (message.readOnly || !isDraft(message)) throw new RopError(Ec.AccessDenied, 'only unsent messages can be submitted');
     if (message.recipients.length > MAX_RECIPIENTS) throw new RopError(Ec.TooManyRecips, `more than ${MAX_RECIPIENTS} recipients`);
     const composed = await composeMessage(ctx.store, message);

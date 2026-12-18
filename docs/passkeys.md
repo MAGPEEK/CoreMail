@@ -115,6 +115,10 @@ TODO (auth-policy branch): the domain / user passkey switch is a model of its ow
 `POST /auth/passkey/login/options` → `{ flowId, publicKey }` (empty `allowCredentials`, UV
 required). The flow is bound to the HttpOnly `SameSite=Strict` cookie `cm_pk`
 (`Path=/auth/passkey`, 300 s); browser clients must present it with the same flow id.
+10.13.1: the BCP (`X-CoreMail-App: bcp`) uses its own cookie `cm_pk_bcp` — like `cm_rt` /
+`cm_rt_bcp` — so a webmail sign-in started in the same browser no longer ends a BCP one (and
+the other way round). There is no read fallback to `cm_pk` for the BCP: a flow lives 300 s, so
+only BCP sign-ins in flight during the update have to start again.
 
 `POST /auth/passkey/login/verify { flowId?, response }` — the order of the checks:
 

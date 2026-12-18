@@ -36,6 +36,8 @@ fi
 
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# 10.13.1: month of the shipped DB-IP country database (a new value busts the cached layer)
+GEOIP_MONTH=$(date -u +%Y-%m)
 
 echo ""
 echo "╔══════════════════════════════════════════════════════════════╗"
@@ -77,6 +79,7 @@ build_image() {
   if docker buildx build \
     --platform linux/amd64,linux/arm64 \
     --file "${DOCKERFILE}" \
+    --build-arg "GEOIP_MONTH=${GEOIP_MONTH}" \
     --tag "${TAG_VERSIONED}" \
     --tag "${TAG_LATEST}" \
     --label "org.opencontainers.image.title=CoreMail" \

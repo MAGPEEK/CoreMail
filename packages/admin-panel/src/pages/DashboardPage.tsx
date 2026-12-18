@@ -21,7 +21,7 @@ import { usePermissions } from '../hooks/usePermissions.js';
 import { ServedCertWarning } from '../components/ServedCert.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { CertificateSetupCard } from '../components/CertificateSetupCard.js';
-import { protocolLabel } from '../lib/attackProtection.js';
+import { countrySuffix, protocolLabel } from '../lib/attackProtection.js';
 import { layoutRows, moveByStep, moveCard, sortByOrder, spanClass } from '../lib/dashboardOrder.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -56,13 +56,15 @@ interface AttackSummary {
   total24h:    number;
   total1h:     number;
   byType:      { type: string; count: number }[];
-  topIps:      { ip: string;   count: number }[];
+  /** 10.13.1: country = ISO 3166-1 alpha-2 from the local GeoIP database (null = unknown). */
+  topIps:      { ip: string; country?: string | null; count: number }[];
   /** 10.5: events per protocol (all login front doors). */
   byProtocol?: { protocol: string; count: number }[];
   latestEvents: {
     id: string; timestamp: string; type: string;
     ip: string; target: string | null; service: string;
     protocol?: string | null;
+    country?: string | null;
     detail: Record<string, unknown>;
   }[];
   isUnderAttack: boolean;
@@ -560,7 +562,7 @@ function AttackEventsWidget() {
           <div className="space-y-1.5">
             {data.topIps.slice(0, 5).map((t) => (
               <div key={t.ip} className="flex items-center justify-between">
-                <span className="text-xs font-mono text-fg-muted">{t.ip}</span>
+                <span className="text-xs font-mono text-fg-muted">{t.ip}{t.country && <span className="font-sans text-fg-subtle" title={t.country}>{countrySuffix(t.country)}</span>}</span>
                 <span className="text-xs font-semibold text-danger-fg tabular-nums">{t.count}×</span>
               </div>
             ))}
@@ -584,7 +586,7 @@ function AttackEventsWidget() {
                   {typeLabel[e.type] ?? e.type}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs font-mono text-fg-muted truncate" title={e.ip}>{e.ip}</p>
+                  <p className="text-xs font-mono text-fg-muted truncate" title={e.country ? `${e.ip} (${e.country})` : e.ip}>{e.ip}<span className="font-sans text-fg-subtle">{countrySuffix(e.country)}</span></p>
                   <p className="text-[10px] text-fg-subtle">{protocolLabel(e.protocol ?? e.service)} · {timeAgo(e.timestamp)}</p>
                 </div>
               </div>

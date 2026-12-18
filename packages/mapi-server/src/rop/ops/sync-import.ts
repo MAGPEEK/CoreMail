@@ -53,7 +53,7 @@ import {
 import { restoreAppointment, trashAppointment } from './appointment-trash.js';
 import { deleteFolderMessages } from './folder.js';
 import { appointmentOf, snapshotOf } from '../../objects/appointment.js';
-import type { StoreGuids } from '../../ids.js';
+import { FREEBUSY_ITEMS_KEY, type StoreGuids } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { ImportTarget, LogonState, MessageState, SyncUpload } from '../../objects/state.js';
 import { MailboxFullError, type CalendarRecord, type MailStore, type MapiObjectTarget, type MessageSummary } from '../../store/types.js';
@@ -191,7 +191,7 @@ export const ropImportMessageChange = defineRop<ImportMessageReq>({
     await refreshView(ctx.store, logon);
     const node = folderNode(logon, sync.folderCounter);
     const associated = (req.importFlag & IMPORT_ASSOCIATED) !== 0;
-    if (associated || node.calendar) {
+    if (associated || node.calendar || node.special === 'freebusy') {
       putObject(ctx, req.outputIndex, { kind: 'message', logon, message: await objectImport(ctx, logon, sync, node, req, associated) });
       return okResponse(RopId.SynchronizationImportMessageChange, req.outputIndex).u64(0n).toBuffer();
     }
@@ -297,14 +297,16 @@ async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload
     recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true, submitted: false,
     associated, imported: { kind: 'object', clientId: null, pcl, uploadState: sync.state },
   };
-  if (!associated) {
+  // 10.13.1: a normal message of Freebusy Data is kept like a FAI message (ids.ts FREEBUSY_ITEMS_KEY)
+  const bagKey = associated ? node.counter : node.special === 'freebusy' ? FREEBUSY_ITEMS_KEY : null;
+  if (bagKey === null) {
     assertCalendarWritable(logon, node.calendar);
     message.appointment = { calendarId: node.calendar!.id, record: null, base: null };
   }
   if (id === null) return message; // a foreign source key: a new object with a server ID
   let stored: { changeNumber: bigint; pcl: Buffer | null } | null = null;
-  if (associated) {
-    stored = (await ctx.store.listAssociated(logon.mailbox.mailboxId, node.counter)).find((r) => r.counter === id) ?? null;
+  if (bagKey !== null) {
+    stored = (await ctx.store.listAssociated(logon.mailbox.mailboxId, bagKey)).find((r) => r.counter === id) ?? null;
   } else {
     const record = await findCalendarItem(ctx.store, logon, node.calendar!.id, id);
     // the client's change applies to the appointment as the server has it now
@@ -359,7 +361,9 @@ export const ropImportHierarchyChange = defineRop<ImportHierarchyReq>({
     }
     // An unchanged folder (also a special one outside the IPM subtree) is accepted as it is.
     const unchanged = existing !== undefined && existing.displayName === name && existing.parentCounter === parent.counter;
-    if (!unchanged && !parent.record && parent.special !== 'ipmSubtree') {
+    // 10.13.1: a new folder named like one the server provides there (Freebusy Data below Root) takes its place (createFolder)
+    const twin = !existing && view.children(parent.counter).some((c) => c.displayName.toLowerCase() === name.toLowerCase());
+    if (!unchanged && !twin && !parent.record && parent.special !== 'ipmSubtree') {
       throw new RopError(Ec.AccessDenied, 'folders cannot be created or moved here');
     }
     let changed: string | null = null; // the folder row whose new state the client has

@@ -1,6 +1,7 @@
 import { ShieldAlert, ExternalLink, LogOut, RefreshCw } from 'lucide-react';
 import { logoutSession } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { TotpSetupCard } from '../components/TotpSetupCard.js';
 
 /**
  * v3.18.19 D5: Mandatory 2FA setup page.
@@ -9,10 +10,11 @@ import { useT } from '../i18n/useT.js';
  * default of fresh installations) — or MFA_ENROLMENT_REQUIRED ("MFA für alle
  * Benutzer erzwingen", grace period over).
  *
- * This page links to the webmail's Settings → Account & security → Password & MFA so the user can enable
- * 2FA there (BCP has no MFA setup UI of its own; the webmail stays usable for
- * that). After activation "Erneut prüfen" leads back to /bcp/, which asks for a
- * sign-in with the second factor.
+ * 10.13.1: an authenticator app (TOTP) can be set up right here (TotpSetupCard) —
+ * an admin whose webmail access is off had no way to enrol. The webmail's
+ * Settings → Account & security → Password & MFA stays linked (security keys,
+ * passkeys). After activation "Erneut prüfen" leads back to /bcp/, which asks
+ * for a sign-in with the second factor.
  */
 export function MfaRequiredPage() {
   const t = useT();
@@ -33,6 +35,8 @@ export function MfaRequiredPage() {
             <p className="text-sm text-fg-muted mt-2">
               {t('mfa_req_webmail_note')}
             </p>
+
+            <TotpSetupCard />
 
             <div className="mt-5 p-4 bg-surface-2 rounded border border-line">
               <h2 className="text-sm font-medium text-fg mb-2">

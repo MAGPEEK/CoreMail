@@ -201,6 +201,8 @@ export type LoginOutcome =
   | { kind: 'throttled'; retryAfterSec: number }
   | { kind: 'maintenance'; message: string }
   | { kind: 'mfa_failed'; exhausted: boolean }
+  /** 10.13.1: the challenge is gone (expired after 10 min, already used) — not a failed code. */
+  | { kind: 'mfa_expired' }
   | { kind: 'mfa_ip_blocked' }
   /** 9.4: correct credentials, but Webmail is off for the account (web-access.ts). */
   | { kind: 'protocol_disabled' }
@@ -221,7 +223,8 @@ export function loginOutcomeToHttp(o: LoginOutcome): { status: number; body: Rec
         ...(o.rememberDays && o.rememberDays > 0 ? { rememberDevice: { days: o.rememberDays } } : {}),
       },
     };
-    case 'invalid': return { status: 401, body: { error: 'Invalid credentials' } };
+    // 10.13.1: `code` for the frontends' German text; the English `error` stays for API clients
+    case 'invalid': return { status: 401, body: { error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } };
     case 'locked': return {
       status: 429,
       body: { error: 'Too many failed login attempts. Please try again later.', code: 'ACCOUNT_LOCKED', retryAfter: o.retryAfterSec },
@@ -241,7 +244,12 @@ export function loginOutcomeToHttp(o: LoginOutcome): { status: number; body: Rec
     case 'mfa_failed': return o.exhausted
       ? { status: 401, body: { error: 'Too many failed attempts — please log in again', code: 'MFA_CHALLENGE_EXHAUSTED' } }
       : { status: 401, body: { error: 'MFA verification failed', code: 'MFA_INVALID_CODE' } };
-    case 'mfa_ip_blocked': return { status: 429, body: { error: 'Too many failed MFA attempts. Please try again later.' } };
+    case 'mfa_expired': return {
+      status: 401, body: { error: 'The sign-in step expired — please sign in again', code: 'MFA_CHALLENGE_EXPIRED' },
+    };
+    case 'mfa_ip_blocked': return {
+      status: 429, body: { error: 'Too many failed MFA attempts. Please try again later.', code: 'MFA_IP_BLOCKED' },
+    };
     case 'protocol_disabled': return { status: 403, body: protocolDisabledBody('webmail') };
     case 'password_login_disabled': return {
       status: 403,
@@ -379,7 +387,11 @@ export async function completeMfaLogin(
     return { kind: 'mfa_ip_blocked' };
   }
   const challenge = await getMfaChallenge(input.challengeToken);
-  if (!challenge) return { kind: 'mfa_failed', exhausted: false }; // guessing challenge tokens counts too
+  if (!challenge) {
+    // 10.13.1: expired or already used — not a failure (tokens are 256-bit random, guessing one is no attack)
+    await releaseMfaIpAttempt(client.ip);
+    return { kind: 'mfa_expired' };
+  }
 
   // v8.1: the shared account lockout also covers the second factor.
   const owner = await prisma.user.findUnique({ where: { id: challenge.userId }, select: { email: true } });
@@ -397,6 +409,17 @@ export async function completeMfaLogin(
     log.warn({ userId: challenge.userId, ip: client.ip, scope: lock.scope }, 'MFA verify refused — locked out');
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
   }
+
+  // 10.13.1: refusals that do not depend on the code come first — a refused login
+  // must not burn a backup code, a TOTP step or a challenge attempt
+  const user = await prisma.user.findUnique({
+    where: { id: challenge.userId },
+    select: { id: true, email: true, role: true, domainId: true, active: true },
+  });
+  if (!user?.active) { await release(); return { kind: 'invalid' }; }
+  const blocked = await maintenanceBlock(user.role);
+  if (blocked) { await release(); return { kind: 'maintenance', message: blocked }; }
+  if (await webLoginBlocked(user, client.surface)) { await release(); return { kind: 'protocol_disabled' }; }
 
   const attemptNo = await claimMfaAttempt(input.challengeToken);
   if (attemptNo > MFA_MAX_ATTEMPTS) {
@@ -425,16 +448,8 @@ export async function completeMfaLogin(
     log.warn({ userId: challenge.userId, ip: client.ip, exhausted }, 'MFA verification failed');
     return { kind: 'mfa_failed', exhausted };
   }
-  if (!(await consumeMfaChallenge(input.challengeToken))) { await release(); return { kind: 'mfa_failed', exhausted: false }; }
-
-  const user = await prisma.user.findUnique({
-    where: { id: challenge.userId },
-    select: { id: true, email: true, role: true, domainId: true, active: true },
-  });
-  if (!user?.active) { await release(); return { kind: 'invalid' }; }
-  const blocked = await maintenanceBlock(user.role);
-  if (blocked) { await release(); return { kind: 'maintenance', message: blocked }; }
-  if (await webLoginBlocked(user, client.surface)) { await release(); return { kind: 'protocol_disabled' }; }
+  // a concurrent request completed this challenge first
+  if (!(await consumeMfaChallenge(input.challengeToken))) { await release(); return { kind: 'mfa_expired' }; }
 
   const tokens = await issueSession(user, { ...client, mfaVerified: true });
   await releaseMfaIpAttempt(client.ip);

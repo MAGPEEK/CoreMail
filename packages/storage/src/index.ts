@@ -27,6 +27,8 @@ export * from './ip-access.js';
 export * from './connect-guard.js';
 export * from './security-events.js';
 export * from './attack-protection.js';
+// 10.13.1: IP → country (local MMDB, DB-IP Lite shipped in the image)
+export * from './geoip.js';
 export * from './queue-options.js';
 export * from './provision-mailbox.js';
 export * from './itip-reply.js';

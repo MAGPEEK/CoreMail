@@ -33,6 +33,16 @@
  *     with CoreMail MFA enrolled always gets the challenge unless the ID token's
  *     `amr` names an MFA method — linking must not bypass the account's factor. The session counts as "MFA verified" (requireMfaForAdmins)
  *     only after that challenge or when the ID token's `amr` names an MFA method.
+ *   - 10.13.1: `email_verified` only vouches for the `email` claim — a provider
+ *     that maps another claim (upn, preferred_username …) with the check on must
+ *     send that same address as a verified `email`; auto-provisioning refuses
+ *     addresses that are taken (alias, shared mailbox) or reserved (postmaster@ …)
+ *     — the check is registered by the api-gateway (setProvisioningAddressGuard),
+ *     without one no account is created
+ *   - 10.13.1: providers must be single-tenant (no /common/, /organizations/,
+ *     /consumers/ discovery URL, no `{tenantid}` issuer) and reached over https
+ *     (discovery, authorization, token and JWKS endpoints; http only on loopback)
+ *     — checked when saving and again before every login (discoveryProblem)
  *     v8.1: with requireMfaForAdmins, admin roles never get "MFA verified" from
  *     `amr` and always get the CoreMail challenge (when enrolled), unless the
  *     provider has requireMfa=false AND OIDC_TRUST_IDP_MFA_FOR_ADMINS=true.
@@ -77,6 +87,79 @@ async function consume(key: string): Promise<string | null> {
   const v = await r.get(key);
   if (v === null) return null;
   return (await r.del(key)) === 1 ? v : null;
+}
+
+// ── Discovery policy (10.13.1) ─────────────────────────────────────────────────
+
+/** First path segments of multi-tenant issuers: any tenant's users could sign in. */
+const MULTI_TENANT_SEGMENTS = new Set(['common', 'organizations', 'consumers']);
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return h === 'localhost' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/** https — plain http only to a loopback host (an IdP on the same machine, tests). */
+export function isSecureIdpUrl(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  return u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackHost(u.hostname));
+}
+
+/** A multi-tenant discovery URL or issuer (`/common/`, `/organizations/`, `/consumers/`, `{tenantid}`). */
+export function isMultiTenantUrl(raw: string): boolean {
+  if (/\{tenantid\}|%7Btenantid%7D/i.test(raw)) return true;
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  const first = u.pathname.split('/').filter(Boolean)[0]?.toLowerCase();
+  return first !== undefined && MULTI_TENANT_SEGMENTS.has(first);
+}
+
+export type DiscoveryProblem = 'multi_tenant' | 'insecure_url';
+
+/**
+ * Why a provider must not be used: a multi-tenant issuer (its `email` claim is
+ * not controlled by one organisation) or a non-https discovery / authorization
+ * / token / JWKS URL. `metadata` = the discovery document (after fetching it).
+ */
+export function discoveryProblem(discoveryUrl: string, metadata?: Record<string, unknown>): DiscoveryProblem | null {
+  if (!isSecureIdpUrl(discoveryUrl)) return 'insecure_url';
+  if (isMultiTenantUrl(discoveryUrl)) return 'multi_tenant';
+  if (!metadata) return null;
+  if (typeof metadata['issuer'] === 'string' && isMultiTenantUrl(metadata['issuer'])) return 'multi_tenant';
+  for (const k of ['authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
+    const v = metadata[k];
+    if (typeof v === 'string' && !isSecureIdpUrl(v)) return 'insecure_url';
+  }
+  return null;
+}
+
+export class DiscoveryPolicyError extends Error {
+  constructor(readonly problem: DiscoveryProblem) {
+    super(`OIDC provider refused: ${problem === 'multi_tenant' ? 'multi-tenant issuer' : 'endpoint not https'}`);
+    this.name = 'DiscoveryPolicyError';
+  }
+}
+
+/** Checks the URL, fetches the discovery document, then checks the document. */
+async function discoverChecked(discoveryUrl: string): Promise<Issuer<Client>> {
+  const before = discoveryProblem(discoveryUrl);
+  if (before) throw new DiscoveryPolicyError(before);
+  const issuer = await Issuer.discover(discoveryUrl);
+  const after = discoveryProblem(discoveryUrl, issuer.metadata as Record<string, unknown>);
+  if (after) throw new DiscoveryPolicyError(after);
+  return issuer;
+}
+
+// ── Auto-provisioning address check (10.13.1) ────────────────────────────────
+
+/** true when a NEW account may be created for this address (not taken, not reserved). */
+export type ProvisioningAddressGuard = (email: string) => Promise<boolean>;
+let addressGuard: ProvisioningAddressGuard | null = null;
+
+/** Registered by the api-gateway (address namespace + reserved names); none = no auto-provisioning. */
+export function setProvisioningAddressGuard(fn: ProvisioningAddressGuard | null): void {
+  addressGuard = fn;
 }
 
 // ── Providers ─────────────────────────────────────────────────────────────────
@@ -124,7 +207,14 @@ export async function getOidcClient(p: SsoProviderRow, redirectUri: string): Pro
   const key = `${p.id}|${sha256(`${p.discoveryUrl}|${p.clientId}|${p.clientSecret}|${redirectUri}`)}`;
   const hit = clientCache.get(key);
   if (hit && Date.now() - hit.at < CLIENT_TTL_MS) return hit.client;
-  const issuer = await Issuer.discover(p.discoveryUrl);
+  let issuer: Issuer<Client>;
+  try {
+    issuer = await discoverChecked(p.discoveryUrl);
+  } catch (err) {
+    // also a provider saved before 10.13.1 (multi-tenant / http): no login with it
+    if (err instanceof DiscoveryPolicyError) log.error({ providerId: p.id, problem: err.problem }, 'SSO: provider refused by the discovery policy');
+    throw err;
+  }
   const client = new issuer.Client({
     client_id: p.clientId,
     client_secret: p.clientSecret,
@@ -141,7 +231,7 @@ export async function describeDiscovery(discoveryUrl: string): Promise<{
   issuer: string; authorizationEndpoint?: string; tokenEndpoint?: string; jwksUri?: string;
   pkceS256: boolean; scopes: string[]; idTokenAlgs: string[];
 }> {
-  const issuer = await Issuer.discover(discoveryUrl);
+  const issuer = await discoverChecked(discoveryUrl);
   const m = issuer.metadata as Record<string, unknown>;
   const arr = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
   const out = {
@@ -175,7 +265,11 @@ export type StartResult =
   | { ok: true; url: string; cookie: string }
   | { ok: false; error: SsoError };
 
-export async function startSso(providerId: string, target: SsoTarget, baseUrl: string): Promise<StartResult> {
+/**
+ * `existingCookie`: the browser's current binding cookie — reused, so starting
+ * SSO in a second tab does not invalidate the first tab's flow (both bind to it).
+ */
+export async function startSso(providerId: string, target: SsoTarget, baseUrl: string, existingCookie?: string): Promise<StartResult> {
   const p = await loadProvider(providerId);
   if (!p) return { ok: false, error: 'provider_unavailable' };
   const redirectUri = ssoRedirectUri(baseUrl, p.id);
@@ -189,7 +283,7 @@ export async function startSso(providerId: string, target: SsoTarget, baseUrl: s
   const state = random();
   const nonce = random();
   const codeVerifier = generators.codeVerifier();
-  const cookie = random();
+  const cookie = existingCookie && /^[A-Za-z0-9_-]{43}$/.test(existingCookie) ? existingCookie : random();
   const rec: StateRecord = { providerId: p.id, nonce, codeVerifier, redirectUri, target, binding: sha256(cookie) };
   await authRedis().setex(`${STATE_PREFIX}${sha256(state)}`, SSO_STATE_TTL, JSON.stringify(rec));
   const url = client.authorizationUrl({
@@ -285,6 +379,23 @@ export async function completeSsoCallback(
   const raw = await consume(`${STATE_PREFIX}${sha256(state)}`); // single use, also on failure below
   if (!raw) return { ok: false, error: 'invalid_state', target: 'mwa' };
   const rec = JSON.parse(raw) as StateRecord;
+  try {
+    return await finishCallback(providerId, params, cookie, client, state, rec);
+  } catch (err) {
+    // the target is known here: a BCP flow goes back to the BCP login
+    log.error({ err, providerId }, 'SSO callback failed');
+    return { ok: false, error: 'token_invalid', target: rec.target };
+  }
+}
+
+async function finishCallback(
+  providerId: string,
+  params: Record<string, string>,
+  cookie: string | undefined,
+  client: ClientInfo,
+  state: string,
+  rec: StateRecord,
+): Promise<CallbackResult> {
   const target = rec.target;
   if (rec.providerId !== providerId || !cookie || !sameHash(sha256(cookie), rec.binding)) {
     log.warn({ providerId, ip: client.ip }, 'SSO callback: state/provider/cookie mismatch');
@@ -298,9 +409,15 @@ export async function completeSsoCallback(
   const p = await loadProvider(providerId);
   if (!p) return { ok: false, error: 'provider_unavailable', target };
 
+  let oidc: Client;
+  try {
+    oidc = await getOidcClient(p, rec.redirectUri);
+  } catch (err) {
+    log.warn({ err: (err as Error).message, providerId }, 'SSO: provider unavailable at the callback');
+    return { ok: false, error: 'provider_unavailable', target };
+  }
   let claims: IdTokenClaims;
   try {
-    const oidc = await getOidcClient(p, rec.redirectUri);
     const tokenSet = await oidc.callback(rec.redirectUri, params, {
       state, nonce: rec.nonce, code_verifier: rec.codeVerifier, response_type: 'code',
     });
@@ -312,12 +429,18 @@ export async function completeSsoCallback(
   }
 
   const map = (p.claimMap && typeof p.claimMap === 'object' ? p.claimMap : {}) as Record<string, string>;
-  const email = claimString(claims, map['email'] || 'email')?.toLowerCase();
+  const emailClaim = map['email'] || 'email';
+  const email = claimString(claims, emailClaim)?.toLowerCase();
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, error: 'email_missing', target };
-  const verified = (claims as Record<string, unknown>)['email_verified'];
-  if ((p.requireEmailVerified ?? true) && verified !== true && verified !== 'true') {
-    log.warn({ providerId, email }, 'SSO: email not verified by the IdP');
-    return { ok: false, error: 'email_unverified', target };
+  if (p.requireEmailVerified ?? true) {
+    const verified = (claims as Record<string, unknown>)['email_verified'];
+    // 10.13.1: email_verified vouches for the `email` claim only — a mapped claim
+    // (upn, preferred_username …) must carry that same verified address
+    const verifiedEmail = verified === true || verified === 'true' ? claimString(claims, 'email')?.toLowerCase() : undefined;
+    if (verifiedEmail !== email) {
+      log.warn({ providerId, email, emailClaim }, 'SSO: email not verified by the IdP');
+      return { ok: false, error: 'email_unverified', target };
+    }
   }
 
   const domainName = email.slice(email.lastIndexOf('@') + 1);
@@ -363,6 +486,12 @@ export async function completeSsoCallback(
     }
   } else {
     if (!p.autoProvision) return { ok: false, error: 'no_account', target };
+    // 10.13.1: the address rules of self-registration (taken by an alias or a
+    // shared mailbox, reserved role names); fails closed without a registered check
+    if (!addressGuard || !(await addressGuard(email))) {
+      log.warn({ providerId, email }, 'SSO: address not available for auto-provisioning');
+      return { ok: false, error: 'no_account', target };
+    }
     try {
       user = await prisma.user.create({
         data: { email, displayName, passwordHash: null, role: 'USER', authSource: 'OIDC', externalId, domainId: domain.id },

@@ -27,7 +27,7 @@ import {
   finishWebAuthnRegistration,
   startWebAuthnAuthentication,
 } from '../mfa/index.js';
-import { requireBearerUser } from './bearer.js';
+import { requireBearerSession } from './bearer.js';
 
 const log = createLogger('auth:mfa-router');
 
@@ -64,14 +64,15 @@ function auditMfa(req: Request, userId: string, action: OwnerAuditAction): void 
   void recordOwnerAction({ userId, action, ipAddress: req.ip, userAgent: req.get('user-agent') });
 }
 
-type Handler = (req: Request, res: Response, userId: string) => Promise<void>;
+type Handler = (req: Request, res: Response, userId: string, sessionId: string | null) => Promise<void>;
 /** Bearer auth + error handling for the authenticated MFA routes. */
 function authed(fn: Handler) {
   return async (req: Request, res: Response): Promise<void> => {
-    const userId = await requireBearerUser(req, res);
-    if (!userId) return;
+    const auth = await requireBearerSession(req, res);
+    if (!auth) return;
+    const { userId } = auth;
     try {
-      await fn(req, res, userId);
+      await fn(req, res, userId, auth.sessionId);
     } catch (err) {
       log.error({ err, userId, path: req.path }, 'MFA route error');
       if (!res.headersSent) res.status(500).json({ error: 'Internal server error' });
@@ -102,7 +103,10 @@ mfaRouter.post('/totp/setup', authed(async (req, res, userId) => {
   }
   if (!(await requireEnrolmentOffered(res, userId))) return;
   if (!(await requireReauth(req, res, userId))) return;
-  const accountName = typeof req.body?.accountName === 'string' && req.body.accountName ? req.body.accountName : userId;
+  // 10.13.1: without a name (BCP setup) the authenticator entry shows the account's address, not its id
+  const accountName = typeof req.body?.accountName === 'string' && req.body.accountName
+    ? req.body.accountName
+    : (await prisma.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email ?? userId;
   res.json(await setupTotp(userId, 'CoreMail', accountName));
 }));
 
@@ -127,9 +131,10 @@ mfaRouter.post('/totp/confirm', authed(async (req, res, userId) => {
   res.json({ ok: true });
 }));
 
-mfaRouter.delete('/totp', authed(async (req, res, userId) => {
+mfaRouter.delete('/totp', authed(async (req, res, userId, sessionId) => {
   if (!(await requireReauth(req, res, userId))) return;
-  await disableTotp(userId);
+  // 10.13.1: like removing a passkey — the account's other sessions end, this one stays
+  await disableTotp(userId, sessionId);
   log.info({ userId }, 'TOTP disabled');
   auditMfa(req, userId, 'user.mfa.totp.disable');
   res.json({ ok: true });
@@ -174,12 +179,17 @@ mfaRouter.post('/webauthn/auth/start', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'challengeToken required' }); return; }
   try {
     const challenge = await getMfaChallenge(parsed.data.challengeToken);
-    if (!challenge || !challenge.methods.includes('webauthn')) {
-      res.status(401).json({ error: 'MFA challenge expired or invalid' });
+    // 10.13.1: codes, so the sign-in pages can react (expired → back to the password step)
+    if (!challenge) {
+      res.status(401).json({ error: 'MFA challenge expired or invalid', code: 'MFA_CHALLENGE_EXPIRED' });
+      return;
+    }
+    if (!challenge.methods.includes('webauthn')) {
+      res.status(401).json({ error: 'No security key for this sign-in', code: 'WEBAUTHN_UNAVAILABLE' });
       return;
     }
     const options = await startWebAuthnAuthentication(challenge.userId, parsed.data.challengeToken);
-    if (!options) { res.status(404).json({ error: 'No WebAuthn credentials found' }); return; }
+    if (!options) { res.status(404).json({ error: 'No WebAuthn credentials found', code: 'WEBAUTHN_UNAVAILABLE' }); return; }
     res.json(options);
   } catch (err) {
     log.error({ err }, 'WebAuthn auth start error');

@@ -120,6 +120,18 @@ RUN VITE_API_BASE_URL=${VITE_API_BASE_URL} \
 RUN VITE_API_BASE_URL=${VITE_API_BASE_URL} \
     pnpm --filter @coremail/admin-panel build
 
+# ── Stage: IP → country database (10.13.1) ────────────────────────────────────
+# DB-IP "IP to Country Lite" (CC BY 4.0, https://db-ip.com — attribution on the
+# BCP attack protection page and in docs/attack-protection.md). Current month,
+# falls back to the previous one; the build fails only when both are unavailable.
+# Release builds pass GEOIP_MONTH=YYYY-MM so a cached layer never ships an old file
+# (scripts/docker-push.sh, .github/workflows/docker-publish.yml).
+FROM node:22-alpine3.24 AS geoip
+ARG GEOIP_MONTH=
+WORKDIR /geoip
+COPY infra/docker/fetch-geoip.mjs ./
+RUN GEOIP_MONTH="${GEOIP_MONTH}" node fetch-geoip.mjs /geoip/dbip-country-lite.mmdb
+
 # ── Stage 3: Runtime ──────────────────────────────────────────────────────────
 FROM node:22-alpine3.24 AS runner
 WORKDIR /app
@@ -214,6 +226,10 @@ RUN for f in $(find /app/node_modules -name "libquery_engine-linux-musl.so.node"
 RUN mkdir -p /app/www
 COPY --from=frontend-builder /app/packages/web-client/dist  /app/www/owa
 COPY --from=frontend-builder /app/packages/admin-panel/dist /app/www/bcp
+
+# 10.13.1: IP → country database (storage geoip.ts). Not under /usr/share/GeoIP: the
+# compose geoip profile mounts a GeoLite2 volume there (that file wins when present).
+COPY --from=geoip /geoip/dbip-country-lite.mmdb /usr/share/dbip/dbip-country-lite.mmdb
 
 # Release notes for the BCP info page (GET /api/v1/changelog)
 COPY CHANGELOG.md /app/CHANGELOG.md

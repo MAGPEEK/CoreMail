@@ -6,7 +6,7 @@
  * on the wire they are read as one little-endian 64-bit value. Every mailbox
  * uses replica ID 1.
  *
- *  - Special folders without a database row: fixed counters 1..10.
+ *  - Special folders without a database row: fixed counters 1..17.
  *  - Database folders: 0x8000_0000_0000 | 47 bits of sha256(folder id) — stable
  *    across sessions and server restarts, collision-free in practice.
  *  - Messages: the message UID (mailbox-wide counter of the message store); a
@@ -50,10 +50,19 @@ export const SpecialCounter = {
   Tasks: 15n,
   /** Search folder below Finder (PidTagRemindersOnlineEntryId); empty until items have reminders. */
   Reminders: 16n,
+  /** 10.13.1: the delegate data folder "Freebusy Data" below Root (MS-OXODLGT 2.2.1): holds the Delegate Information object. */
+  FreebusyData: 17n,
 } as const;
 
 /** Highest counter of a special folder. */
-export const LAST_SPECIAL_COUNTER = SpecialCounter.Reminders;
+export const LAST_SPECIAL_COUNTER = SpecialCounter.FreebusyData;
+
+/**
+ * 10.13.1: the folder key under which the FAI store (objects/associated.ts) keeps the normal messages
+ * of Freebusy Data. No folder has it (folders: specials 1…17, client IDs from 2^32, database rows from
+ * 2^47), so no FAI path (associated table, PidTagAssociatedContentCount, ICS FAI rows) sees them.
+ */
+export const FREEBUSY_ITEMS_KEY = 0xfb00_0011n;
 
 const DB_FOLDER_BIT = 0x8000_0000_0000n;
 const COUNTER_MASK = 0xffff_ffff_ffffn;

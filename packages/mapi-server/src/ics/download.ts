@@ -17,7 +17,7 @@ import { evaluateRestriction } from '../props/restriction.js';
 import { messageSummaryBag } from '../objects/props.js';
 import { appointmentOf } from '../objects/appointment.js';
 import { associatedBag } from '../objects/associated.js';
-import { APPOINTMENT_COUNTER_RANGE } from '../ids.js';
+import { APPOINTMENT_COUNTER_RANGE, FREEBUSY_ITEMS_KEY } from '../ids.js';
 import { countersOf } from '../rop/ops/calendar.js';
 import { heldBytes } from '../objects/footprint.js';
 import { has, propertyFilter, SyncExtraFlag, SyncFlag, type SyncConfig } from './config.js';
@@ -89,26 +89,32 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   const restriction = config.restriction;
   const fai = new Map((await store.listAssociated(mailboxId, config.folderCounter)).map((r) => [`fai:${r.counter}`, r]));
   const faiRows = [...fai.values()].map((r) => objectRow(`fai:${r.counter}`, r.counter, r.changeNumber, r.createdAt));
+  // 10.13.1: Freebusy Data's normal messages (the Delegate Information object) are property bags like FAI messages
+  const bags = new Map<string, AssociatedRecord>(node?.special === 'freebusy'
+    ? (await store.listAssociated(mailboxId, FREEBUSY_ITEMS_KEY)).map((r) => [`fb:${r.counter}`, r] as const) : []);
+  const bagOf = (r: AssociatedRecord): PropertyBag => associatedBag(logon.guids, logon.named, r, config.folderCounter);
   // 10.9.6: plan from a slim read; full summaries only for the changes, read in batches as they are sent.
   // A restriction is evaluated on the full summary, so a restricted download reads it all.
   const messages: SyncRow[] = calendar ? await calendarRows(store, logon, calendar.id)
+    : bags.size > 0 ? [...bags].map(([id, r]) => objectRow(id, r.counter, r.changeNumber, r.createdAt))
     : !record ? [] : restriction ? await store.listMessages(record.id) : await store.listSyncRows(record.id);
   // shortcut: a restricted calendar download reads every event of the calendar up front.
   const events = calendar && restriction ? await store.calendarEvents(logon.mailbox, messages.map((m) => m.id)) : [];
   const eventBags = new Map(events.map((e) => [e.id, appointmentOf(logon, config.folderCounter, 0n, e, now)?.props ?? new Map()]));
   const inScope = (m: SyncRow): boolean => {
     if (!restriction) return true;
-    const bag: PropertyBag = calendar ? eventBags.get(m.id) ?? new Map() : messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
+    const fb = bags.get(m.id);
+    const bag: PropertyBag = calendar ? eventBags.get(m.id) ?? new Map() : fb ? bagOf(fb) : messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
     return evaluateRestriction(restriction, (t) => lookupProperty(bag, t));
   };
   const input: ContentsInput<SyncRow> = {
     guids: logon.guids, messages, inScope, state, highestModSeq,
     knownClientIds: await knownClientIds(store, logon, state),
     associated: faiRows,
-    ...(calendar ? { serverRanges: [APPOINTMENT_COUNTER_RANGE] } : {}),
+    ...(calendar ? { serverRanges: [APPOINTMENT_COUNTER_RANGE] } : node?.special === 'freebusy' ? { serverRanges: [] } : {}),
     options: {
       associated: has(config.flags, SyncFlag.FAI),
-      rewrites: calendar !== null,
+      rewrites: calendar !== null || bags.size > 0,
       normal: has(config.flags, SyncFlag.Normal),
       readState: has(config.flags, SyncFlag.ReadState),
       noDeletions: has(config.flags, SyncFlag.NoDeletions),
@@ -142,6 +148,14 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
       // client's state names its ID, so the next download reports it deleted.
       for (const m of batch) {
         if (plan.associated.has(m)) { yield faiChange(fai.get(m.id)!); continue; }
+        const fb = bags.get(m.id);
+        if (fb) {
+          yield objectChange(changeCtx, {
+            counter: fb.counter, bag: bagOf(fb), recipients: [], attachments: [], associated: false,
+            changeNumber: fb.changeNumber, lastModified: fb.updatedAt, size: fb.props.length,
+          });
+          continue;
+        }
         const f = full.get(m.id);
         if (!f) yield [];
         else yield calendar ? appointmentChange(m, f as CalendarEventRecord) : await messageChange(changeCtx, f as MessageSummary);
@@ -158,7 +172,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   return {
     source,
     checkpoint: () => contentsStateAfter(input, plan, Math.min(source.completed, plan.changes.length), source.finished),
-    bytes: heldBytes(messages) + heldBytes(events) + [...fai.values()].reduce((n, r) => n + r.props.length, 0),
+    bytes: heldBytes(messages) + heldBytes(events) + [...fai.values(), ...bags.values()].reduce((n, r) => n + r.props.length, 0),
   };
 }
 

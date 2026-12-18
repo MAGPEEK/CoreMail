@@ -193,3 +193,37 @@ export function evaluateRestriction(res: Restriction, get: PropertyGetter, overr
     case 'sub': return false;
   }
 }
+
+/** 10.13.1: tags whose string values describeRestriction shows (names and classes, not search text a user typed). */
+const SHOWN_STRING_IDS = new Set([0x001a, 0x0e1d, 0x3001, 0x3613, 0x7c08]); // MessageClass, NormalizedSubject, DisplayName, ContainerClass, ViewDescriptorName
+
+const hex = (t: number): string => `0x${(t >>> 0).toString(16).padStart(8, '0')}`;
+
+function describeValue(v: TaggedValue): string {
+  const x = v.value;
+  if (typeof x === 'string') return SHOWN_STRING_IDS.has(v.tag >>> 16) ? JSON.stringify(x.slice(0, 64)) : `<string ${x.length}>`;
+  if (Buffer.isBuffer(x)) return `<binary ${x.length}>`;
+  if (typeof x === 'number' || typeof x === 'bigint' || typeof x === 'boolean') return String(x);
+  if (x instanceof Date) return x.toISOString();
+  return '<value>';
+}
+
+/**
+ * 10.13.1: a one-line description of a restriction for debug logs (which properties a
+ * client looks for): tags, operators and values; free-text strings only as their length.
+ */
+export function describeRestriction(res: Restriction): string {
+  switch (res.type) {
+    case 'and': case 'or': return `${res.type}(${res.items.map(describeRestriction).join(',')})`;
+    case 'not': return `not(${describeRestriction(res.item)})`;
+    case 'content': return `content(${hex(res.tag)}~${describeValue(res.value)},fuzzy=${res.fuzzyLow}/${res.fuzzyHigh})`;
+    case 'property': return `prop(${hex(res.tag)} op${res.relop} ${describeValue(res.value)})`;
+    case 'compare': return `compare(${hex(res.tag1)} op${res.relop} ${hex(res.tag2)})`;
+    case 'bitmask': return `bitmask(${hex(res.tag)} mode${res.mode} 0x${res.mask.toString(16)})`;
+    case 'size': return `size(${hex(res.tag)} op${res.relop} ${res.size})`;
+    case 'exist': return `exist(${hex(res.tag)})`;
+    case 'sub': return `sub(${hex(res.subobject)},${describeRestriction(res.item)})`;
+    case 'comment': return `comment(${res.item ? describeRestriction(res.item) : ''})`;
+    case 'count': return `count(${res.count},${describeRestriction(res.item)})`;
+  }
+}

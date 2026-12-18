@@ -17,7 +17,8 @@ const CODE_MESSAGES: Record<string, string> = {
   MFA_INVALID_CODE:        'Der Code ist ungültig.',
   MFA_CHALLENGE_EXHAUSTED: 'Zu viele Fehlversuche. Bitte melden Sie sich erneut an.',
   REAUTH_REQUIRED:         'Bitte bestätigen Sie die Änderung mit Ihrem aktuellen Passwort.',
-  REAUTH_FAILED:           'Das Passwort ist falsch.',
+  // 10.13.1: the confirmation may also be a code or a passkey
+  REAUTH_FAILED:           'Die Bestätigung ist fehlgeschlagen. Bitte prüfen Sie Passwort oder Code.',
   REAUTH_LOCKED:           'Zu viele Fehlversuche. Bitte warten Sie einige Minuten.',
   TOTP_ALREADY_ENABLED:    'Die Zwei-Faktor-Authentifizierung ist bereits aktiv.',
   MFA_NOT_VERIFIED:        'Diese Aktion erfordert eine Anmeldung mit zweitem Faktor.',
@@ -38,6 +39,17 @@ const CODE_MESSAGES: Record<string, string> = {
   LOGIN_THROTTLED:         'Bitte warten Sie, bevor Sie es erneut versuchen.',
   // 10.12.1: the directory (LDAP) could not be reached — not counted as a failed sign-in
   LOGIN_UNAVAILABLE:       'Die Anmeldung ist vorübergehend nicht möglich. Bitte versuchen Sie es in Kürze erneut.',
+  // 10.13.1: sign-in and MFA step answers that used to show the English server text
+  INVALID_CREDENTIALS:     'E-Mail-Adresse oder Passwort ist falsch.',
+  MFA_CHALLENGE_EXPIRED:   'Der Anmeldeschritt ist abgelaufen. Bitte melden Sie sich erneut an.',
+  MFA_IP_BLOCKED:          'Zu viele fehlgeschlagene Bestätigungen. Bitte versuchen Sie es später erneut.',
+  WEBAUTHN_UNAVAILABLE:    'Für diese Anmeldung ist kein Sicherheitsschlüssel verfügbar. Bitte wählen Sie einen anderen Weg.',
+};
+
+// 10.13.1: plain English server errors (no code) that reach users
+const RAW_MESSAGES: Record<string, string> = {
+  'Event not found':      'Der Termin wurde nicht gefunden.',
+  'Occurrence not found': 'Das Vorkommen des Termins wurde nicht gefunden.',
 };
 
 /**
@@ -54,7 +66,7 @@ export function apiErrorFromBody(body: unknown, status: number, fallback = `HTTP
   if (status === 413 && !code) {
     return new ApiError(tooLargeText((b as { maxBytes?: unknown }).maxBytes, useLanguageStore.getState().lang), 'MESSAGE_TOO_LARGE', status);
   }
-  const known = code ? CODE_MESSAGES[code] : undefined;
+  const known = (code ? CODE_MESSAGES[code] : undefined) ?? (error ? RAW_MESSAGES[error] : undefined);
   const message = known
     ?? (typeof b.message === 'string' && b.message ? b.message : undefined)
     ?? error

@@ -82,12 +82,13 @@ function countingStore(store: MailStore, loads: { n: number }): MailStore {
 interface ParsedRop { def: RopDef; req: object & RopHead; raw: Buffer }
 
 /** Debug view of a request: scalars and short strings, sizes of buffers (no content). */
-function describeRequest(req: object): Record<string, unknown> {
+export function describeRequest(req: object): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(req)) {
     if (typeof v === 'bigint') out[k] = '0x' + v.toString(16);
     else if (Buffer.isBuffer(v)) out[k] = `<${v.length} bytes>`;
-    else if (typeof v === 'string') out[k] = v.slice(0, 80);
+    // 10.13.1: a whole legacy DN (the CoreMail prefix alone is 80 characters, the id follows)
+    else if (typeof v === 'string') out[k] = v.slice(0, 256);
     else if (typeof v === 'number' || typeof v === 'boolean') out[k] = v;
   }
   return out;

@@ -277,7 +277,25 @@ function route(method, url, body) {
   }
   if (path === '/admin/dashboard') return dashboard();
   if (path === '/admin/security/attacks/summary') {
-    return { total24h: 3, total1h: 0, byType: [{ type: 'BRUTE_FORCE', count: 3 }], topIps: [{ ip: '203.0.113.7', count: 3 }], latestEvents: [], isUnderAttack: false };
+    return { total24h: 3, total1h: 0, byType: [{ type: 'BRUTE_FORCE', count: 3 }], topIps: [{ ip: '203.0.113.7', count: 3, country: 'DE' }, { ip: '198.51.100.4', count: 1, country: null }], latestEvents: [], isUnderAttack: false };
+  }
+  if (path === '/admin/security/protection/locks') {
+    const now = new Date().toISOString();
+    return { ips: [{ scope: 'ip', id: '185.220.101.1', ip: '185.220.101.1', country: 'DE', account: null, remainingSec: 540, strikes: 2, failures: 12, protocol: 'imap', lockedAt: now }], accounts: [], truncated: false, repeatWindowDays: 7 };
+  }
+  if (path === '/admin/security/protection/rules') {
+    const now = new Date().toISOString();
+    return {
+      block: [
+        { id: 'r1', kind: 'BLOCK', cidr: '8.8.8.8', country: 'US', note: 'Test', auto: true, expiresAt: null, createdBy: null, createdAt: now, expired: false },
+        { id: 'r2', kind: 'BLOCK', cidr: '192.0.2.0/24', country: null, note: '', auto: false, expiresAt: null, createdBy: 'admin@example.test', createdAt: now, expired: false },
+      ],
+      allow: [], callerIp: '127.0.0.1', callerVerdict: 'none', envExempt: [], maxEntries: 1000,
+    };
+  }
+  if (path === '/admin/security/protection/settings') {
+    const lim = (min, max) => ({ min, max });
+    return { notifyEnabled: true, notifyRecipient: '', failureAlertThreshold: 10, autoBlockEnabled: true, autoBlockThreshold: 3, autoBlockDays: 7, effectiveRecipients: ['admin@example.test'], limits: { failureAlertThreshold: lim(1, 1000), autoBlockThreshold: lim(1, 50), autoBlockDays: lim(1, 365) } };
   }
   return {};
 }

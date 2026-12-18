@@ -279,16 +279,17 @@ export const passkeyRateLimit = (req: Request, res: Response, next: NextFunction
   req.method === 'GET' && req.path === '/status' ? next() : passkeyFlowLimit(req, res, next);
 
 /**
- * SSO flow (v6.1) — start/callback/exchange: 60 per 15 minutes per IP (one
- * login = 3 requests). The public provider list (GET /auth/sso/providers) is
- * exempt so the login page cannot lock users out.
+ * SSO flow (v6.1) — start/callback/exchange: 300 per 15 minutes per IP (one
+ * login = 3–4 requests; 10.13.1: raised from 60 — an office behind one NAT
+ * address signs in together in the morning). The public provider list
+ * (GET /auth/sso/providers) is exempt so the login page cannot lock users out.
  */
 const ssoFlowLimit = rateLimit({
   windowMs: 15 * 60 * 1_000,
-  max: 60,
+  max: 300,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { error: 'Too many SSO attempts. Please try again in 15 minutes.' },
+  message: { error: 'Too many SSO attempts. Please try again in 15 minutes.', code: 'RATE_LIMITED' },
 });
 export const ssoRateLimit = (req: Request, res: Response, next: NextFunction): unknown =>
   req.method === 'GET' && req.path === '/providers' ? next() : ssoFlowLimit(req, res, next);

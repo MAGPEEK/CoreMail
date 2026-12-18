@@ -102,7 +102,6 @@ export const unsupportedRops: RopDef[] = [
   // Source/Dest, ByteCount; every failure carries ReadByteCount + WrittenByteCount.
   notSupported(RopId.CopyToStream, 'RopCopyToStream', input(1 + 8), Z(16)),
   notSupported(RopId.CloneStream, 'RopCloneStream', output(0)),
-  notSupported(RopId.GetRulesTable, 'RopGetRulesTable', output(1)),
   notSupported(RopId.ModifyPermissions, 'RopModifyPermissions', modifyRows((r) => readTaggedValue(r))),
   notSupported(RopId.ModifyRules, 'RopModifyRules', modifyRows(skipRuleValue)),
   notSupported(RopId.GetOwningServers, 'RopGetOwningServers', input(8)),

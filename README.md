@@ -136,3 +136,8 @@ Found a bug or missing a feature? Open an issue on [GitHub](https://github.com/M
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+Third-party data shipped in the app image: IP geolocation by
+[DB-IP.com](https://db-ip.com) ("IP to Country Lite", licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) — see
+[docs/attack-protection.md](docs/attack-protection.md).

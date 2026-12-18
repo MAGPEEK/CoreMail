@@ -92,6 +92,24 @@ DELETE /api/v1/user/trusted-devices        revokes all → { revoked }
 policy of the account is "Aus", Settings → Sicherheit shows a note instead of the TOTP /
 security-key setup (enrolled factors stay and can be removed).
 
+10.13.1: the MFA changes of Settings → Sicherheit (TOTP on/off, new backup codes, adding a
+security key) are confirmed like the passkeys panel: with the password (not offered to a
+passkey-only account), an authenticator or backup code (when TOTP is on or codes are left) or a
+passkey (`lib/reauthChoices.ts`; the server's `verifyReauth` takes `currentPassword`, `mfaCode` or
+`webauthnFlowId` + `webauthnResponse`). Only a password is reused for the backup codes right
+after the TOTP setup — a code or a passkey is single use, so the dialog asks once more.
+Turning TOTP off ends every other session of the account (the current one stays), like removing
+a passkey (`DELETE /auth/mfa/totp` → `revokeAllSessions`, reason `totp-disabled`).
+
+10.13.1, sign-in step: an expired (10 minutes) or already used MFA challenge answers
+`401 MFA_CHALLENGE_EXPIRED` on `/auth/mfa/verify` and `/auth/mfa/webauthn/auth/start` — it is not
+counted as a failed code (neither the per-IP budget nor the account lockout); both sign-in pages
+go back to the password step with a German hint, like after `MFA_CHALLENGE_EXHAUSTED`. The checks
+that do not depend on the code (account active, maintenance mode, Webmail switch) run before the
+code is checked, so a refused sign-in no longer uses up a backup code. A wrong password carries
+`code: INVALID_CREDENTIALS` (the English `error` stays for API clients), the per-IP MFA limit
+`MFA_IP_BLOCKED`, a challenge without a security key `WEBAUTHN_UNAVAILABLE`.
+
 ### Read state and read receipts
 
 ```
@@ -352,7 +370,11 @@ Rules (storage `src/auth/mfa-enforcement.ts`):
   CalDAV/CardDAV are refused as well (JMAP `401`, DAV `403`). The password sign-in itself keeps
   working (otherwise nobody could enrol). The webmail shows the mandatory page `/mfa-enrolment`
   (TOTP and security-key setup of Einstellungen → Sicherheit, sign-out; "Weiter zum Webmail" once
-  a factor is set up — the backup codes stay visible until then). The BCP shows its MFA page.
+  a factor is set up — the backup codes stay visible until then). The BCP shows its MFA page;
+  10.13.1: that page sets up an authenticator app itself (password → QR code / secret → code →
+  backup codes shown once; `components/TotpSetupCard.tsx`, the same `/auth/mfa` routes with the
+  BCP session), so an admin whose Webmail access is off is no longer stuck. The setup without an
+  `accountName` names the authenticator entry with the account's address.
 - Enrolling publishes `mfa-change` (auth invalidation bus): the cached state is dropped at once in
   every service; otherwise the per-process caches (policy 15 s, per user 15 s) expire.
 - A missing or unreadable state is a temporary failure (`503`), never "allowed".

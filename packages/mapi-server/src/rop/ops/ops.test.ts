@@ -953,7 +953,6 @@ const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
   [0x39, w().u8(0).u8(1).u8(0).u8(0).u8(0).u16(1).u32(TAG.Subject).toBuffer(), 0],
   [0x3a, w().u8(0).u8(1).u64(10n).toBuffer(), 0],
   [0x3b, w().u8(0).u8(1).toBuffer(), 1],
-  [0x3f, w().u8(0).u8(1).u8(0).toBuffer(), 1],
   [0x40, w().u8(0).u8(0).u16(1).u8(0x01).u16(2).u32(TAG.EntryId).u16(3).bytes(b(3)).u32(0x66730003).u32(0x800).toBuffer(), 0],
   [0x41, w().u8(0).u8(0).u16(1).u8(0x01).u16(3).bytes(ruleValues).toBuffer(), 0],
   [0x42, w().u8(0).u64(1n).toBuffer(), 0],
