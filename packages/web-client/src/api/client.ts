@@ -328,7 +328,8 @@ export async function login(email: string, password: string): Promise<LoginResul
     }
     // 9.4: Webmail off; 10.6: passkey-only account (told only after a correct password)
     // 10.8: LOGIN_THROTTLED carries `retryAfter` (the login page shows a countdown)
-    if (body.code === 'PROTOCOL_DISABLED' || body.code === 'PASSWORD_LOGIN_DISABLED' || body.code === 'LOGIN_THROTTLED') {
+    if (body.code === 'PROTOCOL_DISABLED' || body.code === 'PASSWORD_LOGIN_DISABLED' || body.code === 'LOGIN_THROTTLED'
+      || body.code === 'LOGIN_UNAVAILABLE') {
       throw apiErrorFromBody(body, res.status);
     }
     throw new Error(body.error);

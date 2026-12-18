@@ -392,6 +392,7 @@ export async function loginAdmin(email: string, password: string): Promise<Login
     const body = await res.json().catch(() => ({ error: 'Login failed' })) as { error?: string; message?: string; code?: string };
     if (body.error === 'maintenance') throw new Error(body.message ?? 'Wartungsmodus aktiv');
     if (body.code === 'ACCOUNT_LOCKED') throw new Error('Zu viele fehlgeschlagene Anmeldeversuche. Bitte versuchen Sie es später erneut.');
+    if (body.code === 'LOGIN_UNAVAILABLE') throw new Error('Die Anmeldung ist vorübergehend nicht möglich. Bitte versuchen Sie es in Kürze erneut.');
     throw apiErrorFromBody(body, res.status, 'Anmeldung fehlgeschlagen');
   }
   // v8.1: the refresh token arrives as HttpOnly cookie, not in the body

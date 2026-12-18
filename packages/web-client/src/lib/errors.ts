@@ -36,6 +36,8 @@ const CODE_MESSAGES: Record<string, string> = {
   PASSKEYS_DISABLED:       'Passkeys sind für dieses Konto nicht freigeschaltet.',
   // 10.8: wait time after failed sign-ins (the login pages show a translated countdown)
   LOGIN_THROTTLED:         'Bitte warten Sie, bevor Sie es erneut versuchen.',
+  // 10.12.1: the directory (LDAP) could not be reached — not counted as a failed sign-in
+  LOGIN_UNAVAILABLE:       'Die Anmeldung ist vorübergehend nicht möglich. Bitte versuchen Sie es in Kürze erneut.',
 };
 
 /**
