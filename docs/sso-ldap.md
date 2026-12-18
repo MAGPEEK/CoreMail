@@ -180,10 +180,13 @@ Registered as the `ldap` step of the shared login service
    password removed, sessions revoked); OIDC accounts never. Inactive → refused.
 4. Bind with the service account, search `userDN` with `userFilter` —
    placeholders `{{username}}` (local part), `{{email}}`, `{{domain}}`, escaped
-   per RFC 4515 (not stripped). Exactly one entry is required.
+   per RFC 4515 (not stripped). Exactly one entry is required. 10.12.1: when the
+   sync has a `groupFilter`, the login search is `(&<userFilter><groupFilter>)` — a
+   directory user outside the group cannot sign in and gets no mailbox.
 5. The entry's mail attribute (`attributeMap.email`, default `mail`) must equal the
    login address.
-6. Bind as the found DN with the password (separate connection).
+6. Bind as the found DN with the password (separate connection). Only LDAP result
+   code 49 (invalidCredentials) is a wrong password.
 7. A stored directory id (`externalId = ldap:<objectGUID|entryUUID>`) must match.
 8. First login creates the user (authSource LDAP) **and provisions the mailbox**.
 
@@ -192,8 +195,22 @@ Transport: `ssl` (ldaps) or `startTls`; certificate verification `tlsVerify`
 loopback or `LDAP_ALLOW_INSECURE=true`.
 
 Mail protocols: `verifyLdapMailPassword(email, password)` resolves to
-`{ userId }` on success and `false` otherwise (never throws); register it with
-`registerExternalPasswordVerifier(verifyLdapMailPassword)` from `@coremail/storage`.
+`{ userId }` on success and `false` for a refusal; the service registers it with
+`registerLdapMailVerifier()` (= `registerExternalPasswordVerifier('ldap', ldapMailPasswordVerifier)`
+from `@coremail/storage`).
+
+Directory outage (10.12.1): a service bind, search or user bind that fails for any
+other reason than invalid credentials (connection refused / reset, timeout, busy …)
+is no verdict. `authenticateLdap` and the mail verifier throw an
+`AuthenticatorUnavailableError` (`@coremail/storage/auth`); the mail protocols answer
+a temporary failure (`verifyMailCredentials` status `error`: IMAP/POP3/SMTP temporary
+error, EAS/JMAP/DAV/Autodiscover 503) and the web login answers `503 LOGIN_UNAVAILABLE`.
+Neither counts a failed login, so an outage never locks accounts or client IPs.
+
+Password reset (10.12.1): the password of an LDAP account lives in the directory.
+The admin reset (`PUT /api/v1/admin/mailboxes/:id { password }`) is refused with
+`400 external_directory` for LDAP and OIDC accounts (as the self-service reset); the
+BCP shows no reset action for them.
 
 Passkeys (10.6): LDAP accounts may register CoreMail passkeys (re-authentication with the
 directory password). The passkey sign-in does not bind against the directory: it checks that the
@@ -214,10 +231,29 @@ default daily; Redis lock `ldap:sync:lock:<domainId>`, one run per domain).
   LDAP users that are missing in the result or disabled in AD
   (`userAccountControl` 0x2) — `active=false`, `deactivatedBySync=true`, sessions
   revoked. Nothing is deleted.
-- Re-activates only accounts the sync itself deactivated.
+- Re-activates only accounts the sync itself deactivated. 10.12.1: an admin's change
+  of `active` (BCP, EMS) clears `deactivatedBySync`, so the sync never re-activates an
+  account an admin deactivated.
 - LOCAL accounts with a directory address are reported as conflicts (unless
   `allowLocalTakeover`).
-- If the directory returns no users at all, nobody is deactivated.
+- If no directory entry matches an account (existing or creatable), nobody is
+  deactivated. 10.12.1: an entry skipped because its mail is outside the domain still
+  counts as seen for the account with its directory id, and a directory-id conflict
+  counts as seen for its address — neither is a departure.
+- Safety limit (10.12.1): deactivations are planned first. A run that would deactivate
+  more than one account and more than 25 % of the domain's active LDAP accounts (`MAX_DEACTIVATION_SHARE`)
+  deactivates **nobody**; creates, updates and re-activations still apply. The run is
+  recorded as blocked (`lastSyncResult.blocked = { wouldDeactivate, activeLdapUsers }`,
+  shown in the BCP) and the admins get one notice per blocked period (attack-protection
+  notice recipients). After checking the directory an admin may run it once with
+  `POST …/sync { "force": true }` — BCP "Trotzdem synchronisieren" (shown only after a
+  blocked run, with a confirmation); the forced run is audited (`ldap.sync.force`).
+  Scheduled runs never force.
+- The sync never deactivates the last active Organization Management account (skipped
+  with a warning, `lastSyncResult.keptAdmins`).
+- Every deactivation / re-activation is published to the grantees of the account's
+  mailbox (delegates, folder permissions: `permission-change`); deactivations revoke the
+  sessions with the reasons `ldap-sync-disabled` / `ldap-sync-removed`.
 - The result is stored in `LdapConfig.lastSyncResult`.
 
 ### Connection test

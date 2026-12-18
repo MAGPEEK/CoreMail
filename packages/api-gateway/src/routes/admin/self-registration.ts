@@ -21,6 +21,8 @@ import { requireArea } from '../../middleware/auth.js';
 import { requireUnscoped, scopeOf, scopeParam } from '../../middleware/admin-scope.js';
 import { domainIdWhere } from '../../lib/admin-scope.js';
 import { audit, auditContext } from '../../lib/audit.js';
+import { revokeAllSessions } from '@coremail/storage/auth';
+import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
 import {
   SELF_REGISTRATION_MODES, generateInviteCode, hashInviteCode, inviteStatus, settingsFromRow,
   type SelfRegistrationSettings,
@@ -244,8 +246,12 @@ adminSelfRegistrationRouter.post('/pending/:id/reject', async (req: Request, res
     res.status(404).json({ error: 'Not found' }); return;
   }
   const objectKeys = await userMessageObjectKeys(id);
+  const grantees = await ownerMailboxGrantees(id); // before the cascade removes the grants
   await prisma.user.delete({ where: { id } });
   void releaseMessageObjectsQuietly(objectKeys);
+  // 10.12.1: as DELETE /admin/mailboxes/:id — revocation mark + cached logins, then the grantees
+  await revokeAllSessions(id, { reason: 'deleted' });
+  await publishPermissionChange(grantees);
   audit({
     actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
     action: 'auth.register.reject', targetType: 'mailbox', targetId: id, targetName: p.user.email,

@@ -162,6 +162,23 @@ test('ALWAYS_AUDIT covers the action names the middleware really writes', () => 
   assert.ok(ALWAYS_AUDIT.test('passkey.admin_recovery_issue') && ALWAYS_AUDIT.test('mailbox.mfa.reset'), 'existing alternatives kept');
 });
 
+test('10.12.1 review: restores and LDAP connection changes / syncs are always audited', () => {
+  const id = 'c' + 'd'.repeat(24);
+  const routes: Array<[string, string, string]> = [
+    ['POST', '/backups/restore', 'backups.restore.post'],
+    ['POST', `/backups/import/${id}`, 'backups.import.post'],
+    ['PUT', `/ldap/${id}`, 'ldap.put'],
+    ['DELETE', `/ldap/${id}`, 'ldap.delete'],
+    ['POST', `/ldap/${id}/sync`, 'ldap.sync.post'],
+  ];
+  for (const [method, path, expected] of routes) {
+    assert.equal(buildAction(method, path).action, expected, `${method} ${path}`);
+    assert.ok(ALWAYS_AUDIT.test(expected), expected);
+  }
+  for (const a of ['backup.restore', 'backup.mbox.import', 'ldap.sync.force']) assert.ok(ALWAYS_AUDIT.test(a), a);
+  for (const a of ['backups.full.post', 'backups.mailbox.post', 'backup.importer', 'ldapx.put']) assert.equal(ALWAYS_AUDIT.test(a), false, a);
+});
+
 test('10.12.1: retention policy / tag / assignment changes and backup deletions are audited with the toggle off', async () => {
   const id = 'c' + 'a'.repeat(24);
   const id2 = 'c' + 'b'.repeat(24);

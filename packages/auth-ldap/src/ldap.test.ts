@@ -29,6 +29,8 @@ const SERVICE_PW = 'svc-secret';
 let directory: DirUser[] = [];
 const filtersSeen: string[] = [];
 const binds: { dn: string; password: string }[] = [];
+/** 10.12.1: when set, every user (non-service) bind fails with this error (directory outage). */
+let userBindError: Error | null = null;
 
 function unescape(v: string): string {
   return v.replace(/\\([0-9a-fA-F]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
@@ -69,6 +71,7 @@ const fakeFactory = () => ({
   async bind(dn: string, password: string) {
     binds.push({ dn, password });
     if (dn === SERVICE_DN && password === SERVICE_PW) return;
+    if (userBindError) throw userBindError;
     const u = directory.find((d) => d.entry.dn === dn);
     if (!u || password === '' || u.password !== password) throw Object.assign(new Error('Invalid credentials'), { code: 49 });
   },
@@ -96,6 +99,7 @@ beforeEach(async () => {
   redis.store.clear();
   filtersSeen.length = 0;
   binds.length = 0;
+  userBindError = null;
   const d = await db.domain.create({ data: { name: 'example.com' } });
   domainId = d['id'] as string;
   await db.domain.create({ data: { name: 'other.org' } });
@@ -301,13 +305,18 @@ test('sync creates, updates, deactivates and never deletes', async () => {
   await db.session.create({ data: { userId: gone['id'], tokenHash: 'h1', expiresAt: new Date(Date.now() + 1e6) } });
   await db.user.create({ data: { email: 'loc@example.com', authSource: 'LOCAL', passwordHash: 'x', domainId } });
   const manual = await db.user.create({ data: { email: 'manual@example.com', authSource: 'LDAP', active: false, domainId } });
+  // 10.12.1: two unchanged accounts keep each run's deactivations within the 25 % limit
+  for (const uid of ['stay1', 'stay2']) {
+    await db.user.create({ data: { email: `${uid}@example.com`, authSource: 'LDAP', displayName: `User ${uid}`, externalId: `ldap:guid-${uid}`, domainId } });
+    directory.push(person(uid, `${uid}@example.com`, 'x'));
+  }
   directory.push(person('loc', 'loc@example.com', 'x'));
   directory.push(person('manual', 'manual@example.com', 'x'));
   directory.push(person('ext', 'ext@other.org', 'x'));
   directory.push(person('off', 'off@example.com', 'x', { userAccountControl: '514' }));
 
   const r = await ldap.syncLdapUsers(domainId);
-  assert.equal(r.found, 6);
+  assert.equal(r.found, 8);
   assert.equal(r.created, 1, 'bob created');
   assert.equal(r.updated, 2, 'alice + manual (attributes only) updated');
   assert.equal(r.deactivated, 1, 'gone deactivated');
@@ -326,7 +335,7 @@ test('sync creates, updates, deactivates and never deletes', async () => {
   assert.equal(db.session.rows.filter((s) => s['userId'] === gone['id']).length, 0, 'sessions revoked');
   assert.equal(by('loc@example.com')['authSource'], 'LOCAL', 'LOCAL untouched');
   assert.equal(by('manual@example.com')['active'], false, 'manual deactivation respected');
-  assert.equal(db.user.rows.length, 5, 'nothing deleted (4 existing + bob)');
+  assert.equal(db.user.rows.length, 7, 'nothing deleted (6 existing + bob)');
   assert.ok(db.ldapConfig.rows[0]!['lastSyncAt'] instanceof Date);
   void manual;
 
@@ -379,4 +388,101 @@ test('connection test binds and searches', async () => {
   assert.deepEqual(r.lookup, { email: 'alice@example.com', found: true, dn: 'uid=alice,ou=people,dc=example,dc=com', mailMatches: true, ambiguous: false });
   const bad = await ldap.testLdapConnection({ ...(db.ldapConfig.rows[0] as object), bindPassword: 'nope' } as never);
   assert.equal(bad.success, false);
+});
+
+// ── 10.12.1 review ────────────────────────────────────────────────────────────
+
+const ldapUser = (uid: string, extra: Record<string, unknown> = {}) => db.user.create({
+  data: { email: `${uid}@example.com`, authSource: 'LDAP', displayName: `User ${uid}`, externalId: `ldap:guid-${uid}`, domainId, ...extra },
+});
+const anyLock = { async acquire() { return true; }, async release() { /* no-op */ } };
+
+test('10.12.1 sync: entries skipped for their mail or a directory-id conflict still count as seen — no mass deactivation', async () => {
+  for (const uid of ['alice', 'bob', 'carol']) await ldapUser(uid);
+  // the mail attribute moved to another domain: the directory id still names the account
+  directory = [person('alice', 'alice@corp.example.net', 'x'), person('bob', 'bob@corp.example.net', 'x')];
+  // carol's entry carries another directory id: a conflict, but she has not left the directory
+  directory.push(person('carol', 'carol@example.com', 'x', { objectGUID: 'guid-other' }));
+  const r = await ldap.syncLdapUsers(domainId);
+  assert.equal(r.deactivated, 0);
+  assert.equal(r.blocked, undefined);
+  assert.deepEqual(r.conflicts, ['carol@example.com']);
+  assert.equal(r.skipped, 2);
+  assert.ok(db.user.rows.every((u) => u['active'] !== false));
+
+  // no entry matches any account at all → nobody is deactivated
+  directory = [person('zed', 'zed@elsewhere.org', 'x')];
+  const r2 = await ldap.syncLdapUsers(domainId);
+  assert.equal(r2.deactivated, 0);
+  assert.equal(r2.blocked, undefined);
+  assert.ok(db.user.rows.every((u) => u['active'] !== false));
+});
+
+test('10.12.1 sync: more than 25 % deactivations → nobody deactivated, one notice; force proceeds, never the last org admin', async () => {
+  const notices: unknown[] = [];
+  ldap.setLdapSyncBlockedNotifier(async (n) => { notices.push(n); });
+  try {
+    await ldapUser('alice');
+    await ldapUser('bob');
+    const gone = await ldapUser('gone');
+    const boss = await ldapUser('boss', { role: 'ORGANIZATION_MANAGEMENT' });
+    await db.session.create({ data: { userId: gone['id'], tokenHash: 'g1', expiresAt: new Date(Date.now() + 1e6) } });
+    // gone and boss left the directory: 2 of 4 active accounts (50 %)
+    const r = await ldap.syncLdapUsers(domainId);
+    assert.equal(r.deactivated, 0);
+    assert.equal(r.blocked?.wouldDeactivate, 2);
+    assert.equal(r.blocked?.activeLdapUsers, 4);
+    assert.ok(db.user.rows.every((u) => u['active'] !== false), 'nobody deactivated');
+    assert.equal(db.session.rows.length, 1, 'no session revoked');
+    const stored = db.ldapConfig.rows[0]!['lastSyncResult'] as { ok: boolean; blocked?: { wouldDeactivate: number } };
+    assert.equal(stored.blocked?.wouldDeactivate, 2, 'the BCP sees the blocked run');
+    assert.deepEqual(notices, [{ domainId, domainName: 'example.com', wouldDeactivate: 2, activeLdapUsers: 4 }]);
+
+    // the next scheduled run is blocked as well — no second notice
+    const again = await ldap.runLdapSyncLocked(domainId, anyLock);
+    assert.ok(again.blocked);
+    assert.equal(notices.length, 1);
+
+    // an admin's forced run proceeds; the only Organization Management account stays active
+    const f = await ldap.runLdapSyncLocked(domainId, anyLock, { force: true });
+    assert.equal(f.forced, true);
+    assert.equal(f.blocked, undefined);
+    assert.equal(f.deactivated, 1);
+    assert.deepEqual(f.keptAdmins, ['boss@example.com']);
+    const by = (id: unknown) => db.user.rows.find((u) => u['id'] === id)!;
+    assert.equal(by(gone['id'])['active'], false);
+    assert.equal(by(gone['id'])['deactivatedBySync'], true);
+    assert.equal(by(boss['id'])['active'], true);
+    assert.equal(db.session.rows.length, 0, 'sessions of the deactivated account revoked');
+  } finally {
+    ldap.setLdapSyncBlockedNotifier(null);
+  }
+});
+
+test('10.12.1 login: the sync group filter applies — a directory user outside the group cannot sign in', async () => {
+  await db.ldapConfig.update({ where: { domainId }, data: { groupFilter: '(memberOf=cn=mail,dc=example,dc=com)' } });
+  directory[0]!.entry['memberOf'] = 'cn=mail,dc=example,dc=com';
+  assert.equal((await ldap.ldapAuthDecision('alice@example.com', 'alice-pw')).ok, true);
+  assert.deepEqual(await ldap.ldapAuthDecision('bob@example.com', 'bob-pw'), { ok: false, reason: 'not_found' });
+  assert.equal(filtersSeen.at(-1), '(&(sAMAccountName=bob)(memberOf=cn=mail,dc=example,dc=com))');
+  assert.equal(db.user.rows.filter((u) => u['email'] === 'bob@example.com').length, 0, 'no account, no mailbox');
+  assert.equal(ldap.buildLoginFilter('uid={{username}}', 'a@x.org', 'memberOf=g'), '(&(uid=a)(memberOf=g))');
+  assert.equal(ldap.buildLoginFilter('(uid={{username}})', 'a@x.org', '  '), '(uid=a)');
+});
+
+test('10.12.1: a directory outage is no wrong password — web and mail sign-in get "unavailable", not a failure', async () => {
+  userBindError = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+  assert.deepEqual(await ldap.ldapAuthDecision('alice@example.com', 'alice-pw'), { ok: false, reason: 'error' });
+  const unavailable = (err: unknown) => sauth.isAuthenticatorUnavailable(err);
+  await assert.rejects(ldap.authenticateLdap('alice@example.com', 'whatever'), unavailable);
+  // mail protocols: the verifier throws → verifyMailCredentials answers a temporary failure (no counted failure)
+  await assert.rejects(ldap.ldapMailPasswordVerifier({ id: 'x', email: 'alice@example.com', authSource: 'LDAP' }, 'whatever', { protocol: 'imap', ip: '192.0.2.1' } as never), unavailable);
+  // web login: authenticatePassword rethrows it (login() → `unavailable`)
+  for (const n of sauth.listAuthenticators()) sauth.unregisterAuthenticator(n);
+  sauth.registerAuthenticator(ldap.ldapAuthenticator());
+  await assert.rejects(sauth.authenticatePassword('alice@example.com', 'whatever'), unavailable);
+  // invalidCredentials (49) stays a wrong password
+  userBindError = null;
+  assert.deepEqual(await ldap.ldapAuthDecision('alice@example.com', 'nope'), { ok: false, reason: 'wrong_password' });
+  assert.equal(await sauth.authenticatePassword('alice@example.com', 'nope'), null);
 });

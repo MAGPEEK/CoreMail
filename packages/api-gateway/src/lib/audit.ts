@@ -81,7 +81,10 @@ async function isAuditEnabled(): Promise<boolean> {
 // 'user.mfa.' (the user's own remembered devices) — sign-in factor changes are always traceable.
 // 10.12.1: 'compliance.retention.' (retention policies, tags, assignments, runs — they delete mail) and
 // deleting backup jobs / archives / schedules ('backups.jobs.delete' … and the explicit 'backup.job.delete' …).
-export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.retention\.|backups?\.(jobs?|archive|schedules?)\.delete$)/i;
+// 10.12.1 review: restores write mailbox content ('backups.restore.post', 'backups.import.post', the explicit
+// 'backup.restore' / 'backup.mbox.import'); 'ldap.' = LDAP connection changes (who may sign in, which accounts
+// the sync deactivates), manual syncs and the forced sync 'ldap.sync.force'.
+export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.retention\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.)/i;
 
 /**
  * Write an audit log entry asynchronously (fire-and-forget).

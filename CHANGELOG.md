@@ -31,6 +31,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Availability endpoint** (`/EWS/Exchange.asmx`): the request body is capped at 32 KB (was 64 KB), and a body with more than 2000 attributes is refused before parsing.
 - **Free/busy:** an event saved before 10.12.0 with an unknown `CLASS` value is now treated as private (its stored classification still said `PUBLIC`); the class is derived from the stored iCalendar data on read, no data is changed.
 - **REST free/busy** (`POST /api/v1/calendar/freebusy`): an address requested more than once (case-insensitive) is answered once, and at most 2000 busy blocks are returned per user, as by the availability endpoint.
+- **Free/busy:** an event whose unknown `CLASS` value cannot be parsed counts as private as well.
+- **LDAP sync:** a directory entry skipped because its mail is outside the domain, or because of a directory-id conflict, still counts as present for its account — such accounts are no longer deactivated. The "nobody is deactivated" guard now counts the entries that matched an account, not the raw result.
+- **LDAP sync and self-registration:** deactivating or re-activating an account through the LDAP sync, and rejecting a pending self-registration, now notify the delegates and folder grantees of the account's mailbox and end its sessions as an admin deactivation / deletion does; IMAP IDLE and the webmail event stream also react to the sync's deactivation reasons.
+- **LDAP sync:** an admin's change of an account's active state is never undone by the sync; the sync never deactivates the last active Organization Management account.
+- **MAPI:** the periodic re-check of shared and delegated logons no longer ends a logon that was opened again under the same id while the check ran.
+- **JMAP EventSource:** the accounts are no longer resolved on every push; they are re-read on a permission change and at least every 30 s.
+- **Audit log:** mailbox restores (`backups.restore`, `backups.import`) and LDAP connection changes and syncs are always logged.
+
+### Security
+
+- **LDAP sync safety limit:** a sync run that would deactivate more than 25 % of the domain's active LDAP accounts deactivates nobody. The run is shown as stopped in BCP → LDAP-Verzeichnis → Synchronisation and the admins get one notice. After checking the directory an admin can run it once anyway ("Trotzdem synchronisieren", `POST /api/v1/admin/ldap/:domainId/sync` with `{ "force": true }`, always audited as `ldap.sync.force`); scheduled runs never override the limit.
+- **LDAP outage is no failed login:** only the directory's "invalid credentials" answer counts as a wrong password. When the directory cannot be reached, mail programs get a temporary error and the web login answers `503 LOGIN_UNAVAILABLE`; no failed login is counted, so an outage no longer locks accounts or client addresses.
+- **LDAP group filter at sign-in:** the sync's group filter now also applies to the login lookup — a directory user outside the group can no longer sign in or get a mailbox.
+- **Admin password reset** of an LDAP or OIDC account is refused (`400 external_directory`, as the self-service reset); the BCP no longer offers it for these accounts.
+- **Logs:** Autodiscover and the LDAP login record a failed login's user name only when it looks like a mail address (masked otherwise).
 
 ### Tests
 

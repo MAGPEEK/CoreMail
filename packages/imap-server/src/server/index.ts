@@ -875,7 +875,8 @@ async function dispatchCommand(session: ImapSession, segments: CommandSegment[])
 export function applyAuthInvalidation(event: { userId: string; reason?: string }): void {
   invalidateAccessCaches();
   const everyone = event.reason === 'permission-change';
-  const ownerGone = event.reason === 'deactivated' || event.reason === 'deleted' || event.reason === 'ldap-sync-removed';
+  const ownerGone = event.reason === 'deactivated' || event.reason === 'deleted'
+    || event.reason === 'ldap-sync-disabled' || event.reason === 'ldap-sync-removed';
   const ofOwner = (session: ImapSession): boolean => {
     const entry = session.foreignAccess?.list.find((m) => m.mailboxId === session.selected?.mailboxId);
     return !entry || entry.ownerUserId === event.userId;

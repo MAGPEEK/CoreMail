@@ -43,6 +43,9 @@ interface SyncResult {
   error?: string;
   found?: number; created?: number; updated?: number; deactivated?: number; reactivated?: number; skipped?: number;
   conflicts?: string[];
+  /** 10.12.1: the run would have deactivated more than 25 % of the active LDAP accounts — nobody was deactivated. */
+  blocked?: { wouldDeactivate: number; activeLdapUsers: number };
+  forced?: boolean;
   finishedAt?: string;
 }
 
@@ -70,6 +73,7 @@ const fill = (text: string, vars: Record<string, string | number>): string =>
 function syncSummary(t: T, r: SyncResult | null | undefined): string {
   if (!r) return '—';
   if (!r.ok) return fill(t('aux_ldap_sync_error'), { error: r.error ?? t('aux_ldap_unknown') });
+  if (r.blocked) return fill(t('aux_ldap_sync_blocked'), { n: r.blocked.wouldDeactivate, total: r.blocked.activeLdapUsers });
   return fill(t('aux_ldap_sync_counts'), { found: r.found ?? 0, created: r.created ?? 0, updated: r.updated ?? 0, deactivated: r.deactivated ?? 0 })
     + (r.reactivated ? fill(t('aux_ldap_sync_reactivated'), { n: r.reactivated }) : '')
     + (r.conflicts?.length ? fill(t('aux_ldap_sync_conflicts'), { n: r.conflicts.length }) : '');
@@ -457,15 +461,29 @@ function ConfigForm({ domainId, domains, onSaved }: {
 function SyncSection({ configs }: { configs: LdapSummary[] }) {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
 
+  // 10.12.1: `force` overrides the deactivation limit for this one run (audited server-side)
   const syncMut = useMutation({
-    mutationFn: (domainId: string) => api.post<{ ok: boolean; syncedAt: string; result: SyncResult }>(`/admin/ldap/${domainId}/sync`, {}),
-    onSuccess: (r, domainId) => {
+    mutationFn: ({ domainId, force }: { domainId: string; force: boolean }) =>
+      api.post<{ ok: boolean; syncedAt: string; result: SyncResult }>(`/admin/ldap/${domainId}/sync`, force ? { force: true } : {}),
+    onSuccess: (r, { domainId }) => {
       void qc.invalidateQueries({ queryKey: ['admin-ldap'] });
-      toast.success(`${configs.find(c => c.domainId === domainId)?.domainName}: ${syncSummary(t, { ...r.result, ok: true })}`);
+      const text = `${configs.find(c => c.domainId === domainId)?.domainName}: ${syncSummary(t, { ...r.result, ok: true })}`;
+      if (r.result.blocked) toast.error(text); else toast.success(text);
     },
     onError: (e: Error) => toast.error(e.message),
   });
+
+  async function forceSync(c: LdapSummary) {
+    const blocked = c.lastSyncResult?.blocked;
+    if (!blocked) return;
+    if (await confirm({
+      title: fill(t('aux_ldap_sync_force_title'), { domain: c.domainName }),
+      message: fill(t('aux_ldap_sync_force_message'), { n: blocked.wouldDeactivate, total: blocked.activeLdapUsers }),
+      confirmLabel: t('aux_ldap_sync_force'),
+    })) syncMut.mutate({ domainId: c.domainId, force: true });
+  }
 
   return (
     <div className="space-y-4">
@@ -503,14 +521,26 @@ function SyncSection({ configs }: { configs: LdapSummary[] }) {
                 </td>
                 <td className="px-4 py-3">
                   <Can area="identity" access="write">
+                  <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => syncMut.mutate(c.domainId)}
+                    onClick={() => syncMut.mutate({ domainId: c.domainId, force: false })}
                     disabled={c.enabled === false || syncMut.isPending}
                     className="flex items-center gap-1 text-xs px-2.5 py-1 border border-line rounded hover:bg-surface-2 disabled:opacity-40"
                   >
-                    <RotateCcw size={11} className={syncMut.isPending && syncMut.variables === c.domainId ? 'animate-spin' : ''} aria-hidden="true" /> {t('aux_ldap_sync_now')}
+                    <RotateCcw size={11} className={syncMut.isPending && syncMut.variables?.domainId === c.domainId ? 'animate-spin' : ''} aria-hidden="true" /> {t('aux_ldap_sync_now')}
                   </button>
+                  {c.lastSyncResult?.blocked && (
+                    <button
+                      type="button"
+                      onClick={() => { void forceSync(c); }}
+                      disabled={c.enabled === false || syncMut.isPending}
+                      className="text-xs px-2.5 py-1 border border-danger-line text-danger-fg rounded hover:bg-danger-bg disabled:opacity-40"
+                    >
+                      {t('aux_ldap_sync_force')}
+                    </button>
+                  )}
+                  </div>
                   </Can>
                 </td>
               </tr>
@@ -649,10 +679,13 @@ export function LdapPage() {
   });
 
   const syncMut = useMutation({
-    mutationFn: (domainId: string) => api.post(`/admin/ldap/${domainId}/sync`, {}),
-    onSuccess: (_d, domainId) => {
+    mutationFn: (domainId: string) => api.post<{ ok: boolean; result: SyncResult }>(`/admin/ldap/${domainId}/sync`, {}),
+    onSuccess: (r, domainId) => {
       void qc.invalidateQueries({ queryKey: ['admin-ldap'] });
-      toast.success(fill(t('aux_ldap_sync_done'), { domain: configs.find(c => c.domainId === domainId)?.domainName ?? '' }));
+      const domain = configs.find(c => c.domainId === domainId)?.domainName ?? '';
+      // 10.12.1: a run stopped by the deactivation limit is no success
+      if (r.result?.blocked) toast.error(`${domain}: ${syncSummary(t, { ...r.result, ok: true })}`);
+      else toast.success(fill(t('aux_ldap_sync_done'), { domain }));
     },
     onError: (e: Error) => toast.error(e.message),
   });

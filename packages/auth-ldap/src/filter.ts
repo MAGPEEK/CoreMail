@@ -39,6 +39,17 @@ export function buildUserFilter(template: string, email: string): string {
   return filled.startsWith('(') ? filled : `(${filled})`;
 }
 
+/**
+ * 10.12.1: the login lookup — the user filter, restricted by the sync's `groupFilter`
+ * when one is set (a directory user outside the group cannot sign in or get a mailbox).
+ */
+export function buildLoginFilter(template: string, email: string, groupFilter?: string | null): string {
+  const user = buildUserFilter(template, email);
+  const extra = groupFilter?.trim();
+  if (!extra) return user;
+  return `(&${user}${extra.startsWith('(') ? extra : `(${extra})`})`;
+}
+
 /** Filter for the directory sync: persons with a mail attribute, optionally restricted by `groupFilter`. */
 export function buildSyncFilter(mailAttribute: string, groupFilter?: string | null): string {
   const attr = mailAttribute.replace(/[^A-Za-z0-9;.-]/g, '');

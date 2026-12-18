@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { createLogger, PROTO_VERIFIED_HEADER } from '@coremail/core';
+import { createLogger, PROTO_VERIFIED_HEADER, safeAccountLabel } from '@coremail/core';
 import {
   prisma, verifyMailCredentials, clientIpInfoFromRequest, effectiveProtocolAccess, legacyDnFor, mapiEndpointsFor, mapiHttpsTrusted,
   listAccessibleMailboxes, isMailboxMapped,
@@ -445,7 +445,9 @@ export async function handleAutodiscoverV1(req: Request, res: Response): Promise
   if (auth.status !== 'ok') {
     // v7: no derivative of a submitted password is ever logged. Failed attempts
     // are bounded by the shared lockout (per IP and per account).
-    log.warn({ login, ip: clientIp, status: auth.status, userAgent: req.get('User-Agent') ?? '' },
+    // 10.12.1 review: the login is attacker-supplied — only a mail-address-shaped login is recorded
+    const account = safeAccountLabel(login.slice(0, 320)) ?? '';
+    log.warn({ login: account, ip: clientIp, status: auth.status, userAgent: req.get('User-Agent') ?? '' },
       'Autodiscover v1: authentication failed');
     // 8.0.0: the database row is sampled (per IP and in total per minute) — the pino
     // line above records every attempt.
@@ -455,10 +457,10 @@ export async function handleAutodiscoverV1(req: Request, res: Response): Promise
         level:    'WARN',
         service:  'autodiscover',
         category: 'AUTODISCOVER_AUTH',
-        message:  `Autodiscover Basic-Auth failed: ${login.slice(0, 320)} (${auth.status})`,
+        message:  `Autodiscover Basic-Auth failed: ${account} (${auth.status})`,
         metadata: {
           protocol:  'AUTODISCOVER',
-          email:     login.slice(0, 320),
+          email:     account,
           reason:    auth.status === 'mfa_app_password_required' ? 'MFA_APP_PASSWORD_REQUIRED' : 'WRONG_PASSWORD_OR_USER',
           ip:        clientIp || 'unknown',
           userAgent: (req.get('User-Agent') ?? '').slice(0, 256),

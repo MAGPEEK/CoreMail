@@ -134,6 +134,6 @@ test('10.12.1: an event saved before 10.12.0 with an unknown CLASS value is priv
     ['Fay override only', false], // the unknown class of an override does not touch the series
   ]);
   assert.equal(seriesClass({ classification: 'PUBLIC', icalData: 'CLASS:Public\r\n' }), 'PUBLIC');
-  assert.equal(seriesClass({ classification: 'PUBLIC', icalData: 'not a calendar\r\nCLASS:X-Y' }), 'PUBLIC', 'unparsable: the column');
+  assert.equal(seriesClass({ classification: 'PUBLIC', icalData: 'not a calendar\r\nCLASS:X-Y' }), 'PRIVATE', '10.12.1 review: unparsable with an unknown CLASS → PRIVATE');
   assert.equal(seriesClass({ classification: 'CONFIDENTIAL', icalData: '' }), 'CONFIDENTIAL');
 });

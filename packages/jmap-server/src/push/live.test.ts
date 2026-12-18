@@ -212,7 +212,10 @@ describe('JMAP EventSource after credential changes', () => {
     };
     try {
       assert.deepEqual(await states('shared-team'), ['shared-team']);
-      sharedGrants.set('u2', []); // revoked — no event needed
+      // revoked: the admin API publishes permission-change to the grantee (also for an owner's deactivation)
+      sharedGrants.set('u2', []);
+      await publish({ userId: 'u2', reason: 'permission-change' });
+      await new Promise((r) => setTimeout(r, 50));
       assert.deepEqual(await states('shared-team'), []);
       sharedGrants.set('u2', ['sales']);
       assert.deepEqual(await states('shared-sales'), [], 'not yet known to the stream');

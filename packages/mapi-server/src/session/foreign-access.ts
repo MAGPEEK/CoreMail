@@ -42,6 +42,8 @@ export async function revalidateForeignLogons(session: MapiSession, store: MailS
       log.warn({ err, userId: session.user.userId }, 'Mailbox access not readable — the logon ends');
       return null;
     });
+    // 10.12.1: the logon id may have been released and reused while the check ran — act only on the logon checked
+    if (session.logons.get(logon.logonId) !== logon) continue;
     if (!current) {
       session.dropLogon(logon.logonId);
       ended++;

@@ -138,6 +138,7 @@ adminMailboxesRouter.get('/', async (req: Request, res: Response) => {
     select: {
       id: true, email: true, displayName: true, role: true, active: true, quotaBytes: true, usedBytes: true, domainId: true, createdAt: true,
       lastLoginAt: true, quotaWarningBytes: true, quotaProhibitSendBytes: true,
+      authSource: true, // 10.12.1: the BCP offers no password reset for LDAP / OIDC accounts
     },
     orderBy: { email: 'asc' },
   });
@@ -318,7 +319,7 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
 
   const user = await prisma.user.findUnique({
     where: { id },
-    select: { id: true, email: true, role: true, active: true, quotaBytes: true, quotaWarningBytes: true, quotaProhibitSendBytes: true },
+    select: { id: true, email: true, role: true, active: true, authSource: true, quotaBytes: true, quotaWarningBytes: true, quotaProhibitSendBytes: true },
   });
   if (!user) { res.status(404).json({ error: 'Mailbox not found' }); return; }
 
@@ -333,6 +334,12 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
     forbidden(res, 'Only Organization Management may change roles'); return;
   }
   if (!isSelf && await refuseManageAccount(res, actor.role, { id, role: user.role }, 'Only Organization Management may modify admin accounts')) return;
+  // 10.12.1: an LDAP / OIDC account's password lives in the directory / IdP — a
+  // local hash would be a second, unmanaged password (as the self-service reset)
+  if (parsed.data.password && user.authSource !== 'LOCAL') {
+    res.status(400).json({ error: 'The password of this account is managed by the external directory', code: 'external_directory' });
+    return;
+  }
 
   const { displayName, role, active, quotaBytes, quotaWarningBytes, quotaProhibitSendBytes, password, revokeAppPasswords } = parsed.data;
   if (revokeAppPasswords && !password) {
@@ -352,7 +359,8 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
     data: {
       ...(displayName ? { displayName } : {}),
       ...(role ? { role } : {}),
-      ...(active !== undefined ? { active } : {}),
+      // 10.12.1: an admin's decision on `active` is never undone by the LDAP sync
+      ...(active !== undefined ? { active, ...(active !== user.active ? { deactivatedBySync: false } : {}) } : {}),
       ...(quotaBytes !== undefined ? { quotaBytes: BigInt(quotaBytes) } : {}),
       ...(quotaWarningBytes !== undefined ? { quotaWarningBytes: quotaWarningBytes === null ? null : BigInt(quotaWarningBytes) } : {}),
       ...(quotaProhibitSendBytes !== undefined ? { quotaProhibitSendBytes: quotaProhibitSendBytes === null ? null : BigInt(quotaProhibitSendBytes) } : {}),

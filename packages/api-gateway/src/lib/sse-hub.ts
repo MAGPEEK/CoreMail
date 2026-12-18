@@ -243,7 +243,9 @@ export function getSseHub(): SseHub {
       const { prisma, mailboxAudience } = await import('@coremail/storage');
       return mailboxAudience(prisma as never, mailboxId);
     });
-    onAuthInvalidation((e) => { if (e.reason === 'permission-change' || e.reason === 'deactivated' || e.reason === 'deleted') audience.clear(); });
+    // 10.12.1: the LDAP sync deactivates owners with its own reasons
+    const ownerGone = new Set(['permission-change', 'deactivated', 'deleted', 'ldap-sync-disabled', 'ldap-sync-removed']);
+    onAuthInvalidation((e) => { if (e.reason !== undefined && ownerGone.has(e.reason)) audience.clear(); });
     hub = new SseHub({
       pushMailNew: async (userId, payload) => {
         const { sendMailNotification } = await import('./push.js');

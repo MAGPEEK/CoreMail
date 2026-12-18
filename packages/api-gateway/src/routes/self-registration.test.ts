@@ -419,8 +419,13 @@ test('BCP approvals: list filtered by scope, approve activates, reject deletes, 
   assert.equal(reg['decidedBy'], 'rm@a.example');
   assert.equal((await call('POST', `/api/v1/admin/self-registration/pending/${String(anna['id'])}/approve`, {}, tok('org'))).status, 404, 'only once');
 
+  // 10.12.1 review: a rejected account ends like a deleted mailbox (revocation mark + cached logins)
+  const events: Array<{ userId: string; reason: string }> = [];
+  const stop = core.onAuthInvalidation((e) => events.push({ userId: e.userId, reason: String(e.reason) }));
   const rj = await call('POST', `/api/v1/admin/self-registration/pending/${String(bert['id'])}/reject`, {}, tok('org'));
+  stop();
   assert.equal(rj.status, 200);
+  assert.ok(events.some((e) => e.userId === bert['id'] && e.reason === 'deleted'), JSON.stringify(events));
   assert.ok(!db.user.rows.some((u) => u['id'] === bert['id']), 'account deleted');
   // an approved account can no longer be "rejected"
   assert.equal((await call('POST', `/api/v1/admin/self-registration/pending/${String(anna['id'])}/reject`, {}, tok('org'))).status, 404);

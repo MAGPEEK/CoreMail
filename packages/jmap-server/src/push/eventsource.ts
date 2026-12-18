@@ -1,9 +1,11 @@
 /**
  * EventSource push (RFC 8620 §7.3): GET /jmap/eventsource?types=…&closeafter=…&ping=…
  *
- * 10.12.1: the accounts are resolved again on every flush (a revoked account's
- * state changes stop, as on the WebSocket) and on a `permission-change` of the
- * user (a newly granted account is pushed without a reconnect).
+ * 10.12.1: the accounts are resolved again on a `permission-change` of the user
+ * (a revoked account's state changes stop, a newly granted account is pushed
+ * without a reconnect — revocations, owner deactivations and deletions all
+ * publish it to the grantees) and every ACCOUNTS_REFRESH_MS as a fallback for a
+ * lost event. Flushes use the last resolution (no query per flush).
  */
 import type { Request, Response } from 'express';
 import { createLogger, onAuthInvalidation } from '@coremail/core';
@@ -13,6 +15,9 @@ import { registerPushConnection } from './live.js';
 import { MAX_PUSH_CONNECTIONS, pushConnectionGate } from '../request-limits.js';
 
 const log = createLogger('jmap:eventsource');
+
+/** Fallback re-resolution of the stream's accounts (as the IMAP access cache lifetime). */
+export const ACCOUNTS_REFRESH_MS = 30_000;
 
 export async function eventSourceHandler(req: Request, res: Response): Promise<void> {
   const user = req.jmapUser!;
@@ -26,11 +31,11 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
   res.once('close', release); // every end of the stream (client gone, closeafter, credential change, error)
   if (req.socket.destroyed) { release(); return; } // client left during authentication: 'close' already fired
   /** Accounts of the user at the last resolution: changes of other accounts are dropped without a query (10.9.6). */
+  let mine: Array<{ accountId: string; mailboxId: string | null }> = [];
   let mineIds = new Set<string>();
-  const refresh = async (): Promise<Array<{ accountId: string; mailboxId: string | null }>> => {
-    const mine = accountsOf(await resolveAccounts(user));
+  const refresh = async (): Promise<void> => {
+    mine = accountsOf(await resolveAccounts(user));
     mineIds = new Set(mine.map((a) => a.accountId));
-    return mine;
   };
   await refresh();
 
@@ -52,7 +57,7 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
     const ids = new Set(dirty);
     dirty.clear();
     if (!ids.size) return;
-    const list = (await refresh()).filter((a) => ids.has(a.accountId));
+    const list = mine.filter((a) => ids.has(a.accountId));
     if (!list.length) return;
     const change = await buildStateChange(list, types);
     if (!Object.keys(change.changed).length) return;
@@ -67,6 +72,8 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
   changeBus.on('change', onChange);
 
   const ping = pingSec > 0 ? setInterval(() => res.write(`event: ping\ndata: {"interval":${pingSec}}\n\n`), pingSec * 1000) : null;
+  const accountsTimer = setInterval(() => { void refresh().catch((err) => log.warn({ err }, 'accounts refresh')); }, ACCOUNTS_REFRESH_MS);
+  accountsTimer.unref();
 
   // v7.1.0: the stream ends when its credentials become invalid (the client's
   // reconnect then fails with 401).
@@ -79,6 +86,7 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
     unwatchGrants();
     changeBus.off('change', onChange);
     if (ping) clearInterval(ping);
+    clearInterval(accountsTimer);
     if (timer) clearTimeout(timer);
     if (!res.writableEnded) res.end();
   };

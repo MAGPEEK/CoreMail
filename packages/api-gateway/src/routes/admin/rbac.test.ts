@@ -18,8 +18,8 @@ process.env['BACKUP_SERVICE_URL'] = 'http://127.0.0.1:1';
 type Row = Record<string, unknown>;
 const auditRows: Row[] = [];
 const users: Record<string, Row> = {
-  u_user:  { id: 'u_user',  email: 'user@ex.com',  displayName: 'U', role: 'USER', active: true, passwordHash: '$2b$SECRET', quotaBytes: 1n, usedBytes: 0n, domainId: 'd1' },
-  u_admin: { id: 'u_admin', email: 'adm@ex.com',   displayName: 'A', role: 'SERVER_MANAGEMENT', active: true, passwordHash: '$2b$SECRET2', quotaBytes: 1n, usedBytes: 0n, domainId: 'd1' },
+  u_user:  { id: 'u_user',  email: 'user@ex.com',  displayName: 'U', role: 'USER', active: true, passwordHash: '$2b$SECRET', quotaBytes: 1n, usedBytes: 0n, domainId: 'd1', authSource: 'LOCAL' },
+  u_admin: { id: 'u_admin', email: 'adm@ex.com',   displayName: 'A', role: 'SERVER_MANAGEMENT', active: true, passwordHash: '$2b$SECRET2', quotaBytes: 1n, usedBytes: 0n, domainId: 'd1', authSource: 'LOCAL' },
 };
 const updates: Row[] = [];
 let ldapStored: Row | null = { domainId: 'd1', host: 'ldap', port: 636, ssl: true, baseDN: 'dc=x', bindDN: 'cn=a', bindPassword: 'LDAP-SECRET', userDN: 'ou=u', userFilter: 'f', groupFilter: null, attributeMap: {}, syncEnabled: true, lastSyncAt: null, createdAt: new Date() };

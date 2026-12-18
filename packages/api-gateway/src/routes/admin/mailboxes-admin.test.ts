@@ -102,8 +102,8 @@ before(async () => {
 after(() => server?.close());
 beforeEach(() => {
   users = {
-    'actor-ORGANIZATION_MANAGEMENT': { id: 'actor-ORGANIZATION_MANAGEMENT', email: 'boss@ex.com', role: 'ORGANIZATION_MANAGEMENT', active: true, quotaBytes: 0n },
-    u1: { id: 'u1', email: 'bob@ex.com', role: 'USER', active: true, quotaBytes: 0n },
+    'actor-ORGANIZATION_MANAGEMENT': { id: 'actor-ORGANIZATION_MANAGEMENT', email: 'boss@ex.com', role: 'ORGANIZATION_MANAGEMENT', active: true, quotaBytes: 0n, authSource: 'LOCAL' },
+    u1: { id: 'u1', email: 'bob@ex.com', role: 'USER', active: true, quotaBytes: 0n, authSource: 'LOCAL' },
   };
   sharedRows = { sm1: { id: 'sm1', email: 'team@ex.com' } };
   aliases = { 'sales@ex.com': { id: 'a1' } };
@@ -220,6 +220,37 @@ test('an admin password reset removes the recovery address (an intruder must not
   recovery = { u1: { id: 'r1', userId: 'u1', address: 'me@else.test', verifiedAt: new Date() } };
   assert.equal((await call('PUT', `${M}/u1`, { displayName: 'Bob' })).status, 200);
   assert.ok(recovery['u1']);
+});
+
+test('10.12.1 review: an admin password reset of an LDAP / OIDC account is refused (400 external_directory)', async () => {
+  for (const authSource of ['LDAP', 'OIDC']) {
+    users['ext'] = { id: 'ext', email: 'ext@ex.com', role: 'USER', active: true, quotaBytes: 0n, authSource };
+    const r = await call('PUT', `${M}/ext`, { password: 'correct-horse-9' });
+    assert.equal(r.status, 400, authSource);
+    assert.equal(r.json['code'], 'external_directory');
+  }
+  assert.equal(writes.filter((w) => w.op === 'user.update').length, 0, 'nothing written');
+  // other edits of the account still work
+  assert.equal((await call('PUT', `${M}/ext`, { displayName: 'Ext' })).status, 200);
+});
+
+test('10.12.1 review: an admin change of `active` clears deactivatedBySync (the LDAP sync never undoes it)', async () => {
+  users['ext'] = { id: 'ext', email: 'ext@ex.com', role: 'USER', active: false, deactivatedBySync: true, quotaBytes: 0n, authSource: 'LDAP' };
+  fake.models['mailboxDelegate'] = { findMany: () => [] };
+  fake.models['folderPermission'] = { findMany: () => [] };
+  try {
+    assert.equal((await call('PUT', `${M}/ext`, { active: true })).status, 200);
+    assert.deepEqual(writes.at(-1)!.data, { active: true, deactivatedBySync: false });
+    users['ext']!['active'] = true;
+    assert.equal((await call('PUT', `${M}/ext`, { active: false })).status, 200);
+    assert.deepEqual(writes.at(-1)!.data, { active: false, deactivatedBySync: false });
+    // an unchanged value leaves the flag alone
+    assert.equal((await call('PUT', `${M}/ext`, { active: true })).status, 200);
+    assert.deepEqual(writes.at(-1)!.data, { active: true });
+  } finally {
+    delete fake.models['mailboxDelegate'];
+    delete fake.models['folderPermission'];
+  }
 });
 
 test('RBAC page data: role-assignments readable by every organisation-area role, minimal fields', async () => {

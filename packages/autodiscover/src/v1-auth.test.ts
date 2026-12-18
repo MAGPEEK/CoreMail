@@ -67,6 +67,17 @@ test('MFA account with the primary password → 401, no password derivative is l
   assert.doesNotMatch(logged, /pwLen|pwCodes|codes=/);
 });
 
+test('10.12.1 review: a login that is no mail address is never stored raw (masked placeholder)', async () => {
+  systemLogs.length = 0;
+  const raw = 'Sommer2026!<b>x</b>';
+  assert.equal((await run(raw, 'x')).status, 401);
+  await new Promise((r) => setImmediate(r));
+  const logged = JSON.stringify(systemLogs);
+  assert.ok(systemLogs.length > 0);
+  assert.doesNotMatch(logged, /Sommer2026|<b>/);
+  assert.match(logged, /ungültige Eingabe/);
+});
+
 test('8.0.0: failed logins write a bounded number of SystemLog rows (pino logs every attempt)', async () => {
   systemLogs.length = 0;
   for (let i = 0; i < 40; i++) {

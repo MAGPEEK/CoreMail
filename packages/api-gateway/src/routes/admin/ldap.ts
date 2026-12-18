@@ -6,7 +6,9 @@
  * PUT    /api/v1/admin/ldap/:domainId           — create / update (empty bindPassword on update = unchanged)
  * DELETE /api/v1/admin/ldap/:domainId           — delete
  * POST   /api/v1/admin/ldap/:domainId/test      — connect + service bind + search ({ email? } looks up one login)
- * POST   /api/v1/admin/ldap/:domainId/sync      — run the directory sync now (Redis lock, 409 while running)
+ * POST   /api/v1/admin/ldap/:domainId/sync      — run the directory sync now (Redis lock, 409 while running);
+ *                                                 10.12.1: { force: true } overrides the deactivation limit for this
+ *                                                 run (audited `ldap.sync.force`); a blocked run answers 200 with result.blocked
  *
  * v6.1: the sync really syncs (@coremail/auth-ldap syncLdapUsers) and the test
  * really binds; bindPassword is never returned (only `hasBindPassword`).
@@ -19,6 +21,7 @@ import { runLdapSyncLocked, testLdapConnection, LdapSyncBusyError } from '@corem
 import { requireArea } from '../../middleware/auth.js';
 import { publicLdapConfig } from '../../lib/secrets.js';
 import { invalidInputMessage } from '../../lib/zod-message.js';
+import { audit, auditContext } from '../../lib/audit.js';
 
 const log = createLogger('admin:ldap');
 export const adminLdapRouter: RouterType = Router();
@@ -142,13 +145,26 @@ adminLdapRouter.post('/:domainId/sync', async (req: Request, res: Response) => {
   const cfg = await prisma.ldapConfig.findUnique({ where: { domainId }, select: { id: true, enabled: true } });
   if (!cfg) { res.status(404).json({ error: 'Konfiguration nicht gefunden' }); return; }
   if (!cfg.enabled) { res.status(409).json({ error: 'LDAP ist für diese Domain deaktiviert' }); return; }
+  // 10.12.1: an admin override of the deactivation limit for this one run (scheduled runs never force)
+  const force = (req.body as { force?: unknown } | undefined)?.force === true;
+  const auditForced = (changes: Record<string, unknown>, success: boolean, errorMsg?: string): void => {
+    if (!force) return;
+    audit({
+      actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
+      action: 'ldap.sync.force', targetType: 'ldap', targetId: domainId,
+      changes, success, ...(errorMsg !== undefined ? { errorMsg } : {}),
+      ...auditContext(req),
+    });
+  };
   try {
-    const result = await runLdapSyncLocked(domainId);
-    log.info({ domainId, created: result.created, deactivated: result.deactivated }, 'LDAP sync run by admin');
+    const result = await runLdapSyncLocked(domainId, undefined, { force });
+    log.info({ domainId, created: result.created, deactivated: result.deactivated, blocked: !!result.blocked, force }, 'LDAP sync run by admin');
+    auditForced({ deactivated: result.deactivated, reactivated: result.reactivated, keptAdmins: result.keptAdmins ?? [] }, true);
     res.json({ ok: true, syncedAt: result.finishedAt, result });
   } catch (err) {
     if (err instanceof LdapSyncBusyError) { res.status(409).json({ error: 'Eine Synchronisation läuft bereits' }); return; }
     log.error({ err, domainId }, 'LDAP sync failed');
+    auditForced({}, false, (err as Error).message);
     res.status(502).json({ error: `Synchronisation fehlgeschlagen: ${(err as Error).message}` });
   }
 });

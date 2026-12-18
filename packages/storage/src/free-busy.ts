@@ -116,7 +116,10 @@ const UNKNOWN_CLASS_LINE = /^CLASS(?:;[^:\r\n]*)?:[ \t]*(?!(?:PUBLIC|PRIVATE|CON
  */
 export function seriesClass(e: { classification: string; icalData: string }): string {
   if (e.classification !== 'PUBLIC' || !UNKNOWN_CLASS_LINE.test(e.icalData)) return e.classification;
-  return stricterClassification(e.classification, parseCalendarObject(e.icalData)?.main.classification);
+  const parsed = parseCalendarObject(e.icalData);
+  // 10.12.1 review: an unknown CLASS value that cannot be parsed is still no PUBLIC (RFC 5545: PRIVATE)
+  if (!parsed) return 'PRIVATE';
+  return stricterClassification(e.classification, parsed.main.classification);
 }
 
 export async function busyForUser(caller: FreeBusyCaller, target: FreeBusyTarget, start: Date, end: Date): Promise<UserBusy> {

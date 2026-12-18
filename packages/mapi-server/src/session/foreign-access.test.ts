@@ -131,3 +131,16 @@ test('10.12.1: a revocation while RopLogon awaits its lookups refuses the logon 
   assert.equal(responseHead(r).returnValue, 0x3f2, 'ecLoginPerm');
   assert.equal(session.logons.has(1), false);
 });
+
+test('10.12.1 review: a logon id reused while the re-check awaits is not dropped by the stale result', async () => {
+  const { store, session } = await setup(SHARED);
+  const checked = session.logons.get(1)!;
+  store.foreignAccess = async () => {
+    // meanwhile the client released logon 1 and logged on again under the same id
+    session.logons.set(1, { ...checked, mailbox: { ...checked.mailbox } });
+    return null; // the access of the logon that was checked is gone
+  };
+  assert.equal(await revalidateIfDue(session, store, session.foreignCheckedAt + FOREIGN_RECHECK_MS), 0);
+  assert.equal(session.logons.has(1), true, 'the new logon stays');
+  assert.notEqual(session.logons.get(1), checked);
+});

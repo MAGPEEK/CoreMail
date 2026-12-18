@@ -58,9 +58,30 @@ export interface ExternalAuthenticator {
   /**
    * Verify the credentials. `user` is the CoreMail user with that email, if
    * any (a step may provision users itself). Return the authenticated userId
-   * or null. Throwing counts as "not authenticated".
+   * or null. Throwing counts as "not authenticated" — except an
+   * AuthenticatorUnavailableError (10.12.1): the backend could not decide, the
+   * login fails without counting a failure.
    */
   authenticate(email: string, password: string, user: AuthenticatorUser | null): Promise<{ userId: string } | null>;
+}
+
+/**
+ * 10.12.1: thrown by an authenticator whose backend cannot decide (directory
+ * unreachable, bind error other than invalid credentials). Not a wrong
+ * password: authenticatePassword() rethrows it, login() answers `unavailable`
+ * and counts no failure. Recognised by its flag (isAuthenticatorUnavailable),
+ * not by `instanceof` — packages may load separate copies of this module.
+ */
+export class AuthenticatorUnavailableError extends Error {
+  readonly authenticatorUnavailable = true;
+  constructor(name: string) {
+    super(`${name}: the directory is temporarily unavailable`);
+    this.name = 'AuthenticatorUnavailableError';
+  }
+}
+
+export function isAuthenticatorUnavailable(err: unknown): boolean {
+  return (err as { authenticatorUnavailable?: unknown } | null)?.authenticatorUnavailable === true;
 }
 
 const authenticators: ExternalAuthenticator[] = [];
@@ -104,6 +125,8 @@ export interface AuthenticatedUser {
 /**
  * Verifies email + password against the local hash and the registered
  * authenticators. Returns the active user or null (never reveals why).
+ * 10.12.1: throws an AuthenticatorUnavailableError when no step accepted the
+ * password and one of them could not decide (no verdict — not a failure).
  */
 export async function authenticatePassword(email: string, password: string): Promise<AuthenticatedUser | null> {
   const normalized = email.trim().toLowerCase();
@@ -120,6 +143,7 @@ export async function authenticatePassword(email: string, password: string): Pro
   }
 
   if (user && !user.active) return null;
+  let unavailable: unknown = null;
   for (const step of authenticators) {
     let r: { userId: string } | null = null;
     try {
@@ -127,6 +151,7 @@ export async function authenticatePassword(email: string, password: string): Pro
         ? { id: user.id, email: user.email, authSource: user.authSource, active: user.active, hasLocalPassword: !!user.passwordHash }
         : null);
     } catch (err) {
+      if (isAuthenticatorUnavailable(err)) unavailable = err;
       log.warn({ err, step: step.name }, 'Authenticator step failed');
     }
     if (!r) continue;
@@ -134,6 +159,7 @@ export async function authenticatePassword(email: string, password: string): Pro
     if (u?.active) return { id: u.id, email: u.email, role: u.role, domainId: u.domainId, source: step.name };
     return null;
   }
+  if (unavailable) throw unavailable;
   return null;
 }
 
@@ -179,7 +205,9 @@ export type LoginOutcome =
   /** 9.4: correct credentials, but Webmail is off for the account (web-access.ts). */
   | { kind: 'protocol_disabled' }
   /** 10.6: correct password of a passkey-only account (User.passwordLoginDisabled). */
-  | { kind: 'password_login_disabled' };
+  | { kind: 'password_login_disabled' }
+  /** 10.12.1: a directory backend could not decide (outage) — no failure counted. */
+  | { kind: 'unavailable' };
 
 /** HTTP mapping shared by every router that exposes the login service. */
 export function loginOutcomeToHttp(o: LoginOutcome): { status: number; body: Record<string, unknown>; headers?: Record<string, string> } {
@@ -205,6 +233,11 @@ export function loginOutcomeToHttp(o: LoginOutcome): { status: number; body: Rec
       headers: { 'Retry-After': String(Math.max(1, o.retryAfterSec)) },
     };
     case 'maintenance': return { status: 503, body: { error: 'maintenance', message: o.message } };
+    case 'unavailable': return {
+      status: 503,
+      body: { error: 'Sign-in is temporarily unavailable. Please try again later.', code: 'LOGIN_UNAVAILABLE' },
+      headers: { 'Retry-After': '30' },
+    };
     case 'mfa_failed': return o.exhausted
       ? { status: 401, body: { error: 'Too many failed attempts — please log in again', code: 'MFA_CHALLENGE_EXHAUSTED' } }
       : { status: 401, body: { error: 'MFA verification failed', code: 'MFA_INVALID_CODE' } };
@@ -252,7 +285,15 @@ export async function login(email: string, password: string, client: ClientInfo,
   }
 
   // 10.9.7: a DB error during the check hands the claim back (no verdict, no failure)
-  const user = await authenticatePassword(normalized, password).catch(async (err: unknown) => { await release(); throw err; });
+  const user = await authenticatePassword(normalized, password).catch(async (err: unknown) => {
+    await release();
+    if (isAuthenticatorUnavailable(err)) return 'unavailable' as const; // 10.12.1: no verdict, no failure
+    throw err;
+  });
+  if (user === 'unavailable') {
+    log.warn({ email: safeAccountLabel(normalized), ip: client.ip }, 'Login refused — directory temporarily unavailable');
+    return { kind: 'unavailable' };
+  }
   if (!user) {
     await lockout.fail(normalized, client.ip, hints, lock.claim);
     log.warn({ email: safeAccountLabel(normalized), ip: client.ip }, 'Login failed');

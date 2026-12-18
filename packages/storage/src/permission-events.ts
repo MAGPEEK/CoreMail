@@ -14,6 +14,7 @@
 import { createLogger, type UserEvent } from '@coremail/core';
 import { publishUserAuthChange } from './auth/invalidation.js';
 import { announceUserEvent } from './realtime/announce.js';
+import { prisma } from './prisma/index.js';
 import { DEFAULT_GRANTEE_KEY, granteeUserId } from './folder-permissions.js';
 import type { FolderPermissionChange } from './folder-access.js';
 
@@ -52,4 +53,28 @@ export function folderPermissionAudience(changes: readonly FolderPermissionChang
 export async function publishFolderPermissionChange(changes: readonly FolderPermissionChange[], fallbackUserId: string): Promise<void> {
   if (changes.length === 0) return;
   await publishMailboxPermissionChange(folderPermissionAudience(changes, fallbackUserId));
+}
+
+/**
+ * 10.12.1: every user with a delegation or a folder permission on the user's
+ * own mailbox (the owner's id once for a Default grant, as
+ * folderPermissionAudience). Load it BEFORE deleting the user: the rows go
+ * with the cascade. Shared Mailbox permissions do not apply (no owner user).
+ * Shared by the admin API and the LDAP sync. Never throws (empty list).
+ */
+export async function ownerMailboxGrantees(ownerUserId: string): Promise<string[]> {
+  try {
+    const where = { mailbox: { userId: ownerUserId } };
+    const [delegates, folders] = await Promise.all([
+      prisma.mailboxDelegate.findMany({ where, select: { granteeId: true } }),
+      prisma.folderPermission.findMany({ where, select: { granteeId: true } }),
+    ]);
+    return [...new Set([
+      ...delegates.map((d) => d.granteeId),
+      ...folders.map((f) => f.granteeId ?? ownerUserId), // null = Default (everyone)
+    ])];
+  } catch (err) {
+    log.warn({ err, ownerUserId }, 'mailbox grantees not loaded');
+    return [];
+  }
 }

@@ -54,6 +54,26 @@ test('login: unknown user, wrong password and inactive user are all "invalid"', 
   assert.equal(auth.loginOutcomeToHttp({ kind: 'invalid' }).status, 401);
 });
 
+test('10.12.1 login: a directory outage is "unavailable" (503) and never counts as a failed login', async () => {
+  await db.user.create({ data: { email: 'dir@example.com', passwordHash: null, authSource: 'LDAP' } });
+  let down = true;
+  auth.registerAuthenticator({
+    name: 'dir',
+    authenticate: async (_email, password, user) => {
+      if (down) throw new auth.AuthenticatorUnavailableError('dir');
+      return password === PW && user ? { userId: user.id } : null;
+    },
+  });
+  // more attempts than the account lockout allows (accountMaxFailures 10)
+  for (let i = 0; i < 12; i++) assert.equal((await auth.login('dir@example.com', 'whatever', client)).kind, 'unavailable');
+  await assert.rejects(auth.authenticatePassword('dir@example.com', 'whatever'), (err) => auth.isAuthenticatorUnavailable(err));
+  const http = auth.loginOutcomeToHttp({ kind: 'unavailable' });
+  assert.equal(http.status, 503);
+  assert.equal(http.body['code'], 'LOGIN_UNAVAILABLE');
+  down = false;
+  assert.equal((await auth.login('dir@example.com', PW, client)).kind, 'tokens', 'no lockout left behind by the outage');
+});
+
 test('login: unknown user still spends bcrypt time (no enumeration by timing)', async () => {
   await addUser('alice@example.com');
   await auth.login('warmup@example.com', PW, client); // computes the dummy hash once

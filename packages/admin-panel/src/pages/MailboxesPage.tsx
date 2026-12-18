@@ -37,6 +37,8 @@ interface User {
   /** v8.1: explicit quota levels (null = server default) */
   quotaWarningBytes?: number | null;
   quotaProhibitSendBytes?: number | null;
+  /** 10.12.1: LOCAL | LDAP | OIDC — the password of an LDAP / OIDC account is not reset here */
+  authSource?: string;
 }
 type QuotaLevel = 'ok' | 'warning' | 'prohibitSend' | 'prohibitSendReceive';
 interface UserDetail extends User {
@@ -504,11 +506,13 @@ export function MailboxesPage() {
                 </Can>
                 {mayOn(active) && (
                   <>
+                    {(active.authSource ?? 'LOCAL') === 'LOCAL' && (
                     <Can action="resetPassword">
                       <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => openReset(active)}>
                         <KeyRound size={12} aria-hidden="true" /> {t('mbox_reset_pw_title')}
                       </button>
                     </Can>
+                    )}
                     <Can action="revokeSessions">
                       <button className="btn-secondary text-xs flex items-center gap-1"
                         onClick={async () => {

@@ -34,3 +34,8 @@ four sections in a left sub-nav (Erkennung: name, logo, dark logo, favicon as co
 Farben: primary colour, header colour and user accent under "Weitere Farboptionen";
 Anmeldeseite: background, welcome text, footer links, powered-by; Webmail: default background
 via a picker dialog), one-line hints, and a sticky preview that follows the active section.
+
+## LDAP (from the 10.12.1 LDAP review)
+
+1. Encrypt the stored LDAP bind password at rest (same scheme as other stored secrets; migrate existing plain values on first read/write).
+2. LDAP users with MFA who sign in to a mail protocol with their directory password get the app-password hint (same status/message as local MFA users) instead of "invalid credentials".

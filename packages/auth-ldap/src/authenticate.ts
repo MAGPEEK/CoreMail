@@ -12,9 +12,11 @@
  *      protection — refused as `local_account`, audited + security event);
  *      a takeover ends every session AND app password of the account
  *   4. bind with the service account, search the user with the configured
- *      filter (RFC 4515-escaped), exactly one entry required
+ *      filter (RFC 4515-escaped) — 10.12.1: AND the sync's group filter —,
+ *      exactly one entry required
  *   5. the directory `mail` attribute must equal the login e-mail
- *   6. bind as the found DN with the given password
+ *   6. bind as the found DN with the given password (10.12.1: only result
+ *      code 49 is a wrong password; any other error is an outage, `error`)
  *   7. a stored directory id (externalId) must match the entry
  *   8. first login: create the user AND provision the mailbox
  */
@@ -23,9 +25,9 @@ import {
   prisma, ensureMailboxProvisioned, registerExternalPasswordVerifier, safeAccountLabel, type ExternalPasswordVerifier,
 } from '@coremail/storage';
 import {
-  isSelfRegisteredAccount, reportRefusedAccountLink, revokeOnAccountLink, type ExternalAuthenticator,
+  AuthenticatorUnavailableError, isSelfRegisteredAccount, reportRefusedAccountLink, revokeOnAccountLink, type ExternalAuthenticator,
 } from '@coremail/storage/auth';
-import { buildUserFilter } from './filter.js';
+import { buildLoginFilter } from './filter.js';
 import {
   attrFirst, attrId, attrValues, isSizeLimitError, mailAttr, nameAttr, openClient, serviceBind, toLdapSettings, uidAttr,
   type LdapSettings,
@@ -108,7 +110,7 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
   try {
     const { searchEntries } = await svc.search(settings.userDN, {
       scope: 'sub',
-      filter: buildUserFilter(settings.userFilter, email),
+      filter: buildLoginFilter(settings.userFilter, email, settings.groupFilter),
       attributes: [mailAttr(settings), nameAttr(settings), uidAttr(settings), 'entryUUID'],
       explicitBufferAttributes: ['objectGUID'],
       sizeLimit: 2,
@@ -126,7 +128,7 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
 
   const mails = attrValues(entry[mailAttr(settings)]).map((m) => m.trim().toLowerCase());
   if (!mails.includes(email)) {
-    log.warn({ email, dn: entry.dn }, 'LDAP entry mail attribute does not match the login');
+    log.warn({ email: safeAccountLabel(email), dn: entry.dn }, 'LDAP entry mail attribute does not match the login');
     return { ok: false, reason: 'mail_mismatch' };
   }
 
@@ -138,8 +140,12 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
   if (!userClient) return { ok: false, reason: 'error' };
   try {
     await userClient.bind(entry.dn, password);
-  } catch {
-    return { ok: false, reason: 'wrong_password' };
+  } catch (err) {
+    // 10.12.1: only invalidCredentials (49) is a wrong password; anything else
+    // (connection lost, timeout, busy, unwilling) is no verdict
+    if ((err as { code?: unknown } | null)?.code === 49) return { ok: false, reason: 'wrong_password' };
+    log.error({ err, domainId }, 'LDAP user bind failed');
+    return { ok: false, reason: 'error' };
   } finally {
     await userClient.unbind().catch(() => undefined);
   }
@@ -151,7 +157,7 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
   if (existing) {
     const { directoryId, migrate } = legacyOidcBinding(existing);
     if (directoryId && externalId && directoryId !== externalId) {
-      log.warn({ email }, 'LDAP directory id differs from the linked account — refused');
+      log.warn({ email: safeAccountLabel(email) }, 'LDAP directory id differs from the linked account — refused');
       return { ok: false, reason: 'external_id_mismatch' };
     }
     const takeover = existing.authSource === 'LOCAL';
@@ -165,7 +171,7 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
       },
     });
     if (takeover) {
-      log.warn({ userId: existing.id, email }, 'LOCAL account taken over by LDAP (allowLocalTakeover)');
+      log.warn({ userId: existing.id, email: safeAccountLabel(email) }, 'LOCAL account taken over by LDAP (allowLocalTakeover)');
       // 10.6 review: sessions AND app passwords (+ MCP tokens, remembered devices)
       await revokeOnAccountLink(existing.id, 'ldap-login');
     }
@@ -196,27 +202,33 @@ export async function ldapAuthDecision(rawEmail: string, password: string): Prom
 
 /**
  * Verifies e-mail + password against the domain's directory. Returns the
- * CoreMail userId (creating + provisioning the account on first login) or null.
- * Never throws.
+ * CoreMail userId (creating + provisioning the account on first login) or null
+ * for a refusal. 10.12.1: throws an AuthenticatorUnavailableError when the
+ * directory could not decide (outage, bind error other than invalid
+ * credentials, database error) — the callers count no failed login for it.
  */
 export async function authenticateLdap(email: string, password: string): Promise<{ userId: string } | null> {
+  let d: LdapAuthDecision;
   try {
-    const d = await ldapAuthDecision(email, password);
-    if (d.ok) return { userId: d.userId };
-    if (d.reason !== 'not_configured' && d.reason !== 'unknown_domain' && d.reason !== 'local_account') {
-      log.info({ email: safeAccountLabel(email), reason: d.reason }, 'LDAP authentication refused');
-    }
-    return null;
+    d = await ldapAuthDecision(email, password);
   } catch (err) {
-    log.error({ err, email }, 'LDAP authentication error');
-    return null;
+    log.error({ err, email: safeAccountLabel(email) }, 'LDAP authentication error');
+    throw new AuthenticatorUnavailableError('ldap');
   }
+  if (d.ok) return { userId: d.userId };
+  if (d.reason === 'error') throw new AuthenticatorUnavailableError('ldap');
+  if (d.reason !== 'not_configured' && d.reason !== 'unknown_domain' && d.reason !== 'local_account') {
+    log.info({ email: safeAccountLabel(email), reason: d.reason }, 'LDAP authentication refused');
+  }
+  return null;
 }
 
 /**
  * Mail-protocol hook (IMAP/POP3/SMTP AUTH) for
  * `registerExternalPasswordVerifier()` in @coremail/storage:
- * resolves to `{ userId }` on success, `false` otherwise. Never throws.
+ * resolves to `{ userId }` on success, `false` for a refusal. 10.12.1: throws
+ * when the directory could not decide — verifyMailCredentials then answers a
+ * temporary failure and counts no failed login.
  */
 export async function verifyLdapMailPassword(email: string, password: string): Promise<false | { userId: string }> {
   return (await authenticateLdap(email, password)) ?? false;

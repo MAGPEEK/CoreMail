@@ -75,6 +75,7 @@ import { authRouter } from './routes/auth.js';
 import { selfRegistrationRouter } from './routes/self-registration.js';
 import { ssoRouter } from './routes/sso.js';
 import { startLdapSyncScheduler } from '@coremail/auth-ldap';
+import { registerLdapSyncNotifier } from './lib/ldap-sync-notify.js';
 import { retentionTagsRouter } from './routes/retention-tags.js';
 import { requireAuth, requireSseAuth } from './middleware/auth.js';
 import { eventTicketHandler } from './lib/event-tickets.js';
@@ -719,6 +720,8 @@ async function start() {
 
   // v6.1: scheduled LDAP directory sync (per-domain syncIntervalMinutes,
   // default daily; Redis-locked so only one instance syncs a domain).
+  // 10.12.1: admin notice when a run is blocked by the deactivation limit (manual runs too)
+  registerLdapSyncNotifier();
   startLdapSyncScheduler();
 
   // v8.1: Recover deleted items — hourly purge of expunge tombstones older than
