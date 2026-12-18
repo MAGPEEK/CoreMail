@@ -2,8 +2,7 @@
  * GetUserAvailabilityResponse (MS-OXWAVLS 3.1.4.1.3.11 / .12 / .15, examples 4.2–4.4) from
  * the free/busy the caller may see (@coremail/storage free-busy.ts: busy time of every
  * colleague of the caller's domain, details from own calendars and calendars shared with
- * the caller; CONFIDENTIAL events of others left out, PRIVATE ones without subject /
- * location). Pure.
+ * the caller; CONFIDENTIAL events of others left out, PRIVATE ones busy time only). Pure.
  *
  * Per mailbox, in request order:
  *  - not resolvable (unknown, another domain, hidden from the address list): Error
@@ -12,7 +11,9 @@
  *    (MS-OXWAVLS <12>: no access level is an error);
  *  - else Success with the requested view: MergedFreeBusy for the *Merged / MergedOnly
  *    views, CalendarEventArray for the others, CalendarEventDetails for the Detailed ones
- *    (IsPrivate=true events carry no ID / Subject / Location, 3.1.4.1.3.10). Without a
+ *    (only for events the caller sees unmasked; a masked PRIVATE event, like busy time of
+ *    an unshared calendar, is times and busy type only — no IsMeeting / IsRecurring /
+ *    IsException that would tell more than "busy"). Without a
  *    shared calendar the access level is free/busy only: Detailed → FreeBusy,
  *    DetailedMerged → FreeBusyMerged, no details.
  * WorkingHours (optional) is not sent.
@@ -32,29 +33,47 @@ const MERGED_RANK: Record<BusySlot['kind'], number> = { tentative: 1, busy: 2, o
 /**
  * MS-OXWAVLS 3.1.4.1.4.1 / 4.3: one digit per interval from the window start
  * (0 free, 1 tentative, 2 busy, 3 OOF); overlapping events → the strongest status.
+ * O(intervals + slots): each slot marks its first and past-last interval in a difference
+ * array per status, one sweep reads the strongest status still open.
  */
 export function mergedFreeBusy(slots: readonly BusySlot[], start: number, end: number, intervalMinutes: number): string {
   const step = intervalMinutes * 60_000;
-  const out: number[] = [];
-  for (let from = start; from < end; from += step) {
-    const to = Math.min(from + step, end);
-    let rank = 0;
-    for (const s of slots) {
-      if (s.start.getTime() < to && s.end.getTime() > from) rank = Math.max(rank, MERGED_RANK[s.kind]);
-    }
-    out.push(rank);
+  const n = Math.max(0, Math.ceil((end - start) / step));
+  // diff[rank][i]: slots of that rank opening at interval i minus those that closed before it
+  const diff: Record<number, Int32Array> = { 1: new Int32Array(n + 1), 2: new Int32Array(n + 1), 3: new Int32Array(n + 1) };
+  for (const s of slots) {
+    if (s.start.getTime() >= end || s.end.getTime() <= start) continue; // the last interval may be cut short at `end`
+    // interval i = [start + i·step, min(start + (i+1)·step, end)) overlaps the slot when it begins before the slot ends and ends after it starts
+    const first = Math.max(0, Math.floor((s.start.getTime() - start) / step));
+    const last = Math.min(n - 1, Math.ceil((s.end.getTime() - start) / step) - 1);
+    if (first > last) continue;
+    const d = diff[MERGED_RANK[s.kind]]!;
+    d[first] = d[first]! + 1;
+    d[last + 1] = d[last + 1]! - 1;
   }
-  return out.join('');
+  let tentative = 0;
+  let busy = 0;
+  let oof = 0;
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    tentative += diff[1]![i]!;
+    busy += diff[2]![i]!;
+    oof += diff[3]![i]!;
+    out += oof > 0 ? '3' : busy > 0 ? '2' : tentative > 0 ? '1' : '0';
+  }
+  return out;
 }
 
 const bool = (v: boolean): string => (v ? 'true' : 'false');
 
 function calendarEvent(s: BusySlot, tz: RequestTimeZone, detailed: boolean): string {
   let details = '';
-  if (detailed && s.private !== undefined) { // busy time from a calendar not shared with the caller has no details
-    const own = s.private ? '' : `<Subject>${escapeXml(s.subject ?? '')}</Subject><Location>${escapeXml(s.location ?? '')}</Location>`;
+  // only unmasked events have details: busy time from a calendar not shared with the caller
+  // (private absent) and a masked PRIVATE event (private true) are times and busy type only
+  if (detailed && s.private === false) {
+    const own = `<Subject>${escapeXml(s.subject ?? '')}</Subject><Location>${escapeXml(s.location ?? '')}</Location>`;
     details = `<CalendarEventDetails>${own}<IsMeeting>${bool(!!s.meeting)}</IsMeeting><IsRecurring>${bool(!!s.recurring)}</IsRecurring>`
-      + `<IsException>${bool(!!s.exception)}</IsException><IsReminderSet>false</IsReminderSet><IsPrivate>${bool(s.private)}</IsPrivate></CalendarEventDetails>`;
+      + `<IsException>${bool(!!s.exception)}</IsException><IsReminderSet>false</IsReminderSet><IsPrivate>false</IsPrivate></CalendarEventDetails>`;
   }
   return `<CalendarEvent><StartTime>${formatLocal(tz, s.start.getTime())}</StartTime><EndTime>${formatLocal(tz, s.end.getTime())}</EndTime>`
     + `<BusyType>${BUSY_TYPE[s.kind]}</BusyType>${details}</CalendarEvent>`;
@@ -92,8 +111,17 @@ function freeBusyResponse(r: MailboxAvailability, req: AvailabilityRequest): str
 const SUGGESTIONS_UNSUPPORTED = '<SuggestionResponse><ResponseMessage ResponseClass="Error"><MessageText>Meeting suggestions are not supported by this server.</MessageText>'
   + '<ResponseCode>ErrorInvalidRequest</ResponseCode><DescriptiveLinkKey>0</DescriptiveLinkKey></ResponseMessage></SuggestionResponse>';
 
-/** The SOAP response envelope for `req`; `results` has one entry per requested mailbox, in order. */
+/**
+ * The SOAP response envelope for `req`; `results` has one entry per requested mailbox, in order.
+ * An entry repeated (the same object, a mailbox asked for more than once) is rendered once.
+ */
 export function availabilityResponse(req: AvailabilityRequest, results: readonly MailboxAvailability[]): string {
-  const array = req.freeBusy ? `<FreeBusyResponseArray>${results.map((r) => freeBusyResponse(r, req)).join('')}</FreeBusyResponseArray>` : '';
+  const rendered = new Map<MailboxAvailability, string>();
+  const render = (r: MailboxAvailability): string => {
+    let xml = rendered.get(r);
+    if (xml === undefined) rendered.set(r, xml = freeBusyResponse(r, req));
+    return xml;
+  };
+  const array = req.freeBusy ? `<FreeBusyResponseArray>${results.map(render).join('')}</FreeBusyResponseArray>` : '';
   return soapEnvelope(`<GetUserAvailabilityResponse xmlns="${NS_M}">${array}${req.suggestions ? SUGGESTIONS_UNSUPPORTED : ''}</GetUserAvailabilityResponse>`);
 }

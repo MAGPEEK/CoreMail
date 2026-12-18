@@ -16,9 +16,9 @@ import { CredentialCache, createFixedWindowLimiter, type CounterStore } from '@c
 import type { BusySlot, MailAuthResult, UserBusy } from '@coremail/storage';
 import { createAuthenticator, type AuthOutcome, type Authenticator, type CachedAuth } from '../http/auth.js';
 import { createApp, type AppDeps } from '../app.js';
-import { ewsRouter, type FreeBusySource } from './handler.js';
+import { ewsRouter, MAX_BUSY_BLOCKS, type FreeBusySource } from './handler.js';
 import { mergedFreeBusy } from './availability.js';
-import { EWS_MAX_BODY, NS_M, NS_SOAP, NS_T, parseAvailabilityRequest, SoapFault } from './soap.js';
+import { EWS_MAX_BODY, nestingDepth, NS_M, NS_SOAP, NS_T, parseAvailabilityRequest, SoapFault } from './soap.js';
 import { formatLocal, parseRequestDateTime, toLocalMs, UTC_ZONE, type RequestTimeZone } from './time-zone.js';
 
 // ─── fixtures ────────────────────────────────────────────────────────────────
@@ -86,6 +86,55 @@ test('parser: malformed XML, another envelope, another or a second operation →
   }
   const deep = envelope(`<GetUserAvailabilityRequest xmlns="${NS_M}">${'<a>'.repeat(40)}${'</a>'.repeat(40)}</GetUserAvailabilityRequest>`);
   assert.match(faultOf(() => parseAvailabilityRequest(deep)).message, /nested too deeply/);
+});
+
+test('parser: only XML is parsed — YAML (alias bomb), JSON and other text refused before the parser, fast', () => {
+  // a small alias bomb (6 levels): if the guard ever regresses this fails on time, not on memory
+  const bomb = ['---', 'a: &a ["x","x","x","x","x","x","x","x","x"]', ...['b', 'c', 'd', 'e', 'f', 'g'].map((k, i, all) =>
+    `${k}: &${k} [${Array(9).fill(`*${i === 0 ? 'a' : all[i - 1]}`).join(',')}]`)].join('\n');
+  const cases: Array<[string, string]> = [
+    [bomb, 'YAML alias bomb'],
+    ['\uFEFF  \n---\nEnvelope: {}', 'YAML after a BOM'],
+    ['{"Envelope":{"Body":{}}}', 'JSON object'],
+    [' [1,2,3]', 'JSON array'],
+    [`${' '.repeat(30_000)}${'#\n'.repeat(15_000)}x`, 'whitespace / comment lines (the YAML sniff pattern) without ---'],
+    ['%YAML 1.2\n---\na: 1', 'YAML directive'],
+  ];
+  for (const [body, what] of cases) {
+    const t0 = performance.now();
+    const f = faultOf(() => parseAvailabilityRequest(body));
+    const ms = performance.now() - t0;
+    assert.equal(f.responseCode, 'ErrorInvalidRequest', what);
+    assert.match(f.message, /not well-formed XML/, what);
+    assert.ok(ms < 50, `${what}: ${ms.toFixed(1)} ms`);
+  }
+  // a BOM and leading whitespace before an XML document are fine
+  assert.deepEqual(parseAvailabilityRequest(`\uFEFF \n${availabilityXml({ addresses: ['a@b.c'] })}`).mailboxes, ['a@b.c']);
+});
+
+test('parser: nesting is measured before parsing — deep bodies refused fast, quoted "/>" and CDATA do not hide levels', () => {
+  const op = (inner: string) => envelope(`<GetUserAvailabilityRequest xmlns="${NS_M}">${inner}</GetUserAvailabilityRequest>`);
+  const n = 8000; // ~63 KB
+  const bodies: Array<[string, string]> = [
+    [op(`${'<a>'.repeat(n)}${'</a>'.repeat(n)}`), 'plain'],
+    [op(`${'<a b="/>">'.repeat(n / 2)}${'</a>'.repeat(n / 2)}`), 'quoted />'],
+    [op(`${"<a b='>'>".repeat(n / 2)}`), 'quoted > in single quotes, never closed'],
+    [op('<a><![CDATA[</x></x></x>]]>'.repeat(n / 4)), 'CDATA with close tags'],
+    [op('<a><!-- </x></x> -->'.repeat(n / 4)), 'comments with close tags'],
+    [op('<a><?p </b></b>?>'.repeat(3000)), 'processing instructions with ">" and close tags'],
+  ];
+  for (const [body, what] of bodies) {
+    assert.ok(body.length < EWS_MAX_BODY, what);
+    const t0 = performance.now();
+    const f = faultOf(() => parseAvailabilityRequest(body));
+    const ms = performance.now() - t0;
+    assert.match(f.message, /nested too deeply/, what);
+    assert.ok(ms < 50, `${what}: ${ms.toFixed(1)} ms`);
+  }
+  assert.equal(nestingDepth('<?xml version="1.0"?><a x="1"><b/><c><!-- <d> --><![CDATA[<e>]]></c></a>'), 2);
+  assert.equal(nestingDepth('<a b="/>"><c/></a>'), 1);
+  assert.equal(nestingDepth('<a><?p </b>?><b/></a>'), 1);
+  assert.equal(nestingDepth(`<a b="/>" c='>'><c></c></a>`), 2);
 });
 
 test('parser: the MS-OXWAVLS 4.1 example request', () => {
@@ -168,6 +217,46 @@ test('merged free/busy: the MS-OXWAVLS 4.3 example (OOF wins over Busy in the sh
   const slots = [slot('2008-01-30T12:00:00Z', '2008-01-30T14:00:00Z', 'oof'), slot('2008-01-30T13:30:00Z', '2008-01-30T14:30:00Z', 'busy')];
   assert.equal(mergedFreeBusy(slots, Date.parse('2008-01-30T00:00:00Z'), Date.parse('2008-01-31T00:00:00Z'), 60), '000000000000332000000000');
   assert.equal(mergedFreeBusy([slot('2008-01-30T00:10:00Z', '2008-01-30T00:20:00Z', 'tentative')], Date.parse('2008-01-30T00:00:00Z'), Date.parse('2008-01-30T01:00:00Z'), 30), '10');
+});
+
+/** The pre-10.12-review merge (intervals × slots), kept as the oracle of the linear one. */
+function mergedFreeBusyOracle(slots: readonly BusySlot[], start: number, end: number, intervalMinutes: number): string {
+  const rank = { tentative: 1, busy: 2, oof: 3 } as const;
+  const step = intervalMinutes * 60_000;
+  const out: number[] = [];
+  for (let from = start; from < end; from += step) {
+    const to = Math.min(from + step, end);
+    let r = 0;
+    for (const s of slots) if (s.start.getTime() < to && s.end.getTime() > from) r = Math.max(r, rank[s.kind]);
+    out.push(r);
+  }
+  return out.join('');
+}
+
+test('merged free/busy: the linear merge equals the interval × slot one (seeded random slots, boundaries, zero length, outside the window)', () => {
+  let seed = 12345;
+  const rnd = (n: number): number => { seed = (seed * 48_271) % 2_147_483_647; return seed % n; }; // MINSTD, exact in doubles
+  const kinds: BusySlot['kind'][] = ['tentative', 'busy', 'oof'];
+  const start = Date.parse('2026-03-01T00:00:00Z');
+  for (let round = 0; round < 300; round++) {
+    const interval = [5, 15, 30, 60, 1440][rnd(5)]!;
+    const end = start + (1 + rnd(3 * 24 * 60)) * 60_000; // partial last interval often
+    const slots: BusySlot[] = [];
+    for (let i = rnd(30); i > 0; i--) {
+      // minutes from 1 h before the window to 1 h after it; every third on an interval boundary
+      const span = (end - start) / 60_000 + 120;
+      let a = rnd(span) - 60;
+      if (i % 3 === 0) a -= ((a % interval) + interval) % interval;
+      const b = a + (rnd(4) === 0 ? 0 : rnd(6 * 60));
+      slots.push(slot(new Date(start + a * 60_000).toISOString(), new Date(start + b * 60_000).toISOString(), kinds[rnd(3)]!));
+    }
+    assert.equal(mergedFreeBusy(slots, start, end, interval), mergedFreeBusyOracle(slots, start, end, interval), `round ${round}`);
+  }
+  // the attack shape: 2000 slots over a 42-day window at 5 minutes stays fast
+  const longSlots = Array.from({ length: 2000 }, () => slot('2026-03-01T00:00:00Z', '2026-04-12T00:00:00Z', 'busy'));
+  const t0 = performance.now();
+  assert.equal(mergedFreeBusy(longSlots, start, start + 42 * 86_400_000, 5), '2'.repeat(42 * 288));
+  assert.ok(performance.now() - t0 < 200);
 });
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
@@ -389,14 +478,13 @@ test('response (Detailed, spec 4.1/4.2 shape): request order, privacy, local tim
     ['2008-01-20T13:00:00', '2008-01-20T14:00:00', 'Busy'],
     ['2008-01-20T14:30:00', '2008-01-20T15:00:00', 'OOF'],
   ]);
-  const details = evs.map((e) => kid(e, 'CalendarEventDetails', NS_T));
-  assert.deepEqual(kids(details[0]!).map((n) => `${n.localName}=${n.textContent}`), [
+  assert.deepEqual(kids(kid(evs[0]!, 'CalendarEventDetails', NS_T)).map((n) => `${n.localName}=${n.textContent}`), [
     'Subject=Meeting1 <b>&', 'Location=Location1', 'IsMeeting=true', 'IsRecurring=false', 'IsException=false', 'IsReminderSet=false', 'IsPrivate=false',
   ]);
-  // MS-OXWAVLS 3.1.4.1.3.10: IsPrivate=true → no ID / Subject / Location
-  assert.deepEqual(kids(details[1]!).map((n) => n.localName), ['IsMeeting', 'IsRecurring', 'IsException', 'IsReminderSet', 'IsPrivate']);
-  assert.equal(kid(details[1]!, 'IsPrivate').textContent, 'true');
-  assert.deepEqual(['IsRecurring', 'IsException'].map((n) => kid(details[2]!, n).textContent), ['true', 'true']);
+  // a masked PRIVATE event: times and busy type only, like busy time (no IsMeeting / IsRecurring / IsException)
+  assert.deepEqual(kids(evs[1]!).map((n) => n.localName), ['StartTime', 'EndTime', 'BusyType']);
+  assert.deepEqual(['IsRecurring', 'IsException'].map((n) => kid(kid(evs[2]!, 'CalendarEventDetails'), n).textContent), ['true', 'true']);
+  assert.equal(xml(4), xml(0), 'a repeated mailbox (another case) gets the same answer');
   assert.equal(kids(kid(kid(items[5]!, 'FreeBusyView'), 'CalendarEventArray')).length, 0, 'own calendar, nothing in the window');
 
   // 10.12: a same-domain colleague without a shared calendar — free/busy level only (view capped, no details)
@@ -430,6 +518,37 @@ test('views: FreeBusy (no details), MergedOnly (string only), DetailedMerged (bo
   assert.match(both.text, /CalendarEventDetails/);
   const sugg = kid(both.resp, 'SuggestionResponse', NS_M);
   assert.equal(kid(sugg, 'ResponseMessage').getAttribute('ResponseClass'), 'Error');
+});
+
+test(`busy blocks: at most ${MAX_BUSY_BLOCKS} per mailbox (the earliest), a repeated mailbox is read and answered once`, async () => {
+  const many: UserBusy = {
+    visible: true, detailed: false,
+    slots: Array.from({ length: MAX_BUSY_BLOCKS + 500 }, (_, i) => ({
+      // every 30 s from the window start (08:00Z = 00:00 Pacific): all inside the one-day window
+      start: new Date(Date.parse('2008-01-20T08:00:00Z') + i * 30_000), end: new Date(Date.parse('2008-01-20T08:00:15Z') + i * 30_000), kind: 'busy' as const,
+    })),
+  };
+  const reads: string[] = [];
+  const app = express();
+  app.use(ewsRouter({
+    authenticate: fakeAuthenticate, limiter: unlimited,
+    freeBusy: { directory: async (_c, emails) => DIRECTORY.filter((u) => emails.includes(u.email)), busy: async (_c, t) => { reads.push(t.id); return many; } },
+  }));
+  const s = await listen(app);
+  try {
+    const addresses = ['bob@example.com', 'Bob@Example.com', 'BOB@EXAMPLE.COM'];
+    const r = await post(availabilityXml({ addresses, view: 'FreeBusy' }), ALICE, s.url);
+    assert.equal(r.status, 200);
+    assert.deepEqual(reads, ['bob']);
+    const items = kids(kid(kid(kid(root(r.text), 'Body'), 'GetUserAvailabilityResponse'), 'FreeBusyResponseArray'));
+    assert.equal(items.length, 3);
+    const events = kids(kid(kid(items[0]!, 'FreeBusyView'), 'CalendarEventArray'));
+    assert.equal(events.length, MAX_BUSY_BLOCKS);
+    assert.equal(kid(events.at(-1)!, 'StartTime').textContent, formatLocal(parseAvailabilityRequest(availabilityXml({ addresses })).timeZone, many.slots[MAX_BUSY_BLOCKS - 1]!.start.getTime()));
+    const parts = r.text.split('<FreeBusyResponse>').slice(1).map((p) => p.split('</FreeBusyResponse>')[0]);
+    assert.equal(parts[1], parts[0]);
+    assert.equal(parts[2], parts[0]);
+  } finally { s.server.close(); }
 });
 
 test('mount in the MAPI app: only POST /EWS/Exchange.asmx; a too-large body is a SOAP answer, not MAPI framing', async () => {

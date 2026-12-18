@@ -236,6 +236,12 @@ export const uxUiDe = {
   set_dev_calendar_urls:             'Direkte Kalender-URLs ({n}) — für Programme ohne automatische Erkennung',
   set_dev_copy:                      '{label} kopieren',
   set_dev_copied:                    '{label} kopiert',
+  inactivity_warning:                'Automatische Abmeldung in einer Minute — bewegen Sie die Maus oder drücken Sie eine Taste',
+  inactivity_logged_out:             'Sitzung abgelaufen — Sie wurden automatisch abgemeldet.',
+  reminder_mail_event:               'Ihr Termin „{subject}“ hat die gesetzte Erinnerungszeit erreicht.',
+  reminder_mail_task:                'Ihre Aufgabe „{subject}“ hat die gesetzte Erinnerungszeit erreicht.',
+  realtime_calendar_shared:          'Ein Kalender wurde mit Ihnen geteilt',
+  realtime_calendar_unshared:        'Eine Kalender-Freigabe wurde entfernt',
 } as const;
 
 export const uxUiEn: Record<keyof typeof uxUiDe, string> = {
@@ -471,4 +477,10 @@ export const uxUiEn: Record<keyof typeof uxUiDe, string> = {
   set_dev_calendar_urls:             'Direct calendar URLs ({n}) — for programs without automatic discovery',
   set_dev_copy:                      'Copy {label}',
   set_dev_copied:                    '{label} copied',
+  inactivity_warning:                'Automatic sign-out in one minute — move the mouse or press a key',
+  inactivity_logged_out:             'Session expired — you have been signed out automatically.',
+  reminder_mail_event:               'Your appointment “{subject}” has reached its reminder time.',
+  reminder_mail_task:                'Your task “{subject}” has reached its reminder time.',
+  realtime_calendar_shared:          'A calendar was shared with you',
+  realtime_calendar_unshared:        'A calendar share was removed',
 };

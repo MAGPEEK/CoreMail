@@ -78,6 +78,7 @@ export function useRealtime() {
     // fromStream: this tab holds the live connection (leader, or no BroadcastChannel)
     const apply = (name: string, data: unknown, fromStream: boolean) => {
       const plan = realtimePlan(name, data);
+      const hint = plan.hintKey ? translate(plan.hintKey) : plan.hint;
       batch.add(plan.invalidate);
       if (plan.refreshBranding) void refreshBranding(true);
       if (plan.refreshPreferences) refreshPreferencesFromServer();
@@ -88,8 +89,8 @@ export function useRealtime() {
         fromStream,
       });
       if (how === 'sound') playChime();
-      else if (how === 'toast' && plan.hint) {
-        toast(plan.icon ? `${plan.icon} ${plan.hint}` : plan.hint, { duration: 4000 });
+      else if (how === 'toast' && hint) {
+        toast(plan.icon ? `${plan.icon} ${hint}` : hint, { duration: 4000 });
       }
       // 10.7: the bell panel of the rail lists what arrived this session (every tab keeps its own list)
       const now = Date.now();
@@ -98,8 +99,8 @@ export function useRealtime() {
           unknownSender: translate('notifications_unknown_sender'), noSubject: translate('notifications_no_subject'),
         });
         if (entry) useNotifications.getState().add(entry);
-      } else if (name === 'calendar' && plan.hint) {
-        useNotifications.getState().add(hintNotification('calendar', `${now}`, plan.hint, now, '/calendar'));
+      } else if (name === 'calendar' && hint) {
+        useNotifications.getState().add(hintNotification('calendar', `${now}`, hint, now, '/calendar'));
       }
     };
 

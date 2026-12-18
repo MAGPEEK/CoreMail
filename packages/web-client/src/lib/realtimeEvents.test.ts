@@ -40,9 +40,9 @@ test('typed user events map to their caches', () => {
 test('calendar: data refresh; share hints only for the grantee actions create / delete', () => {
   const keys: QueryKey[] = [['calendars'], ['calendar-events'], ['event'], ['calendar-shares']];
   assert.deepEqual(realtimePlan('calendar', { action: 'update', calendarIds: ['c'] }), { invalidate: keys });
-  assert.equal(realtimePlan('calendar', { scope: 'shares', action: 'create' }).hint, 'Ein Kalender wurde mit dir geteilt');
-  assert.equal(realtimePlan('calendar', { scope: 'shares', action: 'delete' }).hint, 'Eine Kalender-Freigabe wurde entfernt');
-  assert.equal(realtimePlan('calendar', { scope: 'shares', action: 'update' }).hint, undefined);
+  assert.equal(realtimePlan('calendar', { scope: 'shares', action: 'create' }).hintKey, 'realtime_calendar_shared');
+  assert.equal(realtimePlan('calendar', { scope: 'shares', action: 'delete' }).hintKey, 'realtime_calendar_unshared');
+  assert.equal(realtimePlan('calendar', { scope: 'shares', action: 'update' }).hintKey, undefined);
 });
 
 test('mail:new is a hint only; branding refreshes the branding; unknown / malformed change nothing', () => {

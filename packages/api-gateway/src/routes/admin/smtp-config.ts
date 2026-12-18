@@ -7,6 +7,7 @@ import { requireArea } from '../../middleware/auth.js';
 import { smarthostTestOptions } from '../../lib/smarthost-test.js';
 import { containerNatWarnings, validateDeviceRelay, type DeviceRelayInput } from '../../lib/device-relay.js';
 import { audit, auditContext } from '../../lib/audit.js';
+import { greylistWhitelistSchema } from './security.js';
 
 export const adminSmtpConfigRouter: RouterType = Router();
 adminSmtpConfigRouter.use(requireArea('servers'));
@@ -186,7 +187,7 @@ adminSmtpConfigRouter.put('/settings', async (req: Request, res: Response) => {
     greylistingEnabled:   z.boolean().optional(),
     greylistWaitSec:      z.number().int().min(60).max(3600).optional(),
     greylistTtlHours:     z.number().int().min(1).max(168).optional(),
-    greylistWhitelist:    z.array(z.string()).optional(),
+    greylistWhitelist:    greylistWhitelistSchema.optional(),
     // Connection
     maxConnections:       z.number().int().min(1).max(10000).optional(),
     maxConnectionsPerIp:  z.number().int().min(1).max(1000).optional(),

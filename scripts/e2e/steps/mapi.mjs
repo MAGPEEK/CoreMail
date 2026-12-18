@@ -431,6 +431,8 @@ async function availability(state, admin, A, B, passA) {
 
 const EC_ACCESS_DENIED = 0x80070005;
 const DELETED_ITEMS = 7; // logon folder ID index: Root … IPM subtree 3, Inbox 4, Outbox 5, Sent 6, Deleted Items 7
+/** JSON for failure messages: table rows carry bigint IDs, which JSON.stringify refuses. */
+const show = (v) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? `0x${x.toString(16)}` : x));
 
 /** Rows of a folder's hierarchy (`hierarchy`) or contents table with the given columns. */
 async function folderRows(client, logonHandle, fid, kind, cols) {
@@ -457,7 +459,7 @@ async function mapiLogon(client) {
   const handle = logon.rop.handles[0];
   const top = await folderRows(client, handle, l.folderIds[3], 'hierarchy', [TAG.DisplayName, TAG.FolderId]);
   const calendar = top.find((row) => row[0] === 'Calendar')?.[1];
-  assert(calendar, `no Calendar folder among ${JSON.stringify(top.map((row) => row[0]))}`);
+  assert(calendar, `no Calendar folder among ${show(top.map((row) => row[0]))}`);
   return { handle, folderIds: l.folderIds, calendar };
 }
 
@@ -510,7 +512,7 @@ async function calendarSharesAndTrash(state, admin, A, B, passA) {
       const l = await mapiLogon(client);
       const subs = await folderRows(client, l.handle, l.calendar, 'hierarchy', [TAG.DisplayName, TAG.FolderId]);
       const row = subs.find((x) => x[0] === `[Geteilt] ${sharedName}`);
-      assert(row, `not among ${JSON.stringify(subs.map((x) => x[0]))}`);
+      assert(row, `not among ${show(subs.map((x) => x[0]))}`);
       shared = { ...l, fid: row[1] };
       return `fid 0x${row[1].toString(16)} among ${subs.length} subfolder(s)`;
     });
@@ -518,7 +520,7 @@ async function calendarSharesAndTrash(state, admin, A, B, passA) {
     await check('mapi shared calendar: its contents table shows B\'s event as an appointment', async () => {
       const rows = await contentsOf(client, shared.handle, shared.fid);
       const row = rows.find((x) => x[1] === sharedSubject);
-      assert(row && row[2] === 'IPM.Appointment', `B's event among ${JSON.stringify(rows.map((x) => [x[1], x[2]]))}`);
+      assert(row && row[2] === 'IPM.Appointment', `B's event among ${show(rows.map((x) => [x[1], x[2]]))}`);
       return `${rows.length} row(s)`;
     });
 
@@ -535,6 +537,7 @@ async function calendarSharesAndTrash(state, admin, A, B, passA) {
     let l;
     let mid;
     let trashMid;
+    let restored = false;
     const restEvents = async () => {
       const r = await http('GET', `/api/v1/calendar/events?${window}`, { token: tokA });
       assert(r.status === 200, `events ${r.status}`);
@@ -571,9 +574,10 @@ async function calendarSharesAndTrash(state, admin, A, B, passA) {
     await check('mapi deleted appointment: a move to Deleted Items takes it out of the calendar and REST; Deleted Items has it as IPM.Appointment', async () => {
       await move(l.calendar, l.folderIds[DELETED_ITEMS], mid);
       assert(!(await has(l.calendar)), 'still in the Calendar contents table');
-      const trash = await has(l.folderIds[DELETED_ITEMS]);
-      assert(trash && trash[2] === 'IPM.Appointment', `in Deleted Items: ${JSON.stringify(trash)}`);
-      trashMid = trash[0];
+      const trashRows = await contentsOf(client, l.handle, l.folderIds[DELETED_ITEMS]);
+      const trash = trashRows.filter((x) => x[1] === ownSubject);
+      assert(trash.length === 1 && trash[0][2] === 'IPM.Appointment', `in Deleted Items (${trashRows.length} row(s)): ${show(trash)}`);
+      trashMid = trash[0][0];
       const rest = await restEvents();
       assert(rest.length === 0, `REST still lists it: ${rest.map((e) => e.id).join(',')}`);
       ownEventId = undefined;
@@ -581,6 +585,7 @@ async function calendarSharesAndTrash(state, admin, A, B, passA) {
     });
 
     await check('mapi deleted appointment: moved back into Calendar it is the event again (MAPI + REST), Deleted Items no longer has it', async () => {
+      assert(trashMid !== undefined, 'no Deleted Items row from the previous check');
       await move(l.folderIds[DELETED_ITEMS], l.calendar, trashMid);
       const row = await has(l.calendar);
       assert(row, 'not back in the Calendar contents table');
@@ -589,10 +594,12 @@ async function calendarSharesAndTrash(state, admin, A, B, passA) {
       const rest = await restEvents();
       assert(rest.length === 1, `REST lists ${rest.length} event(s)`);
       ownEventId = rest[0].id;
+      restored = true;
       return `event ${ownEventId}`;
     });
 
     await check('mapi deleted appointment: RopDeleteMessages is a hard delete (not in Calendar, Deleted Items or REST)', async () => {
+      assert(restored, 'the appointment is not back in the Calendar (previous check)');
       const r = await client.execute([rop.openFolder(0, 1, l.calendar), rop.deleteMessages(1, [mid])], [l.handle, U]);
       const resp = r.rop.responses;
       assert(responseHead(resp).returnValue === 0, 'OpenFolder');

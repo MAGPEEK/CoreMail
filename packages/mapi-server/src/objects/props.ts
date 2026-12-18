@@ -25,9 +25,13 @@ const STORE_SUPPORT_MASK = 0x00000001 | 0x00000004 | 0x00000008 | 0x00000010 | 0
 /** PidTagAccess bits (MS-OXCPRPT 2.2.1.1). */
 const ACCESS_READ = 0x02;
 const ACCESS_FULL = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20;
+/** Contents only: ACCESS_FULL without Delete (0x04, the folder) and CreateHierarchy (0x08, subfolders). */
+const ACCESS_EDITOR = 0x01 | 0x02 | 0x10 | 0x20;
 /** PidTagRights (MS-OXCPERM PidTagMemberRights bits): owner, and read-only access (ReadAny | FolderVisible). */
 const RIGHTS_OWNER = 0x000007fb;
 const RIGHTS_READ_ONLY = 0x00000001 | 0x00000400;
+/** Editor: RIGHTS_OWNER without CreateSubFolder (0x80), FolderOwner (0x100) and FolderContact (0x200). */
+const RIGHTS_EDITOR = RIGHTS_OWNER & ~(0x80 | 0x100 | 0x200);
 
 const FOLDER_TYPE_ROOT = 0;
 const FOLDER_TYPE_GENERIC = 1;
@@ -87,9 +91,11 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.AttributeHidden, node.hidden);
   // 10.12: a calendar the logon may only read (READ share, read-only delegation) is a read-only folder
   const readOnly = mailbox.readOnly || node.calendar?.access === 'read';
-  bag.set(Tag.Access, readOnly ? ACCESS_READ : ACCESS_FULL);
+  // a delegate writes the delegator's events but never creates, renames or deletes the calendars themselves
+  const delegateCalendar = !!node.calendar && mailbox.kind === 'delegated';
+  bag.set(Tag.Access, readOnly ? ACCESS_READ : delegateCalendar ? ACCESS_EDITOR : ACCESS_FULL);
   bag.set(Tag.AccessLevel, readOnly ? 0 : 1);
-  bag.set(Tag.Rights, readOnly ? RIGHTS_READ_ONLY : RIGHTS_OWNER);
+  bag.set(Tag.Rights, readOnly ? RIGHTS_READ_ONLY : delegateCalendar ? RIGHTS_EDITOR : RIGHTS_OWNER);
   bag.set(Tag.HierarchyChangeNumber, children.length);
   if (node.containerClass) bag.set(Tag.ContainerClass, node.containerClass);
   if (node.record) {

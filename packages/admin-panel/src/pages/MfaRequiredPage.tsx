@@ -9,7 +9,7 @@ import { useT } from '../i18n/useT.js';
  * default of fresh installations) — or MFA_ENROLMENT_REQUIRED ("MFA für alle
  * Benutzer erzwingen", grace period over).
  *
- * This page links to the webmail's Settings → Security so the user can enable
+ * This page links to the webmail's Settings → Account & security → Password & MFA so the user can enable
  * 2FA there (BCP has no MFA setup UI of its own; the webmail stays usable for
  * that). After activation "Erneut prüfen" leads back to /bcp/, which asks for a
  * sign-in with the second factor.
@@ -48,7 +48,7 @@ export function MfaRequiredPage() {
 
             <div className="mt-5 flex flex-wrap gap-2">
               <a
-                href="/settings#security"
+                href="/settings#signin"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium rounded transition-colors"

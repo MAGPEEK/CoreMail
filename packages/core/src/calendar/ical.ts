@@ -605,7 +605,7 @@ export function parseVEventComponent(ev: IcalComponent, root: IcalComponent | nu
     const p = getProperty(ev, n);
     return p ? unescapeText(p.value) : '';
   };
-  const cls = (getProperty(ev, 'CLASS')?.value ?? 'PUBLIC').trim().toUpperCase();
+  const cls = normClass(getProperty(ev, 'CLASS')?.value);
   const seq = getProperty(ev, 'SEQUENCE')?.value;
   const rid = getProperty(ev, 'RECURRENCE-ID');
   const rrule = getProperty(ev, 'RRULE')?.value.trim();
@@ -624,7 +624,7 @@ export function parseVEventComponent(ev: IcalComponent, root: IcalComponent | nu
     exdates: parseDateList(getProperties(ev, 'EXDATE'), root),
     rdates: parseDateList(getProperties(ev, 'RDATE'), root),
     recurrenceId: rid ? parseDateProperty(rid, root) : null,
-    classification: cls === 'PRIVATE' || cls === 'CONFIDENTIAL' ? cls : 'PUBLIC',
+    classification: cls,
     status: getProperty(ev, 'STATUS')?.value.trim().toUpperCase() || null,
     sequence: seq !== undefined && /^\d+$/.test(seq.trim()) ? Number(seq.trim()) : null,
     organizer: org ? mailto(org) : null,
@@ -951,9 +951,11 @@ export const MASKED_SUMMARY = 'Beschäftigt';
 
 export type Classification = 'PUBLIC' | 'PRIVATE' | 'CONFIDENTIAL';
 
+/** RFC 5545 §3.8.1.3: an unknown CLASS value (x-name, iana-token) is treated as PRIVATE; empty or absent is PUBLIC. */
 export function normClass(v: string | null | undefined): Classification {
-  const c = (v ?? 'PUBLIC').trim().toUpperCase();
-  return c === 'PRIVATE' || c === 'CONFIDENTIAL' ? c : 'PUBLIC';
+  const c = (v ?? '').trim().toUpperCase();
+  if (c === '' || c === 'PUBLIC') return 'PUBLIC';
+  return c === 'CONFIDENTIAL' ? c : 'PRIVATE';
 }
 
 const CLASS_RANK: Record<Classification, number> = { PUBLIC: 0, PRIVATE: 1, CONFIDENTIAL: 2 };

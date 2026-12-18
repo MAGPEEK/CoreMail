@@ -12,6 +12,8 @@ import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SaveBar } from '../components/SaveBar.js';
+import { WriteGuard } from '../components/Can.js';
+import { usePermissions } from '../hooks/usePermissions.js';
 import { changeCount } from '../lib/unsaved.js';
 import { API_RATE_LIMIT_FORM_DEFAULTS, rateLimitForm, rateLimitEnvNote, rateLimitLocked } from '../lib/apiRateLimit.js';
 
@@ -164,6 +166,7 @@ function Section({ icon: Icon, title, description, children }: {
 // ── Main page ─────────────────────────────────────────────────────────────────
 export function SettingsPage() {
   const t = useT();
+  const { can } = usePermissions();
   const qc = useQueryClient();
 
   const { data: cfg, isLoading } = useQuery({
@@ -223,6 +226,8 @@ export function SettingsPage() {
         )}
       </p>
 
+      {/* 10.12: read-only admins see the fields disabled — no edits, so no SaveBar / unsaved prompt */}
+      <WriteGuard area="organisation" className="space-y-5">
       {/* ── Maintenance mode banner ────────────────────────────────────────── */}
       {maint.maintenanceMode && (
         <div className="flex items-center gap-3 bg-warning-bg border border-warning-line rounded-lg px-4 py-3 text-warning-fg">
@@ -407,7 +412,11 @@ export function SettingsPage() {
         </p>
       </div>
 
-      <SaveBar count={count} saving={saveMut.isPending} onSave={() => saveMut.mutate(draft)} onDiscard={() => setDraft(saved)} />
+      </WriteGuard>
+
+      {can('organisation', 'write') && (
+        <SaveBar count={count} saving={saveMut.isPending} onSave={() => saveMut.mutate(draft)} onDiscard={() => setDraft(saved)} />
+      )}
     </div>
   );
 }

@@ -606,11 +606,12 @@ export class MemoryStore implements MailStore {
   quotaFull = false;
 
   private ownCalendar(mailbox: MailboxRef, calendarId: string): (typeof this.calendars)[number] | undefined {
-    return mailbox.kind === 'shared' || mailbox.readOnly ? undefined : this.calendars.find((x) => x.id === calendarId && x.userId === mailbox.directoryId);
+    // 10.12: the owner's own logon only (as the Prisma store)
+    return mailbox.kind !== 'own' || mailbox.readOnly ? undefined : this.calendars.find((x) => x.id === calendarId && x.userId === mailbox.directoryId);
   }
 
   async createCalendar(mailbox: MailboxRef, name: string): Promise<CalendarWrite> {
-    if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+    if (mailbox.kind !== 'own' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
     if (!name.trim() || name.trim().length > 80) return { ok: false, reason: 'invalid' };
     return { ok: true, id: this.addCalendar(mailbox.directoryId, name.trim(), { sortOrder: 100 + this.seq }).id };
   }

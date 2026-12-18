@@ -9,6 +9,8 @@
  * delegator's events with full access; READ shares and read-only delegations only read, and a
  * masked event (PRIVATE, seen by someone else) is never written. Calendars shared with the
  * user are subfolders of Calendar too, but are never renamed, deleted or given subfolders.
+ * Calendars themselves are created, renamed and deleted by their owner only (own logon): a
+ * delegate, also with full access, gets ecAccessDenied (as in 10.11).
  */
 import { Ec, RopError } from '../codes.js';
 import { assertWritable } from '../context.js';
@@ -60,11 +62,11 @@ function calendarWrite(result: CalendarWrite): string {
   return result.id;
 }
 
-/** 10.12: calendars are created, renamed and deleted among the mailbox's own only (never a shared one). */
+/** 10.12: calendars are created, renamed and deleted by their owner only: the own logon, never a shared one, never a delegate. */
 function assertOwnCalendars(logon: LogonState, calendar?: CalendarRecord): void {
   assertWritable(logon);
-  if (logon.mailbox.kind === 'shared' || calendar?.sharedBy || calendar?.access === 'read') {
-    throw new RopError(Ec.AccessDenied, 'calendars are changed among the mailbox\'s own only');
+  if (logon.mailbox.kind !== 'own' || calendar?.sharedBy || calendar?.access === 'read') {
+    throw new RopError(Ec.AccessDenied, 'calendars are changed by their owner only');
   }
 }
 

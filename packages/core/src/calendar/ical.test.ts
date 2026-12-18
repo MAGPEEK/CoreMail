@@ -17,9 +17,29 @@ import {
   wallClockToUtcMs,
   utcToWallClockMs,
   getProperty,
+  normClass,
+  granteeView,
+  stricterClassification,
 } from './ical.js';
 
 const CRLF = '\r\n';
+
+test('CLASS (RFC 5545 §3.8.1.3): unknown values are PRIVATE, empty or absent PUBLIC — in the parser, normClass and granteeView', () => {
+  assert.deepEqual([undefined, null, '', '  ', 'PUBLIC', 'public'].map(normClass), Array(6).fill('PUBLIC'));
+  assert.deepEqual(['PRIVATE', ' private ', 'X-SECRET', 'X-ACME-INTERNAL', 'SOMETHING'].map(normClass), Array(5).fill('PRIVATE'));
+  assert.deepEqual(['CONFIDENTIAL', 'confidential'].map(normClass), ['CONFIDENTIAL', 'CONFIDENTIAL']);
+  assert.equal(stricterClassification('PUBLIC', 'X-NEW'), 'PRIVATE');
+  assert.equal(stricterClassification(null, undefined), 'PUBLIC');
+
+  const ics = (cls: string | null) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:u1', 'DTSTART:20260310T090000Z', 'DTEND:20260310T100000Z',
+    'SUMMARY:Board', 'LOCATION:Room 1', ...(cls === null ? [] : [`CLASS:${cls}`]), 'END:VEVENT', 'END:VCALENDAR', ''].join(CRLF);
+  assert.equal(parseCalendarObject(ics('X-SECRET'))!.main.classification, 'PRIVATE');
+  assert.equal(parseCalendarObject(ics(null))!.main.classification, 'PUBLIC');
+  const view = granteeView(ics('X-SECRET'), 'PUBLIC', false)!;
+  assert.equal(view.masked, true);
+  assert.doesNotMatch(view.data, /Board|Room 1/);
+  assert.equal(granteeView(ics(null), 'PUBLIC', false)!.masked, false);
+});
 
 test('unfoldLines joins folded lines (SP and HTAB) and tolerates LF-only input', () => {
   const cases: Array<[string, string[]]> = [

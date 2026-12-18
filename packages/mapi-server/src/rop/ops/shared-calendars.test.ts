@@ -221,10 +221,47 @@ test('10.12 delegated logons show the delegator\'s calendars (masked) and write 
   ok(r, RopId.SaveChangesMessage);
   assert.equal(h.store.events.filter((e) => e.calendarId === h.boss && e.icalData.includes('SUMMARY:Booked')).length, 1);
 
+  // the delegator's calendars themselves stay the owner's: no create, rename or delete, also with full access
+  const other = makeId(calendarFolderCounter(h.bossOther));
+  const folders = await h.run(rop.openFolder(0, 1, CALENDAR), rop.createFolder(1, 3, 'Mine'), rop.openFolder(0, 4, other),
+    rop.setProperties(4, [{ tag: TAG.DisplayName, value: 'Renamed' }]), rop.deleteFolder(1, other, 0x04));
+  ok(folders, RopId.OpenFolder); folders.u8(); folders.u8();
+  refused(folders, Ec.AccessDenied, 'a delegate creates no calendar');
+  ok(folders, RopId.OpenFolder); folders.u8(); folders.u8();
+  refused(folders, Ec.AccessDenied, 'a delegate renames no calendar');
+  refused(folders, Ec.AccessDenied, 'a delegate deletes no calendar');
+  assert.deepEqual(h.store.calendars.filter((c) => c.userId === 'u2').map((c) => c.name).sort(), ['Calendar', 'Other']);
+
   h.handles = [U, U, U, U, U, U, U, U];
   decodeLogon(await h.run(rop.logon(0, '/o=CoreMail/ou=X/cn=Recipients/cn=sm1')));
   assert.deepEqual(await subjectsIn(h, CALENDAR), []);
   assert.deepEqual(await rows(h, CALENDAR, [TAG.DisplayName], 'hierarchy'), []);
+});
+
+test('10.12 review: a full-access delegate\'s calendar folders advertise event rights only — no owner, subfolder or folder-delete rights', async () => {
+  const folderRights = async (h: Harness, folder: bigint): Promise<unknown[]> => {
+    const r = await h.run(rop.openFolder(0, 1, folder), rop.getPropertiesSpecific(1, [Tag.Rights, Tag.Access]));
+    ok(r, RopId.OpenFolder); r.u8(); r.u8();
+    ok(r, RopId.GetPropertiesSpecific);
+    return readRow(r, [Tag.Rights, Tag.Access]);
+  };
+  const h = new Harness();
+  decodeLogon(await h.run(rop.logon(0)));
+  assert.deepEqual(await folderRights(h, CALENDAR), [0x7fb, 0x3f], 'the owner: owner rights, full access');
+
+  h.store.addMailbox({ mailboxId: 'mb2', kind: 'delegated', email: 'boss@example.test', displayName: 'Boss', readOnly: false, directoryId: 'u2' });
+  h.store.access.set('u1', [h.store.mailboxes.get('mb2')!]);
+  h.handles = [U, U, U, U, U, U, U, U];
+  decodeLogon(await h.run(rop.logon(0, '/o=CoreMail/ou=X/cn=Recipients/cn=u2')));
+  // ReadAny | Create | EditOwned | DeleteOwned | EditAny | DeleteAny | FolderVisible; Modify | Read | CreateContents | CreateAssociated
+  for (const folder of [CALENDAR, makeId(calendarFolderCounter(h.bossOther))]) {
+    const [rights, access] = await folderRights(h, folder) as [number, number];
+    assert.equal(rights, 0x47b, 'editor rights');
+    assert.equal(rights & (0x80 | 0x100 | 0x200), 0, 'no CreateSubFolder / FolderOwner / FolderContact');
+    assert.equal(access, 0x33, 'no Delete / CreateHierarchy');
+  }
+  const inbox = makeId(folderCounterForRow(h.store.folderByName('mb2', 'INBOX').id));
+  assert.deepEqual(await folderRights(h, inbox), [0x7fb, 0x3f], 'mail folders of the delegation are unchanged');
 });
 
 test('10.12 Deleted Items: a moved appointment stays an appointment there; moved back it is the event again; hard delete stays hard', async () => {

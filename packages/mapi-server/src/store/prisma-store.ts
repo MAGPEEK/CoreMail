@@ -807,8 +807,10 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     // 10.11: calendar writes go through the storage writer (one writer for every client's columns).
-    // 10.12: only in calendars the logon may write, checked here on every write (a revoked share or
-    // delegation counts at once); a masked event is never written (granteeMayWrite).
+    // 10.12: only in calendars the logon may write. Shares are queried again on every write (a
+    // revoked or reduced share counts at once); the delegation state (kind / readOnly) comes from
+    // the logon and is invalidated through session/foreign-access.ts. A masked event is never
+    // written (granteeMayWrite).
     async createCalendarEvent(mailbox, calendarId, icalData, props, pcl = null) {
       const g = await writableCalendar(mailbox, calendarId);
       if (!g) return { ok: false, reason: 'not-found' };
@@ -857,26 +859,21 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       return toSummary(row, await attachmentOwners([row.id]));
     },
 
-    // 10.12: calendars of the mailbox's own — own logon, or a delegated one with full access (audited)
+    // 10.12: calendars are created, renamed and deleted by their owner only (own logon; never a
+    // delegate, also with full access — the rop layer answers ecAccessDenied before this)
     async createCalendar(mailbox, name) {
-      if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
-      const r = await createOwnCalendar(mailbox.directoryId, name);
-      if (r.ok) audit(mailbox, 'mailbox.foreign.folder.create', { calendar: true, count: 1 });
-      return r;
+      if (mailbox.kind !== 'own' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+      return createOwnCalendar(mailbox.directoryId, name);
     },
 
     async renameCalendar(mailbox, calendarId, name) {
-      if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
-      const r = await renameOwnCalendar(mailbox.directoryId, calendarId, name);
-      if (r.ok) audit(mailbox, 'mailbox.foreign.folder.update', { calendar: true, count: 1 });
-      return r;
+      if (mailbox.kind !== 'own' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+      return renameOwnCalendar(mailbox.directoryId, calendarId, name);
     },
 
     async deleteCalendar(mailbox, calendarId) {
-      if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
-      const r = await deleteOwnCalendar(mailbox.directoryId, calendarId);
-      if (r.ok) audit(mailbox, 'mailbox.foreign.folder.delete', { calendar: true, count: 1 });
-      return r;
+      if (mailbox.kind !== 'own' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+      return deleteOwnCalendar(mailbox.directoryId, calendarId);
     },
 
     // shortcut: FAI rows key on the folder counter (no foreign key) and stay when their folder is deleted; purge them with the folder if that ever matters.

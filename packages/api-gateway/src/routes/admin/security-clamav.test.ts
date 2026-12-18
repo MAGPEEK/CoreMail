@@ -198,4 +198,18 @@ test('10.12: the greylisting whitelist is read from and written to SmtpSettings 
   assert.equal(put.status, 200);
   assert.ok(upserts.every((u) => !('greylistWhitelist' in u)), 'never written to SecuritySettings');
   assert.deepEqual(smtpUpserts.at(-1), { greylistWaitSec: 120, greylistWhitelist: ['192.0.2.1', 'example.org'] });
+
+  // 10.12 review: entries are what the greylisting filter can match (IP, CIDR, domain, sender address)
+  smtpUpserts.length = 0;
+  const valid = ['203.0.113.0/24', '2001:db8::/32', '::ffff:192.0.2.7', 'mail.example.org', 'Bounce@Example.org', ' 198.51.100.4 '];
+  const ok = await fetch(url, { method: 'PUT', headers, body: JSON.stringify({ greylistWhitelist: valid }) });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(smtpUpserts.at(-1), { greylistWhitelist: valid.map((v) => v.trim()) });
+  for (const bad of [['10.0.0.0/33'], ['not a domain'], ['-bad.example'], ['@example.org'], ['a@b@'], ['x'.repeat(254)], Array(1001).fill('192.0.2.1')]) {
+    const r = await fetch(url, { method: 'PUT', headers, body: JSON.stringify({ greylistWhitelist: bad }) });
+    assert.equal(r.status, 400, String(bad[0]).slice(0, 40));
+  }
+  assert.equal(smtpUpserts.length, 1, 'nothing written for a refused list');
+  const { isGreylistWhitelistEntry } = await import('./security.js');
+  assert.deepEqual(['1.2.3.4', 'fe80::1/64', 'example.com', 'a.b@c.de', 'a b@c.de', '1.2.3.4/'].map(isGreylistWhitelistEntry), [true, true, true, true, false, false]);
 });

@@ -454,6 +454,11 @@ test('10.12 calendar writes: never in a shared mailbox (no calendars) or through
   assert.deepEqual(await store.createCalendar(delegated, 'X'), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.renameCalendar(delegated, 'c1', 'X'), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.deleteCalendar(delegated, 'c1'), { ok: false, reason: 'not-found' });
+  // calendars themselves: the owner's own logon only, a full-access delegate neither (no storage call)
+  const full = { ...delegated, readOnly: false };
+  assert.deepEqual(await store.createCalendar(full, 'X'), { ok: false, reason: 'not-found' });
+  assert.deepEqual(await store.renameCalendar(full, 'c1', 'X'), { ok: false, reason: 'not-found' });
+  assert.deepEqual(await store.deleteCalendar(full, 'c1'), { ok: false, reason: 'not-found' });
 });
 
 test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL hidden in column or object), the delegator\'s; writes refused where not writable', async () => {

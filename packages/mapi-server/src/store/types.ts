@@ -334,7 +334,7 @@ export interface MailStore {
    * event's calendar object (objects/deleted-appointment.ts); MailboxFullError at the hard quota.
    */
   storeDeletedAppointment(mailbox: MailboxRef, folderId: string, icalData: string, subject: string): Promise<MessageSummary>;
-  /** 10.12: calendars of the mailbox's own (never a shared one); delegated logons with full access too. */
+  /** 10.12: calendars of the mailbox's own (never a shared one), on the owner's own logon only (never a delegate). */
   createCalendar(mailbox: MailboxRef, name: string): Promise<CalendarWrite>;
   renameCalendar(mailbox: MailboxRef, calendarId: string, name: string): Promise<CalendarWrite>;
   /** The default calendar is refused ('default-calendar'). */

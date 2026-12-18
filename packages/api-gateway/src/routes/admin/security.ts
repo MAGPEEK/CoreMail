@@ -5,7 +5,7 @@ import { prisma } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { requireUnscoped } from '../../middleware/admin-scope.js';
 import { rspamdControllerHeaders } from '../../lib/rspamd-controller.js';
-import { getRedisClient, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
+import { getRedisClient, parseCidr, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
 import { adminClamavRouter } from './security-clamav.js';
 import { adminSecurityCapabilitiesRouter } from './security-capabilities.js';
 import { adminSenderListsRouter } from './security-sender-lists.js';
@@ -31,6 +31,25 @@ const CLAMAV_HOST = process.env['CLAMAV_HOST'] ?? 'clamav';
 const CLAMAV_PORT = parseInt(process.env['CLAMAV_PORT'] ?? '3310', 10);
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+const GREYLIST_DOMAIN_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+/** An entry security-filter isGreylistExempt can match: IP, CIDR (IPv4 / IPv6), sender domain or full sender address. */
+export function isGreylistWhitelistEntry(entry: string): boolean {
+  if (parseCidr(entry)) return true;
+  const at = entry.lastIndexOf('@');
+  if (at === -1) return GREYLIST_DOMAIN_RE.test(entry);
+  const local = entry.slice(0, at);
+  return local.length >= 1 && local.length <= 64 && !/[\s@]/.test(local) && GREYLIST_DOMAIN_RE.test(entry.slice(at + 1));
+}
+
+/**
+ * SmtpSettings.greylistWhitelist as both editors accept it (security PUT, hygiene area; SMTP
+ * config PUT, servers area): at most 1000 entries of at most 253 characters each.
+ */
+export const greylistWhitelistSchema = z.array(
+  z.string().trim().min(1).max(253).refine(isGreylistWhitelistEntry, 'Expected an IP address, a CIDR range, a domain or a sender address'),
+).max(1000);
 
 async function rspamdFetch<T>(path: string, opts?: RequestInit): Promise<T> {
   const r = await fetch(`${RSPAMD_URL}${path}`, {
@@ -92,7 +111,7 @@ adminSecurityRouter.put('/settings', async (req: Request, res: Response) => {
     greylistEnabled:      z.boolean().optional(),
     greylistWaitSec:      z.number().int().min(60).max(3600).optional(),
     greylistTtlHours:     z.number().int().min(1).max(168).optional(),
-    greylistWhitelist:    z.array(z.string().trim().min(1).max(253)).max(1000).optional(),
+    greylistWhitelist:    greylistWhitelistSchema.optional(),
     dnsblEnabled:         z.boolean().optional(),
     dnsblZones:           z.array(z.string().min(3)).optional(),
     geoipMode:            z.enum(['DISABLED', 'WHITELIST', 'BLACKLIST']).optional(),

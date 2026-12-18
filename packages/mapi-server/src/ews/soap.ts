@@ -4,8 +4,9 @@
  *
  * Hardening: the body is capped (EWS_MAX_BODY, enforced by the body parser), a
  * document type declaration is refused before parsing (SOAP 1.1 §3 forbids one;
- * no DTD, no entities), the parser (xmlbuilder2) expands no entities, nesting is
- * capped (MAX_DEPTH), and the request limits (mailboxes, time window, merge
+ * no DTD, no entities), only a body starting with `<` is parsed (no JSON / YAML
+ * format sniffing), the parser (xmlbuilder2) expands no entities, nesting is capped
+ * (MAX_DEPTH, measured before parsing), and the request limits (mailboxes, time window, merge
  * interval) are checked before any data is read.
  */
 import { create } from 'xmlbuilder2';
@@ -57,12 +58,57 @@ function toEl(node: DomNode, depth: number): El {
   return { ns: node.namespaceURI ?? '', name: node.localName ?? '', children, text: children.length ? '' : (node.textContent ?? '').trim() };
 }
 
-/** Parses the XML document; DTDs are refused, malformed XML is a fault. */
+/** Index of the last character of `end` at or after `from` (the end of `xml` when absent). */
+const skipTo = (xml: string, from: number, end: string): number => {
+  const at = xml.indexOf(end, from);
+  return at < 0 ? xml.length : at + end.length - 1;
+};
+
+/**
+ * Deepest element nesting of `xml` (root = 1) by one linear scan, without parsing: a start tag
+ * opens a level (quoted attribute values are skipped, so `<a b="/>">` is no empty-element tag),
+ * `</` closes one; empty-element tags, comments, CDATA, PIs and declarations do not count.
+ * Returns as soon as `limit` is passed.
+ */
+export function nestingDepth(xml: string, limit = Infinity): number {
+  let depth = 0;
+  let max = 0;
+  for (let i = xml.indexOf('<'); i >= 0; i = xml.indexOf('<', i + 1)) {
+    const next = xml[i + 1];
+    if (next === '/') { if (depth > 0) depth--; continue; }
+    if (xml.startsWith('<!--', i)) { i = skipTo(xml, i + 4, '-->'); continue; }
+    if (xml.startsWith('<![CDATA[', i)) { i = skipTo(xml, i + 9, ']]>'); continue; }
+    if (next === '?') { i = skipTo(xml, i + 2, '?>'); continue; } // a PI may contain '>'
+    if (next === '!') { i = skipTo(xml, i + 2, '>'); continue; }
+    let quote = '';
+    let j = i + 1;
+    for (; j < xml.length; j++) {
+      const c = xml[j];
+      if (quote) { if (c === quote) quote = ''; } else if (c === '"' || c === "'") quote = c; else if (c === '>') break;
+    }
+    if (xml[j - 1] !== '/' && ++depth > max) {
+      max = depth;
+      if (max > limit) return max;
+    }
+    i = j;
+  }
+  return max;
+}
+
+/**
+ * Parses the XML document; DTDs are refused, malformed XML is a fault. Only XML reaches the
+ * parser: xmlbuilder2 `create(string)` sniffs the format (JSON, or YAML whose aliases expand)
+ * and takes XML exactly when the text starts with `<` (XMLBuilderImpl.ele), so every other
+ * first character is refused here. Nesting is measured before parsing (toEl checks again).
+ */
 export function parseXmlDocument(body: string): El {
   if (/<!DOCTYPE|<!ENTITY/i.test(body)) throw new SoapFault('ErrorInvalidRequest', 'Document type declarations are not allowed.');
+  const xml = body.replace(/^\uFEFF/, '').trimStart();
+  if (!xml.startsWith('<')) throw new SoapFault('ErrorInvalidRequest', 'The request is not well-formed XML.');
+  if (nestingDepth(xml, MAX_DEPTH) > MAX_DEPTH) throw new SoapFault('ErrorInvalidRequest', 'The request is nested too deeply.');
   let root: DomNode;
   try {
-    root = create(body).root().node as unknown as DomNode;
+    root = create(xml).root().node as unknown as DomNode;
   } catch {
     throw new SoapFault('ErrorInvalidRequest', 'The request is not well-formed XML.');
   }

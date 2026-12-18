@@ -13,6 +13,37 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.12.0] — 2026-12-18 — Shared calendars and free/busy for desktop clients, acknowledged errors
+
+### Added
+
+- **Acknowledge errors** in the dashboard card "Letzte Fehler" and in the system logs: one entry, or all entries up to the newest one shown. The log viewer filters open / acknowledged entries and shows who acknowledged an entry and when. Only ERROR/WARN entries the admin may read are acknowledged; area servers write (`POST /api/v1/admin/logs/:id/acknowledge`, `POST /api/v1/admin/logs/acknowledge` with `{ ids }` up to 100 or `{ all: true, before }`), audited as `logs.acknowledge`. New nullable columns `system_logs.acknowledgedAt` / `acknowledgedById` (additive).
+- **Shared calendars over MAPI/HTTP** (opt-in switch `mapi`): calendars shared with the user appear below Calendar as `[Geteilt] <name>` (the name CalDAV uses; the owner is added when two names collide). Delegated mailboxes show the delegator's calendars. Read shares and read-only delegations are read-only; write shares and Full Access delegations write like the owner, and the right is checked again on every write. Events of others marked `PRIVATE` show as busy only, `CONFIDENTIAL` events are not shown. New table `mapi_event_views` (change numbers of events seen in a grantee's mailbox, additive).
+- **Deleted appointments over MAPI go to Deleted Items** and can be moved back into a calendar the user may write (same UID). Emptying Deleted Items moves them to Recoverable Items. A hard delete (`DeleteMessages`) stays a hard delete.
+- **Free/busy for desktop clients**: `POST /EWS/Exchange.asmx` answers only `GetUserAvailability` (MS-OXWAVLS, SOAP 1.1); every other method, path or SOAP operation below `/EWS` stays 404 or a SOAP fault. Same sign-in, HTTPS rule, switch and request limit as `/mapi`. Autodiscover names the URL (`<Protocol Type="WEB">` with `<ASUrl>`) only together with the mapiHttp block, i.e. only when MAPI is on for the account. Docs: `docs/mapi.md` (Free/busy).
+- **Webmail:** one shared confirm dialog; loading, error and empty states with a retry button; settings in four groups; search and sort in tasks; "Geräte & Programme" with setup data for mail, calendar and contacts programs, without product names.
+- **Admin panel:** a shared save bar that asks before leaving a page with unsaved changes; a common page header; a shared confirm dialog; sidebar group "Organisation & Compliance".
+
+### Changed
+
+- **Free/busy is visible to everyone in the same domain** (privacy-relevant): every user now sees the busy blocks (busy, tentative, out of office) of all colleagues of their own domain — times only, no subject and no location. Before, busy time showed only for calendars shared with the caller. Details still come only from a calendar share; `CONFIDENTIAL` events of others are never shown; other domains still see only calendars shared with them. Applies to `POST /api/v1/calendar/freebusy`, meeting-time suggestions and the availability service of desktop clients.
+- **Maximum message size is one setting**, edited under SMTP & Routing → Verbindung and written to both stored fields (`ServerSettings.maxMessageSizeMb`, `SmtpSettings.maxMessageSizeMb`). It applies to SMTP, IMAP APPEND and REST / JMAP / ActiveSync / MAPI submission.
+- **Greylisting whitelist** is edited under Schutzfilter.
+- **JMAP switch** only under Protokolle & Clients; **DNS records** only under Domains.
+- **Admin page names:** Globale Einstellungen, Postfächer, Protokolle & Clients, Serverzustand, Systemprotokolle, Systeminformationen, Nachrichtenverfolgung.
+- Webmail and admin panel address users formally ("Sie") and show dates in the regional format.
+- The default calendar colour is petrol.
+- **iCalendar:** an unknown `CLASS` value is treated as `PRIVATE` (RFC 5545 §3.8.1.3).
+
+### Security
+
+- **Availability endpoint:** only XML is parsed (no DTD or entities, at most 64 KB), the nesting depth (at most 32 levels) is checked before parsing, a mailbox requested more than once is read and answered once, and at most 2000 busy blocks are answered per mailbox. Addresses outside the caller's address list all get the same "not found" answer.
+- **MAPI delegates** can no longer create, rename or delete the delegator's calendars; the delegator's calendar folders advertise editor rights only.
+- **Greylisting whitelist** entries are validated (at most 1000) in both routes that write them.
+- **Admin panel:** read-only admins can no longer trigger write controls with the keyboard.
+
+---
+
 ## [10.11.1] — 2026-12-18 — Replies from desktop clients, faster folder switch
 
 ### Fixed

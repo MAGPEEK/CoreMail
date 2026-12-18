@@ -12,6 +12,7 @@ import { describeDomain } from '../lib/idn.js';
 import { IdnText } from './IdnText.js';
 import { SaveBar } from './SaveBar.js';
 import { changeCount } from '../lib/unsaved.js';
+import { useT } from '../i18n/useT.js';
 import {
   envOverrideNote, linesToList, spoofFormFrom, spoofPayload, SPOOF_ACTION_LABEL,
   type SpoofAction, type SpoofField, type SpoofForm, type SpoofingView,
@@ -41,6 +42,7 @@ function EnvNote({ variable }: { variable: string | undefined }) {
 }
 
 export function SpoofingSection() {
+  const t = useT();
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: KEY, queryFn: () => api.get<SpoofingView>('/admin/security/spoofing') });
   const [form, setForm] = useState<SpoofForm>({ action: 'policy', allow: '', sealers: '' });
@@ -52,8 +54,8 @@ export function SpoofingSection() {
   const envFields: SpoofField[] = data ? data.envOverrides.map((o) => o.field) : [];
   const save = useMutation({
     mutationFn: () => api.put<SpoofingView>('/admin/security/spoofing', spoofPayload(form, envFields)),
-    onSuccess: () => { toast.success('Einstellungen gespeichert'); void qc.invalidateQueries({ queryKey: KEY }); },
-    onError: (e) => toast.error(errorMessage(e, 'Fehler beim Speichern')),
+    onSuccess: () => { toast.success(t('prot_saved')); void qc.invalidateQueries({ queryKey: KEY }); },
+    onError: (e) => toast.error(errorMessage(e, t('prot_save_error'))),
   });
 
   const saved = data ? spoofFormFrom(data) : null;
@@ -64,7 +66,7 @@ export function SpoofingSection() {
 
   return (
     <div className="space-y-5">
-      <h2 className="text-base font-semibold text-fg">Schutz vor gefälschten Absendern</h2>
+      <h2 className="text-base font-semibold text-fg">{t('prot_spoof_title')}</h2>
 
       <p className="text-xs text-fg-subtle">
         Gilt für Mails von außen, die eine eigene Domain als Absender angeben, ohne per SPF, DKIM oder DMARC

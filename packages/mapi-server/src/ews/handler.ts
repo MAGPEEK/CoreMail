@@ -14,7 +14,7 @@
  */
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { createLogger, type FixedWindowLimiter } from '@coremail/core';
-import { busyForUser, freeBusyDirectory, type FreeBusyCaller, type FreeBusyTarget, type UserBusy } from '@coremail/storage';
+import { busyForUser, freeBusyDirectory, type BusySlot, type FreeBusyCaller, type FreeBusyTarget, type UserBusy } from '@coremail/storage';
 import { BASIC_CHALLENGE, type Authenticator, type AuthOutcome } from '../http/auth.js';
 import { transportOf } from '../emsmdb/handler.js';
 import { availabilityResponse, type MailboxAvailability } from './availability.js';
@@ -39,6 +39,21 @@ export interface EwsDeps {
 const STORAGE_SOURCE: FreeBusySource = { directory: freeBusyDirectory, busy: busyForUser };
 
 type Admitted = Extract<AuthOutcome, { ok: true }>;
+
+/**
+ * Most busy blocks answered per mailbox.
+ * shortcut: no fitting MS-OXWAVLS error code for "too many events" was identified, so a mailbox with more is
+ * truncated (earliest first, storage sorts by start) and logged; the time after the last
+ * block kept then shows free. 2000 keeps a 42-day window of dense calendars whole; raise it
+ * (or page) if real calendars hit the log line.
+ */
+export const MAX_BUSY_BLOCKS = 2000;
+
+function capSlots(slots: readonly BusySlot[], userId: string, targetId: string): readonly BusySlot[] {
+  if (slots.length <= MAX_BUSY_BLOCKS) return slots;
+  log.info({ userId, targetId, blocks: slots.length, kept: MAX_BUSY_BLOCKS }, 'availability: busy blocks truncated');
+  return slots.slice(0, MAX_BUSY_BLOCKS);
+}
 
 function sendXml(res: Response, status: number, xml: string): void {
   res.status(status).set('Content-Type', 'text/xml; charset=utf-8').set('Cache-Control', 'no-store').send(xml);
@@ -87,17 +102,20 @@ export function ewsRouter(deps: EwsDeps): Router {
       const caller = { userId: user.userId, domainId: user.domainId };
       const users = await source.directory(caller, wanted);
       const byEmail = new Map(users.map((u) => [u.email.toLowerCase(), u]));
-      const busy = new Map<string, UserBusy>();
+      // a mailbox asked for more than once (any case) is answered once: the same result object,
+      // which availabilityResponse renders once (an unresolved address keeps its own text)
+      const answered = new Map<string, MailboxAvailability>();
       const [start, end] = [new Date(fb.start), new Date(fb.end)];
       for (const address of request.mailboxes) {
         const target = byEmail.get(address.toLowerCase());
         if (!target) { results.push({ kind: 'notFound', address }); continue; }
-        let info = busy.get(target.id);
-        if (!info) {
-          info = await source.busy(caller, target, start, end);
-          busy.set(target.id, info);
+        let result = answered.get(target.id);
+        if (!result) {
+          const info = await source.busy(caller, target, start, end);
+          result = info.visible ? { kind: 'ok', detailed: info.detailed, slots: capSlots(info.slots, user.userId, target.id) } : { kind: 'noAccess' };
+          answered.set(target.id, result);
         }
-        results.push(info.visible ? { kind: 'ok', detailed: info.detailed, slots: info.slots } : { kind: 'noAccess' });
+        results.push(result);
       }
     }
     log.info({ userId: user.userId, mailboxes: request.mailboxes.length, view: fb?.view ?? 'none' }, 'availability answered');

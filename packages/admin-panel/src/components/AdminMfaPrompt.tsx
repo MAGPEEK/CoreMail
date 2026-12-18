@@ -8,7 +8,7 @@ import { adminPromptVisible, dayKey, daysLeft } from '../lib/mfaPolicy.js';
 /**
  * 10.6: dismissible prompt while the admin MFA grace period runs
  * (GET /admin/mfa-status → state 'grace'). "Jetzt einrichten" opens the
- * webmail's Settings → Sicherheit (enrolment lives there); "Später" hides the
+ * webmail's Settings → Konto & Sicherheit → Passwort & MFA (enrolment lives there); "Später" hides the
  * prompt for the rest of the day in this browser — the deadline itself never
  * moves (afterwards the admin API answers 403 MFA_REQUIRED → /bcp/mfa-required).
  */
@@ -44,7 +44,7 @@ export function AdminMfaPrompt() {
         <strong className="font-semibold">{t('mfap_prompt_title')}</strong>{' '}
         {t('mfap_prompt_text').replace('{days}', String(days)).replace('{date}', date)}
       </div>
-      <a href="/settings#security" target="_blank" rel="noopener noreferrer" className="btn-primary text-xs">
+      <a href="/settings#signin" target="_blank" rel="noopener noreferrer" className="btn-primary text-xs">
         <ExternalLink size={13} aria-hidden="true" /> {t('mfap_prompt_now')}
       </a>
       <button type="button" onClick={later} className="btn-secondary text-xs">{t('mfap_prompt_later')}</button>

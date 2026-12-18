@@ -12,6 +12,7 @@
 import { useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import { logoutSession } from '../api/client.js';
+import { translate } from '../i18n/useT.js';
 
 const WARN_BEFORE_MS = 60_000; // 1 minute advance warning
 
@@ -70,9 +71,9 @@ export function useInactivityLogout() {
     // Advance warning (if timeout > 2× WARN_BEFORE_MS)
     if (limit > WARN_BEFORE_MS * 2) {
       warnTimeoutRef.current = setTimeout(() => {
-        const mins = Math.round(WARN_BEFORE_MS / 60_000);
+        // the text says "one minute" = WARN_BEFORE_MS
         warnToastId.current = toast(
-          `⚠ Automatischer Logout in ${mins} Minute${mins !== 1 ? 'n' : ''} — bewege die Maus oder drücke eine Taste`,
+          `⚠ ${translate('inactivity_warning')}`,
           { duration: WARN_BEFORE_MS, icon: '🔒', style: { maxWidth: 400 } },
         );
       }, limit - WARN_BEFORE_MS);
@@ -81,7 +82,7 @@ export function useInactivityLogout() {
     // Actual logout
     timeoutRef.current = setTimeout(() => {
       if (warnToastId.current) toast.dismiss(warnToastId.current);
-      toast('Sitzung abgelaufen — du wurdest automatisch abgemeldet.', { icon: '🔒', duration: 5000 });
+      toast(translate('inactivity_logged_out'), { icon: '🔒', duration: 5000 });
       // Revoke the refresh token server-side, then clear local tokens (BCP lives under /bcp)
       void logoutSession().finally(() => {
         setTimeout(() => { window.location.href = '/bcp/login'; }, 800);

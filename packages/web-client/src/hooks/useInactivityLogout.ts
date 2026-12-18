@@ -14,6 +14,7 @@ import toast from 'react-hot-toast';
 import { useAuthStore } from '../store/auth.js';
 import { logoutSession } from '../api/client.js';
 import { logoutWithDraftFlush } from '../lib/compose-flush.js';
+import { translate } from '../i18n/useT.js';
 
 const WARN_BEFORE_MS = 60_000; // 1 minute advance warning
 
@@ -85,9 +86,9 @@ export function useInactivityLogout() {
     // Advance warning (only if timeout is long enough)
     if (limit > WARN_BEFORE_MS * 2) {
       warnTimeoutRef.current = setTimeout(() => {
-        const mins = Math.round(WARN_BEFORE_MS / 60_000);
+        // the text says "one minute" = WARN_BEFORE_MS
         warnToastId.current = toast(
-          `⚠ Automatischer Logout in ${mins} Minute${mins !== 1 ? 'n' : ''} — bewege die Maus oder drücke eine Taste`,
+          `⚠ ${translate('inactivity_warning')}`,
           { duration: WARN_BEFORE_MS, icon: '🔒', style: { maxWidth: 400 } },
         );
       }, limit - WARN_BEFORE_MS);
@@ -96,7 +97,7 @@ export function useInactivityLogout() {
     // Actual logout
     timeoutRef.current = setTimeout(() => {
       if (warnToastId.current) toast.dismiss(warnToastId.current);
-      toast('Sitzung abgelaufen — du wurdest automatisch abgemeldet.', { icon: '🔒', duration: 5000 });
+      toast(translate('inactivity_logged_out'), { icon: '🔒', duration: 5000 });
       // Revoke the refresh token server-side, then clear local state
       // 8.1: open compose drafts are saved first (max 3 s); the page reload below
       // drops all cached data

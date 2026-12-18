@@ -12,6 +12,7 @@ import {
 import { eventReminderItems, flagReminderItems } from '../lib/reminderSources.js';
 import { hintNotification, reminderHref } from '../lib/notifications.js';
 import { useNotifications } from '../store/notifications.js';
+import { fmt, translate } from '../i18n/useT.js';
 
 // ── localStorage — persist reminders ───────────────────────────────────────────
 // Keys "taskId:reminderEpochMs" (lib/taskReminders.ts reminderKey): a popup fires
@@ -53,12 +54,12 @@ async function sendReminderMail(subject: string, itemId: string): Promise<void> 
   const profile = await api.get<{ email: string }>('/user/profile');
   if (!profile?.email) return;
   // 9.4: event reminders ("event:…") name the appointment, task reminders the task
-  const what = itemId.startsWith('event:') ? 'Dein Termin' : 'Deine Aufgabe';
+  const text = translate(itemId.startsWith('event:') ? 'reminder_mail_event' : 'reminder_mail_task');
   await api.post('/mail/send', {
     to:       [profile.email],
-    subject:  `🔔 Erinnerung: ${subject}`,
-    bodyText: `${what} „${subject}" hat die gesetzte Erinnerungszeit erreicht.`,
-    bodyHtml: `<p>${what} <strong>${escapeHtml(subject)}</strong> hat die gesetzte Erinnerungszeit erreicht.</p>`,
+    subject:  `🔔 ${translate('notifications_kind_reminder')}: ${subject}`,
+    bodyText: fmt(text, { subject }),
+    bodyHtml: `<p>${fmt(escapeHtml(text), { subject: `<strong>${escapeHtml(subject)}</strong>` })}</p>`,
   });
 }
 

@@ -82,9 +82,12 @@
   .field-label  { @apply block text-xs font-medium text-fg-muted mb-1; }
 }
 
-/* Read-only admin area (adminAreas = 'read'): primary/danger actions are disabled */
-[data-area-readonly] .btn-primary,
-[data-area-readonly] .btn-danger {
+/* Read-only admin area (adminAreas = 'read'): primary/danger actions are disabled —
+   links styled as buttons only navigate and stay usable (lib/readOnly.ts) */
+[data-area-readonly] button.btn-primary,
+[data-area-readonly] button.btn-danger,
+[data-area-readonly] input.btn-primary,
+[data-area-readonly] input.btn-danger {
   opacity: 0.45;
   pointer-events: none;
 }

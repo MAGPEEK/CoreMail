@@ -21,6 +21,8 @@ export interface RealtimePlan {
   invalidate: QueryKey[];
   /** Short hint for the user (German UI text), if any, with its leading symbol. */
   hint?: string;
+  /** Translation key of the hint (the hook translates it); used instead of `hint`. */
+  hintKey?: 'realtime_calendar_shared' | 'realtime_calendar_unshared';
   icon?: string;
   /** Re-read the public branding. */
   refreshBranding?: boolean;
@@ -106,8 +108,8 @@ function settingsPlan(d: Obj): RealtimePlan {
 function calendarPlan(d: Obj): RealtimePlan {
   const invalidate: QueryKey[] = [['calendars'], ['calendar-events'], ['event'], ['calendar-shares']];
   if (d['scope'] !== 'shares') return { invalidate };
-  if (d['action'] === 'create') return { invalidate, hint: 'Ein Kalender wurde mit dir geteilt', icon: '🗓️' };
-  if (d['action'] === 'delete') return { invalidate, hint: 'Eine Kalender-Freigabe wurde entfernt', icon: '🗓️' };
+  if (d['action'] === 'create') return { invalidate, hintKey: 'realtime_calendar_shared', icon: '🗓️' };
+  if (d['action'] === 'delete') return { invalidate, hintKey: 'realtime_calendar_unshared', icon: '🗓️' };
   return { invalidate };
 }
 
@@ -200,7 +202,7 @@ export function hintPresentation(
   plan: RealtimePlan,
   opts: { style: NewMailStyle; visible: boolean; fromStream: boolean },
 ): 'toast' | 'sound' | null {
-  if (!plan.hint) return null;
+  if (!plan.hint && !plan.hintKey) return null;
   const style: NewMailStyle = name === 'mail:new' ? opts.style : 'toast';
   if (style === 'none') return null;
   if (style === 'sound') return opts.fromStream ? 'sound' : null;

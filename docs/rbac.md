@@ -190,7 +190,7 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 | `GET /quarantine/:id` | 404; other recipients of other domains redacted |
 | `POST /quarantine/:id/release`, `DELETE /quarantine/:id` | 404 outside; OUT_OF_SCOPE unless EVERY envelope recipient is in the scope (a release delivers to all) |
 | `DELETE /quarantine` (bulk) | org |
-| `/security/settings`, `/security/status`, `/security/rspamd/*`, `/security/dnsbl*`, `/security/dns-check`, `/security/clamav*`, `/security/capabilities`, `/security/spoofing`, `/security/attacks*`, `/transport-rules*`, `/ems/transport-rules*` | org |
+| `/security/settings`, `/security/status`, `/security/rspamd/*`, `/security/dnsbl*`, `/security/dns-check`, `/security/clamav*`, `/security/capabilities`, `/security/spoofing`, `/security/attacks*`, `/transport-rules*`, `/ems/transport-rules*` | org. 10.12: `PUT /security/settings` (hygiene area) also writes `SmtpSettings.greylistWhitelist` — the same column the servers-area `PUT /smtp-config/settings` writes; both validate it alike (IP, CIDR, domain or sender address, at most 1000 entries of 253 characters) |
 | `/security/protection/*` (10.5 attack protection: `GET /locks`, `POST /locks/release`, `GET/POST /rules`, `DELETE /rules/:id`, `GET/PUT /settings`) | org (`requireUnscoped`) — client IPs, locks of every domain's accounts and the server-wide block list are not partitionable by domain; reads VIEW_ONLY_ORG, writes HYGIENE_MANAGEMENT; every write audited (`security.lock.release`, `security.ip-rule.create/delete`, `security.protection.settings.update`, always logged); BCP page `/attack-protection` is in `UNSCOPED_ONLY_PATHS` |
 
 ### compliance
@@ -227,6 +227,11 @@ Every route of `/settings` (except the public `GET /settings/public`),
 `GET/PUT /webmail-policies`, `PUT /mcp/settings`, `/setup-state` (10.4.2: the dashboard card
 "Zertifikat einrichten"; area servers — read for the state, which read-only roles always get
 without the card, write for "Später"): **org**.
+
+10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
+together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP
+APPEND and REST / JMAP / EAS / MAPI submission — and `SmtpSettings.greylistWhitelist`, which the
+hygiene-area `PUT /security/settings` writes too (same validation in both routes).
 
 10.12: `POST /logs/:id/acknowledge` and `POST /logs/acknowledge` (`{ ids }` max. 100 or
 `{ all: true, before }`; the dashboard widget "Letzte Fehler" and the log viewer): part of
