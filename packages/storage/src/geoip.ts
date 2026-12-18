@@ -1,5 +1,5 @@
 /**
- * 10.13.1 — IP → country (ISO 3166-1 alpha-2) from a local MMDB country database.
+ * 10.14.0 — IP → country (ISO 3166-1 alpha-2) from a local MMDB country database.
  * Shared by the api-gateway (attack protection page) and the security-filter
  * (country filter). docs/attack-protection.md.
  *

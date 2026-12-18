@@ -1,7 +1,7 @@
 /**
  * 10.6: passkey sign-in of the BCP (docs/passkeys.md). Sent as BCP browser
  * client (`X-CoreMail-Client: web` + `X-CoreMail-App: bcp`): the refresh token
- * comes back as the HttpOnly cookie cm_rt_bcp; the flow is bound to cm_pk_bcp (10.13.1).
+ * comes back as the HttpOnly cookie cm_rt_bcp; the flow is bound to cm_pk_bcp (10.14.0).
  */
 import { ApiError, apiErrorFromBody } from '../lib/errors.js';
 

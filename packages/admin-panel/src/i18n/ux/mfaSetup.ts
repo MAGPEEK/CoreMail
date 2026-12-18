@@ -1,4 +1,4 @@
-// 10.13.1: TOTP setup on the BCP MFA page (components/TotpSetupCard.tsx) — for admins
+// 10.14.0: TOTP setup on the BCP MFA page (components/TotpSetupCard.tsx) — for admins
 // whose webmail access is off, the webmail settings are no way to enrol.
 export const mfaSetupDe = {
   mfa_setup_title:          'Authenticator-App hier einrichten',

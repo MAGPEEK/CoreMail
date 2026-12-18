@@ -89,7 +89,7 @@ export async function verifyTotp(userId: string, code: string): Promise<boolean>
 }
 
 /**
- * Turns TOTP off. 10.13.1: like a removed passkey, the factor may have been abused
+ * Turns TOTP off. 10.14.0: like a removed passkey, the factor may have been abused
  * elsewhere — every OTHER session of the user ends (`keepSessionId` = the caller's).
  */
 export async function disableTotp(userId: string, keepSessionId?: string | null): Promise<void> {

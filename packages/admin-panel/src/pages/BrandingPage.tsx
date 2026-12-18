@@ -34,7 +34,7 @@ import {
 } from '../lib/brandingSections.js';
 
 // 9.3 — BCP → Organisation → Branding. API contract: docs/plans/branding-9.3.md.
-// 10.13.1 layout: one page with three sections (Logo & Farben, Anmeldeseite,
+// 10.14.0 layout: one page with three sections (Logo & Farben, Anmeldeseite,
 // Webmail) behind an in-page section nav on the left, the preview on the right
 // (it follows the active section; it wraps below the form when space is short),
 // one sticky action bar. Image changes are part of the draft (lib/brandingForm.ts).

@@ -76,7 +76,7 @@ async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState)
       .filter((bag): bag is PropertyBag => bag !== undefined);
   }
   if (node.special === 'freebusy') {
-    // 10.13.1: the Delegate Information object, a property bag kept like FAI messages
+    // 10.14.0: the Delegate Information object, a property bag kept like FAI messages
     const rows = await ctx.store.listAssociated(logon.mailbox.mailboxId, FREEBUSY_ITEMS_KEY);
     return rows.map((r) => associatedBag(logon.guids, logon.named, r, node.counter));
   }
@@ -342,7 +342,7 @@ export const ropFindRow = defineRop<FindReq>({
     if (backward) { for (let i = base - 1; i >= 0; i--) if (matches(i)) { found = i; break; } }
     else { for (let i = base; i < rows.length; i++) if (matches(i)) { found = i; break; } }
     if (found < 0) {
-      // 10.13.1: which table and properties a client looked for (diagnosing client errors after a miss)
+      // 10.14.0: which table and properties a client looked for (diagnosing client errors after a miss)
       if (log.isLevelEnabled('debug')) {
         log.debug({ table: describeSource(table.source), rows: rows.length, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: no matching row');
       }

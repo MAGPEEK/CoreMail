@@ -6,7 +6,7 @@
  *                                            binding cookie `cm_sso` (HttpOnly, SameSite=Lax,
  *                                            Secure on https, Path=/auth/sso, 10 min; an existing
  *                                            one is reused — a second tab keeps the first working).
- *                                            10.13.1: a request on another host name than the
+ *                                            10.14.0: a request on another host name than the
  *                                            public base URL is first sent there (once,
  *                                            `canonical=1`), so the cookie lands on the host
  *                                            the IdP returns to
@@ -38,7 +38,7 @@ const log = createLogger('api:sso');
 export const ssoRouter: RouterType = Router();
 
 /**
- * 10.13.1: SSO auto-provisioning follows the address rules of self-registration —
+ * 10.14.0: SSO auto-provisioning follows the address rules of self-registration —
  * no account for an address that is taken (mailbox, shared mailbox, alias) or a
  * reserved role name (postmaster@, abuse@ …).
  */
@@ -93,7 +93,7 @@ ssoRouter.get('/:providerId/start', async (req: Request, res: Response) => {
   try {
     const base = await publicBaseUrl();
     const providerId = String(req.params['providerId']);
-    // 10.13.1: the IdP returns to the public base URL, so the binding cookie must be set on
+    // 10.14.0: the IdP returns to the public base URL, so the binding cookie must be set on
     // that host. At most one redirect (canonical=1): a proxy hiding the host cannot loop.
     let baseHost = '';
     try { baseHost = new URL(base).hostname.toLowerCase(); } catch { /* unusable base URL: go on */ }

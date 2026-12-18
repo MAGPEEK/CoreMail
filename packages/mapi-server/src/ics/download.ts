@@ -89,7 +89,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   const restriction = config.restriction;
   const fai = new Map((await store.listAssociated(mailboxId, config.folderCounter)).map((r) => [`fai:${r.counter}`, r]));
   const faiRows = [...fai.values()].map((r) => objectRow(`fai:${r.counter}`, r.counter, r.changeNumber, r.createdAt));
-  // 10.13.1: Freebusy Data's normal messages (the Delegate Information object) are property bags like FAI messages
+  // 10.14.0: Freebusy Data's normal messages (the Delegate Information object) are property bags like FAI messages
   const bags = new Map<string, AssociatedRecord>(node?.special === 'freebusy'
     ? (await store.listAssociated(mailboxId, FREEBUSY_ITEMS_KEY)).map((r) => [`fb:${r.counter}`, r] as const) : []);
   const bagOf = (r: AssociatedRecord): PropertyBag => associatedBag(logon.guids, logon.named, r, config.folderCounter);

@@ -30,12 +30,12 @@ const CODE_MESSAGES: Record<string, string> = {
   REFRESH_INACTIVE:        'Sitzung abgelaufen',
   // 10.8: wait time after failed sign-ins (the login page shows a translated countdown)
   LOGIN_THROTTLED:         'Bitte warten Sie, bevor Sie es erneut versuchen.',
-  // 10.13.1: sign-in and MFA step answers that used to show the English server text
+  // 10.14.0: sign-in and MFA step answers that used to show the English server text
   INVALID_CREDENTIALS:     'E-Mail-Adresse oder Passwort ist falsch.',
   MFA_CHALLENGE_EXPIRED:   'Der Anmeldeschritt ist abgelaufen. Bitte melden Sie sich erneut an.',
   MFA_IP_BLOCKED:          'Zu viele fehlgeschlagene Bestätigungen. Bitte versuchen Sie es später erneut.',
   WEBAUTHN_UNAVAILABLE:    'Für diese Anmeldung ist kein Sicherheitsschlüssel verfügbar. Bitte wählen Sie einen anderen Weg.',
-  // 10.13.1: TOTP setup in the BCP (MFA page)
+  // 10.14.0: TOTP setup in the BCP (MFA page)
   TOTP_INVALID_CODE:       'Der Code passt nicht. Prüfen Sie die Uhrzeit des Geräts und verwenden Sie den neuesten Code.',
   TOTP_SETUP_REPLACED:     'Diese Einrichtung wurde durch eine neuere ersetzt. Bitte löschen Sie den Eintrag in der App und beginnen Sie erneut.',
   TOTP_NO_SETUP:           'Es läuft keine Einrichtung. Bitte beginnen Sie erneut.',

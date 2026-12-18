@@ -239,7 +239,7 @@ dashboard's „Aktualisieren" also refreshes the attack widget (before 10.6 it
 refreshed only the dashboard data; the widget kept its state until its own
 30-second poll or a live event).
 
-## IP countries (10.13.1)
+## IP countries (10.14.0)
 
 The page and the dashboard widget show the country after each attacking,
 locked or blocked address — „203.0.113.5 · Deutschland" (German country name,
@@ -297,9 +297,9 @@ see [rbac.md](rbac.md).
 
 | Method + path (`/api/v1/admin/security/protection`) | Purpose | Audit |
 |---|---|---|
-| `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days, `country` since 10.13.1); 503 without Redis | — |
+| `GET /locks` | locked IPs and accounts (scope, id, e-mail, protocol, failures, strikes, remaining time, locks in 7 days, `country` since 10.14.0); 503 without Redis | — |
 | `POST /locks/release` `{scope: ip\|account, id, resetStrikes?}` | deletes lock + failure counter + info (+ backoff level and repeat counter with `resetStrikes`); `id` = IP (an IPv6 address or its `/64`), account hash or e-mail | `security.lock.release` |
-| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.13.1), the caller's IP, the env exemptions | — |
+| `GET /rules` | block list + exceptions (single-address entries with `country` since 10.14.0), the caller's IP, the env exemptions | — |
 | `POST /rules` `{kind, cidr, note?, expiresInDays?, confirmOwnIp?}` | add an entry (validation above) | `security.ip-rule.create` |
 | `DELETE /rules/:id` | remove an entry | `security.ip-rule.delete` |
 | `GET /settings`, `PUT /settings` | notifications + repeat offenders (+ the effective recipient) | `security.protection.settings.update` |

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 10.13.1 — build-time download of the DB-IP "IP to Country Lite" database
+ * 10.14.0 — build-time download of the DB-IP "IP to Country Lite" database
  * (CC BY 4.0, https://db-ip.com) for the app image (Dockerfile.app, stage geoip).
  *
  * Tries the month GEOIP_MONTH (YYYY-MM, default: the current UTC month), then

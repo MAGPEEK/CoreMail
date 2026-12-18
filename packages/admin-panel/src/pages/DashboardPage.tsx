@@ -56,7 +56,7 @@ interface AttackSummary {
   total24h:    number;
   total1h:     number;
   byType:      { type: string; count: number }[];
-  /** 10.13.1: country = ISO 3166-1 alpha-2 from the local GeoIP database (null = unknown). */
+  /** 10.14.0: country = ISO 3166-1 alpha-2 from the local GeoIP database (null = unknown). */
   topIps:      { ip: string; country?: string | null; count: number }[];
   /** 10.5: events per protocol (all login front doors). */
   byProtocol?: { protocol: string; count: number }[];

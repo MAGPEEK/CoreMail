@@ -69,7 +69,7 @@ test('RopLogon to a mailbox without access: ecLoginPerm failure response', async
   assert.equal(out.handles[0], HANDLE_UNUSED);
 });
 
-test('10.13.1: the debug view of a failed RopLogon keeps the whole Essdn (the id after the 80-character prefix)', () => {
+test('10.14.0: the debug view of a failed RopLogon keeps the whole Essdn (the id after the 80-character prefix)', () => {
   const essdn = legacyDnFor('cmxhs48af000yxgryql8orx2s');
   assert.equal(describeRequest({ essdn, data: Buffer.alloc(3) }).essdn, essdn);
   assert.equal(describeRequest({ data: Buffer.alloc(3) }).data, '<3 bytes>');

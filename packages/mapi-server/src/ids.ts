@@ -50,7 +50,7 @@ export const SpecialCounter = {
   Tasks: 15n,
   /** Search folder below Finder (PidTagRemindersOnlineEntryId); empty until items have reminders. */
   Reminders: 16n,
-  /** 10.13.1: the delegate data folder "Freebusy Data" below Root (MS-OXODLGT 2.2.1): holds the Delegate Information object. */
+  /** 10.14.0: the delegate data folder "Freebusy Data" below Root (MS-OXODLGT 2.2.1): holds the Delegate Information object. */
   FreebusyData: 17n,
 } as const;
 
@@ -58,7 +58,7 @@ export const SpecialCounter = {
 export const LAST_SPECIAL_COUNTER = SpecialCounter.FreebusyData;
 
 /**
- * 10.13.1: the folder key under which the FAI store (objects/associated.ts) keeps the normal messages
+ * 10.14.0: the folder key under which the FAI store (objects/associated.ts) keeps the normal messages
  * of Freebusy Data. No folder has it (folders: specials 1…17, client IDs from 2^32, database rows from
  * 2^47), so no FAI path (associated table, PidTagAssociatedContentCount, ICS FAI rows) sees them.
  */

@@ -28,7 +28,7 @@ differs from "CoreMail", otherwise the organisation name as before; the Apple pr
 
 ## Where to set it
 
-- **BCP → Organisation → Branding** (10.13.1 layout). One page with three sections and an in-page
+- **BCP → Organisation → Branding** (10.14.0 layout). One page with three sections and an in-page
   section nav on the left: *Logo & Farben* (first product name, logo, logo for dark surfaces,
   favicon — each image a compact row — then the main colour; header colour and the user accent
   switch under the collapsed *Weitere Farboptionen*, open by itself when one of them is set or

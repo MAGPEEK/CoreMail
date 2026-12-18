@@ -12,7 +12,7 @@
  * GET    /api/v1/admin/security/protection/settings       notifications + repeat-offender escalation
  * PUT    /api/v1/admin/security/protection/settings       audit security.protection.settings.update
  *
- * 10.13.1: lock and rule entries carry `country` (ISO 3166-1 alpha-2 or null) from the
+ * 10.14.0: lock and rule entries carry `country` (ISO 3166-1 alpha-2 or null) from the
  * local GeoIP database (storage geoip.ts); rules only when they cover one address
  * or one IPv6 /64.
  */

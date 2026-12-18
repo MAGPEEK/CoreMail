@@ -1,5 +1,5 @@
 /**
- * 10.13.1: the three sections of BCP → Branding (one page, an in-page section
+ * 10.14.0: the three sections of BCP → Branding (one page, an in-page section
  * nav) and the preview that belongs to each. No React — node:test loads it.
  * `brand` = "Logo & Farben": product name, logos, favicon, then the colours.
  */

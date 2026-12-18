@@ -311,7 +311,7 @@ test('mfa: 5 failed attempts exhaust and delete the challenge', async () => {
   assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client)).kind, 'mfa_expired');
 });
 
-test('10.13.1 mfa: an expired challenge answers MFA_CHALLENGE_EXPIRED and is no failure', async () => {
+test('10.14.0 mfa: an expired challenge answers MFA_CHALLENGE_EXPIRED and is no failure', async () => {
   const u = await addUser('alice@example.com');
   await enableTotp(u['id'] as string);
   const ct = await challengeFor();
@@ -327,7 +327,7 @@ test('10.13.1 mfa: an expired challenge answers MFA_CHALLENGE_EXPIRED and is no 
   assert.equal((await auth.completeMfaLogin({ challengeToken: await challengeFor(), code: auth.totpCode(SECRET) }, client)).kind, 'tokens');
 });
 
-test('10.13.1 mfa: a maintenance refusal after the challenge does not burn the backup code', async () => {
+test('10.14.0 mfa: a maintenance refusal after the challenge does not burn the backup code', async () => {
   const u = await addUser('alice@example.com');
   const uid = u['id'] as string;
   await enableTotp(uid);
@@ -340,7 +340,7 @@ test('10.13.1 mfa: a maintenance refusal after the challenge does not burn the b
   assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: code! }, client)).kind, 'tokens', 'same challenge and code work afterwards');
 });
 
-test('10.13.1 login: a wrong password carries the code INVALID_CREDENTIALS', () => {
+test('10.14.0 login: a wrong password carries the code INVALID_CREDENTIALS', () => {
   const http = auth.loginOutcomeToHttp({ kind: 'invalid' });
   assert.equal(http.status, 401);
   assert.equal(http.body['code'], 'INVALID_CREDENTIALS');
@@ -350,7 +350,7 @@ test('10.13.1 login: a wrong password carries the code INVALID_CREDENTIALS', () 
 test('mfa: per-IP failure limit blocks further verifications', async () => {
   const u = await addUser('alice@example.com');
   await enableTotp(u['id'] as string);
-  // 10.13.1: unknown challenge tokens no longer count — fill the IP budget directly
+  // 10.14.0: unknown challenge tokens no longer count — fill the IP budget directly
   for (let i = 0; i < auth.MFA_MAX_IP_FAILURES; i++) await auth.claimMfaIpAttempt(client.ip);
   const ct = await challengeFor();
   assert.equal((await auth.completeMfaLogin({ challengeToken: ct, code: auth.totpCode(SECRET) }, client)).kind, 'mfa_ip_blocked');

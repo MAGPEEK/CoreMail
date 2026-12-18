@@ -79,7 +79,7 @@ export function decodeAssociated(data: Buffer, named: NamedPropertyMap): Propert
 
 /**
  * A stored FAI message with its computed properties (contents table row, RopOpenMessage).
- * 10.13.1: `normalIn` = the folder of a normal message kept in this store (Freebusy Data, whose
+ * 10.14.0: `normalIn` = the folder of a normal message kept in this store (Freebusy Data, whose
  * messages are stored under ids.ts FREEBUSY_ITEMS_KEY): served as a normal message of that folder.
  */
 export function associatedBag(guids: StoreGuids, named: NamedPropertyMap, r: AssociatedRecord, normalIn?: bigint): PropertyBag {

@@ -28,7 +28,7 @@ export const adminSsoRouter: RouterType = Router();
 adminSsoRouter.use(requireArea('identity'));
 
 const domainList = z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/)).max(100);
-/** 10.13.1: German texts of the discovery policy (auth-sso discoveryProblem). */
+/** 10.14.0: German texts of the discovery policy (auth-sso discoveryProblem). */
 export const DISCOVERY_PROBLEM_TEXT: Record<DiscoveryProblem, string> = {
   multi_tenant: 'Mehrmandanten-Endpunkte (common, organizations, consumers, {tenantid}) sind nicht erlaubt — '
     + 'über sie könnten sich Konten beliebiger Organisationen anmelden. Verwenden Sie die mandantenspezifische '
@@ -36,13 +36,13 @@ export const DISCOVERY_PROBLEM_TEXT: Record<DiscoveryProblem, string> = {
   insecure_url: 'Der Identitätsanbieter muss über HTTPS erreichbar sein (Discovery-, Autorisierungs-, Token- und '
     + 'JWKS-Endpunkt; HTTP nur für localhost).',
 };
-// 10.13.1: https only (http for loopback), never a multi-tenant endpoint
+// 10.14.0: https only (http for loopback), never a multi-tenant endpoint
 const httpsUrl = z.string().url()
   .refine(isSecureIdpUrl, DISCOVERY_PROBLEM_TEXT.insecure_url)
   .refine((u) => !isMultiTenantUrl(u), DISCOVERY_PROBLEM_TEXT.multi_tenant);
 
 /**
- * 10.13.1: the discovered document of a URL being saved (issuer, endpoints) —
+ * 10.14.0: the discovered document of a URL being saved (issuer, endpoints) —
  * null when it passes or cannot be fetched now (then auth-sso refuses it at
  * every login until it passes).
  */

@@ -13,11 +13,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [10.13.1] — 2026-12-18 — Desktop calendar save, SSO and MFA fixes, branding page, IP countries
+## [10.14.0] — 2026-12-18 — Desktop calendar save, SSO and MFA fixes, branding page, IP countries
 
 ### Added
 
-- **Attack protection:** the BCP attack protection page and the dashboard widget show the country of each IP ("203.0.113.5 · Deutschland"); the admin API adds `country`. The app image ships the DB-IP "IP to Country Lite" database (CC BY 4.0, attribution on the page); a `GEOIP_DB_PATH` or a mounted GeoLite2 file takes precedence. Released in a patch at the operator's request.
+- **Attack protection:** the BCP attack protection page and the dashboard widget show the country of each IP ("203.0.113.5 · Deutschland"); the admin API adds `country`. The app image ships the DB-IP "IP to Country Lite" database (CC BY 4.0, attribution on the page); a `GEOIP_DB_PATH` or a mounted GeoLite2 file takes precedence.
 
 ### Changed
 

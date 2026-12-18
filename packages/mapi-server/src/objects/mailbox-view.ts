@@ -10,7 +10,7 @@
  * calendar of the owner is a subfolder of it (appointments: objects/appointment.ts, writes: rop/ops/calendar.ts).
  * 10.12: so are the calendars other users shared with the user ("[Geteilt] <name>"); a delegated
  * logon shows the delegator's calendars.
- * 10.13.1: "Freebusy Data" below Root is the delegate data folder (MS-OXODLGT 2.2.1); its
+ * 10.14.0: "Freebusy Data" below Root is the delegate data folder (MS-OXODLGT 2.2.1); its
  * messages (the Delegate Information object "LocalFreebusy") are kept as property bags like FAI
  * messages (ids.ts FREEBUSY_ITEMS_KEY). Being a special folder it has no database row, so no
  * other protocol (webmail, IMAP, ActiveSync, JMAP) ever lists it.

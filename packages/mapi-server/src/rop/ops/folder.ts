@@ -84,7 +84,7 @@ export const ropCreateFolder = defineRop<CreateReq>({
     // 10.11: a folder under Calendar is a calendar
     const inCalendar = parent.special === 'calendar' && parent.calendar !== undefined;
     const existing = view.children(parent.counter).find((c) => c.displayName.toLowerCase() === name.toLowerCase());
-    // 10.13.1: a folder the server provides (Freebusy Data below Root, MS-OXODLGT 3.1.4.1) is opened (OpenExisting)
+    // 10.14.0: a folder the server provides (Freebusy Data below Root, MS-OXODLGT 3.1.4.1) is opened (OpenExisting)
     // or a duplicate like any other; nothing new is created outside the IPM subtree.
     if (!existing && !parent.record && parent.special !== 'ipmSubtree' && !inCalendar) throw new RopError(Ec.AccessDenied, 'folders cannot be created here');
     let created = false;
@@ -204,7 +204,7 @@ function emptyFolderTable(id: number, name: string, kind: 'permissions' | 'rules
 export const ropGetPermissionsTable = emptyFolderTable(RopId.GetPermissionsTable, 'RopGetPermissionsTable', 'permissions');
 
 /**
- * 10.13.1: RopGetRulesTable (MS-OXORULE 2.2.2, 3.2.5.2): an empty rules table, so a desktop client
+ * 10.14.0: RopGetRulesTable (MS-OXORULE 2.2.2, 3.2.5.2): an empty rules table, so a desktop client
  * that looks for its rules (e.g. the delegate rule, MS-OXODLGT 2.2.3) reads zero rows instead of failing.
  * CoreMail's inbox rules stay managed in webmail; RopModifyRules is still ecNotSupported.
  */
@@ -264,7 +264,7 @@ export async function deleteFolderMessages(store: MailStore, logon: LogonState, 
     const uids = [...(await store.findMessagesByCounters(node.record.id, rest)).values()].map((m) => m.uid);
     deleted += await store.deleteMessages(logon.mailbox, node.record.id, uids);
   } else if (rest.length > 0 && node.special === 'freebusy') {
-    deleted += await store.deleteAssociated(logon.mailbox, FREEBUSY_ITEMS_KEY, rest); // 10.13.1: the Delegate Information object
+    deleted += await store.deleteAssociated(logon.mailbox, FREEBUSY_ITEMS_KEY, rest); // 10.14.0: the Delegate Information object
   }
   return deleted;
 }

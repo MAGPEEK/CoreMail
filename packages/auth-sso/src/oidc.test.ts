@@ -35,7 +35,7 @@ beforeEach(async () => {
   for (const t of ['user', 'userMfa', 'session', 'domain', 'oidcProvider', 'mailbox', 'folder', 'calendar', 'serverSettings'] as const) db[t].rows = [];
   redis.store.clear();
   sso.invalidateOidcClient();
-  sso.setProvisioningAddressGuard(async () => true); // 10.13.1: the api-gateway registers the real check
+  sso.setProvisioningAddressGuard(async () => true); // 10.14.0: the api-gateway registers the real check
   storageAuth.invalidateMfaEnforcementCache(); // 10.6: the MFA policy is cached 15 s
   domainId = (await db.domain.create({ data: { name: 'example.com' } }))['id'] as string;
   await db.domain.create({ data: { name: 'other.org' } });
@@ -358,9 +358,9 @@ test('describeDiscovery summarizes the discovery document', async () => {
   assert.equal(d.jwksUri, `${idp.issuer}/jwks`);
 });
 
-// ── 10.13.1 review fixes ──────────────────────────────────────────────────────
+// ── 10.14.0 review fixes ──────────────────────────────────────────────────────
 
-test('10.13.1: discovery policy — multi-tenant URLs/issuers and non-https endpoints are refused', () => {
+test('10.14.0: discovery policy — multi-tenant URLs/issuers and non-https endpoints are refused', () => {
   const ms = 'https://login.microsoftonline.com';
   for (const seg of ['common', 'organizations', 'consumers', 'Common']) {
     assert.equal(sso.discoveryProblem(`${ms}/${seg}/v2.0/.well-known/openid-configuration`), 'multi_tenant', seg);
@@ -376,7 +376,7 @@ test('10.13.1: discovery policy — multi-tenant URLs/issuers and non-https endp
   }
 });
 
-test('10.13.1: a stored multi-tenant / http provider is refused at runtime (no login)', async () => {
+test('10.14.0: a stored multi-tenant / http provider is refused at runtime (no login)', async () => {
   // discovery URL refused before any request
   await db.oidcProvider.update({ where: { id: providerId }, data: { discoveryUrl: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration' } });
   assert.deepEqual(await sso.startSso(providerId, 'mwa', BASE), { ok: false, error: 'provider_unavailable' });
@@ -411,7 +411,7 @@ test('10.13.1: a stored multi-tenant / http provider is refused at runtime (no l
   assert.equal(db.user.rows.length, 0);
 });
 
-test('10.13.1: auto-provisioning refuses addresses the address check rejects (and without a check)', async () => {
+test('10.14.0: auto-provisioning refuses addresses the address check rejects (and without a check)', async () => {
   const seen: string[] = [];
   sso.setProvisioningAddressGuard(async (email) => { seen.push(email); return email !== 'postmaster@example.com'; });
   const pm = { sub: 'sub-pm', claims: { email: 'postmaster@example.com', email_verified: true } };
@@ -427,7 +427,7 @@ test('10.13.1: auto-provisioning refuses addresses the address check rejects (an
   assert.equal(((await flow({ sub: 'b', claims: { email: 'bob@example.com', email_verified: true } })).cb as { error?: string }).error, 'no_account');
 });
 
-test('10.13.1: email_verified only vouches for the email claim; a mapped claim must equal a verified email', async () => {
+test('10.14.0: email_verified only vouches for the email claim; a mapped claim must equal a verified email', async () => {
   await db.oidcProvider.update({ where: { id: providerId }, data: { claimMap: { email: 'upn' } } });
   const upn = (claims: Record<string, unknown>) => ({ sub: 'sub-u', claims: { upn: 'alice@example.com', ...claims } });
   for (const c of [{ email_verified: true }, { email: 'mallory@example.com', email_verified: true }, { email: 'alice@example.com', email_verified: false }]) {
@@ -440,7 +440,7 @@ test('10.13.1: email_verified only vouches for the email claim; a mapped claim m
   assert.ok((await flow(upn({}))).cb.ok);
 });
 
-test('10.13.1: a second tab reuses the binding cookie — both flows complete', async () => {
+test('10.14.0: a second tab reuses the binding cookie — both flows complete', async () => {
   const first = await begin();
   const second = await sso.startSso(providerId, 'mwa', BASE, first.cookie);
   assert.ok(second.ok);
@@ -454,7 +454,7 @@ test('10.13.1: a second tab reuses the binding cookie — both flows complete', 
   assert.notEqual((fresh as { cookie: string }).cookie, 'short');
 });
 
-test('10.13.1: an unexpected error after the state check keeps the flow target (BCP → BCP login)', async () => {
+test('10.14.0: an unexpected error after the state check keeps the flow target (BCP → BCP login)', async () => {
   const s = await sso.startSso(providerId, 'bcp', BASE);
   assert.ok(s.ok);
   const back = idp.authorize(s.url, verifiedAlice);

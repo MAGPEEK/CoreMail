@@ -328,7 +328,7 @@ export async function login(email: string, password: string): Promise<LoginResul
     }
     // 9.4: Webmail off; 10.6: passkey-only account (told only after a correct password)
     // 10.8: LOGIN_THROTTLED carries `retryAfter` (the login page shows a countdown)
-    // 10.13.1: everything else too — INVALID_CREDENTIALS gets its German text instead of the English `error`
+    // 10.14.0: everything else too — INVALID_CREDENTIALS gets its German text instead of the English `error`
     throw apiErrorFromBody(body, res.status, 'Anmeldung fehlgeschlagen');
   }
   const data = await res.json() as LoginResult | { accessToken: string; refreshToken?: string };

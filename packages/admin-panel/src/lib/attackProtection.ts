@@ -9,7 +9,7 @@ export interface ActiveLockView {
   /** IP or account hash — the release id. */
   id: string;
   ip: string | null;
-  /** 10.13.1: ISO 3166-1 alpha-2 of `ip` (local GeoIP database), null = unknown / private. */
+  /** 10.14.0: ISO 3166-1 alpha-2 of `ip` (local GeoIP database), null = unknown / private. */
   country?: string | null;
   account: string | null;
   remainingSec: number;
@@ -32,7 +32,7 @@ export interface IpRuleView {
   id: string;
   kind: 'BLOCK' | 'ALLOW';
   cidr: string;
-  /** 10.13.1: country of a single-address entry (ranges: null). */
+  /** 10.14.0: country of a single-address entry (ranges: null). */
   country?: string | null;
   note: string;
   auto: boolean;
@@ -77,13 +77,13 @@ export function protocolLabel(p: string | null | undefined): string {
   return PROTOCOL_LABELS[p] ?? p.toUpperCase();
 }
 
-/** 10.13.1: source of the IP countries (CC BY 4.0 attribution on the page). */
+/** 10.14.0: source of the IP countries (CC BY 4.0 attribution on the page). */
 export const GEOIP_ATTRIBUTION_URL = 'https://db-ip.com';
 
 let regionNames: Intl.DisplayNames | null | undefined;
 
 /**
- * 10.13.1: German name of an ISO 3166-1 alpha-2 country code ("DE" → "Deutschland");
+ * 10.14.0: German name of an ISO 3166-1 alpha-2 country code ("DE" → "Deutschland");
  * null for a missing, malformed or unknown code. Never throws.
  */
 export function countryName(code: string | null | undefined): string | null {
@@ -97,7 +97,7 @@ export function countryName(code: string | null | undefined): string | null {
   }
 }
 
-/** 10.13.1: text after an IP — " · Deutschland" ("203.0.113.5 · Deutschland"); "" when unknown. */
+/** 10.14.0: text after an IP — " · Deutschland" ("203.0.113.5 · Deutschland"); "" when unknown. */
 export function countrySuffix(code: string | null | undefined): string {
   const name = countryName(code);
   return name ? ` · ${name}` : '';

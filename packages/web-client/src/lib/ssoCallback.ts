@@ -1,7 +1,7 @@
 import type { TranslationKey } from '../i18n/translations.ts';
 
 /**
- * 10.13.1: the user-facing text of a failed POST /auth/sso/exchange — a
+ * 10.14.0: the user-facing text of a failed POST /auth/sso/exchange — a
  * translation key, or the administrator's maintenance message as is. Server
  * error strings (English) are never shown.
  */

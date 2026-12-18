@@ -1,5 +1,5 @@
 /**
- * 10.13.1 delegate data folder (MS-OXODLGT 2.2.1, 3.1.4.1-2): "Freebusy Data"
+ * 10.14.0 delegate data folder (MS-OXODLGT 2.2.1, 3.1.4.1-2): "Freebusy Data"
  * below Root, found and opened (RopCreateFolder with OpenExisting) but never
  * listed outside the MAPI root; the Delegate Information object "LocalFreebusy"
  * created, saved, reopened, synchronized and deleted; PidTagFreeBusyEntryIds
@@ -74,7 +74,7 @@ async function tableRows(h: Harness, fid: bigint, open: Buffer, cols: number[]):
   return decodeQueryRows(r, cols).rows;
 }
 
-test('10.13.1 Freebusy Data: a hidden folder below Root, found by name, opened by RopCreateFolder (OpenExisting); no other folder there; not in the IPM subtree', async () => {
+test('10.14.0 Freebusy Data: a hidden folder below Root, found by name, opened by RopCreateFolder (OpenExisting); no other folder there; not in the IPM subtree', async () => {
   const h = new Harness();
   await h.logon();
   const cols = [TAG.FolderId, TAG.DisplayName, HIDDEN];
@@ -100,7 +100,7 @@ test('10.13.1 Freebusy Data: a hidden folder below Root, found by name, opened b
   assert.equal(h.store.folders.length, 6, 'no folder row: webmail, IMAP, ActiveSync and JMAP never list it');
 });
 
-test('10.13.1 LocalFreebusy: created in Freebusy Data, listed as a normal message, reopened by its NormalizedSubject, saved again in place, deleted', async () => {
+test('10.14.0 LocalFreebusy: created in Freebusy Data, listed as a normal message, reopened by its NormalizedSubject, saved again in place, deleted', async () => {
   const h = new Harness();
   await h.logon();
   let r = await h.run(rop.openFolder(0, 1, FREEBUSY), rop.createMessage(1, 2, FREEBUSY), rop.setProperties(2, [
@@ -142,7 +142,7 @@ test('10.13.1 LocalFreebusy: created in Freebusy Data, listed as a normal messag
   assert.equal(h.store.associated.length, 0);
 });
 
-test('10.13.1 Freebusy Data contents sync: the Delegate Information object downloads as a normal message and is not reported deleted afterwards', async () => {
+test('10.14.0 Freebusy Data contents sync: the Delegate Information object downloads as a normal message and is not reported deleted afterwards', async () => {
   const h = new Harness();
   await h.logon();
   let r = await h.run(rop.openFolder(0, 1, FREEBUSY), rop.createMessage(1, 2, FREEBUSY),
@@ -174,7 +174,7 @@ test('10.13.1 Freebusy Data contents sync: the Delegate Information object downl
   assert.deepEqual([again.messages.length, again.deleted], [0, []]);
 });
 
-test('10.13.1 PidTagFreeBusyEntryIds set on Root is returned on Root and Inbox', async () => {
+test('10.14.0 PidTagFreeBusyEntryIds set on Root is returned on Root and Inbox', async () => {
   const h = new Harness();
   await h.logon();
   const value = [Buffer.alloc(0), Buffer.alloc(70, 1), Buffer.alloc(0), Buffer.alloc(46, 2)];
@@ -189,7 +189,7 @@ test('10.13.1 PidTagFreeBusyEntryIds set on Root is returned on Root and Inbox',
   }
 });
 
-test('10.13.1 RopGetRulesTable: an empty rules table (SetColumns, Restrict, SeekRow, QueryRows as a desktop client reads it)', async () => {
+test('10.14.0 RopGetRulesTable: an empty rules table (SetColumns, Restrict, SeekRow, QueryRows as a desktop client reads it)', async () => {
   const h = new Harness();
   await h.logon();
   const getRules = new Writer().u8(RopId.GetRulesTable).u8(0).u8(1).u8(2).u8(0x40).toBuffer();
@@ -206,7 +206,7 @@ test('10.13.1 RopGetRulesTable: an empty rules table (SetColumns, Restrict, Seek
   assert.deepEqual(decodeQueryRows(r, cols), { returnValue: 0, origin: 2, rows: [] });
 });
 
-test('10.13.1 describeRestriction (RopFindRow debug log): names and classes shown, other strings only by length', () => {
+test('10.14.0 describeRestriction (RopFindRow debug log): names and classes shown, other strings only by length', () => {
   const res = new Writer().u8(0x00).u16(2) // RES_AND
     .u8(0x04).u8(0x04).u32(TAG.MessageClass).u32(TAG.MessageClass).utf16Z('IPM.Configuration.WorkHours')
     .u8(0x03).u16(0x0001).u16(0x0001).u32(TAG.Subject).u32(TAG.Subject).utf16Z('private search') // RES_CONTENT
@@ -217,7 +217,7 @@ test('10.13.1 describeRestriction (RopFindRow debug log): names and classes show
   );
 });
 
-test('10.13.1 cached mode: "Freebusy Data" uploaded below Root takes the server folder\'s place; LocalFreebusy uploads into it', async () => {
+test('10.14.0 cached mode: "Freebusy Data" uploaded below Root takes the server folder\'s place; LocalFreebusy uploads into it', async () => {
   const h = new Harness();
   await h.logon();
   let r = await h.run(rop.getLocalReplicaIds(0, 4));

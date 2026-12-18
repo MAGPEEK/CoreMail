@@ -33,13 +33,13 @@
  *     with CoreMail MFA enrolled always gets the challenge unless the ID token's
  *     `amr` names an MFA method — linking must not bypass the account's factor. The session counts as "MFA verified" (requireMfaForAdmins)
  *     only after that challenge or when the ID token's `amr` names an MFA method.
- *   - 10.13.1: `email_verified` only vouches for the `email` claim — a provider
+ *   - 10.14.0: `email_verified` only vouches for the `email` claim — a provider
  *     that maps another claim (upn, preferred_username …) with the check on must
  *     send that same address as a verified `email`; auto-provisioning refuses
  *     addresses that are taken (alias, shared mailbox) or reserved (postmaster@ …)
  *     — the check is registered by the api-gateway (setProvisioningAddressGuard),
  *     without one no account is created
- *   - 10.13.1: providers must be single-tenant (no /common/, /organizations/,
+ *   - 10.14.0: providers must be single-tenant (no /common/, /organizations/,
  *     /consumers/ discovery URL, no `{tenantid}` issuer) and reached over https
  *     (discovery, authorization, token and JWKS endpoints; http only on loopback)
  *     — checked when saving and again before every login (discoveryProblem)
@@ -89,7 +89,7 @@ async function consume(key: string): Promise<string | null> {
   return (await r.del(key)) === 1 ? v : null;
 }
 
-// ── Discovery policy (10.13.1) ─────────────────────────────────────────────────
+// ── Discovery policy (10.14.0) ─────────────────────────────────────────────────
 
 /** First path segments of multi-tenant issuers: any tenant's users could sign in. */
 const MULTI_TENANT_SEGMENTS = new Set(['common', 'organizations', 'consumers']);
@@ -151,7 +151,7 @@ async function discoverChecked(discoveryUrl: string): Promise<Issuer<Client>> {
   return issuer;
 }
 
-// ── Auto-provisioning address check (10.13.1) ────────────────────────────────
+// ── Auto-provisioning address check (10.14.0) ────────────────────────────────
 
 /** true when a NEW account may be created for this address (not taken, not reserved). */
 export type ProvisioningAddressGuard = (email: string) => Promise<boolean>;
@@ -211,7 +211,7 @@ export async function getOidcClient(p: SsoProviderRow, redirectUri: string): Pro
   try {
     issuer = await discoverChecked(p.discoveryUrl);
   } catch (err) {
-    // also a provider saved before 10.13.1 (multi-tenant / http): no login with it
+    // also a provider saved before 10.14.0 (multi-tenant / http): no login with it
     if (err instanceof DiscoveryPolicyError) log.error({ providerId: p.id, problem: err.problem }, 'SSO: provider refused by the discovery policy');
     throw err;
   }
@@ -434,7 +434,7 @@ async function finishCallback(
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, error: 'email_missing', target };
   if (p.requireEmailVerified ?? true) {
     const verified = (claims as Record<string, unknown>)['email_verified'];
-    // 10.13.1: email_verified vouches for the `email` claim only — a mapped claim
+    // 10.14.0: email_verified vouches for the `email` claim only — a mapped claim
     // (upn, preferred_username …) must carry that same verified address
     const verifiedEmail = verified === true || verified === 'true' ? claimString(claims, 'email')?.toLowerCase() : undefined;
     if (verifiedEmail !== email) {
@@ -486,7 +486,7 @@ async function finishCallback(
     }
   } else {
     if (!p.autoProvision) return { ok: false, error: 'no_account', target };
-    // 10.13.1: the address rules of self-registration (taken by an alias or a
+    // 10.14.0: the address rules of self-registration (taken by an alias or a
     // shared mailbox, reserved role names); fails closed without a registered check
     if (!addressGuard || !(await addressGuard(email))) {
       log.warn({ providerId, email }, 'SSO: address not available for auto-provisioning');

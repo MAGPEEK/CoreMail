@@ -330,7 +330,7 @@ export function EventEditDialog({
   });
 
   const deleteMut = useMutation({
-    // 10.13.1: a 404 means the event is already gone — done from the user's view
+    // 10.14.0: a 404 means the event is already gone — done from the user's view
     mutationFn: () => api.delete(`/calendar/events/${eventId}${occurrenceQuery}`)
       .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; }),
     onSuccess: () => {

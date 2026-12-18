@@ -51,7 +51,7 @@ beforeEach(async () => {
   for (const t of ['user', 'userMfa', 'session', 'domain', 'oidcProvider', 'ldapConfig', 'mailbox', 'folder', 'calendar', 'serverSettings'] as const) db[t].rows = [];
   redis.store.clear();
   invalidateOidcClient();
-  // 10.13.1: the auto-provisioning address check reads shared mailboxes and aliases (none by default)
+  // 10.14.0: the auto-provisioning address check reads shared mailboxes and aliases (none by default)
   Object.assign(db as unknown as Record<string, unknown>, {
     sharedMailbox: { findUnique: async () => null },
     emailAlias: { findUnique: async () => null },
@@ -214,7 +214,7 @@ test('admin SSO + LDAP responses never contain secrets', async () => {
   assert.equal(db.ldapConfig.rows[0]!['bindPassword'], stored);
 });
 
-// ── 10.13.1 review fixes ──────────────────────────────────────────────────────
+// ── 10.14.0 review fixes ──────────────────────────────────────────────────────
 
 async function adminAuth(): Promise<Record<string, string>> {
   const admin = await db.user.create({ data: { email: 'root@example.com', role: 'ORGANIZATION_MANAGEMENT', domainId } });
@@ -225,7 +225,7 @@ async function adminAuth(): Promise<Record<string, string>> {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
-test('10.13.1: admin API refuses multi-tenant and non-https discovery URLs with a German message', async () => {
+test('10.14.0: admin API refuses multi-tenant and non-https discovery URLs with a German message', async () => {
   const auth = await adminAuth();
   const body = (discoveryUrl: string) => ({ domainId, name: 'X', discoveryUrl, clientId: 'c', clientSecret: 's' });
   for (const seg of ['common', 'organizations', 'consumers']) {
@@ -261,7 +261,7 @@ test('10.13.1: admin API refuses multi-tenant and non-https discovery URLs with 
   assert.equal((await postJson('/api/v1/admin/sso/providers', body(idp.discoveryUrl), auth)).status, 201);
 });
 
-test('10.13.1: SSO provider changes are always audited (like ldap.*)', async () => {
+test('10.14.0: SSO provider changes are always audited (like ldap.*)', async () => {
   const { ALWAYS_AUDIT, buildAction } = await import('../lib/audit.js');
   const id = 'c' + 'd'.repeat(24);
   for (const [method, path] of [['POST', '/sso/providers'], ['PUT', `/sso/providers/${id}`], ['DELETE', `/sso/providers/${id}`]] as const) {
@@ -270,7 +270,7 @@ test('10.13.1: SSO provider changes are always audited (like ldap.*)', async () 
   }
 });
 
-test('10.13.1: auto-provisioning refuses reserved names, aliases and shared-mailbox addresses', async () => {
+test('10.14.0: auto-provisioning refuses reserved names, aliases and shared-mailbox addresses', async () => {
   const shared = [{ id: 'sh1', email: 'team@example.com' }];
   const aliases = [{ id: 'al1', address: 'sales@example.com' }];
   const t = db as unknown as Record<string, unknown>;
@@ -285,7 +285,7 @@ test('10.13.1: auto-provisioning refuses reserved names, aliases and shared-mail
   assert.match(ok.location, /^\/sso\/callback\?code=/);
 });
 
-test('10.13.1: start on another host name goes to the public base URL first (once), keeping the target', async () => {
+test('10.14.0: start on another host name goes to the public base URL first (once), keeping the target', async () => {
   const saved = process.env['COREMAIL_PUBLIC_URL'];
   process.env['COREMAIL_PUBLIC_URL'] = 'https://mail.example.com';
   try {
@@ -303,7 +303,7 @@ test('10.13.1: start on another host name goes to the public base URL first (onc
   }
 });
 
-test('10.13.1: a second start in the same browser reuses the binding cookie', async () => {
+test('10.14.0: a second start in the same browser reuses the binding cookie', async () => {
   const first = await get(`/auth/sso/${providerId}/start`);
   const cookie = (first.headers.get('set-cookie') ?? '').split(';')[0]!;
   const second = await get(`/auth/sso/${providerId}/start`, cookie);
@@ -313,7 +313,7 @@ test('10.13.1: a second start in the same browser reuses the binding cookie', as
   assert.match(cb1.headers.get('location') ?? '', /^\/sso\/callback\?code=/, 'the first tab still completes');
 });
 
-test('10.13.1: exchange errors carry a code (SSO_INVALID) for the login pages', async () => {
+test('10.14.0: exchange errors carry a code (SSO_INVALID) for the login pages', async () => {
   const r = await postJson('/auth/sso/exchange', { code: 'x'.repeat(43) });
   assert.equal(r.status, 401);
   assert.equal(r.body['code'], 'SSO_INVALID');

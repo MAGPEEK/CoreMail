@@ -280,7 +280,7 @@ export const passkeyRateLimit = (req: Request, res: Response, next: NextFunction
 
 /**
  * SSO flow (v6.1) — start/callback/exchange: 300 per 15 minutes per IP (one
- * login = 3–4 requests; 10.13.1: raised from 60 — an office behind one NAT
+ * login = 3–4 requests; 10.14.0: raised from 60 — an office behind one NAT
  * address signs in together in the morning). The public provider list
  * (GET /auth/sso/providers) is exempt so the login page cannot lock users out.
  */

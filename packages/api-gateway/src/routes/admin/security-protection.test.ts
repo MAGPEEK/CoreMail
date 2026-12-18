@@ -172,7 +172,7 @@ test('locks: account locks are listed with the e-mail; release removes them and 
   assert.equal((await call('POST', '/locks/release', 'HYGIENE_MANAGEMENT', { scope: 'nope', id: 'x' })).status, 400);
 });
 
-test('10.13.1 country: locks and single-address rules carry the GeoIP country, ranges and unknown IPs null', async () => {
+test('10.14.0 country: locks and single-address rules carry the GeoIP country, ranges and unknown IPs null', async () => {
   const g = globalThis as { __geoipReader?: { get(ip: string): unknown } | null };
   const countries: Record<string, string> = { '192.0.2.10': 'DE', '203.0.113.7': 'NL', '2001:db8:1:2::': 'FR', '2001:db8:7::': 'IT' };
   g.__geoipReader = { get: (ip: string) => (countries[ip] ? { country: { iso_code: countries[ip] } } : null) };

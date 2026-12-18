@@ -40,7 +40,7 @@ import { requireReauth } from './mfa.js';
 const log = createLogger('auth:passkeys');
 
 export const PASSKEY_FLOW_COOKIE = 'cm_pk';
-/** 10.13.1: the BCP has its own flow cookie (like cm_rt_bcp) — a webmail sign-in no longer ends a BCP one. */
+/** 10.14.0: the BCP has its own flow cookie (like cm_rt_bcp) — a webmail sign-in no longer ends a BCP one. */
 export const PASSKEY_FLOW_COOKIE_BCP = 'cm_pk_bcp';
 const FLOW_COOKIE_PATH = '/auth/passkey';
 const FLOW_TTL = 300;

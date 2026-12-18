@@ -10,7 +10,7 @@ interface SetupData { secret: string; qrCodeDataUrl: string; setupId?: string; r
 type Step = 'start' | 'scan' | 'done';
 
 /**
- * 10.13.1: minimal TOTP setup on the BCP MFA page (MfaRequiredPage) — an admin whose
+ * 10.14.0: minimal TOTP setup on the BCP MFA page (MfaRequiredPage) — an admin whose
  * webmail access is off had no way to enrol. Same /auth/mfa routes as the webmail
  * (they accept the BCP session): start with the password, scan, confirm the code,
  * show the backup codes once. Security keys and passkeys stay in the webmail.

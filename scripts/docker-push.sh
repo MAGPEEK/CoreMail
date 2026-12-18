@@ -36,7 +36,7 @@ fi
 
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-# 10.13.1: month of the shipped DB-IP country database (a new value busts the cached layer)
+# 10.14.0: month of the shipped DB-IP country database (a new value busts the cached layer)
 GEOIP_MONTH=$(date -u +%Y-%m)
 
 echo ""

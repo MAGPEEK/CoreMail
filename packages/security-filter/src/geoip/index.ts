@@ -23,7 +23,7 @@ export async function checkCountry(
     return { allowed: true };
   }
 
-  // 10.13.1: shared lookup (GEOIP_DB_PATH → GeoLite2 → shipped DB-IP Lite). No database,
+  // 10.14.0: shared lookup (GEOIP_DB_PATH → GeoLite2 → shipped DB-IP Lite). No database,
   // private/loopback or an unknown range → no country → allowed (fail open, as before).
   const countryCode = ipCountry(normalizeSenderIp(ip));
   if (!countryCode) {

@@ -1,5 +1,5 @@
 /**
- * 10.13.1: the admin MFA rule for accounts that cannot enrol a CoreMail factor
+ * 10.14.0: the admin MFA rule for accounts that cannot enrol a CoreMail factor
  * (SSO-only). After the grace period an MFA-verified session (IdP MFA trusted
  * for admins) satisfies the rule; without it the refusal stays; accounts with
  * a password (LOCAL) are unchanged.

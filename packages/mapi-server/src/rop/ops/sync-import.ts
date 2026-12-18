@@ -297,7 +297,7 @@ async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload
     recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true, submitted: false,
     associated, imported: { kind: 'object', clientId: null, pcl, uploadState: sync.state },
   };
-  // 10.13.1: a normal message of Freebusy Data is kept like a FAI message (ids.ts FREEBUSY_ITEMS_KEY)
+  // 10.14.0: a normal message of Freebusy Data is kept like a FAI message (ids.ts FREEBUSY_ITEMS_KEY)
   const bagKey = associated ? node.counter : node.special === 'freebusy' ? FREEBUSY_ITEMS_KEY : null;
   if (bagKey === null) {
     assertCalendarWritable(logon, node.calendar);
@@ -361,7 +361,7 @@ export const ropImportHierarchyChange = defineRop<ImportHierarchyReq>({
     }
     // An unchanged folder (also a special one outside the IPM subtree) is accepted as it is.
     const unchanged = existing !== undefined && existing.displayName === name && existing.parentCounter === parent.counter;
-    // 10.13.1: a new folder named like one the server provides there (Freebusy Data below Root) takes its place (createFolder)
+    // 10.14.0: a new folder named like one the server provides there (Freebusy Data below Root) takes its place (createFolder)
     const twin = !existing && view.children(parent.counter).some((c) => c.displayName.toLowerCase() === name.toLowerCase());
     if (!unchanged && !twin && !parent.record && parent.special !== 'ipmSubtree') {
       throw new RopError(Ec.AccessDenied, 'folders cannot be created or moved here');

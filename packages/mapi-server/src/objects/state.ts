@@ -145,7 +145,7 @@ export type TableSource =
   | { kind: 'attachments'; message: MessageState }
   /** 10.10.18: folder permissions as a desktop client reads them; empty (permissions are managed in webmail/BCP). */
   | { kind: 'permissions' }
-  /** 10.13.1: the server-side rules of a folder (MS-OXORULE); empty (rules are managed in webmail). */
+  /** 10.14.0: the server-side rules of a folder (MS-OXORULE); empty (rules are managed in webmail). */
   | { kind: 'rules' };
 
 export interface TableState {

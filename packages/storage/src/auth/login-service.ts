@@ -201,7 +201,7 @@ export type LoginOutcome =
   | { kind: 'throttled'; retryAfterSec: number }
   | { kind: 'maintenance'; message: string }
   | { kind: 'mfa_failed'; exhausted: boolean }
-  /** 10.13.1: the challenge is gone (expired after 10 min, already used) — not a failed code. */
+  /** 10.14.0: the challenge is gone (expired after 10 min, already used) — not a failed code. */
   | { kind: 'mfa_expired' }
   | { kind: 'mfa_ip_blocked' }
   /** 9.4: correct credentials, but Webmail is off for the account (web-access.ts). */
@@ -223,7 +223,7 @@ export function loginOutcomeToHttp(o: LoginOutcome): { status: number; body: Rec
         ...(o.rememberDays && o.rememberDays > 0 ? { rememberDevice: { days: o.rememberDays } } : {}),
       },
     };
-    // 10.13.1: `code` for the frontends' German text; the English `error` stays for API clients
+    // 10.14.0: `code` for the frontends' German text; the English `error` stays for API clients
     case 'invalid': return { status: 401, body: { error: 'Invalid credentials', code: 'INVALID_CREDENTIALS' } };
     case 'locked': return {
       status: 429,
@@ -388,7 +388,7 @@ export async function completeMfaLogin(
   }
   const challenge = await getMfaChallenge(input.challengeToken);
   if (!challenge) {
-    // 10.13.1: expired or already used — not a failure (tokens are 256-bit random, guessing one is no attack)
+    // 10.14.0: expired or already used — not a failure (tokens are 256-bit random, guessing one is no attack)
     await releaseMfaIpAttempt(client.ip);
     return { kind: 'mfa_expired' };
   }
@@ -410,7 +410,7 @@ export async function completeMfaLogin(
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
   }
 
-  // 10.13.1: refusals that do not depend on the code come first — a refused login
+  // 10.14.0: refusals that do not depend on the code come first — a refused login
   // must not burn a backup code, a TOTP step or a challenge attempt
   const user = await prisma.user.findUnique({
     where: { id: challenge.userId },

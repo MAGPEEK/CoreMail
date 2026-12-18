@@ -157,7 +157,7 @@ test('sign-in: the flow is bound to the cm_pk cookie of the browser that asked f
   assert.equal((await call('POST', '/auth/passkey/login/verify', { response: a.assert(o3.body['publicKey'] as Json) }, { cookie: c3 })).status, 200);
 });
 
-test('10.13.1 sign-in: webmail and BCP flows in one browser do not replace each other (cm_pk / cm_pk_bcp)', async () => {
+test('10.14.0 sign-in: webmail and BCP flows in one browser do not replace each other (cm_pk / cm_pk_bcp)', async () => {
   const { token } = await userWithSession();
   const { a } = await registerViaApi(token);
   const web = await call('POST', '/auth/passkey/login/options', {}, { web: true });

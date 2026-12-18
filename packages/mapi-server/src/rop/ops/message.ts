@@ -143,7 +143,7 @@ export async function findMessages(
   const missing = (): number[] => out.flatMap((m, i) => (m ? [] : [i]));
   if (counters.some(isLocalReplicaId)) {
     // A folder-associated message (its ID comes from the client range, like cached-mode IDs);
-    // 10.13.1: or a normal message of Freebusy Data, kept the same way under its own key.
+    // 10.14.0: or a normal message of Freebusy Data, kept the same way under its own key.
     const mailboxId = logon.mailbox.mailboxId;
     const bags = new Map<bigint, { r: AssociatedRecord; associated: boolean }>();
     if (node.special === 'freebusy') for (const r of await store.listAssociated(mailboxId, FREEBUSY_ITEMS_KEY)) bags.set(r.counter, { r, associated: false });
@@ -191,7 +191,7 @@ export async function findMessages(
 }
 
 /**
- * The subject parts of RopOpenMessage; 10.13.1: a message the client gave only
+ * The subject parts of RopOpenMessage; 10.14.0: a message the client gave only
  * PidTagSubjectPrefix / PidTagNormalizedSubject (the Delegate Information object "LocalFreebusy",
  * which a client recognizes by this NormalizedSubject, MS-OXODLGT 4.1.3.1) answers with those.
  */
@@ -315,7 +315,7 @@ export const ropCreateMessage = defineRop<CreateReq>({
     const folderCounter = counterOf(req.folderId);
     const node = folderNode(logon, folderCounter);
     // 10.11: folder-associated messages may live in any folder; appointments in a calendar of the own mailbox.
-    // 10.13.1: the Delegate Information object in Freebusy Data (MS-OXODLGT 3.1.4.2).
+    // 10.14.0: the Delegate Information object in Freebusy Data (MS-OXODLGT 3.1.4.2).
     const calendar = req.associated ? undefined : node.calendar;
     if (!req.associated && !node.record && node.special !== 'outbox' && node.special !== 'freebusy' && !calendar) {
       throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
@@ -360,14 +360,14 @@ function importSaved(logon: LogonState, message: MessageState, imp: Extract<Impo
   message.imported = { ...imp, clientId: null };
 }
 
-/** 10.13.1: a normal message of Freebusy Data (the Delegate Information object), kept as a property bag like FAI. */
+/** 10.14.0: a normal message of Freebusy Data (the Delegate Information object), kept as a property bag like FAI. */
 export function isFreebusyItem(logon: LogonState, message: MessageState): boolean {
   return !message.associated && logon.view.get(message.folderCounter)?.special === 'freebusy';
 }
 
 /**
  * 10.11: stores a folder-associated message (its properties only; objects/associated.ts);
- * 10.13.1: also a normal message of Freebusy Data, under FREEBUSY_ITEMS_KEY.
+ * 10.14.0: also a normal message of Freebusy Data, under FREEBUSY_ITEMS_KEY.
  */
 async function persistAssociated(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
   const props = encodeAssociated(message.props, logon.named);

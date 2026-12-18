@@ -194,7 +194,7 @@ export function evaluateRestriction(res: Restriction, get: PropertyGetter, overr
   }
 }
 
-/** 10.13.1: tags whose string values describeRestriction shows (names and classes, not search text a user typed). */
+/** 10.14.0: tags whose string values describeRestriction shows (names and classes, not search text a user typed). */
 const SHOWN_STRING_IDS = new Set([0x001a, 0x0e1d, 0x3001, 0x3613, 0x7c08]); // MessageClass, NormalizedSubject, DisplayName, ContainerClass, ViewDescriptorName
 
 const hex = (t: number): string => `0x${(t >>> 0).toString(16).padStart(8, '0')}`;
@@ -209,7 +209,7 @@ function describeValue(v: TaggedValue): string {
 }
 
 /**
- * 10.13.1: a one-line description of a restriction for debug logs (which properties a
+ * 10.14.0: a one-line description of a restriction for debug logs (which properties a
  * client looks for): tags, operators and values; free-text strings only as their length.
  */
 export function describeRestriction(res: Restriction): string {

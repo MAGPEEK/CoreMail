@@ -2,7 +2,7 @@
  * Admin — security attack events
  *
  * GET  /api/v1/admin/security/attacks     — attack events (paginated, filterable)
- * GET  /api/v1/admin/security/attacks/summary — summary (last 24 h); 10.13.1: topIps[] and
+ * GET  /api/v1/admin/security/attacks/summary — summary (last 24 h); 10.14.0: topIps[] and
  *      latestEvents[] carry `country` (ISO 3166-1 alpha-2 or null, local GeoIP database)
  * DELETE /api/v1/admin/security/attacks   — delete all events before a given date
  */

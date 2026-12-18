@@ -92,7 +92,7 @@ DELETE /api/v1/user/trusted-devices        revokes all → { revoked }
 policy of the account is "Aus", Settings → Sicherheit shows a note instead of the TOTP /
 security-key setup (enrolled factors stay and can be removed).
 
-10.13.1: the MFA changes of Settings → Sicherheit (TOTP on/off, new backup codes, adding a
+10.14.0: the MFA changes of Settings → Sicherheit (TOTP on/off, new backup codes, adding a
 security key) are confirmed like the passkeys panel: with the password (not offered to a
 passkey-only account), an authenticator or backup code (when TOTP is on or codes are left) or a
 passkey (`lib/reauthChoices.ts`; the server's `verifyReauth` takes `currentPassword`, `mfaCode` or
@@ -101,7 +101,7 @@ after the TOTP setup — a code or a passkey is single use, so the dialog asks o
 Turning TOTP off ends every other session of the account (the current one stays), like removing
 a passkey (`DELETE /auth/mfa/totp` → `revokeAllSessions`, reason `totp-disabled`).
 
-10.13.1, sign-in step: an expired (10 minutes) or already used MFA challenge answers
+10.14.0, sign-in step: an expired (10 minutes) or already used MFA challenge answers
 `401 MFA_CHALLENGE_EXPIRED` on `/auth/mfa/verify` and `/auth/mfa/webauthn/auth/start` — it is not
 counted as a failed code (neither the per-IP budget nor the account lockout); both sign-in pages
 go back to the password step with a German hint, like after `MFA_CHALLENGE_EXHAUSTED`. The checks
@@ -371,7 +371,7 @@ Rules (storage `src/auth/mfa-enforcement.ts`):
   working (otherwise nobody could enrol). The webmail shows the mandatory page `/mfa-enrolment`
   (TOTP and security-key setup of Einstellungen → Sicherheit, sign-out; "Weiter zum Webmail" once
   a factor is set up — the backup codes stay visible until then). The BCP shows its MFA page;
-  10.13.1: that page sets up an authenticator app itself (password → QR code / secret → code →
+  10.14.0: that page sets up an authenticator app itself (password → QR code / secret → code →
   backup codes shown once; `components/TotpSetupCard.tsx`, the same `/auth/mfa` routes with the
   BCP session), so an admin whose Webmail access is off is no longer stuck. The setup without an
   `accountName` names the authenticator entry with the account's address.

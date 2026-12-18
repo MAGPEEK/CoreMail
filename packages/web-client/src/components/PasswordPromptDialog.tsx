@@ -14,10 +14,10 @@ interface Props {
    * (SSO accounts have no CoreMail password). The caller sends `mfaCode` then.
    */
   allowMfaCode?: boolean;
-  /** 10.13.1: false = no password field (passkey-only account — its password is refused). */
+  /** 10.14.0: false = no password field (passkey-only account — its password is refused). */
   allowPassword?: boolean;
   /**
-   * 10.13.1: also offer "Mit Passkey bestätigen" — runs the passkey re-authentication
+   * 10.14.0: also offer "Mit Passkey bestätigen" — runs the passkey re-authentication
    * and the protected action; a thrown error keeps the dialog open.
    */
   onPasskey?: (() => Promise<void>) | undefined;

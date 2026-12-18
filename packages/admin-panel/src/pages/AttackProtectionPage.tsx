@@ -30,7 +30,7 @@ type T = ReturnType<typeof useT>;
 
 interface AttackSummary { byProtocol?: Array<{ protocol: string; count: number }>; total24h?: number }
 
-/** 10.13.1: " · Deutschland" after an IP (ISO code as tooltip); nothing when unknown. */
+/** 10.14.0: " · Deutschland" after an IP (ISO code as tooltip); nothing when unknown. */
 function CountryTag({ code }: { code: string | null | undefined }) {
   const text = countrySuffix(code);
   return text ? <span className="font-sans text-fg-subtle" title={code ?? undefined}>{text}</span> : null;

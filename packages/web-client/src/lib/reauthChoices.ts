@@ -1,5 +1,5 @@
 /**
- * 10.13.1: Settings → Sicherheit — how an MFA change (TOTP on/off, backup codes,
+ * 10.14.0: Settings → Sicherheit — how an MFA change (TOTP on/off, backup codes,
  * security key) may be confirmed. The server (verifyReauth) takes the password,
  * an authenticator/backup code or a passkey assertion; offering only the password
  * locked out passkey-only accounts and accounts whose directory is down.

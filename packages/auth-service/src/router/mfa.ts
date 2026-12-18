@@ -103,7 +103,7 @@ mfaRouter.post('/totp/setup', authed(async (req, res, userId) => {
   }
   if (!(await requireEnrolmentOffered(res, userId))) return;
   if (!(await requireReauth(req, res, userId))) return;
-  // 10.13.1: without a name (BCP setup) the authenticator entry shows the account's address, not its id
+  // 10.14.0: without a name (BCP setup) the authenticator entry shows the account's address, not its id
   const accountName = typeof req.body?.accountName === 'string' && req.body.accountName
     ? req.body.accountName
     : (await prisma.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email ?? userId;
@@ -133,7 +133,7 @@ mfaRouter.post('/totp/confirm', authed(async (req, res, userId) => {
 
 mfaRouter.delete('/totp', authed(async (req, res, userId, sessionId) => {
   if (!(await requireReauth(req, res, userId))) return;
-  // 10.13.1: like removing a passkey — the account's other sessions end, this one stays
+  // 10.14.0: like removing a passkey — the account's other sessions end, this one stays
   await disableTotp(userId, sessionId);
   log.info({ userId }, 'TOTP disabled');
   auditMfa(req, userId, 'user.mfa.totp.disable');
@@ -179,7 +179,7 @@ mfaRouter.post('/webauthn/auth/start', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'challengeToken required' }); return; }
   try {
     const challenge = await getMfaChallenge(parsed.data.challengeToken);
-    // 10.13.1: codes, so the sign-in pages can react (expired → back to the password step)
+    // 10.14.0: codes, so the sign-in pages can react (expired → back to the password step)
     if (!challenge) {
       res.status(401).json({ error: 'MFA challenge expired or invalid', code: 'MFA_CHALLENGE_EXPIRED' });
       return;

@@ -1,5 +1,5 @@
 /**
- * 10.13.1 IP → country (geoip.ts): normalisation, private/invalid addresses,
+ * 10.14.0 IP → country (geoip.ts): normalisation, private/invalid addresses,
  * code validation, missing/unreadable database, path order. The reader is
  * faked through globalThis.__geoipReader (no MMDB fixture in the repo).
  * Run: node --import tsx --test src/geoip.test.ts  (in packages/storage)

@@ -52,7 +52,7 @@ test('10.6: events section — error, loading, empty state, list (an error is ne
   assert.equal(eventsView({ byProtocol: [{ protocol: 'web', count: 1 }], total24h: 1 }, true), 'list');
 });
 
-test('10.13.1 country: German names, ISO-only input, unknown / private → nothing', async () => {
+test('10.14.0 country: German names, ISO-only input, unknown / private → nothing', async () => {
   const { countryName, countrySuffix } = await import('./attackProtection.ts');
   assert.equal(countryName('DE'), 'Deutschland');
   assert.equal(countryName('US'), 'Vereinigte Staaten');

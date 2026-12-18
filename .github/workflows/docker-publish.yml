@@ -83,7 +83,7 @@ jobs:
             org.opencontainers.image.vendor=MAGPEEK
             org.opencontainers.image.licenses=MIT
 
-      # 10.13.1: month of the shipped DB-IP country database — a new month busts the
+      # 10.14.0: month of the shipped DB-IP country database — a new month busts the
       # cached download layer (gha cache), so every build ships the current file.
       - name: GeoIP database month
         id: geoip

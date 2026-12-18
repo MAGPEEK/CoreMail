@@ -959,7 +959,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
   const [keyBusy, setKeyBusy] = useState(false);
   const digitRefs = useRef<(HTMLInputElement | null)[]>([]);
   // Password entered when starting the TOTP wizard — reused for the backup codes
-  // generated right after the confirmation (no second prompt). 10.13.1: a code or a
+  // generated right after the confirmation (no second prompt). 10.14.0: a code or a
   // passkey cannot be reused (reusableReauth) — then the backup codes ask again.
   const setupReauthRef = useRef<ReauthBody | null>(null);
 
@@ -977,7 +977,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
     queryFn: () => api.get<{ email: string }>('/user/profile'),
     enabled: !email,
   });
-  // 10.13.1: the same query as the passkeys panel — passkey-only accounts get no password field
+  // 10.14.0: the same query as the passkeys panel — passkey-only accounts get no password field
   const { data: passkeyList } = useQuery({ queryKey: ['passkeys'], queryFn: listPasskeys, staleTime: 0 });
   const choices = reauthChoices(mfaStatus, passkeyList?.passwordLoginDisabled, webauthnSupported());
 
@@ -1010,7 +1010,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
       const reauth = setupReauthRef.current;
       setupReauthRef.current = null;
       if (!reauth) {
-        // 10.13.1: confirmed with a code or a passkey (single use) — the backup codes ask again
+        // 10.14.0: confirmed with a code or a passkey (single use) — the backup codes ask again
         toast.success(t('spg_totp_enabled'));
         setTotpStep('idle');
         invalidateStatus();
@@ -1392,7 +1392,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
           allowPassword={choices.password}
           allowMfaCode={choices.mfaCode}
           onPasskey={choices.passkey ? async () => {
-            // 10.13.1: like the passkeys panel — a passkey assertion confirms the change
+            // 10.14.0: like the passkeys panel — a passkey assertion confirms the change
             const opts = await reauthOptions();
             let response: unknown;
             try {

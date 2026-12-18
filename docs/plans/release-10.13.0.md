@@ -27,7 +27,7 @@ MINOR release (new, backwards-compatible features). Decided 2026-12-18.
 5. Retention that starts at mailbox deactivation; fix the GLOBAL vs DOMAIN/USER inconsistency for deactivated accounts (release note: behaviour change for deactivated accounts under a GLOBAL policy).
 6. Document the conflict rule (docs + worker comment).
 
-## Follow-up 10.13.1: branding page
+## Follow-up 10.14.0: branding page
 
 Approved by the user 2026-12-18. Calmer branding page per the design canvas https://claude.ai/artifact/Fsc8KbDbxaQ6PUqA4J24rA:
 four sections in a left sub-nav (Erkennung: name, logo, dark logo, favicon as compact rows;

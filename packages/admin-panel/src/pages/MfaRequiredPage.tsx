@@ -10,7 +10,7 @@ import { TotpSetupCard } from '../components/TotpSetupCard.js';
  * default of fresh installations) — or MFA_ENROLMENT_REQUIRED ("MFA für alle
  * Benutzer erzwingen", grace period over).
  *
- * 10.13.1: an authenticator app (TOTP) can be set up right here (TotpSetupCard) —
+ * 10.14.0: an authenticator app (TOTP) can be set up right here (TotpSetupCard) —
  * an admin whose webmail access is off had no way to enrol. The webmail's
  * Settings → Account & security → Password & MFA stays linked (security keys,
  * passkeys). After activation "Erneut prüfen" leads back to /bcp/, which asks

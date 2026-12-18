@@ -219,7 +219,7 @@ test('POST /auth/mfa/webauthn/auth/start requires a valid MFA challengeToken (no
   assert.equal((await call('POST', '/auth/mfa/webauthn/auth/start', { userId: id })).status, 400);
   const expired = await call('POST', '/auth/mfa/webauthn/auth/start', { challengeToken: 'a'.repeat(64) });
   assert.equal(expired.status, 401);
-  assert.equal(expired.body['code'], 'MFA_CHALLENGE_EXPIRED', '10.13.1: a code, not only an English message');
+  assert.equal(expired.body['code'], 'MFA_CHALLENGE_EXPIRED', '10.14.0: a code, not only an English message');
 
   const ch = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
   assert.equal(ch.body['method'], 'webauthn');
@@ -243,7 +243,7 @@ test('POST /auth/mfa/webauthn/auth/start requires a valid MFA challengeToken (no
   assert.equal(noKey.body['code'], 'WEBAUTHN_UNAVAILABLE');
 });
 
-test('10.13.1: /auth/mfa/verify on an expired challenge → 401 MFA_CHALLENGE_EXPIRED; a wrong password → INVALID_CREDENTIALS', async () => {
+test('10.14.0: /auth/mfa/verify on an expired challenge → 401 MFA_CHALLENGE_EXPIRED; a wrong password → INVALID_CREDENTIALS', async () => {
   const { id } = await userWithSession();
   await db.userMfa.upsert({ where: { userId: id }, create: { userId: id, totpSecret: sauth.encryptMfaSecret('JBSWY3DPEHPK3PXP'), totpEnabled: true }, update: {} });
   const ch = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
@@ -256,7 +256,7 @@ test('10.13.1: /auth/mfa/verify on an expired challenge → 401 MFA_CHALLENGE_EX
   assert.equal(wrong.body['code'], 'INVALID_CREDENTIALS');
 });
 
-test('10.13.1: disabling TOTP ends the other sessions of the account, the calling one stays', async () => {
+test('10.14.0: disabling TOTP ends the other sessions of the account, the calling one stays', async () => {
   const { id, token } = await userWithSession();
   const other = await call('POST', '/auth/login', { email: 'alice@example.com', password: PW });
   assert.equal(db.session.rows.length, 2);

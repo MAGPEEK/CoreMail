@@ -3,7 +3,7 @@
  *  - MFA_REQUIRED            requireMfaForAdmins on (10.5: default of fresh
  *                            installations) and no second factor enrolled
  *  - MFA_ENROLMENT_REQUIRED  10.5 "MFA für alle Benutzer erzwingen", grace over
- *    → both: the MFA page (/bcp/mfa-required — 10.13.1: TOTP setup there, or in the webmail)
+ *    → both: the MFA page (/bcp/mfa-required — 10.14.0: TOTP setup there, or in the webmail)
  *  - MFA_NOT_VERIFIED        enrolled, but this session was not established with
  *                            MFA → sign in again with the second factor
  */

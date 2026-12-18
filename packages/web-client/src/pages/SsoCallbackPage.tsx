@@ -15,7 +15,7 @@ interface MfaStep { challengeToken: string; method: string; methods: MfaMethod[]
  * Trades the one-time code for tokens via POST /auth/sso/exchange (bound to
  * the HttpOnly SSO cookie — tokens never travel in a URL). If the provider
  * requires CoreMail MFA, the second step of the normal login follows.
- * 10.13.1: that step offers every factor of the account (passkey / security
+ * 10.14.0: that step offers every factor of the account (passkey / security
  * key, authenticator code, backup code); a missing code and server errors are
  * shown as translated texts with a way back to the login page.
  */
