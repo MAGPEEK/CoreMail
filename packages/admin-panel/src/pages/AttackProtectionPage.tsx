@@ -8,12 +8,16 @@
  * Area hygiene: write access (HYGIENE_MANAGEMENT / Organization Management)
  * may change things, VIEW_ONLY_ORG reads; organisation-wide admins only.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Plus, RefreshCw, Trash2, Unlock } from 'lucide-react';
 import { api } from '../api/client.js';
 import { Toggle } from '../components/Toggle.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
+import { changeCount, changedKeys } from '../lib/unsaved.js';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { ApiError } from '../lib/errors.js';
@@ -98,6 +102,7 @@ function RuleSection({ kind, rules, callerIp, canWrite, onAdd, onRemove, adding,
   onAdd: (input: { cidr: string; note: string; expiresInDays: number | null }) => void;
   onRemove: (rule: IpRuleView) => void; adding: boolean; removing: boolean; t: T;
 }) {
+  const confirm = useConfirm();
   const [cidr, setCidr] = useState('');
   const [note, setNote] = useState('');
   const [days, setDays] = useState<number | null>(null);
@@ -189,7 +194,13 @@ function RuleSection({ kind, rules, callerIp, canWrite, onAdd, onRemove, adding,
                       <button
                         type="button" disabled={removing}
                         aria-label={`${t('ap_remove')}: ${r.cidr}`} title={t('ap_remove')}
-                        onClick={() => { if (confirm(t('ap_remove_confirm'))) onRemove(r); }}
+                        onClick={async () => {
+                          if (await confirm({
+                            title: t('ap_remove_confirm'),
+                            message: t(kind === 'BLOCK' ? 'rcx_ap_remove_block_msg' : 'rcx_ap_remove_allow_msg').replace('{cidr}', r.cidr),
+                            confirmLabel: t('ap_remove'),
+                          })) onRemove(r);
+                        }}
                         className="p-1.5 text-fg-subtle hover:text-danger-fg disabled:opacity-40"
                       >
                         <Trash2 size={13} />
@@ -208,8 +219,9 @@ function RuleSection({ kind, rules, callerIp, canWrite, onAdd, onRemove, adding,
 
 // ── Notifications + repeat offenders ─────────────────────────────────────────
 
-function NumberField({ label, value, min, max, disabled, onChange }: {
-  label: string; value: number; min: number; max: number; disabled: boolean; onChange: (v: number) => void;
+function NumberField({ label, value, min, max, unit, fallback, disabled, onChange, t }: {
+  label: string; value: number; min: number; max: number; unit: string; fallback: number; disabled: boolean;
+  onChange: (v: number) => void; t: T;
 }) {
   return (
     <label className="flex flex-col gap-1 text-xs text-fg-muted">
@@ -219,26 +231,41 @@ function NumberField({ label, value, min, max, disabled, onChange }: {
         onChange={(e) => onChange(Number(e.target.value))}
         className="w-32 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg disabled:opacity-60"
       />
+      <span className="text-[11px] text-fg-subtle">{unit} · {t('hint_default')}: {fallback} · {min}–{max}</span>
     </label>
   );
 }
+
+/** Editable fields of the protection settings (one draft, saved by the SaveBar). */
+type SettingsDraft = Pick<ProtectionSettingsView,
+  'notifyEnabled' | 'notifyRecipient' | 'failureAlertThreshold' | 'autoBlockEnabled' | 'autoBlockThreshold' | 'autoBlockDays'>;
+const draftOf = (s: ProtectionSettingsView): SettingsDraft => ({
+  notifyEnabled: s.notifyEnabled, notifyRecipient: s.notifyRecipient, failureAlertThreshold: s.failureAlertThreshold,
+  autoBlockEnabled: s.autoBlockEnabled, autoBlockThreshold: s.autoBlockThreshold, autoBlockDays: s.autoBlockDays,
+});
+// Server defaults (storage DEFAULT_ATTACK_PROTECTION_SETTINGS), shown as hints only.
+const DEFAULTS = { failureAlertThreshold: 200, autoBlockThreshold: 3, autoBlockDays: 30 } as const;
 
 function SettingsSections({ s, canWrite, saving, onSave, t }: {
   s: ProtectionSettingsView; canWrite: boolean; saving: boolean;
   onSave: (patch: Partial<ProtectionSettingsView>) => void; t: T;
 }) {
-  const [recipient, setRecipient] = useState(s.notifyRecipient);
-  const [threshold, setThreshold] = useState(s.failureAlertThreshold);
-  const [autoThreshold, setAutoThreshold] = useState(s.autoBlockThreshold);
-  const [autoDays, setAutoDays] = useState(s.autoBlockDays);
-  useEffect(() => {
-    setRecipient(s.notifyRecipient); setThreshold(s.failureAlertThreshold);
-    setAutoThreshold(s.autoBlockThreshold); setAutoDays(s.autoBlockDays);
-  }, [s]);
+  const saved = useMemo(() => draftOf(s), [s]);
+  const [draft, setDraft] = useState<SettingsDraft>(saved);
+  useEffect(() => { setDraft(saved); }, [saved]);
+  const set = <K extends keyof SettingsDraft>(k: K, v: SettingsDraft[K]) => setDraft((d) => ({ ...d, [k]: v }));
   const L = s.limits;
   const inRange = (v: number, r: { min: number; max: number }) => Number.isInteger(v) && v >= r.min && v <= r.max;
-  const notifyChanged = recipient.trim() !== s.notifyRecipient || threshold !== s.failureAlertThreshold;
-  const autoChanged = autoThreshold !== s.autoBlockThreshold || autoDays !== s.autoBlockDays;
+  const valid = inRange(draft.failureAlertThreshold, L.failureAlertThreshold)
+    && inRange(draft.autoBlockThreshold, L.autoBlockThreshold) && inRange(draft.autoBlockDays, L.autoBlockDays);
+  const normalized = { ...draft, notifyRecipient: draft.notifyRecipient.trim() };
+  const count = changeCount(saved, normalized);
+  const save = () => {
+    if (!valid) return;
+    const patch: Partial<SettingsDraft> = {};
+    for (const k of changedKeys(saved, normalized)) Object.assign(patch, { [k]: normalized[k] });
+    onSave(patch);
+  };
   return (
     <>
       <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="ap-notify">
@@ -248,33 +275,24 @@ function SettingsSections({ s, canWrite, saving, onSave, t }: {
             <p className="text-xs text-fg-subtle mt-0.5">{t('ap_notify_hint')}</p>
           </div>
           <Toggle
-            active={s.notifyEnabled} disabled={!canWrite || saving} label={t('ap_notify_switch')}
-            onToggle={() => onSave({ notifyEnabled: !s.notifyEnabled })}
+            active={draft.notifyEnabled} disabled={!canWrite || saving} label={t('ap_notify_switch')}
+            onToggle={() => set('notifyEnabled', !draft.notifyEnabled)}
           />
         </div>
-        <div className="flex flex-wrap items-end gap-3">
+        <div className="flex flex-wrap items-start gap-3">
           <label className="flex flex-col gap-1 text-xs text-fg-muted">
             {t('ap_notify_recipient')}
             <input
-              type="email" value={recipient} onChange={(e) => setRecipient(e.target.value)} disabled={!canWrite}
+              type="email" value={draft.notifyRecipient} onChange={(e) => set('notifyRecipient', e.target.value)} disabled={!canWrite}
               placeholder={t('ap_notify_recipient_hint')} aria-label={t('ap_notify_recipient')}
-              className="w-72 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg disabled:opacity-60"
+              className="w-72 max-w-full text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg disabled:opacity-60"
             />
           </label>
           <NumberField
-            label={t('ap_threshold')} value={threshold} min={L.failureAlertThreshold.min} max={L.failureAlertThreshold.max}
-            disabled={!canWrite} onChange={setThreshold}
+            label={t('ap_threshold')} value={draft.failureAlertThreshold} min={L.failureAlertThreshold.min} max={L.failureAlertThreshold.max}
+            unit={t('rcx_ap_unit_failures')} fallback={DEFAULTS.failureAlertThreshold} t={t}
+            disabled={!canWrite} onChange={(v) => set('failureAlertThreshold', v)}
           />
-          {canWrite && (
-            <button
-              type="button"
-              disabled={!notifyChanged || saving || !inRange(threshold, L.failureAlertThreshold)}
-              onClick={() => onSave({ notifyRecipient: recipient.trim(), failureAlertThreshold: threshold })}
-              className="px-4 py-2 bg-accent text-white rounded text-sm font-medium hover:bg-accent/90 disabled:opacity-40"
-            >
-              {t('action_save')}
-            </button>
-          )}
         </div>
         <p className="text-xs text-fg-subtle">
           {t('ap_notify_effective')}: {s.effectiveRecipients.length ? s.effectiveRecipients.join(', ') : t('ap_notify_none')}
@@ -288,31 +306,28 @@ function SettingsSections({ s, canWrite, saving, onSave, t }: {
             <p className="text-xs text-fg-subtle mt-0.5">{t('ap_auto_hint')}</p>
           </div>
           <Toggle
-            active={s.autoBlockEnabled} disabled={!canWrite || saving} label={t('ap_auto_switch')}
-            onToggle={() => onSave({ autoBlockEnabled: !s.autoBlockEnabled })}
+            active={draft.autoBlockEnabled} disabled={!canWrite || saving} label={t('ap_auto_switch')}
+            onToggle={() => set('autoBlockEnabled', !draft.autoBlockEnabled)}
           />
         </div>
-        <div className="flex flex-wrap items-end gap-3">
+        <div className="flex flex-wrap items-start gap-3">
           <NumberField
-            label={t('ap_auto_threshold')} value={autoThreshold} min={L.autoBlockThreshold.min} max={L.autoBlockThreshold.max}
-            disabled={!canWrite} onChange={setAutoThreshold}
+            label={t('ap_auto_threshold')} value={draft.autoBlockThreshold} min={L.autoBlockThreshold.min} max={L.autoBlockThreshold.max}
+            unit={t('rcx_ap_unit_locks')} fallback={DEFAULTS.autoBlockThreshold} t={t}
+            disabled={!canWrite} onChange={(v) => set('autoBlockThreshold', v)}
           />
           <NumberField
-            label={t('ap_auto_days')} value={autoDays} min={L.autoBlockDays.min} max={L.autoBlockDays.max}
-            disabled={!canWrite} onChange={setAutoDays}
+            label={t('ap_auto_days')} value={draft.autoBlockDays} min={L.autoBlockDays.min} max={L.autoBlockDays.max}
+            unit={t('rcx_ap_unit_days')} fallback={DEFAULTS.autoBlockDays} t={t}
+            disabled={!canWrite} onChange={(v) => set('autoBlockDays', v)}
           />
-          {canWrite && (
-            <button
-              type="button"
-              disabled={!autoChanged || saving || !inRange(autoThreshold, L.autoBlockThreshold) || !inRange(autoDays, L.autoBlockDays)}
-              onClick={() => onSave({ autoBlockThreshold: autoThreshold, autoBlockDays: autoDays })}
-              className="px-4 py-2 bg-accent text-white rounded text-sm font-medium hover:bg-accent/90 disabled:opacity-40"
-            >
-              {t('action_save')}
-            </button>
-          )}
         </div>
       </section>
+
+      <SaveBar
+        count={count} saving={saving} onSave={save} onDiscard={() => setDraft(saved)} canWrite={canWrite}
+        error={valid ? null : t('rcx_ap_out_of_range')}
+      />
     </>
   );
 }
@@ -321,6 +336,7 @@ function SettingsSections({ s, canWrite, saving, onSave, t }: {
 
 export function AttackProtectionPage() {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const { can } = usePermissions();
   const canWrite = can('hygiene', 'write');
@@ -351,7 +367,8 @@ export function AttackProtectionPage() {
     onSuccess: () => { toast.success(t('ap_added')); void qc.invalidateQueries({ queryKey: ['ap-rules'] }); },
     onError: (e: Error, input) => {
       if (e instanceof ApiError && e.code === 'BLOCKS_OWN_IP') {
-        if (confirm(`${e.message}\n\n${t('ap_own_ip_confirm')}`)) addRule.mutate({ ...input, confirmOwnIp: true });
+        void confirm({ title: t('ap_own_ip_confirm'), message: e.message, confirmLabel: t('rcx_ap_block_anyway') })
+          .then((ok) => { if (ok) addRule.mutate({ ...input, confirmOwnIp: true }); });
         return;
       }
       toast.error(e.message);
@@ -373,23 +390,22 @@ export function AttackProtectionPage() {
   const r = rules.data;
 
   return (
-    <div className="p-6 max-w-5xl space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('nav_attack_protection')}</h1>
-          <p className="text-sm text-fg-muted mt-1">{t('ap_page_intro')}</p>
-          <p className="text-xs text-fg-subtle mt-1">
-            {t('ap_last_refresh')} {refreshedAt ? new Date(refreshedAt).toLocaleTimeString() : '—'} · {t('ap_auto_refresh')}
-          </p>
-        </div>
-        <button
-          type="button" aria-label={t('action_refresh')} title={t('action_refresh')} aria-busy={fetching}
-          onClick={refreshAll}
-          className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
-        >
-          <RefreshCw size={13} className={fetching ? 'animate-spin' : undefined} />
-        </button>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader
+        titleKey="nav_attack_protection"
+        description={<>{t('ap_page_intro')} <span className="block text-xs text-fg-subtle mt-1">
+          {t('ap_last_refresh')} {refreshedAt ? new Date(refreshedAt).toLocaleTimeString() : '—'} · {t('ap_auto_refresh')}
+        </span></>}
+        action={(
+          <button
+            type="button" aria-label={t('action_refresh')} title={t('action_refresh')} aria-busy={fetching}
+            onClick={refreshAll}
+            className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
+          >
+            <RefreshCw size={13} className={fetching ? 'animate-spin' : undefined} />
+          </button>
+        )}
+      />
 
       {/* Currently locked */}
       <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="ap-locked">

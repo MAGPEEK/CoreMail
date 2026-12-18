@@ -12,13 +12,16 @@ import type { Folder, Message } from '../api/types.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import { useMailActions } from '../hooks/useMailActions.js';
 import { useReadReceipt } from '../hooks/useReadBehaviour.js';
-import { translate, useT } from '../i18n/useT.js';
+import { fmt, translate, useT } from '../i18n/useT.js';
 import { messageBanners, spamBannerTitle } from '../lib/messageBanners.js';
 import { useUiStore } from '../store/ui.js';
+import { useRegional } from '../store/preferences.js';
+import { formatLongDateTime } from '../lib/regionalFormat.js';
 
 export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder | undefined }) {
   const qc = useQueryClient();
   const t = useT();
+  const regional = useRegional();
   const { openCompose, setSelectedMessage, selectedFolderId } = useUiStore();
   const mailbox = useActiveMailbox();
   const { base, readOnly, foreign } = mailbox;
@@ -72,8 +75,8 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
               </p>
               <p className="text-xs leading-tight">
                 {score !== null
-                  ? <>rspamd-Score: <strong className="font-mono">{score.toFixed(2)}</strong> · Links nicht ohne Prüfung anklicken</>
-                  : <>Klicken Sie unten auf „Kein Spam", falls diese Nachricht fälschlicherweise als Junk erkannt wurde.</>}
+                  ? <>{t('mlx_spam_score')} <strong className="font-mono">{score.toFixed(2)}</strong> · {t('mlx_spam_links')}</>
+                  : t('mlx_spam_not_junk_hint')}
               </p>
             </div>
             {inJunkFolder ? (
@@ -102,9 +105,9 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
       {/* 9.4: read receipt requested (Settings → Lesen: "fragen") */}
       {banners.receipt && (
         <div className="px-4 py-2.5 border-b border-line shrink-0 flex items-center gap-2.5 text-sm bg-surface-2 text-fg">
-          <span className="flex-1">{msg.dispositionNotificationTo} hat eine Lesebestätigung angefordert.</span>
-          <button type="button" className="btn-primary text-xs" disabled={receipt.pending} onClick={receipt.send}>Senden</button>
-          <button type="button" className="btn-secondary text-xs" disabled={receipt.pending} onClick={receipt.ignore}>Nicht senden</button>
+          <span className="flex-1">{fmt(t('mlx_receipt_requested'), { sender: msg.dispositionNotificationTo ?? '' })}</span>
+          <button type="button" className="btn-primary text-xs" disabled={receipt.pending} onClick={receipt.send}>{t('mlx_receipt_send')}</button>
+          <button type="button" className="btn-secondary text-xs" disabled={receipt.pending} onClick={receipt.ignore}>{t('mlx_receipt_ignore')}</button>
         </div>
       )}
 
@@ -134,13 +137,13 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
           {msg.scheduledStatus === 'CANCELLED' && <X size={16} className="text-fg-subtle shrink-0" />}
           <div className="flex-1 min-w-0">
             <p className="font-semibold leading-tight">
-              {msg.scheduledStatus === 'PENDING'   ? 'Diese Nachricht wird geplant gesendet' :
-               msg.scheduledStatus === 'SENT'      ? 'Geplanter Versand abgeschlossen' :
-                                                     'Geplanter Versand abgebrochen'}
+              {msg.scheduledStatus === 'PENDING'   ? t('mlx_scheduled_pending') :
+               msg.scheduledStatus === 'SENT'      ? t('mlx_scheduled_sent') :
+                                                     t('mlx_scheduled_cancelled')}
             </p>
             <p className="text-xs leading-tight">
-              {msg.scheduledStatus === 'PENDING' ? 'Versand am ' : 'War geplant für '}
-              <strong>{new Date(msg.scheduledAt).toLocaleString('de-DE', { dateStyle: 'full', timeStyle: 'short' })}</strong>
+              {msg.scheduledStatus === 'PENDING' ? t('mlx_scheduled_on') : t('mlx_scheduled_was')}{' '}
+              <strong>{formatLongDateTime(new Date(msg.scheduledAt), regional)}</strong>
             </p>
           </div>
           {msg.scheduledStatus === 'PENDING' && !foreign && (
@@ -148,9 +151,9 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
               onClick={() => cancelScheduledMutation.mutate()}
               disabled={cancelScheduledMutation.isPending}
               className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface text-fg border border-line-strong rounded hover:bg-surface-2 transition-colors disabled:opacity-50"
-              title="Planung abbrechen — Mail wird nicht gesendet"
+              title={t('mlx_scheduled_cancel_tip')}
             >
-              <X size={13} /> Planung abbrechen
+              <X size={13} /> {t('mlx_scheduled_cancel')}
             </button>
           )}
         </div>

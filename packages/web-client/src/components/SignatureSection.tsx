@@ -20,6 +20,8 @@ import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import { safeLinkUrl } from '../lib/compose.js';
 import { FontSizeExt, InlineImageExt } from './editorExtensions.js';
+import { fmt, useT } from '../i18n/useT.js';
+import { COMPOSE_FONTS, COMPOSE_FONT_SIZES_PT, sizeLabel, sizeValue } from '../lib/composeFonts.js';
 
 /** One named signature being edited (id null = not saved yet). */
 export interface SignatureDraft {
@@ -54,26 +56,9 @@ const HIGHLIGHT_COLORS = [
   '#fce5cd', '#fff2cc', '#d9ead3', '#cfe2f3', '#ead1dc', '#f4cccc',
 ];
 
-const FONT_FAMILIES = [
-  { label: 'Standard',        value: '' },
-  { label: 'Arial',           value: 'Arial, sans-serif' },
-  { label: 'Calibri',         value: 'Calibri, sans-serif' },
-  { label: 'Georgia',         value: 'Georgia, serif' },
-  { label: 'Times New Roman', value: '"Times New Roman", serif' },
-  { label: 'Courier New',     value: '"Courier New", monospace' },
-  { label: 'Verdana',         value: 'Verdana, sans-serif' },
-  { label: 'Tahoma',          value: 'Tahoma, sans-serif' },
-  { label: 'Trebuchet MS',    value: '"Trebuchet MS", sans-serif' },
-  { label: 'Comic Sans MS',   value: '"Comic Sans MS", cursive' },
-];
-
-const FONT_SIZES = [
-  { label: 'Klein',     value: '12px' },
-  { label: 'Normal',    value: '14px' },
-  { label: 'Mittel',    value: '16px' },
-  { label: 'Groß',      value: '20px' },
-  { label: 'Sehr groß', value: '28px' },
-];
+// 10.12: the same font and size tables as compose (lib/composeFonts.ts); '' = the reader's default
+const FONT_FAMILIES = COMPOSE_FONTS.map((f) => ({ label: f.label, value: f.stack }));
+const FONT_SIZES = COMPOSE_FONT_SIZES_PT.map(sizeValue).map((s) => ({ label: sizeLabel(s), value: s }));
 
 const MAX_IMAGE_BYTES = 500 * 1024; // 500 KB as data:URL — otherwise mails get too large
 
@@ -120,6 +105,7 @@ function ColorPickerPopover({
   currentColor?: string;
   title: string;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     function handler(e: MouseEvent) {
@@ -151,7 +137,7 @@ function ColorPickerPopover({
         onMouseDown={(e) => { e.preventDefault(); onSelect(''); onClose(); }}
         className="mt-2 pt-2 border-t border-line w-full text-xs text-fg-subtle hover:text-fg text-center"
       >
-        Farbe entfernen
+        {t('stg_sig_color_remove')}
       </button>
     </div>
   );
@@ -184,7 +170,7 @@ function FontDropdown({
         className="flex items-center gap-1 px-2 h-7 text-xs rounded hover:bg-surface-3 border border-transparent"
         style={{ minWidth: width }}
       >
-        <span className="flex-1 text-left text-fg-muted truncate" style={current ? { fontFamily: current.includes(',') ? current : undefined, fontSize: current.endsWith('px') ? current : undefined } : undefined}>
+        <span className="flex-1 text-left text-fg-muted truncate" style={current ? { fontFamily: current.includes(',') ? current : undefined } : undefined}>
           {activeLabel}
         </span>
         <ChevronDown size={11} className="shrink-0 text-fg-subtle" />
@@ -199,7 +185,7 @@ function FontDropdown({
               className={`block w-full text-left px-3 py-1.5 hover:bg-surface-2 text-sm ${
                 current === value ? 'text-accent-fg' : 'text-fg-muted'
               }`}
-              style={value ? { fontFamily: value.includes(',') ? value : undefined, fontSize: value.endsWith('px') ? value : undefined } : undefined}
+              style={value ? { fontFamily: value.includes(',') ? value : undefined, fontSize: /^\d/.test(value) ? value : undefined } : undefined}
             >
               {l}
             </button>
@@ -220,6 +206,7 @@ function FontDropdown({
  * with `key={signature.id}` so switching signatures starts a fresh editor.
  */
 export function SignatureEditor({ signature, onSaved }: { signature: SignatureDraft; onSaved: (id: string) => void }) {
+  const t = useT();
   const [name, setName] = useState(signature.name);
   const [showPreview, setShowPreview] = useState(false);
   const [showTextColor, setShowTextColor] = useState(false);
@@ -262,7 +249,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
   const insertLink = useCallback(() => {
     if (!editor) return;
     const prev = editor.getAttributes('link').href as string | undefined;
-    const url = window.prompt('Link-URL eingeben:', prev ?? 'https://');
+    const url = window.prompt(t('stg_sig_link_prompt'), prev ?? 'https://');
     if (url === null) return;
     if (!url.trim()) {
       editor.chain().focus().extendMarkRange('link').unsetLink().run();
@@ -270,7 +257,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
     }
     const href = safeLinkUrl(url);
     if (!href) {
-      toast.error('Ungültiger Link — erlaubt sind http://, https:// und mailto:');
+      toast.error(t('stg_sig_link_invalid'));
       return;
     }
     // If text is selected → link on the selected text
@@ -291,11 +278,11 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
   const insertImageFromFile = useCallback((file: File) => {
     if (!editor) return;
     if (!file.type.startsWith('image/')) {
-      toast.error('Nur Bilddateien erlaubt');
+      toast.error(t('stg_sig_images_only'));
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      toast.error(`Bild zu groß (max ${Math.round(MAX_IMAGE_BYTES / 1024)} KB) — Mails werden sonst sehr groß`);
+      toast.error(fmt(t('stg_sig_image_too_big'), { kb: Math.round(MAX_IMAGE_BYTES / 1024) }));
       return;
     }
     const reader = new FileReader();
@@ -308,7 +295,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
 
   const insertImageFromUrl = useCallback(() => {
     if (!editor) return;
-    const url = window.prompt('Bild-URL eingeben:', 'https://');
+    const url = window.prompt(t('stg_sig_image_prompt'), 'https://');
     if (!url || !url.trim()) return;
     editor.chain().focus().setImage({ src: url.trim() }).run();
   }, [editor]);
@@ -336,10 +323,10 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
         : api.post<{ id: string }>('/user/signatures', body);
     },
     onSuccess: (saved) => {
-      toast.success('Signatur gespeichert');
+      toast.success(t('stg_sig_saved'));
       onSaved(saved.id);
     },
-    onError: () => toast.error('Fehler beim Speichern'),
+    onError: () => toast.error(t('stg_save_failed')),
   });
 
   if (!editor) return null;
@@ -354,7 +341,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
       {/* Name + preview toggle */}
       <div className="flex items-end justify-between gap-3">
         <label className="flex-1">
-          <span className="block text-sm font-medium text-fg-muted mb-1">Name der Signatur</span>
+          <span className="block text-sm font-medium text-fg-muted mb-1">{t('stg_sig_name')}</span>
           <input className="input w-full" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         </label>
         <button
@@ -363,7 +350,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
           className="btn-secondary text-xs shrink-0"
         >
           {showPreview ? <Code2 size={12} /> : <Eye size={12} />}
-          {showPreview ? 'Editor' : 'Vorschau'}
+          {showPreview ? t('stg_sig_editor') : t('stg_preview')}
         </button>
       </div>
 
@@ -377,14 +364,14 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
         {dragOver && (
           <div className="absolute inset-0 z-20 bg-info-bg/95 border-4 border-dashed border-info-line rounded-lg flex flex-col items-center justify-center pointer-events-none">
             <ImageIcon size={36} className="text-accent-fg mb-2" />
-            <p className="text-accent-fg font-semibold text-sm">Bild hier ablegen</p>
+            <p className="text-accent-fg font-semibold text-sm">{t('stg_sig_drop')}</p>
           </div>
         )}
 
         {showPreview ? (
           /* Preview mode: how it looks in the mail reader */
           <div className="p-4 bg-surface-2">
-            <p className="text-[10px] font-semibold text-fg-subtle uppercase tracking-wider mb-3">Vorschau</p>
+            <p className="text-[10px] font-semibold text-fg-subtle uppercase tracking-wider mb-3">{t('stg_preview')}</p>
             <div
               className="bg-surface border border-line rounded p-4 text-sm text-fg prose prose-sm max-w-none"
               dangerouslySetInnerHTML={{ __html: editor.getHTML() }}
@@ -395,18 +382,18 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
             {/* Toolbar */}
             <div className="flex items-center gap-0.5 px-2 py-1.5 border-b border-line bg-surface-2 flex-wrap">
               {/* Undo/Redo */}
-              <ToolBtn title="Rückgängig" disabled={!editor.can().undo()} onClick={() => editor.chain().focus().undo().run()}>
+              <ToolBtn title={t('stg_undo')} disabled={!editor.can().undo()} onClick={() => editor.chain().focus().undo().run()}>
                 <Undo2 size={13} />
               </ToolBtn>
-              <ToolBtn title="Wiederholen" disabled={!editor.can().redo()} onClick={() => editor.chain().focus().redo().run()}>
+              <ToolBtn title={t('stg_redo')} disabled={!editor.can().redo()} onClick={() => editor.chain().focus().redo().run()}>
                 <Redo2 size={13} />
               </ToolBtn>
               <Sep />
 
               {/* Font family */}
               <FontDropdown
-                label="Schriftart"
-                options={FONT_FAMILIES}
+                label={t('stg_font')}
+                options={[{ label: t('stg_default'), value: '' }, ...FONT_FAMILIES]}
                 current={currentFont}
                 onSelect={(v) => {
                   if (!v) editor.chain().focus().unsetFontFamily().run();
@@ -417,8 +404,8 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
 
               {/* Font size */}
               <FontDropdown
-                label="Größe"
-                options={FONT_SIZES}
+                label={t('stg_size')}
+                options={[{ label: t('stg_default'), value: '' }, ...FONT_SIZES]}
                 current={currentFontSize}
                 onSelect={(v) => applyFontSize(editor, v)}
                 width={80}
@@ -426,16 +413,16 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
               <Sep />
 
               {/* Bold/Italic/U/Strike */}
-              <ToolBtn title="Fett" active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
+              <ToolBtn title={t('stg_bold')} active={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
                 <Bold size={13} />
               </ToolBtn>
-              <ToolBtn title="Kursiv" active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
+              <ToolBtn title={t('stg_italic')} active={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
                 <Italic size={13} />
               </ToolBtn>
-              <ToolBtn title="Unterstrichen" active={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()}>
+              <ToolBtn title={t('stg_underline')} active={editor.isActive('underline')} onClick={() => editor.chain().focus().toggleUnderline().run()}>
                 <LucideUnderline size={13} />
               </ToolBtn>
-              <ToolBtn title="Durchgestrichen" active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
+              <ToolBtn title={t('stg_strike')} active={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
                 <Strikethrough size={13} />
               </ToolBtn>
               <Sep />
@@ -445,7 +432,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                 <button
                   type="button"
                   onMouseDown={(e) => { e.preventDefault(); setShowTextColor((s) => !s); setShowHighlight(false); }}
-                  title="Schriftfarbe"
+                  title={t('stg_text_color')}
                   className="w-8 h-7 flex flex-col items-center justify-center rounded hover:bg-surface-3 px-0.5"
                 >
                   <Type size={11} className="text-fg-muted" />
@@ -453,7 +440,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                 </button>
                 {showTextColor && (
                   <ColorPickerPopover
-                    title="Schriftfarbe"
+                    title={t('stg_text_color')}
                     colors={TEXT_COLORS}
                     currentColor={currentTextColor}
                     onSelect={(c) => {
@@ -470,7 +457,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                 <button
                   type="button"
                   onMouseDown={(e) => { e.preventDefault(); setShowHighlight((s) => !s); setShowTextColor(false); }}
-                  title="Markierungsfarbe"
+                  title={t('stg_highlight_color')}
                   className="w-8 h-7 flex flex-col items-center justify-center rounded hover:bg-surface-3 px-0.5"
                 >
                   <Highlighter size={11} className="text-fg-muted" />
@@ -478,7 +465,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                 </button>
                 {showHighlight && (
                   <ColorPickerPopover
-                    title="Markierungsfarbe"
+                    title={t('stg_highlight_color')}
                     colors={HIGHLIGHT_COLORS}
                     currentColor={currentHighlight}
                     onSelect={(c) => {
@@ -492,34 +479,34 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
               <Sep />
 
               {/* Alignment */}
-              <ToolBtn title="Linksbündig" active={editor.isActive({ textAlign: 'left' })} onClick={() => editor.chain().focus().setTextAlign('left').run()}>
+              <ToolBtn title={t('stg_align_left')} active={editor.isActive({ textAlign: 'left' })} onClick={() => editor.chain().focus().setTextAlign('left').run()}>
                 <AlignLeft size={13} />
               </ToolBtn>
-              <ToolBtn title="Zentriert" active={editor.isActive({ textAlign: 'center' })} onClick={() => editor.chain().focus().setTextAlign('center').run()}>
+              <ToolBtn title={t('stg_align_center')} active={editor.isActive({ textAlign: 'center' })} onClick={() => editor.chain().focus().setTextAlign('center').run()}>
                 <AlignCenter size={13} />
               </ToolBtn>
-              <ToolBtn title="Rechtsbündig" active={editor.isActive({ textAlign: 'right' })} onClick={() => editor.chain().focus().setTextAlign('right').run()}>
+              <ToolBtn title={t('stg_align_right')} active={editor.isActive({ textAlign: 'right' })} onClick={() => editor.chain().focus().setTextAlign('right').run()}>
                 <AlignRight size={13} />
               </ToolBtn>
-              <ToolBtn title="Blocksatz" active={editor.isActive({ textAlign: 'justify' })} onClick={() => editor.chain().focus().setTextAlign('justify').run()}>
+              <ToolBtn title={t('stg_align_justify')} active={editor.isActive({ textAlign: 'justify' })} onClick={() => editor.chain().focus().setTextAlign('justify').run()}>
                 <AlignJustify size={13} />
               </ToolBtn>
               <Sep />
 
               {/* Lists */}
-              <ToolBtn title="Aufzählung" active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
+              <ToolBtn title={t('stg_bullets')} active={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
                 <List size={13} />
               </ToolBtn>
-              <ToolBtn title="Nummerierte Liste" active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
+              <ToolBtn title={t('stg_numbered')} active={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
                 <ListOrdered size={13} />
               </ToolBtn>
-              <ToolBtn title="Zitat" active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
+              <ToolBtn title={t('stg_quote')} active={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
                 <Quote size={13} />
               </ToolBtn>
               <Sep />
 
               {/* Insert link */}
-              <ToolBtn title="Link einfügen / bearbeiten" active={editor.isActive('link')} onClick={insertLink}>
+              <ToolBtn title={t('stg_link')} active={editor.isActive('link')} onClick={insertLink}>
                 <Link2 size={13} />
               </ToolBtn>
 
@@ -535,28 +522,28 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                   e.target.value = '';
                 }}
               />
-              <ToolBtn title="Bild von URL einfügen" onClick={insertImageFromUrl}>
+              <ToolBtn title={t('stg_image_url')} onClick={insertImageFromUrl}>
                 <ImageIcon size={13} />
               </ToolBtn>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="text-[10px] px-1.5 h-7 rounded hover:bg-surface-3 text-fg-muted ml-0.5"
-                title="Bild von Datei hochladen (max 500 KB)"
+                title={t('stg_image_upload_tip')}
               >
-                Hochladen
+                {t('stg_upload')}
               </button>
               <Sep />
 
               {/* Divider */}
-              <ToolBtn title="Horizontale Trennlinie" onClick={() => editor.chain().focus().setHorizontalRule().run()}>
+              <ToolBtn title={t('stg_hr')} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
                   <rect x="1" y="7" width="14" height="2" rx="1" />
                 </svg>
               </ToolBtn>
 
               {/* Clear formatting */}
-              <ToolBtn title="Formatierung entfernen" onClick={() => editor.chain().focus().clearNodes().unsetAllMarks().run()}>
+              <ToolBtn title={t('stg_clear_format')} onClick={() => editor.chain().focus().clearNodes().unsetAllMarks().run()}>
                 <Eraser size={13} />
               </ToolBtn>
             </div>
@@ -577,7 +564,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                 ].join(' ')}
               />
               <p className="mt-2 text-[10px] text-fg-subtle">
-                💡 Tipp: Bilder können per Drag & Drop eingefügt werden. Empfohlene Größe: max 500 KB für leichtgewichtige E-Mails.
+                {t('stg_sig_tip')}
               </p>
             </div>
           </>
@@ -592,8 +579,8 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
         disabled={mutation.isPending || !name.trim()}
       >
         {mutation.isPending
-          ? <><Loader2 size={14} className="animate-spin" /> Speichern…</>
-          : 'Speichern'}
+          ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" /> {t('stg_saving')}</>
+          : t('save')}
       </button>
     </div>
   );

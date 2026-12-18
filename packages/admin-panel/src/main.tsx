@@ -1,4 +1,4 @@
-import { StrictMode, Component, useEffect, useLayoutEffect, useState, type ErrorInfo, type ReactNode } from 'react';
+import { StrictMode, Component, useEffect, useLayoutEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryCache, MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
@@ -44,6 +44,8 @@ import { BrandingPage } from './pages/BrandingPage.js';
 import { McpPage } from './pages/McpPage.js';
 import { MfaPolicyPage } from './pages/MfaPolicyPage.js';
 import { AdminMfaPrompt } from './components/AdminMfaPrompt.js';
+import { ConfirmHost } from './components/ConfirmDialog.js';
+import { READONLY_BLOCKED, isBlockedWriteTarget } from './lib/readOnly.js';
 import { SelfRegistrationPage } from './pages/SelfRegistrationPage.js';
 import { SsprPage } from './pages/SsprPage.js';
 import { PasskeysPage } from './pages/PasskeysPage.js';
@@ -195,6 +197,41 @@ function PermissionsLoading() {
   );
 }
 
+/**
+ * 10.12: a read-only area really disables its write actions — aria-disabled on
+ * every primary/danger button and their activation (mouse, keyboard, implicit
+ * submit — all fire a click) blocked in the capture phase.
+ */
+function useReadOnlyGuard(readOnly: boolean) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const main = ref.current;
+    if (!main || !readOnly) return;
+    const mark = () => {
+      for (const el of main.querySelectorAll<HTMLElement>(READONLY_BLOCKED)) {
+        if (el.getAttribute('aria-disabled') !== 'true') el.setAttribute('aria-disabled', 'true');
+      }
+    };
+    mark();
+    const observer = new MutationObserver(mark);
+    observer.observe(main, { childList: true, subtree: true });
+    const block = (e: Event) => {
+      if (!isBlockedWriteTarget(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    main.addEventListener('click', block, true);
+    return () => {
+      observer.disconnect();
+      main.removeEventListener('click', block, true);
+      for (const el of main.querySelectorAll<HTMLElement>('[aria-disabled="true"]')) {
+        if (el.matches(READONLY_BLOCKED)) el.removeAttribute('aria-disabled');
+      }
+    };
+  }, [readOnly]);
+  return ref;
+}
+
 function AdminLayout({ children }: { children: React.ReactNode }) {
   // Automatic logout on inactivity — configurable in Global Settings
   useInactivityLogout();
@@ -203,6 +240,7 @@ function AdminLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const t = useT();
   const { ready, pageAccess } = usePermissions();
+  const mainRef = useReadOnlyGuard(ready && pageAccess === 'read');
 
   return (
     <div className="h-full flex flex-col">
@@ -210,6 +248,7 @@ function AdminLayout({ children }: { children: React.ReactNode }) {
       <div className="flex-1 flex overflow-hidden">
         <Sidebar />
         <main
+          ref={mainRef}
           className="flex-1 overflow-y-auto bg-canvas"
           {...(ready && pageAccess === 'read' ? { 'data-area-readonly': '' } : {})}
         >
@@ -296,6 +335,7 @@ createRoot(document.getElementById('root')!).render(
           } />
         </Routes>
         </SetupGuard>
+        <ConfirmHost />
         <Toaster position="top-right" toastOptions={{ duration: 3000 }} />
       </BrowserRouter>
     </QueryClientProvider>

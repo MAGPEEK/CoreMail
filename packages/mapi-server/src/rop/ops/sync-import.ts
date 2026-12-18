@@ -47,13 +47,16 @@ import { emptyState, type IcsState, type SyncKind } from '../../ics/state.js';
 import { MAX_LOCAL_IDS_PER_REQUEST, MAX_LOCAL_IDS_PER_SESSION } from '../../store/local-ids.js';
 import { composeMessage } from './compose.js';
 import { folderNode, folderRecordId, keepFolderPointers, keepMessageId, refreshView } from './common.js';
-import { calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, findCalendarItem, renameCalendarFolder } from './calendar.js';
+import {
+  assertCalendarWritable, calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, findCalendarItem, keepsClientIds, renameCalendarFolder,
+} from './calendar.js';
+import { restoreAppointment, trashAppointment } from './appointment-trash.js';
 import { deleteFolderMessages } from './folder.js';
 import { appointmentOf, snapshotOf } from '../../objects/appointment.js';
 import type { StoreGuids } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { ImportTarget, LogonState, MessageState, SyncUpload } from '../../objects/state.js';
-import { MailboxFullError, type MailStore, type MapiObjectTarget, type MessageSummary } from '../../store/types.js';
+import { MailboxFullError, type CalendarRecord, type MailStore, type MapiObjectTarget, type MessageSummary } from '../../store/types.js';
 
 const IMPORT_ASSOCIATED = 0x10;
 const IMPORT_FAIL_ON_CONFLICT = 0x40;
@@ -118,6 +121,13 @@ export async function adoptOrReplace(store: MailStore, mailboxId: string, target
     return true;
   }
   if (isLocalReplicaId(id)) await store.addReplacedLocalIds(mailboxId, [id]);
+  return false;
+}
+
+/** 10.12: adoptOrReplace for an event: a calendar of another user's mailbox never keeps a client ID (calendar.ts keepsClientIds). */
+export async function adoptEventId(store: MailStore, logon: LogonState, calendar: CalendarRecord, eventId: string, id: bigint | null): Promise<boolean> {
+  if (keepsClientIds(calendar)) return adoptOrReplace(store, logon.mailbox.mailboxId, { calendarEventId: eventId }, id);
+  if (id !== null && isLocalReplicaId(id)) await store.addReplacedLocalIds(logon.mailbox.mailboxId, [id]);
   return false;
 }
 
@@ -288,7 +298,7 @@ async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload
     associated, imported: { kind: 'object', clientId: null, pcl, uploadState: sync.state },
   };
   if (!associated) {
-    if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+    assertCalendarWritable(logon, node.calendar);
     message.appointment = { calendarId: node.calendar!.id, record: null, base: null };
   }
   if (id === null) return message; // a foreign source key: a new object with a server ID
@@ -547,29 +557,41 @@ export const ropImportMessageMove = defineRop<MoveReq>({
 /**
  * 10.11: a move with a calendar on either side, as online mode (folder.ts moveAppointments) does
  * it: an appointment moved into the collector's calendar from another calendar takes the client's
- * destination ID; one moved to Deleted Items is deleted (Deleted Items keeps no appointments), and
- * the client's destination ID is retired so the next download of Deleted Items removes its copy.
- * Mail into a calendar or appointments into another mail folder: ecNotSupported.
+ * destination ID. 10.12: one moved to Deleted Items becomes a deleted appointment there (the
+ * message takes the destination ID, objects/deleted-appointment.ts); a deleted appointment moved
+ * into a calendar becomes an event again. Other mail into a calendar or appointments into another
+ * mail folder: ecNotSupported.
  */
 async function importAppointmentMove(ctx: RopContext, logon: LogonState, sync: SyncUpload, source: FolderNode | undefined, target: FolderNode, req: MoveReq): Promise<void> {
-  if (!source?.calendar) throw new RopError(Ec.NotSupported, 'only appointments move into a calendar');
-  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
-  const toTrash = target.role === 'trash';
-  if (!target.calendar && !toTrash) throw new RopError(Ec.NotSupported, 'appointments move only between calendars');
   const id = globcntOfSourceKey(logon.guids, req.sourceMessage);
-  const [eventId] = id !== null ? await calendarEventIds(ctx.store, logon, source.calendar.id, [id]) : [];
-  if (!eventId) throw new RopError(Ec.NotFound, 'source appointment not found');
   const destination = globcntOfSourceKey(logon.guids, req.destinationMessage);
   const mailboxId = logon.mailbox.mailboxId;
-  if (toTrash) {
-    if ((await ctx.store.deleteCalendarEvents(logon.mailbox, [eventId])) === 0) throw new RopError(Ec.NotFound, 'source appointment not found');
-    // no message in the destination folder: no change number to record (3.2.5.9.4.4)
-    if (destination !== null && isLocalReplicaId(destination)) await ctx.store.addReplacedLocalIds(mailboxId, [destination]);
+  if (!source?.calendar) {
+    const message = source?.record && id !== null ? (await ctx.store.findMessagesByCounters(source.record.id, [id])).get(id) : undefined;
+    if (!target.calendar || !message) throw new RopError(message ? Ec.NotSupported : Ec.NotFound, 'only appointments move into a calendar');
+    const eventId = await restoreAppointment(ctx.store, logon, message, target.calendar, false);
+    if (!(await adoptEventId(ctx.store, logon, target.calendar, eventId, destination))) return;
+    const after = (await ctx.store.calendarEvents(logon.mailbox, [eventId]))[0];
+    if (after) recordChange(sync.state, logon.guids, after.changeNumber);
     return;
   }
-  const moved = await ctx.store.moveCalendarEvent(logon.mailbox, eventId, target.calendar!.id, false);
+  const toTrash = target.role === 'trash';
+  if (!target.calendar && !toTrash) throw new RopError(Ec.NotSupported, 'appointments move only between calendars');
+  assertCalendarWritable(logon, source.calendar);
+  const [eventId] = id !== null ? await calendarEventIds(ctx.store, logon, source.calendar.id, [id]) : [];
+  if (!eventId) throw new RopError(Ec.NotFound, 'source appointment not found');
+  if (toTrash) {
+    const saved = await trashAppointment(ctx.store, logon, target, eventId);
+    if (!saved) throw new RopError(Ec.NotFound, 'source appointment not found');
+    const kept = await adoptOrReplace(ctx.store, mailboxId, { messageId: saved.id }, destination);
+    const after = kept ? await ctx.store.messageByRowId(saved.id) : null;
+    if (after) recordChange(sync.state, logon.guids, after.modSeq);
+    return;
+  }
+  assertCalendarWritable(logon, target.calendar);
+  const moved = await ctx.store.moveCalendarEvent(logon.mailbox, eventId, target.calendar.id, false);
   if (!moved.ok) throw new RopError(Ec.NotFound, 'source appointment not found');
-  if (!(await adoptOrReplace(ctx.store, mailboxId, { calendarEventId: eventId }, destination))) return;
+  if (!(await adoptEventId(ctx.store, logon, target.calendar, eventId, destination))) return;
   const after = (await ctx.store.calendarEvents(logon.mailbox, [eventId]))[0];
   if (after) recordChange(sync.state, logon.guids, after.changeNumber);
 }

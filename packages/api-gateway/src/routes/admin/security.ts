@@ -64,17 +64,20 @@ async function getOrCreateSettings() {
 }
 
 /**
- * Greylisting has a single source of truth: SmtpSettings (BCP → SMTP →
- * Greylisting, which also holds the whitelist). The Protection page edits
- * the same values — GET shows the SmtpSettings values, PUT writes through.
+ * Greylisting has a single source of truth: SmtpSettings. 10.12: edited only
+ * on the Protection page (Schutzfilter → Greylisting, with the whitelist);
+ * GET shows the SmtpSettings values, PUT writes through.
  */
 async function withSmtpGreylist<T extends object>(sec: T): Promise<T> {
   const smtp = await prisma.smtpSettings.findUnique({
     where:  { id: 'singleton' },
-    select: { greylistingEnabled: true, greylistWaitSec: true, greylistTtlHours: true },
+    select: { greylistingEnabled: true, greylistWaitSec: true, greylistTtlHours: true, greylistWhitelist: true },
   }).catch(() => null);
   if (!smtp) return sec;
-  return { ...sec, greylistEnabled: smtp.greylistingEnabled, greylistWaitSec: smtp.greylistWaitSec, greylistTtlHours: smtp.greylistTtlHours };
+  return {
+    ...sec, greylistEnabled: smtp.greylistingEnabled, greylistWaitSec: smtp.greylistWaitSec, greylistTtlHours: smtp.greylistTtlHours,
+    greylistWhitelist: Array.isArray(smtp.greylistWhitelist) ? smtp.greylistWhitelist : [],
+  };
 }
 
 // ── GET /admin/security/settings ─────────────────────────────────────────────
@@ -89,6 +92,7 @@ adminSecurityRouter.put('/settings', async (req: Request, res: Response) => {
     greylistEnabled:      z.boolean().optional(),
     greylistWaitSec:      z.number().int().min(60).max(3600).optional(),
     greylistTtlHours:     z.number().int().min(1).max(168).optional(),
+    greylistWhitelist:    z.array(z.string().trim().min(1).max(253)).max(1000).optional(),
     dnsblEnabled:         z.boolean().optional(),
     dnsblZones:           z.array(z.string().min(3)).optional(),
     geoipMode:            z.enum(['DISABLED', 'WHITELIST', 'BLACKLIST']).optional(),
@@ -140,11 +144,13 @@ adminSecurityRouter.put('/settings', async (req: Request, res: Response) => {
     }
   }
 
+  // the whitelist lives only in SmtpSettings (written below)
+  const { greylistWhitelist, ...securityData } = parsed.data;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const settings = await prisma.securitySettings.upsert({
     where:  { id: 'singleton' },
-    update: parsed.data as any,
-    create: { id: 'singleton', ...parsed.data } as any,
+    update: securityData as any,
+    create: { id: 'singleton', ...securityData } as any,
   });
 
   // Write greylisting through to SmtpSettings (single source of truth, see withSmtpGreylist)
@@ -152,6 +158,7 @@ adminSecurityRouter.put('/settings', async (req: Request, res: Response) => {
     ...(parsed.data.greylistEnabled  !== undefined ? { greylistingEnabled: parsed.data.greylistEnabled } : {}),
     ...(parsed.data.greylistWaitSec  !== undefined ? { greylistWaitSec:    parsed.data.greylistWaitSec } : {}),
     ...(parsed.data.greylistTtlHours !== undefined ? { greylistTtlHours:   parsed.data.greylistTtlHours } : {}),
+    ...(greylistWhitelist !== undefined ? { greylistWhitelist } : {}),
   };
   if (Object.keys(grey).length > 0) {
     await prisma.smtpSettings.upsert({

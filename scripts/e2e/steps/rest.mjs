@@ -79,16 +79,21 @@ export async function run(state) {
     return `${body.length} B sha ok; ${r.headers.get('content-type')}; ${cd}; unauth 401, other user 404`;
   });
 
-  await check('rest: /EWS, /OAB → 404 (GET + POST)', async () => {
-    const out = [];
-    for (const p of ['/EWS/Exchange.asmx', '/ews/exchange.asmx', '/OAB/oab.xml']) {
+  // 10.12: only POST /EWS/Exchange.asmx exists (availability for MAPI clients, mapi-server ews/);
+  // without credentials it asks for them, everything else under /EWS and /OAB stays 404.
+  await check('rest: /EWS, /OAB → 404 (GET + POST), except POST /EWS/Exchange.asmx → 401', async () => {
+    for (const p of ['/EWS/Exchange.asmx', '/ews/exchange.asmx']) {
+      const r = await http('POST', p, { body: '<x/>', headers: { 'Content-Type': 'text/xml' } });
+      assert(r.status === 401, `POST ${p} → ${r.status}`);
+    }
+    for (const p of ['/EWS/Exchange.asmx', '/EWS/Services.wsdl', '/EWS/Exchange.asmx/x', '/OAB/oab.xml']) {
       for (const m of ['GET', 'POST']) {
+        if (m === 'POST' && p === '/EWS/Exchange.asmx') continue;
         const r = await http(m, p, { body: m === 'POST' ? '<x/>' : undefined, headers: { 'Content-Type': 'text/xml' } });
-        out.push(`${m} ${p} ${r.status}`);
         assert(r.status === 404, `${m} ${p} → ${r.status}`);
       }
     }
-    return 'all 404';
+    return 'availability POST 401, rest 404';
   });
 
   await check('rest: security headers on SPA and API responses', async () => {

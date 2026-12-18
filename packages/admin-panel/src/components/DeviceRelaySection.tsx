@@ -9,6 +9,9 @@ import { api } from '../api/client.js';
 import { Toggle } from './Toggle.js';
 import { WriteGuard } from './Can.js';
 import { errorMessage } from '../lib/errors.js';
+import { changeCount } from '../lib/unsaved.js';
+import { useT } from '../i18n/useT.js';
+import { SaveBar } from './SaveBar.js';
 import {
   deviceRelayPayload, formatEntryList, type DeviceRelayForm, type DeviceRelayPayload,
 } from '../lib/legacyClients.js';
@@ -31,6 +34,7 @@ const toForm = (v: DeviceRelayView): DeviceRelayForm => ({
 const inputCls = 'w-full border border-line-strong rounded px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg';
 
 export function DeviceRelaySection() {
+  const t = useT();
   const qc = useQueryClient();
   const ids = { networks: useId(), domains: useId(), port: useId(), rate: useId() };
   const { data } = useQuery<DeviceRelayView>({
@@ -49,6 +53,9 @@ export function DeviceRelaySection() {
     onError: (e) => toast.error(errorMessage(e, 'Fehler beim Speichern')),
   });
 
+  const saved = data ? toForm(data) : null;
+  const count = changeCount(saved, form);
+
   if (!data || !form) return <div className="text-sm text-fg-subtle">Lade Geräte-Relay…</div>;
   const set = <K extends keyof DeviceRelayForm>(k: K, v: DeviceRelayForm[K]) => setForm({ ...form, [k]: v });
   const submit = () => {
@@ -60,16 +67,11 @@ export function DeviceRelaySection() {
   return (
     <WriteGuard area="servers">
       <div className="space-y-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-fg">Geräte-Relay</h2>
-            <p className="text-xs text-fg-subtle mt-0.5">
-              Scanner, Drucker und Überwachungssysteme dürfen ohne Anmeldung Mails nach extern senden — nur aus den angegebenen Netzen
-            </p>
-          </div>
-          <button onClick={submit} disabled={save.isPending} className="btn-primary text-sm disabled:opacity-50">
-            {save.isPending ? 'Speichern…' : 'Speichern'}
-          </button>
+        <div>
+          <h2 className="text-base font-semibold text-fg">Geräte-Relay</h2>
+          <p className="text-xs text-fg-subtle mt-0.5">
+            Scanner, Drucker und Überwachungssysteme dürfen ohne Anmeldung Mails nach extern senden — nur aus den angegebenen Netzen
+          </p>
         </div>
 
         <div className="card p-5 space-y-4">
@@ -104,17 +106,18 @@ export function DeviceRelaySection() {
             <p className="text-[11px] text-fg-subtle mt-1">Nur Domains dieses Servers. Absender (MAIL FROM) und „Von"-Kopfzeile müssen dazu passen.</p>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor={ids.port} className="block text-xs font-medium text-fg-muted mb-1">Listener-Port</label>
               <input id={ids.port} type="number" min={1} max={65535} value={form.port}
                 onChange={(e) => set('port', e.target.value)} className={inputCls} />
-              <p className="text-[11px] text-fg-subtle mt-1">25 oder ein eigener Port (nicht 465/587)</p>
+              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_relay_port_hint')}</p>
             </div>
             <div>
               <label htmlFor={ids.rate} className="block text-xs font-medium text-fg-muted mb-1">Max. Nachrichten pro Minute und Gerät</label>
               <input id={ids.rate} type="number" min={1} max={1000} value={form.maxMessagesPerMinute}
                 onChange={(e) => set('maxMessagesPerMinute', e.target.value)} className={inputCls} />
+              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_relay_rate_hint')}</p>
             </div>
           </div>
 
@@ -134,6 +137,8 @@ export function DeviceRelaySection() {
             Schutzfilter), aber keinen Spam-Filter; jede Weiterleitung wird im Nachrichtenfluss protokolliert, jede Änderung hier im Audit-Log.
           </span>
         </div>
+
+        <SaveBar count={count} saving={save.isPending} onSave={submit} onDiscard={() => setForm(saved)} />
       </div>
     </WriteGuard>
   );

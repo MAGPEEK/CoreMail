@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  ClipboardList, Download, FileText, RefreshCw,
+  Download, FileText, RefreshCw,
   CheckCircle2, XCircle, Info, X, AlertTriangle,
   Activity, Users, BarChart3, Code2, ShieldCheck, Copy, Loader2,
 } from 'lucide-react';
@@ -10,6 +10,7 @@ import toast from 'react-hot-toast';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { DataTable, type Column } from '../components/DataTable.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { apiErrorFromBody } from '../lib/errors.js';
 import { dayEndIso, dayStartIso, signatureFromHeader } from '../lib/auditFilters.js';
 
@@ -100,7 +101,7 @@ function VerifyExportPanel({ lastSignature }: { lastSignature: string | null }) 
       {lastSignature && (
         <div className="flex items-center gap-2 text-xs">
           <span className="text-fg-subtle shrink-0">{t('audit_last_signature')}</span>
-          <code className="font-mono text-fg-muted bg-surface-2 px-1.5 py-0.5 rounded truncate">{lastSignature}</code>
+          <code className="font-mono text-fg-muted bg-surface-2 px-1.5 py-0.5 rounded truncate" title={lastSignature}>{lastSignature}</code>
           <button type="button" className="p-1 rounded text-fg-subtle hover:text-fg hover:bg-surface-2"
             aria-label={t('audit_copy_signature')} title={t('audit_copy_signature')}
             onClick={() => { void navigator.clipboard?.writeText(lastSignature).then(() => toast.success(t('audit_copy_signature'))); }}>
@@ -515,33 +516,23 @@ export function AuditLogPage() {
   ];
 
   return (
-    <div className="p-6">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
-          <ClipboardList size={22} className="text-accent-fg" />
-          <div>
-            <h1 className="text-xl font-semibold text-fg">{t('nav_audit_log')}</h1>
-            <p className="text-sm text-fg-subtle">Alle Admin-Aktionen protokolliert</p>
-          </div>
-        </div>
-        <div className="flex gap-2">
-          <button onClick={() => void handleExport('csv')} disabled={exporting !== null}
-            className="flex items-center gap-1.5 px-3 py-2 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2 disabled:cursor-wait">
-            {exporting === 'csv' ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} {t('audit_export_csv')}
-          </button>
-          <button onClick={() => void handleExport('pdf')} disabled={exporting !== null}
-            className="flex items-center gap-1.5 px-3 py-2 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2 disabled:cursor-wait"
-            title="PDF — signiert mit HMAC-SHA256 (siehe X-CoreMail-Signature-Header)">
-            {exporting === 'pdf' ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />} PDF
-          </button>
-          <button onClick={() => void handleExport('json')} disabled={exporting !== null}
-            className="flex items-center gap-1.5 px-3 py-2 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2 disabled:cursor-wait"
-            title="JSON — signiert mit HMAC-SHA256, für SIEM-Integration (z. B. Splunk, ELK)">
-            <Code2 size={14} /> JSON
-          </button>
-        </div>
-      </div>
+    <div className={PAGE_CLASS}>
+      <PageHeader titleKey="nav_audit_log" description={t('cox_audit_desc')} action={<>
+        <button onClick={() => void handleExport('csv')} disabled={exporting !== null}
+          className="btn-secondary flex items-center gap-1.5 disabled:cursor-wait">
+          {exporting === 'csv' ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />} {t('audit_export_csv')}
+        </button>
+        <button onClick={() => void handleExport('pdf')} disabled={exporting !== null}
+          className="btn-secondary flex items-center gap-1.5 disabled:cursor-wait"
+          title={t('cox_audit_pdf_title')}>
+          {exporting === 'pdf' ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />} PDF
+        </button>
+        <button onClick={() => void handleExport('json')} disabled={exporting !== null}
+          className="btn-secondary flex items-center gap-1.5 disabled:cursor-wait"
+          title={t('cox_audit_json_title')}>
+          <Code2 size={14} /> JSON
+        </button>
+      </>} />
 
       {/* v3.18.34: Anomalies banner completely removed — the audit log itself shows
           all relevant actions; the banner was confusing in practice
@@ -660,18 +651,18 @@ export function AuditLogPage() {
           </button>
         )}
         renderExpanded={(e) => expandedId === e.id ? (
-          <div className="grid grid-cols-3 gap-2 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
             {e.targetId && <div><span className="text-fg-subtle">Ziel-ID: </span><span className="font-mono text-fg-muted">{e.targetId}</span></div>}
             {e.actorId && <div><span className="text-fg-subtle">Akteur-ID: </span><span className="font-mono text-fg-muted">{e.actorId}</span></div>}
             {e.userAgent && (
-              <div className="col-span-3">
+              <div className="sm:col-span-3">
                 <span className="text-fg-subtle">User-Agent: </span>
                 <span className="font-mono text-fg-muted break-all">{e.userAgent}</span>
               </div>
             )}
-            {e.errorMsg && <div className="col-span-3"><span className="text-danger-fg">Fehler: </span><span className="text-fg-muted">{e.errorMsg}</span></div>}
+            {e.errorMsg && <div className="sm:col-span-3"><span className="text-danger-fg">Fehler: </span><span className="text-fg-muted">{e.errorMsg}</span></div>}
             {e.changes && Object.keys(e.changes).length > 0 && (
-              <div className="col-span-3">
+              <div className="sm:col-span-3">
                 <span className="text-fg-subtle">Änderungen: </span>
                 <pre className="inline text-fg-muted text-xs">{JSON.stringify(e.changes, null, 2)}</pre>
               </div>

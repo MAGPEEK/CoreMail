@@ -7,8 +7,9 @@
  * only the display mask) and hands it to the caller, which uploads it.
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { Modal } from '../Modal.js';
+import { translate, useT } from '../../i18n/useT.js';
 import {
   OUTPUT_SIZE, MIN_ZOOM, MAX_ZOOM, cropKeyAction, cropRect, initialCrop, panBy, previewBox, scaleOf,
   wheelZoomFactor, zoomTo, type CropGeometry, type CropState,
@@ -35,11 +36,11 @@ function renderCrop(img: HTMLImageElement, g: CropGeometry, s: CropState): Promi
   canvas.width = OUTPUT_SIZE;
   canvas.height = OUTPUT_SIZE;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return Promise.reject(new Error('Canvas nicht verfügbar'));
+  if (!ctx) return Promise.reject(new Error(translate('stg_crop_canvas')));
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, r.sx, r.sy, r.size, r.size, 0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
   return new Promise((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Bild konnte nicht erzeugt werden'))), 'image/png');
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(translate('stg_crop_render_failed')))), 'image/png');
   });
 }
 
@@ -53,6 +54,7 @@ function CropPreview({ src, g, s, size }: { src: string; g: CropGeometry; s: Cro
 }
 
 export function PhotoCropDialog({ src, busy, onCancel, onApply }: Props) {
+  const t = useT();
   const titleId = useId();
   const zoomId = useId();
   const hintId = useId();
@@ -123,17 +125,19 @@ export function PhotoCropDialog({ src, busy, onCancel, onApply }: Props) {
     <Modal onClose={busy ? () => undefined : onCancel} labelledBy={titleId} closeOnBackdrop={false}
       className="bg-surface rounded-lg shadow-2xl w-full max-w-md max-h-full overflow-y-auto">
       <div className="p-5 space-y-4">
-        <h2 id={titleId} className="text-lg font-semibold text-fg">Foto zuschneiden</h2>
-        <p id={hintId} className="text-sm text-fg-subtle">
-          Ziehen Sie das Bild an die gewünschte Stelle und vergrößern Sie es mit dem Regler oder dem Mausrad.
-          Tastatur: Pfeiltasten verschieben, Plus und Minus zoomen.
-        </p>
+        <div className="flex items-start justify-between gap-3">
+          <h2 id={titleId} className="text-base font-semibold text-fg">{t('stg_crop_title')}</h2>
+          <button type="button" onClick={onCancel} disabled={busy} aria-label={t('close')} className="text-fg-subtle hover:text-fg-muted shrink-0 disabled:opacity-50">
+            <X size={16} />
+          </button>
+        </div>
+        <p id={hintId} className="text-sm text-fg-subtle">{t('stg_crop_hint')}</p>
 
         <div
           ref={stageRef}
           tabIndex={0}
           role="application"
-          aria-label="Bildausschnitt"
+          aria-label={t('stg_crop_area')}
           aria-describedby={hintId}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -163,10 +167,10 @@ export function PhotoCropDialog({ src, busy, onCancel, onApply }: Props) {
             style={{ left: MARGIN, top: MARGIN, width: CROP, height: CROP }} />
         </div>
 
-        {failed && <p role="alert" className="text-sm text-danger-fg">Das Bild kann nicht geöffnet werden. Bitte eine andere Datei wählen.</p>}
+        {failed && <p role="alert" className="text-sm text-danger-fg">{t('stg_crop_failed')}</p>}
 
         <div className="flex items-center gap-3">
-          <label htmlFor={zoomId} className="text-sm font-medium text-fg-muted">Zoom</label>
+          <label htmlFor={zoomId} className="text-sm font-medium text-fg-muted">{t('stg_zoom')}</label>
           <input
             id={zoomId}
             type="range"
@@ -183,7 +187,7 @@ export function PhotoCropDialog({ src, busy, onCancel, onApply }: Props) {
 
         {g && (
           <div>
-            <p className="text-sm font-medium text-fg-muted mb-2">Vorschau</p>
+            <p className="text-sm font-medium text-fg-muted mb-2">{t('stg_preview')}</p>
             <div className="flex items-end gap-4">
               {PREVIEW_SIZES.map((px) => <CropPreview key={px} src={src} g={g} s={state} size={px} />)}
             </div>
@@ -191,9 +195,9 @@ export function PhotoCropDialog({ src, busy, onCancel, onApply }: Props) {
         )}
 
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>Abbrechen</button>
+          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>{t('cancel')}</button>
           <button type="button" className="btn-primary" onClick={apply} disabled={!g || busy || failed}>
-            {busy ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" /> Speichern…</> : 'Übernehmen'}
+            {busy ? <><Loader2 size={14} className="animate-spin" aria-hidden="true" /> {t('stg_saving')}</> : t('stg_apply')}
           </button>
         </div>
       </div>

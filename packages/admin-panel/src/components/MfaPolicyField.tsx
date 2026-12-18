@@ -5,6 +5,7 @@ import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { usePermissions } from '../hooks/usePermissions.js';
+import { useConfirm } from './ConfirmDialog.js';
 import type { MfaLevel, MfaSource, OverrideChoice } from '../lib/mfaPolicy.js';
 
 /**
@@ -36,9 +37,10 @@ const STRENGTH: Record<MfaLevel, number> = { off: 0, optional: 1, required: 2 };
 export function MfaPolicyField({ userId }: { userId: string }) {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { can } = usePermissions();
   const canWrite = can('recipients', 'write');
-  const key = ['admin-user-mfa-detail', userId];
+  const key =['admin-user-mfa-detail', userId];
   const { data, isLoading } = useQuery({ queryKey: key, queryFn: () => api.get<Detail>(`/admin/user-mfa/${userId}`) });
 
   const set = useMutation({
@@ -78,8 +80,12 @@ export function MfaPolicyField({ userId }: { userId: string }) {
       <select id={`mfa-policy-${userId}`} className="input w-full" value={current} disabled={!canWrite || set.isPending}
         onChange={(e) => {
           const next = e.target.value as OverrideChoice;
-          if (leavesAdminWithoutMfa(next) && !window.confirm(t('mfap_override_admin_warn'))) return;
-          set.mutate(next);
+          void (async () => {
+            if (leavesAdminWithoutMfa(next) && !(await confirm({
+              title: t('aux_mfa_admin_confirm_title'), message: t('mfap_override_admin_warn'), confirmLabel: t('aux_mfa_admin_confirm'),
+            }))) return;
+            set.mutate(next);
+          })();
         }}>
         <option value="inherit" disabled={!allowed('inherit')}>
           {t('mfap_inherit')} ({t(LEVEL[data.inherited.level])})

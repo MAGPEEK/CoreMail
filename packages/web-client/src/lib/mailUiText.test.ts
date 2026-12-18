@@ -23,6 +23,9 @@ for (const file of [
   'components/AppRail.tsx', 'components/CommandBar.tsx', 'components/MailCommands.tsx', 'components/ProfileMenu.tsx',
   'components/NotificationsPanel.tsx', 'components/SplitButton.tsx', 'lib/mailCommands.ts', 'lib/appRail.ts', 'lib/shellMenus.ts',
   'lib/mailList.ts', 'lib/notifications.ts',
+  // 10.12: list, reading pane and their banners / dialogs
+  'components/MessageList.tsx', 'components/MessageReader.tsx', 'components/MessageBanners.tsx',
+  'components/ConversationReader.tsx', 'components/RecoverDeletedItems.tsx', 'components/OpenSharedMailboxModal.tsx',
 ]) {
   test(`i18n: no hard-coded German label or tooltip in ${file}`, () => {
     const hits = visibleTexts(read(file)).filter((s) => GERMAN.test(s));

@@ -103,6 +103,7 @@ import { createIpBlocklistGuard, upgradeBlocked } from './lib/ip-blocklist-guard
 import { dockerGatewayCandidates, ipVerifiedMark, trustProxyKind, trustProxyWarnings } from './lib/client-ip-trust.js';
 import { startAttackProtectionWorker } from './lib/attack-protection-worker.js';
 import { owaRedirect } from './lib/owa-redirect.js';
+import { mountLegacyPaths } from './lib/legacy-paths.js';
 
 const log = createLogger('api-gateway');
 installProcessGuards(log);
@@ -264,14 +265,13 @@ function internalProxy(targetBase: string): express.RequestHandler {
   return proxy as express.RequestHandler;
 }
 
-// v7.0.0: EWS removed (EWS service package gone). Answer 404
-// for every method instead of letting GET fall through to the SPA index.html.
-// Express paths are case-insensitive, so /EWS also covers /ews.
-const GONE_PREFIXES = ['/EWS', '/OAB'];
-app.use(GONE_PREFIXES, (_req, res) => { res.status(404).json({ error: 'Not found' }); });
 // 9.4: MAPI over HTTP (desktop mail clients) — mapi-server, off per account by default
 // (protocol switch `mapi`). Binary bodies: proxied before express.json().
 const MAPI_URL = process.env['MAPI_SERVICE_URL'] ?? 'http://localhost:3007';
+// v7.0.0: EWS removed — /EWS and /OAB answer 404 for every method (never the SPA).
+// 10.12: except POST /EWS/Exchange.asmx, the availability (free/busy) operation for
+// MAPI desktop clients, answered by the mapi-server (lib/legacy-paths.ts).
+mountLegacyPaths(app, internalProxy(MAPI_URL));
 app.use('/mapi', internalProxy(MAPI_URL));
 // v5.7.1: JMAP — toggle in BCP → Server → „JMAP" (jmap-server returns 404 when off).
 // WebSocket upgrades (/jmap/ws, RFC 8887) are forwarded to jmapProxy.upgrade in

@@ -231,10 +231,11 @@ export function LoginPage() {
         {step === 'credentials' && (
           <form onSubmit={handleSubmitCredentials} className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-fg-muted mb-1">{t('auth_email')}</label>
+              <label htmlFor="login-email" className="block text-sm font-medium text-fg-muted mb-1">{t('auth_email')}</label>
               <div className="relative">
-                <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
+                <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
+                  id="login-email"
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -248,10 +249,11 @@ export function LoginPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-fg-muted mb-1">{t('auth_password')}</label>
+              <label htmlFor="login-password" className="block text-sm font-medium text-fg-muted mb-1">{t('auth_password')}</label>
               <div className="relative">
-                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
+                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
+                  id="login-password"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

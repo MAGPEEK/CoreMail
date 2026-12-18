@@ -30,8 +30,8 @@ export function TemplateSettings() {
                 <li key={tpl.id} className="flex items-start gap-2.5 px-3 py-2">
                   <FileText size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-subtle" />
                   <span className="min-w-0">
-                    <span className="block text-sm text-fg truncate">{tpl.name}</span>
-                    <span className="block text-xs text-fg-muted truncate">{tpl.subject || tpl.preview || t('compose_no_subject')}</span>
+                    <span className="block text-sm text-fg truncate" title={tpl.name}>{tpl.name}</span>
+                    <span className="block text-xs text-fg-muted truncate" title={tpl.subject || tpl.preview || undefined}>{tpl.subject || tpl.preview || t('compose_no_subject')}</span>
                   </span>
                 </li>
               ))}

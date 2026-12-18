@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  Palette, Save, RotateCcw, Upload, Trash2, Plus, X, AlertTriangle, Mail, Loader2, Image as ImageIcon, ChevronDown,
+  RotateCcw, Upload, Trash2, Plus, X, AlertTriangle, Mail, Loader2, Image as ImageIcon, ChevronDown,
 } from 'lucide-react';
 import { api, apiFetch } from '../api/client.js';
 import { ApiError } from '../lib/errors.js';
@@ -10,13 +10,17 @@ import { Toggle } from '../components/Toggle.js';
 import { WriteGuard } from '../components/Can.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { setBranding } from '../hooks/useBranding.js';
+import { useT } from '../i18n/useT.js';
+import { PageHeader } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import {
   ASSET_ERROR_TEXT, ASSET_MAX_BYTES, ASSET_TYPES, FOOTER_LINK_ERROR_TEXT, FOOTER_LABEL_MAX, FOOTER_LINKS_MAX,
   LOGIN_TEXT_MAX, PRODUCT_NAME_MAX, checkAssetFile, normalizeHex, validateFooterLink,
   type AssetErrorCode, type AssetSlot, type BrandingAssets, type FooterLink,
 } from '../lib/branding.js';
 import {
-  advancedHasOverride, applyDefault, applySuggestion, changeCount, dirtyStatusText, draftFrom, editDraft,
+  advancedHasOverride, applyDefault, applySuggestion, changeCount, draftFrom, editDraft,
   effectiveAssets, parseAdminBranding, parseFieldError, parseWarnings, releasedPreviewUrls, savePlan, saveSummary,
   validateDraft, withAssetRemoved, withAssetUpload,
   type AdminBranding, type AssetChange, type AssetChanges, type BrandingDraft, type BrandingWarning, type DefaultField,
@@ -44,19 +48,6 @@ function useBrandingWriter() {
   };
 }
 
-/** Browser warning when the page (tab) is left with unsaved changes. */
-function useUnsavedChangesWarning(active: boolean) {
-  useEffect(() => {
-    if (!active) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [active]);
-}
-
 /** Readable text of a failed image request (contract codes TYPE, SIZE, DIMENSIONS, SVG_UNSAFE). */
 function requestErrorText(err: unknown, fallback: string): string {
   const code = err instanceof ApiError ? err.code : undefined;
@@ -67,6 +58,8 @@ function requestErrorText(err: unknown, fallback: string): string {
 // ── Page ──────────────────────────────────────────────────────────────────────
 
 export function BrandingPage() {
+  const t = useT();
+  const confirm = useConfirm();
   const { can } = usePermissions();
   const canWrite = can('organisation', 'write');
   const writeBranding = useBrandingWriter();
@@ -99,22 +92,24 @@ export function BrandingPage() {
   useEffect(() => () => { for (const url of releasedPreviewUrls(changesRef.current, {})) URL.revokeObjectURL(url); }, []);
 
   const count = data && draft ? changeCount(draft, data, changes) : 0;
-  useUnsavedChangesWarning(count > 0);
+  const header = (action?: ReactNode) => (
+    <PageHeader titleKey="nav_branding" description={t('arx_br_desc')} {...(action ? { action } : {})} />
+  );
 
   if (isLoading || (data && !draft)) {
     return (
       <div className="p-6 flex items-center gap-2 text-sm text-fg-subtle" role="status">
-        <Loader2 size={16} className="animate-spin" aria-hidden="true" /> Branding wird geladen…
+        <Loader2 size={16} className="animate-spin" aria-hidden="true" /> {t('arx_br_loading')}
       </div>
     );
   }
   if (isError || !data || !draft) {
     return (
       <div className="p-6 max-w-3xl">
-        <PageHeader />
+        {header()}
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-danger-line bg-danger-bg px-4 py-3 text-sm text-danger-fg">
           <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-          <span>Branding konnte nicht geladen werden{error instanceof Error && error.message ? `: ${error.message}` : '.'}</span>
+          <span>{error instanceof Error && error.message ? t('arx_br_load_error_detail').replace('{msg}', error.message) : t('arx_br_load_error')}</span>
         </div>
       </div>
     );
@@ -154,7 +149,7 @@ export function BrandingPage() {
   const pickFile = (slot: AssetSlot, file: File) => {
     const pre = checkAssetFile(slot, file);
     if (pre) {
-      setAssetError(slot, `${ASSET_ERROR_TEXT[pre]} ${pre === 'SIZE' ? `Erlaubt: max. ${Math.round(ASSET_MAX_BYTES[slot] / 1024)} KB.` : ''}`.trim());
+      setAssetError(slot, `${ASSET_ERROR_TEXT[pre]} ${pre === 'SIZE' ? t('arx_br_size_allowed').replace('{kb}', String(Math.round(ASSET_MAX_BYTES[slot] / 1024))) : ''}`.trim());
       return;
     }
     setAssetError(slot, null);
@@ -179,7 +174,7 @@ export function BrandingPage() {
   // Images first, then the settings (the API has no request for both); every failed part is reported.
   const save = async () => {
     if (Object.keys(localErrors).length > 0) {
-      setFormError('Bitte zuerst die markierten Felder korrigieren.');
+      setFormError(t('arx_br_fix_fields'));
       return;
     }
     const plan = savePlan(draft, data, changes);
@@ -217,7 +212,7 @@ export function BrandingPage() {
         }
         results.push({ step, error: null });
       } catch (err) {
-        results.push({ step, error: requestErrorText(err, 'Anfrage fehlgeschlagen') });
+        results.push({ step, error: requestErrorText(err, t('arx_br_request_failed')) });
       }
     }
     const summary = saveSummary(results);
@@ -235,12 +230,12 @@ export function BrandingPage() {
       setFieldErrors({});
     }
     setWarnings(nextWarnings);
-    if (summary.ok) toast.success(nextWarnings.length ? 'Branding gespeichert — bitte die Hinweise prüfen' : 'Branding gespeichert');
-    else setFormError(summary.message ?? 'Speichern fehlgeschlagen');
+    if (summary.ok) toast.success(nextWarnings.length ? t('arx_br_saved_check') : t('arx_br_saved'));
+    else setFormError(summary.message ?? t('arx_br_save_failed'));
   };
 
   const reset = async () => {
-    if (!window.confirm('Branding auf die Standardwerte zurücksetzen? Produktname, Farben, Texte, Links und alle hochgeladenen Bilder werden zurückgesetzt; ungespeicherte Änderungen gehen verloren.')) return;
+    if (!(await confirm({ title: t('arx_br_reset_title'), message: t('arx_br_reset_message'), confirmLabel: t('arx_br_reset_confirm') }))) return;
     setResetting(true);
     try {
       const saved = writeBranding(await api.post<unknown>('/admin/branding/reset', {}));
@@ -250,9 +245,9 @@ export function BrandingPage() {
       setAssetErrors({});
       setFormError('');
       setWarnings([]);
-      toast.success('Branding auf Standard zurückgesetzt');
+      toast.success(t('arx_br_reset_done'));
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Zurücksetzen fehlgeschlagen');
+      toast.error(err instanceof Error ? err.message : t('arx_br_reset_failed'));
     } finally {
       setResetting(false);
     }
@@ -275,71 +270,76 @@ export function BrandingPage() {
 
   return (
     <div className="px-6 pt-6 max-w-7xl">
-      <PageHeader />
+      {header(
+        <button type="button" className="btn-secondary" onClick={() => void reset()} disabled={!canWrite || saving || resetting}>
+          {resetting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />}
+          {t('arx_br_reset')}
+        </button>,
+      )}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
         <WriteGuard area="organisation" className="space-y-6">
           {warnings.length > 0 && <WarningsBox warnings={warnings} onUse={takeSuggestion} />}
 
           <section className="card space-y-5" aria-labelledby="branding-identity">
-            <h2 id="branding-identity" className="text-sm font-semibold text-fg">Identität</h2>
-            <TextField id="branding-name" label="Produktname" value={draft.productName} maxLength={PRODUCT_NAME_MAX}
+            <h2 id="branding-identity" className="text-sm font-semibold text-fg">{t('arx_br_identity')}</h2>
+            <TextField id="branding-name" label={t('arx_br_product_name')} value={draft.productName} maxLength={PRODUCT_NAME_MAX}
               onChange={(v) => update('productName', v)} error={errors.productName}
-              hint={<>Erscheint im Browser-Tab, in der Kopfzeile und auf den Anmeldeseiten.{draft.useDefault.productName ? ' Aktuell: Standardwert.' : ''}</>}
+              hint={<>{t('arx_br_product_name_hint')}{draft.useDefault.productName ? ` ${t('arx_br_current_default')}` : ''}</>}
               {...(draft.useDefault.productName ? {} : { onUseDefault: () => toDefault('productName') })} />
-            <AssetField {...assetProps('logoLight')} label="Logo"
-              hint={<>PNG, WebP oder SVG, max. 512 KB. Das Favicon wird automatisch aus dem Logo erzeugt.</>}
-              emptyText="Standard" />
+            <AssetField {...assetProps('logoLight')} label={t('arx_br_logo')}
+              hint={t('arx_br_logo_hint')}
+              emptyText={t('hint_default')} />
           </section>
 
           <section className="card space-y-5" aria-labelledby="branding-colors">
-            <h2 id="branding-colors" className="text-sm font-semibold text-fg">Farben</h2>
-            <ColorField id="branding-primary" label="Primärfarbe" value={draft.primaryColor}
+            <h2 id="branding-colors" className="text-sm font-semibold text-fg">{t('arx_br_colors')}</h2>
+            <ColorField id="branding-primary" label={t('arx_br_primary')} value={draft.primaryColor}
               onChange={(v) => update('primaryColor', v)} error={errors.primaryColor}
-              hint={<>Akzentfarbe für Schaltflächen, Links und Markierungen in Webmail und BCP.{draft.useDefault.primaryColor ? ' Aktuell: Standardwert.' : ''}</>}
+              hint={<>{t('arx_br_primary_hint')}{draft.useDefault.primaryColor ? ` ${t('arx_br_current_default')}` : ''}</>}
               {...(draft.useDefault.primaryColor ? {} : { onUseDefault: () => toDefault('primaryColor') })} />
             <div className="space-y-3">
               <div className="flex items-center gap-3">
-                <Toggle active={draft.headerColor !== null} label="Eigene Farbe für die Kopfzeile"
+                <Toggle active={draft.headerColor !== null} label={t('arx_br_header_own')}
                   onToggle={() => update('headerColor', draft.headerColor === null ? (normalizeHex(draft.primaryColor) ?? '#0078d4') : null)} />
-                <span className="text-sm text-fg">Eigene Farbe für die Kopfzeile</span>
+                <span className="text-sm text-fg">{t('arx_br_header_own')}</span>
               </div>
               {draft.headerColor === null ? (
-                <p className="text-xs text-fg-subtle">Die Kopfzeile der Webmail verwendet die Primärfarbe.</p>
+                <p className="text-xs text-fg-subtle">{t('arx_br_header_uses_primary')}</p>
               ) : (
-                <ColorField id="branding-header" label="Kopfzeilenfarbe" value={draft.headerColor}
+                <ColorField id="branding-header" label={t('arx_br_header_color')} value={draft.headerColor}
                   onChange={(v) => update('headerColor', v)} error={errors.headerColor}
-                  hint="Text und Symbole der Kopfzeile werden automatisch weiß oder schwarz gesetzt (Kontrast ≥ 4,5:1)." />
+                  hint={t('arx_br_header_hint')} />
               )}
             </div>
-            <SwitchRow label="Benutzer dürfen eigene Akzentfarbe wählen" checked={draft.allowUserAccent}
+            <SwitchRow label={t('arx_br_user_accent')} checked={draft.allowUserAccent}
               onChange={(v) => update('allowUserAccent', v)}
-              hint="Aus: alle sehen die Primärfarbe, die Auswahl in den Webmail-Einstellungen ist gesperrt." />
+              hint={t('arx_br_user_accent_hint')} />
           </section>
 
           <section className="card space-y-5" aria-labelledby="branding-webmail">
-            <h2 id="branding-webmail" className="text-sm font-semibold text-fg">Webmail</h2>
+            <h2 id="branding-webmail" className="text-sm font-semibold text-fg">{t('arx_br_webmail')}</h2>
             <DefaultBackgroundPicker value={draft.defaultBackground} onChange={(v) => update('defaultBackground', v)} />
           </section>
 
           <section className="card space-y-5" aria-labelledby="branding-login">
-            <h2 id="branding-login" className="text-sm font-semibold text-fg">Anmeldeseite</h2>
-            <AssetField {...assetProps('loginBackground')} label="Hintergrundbild"
-              hint="PNG, JPEG, WebP oder SVG, max. 2 MB. Ohne Bild wird ein Verlauf in der Primärfarbe gezeigt." emptyText="Kein Bild" />
-            <TextAreaField id="branding-login-text" label="Begrüßungstext" value={draft.loginText} maxLength={LOGIN_TEXT_MAX}
+            <h2 id="branding-login" className="text-sm font-semibold text-fg">{t('arx_br_login')}</h2>
+            <AssetField {...assetProps('loginBackground')} label={t('arx_br_login_bg')}
+              hint={t('arx_br_login_bg_hint')} emptyText={t('arx_br_no_image')} />
+            <TextAreaField id="branding-login-text" label={t('arx_br_welcome')} value={draft.loginText} maxLength={LOGIN_TEXT_MAX}
               onChange={(v) => update('loginText', v)} error={errors.loginText}
-              hint="Reiner Text unter dem Titel der Anmeldeseite (kein HTML)." />
+              hint={t('arx_br_welcome_hint')} />
             <FooterLinksEditor links={draft.footerLinks} onChange={(l) => update('footerLinks', l)} error={errors.footerLinks} />
-            <SwitchRow label="„Powered by CoreMail“ anzeigen" checked={draft.showPoweredBy}
-              onChange={(v) => update('showPoweredBy', v)} hint="Dezenter Hinweis in der Fußzeile der Anmeldeseiten." />
+            <SwitchRow label={t('arx_br_powered_by')} checked={draft.showPoweredBy}
+              onChange={(v) => update('showPoweredBy', v)} hint={t('arx_br_powered_by_hint')} />
           </section>
 
           <AdvancedSection open={showAdvanced} onToggle={() => setAdvancedOpen(!showAdvanced)}>
-            <AssetField {...assetProps('logoDark')} label="Eigenes Logo für den dunklen Modus (optional)"
-              hint="Ohne eigenes Logo wird im dunklen Modus das Logo verwendet. PNG, WebP oder SVG, max. 512 KB."
-              emptyText={assets.logoLight ? 'Wie das Logo' : 'Standard'} darkSurface />
-            <AssetField {...assetProps('favicon')} label="Eigenes Favicon (optional)"
-              hint="Ersetzt das aus dem Logo erzeugte Favicon. Quadratisch, höchstens 1024 × 1024 px. PNG, WebP oder SVG, max. 512 KB."
-              emptyText={assets.logoLight ? 'Aus dem Logo erzeugt' : 'Standard'} />
+            <AssetField {...assetProps('logoDark')} label={t('arx_br_logo_dark')}
+              hint={t('arx_br_logo_dark_hint')}
+              emptyText={assets.logoLight ? t('arx_br_like_logo') : t('hint_default')} darkSurface />
+            <AssetField {...assetProps('favicon')} label={t('arx_br_favicon')}
+              hint={t('arx_br_favicon_hint')}
+              emptyText={assets.logoLight ? t('arx_br_from_logo') : t('hint_default')} />
           </AdvancedSection>
         </WriteGuard>
 
@@ -347,54 +347,15 @@ export function BrandingPage() {
           onApp={setPreviewApp} onTheme={setPreviewTheme} />
       </div>
 
-      <ActionBar count={count} canWrite={canWrite} saving={saving} resetting={resetting} formError={formError}
-        onSave={() => void save()} onDiscard={discard} onReset={() => void reset()} />
-    </div>
-  );
-}
-
-function PageHeader() {
-  return (
-    <div className="flex items-center gap-3 mb-6">
-      <Palette size={20} className="text-accent-fg" aria-hidden="true" />
-      <div>
-        <h1 className="text-xl font-semibold text-fg">Branding</h1>
-        <p className="text-xs text-fg-subtle">Produktname, Farben, Logo und Anmeldeseite für Webmail und BCP</p>
-      </div>
-    </div>
-  );
-}
-
-/** Sticky bar at the bottom of the page: change status and the page actions. */
-function ActionBar({ count, canWrite, saving, resetting, formError, onSave, onDiscard, onReset }: {
-  count: number; canWrite: boolean; saving: boolean; resetting: boolean; formError: string;
-  onSave: () => void; onDiscard: () => void; onReset: () => void;
-}) {
-  const busy = saving || resetting;
-  return (
-    <div className="sticky bottom-0 z-10 -mx-6 mt-6 border-t border-line bg-surface px-6 py-3">
-      {formError && <p role="alert" className="mb-2 text-sm text-danger-fg">{formError}</p>}
-      <div className="flex flex-wrap items-center gap-3">
-        <p role="status" className={`text-sm ${count > 0 ? 'font-medium text-fg' : 'text-fg-muted'}`}>{dirtyStatusText(count)}</p>
-        <span className="flex-1" />
-        <button type="button" className="btn-secondary" onClick={onReset} disabled={!canWrite || busy}>
-          {resetting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />}
-          Auf Standard zurücksetzen
-        </button>
-        <button type="button" className="btn-secondary" onClick={onDiscard} disabled={!canWrite || busy || count === 0}>
-          Änderungen verwerfen
-        </button>
-        <button type="button" className="btn-primary" onClick={onSave} disabled={!canWrite || busy || count === 0}>
-          {saving ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Save size={14} aria-hidden="true" />}
-          Speichern
-        </button>
-      </div>
+      <SaveBar count={count} saving={saving} error={formError || null} canWrite={canWrite && !resetting}
+        onSave={() => void save()} onDiscard={discard} />
     </div>
   );
 }
 
 /** "Erweitert": a card whose content is shown by a disclosure button. */
 function AdvancedSection({ open, onToggle, children }: { open: boolean; onToggle: () => void; children: ReactNode }) {
+  const t = useT();
   const contentId = useId();
   return (
     <section className="card" aria-labelledby={`${contentId}-heading`}>
@@ -402,7 +363,7 @@ function AdvancedSection({ open, onToggle, children }: { open: boolean; onToggle
         <button type="button" className="flex w-full items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg"
           aria-expanded={open} aria-controls={contentId} onClick={onToggle}>
           <ChevronDown size={16} aria-hidden="true" className={`shrink-0 text-fg-muted transition-transform ${open ? '' : '-rotate-90'}`} />
-          Erweitert
+          {t('advanced_section')}
         </button>
       </h2>
       <div id={contentId} hidden={!open} className="mt-5 space-y-5">
@@ -428,9 +389,10 @@ const describedBy = (id: string, hint: unknown, error: unknown) =>
 
 /** "Standard verwenden" next to a field whose value is stored (or edited). */
 function UseDefaultButton({ label, onClick }: { label: string; onClick: () => void }) {
+  const t = useT();
   return (
-    <button type="button" className="btn-ghost shrink-0" onClick={onClick} aria-label={`${label}: Standard verwenden`}>
-      <RotateCcw size={14} aria-hidden="true" /> Standard verwenden
+    <button type="button" className="btn-ghost shrink-0" onClick={onClick} aria-label={`${label}: ${t('arx_br_use_default')}`}>
+      <RotateCcw size={14} aria-hidden="true" /> {t('arx_br_use_default')}
     </button>
   );
 }
@@ -473,12 +435,13 @@ function ColorField({ id, label, value, onChange, hint, error, onUseDefault }: {
   id: string; label: string; value: string; onChange: (v: string) => void; hint?: ReactNode; error?: string | undefined;
   onUseDefault?: () => void;
 }) {
+  const t = useT();
   const normalized = normalizeHex(value);
   return (
     <div>
       <label htmlFor={id} className="field-label">{label} (Hex)</label>
       <div className="flex items-center gap-2">
-        <input type="color" aria-label={`${label}: Farbwähler`} value={normalized ?? '#000000'}
+        <input type="color" aria-label={`${label}: ${t('arx_br_color_picker')}`} value={normalized ?? '#000000'}
           onChange={(e) => onChange(e.target.value)}
           className="h-9 w-12 shrink-0 cursor-pointer rounded border border-line-strong bg-surface p-0.5" />
         <input id={id} className="input w-32 font-mono" value={value} maxLength={7} spellCheck={false} autoComplete="off"
@@ -497,14 +460,15 @@ function ColorField({ id, label, value, onChange, hint, error, onUseDefault }: {
  * /backgrounds/…; the same set as Einstellungen → Darstellung).
  */
 function DefaultBackgroundPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const t = useT();
   const current = parseDefaultBackground(value);
   const options: { value: string; label: string; src: string | null }[] = [
-    { value: 'none', label: 'Keiner', src: null },
+    { value: 'none', label: t('arx_br_bg_none'), src: null },
     ...BUILTIN_BACKGROUND_IDS.map((id) => ({ value: `builtin:${id}`, label: BUILTIN_BACKGROUND_LABELS[id], src: builtinBackgroundUrl(id, false) })),
   ];
   return (
     <fieldset className="min-w-0 border-0 p-0 m-0 space-y-2">
-      <legend className="field-label">Standard-Hintergrund der Webmail</legend>
+      <legend className="field-label">{t('arx_br_bg_legend')}</legend>
       <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
         {options.map((o) => (
           <label key={o.value} className="group flex flex-col gap-1 cursor-pointer">
@@ -519,7 +483,7 @@ function DefaultBackgroundPicker({ value, onChange }: { value: string; onChange:
           </label>
         ))}
       </div>
-      <p className="text-xs text-fg-subtle">Gilt für alle, die in den Einstellungen keinen eigenen Hintergrund gewählt haben.</p>
+      <p className="text-xs text-fg-subtle">{t('arx_br_bg_hint')}</p>
     </fieldset>
   );
 }
@@ -537,27 +501,28 @@ function SwitchRow({ label, checked, onChange, hint }: { label: string; checked:
 }
 
 function FooterLinksEditor({ links, onChange, error }: { links: FooterLink[]; onChange: (l: FooterLink[]) => void; error?: string | undefined }) {
+  const t = useT();
   const baseId = useId();
   const set = (i: number, patch: Partial<FooterLink>) => onChange(links.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   return (
     <fieldset className="min-w-0 border-0 p-0 m-0 space-y-2">
-      <legend className="field-label">Links in der Fußzeile (max. {FOOTER_LINKS_MAX}, z. B. Impressum, Datenschutz)</legend>
-      {links.length === 0 && <p className="text-xs text-fg-subtle">Keine Links.</p>}
+      <legend className="field-label">{t('arx_br_links_legend').replace('{n}', String(FOOTER_LINKS_MAX))}</legend>
+      {links.length === 0 && <p className="text-xs text-fg-subtle">{t('arx_br_links_none')}</p>}
       {links.map((l, i) => {
         const err = validateFooterLink(l);
         const errId = `${baseId}-${i}-error`;
         return (
           <div key={i} className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <input className="input w-40" value={l.label} maxLength={FOOTER_LABEL_MAX} placeholder="Bezeichnung"
-                aria-label={`Link ${i + 1}: Bezeichnung`} aria-invalid={err === 'LABEL_EMPTY' || err === 'LABEL_TOO_LONG'}
+              <input className="input w-40" value={l.label} maxLength={FOOTER_LABEL_MAX} placeholder={t('arx_br_link_label')}
+                aria-label={t('arx_br_link_n_label').replace('{n}', String(i + 1))} aria-invalid={err === 'LABEL_EMPTY' || err === 'LABEL_TOO_LONG'}
                 {...(err ? { 'aria-describedby': errId } : {})}
                 onChange={(e) => set(i, { label: e.target.value })} />
-              <input className="input flex-1 min-w-[12rem]" value={l.url} placeholder="https://… oder mailto:…" type="text" inputMode="url"
-                aria-label={`Link ${i + 1}: Adresse`} aria-invalid={!!err && err.startsWith('URL')}
+              <input className="input flex-1 min-w-[12rem]" value={l.url} placeholder={t('arx_br_link_url_ph')} type="text" inputMode="url"
+                aria-label={t('arx_br_link_n_url').replace('{n}', String(i + 1))} aria-invalid={!!err && err.startsWith('URL')}
                 {...(err ? { 'aria-describedby': errId } : {})}
                 onChange={(e) => set(i, { url: e.target.value })} />
-              <button type="button" className="btn-ghost" aria-label={`Link ${i + 1} entfernen`}
+              <button type="button" className="btn-ghost" aria-label={t('arx_br_link_n_remove').replace('{n}', String(i + 1))}
                 onClick={() => onChange(links.filter((_, j) => j !== i))}>
                 <X size={14} aria-hidden="true" />
               </button>
@@ -568,7 +533,7 @@ function FooterLinksEditor({ links, onChange, error }: { links: FooterLink[]; on
       })}
       <button type="button" className="btn-secondary" disabled={links.length >= FOOTER_LINKS_MAX}
         onClick={() => onChange([...links, { label: '', url: 'https://' }])}>
-        <Plus size={14} aria-hidden="true" /> Link hinzufügen
+        <Plus size={14} aria-hidden="true" /> {t('arx_br_link_add')}
       </button>
       {error && !links.some((l) => validateFooterLink(l)) && <p className="text-xs text-danger-fg">{error}</p>}
     </fieldset>
@@ -576,25 +541,26 @@ function FooterLinksEditor({ links, onChange, error }: { links: FooterLink[]; on
 }
 
 function WarningsBox({ warnings, onUse }: { warnings: BrandingWarning[]; onUse: (w: BrandingWarning) => void }) {
+  const t = useT();
   return (
     <div role="status" className="rounded-lg border border-warning-line bg-warning-bg px-4 py-3 space-y-2">
       <p className="flex items-center gap-2 text-sm font-semibold text-warning-fg">
-        <AlertTriangle size={15} aria-hidden="true" /> Hinweise zur Lesbarkeit
+        <AlertTriangle size={15} aria-hidden="true" /> {t('arx_br_warnings')}
       </p>
       <ul className="space-y-2">
         {warnings.map((w, i) => (
           <li key={i} className="flex flex-wrap items-center gap-2 text-sm text-fg">
-            <span>{w.field === 'headerColor' ? 'Kopfzeilenfarbe' : w.field === 'primaryColor' ? 'Primärfarbe' : w.field}: {w.message}</span>
+            <span>{w.field === 'headerColor' ? t('arx_br_header_color') : w.field === 'primaryColor' ? t('arx_br_primary') : w.field}: {w.message}</span>
             {w.suggestion && (w.field === 'primaryColor' || w.field === 'headerColor') && (
               <button type="button" className="btn-secondary" onClick={() => onUse(w)}>
                 <span aria-hidden="true" className="inline-block h-3.5 w-3.5 rounded-sm border border-line-strong" style={{ backgroundColor: w.suggestion }} />
-                Vorschlag übernehmen ({w.suggestion})
+                {t('arx_br_take_suggestion').replace('{c}', w.suggestion)}
               </button>
             )}
           </li>
         ))}
       </ul>
-      <p className="text-xs text-fg-muted">Ein übernommener Vorschlag wird erst mit „Speichern“ wirksam.</p>
+      <p className="text-xs text-fg-muted">{t('arx_br_suggestion_note')}</p>
     </div>
   );
 }
@@ -611,11 +577,12 @@ function AssetField({ slot, label, hint, url, pending, error, emptyText, canWrit
   error: string | undefined; emptyText: string; canWrite: boolean; darkSurface?: boolean;
   onPick: (file: File) => void; onRemove: () => void;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   const baseId = useId();
   const [dragOver, setDragOver] = useState(false);
-  const status = pending?.kind === 'upload' ? 'Neue Datei — wird beim Speichern hochgeladen.'
-    : pending?.kind === 'remove' ? 'Wird beim Speichern entfernt.' : null;
+  const status = pending?.kind === 'upload' ? t('arx_br_asset_new')
+    : pending?.kind === 'remove' ? t('arx_br_asset_removed') : null;
   const describedIds = [`${baseId}-hint`, status ? `${baseId}-status` : '', error ? `${baseId}-error` : ''].filter(Boolean).join(' ');
 
   // The dark-mode logo is shown on the dark surface, everything else on the light one.
@@ -632,7 +599,7 @@ function AssetField({ slot, label, hint, url, pending, error, emptyText, canWrit
       <div className="flex flex-wrap items-stretch gap-3">
         <div style={thumbStyle} className="flex h-20 w-40 max-w-full shrink-0 items-center justify-center rounded border border-line-strong bg-surface-2 p-2">
           {url
-            ? <img src={url} alt={`${label}: ${pending?.kind === 'upload' ? 'neue Datei' : 'aktuell'}`} className="max-h-16 max-w-full object-contain" />
+            ? <img src={url} alt={`${label}: ${pending?.kind === 'upload' ? t('arx_br_img_new') : t('arx_br_img_current')}`} className="max-h-16 max-w-full object-contain" />
             : <span className="flex items-center gap-1.5 text-xs text-fg-muted"><ImageIcon size={14} aria-hidden="true" /> {emptyText}</span>}
         </div>
         <div
@@ -651,15 +618,15 @@ function AssetField({ slot, label, hint, url, pending, error, emptyText, canWrit
         >
           <button type="button" className="btn-secondary" disabled={!canWrite} onClick={() => inputRef.current?.click()}
             aria-describedby={describedIds}>
-            <Upload size={14} aria-hidden="true" /> Datei wählen
+            <Upload size={14} aria-hidden="true" /> {t('arx_br_choose_file')}
           </button>
-          <span>oder hierher ziehen</span>
+          <span>{t('arx_br_or_drag')}</span>
           <input ref={inputRef} type="file" className="hidden" tabIndex={-1} aria-hidden="true" accept={ASSET_TYPES[slot].join(',')}
             onChange={(e) => { const f = e.target.files?.[0]; if (f) onPick(f); e.target.value = ''; }} />
           {url && (
             <button type="button" className="btn-ghost ml-auto" disabled={!canWrite} onClick={onRemove}
-              aria-label={`${label}: entfernen`}>
-              <Trash2 size={14} aria-hidden="true" /> Entfernen
+              aria-label={`${label}: ${t('arx_br_remove')}`}>
+              <Trash2 size={14} aria-hidden="true" /> {t('arx_br_remove')}
             </button>
           )}
         </div>
@@ -698,19 +665,20 @@ function PreviewPanel({ draft, assets, app, theme, onApp, onTheme }: {
   draft: BrandingDraft; assets: BrandingAssets; app: 'webmail' | 'login'; theme: 'light' | 'dark';
   onApp: (v: 'webmail' | 'login') => void; onTheme: (v: 'light' | 'dark') => void;
 }) {
+  const t = useT();
   return (
     <aside className="min-w-0 space-y-3 xl:sticky xl:top-4 self-start" aria-labelledby="branding-preview">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 id="branding-preview" className="mr-auto text-sm font-semibold text-fg">Vorschau</h2>
-        <Segmented name="branding-preview-app" legend="Vorschau für" value={app} onChange={onApp}
-          options={[{ value: 'webmail', label: 'Webmail' }, { value: 'login', label: 'Anmeldeseite' }]} />
-        <Segmented name="branding-preview-theme" legend="Farbschema der Vorschau" value={theme} onChange={onTheme}
-          options={[{ value: 'light', label: 'hell' }, { value: 'dark', label: 'dunkel' }]} />
+        <h2 id="branding-preview" className="mr-auto text-sm font-semibold text-fg">{t('arx_br_preview')}</h2>
+        <Segmented name="branding-preview-app" legend={t('arx_br_preview_for')} value={app} onChange={onApp}
+          options={[{ value: 'webmail', label: t('arx_br_webmail') }, { value: 'login', label: t('arx_br_login') }]} />
+        <Segmented name="branding-preview-theme" legend={t('arx_br_preview_scheme')} value={theme} onChange={onTheme}
+          options={[{ value: 'light', label: t('arx_br_light') }, { value: 'dark', label: t('arx_br_dark') }]} />
       </div>
       {app === 'webmail'
         ? <WebmailPreview draft={draft} assets={assets} dark={theme === 'dark'} />
         : <LoginPreview draft={draft} assets={assets} dark={theme === 'dark'} />}
-      <p className="text-xs text-fg-subtle">Die Vorschau zeigt auch ungespeicherte Änderungen.</p>
+      <p className="text-xs text-fg-subtle">{t('arx_br_preview_note')}</p>
     </aside>
   );
 }
@@ -721,6 +689,7 @@ function PreviewPanel({ draft, assets, app, theme, onApp, onTheme }: {
  * lib/brandingPreview.ts). Decorative copy of the real UI: nothing in it is focusable.
  */
 function WebmailPreview({ draft, assets, dark }: { draft: BrandingDraft; assets: BrandingAssets; dark: boolean }) {
+  const t = useT();
   const name = draft.productName.trim() || 'CoreMail';
   const logo = previewLogo(assets, dark);
   const bg = parseDefaultBackground(draft.defaultBackground);
@@ -728,19 +697,19 @@ function WebmailPreview({ draft, assets, dark }: { draft: BrandingDraft; assets:
   const bgUrl = isBuiltinBackground(bgId) ? builtinBackgroundUrl(bgId, dark) : null;
   return (
     <figure style={previewStyle(draft, dark) as CSSProperties} className="m-0 overflow-hidden rounded-lg border border-line-strong bg-canvas text-fg"
-      aria-label={`Vorschau Webmail, ${dark ? 'dunkel' : 'hell'}`}>
+      aria-label={t('arx_br_preview_webmail').replace('{scheme}', dark ? t('arx_br_dark') : t('arx_br_light'))}>
       <div className="flex h-10 items-center gap-3 bg-header px-3 text-header-fg">
         <span className="flex min-w-0 items-center gap-2 text-sm font-semibold">
           {logo ? <img src={logo} alt="" className="max-h-6 max-w-[5rem] w-auto object-contain" /> : <Mail size={15} aria-hidden="true" />}
           <span className="truncate">{name}</span>
         </span>
         <span className="rounded bg-header-overlay/25 px-2 py-0.5 text-xs font-semibold shadow-[inset_0_-2px_0_currentColor]">Mail</span>
-        <span className="px-2 py-0.5 text-xs">Kalender</span>
+        <span className="px-2 py-0.5 text-xs">{t('arx_br_pv_calendar')}</span>
       </div>
       <div className="relative flex gap-2 p-3">
         {bgUrl && <div aria-hidden="true" className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url("${bgUrl}")` }} />}
         <div className="relative w-1/3 space-y-1.5 rounded bg-surface p-2">
-          <div className="rounded bg-accent py-1 text-center text-[11px] font-medium text-white">Neue E-Mail</div>
+          <div className="rounded bg-accent py-1 text-center text-[11px] font-medium text-white">{t('arx_br_pv_new_mail')}</div>
           <div className="h-2 rounded bg-surface-3" />
           <div className="h-2 w-3/4 rounded bg-surface-3" />
           <div className="h-2 w-2/3 rounded bg-surface-3" />
@@ -763,13 +732,14 @@ function WebmailPreview({ draft, assets, dark }: { draft: BrandingDraft; assets:
  * welcome text, footer links. Decorative copy of the real UI: nothing in it is focusable.
  */
 function LoginPreview({ draft, assets, dark }: { draft: BrandingDraft; assets: BrandingAssets; dark: boolean }) {
+  const t = useT();
   const name = draft.productName.trim() || 'CoreMail';
   const logo = previewLogo(assets, dark);
   const bg = assets.loginBackground;
   const links = draft.footerLinks.filter((l) => validateFooterLink(l) === null).slice(0, FOOTER_LINKS_MAX);
   return (
     <figure style={previewStyle(draft, dark) as CSSProperties} className="m-0 overflow-hidden rounded-lg border border-line-strong bg-canvas text-fg"
-      aria-label={`Vorschau Anmeldeseite, ${dark ? 'dunkel' : 'hell'}`}>
+      aria-label={t('arx_br_preview_login').replace('{scheme}', dark ? t('arx_br_dark') : t('arx_br_light'))}>
       <div className="relative flex min-h-[16rem] flex-col items-center justify-center gap-2 bg-accent px-4 py-6">
         {bg ? (
           <>
@@ -791,8 +761,8 @@ function LoginPreview({ draft, assets, dark }: { draft: BrandingDraft; assets: B
           )}
           <div className="mt-3 h-6 rounded border border-line-strong bg-surface" />
           <div className="mt-2 h-6 rounded border border-line-strong bg-surface" />
-          <div className="mt-2 rounded bg-accent py-1 text-center text-xs font-medium text-white">Anmelden</div>
-          <p className="mt-2 text-center text-[11px] text-accent-fg underline">Passwort vergessen?</p>
+          <div className="mt-2 rounded bg-accent py-1 text-center text-xs font-medium text-white">{t('arx_br_pv_sign_in')}</div>
+          <p className="mt-2 text-center text-[11px] text-accent-fg underline">{t('arx_br_pv_forgot')}</p>
         </div>
         {(links.length > 0 || draft.showPoweredBy) && (
           <div className="relative flex max-w-[15rem] flex-wrap justify-center gap-x-2 rounded bg-surface px-2 py-1 text-[11px] text-fg-muted">

@@ -31,6 +31,7 @@ import { useServiceWorkerNavigation } from './hooks/useWebPush.js';
 import { useInactivityLogout } from './hooks/useInactivityLogout.js';
 import { useTaskReminders } from './hooks/useTaskReminders.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
+import { ConfirmHost } from './components/ConfirmDialog.js';
 import { ShortcutHelpDialog } from './components/ShortcutHelpDialog.js';
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts.js';
 import { useSendGuard } from './components/DelayedSendToast.js';
@@ -215,6 +216,7 @@ export function App() {
   return (
     <>
       <ThemeApplier />
+      <ConfirmHost />
     <SetupGuard>
       <Routes>
         <Route path="/setup" element={<SetupPage />} />

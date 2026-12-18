@@ -14,6 +14,9 @@ import toast from 'react-hot-toast';
 import { Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { Toggle } from '../components/Toggle.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import {
   EXPIRY_CHOICES, TOKEN_PLACEHOLDER, clientConfigJson, expiresSoon, parseAllowlistText, sortTokens, validTokenName,
@@ -40,8 +43,11 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 export function McpPage() {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [showAll, setShowAll] = useState(false);
+  // 10.12: the switch and the allowlist are a draft, saved via the SaveBar (tokens stay immediate actions)
   const [allowText, setAllowText] = useState('');
+  const [enabled, setEnabled] = useState(false);
   const [name, setName] = useState('');
   const [mode, setMode] = useState<McpTokenMode>('read');
   const [days, setDays] = useState(90);
@@ -56,12 +62,12 @@ export function McpPage() {
     queryFn: () => api.get(`/admin/mcp/tokens${showAll ? '?all=true' : ''}`),
   });
 
-  useEffect(() => {
-    if (s?.allowedIps) setAllowText(s.allowedIps.join('\n'));
-  }, [s?.allowedIps]);
+  const resetDraft = (v: McpSettingsView) => { setEnabled(v.enabled); if (v.allowedIps) setAllowText(v.allowedIps.join('\n')); };
+  // keyed on the editable values: a refetch (open sessions) keeps the draft
+  useEffect(() => { if (s) resetDraft(s); }, [s?.enabled, s?.allowedIps?.join('\n')]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (s) setDays(s.limits.tokenDefaultDays);
-  }, [s]);
+  }, [s?.limits.tokenDefaultDays]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveSettings = useMutation({
     mutationFn: (patch: { enabled?: boolean; allowedIps?: string[] }) => api.put('/admin/mcp/settings', patch),
@@ -91,6 +97,12 @@ export function McpPage() {
 
   const allow = parseAllowlistText(allowText);
   const allowChanged = s.allowedIps !== undefined && allow.entries.join('\n') !== s.allowedIps.join('\n');
+  const patch = {
+    ...(enabled !== s.enabled ? { enabled } : {}),
+    ...(allowChanged ? { allowedIps: allow.entries } : {}),
+  };
+  const count = Object.keys(patch).length;
+  const allowError = allow.invalid.length > 0 ? `${t('mcp_allowlist_invalid')} ${allow.invalid.join(', ')}` : null;
   const tokens = sortTokens(tokenData?.tokens ?? []);
   const config = clientConfigJson(s.endpointUrl, created?.token ?? TOKEN_PLACEHOLDER);
   const nameOk = validTokenName(name);
@@ -98,20 +110,19 @@ export function McpPage() {
     st === 'active' ? t('mcp_status_active') : st === 'revoked' ? t('mcp_status_revoked') : t('mcp_status_expired');
 
   return (
-    <div className="p-6 max-w-5xl space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('nav_mcp')}</h1>
-          <p className="text-sm text-fg-muted mt-1">{t('mcp_page_intro')}</p>
-        </div>
-        <button
-          type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
-          onClick={() => { void refetchSettings(); void refetchTokens(); }}
-          className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
-        >
-          <RefreshCw size={13} />
-        </button>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader titleKey="nav_mcp" description={t('aux_mcp_desc')}
+        action={(
+          <button
+            type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
+            onClick={() => { void refetchSettings(); void refetchTokens(); }}
+            className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+        )} />
+
+      <p className="-mt-4 text-sm text-fg-muted">{t('aux_mcp_note')}</p>
 
       {/* Interface: switch + endpoint */}
       <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="mcp-switch">
@@ -125,16 +136,16 @@ export function McpPage() {
               {s.enabled ? t('mcp_status_on') : t('mcp_status_off')}
             </span>
             <Toggle
-              active={s.enabled}
+              active={enabled}
               disabled={!s.canManage || saveSettings.isPending}
               label={t('mcp_switch_label')}
-              onToggle={() => saveSettings.mutate({ enabled: !s.enabled })}
+              onToggle={() => setEnabled((x) => !x)}
             />
           </div>
         </div>
         <div className="flex items-center gap-2 text-sm">
           <span className="text-fg-subtle shrink-0">{t('mcp_endpoint')}:</span>
-          <code className="font-mono text-fg-muted bg-surface-2 px-2 py-0.5 rounded truncate">{s.endpointUrl}</code>
+          <code className="font-mono text-fg-muted bg-surface-2 px-2 py-0.5 rounded truncate" title={s.endpointUrl}>{s.endpointUrl}</code>
           <CopyButton text={s.endpointUrl} label={t('mcp_copy')} />
           {s.openSessions !== undefined && (
             <span className="ml-auto text-xs text-fg-subtle shrink-0">{t('mcp_open_sessions')}: {s.openSessions}</span>
@@ -157,21 +168,7 @@ export function McpPage() {
             aria-label={t('mcp_allowlist_title')}
             className="w-full font-mono text-sm bg-surface-2 border border-line-strong rounded px-3 py-2 text-fg"
           />
-          {allow.invalid.length > 0 && (
-            <p className="text-xs text-danger-fg">{t('mcp_allowlist_invalid')} {allow.invalid.join(', ')}</p>
-          )}
-          {s.canManage && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={!allowChanged || allow.invalid.length > 0 || saveSettings.isPending}
-                onClick={() => saveSettings.mutate({ allowedIps: allow.entries })}
-                className="px-4 py-2 bg-accent text-white rounded text-sm font-medium hover:bg-accent/90 disabled:opacity-40"
-              >
-                {t('action_save')}
-              </button>
-            </div>
-          )}
+          {allowError && <p className="text-xs text-danger-fg" role="alert">{allowError}</p>}
         </section>
       )}
 
@@ -285,7 +282,9 @@ export function McpPage() {
                         <button
                           type="button" aria-label={`${t('mcp_revoke')}: ${tok.name}`} title={t('mcp_revoke')}
                           disabled={revokeToken.isPending}
-                          onClick={() => { if (confirm(t('mcp_revoke_confirm'))) revokeToken.mutate(tok.id); }}
+                          onClick={() => { void (async () => {
+                            if (await confirm({ title: t('aux_mcp_revoke_title'), message: t('aux_mcp_revoke_message'), confirmLabel: t('mcp_revoke') })) revokeToken.mutate(tok.id);
+                          })(); }}
                           className="p-1.5 text-fg-subtle hover:text-danger-fg disabled:opacity-40"
                         >
                           <Trash2 size={13} />
@@ -325,6 +324,9 @@ export function McpPage() {
           <li>{t('mcp_security_5')}</li>
         </ul>
       </section>
+
+      <SaveBar count={count} saving={saveSettings.isPending} canWrite={s.canManage}
+        onSave={() => { if (!allowError) saveSettings.mutate(patch); }} onDiscard={() => resetDraft(s)} />
     </div>
   );
 }

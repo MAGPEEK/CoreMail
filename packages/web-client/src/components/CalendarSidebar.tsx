@@ -25,7 +25,10 @@ import { PromptDialog } from './PromptDialog.js';
 import { MiniCalendar } from './MiniCalendar.js';
 import { ShareCalendarDialog } from './ShareCalendarDialog.js';
 import { SplitButton } from './SplitButton.js';
-import { useT } from '../i18n/useT.js';
+import { fmt, useT } from '../i18n/useT.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { queryView } from '../lib/queryView.js';
+import { QueryState } from './QueryState.js';
 import { useAriaKeys } from '../hooks/useShortcuts.js';
 import { readableTextOn } from '../lib/readableText.js';
 
@@ -75,12 +78,15 @@ export function CalendarSidebar({
   selectedDate,
   onSelectDate,
   onNewEvent,
+  query,
 }: {
   calendars: Calendar[];
   selectedDate: Date;
   onSelectDate: (d: Date) => void;
   /** 10.7: "Neuer Termin" at the top of the calendar list card. */
   onNewEvent?: () => void;
+  /** 10.12: state of the calendars query (loading / error / empty list). */
+  query?: { isLoading: boolean; isError: boolean; refetch: () => unknown } | undefined;
 }) {
   const ariaKeys = useAriaKeys();
   const qc = useQueryClient();
@@ -99,7 +105,7 @@ export function CalendarSidebar({
   const createCal = useMutation({
     mutationFn: (body: { name: string; color: string }) =>
       api.post<Calendar>('/calendar', body),
-    onSuccess: () => { invalidate(); toast.success('Kalender angelegt'); },
+    onSuccess: () => { invalidate(); toast.success(t('dlg_cal_created')); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -112,7 +118,7 @@ export function CalendarSidebar({
 
   const deleteCal = useMutation({
     mutationFn: (id: string) => api.delete(`/calendar/${id}`),
-    onSuccess: () => { invalidate(); toast.success('Kalender gelöscht'); },
+    onSuccess: () => { invalidate(); toast.success(t('dlg_cal_deleted')); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -124,10 +130,10 @@ export function CalendarSidebar({
   // v3.18.16: Grantee operations directly via shareId
   const removeSharedAccess = useMutation({
     mutationFn: async (cal: Calendar) => {
-      if (!cal.shared || !cal.shareId) throw new Error('Keine Freigabe-ID');
+      if (!cal.shared || !cal.shareId) throw new Error(t('dlg_cal_no_share_id'));
       await api.delete(`/calendar/${cal.id}/shares/${cal.shareId}`);
     },
-    onSuccess: () => { invalidate(); toast.success('Aus Liste entfernt'); },
+    onSuccess: () => { invalidate(); toast.success(t('dlg_cal_removed')); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -158,12 +164,12 @@ export function CalendarSidebar({
 
   const copyCalDavUrl = async (calId: string) => {
     const url = caldavInfo?.calendars.find((c) => c.id === calId)?.url;
-    if (!url) { toast.error('CalDAV-URL nicht verfügbar'); return; }
+    if (!url) { toast.error(t('dlg_caldav_missing')); return; }
     try {
       await navigator.clipboard.writeText(url);
-      toast.success('CalDAV-URL kopiert');
+      toast.success(t('dlg_caldav_copied'));
     } catch {
-      toast.error('Kopieren fehlgeschlagen');
+      toast.error(t('dlg_copy_failed'));
     }
   };
 
@@ -202,6 +208,9 @@ export function CalendarSidebar({
     reorderShared.mutate(ids);
   };
 
+  // 10.12: loading / error / empty state of the calendar list
+  const listView = query ? queryView(query, ownedCalendars.length) : 'data';
+
   // Context menu for own calendars
   const buildOwnedMenu = (cal: Calendar): ContextMenuItem[] => {
     const allIds = calendars.map((c) => c.id);
@@ -209,7 +218,7 @@ export function CalendarSidebar({
     const isHidden = hiddenCalendarIds.includes(cal.id);
     return [
       {
-        label: 'Nur dies anzeigen',
+        label: t('dlg_cal_only_this'),
         icon: <Eye size={14} />,
         disabled: !isHidden && hiddenCalendarIds.length === calendars.length - 1,
         onClick: () => showOnlyCalendar(cal.id, allIds),
@@ -221,18 +230,18 @@ export function CalendarSidebar({
         onClick: () => setDialog({ kind: 'share', cal }),
       },
       {
-        label: 'CalDAV-URL kopieren',
+        label: t('dlg_caldav_copy'),
         icon: <LinkIcon size={14} />,
         onClick: () => { void copyCalDavUrl(cal.id); },
       },
       {
-        label: 'Farbe',
+        label: t('dlg_cal_color'),
         icon: <PaletteIcon size={14} />,
         children: [
           {
-            label: 'Automatisch',
+            label: t('dlg_cal_color_auto'),
             icon: <span className="w-3.5 h-3.5 rounded-full bg-surface-3 ring-1 ring-inset ring-line" />,
-            onClick: () => patchCal.mutate({ id: cal.id, body: { color: '#0078D4' } }),
+            onClick: () => patchCal.mutate({ id: cal.id, body: { color: '#006d77' } }),
           },
           { type: 'divider' },
           {
@@ -244,11 +253,11 @@ export function CalendarSidebar({
         ],
       },
       {
-        label: 'Symbol',
+        label: t('dlg_cal_icon'),
         icon: <Star size={14} />,
         children: [
           {
-            label: 'Kein Symbol',
+            label: t('dlg_cal_no_icon'),
             icon: <CalendarIcon size={14} className="text-fg-subtle" />,
             onClick: () => patchCal.mutate({ id: cal.id, body: { icon: null } }),
           },
@@ -265,30 +274,30 @@ export function CalendarSidebar({
       },
       { type: 'divider' },
       {
-        label: 'Nach oben',
+        label: t('dlg_move_up'),
         icon: <ArrowUp size={14} />,
         disabled: idx === 0,
         onClick: () => moveCalendar(cal.id, -1),
       },
       {
-        label: 'Nach unten',
+        label: t('dlg_move_down'),
         icon: <ArrowDown size={14} />,
         disabled: idx === ownedCalendars.length - 1,
         onClick: () => moveCalendar(cal.id, 1),
       },
       { type: 'divider' },
       {
-        label: 'Umbenennen',
+        label: t('rename'),
         icon: <Edit3 size={14} />,
         onClick: () => setDialog({ kind: 'rename', cal }),
       },
       {
-        label: 'Löschen',
+        label: t('delete'),
         icon: <Trash2 size={14} />,
         danger: true,
         disabled: cal.isDefault === true,
-        onClick: () => {
-          if (window.confirm(`Kalender „${cal.name}" wirklich löschen? Alle Termine werden entfernt.`)) {
+        onClick: async () => {
+          if (await confirmDialog({ title: fmt(t('confirm_cal_delete_title'), { name: cal.name }), message: t('confirm_cal_delete_body'), confirmLabel: t('confirm_delete') })) {
             deleteCal.mutate(cal.id);
           }
         },
@@ -305,18 +314,18 @@ export function CalendarSidebar({
     const shareId = cal.shareId ?? '';
     return [
       {
-        label: 'Nur dies anzeigen',
+        label: t('dlg_cal_only_this'),
         icon: <Eye size={14} />,
         disabled: !isHidden && hiddenCalendarIds.length === calendars.length - 1,
         onClick: () => showOnlyCalendar(cal.id, allIds),
       },
       { type: 'divider' },
       {
-        label: 'Farbe',
+        label: t('dlg_cal_color'),
         icon: <PaletteIcon size={14} />,
         children: [
           {
-            label: 'Original-Farbe (vom Owner)',
+            label: t('dlg_cal_color_owner'),
             icon: <span className="w-3.5 h-3.5 rounded-full bg-surface-3 ring-1 ring-inset ring-line" />,
             onClick: () => patchMineShare.mutate({ shareId, body: { localColor: null } }),
           },
@@ -331,13 +340,13 @@ export function CalendarSidebar({
       },
       { type: 'divider' },
       {
-        label: 'Nach oben',
+        label: t('dlg_move_up'),
         icon: <ArrowUp size={14} />,
         disabled: idx === 0,
         onClick: () => moveSharedCalendar(cal.id, -1),
       },
       {
-        label: 'Nach unten',
+        label: t('dlg_move_down'),
         icon: <ArrowDown size={14} />,
         disabled: idx === sharedCalendars.length - 1,
         onClick: () => moveSharedCalendar(cal.id, 1),
@@ -347,8 +356,8 @@ export function CalendarSidebar({
         label: t('cal_share_remove_self'),
         icon: <Trash2 size={14} />,
         danger: true,
-        onClick: () => {
-          if (window.confirm(t('cal_share_remove_self_confirm'))) {
+        onClick: async () => {
+          if (await confirmDialog({ title: t('confirm_cal_leave_title'), message: t('confirm_cal_leave_body'), confirmLabel: t('confirm_remove') })) {
             removeSharedAccess.mutate(cal);
           }
         },
@@ -389,10 +398,10 @@ export function CalendarSidebar({
         }
 
         <div className="flex-1 min-w-0">
-          <span className="block text-sm text-fg-muted truncate">{cal.name}</span>
+          <span className="block text-sm text-fg-muted truncate" title={cal.name}>{cal.name}</span>
           {isShared && (
-            <span className="block text-[10px] text-fg-subtle truncate">
-              {cal.permission === 'WRITE' ? 'R/W' : 'R'} · {cal.ownerDisplayName ?? cal.ownerEmail ?? '?'}
+            <span className="block text-[10px] text-fg-subtle truncate" title={cal.ownerDisplayName ?? cal.ownerEmail ?? undefined}>
+              {t(cal.permission === 'WRITE' ? 'dlg_perm_edit_short' : 'dlg_perm_read_short')} · {cal.ownerDisplayName ?? cal.ownerEmail ?? '?'}
             </span>
           )}
         </div>
@@ -408,7 +417,7 @@ export function CalendarSidebar({
             });
           }}
           className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100 p-1 rounded hover:bg-surface-3 text-fg-subtle transition-all duration-150 active:scale-90"
-          aria-label="Optionen"
+          aria-label={t('dlg_options')}
         >
           <MoreHorizontal size={14} />
         </button>
@@ -417,7 +426,7 @@ export function CalendarSidebar({
   };
 
   return (
-    <aside aria-label="Kalenderliste" className="w-60 max-w-full shrink-0 flex flex-col pt-2 pl-2">
+    <aside aria-label={t('dlg_cal_list')} className="w-60 max-w-full shrink-0 flex flex-col pt-2 pl-2">
       {onNewEvent && (
         <div className="pr-2 pb-2 coremail-no-print">
           <SplitButton label={t('cal_new_event')} icon={<Plus size={16} />} onClick={onNewEvent} keyshortcuts={ariaKeys('calendar.new')} />
@@ -434,7 +443,7 @@ export function CalendarSidebar({
           className="w-full flex items-center gap-2 px-2 py-1.5 text-sm text-accent-fg hover:bg-accent/10 rounded transition-all duration-150 active:scale-95"
         >
           <Plus size={15} />
-          <span className="font-medium">Kalender hinzufügen</span>
+          <span className="font-medium">{t('dlg_cal_add')}</span>
         </button>
       </div>
 
@@ -449,7 +458,11 @@ export function CalendarSidebar({
           {t('cal_share_my_calendars')}
         </button>
 
-        {expandedOwned && ownedCalendars.map((cal) => renderCalendarRow(cal, false))}
+        {expandedOwned && (listView === 'data'
+          ? ownedCalendars.map((cal) => renderCalendarRow(cal, false))
+          : <QueryState view={listView} onRetry={() => { void query?.refetch(); }} rows={3}
+              emptyText={t('dlg_cal_empty')}
+              emptyAction={{ label: t('dlg_cal_add'), icon: <Plus size={14} />, onClick: () => setDialog({ kind: 'create' }) }} />)}
 
         {/* Shared with me */}
         {sharedCalendars.length > 0 && (
@@ -471,10 +484,10 @@ export function CalendarSidebar({
 
       {dialog?.kind === 'create' && (
         <PromptDialog
-          title="Neuer Kalender"
-          label="Name"
-          placeholder="z. B. Privat, Sport, Reisen"
-          confirmText="Erstellen"
+          title={t('dlg_cal_new')}
+          label={t('dlg_cal_name')}
+          placeholder={t('dlg_cal_name_ph')}
+          confirmText={t('dlg_create')}
           onCancel={() => setDialog(null)}
           onConfirm={async (name) => {
             await createCal.mutateAsync({ name, color: COLOR_PALETTE[Math.floor(Math.random() * COLOR_PALETTE.length)]! });
@@ -485,10 +498,10 @@ export function CalendarSidebar({
 
       {dialog?.kind === 'rename' && (
         <PromptDialog
-          title="Kalender umbenennen"
-          label="Neuer Name"
+          title={t('dlg_cal_rename')}
+          label={t('dlg_cal_new_name')}
           initialValue={dialog.cal.name}
-          confirmText="Speichern"
+          confirmText={t('save')}
           onCancel={() => setDialog(null)}
           onConfirm={async (name) => {
             if (name === dialog.cal.name) { setDialog(null); return; }

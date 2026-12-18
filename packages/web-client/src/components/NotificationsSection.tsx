@@ -17,16 +17,14 @@ export function NotificationsSection() {
 
   const run = (fn: () => Promise<void>, done: string) => {
     fn().then(() => toast.success(done), (err: unknown) => {
-      toast.error(err instanceof Error && err.message ? err.message : 'Die Einstellung konnte nicht gespeichert werden');
+      toast.error(err instanceof Error && err.message ? err.message : t('stg_push_save_failed'));
     });
   };
 
   return (
     <section>
-      <h2 className="text-xl font-semibold text-fg mb-1">{t('section_notifications')}</h2>
-      <p className="text-sm text-fg-muted mb-6">
-        Benachrichtigungen über neue Nachrichten auf diesem Gerät — auch wenn das Postfach nicht geöffnet ist.
-      </p>
+      <h2 className="text-lg font-semibold text-fg mb-1">{t('section_notifications')}</h2>
+      <p className="text-sm text-fg-muted mb-6">{t('stg_push_desc')}</p>
 
       {hint && <p className="text-sm text-fg-muted mb-4" role="status">{hint}</p>}
 
@@ -37,16 +35,16 @@ export function NotificationsSection() {
           disabled={!canToggle}
           onChange={(e) => run(
             e.target.checked ? push.enable : push.disable,
-            e.target.checked ? 'Benachrichtigungen aktiviert' : 'Benachrichtigungen deaktiviert',
+            e.target.checked ? t('stg_push_on') : t('stg_push_off'),
           )}
           className="mt-0.5 rounded border-line-strong text-accent-fg focus:ring-accent-fg"
         />
         <div className="flex-1">
           <div className="flex items-center gap-2">
-            <Bell size={16} className="text-fg-subtle" />
-            <span className="text-sm font-medium text-fg">Bei neuen Nachrichten benachrichtigen</span>
+            <Bell size={16} className="text-fg-subtle" aria-hidden="true" />
+            <span className="text-sm font-medium text-fg">{t('stg_push_toggle')}</span>
           </div>
-          <p className="text-xs text-fg-subtle mt-0.5">Gilt nur für diesen Browser auf diesem Gerät.</p>
+          <p className="text-xs text-fg-subtle mt-0.5">{t('stg_push_this_browser')}</p>
         </div>
       </label>
 
@@ -55,14 +53,12 @@ export function NotificationsSection() {
           type="checkbox"
           checked={push.showPreview}
           disabled={!push.enabled || push.busy}
-          onChange={(e) => run(() => push.setShowPreview(e.target.checked), 'Einstellung gespeichert')}
+          onChange={(e) => run(() => push.setShowPreview(e.target.checked), t('stg_setting_saved'))}
           className="mt-0.5 rounded border-line-strong text-accent-fg focus:ring-accent-fg"
         />
         <div className="flex-1">
-          <span className="text-sm font-medium text-fg">Absender und Betreff anzeigen</span>
-          <p className="text-xs text-fg-subtle mt-0.5">
-            Ohne diese Option zeigt die Benachrichtigung nur, dass eine neue Nachricht eingegangen ist.
-          </p>
+          <span className="text-sm font-medium text-fg">{t('stg_push_preview')}</span>
+          <p className="text-xs text-fg-subtle mt-0.5">{t('stg_push_preview_hint')}</p>
         </div>
       </label>
     </section>

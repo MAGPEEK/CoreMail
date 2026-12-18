@@ -50,7 +50,7 @@ calendarSchedulingRouter.post('/schedule-suggestions', async (req: Request, res:
   const unknown: string[] = [];
   for (const email of emails) {
     const user = users.find((u) => u.email.toLowerCase() === email);
-    const info = user ? await busyForUser(callerId, user.id, window.start, window.end) : null;
+    const info = user ? await busyForUser(req.apiUser!, user, window.start, window.end) : null;
     if (!info?.visible) { unknown.push(email); continue; }
     busy.push(mergeBusy(info.slots));
   }

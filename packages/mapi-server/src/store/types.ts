@@ -106,6 +106,8 @@ export interface MessageContent {
   attachments: AttachmentRecord[];
   /** 10.11: the iMIP calendar object of the message (METHOD REQUEST / CANCEL / REPLY …); absent: none. */
   calendar?: string | null;
+  /** 10.12: the calendar object of an appointment moved to Deleted Items (objects/deleted-appointment.ts); absent: none. */
+  appointment?: string | null;
 }
 
 /** An outgoing / draft message composed by the client. */
@@ -126,7 +128,17 @@ export interface ComposedMessage {
 
 export interface FolderTarget { mailbox: MailboxRef; folderId: string }
 
-/** 10.11: a calendar of the mailbox owner (shown as a calendar folder). */
+/** 10.12: Message.flags keyword of an appointment moved to Deleted Items (objects/deleted-appointment.ts). */
+export const DELETED_APPOINTMENT_FLAG = '$MapiAppointment';
+
+/**
+ * 10.12: what a logon may do with a calendar: 'owner' = an own calendar on an own logon
+ * (events and the calendar itself), 'write' = its events (a WRITE share, a delegation with
+ * full access), 'read' = nothing (a READ share, a read-only delegation).
+ */
+export type CalendarAccess = 'owner' | 'write' | 'read';
+
+/** 10.11: a calendar shown as a calendar folder (10.12: also a delegator's or one shared with the user). */
 export interface CalendarRecord {
   id: string;
   name: string;
@@ -134,8 +146,14 @@ export interface CalendarRecord {
   sortOrder: number;
   createdAt: Date;
   eventCount: number;
-  /** The ID a desktop client assigned to the calendar folder (MapiObject), null: server-assigned. */
+  /** The ID a desktop client assigned to the calendar folder (MapiObject of this mailbox), null: server-assigned. */
   clientId: bigint | null;
+  /** 10.12: what the logon may do with it. */
+  access: CalendarAccess;
+  /** 10.12: the logon's user is not the owner: PRIVATE events masked, CONFIDENTIAL ones hidden (granteeView). */
+  masked: boolean;
+  /** 10.12: a calendar another user shared with this user (CalendarShare): its owner; null: one of the mailbox's own. */
+  sharedBy: { userId: string; email: string; displayName: string } | null;
 }
 
 /** 10.11: what an appointment's message ID derives from (ids.ts appointmentCounters). */
@@ -165,6 +183,10 @@ export interface CalendarEventRecord {
   changeNumber: bigint;
   /** PidTagPredecessorChangeList a client uploaded with exactly this version (null: none). */
   pcl: Buffer | null;
+  /** 10.12: the viewer sees a masked copy (granteeView): never written back, without the property bag. */
+  masked?: boolean;
+  /** 10.12: the owner of a calendar shared with the logon's user (organizer / sender defaults); absent: the mailbox's. */
+  owner?: { email: string; displayName: string };
 }
 
 /** 10.11: result of a calendar event write (storage calendar/event-store.ts). */
@@ -278,31 +300,41 @@ export interface MailStore {
    */
   foreignAccess(user: MapiUser, mailbox: MailboxRef): Promise<MailboxRef | null>;
 
-  // ── Calendar (10.11, read side): the owner's calendars on an own logon; none otherwise ──
-  /** The calendars of the mailbox owner (none for shared / delegated logons or without the calendar module). */
+  // ── Calendar (10.11, read side; 10.12: the logon's calendars — own logon: the user's own and
+  //    those shared with the user (CalendarShare); delegated logon: the delegator's; shared
+  //    mailbox: none). Events a non-owner may not see (CONFIDENTIAL) are left out everywhere,
+  //    PRIVATE ones come masked (granteeView). Change numbers come from the logon mailbox's counter. ──
+  /** The logon's calendars (none without the calendar module). */
   listCalendars(mailbox: MailboxRef): Promise<CalendarRecord[]>;
-  /** Every event of the owner's calendars, in creation order (createdAt, id): what appointment IDs derive from. */
+  /** Every visible event of the logon's calendars, in creation order (createdAt, id): what appointment IDs derive from. */
   calendarEventKeys(mailbox: MailboxRef): Promise<CalendarEventKey[]>;
-  /** Events of the owner's calendars by id (others are left out, any order), with their change numbers. */
+  /** Visible events of the logon's calendars by id (others are left out, any order), with their change numbers. */
   calendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<CalendarEventRecord[]>;
-  /** The change number of every event of an own calendar (event id → CN; cached mode). */
+  /** The change number of every visible event of a calendar of the logon (event id → CN; cached mode). */
   calendarChangeNumbers(mailbox: MailboxRef, calendarId: string): Promise<Map<string, bigint>>;
   /** 10.11 meetings: the event of the owner's calendars with this UID (compared case-insensitively), null: none. */
   findCalendarEventByUid(mailbox: MailboxRef, uid: string): Promise<CalendarEventRecord | null>;
 
-  // ── Calendar writes (10.11): own logons only (anything else is 'not-found'); storage
-  //    calendar/event-store.ts derives the columns, keeps the MAPI property bag, writes
+  // ── Calendar writes (10.11; 10.12: in calendars the logon may write — access 'owner' / 'write',
+  //    a masked event never; anything else is 'not-found', checked again on every write);
+  //    storage calendar/event-store.ts derives the columns, keeps the MAPI property bag, writes
   //    the DAV tombstones and announces the change to the owner and the grantees ──
   /**
-   * A new event in an own calendar; `props` = the MAPI property bag (null: none). Every MAPI
+   * A new event in a calendar of the logon; `props` = the MAPI property bag (null: none). Every MAPI
    * write gives the version a new change number; `pcl` = the PCL a client uploaded with it.
    */
   createCalendarEvent(mailbox: MailboxRef, calendarId: string, icalData: string, props: Buffer | null, pcl?: Buffer | null): Promise<CalendarEventWrite>;
   /** `icalData` null: the event is not changed (only the bag, which keeps its version). */
   updateCalendarEvent(mailbox: MailboxRef, eventId: string, icalData: string | null, props: Buffer | null, pcl?: Buffer | null): Promise<CalendarEventWrite>;
   deleteCalendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<number>;
-  /** Move (or copy: a new event with a new UID) to another own calendar. */
+  /** Move (or copy: a new event with a new UID) to another writable calendar of the same owner. */
   moveCalendarEvent(mailbox: MailboxRef, eventId: string, toCalendarId: string, copy: boolean): Promise<CalendarEventWrite>;
+  /**
+   * 10.12: an appointment moved to Deleted Items: a read message in `folderId` that carries the
+   * event's calendar object (objects/deleted-appointment.ts); MailboxFullError at the hard quota.
+   */
+  storeDeletedAppointment(mailbox: MailboxRef, folderId: string, icalData: string, subject: string): Promise<MessageSummary>;
+  /** 10.12: calendars of the mailbox's own (never a shared one); delegated logons with full access too. */
   createCalendar(mailbox: MailboxRef, name: string): Promise<CalendarWrite>;
   renameCalendar(mailbox: MailboxRef, calendarId: string, name: string): Promise<CalendarWrite>;
   /** The default calendar is refused ('default-calendar'). */

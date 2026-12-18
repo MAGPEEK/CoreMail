@@ -54,10 +54,10 @@ export function EntryList({ label, rows, selectedId, onSelect, empty }: Props) {
             >
               <span className="flex items-center gap-3 min-w-0">
                 {r.avatar}
-                <span className="text-sm font-medium text-fg truncate">{r.name}</span>
+                <span className="text-sm font-medium text-fg truncate" title={r.name}>{r.name}</span>
               </span>
               <span className="min-w-0 text-xs text-fg-muted">
-                {r.info.map((line, k) => <span key={k} className="block truncate">{line}</span>)}
+                {r.info.map((line, k) => <span key={k} className="block truncate" title={line}>{line}</span>)}
               </span>
             </li>
           );

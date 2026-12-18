@@ -14,6 +14,8 @@ import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
 import { errorMessage } from '../lib/errors.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -122,7 +124,7 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
             <div className="px-5 py-4 space-y-4 border-b border-line">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
-                  <h2 className="font-semibold text-fg text-base leading-tight truncate">
+                  <h2 className="font-semibold text-fg text-base leading-tight truncate" title={data.subject || undefined}>
                     {data.subject || t('quar_no_subject')}
                   </h2>
                 </div>
@@ -267,12 +269,12 @@ function CleanupModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: 
 
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-fg-muted mb-1.5">
+            <label htmlFor={`${titleId}-days`} className="block text-sm font-medium text-fg-muted mb-1.5">
               {t('quar_cleanup_older_than')}
             </label>
             <div className="flex items-center gap-2">
               <input
-                type="number" min={1} max={365} value={days}
+                id={`${titleId}-days`} type="number" min={1} max={365} value={days}
                 onChange={e => setDays(parseInt(e.target.value, 10) || 1)}
                 className="w-24 border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg"
               />
@@ -319,6 +321,7 @@ function CleanupModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: 
 export function QuarantinePage() {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
 
   // Filter state
   const [search,     setSearch]     = useState('');
@@ -335,7 +338,7 @@ export function QuarantinePage() {
 
   // ── Queries ──────────────────────────────────────────────────────────────
 
-  const { data: stats, isLoading: statsLoading } = useQuery<Stats>({
+  const { data: stats } = useQuery<Stats>({
     queryKey: ['quarantine-stats'],
     queryFn:  () => api.get<Stats>('/admin/quarantine/stats'),
     refetchInterval: 30_000,
@@ -390,6 +393,11 @@ export function QuarantinePage() {
     onError:   (e) => toast.error(errorMessage(e, t('quar_cleanup_error'))),
   });
 
+  async function confirmDelete(id: string) {
+    if (!(await confirm({ title: t('quar_delete_confirm'), message: t('cox_quar_delete_message'), confirmLabel: t('tb_delete') }))) return;
+    deleteMut.mutate(id);
+  }
+
   function resetFilters() {
     setSearch(''); setReason(''); setReleased('false'); setPage(1);
   }
@@ -399,8 +407,8 @@ export function QuarantinePage() {
       key: 'from', header: t('quar_col_from_to'),
       cell: (item) => (
         <>
-          <p className="font-medium text-fg truncate max-w-[170px]">{item.fromAddr}</p>
-          <p className="text-xs text-fg-subtle flex items-center gap-0.5 truncate max-w-[170px]">
+          <p className="font-medium text-fg truncate max-w-[170px]" title={item.fromAddr}>{item.fromAddr}</p>
+          <p className="text-xs text-fg-subtle flex items-center gap-0.5 truncate max-w-[170px]" title={item.toAddr}>
             <ArrowRight size={9} aria-hidden="true" /> {item.toAddr}
           </p>
         </>
@@ -408,7 +416,7 @@ export function QuarantinePage() {
     },
     {
       key: 'subject', header: t('quar_col_subject'),
-      cell: (item) => <p className="text-fg-muted truncate max-w-[220px]">{item.subject || <span className="italic text-fg-subtle">{t('quar_no_subject')}</span>}</p>,
+      cell: (item) => <p className="text-fg-muted truncate max-w-[220px]" title={item.subject || undefined}>{item.subject || <span className="italic text-fg-subtle">{t('quar_no_subject')}</span>}</p>,
     },
     { key: 'reason', header: t('quar_col_reason'), cell: (item) => <ReasonBadge reason={item.reason} /> },
     {
@@ -446,7 +454,7 @@ export function QuarantinePage() {
                 <CheckCircle size={14} />
               </button>
             )}
-            <button onClick={() => { if (window.confirm(t('quar_delete_confirm'))) deleteMut.mutate(item.id); }}
+            <button onClick={() => void confirmDelete(item.id)}
               title={t('quar_btn_delete')} aria-label={t('quar_btn_delete')}
               className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded transition-colors">
               <Trash2 size={14} />
@@ -469,37 +477,22 @@ export function QuarantinePage() {
   ];
 
   return (
-    <div className="flex flex-col h-full bg-surface-2">
-      {/* ── Header ────────────────────────────────────────────────────── */}
-      <div className="px-6 py-4 bg-surface border-b border-line shrink-0">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 bg-warning-bg rounded-lg flex items-center justify-center">
-              <ShieldAlert size={18} className="text-warning-fg" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold text-fg">{t('quar_page_title')}</h1>
-              <p className="text-xs text-fg-subtle">
-                {statsLoading ? '…' : `${stats?.pending ?? 0} ${t('quar_pending')} · ${stats?.total ?? 0} ${t('quar_total')}`}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Can area="hygiene" access="write">
-              <button onClick={() => setShowCleanup(true)}
-                className="btn-secondary text-xs gap-1.5">
-                <Trash2 size={13} /> {t('quar_cleanup')}
-              </button>
-            </Can>
-            <button onClick={() => { invalidate(); void qc.invalidateQueries({ queryKey: ['quarantine-stats'] }); }}
-              className="btn-ghost text-xs gap-1">
-              <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} /> {t('quar_refresh')}
-            </button>
-          </div>
-        </div>
+    <div className={PAGE_CLASS}>
+      <PageHeader titleKey="nav_quarantine" description={t('cox_quar_desc')} action={<>
+        <Can area="hygiene" access="write">
+          <button onClick={() => setShowCleanup(true)} className="btn-secondary text-xs gap-1.5">
+            <Trash2 size={13} aria-hidden="true" /> {t('quar_cleanup')}
+          </button>
+        </Can>
+        <button onClick={() => { invalidate(); void qc.invalidateQueries({ queryKey: ['quarantine-stats'] }); }}
+          className="btn-secondary text-xs gap-1">
+          <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} aria-hidden="true" /> {t('quar_refresh')}
+        </button>
+      </>} />
 
+      <div className="mb-4">
         {/* Stat cards */}
-        <div className="grid grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           {STAT_CARDS.map(({ label, value, color, bg, icon: Icon }) => (
             <button
               key={label}
@@ -524,7 +517,7 @@ export function QuarantinePage() {
       </div>
 
       {/* ── List (server-side search + paging; API: search/reason/released/page/limit) ── */}
-      <div className="flex-1 overflow-auto px-6 py-4">
+      <div>
         <DataTable<QuarantineItem>
           caption={t('quar_page_title')}
           rows={items}
@@ -587,7 +580,10 @@ export function QuarantinePage() {
               </Can>
               <Can area="hygiene" access="write">
                 <button
-                  onClick={() => { if (window.confirm(`${t('tb_delete_selected_confirm')} (${selectedRows.length})`)) bulkDeleteMut.mutate(selectedRows.map((i) => i.id), { onSuccess: clearSelection }); }}
+                  onClick={async () => {
+                    if (!(await confirm({ title: `${t('tb_delete_selected_confirm')} (${selectedRows.length})`, message: t('cox_quar_delete_message'), confirmLabel: t('tb_delete') }))) return;
+                    bulkDeleteMut.mutate(selectedRows.map((i) => i.id), { onSuccess: clearSelection });
+                  }}
                   disabled={bulkDeleteMut.isPending || selectedRows.length === 0}
                   className="btn-secondary text-xs text-danger-fg gap-1 disabled:opacity-40">
                   <Trash2 size={12} aria-hidden="true" /> {t('quar_bulk_delete')}
@@ -604,7 +600,7 @@ export function QuarantinePage() {
           id={selectedId}
           onClose={() => setSelectedId(null)}
           onRelease={id => releaseMut.mutate(id)}
-          onDelete={id => { if (window.confirm(t('quar_delete_confirm'))) deleteMut.mutate(id); }}
+          onDelete={id => void confirmDelete(id)}
         />
       )}
 

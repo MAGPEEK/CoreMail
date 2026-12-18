@@ -50,7 +50,8 @@ let ratePolicy: Row | null = null;
       : a.where['id'] === 'calBob' ? { id: 'calBob', userId: 'bob' } : null),
     findMany: async (a: { where: Row }) => (a.where['userId'] === 'alice'
       ? [{ id: 'cal1', name: 'Work', color: '#000', icon: null, sortOrder: 0, isDefault: true, userId: 'alice' }]
-      : a.where['userId'] === 'bob' ? [{ id: 'calBob' }] : []), // bob shared calBob with alice
+      : a.where['userId'] === 'bob' ? [{ id: 'calBob', shares: [{ id: 'sh-bob' }] }] // bob shared calBob with alice
+        : a.where['userId'] === 'carl' ? [{ id: 'calCarl', shares: [] }] : []), // 10.12: carl (same domain) shared nothing
   },
   // alice holds a WRITE share on bob's calendar "calBob"
   calendarShare: {
@@ -63,6 +64,7 @@ let ratePolicy: Row | null = null;
     findFirst: async (a: { where: Row }) => { notified.push(a.where); return null; },
   },
   emailAlias: { findFirst: async () => null },
+  sharedMailbox: { findMany: async () => [] },
   serverSettings: { findUnique: async () => ({ publicHostname: 'mail.example.com' }) },
   userSettings: { findUnique: async () => ({ preferences: alicePrefs }) },
   // 10.10.7: DAV tombstones of deletes (storage dav-tombstones.ts)
@@ -414,6 +416,22 @@ test('9.4 review: a PRIVATE occurrence of a PUBLIC series is masked in the list 
   assert.deepEqual(slots.filter((s) => s.start.startsWith('2026-07-08')).map((s) => s.subject), [undefined]);
   assert.ok(slots.some((s) => s.subject === 'Weekly sync'), 'the public occurrences keep their subject');
   assert.ok(!JSON.stringify(fb.json).includes('Salary talk'));
+});
+
+test('10.12: free/busy of a same-domain colleague without a share — busy blocks only, no subject; CONFIDENTIAL hidden; another domain not found', async () => {
+  storedMeeting('carl-public', 'calCarl', 'carl@example.com', ['dora@example.com'], '2026-11-02T09:00:00Z');
+  Object.assign(storedMeeting('carl-secret', 'calCarl', 'carl@example.com', [], '2026-11-02T11:00:00Z'), { classification: 'CONFIDENTIAL' });
+  Object.assign(storedMeeting('carl-away', 'calCarl', 'carl@example.com', [], '2026-11-02T13:00:00Z'), { showAs: 'OOF', classification: 'PRIVATE' });
+  (globalThis as any).__prisma.user.findMany = async () => [{ id: 'carl', email: 'carl@example.com', displayName: 'Carl', domainId: 'd1' }];
+  const fb = await call('POST', '/freebusy', { userEmails: ['carl@example.com', 'eve@other.test'], start: '2026-11-02T00:00:00.000Z', end: '2026-11-03T00:00:00.000Z' });
+  assert.equal(fb.status, 200);
+  const [carl, eve] = fb.json.users;
+  assert.equal(carl.visible, true);
+  assert.deepEqual(carl.busy, [
+    { start: '2026-11-02T09:00:00.000Z', end: '2026-11-02T10:00:00.000Z', type: 'busy' },
+    { start: '2026-11-02T13:00:00.000Z', end: '2026-11-02T14:00:00.000Z', type: 'oof' },
+  ]);
+  assert.deepEqual(eve, { email: 'eve@other.test', displayName: null, found: false, visible: false, busy: [] });
 });
 
 /** A stored meeting of someone else (as an invitation leaves it in the attendee's calendar). */

@@ -9,6 +9,8 @@ import type {
 } from '../api/rule-types.js';
 import type { Folder, Category } from '../api/types.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
+import { fmt, useT } from '../i18n/useT.js';
+import type { TranslationKey } from '../i18n/translations.js';
 
 interface Props {
   rule: MailRule | null;            // null = new rule
@@ -18,46 +20,46 @@ interface Props {
 }
 
 // ── Labels ────────────────────────────────────────────────────────────────────
-const FIELD_LABEL: Record<RuleField, string> = {
-  from:          'Von',
-  to:            'An',
-  cc:            'CC',
-  bcc:           'BCC',
-  recipient:     'Empfänger (An/CC/BCC)',
-  subject:       'Betreff',
-  body:          'Body',
-  hasAttachment: 'Hat Anhang',
-  size:          'Größe (Bytes)',
-  importance:    'Wichtigkeit',
-  sentOnlyToMe:  'Nur an mich gesendet',
+const FIELD_LABEL: Record<RuleField, TranslationKey> = {
+  from:          'dlg_rf_from',
+  to:            'dlg_rf_to',
+  cc:            'dlg_rf_cc',
+  bcc:           'dlg_rf_bcc',
+  recipient:     'dlg_rf_recipient',
+  subject:       'dlg_rf_subject',
+  body:          'dlg_rf_body',
+  hasAttachment: 'dlg_rf_attachment',
+  size:          'dlg_rf_size',
+  importance:    'dlg_rf_importance',
+  sentOnlyToMe:  'dlg_rf_only_me',
 };
 
-const OP_LABEL: Record<RuleOperator, string> = {
-  contains:    'enthält',
-  notContains: 'enthält nicht',
-  equals:      'ist gleich',
-  notEquals:   'ist ungleich',
-  startsWith:  'beginnt mit',
-  endsWith:    'endet mit',
-  regex:       'matched Regex',
-  greaterThan: 'größer als',
-  lessThan:    'kleiner als',
-  is:          'ist',
+const OP_LABEL: Record<RuleOperator, TranslationKey> = {
+  contains:    'dlg_ro_contains',
+  notContains: 'dlg_ro_not_contains',
+  equals:      'dlg_ro_equals',
+  notEquals:   'dlg_ro_not_equals',
+  startsWith:  'dlg_ro_starts',
+  endsWith:    'dlg_ro_ends',
+  regex:       'dlg_ro_regex',
+  greaterThan: 'dlg_ro_gt',
+  lessThan:    'dlg_ro_lt',
+  is:          'dlg_ro_is',
 };
 
-const ACTION_LABEL: Record<RuleAction['type'], string> = {
-  moveTo:        'Verschieben in Ordner',
-  copyTo:        'Kopieren in Ordner',
-  delete:        'In Papierkorb verschieben',
-  hardDelete:    'Endgültig löschen',
-  markRead:      'Als gelesen markieren',
-  markFlagged:   'Kennzeichnen',
-  pin:           'Anheften',
-  categorize:    'Kategorie zuweisen',
-  forward:       'Weiterleiten an',
-  redirect:      'Umleiten an',
-  markJunk:      'Als Junk markieren',
-  setImportance: 'Wichtigkeit setzen',
+const ACTION_LABEL: Record<RuleAction['type'], TranslationKey> = {
+  moveTo:        'dlg_ra_move',
+  copyTo:        'dlg_ra_copy',
+  delete:        'dlg_ra_delete',
+  hardDelete:    'dlg_ra_hard_delete',
+  markRead:      'dlg_ra_read',
+  markFlagged:   'dlg_ra_flag',
+  pin:           'dlg_ra_pin',
+  categorize:    'dlg_ra_categorize',
+  forward:       'dlg_ra_forward',
+  redirect:      'dlg_ra_redirect',
+  markJunk:      'dlg_ra_junk',
+  setImportance: 'dlg_ra_importance',
 };
 
 // Fields grouped by value type (for operator/input selection)
@@ -85,6 +87,7 @@ function ConditionRow({ value, onChange, onRemove }: {
   onChange: (next: RuleCondition) => void;
   onRemove: () => void;
 }) {
+  const t = useT();
   const ops = operatorsFor(value.field);
 
   return (
@@ -97,7 +100,7 @@ function ConditionRow({ value, onChange, onRemove }: {
         }}
         className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[140px]"
       >
-        {Object.entries(FIELD_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        {Object.entries(FIELD_LABEL).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}
       </select>
 
       <select
@@ -105,7 +108,7 @@ function ConditionRow({ value, onChange, onRemove }: {
         onChange={(e) => onChange({ ...value, operator: e.target.value as RuleOperator })}
         className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[120px]"
       >
-        {ops.map((op) => <option key={op} value={op}>{OP_LABEL[op]}</option>)}
+        {ops.map((op) => <option key={op} value={op}>{t(OP_LABEL[op])}</option>)}
       </select>
 
       {BOOL_FIELDS.includes(value.field) ? (
@@ -114,8 +117,8 @@ function ConditionRow({ value, onChange, onRemove }: {
           onChange={(e) => onChange({ ...value, value: e.target.value === 'true' })}
           className="text-sm border border-line-strong rounded px-2 py-1.5"
         >
-          <option value="true">ja</option>
-          <option value="false">nein</option>
+          <option value="true">{t('dlg_yes')}</option>
+          <option value="false">{t('dlg_no')}</option>
         </select>
       ) : ENUM_FIELDS.includes(value.field) ? (
         <select
@@ -123,9 +126,9 @@ function ConditionRow({ value, onChange, onRemove }: {
           onChange={(e) => onChange({ ...value, value: e.target.value })}
           className="text-sm border border-line-strong rounded px-2 py-1.5"
         >
-          <option value="high">Hoch</option>
-          <option value="normal">Normal</option>
-          <option value="low">Niedrig</option>
+          <option value="high">{t('dlg_imp_high')}</option>
+          <option value="normal">{t('dlg_imp_normal')}</option>
+          <option value="low">{t('dlg_imp_low')}</option>
         </select>
       ) : (
         <input
@@ -133,14 +136,14 @@ function ConditionRow({ value, onChange, onRemove }: {
           value={String(value.value)}
           onChange={(e) => onChange({ ...value, value: NUM_FIELDS.includes(value.field) ? Number(e.target.value) : e.target.value })}
           className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
-          placeholder={NUM_FIELDS.includes(value.field) ? 'Bytes' : 'Wert eingeben…'}
+          placeholder={t(NUM_FIELDS.includes(value.field) ? 'dlg_rule_bytes' : 'dlg_rule_value_ph')}
         />
       )}
 
-      <button aria-label="Bedingung entfernen"
+      <button aria-label={t('dlg_rule_cond_remove')}
         onClick={onRemove}
         className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded"
-        title="Bedingung entfernen"
+        title={t('dlg_rule_cond_remove')}
       >
         <Trash2 size={14} />
       </button>
@@ -156,6 +159,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
   folders: Folder[];
   categories: Category[];
 }) {
+  const t = useT();
   const changeType = (type: RuleAction['type']) => {
     switch (type) {
       case 'moveTo':
@@ -175,7 +179,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
         onChange={(e) => changeType(e.target.value as RuleAction['type'])}
         className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[200px]"
       >
-        {Object.entries(ACTION_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        {Object.entries(ACTION_LABEL).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}
       </select>
 
       {(value.type === 'moveTo' || value.type === 'copyTo') && (
@@ -184,7 +188,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
           onChange={(e) => onChange({ ...value, folderId: e.target.value })}
           className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
         >
-          <option value="">— Ordner wählen —</option>
+          <option value="">{t('dlg_rule_pick_folder')}</option>
           {folders.map((f) => <option key={f.id} value={f.id}>{f.displayName ?? f.name}</option>)}
         </select>
       )}
@@ -195,7 +199,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
           onChange={(e) => onChange({ ...value, categoryId: e.target.value })}
           className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
         >
-          <option value="">— Kategorie wählen —</option>
+          <option value="">{t('dlg_rule_pick_category')}</option>
           {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
       )}
@@ -205,7 +209,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
           type="email"
           value={value.address}
           onChange={(e) => onChange({ ...value, address: e.target.value })}
-          placeholder="empfänger@beispiel.de"
+          placeholder={t('dlg_rule_address_ph')}
           className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
         />
       )}
@@ -216,16 +220,16 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
           onChange={(e) => onChange({ ...value, value: e.target.value as 'high' | 'normal' | 'low' })}
           className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
         >
-          <option value="high">Hoch</option>
-          <option value="normal">Normal</option>
-          <option value="low">Niedrig</option>
+          <option value="high">{t('dlg_imp_high')}</option>
+          <option value="normal">{t('dlg_imp_normal')}</option>
+          <option value="low">{t('dlg_imp_low')}</option>
         </select>
       )}
 
-      <button aria-label="Aktion entfernen"
+      <button aria-label={t('dlg_rule_act_remove')}
         onClick={onRemove}
         className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded"
-        title="Aktion entfernen"
+        title={t('dlg_rule_act_remove')}
       >
         <Trash2 size={14} />
       </button>
@@ -235,6 +239,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
 
 // ── Editor-Modal ──────────────────────────────────────────────────────────────
 export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
+  const t = useT();
   const isNew = rule === null;
 
   const [name, setName] = useState(rule?.name ?? '');
@@ -253,7 +258,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
       if (preset.fromAddr) init.push({ field: 'from', operator: 'contains', value: preset.fromAddr });
       if (init.length > 0) {
         setConditions(init);
-        setName(`Regel für ${preset.fromAddr ?? preset.subject ?? ''}`);
+        setName(fmt(t('dlg_rule_for'), { v: preset.fromAddr ?? preset.subject ?? '' }));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -279,9 +284,9 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
       if (isNew) return api.post<MailRule>('/user/rules', body);
       return api.put<MailRule>(`/user/rules/${rule.id}`, body);
     },
-    onSuccess: () => { toast.success(isNew ? 'Regel erstellt' : 'Regel aktualisiert'); onSaved(); },
+    onSuccess: () => { toast.success(t(isNew ? 'dlg_rule_created' : 'dlg_rule_updated')); onSaved(); },
     onError: (err: unknown) => {
-      const msg = err instanceof Error ? err.message : 'Speichern fehlgeschlagen';
+      const msg = err instanceof Error ? err.message : t('dlg_save_failed');
       setSaveError(msg);
       toast.error(msg);
     },
@@ -292,29 +297,30 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
   return (
     <Modal
       onClose={onClose}
-      label="Regel bearbeiten"
-      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-scrim/50 p-4"
+      labelledBy="rule-editor-title"
+      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-scrim/40 p-4"
       className="bg-surface rounded-lg shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-line shrink-0">
-          <h2 className="text-lg font-semibold text-fg">
-            {isNew ? 'Neue Regel' : 'Regel bearbeiten'}
+          <h2 id="rule-editor-title" className="text-base font-semibold text-fg">
+            {isNew ? t('rules_new') : t('dlg_rule_edit')}
           </h2>
-          <button aria-label="Schließen" onClick={onClose} className="btn-ghost p-1.5"><X size={18} /></button>
+          <button aria-label={t('close')} onClick={onClose} className="btn-ghost p-1.5"><X size={16} /></button>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
           {/* Name */}
           <div>
-            <label className="block text-sm font-medium text-fg-muted mb-1.5">
-              Name der Regel
+            <label htmlFor="rule-editor-name" className="block text-sm font-medium text-fg-muted mb-1.5">
+              {t('dlg_rule_name')}
             </label>
             <input
+              id="rule-editor-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="z.B. Newsletter in Archiv verschieben"
+              placeholder={t('dlg_rule_name_ph')}
               className="w-full text-sm border border-line-strong rounded px-3 py-2"
               autoFocus
             />
@@ -325,22 +331,22 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-semibold text-fg-muted">
                 <span className="inline-block w-6 h-6 rounded-full bg-accent text-white text-xs font-bold leading-6 text-center mr-2">1</span>
-                Wenn die Nachricht eintrifft und …
+                {t('dlg_rule_when')}
               </h3>
               <label className="flex items-center gap-2 text-xs text-fg-muted">
-                <span>Verknüpfung:</span>
+                <span>{t('dlg_rule_join')}</span>
                 <select
                   value={matchAll ? 'all' : 'any'}
                   onChange={(e) => setMatchAll(e.target.value === 'all')}
                   className="border border-line-strong rounded px-2 py-1 text-xs"
                 >
-                  <option value="all">UND (alle Bedingungen)</option>
-                  <option value="any">ODER (irgendeine)</option>
+                  <option value="all">{t('dlg_rule_all')}</option>
+                  <option value="any">{t('dlg_rule_any')}</option>
                 </select>
               </label>
             </div>
             {conditions.length === 0 && (
-              <p className="text-xs text-fg-subtle italic mb-2">Keine Bedingungen — die Regel greift bei JEDER eingehenden Nachricht.</p>
+              <p className="text-xs text-fg-subtle italic mb-2">{t('dlg_rule_no_cond')}</p>
             )}
             {conditions.map((c, i) => (
               <ConditionRow
@@ -354,7 +360,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
               onClick={() => setConditions([...conditions, { field: 'from', operator: 'contains', value: '' }])}
               className="text-xs text-accent-fg hover:underline flex items-center gap-1 mt-1"
             >
-              <Plus size={12} /> Bedingung hinzufügen
+              <Plus size={12} /> {t('dlg_rule_add_cond')}
             </button>
           </div>
 
@@ -362,11 +368,11 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
           <div>
             <h3 className="text-sm font-semibold text-fg-muted mb-2">
               <span className="inline-block w-6 h-6 rounded-full bg-accent text-white text-xs font-bold leading-6 text-center mr-2">2</span>
-              Folgendes tun:
+              {t('dlg_rule_do')}
             </h3>
             {actions.length === 0 && (
               <p className="text-xs text-danger-fg italic mb-2 flex items-center gap-1">
-                <Info size={12} /> Mindestens eine Aktion erforderlich.
+                <Info size={12} /> {t('dlg_rule_need_action')}
               </p>
             )}
             {actions.map((a, i) => (
@@ -383,7 +389,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
               onClick={() => setActions([...actions, { type: 'moveTo', folderId: folders[0]?.id ?? '' }])}
               className="text-xs text-accent-fg hover:underline flex items-center gap-1 mt-1"
             >
-              <Plus size={12} /> Aktion hinzufügen
+              <Plus size={12} /> {t('dlg_rule_add_action')}
             </button>
           </div>
 
@@ -395,12 +401,12 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
             >
               {showExceptions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               <span className="inline-block w-6 h-6 rounded-full bg-surface-3 text-fg-muted text-xs font-bold leading-6 text-center">3</span>
-              Außer wenn … (Ausnahmen, optional)
+              {t('dlg_rule_except')}
             </button>
             {showExceptions && (
               <div className="mt-2 ml-6">
                 {exceptions.length === 0 && (
-                  <p className="text-xs text-fg-subtle italic mb-2">Keine Ausnahmen.</p>
+                  <p className="text-xs text-fg-subtle italic mb-2">{t('dlg_rule_no_except')}</p>
                 )}
                 {exceptions.map((e, i) => (
                   <ConditionRow
@@ -414,7 +420,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
                   onClick={() => setExceptions([...exceptions, { field: 'from', operator: 'contains', value: '' }])}
                   className="text-xs text-accent-fg hover:underline flex items-center gap-1 mt-1"
                 >
-                  <Plus size={12} /> Ausnahme hinzufügen
+                  <Plus size={12} /> {t('dlg_rule_add_except')}
                 </button>
               </div>
             )}
@@ -429,8 +435,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
                 onChange={(e) => setStopProcessing(e.target.checked)}
                 className="rounded border-line-strong text-accent-fg focus:ring-accent-fg"
               />
-              <span className="text-fg-muted">Verarbeitung weiterer Regeln beenden</span>
-              <span className="text-xs text-fg-subtle">(Stop-Processing)</span>
+              <span className="text-fg-muted">{t('dlg_rule_stop')}</span>
             </label>
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <input
@@ -439,7 +444,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
                 onChange={(e) => setEnabled(e.target.checked)}
                 className="rounded border-line-strong text-accent-fg focus:ring-accent-fg"
               />
-              <span className="text-fg-muted">Regel ist aktiviert</span>
+              <span className="text-fg-muted">{t('dlg_rule_enabled')}</span>
             </label>
           </div>
         </div>
@@ -451,13 +456,13 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
               <Info size={12} className="shrink-0" /> {saveError}
             </p>
           )}
-          <button onClick={onClose} className="btn-secondary text-sm">Abbrechen</button>
+          <button onClick={onClose} className="btn-secondary text-sm">{t('cancel')}</button>
           <button
             onClick={() => save.mutate()}
             disabled={!canSave || save.isPending}
             className="btn-primary text-sm disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Save size={14} /> {save.isPending ? 'Speichern…' : 'Speichern'}
+            <Save size={14} /> {save.isPending ? t('dlg_saving') : t('save')}
           </button>
         </div>
     </Modal>

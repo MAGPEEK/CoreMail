@@ -33,7 +33,7 @@ export function MoveToFolderDialog({
       className="bg-surface rounded-lg shadow-2xl w-full max-w-sm flex flex-col max-h-[70vh]"
     >
       <div className="px-4 pt-4 pb-2">
-        <h2 id="move-dialog-title" className="text-sm font-semibold text-fg mb-2">{t('move_dialog_title')}</h2>
+        <h2 id="move-dialog-title" className="text-base font-semibold text-fg mb-2">{t('move_dialog_title')}</h2>
         <input
           autoFocus
           value={q}

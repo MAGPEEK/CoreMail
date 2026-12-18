@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, KeyRound, RefreshCw, Save, Search, ShieldCheck, Smartphone, Users } from 'lucide-react';
+import { AlertTriangle, KeyRound, RefreshCw, Search, ShieldCheck, Smartphone, Users } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Toggle } from '../components/Toggle.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
+import { changeCount } from '../lib/unsaved.js';
 import {
   ADMIN_GRACE_MAX_DAYS, MFA_POLICY_FORM_DEFAULTS, REMEMBER_MAX_DAYS, REMEMBER_PRESETS, adminsWithoutMfa, changedFields,
   clampDays, formProblem, overrideLeavesAdminWithoutMfa, rememberChoice,
@@ -81,8 +85,10 @@ function RadioOption({ name, checked, onSelect, title, desc, disabled }: {
   );
 }
 
-function DaysInput({ id, value, onChange, min, max, disabled, label }: {
+function DaysInput({ id, value, onChange, min, max, disabled, label, dflt }: {
   id: string; value: number; onChange: (v: number) => void; min: number; max: number; disabled: boolean; label: string;
+  /** Default shown next to the unit. */
+  dflt?: number;
 }) {
   const t = useT();
   return (
@@ -90,7 +96,7 @@ function DaysInput({ id, value, onChange, min, max, disabled, label }: {
       <input id={id} type="number" value={value} min={min} max={max} disabled={disabled} aria-label={label}
         onChange={(e) => onChange(clampDays(parseInt(e.target.value, 10), min, max))}
         className="input w-28 disabled:opacity-50" />
-      <span className="text-sm text-fg-subtle">{t('unit_days')}</span>
+      <span className="text-sm text-fg-subtle">{t('unit_days')}{dflt !== undefined ? ` · ${t('hint_default')}: ${dflt}` : ''}</span>
     </div>
   );
 }
@@ -125,6 +131,7 @@ function RememberSelect({ id, label, value, onChange, max, disabled }: {
 function OverridesTable({ form }: { form: Pick<MfaPolicyForm, 'users' | 'admins'> }) {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { can } = usePermissions();
   const canWrite = can('recipients', 'write');
   const [q, setQ] = useState('');
@@ -195,8 +202,12 @@ function OverridesTable({ form }: { form: Pick<MfaPolicyForm, 'users' | 'admins'
                       aria-label={`${t('mfap_col_setting')} ${u.email}`}
                       onChange={(e) => {
                         const next = e.target.value as OverrideChoice;
-                        if (overrideLeavesAdminWithoutMfa(form, u.role, next) && !window.confirm(t('mfap_override_admin_warn'))) return;
-                        mut.mutate({ id: u.id, mfaPolicy: next });
+                        void (async () => {
+                          if (overrideLeavesAdminWithoutMfa(form, u.role, next) && !(await confirm({
+                            title: t('aux_mfa_admin_confirm_title'), message: t('mfap_override_admin_warn'), confirmLabel: t('aux_mfa_admin_confirm'),
+                          }))) return;
+                          mut.mutate({ id: u.id, mfaPolicy: next });
+                        })();
                       }}>
                       <option value="inherit">{t('mfap_inherit')}</option>
                       <option value="required">{t('mfap_level_required')}</option>
@@ -232,14 +243,17 @@ export function MfaPolicyPage() {
     queryKey: ['admin-mfa-policy'],
     queryFn: () => api.get<PolicyResponse>('/admin/settings/mfa-policy'),
   });
-  const saved = data?.policy ?? MFA_POLICY_FORM_DEFAULTS;
-  const [form, setForm] = useState<MfaPolicyForm>(MFA_POLICY_FORM_DEFAULTS);
-  useEffect(() => { if (data) setForm({ ...MFA_POLICY_FORM_DEFAULTS, ...data.policy }); }, [data]);
+  // keyed on the policy only: the overrides table refetches this query (admins list) and must not wipe the draft
+  const policyKey = JSON.stringify(data?.policy ?? null);
+  const saved = useMemo<MfaPolicyForm>(() => ({ ...MFA_POLICY_FORM_DEFAULTS, ...data?.policy }), [policyKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [form, setForm] = useState<MfaPolicyForm>(saved);
+  useEffect(() => { setForm(saved); }, [saved]);
   const upd = <K extends keyof MfaPolicyForm>(k: K, v: MfaPolicyForm[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   const changes = useMemo(() => changedFields(saved, form), [saved, form]);
-  const dirty = Object.keys(changes).length > 0;
+  const count = changeCount(saved, form);
   const problem = formProblem(form);
+  const problemText = problem === 'remember_admins' ? t('mfap_remember_admins_hint') : problem === 'admin_grace' ? t('mfap_admin_grace_hint') : null;
   const exposed = useMemo(() => adminsWithoutMfa(form, data?.admins ?? []), [form, data]);
 
   const save = useMutation({
@@ -263,20 +277,8 @@ export function MfaPolicyPage() {
 
   const disabled = !canWrite;
   return (
-    <div className="p-6 space-y-5 max-w-[900px]">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('mfap_title')}</h1>
-          <p className="text-xs text-fg-subtle mt-0.5">{t('mfap_desc')}</p>
-        </div>
-        {canWrite && (
-          <button type="button" onClick={() => save.mutate()} disabled={!dirty || problem !== null || save.isPending}
-            className="btn-primary text-xs disabled:opacity-40 shrink-0">
-            {save.isPending ? <RefreshCw size={13} className="animate-spin" /> : <Save size={13} />}
-            {save.isPending ? t('action_saving') : t('action_save')}
-          </button>
-        )}
-      </div>
+    <div className={`${PAGE_CLASS} space-y-5`}>
+      <PageHeader titleKey="nav_mfa" description={t('mfap_desc')} />
 
       {/* ── Policy for all users ── */}
       <Card icon={Users} title={t('mfap_users_title')} hint={t('mfap_users_hint')}>
@@ -292,7 +294,7 @@ export function MfaPolicyPage() {
             <div>
               <label className="field-label" htmlFor="mfa-grace">{t('settings_sec_mfa_all_grace')}</label>
               <DaysInput id="mfa-grace" value={form.graceDays} onChange={(v) => upd('graceDays', v)} min={0} max={90}
-                disabled={disabled} label={t('settings_sec_mfa_all_grace')} />
+                disabled={disabled} label={t('settings_sec_mfa_all_grace')} dflt={MFA_POLICY_FORM_DEFAULTS.graceDays} />
               <p className="text-xs text-fg-subtle mt-1">{t('settings_sec_mfa_all_grace_hint')}</p>
             </div>
             <div>
@@ -325,7 +327,7 @@ export function MfaPolicyPage() {
           <div className="mt-3 ml-6 border-l-2 border-line pl-4">
             <label className="field-label" htmlFor="mfa-admin-grace">{t('mfap_admin_grace')}</label>
             <DaysInput id="mfa-admin-grace" value={form.adminGraceDays} onChange={(v) => upd('adminGraceDays', v)} min={0}
-              max={ADMIN_GRACE_MAX_DAYS} disabled={disabled} label={t('mfap_admin_grace')} />
+              max={ADMIN_GRACE_MAX_DAYS} disabled={disabled} label={t('mfap_admin_grace')} dflt={MFA_POLICY_FORM_DEFAULTS.adminGraceDays} />
             <p className="text-xs text-fg-subtle mt-1">{t('mfap_admin_grace_hint')}</p>
           </div>
         )}
@@ -355,6 +357,7 @@ export function MfaPolicyPage() {
             <p className="text-xs text-fg-subtle mt-1">{t('mfap_remember_admins_hint')}</p>
           </div>
         </div>
+        <p className="text-xs text-fg-subtle mt-2">{t('hint_default')}: {MFA_POLICY_FORM_DEFAULTS.rememberDays} {t('unit_days')}</p>
         {problem === 'remember_admins' && <p className="text-xs text-danger-fg mt-2" role="alert">{t('mfap_remember_admins_hint')}</p>}
       </Card>
 
@@ -364,6 +367,9 @@ export function MfaPolicyPage() {
           <OverridesTable form={saved} />
         </Card>
       )}
+
+      <SaveBar count={count} saving={save.isPending} canWrite={canWrite} error={count > 0 ? problemText : null}
+        onSave={() => { if (problem === null) save.mutate(); }} onDiscard={() => setForm(saved)} />
     </div>
   );
 }

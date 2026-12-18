@@ -10,10 +10,13 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { AlertTriangle, CheckCircle2, KeyRound } from 'lucide-react';
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { Toggle } from '../components/Toggle.js';
 import { WriteGuard } from '../components/Can.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { usePermissions } from '../hooks/usePermissions.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { errorMessage } from '../lib/errors.js';
@@ -48,12 +51,19 @@ function Stat({ label, value }: { label: string; value: number }) {
 export function PasskeysPage() {
   const t = useT();
   const qc = useQueryClient();
+  const { can } = usePermissions();
+  const canWrite = can('organisation', 'write');
   const { data: v, isLoading, isError, error } = useQuery<PasskeyPolicyView>({
     queryKey: ['admin-passkey-policy'],
     queryFn: () => api.get('/admin/authentication/passkeys'),
   });
+  // 10.12: switches + related origins are a draft, saved via the SaveBar
   const [originsText, setOriginsText] = useState('');
-  useEffect(() => { if (v) setOriginsText(v.relatedOrigins.join('\n')); }, [v]);
+  const [enabled, setEnabled] = useState(false);
+  const [passwordless, setPasswordless] = useState(false);
+  const reset = (p: PasskeyPolicyView) => { setOriginsText(p.relatedOrigins.join('\n')); setEnabled(p.enabled); setPasswordless(p.passwordless); };
+  // keyed on the editable values: a refetch (adoption numbers) keeps the draft
+  useEffect(() => { if (v) reset(v); }, [v?.enabled, v?.passwordless, v?.relatedOrigins.join('\n')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useMutation({
     mutationFn: (patch: Partial<Pick<PasskeyPolicyView, 'enabled' | 'passwordless' | 'relatedOrigins'>>) =>
@@ -67,13 +77,18 @@ export function PasskeysPage() {
 
   const parsed = parseOriginList(originsText);
   const originsChanged = parsed.origins.join('\n') !== v.relatedOrigins.join('\n');
+  const patch = {
+    ...(enabled !== v.enabled ? { enabled } : {}),
+    ...(passwordless !== v.passwordless ? { passwordless } : {}),
+    ...(originsChanged ? { relatedOrigins: parsed.origins } : {}),
+  };
+  const count = Object.keys(patch).length;
+  const invalidOrigins = parsed.invalid.length > 0 ? fill(t('pkp_related_invalid'), { list: parsed.invalid.join(', ') }) : null;
 
   return (
-    <div className="p-6 max-w-4xl space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold text-fg flex items-center gap-2"><KeyRound size={18} aria-hidden="true" />{t('pkp_title')}</h1>
-        <p className="text-sm text-fg-muted mt-1">{t('pkp_intro')}</p>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader titleKey="nav_passkeys" description={t('aux_pkp_desc')} />
+      <p className="-mt-4 text-sm text-fg-muted">{t('aux_pkp_note')}</p>
 
       <WriteGuard area="organisation">
         <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="pkp-switches">
@@ -84,14 +99,14 @@ export function PasskeysPage() {
               <p className="text-xs text-fg-subtle mt-0.5">{t('pkp_enabled_hint')}</p>
               <p className="text-xs text-fg-subtle mt-0.5">{fill(t('pkp_overrides'), { domains: v.overrides.domains, users: v.overrides.users })}</p>
             </div>
-            <Toggle active={v.enabled} label={t('pkp_enabled')} disabled={save.isPending} onToggle={() => save.mutate({ enabled: !v.enabled })} />
+            <Toggle active={enabled} label={t('pkp_enabled')} disabled={save.isPending} onToggle={() => setEnabled((x) => !x)} />
           </div>
           <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
             <div>
               <p className="text-sm font-semibold text-fg">{t('pkp_passwordless')}</p>
               <p className="text-xs text-fg-subtle mt-0.5">{t('pkp_passwordless_hint')}</p>
             </div>
-            <Toggle active={v.passwordless} label={t('pkp_passwordless')} disabled={save.isPending} onToggle={() => save.mutate({ passwordless: !v.passwordless })} />
+            <Toggle active={passwordless} label={t('pkp_passwordless')} disabled={save.isPending} onToggle={() => setPasswordless((x) => !x)} />
           </div>
         </section>
       </WriteGuard>
@@ -143,19 +158,7 @@ export function PasskeysPage() {
             placeholder="https://webmail.example.org"
             className="w-full font-mono text-sm bg-surface-2 border border-line-strong rounded px-3 py-2 text-fg"
           />
-          {parsed.invalid.length > 0 && (
-            <p className="text-xs text-danger-fg" role="alert">{fill(t('pkp_related_invalid'), { list: parsed.invalid.join(', ') })}</p>
-          )}
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={!originsChanged || parsed.invalid.length > 0 || save.isPending}
-              onClick={() => save.mutate({ relatedOrigins: parsed.origins })}
-              className="px-4 py-2 bg-accent text-white rounded text-sm font-medium hover:bg-accent/90 disabled:opacity-40"
-            >
-              {t('pkp_save')}
-            </button>
-          </div>
+          {invalidOrigins && <p className="text-xs text-danger-fg" role="alert">{invalidOrigins}</p>}
         </section>
       </WriteGuard>
 
@@ -169,6 +172,9 @@ export function PasskeysPage() {
           <Stat label={t('pkp_adoption_legacy')} value={v.adoption.legacyKeys} />
         </div>
       </section>
+
+      <SaveBar count={count} saving={save.isPending} canWrite={canWrite}
+        onSave={() => { if (!invalidOrigins) save.mutate(patch); }} onDiscard={() => reset(v)} />
     </div>
   );
 }

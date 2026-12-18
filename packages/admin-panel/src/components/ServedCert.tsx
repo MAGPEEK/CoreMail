@@ -14,7 +14,7 @@
  * 10.8.2: the HTTPS warning and the HTTPS chip follow the public HTTPS check
  *   (lib/publicHttps.ts) when the server provides it.
  */
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
@@ -56,6 +56,27 @@ export function useServedCert(enabled = true) {
 export function useRecheckServedSoon(): () => void {
   const qc = useQueryClient();
   return () => { setTimeout(() => void qc.invalidateQueries({ queryKey: SERVED_CERT_QUERY_KEY }), 2_000); };
+}
+
+/** 10.12: `bare` renders a message as one item of the SSL/TLS page's combined status banner (no own box, no own role). */
+function Box({ bare, box, role, bareClass = '', children }: {
+  bare: boolean; box: string; role?: 'alert' | 'status'; bareClass?: string; children: ReactNode;
+}) {
+  return bare
+    ? <li className={`flex items-start gap-3 ${bareClass}`}>{children}</li>
+    : <div role={role} className={box}>{children}</div>;
+}
+
+/** 10.12: true while ServedCertWarning warns or a HTTPS name is invalid — the SSL/TLS page colours its status banner by it. */
+export function useServedCertWarns(): boolean {
+  const { can } = usePermissions();
+  const { data } = useServedCert(can('servers', 'read'));
+  const t = useT() as Translate;
+  const lang = useLanguageStore((s) => s.lang);
+  if (!data) return false;
+  if ((data.unreadableKeys ?? []).length > 0 || data.problem) return true;
+  if (data.httpsTrust !== undefined ? httpsProblemView(data, t, lang) : httpsServedProblem(data)) return true;
+  return (data.httpsNames ?? []).map(httpsNameRow).some((r) => r.invalid);
 }
 
 export interface ProtocolChange {
@@ -136,9 +157,9 @@ function useApplyFix() {
 }
 
 /** Certificates in use whose private key cannot be read (mail ports serve the self-signed replacement). */
-function UnreadableKeyWarning({ certs, linkToCertificates }: { certs: UnreadableKeyCert[]; linkToCertificates: boolean }) {
+function UnreadableKeyWarning({ certs, linkToCertificates, bare }: { certs: UnreadableKeyCert[]; linkToCertificates: boolean; bare: boolean }) {
   return (
-    <div className="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg" role="alert">
+    <Box bare={bare} role="alert" box="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg">
       <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
       <ul className="flex-1 space-y-1">
         {certs.map((c) => <li key={c.id}><strong>{unreadableKeyText(c)}</strong></li>)}
@@ -146,12 +167,12 @@ function UnreadableKeyWarning({ certs, linkToCertificates }: { certs: Unreadable
       {linkToCertificates && (
         <Link to="/certificates" className="btn-secondary text-xs text-center shrink-0">SSL/TLS öffnen</Link>
       )}
-    </div>
+    </Box>
   );
 }
 
 /** Warning banners; render nothing while every mail port serves a matching, trusted name and every key is readable. */
-export function ServedCertWarning({ linkToCertificates = false }: { linkToCertificates?: boolean }) {
+export function ServedCertWarning({ linkToCertificates = false, bare = false }: { linkToCertificates?: boolean; bare?: boolean }) {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
   const t = useT() as Translate;
@@ -162,18 +183,18 @@ export function ServedCertWarning({ linkToCertificates = false }: { linkToCertif
   const https = data?.httpsTrust === undefined ? httpsServedProblem(data) : null;
   return (
     <>
-      {unreadable.length > 0 && <UnreadableKeyWarning certs={unreadable} linkToCertificates={linkToCertificates} />}
-      {data?.problem && <ServedPortsWarning data={data} linkToCertificates={linkToCertificates} />}
-      {data && https && <HttpsServedWarning data={data} https={https} linkToCertificates={linkToCertificates} />}
-      {publicView && <PublicHttpsWarning view={publicView} linkToCertificates={linkToCertificates} />}
+      {unreadable.length > 0 && <UnreadableKeyWarning certs={unreadable} linkToCertificates={linkToCertificates} bare={bare} />}
+      {data?.problem && <ServedPortsWarning data={data} linkToCertificates={linkToCertificates} bare={bare} />}
+      {data && https && <HttpsServedWarning data={data} https={https} linkToCertificates={linkToCertificates} bare={bare} />}
+      {publicView && <PublicHttpsWarning view={publicView} linkToCertificates={linkToCertificates} bare={bare} />}
     </>
   );
 }
 
 /** 10.8.2: the public HTTPS endpoint presents an invalid certificate (reason, presented certificate, what to do). */
-function PublicHttpsWarning({ view, linkToCertificates }: { view: HttpsProblemView; linkToCertificates: boolean }) {
+function PublicHttpsWarning({ view, linkToCertificates, bare }: { view: HttpsProblemView; linkToCertificates: boolean; bare: boolean }) {
   return (
-    <div className="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg" role="alert">
+    <Box bare={bare} role="alert" box="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg">
       <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
       <div className="flex-1 space-y-1">
         <p><strong>{view.reason}</strong></p>
@@ -183,7 +204,7 @@ function PublicHttpsWarning({ view, linkToCertificates }: { view: HttpsProblemVi
       {linkToCertificates && (
         <Link to="/certificates" className="btn-secondary text-xs text-center shrink-0">SSL/TLS öffnen</Link>
       )}
-    </div>
+    </Box>
   );
 }
 
@@ -192,7 +213,7 @@ function PublicHttpsWarning({ view, linkToCertificates }: { view: HttpsProblemVi
  * a proxy / ingress in front, not verifiable, checking) with "Jetzt prüfen". An invalid
  * result is the warning banner above. Nothing on servers before 10.8.2.
  */
-export function PublicHttpsStatus() {
+export function PublicHttpsStatus({ bare = false }: { bare?: boolean }) {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
   const t = useT() as Translate;
@@ -211,7 +232,7 @@ export function PublicHttpsStatus() {
   const showLine = line && !(front?.kind === 'terminated' && line.kind === 'valid');
   const Icon = line?.kind === 'valid' ? CheckCircle2 : HelpCircle;
   return (
-    <div className="mb-4 flex items-start gap-2 text-xs">
+    <Box bare={bare} bareClass="text-xs" box="mb-4 flex items-start gap-2 text-xs">
       <div className="flex-1 space-y-1">
         {front?.kind === 'terminated' && (
           <div role="status" className="px-3 py-2 bg-info-bg border border-info-line rounded-lg flex items-start gap-2 text-info-fg">
@@ -239,7 +260,7 @@ export function PublicHttpsStatus() {
           {t('https_check_now')}
         </button>
       </Can>
-    </div>
+    </Box>
   );
 }
 
@@ -247,14 +268,14 @@ export function PublicHttpsStatus() {
  * 10.9.9: the public HTTPS check per host name of the mail domains — warning style when
  * one is invalid, collapsed (details/summary) when all are valid. Nothing while empty.
  */
-export function HttpsNamesList() {
+export function HttpsNamesList({ bare = false }: { bare?: boolean }) {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
   const rows = (data?.httpsNames ?? []).map(httpsNameRow);
   if (rows.length === 0) return null;
   const bad = rows.some((r) => r.invalid);
-  return (
-    <details open={bad} className={`mb-4 text-xs rounded-lg border px-3 py-2 ${bad ? 'bg-warning-bg border-warning-line text-warning-fg' : 'border-line text-fg-muted'}`}>
+  const list = (
+    <details open={bad} className={bare ? 'text-xs' : `mb-4 text-xs rounded-lg border px-3 py-2 ${bad ? 'bg-warning-bg border-warning-line text-warning-fg' : 'border-line text-fg-muted'}`}>
       <summary className="cursor-pointer font-medium">
         {bad ? 'HTTPS-Namen: mindestens ein Name liefert kein gültiges Zertifikat' : `HTTPS-Namen (${rows.length}) – alle gültig`}
         {(data?.httpsNamesTotal ?? 0) > rows.length ? ` · ${rows.length} von ${data?.httpsNamesTotal} geprüft (weitere folgen bei den nächsten Prüfungen)` : ''}
@@ -270,6 +291,7 @@ export function HttpsNamesList() {
       </ul>
     </details>
   );
+  return bare ? <li>{list}</li> : list;
 }
 
 /**
@@ -278,7 +300,8 @@ export function HttpsNamesList() {
  * no "Jetzt zuweisen") with "Zertifikat für beide Namen anfordern", which opens the
  * Let's Encrypt dialog prefilled (bothNamesPrefill). Nothing without such a port.
  */
-export function PartialCoverageInfo({ allCerts, onRequestBoth }: {
+export function PartialCoverageInfo({ allCerts, onRequestBoth, bare = false }: {
+  bare?: boolean;
   allCerts?: readonly LockableCert[];
   onRequestBoth: (prefill: AcmePrefill) => void;
 }) {
@@ -288,7 +311,7 @@ export function PartialCoverageInfo({ allCerts, onRequestBoth }: {
   const prefill = bothNamesPrefill(data, allCerts);
   if (notes.length === 0 || !prefill) return null;
   return (
-    <div className="mb-4 flex items-start gap-2 text-xs">
+    <Box bare={bare} bareClass="text-xs" box="mb-4 flex items-start gap-2 text-xs">
       <p role="status" className="flex-1 flex items-start gap-1.5 text-fg-muted">
         <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
         <span>{notes.map((n) => n.text).join(' ')}</span>
@@ -298,14 +321,14 @@ export function PartialCoverageInfo({ allCerts, onRequestBoth }: {
           Zertifikat für beide Namen anfordern
         </button>
       </Can>
-    </div>
+    </Box>
   );
 }
 
 /** w2b: the integrated HTTPS server serves a self-signed / name-mismatched / expired certificate. */
-function HttpsServedWarning({ data, https, linkToCertificates }: { data: ServedReport; https: ServedPort; linkToCertificates: boolean }) {
+function HttpsServedWarning({ data, https, linkToCertificates, bare }: { data: ServedReport; https: ServedPort; linkToCertificates: boolean; bare: boolean }) {
   return (
-    <div className="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg" role="alert">
+    <Box bare={bare} role="alert" box="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg">
       <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
       <div className="flex-1 space-y-1">
         <p>
@@ -320,7 +343,7 @@ function HttpsServedWarning({ data, https, linkToCertificates }: { data: ServedR
       {linkToCertificates && (
         <Link to="/certificates" className="btn-secondary text-xs text-center shrink-0">SSL/TLS öffnen</Link>
       )}
-    </div>
+    </Box>
   );
 }
 
@@ -328,7 +351,7 @@ function HttpsServedWarning({ data, https, linkToCertificates }: { data: ServedR
  * A mail port serves a self-signed / name-mismatched / expired certificate. 10.9.2: the
  * button names its target and moves only the warning mail protocols ("„X“ für IMAP verwenden").
  */
-function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; linkToCertificates: boolean }) {
+function ServedPortsWarning({ data, linkToCertificates, bare }: { data: ServedReport; linkToCertificates: boolean; bare: boolean }) {
   const assign = useApplyFix();
   const { can } = usePermissions();
   // the target's current protocols (the PUT sets all of them) — the SSL/TLS page's query, shared cache
@@ -340,7 +363,7 @@ function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; 
   const fix = certs ? mailBannerFix(data, certs) : null;
   const target = fix ? certs?.find((c) => c.id === fix.id) : undefined;
   return (
-    <div className="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg" role="alert">
+    <Box bare={bare} role="alert" box="mb-4 px-4 py-3 bg-warning-bg border border-warning-line rounded-xl flex items-start gap-3 text-sm text-warning-fg">
       <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
       <div className="flex-1 space-y-1">
         <p>
@@ -366,7 +389,7 @@ function ServedPortsWarning({ data, linkToCertificates }: { data: ServedReport; 
           <Link to="/certificates" className="btn-secondary text-xs text-center">SSL/TLS öffnen</Link>
         )}
       </div>
-    </div>
+    </Box>
   );
 }
 

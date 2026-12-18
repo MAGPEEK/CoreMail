@@ -28,6 +28,7 @@ import { quoteMailHtml } from '../../lib/mailHtml.js';
 import { safeLinkUrl } from '../../lib/compose.js';
 import { toastError } from '../../lib/errors.js';
 import { fmt, useT } from '../../i18n/useT.js';
+import { confirmDialog } from '../../lib/confirm.js';
 
 interface Props {
   onClose: () => void;
@@ -133,22 +134,22 @@ export function TemplateManagerDialog({ onClose }: Props) {
     const now = current();
     return templateChanged({ ...baseline.current.input, bodyHtml: baseline.current.html }, now);
   };
-  const leaveOk = () => !dirty() || window.confirm(t('tpl_discard_changes'));
+  const leaveOk = async () => !dirty() || confirmDialog({ title: t('confirm_tpl_discard_title'), message: t('confirm_tpl_discard_body'), confirmLabel: t('confirm_discard') });
 
-  const select = (next: string) => {
-    if (next === selectedId || !leaveOk()) return;
+  const select = async (next: string) => {
+    if (next === selectedId || !(await leaveOk())) return;
     loadedFor.current = null;
     setEditing({ kind: 'existing', id: next });
     setMobileView('edit');
   };
-  const startNew = () => {
-    if (!leaveOk()) return;
+  const startNew = async () => {
+    if (!(await leaveOk())) return;
     loadedFor.current = null;
     setEditing({ kind: 'new' });
     setMobileView('edit');
     requestAnimationFrame(() => nameRef.current?.focus());
   };
-  const close = () => { if (leaveOk()) onClose(); };
+  const close = async () => { if (await leaveOk()) onClose(); };
 
   const save = async () => {
     const input = templateInputOf(current());
@@ -173,7 +174,7 @@ export function TemplateManagerDialog({ onClose }: Props) {
 
   const remove = async () => {
     if (editing?.kind !== 'existing') { loadedFor.current = null; setEditing(null); setMobileView('list'); return; }
-    if (!window.confirm(fmt(t('tpl_delete_confirm'), { name: form.name || baseline.current.input.name }))) return;
+    if (!(await confirmDialog({ title: fmt(t('tpl_delete_confirm'), { name: form.name || baseline.current.input.name }), message: t('confirm_tpl_delete_body'), confirmLabel: t('confirm_delete') }))) return;
     try {
       await writes.remove.mutateAsync(editing.id);
       const rest = templates.filter((x) => x.id !== editing.id);
@@ -217,7 +218,7 @@ export function TemplateManagerDialog({ onClose }: Props) {
       <div className="flex items-center justify-between gap-2 px-5 py-3 border-b border-line shrink-0">
         <h2 id={`${id}-title`} className="text-base font-semibold text-fg">{t('tpl_manager_title')}</h2>
         <button type="button" onClick={close} aria-label={t('compose_close')} className="p-2 rounded text-fg-muted hover:text-fg hover:bg-surface-2">
-          <X size={18} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
 
@@ -247,7 +248,7 @@ export function TemplateManagerDialog({ onClose }: Props) {
           className={`flex-1 min-w-0 min-h-0 flex flex-col ${mobileView === 'list' ? 'max-sm:hidden' : ''}`}
         >
           <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
-            <button type="button" onClick={() => { if (leaveOk()) { setMobileView('list'); } }} className="btn-ghost sm:hidden -ml-2">
+            <button type="button" onClick={async () => { if (await leaveOk()) { setMobileView('list'); } }} className="btn-ghost sm:hidden -ml-2">
               <ArrowLeft size={15} aria-hidden="true" /> {t('tpl_back')}
             </button>
             {loadingDetail && <p role="status" className="text-sm text-fg-muted flex items-center gap-2"><Loader2 size={14} className="animate-spin" aria-hidden="true" />{t('tpl_loading')}</p>}

@@ -15,16 +15,18 @@ import { mailboxTitle } from '../../lib/mailboxContext.js';
 import type { NamedSignature, SignatureDefaults } from '../../lib/signaturePick.js';
 import { SignatureEditor, type SignatureDraft } from '../SignatureSection.js';
 import { Group, SectionHeader } from './controls.js';
+import { fmt, useT } from '../../i18n/useT.js';
+import { confirmDialog } from '../../lib/confirm.js';
 
 export const SIGNATURES_KEY = ['user', 'signatures'] as const;
-const NEW: SignatureDraft = { id: null, name: 'Neue Signatur', html: '' };
 const SEND_PERMS = ['SEND_AS', 'FULL_ACCESS', 'SEND_ON_BEHALF'];
 
 interface SignaturesResponse { signatures: NamedSignature[]; defaults: Record<string, SignatureDefaults> }
 
 export function SignatureSettings() {
+  const t = useT();
   const qc = useQueryClient();
-  const ownEmail = useAuthStore((s) => s.email) ?? 'Eigene Adresse';
+  const ownEmail = useAuthStore((s) => s.email) ?? t('stg_sig_own_address');
   const update = usePreferences((s) => s.update);
   const { data, isLoading } = useQuery({ queryKey: SIGNATURES_KEY, queryFn: () => api.get<SignaturesResponse>('/user/signatures') });
   const { data: mailboxes } = useAccessibleMailboxes();
@@ -32,16 +34,16 @@ export function SignatureSettings() {
 
   const remove = useMutation({
     mutationFn: (id: string) => api.delete(`/user/signatures/${id}`),
-    onSuccess: () => { setEditing(null); void qc.invalidateQueries({ queryKey: SIGNATURES_KEY }); toast.success('Signatur gelöscht'); },
+    onSuccess: () => { setEditing(null); void qc.invalidateQueries({ queryKey: SIGNATURES_KEY }); toast.success(t('stg_sig_deleted')); },
   });
 
   if (isLoading || !data) {
-    return <div className="flex justify-center py-12 text-fg-subtle"><Loader2 size={18} className="animate-spin" /></div>;
+    return <div className="flex justify-center py-12 text-fg-subtle"><Loader2 size={18} className="animate-spin" aria-label={t('state_loading')} /></div>;
   }
 
   const signatures = data.signatures;
   const current: SignatureDraft | null = editing === 'new'
-    ? NEW
+    ? { id: null, name: t('stg_sig_new_name'), html: '' }
     : signatures.find((s) => s.id === (editing ?? signatures[0]?.id)) ?? null;
   const identities = [
     { key: 'own', label: ownEmail },
@@ -58,7 +60,7 @@ export function SignatureSettings() {
 
   return (
     <section className="space-y-8">
-      <SectionHeader title="Signaturen" description="Mehrere Signaturen anlegen und festlegen, welche bei neuen Nachrichten und Antworten eingefügt wird." />
+      <SectionHeader title={t('stg_sig_title')} description={t('stg_sig_desc')} />
 
       <div className="flex flex-wrap items-center gap-2">
         {signatures.map((s) => (
@@ -68,12 +70,14 @@ export function SignatureSettings() {
           </button>
         ))}
         <button type="button" className="btn-ghost text-xs" onClick={() => setEditing('new')}>
-          <Plus size={13} /> Neue Signatur
+          <Plus size={13} /> {t('stg_sig_new_name')}
         </button>
         {current?.id && (
           <button type="button" className="btn-ghost text-xs text-danger-fg ml-auto" disabled={remove.isPending}
-            onClick={() => { if (current.id && window.confirm(`Signatur „${current.name}“ löschen?`)) remove.mutate(current.id); }}>
-            <Trash2 size={13} /> Löschen
+            onClick={async () => {
+              if (current.id && await confirmDialog({ title: fmt(t('confirm_signature_delete_title'), { name: current.name }), message: t('confirm_signature_delete_body'), confirmLabel: t('confirm_delete') })) remove.mutate(current.id);
+            }}>
+            <Trash2 size={13} /> {t('delete')}
           </button>
         )}
       </div>
@@ -81,17 +85,17 @@ export function SignatureSettings() {
       {current
         ? <SignatureEditor key={current.id ?? 'new'} signature={current}
             onSaved={(id) => { setEditing(id); void qc.invalidateQueries({ queryKey: SIGNATURES_KEY }); }} />
-        : <p className="text-sm text-fg-subtle">Noch keine Signatur angelegt.</p>}
+        : <p className="text-sm text-fg-subtle">{t('stg_sig_none_yet')}</p>}
 
       {signatures.length > 0 && (
-        <Group title="Standardsignaturen">
-          <div role="region" aria-label="Standardsignaturen (scrollbar)" tabIndex={0} className="overflow-x-auto">
+        <Group title={t('stg_sig_defaults')}>
+          <div role="region" aria-label={t('stg_sig_defaults_scroll')} tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-fg-muted">
-                <th className="font-medium py-1 pr-2">Absender</th>
-                <th className="font-medium py-1 pr-2">Neue Nachrichten</th>
-                <th className="font-medium py-1">Antworten / Weiterleiten</th>
+                <th className="font-medium py-1 pr-2">{t('stg_sig_sender')}</th>
+                <th className="font-medium py-1 pr-2">{t('stg_sig_new_messages')}</th>
+                <th className="font-medium py-1">{t('stg_sig_replies')}</th>
               </tr>
             </thead>
             <tbody>
@@ -102,9 +106,9 @@ export function SignatureSettings() {
                     <td className="py-2 pr-2 text-fg break-all">{idn.label}</td>
                     {(['newId', 'replyId'] as const).map((field) => (
                       <td key={field} className="py-2 pr-2">
-                        <select className="input w-full" aria-label={`${idn.label}: ${field === 'newId' ? 'Neue Nachrichten' : 'Antworten'}`}
+                        <select className="input w-full" aria-label={`${idn.label}: ${field === 'newId' ? t('stg_sig_new_messages') : t('stg_sig_replies_short')}`}
                           value={d?.[field] ?? ''} onChange={(e) => setDefault(idn.key, field, e.target.value)}>
-                          <option value="">Keine</option>
+                          <option value="">{t('stg_none')}</option>
                           {signatures.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                         </select>
                       </td>

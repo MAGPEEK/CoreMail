@@ -13,6 +13,7 @@ import { Copy, Fingerprint, KeyRound, Link2, Trash2 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { WriteGuard } from './Can.js';
 import { Toggle } from './Toggle.js';
+import { useConfirm } from './ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { ApiError, errorMessage } from '../lib/errors.js';
@@ -38,6 +39,7 @@ const fill = (text: string, vars: Record<string, string | number>): string =>
 
 export function MailboxPasskeysSection({ userId }: { userId: string }) {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const key = ['admin-mailbox-passkeys', userId];
   const base = `/admin/mailboxes/${userId}`;
@@ -92,7 +94,7 @@ export function MailboxPasskeysSection({ userId }: { userId: string }) {
                     ? <Fingerprint size={15} className="mt-0.5 text-fg-subtle shrink-0" aria-hidden="true" />
                     : <KeyRound size={15} className="mt-0.5 text-fg-subtle shrink-0" aria-hidden="true" />}
                   <div className="flex-1 min-w-0 text-sm">
-                    <p className="font-medium text-fg truncate">{p.name}</p>
+                    <p className="font-medium text-fg truncate" title={p.name}>{p.name}</p>
                     <p className="text-xs text-fg-subtle">
                       {t(passkeyStorageKey(p) as TranslationKey)}{p.provider ? ` · ${p.provider}` : ''}
                       {' · '}{t('mpk_created')} {when(p.createdAt)}
@@ -103,7 +105,13 @@ export function MailboxPasskeysSection({ userId }: { userId: string }) {
                     type="button"
                     aria-label={`${t('mpk_remove')}: ${p.name}`} title={t('mpk_remove')}
                     disabled={removeOne.isPending}
-                    onClick={() => { if (window.confirm(fill(t('mpk_remove_confirm'), { name: p.name }))) removeOne.mutate(p.id); }}
+                    onClick={async () => {
+                      if (await confirm({
+                        title: fill(t('rcx_mpk_remove_title'), { name: p.name }),
+                        message: t('rcx_mpk_remove_msg'),
+                        confirmLabel: t('mpk_remove'),
+                      })) removeOne.mutate(p.id);
+                    }}
                     className="p-1.5 rounded text-danger-fg hover:bg-danger-bg shrink-0"
                   >
                     <Trash2 size={13} aria-hidden="true" />
@@ -119,7 +127,11 @@ export function MailboxPasskeysSection({ userId }: { userId: string }) {
             <button
               type="button"
               disabled={data.passkeys.length === 0 || removeAll.isPending}
-              onClick={() => { if (window.confirm(t('mpk_remove_all_confirm'))) removeAll.mutate(false); }}
+              onClick={async () => {
+                if (await confirm({
+                  title: t('rcx_mpk_remove_all_title'), message: t('rcx_mpk_remove_all_msg'), confirmLabel: t('mpk_remove_all'),
+                })) removeAll.mutate(false);
+              }}
               className="text-xs px-3 py-1.5 border border-danger-line text-danger-fg rounded hover:bg-danger-bg disabled:opacity-40"
             >
               {t('mpk_remove_all')}
@@ -127,7 +139,11 @@ export function MailboxPasskeysSection({ userId }: { userId: string }) {
             <button
               type="button"
               disabled={removeAll.isPending}
-              onClick={() => { if (window.confirm(t('mpk_mfa_reset_confirm'))) removeAll.mutate(true); }}
+              onClick={async () => {
+                if (await confirm({
+                  title: t('rcx_mpk_mfa_reset_title'), message: t('rcx_mpk_mfa_reset_msg'), confirmLabel: t('mpk_mfa_reset'),
+                })) removeAll.mutate(true);
+              }}
               className="text-xs px-3 py-1.5 border border-danger-line text-danger-fg rounded hover:bg-danger-bg disabled:opacity-40"
             >
               {t('mpk_mfa_reset')}

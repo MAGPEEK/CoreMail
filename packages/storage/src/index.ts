@@ -57,6 +57,8 @@ export * from './user-background.js';
 export * from './shared-sent-copy.js';
 export * from './legacy-dn.js';
 export * from './mapi-endpoints.js';
+// 10.12: free/busy shared by REST, the scheduling assistant and the desktop-client availability endpoint
+export * from './free-busy.js';
 export * from './store-raw.js';
 export * from './thread.js';
 export * from './dav-tombstones.js';

@@ -5,11 +5,13 @@
  * RopSubmitMessage.
  *
  * Global limits (BCP):
- *  - size: the stricter of SmtpSettings.maxMessageSizeMb (the SMTP submission
- *    limit, BCP → SMTP) and ServerSettings.maxMessageSizeMb (BCP → Settings →
- *    Mail), so a message accepted by one client protocol is never refused by
- *    another. The SMTP listener uses `maxMessageBytesFrom` with its own setting
- *    only (port 25 inbound follows the SMTP setting);
+ *  - size: the stricter of SmtpSettings.maxMessageSizeMb (SMTP listener) and
+ *    ServerSettings.maxMessageSizeMb (IMAP APPEND), so a message accepted by one
+ *    client protocol is never refused by another. 10.12: one value — edited in
+ *    BCP → SMTP & Routing → Verbindung, and both admin APIs (smtp-config PUT,
+ *    settings/mail PUT) write both columns together; the stricter-of rule only
+ *    matters for values stored before. The SMTP listener uses
+ *    `maxMessageBytesFrom` with its own setting only;
  *  - recipients: SmtpSettings.maxRecipients (the SMTP RCPT TO limit).
  * Per mailbox: a user's MailFlowPolicy maxSendSizeMb / maxRecipients replace the
  * global value (mail-flow.ts `effectiveSendLimits`).

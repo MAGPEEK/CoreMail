@@ -440,8 +440,13 @@ test('10.11 FAI writes in a delegated mailbox are mailbox access audit events', 
   ]);
 });
 
-test('10.11 calendar writes need an own logon', async () => {
-  const delegated = { ...OWN, kind: 'delegated' as const, directoryId: 'u9', actor: { userId: 'u2', email: 'bob@example.test' } };
+test('10.12 calendar writes: never in a shared mailbox (no calendars) or through a read-only delegation', async () => {
+  const delegated = { ...OWN, kind: 'delegated' as const, directoryId: 'u9', readOnly: true, actor: { userId: 'u2', email: 'bob@example.test' } };
+  const shared = { ...OWN, kind: 'shared' as const, directoryId: 'sm1', actor: { userId: 'u2', email: 'bob@example.test' } };
+  assert.deepEqual(await store.listCalendars(shared), []);
+  assert.deepEqual(await store.createCalendarEvent(shared, 'c1', 'BEGIN:VCALENDAR', null), { ok: false, reason: 'not-found' });
+  assert.equal(await store.deleteCalendarEvents(shared, ['e1']), 0);
+  assert.deepEqual(await store.createCalendar(shared, 'X'), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.createCalendarEvent(delegated, 'c1', 'BEGIN:VCALENDAR', null), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.updateCalendarEvent(delegated, 'e1', null, null), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.moveCalendarEvent(delegated, 'e1', 'c2', false), { ok: false, reason: 'not-found' });
@@ -449,4 +454,62 @@ test('10.11 calendar writes need an own logon', async () => {
   assert.deepEqual(await store.createCalendar(delegated, 'X'), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.renameCalendar(delegated, 'c1', 'X'), { ok: false, reason: 'not-found' });
   assert.deepEqual(await store.deleteCalendar(delegated, 'c1'), { ok: false, reason: 'not-found' });
+});
+
+test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL hidden in column or object), the delegator\'s; writes refused where not writable', async () => {
+  const { invalidateWebmailPolicyCache } = await import('@coremail/storage');
+  invalidateWebmailPolicyCache();
+  for (const u of db.users as Array<Record<string, unknown>>) u['domainId'] = 'd1';
+  const at = new Date('2026-03-01T00:00:00Z');
+  const cal = (id: string, userId: string, name: string) => ({ id, userId, name, isDefault: name === 'Calendar', sortOrder: 0, createdAt: at });
+  const calendars = [cal('c1', 'u1', 'Calendar'), cal('c2', 'u2', 'Calendar'), cal('c3', 'u2', 'Private')];
+  const ev = (id: string, calendarId: string, classification: string, extra = '') => ({
+    id, calendarId, classification, createdAt: at, updatedAt: at,
+    icalData: `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:${id}\r\nDTSTART:20260310T090000Z\r\nSUMMARY:${id}\r\n${extra}END:VEVENT\r\nEND:VCALENDAR\r\n`,
+  });
+  const rows = [ev('e1', 'c2', 'PUBLIC'), ev('e2', 'c2', 'PUBLIC', 'CLASS:CONFIDENTIAL\r\n'), ev('e3', 'c2', 'CONFIDENTIAL'), ev('e4', 'c2', 'PRIVATE', 'CLASS:PRIVATE\r\n'), ev('e5', 'c3', 'PUBLIC')];
+  const shares = [{ calendarId: 'c2', granteeId: 'u1', permission: 'READ', calendar: { userId: 'u2' } }];
+  type Where = Record<string, any>;
+  const match = (e: Record<string, any>, w: Where): boolean => Object.entries(w).every(([k, v]) => {
+    if (k === 'OR') return (v as Where[]).some((x) => match(e, x));
+    if (v && typeof v === 'object' && 'in' in v) return v.in.includes(e[k]);
+    if (v && typeof v === 'object' && 'not' in v) return e[k] !== v.not;
+    if (v && typeof v === 'object' && 'contains' in v) return String(e[k]).toLowerCase().includes(v.contains.toLowerCase());
+    return e[k] === v;
+  });
+  fake['webmailPolicy'] = { findMany: async () => [] };
+  fake['calendar'] = {
+    findFirst: async ({ where }: { where: Where }) => calendars.find((c) => match(c, where)) ?? null,
+    findMany: async ({ where }: { where: Where }) => calendars.filter((c) => match(c, where)).map((c) => ({
+      ...c, _count: { events: rows.filter((e) => e.calendarId === c.id).length }, mapiObject: null, user: { email: `${c.userId}@example.test`, displayName: c.userId },
+    })),
+  };
+  fake['calendarShare'] = { findMany: async ({ where }: { where: Where }) => shares.filter((s) => s.granteeId === where['granteeId']) };
+  fake['calendarEvent'] = {
+    findMany: async ({ where }: { where: Where }) => rows.filter((e) => match(e, where)).map((e) => ({ ...e, mapiObject: null })),
+    findUnique: async ({ where }: { where: Where }) => rows.find((e) => e.id === where['id']) ?? null,
+  };
+  try {
+    const own = await store.listCalendars(OWN);
+    assert.deepEqual(own.map((c) => [c.id, c.access, c.masked, c.sharedBy?.userId ?? null, c.eventCount]), [['c1', 'owner', false, null, 0], ['c2', 'read', true, 'u2', 2]],
+      'never the owner\'s unshared calendar');
+    assert.deepEqual((await store.calendarEventKeys(OWN)).map((k) => k.id), ['e1', 'e4'], 'CONFIDENTIAL hidden by column and by object');
+    assert.deepEqual(await store.createCalendarEvent(OWN, 'c2', rows[0]!.icalData, null), { ok: false, reason: 'not-found' }, 'READ share');
+    assert.deepEqual(await store.updateCalendarEvent(OWN, 'e1', null, null), { ok: false, reason: 'not-found' });
+    assert.equal(await store.deleteCalendarEvents(OWN, ['e1', 'e5']), 0);
+    assert.deepEqual(await store.moveCalendarEvent(OWN, 'e1', 'c1', false), { ok: false, reason: 'not-found' });
+    assert.deepEqual(await store.renameCalendar(OWN, 'c2', 'Mine'), { ok: false, reason: 'not-found' }, 'only the mailbox\'s own calendars');
+
+    shares[0]!.permission = 'WRITE';
+    assert.deepEqual(await store.updateCalendarEvent(OWN, 'e4', null, null), { ok: false, reason: 'not-found' }, 'a masked (PRIVATE) event is never written');
+    assert.deepEqual(await store.updateCalendarEvent(OWN, 'e5', null, null), { ok: false, reason: 'not-found' }, 'an unshared calendar of the owner');
+    assert.deepEqual(await store.moveCalendarEvent(OWN, 'e1', 'c1', false), { ok: false, reason: 'not-found' }, 'never out of the shared calendar');
+
+    const delegated = { ...OWN, mailboxId: 'mb9', kind: 'delegated' as const, directoryId: 'u2', actor: { userId: 'u1', email: 'alice@example.test' } };
+    const theirs = await store.listCalendars(delegated);
+    assert.deepEqual(theirs.map((c) => [c.id, c.access, c.masked]), [['c2', 'write', true], ['c3', 'write', true]]);
+    assert.deepEqual((await store.listCalendars({ ...delegated, readOnly: true })).map((c) => c.access), ['read', 'read']);
+  } finally {
+    for (const k of ['webmailPolicy', 'calendar', 'calendarShare', 'calendarEvent']) delete fake[k];
+  }
 });

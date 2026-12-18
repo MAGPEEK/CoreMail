@@ -14,6 +14,7 @@ import { toastError } from '../lib/errors.js';
 import { planUndo, splitDelete, type MessageLocation, type MailUndoableAction } from '../lib/undo-stack.js';
 import { showUndoToast } from '../components/UndoToast.js';
 import { translate, fmt } from '../i18n/useT.js';
+import { confirmDialog } from '../lib/confirm.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { useUiStore } from '../store/ui.js';
 import {
@@ -77,7 +78,7 @@ export function useMailActions() {
     if (items.length === 0) return false;
     const ref = activeRef();
     if (refuseReadOnly(ref)) return false;
-    if (!window.confirm(fmt(translate('confirm_delete_permanent'), { n: items.length }))) return false;
+    if (!(await confirmDialog({ title: fmt(translate('confirm_mail_purge_title'), { n: items.length }), message: translate('confirm_irreversible'), confirmLabel: translate('confirm_delete') }))) return false;
     try {
       await inBatches(items, 8, (it) => api.delete(`${mailApiBase(ref)}/messages/${it.id}?hard=true`));
       toast.success(translate('deleted_permanent'), { duration: 2000 });
@@ -168,7 +169,7 @@ export function useMailActions() {
     const ref = activeRef();
     if (refuseReadOnly(ref)) return false;
     if (body.action === 'delete' && body.folderId === folderIdByName('Trash', ref)
-      && !window.confirm(fmt(translate('confirm_delete_permanent'), { n: count }))) return false;
+      && !(await confirmDialog({ title: fmt(translate('confirm_mail_purge_title'), { n: count }), message: translate('confirm_irreversible'), confirmLabel: translate('confirm_delete') }))) return false;
     // the open-message caches of the messages acted on, from the loaded thread (no thread loaded → no card of it open);
     // read before the action — the refetched thread no longer lists moved ones
     const affected = threadIdsInFolder(

@@ -15,6 +15,7 @@ import toast from 'react-hot-toast';
 import { Modal } from './Modal.js';
 import { api } from '../api/client.js';
 import { toastError } from '../lib/errors.js';
+import { fmt, useT } from '../i18n/useT.js';
 import {
   READ_OPTIONS, WRITE_OPTIONS, DELETE_OPTIONS, OTHER_OPTIONS,
   addGrantee, buildPermissionsBody, directorySuggestions, formFromRights, granteeLabel, hasGrantee, inheritedFromLabel,
@@ -36,6 +37,7 @@ export function FolderPermissionsDialog({ base, folderId, folderName, folderLabe
   folderLabel?: (folderId: string) => string | undefined;
   onClose: () => void;
 }) {
+  const t = useT();
   const qc = useQueryClient();
   const titleId = useId();
   const path = `${base}/folders/${encodeURIComponent(folderId)}/permissions`;
@@ -54,13 +56,13 @@ export function FolderPermissionsDialog({ base, folderId, folderName, folderLabe
     mutationFn: (list: PermissionEntry[]) => api.put<FolderPermissionsView>(path, buildPermissionsBody(list)),
     onSuccess: (next) => {
       qc.setQueryData(queryKey, next);
-      toast.success('Berechtigungen gespeichert', { duration: 2000 });
+      toast.success(t('dlg_perm_saved'), { duration: 2000 });
       onClose();
     },
     onError: toastError,
   });
 
-  const title = `Berechtigungen – ${view?.folderName ?? folderName}`;
+  const title = fmt(t('dlg_perm_title'), { name: view?.folderName ?? folderName });
   const selected = entries?.find((e) => e.granteeKey === selectedKey) ?? entries?.[0];
   const changed = !!view && !!entries && permissionsChanged(view.entries, entries);
 
@@ -74,15 +76,15 @@ export function FolderPermissionsDialog({ base, folderId, folderName, folderLabe
     >
       <div className="px-6 py-4 border-b border-line flex items-center gap-3">
         <Shield size={18} className="text-accent-fg shrink-0" aria-hidden="true" />
-        <h2 id={titleId} className="flex-1 min-w-0 text-base font-semibold text-fg truncate">{title}</h2>
-        <button type="button" onClick={onClose} aria-label="Schließen" className="p-1 rounded text-fg-subtle hover:text-fg-muted">
-          <X size={18} aria-hidden="true" />
+        <h2 id={titleId} className="flex-1 min-w-0 text-base font-semibold text-fg truncate" title={title}>{title}</h2>
+        <button type="button" onClick={onClose} aria-label={t('close')} className="p-1 rounded text-fg-subtle hover:text-fg-muted">
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
 
       <div className="px-6 py-4 space-y-4 overflow-y-auto">
-        {isLoading && <p className="text-sm text-fg-subtle" role="status">Lade Berechtigungen…</p>}
-        {isError && <p className="text-sm text-danger-fg" role="alert">Berechtigungen konnten nicht geladen werden.</p>}
+        {isLoading && <p className="text-sm text-fg-subtle" role="status">{t('state_loading')}</p>}
+        {isError && <p className="text-sm text-danger-fg" role="alert">{t('dlg_perm_error')}</p>}
         {entries && selected && (
           <>
             <GranteeList
@@ -105,7 +107,7 @@ export function FolderPermissionsDialog({ base, folderId, folderName, folderLabe
             ) : (
               <button type="button" onClick={() => setAdding(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm border border-line-strong rounded text-fg hover:bg-surface-2">
-                <UserPlus size={14} aria-hidden="true" /> Hinzufügen…
+                <UserPlus size={14} aria-hidden="true" /> {t('dlg_perm_add')}
               </button>
             )}
             <RightsEditor
@@ -122,15 +124,14 @@ export function FolderPermissionsDialog({ base, folderId, folderName, folderLabe
       </div>
 
       <div className="px-6 py-3 border-t border-line flex justify-end gap-2">
-        <button type="button" onClick={onClose}
-          className="px-4 py-1.5 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">
-          Abbrechen
+        <button type="button" onClick={onClose} className="btn-secondary">
+          {t('cancel')}
         </button>
         <button type="button"
           onClick={() => entries && save.mutate(entries)}
           disabled={!changed || save.isPending}
-          className="px-4 py-1.5 text-sm rounded bg-accent text-white hover:opacity-90 disabled:opacity-50">
-          Speichern
+          className="btn-primary">
+          {t('save')}
         </button>
       </div>
     </Modal>
@@ -143,10 +144,11 @@ function GranteeList({ entries, selectedKey, onSelect, onRemove }: {
   onSelect: (key: string) => void;
   onRemove: (key: string) => void;
 }) {
+  const t = useT();
   const headingId = useId();
   return (
     <div>
-      <h3 id={headingId} className="text-xs font-medium text-fg-muted mb-1.5">Name und Berechtigungsstufe</h3>
+      <h3 id={headingId} className="text-xs font-medium text-fg-muted mb-1.5">{t('dlg_perm_list')}</h3>
       <ul aria-labelledby={headingId} className="border border-line rounded divide-y divide-line max-h-48 overflow-y-auto">
         {entries.map((e) => {
           const active = e.granteeKey === selectedKey;
@@ -155,12 +157,12 @@ function GranteeList({ entries, selectedKey, onSelect, onRemove }: {
             <li key={e.granteeKey} className={`flex items-center ${active ? 'bg-accent/10' : ''}`}>
               <button type="button" aria-pressed={active} onClick={() => onSelect(e.granteeKey)}
                 className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2 text-left text-sm hover:bg-surface-2">
-                <span className={`flex-1 min-w-0 truncate ${active ? 'text-accent-fg font-medium' : 'text-fg'}`}>{label}</span>
+                <span className={`flex-1 min-w-0 truncate ${active ? 'text-accent-fg font-medium' : 'text-fg'}`} title={label}>{label}</span>
                 <span className="shrink-0 text-xs text-fg-muted">{roleLabel(e.role)}</span>
               </button>
               {isRemovableEntry(e) && (
                 <button type="button" onClick={() => onRemove(e.granteeKey)}
-                  aria-label={`${label} entfernen`} title="Entfernen"
+                  aria-label={fmt(t('dlg_perm_remove'), { name: label })} title={t('confirm_remove')}
                   className="shrink-0 p-1.5 mr-1 rounded text-fg-subtle hover:text-danger-fg hover:bg-danger-bg">
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
@@ -179,6 +181,7 @@ function GranteeSearch({ entries, onPick, onCancel }: {
   onPick: (c: ContactSuggest) => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const inputId = useId();
   const listId = useId();
   const [text, setText] = useState('');
@@ -217,7 +220,7 @@ function GranteeSearch({ entries, onPick, onCancel }: {
 
   return (
     <div className="relative">
-      <label htmlFor={inputId} className="block text-xs font-medium text-fg-muted mb-1">Benutzer hinzufügen</label>
+      <label htmlFor={inputId} className="block text-xs font-medium text-fg-muted mb-1">{t('dlg_perm_add_user')}</label>
       <div className="flex items-center gap-2">
         <input
           id={inputId}
@@ -230,17 +233,17 @@ function GranteeSearch({ entries, onPick, onCancel }: {
           autoComplete="off"
           autoFocus
           value={text}
-          placeholder="Name oder E-Mail-Adresse"
+          placeholder={t('dlg_perm_search_ph')}
           onChange={(e) => { setText(e.target.value); setActiveIdx(0); }}
           onKeyDown={onKeyDown}
           className="flex-1 border border-line-strong rounded px-3 py-1.5 text-sm bg-surface text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg"
         />
         <button type="button" onClick={onCancel}
-          className="px-3 py-1.5 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">
-          Abbrechen
+          className="btn-secondary">
+          {t('cancel')}
         </button>
       </div>
-      <ul id={listId} role="listbox" aria-label="Vorschläge" hidden={!showList}
+      <ul id={listId} role="listbox" aria-label={t('dlg_suggestions')} hidden={!showList}
         className="absolute left-0 right-0 top-full mt-1 bg-surface border border-line rounded-md shadow-lg z-10 max-h-60 overflow-y-auto">
         {showList && suggestions.map((c, i) => (
           <li key={c.id} id={optionId(i)} role="option" aria-selected={i === activeIdx}
@@ -253,7 +256,7 @@ function GranteeSearch({ entries, onPick, onCancel }: {
         ))}
       </ul>
       {query.length >= 1 && data && suggestions.length === 0 && (
-        <p className="text-xs text-fg-subtle mt-1.5">Keine Benutzer gefunden.</p>
+        <p className="text-xs text-fg-subtle mt-1.5">{t('dlg_perm_no_users')}</p>
       )}
     </div>
   );
@@ -265,6 +268,7 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
   onRights: (rights: number) => void;
   onApplyToSubfolders: (v: boolean) => void;
 }) {
+  const t = useT();
   const id = useId();
   const fixed = isFixedEntry(entry);
   const form = formFromRights(entry.rights);
@@ -274,10 +278,10 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
 
   return (
     <fieldset disabled={fixed} className="border border-line rounded p-3 space-y-3 min-w-0">
-      <legend className="px-1 text-xs font-medium text-fg-muted">Berechtigungen für „{granteeLabel(entry)}"</legend>
-      {fixed && <p className="text-xs text-fg-subtle">Anonym erhält für E-Mail-Ordner keine Rechte.</p>}
+      <legend className="px-1 text-xs font-medium text-fg-muted">{fmt(t('dlg_perm_for'), { name: granteeLabel(entry) })}</legend>
+      {fixed && <p className="text-xs text-fg-subtle">{t('dlg_perm_anonymous')}</p>}
       <div className="flex items-center gap-2">
-        <label htmlFor={`${id}-role`} className="text-sm text-fg-muted shrink-0">Berechtigungsstufe</label>
+        <label htmlFor={`${id}-role`} className="text-sm text-fg-muted shrink-0">{t('dlg_perm_level')}</label>
         <select id={`${id}-role`} value={entry.role} onChange={(e) => onRole(e.target.value as RoleChoice)}
           className="flex-1 border border-line-strong rounded px-2 py-1.5 text-sm bg-surface text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg">
           {roleChoices(entry.role).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
@@ -285,7 +289,7 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <fieldset className="min-w-0">
-          <legend className={legend}>Lesen</legend>
+          <legend className={legend}>{t('dlg_perm_read')}</legend>
           {READ_OPTIONS.map((o) => (
             <label key={String(o.value)} className={option}>
               <input type="radio" name={`${id}-read`} checked={form.readAll === o.value} onChange={() => set({ readAll: o.value })} />
@@ -294,7 +298,7 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
           ))}
         </fieldset>
         <fieldset className="min-w-0">
-          <legend className={legend}>Schreiben</legend>
+          <legend className={legend}>{t('dlg_perm_write')}</legend>
           {WRITE_OPTIONS.map((o) => (
             <label key={o.key} className={option}>
               <input type="checkbox" checked={form[o.key]}
@@ -306,7 +310,7 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
           ))}
         </fieldset>
         <fieldset className="min-w-0">
-          <legend className={legend}>Löschen</legend>
+          <legend className={legend}>{t('dlg_perm_delete')}</legend>
           {DELETE_OPTIONS.map((o) => (
             <label key={o.value} className={option}>
               <input type="radio" name={`${id}-delete`} checked={form.deleteLevel === o.value} onChange={() => set({ deleteLevel: o.value })} />
@@ -315,7 +319,7 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
           ))}
         </fieldset>
         <fieldset className="min-w-0">
-          <legend className={legend}>Sonstiges</legend>
+          <legend className={legend}>{t('dlg_perm_other')}</legend>
           {OTHER_OPTIONS.map((o) => (
             <label key={o.key} className={option}>
               <input type="checkbox" checked={form[o.key]} onChange={(e) => set({ [o.key]: e.target.checked })} className="rounded" />
@@ -326,7 +330,7 @@ function RightsEditor({ entry, onRole, onRights, onApplyToSubfolders }: {
       </div>
       <label className={option}>
         <input type="checkbox" checked={entry.applyToSubfolders} onChange={(e) => onApplyToSubfolders(e.target.checked)} className="rounded" />
-        Auch für Unterordner übernehmen
+        {t('dlg_perm_subfolders')}
       </label>
     </fieldset>
   );
@@ -336,10 +340,11 @@ function InheritedList({ entries, folderLabel }: {
   entries: FolderPermissionsView['inherited'];
   folderLabel: ((folderId: string) => string | undefined) | undefined;
 }) {
+  const t = useT();
   const headingId = useId();
   return (
     <div className="bg-info-bg border border-info-line rounded p-3">
-      <h3 id={headingId} className="text-xs font-medium text-info-fg mb-1">Geerbte Berechtigungen</h3>
+      <h3 id={headingId} className="text-xs font-medium text-info-fg mb-1">{t('dlg_perm_inherited')}</h3>
       <ul aria-labelledby={headingId} className="space-y-0.5 text-xs text-info-fg">
         {entries.map((e) => (
           <li key={`${e.granteeKey}|${e.fromFolderId}`}>

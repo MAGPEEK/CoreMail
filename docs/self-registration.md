@@ -37,7 +37,7 @@ audit log switched off).
 - The mailbox with the default folders and the default calendar, created by
   the same provisioning as every other mailbox (`ensureMailboxProvisioned`).
 - The password must satisfy the server's password policy (minimum length,
-  BCP → Global Einstellungen → Sicherheit) and is stored with the usual
+  BCP → Globale Einstellungen → Sicherheit) and is stored with the usual
   password hash.
 - The MFA policies apply as for any other account ("MFA für alle Benutzer
   erzwingen" starts the grace period at the first sign-in).

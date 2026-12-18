@@ -324,7 +324,7 @@ function DoneStep({ summary, certificateIssued }: { summary: Summary; certificat
             </a>
           </li>
           <li>
-            <a href="/settings#security" onClick={leave} className={linkCls}>
+            <a href="/settings#signin" onClick={leave} className={linkCls}>
               <ShieldCheck size={16} aria-hidden="true" className="text-accent-fg" />{t('wiz_open_mfa')}
             </a>
           </li>

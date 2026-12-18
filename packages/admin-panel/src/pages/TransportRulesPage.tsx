@@ -3,7 +3,7 @@ import { Modal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  Workflow, Plus, Trash2, Pencil, X, Loader2, ToggleLeft, ToggleRight, RefreshCw,
+  Plus, Trash2, Pencil, X, Loader2, ToggleLeft, ToggleRight, RefreshCw,
   Sparkles, ShieldAlert, ShieldCheck, FileWarning, Mail, AlertTriangle,
   CreditCard, BookOpen, Ban,
 } from 'lucide-react';
@@ -13,6 +13,9 @@ import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
 import { errorMessage } from '../lib/errors.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { EditPanel, ReportDirty } from '../components/EditPanel.js';
 
 interface Condition { field: string; op: string; value: string }
 interface Action    { type: string; value: string }
@@ -74,7 +77,7 @@ const RULE_TEMPLATES: RuleTemplate[] = [
       name: '[EXTERN]-Markierung',
       description: 'Markiert eingehende Mails von externen Absendern',
       priority: 100,
-      conditions: [{ field: 'from', op: 'notContains', value: '@DEINE-DOMAIN.com' }],
+      conditions: [{ field: 'from', op: 'notContains', value: '@IHRE-DOMAIN.com' }],
       actions:    [{ type: 'setSubjectPrefix', value: '[EXTERN] ' }],
     },
   },
@@ -88,7 +91,7 @@ const RULE_TEMPLATES: RuleTemplate[] = [
       name: 'Hinweis externer Absender',
       description: 'Warnhinweis unter Mails externer Absender',
       priority: 200,
-      conditions: [{ field: 'from', op: 'notContains', value: '@DEINE-DOMAIN.com' }],
+      conditions: [{ field: 'from', op: 'notContains', value: '@IHRE-DOMAIN.com' }],
       actions:    [{ type: 'addDisclaimer', value: 'Diese E-Mail stammt von einem externen Absender. Öffnen Sie Links und Anhänge nur, wenn Sie dem Absender vertrauen.' }],
     },
   },
@@ -158,8 +161,8 @@ const RULE_TEMPLATES: RuleTemplate[] = [
       name: 'Compliance-BCC',
       description: 'Alle Mails als BCC an Compliance-Adresse',
       priority: 500,
-      conditions: [{ field: 'to', op: 'contains', value: '@DEINE-DOMAIN.com' }],
-      actions:    [{ type: 'addRecipient', value: 'compliance@DEINE-DOMAIN.com' }],
+      conditions: [{ field: 'to', op: 'contains', value: '@IHRE-DOMAIN.com' }],
+      actions:    [{ type: 'addRecipient', value: 'compliance@IHRE-DOMAIN.com' }],
     },
   },
   {
@@ -174,7 +177,7 @@ const RULE_TEMPLATES: RuleTemplate[] = [
       priority: 25,
       conditions: [
         { field: 'from', op: 'regex',       value: '^(ceo|geschäftsführer|chef|director)[^@]*@' },
-        { field: 'from', op: 'notContains', value: '@DEINE-DOMAIN.com' },
+        { field: 'from', op: 'notContains', value: '@IHRE-DOMAIN.com' },
       ],
       actions:    [{ type: 'setSubjectPrefix', value: '⚠ MÖGLICHES PHISHING — ' }],
     },
@@ -214,7 +217,7 @@ function TemplatePickerModal({
               <Sparkles size={17} className="text-accent-fg" /> Regel aus Vorlage erstellen
             </h2>
             <p className="text-xs text-fg-subtle mt-0.5">
-              Wähle eine Vorlage als Ausgangsbasis — Bedingungen und Aktionen werden vorgefüllt, du passt sie danach an.
+              Wählen Sie eine Vorlage als Ausgangsbasis — Bedingungen und Aktionen werden vorgefüllt, danach passen Sie sie an.
               Transportregeln gelten für Mails, die dieser Server zustellt (eingehend und intern), nicht für Mails an externe Empfänger.
             </p>
           </div>
@@ -264,7 +267,7 @@ function TemplatePickerModal({
 
         <div className="px-5 py-3 border-t border-line flex items-center justify-between shrink-0">
           <p className="text-xs text-fg-subtle">
-            Platzhalter wie <code className="bg-surface-2 px-1 rounded">@DEINE-DOMAIN.com</code> bitte nach Auswahl anpassen.
+            Platzhalter wie <code className="bg-surface-2 px-1 rounded">@IHRE-DOMAIN.com</code> bitte nach Auswahl anpassen.
           </p>
           <button onClick={onClose}
             className="px-3 py-1.5 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">
@@ -278,6 +281,7 @@ function TemplatePickerModal({
 export function TransportRulesPage() {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { can } = usePermissions();
   const canWrite = can('hygiene', 'write');
   const [editItem, setEditItem] = useState<TransportRule | null>(null);
@@ -374,7 +378,10 @@ export function TransportRulesPage() {
               className="p-1.5 text-fg-subtle hover:text-fg-muted hover:bg-surface-2 rounded transition-colors">
               <Pencil size={14} />
             </button>
-            <button onClick={() => { if (window.confirm(`"${rule.name}" ${t('shared_delete_confirm')}`)) deleteMutation.mutate(rule.id); }}
+            <button onClick={async () => {
+                if (!(await confirm({ title: t('cox_tr_delete_title').replace('{name}', rule.name), message: t('cox_tr_delete_message'), confirmLabel: t('tb_delete') }))) return;
+                deleteMutation.mutate(rule.id);
+              }}
               title={t('tb_delete')} aria-label={`${t('tb_delete')}: ${rule.name}`}
               className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded transition-colors">
               <Trash2 size={14} />
@@ -386,14 +393,8 @@ export function TransportRulesPage() {
   ];
 
   return (
-    <div className="p-6 space-y-4">
-      <div className="flex items-center gap-3">
-        <Workflow size={22} className="text-accent-fg" aria-hidden="true" />
-        <div>
-          <h1 className="text-xl font-bold text-fg">{t('nav_transport_rules')}</h1>
-          <p className="text-sm text-fg-subtle">{rules.length} {t('tr_count')}</p>
-        </div>
-      </div>
+    <div className={PAGE_CLASS}>
+      <PageHeader titleKey="nav_transport_rules" description={t('cox_tr_desc')} />
 
       <DataTable<TransportRule>
         caption={t('nav_transport_rules')}
@@ -429,8 +430,8 @@ export function TransportRulesPage() {
             <Can area="hygiene" access="write">
               <button className="btn-secondary flex items-center gap-1.5 text-xs text-danger-fg disabled:opacity-40"
                 disabled={selectedRows.length === 0 || bulkDelete.isPending}
-                onClick={() => {
-                  if (!window.confirm(`${t('tb_delete_selected_confirm')} (${selectedRows.length})\n${selectedRows.map((r) => r.name).join('\n')}`)) return;
+                onClick={async () => {
+                  if (!(await confirm({ title: `${t('tb_delete_selected_confirm')} (${selectedRows.length})`, message: t('cox_tr_delete_many_message'), confirmLabel: t('tb_delete') }))) return;
                   bulkDelete.mutate(selectedRows.map((r) => r.id), { onSuccess: clearSelection });
                 }}>
                 <Trash2 size={13} aria-hidden="true" /> {t('tb_delete')}
@@ -454,34 +455,41 @@ export function TransportRulesPage() {
         />
       )}
       {createOpen && (
-        <RuleModal
+        <RulePanel
           initial={createInitial}
           onClose={() => { setCreateOpen(false); setCreateInitial(null); }}
         />
       )}
-      {editItem && <RuleModal rule={editItem} onClose={() => setEditItem(null)} />}
+      {editItem && <RulePanel rule={editItem} onClose={() => setEditItem(null)} />}
     </div>
   );
 }
 
-// ── Rule Modal ────────────────────────────────────────────────────────────────
-function RuleModal({ rule, initial, onClose }: {
+// ── Rule panel (10.12: side EditPanel like Mailboxes/Domains, for create and edit) ──
+function RulePanel({ rule, initial, onClose }: {
   rule?: TransportRule;
   /** Prefilled from a template selection. Ignored when `rule` (edit mode) is set. */
   initial?: RuleTemplate['rule'] | null;
   onClose: () => void;
 }) {
+  const t = useT();
   const qc = useQueryClient();
-  const [name, setName]         = useState(rule?.name ?? initial?.name ?? '');
-  const [description, setDesc]  = useState(rule?.description ?? initial?.description ?? '');
-  const [priority, setPriority] = useState(rule?.priority ?? initial?.priority ?? 0);
-  const [enabled, setEnabled]   = useState(rule?.enabled ?? true);
-  const [conditions, setConds]  = useState<Condition[]>(
-    rule?.conditions ?? initial?.conditions ?? [{ field: 'from', op: 'contains', value: '' }],
-  );
-  const [actions, setActions]   = useState<Action[]>(
-    rule?.actions ?? initial?.actions ?? [{ type: 'addHeader', value: '' }],
-  );
+  const [start] = useState(() => ({
+    name:        rule?.name ?? initial?.name ?? '',
+    description: rule?.description ?? initial?.description ?? '',
+    priority:    rule?.priority ?? initial?.priority ?? 0,
+    enabled:     rule?.enabled ?? true,
+    conditions:  rule?.conditions ?? initial?.conditions ?? [{ field: 'from', op: 'contains', value: '' }],
+    actions:     rule?.actions ?? initial?.actions ?? [{ type: 'addHeader', value: '' }],
+  }));
+  const [name, setName]         = useState(start.name);
+  const [description, setDesc]  = useState(start.description);
+  const [priority, setPriority] = useState(start.priority);
+  const [enabled, setEnabled]   = useState(start.enabled);
+  const [conditions, setConds]  = useState<Condition[]>(start.conditions);
+  const [actions, setActions]   = useState<Action[]>(start.actions);
+  // a template start counts as unsaved (nothing is stored yet); a blank new form only once edited
+  const dirty = (!rule && !!initial) || JSON.stringify({ name, description, priority, enabled, conditions, actions }) !== JSON.stringify(start);
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -502,34 +510,24 @@ function RuleModal({ rule, initial, onClose }: {
   function updateCond(i: number, field: Partial<Condition>) { setConds(cs => cs.map((c, j) => j === i ? { ...c, ...field } : c)); }
   function updateAction(i: number, field: Partial<Action>) { setActions(as => as.map((a, j) => j === i ? { ...a, ...field } : a)); }
 
-  const titleId = useId();
-  return (
-    <Modal
-      onClose={onClose}
-      labelledBy={titleId}
-
-      closeOnBackdrop={false}
-      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-scrim/40 p-4"
-      className="bg-surface rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto"
-    >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-line sticky top-0 bg-surface">
-          <h2 id={titleId} className="font-semibold text-fg">{rule ? 'Regel bearbeiten' : 'Neue Transportregel'}</h2>
-          <button type="button" onClick={onClose} aria-label="Schließen" className="text-fg-subtle hover:text-fg-muted"><X size={18} /></button>
-        </div>
-        <div className="p-5 space-y-5">
+  const id = useId();
+  const content = (
+        <div className="space-y-5">
+          <ReportDirty dirty={dirty} />
           {/* Basic data */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2">
-              <label className="field-label">Name</label>
-              <input value={name} onChange={e => setName(e.target.value)} className="input" placeholder="z.B. Spam-Disclaimer anfügen" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label htmlFor={`${id}-name`} className="field-label">Name</label>
+              <input id={`${id}-name`} value={name} onChange={e => setName(e.target.value)} className="input" placeholder="z.B. Spam-Disclaimer anfügen" />
             </div>
-            <div className="col-span-2">
-              <label className="field-label">Beschreibung (optional)</label>
-              <input value={description} onChange={e => setDesc(e.target.value)} className="input" />
+            <div className="sm:col-span-2">
+              <label htmlFor={`${id}-desc`} className="field-label">Beschreibung (optional)</label>
+              <input id={`${id}-desc`} value={description} onChange={e => setDesc(e.target.value)} className="input" />
             </div>
             <div>
-              <label className="field-label">Priorität (niedriger = zuerst)</label>
-              <input type="number" value={priority} onChange={e => setPriority(Number(e.target.value))} className="input" min={0} max={9999} />
+              <label htmlFor={`${id}-prio`} className="field-label">Priorität (niedriger = zuerst)</label>
+              <input id={`${id}-prio`} type="number" value={priority} onChange={e => setPriority(Number(e.target.value))} className="input" min={0} max={9999} aria-describedby={`${id}-prio-hint`} />
+              <p id={`${id}-prio-hint`} className="mt-1 text-xs text-fg-subtle">{t('cox_tr_priority_hint')}</p>
             </div>
             <div className="flex items-end">
               <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
@@ -547,14 +545,14 @@ function RuleModal({ rule, initial, onClose }: {
                 className="text-xs text-accent-fg hover:text-accent-fg">+ Bedingung</button>
             </div>
             {conditions.map((c, i) => (
-              <div key={i} className="flex gap-2 mb-2 items-center">
-                <select value={c.field} onChange={e => updateCond(i, { field: e.target.value })} className="input w-36">
+              <div key={i} className="flex flex-wrap sm:flex-nowrap gap-2 mb-2 items-center">
+                <select value={c.field} onChange={e => updateCond(i, { field: e.target.value })} className="input w-36" aria-label={t('cox_tr_field')}>
                   {CONDITION_FIELDS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
                 </select>
-                <select value={c.op} onChange={e => updateCond(i, { op: e.target.value })} className="input w-32">
+                <select value={c.op} onChange={e => updateCond(i, { op: e.target.value })} className="input w-32" aria-label={t('cox_tr_operator')}>
                   {CONDITION_OPS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
-                <input value={c.value} onChange={e => updateCond(i, { value: e.target.value })} className="input flex-1" placeholder="Wert" />
+                <input value={c.value} onChange={e => updateCond(i, { value: e.target.value })} className="input flex-1" placeholder="Wert" aria-label={t('cox_tr_value')} />
                 <button aria-label="Bedingung entfernen" onClick={() => setConds(cs => cs.filter((_, j) => j !== i))} className="p-1.5 text-fg-subtle hover:text-danger-fg">
                   <X size={14} />
                 </button>
@@ -570,11 +568,11 @@ function RuleModal({ rule, initial, onClose }: {
                 className="text-xs text-accent-fg hover:text-accent-fg">+ Aktion</button>
             </div>
             {actions.map((a, i) => (
-              <div key={i} className="flex gap-2 mb-2 items-center">
-                <select value={a.type} onChange={e => updateAction(i, { type: e.target.value })} className="input w-48">
-                  {ACTION_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+              <div key={i} className="flex flex-wrap sm:flex-nowrap gap-2 mb-2 items-center">
+                <select value={a.type} onChange={e => updateAction(i, { type: e.target.value })} className="input w-48" aria-label={t('cox_tr_action')}>
+                  {ACTION_TYPES.map(at => <option key={at.value} value={at.value}>{at.label}</option>)}
                 </select>
-                <input value={a.value} onChange={e => updateAction(i, { value: e.target.value })} className="input flex-1" placeholder="Wert (optional)" />
+                <input value={a.value} onChange={e => updateAction(i, { value: e.target.value })} className="input flex-1" placeholder="Wert (optional)" aria-label={t('cox_tr_value')} />
                 <button aria-label="Aktion entfernen" onClick={() => setActions(as => as.filter((_, j) => j !== i))} className="p-1.5 text-fg-subtle hover:text-danger-fg">
                   <X size={14} />
                 </button>
@@ -583,14 +581,18 @@ function RuleModal({ rule, initial, onClose }: {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button onClick={onClose} className="btn-secondary">Abbrechen</button>
+            <button onClick={onClose} className="btn-secondary">{t('action_cancel')}</button>
             <button onClick={() => mutation.mutate()} disabled={mutation.isPending || !name || conditions.length === 0 || actions.length === 0}
               className="btn-primary flex items-center gap-1.5">
               {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-              {rule ? 'Speichern' : 'Erstellen'}
+              {rule ? t('action_save') : 'Erstellen'}
             </button>
           </div>
         </div>
-    </Modal>
+  );
+
+  return (
+    <EditPanel kind="transport-rule" title={rule ? 'Regel bearbeiten' : 'Neue Transportregel'} {...(rule ? { subtitle: rule.name } : {})}
+      tabs={[{ id: 'rule', label: t('mbox_tab_general'), content }]} onClose={onClose} />
   );
 }

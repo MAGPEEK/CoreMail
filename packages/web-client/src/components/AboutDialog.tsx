@@ -19,7 +19,7 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
   const version = latestReleasedVersion(data?.versions);
   return (
     <Modal onClose={onClose} labelledBy="about-title" className="bg-surface rounded-xl shadow-2xl w-full max-w-sm p-6">
-      <h2 id="about-title" className="text-lg font-semibold text-fg">{fmt(t('help_cmd_about'), { product: productName })}</h2>
+      <h2 id="about-title" className="text-base font-semibold text-fg">{fmt(t('help_cmd_about'), { product: productName })}</h2>
       <p className="mt-2 text-sm text-fg-muted">
         {version ? fmt(t('help_about_version'), { version }) : isError ? t('help_about_unknown') : '…'}
       </p>

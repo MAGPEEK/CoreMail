@@ -281,7 +281,9 @@ export function appointmentOf(logon: LogonState, folderCounter: bigint, counter:
 
   // Meeting
   const recipients = recipientsOf(main);
-  const owner = mailbox.email.toLowerCase();
+  // 10.12: a calendar shared with the user belongs to its owner, not to the logon's mailbox
+  const self = record.owner ?? { email: mailbox.email, displayName: mailbox.displayName };
+  const owner = self.email.toLowerCase();
   const organizer = main.organizer?.toLowerCase() ?? null;
   const meeting = main.attendees.length > 0;
   const organized = meeting && (organizer === null || organizer === owner);
@@ -298,7 +300,7 @@ export function appointmentOf(logon: LogonState, folderCounter: bigint, counter:
   set(Named.ToAttendeesString, names(attendees.filter((r) => r.type === RecipientKind.To)));
   set(Named.CcAttendeesString, names(attendees.filter((r) => r.type === RecipientKind.Cc)));
   set(Named.AllAttendeesString, names(attendees));
-  const from = meeting && main.organizer ? { name: recipients[0]?.displayName ?? main.organizer, email: main.organizer } : { name: mailbox.displayName, email: mailbox.email };
+  const from = meeting && main.organizer ? { name: recipients[0]?.displayName ?? main.organizer, email: main.organizer } : { name: self.displayName, email: self.email };
   for (const [name, addr, type, entry] of [
     [Tag.SenderName, Tag.SenderEmailAddress, Tag.SenderAddressType, Tag.SenderEntryId],
     [Tag.SentRepresentingName, Tag.SentRepresentingEmailAddress, Tag.SentRepresentingAddressType, Tag.SentRepresentingEntryId],

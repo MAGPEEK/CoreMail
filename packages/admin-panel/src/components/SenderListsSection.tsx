@@ -10,6 +10,8 @@ import { ApiError, errorMessage } from '../lib/errors.js';
 import { Toggle } from './Toggle.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { IdnText } from './IdnText.js';
+import { useConfirm } from './ConfirmDialog.js';
+import { useT } from '../i18n/useT.js';
 import {
   creatableScopes, effectiveScope,
   filterEntries, patternDisplay, targetDisplay, importErrorText, patternPlaceholder, LIST_TYPE_LABEL, SCOPE_LABEL, PATTERN_TYPE_LABEL,
@@ -22,6 +24,8 @@ const BASE = '/admin/security/sender-lists';
 const inputCls = 'border border-line-strong rounded px-2 py-1.5 text-sm bg-surface text-fg focus:outline-none focus:ring-2 focus:ring-accent-fg';
 
 export function SenderListsSection() {
+  const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [tab, setTab] = useState<ListType>('BLOCK');
   const [query, setQuery] = useState('');
@@ -68,6 +72,15 @@ export function SenderListsSection() {
       toast.error(errors.length ? `Import abgelehnt:\n${importErrorText(errors)}` : errorMessage(e, 'Import fehlgeschlagen'));
     },
   });
+
+  async function removeEntry(e: SenderListEntry) {
+    if (!(await confirm({
+      title: t('smx_sl_delete_title').replace('{pattern}', e.pattern),
+      message: t('smx_sl_delete_msg'),
+      confirmLabel: t('action_delete'),
+    }))) return;
+    remove.mutate(e.id);
+  }
 
   async function onFile(file: File | undefined) {
     if (!file) return;
@@ -135,7 +148,7 @@ export function SenderListsSection() {
           <label className="text-xs text-fg-muted flex flex-col gap-1">
             Typ
             <select value={patternType} onChange={(e) => setPatternType(e.target.value as PatternType)} className={inputCls}>
-              {(['EXACT', 'WILDCARD', 'REGEX'] as const).map((t) => <option key={t} value={t}>{PATTERN_TYPE_LABEL[t]}</option>)}
+              {(['EXACT', 'WILDCARD', 'REGEX'] as const).map((pt) => <option key={pt} value={pt}>{PATTERN_TYPE_LABEL[pt]}</option>)}
             </select>
           </label>
           <label className="text-xs text-fg-muted flex flex-col gap-1">
@@ -194,7 +207,7 @@ export function SenderListsSection() {
                   <td className="px-3 py-2 text-xs text-fg-subtle">{e.comment}</td>
                   <td className="px-3 py-2 text-right">
                     <button type="button" aria-label={`Eintrag ${e.pattern} löschen`}
-                      onClick={() => { if (window.confirm(`Eintrag „${e.pattern}" wirklich löschen?`)) remove.mutate(e.id); }}
+                      onClick={() => { void removeEntry(e); }}
                       className="text-fg-subtle hover:text-danger-fg transition-colors p-1">
                       <Trash2 size={14} />
                     </button>

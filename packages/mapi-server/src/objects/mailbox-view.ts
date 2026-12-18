@@ -8,6 +8,8 @@
  * (it refuses a store without them); they hold no items yet and refuse new ones.
  * 10.11: on an own logon the Calendar folder shows the default calendar; every other
  * calendar of the owner is a subfolder of it (appointments: objects/appointment.ts, writes: rop/ops/calendar.ts).
+ * 10.12: so are the calendars other users shared with the user ("[Geteilt] <name>"); a delegated
+ * logon shows the delegator's calendars.
  * The Outbox only holds messages being sent in the current session (a message
  * created there lives in memory until it is submitted). Recoverable-items
  * folders are not part of the tree.
@@ -79,6 +81,17 @@ const IPM_SPECIAL_NAMES: ReadonlySet<string> = new Set(
   SPECIALS.filter((s) => s.parent === SpecialCounter.IpmSubtree).map((s) => s.name.toLowerCase()),
 );
 
+/** 10.12: prefix of a calendar shared with the user (the name CalDAV shows it under, caldav-server SHARED_CALENDAR_PREFIX). */
+export const SHARED_CALENDAR_PREFIX = '[Geteilt] ';
+
+/** 10.12: a calendar folder's name; a shared one's carries the prefix, and its owner when the name is taken. */
+function calendarFolderName(c: CalendarRecord, taken: Set<string>): string {
+  let name = c.sharedBy ? `${SHARED_CALENDAR_PREFIX}${c.name}` : c.name;
+  if (c.sharedBy && taken.has(name.toLowerCase())) name = `${name} (${c.sharedBy.displayName})`;
+  taken.add(name.toLowerCase());
+  return name;
+}
+
 export class MailboxView {
   private readonly nodes = new Map<bigint, FolderNode>();
   private readonly byRecord = new Map<string, FolderNode>();
@@ -120,8 +133,13 @@ export class MailboxView {
       this.byRecord.set(r.id, node);
     }
     // The default calendar keeps the Calendar folder (its ID never changes); others sort as webmail lists them.
-    const ordered = [...calendars].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
-    const main = ordered.find((c) => c.isDefault) ?? ordered[0];
+    // 10.12: calendars shared with the user follow the mailbox's own (never the Calendar folder itself).
+    const order = (a: CalendarRecord, b: CalendarRecord): number => Number(a.sharedBy !== null) - Number(b.sharedBy !== null)
+      || a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1);
+    const ordered = [...calendars].sort(order);
+    const own = ordered.filter((c) => c.sharedBy === null);
+    const main = own.find((c) => c.isDefault) ?? own[0];
+    const names = new Set<string>();
     for (const c of ordered) {
       if (c === main) {
         this.nodes.get(SpecialCounter.Calendar)!.calendar = c;
@@ -131,7 +149,7 @@ export class MailboxView {
       const counter = c.clientId ?? calendarFolderCounter(c.id);
       this.byCalendar.set(c.id, counter);
       this.nodes.set(counter, {
-        counter, parentCounter: SpecialCounter.Calendar, displayName: c.name, record: null, special: null, role: null,
+        counter, parentCounter: SpecialCounter.Calendar, displayName: calendarFolderName(c, names), record: null, special: null, role: null,
         hidden: false, containerClass: 'IPF.Appointment', calendar: c,
       });
     }

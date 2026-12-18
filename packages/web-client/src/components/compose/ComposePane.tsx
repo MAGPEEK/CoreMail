@@ -25,6 +25,7 @@ import { useComposeTemplateActions } from './ComposeTemplateActions.js';
 import { EmojiPopover } from './EmojiPopover.js';
 import { PromptDialog } from '../PromptDialog.js';
 import { isModalOpen } from '../Modal.js';
+import { confirmDialog } from '../../lib/confirm.js';
 import { queueHeldSend } from '../DelayedSendToast.js';
 import { attachmentsAfterSave, finishRuntime, type ComposePayload } from './composeRuntime.js';
 import { hasLiveOpener, postToOpenerAndWait, trackPopout } from './popoutChannel.js';
@@ -404,7 +405,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   };
 
   /** Checks before a send; false = do not send. */
-  const readyToSend = (): boolean => {
+  const readyToSend = async (): Promise<boolean> => {
     if (!canSend || busyAction.current || runtime.finished) return false;
     if (blockers.missingTo) {
       toast.error(t('compose_send_need_to_focus'));
@@ -416,7 +417,10 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
       return false;
     }
     const forgotten = needsAttachmentReminder(composePrefs.attachmentReminder, attachments.length, subject, editorHtml());
-    return !forgotten || window.confirm(fmt(t('compose_attachment_reminder'), { word: forgotten }));
+    return !forgotten || confirmDialog({
+      title: t('confirm_attachment_title'), message: fmt(t('confirm_attachment_body'), { word: forgotten }),
+      confirmLabel: t('confirm_send_anyway'), tone: 'primary',
+    });
   };
   const sendFlags = (): SendFlags => ({ requestReceipt: requestReceipt && receiptOption.visible, requestDeliveryReceipt: deliveryReceipt });
   const sendOptions = () => {
@@ -430,8 +434,8 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
    * this tab is closed. Undo reopens the draft. In its own window the send is
    * handed to the main window (its undo toast) and the window closes.
    */
-  const send = () => {
-    if (!readyToSend()) return;
+  const send = async () => {
+    if (!(await readyToSend())) return;
     if (variant === 'window' && hasLiveOpener()) { void handOffSend(); return; }
     sendHere();
   };
@@ -477,7 +481,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
 
   const schedule = async (date: Date) => {
     setPopover(null);
-    if (!readyToSend()) return;
+    if (!(await readyToSend())) return;
     busyAction.current = true;
     setScheduling(true);
     try {
@@ -495,7 +499,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   };
 
   const discard = async () => {
-    if (!window.confirm(t('draft_discard_confirm'))) return;
+    if (!(await confirmDialog({ title: t('confirm_draft_discard_title'), message: t('confirm_draft_discard_body'), confirmLabel: t('confirm_discard') }))) return;
     runtime.finished = true;
     saver.dispose();                    // no further autosave
     try {
@@ -520,7 +524,8 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     try {
       await saver.flush();
     } catch {
-      if (!window.confirm(t('compose_close_unsaved'))) { busyAction.current = false; return; }
+      const ok = await confirmDialog({ title: t('confirm_close_unsaved_title'), message: t('confirm_close_unsaved_body'), confirmLabel: t('confirm_close_anyway') });
+      if (!ok) { busyAction.current = false; return; }
     }
     saver.dispose();
     if (pending && saver.draftId) toast.success(t('draft_saved_closed'));
@@ -553,10 +558,10 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     }
   };
 
-  const togglePlain = () => {
+  const togglePlain = async () => {
     if (!plainText) {
       const text = editorText();
-      if (text.trim() && !window.confirm(t('compose_plain_confirm'))) return;
+      if (text.trim() && !(await confirmDialog({ title: t('confirm_plain_title'), message: t('confirm_plain_body'), confirmLabel: t('confirm_convert'), tone: 'primary' }))) return;
       editor?.commands.setContent(textToParagraphsHtml(text));
       setQuoteFolded(false);
     }
@@ -694,7 +699,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   });
 
   const commandActions: ComposeCommandActions = {
-    send,
+    send: () => { void send(); },
     openSchedule: (anchor) => setPopover({ kind: 'schedule', anchor }),
     discard: () => { void discard(); },
     attachFile: () => fileInput.current?.click(),
@@ -709,7 +714,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
     toggleFrom: () => { setShowFrom((v) => !v); },
     checkNames: () => { void checkNames(); },
     setImportance: (level) => { setImportance(level); touch(); },
-    togglePlain,
+    togglePlain: () => { void togglePlain(); },
     toggleFormatBar: () => updatePreferences({ compose: { composeFormatBar: !composePrefs.composeFormatBar } }),
     openOptions: () => setDialog({ kind: 'options' }),
     checkAccessibility: openAccessibilityCheck,
@@ -720,7 +725,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const onKeyDown = (e: React.KeyboardEvent) => {
     // keys typed in the link dialog (a portal) bubble here too
     if (isModalOpen()) return;
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); return; }
     if (e.key === 'Escape' && !e.defaultPrevented && !popover) { e.preventDefault(); void close(); }
   };
 

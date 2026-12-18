@@ -25,6 +25,7 @@ const listeners: Row[] = [
 const audits: Row[] = [];
 const settings: Row = { id: 'singleton', requireMfaForAdmins: false, httpsAllowLegacyTls: false };
 let relayRow: Row | null = null;
+const smtpRow: Row = { id: 'singleton', maxMessageSizeMb: 25, smarthostPassword: '' };
 
 installFakePrisma({
   user: {
@@ -36,6 +37,9 @@ installFakePrisma({
   serverSettings: {
     findUnique: () => ({ ...settings }),
     upsert: (a) => { Object.assign(settings, (a as { update: Row }).update); return settings; },
+  },
+  smtpSettings: {
+    upsert: (a) => { Object.assign(smtpRow, (a as { update: Row }).update); return { ...smtpRow }; },
   },
   serviceListener: {
     count: () => 1,
@@ -262,4 +266,18 @@ test('10.5 send limit API: defaults 200 / 1000 / on / no block; partial PUT, bou
   }
   assert.equal((await call('PUT', '/api/v1/admin/smtp-config/send-rate', 'VIEW_ONLY_ORG', { enabled: false })).status, 403);
   assert.equal(settings['sendRateLimitEnabled'], undefined, 'read-only role changed nothing');
+});
+
+test('maximum message size: the SMTP editor writes SmtpSettings and ServerSettings together (10.12)', async () => {
+  settings['maxMessageSizeMb'] = 10;
+  const before = await call('GET', '/api/v1/admin/smtp-config/settings', 'SERVER_MANAGEMENT');
+  assert.equal(before.status, 200);
+  assert.equal(before.json['serverMaxMessageSizeMb'], 10, 'GET reports the ServerSettings copy');
+  const saved = await call('PUT', '/api/v1/admin/smtp-config/settings', 'SERVER_MANAGEMENT', { maxMessageSizeMb: 40 });
+  assert.equal(saved.status, 200);
+  assert.equal(smtpRow['maxMessageSizeMb'], 40);
+  assert.equal(settings['maxMessageSizeMb'], 40, 'IMAP / client limit follows');
+  settings['maxMessageSizeMb'] = 40;
+  await call('PUT', '/api/v1/admin/smtp-config/settings', 'SERVER_MANAGEMENT', { maxRecipients: 50 });
+  assert.equal(settings['maxMessageSizeMb'], 40, 'a save without the size leaves both alone');
 });

@@ -17,7 +17,7 @@ the server, per domain and per mailbox.
 ## Ports vs. Zugriff
 
 Two different things decide whether a client can use a protocol, and the BCP shows both on one
-page (*Protokolle & Dienste*, `/services`; the old sub-page links `/services/imap`, `/services/pop3`,
+page (*Protokolle & Clients*, `/services`; the old sub-page links `/services/imap`, `/services/pop3`,
 `/services/smtp-receive` redirect to the matching protocol card, e.g. `/services#protocol-imap`):
 
 | | Port (listener) | Access (protocol switch) |
@@ -177,7 +177,7 @@ Only enabled protocols are announced:
 
 ## Administration
 
-**BCP**: server level under *Protokolle & Dienste* (access switch per protocol, next to its
+**BCP**: server level under *Protokolle & Clients* (access switch per protocol, next to its
 ports), domain level in *Domain bearbeiten*, mailbox level in the mailbox edit dialog (Erben / An /
 Aus — "Erben" names what it resolves to, e.g. "Erben (an)"). Every row shows the effective value and
 the level that decides it, e.g. "aus (Domain)", "an (serverweit)", "an (Postfach)".

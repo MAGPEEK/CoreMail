@@ -3,69 +3,74 @@ import { usePreferences } from '../../store/preferences.js';
 import type { MarkReadMode, NewMailNotification, ReceiptPolicy } from '../../lib/preferences.js';
 import { CheckField, Group, SectionHeader, SelectField } from './controls.js';
 import { TrustedSendersSettings } from './TrustedSendersSettings.js';
+import { fmt, useT } from '../../i18n/useT.js';
+import type { TranslationKey } from '../../i18n/translations.js';
 
-const MARK_READ: ReadonlyArray<{ value: MarkReadMode; label: string }> = [
-  { value: 'immediately', label: 'Sofort beim Öffnen' },
-  { value: 'delay', label: 'Nach einigen Sekunden im Lesebereich' },
-  { value: 'manual', label: 'Nur manuell' },
+type Opts<T> = ReadonlyArray<{ value: T; label: TranslationKey }>;
+
+const MARK_READ: Opts<MarkReadMode> = [
+  { value: 'immediately', label: 'stg_markread_now' },
+  { value: 'delay', label: 'stg_markread_delay' },
+  { value: 'manual', label: 'stg_markread_manual' },
 ];
-const DELAYS = [2, 5, 10, 30, 60].map((s) => ({ value: s, label: `${s} Sekunden` }));
-const REQUEST: ReadonlyArray<{ value: ReceiptPolicy; label: string }> = [
-  { value: 'never', label: 'Nie anfordern' },
-  { value: 'ask', label: 'Beim Verfassen auswählbar' },
-  { value: 'always', label: 'Immer anfordern' },
+const DELAYS = [2, 5, 10, 30, 60];
+const REQUEST: Opts<ReceiptPolicy> = [
+  { value: 'never', label: 'stg_receipt_req_never' },
+  { value: 'ask', label: 'stg_receipt_req_ask' },
+  { value: 'always', label: 'stg_receipt_req_always' },
 ];
-const ANSWER: ReadonlyArray<{ value: ReceiptPolicy; label: string }> = [
-  { value: 'never', label: 'Nie senden' },
-  { value: 'ask', label: 'Jedes Mal fragen' },
-  { value: 'always', label: 'Immer senden' },
+const ANSWER: Opts<ReceiptPolicy> = [
+  { value: 'never', label: 'stg_receipt_ans_never' },
+  { value: 'ask', label: 'stg_receipt_ans_ask' },
+  { value: 'always', label: 'stg_receipt_ans_always' },
 ];
-const NOTIFY: ReadonlyArray<{ value: NewMailNotification; label: string }> = [
-  { value: 'toast', label: 'Hinweis einblenden' },
-  { value: 'sound', label: 'Ton abspielen' },
-  { value: 'none', label: 'Keine Benachrichtigung' },
+const NOTIFY: Opts<NewMailNotification> = [
+  { value: 'toast', label: 'stg_notify_toast' },
+  { value: 'sound', label: 'stg_notify_sound' },
+  { value: 'none', label: 'stg_notify_none' },
 ];
 
 export function ReadingSettings() {
   const reading = usePreferences((s) => s.prefs.reading);
   const notification = usePreferences((s) => s.prefs.view.newMailNotification);
   const update = usePreferences((s) => s.update);
-  const delayOptions = DELAYS.some((d) => d.value === reading.markReadDelaySec)
-    ? DELAYS
-    : [...DELAYS, { value: reading.markReadDelaySec, label: `${reading.markReadDelaySec} Sekunden` }];
+  const t = useT();
+  const tr = <T extends string>(opts: Opts<T>) => opts.map((o) => ({ value: o.value, label: t(o.label) }));
+  const delayOptions = (DELAYS.includes(reading.markReadDelaySec) ? DELAYS : [...DELAYS, reading.markReadDelaySec])
+    .map((s) => ({ value: s, label: fmt(t('stg_seconds'), { n: s }) }));
 
   return (
     <section className="space-y-8">
-      <SectionHeader title="Lesen" description="Wie geöffnete Nachrichten behandelt werden. Gilt auf allen Geräten." />
+      <SectionHeader title={t('stg_reading_title')} description={t('stg_reading_desc')} />
 
-      <Group title="Als gelesen markieren">
-        <SelectField label="Nachrichten als gelesen markieren" value={reading.markRead} options={MARK_READ}
+      <Group title={t('stg_markread_group')}>
+        <SelectField label={t('stg_markread_label')} value={reading.markRead} options={tr(MARK_READ)}
           onChange={(markRead) => update({ reading: { markRead } })} />
         {reading.markRead === 'delay' && (
-          <SelectField label="Verzögerung" value={reading.markReadDelaySec} options={delayOptions}
+          <SelectField label={t('stg_delay')} value={reading.markReadDelaySec} options={delayOptions}
             onChange={(markReadDelaySec) => update({ reading: { markReadDelaySec } })} />
         )}
       </Group>
 
-      <Group title="Lesebestätigungen">
-        <SelectField label="Für gesendete Nachrichten" value={reading.requestReceipts} options={REQUEST}
+      <Group title={t('stg_receipts')}>
+        <SelectField label={t('stg_receipts_sent')} value={reading.requestReceipts} options={tr(REQUEST)}
           onChange={(requestReceipts) => update({ reading: { requestReceipts } })} />
-        <SelectField label="Auf Anforderungen antworten" value={reading.answerReceipts} options={ANSWER}
+        <SelectField label={t('stg_receipts_answer')} value={reading.answerReceipts} options={tr(ANSWER)}
           onChange={(answerReceipts) => update({ reading: { answerReceipts } })}
-          hint="„Immer senden“ antwortet automatisch nur an die Domäne des Absenders – sonst wird gefragt. Nachrichten im Junk-Ordner werden nie bestätigt." />
+          hint={t('stg_receipts_answer_hint')} />
       </Group>
 
       <TrustedSendersSettings />
 
-      <Group title="Benachrichtigung bei neuer Nachricht">
-        <SelectField label="Art der Benachrichtigung" value={notification} options={NOTIFY}
+      <Group title={t('stg_new_mail_notify')}>
+        <SelectField label={t('stg_notify_kind')} value={notification} options={tr(NOTIFY)}
           onChange={(newMailNotification) => update({ view: { newMailNotification } })} />
       </Group>
 
-      <Group title="Abmelden">
-        <CheckField label="Gelöschte Elemente beim Abmelden leeren" checked={reading.emptyTrashOnLogout}
+      <Group title={t('stg_logout')}>
+        <CheckField label={t('stg_empty_trash_logout')} checked={reading.emptyTrashOnLogout}
           onChange={(emptyTrashOnLogout) => update({ reading: { emptyTrashOnLogout } })}
-          hint="Geleerte Nachrichten bleiben für die Aufbewahrungsfrist unter „Gelöschte Elemente wiederherstellen“ verfügbar." />
+          hint={t('stg_empty_trash_logout_hint')} />
       </Group>
     </section>
   );

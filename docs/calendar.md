@@ -52,16 +52,26 @@ are not synchronised over EAS.
 
 ### Show as and free/busy
 
-`POST /api/v1/calendar/freebusy` returns, per requested address, the busy time from the calendars
-the caller may see — the own calendars and calendars shared with the caller (unchanged since
-3.18.17). `FREE` events do not block; `TENTATIVE` (or `STATUS:TENTATIVE`) is reported as
-`tentative`, `OOF` as `oof`; `CANCELLED` events are left out. Users without access are returned
-with `visible: false` — their availability is unknown, not free. Private events of others show no
-subject, confidential ones are left out; an occurrence counts with the stricter classification of
-its series and its own override (a private occurrence of a public series is masked — in the event
-list too). Addresses are looked up only among the caller, the address-list users of the caller's
-domain (not hidden from the address list) and users who shared a calendar with the caller;
-anything else is `found: false` (no directory enumeration). Meeting-time suggestions use the
+`POST /api/v1/calendar/freebusy` returns, per requested address, the busy time the caller may
+see (storage `free-busy.ts`, shared with the meeting-time suggestions and the availability
+service of MAPI clients, [mapi.md](mapi.md#freebusy-availability)):
+
+- **Same domain (10.12)**: every colleague of the caller's own domain shows busy time — the busy /
+  tentative / out-of-office blocks of all the colleague's own calendars, **without subject**.
+  A Shared Mailbox of the domain has no calendar and shows as free.
+- **Details** come only from the caller's own calendars and calendars shared with the caller (as
+  since 3.18.17): the subject of public events; private events of others show no subject.
+- **Other domains**: only calendars the user shared with the caller.
+- Confidential events of others are always left out; an occurrence counts with the stricter
+  classification of its series and its own override (a private occurrence of a public series is
+  masked — in the event list too).
+
+`FREE` events do not block; `TENTATIVE` (or `STATUS:TENTATIVE`) is reported as `tentative`, `OOF`
+as `oof`; `CANCELLED` events are left out. Users without access are returned with
+`visible: false` — their availability is unknown, not free. Addresses are looked up only among the
+caller, the address-list users and Shared Mailboxes of the caller's domain (not hidden from the
+address list) and users who shared a calendar with the caller; anything else — unknown, another
+domain, inactive — is `found: false` (no directory enumeration). Meeting-time suggestions use the
 same lookup.
 
 ### Meeting-time suggestions

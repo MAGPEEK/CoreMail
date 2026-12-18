@@ -22,10 +22,11 @@ import { BufferWriter } from '../../wire/writer.js';
 import { counterOf, folderNode, folderRecordId, messagesByIds, refreshView } from './common.js';
 import { loadTableRows } from './table.js';
 import { updateFolder } from './sync-import.js';
+import { restoreAppointment, trashAppointment } from './appointment-trash.js';
 import {
-  calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, renameCalendarFolder,
+  assertCalendarWritable, assertEventWritable, calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, renameCalendarFolder,
 } from './calendar.js';
-import { MailboxFullError, type MailStore } from '../../store/types.js';
+import { MailboxFullError, type CalendarRecord, type MailStore } from '../../store/types.js';
 import type { LogonState, TableSource, TableState } from '../../objects/state.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import { BufferReader } from '../../wire/reader.js';
@@ -239,11 +240,15 @@ export async function deleteFolderMessages(store: MailStore, logon: LogonState, 
   const fai = new Set((await store.listAssociated(logon.mailbox.mailboxId, node.counter)).map((r) => r.counter));
   const faiIds = counters.filter((c) => fai.has(c));
   const rest = counters.filter((c) => !fai.has(c));
-  // refused before anything is deleted (MS-OXCFXICS 3.2.5.9.4.5)
-  if (rest.length > 0 && node.calendar && logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+  // refused before anything is deleted (MS-OXCFXICS 3.2.5.9.4.5); 10.12: a read-only calendar or a masked event
+  const eventIds = rest.length > 0 && node.calendar ? await calendarEventIds(store, logon, node.calendar.id, rest) : [];
+  if (eventIds.length > 0) {
+    assertCalendarWritable(logon, node.calendar);
+    for (const r of await store.calendarEvents(logon.mailbox, eventIds)) assertEventWritable(r);
+  }
   let deleted = await store.deleteAssociated(logon.mailbox, node.counter, faiIds);
   if (rest.length > 0 && node.calendar) {
-    deleted += await store.deleteCalendarEvents(logon.mailbox, await calendarEventIds(store, logon, node.calendar.id, rest));
+    deleted += await store.deleteCalendarEvents(logon.mailbox, eventIds);
   } else if (rest.length > 0 && node.record) {
     const uids = [...(await store.findMessagesByCounters(node.record.id, rest)).values()].map((m) => m.uid);
     deleted += await store.deleteMessages(logon.mailbox, node.record.id, uids);
@@ -280,8 +285,12 @@ export const ropMoveCopyMessages = defineRop<MoveCopyReq>({
     await refreshView(ctx.store, source.logon);
     if (dest.logon !== source.logon) await refreshView(ctx.store, dest.logon);
     const sourceNode = folderNode(source.logon, source.counter);
-    if (sourceNode.calendar) {
-      const done = await moveAppointments(ctx, source.logon, sourceNode.calendar.id, dest.logon === source.logon ? folderNode(dest.logon, dest.counter) : null, req);
+    const destNode = folderNode(dest.logon, dest.counter);
+    if (sourceNode.calendar || destNode.calendar) {
+      const same = dest.logon === source.logon;
+      const done = sourceNode.calendar
+        ? await moveAppointments(ctx, source.logon, sourceNode.calendar, same ? destNode : null, req)
+        : await restoreAppointments(ctx, source.logon, sourceNode, same ? destNode : null, req);
       return okResponse(RopId.MoveCopyMessages, req.sourceIndex).u8(done < req.messageIds.length ? 1 : 0).toBuffer();
     }
     const from = { mailbox: source.logon.mailbox, folderId: folderRecordId(folderNode(source.logon, source.counter)) };
@@ -295,20 +304,42 @@ export const ropMoveCopyMessages = defineRop<MoveCopyReq>({
 });
 
 /**
- * 10.11: appointments moved or copied to another calendar of the same mailbox, or moved to
- * Deleted Items (deleted). `dest` null: another logon (refused).
+ * 10.11: appointments moved or copied to another calendar of the same owner, or moved to
+ * Deleted Items (10.12: kept there as a deleted appointment). `dest` null: another logon (refused).
  */
-async function moveAppointments(ctx: RopContext, logon: LogonState, calendarId: string, dest: FolderNode | null, req: MoveCopyReq): Promise<number> {
-  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+async function moveAppointments(ctx: RopContext, logon: LogonState, calendar: CalendarRecord, dest: FolderNode | null, req: MoveCopyReq): Promise<number> {
   const toTrash = dest?.role === 'trash' && !req.copy;
   if (!dest || (!dest.calendar && !toTrash)) throw new RopError(Ec.NotSupported, 'appointments move only between calendars');
-  const ids = await calendarEventIds(ctx.store, logon, calendarId, req.messageIds.map(counterOf));
-  if (toTrash) return ctx.store.deleteCalendarEvents(logon.mailbox, ids);
+  if (!req.copy) assertCalendarWritable(logon, calendar);
+  const ids = await calendarEventIds(ctx.store, logon, calendar.id, req.messageIds.map(counterOf));
   let done = 0;
+  if (toTrash) {
+    for (const id of ids) if (await trashAppointment(ctx.store, logon, dest, id)) done++;
+    return done;
+  }
+  assertCalendarWritable(logon, dest.calendar);
   for (const id of ids) {
-    const result = await ctx.store.moveCalendarEvent(logon.mailbox, id, dest.calendar!.id, req.copy);
+    const result = await ctx.store.moveCalendarEvent(logon.mailbox, id, dest.calendar.id, req.copy);
     if (result.ok) done++;
   }
+  return done;
+}
+
+/** 10.12: deleted appointments moved or copied from a mail folder back into a calendar (others: ecNotSupported). */
+async function restoreAppointments(ctx: RopContext, logon: LogonState, source: FolderNode, dest: FolderNode | null, req: MoveCopyReq): Promise<number> {
+  if (!dest?.calendar) throw new RopError(Ec.NotSupported, 'only appointments move into a calendar of this logon');
+  let done = 0;
+  let failure: unknown = null;
+  for (const m of await messagesByIds(ctx.store, folderRecordId(source), req.messageIds)) {
+    try {
+      await restoreAppointment(ctx.store, logon, m, dest.calendar, req.copy);
+      done++;
+    } catch (err) {
+      if (!(err instanceof RopError)) throw err;
+      failure = err; // the others still move: PartialCompletion
+    }
+  }
+  if (done === 0 && failure) throw failure;
   return done;
 }
 

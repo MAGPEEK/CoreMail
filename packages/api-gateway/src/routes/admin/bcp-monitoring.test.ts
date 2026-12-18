@@ -28,9 +28,47 @@ installFakePrisma({
   },
   systemLog: {
     findMany: (a) => { logQueries.push(a as Row); return []; },
+    findFirst: (a) => logStore.find((r) => logMatches(r, (a as { where: Row }).where)) ?? null,
+    updateMany: (a) => {
+      const { where, data } = a as { where: Row; data: Row };
+      const hit = logStore.filter((r) => logMatches(r, where));
+      for (const r of hit) Object.assign(r, data);
+      return { count: hit.length };
+    },
   },
-  auditLog: { create: () => ({}) },
+  auditLog: { create: (a) => { audits.push((a as { data: Row }).data); return {}; } },
 });
+
+// 10.12 acknowledge: an in-memory system log honouring the where shapes the routes use
+const logStore: Row[] = [];
+const audits: Row[] = [];
+function logMatches(r: Row, where: Row): boolean {
+  return Object.entries(where).every(([k, cond]) => {
+    const v = r[k];
+    if (cond === null) return v === null;
+    if (typeof cond !== 'object') return v === cond;
+    const c = cond as Row;
+    if ('in' in c) return (c['in'] as unknown[]).includes(v);
+    if ('not' in c) return v !== c['not'];
+    if ('lte' in c) return (v as Date).getTime() <= (c['lte'] as Date).getTime();
+    throw new Error(`unsupported condition ${k}`);
+  });
+}
+function seedLogs(): void {
+  const at = (min: number) => new Date(Date.UTC(2026, 11, 1, 10, min));
+  logStore.length = 0;
+  logStore.push(
+    { id: 'e1', level: 'ERROR', category: 'SYSTEM', timestamp: at(1), acknowledgedAt: null, acknowledgedById: null },
+    { id: 'e2', level: 'WARN', category: 'SYSTEM', timestamp: at(2), acknowledgedAt: null, acknowledgedById: null },
+    { id: 'e3', level: 'ERROR', category: 'SYSTEM', timestamp: at(30), acknowledgedAt: null, acknowledgedById: null },
+    { id: 'mf', level: 'ERROR', category: 'MAIL_FLOW', timestamp: at(3), acknowledgedAt: null, acknowledgedById: null },
+    { id: 'i1', level: 'INFO', category: 'SYSTEM', timestamp: at(4), acknowledgedAt: null, acknowledgedById: null },
+  );
+  audits.length = 0;
+}
+const byId = (id: string) => logStore.find((r) => r['id'] === id)!;
+const tick = () => new Promise((r) => setTimeout(r, 20));
+const ackAudits = () => audits.filter((a) => a['action'] === 'logs.acknowledge');
 
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
@@ -148,4 +186,65 @@ test('global settings: partial update keeps omitted fields; field errors are nam
   assert.equal(bad.status, 400);
   assert.match(String(bad.json['error']), /minPasswordLength/);
   assert.equal((await call('PUT', '/settings/org', 'SERVER_MANAGEMENT', { orgName: 'x' })).status, 403, 'organisation is read-only for SERVER_MANAGEMENT');
+});
+
+test('logs acknowledge: one entry; second call keeps the first acknowledger; audit with count', async () => {
+  seedLogs();
+  const r = await call('POST', '/logs/e1/acknowledge', 'SERVER_MANAGEMENT');
+  assert.equal(r.status, 200);
+  assert.equal(r.json['acknowledged'], 1);
+  assert.equal(byId('e1')['acknowledgedById'], 'actor-SERVER_MANAGEMENT');
+  const first = byId('e1')['acknowledgedAt'];
+  assert.ok(first instanceof Date);
+  const again = await call('POST', '/logs/e1/acknowledge', 'ORGANIZATION_MANAGEMENT');
+  assert.equal(again.status, 200, 'idempotent');
+  assert.equal(again.json['acknowledged'], 0);
+  assert.equal(byId('e1')['acknowledgedById'], 'actor-SERVER_MANAGEMENT', 'first acknowledger stays');
+  assert.equal(byId('e1')['acknowledgedAt'], first);
+  await tick();
+  assert.deepEqual(ackAudits().map((a) => [a['targetId'], (a['changes'] as Row)['count']]), [['e1', 1], ['e1', 0]]);
+  assert.equal((await call('POST', '/logs/nope/acknowledge', 'SERVER_MANAGEMENT')).status, 404);
+  assert.equal((await call('POST', '/logs/i1/acknowledge', 'SERVER_MANAGEMENT')).status, 404, 'only ERROR/WARN');
+});
+
+test('logs acknowledge: MAIL_FLOW entries only with compliance access', async () => {
+  seedLogs();
+  assert.equal((await call('POST', '/logs/mf/acknowledge', 'SERVER_MANAGEMENT')).status, 404, 'invisible → like unknown');
+  const many = await call('POST', '/logs/acknowledge', 'SERVER_MANAGEMENT', { ids: ['mf', 'e2'] });
+  assert.equal(many.json['acknowledged'], 1);
+  assert.equal(byId('mf')['acknowledgedAt'], null, 'bulk skips the invisible entry');
+  const all = await call('POST', '/logs/acknowledge', 'SERVER_MANAGEMENT', { all: true, before: '2026-12-01T10:05:00.000Z' });
+  assert.equal(all.json['acknowledged'], 1, 'e1 only — mf hidden, e2 done, i1 INFO, e3 later');
+  assert.equal(byId('mf')['acknowledgedAt'], null);
+  const org = await call('POST', '/logs/mf/acknowledge', 'ORGANIZATION_MANAGEMENT');
+  assert.equal(org.status, 200);
+  assert.equal(byId('mf')['acknowledgedById'], 'actor-ORGANIZATION_MANAGEMENT');
+});
+
+test('logs acknowledge: many, all-before, validation, read-only roles refused', async () => {
+  seedLogs();
+  const many = await call('POST', '/logs/acknowledge', 'ORGANIZATION_MANAGEMENT', { ids: ['e1', 'e2', 'i1', 'missing'] });
+  assert.equal(many.status, 200);
+  assert.equal(many.json['acknowledged'], 2);
+  assert.equal(byId('i1')['acknowledgedAt'], null);
+  const all = await call('POST', '/logs/acknowledge', 'ORGANIZATION_MANAGEMENT', { all: true, before: '2026-12-01T10:03:00.000Z' });
+  assert.equal(all.json['acknowledged'], 1, 'mf (compliance) up to the time; e3 is later');
+  assert.equal(byId('e3')['acknowledgedAt'], null);
+  await tick();
+  const last = ackAudits().at(-1)!;
+  assert.deepEqual(last['changes'], { count: 1, before: '2026-12-01T10:03:00.000Z' });
+  assert.equal(last['actorEmail'], 'ORGANIZATION_MANAGEMENT@ex.com');
+  for (const body of [{}, { ids: [] }, { ids: Array.from({ length: 101 }, (_, i) => `x${i}`) }, { all: true }, { all: false, before: '2026-12-01' }, { all: true, before: 'soon' }, { ids: ['e3'], all: true }]) {
+    assert.equal((await call('POST', '/logs/acknowledge', 'ORGANIZATION_MANAGEMENT', body)).status, 400, JSON.stringify(body).slice(0, 40));
+  }
+  assert.equal((await call('POST', '/logs/e3/acknowledge', 'VIEW_ONLY_ORG')).status, 403, 'servers read-only');
+  assert.equal((await call('POST', '/logs/acknowledge', 'HELP_DESK', { ids: ['e3'] })).status, 403);
+  assert.equal(byId('e3')['acknowledgedAt'], null);
+});
+
+test('logs: ack filter open / acknowledged / all', () => {
+  assert.equal(buildLogsWhere(LogsQuerySchema.parse({ ack: 'open' }), true)['acknowledgedAt'], null);
+  assert.deepEqual(buildLogsWhere(LogsQuerySchema.parse({ ack: 'acknowledged' }), true)['acknowledgedAt'], { not: null });
+  assert.equal('acknowledgedAt' in buildLogsWhere(LogsQuerySchema.parse({}), true), false, 'default all');
+  assert.equal(LogsQuerySchema.safeParse({ ack: 'maybe' }).success, false);
 });

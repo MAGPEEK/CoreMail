@@ -18,7 +18,7 @@ import {
   rop, ropInput, ropOutput, decodeLogon, responseHead, decodeGetBuffer, decodeIcsStream, decodeHierarchyStream, globcntOfId, clientChange, ICS, TAG, Writer, type Reader,
 } from '../testing/mapi-client.js';
 import { IdSet } from './idset.js';
-import { folderCounterForRow, makeId, replicaGuid } from '../ids.js';
+import { calendarFolderCounter, folderCounterForRow, makeId, replicaGuid } from '../ids.js';
 import { PropType, Tag, tag } from '../props/tags.js';
 import { toFileTime } from '../props/values.js';
 import { globalObjectId } from '../calendar/goid.js';
@@ -361,7 +361,7 @@ test('10.11 upload: an appointment created offline and moved to another calendar
   assert.deepEqual(await h.store.clientIdOwner('mb1', l1 + 1n), { kind: 'event', eventId: event.id });
 });
 
-test('10.11 upload: an appointment moved to Deleted Items is deleted (as online); its source ID and the client\'s Deleted Items copy are reported deleted; other appointment / mail crossings are refused', async () => {
+test('10.12 upload: an appointment moved to Deleted Items stays there as the appointment under the client\'s ID; moved back it is an event again; other appointment / mail crossings are refused', async () => {
   const h = new Harness();
   h.store.addEvent(h.main, REVIEW('Review'));
   h.store.addEvent(h.main, STANDUP);
@@ -381,11 +381,25 @@ test('10.11 upload: an appointment moved to Deleted Items is deleted (as online)
   ok(r, RopId.SynchronizationOpenCollector);
   ok(r, RopId.SynchronizationImportMessageMove);
   assert.equal(r.u64(), 0n, 'MessageId 0 (MS-OXCFXICS 2.2.3.2.4.4.2)');
-  assert.equal(h.store.events.some((e) => e.icalData.includes('SUMMARY:Review')), false, 'the appointment is deleted');
+  assert.equal(h.store.events.some((e) => e.icalData.includes('SUMMARY:Review')), false, 'the event is deleted');
+  assert.equal([...h.store.deletedAppointments.values()].filter((v) => v.includes('SUMMARY:Review')).length, 1, 'kept in Deleted Items');
   const trashNext = await download(h, trash, ICS.SyncContents, mergeStates(trashState, await collectorState(h, 4), [localId]));
-  assert.deepEqual([trashNext.messages.length, trashNext.deleted], [0, [localId]], 'the client\'s copy in Deleted Items goes away');
+  assert.deepEqual([trashNext.messages.length, trashNext.deleted], [0, []], 'the client\'s copy in Deleted Items is the stored one');
+  const fresh = await download(h, trash, ICS.SyncContents);
+  const kept = fresh.messages.find((m) => m.props.get(TAG.Subject) === 'Review')!;
+  assert.deepEqual([globcnt(kept.header.get(ICS.SourceKey)), kept.props.get(TAG.MessageClass)], [localId, 'IPM.Appointment'], 'a fresh download: the appointment under the client\'s ID');
   const calNext = await download(h, makeId(CALENDAR), ICS.SyncContents, cal.state);
   assert.deepEqual([calNext.messages.length, calNext.deleted], [0, [reviewId]], 'the source reports the appointment deleted');
+
+  // moved back into the calendar: an event again, the message goes (MS-OXCFXICS 2.2.3.2.4.4)
+  r = await h.run(rop.openFolder(0, 1, makeId(CALENDAR)), rop.openCollector(1, 4, true), rop.importMessageMove(4, sourceKey(globcntOfId(trash)), sourceKey(localId), sourceKey(localId + 3n)));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.SynchronizationOpenCollector);
+  ok(r, RopId.SynchronizationImportMessageMove);
+  assert.equal(h.store.events.filter((e) => e.icalData.includes('SUMMARY:Review')).length, 1, 'restored');
+  assert.equal((await download(h, trash, ICS.SyncContents)).messages.some((m) => m.props.get(TAG.Subject) === 'Review'), false, 'gone from Deleted Items');
+  const back = await download(h, makeId(CALENDAR), ICS.SyncContents);
+  assert.equal(globcnt(back.messages.find((m) => m.props.get(TAG.Subject) === 'Review')!.header.get(ICS.SourceKey)), localId + 3n, 'under the client\'s ID');
 
   // appointments into a mail folder other than Deleted Items, mail into a calendar: refused like online mode
   const inbox = h.inbox;
@@ -446,4 +460,42 @@ test('10.11 upload: an appointment change without PidTagBody — the text of Pid
   assert.equal(await upload([{ tag: Tag.RtfCompressed, value: Buffer.from([0x10, 0, 0, 0]) }]), 'Agenda', 'RTF only: unchanged');
   assert.equal(await upload([{ tag: Tag.Html, value: Buffer.from('<p>New <b>agenda</b> &amp; notes</p>') }]), 'New agenda & notes', 'the text of the HTML body');
   assert.equal(await upload([]), '', 'no body at all: the upload removed it');
+});
+
+test('10.12 cached mode on a shared calendar: hierarchy folder, masked contents, owner changes as new CNs, PRIVATE→CONFIDENTIAL as a deletion, access change and revocation', async () => {
+  const h = new Harness();
+  h.store.users.set('u2', { email: 'boss@example.test', displayName: 'Boss' });
+  const boss = h.store.addCalendar('u2', 'Board', { isDefault: true }).id;
+  const board = h.store.addEvent(boss, REVIEW('Board meeting'));
+  const doctor = h.store.addEvent(boss, ical(['UID:doctor@example.test', 'DTSTART:20260311T090000Z', 'DTEND:20260311T100000Z', 'SUMMARY:Doctor', 'CLASS:PRIVATE']), { classification: 'PRIVATE' });
+  h.store.addEvent(h.store.addCalendar('u2', 'Not shared').id, HOLIDAY);
+  const share = { calendarId: boss, granteeId: 'u1', permission: 'READ' as 'READ' | 'WRITE' };
+  h.store.shares.push(share);
+  await h.logon();
+  const folder = makeId(calendarFolderCounter(boss));
+
+  const tree = await download(h, h.ipmSubtree, ICS.SyncHierarchy, undefined, ICS.FlagUnicode);
+  const sharedFolder = decodeHierarchyStream(tree.stream).find((f) => f.get(TAG.DisplayName) === '[Geteilt] Board')!;
+  assert.deepEqual(sharedFolder.get(ICS.ParentSourceKey), sourceKey(CALENDAR), 'a subfolder of Calendar');
+  assert.equal(decodeHierarchyStream(tree.stream).some((f) => f.get(TAG.DisplayName) === 'Not shared'), false);
+
+  const first = await download(h, folder, ICS.SyncContents);
+  assert.deepEqual(subjects(first).sort(), ['Beschäftigt', 'Board meeting']);
+  const boardMsg = first.messages.find((m) => m.props.get(TAG.Subject) === 'Board meeting')!;
+  const doctorId = globcnt(first.messages.find((m) => m.props.get(TAG.Subject) === 'Beschäftigt')!.header.get(ICS.SourceKey));
+  const boardCn = boardMsg.header.get(ICS.ChangeNumber) as bigint;
+
+  h.store.touchEvent(board.id, REVIEW('Board meeting v2'));
+  h.store.touchEvent(doctor.id, doctor.icalData.replace('CLASS:PRIVATE', 'CLASS:CONFIDENTIAL'), 'CONFIDENTIAL');
+  const next = await download(h, folder, ICS.SyncContents, first.state);
+  assert.deepEqual(subjects(next), ['Board meeting v2']);
+  assert.ok((next.messages[0]!.header.get(ICS.ChangeNumber) as bigint) > boardCn, 'a newer change number of this mailbox');
+  assert.deepEqual(next.deleted, [doctorId], 'now hidden: deleted for the grantee');
+
+  share.permission = 'WRITE';
+  const upgraded = await download(h, h.ipmSubtree, ICS.SyncHierarchy, tree.state, ICS.FlagUnicode);
+  assert.deepEqual(decodeHierarchyStream(upgraded.stream).map((f) => f.get(TAG.DisplayName)), ['[Geteilt] Board'], 'the access change is a folder change');
+  h.store.shares.splice(h.store.shares.indexOf(share), 1);
+  const revoked = await download(h, h.ipmSubtree, ICS.SyncHierarchy, upgraded.state, ICS.FlagUnicode);
+  assert.deepEqual(revoked.deleted, [globcnt(sharedFolder.get(ICS.SourceKey))]);
 });

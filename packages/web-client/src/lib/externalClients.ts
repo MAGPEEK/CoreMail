@@ -11,6 +11,8 @@ export interface ClientProtocols {
   smtp: boolean;
   activesync: boolean;
   dav: boolean;
+  /** 10.12: MAPI for desktop mail programs (only when the server reports it). */
+  mapi?: boolean;
 }
 
 export interface ExternalClientSections {
@@ -18,6 +20,8 @@ export interface ExternalClientSections {
   mail: boolean;
   /** CalDAV + CardDAV cards, the desktop-client calendar hint and the CalDav Synchronizer guide. */
   dav: boolean;
+  /** 10.12: MAPI for desktop mail programs (only when the server reports it). */
+  mapi?: boolean;
   /** Apple profile variants that have something to set up (same rule as the server). */
   profiles: AppleProfileKind[];
   /** Anything to show at all. */

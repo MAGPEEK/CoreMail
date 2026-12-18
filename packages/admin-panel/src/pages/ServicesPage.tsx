@@ -28,6 +28,8 @@ import {
   type ProtocolOverview, type ProtocolOverviewRow,
 } from '../lib/protocolOverview.js';
 import { useT } from '../i18n/useT.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 
 const OVERVIEW_KEY = ['protocol-overview'] as const;
 
@@ -150,6 +152,8 @@ function ListenerModal({ initial, smtp, onSave, onClose, saving }: {
 
 // ── Ports of one listener service ─────────────────────────────────────────────
 function PortsTable({ ports, service, caption }: { ports: OverviewPort[]; service: ListenerService; caption: string }) {
+  const t = useT();
+  const confirm = useConfirm();
   const invalidate = useInvalidateOverview();
   const [modal, setModal] = useState<'add' | string | null>(null);
   const editing = modal && modal !== 'add' ? ports.find(p => p.id === modal) : undefined;
@@ -218,7 +222,13 @@ function PortsTable({ ports, service, caption }: { ports: OverviewPort[]; servic
                         <Pencil size={14} aria-hidden="true" />
                       </button>
                       <button type="button" aria-label={`Port ${p.address}:${p.port} löschen`} title="Löschen"
-                        onClick={() => { if (confirm(`Port ${p.address}:${p.port} löschen?`)) deleteMut.mutate(p.id); }}
+                        onClick={async () => {
+                          if (!(await confirm({
+                            title: t('mox_port_delete_title').replace('{port}', `${p.address}:${p.port}`),
+                            message: t('mox_port_delete_message'), confirmLabel: t('action_delete'),
+                          }))) return;
+                          deleteMut.mutate(p.id);
+                        }}
                         className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded transition-colors border border-line">
                         <Trash2 size={14} aria-hidden="true" />
                       </button>
@@ -285,6 +295,8 @@ function OverrideList({ level, group }: { level: 'domains' | 'users'; group: Ove
 
 // ── One protocol ──────────────────────────────────────────────────────────────
 function ProtocolCard({ row, https }: { row: ProtocolOverviewRow; https: HttpsState }) {
+  const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const invalidate = useInvalidateOverview();
   const headingId = useId();
@@ -299,9 +311,10 @@ function ProtocolCard({ row, https }: { row: ProtocolOverviewRow; https: HttpsSt
     },
     onError: (e) => toast.error(`${name}: Zugriff konnte nicht gespeichert werden: ${errorMessage(e)}`),
   });
-  const toggle = () => {
-    if (on && row.protocol === 'webmail'
-      && !confirm('Ohne Webmail können sich Konten ohne Administratorrolle nicht mehr im Webmail anmelden. Administratoren behalten den Zugang zur Verwaltung. Webmail serverweit ausschalten?')) return;
+  const toggle = async () => {
+    if (on && row.protocol === 'webmail' && !(await confirm({
+      title: t('mox_webmail_off_title'), message: t('mox_webmail_off_message'), confirmLabel: t('mox_webmail_off_confirm'),
+    }))) return;
     save.mutate(on ? 'off' : 'on');
   };
 
@@ -316,7 +329,7 @@ function ProtocolCard({ row, https }: { row: ProtocolOverviewRow; https: HttpsSt
         <div className="flex items-center gap-2 shrink-0">
           <span className="text-xs text-fg-muted">Zugriff serverweit: {on ? 'an' : 'aus'}</span>
           <Can area="servers" access="write">
-            <Toggle active={on} label={`${name}: Zugriff serverweit`} disabled={save.isPending} onToggle={toggle} />
+            <Toggle active={on} label={`${name}: Zugriff serverweit`} disabled={save.isPending} onToggle={() => { void toggle(); }} />
           </Can>
         </div>
       </div>
@@ -468,11 +481,8 @@ export function ServicesPage() {
 
   return (
     <div className="h-full overflow-y-auto bg-surface-2">
-      <div className="p-6 max-w-4xl space-y-4">
-        <div>
-          <h2 className="text-lg font-semibold text-fg">{t('nav_services')}</h2>
-          <p className="text-sm text-fg-subtle mt-0.5">Ports und serverweiter Zugriff je Protokoll</p>
-        </div>
+      <div className={`${PAGE_CLASS} space-y-4`}>
+        <PageHeader titleKey="nav_services" description={t('mox_services_desc')} />
         <ExplanationBox />
         {isLoading ? (
           <div className="flex items-center justify-center py-16 text-fg-subtle">

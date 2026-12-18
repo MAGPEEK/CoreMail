@@ -44,7 +44,7 @@ export function MessageOptionsDialog({ initial, receiptVisible, onApply, onCance
         <div className="flex items-center justify-between px-5 py-3 border-b border-line">
           <h3 id={`${id}-title`} className="text-base font-semibold text-fg">{t('compose_options_title')}</h3>
           <button type="button" onClick={onCancel} aria-label={t('compose_close')} className="p-1 rounded text-fg-subtle hover:text-fg hover:bg-surface-2">
-            <X size={18} aria-hidden="true" />
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
         <div className="px-5 py-4 space-y-4">

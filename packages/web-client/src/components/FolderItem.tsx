@@ -199,7 +199,7 @@ export function FolderItem({
             aria-hidden
           />
         )}
-        <span className="flex-1 text-left truncate">{label}</span>
+        <span className="flex-1 text-left truncate" title={label}>{label}</span>
         {noSelect && <span className="sr-only">{`, ${NO_SELECT_HINT}`}</span>}
         {folder.retentionTag && (
           <span

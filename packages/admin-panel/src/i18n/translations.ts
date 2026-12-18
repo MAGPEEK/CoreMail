@@ -1,6 +1,14 @@
 // ── CoreMail BCP — Translations DE / EN ──────────────────────────────────────
 // All German texts of the admin UI with their English equivalents.
 
+import { sharedUxDe, sharedUxEn } from './ux/shared.ts';
+import { smtpProtectionDe, smtpProtectionEn } from './ux/smtpProtection.ts';
+import { authPagesDe, authPagesEn } from './ux/authPages.ts';
+import { monitoringDe, monitoringEn } from './ux/monitoring.ts';
+import { complianceDe, complianceEn } from './ux/compliance.ts';
+import { recipientsDe, recipientsEn } from './ux/recipients.ts';
+import { archiveDe, archiveEn } from './ux/archive.ts';
+
 // ── 10.6: passkeys (login page, Authentifizierung → Passkeys, mailbox dialog) ─
 const passkeyBcpDe = {
   nav_passkeys:                'Passkeys',
@@ -342,17 +350,24 @@ const proxyHintsEn: Record<keyof typeof proxyHintsDe, string> = {
 
 const de = {
   ...passkeyBcpDe,
+  ...sharedUxDe,
+  ...smtpProtectionDe,
+  ...authPagesDe,
+  ...monitoringDe,
+  ...complianceDe,
+  ...recipientsDe,
+  ...archiveDe,
   ...httpsCheckDe,
   ...proxyHintsDe,
   // ── Navigation — Single entries ──────────────────────────────────────────
   nav_overview:           'Übersicht',
-  nav_global_settings:    'Global Einstellungen',
+  nav_global_settings:    'Globale Einstellungen',
   nav_branding:           'Branding',
   nav_rbac:               'Berechtigungen',
   nav_audit_log:          'Audit-Log',
-  nav_logs:               'Protokolle',
+  nav_logs:               'Systemprotokolle',
   nav_backups:            'Backup & Restore',
-  nav_info:               'Info',
+  nav_info:               'Systeminformationen',
 
   // ── Navigation — Groups ──────────────────────────────────────────────────
   nav_group_recipients:   'Empfänger',
@@ -360,31 +375,31 @@ const de = {
   nav_group_protection:   'Schutz',
   nav_group_infra:        'Infrastruktur',
   nav_group_monitoring:   'Status & Monitoring',
-  nav_group_compliance:   'Compliance',
+  nav_group_compliance:   'Organisation & Compliance',
 
   // ── Navigation — Recipients ──────────────────────────────────────────────
   nav_mailboxes:          'Postfächer',
-  nav_shared_mailboxes:   'Freigegeben',
+  nav_shared_mailboxes:   'Freigegebene Postfächer',
   nav_domains:            'Domains',
 
   // ── Navigation — Mail flow ───────────────────────────────────────────────
   nav_transport_rules:    'Transportregeln',
-  nav_message_trace:      'Nachrichtenfluss',
+  nav_message_trace:      'Nachrichtenverfolgung',
 
   // ── Navigation — Protection ─────────────────────────────────────────────
   nav_protection:         'Schutzfilter',
   nav_quarantine:         'Quarantäne',
 
   // ── Navigation — Infrastructure ──────────────────────────────────────────
-  nav_services:           'Protokolle & Dienste',
+  nav_services:           'Protokolle & Clients',
   nav_smtp_config:        'SMTP & Routing',
   nav_certificates:       'Zertifikate',
-  nav_sso:                'SSO',
-  nav_ldap:               'LDAP / Active Dir.',
+  nav_sso:                'Single Sign-On',
+  nav_ldap:               'LDAP-Verzeichnis',
 
   // ── Navigation — Status & Monitoring ────────────────────────────────────
   nav_queues:             'Warteschlangen',
-  nav_servers:            'Server & Health',
+  nav_servers:            'Serverzustand',
 
   // ── Navigation — Compliance ──────────────────────────────────────────────
   nav_retention:          'Aufbewahrung',
@@ -754,6 +769,12 @@ const de = {
   log_col_service:          'Service',
   log_col_message:          'Nachricht',
   log_empty:                'Keine Protokolleinträge',
+  log_filter_ack:           'Bestätigungsstatus',
+  log_filter_ack_all:       'Alle',
+  log_filter_ack_open:      'Offen',
+  log_filter_ack_done:      'Bestätigt',
+  log_ack_badge:            'Bestätigt',
+  log_ack_by:               'Bestätigt von',
   log_levels_title:         'Log-Level pro Dienst',
   log_levels_hint:          'Gilt sofort für den laufenden Dienst. „Standard" = Wert aus LOG_LEVEL bzw. der Einstellung für alle Dienste; nach dem Zurücksetzen gilt ein entfernter Wert bis zum Neustart des Dienstes weiter, falls kein anderer greift.',
   log_levels_default:       'Standard',
@@ -797,7 +818,7 @@ const de = {
   queue_job_ago:            'her',
   queue_job_loading:        'Laden…',
   queue_job_empty:          'Keine Nachrichten',
-  queue_job_jobid:          'Job-ID:',
+  queue_job_jobid:          'Auftrags-ID:',
   queue_job_msgid:          'Message-ID:',
   queue_job_dkimdomain:     'DKIM-Domain:',
   queue_job_processed:      'Verarbeitet:',
@@ -926,7 +947,7 @@ const de = {
   dash_queue_active:        'Aktiv',
   dash_queue_failed:        'Fehlerhaft',
   dash_queue_delayed:       'Verzögert',
-  dash_queue_jobs_error:    'fehlerhafte Jobs — Überprüfung empfohlen',
+  dash_queue_jobs_error:    'fehlerhafte Aufträge — Überprüfung empfohlen',
   dash_queue_high_load:     'Hohe Queue-Last',
   dash_queue_normal:        'Alle Queues im Normalbetrieb',
   dash_mails_chart_title:   'E-Mail-Aktivität (letzte 7 Tage)',
@@ -936,7 +957,10 @@ const de = {
   dash_domains_no_domains:  'Keine Domains konfiguriert',
   dash_domains_users:       'Benutzer',
   dash_errors_title:        'Letzte Fehler & Warnungen (30 Tage)',
-  dash_errors_empty:        'Keine Fehler in den letzten 30 Tagen',
+  dash_errors_empty:        'Keine offenen Fehler',
+  dash_errors_ack_aria:     'Eintrag bestätigen',
+  dash_errors_ack:          'Bestätigen',
+  dash_errors_ack_all:      'Alle bestätigen',
   dash_audit_title:         'Letzte Admin-Aktionen',
   dash_audit_empty:         'Noch keine Aktionen protokolliert',
   dash_logins_title:        'Letzte Anmeldungen',
@@ -1403,7 +1427,7 @@ const de = {
   bk_col_size:                'Größe',
   bk_col_duration:            'Dauer',
   bk_col_trigger:             'Auslöser',
-  bk_jobs:                    'Backup-Jobs',
+  bk_jobs:                    'Backup-Aufträge',
   // 9.4: protocol access switches
   proto_title:                'Protokollzugriff',
   proto_hint_global:          'Welche Protokolle die Konten nutzen dürfen. Domains und Postfächer können einzelne Protokolle abweichend ein- oder ausschalten.',
@@ -1866,7 +1890,7 @@ const de = {
   ap_auto_days:               'Dauer in Tagen (0 = dauerhaft)',
   ap_saved:                   'Gespeichert',
   nav_group_auth:             'Authentifizierung',
-  nav_mfa:                    'MFA',
+  nav_mfa:                    'Mehrstufige Anmeldung',
   mfap_title:                 'Mehrstufige Anmeldung (MFA)',
   mfap_desc:                  'Wer einen zweiten Faktor einrichten muss, wer ihn einrichten darf und wie lange ein Gerät gemerkt wird.',
   mfap_saved:                 'MFA-Richtlinie gespeichert',
@@ -2018,17 +2042,24 @@ type DE = typeof de;
 
 const en: { [K in keyof DE]: string } = {
   ...passkeyBcpEn,
+  ...sharedUxEn,
+  ...smtpProtectionEn,
+  ...authPagesEn,
+  ...monitoringEn,
+  ...complianceEn,
+  ...recipientsEn,
+  ...archiveEn,
   ...httpsCheckEn,
   ...proxyHintsEn,
   // ── Navigation — Single entries ──────────────────────────────────────────
   nav_overview:           'Overview',
-  nav_global_settings:    'Global Settings',
+  nav_global_settings:    'Global settings',
   nav_branding:           'Branding',
   nav_rbac:               'Permissions',
   nav_audit_log:          'Audit Log',
-  nav_logs:               'Logs',
+  nav_logs:               'System logs',
   nav_backups:            'Backup & Restore',
-  nav_info:               'Info',
+  nav_info:               'System information',
 
   // ── Navigation — Groups ──────────────────────────────────────────────────
   nav_group_recipients:   'Recipients',
@@ -2036,31 +2067,31 @@ const en: { [K in keyof DE]: string } = {
   nav_group_protection:   'Protection',
   nav_group_infra:        'Infrastructure',
   nav_group_monitoring:   'Status & Monitoring',
-  nav_group_compliance:   'Compliance',
+  nav_group_compliance:   'Organisation & compliance',
 
   // ── Navigation — Recipients ──────────────────────────────────────────────
   nav_mailboxes:          'Mailboxes',
-  nav_shared_mailboxes:   'Shared',
+  nav_shared_mailboxes:   'Shared mailboxes',
   nav_domains:            'Domains',
 
   // ── Navigation — Mail flow ───────────────────────────────────────────────
   nav_transport_rules:    'Transport Rules',
-  nav_message_trace:      'Mail Flow',
+  nav_message_trace:      'Message trace',
 
   // ── Navigation — Protection ─────────────────────────────────────────────
-  nav_protection:         'Protection',
+  nav_protection:         'Protection filters',
   nav_quarantine:         'Quarantine',
 
   // ── Navigation — Infrastructure ──────────────────────────────────────────
-  nav_services:           'Protocols & services',
+  nav_services:           'Protocols & clients',
   nav_smtp_config:        'SMTP & Routing',
   nav_certificates:       'Certificates',
-  nav_sso:                'SSO',
-  nav_ldap:               'LDAP / Active Dir.',
+  nav_sso:                'Single sign-on',
+  nav_ldap:               'LDAP directory',
 
   // ── Navigation — Status & Monitoring ────────────────────────────────────
-  nav_queues:             'Message Queues',
-  nav_servers:            'Server & Health',
+  nav_queues:             'Message queues',
+  nav_servers:            'Server health',
 
   // ── Navigation — Compliance ──────────────────────────────────────────────
   nav_retention:          'Retention',
@@ -2429,6 +2460,12 @@ const en: { [K in keyof DE]: string } = {
   log_col_service:          'Service',
   log_col_message:          'Message',
   log_empty:                'No log entries',
+  log_filter_ack:           'Acknowledgement status',
+  log_filter_ack_all:       'All',
+  log_filter_ack_open:      'Open',
+  log_filter_ack_done:      'Acknowledged',
+  log_ack_badge:            'Acknowledged',
+  log_ack_by:               'Acknowledged by',
   log_levels_title:         'Log level per service',
   log_levels_hint:          'Applies to the running service at once. "Default" = LOG_LEVEL or the all-services value; after a reset a removed value stays in effect until the service restarts if no other value applies.',
   log_levels_default:       'Default',
@@ -2610,7 +2647,10 @@ const en: { [K in keyof DE]: string } = {
   dash_domains_no_domains:  'No domains configured',
   dash_domains_users:       'users',
   dash_errors_title:        'Recent errors & warnings (30 days)',
-  dash_errors_empty:        'No errors in the last 30 days',
+  dash_errors_empty:        'No open errors',
+  dash_errors_ack_aria:     'Acknowledge entry',
+  dash_errors_ack:          'Acknowledge',
+  dash_errors_ack_all:      'Acknowledge all',
   dash_audit_title:         'Recent admin actions',
   dash_audit_empty:         'No actions logged yet',
   dash_logins_title:        'Recent logins',
@@ -3540,7 +3580,7 @@ const en: { [K in keyof DE]: string } = {
   ap_auto_days:               'Duration in days (0 = permanent)',
   ap_saved:                   'Saved',
   nav_group_auth:             'Authentication',
-  nav_mfa:                    'MFA',
+  nav_mfa:                    'Multi-factor sign-in',
   mfap_title:                 'Multi-factor sign-in (MFA)',
   mfap_desc:                  'Who must set up a second factor, who may, and how long a device is remembered.',
   mfap_saved:                 'MFA policy saved',

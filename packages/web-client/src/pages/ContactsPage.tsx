@@ -33,6 +33,9 @@ import { ContactDetailActions, ContactsNewButton, ContactsSortButton } from '../
 import { ContactsSidebar } from '../components/contacts/ContactsSidebar.js';
 import { EntryList, type EntryRow } from '../components/contacts/EntryList.js';
 import { DirectoryDetails } from '../components/contacts/DirectoryDetails.js';
+import { QueryState } from '../components/QueryState.js';
+import { fmt, useT } from '../i18n/useT.js';
+import { queryView } from '../lib/queryView.js';
 
 type Selection = { kind: 'contact' | 'group' | 'directory'; id: string } | null;
 type Mode = 'view' | 'edit' | 'new';
@@ -53,6 +56,7 @@ function viewTitle(view: SidebarView): string {
 }
 
 export function ContactsPage() {
+  const t = useT();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -77,28 +81,32 @@ export function ContactsPage() {
   }, [linkedId]);
 
   const searching = search.trim().length >= 2;
-  const { data: allContacts } = useQuery({
+  const allQuery = useQuery({
     queryKey: ['contacts', 'list', ''],
     queryFn: loadAllContacts,
     staleTime: 10_000,
   });
-  const { data: foundContacts } = useQuery({
+  const allContacts = allQuery.data;
+  const foundQuery = useQuery({
     queryKey: ['contacts', 'list', search],
     queryFn: () => api.get<Contact[]>(`/contacts?q=${encodeURIComponent(search)}&limit=${CONTACT_PAGE}`),
     enabled: searching,
     staleTime: 10_000,
   });
-  const { data: groups } = useQuery({
+  const foundContacts = foundQuery.data;
+  const groupsQuery = useQuery({
     queryKey: ['contacts', 'groups'],
     queryFn: () => api.get<ContactGroupSummary[]>('/contacts/groups'),
     staleTime: 10_000,
   });
-  const { data: directory } = useQuery({
+  const groups = groupsQuery.data;
+  const directoryQuery = useQuery({
     queryKey: ['contacts', 'gal', search],
     queryFn: () => api.get<{ entries: DirectoryEntry[] }>(`/contacts/gal?limit=${GAL_LIMIT}${searching ? `&q=${encodeURIComponent(search)}` : ''}`),
     enabled: view.kind === 'directory',
     staleTime: 10_000,
   });
+  const directory = directoryQuery.data;
   const contactId = selection?.kind === 'contact' ? selection.id : null;
   const groupId = selection?.kind === 'group' ? selection.id : null;
   const { data: contact } = useQuery({
@@ -219,7 +227,13 @@ export function ContactsPage() {
         id: c.id, name: c.displayName, info: contactInfoLines(c),
         avatar: <ContactAvatar name={c.displayName} email={c.email} className="w-9 h-9 text-xs" />,
       }));
-  const emptyText = view.kind === 'groups' ? 'Keine Kontaktlisten' : view.kind === 'directory' ? 'Keine Einträge gefunden' : 'Keine Kontakte gefunden';
+  const emptyText = view.kind === 'groups'
+    ? (searching ? t('pim_groups_none_found') : t('pim_groups_empty'))
+    : view.kind === 'directory' ? t('pim_directory_empty') : (searching ? t('pim_contacts_none_found') : t('pim_contacts_empty'));
+  // the query behind the middle list: its loading / error / empty state (QueryState)
+  const listQuery = view.kind === 'groups' ? groupsQuery : view.kind === 'directory' ? directoryQuery : searching ? foundQuery : allQuery;
+  const listState = queryView(listQuery, rows.length);
+  const directoryCapped = view.kind === 'directory' && directoryEntries.length >= GAL_LIMIT;
   const rowKind: 'contact' | 'group' | 'directory' = view.kind === 'groups' ? 'group' : view.kind === 'directory' ? 'directory' : 'contact';
 
   // ── Navigation / selection ──────────────────────────────────────────────────
@@ -338,7 +352,13 @@ export function ContactsPage() {
           </div>
           {view.kind === 'contacts' && <ContactsSortButton sort={sort} handlers={handlers} />}
         </div>
-        <EntryList label={viewTitle(view)} rows={rows} selectedId={selection?.kind === rowKind ? selection.id : null} onSelect={select} empty={emptyText} />
+        {listState === 'data'
+          ? <EntryList label={viewTitle(view)} rows={rows} selectedId={selection?.kind === rowKind ? selection.id : null} onSelect={select} empty={emptyText} />
+          : <QueryState view={listState} onRetry={() => { void listQuery.refetch(); }} emptyText={emptyText}
+              emptyAction={view.kind === 'directory' || searching ? undefined
+                : view.kind === 'groups' ? { label: t('pim_group_new'), onClick: () => startNew('group') }
+                : { label: t('pim_contact_new'), onClick: () => startNew('contact') }} />}
+        {directoryCapped && <p role="status" className="shrink-0 px-4 py-2 border-t border-line text-xs text-fg-subtle">{fmt(t('pim_directory_capped'), { n: GAL_LIMIT })}</p>}
       </PaneCard>
 
       <PaneCard label="Details" className={`${show('detail')} flex-1`}>

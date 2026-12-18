@@ -228,6 +228,14 @@ Every route of `/settings` (except the public `GET /settings/public`),
 "Zertifikat einrichten"; area servers — read for the state, which read-only roles always get
 without the card, write for "Später"): **org**.
 
+10.12: `POST /logs/:id/acknowledge` and `POST /logs/acknowledge` (`{ ids }` max. 100 or
+`{ all: true, before }`; the dashboard widget "Letzte Fehler" and the log viewer): part of
+`/logs` → **org**, area servers write (SERVER_MANAGEMENT, ORGANIZATION_MANAGEMENT; read-only
+roles get 403). Only ERROR/WARN entries the caller may read are acknowledged: MAIL_FLOW entries
+need compliance access like in `GET /logs`; an id outside that answers 404 like an unknown id,
+bulk requests skip it. Idempotent (the first acknowledger stays); audited as `logs.acknowledge`
+with the count.
+
 10.6: `GET/PUT /authentication/passkeys` and `GET/PUT /authentication/passkeys/domains/:id`
 (passkey switch, sign-in without a password, related origins, domain level; docs/passkeys.md):
 area organisation + `requireUnscoped` → **org** (write ORGANIZATION_MANAGEMENT; read

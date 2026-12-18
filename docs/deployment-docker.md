@@ -61,7 +61,7 @@ The app container contains **all CoreMail services**, managed by `supervisord`:
 The `api-gateway` handles all HTTP routing without nginx:
 - `/` and `/bcp/` → static frontend bundles (MWA/BCP from `/app/www/`)
 - `/auth/` → auth-service (localhost:3003)
-- `/EWS`, `/OAB` → 404 (EWS removed in v7.0.0)
+- `/EWS`, `/OAB` → 404 (EWS removed in v7.0.0); only `POST /EWS/Exchange.asmx` → mapi-server (10.12, free/busy for MAPI clients — see [mapi.md](mapi.md#freebusy-availability))
 - `/mapi/*` → mapi-server (localhost:3007, MAPI over HTTP since 9.4, off per account by default — see [mapi.md](mapi.md))
 - `/Microsoft-Server-ActiveSync` → activesync (localhost:3005)
 - `/dav/`, `/.well-known/caldav`, `/.well-known/carddav` → caldav-server (localhost:8082);

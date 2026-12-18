@@ -8,6 +8,7 @@
  * - Renewing / deleting certificates
  * - 10.9: four switches per certificate — SMTP, IMAP, POP3, HTTPS (one
  *   certificate per protocol; lib/mailProtocols.ts)
+ * - 10.12: every status message above the list sits in one banner (CertStatusBanner)
  */
 import { useEffect, useId, useState } from 'react';
 import { Modal as AccessibleModal } from '../components/Modal.js';
@@ -24,22 +25,24 @@ import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import {
   acmeActionLabel, acmeErrorHint, canStartAcme, CHECK_LABELS, parseDomainList,
   type CertStatus, type CheckStatus, type PreflightCheck, type PreflightReport,
 } from '../lib/certStatus.js';
 import {
-  evidenceText, hintEvidence, providedByText, renderProxyHint, renderProxyHints, type FrontInfo, type HttpsProvidedBy, type Translate,
+  evidenceText, hintEvidence, joinList, providedByText, renderProxyHint, renderProxyHints, type FrontInfo, type HttpsProvidedBy, type Translate,
 } from '../lib/proxyHints.js';
 import { useLanguageStore } from '../store/language.js';
 import {
   CertServiceChips, HttpsNamesList, PartialCoverageInfo, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useCertSniMutation,
-  useRecheckServedSoon,
+  useRecheckServedSoon, useServedCertWarns,
 } from '../components/ServedCert.js';
 import type { AcmePrefill } from '../lib/servedCert.js';
 import { Toggle } from '../components/Toggle.js';
 import {
-  CERT_PROTOCOLS, isCertUsable, isStagingCert, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolHolder, protocolLabel, protocolList,
+  CERT_PROTOCOLS, isCertUsable, isStagingCert, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolHolder, protocolLabel,
   protocolsOf, protocolSwitchesLocked, sniOf, sniPreselect, takenFrom, toggleProtocol, type CertProtocol,
 } from '../lib/mailProtocols.js';
 
@@ -82,42 +85,53 @@ function daysUntil(dateStr: string | null): number | null {
   return Math.floor((new Date(dateStr).getTime() - Date.now()) / 86_400_000);
 }
 
+/** Fills {name}-style placeholders of a translated text. */
+const fill = (text: string, vars: Record<string, string>) => text.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);
+
+/** A "{list} wird / werden …" text: the _one or _many form, the protocols joined in the UI language. */
+function listText(t: Translate, key: string, list: readonly string[], vars: Record<string, string> = {}): string {
+  return fill(t(`${key}_${list.length === 1 ? 'one' : 'many'}`), { ...vars, list: joinList(list, t) });
+}
+
 // 10.9: isCertUsable / isStagingCert / protocolSwitchesLocked live in lib/mailProtocols.ts
 
 /** Why switches are locked / what happens with a pending certificate (module level, not inline). */
 function ProtocolStateHint({ cert, staging = !!cert.acmeStaging }: { cert: Certificate; staging?: boolean }) {
+  const t = useT() as Translate;
   const on = protocolsOf(cert);
   let text: string | null = null;
   if (cert.type === 'SELF_SIGNED' && on.length > 0) {
-    text = `${protocolList(on)} ${on.length === 1 ? 'braucht' : 'brauchen'} immer ein Zertifikat — zum Ausschalten bei einem anderen Zertifikat einschalten.`;
+    text = listText(t, 'cox_cert_needs', on);
   } else if (isStagingCert(cert, staging)) {
-    text = 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet.';
+    text = t('cox_cert_staging_never');
   } else if (cert.status === 'PENDING' && on.length > 0) {
-    text = `${protocolList(on)}: ${on.length === 1 ? 'wird' : 'werden'} nach der Ausstellung auf dieses Zertifikat umgestellt.`;
+    text = listText(t, 'cox_cert_pending', on);
   }
   return text ? <p className="mt-2 text-xs text-fg-subtle" role="status">{text}</p> : null;
 }
 
 function StatusBadge({ status, expiresAt }: { status: CertStatus; expiresAt: string | null }) {
+  const t = useT();
   const days = daysUntil(expiresAt);
   const base = 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold';
-  if (status === 'ACTIVE')   return <span className={`${base} bg-success-bg text-success-fg`}>Aktiv{days !== null ? ` · ${days}d` : ''}</span>;
-  if (status === 'EXPIRING') return <span className={`${base} bg-warning-bg text-warning-fg`}>Läuft ab · {days}d</span>;
-  if (status === 'EXPIRED')  return <span className={`${base} bg-danger-bg text-danger-fg`}>Abgelaufen</span>;
-  if (status === 'PENDING')  return <span className={`${base} bg-info-bg text-info-fg`}><Loader2 size={10} className="animate-spin" /> Ausstehend</span>;
-  if (status === 'RENEWING') return <span className={`${base} bg-info-bg text-info-fg`}><Loader2 size={10} className="animate-spin" /> Erneuerung</span>;
-  if (status === 'ERROR')    return <span className={`${base} bg-danger-bg text-danger-fg`}><AlertCircle size={10} /> Fehler</span>;
+  if (status === 'ACTIVE')   return <span className={`${base} bg-success-bg text-success-fg`}>{t('cox_cert_st_active')}{days !== null ? ` · ${days}d` : ''}</span>;
+  if (status === 'EXPIRING') return <span className={`${base} bg-warning-bg text-warning-fg`}>{t('cox_cert_st_expiring')} · {days}d</span>;
+  if (status === 'EXPIRED')  return <span className={`${base} bg-danger-bg text-danger-fg`}>{t('cox_cert_st_expired')}</span>;
+  if (status === 'PENDING')  return <span className={`${base} bg-info-bg text-info-fg`}><Loader2 size={10} className="animate-spin" /> {t('cox_cert_st_pending')}</span>;
+  if (status === 'RENEWING') return <span className={`${base} bg-info-bg text-info-fg`}><Loader2 size={10} className="animate-spin" /> {t('cox_cert_st_renewing')}</span>;
+  if (status === 'ERROR')    return <span className={`${base} bg-danger-bg text-danger-fg`}><AlertCircle size={10} /> {t('cox_cert_st_error')}</span>;
   return <span className={`${base} bg-surface-2 text-fg-muted`}>{status}</span>;
 }
 
 function TypeBadge({ type, staging }: { type: CertType; staging?: boolean | undefined }) {
+  const t = useT();
   const base = 'px-2 py-0.5 rounded text-xs font-medium';
   if (type === 'LETSENCRYPT' && staging) {
-    return <span className={`${base} bg-warning-bg text-warning-fg`} title="Test-Zertifikat der Let's Encrypt Staging-Umgebung — von Browsern nicht vertraut">Let's Encrypt · Staging</span>;
+    return <span className={`${base} bg-warning-bg text-warning-fg`} title={t('cox_cert_type_staging_title')}>Let's Encrypt · Staging</span>;
   }
   if (type === 'LETSENCRYPT') return <span className={`${base} bg-info-bg text-info-fg`}>Let's Encrypt</span>;
-  if (type === 'CUSTOM')      return <span className={`${base} bg-info-bg text-info-fg`}>Eigenes</span>;
-  return <span className={`${base} bg-surface-2 text-fg-muted`}>Self-Signed</span>;
+  if (type === 'CUSTOM')      return <span className={`${base} bg-info-bg text-info-fg`}>{t('cox_cert_type_custom')}</span>;
+  return <span className={`${base} bg-surface-2 text-fg-muted`}>{t('cox_cert_type_self')}</span>;
 }
 
 /**
@@ -141,7 +155,7 @@ function ProtocolSwitches({
   /** 10.9: shown under the switches when a proxy provides HTTPS (front.terminated) */
   httpsNote?:     string;
 }) {
-  const t = useT();
+  const t = useT() as Translate;
   const taken = showTaken ? takenFrom(allCerts, on, currentCertId) : [];
   return (
     <fieldset>
@@ -160,7 +174,7 @@ function ProtocolSwitches({
       )}
       {taken.map(({ holder, protocols }) => (
         <p key={holder} className="mt-2 text-xs text-warning-fg bg-warning-bg border border-warning-line rounded px-2 py-1">
-          {protocolList(protocols)} {protocols.length === 1 ? 'ist' : 'sind'} aktuell bei „{holder}“ — beim Speichern wechselt {protocols.length === 1 ? 'es' : 'jedes davon'} auf dieses Zertifikat.
+          {listText(t, 'cox_cert_taken', protocols, { holder })}
         </p>
       ))}
     </fieldset>
@@ -178,9 +192,10 @@ function useSniSelection(names: readonly string[]) {
 }
 
 function SniCheckboxes({ sni, onChange }: { sni: readonly CertProtocol[]; onChange: (next: CertProtocol[]) => void }) {
+  const t = useT();
   return (
     <fieldset>
-      <legend className="text-sm font-medium text-fg-muted mb-2">Ausliefern per Name (SNI)</legend>
+      <legend className="text-sm font-medium text-fg-muted mb-2">{t('cox_cert_sni_legend')}</legend>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {CERT_PROTOCOLS.map((p) => (
           <label key={p} className="flex items-center gap-2 text-sm text-fg-muted" title={PROTOCOL_PURPOSE[p]}>
@@ -189,8 +204,70 @@ function SniCheckboxes({ sni, onChange }: { sni: readonly CertProtocol[]; onChan
           </label>
         ))}
       </div>
-      <p className="mt-1 text-xs text-fg-subtle">Ein angehaktes Protokoll liefert dieses Zertifikat aus, wenn ein Client einen seiner Namen anfragt.</p>
+      <p className="mt-1 text-xs text-fg-subtle">{t('cox_cert_sni_hint')}</p>
     </fieldset>
+  );
+}
+
+// ── Status banner ─────────────────────────────────────────────────────────────
+
+const BANNER_TONE = {
+  danger:  'bg-danger-bg border-danger-line text-danger-fg',
+  warning: 'bg-warning-bg border-warning-line text-warning-fg',
+  info:    'bg-info-bg border-info-line text-info-fg',
+  neutral: 'bg-surface border-line text-fg-muted',
+} as const;
+
+/**
+ * 10.12: one status banner above the list instead of up to four stacked ones — every
+ * message (served-certificate warnings, public HTTPS check, HTTPS names, partial
+ * coverage, ACME run, failed certificates) is one list item with its own actions;
+ * the banner takes the colour of the most severe message and hides while empty.
+ */
+function CertStatusBanner({ certs, onRequestBoth }: { certs: Certificate[]; onRequestBoth: (prefill: AcmePrefill) => void }) {
+  const t = useT();
+  const warns = useServedCertWarns();
+  const running = certs.some((c) => (c.status === 'PENDING' || c.status === 'RENEWING') && !canStartAcme(c));
+  const failed = certs.filter((c) => c.status === 'ERROR');
+  const tone = failed.length > 0 ? 'danger' : warns ? 'warning' : running ? 'info' : 'neutral';
+  return (
+    <div role={tone === 'danger' || tone === 'warning' ? 'alert' : 'status'}
+      className={`hidden has-[li]:block mb-4 px-4 py-3 rounded-xl border text-sm ${BANNER_TONE[tone]}`}>
+      <ul className="space-y-3">
+        {failed.length > 0 && (
+          <li className="flex items-start gap-3">
+            <AlertCircle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p><strong>{t('cox_cert_failed')}</strong> {t('cox_cert_failed_expand')}</p>
+              <ul className="list-disc pl-4">
+                {failed.map((c) => (
+                  <li key={c.id}>
+                    <span className="font-medium">{c.name}</span>
+                    {acmeErrorHint(c.lastErrorCode) ? <>: {acmeErrorHint(c.lastErrorCode)}</> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </li>
+        )}
+        {/* 9.3: warnings only when a port (w2b: also HTTPS) serves the wrong certificate; the
+            per-service status (incl. "HTTPS aktiv") is the chip in the list */}
+        <ServedCertWarning bare />
+        {running && (
+          <li className="flex items-start gap-3">
+            <Loader2 size={16} className="animate-spin shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              {t('cox_cert_acme_running')}{' '}
+              <code className="font-mono text-xs px-1 rounded">/.well-known/acme-challenge/</code>.{' '}
+              {t('cox_cert_acme_duration')}
+            </span>
+          </li>
+        )}
+        <PublicHttpsStatus bare />
+        <HttpsNamesList bare />
+        <PartialCoverageInfo allCerts={certs} onRequestBoth={onRequestBoth} bare />
+      </ul>
+    </div>
   );
 }
 
@@ -210,6 +287,7 @@ interface TlsProxyInfo {
 export function CertificatesPage() {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { can } = usePermissions();
   const canWrite = can('servers', 'write');
   const [modal, setModal] = useState<ModalMode>(null);
@@ -233,29 +311,31 @@ export function CertificatesPage() {
 
   const renewMutation = useMutation({
     mutationFn: (id: string) => api.post(`/admin/certificates/${id}/renew`),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-certificates'] }); toast.success('Let\'s Encrypt-Vorgang gestartet'); },
-    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? 'Erneuerung fehlgeschlagen'),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-certificates'] }); toast.success(t('cox_cert_acme_started')); },
+    onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? t('cox_cert_renew_failed')),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/admin/certificates/${id}`),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-certificates'] }); toast.success('Zertifikat gelöscht'); },
-    onError: (err: Error) => toast.error(err.message || 'Löschen fehlgeschlagen'),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-certificates'] }); toast.success(t('cox_cert_deleted')); },
+    onError: (err: Error) => toast.error(err.message || t('cox_cert_delete_failed')),
   });
 
   // 10.9: one protocol switch in the expanded row — applied right away (PUT); shared with the list badges
   const protocolMutation = useCertProtocolMutation();
   const sniMutation = useCertSniMutation();
 
-  function confirmDelete(cert: Certificate) {
+  async function confirmDelete(cert: Certificate): Promise<boolean> {
     const activeFor = protocolsOf(cert).filter((p) => p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
-    const warning = activeFor.length > 0
-      ? `\n\n⚠️ Aktiv für: ${activeFor.join(', ')}.\nDiese Protokolle nutzen danach das selbstsignierte Standard-Zertifikat.`
-      : '';
-    if (!window.confirm(`Zertifikat "${cert.name}" wirklich löschen?${warning}`)) return;
+    const message = activeFor.length > 0
+      ? fill(t('cox_cert_delete_active'), { list: joinList(activeFor, t as Translate) })
+      : t('cox_cert_delete_message');
+    if (!(await confirm({ title: fill(t('cox_cert_delete_title'), { name: cert.name }), message, confirmLabel: t('tb_delete') }))) return false;
     deleteMutation.mutate(cert.id);
+    return true;
   }
 
+  const openLetsEncrypt = (prefill: AcmePrefill | null) => { setLePrefill(prefill); setModal('letsencrypt'); };
 
   const columns: Column<Certificate>[] = [
     {
@@ -310,13 +390,13 @@ export function CertificatesPage() {
                         })()}
                         <button
                           onClick={() => setEditingCert(cert)}
-                          title="Bearbeiten (Name, Protokolle, Auto-Renew)" aria-label={`${t('tb_edit')}: ${cert.name}`}
+                          title={t('cox_cert_edit_hint')} aria-label={`${t('tb_edit')}: ${cert.name}`}
                           className="p-1.5 text-fg-subtle hover:text-info-fg hover:bg-info-bg rounded transition-colors">
                           <Pencil size={14} />
                         </button>
                         <button
-                          onClick={() => confirmDelete(cert)}
-                          title="Löschen" aria-label={`${t('tb_delete')}: ${cert.name}`}
+                          onClick={() => void confirmDelete(cert)}
+                          title={t('tb_delete')} aria-label={`${t('tb_delete')}: ${cert.name}`}
                           className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded transition-colors">
                           <Trash2 size={14} />
                         </button>
@@ -327,51 +407,10 @@ export function CertificatesPage() {
   ];
 
   return (
-    <div className="p-6 max-w-6xl mx-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
-          <ShieldCheck size={22} className="text-info-fg" />
-          <div>
-            <h1 className="text-xl font-bold text-fg">{t('page_certificates')}</h1>
-            <p className="text-sm text-fg-subtle">{certs.length} Zertifikat{certs.length !== 1 ? 'e' : ''}</p>
-          </div>
-        </div>
-      </div>
+    <div className={PAGE_CLASS}>
+      <PageHeader titleKey="nav_certificates" description={t('cox_cert_desc')} />
 
-      {/* 9.3: warnings only when a port (w2b: also HTTPS) serves the wrong certificate; the
-          per-service status (incl. "HTTPS aktiv") is the chip in the list */}
-      <ServedCertWarning />
-      <PublicHttpsStatus />
-      <HttpsNamesList />
-      <PartialCoverageInfo allCerts={certs} onRequestBoth={(prefill) => { setLePrefill(prefill); setModal('letsencrypt'); }} />
-
-      {/* Status banners */}
-      {certs.some(c => (c.status === 'PENDING' || c.status === 'RENEWING') && !canStartAcme(c)) && (
-        <div className="mb-3 px-4 py-3 bg-info-bg border border-info-line rounded-xl flex items-center gap-2 text-sm text-info-fg" role="status">
-          <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
-          <span>ACME-Prozess läuft… Let's Encrypt verifiziert die Domain über <strong>Port 80</strong> (<code className="font-mono text-xs bg-info-bg px-1 rounded">/.well-known/acme-challenge/</code>). Das dauert meist unter einer Minute, höchstens 5 Minuten.</span>
-        </div>
-      )}
-      {certs.some(c => c.status === 'ERROR') && (
-        <div className="mb-3 px-4 py-3 bg-danger-bg border border-danger-line rounded-xl flex items-start gap-2 text-sm text-danger-fg" role="alert">
-          <AlertCircle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="space-y-1">
-            <p>
-              <strong>Zertifikat fehlgeschlagen.</strong>{' '}
-              Vollständige Meldung von Let's Encrypt: Zeile aufklappen (<ChevronDown size={12} className="inline mb-0.5" aria-hidden="true" />).
-            </p>
-            <ul className="list-disc pl-4">
-              {certs.filter(c => c.status === 'ERROR').map(c => (
-                <li key={c.id}>
-                  <span className="font-medium">{c.name}</span>
-                  {acmeErrorHint(c.lastErrorCode) ? <>: {acmeErrorHint(c.lastErrorCode)}</> : null}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
+      <CertStatusBanner certs={certs} onRequestBoth={openLetsEncrypt} />
 
       {/* List — client-side search/sort/paging (the API returns every certificate) */}
       <DataTable<Certificate>
@@ -388,36 +427,36 @@ export function CertificatesPage() {
         emptyText={
           <span className="inline-flex flex-col items-center gap-2">
             <ShieldCheck size={32} className="opacity-30" aria-hidden="true" />
-            Noch keine Zertifikate. Erstelle dein erstes Zertifikat.
+            {t('cox_cert_empty')}
           </span>
         }
         renderExpanded={(cert) => expandedId === cert.id ? (
-                        <div className="grid grid-cols-2 gap-4 text-sm">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
                           <div>
-                            <p className="text-xs text-fg-subtle mb-1">Alle Domains</p>
+                            <p className="text-xs text-fg-subtle mb-1">{t('cox_cert_all_domains')}</p>
                             <div className="flex flex-wrap gap-1">
                               {cert.domains.map(d => (
                                 <span key={d} className="px-2 py-0.5 bg-surface border border-line rounded text-xs font-mono">{d}</span>
                               ))}
                             </div>
                           </div>
-                          <div className="grid grid-cols-2 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <p className="text-xs text-fg-subtle">Ausgestellt</p>
-                              <p className="text-fg-muted">{cert.issuedAt ? new Date(cert.issuedAt).toLocaleDateString('de-DE') : '–'}</p>
+                              <p className="text-xs text-fg-subtle">{t('cox_cert_issued')}</p>
+                              <p className="text-fg-muted">{cert.issuedAt ? new Date(cert.issuedAt).toLocaleDateString() : '–'}</p>
                             </div>
                             <div>
-                              <p className="text-xs text-fg-subtle">Läuft ab</p>
-                              <p className="text-fg-muted">{cert.expiresAt ? new Date(cert.expiresAt).toLocaleDateString('de-DE') : '–'}</p>
+                              <p className="text-xs text-fg-subtle">{t('cert_col_expires')}</p>
+                              <p className="text-fg-muted">{cert.expiresAt ? new Date(cert.expiresAt).toLocaleDateString() : '–'}</p>
                             </div>
                             <div>
-                              <p className="text-xs text-fg-subtle">Auto-Renew</p>
-                              <p className="text-fg-muted">{cert.autoRenew ? 'Ja' : 'Nein'}</p>
+                              <p className="text-xs text-fg-subtle">{t('cox_cert_auto_renew')}</p>
+                              <p className="text-fg-muted">{cert.autoRenew ? t('cox_cert_yes') : t('cox_cert_no')}</p>
                             </div>
                             {/* 10.9: the four protocol switches — applied right away */}
-                            <div className="col-span-2">
+                            <div className="sm:col-span-2">
                               <ProtocolSwitches
-                                title="Standard für"
+                                title={t('cox_cert_default_for')}
                                 on={protocolsOf(cert)}
                                 allCerts={certs}
                                 currentCertId={cert.id}
@@ -432,36 +471,34 @@ export function CertificatesPage() {
                               {/* 10.9.9: served by name (SNI) — applied right away */}
                               <div className="mt-3">
                                 <ProtocolSwitches
-                                  title="Ausliefern per Name (SNI)"
+                                  title={t('cox_cert_sni_legend')}
                                   on={sniOf(cert)}
                                   showTaken={false}
                                   busy={!canWrite || sniMutation.isPending}
                                   onChange={(next, changed, value) => sniMutation.mutate({ cert, next, changed, value })}
                                 />
-                                <p className="mt-1 text-xs text-fg-subtle">
-                                  Ein eingeschaltetes Protokoll liefert dieses Zertifikat aus, wenn ein Client einen seiner Namen anfragt. Der Standard wird immer ausgeliefert.
-                                </p>
+                                <p className="mt-1 text-xs text-fg-subtle">{t('cox_cert_sni_hint_row')}</p>
                               </div>
                             </div>
                             {cert.acmeEmail && (
                               <div>
-                                <p className="text-xs text-fg-subtle">ACME E-Mail</p>
+                                <p className="text-xs text-fg-subtle">{t('cox_cert_acme_email')}</p>
                                 <p className="text-fg-muted">{cert.acmeEmail}</p>
                               </div>
                             )}
                             {cert.type === 'LETSENCRYPT' && (
                               <div>
-                                <p className="text-xs text-fg-subtle">Let's Encrypt-Umgebung</p>
+                                <p className="text-xs text-fg-subtle">{t('cox_cert_le_env')}</p>
                                 <p className={cert.acmeStaging ? 'text-warning-fg' : 'text-fg-muted'}>
-                                  {cert.acmeStaging ? 'Staging (Test, nicht vertrauenswürdig)' : 'Produktion'}
+                                  {cert.acmeStaging ? t('cox_cert_env_staging') : t('cox_cert_env_prod')}
                                 </p>
                               </div>
                             )}
                           </div>
                           {cert.lastError && (
-                            <div className="col-span-2 p-3 bg-danger-bg border border-danger-line rounded">
+                            <div className="md:col-span-2 p-3 bg-danger-bg border border-danger-line rounded">
                               <p className="text-xs font-semibold text-danger-fg mb-1 flex items-center gap-1">
-                                <AlertCircle size={12} /> Fehlermeldung
+                                <AlertCircle size={12} /> {t('cox_cert_error_msg')}
                               </p>
                               {acmeErrorHint(cert.lastErrorCode) && (
                                 <p className="text-sm text-danger-fg mb-2">{acmeErrorHint(cert.lastErrorCode)}</p>
@@ -471,7 +508,7 @@ export function CertificatesPage() {
                                 <Can area="servers" access="write">
                                   <button type="button" onClick={() => renewMutation.mutate(cert.id)} disabled={renewMutation.isPending}
                                     className="btn-secondary mt-2 flex items-center gap-1.5 text-xs disabled:opacity-40">
-                                    <RefreshCw size={13} aria-hidden="true" /> Erneut versuchen
+                                    <RefreshCw size={13} aria-hidden="true" /> {t('cox_cert_retry')}
                                   </button>
                                 </Can>
                               )}
@@ -482,18 +519,18 @@ export function CertificatesPage() {
         toolbar={({ selectedRows, clearSelection }) => (
           <>
             <Can area="servers" access="write">
-              <button onClick={() => { setLePrefill(null); setModal('letsencrypt'); }} className="btn-primary flex items-center gap-1.5">
+              <button onClick={() => openLetsEncrypt(null)} className="btn-primary flex items-center gap-1.5">
                 <Plus size={14} aria-hidden="true" /> Let's Encrypt
               </button>
             </Can>
             <Can area="servers" access="write">
               <button onClick={() => setModal('upload')} className="btn-secondary flex items-center gap-1.5 text-xs">
-                <Upload size={13} aria-hidden="true" /> Hochladen
+                <Upload size={13} aria-hidden="true" /> {t('cox_cert_upload')}
               </button>
             </Can>
             <Can area="servers" access="write">
               <button onClick={() => setModal('selfsigned')} className="btn-secondary flex items-center gap-1.5 text-xs">
-                <Plus size={13} aria-hidden="true" /> Self-Signed
+                <Plus size={13} aria-hidden="true" /> {t('cox_cert_type_self')}
               </button>
             </Can>
             <Can area="servers" access="write">
@@ -504,7 +541,7 @@ export function CertificatesPage() {
             </Can>
             <Can area="servers" access="write">
               <button className="btn-secondary flex items-center gap-1.5 text-xs text-danger-fg disabled:opacity-40" disabled={selectedRows.length !== 1}
-                onClick={() => { if (selectedRows[0]) { confirmDelete(selectedRows[0]); clearSelection(); } }}>
+                onClick={async () => { if (selectedRows[0] && await confirmDelete(selectedRows[0])) clearSelection(); }}>
                 <Trash2 size={13} aria-hidden="true" /> {t('tb_delete')}
               </button>
             </Can>
@@ -551,6 +588,7 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
 }) {
   const qc = useQueryClient();
   const t = useT() as Translate;
+  const fid = useId();
   const lang = useLanguageStore((s) => s.lang);
   const [name, setName]         = useState(prefill?.name ?? '');
   const [domains, setDomains]   = useState(prefill?.domains.join('\n') ?? '');
@@ -597,10 +635,10 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
     }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      toast.success('Let\'s Encrypt Anfrage gestartet');
+      toast.success(t('cox_cert_le_requested'));
       onClose();
     },
-    onError: (err: Error) => toast.error(err.message || 'Anfrage fehlgeschlagen'),
+    onError: (err: Error) => toast.error(err.message || t('cox_cert_request_failed')),
   });
 
   // 9.2.x: pre-flight — DNS, CAA, local token serving, public fetch and a real
@@ -610,23 +648,23 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
       domains: allDomains,
       external: true,
     }),
-    onError: (err: Error) => toast.error(err.message || 'Prüfung fehlgeschlagen'),
+    onError: (err: Error) => toast.error(err.message || t('cox_cert_check_failed')),
   });
 
   return (
-    <Modal title="Let's Encrypt Zertifikat" onClose={onClose}>
+    <Modal title={t('cox_cert_le_title')} onClose={onClose}>
       <div className="space-y-4">
-        <Field label="Name">
-          <input value={name} onChange={e => setName(e.target.value)}
-            className="input" placeholder="z.B. mail.company.com" />
+        <Field label={t('cert_col_name')} id={`${fid}-name`}>
+          <input id={`${fid}-name`} value={name} onChange={e => setName(e.target.value)}
+            className="input" placeholder={t('cox_cert_name_ph_le')} />
         </Field>
-        <Field label="Domains (eine pro Zeile)">
-          <textarea value={domains} onChange={e => setDomains(e.target.value)}
+        <Field label={t('cox_cert_domains_label')} id={`${fid}-domains`}>
+          <textarea id={`${fid}-domains`} value={domains} onChange={e => setDomains(e.target.value)}
             rows={3} className="input font-mono text-sm"
-            placeholder={"mail.company.com\nautodiscover.company.com"} />
+            placeholder={"mail.example.com\nautodiscover.example.com"} />
           {sanOptions.length > 0 && (
             <fieldset className="mt-2 space-y-1">
-              <legend className="text-xs text-fg-subtle mb-1">Zusätzliche Namen für die automatische Einrichtung (Autodiscover/Autoconfig)</legend>
+              <legend className="text-xs text-fg-subtle mb-1">{t('cox_cert_extra_names')}</legend>
               {sanOptions.map(x => (
                 <label key={x.name} className="flex items-start gap-2 text-sm cursor-pointer select-none">
                   <input type="checkbox" className="rounded mt-0.5" checked={!!extraSans[x.name]}
@@ -640,48 +678,48 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
             </fieldset>
           )}
         </Field>
-        <Field label="E-Mail (für ACME-Konto)">
-          <input type="email" value={email} onChange={e => setEmail(e.target.value)}
-            className="input" placeholder="admin@company.com" />
+        <Field label={t('cox_cert_acme_email_label')} id={`${fid}-email`}>
+          <input id={`${fid}-email`} type="email" value={email} onChange={e => setEmail(e.target.value)}
+            className="input" placeholder="admin@example.com" />
         </Field>
         <div>
           <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts}
             disabled={staging ? MAIL_PROTOCOLS : []} httpsNote={providedByText(suggest?.httpsProvidedBy, t, lang) || undefined} />
           {staging && protocols.some((p) => p !== 'HTTPS') ? (
-            <p className="mt-2 text-xs text-warning-fg">Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — diese Protokolle werden nicht zugewiesen.</p>
+            <p className="mt-2 text-xs text-warning-fg">{t('cox_cert_staging_skip')}</p>
           ) : protocols.length > 0 ? (
-            <p className="mt-2 text-xs text-fg-subtle">Wird nach der Ausstellung automatisch für {protocolList(protocols)} verwendet.</p>
+            <p className="mt-2 text-xs text-fg-subtle">{fill(t('cox_cert_used_after'), { list: joinList(protocols, t) })}</p>
           ) : null}
         </div>
         <SniCheckboxes sni={sni} onChange={setSni} />
-        <div className="flex gap-6">
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
           <label className="flex items-center gap-2 text-sm cursor-pointer select-none">
             <input type="checkbox" checked={autoRenew} onChange={e => setAutoRenew(e.target.checked)}
               className="rounded" />
-            Auto-Renew (empfohlen)
+            {t('cox_cert_auto_renew_rec')}
           </label>
           <label className="flex items-center gap-2 text-sm cursor-pointer select-none text-warning-fg">
             <input type="checkbox" checked={staging} onChange={e => setStaging(e.target.checked)}
               className="rounded" />
-            Staging-Umgebung (Test)
+            {t('cox_cert_staging_env')}
           </label>
         </div>
         <p className="text-xs text-fg-subtle bg-info-bg border border-info-line rounded p-2">
-          <strong>Voraussetzung:</strong> Jede Domain zeigt per DNS auf diesen Server und Port 80 ist aus dem Internet erreichbar, damit Let's Encrypt die Domain prüfen kann.
-          {' '}„Voraussetzungen prüfen" testet das vorab (mit einer echten Prüfung durch die Let's Encrypt Staging-Umgebung, ca. 10–60 Sekunden).
+          <strong>{t('cox_cert_prereq_label')}</strong> {t('cox_cert_prereq_text')}
+          {' '}{t('cox_cert_prereq_check_hint')}
         </p>
         {preflight.data && <PreflightResult report={preflight.data} />}
-        <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose} className="btn-secondary">Abbrechen</button>
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <button onClick={onClose} className="btn-secondary">{t('action_cancel')}</button>
           <button type="button" onClick={() => preflight.mutate()} disabled={preflight.isPending || allDomains.length === 0}
             className="btn-secondary flex items-center gap-1.5">
             {preflight.isPending ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ListChecks size={14} aria-hidden="true" />}
-            Voraussetzungen prüfen
+            {t('cox_cert_check_prereq')}
           </button>
           <button onClick={() => mutation.mutate()} disabled={mutation.isPending || !name || !domains || !email}
             className="btn-primary flex items-center gap-1.5">
             {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-            Zertifikat anfordern
+            {t('cox_cert_request')}
           </button>
         </div>
       </div>
@@ -699,10 +737,11 @@ const CHECK_TONE: Record<CheckStatus, string> = {
 };
 
 function CheckIcon({ status }: { status: CheckStatus }) {
-  if (status === 'ok')    return <CheckCircle2 size={14} className="text-success-fg shrink-0 mt-0.5" aria-label="OK" />;
-  if (status === 'warn')  return <AlertTriangle size={14} className="text-warning-fg shrink-0 mt-0.5" aria-label="Warnung" />;
-  if (status === 'error') return <XCircle size={14} className="text-danger-fg shrink-0 mt-0.5" aria-label="Fehler" />;
-  return <span className="w-3.5 shrink-0 text-center text-fg-subtle" aria-label="Übersprungen">–</span>;
+  const t = useT();
+  if (status === 'ok')    return <CheckCircle2 size={14} className="text-success-fg shrink-0 mt-0.5" aria-label={t('cox_cert_chk_ok')} />;
+  if (status === 'warn')  return <AlertTriangle size={14} className="text-warning-fg shrink-0 mt-0.5" aria-label={t('cox_cert_chk_warn')} />;
+  if (status === 'error') return <XCircle size={14} className="text-danger-fg shrink-0 mt-0.5" aria-label={t('cox_cert_st_error')} />;
+  return <span className="w-3.5 shrink-0 text-center text-fg-subtle" aria-label={t('cox_cert_chk_skip')}>–</span>;
 }
 
 function PreflightResult({ report }: { report: PreflightReport }) {
@@ -713,7 +752,7 @@ function PreflightResult({ report }: { report: PreflightReport }) {
   return (
     <div className="border border-line rounded-lg p-3 space-y-3 text-sm" role="status">
       <p className={`font-semibold ${report.ok ? 'text-success-fg' : 'text-danger-fg'}`}>
-        {report.ok ? 'Voraussetzungen erfüllt' : 'Voraussetzungen nicht erfüllt'}
+        {report.ok ? t('cox_cert_prereq_ok') : t('cox_cert_prereq_bad')}
       </p>
       {hintLines.length > 0 && (
         <ul className="space-y-1">
@@ -742,7 +781,7 @@ function PreflightResult({ report }: { report: PreflightReport }) {
       <div className="flex items-start gap-2 text-xs border-t border-line pt-2">
         <CheckIcon status={report.external.status} />
         <span className={CHECK_TONE[report.external.status]}>
-          <span className="font-medium">Externe Prüfung (Let's Encrypt Staging):</span> {report.external.message}
+          <span className="font-medium">{t('cox_cert_external_check')}</span> {report.external.message}
           {acmeErrorHint(report.external.code) && <span className="block mt-1">{acmeErrorHint(report.external.code)}</span>}
         </span>
       </div>
@@ -770,6 +809,8 @@ function PreflightCheckText({ check: c, t, lang }: { check: PreflightCheck; t: T
 
 function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Certificate[] }) {
   const qc = useQueryClient();
+  const t = useT();
+  const fid = useId();
   const [name, setName]         = useState('');
   const [domains, setDomains]   = useState('');
   const [protocols, setProtocols] = useState<CertProtocol[]>([]);
@@ -790,46 +831,46 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
     }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      toast.success('Zertifikat hochgeladen');
+      toast.success(t('cox_cert_uploaded'));
       onClose();
     },
-    onError: (err: Error) => toast.error(err.message || 'Upload fehlgeschlagen — ungültiges PEM?'),
+    onError: (err: Error) => toast.error(err.message || t('cox_cert_upload_failed')),
   });
 
   return (
-    <Modal title="Eigenes Zertifikat hochladen" onClose={onClose}>
+    <Modal title={t('cox_cert_upload_title')} onClose={onClose}>
       <div className="space-y-4">
-        <Field label="Name">
-          <input value={name} onChange={e => setName(e.target.value)}
-            className="input" placeholder="z.B. Wildcard *.company.com" />
+        <Field label={t('cert_col_name')} id={`${fid}-name`}>
+          <input id={`${fid}-name`} value={name} onChange={e => setName(e.target.value)}
+            className="input" placeholder={t('cox_cert_name_ph_upload')} />
         </Field>
-        <Field label="Domains (eine pro Zeile)">
-          <textarea value={domains} onChange={e => setDomains(e.target.value)}
-            rows={2} className="input font-mono text-sm" placeholder="mail.company.com" />
+        <Field label={t('cox_cert_domains_label')} id={`${fid}-domains`}>
+          <textarea id={`${fid}-domains`} value={domains} onChange={e => setDomains(e.target.value)}
+            rows={2} className="input font-mono text-sm" placeholder="mail.example.com" />
         </Field>
         <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
         <SniCheckboxes sni={sni} onChange={setSni} />
-        <Field label="Zertifikat (PEM)">
-          <textarea value={certPem} onChange={e => setCertPem(e.target.value)}
+        <Field label={t('cox_cert_pem')} id={`${fid}-cert`}>
+          <textarea id={`${fid}-cert`} value={certPem} onChange={e => setCertPem(e.target.value)}
             rows={5} className="input font-mono text-xs"
             placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"} />
         </Field>
-        <Field label="Privater Schlüssel (PEM)">
-          <textarea value={keyPem} onChange={e => setKeyPem(e.target.value)}
+        <Field label={t('cox_cert_key_pem')} id={`${fid}-key`}>
+          <textarea id={`${fid}-key`} value={keyPem} onChange={e => setKeyPem(e.target.value)}
             rows={5} className="input font-mono text-xs"
             placeholder={"-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"} />
         </Field>
-        <Field label="Zertifikatskette (optional, PEM)">
-          <textarea value={chainPem} onChange={e => setChainPem(e.target.value)}
+        <Field label={t('cox_cert_chain_pem')} id={`${fid}-chain`}>
+          <textarea id={`${fid}-chain`} value={chainPem} onChange={e => setChainPem(e.target.value)}
             rows={3} className="input font-mono text-xs"
             placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"} />
         </Field>
         <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose} className="btn-secondary">Abbrechen</button>
+          <button onClick={onClose} className="btn-secondary">{t('action_cancel')}</button>
           <button onClick={() => mutation.mutate()} disabled={mutation.isPending || !name || !certPem || !keyPem}
             className="btn-primary flex items-center gap-1.5">
             {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-            Hochladen
+            {t('cox_cert_upload')}
           </button>
         </div>
       </div>
@@ -841,6 +882,8 @@ function UploadModal({ onClose, allCerts }: { onClose: () => void; allCerts: Cer
 
 function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts: Certificate[] }) {
   const qc = useQueryClient();
+  const t = useT();
+  const fid = useId();
   const [name, setName]         = useState('');
   const [domains, setDomains]   = useState('');
   const [protocols, setProtocols] = useState<CertProtocol[]>([]);
@@ -857,38 +900,39 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
     }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-certificates'] });
-      toast.success('Selbstsigniertes Zertifikat generiert');
+      toast.success(t('cox_cert_self_created'));
       onClose();
     },
-    onError: (err: Error) => toast.error(err.message || 'Generierung fehlgeschlagen'),
+    onError: (err: Error) => toast.error(err.message || t('cox_cert_self_failed')),
   });
 
   return (
-    <Modal title="Selbstsigniertes Zertifikat generieren" onClose={onClose}>
+    <Modal title={t('cox_cert_self_title')} onClose={onClose}>
       <div className="space-y-4">
         <p className="text-xs text-warning-fg bg-warning-bg border border-warning-line rounded p-2">
-          Selbstsignierte Zertifikate werden von Browsern nicht vertraut. Nur für interne Tests geeignet.
+          {t('cox_cert_self_warning')}
         </p>
-        <Field label="Name">
-          <input value={name} onChange={e => setName(e.target.value)}
-            className="input" placeholder="z.B. Intern-Test" />
+        <Field label={t('cert_col_name')} id={`${fid}-name`}>
+          <input id={`${fid}-name`} value={name} onChange={e => setName(e.target.value)}
+            className="input" placeholder={t('cox_cert_name_ph_self')} />
         </Field>
-        <Field label="Domains (eine pro Zeile)">
-          <textarea value={domains} onChange={e => setDomains(e.target.value)}
+        <Field label={t('cox_cert_domains_label')} id={`${fid}-domains`}>
+          <textarea id={`${fid}-domains`} value={domains} onChange={e => setDomains(e.target.value)}
             rows={2} className="input font-mono text-sm" placeholder="localhost" />
         </Field>
         <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
         <SniCheckboxes sni={sni} onChange={setSni} />
-        <Field label="Gültigkeit (Tage)">
-          <input type="number" value={days} onChange={e => setDays(Number(e.target.value))}
-            min={1} max={3650} className="input w-32" />
+        <Field label={t('cox_cert_validity')} id={`${fid}-days`}>
+          <input id={`${fid}-days`} type="number" value={days} onChange={e => setDays(Number(e.target.value))}
+            min={1} max={3650} className="input w-32" aria-describedby={`${fid}-days-hint`} />
+          <p id={`${fid}-days-hint`} className="mt-1 text-xs text-fg-subtle">{t('cox_cert_validity_hint')}</p>
         </Field>
         <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose} className="btn-secondary">Abbrechen</button>
+          <button onClick={onClose} className="btn-secondary">{t('action_cancel')}</button>
           <button onClick={() => mutation.mutate()} disabled={mutation.isPending || !name || !domains}
             className="btn-primary flex items-center gap-1.5">
             {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-            Generieren
+            {t('cox_cert_generate')}
           </button>
         </div>
       </div>
@@ -905,6 +949,8 @@ function EditCertModal({ cert, allCerts, onClose }: {
   onClose:   () => void;
 }) {
   const qc = useQueryClient();
+  const t = useT() as Translate;
+  const fid = useId();
   const recheckServed = useRecheckServedSoon();
   const [name, setName]         = useState(cert.name);
   const [protocols, setProtocols] = useState<CertProtocol[]>(protocolsOf(cert));
@@ -922,18 +968,18 @@ function EditCertModal({ cert, allCerts, onClose }: {
       // 9.3: the assignment is applied right away — re-check what the ports serve
       recheckServed();
       toast.success(res?.protocolApplied && protocols.length > 0
-        ? `Gespeichert — ${protocolList(protocols)} ${protocols.length === 1 ? 'verwendet' : 'verwenden'} jetzt dieses Zertifikat`
-        : 'Zertifikat aktualisiert');
+        ? listText(t, 'cox_cert_saved', protocols)
+        : t('cox_cert_updated'));
       onClose();
     },
     onError: (err: unknown) => {
-      const msg = (err as { message?: string })?.message ?? 'Aktualisierung fehlgeschlagen';
+      const msg = (err as { message?: string })?.message ?? t('cox_cert_update_failed');
       toast.error(msg);
     },
   });
 
   return (
-    <Modal title="Zertifikat bearbeiten" onClose={onClose}>
+    <Modal title={t('cox_cert_edit_dialog')} onClose={onClose}>
       <div className="space-y-4">
         {/* Read-only info: type, status, domains */}
         <div className="flex items-center gap-2 flex-wrap">
@@ -941,7 +987,7 @@ function EditCertModal({ cert, allCerts, onClose }: {
           <StatusBadge status={cert.status} expiresAt={cert.expiresAt} />
         </div>
         <div>
-          <p className="text-xs text-fg-subtle mb-1">Domains (nicht editierbar)</p>
+          <p className="text-xs text-fg-subtle mb-1">{t('cox_cert_domains_ro')}</p>
           <div className="flex flex-wrap gap-1">
             {cert.domains.map(d => (
               <span key={d} className="px-2 py-0.5 bg-surface-2 border border-line rounded text-xs font-mono">{d}</span>
@@ -949,12 +995,13 @@ function EditCertModal({ cert, allCerts, onClose }: {
           </div>
         </div>
         {/* Editable fields */}
-        <Field label="Name">
+        <Field label={t('cert_col_name')} id={`${fid}-name`}>
           <input
+            id={`${fid}-name`}
             value={name}
             onChange={e => setName(e.target.value)}
             className="input"
-            placeholder="Zertifikat-Name"
+            placeholder={t('cox_cert_name_ph_edit')}
           />
         </Field>
         <div>
@@ -971,7 +1018,7 @@ function EditCertModal({ cert, allCerts, onClose }: {
               onChange={e => setAutoRenew(e.target.checked)}
               className="rounded"
             />
-            Auto-Renew (automatisch 30 Tage vor Ablauf erneuern)
+            {t('cox_cert_auto_renew_30')}
           </label>
         )}
         {cert.type === 'LETSENCRYPT' && (
@@ -983,23 +1030,21 @@ function EditCertModal({ cert, allCerts, onClose }: {
                 onChange={e => setStaging(e.target.checked)}
                 className="rounded"
               />
-              Staging-Umgebung (Test)
+              {t('cox_cert_staging_env')}
             </label>
             {staging !== !!cert.acmeStaging && (
-              <p className="mt-1 text-xs text-fg-subtle">
-                Gilt ab dem nächsten Let's Encrypt-Vorgang — nach dem Speichern „Erneuern" klicken.
-              </p>
+              <p className="mt-1 text-xs text-fg-subtle">{t('cox_cert_staging_next')}</p>
             )}
           </div>
         )}
         <div className="flex justify-end gap-2 pt-2">
-          <button onClick={onClose} className="btn-secondary">Abbrechen</button>
+          <button onClick={onClose} className="btn-secondary">{t('action_cancel')}</button>
           <button
             onClick={() => mutation.mutate()}
             disabled={mutation.isPending || !name.trim()}
             className="btn-primary flex items-center gap-1.5">
             {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
-            Speichern
+            {t('action_save')}
           </button>
         </div>
       </div>
@@ -1012,25 +1057,22 @@ function EditCertModal({ cert, allCerts, onClose }: {
  * each protocol immediately; module level, not inline).
  */
 function EditServicesHint({ cert, wanted, staging }: { cert: Certificate; wanted: readonly CertProtocol[]; staging: boolean }) {
+  const t = useT() as Translate;
   const current = protocolsOf(cert);
   const add = wanted.filter((p) => !current.includes(p));
   const remove = current.filter((p) => !wanted.includes(p));
   const lines: Array<{ text: string; tone: string }> = [];
   if (isStagingCert(cert, staging) && wanted.some((p) => p !== 'HTTPS')) {
-    lines.push({ text: 'Staging-Zertifikate werden nie für SMTP/IMAP/POP3 verwendet — Speichern wird abgelehnt.', tone: 'text-danger-fg bg-danger-bg border-danger-line' });
+    lines.push({ text: t('cox_cert_staging_refused'), tone: 'text-danger-fg bg-danger-bg border-danger-line' });
   } else if (add.length > 0) {
     lines.push({
-      text: isCertUsable(cert.status, cert.expiresAt)
-        ? `${protocolList(add)}: ${add.length === 1 ? 'wird' : 'werden'} beim Speichern sofort auf dieses Zertifikat umgestellt.`
-        : `${protocolList(add)}: ${add.length === 1 ? 'wird' : 'werden'} verwendet, sobald das Zertifikat ausgestellt ist.`,
+      text: listText(t, isCertUsable(cert.status, cert.expiresAt) ? 'cox_cert_add_now' : 'cox_cert_add_later', add),
       tone: 'text-info-fg bg-info-bg border-info-line',
     });
   }
   if (remove.length > 0) {
     lines.push({
-      text: cert.type === 'SELF_SIGNED'
-        ? `${protocolList(remove)} ${remove.length === 1 ? 'braucht' : 'brauchen'} immer ein Zertifikat — bitte bei einem anderen Zertifikat einschalten.`
-        : `${protocolList(remove)}: ${remove.length === 1 ? 'wechselt' : 'wechseln'} beim Speichern sofort auf das selbstsignierte Standard-Zertifikat.`,
+      text: listText(t, cert.type === 'SELF_SIGNED' ? 'cox_cert_needs_other' : 'cox_cert_remove', remove),
       tone: 'text-warning-fg bg-warning-bg border-warning-line',
     });
   }
@@ -1065,10 +1107,10 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
   return (
     <div>
-      <label className="block text-sm font-medium text-fg-muted mb-1">{label}</label>
+      <label htmlFor={id} className="block text-sm font-medium text-fg-muted mb-1">{label}</label>
       {children}
     </div>
   );

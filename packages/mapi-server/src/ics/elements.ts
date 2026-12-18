@@ -22,6 +22,7 @@
  */
 import { applyContent, attachmentBag, folderBag, messageSummaryBag, recipientsFromRow } from '../objects/props.js';
 import { meetingOfInvitation } from '../objects/meeting.js';
+import { applyAppointment, deletedAppointmentOf } from '../objects/deleted-appointment.js';
 import { tagForUnicodePreference, type PropertyBag } from '../props/bag.js';
 import { ObjectType, Tag } from '../props/tags.js';
 import { makeId } from '../ids.js';
@@ -146,6 +147,15 @@ export async function messageChange(ctx: MessageChangeContext, m: MessageSummary
   const bag = messageSummaryBag(ctx.logon, ctx.folderCounter, m);
   const content = await ctx.store.loadContent(m);
   applyContent(bag, content);
+  // 10.12: a deleted appointment downloads as the appointment it was (objects/deleted-appointment.ts)
+  const appointment = content.appointment ? deletedAppointmentOf(ctx.logon, ctx.folderCounter, m, content.appointment, new Date()) : null;
+  if (appointment) {
+    applyAppointment(bag, appointment);
+    return objectChange(ctx, {
+      counter: messageCounter(m), bag, recipients: appointment.recipients, attachments: appointment.attachments, associated: false,
+      changeNumber: m.modSeq, lastModified: m.createdAt, size: m.rawSize,
+    });
+  }
   let recipients = recipientsFromRow(m, content);
   // 10.11: an iMIP mail is a meeting message (objects/meeting.ts)
   const meeting = content.calendar ? meetingOfInvitation(ctx.logon, ctx.folderCounter, messageCounter(m), content.calendar, new Date()) : null;

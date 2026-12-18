@@ -28,6 +28,7 @@ import { useOwnEmail } from '../hooks/useOwnEmail.js';
 import { usePreferences } from '../store/preferences.js';
 import { addFavorite, favoriteFolders, isFavorite, pruneFavorites, removeFavorite } from '../lib/folderLists.js';
 import { fmt } from '../i18n/useT.js';
+import { confirmDialog } from '../lib/confirm.js';
 
 type DialogState =
   | { kind: 'createRoot' }
@@ -282,8 +283,8 @@ export function FolderTree({ top }: { /** 10.7: content at the top of the folder
         label: t('delete'),
         icon: <FolderMinus size={14} />,
         danger: true,
-        onClick: () => {
-          const query = confirmFolderDelete(t, folderLabel(folder), folder.id, folders ?? []);
+        onClick: async () => {
+          const query = await confirmFolderDelete(t, folderLabel(folder), folder.id, folders ?? []);
           if (query !== null) deleteFolder.mutate({ id: folder.id, query });
         },
       });
@@ -302,9 +303,9 @@ export function FolderTree({ top }: { /** 10.7: content at the top of the folder
           label: t('empty_folder'),
           icon: <Eraser size={14} />,
           danger: true,
-          onClick: () => {
+          onClick: async () => {
             // v8.1: emptied items stay recoverable (Recover deleted items)
-            if (!window.confirm(`${t('empty_folder')}?`)) return;
+            if (!(await confirmDialog({ title: fmt(t('confirm_empty_folder_title'), { name: folderLabel(folder) }), message: t('confirm_empty_folder_body'), confirmLabel: t('confirm_empty') }))) return;
             emptyFolder.mutate(folder.id);
           },
         },

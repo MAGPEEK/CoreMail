@@ -16,7 +16,8 @@ import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import type { Folder as FolderType } from '../api/types.js';
 import { useUiStore, useUiPrefs } from '../store/ui.js';
-import { useT } from '../i18n/useT.js';
+import { fmt, useT } from '../i18n/useT.js';
+import { confirmDialog } from '../lib/confirm.js';
 import { toastError } from '../lib/errors.js';
 import {
   OWN_MAILBOX, mailApiBase, foldersQueryKey, mailboxKey, mailboxTitle, permissionSummary,
@@ -207,8 +208,8 @@ function ForeignMailboxNode({ entry, expanded, onToggle, onHide }: {
         writeItem(!access.manage, { label: t('rename'), icon: <Pencil size={14} />, onClick: () => setDialog({ kind: 'rename', folder: f }) }),
         writeItem(!access.manage, {
           label: t('delete'), icon: <FolderMinus size={14} />, danger: true,
-          onClick: () => {
-            const query = confirmFolderDelete(t, `${label(f)} (${title})`, f.id, folders ?? []);
+          onClick: async () => {
+            const query = await confirmFolderDelete(t, `${label(f)} (${title})`, f.id, folders ?? []);
             if (query === null) return;
             const del = api.delete(`${base}/folders/${f.id}${query}`).catch((err: unknown) => {
               throw isStaleSubfolderRefusal(err) ? new Error(t('folder_delete_changed')) : err;
@@ -223,8 +224,8 @@ function ForeignMailboxNode({ entry, expanded, onToggle, onHide }: {
       if (f.name === 'Trash') items.push(...recoverItems());
       items.push(writeItem(!access.empty, {
         label: t('empty_folder'), icon: <Eraser size={14} />, danger: true,
-        onClick: () => {
-          if (!window.confirm(`${t('empty_folder')}?`)) return;
+        onClick: async () => {
+          if (!(await confirmDialog({ title: fmt(t('confirm_empty_folder_title'), { name: label(f) }), message: t('confirm_empty_folder_body'), confirmLabel: t('confirm_empty') }))) return;
           void run(api.post(`${base}/folders/${f.id}/empty`, {}), t('folder_emptied'));
         },
       }));
@@ -288,7 +289,7 @@ function ForeignMailboxNode({ entry, expanded, onToggle, onHide }: {
         >
           {expanded ? <ChevronDown size={12} className="shrink-0 text-fg-subtle" aria-hidden="true" /> : <ChevronRight size={12} className="shrink-0 text-fg-subtle" aria-hidden="true" />}
           <Icon size={15} className="shrink-0" aria-hidden="true" />
-          <span className="truncate">{title}</span>
+          <span className="truncate" title={title}>{title}</span>
           <span className="sr-only">{`, ${kindLabel}, ${permissionSummary(entry.permissions)}`}</span>
           {readOnly && <span className="shrink-0 ml-auto text-[10px] text-fg-subtle" aria-hidden="true">Nur lesen</span>}
         </button>
@@ -305,8 +306,8 @@ function ForeignMailboxNode({ entry, expanded, onToggle, onHide }: {
 
       {expanded && (
         <div className="space-y-0.5">
-          {isLoading && <p className="pl-8 py-1 text-xs text-fg-subtle">Lade Ordner…</p>}
-          {isError && <p role="alert" className="pl-8 py-1 text-xs text-danger-fg">Ordner konnten nicht geladen werden.</p>}
+          {isLoading && <p role="status" className="pl-8 py-1 text-xs text-fg-subtle">{t('state_loading')}</p>}
+          {isError && <p role="alert" className="pl-8 py-1 text-xs text-danger-fg">{t('mlx_folders_error')}</p>}
           {/* the folder items are tree items — they need a tree of their own */}
           <div role="tree" aria-label={title} className="space-y-0.5">
             {roots.map((f) => renderFolder(f, 1))}

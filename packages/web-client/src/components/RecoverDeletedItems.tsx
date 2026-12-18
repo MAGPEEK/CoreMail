@@ -11,6 +11,7 @@ import { Loader2, RotateCcw, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import { useT, fmt } from '../i18n/useT.js';
+import { confirmDialog } from '../lib/confirm.js';
 import { Modal } from './Modal.js';
 import { recoverableApiBase, recoverableQueryKey, type RecoverTarget } from '../lib/recoverable.js';
 
@@ -86,7 +87,7 @@ export function RecoverDeletedItemsPanel({ target }: { target?: RecoverTarget } 
         <button
           className="px-3 py-1.5 text-sm rounded border border-line-strong text-danger-fg hover:bg-danger-bg disabled:opacity-40"
           disabled={ids.length === 0 || busy}
-          onClick={() => { if (window.confirm(t('recover_purge_confirm'))) purge.mutate(ids); }}
+          onClick={async () => { if (await confirmDialog({ title: t('confirm_purge_title'), message: t('confirm_irreversible'), confirmLabel: t('confirm_delete') })) purge.mutate(ids); }}
         >
           <Trash2 size={14} className="inline mr-1" />{t('recover_purge')}
         </button>
@@ -112,8 +113,8 @@ export function RecoverDeletedItemsPanel({ target }: { target?: RecoverTarget } 
             <tbody className="divide-y divide-line">
               {items.map((i) => (
                 <tr key={i.id} className="hover:bg-surface-2 cursor-pointer" onClick={() => toggle(i.id)}>
-                  <td className="px-3 py-2"><input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)} onClick={(e) => e.stopPropagation()} aria-label={i.subject || '(no subject)'} /></td>
-                  <td className="px-3 py-2 truncate max-w-[16rem]" title={i.subject}>{i.subject || '(no subject)'}</td>
+                  <td className="px-3 py-2"><input type="checkbox" checked={selected.has(i.id)} onChange={() => toggle(i.id)} onClick={(e) => e.stopPropagation()} aria-label={i.subject || t('conv_no_subject')} /></td>
+                  <td className="px-3 py-2 truncate max-w-[16rem]" title={i.subject || t('conv_no_subject')}>{i.subject || t('conv_no_subject')}</td>
                   <td className="px-3 py-2 truncate max-w-[12rem]" title={i.fromAddr}>{i.fromName || i.fromAddr}</td>
                   <td className="px-3 py-2 whitespace-nowrap text-fg-muted">{fmtDate(i.deletedAt)}</td>
                   <td className="px-3 py-2 whitespace-nowrap text-fg-muted">{fmtDate(i.expiresAt)}</td>

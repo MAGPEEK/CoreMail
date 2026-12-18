@@ -10,6 +10,8 @@ import { api } from '../api/client.js';
 import { errorMessage } from '../lib/errors.js';
 import { describeDomain } from '../lib/idn.js';
 import { IdnText } from './IdnText.js';
+import { SaveBar } from './SaveBar.js';
+import { changeCount } from '../lib/unsaved.js';
 import {
   envOverrideNote, linesToList, spoofFormFrom, spoofPayload, SPOOF_ACTION_LABEL,
   type SpoofAction, type SpoofField, type SpoofForm, type SpoofingView,
@@ -54,17 +56,15 @@ export function SpoofingSection() {
     onError: (e) => toast.error(errorMessage(e, 'Fehler beim Speichern')),
   });
 
-  if (!data) return <p className="text-sm text-fg-subtle">Lade Einstellungen…</p>;
+  const saved = data ? spoofFormFrom(data) : null;
+  const count = changeCount(saved, form);
+
+  if (!data || !saved) return <p className="text-sm text-fg-subtle">Lade Einstellungen…</p>;
   const env = (f: SpoofField) => data.envOverrides.find((o) => o.field === f)?.variable;
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">Schutz vor gefälschten Absendern</h2>
-        <button type="button" onClick={() => save.mutate()} disabled={save.isPending} className="btn-primary text-sm disabled:opacity-50">
-          {save.isPending ? 'Speichern...' : 'Speichern'}
-        </button>
-      </div>
+      <h2 className="text-base font-semibold text-fg">Schutz vor gefälschten Absendern</h2>
 
       <p className="text-xs text-fg-subtle">
         Gilt für Mails von außen, die eine eigene Domain als Absender angeben, ohne per SPF, DKIM oder DMARC
@@ -113,6 +113,8 @@ export function SpoofingSection() {
           className="w-full border border-line-strong rounded px-2 py-1.5 text-sm font-mono bg-surface text-fg focus:outline-none focus:ring-2 focus:ring-accent-fg disabled:opacity-50" />
         <IdnPreview text={form.sealers} />
       </div>
+
+      <SaveBar count={count} saving={save.isPending} onSave={() => save.mutate()} onDiscard={() => setForm(saved)} />
     </div>
   );
 }

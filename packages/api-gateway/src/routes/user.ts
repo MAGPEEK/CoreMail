@@ -94,6 +94,8 @@ userRouter.get('/client-config', async (req: Request, res: Response) => {
     requiresAppPassword: mfaEnabled,
     protocols: {
       imap: access.imap, pop3: access.pop3, smtp: access.smtp, activesync: access.activesync, dav: access.dav,
+      // 10.12: MAPI for desktop mail programs (webmail Devices & programs page)
+      mapi: access.mapi,
     },
     mail: {
       imap: access.imap ? {

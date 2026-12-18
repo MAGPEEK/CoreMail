@@ -40,9 +40,13 @@ const log = createLogger('autodiscover:v1');
 //    then asks for each mailbox address, which is answered (mapiHttp only) when the
 //    caller may open that mailbox — otherwise the same Error 500 as above.
 //
+//  - 10.12: with mapiHttp the answer also names the availability service (free/busy
+//    of colleagues, MS-OXWAVLS) in a WEB <Protocol> as <ASUrl> (MS-OXDSCLI
+//    2.2.4.1.1.2.6.2) — the only EWS operation CoreMail answers (mapi-server ews/).
+//
 // Never EXCH / EXPR / EXHTTP blocks (MS-OXDSCLI 3.2.5.1 forbids EXCH/EXPR next to
 // mapiHttp; they make the client attempt a binary MAPI/RPC connection, v3.18.39) and
-// no EWS (removed in v7.0.0).
+// no EWS URL (EWS removed in v7.0.0; only the availability URL above).
 
 const REALM_CHALLENGE = 'Basic realm="CoreMail Autodiscover"';
 const NS_RESPONSE = 'http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006';
@@ -99,6 +103,25 @@ export function mapiHttpBlock(urls: MapiEndpoints, version = MAPI_HTTP_VERSION):
         </MailStore>
         <AddressBook>${pair(urls.addressBook)}
         </AddressBook>
+      </Protocol>`;
+}
+
+/** 10.12: the availability service URL (mapi-server ews/), on the MAPI endpoints' origin. */
+export function availabilityUrl(urls: MapiEndpoints): string {
+  return new URL('/EWS/Exchange.asmx', urls.mailStore).href;
+}
+
+/**
+ * 10.12: the availability service (MS-OXDSCLI 2.2.4.1.1.2.6.2 ASUrl) in a WEB protocol —
+ * the Type attribute form (2.2.4.1.1.2.6.46), never an EXCH / EXPR / EXHTTP block.
+ * Announced together with the mapiHttp block only (same switch and HTTPS conditions), in
+ * the caller's own answer (a foreign mailbox's answer stays mapiHttp-only; free/busy is
+ * asked through the account).
+ */
+export function availabilityBlock(urls: MapiEndpoints): string {
+  return `
+      <Protocol Type="WEB">
+        <ASUrl>${escapeXml(availabilityUrl(urls))}</ASUrl>
       </Protocol>`;
 }
 type AutodiscoverError = typeof ERROR[keyof typeof ERROR];
@@ -275,7 +298,7 @@ export function buildOutlookResponse(
     <Account>
       <AccountType>email</AccountType>
       <Action>settings</Action>
-      <MicrosoftOnline>False</MicrosoftOnline>${mapi ? mapiHttpBlock(mapi) : ''}${protocols.map((p) => outlookProtocolBlock(p, email, cfg)).join('')}${alternatives.map(alternativeMailboxBlock).join('')}
+      <MicrosoftOnline>False</MicrosoftOnline>${mapi ? mapiHttpBlock(mapi) : ''}${protocols.map((p) => outlookProtocolBlock(p, email, cfg)).join('')}${mapi && !subject ? availabilityBlock(mapi) : ''}${alternatives.map(alternativeMailboxBlock).join('')}
     </Account>
   </Response>
 </Autodiscover>`;

@@ -181,7 +181,9 @@ const INBOX_CN_SALT: Readonly<Record<string, string>> = { inbox: '\u0000special-
 
 /** CN of a folder's hierarchy state (what folderChange carries). */
 export function folderChangeNumber(node: FolderNode): bigint {
-  const identity = node.record?.id ?? `special:${node.counter}`;
+  // 10.12: a calendar of another user (shared, delegated) gets a new CN when its access changes (folder rights)
+  const access = node.calendar && node.calendar.access !== 'owner' ? `\u0000access:${node.calendar.access}` : '';
+  const identity = (node.record?.id ?? `special:${node.counter}`) + access;
   const h = createHash('sha256')
     .update(`mapi-folder-cn:${identity}\u0000${node.displayName}\u0000${node.parentCounter ?? ''}\u0000${node.containerClass ?? ''}\u0000${node.hidden}${INBOX_CN_SALT[node.role ?? ''] ?? ''}${node.pointerDigest ? `\u0000${node.pointerDigest}` : ''}`)
     .digest();

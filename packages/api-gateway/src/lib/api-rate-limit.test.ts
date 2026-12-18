@@ -41,6 +41,11 @@ test('classification: static assets exempt, Bearer → user, anonymous → IP, S
   assert.deepEqual(c('POST', '/mapi/emsmdb/'), { kind: 'exempt' });
   assert.deepEqual(c('POST', '/MAPI/nspi'), { kind: 'exempt' });
   assert.deepEqual(c('POST', '/mapix'), { kind: 'ip' });
+  // 10.12: the availability POST likewise (MAPI server, per account); every other /EWS request per IP
+  assert.deepEqual(c('POST', '/EWS/Exchange.asmx'), { kind: 'exempt' });
+  assert.deepEqual(c('POST', '/ews/exchange.asmx'), { kind: 'exempt' });
+  assert.deepEqual(c('GET', '/EWS/Exchange.asmx'), { kind: 'ip' });
+  assert.deepEqual(c('POST', '/EWS/Services.wsdl'), { kind: 'ip' });
   assert.deepEqual(c('GET', '/jmap/session'), { kind: 'ip' });
   assert.deepEqual(c('GET', '/Microsoft-Server-ActiveSync'), { kind: 'ip' });
   assert.deepEqual(c('GET', '/api/v1/events'), { kind: 'sse' });

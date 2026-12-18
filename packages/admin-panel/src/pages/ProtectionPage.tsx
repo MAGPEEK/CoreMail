@@ -1,4 +1,5 @@
-import { createContext, useContext, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { errorMessage } from '../lib/errors.js';
 import { WriteGuard } from '../components/Can.js';
@@ -10,7 +11,7 @@ import {
 } from '../lib/protectionVisibility.js';
 import {
   LayoutDashboard, Zap, Bug, Database, Clock, Globe, Paperclip, ListFilter, ShieldAlert,
-  CheckCircle, XCircle, RefreshCw, Plus, Trash2, AlertTriangle, Info,
+  CheckCircle, XCircle, RefreshCw, Plus, Trash2, AlertTriangle, AlertCircle, Info,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import toast from 'react-hot-toast';
@@ -19,6 +20,13 @@ import { ClamavSettingsSection } from '../components/ClamavSettingsSection.js';
 import { SenderListsSection } from '../components/SenderListsSection.js';
 import { SpoofingSection } from '../components/SpoofingSection.js';
 import { dnsblActionOptions } from '../lib/senderLists.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SubNav } from '../components/SubNav.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
+import { useT } from '../i18n/useT.js';
+import { useLanguageStore } from '../store/language.js';
+import { changeCount, changedKeys, hasUnsaved } from '../lib/unsaved.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -26,6 +34,8 @@ interface SecuritySettings {
   greylistEnabled:           boolean;
   greylistWaitSec:           number;
   greylistTtlHours:          number;
+  /** 10.12: SmtpSettings.greylistWhitelist (read by the security filter), edited only here. */
+  greylistWhitelist:         string[];
   dnsblEnabled:              boolean;
   dnsblZones:                string[];
   geoipMode:                 'DISABLED' | 'WHITELIST' | 'BLACKLIST';
@@ -88,21 +98,49 @@ interface ClamavLiveStatus {
   error?: string;
 }
 
+interface SectionProps { settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void; pending: boolean }
+
 // ── Sub-navigation ────────────────────────────────────────────────────────────
 
 type Section = ProtectionSection;
 
-const SUB_NAV: { id: Section; label: string; icon: React.ElementType }[] = [
-  { id: 'overview',    label: 'Übersicht',    icon: LayoutDashboard },
-  { id: 'rspamd',      label: 'Rspamd',       icon: Zap },
-  { id: 'antivirus',   label: 'Antivirus',    icon: Bug },
-  { id: 'dnsbl',       label: 'DNSBL',        icon: Database },
-  { id: 'senderlists', label: 'Absenderlisten', icon: ListFilter },
-  { id: 'spoofing',    label: 'Spoofing',     icon: ShieldAlert },
-  { id: 'greylisting', label: 'Greylisting',  icon: Clock },
-  { id: 'geoip',       label: 'Länderfilter', icon: Globe },
-  { id: 'attachments', label: 'Anhänge',      icon: Paperclip },
+const SUB_NAV: { id: Section; icon: React.ElementType }[] = [
+  { id: 'overview',    icon: LayoutDashboard },
+  { id: 'rspamd',      icon: Zap },
+  { id: 'antivirus',   icon: Bug },
+  { id: 'dnsbl',       icon: Database },
+  { id: 'senderlists', icon: ListFilter },
+  { id: 'spoofing',    icon: ShieldAlert },
+  { id: 'greylisting', icon: Clock },
+  { id: 'geoip',       icon: Globe },
+  { id: 'attachments', icon: Paperclip },
 ];
+const SECTION_LABEL = {
+  overview: 'smx_nav_overview', rspamd: 'smx_nav_rspamd', antivirus: 'smx_nav_antivirus', dnsbl: 'smx_nav_dnsbl',
+  senderlists: 'smx_nav_senderlists', spoofing: 'smx_nav_spoofing', greylisting: 'smx_nav_greylisting',
+  geoip: 'smx_nav_geoip', attachments: 'smx_nav_attachments',
+} as const satisfies Record<Section, string>;
+const isSection = (v: string | null): v is Section => SUB_NAV.some((n) => n.id === v);
+
+// ── Helpers: draft per section ────────────────────────────────────────────────
+
+/** Only the changed fields: each section saves just what it changed. */
+function changes<T extends object>(saved: T, draft: T): Partial<T> {
+  return Object.fromEntries(changedKeys(saved, draft).map((k) => [k, draft[k]])) as Partial<T>;
+}
+
+/** Draft of one section next to its saved values (re-initialised when the saved values change). */
+function useDraft<T extends object>(saved: T) {
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => { setDraft(saved); }, [saved]);
+  return { draft, setDraft, count: changeCount(saved, draft), discard: () => setDraft(saved) };
+}
+
+/** "Sekunden · Standard: 300" — unit and default of a numeric field. */
+function useHint() {
+  const t = useT();
+  return (unit: string, def: number | string) => `${unit ? `${unit} · ` : ''}${t('hint_default')}: ${def}`;
+}
 
 // ── Helper: online badge ───────────────────────────────────────────────────────
 
@@ -121,6 +159,7 @@ function OnlineBadge({ online }: { online: boolean }) {
 
 /** Neutral info line (scanner not deployed) or warning (deployed, not reachable). */
 function ScannerNoticeLine({ notice }: { notice: ScannerNotice }) {
+  const t = useT();
   const warn = notice.tone === 'warning';
   return (
     <div role={warn ? 'alert' : 'note'} className={`rounded-lg px-3 py-2 text-xs flex items-start gap-1.5 border ${
@@ -131,7 +170,7 @@ function ScannerNoticeLine({ notice }: { notice: ScannerNotice }) {
         {notice.text}
         {notice.docsUrl && (
           <> <a href={notice.docsUrl} target="_blank" rel="noopener noreferrer"
-            className="text-accent-fg underline-offset-2 hover:underline focus-visible:underline">Dokumentation</a></>
+            className="text-accent-fg underline-offset-2 hover:underline focus-visible:underline">{t('smx_docs')}</a></>
         )}
       </span>
     </div>
@@ -140,35 +179,22 @@ function ScannerNoticeLine({ notice }: { notice: ScannerNotice }) {
 
 const CAPABILITIES_KEY = ['admin', 'security', 'capabilities'] as const;
 
-// ── Helper: section save button ───────────────────────────────────────────────
-
-/** The page's settings save is running (no double submits from any section). */
-const SavePendingContext = createContext(false);
-
-function SaveBtn({ onClick, pending: pendingProp }: { onClick: () => void; pending: boolean }) {
-  const pending = useContext(SavePendingContext) || pendingProp;
-  return (
-    <button onClick={onClick} disabled={pending} className="btn-primary text-sm disabled:opacity-50">
-      {pending ? 'Speichern...' : 'Speichern'}
-    </button>
-  );
-}
-
 // ── Helper: number input ──────────────────────────────────────────────────────
 
-function NumInput({ label, value, onChange, min, max, step = 1, unit }:
-  { label: string; value: number; onChange: (v: number) => void; min: number; max: number; step?: number; unit?: string }) {
+function NumInput({ label, value, onChange, min, max, step = 1, hint }:
+  { label: string; value: number; onChange: (v: number) => void; min: number; max: number; step?: number; hint: string }) {
+  const id = useId();
   return (
-    <div className="flex items-center justify-between py-2.5 border-b border-line last:border-0">
-      <span className="text-sm text-fg-muted">{label}</span>
-      <div className="flex items-center gap-1.5">
-        <input
-          type="number" min={min} max={max} step={step} value={value}
-          onChange={e => onChange(parseFloat(e.target.value) || min)}
-          className="w-24 border border-line-strong rounded px-2 py-1 text-sm text-right focus:outline-none focus:ring-2 focus:ring-accent-fg"
-        />
-        {unit && <span className="text-xs text-fg-subtle w-8">{unit}</span>}
+    <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-b border-line last:border-0">
+      <div className="min-w-0 flex-1">
+        <label htmlFor={id} className="text-sm text-fg-muted">{label}</label>
+        <p className="text-[11px] text-fg-subtle mt-0.5">{hint}</p>
       </div>
+      <input
+        id={id} type="number" min={min} max={max} step={step} value={value}
+        onChange={e => onChange(parseFloat(e.target.value) || min)}
+        className="w-24 shrink-0 border border-line-strong rounded px-2 py-1 text-sm text-right focus:outline-none focus:ring-2 focus:ring-accent-fg"
+      />
     </div>
   );
 }
@@ -183,33 +209,19 @@ function ToggleRow({ label, desc, value, onChange }:
         <p className="text-sm text-fg font-medium">{label}</p>
         {desc && <p className="text-xs text-fg-subtle mt-0.5">{desc}</p>}
       </div>
-      <Toggle active={value} onToggle={() => onChange(!value)} />
+      <Toggle active={value} label={label} onToggle={() => onChange(!value)} />
     </div>
   );
 }
 
-// ── COUNTRIES list (ISO 3166-1 alpha-2 + German names) ────────────────────────
+// ── Country codes (ISO 3166-1 alpha-2; names come from Intl.DisplayNames) ──────
 
-const COUNTRIES: [string, string][] = [
-  ['AF','Afghanistan'],['AL','Albanien'],['DZ','Algerien'],['AD','Andorra'],['AO','Angola'],
-  ['AR','Argentinien'],['AM','Armenien'],['AU','Australien'],['AT','Österreich'],['AZ','Aserbaidschan'],
-  ['BD','Bangladesch'],['BY','Belarus'],['BE','Belgien'],['BO','Bolivien'],['BA','Bosnien und Herzegowina'],
-  ['BR','Brasilien'],['BG','Bulgarien'],['CN','China'],['CL','Chile'],['CO','Kolumbien'],
-  ['HR','Kroatien'],['CY','Zypern'],['CZ','Tschechien'],['DK','Dänemark'],['EG','Ägypten'],
-  ['EE','Estland'],['FI','Finnland'],['FR','Frankreich'],['GE','Georgien'],['DE','Deutschland'],
-  ['GH','Ghana'],['GR','Griechenland'],['GT','Guatemala'],['HU','Ungarn'],['IN','Indien'],
-  ['ID','Indonesien'],['IR','Iran'],['IQ','Irak'],['IE','Irland'],['IL','Israel'],
-  ['IT','Italien'],['JP','Japan'],['KZ','Kasachstan'],['KE','Kenia'],['KR','Südkorea'],
-  ['XK','Kosovo'],['KW','Kuwait'],['KG','Kirgisistan'],['LV','Lettland'],['LB','Libanon'],
-  ['LT','Litauen'],['LU','Luxemburg'],['MK','Nordmazedonien'],['MY','Malaysia'],['ML','Mali'],
-  ['MT','Malta'],['MX','Mexiko'],['MD','Moldau'],['ME','Montenegro'],['MA','Marokko'],
-  ['NL','Niederlande'],['NZ','Neuseeland'],['NG','Nigeria'],['NO','Norwegen'],['PK','Pakistan'],
-  ['PE','Peru'],['PH','Philippinen'],['PL','Polen'],['PT','Portugal'],['RO','Rumänien'],
-  ['RU','Russland'],['SA','Saudi-Arabien'],['RS','Serbien'],['SK','Slowakei'],['SI','Slowenien'],
-  ['ZA','Südafrika'],['ES','Spanien'],['SE','Schweden'],['CH','Schweiz'],['TW','Taiwan'],
-  ['TJ','Tadschikistan'],['TH','Thailand'],['TR','Türkei'],['TM','Turkmenistan'],['UA','Ukraine'],
-  ['AE','Vereinigte Arabische Emirate'],['GB','Vereinigtes Königreich'],['US','USA'],
-  ['UZ','Usbekistan'],['VN','Vietnam'],['YE','Jemen'],['ZW','Simbabwe'],
+const COUNTRY_CODES = [
+  'AF','AL','DZ','AD','AO','AR','AM','AU','AT','AZ','BD','BY','BE','BO','BA','BR','BG','CN','CL','CO',
+  'HR','CY','CZ','DK','EG','EE','FI','FR','GE','DE','GH','GR','GT','HU','IN','ID','IR','IQ','IE','IL',
+  'IT','JP','KZ','KE','KR','XK','KW','KG','LV','LB','LT','LU','MK','MY','ML','MT','MX','MD','ME','MA',
+  'NL','NZ','NG','NO','PK','PE','PH','PL','PT','RO','RU','SA','RS','SK','SI','ZA','ES','SE','CH','TW',
+  'TJ','TH','TR','TM','UA','AE','GB','US','UZ','VN','YE','ZW',
 ];
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -217,6 +229,8 @@ const COUNTRIES: [string, string][] = [
 // ═════════════════════════════════════════════════════════════════════════════
 
 function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps: ScannerCapabilities | undefined }) {
+  const t = useT();
+  const lang = useLanguageStore((st) => st.lang);
   const qc = useQueryClient();
   // 9.3: scanners not deployed in this installation get no status card / matrix row
   const absent = absentScanners(caps);
@@ -273,25 +287,25 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
 
       {!(absent.rspamd && absent.clamav) && (<>
       <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">Container-Status</h2>
-        <button onClick={() => {
+        <h2 className="text-base font-semibold text-fg">{t('smx_ov_status')}</h2>
+        <button type="button" onClick={() => {
           void qc.invalidateQueries({ queryKey: ['admin', 'security', 'status'] });
           void qc.invalidateQueries({ queryKey: ['admin', 'security', 'clamav', 'status'] });
           void qc.invalidateQueries({ queryKey: CAPABILITIES_KEY });
         }}
           className="btn-ghost text-xs gap-1">
           <RefreshCw size={13} className={isLoading ? 'animate-spin' : ''} />
-          Aktualisieren
+          {t('action_refresh')}
         </button>
       </div>
 
       {dataUpdatedAt > 0 && (
         <p className="text-xs text-fg-subtle">
-          Zuletzt aktualisiert: {new Date(dataUpdatedAt).toLocaleTimeString('de-DE')}
+          {t('smx_ov_updated')} {new Date(dataUpdatedAt).toLocaleTimeString(lang)}
         </p>
       )}
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {/* Rspamd card */}
         {!absent.rspamd && (
         <div className="card p-4 space-y-3">
@@ -302,7 +316,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
               </div>
               <div>
                 <p className="text-sm font-semibold text-fg">Rspamd</p>
-                <p className="text-xs text-fg-subtle">{stat?.version ? `v${stat.version} · ` : ''}Anti-Spam</p>
+                <p className="text-xs text-fg-subtle">{stat?.version ? `v${stat.version} · ` : ''}{t('smx_ov_antispam')}</p>
               </div>
             </div>
             {isLoading ? <span className="text-xs text-fg-subtle">…</span> : <OnlineBadge online={!!r?.online} />}
@@ -312,7 +326,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
             <div className="grid grid-cols-3 gap-2 pt-1 border-t border-line">
               <div className="text-center">
                 <p className="text-lg font-bold text-fg">{(stat.scanned ?? 0).toLocaleString()}</p>
-                <p className="text-[10px] text-fg-subtle">Gescannt</p>
+                <p className="text-[10px] text-fg-subtle">{t('smx_ov_scanned')}</p>
               </div>
               <div className="text-center">
                 <p className="text-lg font-bold text-danger-fg">{(stat.spam_count ?? 0).toLocaleString()}</p>
@@ -326,7 +340,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
           )}
           {r?.online && stat?.uptime !== undefined && (
             <p className="text-xs text-fg-subtle border-t border-line pt-2">
-              Uptime: {fmtUptime(stat.uptime)}
+              {t('smx_ov_uptime')}: {fmtUptime(stat.uptime)}
             </p>
           )}
           {!r?.online && r?.error && (
@@ -347,7 +361,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
               </div>
               <div>
                 <p className="text-sm font-semibold text-fg">ClamAV</p>
-                <p className="text-xs text-fg-subtle">Open-Source Antivirus</p>
+                <p className="text-xs text-fg-subtle">{t('smx_ov_antivirus')}</p>
               </div>
             </div>
             {clamavLoading ? <span className="text-xs text-fg-subtle">…</span> : <OnlineBadge online={!!c?.online} />}
@@ -357,7 +371,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
             <div className="pt-1 border-t border-line">
               <p className="text-xs text-fg-muted font-mono bg-surface-2 rounded px-2 py-1 break-all">
                 {c.version.engine ? `ClamAV ${c.version.engine}` : c.version.raw}
-                {c.version.signatureVersion !== undefined && ` · Signaturen ${c.version.signatureVersion}`}
+                {c.version.signatureVersion !== undefined && ` · ${t('smx_ov_signatures')} ${c.version.signatureVersion}`}
               </p>
             </div>
           )}
@@ -368,7 +382,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
           )}
           {c?.online && c.signatureAgeHours !== undefined && (
             <p className={`text-xs border-t border-line pt-2 ${c.signatureAgeHours > 48 ? 'text-warning-fg' : 'text-fg-subtle'}`}>
-              Signaturdatenbank vor {c.signatureAgeHours} h aktualisiert
+              {t('smx_ov_sig_age').replace('{n}', String(c.signatureAgeHours))}
             </p>
           )}
         </div>
@@ -379,7 +393,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
       {/* Feature matrix */}
       <div className="card overflow-hidden">
         <div className="px-4 py-2.5 bg-surface-2 border-b border-line">
-          <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide">Aktive Schutzmaßnahmen</p>
+          <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t('smx_ov_active_measures')}</p>
         </div>
         <table className="w-full text-sm">
           <tbody className="divide-y divide-line">
@@ -389,8 +403,8 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
                 <td className="px-4 py-2.5 text-fg-subtle text-xs">{f.note}</td>
                 <td className="px-4 py-2.5 text-right pr-5">
                   {f.ok
-                    ? <CheckCircle size={16} className="text-success-fg ml-auto" aria-label="aktiv" />
-                    : <XCircle    size={16} className="text-danger-fg  ml-auto" aria-label="inaktiv" />}
+                    ? <CheckCircle size={16} className="text-success-fg ml-auto" aria-label={t('smx_ov_on')} />
+                    : <XCircle    size={16} className="text-danger-fg  ml-auto" aria-label={t('smx_ov_off')} />}
                 </td>
               </tr>
             ))}
@@ -405,17 +419,23 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
 // RspamdSection
 // ═════════════════════════════════════════════════════════════════════════════
 
-function RspamdSection({ settings, onSave }: { settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void }) {
+function RspamdSection({ settings, onSave, pending }: SectionProps) {
   // Only what the security filter evaluates: switch, spam (→ Junk) and reject
   // thresholds, the failure policy and the X-Spam-* headers. Greylist score,
   // autolearn, subject rewriting and module switches are not applied (rspamd
   // modules and Bayes autolearn are configured in the rspamd container).
-  const [enabled, setEnabled] = useState(settings.rspamdEnabled);
-  const [spam,    setSpam]    = useState(settings.rspamdSpamScore);
-  const [reject,  setReject]  = useState(settings.rspamdRejectScore);
-  const [blockOnFailure, setBlockOnFailure] = useState(settings.rspamdBlockOnFailure ?? false);
-  const [addHeader, setAddHeader] = useState(settings.rspamdAddSpamHeader);
-  const [extended,  setExtended]  = useState(settings.rspamdExtendedHeaders);
+  const t = useT();
+  const hint = useHint();
+  const saved = useMemo(() => ({
+    rspamdEnabled:         settings.rspamdEnabled,
+    rspamdSpamScore:       settings.rspamdSpamScore,
+    rspamdRejectScore:     settings.rspamdRejectScore,
+    rspamdBlockOnFailure:  settings.rspamdBlockOnFailure ?? false,
+    rspamdAddSpamHeader:   settings.rspamdAddSpamHeader,
+    rspamdExtendedHeaders: settings.rspamdExtendedHeaders,
+  }), [settings]);
+  const { draft, setDraft, count, discard } = useDraft(saved);
+  const set = (patch: Partial<typeof saved>) => setDraft(d => ({ ...d, ...patch }));
 
   const { data: stat, isLoading } = useQuery({
     queryKey: ['admin', 'security', 'rspamd', 'stat'],
@@ -424,29 +444,23 @@ function RspamdSection({ settings, onSave }: { settings: SecuritySettings; onSav
   });
 
   function save() {
-    if (spam >= reject) { toast.error('Der Spam-Score muss kleiner als der Ablehnungs-Score sein'); return; }
-    onSave({
-      rspamdEnabled: enabled, rspamdSpamScore: spam, rspamdRejectScore: reject,
-      rspamdBlockOnFailure: blockOnFailure, rspamdAddSpamHeader: addHeader, rspamdExtendedHeaders: extended,
-    });
+    if (draft.rspamdSpamScore >= draft.rspamdRejectScore) { toast.error(t('smx_rspamd_score_order')); return; }
+    onSave(changes(saved, draft));
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">Rspamd-Konfiguration</h2>
-        <SaveBtn onClick={save} pending={false} />
-      </div>
+      <h2 className="text-base font-semibold text-fg">{t('smx_rspamd_title')}</h2>
 
       {/* Live stats */}
-      {isLoading && <p className="text-xs text-fg-subtle">Lade Rspamd-Statistiken…</p>}
+      {isLoading && <p className="text-xs text-fg-subtle">{t('smx_rspamd_loading')}</p>}
       {stat && (
-        <div className="grid grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
-            { label: 'Version',  value: stat.version ?? '—' },
-            { label: 'Gescannt', value: (stat.scanned ?? 0).toLocaleString() },
-            { label: 'Spam',     value: (stat.spam_count ?? 0).toLocaleString() },
-            { label: 'Uptime',   value: stat.uptime ? `${Math.floor(stat.uptime / 3600)}h` : '—' },
+            { label: t('smx_rspamd_version'), value: stat.version ?? '—' },
+            { label: t('smx_ov_scanned'),     value: (stat.scanned ?? 0).toLocaleString() },
+            { label: 'Spam',                  value: (stat.spam_count ?? 0).toLocaleString() },
+            { label: t('smx_ov_uptime'),      value: stat.uptime ? `${Math.floor(stat.uptime / 3600)}h` : '—' },
           ].map(s => (
             <div key={s.label} className="card p-3 text-center">
               <p className="text-lg font-bold text-fg">{s.value}</p>
@@ -459,36 +473,38 @@ function RspamdSection({ settings, onSave }: { settings: SecuritySettings; onSav
       {/* ── Action thresholds ──────────────────────────────────────────── */}
       <div className="card p-4 space-y-1">
         <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide pb-2 border-b border-line">
-          Aktions-Schwellwerte
+          {t('smx_rspamd_thresholds')}
         </p>
         <div className="bg-info-bg border border-info-line rounded-lg px-3 py-2 text-xs text-info-fg my-2">
-          Score ≥ Spam → Zustellung in den Junk-Ordner &nbsp;·&nbsp; Score ≥ Ablehnen → Annahme verweigert
+          {t('smx_rspamd_thresholds_info')}
         </div>
-        <ToggleRow label="Rspamd aktiviert" desc="Eingehende Mails werden von Rspamd bewertet" value={enabled} onChange={setEnabled} />
-        <NumInput label="Spam-Score (Junk-Ordner)" value={spam}   onChange={setSpam}   min={0} max={100} step={0.5} />
-        <NumInput label="Ablehnungs-Score"         value={reject} onChange={setReject} min={0} max={100} step={0.5} />
+        <ToggleRow label={t('smx_rspamd_enabled')} desc={t('smx_rspamd_enabled_desc')}
+          value={draft.rspamdEnabled} onChange={v => set({ rspamdEnabled: v })} />
+        <NumInput label={t('smx_rspamd_spam')} hint={hint(t('smx_unit_points'), 6)}
+          value={draft.rspamdSpamScore} onChange={v => set({ rspamdSpamScore: v })} min={0} max={100} step={0.5} />
+        <NumInput label={t('smx_rspamd_reject')} hint={hint(t('smx_unit_points'), 15)}
+          value={draft.rspamdRejectScore} onChange={v => set({ rspamdRejectScore: v })} min={0} max={100} step={0.5} />
       </div>
 
-      <div className="card p-4 space-y-1">
-        <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide pb-2 border-b border-line">
-          Ausfall und Kopfzeilen
-        </p>
-        <ToggleRow label="Bei Ausfall von Rspamd vorübergehend abweisen"
-          desc="Antwort 451, wenn Rspamd nicht antwortet oder das Zeitlimit überschreitet — der sendende Server versucht es später erneut. Aus: ungeprüft zustellen (Kopfzeile X-Spam-Status: Unscanned)"
-          value={blockOnFailure} onChange={setBlockOnFailure} />
-        <ToggleRow label="Spam-Kopfzeilen schreiben"
-          desc="X-Spam-Status und X-Spam-Score an eingehenden Mails. Gleichnamige Kopfzeilen des Absenders werden immer entfernt"
-          value={addHeader} onChange={setAddHeader} />
-        <ToggleRow label="Erweiterte Kopfzeilen"
-          desc="Zusätzlich X-Rspamd-Action und X-Rspamd-Symbols (die ausgelösten Regeln)"
-          value={extended} onChange={setExtended} />
-      </div>
+      <details className="card p-4">
+        <summary className="cursor-pointer text-sm font-semibold text-fg-muted">
+          {t('advanced_section')} — {t('smx_rspamd_failure_headers')}
+        </summary>
+        <div className="mt-2 space-y-1">
+          <ToggleRow label={t('smx_rspamd_block')} desc={t('smx_rspamd_block_desc')}
+            value={draft.rspamdBlockOnFailure} onChange={v => set({ rspamdBlockOnFailure: v })} />
+          <ToggleRow label={t('smx_rspamd_headers')} desc={t('smx_rspamd_headers_desc')}
+            value={draft.rspamdAddSpamHeader} onChange={v => set({ rspamdAddSpamHeader: v })} />
+          <ToggleRow label={t('smx_rspamd_ext_headers')} desc={t('smx_rspamd_ext_headers_desc')}
+            value={draft.rspamdExtendedHeaders} onChange={v => set({ rspamdExtendedHeaders: v })} />
+        </div>
+      </details>
 
       <div className="bg-surface-2 border border-line rounded-lg px-4 py-3 text-xs text-fg-muted">
-        SPF, DKIM, DMARC und ARC prüft CoreMail selbst. Rspamd-Module (Phishing, Fuzzy, URL-Reputation),
-        Bayes-Autolearn und Header werden in der Rspamd-Konfiguration des Containers gepflegt.
-        Der Bayes-Klassifikator lernt aus den Aktionen „Junk“ / „Kein Junk“ der Benutzer.
+        {t('smx_rspamd_info')}
       </div>
+
+      <SaveBar count={count} saving={pending} onSave={save} onDiscard={discard} />
     </div>
   );
 }
@@ -528,12 +544,13 @@ interface DnsblStats {
 }
 
 function ActionBadge({ action }: { action: DnsblZone['action'] }) {
+  const t = useT();
   const styles = {
     REJECT:     'bg-danger-bg text-danger-fg border-danger-line',
     TAG:        'bg-warning-bg text-warning-fg border-warning-line',
     SCORE_ONLY: 'bg-info-bg text-info-fg border-info-line',
   } as const;
-  const labels = { REJECT: 'Ablehnen', TAG: 'Markieren', SCORE_ONLY: 'Score' } as const;
+  const labels = { REJECT: t('smx_dnsbl_reject'), TAG: t('smx_dnsbl_tag'), SCORE_ONLY: 'Score' } as const;
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${styles[action]}`}>
       {labels[action]}
@@ -541,18 +558,18 @@ function ActionBadge({ action }: { action: DnsblZone['action'] }) {
   );
 }
 
-function DnsblSection({ settings, onSave, rspamdAbsent }: {
-  settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void; rspamdAbsent: boolean;
-}) {
+function DnsblSection({ settings, onSave, pending, rspamdAbsent }: SectionProps & { rspamdAbsent: boolean }) {
+  const t = useT();
+  const lang = useLanguageStore((st) => st.lang);
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const actionOptions = dnsblActionOptions(rspamdAbsent);
-  const [enabled, setEnabled] = useState(settings.dnsblEnabled);
+  const saved = useMemo(() => ({ dnsblEnabled: settings.dnsblEnabled }), [settings]);
+  const { draft, setDraft, count, discard } = useDraft(saved);
   const [tab, setTab] = useState<'zones' | 'test' | 'stats'>('zones');
+  const ids = { host: useId(), name: useId() };
 
-  // ── Master-Toggle ──────────────────────────────────────────────────────────
-  const masterSave = () => onSave({ dnsblEnabled: enabled });
-
-  // ── Zones ──────────────────────────────────────────────────────────────────
+  // ── Zones (each row saves at once — own endpoint per zone) ─────────────────
   const { data: zones = [], isLoading: zonesLoading } = useQuery({
     queryKey: ['admin', 'dnsbl-zones'],
     queryFn: () => api.get<DnsblZone[]>('/admin/security/dnsbl'),
@@ -564,20 +581,20 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
     mutationFn: ({ id, body }: { id: string; body: Partial<DnsblZone> }) =>
       api.patch(`/admin/security/dnsbl/${id}`, body),
     onSuccess: invalidateZones,
-    onError: (e: Error) => toast.error(e.message || 'Fehler beim Speichern'),
+    onError: (e: Error) => toast.error(e.message || t('smx_save_error')),
   });
 
   const deleteZone = useMutation({
     mutationFn: (id: string) => api.delete(`/admin/security/dnsbl/${id}`),
-    onSuccess: () => { invalidateZones(); toast.success('Zone gelöscht'); },
-    onError: (e: Error) => toast.error(e.message || 'Fehler beim Löschen'),
+    onSuccess: () => { invalidateZones(); toast.success(t('smx_dnsbl_deleted')); },
+    onError: (e: Error) => toast.error(e.message || t('smx_delete_error')),
   });
 
   const createZone = useMutation({
     mutationFn: (body: Partial<DnsblZone>) =>
       api.post<DnsblZone>('/admin/security/dnsbl', body),
-    onSuccess: () => { invalidateZones(); toast.success('Zone angelegt'); setNewHost(''); setNewName(''); setShowAdd(false); },
-    onError: (e: Error) => toast.error(e.message || 'Fehler beim Anlegen'),
+    onSuccess: () => { invalidateZones(); toast.success(t('smx_dnsbl_created')); setNewHost(''); setNewName(''); setShowAdd(false); },
+    onError: (e: Error) => toast.error(e.message || t('smx_create_error')),
   });
 
   const [showAdd, setShowAdd] = useState(false);
@@ -587,11 +604,20 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
   const [newWeight, setNewWeight] = useState(5);
   const [newWhitelist, setNewWhitelist] = useState(false);
 
+  async function removeZone(z: DnsblZone) {
+    if (!(await confirm({
+      title: t('smx_dnsbl_delete_title').replace('{name}', z.name),
+      message: t('smx_dnsbl_delete_msg'),
+      confirmLabel: t('action_delete'),
+    }))) return;
+    deleteZone.mutate(z.id);
+  }
+
   // ── Test ───────────────────────────────────────────────────────────────────
   const [testIp, setTestIp] = useState('');
   const testMutation = useMutation({
     mutationFn: (ip: string) => api.post<{ ip: string; results: DnsblTestResult[] }>('/admin/security/dnsbl/test', { ip }),
-    onError: (e: Error) => toast.error(e.message || 'Test fehlgeschlagen'),
+    onError: (e: Error) => toast.error(e.message || t('smx_dnsbl_test_failed')),
   });
 
   // ── Stats ──────────────────────────────────────────────────────────────────
@@ -602,32 +628,31 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
     enabled: tab === 'stats',
     refetchInterval: tab === 'stats' ? 30_000 : false,
   });
+  const daysLabel = (d: number) => d === 1 ? '24 h' : t('smx_days').replace('{n}', String(d));
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">DNSBL-Konfiguration</h2>
-        <SaveBtn onClick={masterSave} pending={false} />
-      </div>
+      <h2 className="text-base font-semibold text-fg">{t('smx_dnsbl_title')}</h2>
 
       <div className="card p-4 space-y-1">
         <ToggleRow
-          label="DNSBL aktiviert"
-          desc="Prüft Absender-IPs gegen DNS-Blacklisten und ggf. Whitelisten (DNSWL)"
-          value={enabled}
-          onChange={setEnabled}
+          label={t('smx_dnsbl_enabled')}
+          desc={t('smx_dnsbl_enabled_desc')}
+          value={draft.dnsblEnabled}
+          onChange={v => setDraft({ dnsblEnabled: v })}
         />
       </div>
 
       {/* Tabs */}
       <div className="flex gap-1 border-b border-line">
         {[
-          { id: 'zones' as const, label: 'Zonen', count: zones.length },
-          { id: 'test'  as const, label: 'Test',  count: undefined },
-          { id: 'stats' as const, label: 'Statistik', count: undefined },
-        ].map(({ id, label, count }) => (
+          { id: 'zones' as const, label: t('smx_dnsbl_tab_zones'), count: zones.length },
+          { id: 'test'  as const, label: t('smx_dnsbl_tab_test'),  count: undefined },
+          { id: 'stats' as const, label: t('smx_dnsbl_tab_stats'), count: undefined },
+        ].map(({ id, label, count: n }) => (
           <button
             key={id}
+            type="button"
             onClick={() => setTab(id)}
             className={`px-4 py-2 text-sm border-b-2 transition-colors ${
               tab === id
@@ -636,8 +661,8 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
             }`}
           >
             {label}
-            {count !== undefined && (
-              <span className="ml-1.5 text-xs bg-surface-2 px-1.5 py-0.5 rounded-full text-fg-muted">{count}</span>
+            {n !== undefined && (
+              <span className="ml-1.5 text-xs bg-surface-2 px-1.5 py-0.5 rounded-full text-fg-muted">{n}</span>
             )}
           </button>
         ))}
@@ -647,29 +672,35 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
       {tab === 'zones' && (
         <>
           <div className="flex items-center justify-between">
-            <p className="text-sm text-fg-muted">{zones.filter(z => z.enabled).length} aktive von {zones.length} Zonen</p>
-            <button onClick={() => setShowAdd((v) => !v)} className="btn-secondary text-sm gap-1">
-              <Plus size={13} /> Eigene Zone
+            <p className="text-sm text-fg-muted">
+              {t('smx_dnsbl_active_of').replace('{n}', String(zones.filter(z => z.enabled).length)).replace('{total}', String(zones.length))}
+            </p>
+            <button type="button" onClick={() => setShowAdd((v) => !v)} className="btn-secondary text-sm gap-1">
+              <Plus size={13} /> {t('smx_dnsbl_own_zone')}
             </button>
           </div>
           <p className="text-xs text-fg-subtle">
-            „Ablehnen“ weist die Verbindung ab, ein DNSWL-Treffer überspringt die übrigen Verbindungsprüfungen.
-            „Score“ addiert das Score-Gewicht der Zone zum Spam-Score der Nachricht – nur wenn Rspamd aktiv ist{rspamdAbsent ? ' (Rspamd ist in dieser Installation nicht bereitgestellt)' : ''}; angemeldete Absender (SMTP AUTH) erhalten keinen DNSBL-Score.
-            „Markieren“ wird derzeit nur in der Statistik erfasst und beeinflusst die Zustellung nicht.
+            {t('smx_dnsbl_actions_info')}{rspamdAbsent ? ` ${t('smx_dnsbl_rspamd_absent')}` : ''}
           </p>
 
           {showAdd && (
             <div className="card p-4 border-2 border-accent/30 space-y-3">
-              <p className="text-sm font-semibold text-fg-muted">Neue DNSBL/DNSWL-Zone anlegen</p>
-              <div className="grid grid-cols-2 gap-2">
-                <input value={newHost} onChange={(e) => setNewHost(e.target.value)} placeholder="zen.spamhaus.org"
-                  className="border border-line-strong rounded px-2 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
-                <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Anzeigename"
-                  className="border border-line-strong rounded px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+              <p className="text-sm font-semibold text-fg-muted">{t('smx_dnsbl_new_zone')}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor={ids.host} className="sr-only">{t('smx_dnsbl_host')}</label>
+                  <input id={ids.host} value={newHost} onChange={(e) => setNewHost(e.target.value)} placeholder="dnsbl.example.org"
+                    className="w-full border border-line-strong rounded px-2 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+                </div>
+                <div>
+                  <label htmlFor={ids.name} className="sr-only">{t('smx_dnsbl_display_name')}</label>
+                  <input id={ids.name} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder={t('smx_dnsbl_display_name')}
+                    className="w-full border border-line-strong rounded px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+                </div>
               </div>
               <div className="flex items-center gap-3 flex-wrap">
                 <select value={newAction} onChange={(e) => setNewAction(e.target.value as DnsblZone['action'])}
-                  aria-label="Aktion" className="border border-line-strong rounded px-2 py-1.5 text-sm">
+                  aria-label={t('smx_dnsbl_action')} className="border border-line-strong rounded px-2 py-1.5 text-sm">
                   {actionOptions.map((o) => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
                 </select>
                 <label className="text-sm text-fg-muted flex items-center gap-1">
@@ -679,16 +710,18 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
                 </label>
                 <label className="text-sm text-fg-muted flex items-center gap-1.5">
                   <input type="checkbox" checked={newWhitelist} onChange={(e) => setNewWhitelist(e.target.checked)} />
-                  Whitelist (DNSWL)
+                  {t('smx_dnsbl_whitelist')}
                 </label>
               </div>
+              <p className="text-[11px] text-fg-subtle">{t('smx_dnsbl_score_hint')}</p>
               <div className="flex justify-end gap-2">
-                <button onClick={() => setShowAdd(false)} className="btn-ghost text-sm">Abbrechen</button>
+                <button type="button" onClick={() => setShowAdd(false)} className="btn-ghost text-sm">{t('action_cancel')}</button>
                 <button
+                  type="button"
                   onClick={() => createZone.mutate({ host: newHost.trim(), name: newName.trim() || newHost.trim(), action: newAction, weight: newWeight, isWhitelist: newWhitelist, enabled: true })}
                   disabled={!newHost.trim() || createZone.isPending}
                   className="btn-primary text-sm">
-                  Anlegen
+                  {t('smx_create')}
                 </button>
               </div>
             </div>
@@ -696,11 +729,11 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
 
           {/* Zone cards */}
           <div className="space-y-2">
-            {zonesLoading && <p className="text-sm text-fg-subtle">Lade …</p>}
+            {zonesLoading && <p className="text-sm text-fg-subtle">{t('action_loading')}</p>}
             {zones.map((z) => (
               <div key={z.id} className={`card p-3 ${!z.enabled ? 'bg-surface-2' : ''}`}>
                 <div className="flex items-start gap-3">
-                  <Toggle active={z.enabled} onToggle={() => patchZone.mutate({ id: z.id, body: { enabled: !z.enabled } })} />
+                  <Toggle active={z.enabled} label={z.name} onToggle={() => patchZone.mutate({ id: z.id, body: { enabled: !z.enabled } })} />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-semibold text-fg">{z.name}</span>
@@ -709,10 +742,10 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
                         <span className="text-[10px] bg-success-bg text-success-fg border border-success-line px-1.5 py-0.5 rounded">WHITELIST</span>
                       )}
                       {z.isBuiltin && (
-                        <span className="text-[10px] bg-surface-2 text-fg-muted px-1.5 py-0.5 rounded">Built-in</span>
+                        <span className="text-[10px] bg-surface-2 text-fg-muted px-1.5 py-0.5 rounded">{t('smx_dnsbl_builtin')}</span>
                       )}
                       {!z.enabled && (
-                        <span className="text-[10px] bg-surface-3 text-fg-muted px-1.5 py-0.5 rounded">Deaktiviert</span>
+                        <span className="text-[10px] bg-surface-3 text-fg-muted px-1.5 py-0.5 rounded">{t('smx_state_off')}</span>
                       )}
                       <ActionBadge action={z.action} />
                     </div>
@@ -721,7 +754,7 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
                     )}
                     <div className="flex items-center gap-3 mt-2">
                       <label className="flex items-center gap-1 text-xs text-fg-muted">
-                        Aktion:
+                        {t('smx_dnsbl_action')}:
                         <select value={z.action}
                           onChange={(e) => patchZone.mutate({ id: z.id, body: { action: e.target.value as DnsblZone['action'] } })}
                           className="border border-line rounded px-1.5 py-0.5 text-xs">
@@ -740,9 +773,8 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
                     </div>
                   </div>
                   {!z.isBuiltin && (
-                    <button aria-label={`Zone ${z.name} löschen`} onClick={() => {
-                      if (window.confirm(`Zone „${z.name}" wirklich löschen?`)) deleteZone.mutate(z.id);
-                    }} className="text-fg-subtle hover:text-danger-fg transition-colors p-1">
+                    <button type="button" aria-label={t('smx_dnsbl_delete_title').replace('{name}', z.name)}
+                      onClick={() => { void removeZone(z); }} className="text-fg-subtle hover:text-danger-fg transition-colors p-1">
                       <Trash2 size={14} />
                     </button>
                   )}
@@ -756,27 +788,28 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
       {/* TAB: Test */}
       {tab === 'test' && (
         <div className="card p-4 space-y-3">
-          <p className="text-sm font-semibold text-fg-muted">DNSBL-Check für IP testen</p>
-          <p className="text-xs text-fg-subtle">Prüft die IP gegen alle konfigurierten Zonen (auch deaktivierte). Antwortzeit ca. 2 s pro Zone.</p>
+          <p className="text-sm font-semibold text-fg-muted">{t('smx_dnsbl_test_title')}</p>
+          <p className="text-xs text-fg-subtle">{t('smx_dnsbl_test_desc')}</p>
           <div className="flex gap-2">
             <input
               value={testIp}
+              aria-label={t('smx_dnsbl_test_title')}
               onChange={(e) => setTestIp(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && testIp.trim() && testMutation.mutate(testIp.trim())}
-              placeholder="z. B. 185.220.101.1 oder 2001:db8::1"
+              placeholder={t('smx_dnsbl_test_placeholder')}
               className="flex-1 border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg"
             />
-            <button onClick={() => testIp.trim() && testMutation.mutate(testIp.trim())}
+            <button type="button" onClick={() => testIp.trim() && testMutation.mutate(testIp.trim())}
               disabled={!testIp.trim() || testMutation.isPending}
               className="btn-primary text-sm gap-1">
               {testMutation.isPending ? <RefreshCw size={13} className="animate-spin" /> : <Database size={13} />}
-              Testen
+              {t('smx_dnsbl_test_run')}
             </button>
           </div>
 
           {testMutation.data && (
             <div className="border-t border-line pt-3 space-y-1.5">
-              <p className="text-xs text-fg-subtle">Ergebnis für <code className="font-mono">{testMutation.data.ip}</code>:</p>
+              <p className="text-xs text-fg-subtle">{t('smx_dnsbl_result_for')} <code className="font-mono">{testMutation.data.ip}</code>:</p>
               {testMutation.data.results.map((r) => (
                 <div key={r.zoneId} className={`flex items-center gap-2 px-3 py-1.5 rounded text-sm ${
                   r.listed
@@ -788,11 +821,11 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
                     : <XCircle size={14} className="text-fg-subtle" />}
                   <span className="font-medium">{r.name}</span>
                   <code className="text-xs text-fg-subtle">{r.host}</code>
-                  {!r.enabled && <span className="text-[10px] bg-surface-3 px-1.5 rounded">deaktiviert</span>}
+                  {!r.enabled && <span className="text-[10px] bg-surface-3 px-1.5 rounded">{t('smx_state_off')}</span>}
                   <span className="ml-auto text-xs">
                     {r.listed
-                      ? <span className={r.isWhitelist ? 'text-success-fg font-mono' : 'text-danger-fg font-mono'}>gelistet → {r.response}</span>
-                      : <span className="text-fg-subtle">nicht gelistet</span>}
+                      ? <span className={r.isWhitelist ? 'text-success-fg font-mono' : 'text-danger-fg font-mono'}>{t('smx_dnsbl_listed')} → {r.response}</span>
+                      : <span className="text-fg-subtle">{t('smx_dnsbl_not_listed')}</span>}
                   </span>
                 </div>
               ))}
@@ -805,14 +838,16 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
       {tab === 'stats' && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
-            <span className="text-sm text-fg-muted">Zeitraum:</span>
+            <span className="text-sm text-fg-muted">{t('smx_dnsbl_period')}</span>
             {[1, 7, 30].map((d) => (
               <button key={d}
+                type="button"
+                aria-pressed={statsDays === d}
                 onClick={() => setStatsDays(d)}
                 className={`px-3 py-1 text-xs rounded-full transition-colors ${
                   statsDays === d ? 'bg-accent text-white' : 'bg-surface-2 text-fg-muted hover:bg-surface-3'
                 }`}>
-                {d === 1 ? '24 h' : `${d} Tage`}
+                {daysLabel(d)}
               </button>
             ))}
           </div>
@@ -820,14 +855,14 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
           {stats && (
             <>
               <div className="card p-4">
-                <p className="text-2xl font-bold text-fg">{stats.total.toLocaleString('de-DE')}</p>
-                <p className="text-xs text-fg-subtle">Treffer in den letzten {stats.days === 1 ? '24 h' : `${stats.days} Tagen`}</p>
+                <p className="text-2xl font-bold text-fg">{stats.total.toLocaleString(lang)}</p>
+                <p className="text-xs text-fg-subtle">{t('smx_dnsbl_hits_in').replace('{period}', daysLabel(stats.days))}</p>
               </div>
 
               <div className="card p-4">
-                <p className="text-sm font-semibold text-fg-muted mb-2">Top-Zonen</p>
+                <p className="text-sm font-semibold text-fg-muted mb-2">{t('smx_dnsbl_top_zones')}</p>
                 {stats.perZone.length === 0
-                  ? <p className="text-xs text-fg-subtle">Keine Treffer</p>
+                  ? <p className="text-xs text-fg-subtle">{t('smx_dnsbl_no_hits')}</p>
                   : stats.perZone.map((p) => (
                       <div key={p.zoneId} className="flex items-center gap-2 py-1.5">
                         <span className="text-sm font-medium text-fg-muted">{p.name}</span>
@@ -841,17 +876,17 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
               </div>
 
               <div className="card p-4">
-                <p className="text-sm font-semibold text-fg-muted mb-2">Letzte Treffer</p>
+                <p className="text-sm font-semibold text-fg-muted mb-2">{t('smx_dnsbl_recent')}</p>
                 {stats.recent.length === 0
-                  ? <p className="text-xs text-fg-subtle">Keine Treffer</p>
+                  ? <p className="text-xs text-fg-subtle">{t('smx_dnsbl_no_hits')}</p>
                   : (
                     <div className="space-y-1 max-h-80 overflow-y-auto">
                       {stats.recent.map((h) => (
                         <div key={h.id} className="flex items-center gap-2 text-xs py-1 border-b border-line last:border-0">
                           <AlertTriangle size={11} className="text-danger-fg shrink-0" />
-                          <code className="font-mono text-fg-muted w-32 truncate">{h.ip}</code>
+                          <code className="font-mono text-fg-muted w-32 truncate" title={h.ip}>{h.ip}</code>
                           <span className="text-fg-muted">{h.zoneName}</span>
-                          <span className="ml-auto text-fg-subtle">{new Date(h.hitAt).toLocaleString('de-DE')}</span>
+                          <span className="ml-auto text-fg-subtle">{new Date(h.hitAt).toLocaleString(lang)}</span>
                         </div>
                       ))}
                     </div>
@@ -861,46 +896,133 @@ function DnsblSection({ settings, onSave, rspamdAbsent }: {
           )}
         </div>
       )}
+
+      <SaveBar count={count} saving={pending} onSave={() => onSave(changes(saved, draft))} onDiscard={discard} />
     </div>
   );
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// GreylistingSection
+// GreylistingSection (10.12: the only greylisting editor, incl. the whitelist)
 // ═════════════════════════════════════════════════════════════════════════════
 
-function GreylistingSection({ settings, onSave }: { settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void }) {
-  const [enabled, setEnabled] = useState(settings.greylistEnabled);
-  const [wait,    setWait]    = useState(settings.greylistWaitSec);
-  const [ttl,     setTtl]     = useState(settings.greylistTtlHours);
+const QUICK_WHITELIST = ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'];
+
+function GreylistingSection({ settings, onSave, pending }: SectionProps) {
+  const t = useT();
+  const hint = useHint();
+  const newId = useId();
+  const saved = useMemo(() => ({
+    greylistEnabled:   settings.greylistEnabled,
+    greylistWaitSec:   settings.greylistWaitSec,
+    greylistTtlHours:  settings.greylistTtlHours,
+    greylistWhitelist: settings.greylistWhitelist ?? [],
+  }), [settings]);
+  const { draft, setDraft, count, discard } = useDraft(saved);
+  const set = (patch: Partial<typeof saved>) => setDraft(d => ({ ...d, ...patch }));
+  const { greylistWaitSec: wait, greylistTtlHours: ttl, greylistWhitelist: whitelist } = draft;
+  const [newEntry, setNewEntry] = useState('');
+  const waitMin = Math.round(wait / 60);
+
+  function addEntry(value = newEntry) {
+    const e = value.trim();
+    if (e && !whitelist.includes(e)) set({ greylistWhitelist: [...whitelist, e] });
+    setNewEntry('');
+  }
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">Greylisting</h2>
-        <SaveBtn onClick={() => onSave({ greylistEnabled: enabled, greylistWaitSec: wait, greylistTtlHours: ttl })} pending={false} />
+      <div>
+        <h2 className="text-base font-semibold text-fg">{t('smx_nav_greylisting')}</h2>
+        <p className="text-xs text-fg-subtle mt-0.5">{t('smx_grey_desc')}</p>
       </div>
 
       <div className="card p-4 space-y-1">
         <ToggleRow
-          label="Greylisting aktiviert"
-          desc="Unbekannte Absender werden beim ersten Versuch temporär abgewiesen (SMTP 451)"
-          value={enabled}
-          onChange={setEnabled}
+          label={t('smx_grey_enabled')}
+          desc={t('smx_grey_enabled_desc')}
+          value={draft.greylistEnabled}
+          onChange={v => set({ greylistEnabled: v })}
         />
-        <NumInput label="Wartezeit" value={wait} onChange={setWait} min={60} max={3600} step={60} unit="Sek" />
-        <NumInput label="Whitelist-TTL (nach Passieren)" value={ttl} onChange={setTtl} min={1} max={168} unit="Std" />
+        <NumInput label={t('smx_grey_wait')} hint={hint(t('smx_unit_sec'), 300)}
+          value={wait} onChange={v => set({ greylistWaitSec: v })} min={60} max={3600} step={60} />
+        <NumInput label={t('smx_grey_ttl')} hint={`${t('smx_grey_ttl_desc')} · ${hint(t('smx_unit_hours'), 4)}`}
+          value={ttl} onChange={v => set({ greylistTtlHours: v })} min={1} max={168} />
       </div>
 
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {[
+          { label: t('smx_grey_wait'), value: `${waitMin} min`, sub: `${wait} s` },
+          { label: t('smx_grey_ttl'),  value: `${ttl} h`,       sub: t('smx_grey_ttl_card') },
+          { label: t('smx_grey_protocol'), value: 'SMTP 451',   sub: t('smx_grey_temp_error') },
+        ].map(c => (
+          <div key={c.label} className="card p-3 text-center">
+            <p className="text-lg font-bold text-fg">{c.value}</p>
+            <p className="text-xs text-fg-subtle">{c.label}</p>
+            <p className="text-[10px] text-fg-subtle mt-0.5">{c.sub}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* How it works (matches security-filter greylisting/index.ts) */}
       <div className="card p-4 text-sm text-fg-muted space-y-2">
-        <p className="font-medium text-fg">Wie Greylisting funktioniert</p>
+        <p className="font-medium text-fg">{t('smx_grey_how')}</p>
         <ol className="list-decimal list-inside space-y-1 text-xs text-fg-subtle">
-          <li>Erstkontakt: Verbindung wird mit SMTP 451 (Temp. Fehler) abgelehnt</li>
-          <li>Legitime Server versuchen es nach {Math.round(wait / 60)} min erneut → wird akzeptiert</li>
-          <li>Das Triplet (IP + Absender + Empfänger) wird {ttl}h lang in die Whitelist aufgenommen</li>
-          <li>Spam-Bots wiederholen meist nicht → effektive Blockierung</li>
+          <li>{t('smx_grey_step1')}</li>
+          <li>{t('smx_grey_step2').replace('{n}', String(waitMin)).replace('{h}', String(ttl))}</li>
+          <li>{t('smx_grey_step3')}</li>
+          <li>{t('smx_grey_step4')}</li>
         </ol>
       </div>
+
+      {/* Whitelist */}
+      <div className="card p-4 space-y-3">
+        <p className="text-sm font-semibold text-fg-muted">
+          {t('smx_grey_wl_title')}
+          <span className="text-xs font-normal text-fg-subtle ml-2">{t('smx_grey_wl_desc')}</span>
+        </p>
+        <div className="flex items-start gap-2 bg-warning-bg border border-warning-line rounded-lg px-3 py-2 text-xs text-warning-fg">
+          <AlertCircle size={12} className="shrink-0 mt-0.5" />
+          {t('smx_grey_wl_warn')}
+        </div>
+        {whitelist.length === 0 && (
+          <p className="text-xs text-fg-subtle italic">{t('smx_grey_wl_empty')}</p>
+        )}
+        <div className="space-y-1.5">
+          {whitelist.map(e => (
+            <div key={e} className="flex items-center justify-between bg-surface-2 rounded px-3 py-1.5">
+              <span className="text-sm font-mono text-fg-muted truncate" title={e}>{e}</span>
+              <button type="button" aria-label={t('smx_remove_entry').replace('{entry}', e)}
+                onClick={() => set({ greylistWhitelist: whitelist.filter(x => x !== e) })}
+                className="text-fg-subtle hover:text-danger-fg transition-colors">
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <label htmlFor={newId} className="sr-only">{t('smx_grey_wl_title')}</label>
+          <input id={newId} value={newEntry} onChange={e => setNewEntry(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && addEntry()}
+            placeholder={t('smx_grey_wl_placeholder')}
+            className="flex-1 min-w-0 border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg"
+          />
+          <button type="button" onClick={() => addEntry()} className="btn-secondary text-sm gap-1">
+            <Plus size={13} /> {t('action_add')}
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line">
+          <p className="w-full text-xs text-fg-subtle mb-0.5">{t('smx_quick_add')}</p>
+          {QUICK_WHITELIST.filter(e => !whitelist.includes(e)).map(e => (
+            <button key={e} type="button" onClick={() => addEntry(e)}
+              className="text-xs bg-surface-2 hover:bg-surface-3 text-fg-muted px-2 py-0.5 rounded font-mono transition-colors">
+              + {e}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <SaveBar count={count} saving={pending} onSave={() => onSave(changes(saved, draft))} onDiscard={discard} />
     </div>
   );
 }
@@ -909,41 +1031,46 @@ function GreylistingSection({ settings, onSave }: { settings: SecuritySettings; 
 // GeoipSection
 // ═════════════════════════════════════════════════════════════════════════════
 
-function GeoipSection({ settings, onSave }: { settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void }) {
-  const [mode,      setMode]      = useState<'DISABLED' | 'WHITELIST' | 'BLACKLIST'>(settings.geoipMode);
-  const [countries, setCountries] = useState<string[]>(settings.geoipCountries);
-  const [search,    setSearch]    = useState('');
+function GeoipSection({ settings, onSave, pending }: SectionProps) {
+  const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
+  const saved = useMemo(() => ({ geoipMode: settings.geoipMode, geoipCountries: settings.geoipCountries }), [settings]);
+  const { draft, setDraft, count, discard } = useDraft(saved);
+  const { geoipMode: mode, geoipCountries: countries } = draft;
+  const [search, setSearch] = useState('');
 
-  const filtered = COUNTRIES.filter(([code, name]) =>
-    name.toLowerCase().includes(search.toLowerCase()) || code.toLowerCase().includes(search.toLowerCase())
-  );
+  const named = useMemo(() => {
+    const dn = new Intl.DisplayNames([lang], { type: 'region' });
+    return COUNTRY_CODES.map((code) => [code, dn.of(code) ?? code] as const)
+      .sort((a, b) => a[1].localeCompare(b[1], lang));
+  }, [lang]);
+  const q = search.toLowerCase();
+  const filtered = named.filter(([code, name]) => name.toLowerCase().includes(q) || code.toLowerCase().includes(q));
 
   function toggle(code: string) {
-    setCountries(prev => prev.includes(code) ? prev.filter(c => c !== code) : [...prev, code]);
+    setDraft(d => ({ ...d, geoipCountries: d.geoipCountries.includes(code) ? d.geoipCountries.filter(c => c !== code) : [...d.geoipCountries, code] }));
   }
+
+  const MODES = {
+    DISABLED:  { title: t('smx_state_off'),       desc: t('smx_geo_off_desc') },
+    WHITELIST: { title: 'Whitelist',              desc: t('smx_geo_wl_desc') },
+    BLACKLIST: { title: 'Blacklist',              desc: t('smx_geo_bl_desc') },
+  } as const;
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">GeoIP-Länderfilter</h2>
-        <SaveBtn onClick={() => onSave({ geoipMode: mode, geoipCountries: countries })} pending={false} />
-      </div>
+      <h2 className="text-base font-semibold text-fg">{t('smx_geo_title')}</h2>
 
       <div className="card p-4 space-y-3">
-        <p className="text-sm font-semibold text-fg-muted">Filtermodus</p>
-        <div className="grid grid-cols-3 gap-2">
+        <p className="text-sm font-semibold text-fg-muted">{t('smx_geo_mode')}</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {(['DISABLED', 'WHITELIST', 'BLACKLIST'] as const).map(m => (
-            <button key={m} onClick={() => setMode(m)}
+            <button key={m} type="button" aria-pressed={mode === m} onClick={() => setDraft(d => ({ ...d, geoipMode: m }))}
               className={`rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors text-left ${
                 mode === m ? 'border-accent-fg bg-accent/10 text-accent-fg' : 'border-line text-fg-muted hover:border-line-strong'
               }`}>
-              <p className="font-semibold">
-                {m === 'DISABLED' ? 'Deaktiviert' : m === 'WHITELIST' ? 'Whitelist' : 'Blacklist'}
-              </p>
-              <p className="text-[10px] mt-0.5 text-fg-subtle">
-                {m === 'DISABLED' ? 'Kein Länderfilter' :
-                 m === 'WHITELIST' ? 'Nur ausgewählte Länder' : 'Ausgewählte Länder blockieren'}
-              </p>
+              <p className="font-semibold">{MODES[m].title}</p>
+              <p className="text-[10px] mt-0.5 text-fg-subtle">{MODES[m].desc}</p>
             </button>
           ))}
         </div>
@@ -951,19 +1078,20 @@ function GeoipSection({ settings, onSave }: { settings: SecuritySettings; onSave
 
       {mode !== 'DISABLED' && (
         <div className="card p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-semibold text-fg-muted">
-              {mode === 'WHITELIST' ? 'Erlaubte Länder' : 'Blockierte Länder'}
-              <span className="ml-2 text-xs font-normal text-fg-subtle">({countries.length} ausgewählt)</span>
+              {mode === 'WHITELIST' ? t('smx_geo_allowed') : t('smx_geo_blocked')}
+              <span className="ml-2 text-xs font-normal text-fg-subtle">{t('smx_geo_selected').replace('{n}', String(countries.length))}</span>
             </p>
             <input
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="Suchen…"
+              placeholder={`${t('action_search')}…`}
+              aria-label={t('smx_geo_search')}
               className="border border-line-strong rounded px-2 py-1 text-xs w-36 focus:outline-none focus:ring-2 focus:ring-accent-fg"
             />
           </div>
-          <div className="grid grid-cols-3 gap-1 max-h-64 overflow-y-auto">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 max-h-64 overflow-y-auto">
             {filtered.map(([code, name]) => (
               <label key={code} className="flex items-center gap-1.5 px-2 py-1.5 rounded hover:bg-surface-2 cursor-pointer">
                 <input type="checkbox" checked={countries.includes(code)} onChange={() => toggle(code)}
@@ -975,12 +1103,14 @@ function GeoipSection({ settings, onSave }: { settings: SecuritySettings; onSave
             ))}
           </div>
           {countries.length > 0 && (
-            <button onClick={() => setCountries([])} className="text-xs text-fg-subtle hover:text-danger-fg">
-              Auswahl zurücksetzen
+            <button type="button" onClick={() => setDraft(d => ({ ...d, geoipCountries: [] }))} className="text-xs text-fg-subtle hover:text-danger-fg">
+              {t('smx_geo_reset')}
             </button>
           )}
         </div>
       )}
+
+      <SaveBar count={count} saving={pending} onSave={() => onSave(changes(saved, draft))} onDiscard={discard} />
     </div>
   );
 }
@@ -989,38 +1119,47 @@ function GeoipSection({ settings, onSave }: { settings: SecuritySettings; onSave
 // AttachmentsSection
 // ═════════════════════════════════════════════════════════════════════════════
 
-function AttachmentsSection({ settings, onSave }: { settings: SecuritySettings; onSave: (d: Partial<SecuritySettings>) => void }) {
-  const [enabled, setEnabled]  = useState(settings.attachmentEnabled);
-  const [maxSize, setMaxSize]  = useState(settings.attachmentMaxSizeMb);
-  const [exts,    setExts]     = useState<string[]>(settings.attachmentBlockedExt);
-  const [newExt,  setNewExt]   = useState('');
+const QUICK_EXTS = ['ps1', 'vba', 'jar', 'msp', 'reg', 'inf', 'lnk', 'url', 'xls', 'doc'];
 
-  function addExt() {
-    const e = newExt.trim().toLowerCase().replace(/^\./, '');
-    if (!e || exts.includes(e)) { setNewExt(''); return; }
-    setExts(prev => [...prev, e]);
+function AttachmentsSection({ settings, onSave, pending }: SectionProps) {
+  const t = useT();
+  const hint = useHint();
+  const newId = useId();
+  const saved = useMemo(() => ({
+    attachmentEnabled:    settings.attachmentEnabled,
+    attachmentMaxSizeMb:  settings.attachmentMaxSizeMb,
+    attachmentBlockedExt: settings.attachmentBlockedExt,
+  }), [settings]);
+  const { draft, setDraft, count, discard } = useDraft(saved);
+  const set = (patch: Partial<typeof saved>) => setDraft(d => ({ ...d, ...patch }));
+  const exts = draft.attachmentBlockedExt;
+  const [newExt, setNewExt] = useState('');
+
+  function addExt(value = newExt) {
+    const e = value.trim().toLowerCase().replace(/^\./, '');
+    if (e && !exts.includes(e)) set({ attachmentBlockedExt: [...exts, e] });
     setNewExt('');
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-fg">Anhänge-Filter</h2>
-        <SaveBtn onClick={() => onSave({ attachmentEnabled: enabled, attachmentMaxSizeMb: maxSize, attachmentBlockedExt: exts })} pending={false} />
-      </div>
+      <h2 className="text-base font-semibold text-fg">{t('smx_att_title')}</h2>
 
       <div className="card p-4 space-y-1">
-        <ToggleRow label="Anhänge-Filter aktiviert" desc="Blockiert gefährliche Dateitypen in E-Mail-Anhängen" value={enabled} onChange={setEnabled} />
-        <NumInput label="Maximale Anhangsgröße" value={maxSize} onChange={setMaxSize} min={1} max={500} unit="MB" />
+        <ToggleRow label={t('smx_att_enabled')} desc={t('smx_att_enabled_desc')}
+          value={draft.attachmentEnabled} onChange={v => set({ attachmentEnabled: v })} />
+        <NumInput label={t('smx_att_max')} hint={hint('MB', 50)}
+          value={draft.attachmentMaxSizeMb} onChange={v => set({ attachmentMaxSizeMb: v })} min={1} max={500} />
       </div>
 
       <div className="card p-4 space-y-3">
-        <p className="text-sm font-semibold text-fg-muted">Blockierte Dateiendungen</p>
+        <p className="text-sm font-semibold text-fg-muted">{t('smx_att_blocked')}</p>
         <div className="flex flex-wrap gap-1.5">
           {exts.map(ext => (
             <span key={ext} className="flex items-center gap-1 bg-danger-bg border border-danger-line text-danger-fg text-xs px-2 py-0.5 rounded-full">
               .{ext}
-              <button aria-label={`.${ext} entfernen`} onClick={() => setExts(prev => prev.filter(e => e !== ext))}
+              <button type="button" aria-label={t('smx_remove_entry').replace('{entry}', `.${ext}`)}
+                onClick={() => set({ attachmentBlockedExt: exts.filter(e => e !== ext) })}
                 className="hover:text-danger-fg ml-0.5">
                 <XCircle size={11} />
               </button>
@@ -1028,27 +1167,31 @@ function AttachmentsSection({ settings, onSave }: { settings: SecuritySettings; 
           ))}
         </div>
         <div className="flex gap-2">
+          <label htmlFor={newId} className="sr-only">{t('smx_att_blocked')}</label>
           <input
+            id={newId}
             value={newExt}
             onChange={e => setNewExt(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && addExt()}
-            placeholder="z.B. exe"
-            className="flex-1 border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg"
+            placeholder={t('smx_att_placeholder')}
+            className="flex-1 min-w-0 border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg"
           />
-          <button onClick={addExt} className="btn-secondary text-sm gap-1">
-            <Plus size={13} /> Hinzufügen
+          <button type="button" onClick={() => addExt()} className="btn-secondary text-sm gap-1">
+            <Plus size={13} /> {t('action_add')}
           </button>
         </div>
         <div className="flex flex-wrap gap-1.5 pt-1 border-t border-line">
-          <p className="w-full text-xs text-fg-subtle mb-1">Schnell hinzufügen:</p>
-          {['ps1','vba','jar','msp','reg','inf','lnk','url','xls','doc'].filter(e => !exts.includes(e)).map(e => (
-            <button key={e} onClick={() => setExts(prev => [...prev, e])}
+          <p className="w-full text-xs text-fg-subtle mb-1">{t('smx_quick_add')}</p>
+          {QUICK_EXTS.filter(e => !exts.includes(e)).map(e => (
+            <button key={e} type="button" onClick={() => addExt(e)}
               className="text-xs bg-surface-2 hover:bg-surface-3 text-fg-muted px-2 py-0.5 rounded transition-colors">
               +.{e}
             </button>
           ))}
         </div>
       </div>
+
+      <SaveBar count={count} saving={pending} onSave={() => onSave(changes(saved, draft))} onDiscard={discard} />
     </div>
   );
 }
@@ -1058,7 +1201,14 @@ function AttachmentsSection({ settings, onSave }: { settings: SecuritySettings; 
 // ═════════════════════════════════════════════════════════════════════════════
 
 export function ProtectionPage() {
-  const [section, setSection] = useState<Section>('overview');
+  const t = useT();
+  const confirm = useConfirm();
+  // ?section=<id> deep link (e.g. /protection?section=greylisting)
+  const [params] = useSearchParams();
+  const [section, setSection] = useState<Section>(() => {
+    const p = params.get('section');
+    return isSection(p) ? p : 'overview';
+  });
   const qc = useQueryClient();
   // 9.5: an admin limited to domains manages only the sender lists of its domains —
   // the filter engines and their settings are organisation-wide (API: 403 SCOPE_ORG_ONLY).
@@ -1089,71 +1239,69 @@ export function ProtectionPage() {
     mutationFn: (data: Partial<SecuritySettings>) =>
       api.put<SecuritySettings>('/admin/security/settings', data),
     onSuccess: () => {
-      toast.success('Einstellungen gespeichert');
+      toast.success(t('smx_settings_saved'));
       void qc.invalidateQueries({ queryKey: ['admin', 'security', 'settings'] });
     },
-    onError: (e) => toast.error(errorMessage(e, 'Fehler beim Speichern')),
+    onError: (e) => toast.error(errorMessage(e, t('smx_save_error'))),
   });
 
-  function handleSave(data: Partial<SecuritySettings>) {
-    saveMut.mutate(data);
+  async function select(id: Section) {
+    if (id === active) return;
+    if (hasUnsaved() && !(await confirm({
+      title: t('unsaved_switch_title'), message: t('unsaved_leave_message'), confirmLabel: t('unsaved_switch_confirm'),
+    }))) return;
+    setSection(id);
   }
 
   if (scoped) {
     return (
-      <div className="h-full overflow-y-auto p-6">
-        <WriteGuard area="hygiene"><SenderListsSection /></WriteGuard>
+      <div className="h-full overflow-y-auto">
+        <div className={PAGE_CLASS}>
+          <PageHeader titleKey="nav_protection" description={t('smx_protection_scoped_desc')} />
+          <WriteGuard area="hygiene"><SenderListsSection /></WriteGuard>
+        </div>
       </div>
     );
   }
 
+  const props = settings ? { settings, onSave: (d: Partial<SecuritySettings>) => saveMut.mutate(d), pending: saveMut.isPending } : null;
+
   return (
     <div className="flex h-full">
-      {/* ── Left sub-nav ────────────────────────────────────────────────── */}
-      <aside className="w-44 shrink-0 bg-surface-2 border-r border-line flex flex-col h-full">
-        <div className="px-3 py-3 border-b border-line">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-fg-subtle">Schutzfilter</p>
-        </div>
-        <nav className="flex-1 py-2 space-y-0.5">
-          {nav.map(({ id, label, icon: Icon }) => (
-            <button key={id} onClick={() => setSection(id)}
-              className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
-                active === id
-                  ? 'bg-surface-3 text-fg border-l-2 border-accent-fg'
-                  : 'text-fg-muted hover:bg-surface-3 hover:text-fg'
-              }`}>
-              <Icon size={13} className="shrink-0" />
-              {label}
-            </button>
-          ))}
-        </nav>
-      </aside>
+      <SubNav
+        label={t('nav_protection')}
+        groups={[{ items: nav.map(({ id, icon }) => ({ id, icon, label: t(SECTION_LABEL[id]) })) }]}
+        active={active}
+        onSelect={(id) => { void select(id); }}
+      />
 
-      {/* ── Main content ────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto p-6">
-        {!settings && (
-          <div className="text-sm text-fg-subtle">Lade Einstellungen…</div>
-        )}
-        {settings && (
-          <SavePendingContext.Provider value={saveMut.isPending}>
-            {active === 'overview'    && <OverviewSection settings={settings} caps={caps} />}
-            {/* unavailable scanner: settings stay visible, warning with the reason */}
-            {sectionNotice && <div className="mb-4"><ScannerNoticeLine notice={sectionNotice} /></div>}
-            {/* Read-only roles (hygiene: read) see the settings disabled — the API answers 403 */}
-            {active !== 'overview' && (
-              <WriteGuard area="hygiene">
-                {active === 'rspamd'      && <RspamdSection    settings={settings} onSave={handleSave} />}
-                {active === 'antivirus'   && <ClamavSettingsSection />}
-                {active === 'dnsbl'       && <DnsblSection       settings={settings} onSave={handleSave} rspamdAbsent={caps?.rspamd.state === 'absent'} />}
-                {active === 'senderlists' && <SenderListsSection />}
-                {active === 'spoofing'    && <SpoofingSection />}
-                {active === 'greylisting' && <GreylistingSection settings={settings} onSave={handleSave} />}
-                {active === 'geoip'       && <GeoipSection       settings={settings} onSave={handleSave} />}
-                {active === 'attachments' && <AttachmentsSection settings={settings} onSave={handleSave} />}
-              </WriteGuard>
-            )}
-          </SavePendingContext.Provider>
-        )}
+      <div className="flex-1 overflow-y-auto">
+        <div className="p-6 max-w-6xl mx-auto">
+          <PageHeader titleKey="nav_protection" description={t('smx_protection_desc')} />
+          {!props && (
+            <div className="text-sm text-fg-subtle">{t('smx_settings_loading')}</div>
+          )}
+          {props && (
+            <>
+              {active === 'overview'    && <OverviewSection settings={props.settings} caps={caps} />}
+              {/* unavailable scanner: settings stay visible, warning with the reason */}
+              {sectionNotice && <div className="mb-4"><ScannerNoticeLine notice={sectionNotice} /></div>}
+              {/* Read-only roles (hygiene: read) see the settings disabled — the API answers 403 */}
+              {active !== 'overview' && (
+                <WriteGuard area="hygiene">
+                  {active === 'rspamd'      && <RspamdSection      {...props} />}
+                  {active === 'antivirus'   && <ClamavSettingsSection />}
+                  {active === 'dnsbl'       && <DnsblSection       {...props} rspamdAbsent={caps?.rspamd.state === 'absent'} />}
+                  {active === 'senderlists' && <SenderListsSection />}
+                  {active === 'spoofing'    && <SpoofingSection />}
+                  {active === 'greylisting' && <GreylistingSection {...props} />}
+                  {active === 'geoip'       && <GeoipSection       {...props} />}
+                  {active === 'attachments' && <AttachmentsSection {...props} />}
+                </WriteGuard>
+              )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

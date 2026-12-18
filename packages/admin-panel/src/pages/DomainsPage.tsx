@@ -14,6 +14,8 @@ import { EditPanel, ReportDirty, type EditPanelTab } from '../components/EditPan
 import { ProtocolAccessEditor } from '../components/ProtocolAccessEditor.js';
 import { WebmailPolicyEditor } from '../components/WebmailPolicyEditor.js';
 import { DataTable, type Column } from '../components/DataTable.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import { IdnText } from '../components/IdnText.js';
 import { describeDomain } from '../lib/idn.js';
 import { clientSetupRows, clientSetupSummary, srvParts, srvZoneLine, type SrvParts } from '../lib/dnsClientSetup.js';
@@ -327,6 +329,7 @@ function AddDomainModal({ onClose }: { onClose: () => void }) {
 // ── Edit-Domain-Modal ─────────────────────────────────────────────────────────
 function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => void }) {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [name, setName] = useState(domain.name);
   const [selector, setSelector] = useState(domain.dkimSelector);
@@ -371,7 +374,9 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
   };
 
   const regenerateDkim = async () => {
-    if (!confirm(t('domain_dkim_regen_confirm'))) return;
+    if (!(await confirm({
+      title: t('rcx_dkim_regen_title'), message: t('rcx_dkim_regen_msg'), confirmLabel: t('rcx_dkim_regen_label'), tone: 'primary',
+    }))) return;
     setDkimLoading(true);
     try {
       const r = await api.post<DkimRecord>(`/admin/domains/${domain.id}/regenerate-dkim`, {});
@@ -386,7 +391,9 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
   };
 
   const activateDkim = async (force = false) => {
-    if (!force && !confirm(t('domain_dkim_activate_confirm'))) return;
+    if (!force && !(await confirm({
+      title: t('rcx_dkim_activate_title'), message: t('rcx_dkim_activate_msg'), confirmLabel: t('rcx_dkim_activate_label'), tone: 'primary',
+    }))) return;
     setDkimLoading(true);
     try {
       const r = await api.post<DkimRecord>(`/admin/domains/${domain.id}/activate-dkim`, force ? { force: true } : {});
@@ -399,7 +406,9 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
       // The new record is not (yet) visible in DNS: say so, offer "activate anyway"
       if (err instanceof ApiError && err.code === 'DKIM_DNS_NOT_PUBLISHED') {
         setDkimLoading(false);
-        if (confirm(`${err.message}\n\n${t('domain_dkim_activate_dns_missing')}`)) void activateDkim(true);
+        if (await confirm({
+          title: t('rcx_dkim_force_title'), message: `${err.message} ${t('rcx_dkim_force_msg')}`, confirmLabel: t('rcx_dkim_force_label'),
+        })) void activateDkim(true);
         return;
       }
       toast.error(err instanceof Error && err.message ? err.message : t('domain_dkim_activate_error'));
@@ -566,8 +575,10 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
         <div className="flex items-center justify-between mt-5">
           {/* Delete only if not primary */}
           <button
-            onClick={() => {
-              if (confirm(`${t('domain_delete_confirm')} "${domain.name}"`)) deleteMutation.mutate();
+            onClick={async () => {
+              if (await confirm({
+                title: t('rcx_domain_delete_title'), message: t('rcx_domain_delete_msg').replace('{name}', domain.name), confirmLabel: t('action_delete'),
+              })) deleteMutation.mutate();
             }}
             disabled={domain.primary || deleteMutation.isPending}
             className="px-3 py-2 text-sm text-danger-fg hover:bg-danger-bg rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
@@ -671,7 +682,7 @@ export function DomainsPage() {
       ),
     },
     {
-      key: 'users', header: t('mbox_page_title'),
+      key: 'users', header: t('nav_mailboxes'),
       cell: (d) => <span className="text-fg-subtle text-xs">{d._count?.users ?? 0}</span>,
     },
     {
@@ -700,11 +711,18 @@ export function DomainsPage() {
   ];
 
   return (
-    <div className="p-6 space-y-4">
-      <div>
-        <h1 className="text-xl font-semibold text-fg">{t('domain_page_title')}</h1>
-        <p className="text-xs text-fg-subtle mt-0.5">{total} Domain{total !== 1 ? 's' : ''} {t('domain_total')}</p>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader
+        titleKey="nav_domains"
+        description={<>{t('rcx_domain_intro')} <span className="text-fg-subtle">({total} Domain{total !== 1 ? 's' : ''} {t('domain_total')})</span></>}
+        action={(
+          <Can area="domains" access="write">
+            <button onClick={() => setShowAdd(true)} className="btn-primary flex items-center gap-1.5">
+              <Plus size={15} aria-hidden="true" /> {t('rcx_domain_add')}
+            </button>
+          </Can>
+        )}
+      />
 
       <DataTable<Domain>
         caption={t('domain_section_title')}
@@ -729,11 +747,6 @@ export function DomainsPage() {
         }
         toolbar={() => (
           <>
-            <Can area="domains" access="write">
-              <button onClick={() => setShowAdd(true)} className="btn-primary flex items-center gap-1.5">
-                <Plus size={15} aria-hidden="true" /> {t('domain_add_btn')}
-              </button>
-            </Can>
             <button onClick={() => void refetch()} className="btn-secondary flex items-center gap-1.5 text-xs">
               <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} aria-hidden="true" /> {t('tb_refresh')}
             </button>

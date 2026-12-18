@@ -182,10 +182,10 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
       Promise.resolve(0),
       prisma.sharedMailbox.count({ where: inDomains }).catch(() => 0),
 
-      // Last 10 error and warn logs (servers area; mail-flow entries only with compliance)
+      // Last 10 open (not acknowledged) error and warn logs (servers area; mail-flow entries only with compliance)
       !sections.errors ? Promise.resolve([]) : prisma.systemLog.findMany({
         where: {
-          level: { in: ['ERROR', 'WARN'] }, timestamp: { gte: thirtyDaysAgo },
+          level: { in: ['ERROR', 'WARN'] }, timestamp: { gte: thirtyDaysAgo }, acknowledgedAt: null,
           ...(sections.mailFlowErrors ? {} : { category: { not: 'MAIL_FLOW' } }),
         },
         orderBy: { timestamp: 'desc' },

@@ -765,11 +765,11 @@ calendarRouter.delete('/:id/shares/:shareId', async (req: Request, res: Response
 
 // POST /api/v1/calendar/freebusy
 // Body: { userEmails: string[], start: ISO, end: ISO }
-// Returns, per requested user, all busy slots from calendars the calling user
-// has access to (own + via share). For other users only slots from calendars
-// that the other user has shared with the calling user are considered.
-// CONFIDENTIAL stays hidden, PRIVATE is returned as a generic „Busy"
-// without subject.
+// Returns, per requested user, the busy slots the calling user may see
+// (@coremail/storage free-busy.ts): own calendars and calendars shared with the
+// caller with subject; 10.12: every other calendar of a colleague of the caller's
+// own domain as busy time only (no subject). CONFIDENTIAL stays hidden, PRIVATE
+// is returned as a generic „Busy" without subject.
 const FreeBusySchema = z.object({
   userEmails: z.array(z.string().email()).min(1).max(50),
   start: z.string(),
@@ -812,7 +812,7 @@ calendarRouter.post('/freebusy', async (req: Request, res: Response) => {
       result.push({ email: requestedEmail, displayName: null, found: false, visible: false, busy: [] });
       continue;
     }
-    const info = await busyForUser(callerId, targetUser.id, start, end);
+    const info = await busyForUser(req.apiUser!, targetUser, start, end);
     result.push({
       email: requestedEmail,
       displayName: targetUser.displayName ?? null,

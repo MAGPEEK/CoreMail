@@ -4,15 +4,20 @@
  * address; own mailbox — skipped automatically while others can read it), the
  * admin exclusion, and how many accounts have a confirmed recovery address.
  * Server: api-gateway GET/PUT /admin/settings/password-reset (area organisation),
- * docs/password-reset.md. Each switch saves at once (audited server-side).
+ * docs/password-reset.md. 10.12: the switches change a draft, saved via the SaveBar
+ * (only the changed fields are sent; audited server-side).
  */
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { AlertTriangle, Info, RefreshCw } from 'lucide-react';
 import { api } from '../api/client.js';
 import { Toggle } from '../components/Toggle.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
+import { changeCount, changedKeys } from '../lib/unsaved.js';
 
 interface SsprView {
   enabled: boolean;
@@ -23,7 +28,7 @@ interface SsprView {
   stats: { usersWithRecoveryEmail: number | null; localUsers: number | null; adminAccounts: number | null };
 }
 
-type SsprPatch = Partial<Pick<SsprView, 'enabled' | 'recoveryEmail' | 'ownMailbox' | 'allowAdmins'>>;
+type SsprDraft = Pick<SsprView, 'enabled' | 'recoveryEmail' | 'ownMailbox' | 'allowAdmins'>;
 
 function SwitchRow({ id, title, hint, active, disabled, onToggle }: {
   id: string; title: string; hint: string; active: boolean; disabled: boolean; onToggle: () => void;
@@ -52,33 +57,39 @@ export function SsprPage() {
     queryFn: () => api.get('/admin/settings/password-reset'),
   });
 
+  const saved = useMemo<SsprDraft | null>(() => (s
+    ? { enabled: s.enabled, recoveryEmail: s.recoveryEmail, ownMailbox: s.ownMailbox, allowAdmins: s.allowAdmins }
+    : null), [s?.enabled, s?.recoveryEmail, s?.ownMailbox, s?.allowAdmins]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [draft, setDraft] = useState<SsprDraft | null>(saved);
+  useEffect(() => { setDraft(saved); }, [saved]);
+  const count = changeCount(saved, draft);
+
   const save = useMutation({
-    mutationFn: (patch: SsprPatch) => api.put<SsprView>('/admin/settings/password-reset', patch),
+    mutationFn: (patch: Partial<SsprDraft>) => api.put<SsprView>('/admin/settings/password-reset', patch),
     onSuccess: (r) => { qc.setQueryData(['admin-sspr'], r); toast.success(t('sspr_saved')); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   if (isError) return <div className="p-6 text-sm text-danger-fg">{t('sspr_load_failed')}</div>;
-  if (!s) return <div className="p-6 text-sm text-fg-subtle">…</div>;
+  if (!s || !draft || !saved) return <div className="p-6 text-sm text-fg-subtle">…</div>;
 
   const busy = !canWrite || save.isPending;
-  const noMethod = s.enabled && !s.recoveryEmail && !s.ownMailbox;
+  const noMethod = draft.enabled && !draft.recoveryEmail && !draft.ownMailbox;
+  const toggle = (k: keyof SsprDraft) => setDraft((d) => (d ? { ...d, [k]: !d[k] } : d));
+  const onSave = () => save.mutate(Object.fromEntries(changedKeys(saved, draft).map((k) => [k, draft[k]])) as Partial<SsprDraft>);
 
   return (
-    <div className="p-6 max-w-4xl space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('sspr_title')}</h1>
-          <p className="text-sm text-fg-muted mt-1">{t('sspr_intro')}</p>
-        </div>
-        <button
-          type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
-          onClick={() => { void refetch(); }}
-          className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
-        >
-          <RefreshCw size={13} />
-        </button>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader titleKey="nav_password_reset" description={t('aux_sspr_desc')}
+        action={(
+          <button
+            type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
+            onClick={() => { void refetch(); }}
+            className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+        )} />
 
       {/* Master switch */}
       <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="sspr-switch">
@@ -91,7 +102,7 @@ export function SsprPage() {
             <span className={`text-xs px-2 py-0.5 rounded-full ${s.available ? 'bg-success-bg text-success-fg' : 'bg-surface-2 text-fg-subtle'}`}>
               {s.available ? t('sspr_status_on') : t('sspr_status_off')}
             </span>
-            <Toggle active={s.enabled} disabled={busy} label={t('sspr_switch_title')} onToggle={() => save.mutate({ enabled: !s.enabled })} />
+            <Toggle active={draft.enabled} disabled={busy} label={t('sspr_switch_title')} onToggle={() => toggle('enabled')} />
           </div>
         </div>
         {noMethod && (
@@ -107,11 +118,11 @@ export function SsprPage() {
         <h2 id="sspr-methods" className="text-sm font-semibold text-fg">{t('sspr_methods_title')}</h2>
         <SwitchRow
           id="sspr-recovery" title={t('sspr_method_recovery')} hint={t('sspr_method_recovery_hint')}
-          active={s.recoveryEmail} disabled={busy} onToggle={() => save.mutate({ recoveryEmail: !s.recoveryEmail })}
+          active={draft.recoveryEmail} disabled={busy} onToggle={() => toggle('recoveryEmail')}
         />
         <SwitchRow
           id="sspr-mailbox" title={t('sspr_method_mailbox')} hint={t('sspr_method_mailbox_hint')}
-          active={s.ownMailbox} disabled={busy} onToggle={() => save.mutate({ ownMailbox: !s.ownMailbox })}
+          active={draft.ownMailbox} disabled={busy} onToggle={() => toggle('ownMailbox')}
         />
       </section>
 
@@ -120,9 +131,9 @@ export function SsprPage() {
         <h2 id="sspr-admins" className="text-sm font-semibold text-fg">{t('sspr_admins_title')}</h2>
         <SwitchRow
           id="sspr-admins-switch" title={t('sspr_admins_switch')} hint={t('sspr_admins_hint')}
-          active={s.allowAdmins} disabled={busy} onToggle={() => save.mutate({ allowAdmins: !s.allowAdmins })}
+          active={draft.allowAdmins} disabled={busy} onToggle={() => toggle('allowAdmins')}
         />
-        {s.allowAdmins && (
+        {draft.allowAdmins && (
           <div role="status" className="flex items-center gap-2 text-xs text-warning-fg bg-warning-bg border border-warning-line rounded px-3 py-2">
             <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
             {t('sspr_admins_warn')}
@@ -162,6 +173,9 @@ export function SsprPage() {
           <li>{t('sspr_note_users')}</li>
         </ul>
       </section>
+
+      <SaveBar count={count} saving={save.isPending} canWrite={canWrite}
+        onSave={onSave} onDiscard={() => setDraft(saved)} />
     </div>
   );
 }

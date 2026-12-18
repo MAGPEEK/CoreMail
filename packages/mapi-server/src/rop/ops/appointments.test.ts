@@ -1,7 +1,7 @@
 /**
  * 10.11 calendar (online mode): the owner's calendars as folders, events as
  * IPM.Appointment rows and messages (MS-OXOCAL), exceptions as hidden
- * embedded-message attachments; shared logons show no calendar content.
+ * embedded-message attachments (10.12: calendars of other users: shared-calendars.test.ts).
  * Write side: appointments saved into their events (patched, never rebuilt),
  * the property bag, recurrence BLOB and exception changes, delete / move /
  * copy, calendar folders, refusals.
@@ -232,7 +232,7 @@ test('10.11 a series: AppointmentRecur, a moved instance as a hidden exception a
   assert.deepEqual(readRow(r, cols), ['Standup moved', 'IPM.OLE.CLASS.{00061055-0000-0000-C000-000000000046}', ft('2026-03-09T10:00:00Z'), ft('2026-03-09T08:00:00Z')]);
 });
 
-test('10.11 an all-day event in another calendar: floating midnight, free; shared logons show no calendar content', async () => {
+test('10.11 an all-day event in another calendar: floating midnight, free; 10.12: a delegated logon shows the delegator\'s calendar', async () => {
   const h = new Harness();
   decodeLogon(await h.run(rop.logon(0)));
   const [subTypeId, busyId] = await h.ids([PSETID_APPOINTMENT, 0x8215], [PSETID_APPOINTMENT, 0x8205]);
@@ -240,7 +240,7 @@ test('10.11 an all-day event in another calendar: floating midnight, free; share
   const cols = [TAG.Subject, Tag.StartDate, Tag.EndDate, tag(subTypeId!, PropType.Boolean), tag(busyId!, PropType.Integer32)];
   assert.deepEqual(await rows(h, team, cols), [['Holiday', ft('2026-03-20T00:00:00Z'), ft('2026-03-21T00:00:00Z'), true, 0]]);
 
-  // A delegate of a user with calendars: the placeholder folder stays empty.
+  // 10.12: a delegate of a user with calendars sees the delegator's default calendar in the Calendar folder.
   const other = h.store.addCalendar('u2', 'Calendar', { isDefault: true });
   h.store.addEvent(other.id, HOLIDAY);
   h.store.addMailbox({ mailboxId: 'mb2', kind: 'delegated', email: 'boss@example.test', displayName: 'Boss', readOnly: false, directoryId: 'u2' });
@@ -249,9 +249,9 @@ test('10.11 an all-day event in another calendar: floating midnight, free; share
   const r = await h.run(rop.openFolder(0, 1, CALENDAR), rop.getPropertiesSpecific(1, [Tag.ContentCount]), rop.getContentsTable(1, 2));
   ok(r, RopId.OpenFolder); r.u8(); r.u8();
   ok(r, RopId.GetPropertiesSpecific);
-  assert.deepEqual(readRow(r, [Tag.ContentCount]), [0]);
+  assert.deepEqual(readRow(r, [Tag.ContentCount]), [1]);
   ok(r, RopId.GetContentsTable);
-  assert.equal(r.u32(), 0);
+  assert.equal(r.u32(), 1);
 });
 
 test('10.11 zones the parser maps (Windows name) or cannot map (custom VTIMEZONE) still give appointments', async () => {
@@ -534,7 +534,7 @@ test('10.11 write: a change from another client after a MAPI save drops the stal
   assert.deepEqual(await read(), ['Review (web)', NOT_FOUND], 'the webmail change wins; the bag is gone');
 });
 
-test('10.11 write: delete, move and copy between calendars; a move to Deleted Items deletes', async () => {
+test('10.11 write: delete, move and copy between calendars; a move to Deleted Items deletes the event (10.12: kept there as a message)', async () => {
   const h = new Harness();
   decodeLogon(await h.run(rop.logon(0)));
   const team = makeId(calendarFolderCounter(h.team));
@@ -608,9 +608,9 @@ test('10.11 write: refusals — delegated logons, a meeting request without PidL
   assert.equal(responseHead(r).returnValue, Ec.NotSupported, 'an appointment is not sent');
   assert.equal(h.store.sent.length, 0);
 
-  // A delegate of a user with calendars: no appointments, no calendar folders.
+  // 10.12: a read-only delegate of a user with calendars: no appointments, no calendar folders.
   h.store.addCalendar('u2', 'Calendar', { isDefault: true });
-  h.store.addMailbox({ mailboxId: 'mb2', kind: 'delegated', email: 'boss@example.test', displayName: 'Boss', readOnly: false, directoryId: 'u2' });
+  h.store.addMailbox({ mailboxId: 'mb2', kind: 'delegated', email: 'boss@example.test', displayName: 'Boss', readOnly: true, directoryId: 'u2' });
   h.store.access.set('u1', [h.store.mailboxes.get('mb2')!]);
   decodeLogon(await h.run(rop.logon(0, '/o=CoreMail/ou=X/cn=Recipients/cn=u2')));
   r = await h.run(rop.openFolder(0, 1, CALENDAR), rop.createMessage(1, 2, CALENDAR), rop.createFolder(1, 3, 'Mine'));

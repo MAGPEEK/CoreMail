@@ -5,10 +5,16 @@ import toast from 'react-hot-toast';
 import { RotateCcw } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { errorMessage } from '../lib/errors.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { DataTable, type Column } from '../components/DataTable.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { LOG_LEVEL_SERVICES, LOG_LEVELS, effectiveLogLevel, type LogLevel } from '../lib/logLevels.js';
 
-interface Log { id: string; timestamp: string; level: string; service: string; category: string; message: string }
+interface Log {
+  id: string; timestamp: string; level: string; service: string; category: string; message: string;
+  acknowledgedAt: string | null; acknowledgedBy: string | null;
+}
 interface LogsResponse { logs: Log[]; total: number }
 
 const LEVEL_BADGE: Record<string, string> = {
@@ -81,74 +87,98 @@ function LogLevelPanel() {
   );
 }
 
+/** Entries per page (the API allows up to 500 per request, paged by offset). */
+const PAGE_SIZE = 100;
+
 export function LogsPage() {
   const t = useT();
   const [level, setLevel] = useState('');
   const [service, setService] = useState('');
   const [q, setQ] = useState('');
+  const [ack, setAck] = useState<'all' | 'open' | 'acknowledged'>('all');
+  const [offset, setOffset] = useState(0);
+  // Any filter change starts again at the first page.
+  const filter = <T,>(setter: (v: T) => void) => (v: T) => { setter(v); setOffset(0); };
 
-  const params = new URLSearchParams({ limit: '200' });
+  const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
   if (level) params.set('level', level);
   if (service.trim()) params.set('service', service.trim());
   if (q.trim()) params.set('q', q.trim());
+  if (ack !== 'all') params.set('ack', ack);
 
-  const { data } = useQuery({
-    queryKey: ['admin-logs', level, service.trim(), q.trim()],
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['admin-logs', level, service.trim(), q.trim(), ack, offset],
     queryFn: () => api.get<LogsResponse>(`/admin/logs?${params}`),
     refetchInterval: 15_000,
     placeholderData: (prev) => prev,
   });
   const logs = data?.logs ?? [];
 
+  const columns: Column<Log>[] = [
+    {
+      key: 'time', header: t('log_col_time'), className: 'font-mono text-xs text-fg-subtle whitespace-nowrap',
+      cell: (log) => format(new Date(log.timestamp), 'dd.MM.yyyy HH:mm:ss.SSS'),
+    },
+    {
+      key: 'level', header: t('log_col_level'),
+      cell: (log) => <span className={`badge ${LEVEL_BADGE[log.level] ?? 'badge-gray'}`}>{log.level}</span>,
+    },
+    { key: 'service', header: t('log_col_service'), className: 'font-mono text-xs text-fg-subtle whitespace-nowrap', cell: (log) => log.service },
+    {
+      key: 'message', header: t('log_col_message'), className: 'font-mono text-xs text-fg-muted',
+      cell: (log) => (
+        <span className="block max-w-lg truncate" title={log.message}>
+          {log.acknowledgedAt && (
+            <span
+              className="badge badge-gray mr-2 font-sans"
+              title={`${t('log_ack_by')} ${log.acknowledgedBy ?? '—'} · ${format(new Date(log.acknowledgedAt), 'dd.MM.yyyy HH:mm')}`}
+            >
+              {t('log_ack_badge')}
+            </span>
+          )}
+          {log.message}
+        </span>
+      ),
+    },
+  ];
+
   return (
-    <div className="p-6 space-y-4">
-      <h1 className="text-xl font-semibold text-fg">{t('log_page_title')}</h1>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader titleKey="nav_logs" description={t('mox_logs_desc')} />
 
       <LogLevelPanel />
 
-      {/* Filters */}
-      <div className="flex gap-3 flex-wrap">
-        <select className="input w-40" value={level} onChange={(e) => setLevel(e.target.value)} aria-label={t('log_col_level')}>
-          <option value="">{t('log_filter_all_levels')}</option>
-          {LOG_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
-        </select>
-        <input className="input w-44" placeholder={t('log_filter_service')} aria-label={t('log_filter_service')} value={service} onChange={(e) => setService(e.target.value)} />
-        <input className="input flex-1 min-w-48" placeholder={t('log_filter_message')} aria-label={t('log_filter_message')} value={q} onChange={(e) => setQ(e.target.value)} />
-      </div>
+      {isError && (
+        <p role="alert" className="text-sm text-danger-fg">{t('mox_logs_load_error')}: {errorMessage(error)}</p>
+      )}
 
-      <div className="card p-0 overflow-hidden">
-        <div className="px-4 py-2 bg-surface-2 border-b border-line text-xs text-fg-subtle">
-          {logs.length < (data?.total ?? 0) ? `${logs.length} / ` : ''}{data?.total ?? 0} {t('log_entries')}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-surface-2 border-b border-line">
-              <tr>
-                {[t('log_col_time'), t('log_col_level'), t('log_col_service'), t('log_col_message')].map((h) => (
-                  <th key={h} className="text-left px-3 py-2 font-medium text-fg-subtle">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {logs.map((log) => (
-                <tr key={log.id} className="hover:bg-surface-2 transition-colors font-mono">
-                  <td className="px-3 py-1.5 text-fg-subtle whitespace-nowrap">
-                    {format(new Date(log.timestamp), 'dd.MM.yyyy HH:mm:ss.SSS')}
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <span className={`badge ${LEVEL_BADGE[log.level] ?? 'badge-gray'}`}>{log.level}</span>
-                  </td>
-                  <td className="px-3 py-1.5 text-fg-subtle whitespace-nowrap">{log.service}</td>
-                  <td className="px-3 py-1.5 text-fg-muted max-w-lg truncate" title={log.message}>{log.message}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {logs.length === 0 && (
-            <div className="py-8 text-center text-fg-subtle text-sm">{t('log_empty')}</div>
-          )}
-        </div>
-      </div>
+      <DataTable<Log>
+        rows={logs}
+        columns={columns}
+        rowKey={(log) => log.id}
+        caption={t('nav_logs')}
+        loading={isLoading}
+        emptyText={t('log_empty')}
+        server={{
+          page: Math.floor(offset / PAGE_SIZE) + 1, pageSize: PAGE_SIZE, total: data?.total ?? 0,
+          onPageChange: (p) => setOffset((p - 1) * PAGE_SIZE),
+        }}
+        search={{ placeholder: t('log_filter_message'), value: q, onChange: filter(setQ) }}
+        filters={(
+          <>
+            <select className="input w-40" value={level} onChange={(e) => filter(setLevel)(e.target.value)} aria-label={t('log_col_level')}>
+              <option value="">{t('log_filter_all_levels')}</option>
+              {LOG_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+            <select className="input w-40" value={ack} onChange={(e) => filter(setAck)(e.target.value as typeof ack)} aria-label={t('log_filter_ack')}>
+              <option value="all">{t('log_filter_ack_all')}</option>
+              <option value="open">{t('log_filter_ack_open')}</option>
+              <option value="acknowledged">{t('log_filter_ack_done')}</option>
+            </select>
+            <input className="input w-44" placeholder={t('log_filter_service')} aria-label={t('log_filter_service')} value={service} onChange={(e) => filter(setService)(e.target.value)} />
+          </>
+        )}
+      />
     </div>
   );
 }

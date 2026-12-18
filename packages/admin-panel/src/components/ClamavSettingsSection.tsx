@@ -11,6 +11,9 @@ import { api } from '../api/client.js';
 import { errorMessage } from '../lib/errors.js';
 import { Toggle } from './Toggle.js';
 import { clampNumber } from '../lib/numberInput.js';
+import { changeCount } from '../lib/unsaved.js';
+import { useT } from '../i18n/useT.js';
+import { SaveBar } from './SaveBar.js';
 
 // ── API types ─────────────────────────────────────────────────────────────────
 
@@ -360,11 +363,12 @@ function toPolicy(p: ClamavPolicyResponse): ClamavPolicy {
 }
 
 function PolicyForm({ initial, endpoint }: { initial: ClamavPolicy; endpoint: ClamavPolicyResponse['endpoint'] }) {
+  const t = useT();
   const qc = useQueryClient();
   const [p, setP] = useState<ClamavPolicy>(initial);
   useEffect(() => { setP(initial); }, [initial]);
   const set = <K extends keyof ClamavPolicy>(k: K) => (v: ClamavPolicy[K]) => setP((prev) => ({ ...prev, [k]: v }));
-  const dirty = (Object.keys(p) as (keyof ClamavPolicy)[]).some((k) => p[k] !== initial[k]);
+  const count = changeCount(initial, p);
 
   const save = useMutation({
     mutationFn: (data: ClamavPolicy) => api.put<ClamavPolicyResponse>('/admin/security/clamav', data),
@@ -378,12 +382,7 @@ function PolicyForm({ initial, endpoint }: { initial: ClamavPolicy; endpoint: Cl
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-semibold text-fg">Antivirus — ClamAV</h2>
-        <button type="button" onClick={() => save.mutate(p)} disabled={save.isPending || !dirty} className="btn-primary text-sm">
-          {save.isPending ? 'Speichern…' : 'Speichern'}
-        </button>
-      </div>
+      <h2 className="text-base font-semibold text-fg">Antivirus — ClamAV</h2>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <StatusCard endpoint={endpoint} />
@@ -431,7 +430,7 @@ function PolicyForm({ initial, endpoint }: { initial: ClamavPolicy; endpoint: Cl
         />
         <NumberRow
           label="Zeitlimit je Scan"
-          desc="Danach gilt der Scan als fehlgeschlagen (5–20 Sekunden)"
+          desc={`Danach gilt der Scan als fehlgeschlagen (5–20 Sekunden) · ${t('hint_default')}: 20`}
           value={Math.min(p.clamavTimeoutSec, 20)}
           onChange={set('clamavTimeoutSec')}
           min={5} max={20} unit="s"
@@ -441,7 +440,7 @@ function PolicyForm({ initial, endpoint }: { initial: ClamavPolicy; endpoint: Cl
       <SectionCard title="Große Nachrichten">
         <NumberRow
           label="Scan-Grenze"
-          desc="Größere Mails werden nicht an den Scanner übergeben (1–50 MB)"
+          desc={`Größere Mails werden nicht an den Scanner übergeben (1–50 MB) · ${t('hint_default')}: 50`}
           value={p.clamavScanLimitMb}
           onChange={set('clamavScanLimitMb')}
           min={1} max={50} unit="MB"
@@ -484,6 +483,8 @@ function PolicyForm({ initial, endpoint }: { initial: ClamavPolicy; endpoint: Cl
       </SectionCard>
 
       <EngineLimitsCard />
+
+      <SaveBar count={count} saving={save.isPending} onSave={() => save.mutate(p)} onDiscard={() => setP(initial)} />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import { Bold, Italic, Underline as UnderlineIcon, List, ListOrdered } from 'lucide-react';
+import { useT } from '../../i18n/useT.js';
 
 /**
  * 9.4: rich-text note of the task form (bold, italic, underline, lists). Reports
@@ -16,6 +17,7 @@ interface Props {
 }
 
 export function RichNoteEditor({ html, onChange, label }: Props) {
+  const t = useT();
   const editor = useEditor({
     extensions: [StarterKit.configure({ heading: false, codeBlock: false }), Underline],
     content: html,
@@ -37,11 +39,11 @@ export function RichNoteEditor({ html, onChange, label }: Props) {
   return (
     <div className="border border-line-strong rounded bg-surface focus-within:ring-1 focus-within:ring-accent-fg">
       <div role="toolbar" aria-label={`${label}: Format`} className="flex gap-0.5 px-1 py-0.5 border-b border-line">
-        {btn(!!editor?.isActive('bold'), 'Fett', () => editor?.chain().focus().toggleBold().run(), <Bold size={13} />)}
-        {btn(!!editor?.isActive('italic'), 'Kursiv', () => editor?.chain().focus().toggleItalic().run(), <Italic size={13} />)}
-        {btn(!!editor?.isActive('underline'), 'Unterstrichen', () => editor?.chain().focus().toggleUnderline().run(), <UnderlineIcon size={13} />)}
-        {btn(!!editor?.isActive('bulletList'), 'Aufzählung', () => editor?.chain().focus().toggleBulletList().run(), <List size={13} />)}
-        {btn(!!editor?.isActive('orderedList'), 'Nummerierung', () => editor?.chain().focus().toggleOrderedList().run(), <ListOrdered size={13} />)}
+        {btn(!!editor?.isActive('bold'), t('compose_bold'), () => editor?.chain().focus().toggleBold().run(), <Bold size={13} />)}
+        {btn(!!editor?.isActive('italic'), t('compose_italic'), () => editor?.chain().focus().toggleItalic().run(), <Italic size={13} />)}
+        {btn(!!editor?.isActive('underline'), t('compose_underline'), () => editor?.chain().focus().toggleUnderline().run(), <UnderlineIcon size={13} />)}
+        {btn(!!editor?.isActive('bulletList'), t('compose_bullets'), () => editor?.chain().focus().toggleBulletList().run(), <List size={13} />)}
+        {btn(!!editor?.isActive('orderedList'), t('compose_numbering'), () => editor?.chain().focus().toggleOrderedList().run(), <ListOrdered size={13} />)}
       </div>
       <EditorContent editor={editor} />
     </div>

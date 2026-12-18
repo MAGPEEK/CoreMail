@@ -16,15 +16,18 @@ import { OWN_PROFILE_KEY, useOwnPhoto, useOwnProfile } from '../../hooks/useUser
 import { useWebmailFeatures } from '../../hooks/useWebmailFeatures.js';
 import { PHOTO_FILE_TYPES, photoFileError } from '../../lib/avatarCrop.js';
 import { PHOTO_LOOKUP_KEY } from '../../lib/photoDirectory.js';
+import { fmt, translate, useT } from '../../i18n/useT.js';
+import { confirmDialog } from '../../lib/confirm.js';
 
 async function uploadPhoto(png: Blob): Promise<void> {
   const res = await apiFetch('/user/photo', { method: 'PUT', body: png }, 'image/png');
   if (res.ok) return;
   const body = await res.json().catch(() => null) as { error?: string } | null;
-  throw new Error(body?.error ?? `Foto konnte nicht gespeichert werden (HTTP ${res.status})`);
+  throw new Error(body?.error ?? fmt(translate('stg_photo_save_failed'), { status: res.status }));
 }
 
 export function ProfilePhotoSettings() {
+  const t = useT();
   const qc = useQueryClient();
   const { data: profile } = useOwnProfile();
   const photoUrl = useOwnPhoto();
@@ -42,12 +45,12 @@ export function ProfilePhotoSettings() {
 
   const upload = useMutation({
     mutationFn: uploadPhoto,
-    onSuccess: async () => { setCropSrc(null); toast.success('Profilfoto gespeichert'); await refresh(); },
+    onSuccess: async () => { setCropSrc(null); toast.success(t('stg_photo_saved')); await refresh(); },
     onError: (err: Error) => toast.error(err.message),
   });
   const remove = useMutation({
     mutationFn: () => api.delete('/user/photo'),
-    onSuccess: async () => { toast.success('Profilfoto entfernt'); await refresh(); },
+    onSuccess: async () => { toast.success(t('stg_photo_removed')); await refresh(); },
     onError: (err: Error) => toast.error(err.message),
   });
 
@@ -69,15 +72,15 @@ export function ProfilePhotoSettings() {
         {canUpload && (
           <>
             <button type="button" className="btn-secondary" onClick={() => fileRef.current?.click()} disabled={upload.isPending}>
-              <Camera size={14} aria-hidden="true" /> {hasPhoto ? 'Foto ändern…' : 'Foto hochladen…'}
+              <Camera size={14} aria-hidden="true" /> {hasPhoto ? t('stg_photo_change') : t('stg_photo_upload')}
             </button>
             <input ref={fileRef} type="file" accept={PHOTO_FILE_TYPES.join(',')} className="hidden" onChange={onPick} tabIndex={-1} aria-hidden="true" />
           </>
         )}
         {hasPhoto && (
           <button type="button" className="btn-ghost text-danger-fg" disabled={remove.isPending}
-            onClick={() => { if (window.confirm('Profilfoto entfernen?')) remove.mutate(); }}>
-            <Trash2 size={14} aria-hidden="true" /> Foto entfernen
+            onClick={async () => { if (await confirmDialog({ title: t('confirm_photo_remove_title'), message: t('confirm_photo_remove_body'), confirmLabel: t('confirm_remove') })) remove.mutate(); }}>
+            <Trash2 size={14} aria-hidden="true" /> {t('stg_photo_remove')}
           </button>
         )}
       </div>

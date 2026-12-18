@@ -25,7 +25,7 @@ import { ContactHoverCard } from './ContactHoverCard.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
 import { MessageReaderSkeleton } from './Skeleton.js';
 import { Modal } from './Modal.js';
-import { useT } from '../i18n/useT.js';
+import { fmt, useT } from '../i18n/useT.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import {
   READER_ICONS, READER_PRIMARY, readerIconStates, readerOverflowActions,
@@ -184,9 +184,9 @@ export function MessageReader({ messageId }: Props) {
       <div role="alert" className="flex-1 flex items-center justify-center bg-surface p-6">
         <div className="text-center max-w-sm">
           <AlertCircle size={32} className="mx-auto text-danger-fg mb-2" aria-hidden="true" />
-          <p className="text-sm font-medium text-fg">Die Nachricht konnte nicht geladen werden.</p>
+          <p className="text-sm font-medium text-fg">{t('mlx_reader_load_error')}</p>
           <p className="text-xs text-fg-subtle mt-1 break-words">
-            {error instanceof Error ? error.message : 'Unbekannter Fehler'}
+            {error instanceof Error ? error.message : t('mlx_unknown_error')}
           </p>
           <button
             type="button"
@@ -194,7 +194,7 @@ export function MessageReader({ messageId }: Props) {
             disabled={isFetching}
             className="btn-secondary text-xs mt-4 inline-flex items-center gap-1.5 disabled:opacity-50"
           >
-            <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} aria-hidden="true" /> Erneut versuchen
+            <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} aria-hidden="true" /> {t('state_retry')}
           </button>
         </div>
       </div>
@@ -224,7 +224,7 @@ export function MessageReader({ messageId }: Props) {
       setRawSource(text);
       setShowRawSource(true);
     }).catch((err: unknown) => {
-      setRawSource(`Fehler beim Laden des Quelltexts: ${err instanceof Error ? err.message : String(err)}`);
+      setRawSource(fmt(t('mlx_source_error'), { error: err instanceof Error ? err.message : String(err) }));
       setShowRawSource(true);
     });
   };
@@ -291,7 +291,7 @@ export function MessageReader({ messageId }: Props) {
       {/* Header */}
       <div className="px-6 py-4 border-b border-line shrink-0 animate-page-in">
         <div className="flex items-start gap-2 mb-3">
-          <h2 className="text-lg font-semibold text-fg flex-1">{msg.subject || '(kein Betreff)'}</h2>
+          <h2 className="text-lg font-semibold text-fg flex-1">{msg.subject || t('conv_no_subject')}</h2>
           <ImportanceBadge value={msg.importance} />
           <SensitivityBadge value={msg.sensitivity} />
           {isFlagged && <Flag size={16} className="fill-danger-fg text-danger-fg shrink-0 mt-1" />}
@@ -358,21 +358,21 @@ export function MessageReader({ messageId }: Props) {
       {showRawSource && rawSource !== null && (
         <Modal
           onClose={() => setShowRawSource(false)}
-          label="Quelltext"
+          label={t('mlx_source_title')}
           className="bg-surface rounded-lg shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col"
         >
             <div className="flex items-center justify-between px-4 py-3 border-b border-line shrink-0">
-              <span className="text-sm font-semibold text-fg-muted flex items-center gap-2">
-                <Code size={14} /> Quelltext
+              <span className="text-base font-semibold text-fg flex items-center gap-2">
+                <Code size={14} aria-hidden="true" /> {t('mlx_source_title')}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => downloadFile(`${base}/messages/${msg.id}/raw`, `${msg.subject || 'message'}.eml`).catch(toastError)}
                   className="btn-secondary text-xs"
                 >
-                  <Download size={12} /> .eml herunterladen
+                  <Download size={12} /> {t('mlx_source_download')}
                 </button>
-                <button className="btn-ghost p-1" onClick={() => setShowRawSource(false)} aria-label="Schließen">
+                <button className="btn-ghost p-1" onClick={() => setShowRawSource(false)} aria-label={t('close')}>
                   <X size={16} />
                 </button>
               </div>

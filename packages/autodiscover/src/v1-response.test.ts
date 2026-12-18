@@ -515,3 +515,28 @@ test('10.10.18 a mailbox the caller may open: mapiHttp-only answer with its Lega
   assert.match(mapiOff.text, /<ErrorCode>500<\/ErrorCode>/);
   assert.doesNotMatch(mapiOff.text, /Support|smSupport/);
 });
+
+// ── 10.12: availability service (colleagues' free/busy) for MAPI clients ──
+
+test('10.12 availability URL (ASUrl): only with the mapiHttp block, WEB protocol, never EXCH/EXPR/EXHTTP', async () => {
+  const AS = '<Protocol Type="WEB">\n        <ASUrl>https://mail.example.com/EWS/Exchange.asmx</ASUrl>\n      </Protocol>';
+  state.httpsCert = TRUSTED;
+  try {
+    assert.doesNotMatch((await postMapi('1')).text, /ASUrl|EWS/i, 'MAPI switch off: no availability URL');
+  } finally { state.httpsCert = null; }
+  await withMapi({ mapi: 'ON' }, TRUSTED, async () => {
+    const r = await postMapi('1');
+    assert.ok(r.text.includes(AS), r.text);
+    assert.equal((r.text.match(/<ASUrl>/g) ?? []).length, 1);
+    assert.doesNotMatch(r.text, /<Type>EXCH<\/Type>|<Type>EXPR<\/Type>|EXHTTP|EwsUrl/);
+    assert.doesNotMatch((await postMapi(null)).text, /ASUrl/, 'no capability header: no mapiHttp, no availability URL');
+    assert.doesNotMatch((await postMapiFor('support@example.com')).text, /ASUrl/, 'a foreign mailbox answer stays mapiHttp-only');
+  });
+  for (const cert of [null, { type: 'SELF_SIGNED', status: 'ACTIVE', acmeStaging: false }]) {
+    await withMapi({ mapi: 'ON' }, cert, async () => {
+      assert.doesNotMatch((await postMapi('1')).text, /ASUrl/, `untrusted HTTPS ${JSON.stringify(cert)}`);
+    });
+  }
+  const { availabilityUrl } = await import('./v1.js');
+  assert.equal(availabilityUrl({ mailStore: 'https://h.example.com:8443/mapi/emsmdb/', addressBook: '' }), 'https://h.example.com:8443/EWS/Exchange.asmx');
+});

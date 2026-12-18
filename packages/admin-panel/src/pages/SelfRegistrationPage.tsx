@@ -14,6 +14,9 @@ import toast from 'react-hot-toast';
 import { Check, Copy, KeyRound, RefreshCw, Trash2, X } from 'lucide-react';
 import { api } from '../api/client.js';
 import { Toggle } from '../components/Toggle.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import {
@@ -27,6 +30,7 @@ const fmtDate = (iso: string | null): string =>
 export function SelfRegistrationPage() {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const { can, scoped, ready } = usePermissions();
   const canWrite = can('recipients', 'write');
   const orgWide = ready && !scoped;
@@ -52,11 +56,13 @@ export function SelfRegistrationPage() {
   const [domainIds, setDomainIds] = useState<string[]>([]);
   const [mode, setMode] = useState<SelfRegistrationMode>('approval');
   const [inviteOnly, setInviteOnly] = useState(false);
-  useEffect(() => {
-    if (!s) return;
-    setEnabled(s.enabled); setDomainIds(s.domainIds); setMode(s.mode); setInviteOnly(s.inviteOnly);
-  }, [s]);
-  const dirty = !!s && (enabled !== s.enabled || mode !== s.mode || inviteOnly !== s.inviteOnly || !sameIds(domainIds, s.domainIds));
+  const resetDraft = (v: SelfRegistrationView) => {
+    setEnabled(v.enabled); setDomainIds(v.domainIds); setMode(v.mode); setInviteOnly(v.inviteOnly);
+  };
+  // keyed on the editable values: a background refetch keeps the draft
+  useEffect(() => { if (s) resetDraft(s); }, [s && JSON.stringify([s.enabled, s.domainIds, s.mode, s.inviteOnly])]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 10.12: SaveBar count = number of changed settings
+  const count = s ? [enabled !== s.enabled, mode !== s.mode, inviteOnly !== s.inviteOnly, !sameIds(domainIds, s.domainIds)].filter(Boolean).length : 0;
 
   const [label, setLabel] = useState('');
   const [days, setDays] = useState<number>(INVITE_DEFAULTS.days);
@@ -99,20 +105,17 @@ export function SelfRegistrationPage() {
     setDomainIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   return (
-    <div className="p-6 max-w-5xl space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('nav_self_registration')}</h1>
-          <p className="text-sm text-fg-muted mt-1">{t('sr_page_intro')}</p>
-        </div>
-        <button
-          type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
-          onClick={() => { if (orgWide) { void refetchSettings(); void refetchInvites(); } void refetchPending(); }}
-          className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
-        >
-          <RefreshCw size={13} aria-hidden="true" />
-        </button>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader titleKey="nav_self_registration" description={t('aux_sr_desc')}
+        action={(
+          <button
+            type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
+            onClick={() => { if (orgWide) { void refetchSettings(); void refetchInvites(); } void refetchPending(); }}
+            className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </button>
+        )} />
 
       {ready && scoped && <p className="text-xs text-fg-subtle">{t('sr_org_only_hint')}</p>}
 
@@ -176,14 +179,6 @@ export function SelfRegistrationPage() {
             </div>
             <Toggle active={inviteOnly} disabled={!canWrite} label={t('sr_invite_only')} onToggle={() => setInviteOnly((v) => !v)} />
           </div>
-
-          {canWrite && (
-            <div className="flex justify-end">
-              <button type="button" className="btn-primary" disabled={!dirty || saveSettings.isPending} onClick={() => saveSettings.mutate()}>
-                {t('action_save')}
-              </button>
-            </div>
-          )}
         </section>
       )}
 
@@ -222,13 +217,15 @@ export function SelfRegistrationPage() {
                 {t('sr_invite_label')}
                 <input className="input" value={label} maxLength={100} onChange={(e) => setLabel(e.target.value)} />
               </label>
-              <label className="text-xs text-fg-muted flex flex-col gap-1 w-28">
+              <label className="text-xs text-fg-muted flex flex-col gap-1 w-32">
                 {t('sr_invite_days')}
-                <input className="input" type="number" min={1} max={365} value={days} onChange={(e) => setDays(Number(e.target.value))} />
+                <input className="input" type="number" min={1} max={INVITE_DEFAULTS.maxDays} value={days} onChange={(e) => setDays(Number(e.target.value))} />
+                <span className="text-fg-subtle">{t('unit_days')} · {t('hint_default')}: {INVITE_DEFAULTS.days}</span>
               </label>
-              <label className="text-xs text-fg-muted flex flex-col gap-1 w-28">
+              <label className="text-xs text-fg-muted flex flex-col gap-1 w-32">
                 {t('sr_invite_uses')}
-                <input className="input" type="number" min={1} max={1000} value={uses} onChange={(e) => setUses(Number(e.target.value))} />
+                <input className="input" type="number" min={1} max={INVITE_DEFAULTS.maxUses} value={uses} onChange={(e) => setUses(Number(e.target.value))} />
+                <span className="text-fg-subtle">{t('hint_default')}: {INVITE_DEFAULTS.uses}</span>
               </label>
               <button type="submit" className="btn-primary" disabled={!!inviteError || createInvite.isPending}>{t('sr_invite_create')}</button>
             </form>
@@ -265,7 +262,9 @@ export function SelfRegistrationPage() {
                         {canWrite && inv.status === 'active' && (
                           <button
                             type="button" aria-label={`${t('sr_invite_revoke')} …${inv.codeHint}`} title={t('sr_invite_revoke')}
-                            onClick={() => { if (confirm(t('sr_invite_revoke_confirm'))) revokeInvite.mutate(inv.id); }}
+                            onClick={() => { void (async () => {
+                              if (await confirm({ title: t('sr_invite_revoke_confirm'), message: t('aux_sr_invite_revoke_message'), confirmLabel: t('sr_invite_revoke') })) revokeInvite.mutate(inv.id);
+                            })(); }}
                             className="p-1.5 text-fg-subtle hover:text-danger-fg"
                           >
                             <Trash2 size={13} aria-hidden="true" />
@@ -323,7 +322,9 @@ export function SelfRegistrationPage() {
                           </button>
                           <button
                             type="button" disabled={decide.isPending}
-                            onClick={() => { if (confirm(t('sr_reject_confirm'))) decide.mutate({ id: p.id, action: 'reject' }); }}
+                            onClick={() => { void (async () => {
+                              if (await confirm({ title: t('aux_sr_reject_title'), message: t('aux_sr_reject_message'), confirmLabel: t('sr_reject') })) decide.mutate({ id: p.id, action: 'reject' });
+                            })(); }}
                             className="ml-2 inline-flex items-center gap-1 px-2 py-1 text-xs rounded border border-line-strong text-danger-fg hover:bg-surface-2"
                             aria-label={`${t('sr_reject')}: ${p.email}`}
                           >
@@ -339,6 +340,11 @@ export function SelfRegistrationPage() {
           </div>
         )}
       </section>
+
+      {orgWide && s && (
+        <SaveBar count={count} saving={saveSettings.isPending} canWrite={canWrite}
+          onSave={() => saveSettings.mutate()} onDiscard={() => resetDraft(s)} />
+      )}
     </div>
   );
 }

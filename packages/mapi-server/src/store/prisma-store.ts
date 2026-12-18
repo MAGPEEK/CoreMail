@@ -17,6 +17,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
+import { granteeMayWrite } from '@coremail/core/calendar';
 import {
   prisma, listAccessibleMailboxes, ensureMailboxProvisioned, directoryIdFromLegacyDn, reservedFolderPrefix, isRecoverableItemsName, RECOVERABLE_ITEMS_TARGET_ERROR,
   DEFAULT_FOLDERS, deleteFolderMovingMail, loadRawMessage, parseRawMessage, downloadBuffer, storeRawInFolder,
@@ -24,8 +25,8 @@ import {
   listAllowedSenderAddresses, isSenderAddressAllowed, normalizeSenderAddress, buildRfc822FromFields, submissionLimitsForUser,
   announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders, isWebmailFeatureEnabled,
   freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
-  deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar,
-  type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
+  deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar, eventForViewer,
+  eventHiddenFromGrantees, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
 import { createRedisLocalIdStore, type LocalIdRedis, type LocalIdStore } from './local-ids.js';
@@ -34,8 +35,8 @@ import { isServerMessageId, LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
 import { Ec, RopError } from '../rop/codes.js';
 import {
-  MailboxFullError, MAX_ASSOCIATED_PER_FOLDER,
-  type CalendarEventWrite, type ComposedMessage, type FolderRecord, type FolderTarget, type MailboxRef, type MailStore, type MapiUser,
+  MailboxFullError, MAX_ASSOCIATED_PER_FOLDER, DELETED_APPOINTMENT_FLAG,
+  type CalendarAccess, type CalendarEventWrite, type ComposedMessage, type FolderRecord, type FolderTarget, type MailboxRef, type MailStore, type MapiUser,
   type MessageContent, type MessageSummary, type SubmissionLimits, type SubmitResult,
 } from './types.js';
 
@@ -136,6 +137,15 @@ export function buildMime(m: ComposedMessage, from: { address: string; name: str
   }, m.attachments);
 }
 
+/** 10.12: the calendar object a deleted appointment's message carries (objects/deleted-appointment.ts), null: none. */
+function deletedAppointmentPart(raw: Buffer): string | null {
+  for (const part of extractCalendarParts(raw.toString('utf8'))) {
+    const vcal = findVCalendar(part);
+    if (vcal) return vcal;
+  }
+  return null;
+}
+
 /** 10.11: the first iMIP calendar object (a VCALENDAR with METHOD) of a raw message, null: none. */
 export function imipPart(raw: Buffer): string | null {
   // most mail has none: no full-size string for it (a byte pre-filter; the parts are matched case-insensitively below)
@@ -197,6 +207,70 @@ export const defaultStoreDeps: PrismaStoreDeps = {
   localIds: createRedisLocalIdStore(() => getRedisClient() as unknown as LocalIdRedis),
   pointers: createRedisFolderPointerStore(() => getRedisClient() as unknown as FolderPointerRedis),
 };
+
+/**
+ * 10.12: a calendar a logon shows, with what it may do there: own logon = the user's calendars
+ * ('owner') and those shared with the user (CalendarShare: 'write' / 'read', `viewer`: its change
+ * numbers come from this mailbox's counter, MapiEventView); delegated logon = the delegator's
+ * calendars ('write' with full access, else 'read'); shared mailbox = none (no calendars). Who is
+ * not the owner sees PRIVATE events masked and no CONFIDENTIAL ones (`masked`, the CalDAV rule).
+ */
+interface CalendarGrant { id: string; ownerUserId: string; access: CalendarAccess; masked: boolean; viewer: boolean }
+
+async function calendarGrants(mailbox: MailboxRef): Promise<Map<string, CalendarGrant>> {
+  const out = new Map<string, CalendarGrant>();
+  const owner = mailbox.directoryId;
+  // Same rule as the ActiveSync calendar class: while the webmail module of the mailbox's user is on.
+  if (mailbox.kind === 'shared' || !(await isWebmailFeatureEnabled(owner, 'calendar'))) return out;
+  const own = mailbox.kind === 'own';
+  const access: CalendarAccess = own ? 'owner' : mailbox.readOnly ? 'read' : 'write';
+  for (const c of await prisma.calendar.findMany({ where: { userId: owner }, select: { id: true } })) {
+    out.set(c.id, { id: c.id, ownerUserId: owner, access, masked: !own, viewer: false });
+  }
+  if (!own) return out;
+  const shares = await prisma.calendarShare.findMany({
+    where: { granteeId: owner }, select: { calendarId: true, permission: true, calendar: { select: { userId: true } } },
+  });
+  for (const s of shares) {
+    if (s.calendar.userId === owner || out.has(s.calendarId)) continue;
+    out.set(s.calendarId, { id: s.calendarId, ownerUserId: s.calendar.userId, access: s.permission === 'WRITE' ? 'write' : 'read', masked: true, viewer: true });
+  }
+  return out;
+}
+
+/** Events a grantee never sees: the CONFIDENTIAL column (GRANTEE_VISIBLE), or CLASS:CONFIDENTIAL in the object (as CalDAV). */
+const GRANTEE_VISIBLE = { classification: { not: 'CONFIDENTIAL' } } as const;
+
+async function hiddenEvents(calendarIds: readonly string[]): Promise<Set<string>> {
+  if (calendarIds.length === 0) return new Set();
+  const suspects = await prisma.calendarEvent.findMany({
+    where: { calendarId: { in: [...calendarIds] }, ...GRANTEE_VISIBLE, icalData: { contains: 'CONFIDENTIAL', mode: 'insensitive' } },
+    select: { id: true, icalData: true, classification: true },
+  });
+  return new Set(suspects.filter((s) => eventHiddenFromGrantees(s.icalData, s.classification)).map((s) => s.id));
+}
+
+/** Change numbers of events in the logon mailbox's CN space (the owner's MapiEventChange or this mailbox's MapiEventView). */
+async function changeNumbersOf(mailbox: MailboxRef, events: Array<{ event: EventVersion; viewer: boolean }>): Promise<Map<string, EventChange>> {
+  const of = (viewer: boolean) => eventChangeNumbers(mailbox.mailboxId, events.filter((e) => e.viewer === viewer).map((e) => e.event), viewer);
+  const [plain, viewed] = await Promise.all([of(false), of(true)]);
+  return new Map([...plain, ...viewed]);
+}
+
+/** A calendar the logon may write events in (null: none, or read-only). */
+async function writableCalendar(mailbox: MailboxRef, calendarId: string): Promise<CalendarGrant | null> {
+  if (mailbox.readOnly || mailbox.kind === 'shared') return null;
+  const g = (await calendarGrants(mailbox)).get(calendarId);
+  return g && g.access !== 'read' ? g : null;
+}
+
+/** The grant of an event the logon may change or delete (never one it sees masked). */
+async function writableEvent(mailbox: MailboxRef, eventId: string): Promise<CalendarGrant | null> {
+  if (mailbox.readOnly || mailbox.kind === 'shared') return null;
+  const row = await prisma.calendarEvent.findUnique({ where: { id: eventId }, select: { calendarId: true, icalData: true, classification: true } });
+  const g = row ? await writableCalendar(mailbox, row.calendarId) : null;
+  return g && (!g.masked || granteeMayWrite(row!.icalData, row!.classification)) ? g : null;
+}
 
 /** The storage writer's result as the MailStore reports it. */
 function eventWrite(r: { ok: true; id: string } | { ok: false; reason: 'not-found' | 'invalid' | 'uid-clash' }): CalendarEventWrite {
@@ -347,7 +421,10 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
         where: { messageId: message.id }, orderBy: { createdAt: 'asc' },
         select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true },
       });
-      return { bodyText: parsed.bodyText, bodyHtml: parsed.bodyHtml, bccAddrs: row.bccAddrs ?? [], attachments, calendar: imipPart(raw) };
+      return {
+        bodyText: parsed.bodyText, bodyHtml: parsed.bodyHtml, bccAddrs: row.bccAddrs ?? [], attachments, calendar: imipPart(raw),
+        ...(row.flags.includes(DELETED_APPOINTMENT_FLAG) ? { appointment: deletedAppointmentPart(raw) } : {}),
+      };
     },
 
     async loadAttachment(attachmentId) {
@@ -644,25 +721,45 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async listCalendars(mailbox) {
-      // Same rule as the ActiveSync calendar class: the owner's calendars, while the webmail module is on.
-      if (mailbox.kind !== 'own' || !(await isWebmailFeatureEnabled(mailbox.directoryId, 'calendar'))) return [];
+      const grants = await calendarGrants(mailbox);
+      if (grants.size === 0) return [];
       const rows = await prisma.calendar.findMany({
-        where: { userId: mailbox.directoryId },
+        where: { id: { in: [...grants.keys()] } },
         select: {
           id: true, name: true, isDefault: true, sortOrder: true, createdAt: true, _count: { select: { events: true } },
-          mapiObject: { select: { clientId: true } },
+          mapiObject: { select: { clientId: true, mailboxId: true } }, user: { select: { email: true, displayName: true } },
         },
       });
-      return rows.map(({ _count, mapiObject, ...c }) => ({ ...c, eventCount: _count.events, clientId: mapiObject?.clientId ?? null }));
+      // a masked calendar counts only what the viewer sees (no hint of CONFIDENTIAL events)
+      const masked = [...grants.values()].filter((g) => g.masked).map((g) => g.id);
+      const hidden = await hiddenEvents(masked);
+      const visible = masked.length === 0 ? [] : await prisma.calendarEvent.findMany({
+        where: { calendarId: { in: masked }, ...GRANTEE_VISIBLE }, select: { id: true, calendarId: true },
+      });
+      const seen = new Map<string, number>();
+      for (const e of visible) if (!hidden.has(e.id)) seen.set(e.calendarId, (seen.get(e.calendarId) ?? 0) + 1);
+      return rows.map(({ _count, mapiObject, user, ...c }) => {
+        const g = grants.get(c.id)!;
+        return {
+          ...c, eventCount: g.masked ? seen.get(c.id) ?? 0 : _count.events, clientId: mapiObject?.mailboxId === mailbox.mailboxId ? mapiObject.clientId : null,
+          access: g.access, masked: g.masked,
+          sharedBy: g.viewer ? { userId: g.ownerUserId, email: user.email, displayName: user.displayName || user.email } : null,
+        };
+      });
     },
 
     async calendarEventKeys(mailbox) {
-      if (mailbox.kind !== 'own') return [];
+      const grants = await calendarGrants(mailbox);
+      if (grants.size === 0) return [];
+      const ids = (masked: boolean): string[] => [...grants.values()].filter((g) => g.masked === masked).map((g) => g.id);
+      const hidden = await hiddenEvents(ids(true));
       const rows = await prisma.calendarEvent.findMany({
-        where: { calendar: { userId: mailbox.directoryId } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, calendarId: true, mapiObject: { select: { clientId: true } } },
+        where: { OR: [{ calendarId: { in: ids(false) } }, { calendarId: { in: ids(true) }, ...GRANTEE_VISIBLE }] },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, calendarId: true, mapiObject: { select: { clientId: true, mailboxId: true } } },
       });
-      return rows.map(({ mapiObject, ...k }) => ({ ...k, clientId: mapiObject?.clientId ?? null }));
+      return rows.filter((r) => !hidden.has(r.id))
+        .map(({ mapiObject, ...k }) => ({ ...k, clientId: mapiObject?.mailboxId === mailbox.mailboxId ? mapiObject.clientId : null }));
     },
 
     async findCalendarEventByUid(mailbox, uid) {
@@ -675,63 +772,111 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async calendarEvents(mailbox, ids) {
-      if (mailbox.kind !== 'own' || ids.length === 0) return [];
+      if (ids.length === 0) return [];
+      const grants = await calendarGrants(mailbox);
+      if (grants.size === 0) return [];
       const rows = await prisma.calendarEvent.findMany({
-        where: { id: { in: [...ids] }, calendar: { userId: mailbox.directoryId } },
+        where: { id: { in: [...ids] }, calendarId: { in: [...grants.keys()] } },
         select: {
-          id: true, calendarId: true, icalData: true, createdAt: true, updatedAt: true,
-          mapiProps: { select: { props: true, eventUpdatedAt: true } },
+          id: true, calendarId: true, icalData: true, createdAt: true, updatedAt: true, classification: true,
+          mapiProps: { select: { props: true, eventUpdatedAt: true } }, calendar: { select: { user: { select: { email: true, displayName: true } } } },
         },
       });
-      const changes = await eventChangeNumbers(mailbox.mailboxId, rows);
+      const visible = rows.flatMap(({ classification, mapiProps, calendar, ...e }) => {
+        const g = grants.get(e.calendarId)!;
+        const view = eventForViewer({ ...e, mapiProps: freshMapiProps(e, mapiProps) }, classification, !g.masked);
+        return view ? [{ view, g, owner: { email: calendar.user.email, displayName: calendar.user.displayName || calendar.user.email } }] : [];
+      });
+      const changes = await changeNumbersOf(mailbox, visible.map((v) => ({ event: v.view, viewer: v.g.viewer })));
       // an event deleted while its change number was read is left out like an unknown id
-      return rows.filter((e) => changes.has(e.id)).map(({ mapiProps, ...e }) => ({
-        ...e, mapiProps: freshMapiProps(e, mapiProps), changeNumber: changes.get(e.id)!.changeNumber, pcl: changes.get(e.id)!.pcl,
+      return visible.filter((v) => changes.has(v.view.id)).map(({ view: { masked, ...e }, g, owner }) => ({
+        ...e, changeNumber: changes.get(e.id)!.changeNumber, pcl: changes.get(e.id)!.pcl,
+        ...(masked ? { masked } : {}), ...(g.viewer ? { owner } : {}),
       }));
     },
 
     async calendarChangeNumbers(mailbox, calendarId) {
-      if (mailbox.kind !== 'own') return new Map();
+      const g = (await calendarGrants(mailbox)).get(calendarId);
+      if (!g) return new Map();
+      const hidden = g.masked ? await hiddenEvents([calendarId]) : new Set<string>();
       const rows = await prisma.calendarEvent.findMany({
-        where: { calendarId, calendar: { userId: mailbox.directoryId } }, select: { id: true, calendarId: true, updatedAt: true },
+        where: { calendarId, ...(g.masked ? GRANTEE_VISIBLE : {}) }, select: { id: true, calendarId: true, updatedAt: true },
       });
-      const changes = await eventChangeNumbers(mailbox.mailboxId, rows);
+      const changes = await changeNumbersOf(mailbox, rows.filter((r) => !hidden.has(r.id)).map((event) => ({ event, viewer: g.viewer })));
       return new Map([...changes].map(([id, c]) => [id, c.changeNumber]));
     },
 
-    // 10.11: calendar writes go through the storage writer (one writer for every client's columns);
-    // a shared / delegated logon never reaches it (its calendar folders show nothing).
+    // 10.11: calendar writes go through the storage writer (one writer for every client's columns).
+    // 10.12: only in calendars the logon may write, checked here on every write (a revoked share or
+    // delegation counts at once); a masked event is never written (granteeMayWrite).
     async createCalendarEvent(mailbox, calendarId, icalData, props, pcl = null) {
-      if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
-      const mapi = { mailboxId: mailbox.mailboxId, pcl };
-      return eventWrite(await createCalendarEvent({ ownerId: mailbox.directoryId, calendarId, icalData, props, mapi }));
+      const g = await writableCalendar(mailbox, calendarId);
+      if (!g) return { ok: false, reason: 'not-found' };
+      const mapi = { mailboxId: mailbox.mailboxId, pcl, viewer: g.viewer };
+      const result = eventWrite(await createCalendarEvent({ ownerId: g.ownerUserId, calendarId, icalData, props, mapi }));
+      if (result.ok) audit(mailbox, 'mailbox.foreign.folder.update', { calendar: true, count: 1 });
+      return result;
     },
 
     async updateCalendarEvent(mailbox, eventId, icalData, props, pcl = null) {
-      if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
-      const mapi = { mailboxId: mailbox.mailboxId, pcl };
-      return eventWrite(await updateCalendarEvent({ ownerId: mailbox.directoryId, eventId, icalData, props, mapi }));
+      const g = await writableEvent(mailbox, eventId);
+      if (!g) return { ok: false, reason: 'not-found' };
+      const mapi = { mailboxId: mailbox.mailboxId, pcl, viewer: g.viewer };
+      const result = eventWrite(await updateCalendarEvent({ ownerId: g.ownerUserId, eventId, icalData, props, mapi }));
+      if (result.ok) audit(mailbox, 'mailbox.foreign.folder.update', { calendar: true, count: 1 });
+      return result;
     },
 
     async deleteCalendarEvents(mailbox, ids) {
-      return mailbox.kind === 'own' ? deleteCalendarEvents(mailbox.directoryId, ids) : 0;
+      let deleted = 0;
+      for (const id of ids) {
+        const g = await writableEvent(mailbox, id);
+        if (g) deleted += await deleteCalendarEvents(g.ownerUserId, [id]);
+      }
+      if (deleted > 0) audit(mailbox, 'mailbox.foreign.message.delete', { calendar: true, count: deleted });
+      return deleted;
     },
 
     async moveCalendarEvent(mailbox, eventId, toCalendarId, copy) {
-      if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
-      return eventWrite(await moveCalendarEvent({ ownerId: mailbox.directoryId, eventId, toCalendarId, copy }));
+      const [from, to] = await Promise.all([writableEvent(mailbox, eventId), writableCalendar(mailbox, toCalendarId)]);
+      // a move stays among one owner's calendars (a shared calendar's events never leave it)
+      if (!from || !to || from.ownerUserId !== to.ownerUserId || from.viewer || to.viewer) return { ok: false, reason: 'not-found' };
+      const result = eventWrite(await moveCalendarEvent({ ownerId: from.ownerUserId, eventId, toCalendarId, copy }));
+      if (result.ok) audit(mailbox, 'mailbox.foreign.message.move', { calendar: true, count: 1 });
+      return result;
     },
 
+    async storeDeletedAppointment(mailbox, folderId, icalData, subject) {
+      await refuseRecoverableTarget(folderId);
+      if (await deps.writeBlocked(mailbox.mailboxId)) throw new MailboxFullError();
+      const raw = buildRfc822FromFields({
+        subject, fromAddr: mailbox.email, fromName: mailbox.displayName, toAddrs: [], ccAddrs: [], replyTo: null,
+        messageId: `<${randomUUID()}@${domainOf(mailbox.email)}>`, inReplyTo: null, date: deps.now(), bodyText: subject, bodyHtml: '',
+      }, [{ filename: 'appointment.ics', mimeType: 'text/calendar', contentId: null, inline: false, content: Buffer.from(icalData, 'utf8') }]);
+      const row = await storeRawInFolder({ mailboxId: mailbox.mailboxId, folderId, raw, flags: [SEEN, DELETED_APPOINTMENT_FLAG] });
+      return toSummary(row, await attachmentOwners([row.id]));
+    },
+
+    // 10.12: calendars of the mailbox's own — own logon, or a delegated one with full access (audited)
     async createCalendar(mailbox, name) {
-      return mailbox.kind === 'own' ? createOwnCalendar(mailbox.directoryId, name) : { ok: false, reason: 'not-found' };
+      if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+      const r = await createOwnCalendar(mailbox.directoryId, name);
+      if (r.ok) audit(mailbox, 'mailbox.foreign.folder.create', { calendar: true, count: 1 });
+      return r;
     },
 
     async renameCalendar(mailbox, calendarId, name) {
-      return mailbox.kind === 'own' ? renameOwnCalendar(mailbox.directoryId, calendarId, name) : { ok: false, reason: 'not-found' };
+      if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+      const r = await renameOwnCalendar(mailbox.directoryId, calendarId, name);
+      if (r.ok) audit(mailbox, 'mailbox.foreign.folder.update', { calendar: true, count: 1 });
+      return r;
     },
 
     async deleteCalendar(mailbox, calendarId) {
-      return mailbox.kind === 'own' ? deleteOwnCalendar(mailbox.directoryId, calendarId) : { ok: false, reason: 'not-found' };
+      if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
+      const r = await deleteOwnCalendar(mailbox.directoryId, calendarId);
+      if (r.ok) audit(mailbox, 'mailbox.foreign.folder.delete', { calendar: true, count: 1 });
+      return r;
     },
 
     // shortcut: FAI rows key on the folder counter (no foreign key) and stay when their folder is deleted; purge them with the folder if that ever matters.

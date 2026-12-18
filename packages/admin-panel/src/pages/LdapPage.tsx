@@ -1,15 +1,23 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Server, Plus, Trash2, RefreshCw, CheckCircle2, XCircle,
-  TestTube2, Save, ChevronRight, Network, Settings, RotateCcw, AlertCircle,
+  Plus, Trash2, RefreshCw, CheckCircle2, XCircle,
+  TestTube2, ChevronRight, Network, Settings, RotateCcw, AlertCircle,
   Database,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import toast from 'react-hot-toast';
 import { Toggle as ToggleSwitch } from '../components/Toggle.js';
 import { Can, WriteGuard } from '../components/Can.js';
+import { PageHeader } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { SubNav } from '../components/SubNav.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
+import { usePermissions } from '../hooks/usePermissions.js';
+import { changeCount, hasUnsaved } from '../lib/unsaved.js';
+
+type T = ReturnType<typeof useT>;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -56,24 +64,20 @@ interface LdapTestResult {
   lookup?: { email: string; found: boolean; dn?: string; mailMatches?: boolean; ambiguous?: boolean };
 }
 
-function syncSummary(r: SyncResult | null | undefined): string {
+const fill = (text: string, vars: Record<string, string | number>): string =>
+  text.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+
+function syncSummary(t: T, r: SyncResult | null | undefined): string {
   if (!r) return '—';
-  if (!r.ok) return `Fehler: ${r.error ?? 'unbekannt'}`;
-  return `${r.found ?? 0} gefunden · ${r.created ?? 0} neu · ${r.updated ?? 0} aktualisiert · ${r.deactivated ?? 0} deaktiviert`
-    + (r.reactivated ? ` · ${r.reactivated} reaktiviert` : '')
-    + (r.conflicts?.length ? ` · ${r.conflicts.length} Konflikt(e)` : '');
+  if (!r.ok) return fill(t('aux_ldap_sync_error'), { error: r.error ?? t('aux_ldap_unknown') });
+  return fill(t('aux_ldap_sync_counts'), { found: r.found ?? 0, created: r.created ?? 0, updated: r.updated ?? 0, deactivated: r.deactivated ?? 0 })
+    + (r.reactivated ? fill(t('aux_ldap_sync_reactivated'), { n: r.reactivated }) : '')
+    + (r.conflicts?.length ? fill(t('aux_ldap_sync_conflicts'), { n: r.conflicts.length }) : '');
 }
 
 interface Domain { id: string; name: string }
 
 type Section = 'list' | 'detail' | 'sync' | 'attributemap';
-
-const SECTIONS: { key: Section; label: string; icon: React.ReactNode }[] = [
-  { key: 'list',       label: 'Verbindungen',      icon: <Network size={14} /> },
-  { key: 'sync',       label: 'Synchronisation',   icon: <RotateCcw size={14} /> },
-  { key: 'attributemap', label: 'Attributzuordnung', icon: <Database size={14} /> },
-  { key: 'detail',     label: 'Einstellungen',     icon: <Settings size={14} /> },
-];
 
 // Keys = what @coremail/auth-ldap reads (email, displayName, uid = stable directory id).
 const DEFAULT_ATTR_MAP: Record<string, string> = {
@@ -82,6 +86,30 @@ const DEFAULT_ATTR_MAP: Record<string, string> = {
   uid:         'objectGUID',
 };
 
+/** Form defaults of a new connection (server defaults: LDAPS 636, sync daily). */
+const DEFAULT_FORM = {
+  domainId:    '',
+  host:        '',
+  port:        636,
+  ssl:         true,
+  baseDN:      '',
+  bindDN:      '',
+  bindPassword: '',
+  userDN:      '',
+  userFilter:  '(sAMAccountName={{username}})',
+  groupFilter: '',
+  syncEnabled: true,
+  enabled:     true,
+  startTls:    false,
+  tlsVerify:   true,
+  tlsCaCert:   '',
+  allowLocalTakeover: false,
+  syncIntervalMinutes: 1440,
+};
+
+const inputCls = 'w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg';
+const labelCls = 'text-xs font-medium text-fg-muted block mb-1';
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function fmtDt(iso: string | null) {
@@ -89,8 +117,20 @@ function fmtDt(iso: string | null) {
   return new Date(iso).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
-function Toggle({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
-  return <ToggleSwitch active={value} onToggle={() => onChange(!value)} />;
+function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label: string }) {
+  return <ToggleSwitch active={value} label={label} onToggle={() => onChange(!value)} />;
+}
+
+function SwitchRow({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between py-2 border-t border-line gap-4">
+      <div>
+        <p className="text-sm font-medium text-fg">{title}</p>
+        <p className="text-xs text-fg-subtle">{hint}</p>
+      </div>
+      {children}
+    </div>
+  );
 }
 
 // ─── Connection List ──────────────────────────────────────────────────────────
@@ -104,25 +144,27 @@ function ConnectionsList({
   onSync: (domainId: string) => void;
   syncing: boolean;
 }) {
+  const t = useT();
+  const confirm = useConfirm();
   return (
     <div className="space-y-3">
       {configs.length === 0 ? (
         <div className="bg-surface rounded-lg border border-line py-16 text-center">
-          <Network size={28} className="mx-auto text-fg-subtle mb-3" />
-          <p className="text-sm font-medium text-fg-subtle">Keine LDAP-Verbindungen konfiguriert</p>
-          <p className="text-xs text-fg-subtle mt-1">Klicke auf „Neue Verbindung" um zu beginnen</p>
+          <Network size={28} className="mx-auto text-fg-subtle mb-3" aria-hidden="true" />
+          <p className="text-sm font-medium text-fg-subtle">{t('aux_ldap_empty')}</p>
+          <p className="text-xs text-fg-subtle mt-1">{t('aux_ldap_empty_hint')}</p>
         </div>
       ) : (
-        <div className="bg-surface rounded-lg border border-line overflow-hidden">
+        <div className="bg-surface rounded-lg border border-line overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle uppercase tracking-wide">
-                <th className="text-left px-4 py-2.5">Domain</th>
+                <th className="text-left px-4 py-2.5">{t('aux_ldap_col_domain')}</th>
                 <th className="text-left px-4 py-2.5">Host</th>
                 <th className="text-left px-4 py-2.5">Base DN</th>
-                <th className="text-center px-4 py-2.5">Sync</th>
-                <th className="text-left px-4 py-2.5">Letzter Sync</th>
-                <th className="px-4 py-2.5" />
+                <th className="text-center px-4 py-2.5">{t('aux_ldap_col_sync')}</th>
+                <th className="text-left px-4 py-2.5">{t('aux_ldap_col_last_sync')}</th>
+                <th className="px-4 py-2.5"><span className="sr-only">{t('aux_ldap_col_actions')}</span></th>
               </tr>
             </thead>
             <tbody>
@@ -130,32 +172,36 @@ function ConnectionsList({
                 <tr key={c.domainId} className="border-b border-line hover:bg-surface-2">
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2">
-                      <div className={`w-2 h-2 rounded-full ${c.enabled === false ? 'bg-surface-3' : 'bg-success'}`} title={c.enabled === false ? 'LDAP-Anmeldung deaktiviert' : 'aktiv'} />
+                      <div className={`w-2 h-2 rounded-full ${c.enabled === false ? 'bg-surface-3' : 'bg-success'}`}
+                        title={c.enabled === false ? t('aux_ldap_login_disabled') : t('aux_active_lc')} />
                       <span className="font-medium text-fg">{c.domainName}</span>
                     </div>
                   </td>
                   <td className="px-4 py-3 text-xs font-mono text-fg-muted">
                     {c.ssl ? 'ldaps://' : 'ldap://'}{c.host}:{c.port}
                   </td>
-                  <td className="px-4 py-3 text-xs font-mono text-fg-muted truncate max-w-[180px]">{c.baseDN}</td>
+                  <td className="px-4 py-3 text-xs font-mono text-fg-muted truncate max-w-[180px]" title={c.baseDN}>{c.baseDN}</td>
                   <td className="px-4 py-3 text-center">
                     {c.syncEnabled
-                      ? <span className="text-xs px-1.5 py-0.5 bg-success-bg text-success-fg rounded-full">aktiv</span>
-                      : <span className="text-xs px-1.5 py-0.5 bg-surface-2 text-fg-subtle rounded-full">inaktiv</span>}
+                      ? <span className="text-xs px-1.5 py-0.5 bg-success-bg text-success-fg rounded-full">{t('aux_active_lc')}</span>
+                      : <span className="text-xs px-1.5 py-0.5 bg-surface-2 text-fg-subtle rounded-full">{t('aux_inactive_lc')}</span>}
                   </td>
                   <td className="px-4 py-3 text-xs text-fg-subtle">{fmtDt(c.lastSyncAt)}</td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1.5">
                       <Can area="identity" access="write" mode="hide">
-                      <button aria-label="Jetzt synchronisieren" onClick={() => onSync(c.domainId)} title="Jetzt synchronisieren"
+                      <button type="button" aria-label={t('aux_ldap_sync_now')} onClick={() => onSync(c.domainId)} title={t('aux_ldap_sync_now')}
                         disabled={syncing || c.enabled === false}
-                        className="p-1 text-fg-subtle hover:text-accent-fg transition-colors disabled:opacity-40"><RotateCcw size={13} className={syncing ? 'animate-spin' : ''} /></button>
+                        className="p-1 text-fg-subtle hover:text-accent-fg transition-colors disabled:opacity-40"><RotateCcw size={13} className={syncing ? 'animate-spin' : ''} aria-hidden="true" /></button>
                       </Can>
-                      <button aria-label="Konfigurieren" onClick={() => onSelect(c.domainId)} title="Konfigurieren"
-                        className="p-1 text-fg-subtle hover:text-accent-fg transition-colors"><Settings size={13} /></button>
+                      <button type="button" aria-label={t('aux_ldap_configure')} onClick={() => onSelect(c.domainId)} title={t('aux_ldap_configure')}
+                        className="p-1 text-fg-subtle hover:text-accent-fg transition-colors"><Settings size={13} aria-hidden="true" /></button>
                       <Can area="identity" access="write" mode="hide">
-                      <button aria-label="Löschen" onClick={() => { if (confirm(`LDAP-Konfiguration für „${c.domainName}" löschen? LDAP-Benutzer dieser Domain können sich danach nicht mehr mit dem Verzeichnis-Passwort anmelden.`)) onDelete(c.domainId); }}
-                        className="p-1 text-fg-subtle hover:text-danger-fg transition-colors"><Trash2 size={13} /></button>
+                      <button type="button" aria-label={t('action_delete')} title={t('action_delete')}
+                        onClick={() => { void (async () => {
+                          if (await confirm({ title: fill(t('aux_ldap_delete_title'), { domain: c.domainName }), message: t('aux_ldap_delete_message'), confirmLabel: t('action_delete') })) onDelete(c.domainId);
+                        })(); }}
+                        className="p-1 text-fg-subtle hover:text-danger-fg transition-colors"><Trash2 size={13} aria-hidden="true" /></button>
                       </Can>
                     </div>
                   </td>
@@ -174,7 +220,9 @@ function ConnectionsList({
 function ConfigForm({ domainId, domains, onSaved }: {
   domainId: string | null; domains: Domain[]; onSaved: () => void;
 }) {
+  const t = useT();
   const qc = useQueryClient();
+  const { can } = usePermissions();
 
   const { data: existing } = useQuery<LdapConfig>({
     queryKey: ['admin-ldap', domainId],
@@ -182,36 +230,16 @@ function ConfigForm({ domainId, domains, onSaved }: {
     enabled:  !!domainId,
   });
 
-  const [form, setForm] = useState({
-    domainId:    domainId ?? '',
-    host:        '',
-    port:        636,
-    ssl:         true,
-    baseDN:      '',
-    bindDN:      '',
-    bindPassword: '',
-    userDN:      '',
-    userFilter:  '(sAMAccountName={{username}})',
-    groupFilter: '',
-    syncEnabled: true,
-    enabled:     true,
-    startTls:    false,
-    tlsVerify:   true,
-    tlsCaCert:   '',
-    allowLocalTakeover: false,
-    syncIntervalMinutes: 1440,
-  });
-
-  const loaded = useRef(false);
-  useEffect(() => {
-    if (existing && !loaded.current) {
-      loaded.current = true;
-      // bindPassword is never returned — empty = keep the stored one
-      setForm(f => ({
-        ...f, ...existing, groupFilter: existing.groupFilter ?? '', tlsCaCert: existing.tlsCaCert ?? '', bindPassword: '',
-      }));
-    }
-  }, [existing]);
+  // 10.12: draft next to the saved values; bindPassword is never returned — empty = keep the stored one.
+  // Keyed on the editable values only: a refetch after a scheduled sync (lastSync*) keeps the draft.
+  const existingKey = existing ? JSON.stringify({ ...existing, lastSyncAt: null, lastSyncResult: null }) : '';
+  const saved = useMemo(() => (existing
+    ? { ...DEFAULT_FORM, ...existing, groupFilter: existing.groupFilter ?? '', tlsCaCert: existing.tlsCaCert ?? '', bindPassword: '' }
+    : { ...DEFAULT_FORM, domainId: domainId ?? '' }), [existingKey, domainId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [form, setForm] = useState(saved);
+  useEffect(() => { setForm(saved); }, [saved]);
+  const count = changeCount(saved, form);
+  const [attempted, setAttempted] = useState(false);
 
   const [testResult, setTestResult] = useState<LdapTestResult | null>(null);
   const [testing, setTesting] = useState(false);
@@ -221,7 +249,10 @@ function ConfigForm({ domainId, domains, onSaved }: {
     mutationFn: (data: typeof form) => api.put<LdapConfig>(`/admin/ldap/${data.domainId}`, data),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['admin-ldap'] });
-      toast.success('LDAP-Konfiguration gespeichert');
+      toast.success(t('aux_ldap_saved'));
+      // the refetched config carries no password: clear it, or a password-only change stays "unsaved"
+      setForm(f => ({ ...f, bindPassword: '' }));
+      setAttempted(false);
       onSaved();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -247,156 +278,129 @@ function ConfigForm({ domainId, domains, onSaved }: {
     && !!form.userDN.trim() && form.userFilter.includes('{{') && (!!existing || !!form.bindPassword);
 
   return (
+    <>
     <WriteGuard area="identity" className="space-y-5 max-w-2xl">
       <div className="card p-5 space-y-4">
-        <p className="text-sm font-semibold text-fg-muted">Verbindung</p>
+        <p className="text-sm font-semibold text-fg-muted">{t('aux_ldap_connection')}</p>
 
         {!domainId && (
           <div>
-            <label className="text-xs font-medium text-fg-muted block mb-1">Domain *</label>
-            <select value={form.domainId} onChange={e => set('domainId', e.target.value)}
-              className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg">
-              <option value="">Domain wählen…</option>
+            <label className={labelCls} htmlFor="ldap-domain">{t('aux_ldap_col_domain')} *</label>
+            <select id="ldap-domain" value={form.domainId} onChange={e => set('domainId', e.target.value)} className={inputCls}>
+              <option value="">{t('aux_sso_choose_domain')}</option>
               {domains.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
             </select>
           </div>
         )}
 
-        <div className="grid grid-cols-3 gap-3">
-          <div className="col-span-2">
-            <label className="text-xs font-medium text-fg-muted block mb-1">LDAP-Host / IP *</label>
-            <input value={form.host} onChange={e => set('host', e.target.value)}
-              placeholder="dc.meinefirma.de"
-              className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="sm:col-span-2">
+            <label className={labelCls} htmlFor="ldap-host">{t('aux_ldap_host')} *</label>
+            <input id="ldap-host" value={form.host} onChange={e => set('host', e.target.value)}
+              placeholder="dc.example.com" className={inputCls} />
           </div>
           <div>
-            <label className="text-xs font-medium text-fg-muted block mb-1">Port *</label>
-            <input type="number" value={form.port} onChange={e => set('port', e.target.value === '' ? 0 : Number(e.target.value))}
-              className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+            <label className={labelCls} htmlFor="ldap-port">Port *</label>
+            <input id="ldap-port" type="number" value={form.port} onChange={e => set('port', e.target.value === '' ? 0 : Number(e.target.value))}
+              className={inputCls} />
+            <p className="text-xs text-fg-subtle mt-1">{t('hint_default')}: 636 (LDAPS) / 389</p>
           </div>
         </div>
 
-        <div className="flex items-center justify-between py-2 border-t border-line">
-          <div>
-            <p className="text-sm font-medium text-fg">LDAPS (SSL/TLS)</p>
-            <p className="text-xs text-fg-subtle">Empfohlen für Produktivumgebungen (Port 636)</p>
-          </div>
-          <Toggle value={form.ssl} onChange={v => { set('ssl', v); set('port', v ? 636 : 389); }} />
-        </div>
+        <SwitchRow title={t('aux_ldap_ldaps')} hint={t('aux_ldap_ldaps_hint')}>
+          <Toggle label={t('aux_ldap_ldaps')} value={form.ssl} onChange={v => { set('ssl', v); set('port', v ? 636 : 389); }} />
+        </SwitchRow>
 
         {!form.ssl && (
-          <div className="flex items-center justify-between py-2 border-t border-line">
-            <div>
-              <p className="text-sm font-medium text-fg">StartTLS</p>
-              <p className="text-xs text-fg-subtle">Verschlüsselung auf Port 389. Ohne LDAPS/StartTLS wird die Verbindung abgelehnt (Ausnahme: localhost oder LDAP_ALLOW_INSECURE=true).</p>
-            </div>
-            <Toggle value={form.startTls} onChange={v => set('startTls', v)} />
-          </div>
+          <SwitchRow title="StartTLS" hint={t('aux_ldap_starttls_hint')}>
+            <Toggle label="StartTLS" value={form.startTls} onChange={v => set('startTls', v)} />
+          </SwitchRow>
         )}
 
-        <div className="flex items-center justify-between py-2 border-t border-line">
-          <div>
-            <p className="text-sm font-medium text-fg">Zertifikat prüfen</p>
-            <p className="text-xs text-fg-subtle">Serverzertifikat gegen vertrauenswürdige CAs prüfen (empfohlen)</p>
-          </div>
-          <Toggle value={form.tlsVerify} onChange={v => set('tlsVerify', v)} />
+        <div>
+          <label className={labelCls} htmlFor="ldap-basedn">Base DN *</label>
+          <input id="ldap-basedn" value={form.baseDN} onChange={e => set('baseDN', e.target.value)}
+            placeholder="DC=example,DC=com" className={`${inputCls} font-mono`} />
         </div>
 
         <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">Eigene CA (PEM, optional)</label>
-          <textarea value={form.tlsCaCert} onChange={e => set('tlsCaCert', e.target.value)} rows={3}
-            placeholder="-----BEGIN CERTIFICATE-----"
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+          <label className={labelCls} htmlFor="ldap-binddn">{t('aux_ldap_bind_dn')} *</label>
+          <input id="ldap-binddn" value={form.bindDN} onChange={e => set('bindDN', e.target.value)}
+            placeholder="CN=coremail-svc,OU=ServiceAccounts,DC=example,DC=com" className={`${inputCls} font-mono`} />
         </div>
 
         <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">Base DN *</label>
-          <input value={form.baseDN} onChange={e => set('baseDN', e.target.value)}
-            placeholder="DC=meinefirma,DC=de"
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
-        </div>
-
-        <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">Bind DN (Service-Account) *</label>
-          <input value={form.bindDN} onChange={e => set('bindDN', e.target.value)}
-            placeholder="CN=coremail-svc,OU=ServiceAccounts,DC=meinefirma,DC=de"
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
-        </div>
-
-        <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">
-            Bind-Passwort {existing ? <span className="text-fg-subtle">(leer = unverändert)</span> : '*'}
+          <label className={labelCls} htmlFor="ldap-bindpw">
+            {t('aux_ldap_bind_password')} {existing ? <span className="text-fg-subtle">({t('aux_empty_unchanged')})</span> : '*'}
           </label>
-          <input type="password" value={form.bindPassword} onChange={e => set('bindPassword', e.target.value)}
-            placeholder={existing?.hasBindPassword ? '••••••••' : ''} autoComplete="new-password"
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+          <input id="ldap-bindpw" type="password" value={form.bindPassword} onChange={e => set('bindPassword', e.target.value)}
+            placeholder={existing?.hasBindPassword ? '••••••••' : ''} autoComplete="new-password" className={inputCls} />
         </div>
       </div>
 
       <div className="card p-5 space-y-4">
-        <p className="text-sm font-semibold text-fg-muted">Benutzer-Suche</p>
+        <p className="text-sm font-semibold text-fg-muted">{t('aux_ldap_user_search')}</p>
 
         <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">User DN *</label>
-          <input value={form.userDN} onChange={e => set('userDN', e.target.value)}
-            placeholder="OU=Users,DC=meinefirma,DC=de"
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+          <label className={labelCls} htmlFor="ldap-userdn">User DN *</label>
+          <input id="ldap-userdn" value={form.userDN} onChange={e => set('userDN', e.target.value)}
+            placeholder="OU=Users,DC=example,DC=com" className={`${inputCls} font-mono`} />
         </div>
 
         <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">Benutzer-Filter</label>
-          <input value={form.userFilter} onChange={e => set('userFilter', e.target.value)}
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+          <label className={labelCls} htmlFor="ldap-userfilter">{t('aux_ldap_user_filter')}</label>
+          <input id="ldap-userfilter" value={form.userFilter} onChange={e => set('userFilter', e.target.value)} className={`${inputCls} font-mono`} />
           <p className="text-xs text-fg-subtle mt-1">
-            <code className="bg-surface-2 px-1 rounded">{'{{username}}'}</code> = Teil vor dem @ der Login-Adresse,
-            <code className="bg-surface-2 px-1 rounded mx-1">{'{{email}}'}</code> = vollständige Adresse (Sonderzeichen werden maskiert).
-            Active Directory: <code className="bg-surface-2 px-1 rounded">(sAMAccountName={'{{username}}'})</code>.
-            Das Attribut <code className="bg-surface-2 px-1 rounded">mail</code> des Eintrags muss der Login-Adresse entsprechen.
+            <code className="bg-surface-2 px-1 rounded">{'{{username}}'}</code> {t('aux_ldap_filter_username')}{' '}
+            <code className="bg-surface-2 px-1 rounded">{'{{email}}'}</code> {t('aux_ldap_filter_email')}{' '}
+            {t('hint_default')}: <code className="bg-surface-2 px-1 rounded">(sAMAccountName={'{{username}}'})</code>.{' '}
+            {t('aux_ldap_filter_mail')}
           </p>
         </div>
 
-        <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">Sync-Filter (optional)</label>
-          <input value={form.groupFilter ?? ''} onChange={e => set('groupFilter', e.target.value)}
-            placeholder="(memberOf=CN=Mail-Users,OU=Groups,DC=meinefirma,DC=de)"
-            className="w-full border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
-          <p className="text-xs text-fg-subtle mt-1">Schränkt die Synchronisation zusätzlich ein (UND-verknüpft mit Personen mit mail-Attribut).</p>
-        </div>
+        <SwitchRow title={t('aux_ldap_login_enabled')} hint={t('aux_ldap_login_enabled_hint')}>
+          <Toggle label={t('aux_ldap_login_enabled')} value={form.enabled} onChange={v => set('enabled', v)} />
+        </SwitchRow>
 
-        <div className="flex items-center justify-between py-2 border-t border-line">
-          <div>
-            <p className="text-sm font-medium text-fg">LDAP-Anmeldung aktiv</p>
-            <p className="text-xs text-fg-subtle">Benutzer dieser Domain melden sich mit ihrem Verzeichnis-Passwort an</p>
-          </div>
-          <Toggle value={form.enabled} onChange={v => set('enabled', v)} />
-        </div>
-
-        <div className="flex items-center justify-between py-2 border-t border-line">
-          <div>
-            <p className="text-sm font-medium text-fg">Lokale Konten übernehmen</p>
-            <p className="text-xs text-fg-subtle">Ein lokales CoreMail-Konto mit derselben Adresse wird beim LDAP-Login/Sync zum LDAP-Konto (lokales Passwort entfällt). Standard: aus.</p>
-          </div>
-          <Toggle value={form.allowLocalTakeover} onChange={v => set('allowLocalTakeover', v)} />
-        </div>
-
-        <div className="flex items-center justify-between py-2 border-t border-line gap-4">
-          <div>
-            <p className="text-sm font-medium text-fg">Geplante Synchronisation</p>
-            <p className="text-xs text-fg-subtle">Benutzer anlegen, aktualisieren und deaktivieren (nie löschen)</p>
-          </div>
+        <SwitchRow title={t('aux_ldap_scheduled_sync')} hint={t('aux_ldap_scheduled_sync_hint')}>
           <div className="flex items-center gap-2">
             <select value={form.syncIntervalMinutes} onChange={e => set('syncIntervalMinutes', parseInt(e.target.value))}
-              disabled={!form.syncEnabled}
+              disabled={!form.syncEnabled} aria-label={t('aux_ldap_interval')}
               className="border border-line-strong rounded px-2 py-1 text-xs disabled:opacity-50">
-              <option value={60}>stündlich</option>
-              <option value={360}>alle 6 h</option>
-              <option value={720}>alle 12 h</option>
-              <option value={1440}>täglich</option>
-              <option value={10080}>wöchentlich</option>
+              <option value={60}>{t('aux_ldap_hourly')}</option>
+              <option value={360}>{t('aux_ldap_every_6h')}</option>
+              <option value={720}>{t('aux_ldap_every_12h')}</option>
+              <option value={1440}>{t('aux_ldap_daily')} ({t('hint_default')})</option>
+              <option value={10080}>{t('aux_ldap_weekly')}</option>
             </select>
-            <Toggle value={form.syncEnabled} onChange={v => set('syncEnabled', v)} />
+            <Toggle label={t('aux_ldap_scheduled_sync')} value={form.syncEnabled} onChange={v => set('syncEnabled', v)} />
           </div>
-        </div>
+        </SwitchRow>
+
+        {/* 10.12: rarely changed fields */}
+        <details className="border-t border-line pt-3">
+          <summary className="cursor-pointer select-none text-sm font-medium text-fg-muted hover:text-fg">{t('advanced_section')}</summary>
+          <div className="space-y-4 mt-3">
+            <div>
+              <label className={labelCls} htmlFor="ldap-groupfilter">{t('aux_ldap_sync_filter')}</label>
+              <input id="ldap-groupfilter" value={form.groupFilter ?? ''} onChange={e => set('groupFilter', e.target.value)}
+                placeholder="(memberOf=CN=Mail-Users,OU=Groups,DC=example,DC=com)" className={`${inputCls} font-mono`} />
+              <p className="text-xs text-fg-subtle mt-1">{t('aux_ldap_sync_filter_hint')}</p>
+            </div>
+            <SwitchRow title={t('aux_ldap_tls_verify')} hint={t('aux_ldap_tls_verify_hint')}>
+              <Toggle label={t('aux_ldap_tls_verify')} value={form.tlsVerify} onChange={v => set('tlsVerify', v)} />
+            </SwitchRow>
+            <div>
+              <label className={labelCls} htmlFor="ldap-ca">{t('aux_ldap_own_ca')}</label>
+              <textarea id="ldap-ca" value={form.tlsCaCert} onChange={e => set('tlsCaCert', e.target.value)} rows={3}
+                placeholder="-----BEGIN CERTIFICATE-----"
+                className="w-full border border-line-strong rounded px-3 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg" />
+            </div>
+            <SwitchRow title={t('aux_ldap_takeover')} hint={t('aux_ldap_takeover_hint')}>
+              <Toggle label={t('aux_ldap_takeover')} value={form.allowLocalTakeover} onChange={v => set('allowLocalTakeover', v)} />
+            </SwitchRow>
+          </div>
+        </details>
       </div>
 
       {/* Test result */}
@@ -406,7 +410,7 @@ function ConfigForm({ domainId, domains, onSaved }: {
             ? 'bg-success-bg border-success-line text-success-fg'
             : 'bg-danger-bg border-danger-line text-danger-fg'
         }`}>
-          {testResult.success ? <CheckCircle2 size={15} className="shrink-0 mt-0.5" /> : <XCircle size={15} className="shrink-0 mt-0.5" />}
+          {testResult.success ? <CheckCircle2 size={15} className="shrink-0 mt-0.5" aria-hidden="true" /> : <XCircle size={15} className="shrink-0 mt-0.5" aria-hidden="true" />}
           <div className="space-y-0.5 min-w-0">
             <p>{testResult.message}</p>
             {testResult.steps?.map(s => (
@@ -415,50 +419,50 @@ function ConfigForm({ domainId, domains, onSaved }: {
             {testResult.lookup && (
               <p className="text-xs">
                 {testResult.lookup.email}: {testResult.lookup.found
-                  ? `${testResult.lookup.ambiguous ? 'mehrdeutig' : testResult.lookup.dn}${testResult.lookup.mailMatches === false ? ' — mail-Attribut passt NICHT' : ''}`
-                  : 'nicht gefunden'}
+                  ? `${testResult.lookup.ambiguous ? t('aux_ldap_ambiguous') : testResult.lookup.dn}${testResult.lookup.mailMatches === false ? ` — ${t('aux_ldap_mail_mismatch')}` : ''}`
+                  : t('aux_ldap_not_found')}
               </p>
             )}
           </div>
         </div>
       )}
 
-      <div className="flex gap-3">
-        <input value={testEmail} onChange={e => setTestEmail(e.target.value)} placeholder="Test-Adresse (optional)"
+      <div className="flex flex-wrap gap-3">
+        <input value={testEmail} onChange={e => setTestEmail(e.target.value)} placeholder={t('aux_ldap_test_address')}
+          aria-label={t('aux_ldap_test_address')}
           className="border border-line-strong rounded px-3 py-1.5 text-sm w-56 focus:outline-none focus:ring-2 focus:ring-accent-fg" />
         <button
-          onClick={handleTest}
+          type="button"
+          onClick={() => void handleTest()}
           disabled={testing || !form.host || !existing}
-          title={existing ? 'Testet die gespeicherte Konfiguration — Änderungen vorher speichern' : 'Zuerst speichern'}
+          title={existing ? t('aux_ldap_test_saved_title') : t('aux_ldap_save_first')}
           className="flex items-center gap-2 px-4 py-2 text-sm border border-line-strong rounded-lg hover:bg-surface-2 disabled:opacity-50"
         >
-          <TestTube2 size={14} />
-          {testing ? 'Teste…' : 'Verbindung testen'}
-        </button>
-        <button
-          onClick={() => save.mutate(form)}
-          disabled={save.isPending || !canSave}
-          className="flex items-center gap-2 px-5 py-2 bg-accent text-white rounded-lg text-sm font-medium hover:bg-accent/90 disabled:opacity-60"
-        >
-          <Save size={14} />
-          {save.isPending ? 'Speichern…' : 'Konfiguration speichern'}
+          <TestTube2 size={14} aria-hidden="true" />
+          {testing ? t('aux_testing') : t('aux_ldap_test')}
         </button>
       </div>
-      <p className="text-xs text-fg-subtle">Der Verbindungstest verwendet die gespeicherte Konfiguration.</p>
+      <p className="text-xs text-fg-subtle">{t('aux_ldap_test_hint')}</p>
     </WriteGuard>
+    <SaveBar count={count} saving={save.isPending} canWrite={can('identity', 'write')}
+      error={attempted && count > 0 && !canSave ? t('aux_required_missing') : null}
+      onSave={() => { if (canSave) save.mutate(form); else setAttempted(true); }}
+      onDiscard={() => { setForm(saved); setAttempted(false); }} />
+    </>
   );
 }
 
 // ─── Sync Section ─────────────────────────────────────────────────────────────
 
 function SyncSection({ configs }: { configs: LdapSummary[] }) {
+  const t = useT();
   const qc = useQueryClient();
 
   const syncMut = useMutation({
     mutationFn: (domainId: string) => api.post<{ ok: boolean; syncedAt: string; result: SyncResult }>(`/admin/ldap/${domainId}/sync`, {}),
     onSuccess: (r, domainId) => {
       void qc.invalidateQueries({ queryKey: ['admin-ldap'] });
-      toast.success(`${configs.find(c => c.domainId === domainId)?.domainName}: ${syncSummary({ ...r.result, ok: true })}`);
+      toast.success(`${configs.find(c => c.domainId === domainId)?.domainName}: ${syncSummary(t, { ...r.result, ok: true })}`);
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -466,48 +470,46 @@ function SyncSection({ configs }: { configs: LdapSummary[] }) {
   return (
     <div className="space-y-4">
       <div className="flex gap-2 bg-info-bg border border-info-line rounded-lg p-3 text-xs text-info-fg">
-        <AlertCircle size={13} className="shrink-0 mt-0.5" />
-        <p>Die Synchronisation legt Benutzer aus dem Verzeichnis an (inkl. Postfach), aktualisiert Anzeigenamen und
-          deaktiviert Konten, die im Verzeichnis fehlen oder dort deaktiviert sind — gelöscht wird nichts.
-          Lokale Konten mit derselben Adresse werden nur mit „Lokale Konten übernehmen" angefasst (sonst: Konflikt).
-          Geplante Läufe nach dem eingestellten Intervall (Standard: täglich).</p>
+        <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" />
+        <p>{t('aux_ldap_sync_info')}</p>
       </div>
 
-      <div className="bg-surface rounded-lg border border-line overflow-hidden">
+      <div className="bg-surface rounded-lg border border-line overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle uppercase tracking-wide">
-              <th className="text-left px-4 py-2.5">Domain</th>
-              <th className="text-left px-4 py-2.5">Verbindung</th>
+              <th className="text-left px-4 py-2.5">{t('aux_ldap_col_domain')}</th>
+              <th className="text-left px-4 py-2.5">{t('aux_ldap_connection')}</th>
               <th className="text-center px-4 py-2.5">Status</th>
-              <th className="text-left px-4 py-2.5">Letzter Sync</th>
-              <th className="px-4 py-2.5" />
+              <th className="text-left px-4 py-2.5">{t('aux_ldap_col_last_sync')}</th>
+              <th className="px-4 py-2.5"><span className="sr-only">{t('aux_ldap_col_actions')}</span></th>
             </tr>
           </thead>
           <tbody>
             {configs.length === 0 ? (
-              <tr><td colSpan={5} className="text-center py-10 text-fg-subtle text-xs">Keine Verbindungen konfiguriert</td></tr>
+              <tr><td colSpan={5} className="text-center py-10 text-fg-subtle text-xs">{t('aux_ldap_empty')}</td></tr>
             ) : configs.map(c => (
               <tr key={c.domainId} className="border-b border-line hover:bg-surface-2">
                 <td className="px-4 py-3 font-medium text-fg">{c.domainName}</td>
                 <td className="px-4 py-3 text-xs font-mono text-fg-muted">{c.ssl ? 'ldaps://' : 'ldap://'}{c.host}:{c.port}</td>
                 <td className="px-4 py-3 text-center">
                   {c.syncEnabled
-                    ? <span className="text-xs px-1.5 py-0.5 bg-success-bg text-success-fg rounded-full">aktiv</span>
-                    : <span className="text-xs px-1.5 py-0.5 bg-surface-2 text-fg-subtle rounded-full">deaktiviert</span>}
+                    ? <span className="text-xs px-1.5 py-0.5 bg-success-bg text-success-fg rounded-full">{t('aux_active_lc')}</span>
+                    : <span className="text-xs px-1.5 py-0.5 bg-surface-2 text-fg-subtle rounded-full">{t('aux_disabled_lc')}</span>}
                 </td>
                 <td className="px-4 py-3 text-xs text-fg-subtle">
                   {fmtDt(c.lastSyncAt)}
-                  <div className="text-[11px] text-fg-subtle">{syncSummary(c.lastSyncResult)}</div>
+                  <div className="text-[11px] text-fg-subtle">{syncSummary(t, c.lastSyncResult)}</div>
                 </td>
                 <td className="px-4 py-3">
                   <Can area="identity" access="write">
                   <button
+                    type="button"
                     onClick={() => syncMut.mutate(c.domainId)}
                     disabled={c.enabled === false || syncMut.isPending}
                     className="flex items-center gap-1 text-xs px-2.5 py-1 border border-line rounded hover:bg-surface-2 disabled:opacity-40"
                   >
-                    <RotateCcw size={11} className={syncMut.isPending && syncMut.variables === c.domainId ? 'animate-spin' : ''} /> Jetzt synchronisieren
+                    <RotateCcw size={11} className={syncMut.isPending && syncMut.variables === c.domainId ? 'animate-spin' : ''} aria-hidden="true" /> {t('aux_ldap_sync_now')}
                   </button>
                   </Can>
                 </td>
@@ -523,6 +525,9 @@ function SyncSection({ configs }: { configs: LdapSummary[] }) {
 // ─── Attribute Map Section ────────────────────────────────────────────────────
 
 function AttributeMapSection({ configs }: { configs: LdapSummary[] }) {
+  const t = useT();
+  const confirm = useConfirm();
+  const { can } = usePermissions();
   const [selectedDomainId, setSelectedDomainId] = useState(configs[0]?.domainId ?? '');
   const qc = useQueryClient();
 
@@ -532,37 +537,39 @@ function AttributeMapSection({ configs }: { configs: LdapSummary[] }) {
     enabled:  !!selectedDomainId,
   });
 
-  const [attrMap, setAttrMap] = useState<Record<string, string>>(DEFAULT_ATTR_MAP);
-  const loaded = useRef(false);
-  useEffect(() => {
-    if (cfg && !loaded.current) {
-      loaded.current = true;
-      const merged = { ...DEFAULT_ATTR_MAP, ...(cfg.attributeMap as Record<string, string>) };
-      setAttrMap(merged);
-    }
-  }, [cfg]);
-
-  useEffect(() => { loaded.current = false; setAttrMap(DEFAULT_ATTR_MAP); }, [selectedDomainId]);
+  const mapKey = JSON.stringify(cfg?.attributeMap ?? null);
+  const saved = useMemo(() => ({ ...DEFAULT_ATTR_MAP, ...(cfg?.attributeMap ?? {}) }), [mapKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [attrMap, setAttrMap] = useState<Record<string, string>>(saved);
+  useEffect(() => { setAttrMap(saved); }, [saved]);
+  const count = cfg ? changeCount(saved, attrMap) : 0;
 
   const save = useMutation({
     // bindPassword '' = keep the stored password
-    mutationFn: () => cfg ? api.put<LdapConfig>(`/admin/ldap/${selectedDomainId}`, { ...cfg, attributeMap: attrMap, bindPassword: '' }) : Promise.reject(new Error('Keine Konfiguration')),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-ldap'] }); toast.success('Attributzuordnung gespeichert'); },
+    mutationFn: () => cfg ? api.put<LdapConfig>(`/admin/ldap/${selectedDomainId}`, { ...cfg, attributeMap: attrMap, bindPassword: '' }) : Promise.reject(new Error(t('aux_ldap_no_config'))),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-ldap'] }); toast.success(t('aux_ldap_map_saved')); },
     onError:   (e: Error) => toast.error(e.message),
   });
 
+  async function pickDomain(id: string) {
+    if (hasUnsaved() && !(await confirm({
+      title: t('unsaved_switch_title'), message: t('unsaved_leave_message'), confirmLabel: t('unsaved_switch_confirm'),
+    }))) return;
+    setSelectedDomainId(id);
+  }
+
   const COREMAIL_ATTRS = [
-    { key: 'email',       label: 'E-Mail-Adresse',  hint: 'mail — muss der Login-Adresse entsprechen' },
-    { key: 'displayName', label: 'Anzeigename',      hint: 'displayName' },
-    { key: 'uid',         label: 'Eindeutige ID',    hint: 'objectGUID (AD) / entryUUID (OpenLDAP) — bindet das Konto an den Verzeichniseintrag' },
+    { key: 'email',       label: t('aux_ldap_attr_email'),   hint: t('aux_ldap_attr_email_hint') },
+    { key: 'displayName', label: t('aux_ldap_attr_display'), hint: 'displayName' },
+    { key: 'uid',         label: t('aux_ldap_attr_uid'),     hint: t('aux_ldap_attr_uid_hint') },
   ];
 
   return (
+    <>
     <WriteGuard area="identity" className="space-y-4 max-w-2xl">
       {configs.length > 1 && (
         <div>
-          <label className="text-xs font-medium text-fg-muted block mb-1">Domain</label>
-          <select value={selectedDomainId} onChange={e => setSelectedDomainId(e.target.value)}
+          <label className={labelCls} htmlFor="ldap-map-domain">{t('aux_ldap_col_domain')}</label>
+          <select id="ldap-map-domain" value={selectedDomainId} onChange={e => void pickDomain(e.target.value)}
             className="border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg">
             {configs.map(c => <option key={c.domainId} value={c.domainId}>{c.domainName}</option>)}
           </select>
@@ -570,54 +577,48 @@ function AttributeMapSection({ configs }: { configs: LdapSummary[] }) {
       )}
 
       <div className="card p-5">
-        <p className="text-sm font-semibold text-fg-muted mb-1">LDAP-Attributzuordnung</p>
-        <p className="text-xs text-fg-subtle mb-4">
-          Ordne LDAP-Attribute den CoreMail-Feldern zu. Linke Spalte: CoreMail-Feld. Rechte Spalte: LDAP-Attributname im Verzeichnis.
-        </p>
+        <p className="text-sm font-semibold text-fg-muted mb-1">{t('aux_ldap_map_title')}</p>
+        <p className="text-xs text-fg-subtle mb-4">{t('aux_ldap_map_hint')}</p>
         <div className="divide-y divide-line">
           {COREMAIL_ATTRS.map(attr => (
             <div key={attr.key} className="flex items-center gap-4 py-3">
               <div className="w-40">
-                <p className="text-sm font-medium text-fg">{attr.label}</p>
+                <label className="text-sm font-medium text-fg" htmlFor={`ldap-attr-${attr.key}`}>{attr.label}</label>
                 <p className="text-xs text-fg-subtle font-mono">{attr.key}</p>
               </div>
-              <ChevronRight size={14} className="text-fg-subtle shrink-0" />
+              <ChevronRight size={14} className="text-fg-subtle shrink-0" aria-hidden="true" />
               <div className="flex-1">
                 <input
+                  id={`ldap-attr-${attr.key}`}
                   value={attrMap[attr.key] ?? ''}
                   onChange={e => setAttrMap(m => ({ ...m, [attr.key]: e.target.value }))}
                   placeholder={attr.hint}
-                  className="w-full border border-line-strong rounded px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg"
+                  className={`${inputCls} font-mono`}
                 />
-                <p className="text-xs text-fg-subtle mt-0.5">{attr.hint}</p>
+                <p className="text-xs text-fg-subtle mt-0.5">{t('hint_default')}: {DEFAULT_ATTR_MAP[attr.key]} · {attr.hint}</p>
               </div>
             </div>
           ))}
         </div>
-
-        <button
-          onClick={() => save.mutate()}
-          disabled={save.isPending || !selectedDomainId || !cfg}
-          className="mt-4 flex items-center gap-2 px-5 py-2 bg-accent text-white rounded-lg text-sm font-medium hover:bg-accent/90 disabled:opacity-60"
-        >
-          <Save size={14} />
-          {save.isPending ? 'Speichern…' : 'Zuordnung speichern'}
-        </button>
       </div>
 
       <div className="flex gap-2 bg-warning-bg border border-warning-line rounded-lg p-3 text-xs text-warning-fg">
-        <AlertCircle size={13} className="shrink-0 mt-0.5" />
+        <AlertCircle size={13} className="shrink-0 mt-0.5" aria-hidden="true" />
         <p>
-          <strong>Active Directory:</strong> Typische Attribute: <code className="bg-warning-bg px-1 rounded">sAMAccountName</code> (Login),
-          <code className="bg-warning-bg px-1 rounded mx-1">displayName</code>,
-          <code className="bg-warning-bg px-1 rounded">mail</code>,
-          <code className="bg-warning-bg px-1 rounded mx-1">givenName</code>,
-          <code className="bg-warning-bg px-1 rounded">sn</code>
-          (Nachname).
-          OpenLDAP verwendet häufig <code className="bg-warning-bg px-1 rounded mx-1">uid</code> statt <code className="bg-warning-bg px-1 rounded">sAMAccountName</code>.
+          {t('aux_ldap_attr_typical')}{' '}
+          <code className="bg-warning-bg px-1 rounded">sAMAccountName</code>,{' '}
+          <code className="bg-warning-bg px-1 rounded">uid</code>,{' '}
+          <code className="bg-warning-bg px-1 rounded">displayName</code>,{' '}
+          <code className="bg-warning-bg px-1 rounded">mail</code>,{' '}
+          <code className="bg-warning-bg px-1 rounded">givenName</code>,{' '}
+          <code className="bg-warning-bg px-1 rounded">sn</code>.{' '}
+          {t('aux_ldap_attr_typical_2')}
         </p>
       </div>
     </WriteGuard>
+    <SaveBar count={count} saving={save.isPending} canWrite={can('identity', 'write')}
+      onSave={() => save.mutate()} onDiscard={() => setAttrMap(saved)} />
+    </>
   );
 }
 
@@ -626,6 +627,7 @@ function AttributeMapSection({ configs }: { configs: LdapSummary[] }) {
 export function LdapPage() {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [section, setSection] = useState<Section>('list');
   const [editingDomainId, setEditingDomainId] = useState<string | null>(null);
   const [showNewForm, setShowNewForm] = useState(false);
@@ -642,7 +644,7 @@ export function LdapPage() {
 
   const deleteMut = useMutation({
     mutationFn: (domainId: string) => api.delete(`/admin/ldap/${domainId}`),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-ldap'] }); toast.success('Konfiguration gelöscht'); },
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['admin-ldap'] }); toast.success(t('aux_ldap_deleted')); },
     onError:   (e: Error) => toast.error(e.message),
   });
 
@@ -650,51 +652,62 @@ export function LdapPage() {
     mutationFn: (domainId: string) => api.post(`/admin/ldap/${domainId}/sync`, {}),
     onSuccess: (_d, domainId) => {
       void qc.invalidateQueries({ queryKey: ['admin-ldap'] });
-      toast.success(`Sync abgeschlossen für ${configs.find(c => c.domainId === domainId)?.domainName}`);
+      toast.success(fill(t('aux_ldap_sync_done'), { domain: configs.find(c => c.domainId === domainId)?.domainName ?? '' }));
     },
     onError: (e: Error) => toast.error(e.message),
   });
 
+  /** Leaves the current form/section; asks first when it holds unsaved changes. */
+  async function leave(then: () => void, switching: boolean) {
+    if (hasUnsaved() && !(await confirm({
+      title: t(switching ? 'unsaved_switch_title' : 'unsaved_leave_title'),
+      message: t('unsaved_leave_message'),
+      confirmLabel: t(switching ? 'unsaved_switch_confirm' : 'unsaved_leave_confirm'),
+    }))) return;
+    then();
+  }
+
+  function select(id: Section) {
+    if (id === section && !showNewForm && !editingDomainId) return;
+    void leave(() => { setSection(id); setShowNewForm(false); setEditingDomainId(null); }, true);
+  }
+
+  const inForm = showNewForm || !!editingDomainId;
+
   return (
     <div className="h-full flex">
-      <nav className="w-44 shrink-0 bg-surface-2 border-r border-line flex flex-col py-4 gap-0.5">
-        <p className="text-[10px] text-fg-subtle uppercase tracking-widest px-4 pb-2">LDAP / Active Directory</p>
-        {SECTIONS.map(s => (
-          <button key={s.key} onClick={() => { setSection(s.key); setShowNewForm(false); setEditingDomainId(null); }}
-            className={`flex items-center gap-2 px-4 py-2 text-sm text-left transition-colors ${
-              section === s.key ? 'bg-surface-3 text-fg' : 'text-fg-muted hover:bg-surface-3 hover:text-fg'
-            }`}>
-            {s.icon}<span>{s.label}</span>
-          </button>
-        ))}
-      </nav>
+      <SubNav
+        label={t('nav_ldap')}
+        groups={[{ items: [
+          { id: 'list',         label: t('aux_ldap_sec_list'),    icon: Network },
+          { id: 'sync',         label: t('aux_ldap_sec_sync'),    icon: RotateCcw },
+          { id: 'attributemap', label: t('aux_ldap_sec_map'),     icon: Database },
+          { id: 'detail',       label: t('aux_ldap_sec_detail'),  icon: Settings },
+        ] }]}
+        active={section}
+        onSelect={select}
+      />
 
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 max-w-5xl">
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center gap-3">
-              <Server size={20} className="text-accent-fg" />
-              <div>
-                <h1 className="text-xl font-semibold text-fg">{t('page_ldap')}</h1>
-                <p className="text-xs text-fg-subtle">{SECTIONS.find(s => s.key === section)?.label}</p>
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button aria-label="Aktualisieren" onClick={() => refetch()} className="flex items-center gap-1.5 px-3 py-2 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">
-                <RefreshCw size={13} />
-              </button>
-              {section === 'list' && !showNewForm && !editingDomainId && (
-                <Can area="identity" access="write" mode="hide">
-                <button onClick={() => setShowNewForm(true)}
-                  className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded-lg text-sm font-medium hover:bg-accent/90">
-                  <Plus size={14} /> Neue Verbindung
+        <div className="p-6 max-w-6xl mx-auto">
+          <PageHeader titleKey="nav_ldap" description={t('aux_ldap_desc')}
+            action={(
+              <>
+                <button type="button" aria-label={t('action_refresh')} title={t('action_refresh')} onClick={() => void refetch()}
+                  className="flex items-center gap-1.5 px-3 py-2 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">
+                  <RefreshCw size={13} aria-hidden="true" />
                 </button>
-                </Can>
-              )}
-            </div>
-          </div>
+                {section === 'list' && !inForm && (
+                  <Can area="identity" access="write" mode="hide">
+                  <button type="button" onClick={() => setShowNewForm(true)} className="btn-primary">
+                    <Plus size={14} aria-hidden="true" /> {t('aux_ldap_new')}
+                  </button>
+                  </Can>
+                )}
+              </>
+            )} />
 
-          {section === 'list' && !showNewForm && !editingDomainId && (
+          {section === 'list' && !inForm && (
             <ConnectionsList
               configs={configs}
               onSelect={id => setEditingDomainId(id)}
@@ -703,11 +716,11 @@ export function LdapPage() {
               syncing={syncMut.isPending}
             />
           )}
-          {(showNewForm || editingDomainId) && (
+          {inForm && (
             <div>
-              <button onClick={() => { setShowNewForm(false); setEditingDomainId(null); }}
+              <button type="button" onClick={() => void leave(() => { setShowNewForm(false); setEditingDomainId(null); }, false)}
                 className="text-xs text-fg-subtle hover:text-fg mb-4 flex items-center gap-1">
-                ← Zurück zur Liste
+                ← {t('aux_back_to_list')}
               </button>
               <ConfigForm
                 key={editingDomainId ?? 'new'}
@@ -717,9 +730,9 @@ export function LdapPage() {
               />
             </div>
           )}
-          {section === 'sync'        && <SyncSection configs={configs} />}
-          {section === 'attributemap' && <AttributeMapSection configs={configs} />}
-          {section === 'detail' && (
+          {!inForm && section === 'sync'         && <SyncSection configs={configs} />}
+          {!inForm && section === 'attributemap' && <AttributeMapSection configs={configs} />}
+          {!inForm && section === 'detail' && (
             <ConfigForm
               key={configs[0]?.domainId ?? 'new'}
               domainId={configs[0]?.domainId ?? null}

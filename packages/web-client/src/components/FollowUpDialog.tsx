@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Modal } from './Modal.js';
-import { useT } from '../i18n/useT.js';
+import { X } from 'lucide-react';
+import { fmt, useT } from '../i18n/useT.js';
 import { instantToWallClock, wallClockToInstant } from '../lib/zonedTime.js';
 
 /**
@@ -48,7 +49,10 @@ export function FollowUpDialog({ initial, timeZone, reminderOnly, onSave, onClos
   return (
     <Modal onClose={onClose} labelledBy="followup-title" className="bg-surface rounded-lg shadow-xl w-full max-w-sm">
       <form onSubmit={submit} className="p-5 space-y-3">
-        <h2 id="followup-title" className="text-sm font-semibold text-fg">{t('flag_dialog_title')}</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 id="followup-title" className="text-base font-semibold text-fg">{t('flag_dialog_title')}</h2>
+          <button type="button" onClick={onClose} aria-label={t('close')} className="p-1 text-fg-subtle hover:text-fg-muted"><X size={16} /></button>
+        </div>
         {!reminderOnly && (
           <div className="grid grid-cols-2 gap-3">
             <label className="text-xs text-fg-muted">{t('flag_start')}
@@ -61,12 +65,12 @@ export function FollowUpDialog({ initial, timeZone, reminderOnly, onSave, onClos
         )}
         <fieldset className="grid grid-cols-2 gap-3">
           <legend className="text-xs text-fg-muted mb-1">{t('flag_reminder')}</legend>
-          <input type="date" aria-label={`${t('flag_reminder')} (Datum)`} value={remDate} onChange={(e) => setRemDate(e.target.value)} className={inputCls} />
-          <input type="time" aria-label={`${t('flag_reminder')} (Uhrzeit)`} value={remTime} step={900} onChange={(e) => setRemTime(e.target.value)} disabled={!remDate} className={inputCls} />
+          <input type="date" aria-label={fmt(t('dlg_field_date'), { label: t('flag_reminder') })} value={remDate} onChange={(e) => setRemDate(e.target.value)} className={inputCls} />
+          <input type="time" aria-label={fmt(t('dlg_field_time'), { label: t('flag_reminder') })} value={remTime} step={900} onChange={(e) => setRemTime(e.target.value)} disabled={!remDate} className={inputCls} />
         </fieldset>
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" onClick={onClose} className="px-3 py-1.5 text-sm border border-line-strong text-fg-muted rounded hover:bg-surface-2">{t('cancel')}</button>
-          <button type="submit" disabled={!valid} className="px-4 py-1.5 text-sm bg-accent text-white rounded disabled:opacity-50">{t('save')}</button>
+          <button type="button" onClick={onClose} className="btn-secondary">{t('cancel')}</button>
+          <button type="submit" disabled={!valid} className="btn-primary">{t('save')}</button>
         </div>
       </form>
     </Modal>

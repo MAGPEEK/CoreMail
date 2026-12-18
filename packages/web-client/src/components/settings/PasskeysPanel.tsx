@@ -10,7 +10,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Fingerprint, KeyRound, Loader2, Lock, Pencil, Trash2, Info } from 'lucide-react';
+import { Fingerprint, KeyRound, Loader2, Lock, Pencil, Trash2, Info, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Modal } from '../Modal.js';
 import { useT, fmt } from '../../i18n/useT.js';
@@ -79,9 +79,12 @@ function ReauthDialog({ req, withPassword, withPasskey, onClose }: {
   return (
     <Modal onClose={onClose} labelledBy="pk-reauth-title" className="bg-surface rounded-lg shadow-2xl w-full max-w-sm p-5">
       <form onSubmit={submitPassword} className="space-y-3">
-        <h2 id="pk-reauth-title" className="text-base font-semibold text-fg flex items-center gap-2">
-          <Lock size={15} aria-hidden="true" /> {req.title}
-        </h2>
+        <div className="flex items-start justify-between gap-3">
+          <h2 id="pk-reauth-title" className="text-base font-semibold text-fg flex items-center gap-2">
+            <Lock size={15} aria-hidden="true" /> {req.title}
+          </h2>
+          <button type="button" onClick={onClose} aria-label={t('close')} className="text-fg-subtle hover:text-fg-muted shrink-0"><X size={16} /></button>
+        </div>
         <p className="text-xs text-fg-subtle">{withPassword ? t('pk_reauth_text') : t('pk_reauth_passkey_only')}</p>
         {withPassword && (
           <input
@@ -177,7 +180,10 @@ function RenameDialog({ p, onClose }: { p: PasskeyInfo; onClose: () => void }) {
   return (
     <Modal onClose={onClose} labelledBy="pk-rename-title" className="bg-surface rounded-lg shadow-2xl w-full max-w-sm p-5">
       <form onSubmit={save} className="space-y-3">
-        <h2 id="pk-rename-title" className="text-base font-semibold text-fg">{t('pk_rename')}</h2>
+        <div className="flex items-start justify-between gap-3">
+          <h2 id="pk-rename-title" className="text-base font-semibold text-fg">{t('pk_rename')}</h2>
+          <button type="button" onClick={onClose} aria-label={t('close')} className="text-fg-subtle hover:text-fg-muted shrink-0"><X size={16} /></button>
+        </div>
         <input autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} aria-label={t('pk_name_label')} className="input" />
         {error && <p role="alert" className="text-xs text-danger-fg">{error}</p>}
         <div className="flex justify-end gap-2">

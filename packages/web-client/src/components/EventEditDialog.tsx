@@ -13,6 +13,9 @@ import { instantToWallClock, wallClockToInstant } from '../lib/zonedTime.js';
 import { RecurrenceField } from './calendar/RecurrenceField.js';
 import { Avatar } from './Avatar.js';
 import { usePhotoForAddress } from '../hooks/useUserPhoto.js';
+import { fmt, useT } from '../i18n/useT.js';
+import type { TranslationKey } from '../i18n/translations.js';
+import { confirmDialog } from '../lib/confirm.js';
 
 /**
  * Event dialog of the calendar (create & edit).
@@ -62,23 +65,31 @@ const TIME_OPTIONS: string[] = (() => {
   return out;
 })();
 
-const PARTSTAT_BADGE: Record<string, { icon: React.ReactNode; color: string; label: string }> = {
-  ACCEPTED:       { icon: <CheckCircle2 size={12} />, color: 'text-success-fg bg-success-bg', label: 'Zugesagt' },
-  DECLINED:       { icon: <XCircle size={12} />,      color: 'text-danger-fg bg-danger-bg',       label: 'Abgesagt' },
-  TENTATIVE:      { icon: <HelpCircle size={12} />,   color: 'text-warning-fg bg-warning-bg', label: 'Vielleicht' },
-  'NEEDS-ACTION': { icon: <Clock size={12} />,        color: 'text-fg-subtle bg-surface-2',      label: 'Wartet' },
+const PARTSTAT_BADGE: Record<string, { icon: React.ReactNode; color: string; label: TranslationKey }> = {
+  ACCEPTED:       { icon: <CheckCircle2 size={12} />, color: 'text-success-fg bg-success-bg', label: 'dlg_ps_accepted' },
+  DECLINED:       { icon: <XCircle size={12} />,      color: 'text-danger-fg bg-danger-bg',       label: 'dlg_ps_declined' },
+  TENTATIVE:      { icon: <HelpCircle size={12} />,   color: 'text-warning-fg bg-warning-bg', label: 'dlg_ps_tentative' },
+  'NEEDS-ACTION': { icon: <Clock size={12} />,        color: 'text-fg-subtle bg-surface-2',      label: 'dlg_ps_waiting' },
 };
 
 // 9.4: "Anzeigen als" and reminder choices
-const SHOW_AS: Array<[ShowAs, string]> = [['FREE', 'Frei'], ['TENTATIVE', 'Mit Vorbehalt'], ['BUSY', 'Gebucht'], ['OOF', 'Abwesend']];
-const REMINDERS: Array<[number, string]> = [
-  [0, 'Zum Beginn'], [5, '5 Minuten vorher'], [15, '15 Minuten vorher'], [30, '30 Minuten vorher'],
-  [60, '1 Stunde vorher'], [120, '2 Stunden vorher'], [1440, '1 Tag vorher'], [2880, '2 Tage vorher'], [10080, '1 Woche vorher'],
-];
+const SHOW_AS: Array<[ShowAs, TranslationKey]> = [['FREE', 'dlg_show_free'], ['TENTATIVE', 'dlg_show_tentative'], ['BUSY', 'dlg_show_busy'], ['OOF', 'dlg_show_oof']];
+const REMINDERS: number[] = [0, 5, 15, 30, 60, 120, 1440, 2880, 10080];
+
+function reminderLabel(t: (k: TranslationKey) => string, m: number): string {
+  if (m === 0) return t('dlg_rem_0');
+  if (m === 10080) return t('dlg_rem_week');
+  if (m === 1440) return t('dlg_rem_day');
+  if (m % 1440 === 0) return fmt(t('dlg_rem_days'), { n: m / 1440 });
+  if (m === 60) return t('dlg_rem_hour');
+  if (m % 60 === 0) return fmt(t('dlg_rem_hours'), { n: m / 60 });
+  return fmt(t('dlg_rem_minutes'), { n: m });
+}
 const NO_REMINDER = 'none';
 
 /** One attendee: photo / initials (9.5), name, reply status and — when editable — remove. */
 function AttendeeChip({ attendee, onRemove }: { attendee: EventAttendee; onRemove: (() => void) | null }) {
+  const t = useT();
   const photoUrl = usePhotoForAddress(attendee.email);
   const badge = PARTSTAT_BADGE[attendee.partstat ?? 'NEEDS-ACTION']!;
   return (
@@ -87,11 +98,11 @@ function AttendeeChip({ attendee, onRemove }: { attendee: EventAttendee; onRemov
       <span className="font-medium text-fg truncate max-w-[160px]">
         {attendee.cn && attendee.cn !== attendee.email ? `${attendee.cn}` : attendee.email}
       </span>
-      <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${badge.color}`} title={badge.label}>
+      <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${badge.color}`} title={t(badge.label)}>
         {badge.icon}
       </span>
       {onRemove && (
-        <button aria-label={`Gast ${attendee.email} entfernen`} onClick={onRemove} className="p-0.5 text-fg-subtle hover:text-danger-fg ml-0.5">
+        <button aria-label={fmt(t('dlg_attendee_remove'), { email: attendee.email })} onClick={onRemove} className="p-0.5 text-fg-subtle hover:text-danger-fg ml-0.5">
           <X size={11} />
         </button>
       )}
@@ -142,6 +153,7 @@ const inputCls = 'border border-line-strong rounded px-2 py-1.5 text-sm bg-surfa
 export function EventEditDialog({
   eventId, occurrence = null, defaults, calendars, defaultWritableCalendarId, onClose,
 }: Props) {
+  const t = useT();
   const qc = useQueryClient();
   const isEdit = eventId !== null;
   const isOccurrence = isEdit && !!occurrence;
@@ -298,7 +310,7 @@ export function EventEditDialog({
   const createMut = useMutation({
     mutationFn: (body: object) => api.post('/calendar/events', body),
     onSuccess: () => {
-      toast.success(attendees.length > 0 ? 'Besprechung erstellt, Einladungen werden gesendet' : 'Termin erstellt');
+      toast.success(t(attendees.length > 0 ? 'dlg_ev_meeting_created' : 'dlg_ev_created'));
       invalidate();
       onClose();
     },
@@ -308,7 +320,7 @@ export function EventEditDialog({
   const updateMut = useMutation({
     mutationFn: (body: object) => api.put(`/calendar/events/${eventId}${occurrenceQuery}`, body),
     onSuccess: () => {
-      toast.success(isOccurrence ? 'Dieses Ereignis wurde gespeichert' : 'Termin gespeichert');
+      toast.success(t(isOccurrence ? 'dlg_ev_occ_saved' : 'dlg_ev_saved'));
       invalidate();
       onClose();
     },
@@ -318,7 +330,7 @@ export function EventEditDialog({
   const deleteMut = useMutation({
     mutationFn: () => api.delete(`/calendar/events/${eventId}${occurrenceQuery}`),
     onSuccess: () => {
-      toast.success(isOccurrence ? 'Ereignis aus der Serie gelöscht' : 'Termin gelöscht');
+      toast.success(t(isOccurrence ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
       invalidate();
       onClose();
     },
@@ -361,17 +373,22 @@ export function EventEditDialog({
   // page. Hence all hooks moved to the top and the loading `return` AFTER the hooks.
   const readOnly = isEdit && existing?.canWrite === false;
   const currentCal = useMemo(() => calendars.find((c) => c.id === calendarId), [calendars, calendarId]);
-  const title = isOccurrence ? 'Ereignis der Serie bearbeiten' : isEdit ? 'Termin bearbeiten' : attendees.length > 0 ? 'Neue Besprechung' : 'Neuer Termin';
+  const title = t(isOccurrence ? 'dlg_ev_title_occ' : isEdit ? 'dlg_ev_title_edit' : attendees.length > 0 ? 'dlg_ev_title_meeting' : 'dlg_ev_title_new');
 
   // Loading spinner for edit mode during GET
   if (isEdit && existingLoading) {
     return (
-      <div className="fixed inset-0 bg-scrim/40 flex items-center justify-center z-50">
-        <div className="bg-surface rounded-lg shadow-xl p-8 text-center">
-          <Loader2 size={28} className="animate-spin mx-auto text-accent-fg" />
-          <p className="text-sm text-fg-subtle mt-3">Termin wird geladen…</p>
+      <Modal
+        onClose={onClose}
+        label={t('state_loading')}
+        overlayClassName="fixed inset-0 bg-scrim/40 flex items-center justify-center z-50 p-4"
+        className="bg-surface rounded-lg shadow-xl p-8 text-center"
+      >
+        <div role="status">
+          <Loader2 size={28} className="animate-spin mx-auto text-accent-fg" aria-hidden="true" />
+          <p className="text-sm text-fg-subtle mt-3">{t('state_loading')}</p>
         </div>
-      </div>
+      </Modal>
     );
   }
 
@@ -386,23 +403,23 @@ export function EventEditDialog({
 
         {/* Header — title + refresh + close */}
         <div className="px-5 py-3 border-b border-line flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-fg-muted">{title}</h2>
+          <h2 className="text-base font-semibold text-fg">{title}</h2>
           <div className="flex items-center gap-2">
             {readOnly && (
               <span className="text-xs text-warning-fg bg-warning-bg px-2 py-1 rounded">
-                Nur Lesezugriff
+                {t('dlg_read_only')}
               </span>
             )}
             {isEdit && (
-              <button aria-label="Status der Gäste aktualisieren"
+              <button aria-label={t('dlg_ev_refresh')}
                 onClick={() => void refetchEvent()}
                 className="p-1.5 text-fg-subtle hover:text-accent-fg hover:bg-accent/10 rounded"
-                title="Status der Gäste aktualisieren"
+                title={t('dlg_ev_refresh')}
               >
                 <RefreshCw size={14} />
               </button>
             )}
-            <button onClick={onClose} className="text-fg-subtle hover:text-fg-muted text-xl leading-none px-2" aria-label="Schließen">×</button>
+            <button onClick={onClose} className="p-1 text-fg-subtle hover:text-fg-muted" aria-label={t('close')}><X size={16} /></button>
           </div>
         </div>
 
@@ -410,23 +427,23 @@ export function EventEditDialog({
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
           {isOccurrence && (
             <p className="text-xs text-info-fg bg-info-bg rounded px-3 py-2">
-              Änderungen gelten nur für dieses Ereignis. Wiederholung, Teilnehmer und Erinnerung gehören zur Serie.
+              {t('dlg_ev_occ_hint')}
             </p>
           )}
 
           {/* Calendar picker (own or writable only) */}
           <div className="flex items-center gap-2">
-            <span className="inline-block w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: currentCal?.color ?? '#0078D4' }} />
+            <span className="inline-block w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: currentCal?.color ?? '#006d77' }} />
             <select
               value={calendarId}
               onChange={(e) => setCalendarId(e.target.value)}
               disabled={isEdit || readOnly}
-              aria-label="Kalender"
+              aria-label={t('dlg_calendar')}
               className="text-xs bg-transparent border-0 text-fg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded-sm disabled:opacity-50"
             >
               {calendars.filter((c) => isEdit ? true : c.permission !== 'READ').map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}{c.shared ? ` (geteilt von ${c.ownerDisplayName ?? c.ownerEmail ?? '?'})` : ''}
+                  {c.name}{c.shared ? fmt(t('dlg_shared_by'), { name: c.ownerDisplayName ?? c.ownerEmail ?? '?' }) : ''}
                 </option>
               ))}
             </select>
@@ -438,8 +455,8 @@ export function EventEditDialog({
               type="text"
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="Titel hinzufügen"
-              aria-label="Titel"
+              placeholder={t('dlg_ev_title_ph')}
+              aria-label={t('dlg_ev_title_label')}
               disabled={readOnly}
               className="w-full border-b-2 border-line-strong focus:border-accent-fg text-lg font-medium bg-transparent px-1 py-2 focus:outline-none placeholder:text-fg-subtle disabled:opacity-60"
             />
@@ -466,8 +483,8 @@ export function EventEditDialog({
                       onChange={(e) => onAttendeeInputChange(e.target.value)}
                       onKeyDown={onAttendeeKeyDown}
                       onBlur={() => setTimeout(() => setShowSug(false), 150)}
-                      aria-label="Teilnehmer einladen"
-                      placeholder={attendees.length === 0 ? 'Erforderliche Teilnehmer einladen' : 'Weiteren Teilnehmer einladen…'}
+                      aria-label={t('dlg_ev_invite')}
+                      placeholder={t(attendees.length === 0 ? 'dlg_ev_invite_first' : 'dlg_ev_invite_more')}
                       className="w-full border-b border-line-strong focus:border-accent-fg bg-transparent px-1 py-1.5 text-sm focus:outline-none placeholder:text-fg-subtle"
                     />
                     {showSug && suggestions.length > 0 && (
@@ -490,10 +507,12 @@ export function EventEditDialog({
                 )}
                 {attendees.length > 0 && (
                   <p className="text-[11px] text-fg-subtle mt-1">
-                    {attendees.filter((a) => a.partstat === 'ACCEPTED').length} zugesagt ·
-                    {' '}{attendees.filter((a) => a.partstat === 'DECLINED').length} abgesagt ·
-                    {' '}{attendees.filter((a) => a.partstat === 'TENTATIVE').length} vielleicht ·
-                    {' '}{attendees.filter((a) => !a.partstat || a.partstat === 'NEEDS-ACTION').length} ausstehend
+                    {fmt(t('dlg_ev_counts'), {
+                      accepted: attendees.filter((a) => a.partstat === 'ACCEPTED').length,
+                      declined: attendees.filter((a) => a.partstat === 'DECLINED').length,
+                      tentative: attendees.filter((a) => a.partstat === 'TENTATIVE').length,
+                      pending: attendees.filter((a) => !a.partstat || a.partstat === 'NEEDS-ACTION').length,
+                    })}
                   </p>
                 )}
               </div>
@@ -508,7 +527,7 @@ export function EventEditDialog({
             <div className="flex-1 grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_auto] gap-2 items-center">
               <input
                 type="date"
-                aria-label="Beginn (Datum)"
+                aria-label={t('dlg_ev_start_date')}
                 value={startDate}
                 onChange={(e) => {
                   setStartDate(e.target.value);
@@ -520,7 +539,7 @@ export function EventEditDialog({
               {!allDay && (
                 <input
                   type="time"
-                  aria-label="Beginn (Uhrzeit)"
+                  aria-label={t('dlg_ev_start_time')}
                   list="cal-time-options"
                   step={900}
                   value={startTime}
@@ -529,10 +548,10 @@ export function EventEditDialog({
                   className={`${inputCls} w-[110px]`}
                 />
               )}
-              {allDay && <span className="text-xs text-fg-subtle px-2">ganztägig</span>}
+              {allDay && <span className="text-xs text-fg-subtle px-2">{t('dlg_ev_all_day_short')}</span>}
               <input
                 type="date"
-                aria-label="Ende (Datum)"
+                aria-label={t('dlg_ev_end_date')}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
                 disabled={readOnly}
@@ -541,7 +560,7 @@ export function EventEditDialog({
               {!allDay && (
                 <input
                   type="time"
-                  aria-label="Ende (Uhrzeit)"
+                  aria-label={t('dlg_ev_end_time')}
                   list="cal-time-options"
                   step={900}
                   value={endTime}
@@ -553,11 +572,11 @@ export function EventEditDialog({
               {/* Datalist with 15-min suggestions — the browser shows them as a dropdown
                   on focus, but the user can also freely type "13:42" */}
               <datalist id="cal-time-options">
-                {TIME_OPTIONS.map((t) => <option key={t} value={t} />)}
+                {TIME_OPTIONS.map((o) => <option key={o} value={o} />)}
               </datalist>
               <label className="col-span-full inline-flex items-center gap-2 text-xs text-fg-subtle mt-1">
                 <input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} disabled={readOnly} className="rounded" />
-                Ganztägig
+                {t('dlg_ev_all_day')}
               </label>
             </div>
           </div>
@@ -574,8 +593,8 @@ export function EventEditDialog({
               type="text"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              placeholder="Ort hinzufügen"
-              aria-label="Ort"
+              placeholder={t('dlg_ev_location_ph')}
+              aria-label={t('dlg_ev_location')}
               disabled={readOnly}
               className="flex-1 border-b border-line-strong focus:border-accent-fg bg-transparent px-1 py-1.5 text-sm focus:outline-none placeholder:text-fg-subtle"
             />
@@ -586,21 +605,21 @@ export function EventEditDialog({
             <Eye size={18} className="text-fg-subtle mt-2 shrink-0" />
             <div className="flex flex-wrap gap-2 items-center">
               <label className="inline-flex items-center gap-1.5 text-xs text-fg-subtle">
-                Anzeigen als
+                {t('dlg_ev_show_as')}
                 <select value={showAs} onChange={(e) => setShowAs(e.target.value as ShowAs)} disabled={readOnly} className={inputCls}>
-                  {SHOW_AS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  {SHOW_AS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
                 </select>
               </label>
               <select
-                aria-label="Sichtbarkeit"
+                aria-label={t('dlg_ev_visibility')}
                 value={classification}
                 onChange={(e) => setClassification(e.target.value as 'PUBLIC' | 'PRIVATE' | 'CONFIDENTIAL')}
                 disabled={readOnly}
                 className={inputCls}
               >
-                <option value="PUBLIC">Öffentlich (alle Details sichtbar)</option>
-                <option value="PRIVATE">Privat (nur „Beschäftigt")</option>
-                <option value="CONFIDENTIAL">Vertraulich (für Gäste unsichtbar)</option>
+                <option value="PUBLIC">{t('dlg_ev_public')}</option>
+                <option value="PRIVATE">{t('dlg_ev_private')}</option>
+                <option value="CONFIDENTIAL">{t('dlg_ev_confidential')}</option>
               </select>
             </div>
           </div>
@@ -610,22 +629,22 @@ export function EventEditDialog({
               <Bell size={18} className="text-fg-subtle shrink-0" />
               <div className="flex flex-wrap gap-3 items-center">
                 <select
-                  aria-label="Erinnerung"
+                  aria-label={t('dlg_ev_reminder')}
                   value={reminderMinutes === null ? NO_REMINDER : String(reminderMinutes)}
                   onChange={(e) => setReminderMinutes(e.target.value === NO_REMINDER ? null : Number(e.target.value))}
                   disabled={readOnly}
                   className={inputCls}
                 >
-                  <option value={NO_REMINDER}>Keine Erinnerung</option>
-                  {REMINDERS.map(([v, l]) => <option key={v} value={String(v)}>{l}</option>)}
-                  {reminderMinutes !== null && !REMINDERS.some(([v]) => v === reminderMinutes) && (
-                    <option value={String(reminderMinutes)}>{reminderMinutes} Minuten vorher</option>
+                  <option value={NO_REMINDER}>{t('dlg_rem_none')}</option>
+                  {REMINDERS.map((v) => <option key={v} value={String(v)}>{reminderLabel(t, v)}</option>)}
+                  {reminderMinutes !== null && !REMINDERS.includes(reminderMinutes) && (
+                    <option value={String(reminderMinutes)}>{reminderLabel(t, reminderMinutes)}</option>
                   )}
                 </select>
                 <label className="inline-flex items-center gap-2 text-xs text-fg-subtle">
                   <input type="checkbox" checked={reminderByMail} onChange={(e) => setReminderByMail(e.target.checked)}
                     disabled={readOnly || reminderMinutes === null} className="rounded" />
-                  Auch per E-Mail
+                  {t('dlg_ev_reminder_mail')}
                 </label>
               </div>
             </div>
@@ -637,8 +656,8 @@ export function EventEditDialog({
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Notizen, Tagesordnung, Links zur Besprechung…"
-              aria-label="Notizen"
+              placeholder={t('dlg_ev_notes_ph')}
+              aria-label={t('dlg_ev_notes')}
               rows={6}
               disabled={readOnly}
               className="flex-1 border border-line-strong rounded p-2 text-sm bg-surface focus:outline-none focus:ring-1 focus:ring-accent-fg placeholder:text-fg-subtle resize-y"
@@ -650,9 +669,9 @@ export function EventEditDialog({
             <div className="text-[11px] text-fg-subtle border-t border-line pt-3 flex items-center gap-3">
               <CalendarIcon size={12} />
               <span>
-                Organisator: <strong className="text-fg-muted">{existing.organizer ?? '—'}</strong>
+                {t('dlg_ev_organizer')} <strong className="text-fg-muted">{existing.organizer ?? '—'}</strong>
               </span>
-              {(existing.sequence ?? 0) > 0 && <span>· {existing.sequence}× geändert</span>}
+              {(existing.sequence ?? 0) > 0 && <span>{fmt(t('dlg_ev_sequence'), { n: existing.sequence ?? 0 })}</span>}
             </div>
           )}
         </div>
@@ -662,34 +681,35 @@ export function EventEditDialog({
           <div>
             {isEdit && !readOnly && (
               <button
-                onClick={() => {
-                  const question = isOccurrence
-                    ? `Nur dieses Ereignis von „${summary}" löschen? Die übrigen Termine der Serie bleiben erhalten.`
-                    : `Termin „${summary}" wirklich löschen?${attendees.length > 0 ? ' Alle Gäste erhalten eine Absage-Mail.' : ''}`;
-                  if (window.confirm(question)) deleteMut.mutate();
+                onClick={async () => {
+                  const ok = await confirmDialog(isOccurrence
+                    ? { title: t('confirm_occurrence_delete_title'), message: t('confirm_occurrence_delete_body'), confirmLabel: t('confirm_delete') }
+                    : {
+                        title: fmt(t('confirm_event_delete_title'), { name: summary }),
+                        message: t(attendees.length > 0 ? 'confirm_event_delete_attendees' : 'confirm_event_delete_body'),
+                        confirmLabel: t('confirm_delete'),
+                      });
+                  if (ok) deleteMut.mutate();
                 }}
                 disabled={deleteMut.isPending}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-line-strong text-danger-fg hover:bg-danger-bg rounded disabled:opacity-50"
               >
                 <Trash2 size={14} />
-                {isOccurrence ? 'Dieses Ereignis löschen' : 'Löschen'}
+                {t(isOccurrence ? 'dlg_ev_delete_occ' : 'delete')}
               </button>
             )}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              onClick={onClose}
-              className="px-4 py-1.5 text-sm border border-line-strong text-fg-muted rounded hover:bg-surface-2"
-            >
-              Abbrechen
+            <button onClick={onClose} className="btn-secondary">
+              {t('cancel')}
             </button>
             <button
               onClick={handleSave}
               disabled={!canSave || createMut.isPending || updateMut.isPending || readOnly}
-              className="flex items-center gap-1.5 px-5 py-1.5 text-sm bg-accent hover:bg-accent/90 text-white rounded font-medium disabled:opacity-50"
+              className="btn-primary"
             >
               <Save size={14} />
-              {createMut.isPending || updateMut.isPending ? 'Speichern…' : attendees.length > 0 && !isEdit ? 'Senden' : 'Speichern'}
+              {createMut.isPending || updateMut.isPending ? t('dlg_saving') : attendees.length > 0 && !isEdit ? t('dlg_send') : t('save')}
             </button>
           </div>
         </div>

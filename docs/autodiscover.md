@@ -78,6 +78,9 @@ The body is read as text whatever the `Content-Type` says (some device clients s
   name is configured and HTTPS has a trusted certificate (a Let's Encrypt production or uploaded
   certificate active for HTTPS, or `MAPI_HTTPS_TRUSTED=true` behind an external TLS terminator).
   With it a MAPI-capable desktop client creates a MAPI over HTTP account; see [mapi.md](mapi.md).
+* 10.12: with the mapiHttp block (own account only), a `<Protocol Type="WEB">` with `<ASUrl>`
+  (MS-OXDSCLI 2.2.4.1.1.2.6.2) naming the availability service for colleagues' free/busy,
+  `https://<host>/EWS/Exchange.asmx` — see [mapi.md](mapi.md#freebusy-availability).
 * No `EXCH`, `EXPR`, `EXHTTP` or EWS blocks — those would make the client attempt an RPC
   connection (and MS-OXDSCLI forbids `EXCH` / `EXPR` next to `mapiHttp`). CoreMail never sends
   `redirectUrl` either (single server, no foreign Autodiscover endpoint to point at).

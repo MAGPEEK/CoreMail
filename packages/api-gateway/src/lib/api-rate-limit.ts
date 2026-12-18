@@ -22,6 +22,7 @@
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import { ipKeyGenerator } from 'express-rate-limit';
 import { FixedWindowCounter } from '@coremail/core';
+import { EWS_AVAILABILITY_PATH } from './legacy-paths.js';
 
 /** The in-process counter (shared implementation in @coremail/core, 9.4). */
 export { FixedWindowCounter };
@@ -121,7 +122,8 @@ export interface ClassifyInput {
 
 /** Pure: bucket of a request; `verify` maps an access token to its user id (null = invalid). */
 export function classifyRequest(req: ClassifyInput, verify: (token: string) => string | null): RateLimitClass {
-  if (isMapiPath(req.path)) return { kind: 'exempt' };
+  // 10.12: the availability POST is counted by the mapi-server too (per authenticated account)
+  if (isMapiPath(req.path) || (req.method === 'POST' && EWS_AVAILABILITY_PATH.test(req.path))) return { kind: 'exempt' };
   const path = req.path.toLowerCase();
   const isApi = API_PATHS.some((p) => path === p.replace(/\/$/, '') || path.startsWith(p));
   if (!isApi && (req.method === 'GET' || req.method === 'HEAD')) return { kind: 'exempt' };

@@ -17,6 +17,11 @@
  * The CN belongs to a version key (calendar + updatedAt): a MAPI write allocates it in its
  * own transaction (`mapi`), every other writer's change is noticed by the next MAPI read
  * (eventChangeNumbers), which gives the new version its CN then.
+ *
+ * 10.12: a calendar shared with another user (CalendarShare) is a calendar folder in that user's
+ * mailbox too; there its events need CNs from that mailbox's counter (`viewer`: MapiEventView,
+ * one row per event and mailbox). A MAPI write invalidates the CNs every other mailbox holds for
+ * the event, so a write that keeps the version key (a bag-only save) still reaches the others.
  */
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '@coremail/core';
@@ -24,7 +29,7 @@ import { prisma } from '../prisma/index.js';
 import { announceCalendarChange, announceUserEvent } from '../realtime/announce.js';
 import { deleteCalendarEventRow, recordEventTombstone } from '../dav-tombstones.js';
 import { allocateModSeqs } from '../message-store.js';
-import { parseCalendarObject } from '@coremail/core/calendar';
+import { granteeView, parseCalendarObject } from '@coremail/core/calendar';
 import { columnsOf, withUid } from './event-ical.js';
 
 const log = createLogger('calendar-event-store');
@@ -50,18 +55,29 @@ export function freshMapiProps(
   return bag && bag.eventUpdatedAt.getTime() === event.updatedAt.getTime() ? Buffer.from(bag.props) : null;
 }
 
-type Tx = Pick<typeof prisma, 'mapiCalendarProps' | 'mapiEventChange' | 'mailbox' | 'message'>;
+type Tx = Pick<typeof prisma, 'mapiCalendarProps' | 'mapiEventChange' | 'mapiEventView' | 'mailbox' | 'message'>;
 
 /** The version a change number belongs to: the calendar holding the event and its updatedAt. */
 export const eventVersionKey = (calendarId: string, updatedAt: Date): string => `${calendarId}:${updatedAt.getTime()}`;
 
-/** MAPI side of an event write: the change number goes to `mailboxId`'s counter; `pcl` = the client's uploaded PCL. */
-export interface MapiWriteInfo { mailboxId: string; pcl: Buffer | null }
+/**
+ * MAPI side of an event write: the change number goes to `mailboxId`'s counter; `pcl` = the client's
+ * uploaded PCL; `viewer` (10.12): `mailboxId` is not the owner's (a shared calendar: MapiEventView).
+ */
+export interface MapiWriteInfo { mailboxId: string; pcl: Buffer | null; viewer?: boolean }
 
-/** A new change number for the event version written in `tx`. */
+/** A new change number for the event version written in `tx`; the CNs other mailboxes hold go stale. */
 async function writeChangeNumber(tx: Tx, eventId: string, versionKey: string, mapi: MapiWriteInfo): Promise<void> {
   const changeNumber = await allocateModSeqs(tx as never, mapi.mailboxId, 1);
   const data = { versionKey, changeNumber, pcl: mapi.pcl };
+  const { mailboxId } = mapi;
+  await tx.mapiEventView.deleteMany({ where: { calendarEventId: eventId, mailboxId: { not: mailboxId } } });
+  if (mapi.viewer) {
+    await tx.mapiEventChange.deleteMany({ where: { calendarEventId: eventId } });
+    const key = { calendarEventId_mailboxId: { calendarEventId: eventId, mailboxId } };
+    await tx.mapiEventView.upsert({ where: key, create: { calendarEventId: eventId, mailboxId, ...data }, update: data });
+    return;
+  }
   await tx.mapiEventChange.upsert({ where: { calendarEventId: eventId }, create: { calendarEventId: eventId, ...data }, update: data });
 }
 
@@ -69,21 +85,25 @@ export interface EventVersion { id: string; calendarId: string; updatedAt: Date 
 export interface EventChange { changeNumber: bigint; pcl: Buffer | null }
 
 /**
- * The change numbers of the events' current versions (`mailboxId` = the owner's mailbox): a
+ * The change numbers of the events' current versions (`mailboxId` = the owner's mailbox; `viewer`
+ * 10.12: another mailbox the events are shown in, MapiEventView): a
  * version that has none yet (changed by another writer, moved, new) gets the next CN of the
  * mailbox counter now. The CNs are allocated under the mailbox row lock in the transaction
  * that stores them, so a reader of the CN counter never sees a CN before its row; what another
  * reader stored for the same version meanwhile wins. Events deleted meanwhile are left out.
  */
-export async function eventChangeNumbers(mailboxId: string, events: readonly EventVersion[], retry = true): Promise<Map<string, EventChange>> {
+export async function eventChangeNumbers(mailboxId: string, events: readonly EventVersion[], viewer = false, retry = true): Promise<Map<string, EventChange>> {
   const out = new Map<string, EventChange>();
   if (events.length === 0) return out;
   const keyOf = (e: EventVersion): string => eventVersionKey(e.calendarId, e.updatedAt);
   const select = { calendarEventId: true, versionKey: true, changeNumber: true, pcl: true } as const;
   type Row = { calendarEventId: string; versionKey: string; changeNumber: bigint; pcl: Uint8Array | null };
   const take = (r: Row): EventChange => ({ changeNumber: r.changeNumber, pcl: r.pcl ? Buffer.from(r.pcl) : null });
+  const find = (db: Pick<Tx, 'mapiEventChange' | 'mapiEventView'>, ids: string[]): Promise<Row[]> => viewer
+    ? db.mapiEventView.findMany({ where: { mailboxId, calendarEventId: { in: ids } }, select })
+    : db.mapiEventChange.findMany({ where: { calendarEventId: { in: ids } }, select });
   const stored = new Map<string, Row>();
-  for (const r of await prisma.mapiEventChange.findMany({ where: { calendarEventId: { in: events.map((e) => e.id) } }, select })) stored.set(r.calendarEventId, r);
+  for (const r of await find(prisma, events.map((e) => e.id))) stored.set(r.calendarEventId, r);
   const stale: EventVersion[] = [];
   for (const e of events) {
     const r = stored.get(e.id);
@@ -94,23 +114,41 @@ export async function eventChangeNumbers(mailboxId: string, events: readonly Eve
     await prisma.$transaction(async (tx) => {
       const first = await allocateModSeqs(tx, mailboxId, stale.length);
       const ids = stale.map((e) => e.id);
-      const now = new Map((await tx.mapiEventChange.findMany({ where: { calendarEventId: { in: ids } }, select })).map((r) => [r.calendarEventId, r]));
+      const now = new Map((await find(tx, ids)).map((r) => [r.calendarEventId, r]));
       const live = new Set((await tx.calendarEvent.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((r) => r.id));
       for (const [i, e] of stale.entries()) {
         const r = now.get(e.id);
         if (r && r.versionKey === keyOf(e)) { out.set(e.id, take(r)); continue; }
         if (!live.has(e.id)) continue;
         const data = { versionKey: keyOf(e), changeNumber: first + BigInt(i), pcl: null };
-        await tx.mapiEventChange.upsert({ where: { calendarEventId: e.id }, create: { calendarEventId: e.id, ...data }, update: data });
+        if (viewer) {
+          const key = { calendarEventId_mailboxId: { calendarEventId: e.id, mailboxId } };
+          await tx.mapiEventView.upsert({ where: key, create: { calendarEventId: e.id, mailboxId, ...data }, update: data });
+        } else {
+          await tx.mapiEventChange.upsert({ where: { calendarEventId: e.id }, create: { calendarEventId: e.id, ...data }, update: data });
+        }
         out.set(e.id, { changeNumber: data.changeNumber, pcl: null });
       }
     });
   } catch (err) {
     // an event deleted between the check and the insert (foreign key): once more without it
     if (!retry) throw err;
-    return eventChangeNumbers(mailboxId, events, false);
+    return eventChangeNumbers(mailboxId, events, viewer, false);
   }
   return out;
+}
+
+/**
+ * 10.12: an event as a viewer who is not its owner sees it over MAPI — the CalDAV / REST rule
+ * (granteeView): null = hidden (CONFIDENTIAL); a masked copy (PRIVATE) never carries the MAPI
+ * property bag, which may hold the body or anything else the mask removes.
+ */
+export function eventForViewer<T extends { icalData: string; mapiProps: Buffer | null }>(
+  event: T, classification: string | null, isOwner: boolean,
+): (T & { masked: boolean }) | null {
+  const view = granteeView(event.icalData, classification, isOwner);
+  if (!view) return null;
+  return view.masked ? { ...event, icalData: view.data, mapiProps: null, masked: true } : { ...event, masked: false };
 }
 
 /** Store (or drop) the bag of an event at the event version `eventUpdatedAt`. */

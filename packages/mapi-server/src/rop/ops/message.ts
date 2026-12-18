@@ -28,7 +28,7 @@ import { isLocalReplicaId, messageCounter } from '../../ics/keys.js';
 import { appointmentMessage, appointmentOf, snapshotOf } from '../../objects/appointment.js';
 import { AppointmentWriteError, appointmentBag, newAppointment, patchedAppointment } from '../../objects/appointment-write.js';
 import { associatedBag, encodeAssociated } from '../../objects/associated.js';
-import { countersOf, eventCounter } from './calendar.js';
+import { appointmentWritable, assertCalendarWritable, assertEventWritable, countersOf, eventCounter } from './calendar.js';
 import { afterMeeting, prepareMeeting } from './meeting.js';
 import { isMeetingClass, meetingKindOf } from '../../objects/meeting.js';
 import type { BufferWriter } from '../../wire/writer.js';
@@ -39,7 +39,7 @@ import { counterOf, folderNode, keepMessageId, refreshView } from './common.js';
 import { ensureContent } from './content.js';
 import { composeMessage } from './compose.js';
 import { blockingUpload } from '../../ics/fx-upload.js';
-import { adoptOrReplace, keepableClientId, recordChange, saveImported } from './sync-import.js';
+import { adoptEventId, keepableClientId, recordChange, saveImported } from './sync-import.js';
 import {
   APPOINTMENT_RECIPIENT_COLUMNS, readRecipientRow, writeSmtpRecipientRow, writeTypedString, type ParsedRecipientRow,
 } from './recipients.js';
@@ -161,8 +161,8 @@ export async function findMessages(
       const records = new Map((await store.calendarEvents(logon.mailbox, [...new Set(wanted.map((i) => eventIds.get(counters[i]!)!))])).map((r) => [r.id, r]));
       for (const i of wanted) {
         const record = records.get(eventIds.get(counters[i]!)!);
-        // 10.11: writable on the own logon only (a delegate or shared logon reads).
-        if (record) out[i] = appointmentMessage(logon, folderCounter, counters[i]!, record, now, !readOnly && logon.mailbox.kind === 'own');
+        // 10.12: writable where the logon may write the calendar, never a masked event
+        if (record) out[i] = appointmentMessage(logon, folderCounter, counters[i]!, record, now, !readOnly && appointmentWritable(logon, calendar, record));
       }
     }
   }
@@ -301,7 +301,7 @@ export const ropCreateMessage = defineRop<CreateReq>({
     // 10.11: folder-associated messages may live in any folder; appointments in a calendar of the own mailbox.
     const calendar = req.associated ? undefined : node.calendar;
     if (!req.associated && !node.record && node.special !== 'outbox' && !calendar) throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
-    if (calendar && logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+    if (calendar) assertCalendarWritable(logon, calendar);
     const counter = ctx.session.nextDraftCounter();
     const message: MessageState = {
       folderCounter, counter, summary: null, props: newMessageBag(logon, folderCounter, counter, ctx.now()),
@@ -385,8 +385,13 @@ const EVENT_WRITE_ERRORS = { 'not-found': Ec.NotFound, invalid: Ec.InvalidParame
  * plus the property bag of what iCalendar cannot hold.
  */
 async function persistAppointment(ctx: RopContext, logon: LogonState, message: MessageState): Promise<void> {
-  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
   const a = message.appointment!;
+  // 10.12: the calendar's access now (a share or delegation may have changed since the message was opened)
+  const calendar = (await refreshView(ctx.store, logon)).ofCalendar(a.calendarId)?.calendar;
+  assertCalendarWritable(logon, calendar);
+  assertEventWritable(a.record);
+  // a shared calendar's events belong to its owner: own response and default organizer are the owner's (as read: record.owner)
+  const author = calendar.sharedBy ? { ...logon, mailbox: { ...logon.mailbox, email: calendar.sharedBy.email, displayName: calendar.sharedBy.displayName } } : logon;
   const now = ctx.now();
   const bagFor = (record: CalendarEventRecord, counter: bigint): Buffer | null => {
     const computed = appointmentOf(logon, message.folderCounter, counter, { ...record, mapiProps: null }, now, false);
@@ -398,18 +403,18 @@ async function persistAppointment(ctx: RopContext, logon: LogonState, message: M
   let replaced = false;
   try {
     if (!a.record) {
-      const icalData = newAppointment(logon, message, now);
+      const icalData = newAppointment(author, message, now);
       const draft = { id: '', calendarId: a.calendarId, icalData, createdAt: now, updatedAt: now, mapiProps: null, changeNumber: 0n, pcl: null };
       const result = await ctx.store.createCalendarEvent(logon.mailbox, a.calendarId, icalData, bagFor(draft, message.counter), pcl);
       if (!result.ok) throw new RopError(EVENT_WRITE_ERRORS[result.reason], `appointment not created: ${result.reason}`);
       id = result.id;
       // an imported new appointment keeps the client's ID when it may (MapiObject)
-      if (imp?.clientId != null) replaced = !(await adoptOrReplace(ctx.store, logon.mailbox.mailboxId, { calendarEventId: id }, imp.clientId));
+      if (imp?.clientId != null) replaced = !(await adoptEventId(ctx.store, logon, calendar, id, imp.clientId));
     } else {
       const current = (await ctx.store.calendarEvents(logon.mailbox, [a.record.id]))[0];
       if (!current) throw new RopError(Ec.NotFound, 'the appointment was deleted');
       // a cached-mode import carries the whole message; an online save only what the client set
-      const icalData = patchedAppointment(logon, a.base ?? snapshotOf(message), message, current.icalData, now, imp !== null);
+      const icalData = patchedAppointment(author, a.base ?? snapshotOf(message), message, current.icalData, now, imp !== null);
       const bag = bagFor({ ...current, icalData: icalData ?? current.icalData }, message.counter);
       const sameBag = bag === null ? current.mapiProps === null : current.mapiProps?.equals(bag) === true;
       if (icalData !== null || !sameBag) {

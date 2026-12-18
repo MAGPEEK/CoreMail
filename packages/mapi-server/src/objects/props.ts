@@ -12,7 +12,7 @@ import {
 import { changeKey, changeNumberId, downloadPcl, folderChangeNumber, messageCounter, predecessorChangeList, sourceKey } from '../ics/keys.js';
 import type { FolderNode } from './mailbox-view.js';
 import type { LogonState, AttachmentState, RecipientState } from './state.js';
-import type { AttachmentRecord, MessageContent, MessageSummary } from '../store/types.js';
+import { DELETED_APPOINTMENT_FLAG, type AttachmentRecord, type MessageContent, type MessageSummary } from '../store/types.js';
 
 /**
  * PidTagStoreSupportMask (MS-OXCSTOR 2.2.2.1): ENTRYID_UNIQUE, SEARCH_OK, MODIFY_OK,
@@ -85,9 +85,11 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.Subfolders, children.length > 0);
   bag.set(Tag.FolderChildCount, children.length);
   bag.set(Tag.AttributeHidden, node.hidden);
-  bag.set(Tag.Access, mailbox.readOnly ? ACCESS_READ : ACCESS_FULL);
-  bag.set(Tag.AccessLevel, mailbox.readOnly ? 0 : 1);
-  bag.set(Tag.Rights, mailbox.readOnly ? RIGHTS_READ_ONLY : RIGHTS_OWNER);
+  // 10.12: a calendar the logon may only read (READ share, read-only delegation) is a read-only folder
+  const readOnly = mailbox.readOnly || node.calendar?.access === 'read';
+  bag.set(Tag.Access, readOnly ? ACCESS_READ : ACCESS_FULL);
+  bag.set(Tag.AccessLevel, readOnly ? 0 : 1);
+  bag.set(Tag.Rights, readOnly ? RIGHTS_READ_ONLY : RIGHTS_OWNER);
   bag.set(Tag.HierarchyChangeNumber, children.length);
   if (node.containerClass) bag.set(Tag.ContainerClass, node.containerClass);
   if (node.record) {
@@ -169,7 +171,8 @@ export function messageSummaryBag(logon: LogonState, folderCounter: bigint, m: M
   bag.set(Tag.PredecessorChangeList, downloadPcl(guids, m));
   bag.set(Tag.ChangeNumber, changeNumberId(m.modSeq));
   bag.set(Tag.ObjectType, ObjectType.Message);
-  bag.set(Tag.MessageClass, 'IPM.Note');
+  // 10.12: an appointment moved to Deleted Items stays one (objects/deleted-appointment.ts)
+  bag.set(Tag.MessageClass, m.flags.includes(DELETED_APPOINTMENT_FLAG) ? 'IPM.Appointment' : 'IPM.Note');
   bag.set(Tag.Subject, m.subject);
   bag.set(Tag.SubjectPrefix, prefix);
   bag.set(Tag.NormalizedSubject, normalized);

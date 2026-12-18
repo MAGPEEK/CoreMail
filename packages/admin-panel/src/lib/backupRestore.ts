@@ -183,7 +183,7 @@ export function uploadQuery(mode: RestoreMode, folderId: string): string {
  */
 export async function withRestoreConfirmations<T>(
   send: (extra: Record<string, string>) => Promise<T>,
-  ask: (message: string) => boolean,
+  ask: (message: string) => boolean | Promise<boolean>,
 ): Promise<T | null> {
   const extra: Record<string, string> = {};
   for (;;) {
@@ -193,10 +193,10 @@ export async function withRestoreConfirmations<T>(
       const err = (e ?? {}) as { status?: number; code?: string; existingId?: string; message?: string };
       if (err.status !== 409) throw e;
       if (err.code === 'RESTORE_TARGET_MISMATCH' && err.existingId && !extra['confirmTarget']) {
-        if (!ask(err.message ?? '')) return null;
+        if (!(await ask(err.message ?? ''))) return null;
         extra['confirmTarget'] = err.existingId;
       } else if (err.code === 'RESTORE_OVER_QUOTA' && !extra['force']) {
-        if (!ask(err.message ?? '')) return null;
+        if (!(await ask(err.message ?? ''))) return null;
         extra['force'] = 'true';
       } else {
         throw e;
@@ -347,7 +347,7 @@ export function backupCoverage(schedules: readonly ScheduleLite[]): CoverageItem
     {
       what: 'Kopie außerhalb des Servers',
       state: 'manual',
-      detail: 'Backups liegen im Bucket coremail-backups — beim mitgelieferten MinIO auf demselben Server; extern kopieren oder ein externes S3-Ziel verwenden',
+      detail: 'Backups liegen im Bucket coremail-backups — beim mitgelieferten Objektspeicher auf demselben Server; extern kopieren oder ein externes S3-Ziel verwenden',
     },
   ];
 }

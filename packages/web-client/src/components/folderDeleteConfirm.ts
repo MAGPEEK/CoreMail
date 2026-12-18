@@ -1,21 +1,33 @@
 import { fmt } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
+import { confirmDialog } from '../lib/confirm.js';
 import {
   summarizeFolderSubtree, folderDeleteConfirmKey, folderDeleteQuery, type FolderNodeLike,
 } from '../lib/folderDelete.js';
 
+const BODY: Record<ReturnType<typeof folderDeleteConfirmKey>, TranslationKey> = {
+  folder_delete_confirm: 'confirm_folder_body_empty',
+  folder_delete_confirm_mail: 'confirm_folder_body_mail',
+  folder_delete_confirm_tree: 'confirm_folder_body_tree',
+};
+
 /**
  * Asks before a folder delete, with the number of subfolders and messages that go
- * (lib/folderDelete.ts). Returns the query string for the DELETE request, or null
+ * (lib/folderDelete.ts). Resolves the query string for the DELETE request, or null
  * when the user cancelled.
  */
-export function confirmFolderDelete(
+export async function confirmFolderDelete(
   t: (key: TranslationKey) => string,
   name: string,
   folderId: string,
   all: readonly FolderNodeLike[],
-): string | null {
+): Promise<string | null> {
   const summary = summarizeFolderSubtree(folderId, all);
-  const text = fmt(t(folderDeleteConfirmKey(summary)), { name, count: summary.count, subfolders: summary.subfolders });
-  return window.confirm(text) ? folderDeleteQuery(summary) : null;
+  const vars = { name, count: summary.count, subfolders: summary.subfolders };
+  const ok = await confirmDialog({
+    title: fmt(t('folder_delete_confirm'), vars),
+    message: fmt(t(BODY[folderDeleteConfirmKey(summary)]), vars),
+    confirmLabel: t('confirm_delete'),
+  });
+  return ok ? folderDeleteQuery(summary) : null;
 }

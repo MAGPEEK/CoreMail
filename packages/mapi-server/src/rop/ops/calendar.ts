@@ -2,13 +2,20 @@
  * 10.11: the appointments of a calendar folder (objects/appointment.ts) for tables and
  * RopOpenMessage, and the calendar folder writes: the Calendar folder shows the default
  * calendar (never deleted, renamed or moved), its subfolders the other calendars of the
- * owner (create / rename / delete = the calendar's; no deeper levels). Own logon only.
+ * owner (create / rename / delete = the calendar's; no deeper levels).
+ *
+ * 10.12: what a logon may do follows each calendar's access (store CalendarRecord.access): an
+ * own logon owns its calendars and writes events of WRITE shares, a delegated logon writes the
+ * delegator's events with full access; READ shares and read-only delegations only read, and a
+ * masked event (PRIVATE, seen by someone else) is never written. Calendars shared with the
+ * user are subfolders of Calendar too, but are never renamed, deleted or given subfolders.
  */
 import { Ec, RopError } from '../codes.js';
+import { assertWritable } from '../context.js';
 import { appointmentCounters } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { LogonState } from '../../objects/state.js';
-import type { CalendarEventKey, CalendarEventRecord, CalendarWrite, MailStore } from '../../store/types.js';
+import type { CalendarEventKey, CalendarEventRecord, CalendarRecord, CalendarWrite, MailStore } from '../../store/types.js';
 
 export interface CalendarItem { counter: bigint; record: CalendarEventRecord }
 
@@ -53,9 +60,34 @@ function calendarWrite(result: CalendarWrite): string {
   return result.id;
 }
 
-function assertOwnCalendars(logon: LogonState): void {
-  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'calendars are changed in the own mailbox only');
+/** 10.12: calendars are created, renamed and deleted among the mailbox's own only (never a shared one). */
+function assertOwnCalendars(logon: LogonState, calendar?: CalendarRecord): void {
+  assertWritable(logon);
+  if (logon.mailbox.kind === 'shared' || calendar?.sharedBy || calendar?.access === 'read') {
+    throw new RopError(Ec.AccessDenied, 'calendars are changed among the mailbox\'s own only');
+  }
 }
+
+/** 10.12: refuses event writes in a calendar the logon may only read (a masked event: assertEventWritable). */
+export function assertCalendarWritable(logon: LogonState, calendar: CalendarRecord | undefined): asserts calendar is CalendarRecord {
+  assertWritable(logon);
+  if (!calendar || calendar.access === 'read') throw new RopError(Ec.AccessDenied, 'this calendar is read-only for this account');
+}
+
+/** 10.12: an event the logon sees masked is never written back (granteeMayWrite). */
+export function assertEventWritable(record: CalendarEventRecord | null | undefined): void {
+  if (record?.masked) throw new RopError(Ec.AccessDenied, 'this appointment is private');
+}
+
+/** 10.12: an appointment opened for writing: a writable calendar and an unmasked event. */
+export const appointmentWritable = (logon: LogonState, calendar: CalendarRecord, record: CalendarEventRecord): boolean =>
+  !logon.mailbox.readOnly && calendar.access !== 'read' && !record.masked;
+
+/**
+ * 10.12: client-assigned IDs (MapiObject) are kept for the mailbox's own calendars only: the
+ * row of a shared calendar or event belongs to its owner's mailbox.
+ */
+export const keepsClientIds = (calendar: CalendarRecord): boolean => calendar.sharedBy === null;
 
 /** A calendar subfolder (not the Calendar folder itself), or null for any other folder. */
 export function calendarSubfolder(node: FolderNode): (FolderNode & { calendar: NonNullable<FolderNode['calendar']> }) | null {
@@ -72,14 +104,14 @@ export async function renameCalendarFolder(store: MailStore, logon: LogonState, 
   const sub = calendarSubfolder(node);
   if (!sub) throw new RopError(Ec.AccessDenied, 'the Calendar folder cannot be renamed');
   if (name === sub.displayName) return;
-  assertOwnCalendars(logon);
+  assertOwnCalendars(logon, sub.calendar);
   calendarWrite(await store.renameCalendar(logon.mailbox, sub.calendar.id, name));
 }
 
 export async function deleteCalendarFolder(store: MailStore, logon: LogonState, node: FolderNode, withEvents: boolean): Promise<void> {
   const sub = calendarSubfolder(node);
   if (!sub) throw new RopError(Ec.AccessDenied, 'the Calendar folder cannot be deleted');
-  assertOwnCalendars(logon);
+  assertOwnCalendars(logon, sub.calendar);
   if (!withEvents && sub.calendar.eventCount > 0) throw new RopError(Ec.HasMessages);
   calendarWrite(await store.deleteCalendar(logon.mailbox, sub.calendar.id));
 }

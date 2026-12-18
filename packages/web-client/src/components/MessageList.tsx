@@ -42,7 +42,8 @@ import { READ_ONLY_HINT } from '../lib/mailboxContext.js';
 import { fmt, useT } from '../i18n/useT.js';
 import { DATE_GROUP_LABELS, dateGroupsApply, groupByDate, type DateGroupId } from '../lib/dateGroups.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
-import { formatDate, formatListDate } from '../lib/regionalFormat.js';
+import { formatDate, formatDateTime, formatListDate } from '../lib/regionalFormat.js';
+import { QueryState } from './QueryState.js';
 import { followUpStatusOf } from '../lib/followUp.js';
 import { useFollowUp } from '../hooks/useFollowUp.js';
 import { conversationKey, sortParams } from '../lib/conversationOrder.js';
@@ -86,7 +87,8 @@ const groupRowId = (key: string) => `grp-row-${key}`;
 /** List date in the user's regional settings (today: time, yesterday: "Gestern"). */
 function ListDate({ iso }: { iso: string }) {
   const regional = useRegional();
-  return <>{formatListDate(new Date(iso), new Date(), regional, 'Gestern')}</>;
+  const t = useT();
+  return <>{formatListDate(new Date(iso), new Date(), regional, t('search_suggest_yesterday'))}</>;
 }
 
 interface MenuState { x: number; y: number; items: ContextMenuItem[] }
@@ -229,7 +231,7 @@ function MessageRow({
           onClick={onToggleCheck}
           tabIndex={tabStop ? 0 : -1}
           className="w-6 h-6 -mx-1 flex items-center justify-center shrink-0 group/check"
-          aria-label="Auswählen"
+          aria-label={t('mlx_select')}
           aria-pressed={checked}
         >
           <span
@@ -278,33 +280,33 @@ function MessageRow({
           <div className="flex items-center justify-between gap-2">
             <span className={`text-sm truncate flex items-center gap-1 ${isUnread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
               {isUnread && <span className="sr-only">{t('mail_cmd_unread')}: </span>}
-              {isPinned && <Pin size={11} className="text-accent-fg shrink-0" />}
-              <span className="truncate">{senderLabel ?? msg.fromAddr}</span>
+              {isPinned && <span role="img" aria-label={t('mlx_pinned')} title={t('mlx_pinned')} className="shrink-0"><Pin size={11} className="text-accent-fg" /></span>}
+              <span className="truncate" title={senderLabel ?? msg.fromAddr}>{senderLabel ?? msg.fromAddr}</span>
             </span>
             <div className="flex items-center gap-1 shrink-0">
-              {isReplied && <span title="Beantwortet"><Reply size={12} className="text-info-fg" /></span>}
+              {isReplied && <span role="img" aria-label={t('mlx_replied')} title={t('mlx_replied')}><Reply size={12} className="text-info-fg" /></span>}
               {isSpam && (
-                <span title={`Als Spam erkannt (rspamd-Score: ${spamScore?.toFixed(2)})`}>
+                <span role="img" aria-label={fmt(t('mlx_spam_detected'), { score: spamScore?.toFixed(2) ?? '' })} title={fmt(t('mlx_spam_detected'), { score: spamScore?.toFixed(2) ?? '' })}>
                   <ShieldAlert size={12} className={isHighRiskSpam ? 'text-danger-fg' : 'text-warning-fg'} />
                 </span>
               )}
               {isScheduledPending && (
-                <span title={`Wird gesendet am ${msg.scheduledAt ? new Date(msg.scheduledAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : ''}`}>
+                <span role="img" aria-label={fmt(t('mlx_scheduled_at'), { date: msg.scheduledAt ? formatDateTime(new Date(msg.scheduledAt), regional) : '' })} title={fmt(t('mlx_scheduled_at'), { date: msg.scheduledAt ? formatDateTime(new Date(msg.scheduledAt), regional) : '' })}>
                   <CalendarClock size={12} className="text-info-fg" />
                 </span>
               )}
-              {hasAttachments && <Paperclip size={12} className="text-fg-subtle" />}
-              {isSnoozed && <Clock size={12} className="text-warning-fg" />}
+              {hasAttachments && <span role="img" aria-label={t('mlx_has_attachment')} title={t('mlx_has_attachment')}><Paperclip size={12} className="text-fg-subtle" /></span>}
+              {isSnoozed && <span role="img" aria-label={t('mlx_snoozed')} title={t('mlx_snoozed')}><Clock size={12} className="text-warning-fg" /></span>}
               <span className={`text-xs transition-opacity duration-150 group-hover:opacity-0 ${isUnread ? 'text-accent-fg font-medium' : 'text-fg-subtle'}`}><ListDate iso={msg.date} /></span>
             </div>
           </div>
           <p className={`text-sm truncate mt-0.5 transition-colors duration-150 ${
             isUnread ? 'font-medium text-accent-fg' : 'text-fg-muted'
-          } group-hover:text-accent-fg group-hover:underline group-hover:underline-offset-2`}>
-            {msg.subject || '(kein Betreff)'}
+          } group-hover:text-accent-fg group-hover:underline group-hover:underline-offset-2`} title={msg.subject || t('conv_no_subject')}>
+            {msg.subject || t('conv_no_subject')}
           </p>
           {/* 10.7: third line — a one-line preview when the list API delivers one */}
-          {msg.preview && <p className="text-xs text-fg-subtle truncate mt-0.5">{msg.preview}</p>}
+          {msg.preview && <p className="text-xs text-fg-subtle truncate mt-0.5" title={msg.preview}>{msg.preview}</p>}
           {msg.categories && msg.categories.length > 0 && (
             <div className="flex flex-wrap gap-1 mt-1">
               {msg.categories.map((c) => (
@@ -323,32 +325,32 @@ function MessageRow({
 
         {/* Hover quick actions (Gmail style) — fade-in with slight slide */}
         <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5 bg-surface border border-line rounded shadow-md opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 group-has-[:focus-visible]:opacity-100 group-has-[:focus-visible]:translate-x-0 transition-all duration-150 pointer-events-none group-hover:pointer-events-auto group-focus-visible:pointer-events-auto group-has-[:focus-visible]:pointer-events-auto">
-          <button aria-label="Archivieren"
+          <button aria-label={t('mail_cmd_archive')}
             tabIndex={tabStop ? 0 : -1}
             aria-keyshortcuts={ariaKeys('mail.archive')}
             onClick={(e) => { e.stopPropagation(); onQuickAction('archive'); }}
             disabled={readOnly}
             className="p-1.5 hover:bg-surface-2 text-fg-muted transition-colors active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed"
-            title={roTitle('Archivieren')}
+            title={roTitle(t('mail_cmd_archive'))}
           >
             <Archive size={13} />
           </button>
-          <button aria-label="Löschen"
+          <button aria-label={t('mail_cmd_delete')}
             tabIndex={tabStop ? 0 : -1}
             aria-keyshortcuts={ariaKeys('mail.delete')}
             onClick={(e) => { e.stopPropagation(); onQuickAction('delete'); }}
             disabled={readOnly}
             className="p-1.5 hover:bg-danger-bg text-fg-muted hover:text-danger-fg transition-colors active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed"
-            title={roTitle('Löschen')}
+            title={roTitle(t('mail_cmd_delete'))}
           >
             <Trash2 size={13} />
           </button>
-          <button aria-label={isUnread ? 'Als gelesen markieren' : 'Als ungelesen markieren'}
+          <button aria-label={isUnread ? t('mail_cmd_mark_read') : t('mail_cmd_mark_unread')}
             tabIndex={tabStop ? 0 : -1}
             onClick={(e) => { e.stopPropagation(); onQuickAction('read'); }}
             disabled={readOnly}
             className="p-1.5 hover:bg-surface-2 text-fg-muted transition-colors active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed"
-            title={roTitle(isUnread ? 'Als gelesen markieren' : 'Als ungelesen markieren')}
+            title={roTitle(isUnread ? t('mail_cmd_mark_read') : t('mail_cmd_mark_unread'))}
           >
             {isUnread ? <MailOpen size={13} /> : <Mail size={13} />}
           </button>
@@ -976,10 +978,10 @@ export function MessageList({ folderId, leading }: Props) {
       const snooze = (until: Date) =>
         api.post(`/mail/messages/${msg.id}/snooze`, { until: until.toISOString() }).then(invalidate).catch(toastError);
       return [
-        { label: 'In 1 Stunde',     onClick: () => void snooze(inHours(1)) },
-        { label: 'In 3 Stunden',    onClick: () => void snooze(inHours(3)) },
-        { label: 'Morgen 8:00',     onClick: () => void snooze(tomorrow8()) },
-        { label: 'Nächsten Montag', onClick: () => void snooze(nextMonday()) },
+        { label: t('reader_snooze_1h'), onClick: () => void snooze(inHours(1)) },
+        { label: t('reader_snooze_3h'), onClick: () => void snooze(inHours(3)) },
+        { label: t('reader_snooze_tomorrow'), onClick: () => void snooze(tomorrow8()) },
+        { label: t('reader_snooze_monday'), onClick: () => void snooze(nextMonday()) },
       ];
     };
 
@@ -991,31 +993,31 @@ export function MessageList({ folderId, leading }: Props) {
     };
     const ownOnly = (item: ContextMenuItem): ContextMenuItem[] => (foreign ? [] : [item]);
     return [
-      { label: 'Öffnen',           icon: <Mail size={14} />,    onClick: () => openRow(msg.id) },
+      { label: t('mlx_open'), icon: <Mail size={14} />,    onClick: () => openRow(msg.id) },
       { type: 'divider' },
-      { label: 'Antworten',        icon: <Reply size={14} />,   onClick: () => openCompose({ mode: 'reply', id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr }) },
-      { label: 'Allen antworten',  icon: <ReplyAll size={14} />,onClick: () => openCompose({ mode: 'replyAll', id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, toAddrs: msg.toAddrs }) },
-      { label: 'Weiterleiten',     icon: <Forward size={14} />, onClick: () => openCompose({ mode: 'forward', id: msg.id, subject: msg.subject }) },
+      { label: t('mail_cmd_reply'), icon: <Reply size={14} />,   onClick: () => openCompose({ mode: 'reply', id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr }) },
+      { label: t('mail_cmd_reply_all'), icon: <ReplyAll size={14} />,onClick: () => openCompose({ mode: 'replyAll', id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, toAddrs: msg.toAddrs }) },
+      { label: t('mail_cmd_forward'), icon: <Forward size={14} />, onClick: () => openCompose({ mode: 'forward', id: msg.id, subject: msg.subject }) },
       { type: 'divider' },
-      w({ label: isUnread ? 'Als gelesen markieren' : 'Als ungelesen markieren',
+      w({ label: isUnread ? t('mail_cmd_mark_read') : t('mail_cmd_mark_unread'),
         icon: isUnread ? <MailOpen size={14} /> : <Mail size={14} />,
         onClick: setRead }),
       // 9.4: own mailbox — "Kennzeichnen" submenu (due dates, reminder, complete); shared: toggle
       foreign || thread
-        ? w({ label: isFlagged ? 'Kennzeichnung aufheben' : 'Kennzeichnen',
+        ? w({ label: isFlagged ? t('mail_cmd_unflag') : t('mail_cmd_flag'),
           icon: isFlagged ? <FlagOff size={14} /> : <Flag size={14} />,
           onClick: toggleFlag })
-        : { label: 'Kennzeichnen', icon: <Flag size={14} />, children: followUp.menu([{
+        : { label: t('mail_cmd_flag'), icon: <Flag size={14} />, children: followUp.menu([{
             id: msg.id, flagStatus: followUpStatusOf(msg),
             flagStartAt: msg.flagStartAt ?? null, flagDueAt: msg.flagDueAt ?? null, flagReminderAt: msg.flagReminderAt ?? null,
           }]) },
-      w({ label: isPinned ? 'Lösen' : 'Anheften',
+      w({ label: isPinned ? t('mail_cmd_unpin') : t('mail_cmd_pin'),
         icon: <Pin size={14} />,
         onClick: () => bulkMutation.mutate({ ids: [msg.id], action: isPinned ? 'unpin' : 'pin' }) }),
       // Categories submenu (personal — own mailbox only; 9.4: module switch)
       ...(!features.categories ? [] : ownOnly(categories.length > 0
         ? {
-            label: 'Kategorisieren',
+            label: t('mail_cmd_categorize'),
             icon: <Tag size={14} />,
             children: categories.map((c) => {
               const assigned = (msg.categories ?? []).some((mc) => mc.id === c.id);
@@ -1033,49 +1035,49 @@ export function MessageList({ folderId, leading }: Props) {
             }),
           }
         : {
-            label: 'Kategorien anlegen …',
+            label: t('mlx_categories_create'),
             icon: <Tag size={14} />,
             onClick: () => navigate('/settings#categories'),
           })),
-      ...ownOnly({ label: isSnoozed ? 'Schlummer aufheben' : 'Schlummern bis …',
+      ...ownOnly({ label: isSnoozed ? t('mlx_unsnooze') : t('reader_snooze'),
         icon: <Clock size={14} />,
         ...(isSnoozed
           ? { onClick: () => api.delete(`/mail/messages/${msg.id}/snooze`).then(invalidate).catch(toastError) }
           : { children: snoozeOptions() }),
       }),
       { type: 'divider' },
-      w({ label: 'Archivieren', icon: <Archive size={14} />, onClick: () => quickAction(msg, 'archive') }),
-      w({ label: 'Verschieben nach …', icon: <FolderInput size={14} />, children: moveTargets }),
+      w({ label: t('mail_cmd_archive'), icon: <Archive size={14} />, onClick: () => quickAction(msg, 'archive') }),
+      w({ label: t('move_to'), icon: <FolderInput size={14} />, children: moveTargets }),
       w(isJunkFolder
-        ? { label: 'Kein Junk', icon: <ShieldOff size={14} />, onClick: () => bulkMutation.mutate({ ids: [msg.id], action: 'notSpam' }) }
-        : { label: 'Als Junk markieren', icon: <AlertOctagon size={14} />, onClick: () => {
+        ? { label: t('mail_cmd_not_junk'), icon: <ShieldOff size={14} />, onClick: () => bulkMutation.mutate({ ids: [msg.id], action: 'notSpam' }) }
+        : { label: t('mail_cmd_mark_junk'), icon: <AlertOctagon size={14} />, onClick: () => {
             void (thread ? expandThreads([loc]) : Promise.resolve([loc])).then((items) => runWithUndo('spam', items)).then((done) => {
               if (done && msg.id === selectedMessageId) setSelectedMessage(null);
             });
           } }),
-      w({ label: 'Löschen', icon: <Trash2 size={14} />, danger: true, onClick: () => quickAction(msg, 'delete') }),
+      w({ label: t('mail_cmd_delete'), icon: <Trash2 size={14} />, danger: true, onClick: () => quickAction(msg, 'delete') }),
       { type: 'divider' },
-      ...(!features.rules ? [] : ownOnly({ label: 'Regeln', icon: <ListFilter size={14} />, children: [
-        { label: 'Regel erstellen …', icon: <ListFilter size={14} />,
+      ...(!features.rules ? [] : ownOnly({ label: t('section_rules'), icon: <ListFilter size={14} />, children: [
+        { label: t('reader_rule'), icon: <ListFilter size={14} />,
           onClick: () => setRuleEditor({ open: true, preset: { fromAddr: msg.fromAddr, subject: msg.subject } }) },
-        { label: 'Regeln verwalten …', icon: <Settings size={14} />,
+        { label: t('mlx_rules_manage'), icon: <Settings size={14} />,
           onClick: () => navigate('/settings#rules') },
       ]})),
       ...(foreign ? [] : [{ type: 'divider' } as ContextMenuItem]),
-      { label: 'Quelltext anzeigen', icon: <Code size={14} />,
+      { label: t('reader_source'), icon: <Code size={14} />,
         onClick: () => {
           // Authorization header instead of ?token= (tokens in URLs end up in logs/history)
           void fetchText(`${base}/messages/${msg.id}/raw`).then((text) => {
             setRawModal({ text, subject: msg.subject || 'message', msgId: msg.id });
           }).catch((err: unknown) => {
             setRawModal({
-              text: `Fehler beim Laden des Quelltexts: ${err instanceof Error ? err.message : String(err)}`,
+              text: fmt(t('mlx_source_error'), { error: err instanceof Error ? err.message : String(err) }),
               subject: msg.subject || 'message',
               msgId: msg.id,
             });
           });
         } },
-      { label: 'Als EML herunterladen', icon: <Download size={14} />,
+      { label: t('reader_eml'), icon: <Download size={14} />,
         onClick: () => {
           downloadFile(`${base}/messages/${msg.id}/raw`, `${msg.subject || 'message'}.eml`).catch(toastError);
         } },
@@ -1143,7 +1145,7 @@ export function MessageList({ folderId, leading }: Props) {
       label: t('mail_cmd_mark_all_read'),
       ...(markAllReadBlocked ? { disabled: true, title: markAllReadBlocked } : { title: t('mail_cmd_mark_all_read_tip'), onClick: markAll }),
     },
-    viewSettings: { label: t('list_view_more_settings'), icon: <Settings size={14} />, onClick: () => navigate('/settings#theme') },
+    viewSettings: { label: t('list_view_more_settings'), icon: <Settings size={14} />, onClick: () => navigate('/settings#reading') },
   };
   const headerItems: CommandItem[] = [
     { id: 'sync', label: t('view_cmd_sync'), tooltip: t('view_cmd_sync_tip'), icon: <RefreshCw size={15} />, iconOnly: true, onClick: sync },
@@ -1193,7 +1195,7 @@ export function MessageList({ folderId, leading }: Props) {
             placeholder={t('search_placeholder')}
           />
           {searchText && (
-            <button aria-label="Suche leeren" onClick={() => setSearchText('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg-muted">
+            <button aria-label={t('mlx_search_clear')} onClick={() => setSearchText('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg-muted">
               <X size={12} />
             </button>
           )}
@@ -1239,25 +1241,25 @@ export function MessageList({ folderId, leading }: Props) {
         />
         {selectedIds.size > 0 ? <SelectionBar onMoveTo={(target) => { undoable('move', currentTargets(), target); }} /> : (
           <div role="group" aria-label={t('list_filter_label')} className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
-            <FilterTab value="all" label="Alle" active={filter === 'all'} onSelect={setFilter} />
-            <FilterTab value="unread" label="Ungelesen" active={filter === 'unread'} onSelect={setFilter} />
-            <FilterTab value="flagged" label="Markiert" active={filter === 'flagged'} onSelect={setFilter} />
-            <FilterTab value="attachments" label="Anhang" active={filter === 'attachments'} onSelect={setFilter} />
+            <FilterTab value="all" label={t('filter_all')} active={filter === 'all'} onSelect={setFilter} />
+            <FilterTab value="unread" label={t('filter_unread')} active={filter === 'unread'} onSelect={setFilter} />
+            <FilterTab value="flagged" label={t('filter_flagged')} active={filter === 'flagged'} onSelect={setFilter} />
+            <FilterTab value="attachments" label={t('filter_attachments')} active={filter === 'attachments'} onSelect={setFilter} />
           </div>
         )}
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto">
         {isLoading ? (
-          <MessageListSkeleton rows={8} label={t('loading_more')} />
+          <MessageListSkeleton rows={8} label={t('state_loading')} />
         ) : displayMessages.length === 0 && !hasNextPage ? (
           activeQuery.isError
-            ? <p role="alert" className="p-4 text-xs text-danger-fg">Nachrichten konnten nicht geladen werden.</p>
+            ? <QueryState view="error" onRetry={() => { void activeQuery.refetch(); }} emptyText="" errorText={t('mlx_load_error')} />
             : searching ? <EmptySearch /> : filter === 'all' ? <EmptyInbox /> : <EmptyFilter />
         ) : (
           <div
             role="grid"
-            aria-label="Nachrichtenliste"
+            aria-label={t('mlx_list_label')}
             aria-multiselectable="true"
             aria-rowcount={hasNextPage ? -1 : navIds.length}
             onKeyDown={handleGridKeyDown}
@@ -1335,7 +1337,7 @@ export function MessageList({ folderId, leading }: Props) {
                 onClick={() => void fetchNextPage()}
                 className="text-xs text-accent-fg hover:underline"
               >
-                Weitere Nachrichten laden
+                {t('mlx_load_more')}
               </button>
             </div>
           )
@@ -1386,21 +1388,21 @@ export function MessageList({ folderId, leading }: Props) {
       {rawModal && (
         <Modal
           onClose={() => setRawModal(null)}
-          label="Quelltext"
+          label={t('mlx_source_title')}
           className="bg-surface rounded-lg shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col"
         >
             <div className="flex items-center justify-between px-4 py-3 border-b border-line shrink-0">
-              <span className="text-sm font-semibold text-fg-muted flex items-center gap-2">
-                <Code size={14} /> Quelltext
+              <span className="text-base font-semibold text-fg flex items-center gap-2">
+                <Code size={14} aria-hidden="true" /> {t('mlx_source_title')}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => downloadFile(`${base}/messages/${rawModal.msgId}/raw`, `${rawModal.subject}.eml`).catch(toastError)}
                   className="btn-secondary text-xs"
                 >
-                  <Download size={12} /> .eml herunterladen
+                  <Download size={12} /> {t('mlx_source_download')}
                 </button>
-                <button aria-label="Schließen" className="btn-ghost p-1" onClick={() => setRawModal(null)}>
+                <button aria-label={t('close')} className="btn-ghost p-1" onClick={() => setRawModal(null)}>
                   <X size={16} />
                 </button>
               </div>

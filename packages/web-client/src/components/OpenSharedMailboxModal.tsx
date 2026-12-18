@@ -10,6 +10,8 @@ import { useNavigate } from 'react-router-dom';
 import { useState, useMemo } from 'react';
 import { Inbox, Search, X, Users, User, EyeOff } from 'lucide-react';
 import { Modal } from './Modal.js';
+import { fmt, useT } from '../i18n/useT.js';
+import { QueryState } from './QueryState.js';
 import { api } from '../api/client.js';
 import { useUiPrefs } from '../store/ui.js';
 import { toastError } from '../lib/errors.js';
@@ -24,13 +26,14 @@ const PERM_COLORS: Record<string, string> = {
 };
 
 export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const setMailboxExpanded = useUiPrefs((s) => s.setMailboxExpanded);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
 
-  const { data: mailboxes = [], isLoading, error } = useAccessibleMailboxes();
+  const { data: mailboxes = [], isLoading, error, refetch } = useAccessibleMailboxes();
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -66,15 +69,13 @@ export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
     >
         <div className="flex items-center justify-between px-5 py-4 border-b border-line shrink-0">
           <div>
-            <h2 id="open-mailbox-title" className="font-semibold text-fg flex items-center gap-2">
-              <Inbox size={17} className="text-accent-fg" aria-hidden="true" /> Weiteres Postfach öffnen
+            <h2 id="open-mailbox-title" className="text-base font-semibold text-fg flex items-center gap-2">
+              <Inbox size={17} className="text-accent-fg" aria-hidden="true" /> {t('mlx_open_mailbox_title')}
             </h2>
-            <p className="text-xs text-fg-subtle mt-0.5">
-              Freigegebene und delegierte Postfächer, auf die du Zugriff hast
-            </p>
+            <p className="text-xs text-fg-subtle mt-0.5">{t('mlx_open_mailbox_sub')}</p>
           </div>
-          <button aria-label="Schließen" onClick={onClose} className="text-fg-subtle hover:text-fg-muted">
-            <X size={18} />
+          <button aria-label={t('close')} onClick={onClose} className="text-fg-subtle hover:text-fg-muted">
+            <X size={16} />
           </button>
         </div>
 
@@ -85,28 +86,25 @@ export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
               autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Postfach suchen…"
-              aria-label="Postfach suchen"
+              placeholder={t('mlx_open_mailbox_search')}
+              aria-label={t('mlx_open_mailbox_search')}
               className="w-full pl-8 pr-3 py-1.5 text-sm border border-line-strong rounded bg-surface text-fg focus:outline-none focus:ring-1 focus:ring-accent-fg"
             />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-2">
-          {isLoading ? (
-            <p className="text-center text-sm text-fg-subtle py-12">Lade…</p>
-          ) : error ? (
-            <p role="alert" className="text-center text-sm text-danger-fg py-12">{(error as Error).message || 'Fehler beim Laden'}</p>
+          {isLoading || error ? (
+            <QueryState view={error ? 'error' : 'loading'} rows={3}
+              onRetry={() => { void refetch(); }} emptyText="" errorText={(error as Error | null)?.message || undefined} />
           ) : filtered.length === 0 ? (
             <div className="text-center py-12 px-4">
               <Inbox size={28} className="mx-auto text-fg-subtle mb-2" aria-hidden="true" />
               <p className="text-sm text-fg-subtle">
-                {search ? `Kein Postfach gefunden für „${search}".` : 'Keine freigegebenen Postfächer verfügbar.'}
+                {search ? fmt(t('mlx_open_mailbox_none_found'), { search }) : t('mlx_open_mailbox_none')}
               </p>
               {!search && (
-                <p className="text-xs text-fg-subtle mt-1">
-                  Ein Administrator muss dir Zugriff auf ein Postfach gewähren.
-                </p>
+                <p className="text-xs text-fg-subtle mt-1">{t('mlx_open_mailbox_ask_admin')}</p>
               )}
             </div>
           ) : (
@@ -125,9 +123,9 @@ export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
                         <Icon size={16} className="text-accent-fg" aria-hidden="true" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-fg truncate">{mailboxTitle(m)}</p>
+                        <p className="text-sm font-medium text-fg truncate" title={mailboxTitle(m)}>{mailboxTitle(m)}</p>
                         <p className="text-xs text-fg-subtle truncate">
-                          {m.email} · {m.kind === 'shared' ? 'Freigegebenes Postfach' : 'Delegiertes Postfach'}
+                          {m.email} · {m.kind === 'shared' ? t('mlx_open_mailbox_shared') : t('mlx_open_mailbox_delegated')}
                         </p>
                         <div className="flex flex-wrap gap-1 mt-1">
                           {m.permissions.map((p) => (
@@ -140,12 +138,12 @@ export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
                           ))}
                           {m.hidden && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-fg-muted inline-flex items-center gap-1">
-                              <EyeOff size={10} aria-hidden="true" /> Ausgeblendet
+                              <EyeOff size={10} aria-hidden="true" /> {t('mlx_open_mailbox_hidden')}
                             </span>
                           )}
                         </div>
                       </div>
-                      <span className="text-xs text-accent-fg shrink-0">{m.hidden ? 'Hinzufügen' : 'Öffnen'}</span>
+                      <span className="text-xs text-accent-fg shrink-0">{m.hidden ? t('mlx_open_mailbox_add') : t('mlx_open')}</span>
                     </button>
                   </li>
                 );
@@ -157,9 +155,9 @@ export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
         <div className="px-5 py-3 border-t border-line flex justify-end shrink-0">
           <button
             onClick={onClose}
-            className="px-3 py-1.5 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2"
+            className="btn-secondary"
           >
-            Schließen
+            {t('close')}
           </button>
         </div>
     </Modal>

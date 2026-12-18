@@ -1,11 +1,12 @@
 import { useState, useRef, useEffect, type ReactElement } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import {
   Users, Globe, Mail, HardDrive, Activity,
   AlertTriangle, CheckCircle, Clock, TrendingUp,
   Inbox, RefreshCw, XCircle, Layers,
   ShieldCheck, UserPlus, Settings, Server, Cpu,
-  MemoryStick, LogIn, ShieldAlert, GripVertical, Siren,
+  MemoryStick, LogIn, ShieldAlert, GripVertical, Siren, Check,
 } from 'lucide-react';
 import {
   AreaChart, Area, BarChart, Bar,
@@ -16,7 +17,9 @@ import { api, fetchEventTicket } from '../api/client.js';
 import { openReconnectingEventSource, eventStreamUrl } from '../lib/reconnectingEventSource.js';
 import { useDashboardStore, WIDGET_CATALOG, type WidgetId } from '../store/dashboard.js';
 import { useT } from '../i18n/useT.js';
+import { usePermissions } from '../hooks/usePermissions.js';
 import { ServedCertWarning } from '../components/ServedCert.js';
+import { PageHeader } from '../components/PageHeader.js';
 import { CertificateSetupCard } from '../components/CertificateSetupCard.js';
 import { protocolLabel } from '../lib/attackProtection.js';
 
@@ -167,11 +170,12 @@ function KpiCard({
 }
 
 // ── Section title ─────────────────────────────────────────────────────────────
-function SectionTitle({ icon: Icon, title }: { icon: React.ElementType; title: string }) {
+function SectionTitle({ icon: Icon, title, action }: { icon: React.ElementType; title: string; action?: React.ReactNode }) {
   return (
     <div className="flex items-center gap-2 mb-3">
       <Icon size={15} className="text-fg-subtle" />
       <h2 className="text-sm font-semibold text-fg-muted">{title}</h2>
+      {action && <div className="ml-auto">{action}</div>}
     </div>
   );
 }
@@ -555,7 +559,7 @@ function AttackEventsWidget() {
                   {typeLabel[e.type] ?? e.type}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs font-mono text-fg-muted truncate">{e.ip}</p>
+                  <p className="text-xs font-mono text-fg-muted truncate" title={e.ip}>{e.ip}</p>
                   <p className="text-[10px] text-fg-subtle">{protocolLabel(e.protocol ?? e.service)} · {timeAgo(e.timestamp)}</p>
                 </div>
               </div>
@@ -583,6 +587,18 @@ export function DashboardPage() {
     void refetch();
     void queryClient.invalidateQueries({ queryKey: ['attack-summary'] });
   };
+  // 10.12: acknowledge entries of "Letzte Fehler" (servers write; read-only roles see no buttons)
+  const { can } = usePermissions();
+  const canAcknowledge = can('servers', 'write');
+  const acknowledge = useMutation({
+    mutationFn: (body: { ids: string[] } | { all: true; before: string }) =>
+      api.post<{ acknowledged: number }>('/admin/logs/acknowledge', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin-logs'] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
   const [showSettings, setShowSettings] = useState(false);
   const visible    = useDashboardStore((s) => s.visible);
   const order      = useDashboardStore((s) => s.order);
@@ -647,14 +663,13 @@ export function DashboardPage() {
   const anyServer = isVisible('server-info') || isVisible('server-resources') || isVisible('security-stats');
 
   return (
-    <div className="p-6 space-y-6 max-w-[1400px]">
+    <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('dash_title')}</h1>
-          <p className="text-xs text-fg-subtle mt-0.5">{t('dash_last_update')} {lastUpdate} · {t('dash_auto_refresh')}</p>
-        </div>
+      <PageHeader
+        titleKey="nav_overview"
+        description={<>{t('rcx_dash_intro')} <span className="text-xs text-fg-subtle">{t('dash_last_update')} {lastUpdate} · {t('dash_auto_refresh')}</span></>}
+        action={(
         <div className="flex items-center gap-2 relative">
           <button
             onClick={refreshAll}
@@ -674,7 +689,8 @@ export function DashboardPage() {
           </button>
           {showSettings && <WidgetSettingsPopover onClose={() => setShowSettings(false)} />}
         </div>
-      </div>
+        )}
+      />
 
       {/* 9.3: a mail port serves a self-signed / name-mismatched certificate */}
       <ServedCertWarning linkToCertificates />
@@ -853,7 +869,7 @@ export function DashboardPage() {
                 {hasQueueProblem
                   ? <><XCircle size={13} /> {queues.failed} {t('dash_queue_jobs_error')}</>
                   : totalQueueItems > 200
-                  ? <><AlertTriangle size={13} /> {t('dash_queue_high_load')} ({totalQueueItems} Jobs)</>
+                  ? <><AlertTriangle size={13} /> {t('dash_queue_high_load')} ({t('rcx_dash_queue_jobs').replace('{n}', String(totalQueueItems))})</>
                   : <><CheckCircle size={13} /> {t('dash_queue_normal')}</>
                 }
               </div>
@@ -914,8 +930,8 @@ export function DashboardPage() {
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-xs text-fg-subtle w-4 shrink-0">#{i + 1}</span>
                         <div className="min-w-0">
-                          <p className="text-xs font-medium text-fg truncate">{u.displayName}</p>
-                          <p className="text-[11px] text-fg-subtle truncate">{u.email}</p>
+                          <p className="text-xs font-medium text-fg truncate" title={u.displayName}>{u.displayName}</p>
+                          <p className="text-[11px] text-fg-subtle truncate" title={u.email}>{u.email}</p>
                         </div>
                       </div>
                       <div className="text-right shrink-0 ml-2">
@@ -1000,7 +1016,21 @@ export function DashboardPage() {
           ),
           'recent-errors': (
             <div className="card">
-              <SectionTitle icon={AlertTriangle} title={t('dash_errors_title')} />
+              <SectionTitle
+                icon={AlertTriangle}
+                title={t('dash_errors_title')}
+                action={canAcknowledge && recentErrors.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn-secondary text-xs"
+                    disabled={acknowledge.isPending}
+                    // up to the newest entry shown: errors that arrive later stay open
+                    onClick={() => acknowledge.mutate({ all: true, before: recentErrors[0]!.timestamp })}
+                  >
+                    {t('dash_errors_ack_all')}
+                  </button>
+                ) : undefined}
+              />
               {recentErrors.length === 0 ? (
                 <div className="flex items-center gap-2 py-6 justify-center text-success-fg">
                   <CheckCircle size={16} />
@@ -1016,11 +1046,23 @@ export function DashboardPage() {
                         {e.level}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs text-fg-muted truncate">{e.message}</p>
+                        <p className="text-xs text-fg-muted truncate" title={e.message}>{e.message}</p>
                         <p className="text-[11px] text-fg-subtle mt-0.5">
                           <span className="font-mono">{e.service}</span> · {timeAgo(e.timestamp)}
                         </p>
                       </div>
+                      {canAcknowledge && (
+                        <button
+                          type="button"
+                          className="shrink-0 p-1 rounded text-fg-subtle hover:text-fg hover:bg-surface-3"
+                          aria-label={t('dash_errors_ack_aria')}
+                          title={t('dash_errors_ack')}
+                          disabled={acknowledge.isPending}
+                          onClick={() => acknowledge.mutate({ ids: [e.id] })}
+                        >
+                          <Check size={14} aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1089,7 +1131,7 @@ export function DashboardPage() {
                 {recentLogins.map((l) => (
                   <div key={l.id} className="flex items-center justify-between py-2.5">
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs text-fg-muted font-medium truncate">{l.actorEmail}</p>
+                      <p className="text-xs text-fg-muted font-medium truncate" title={l.actorEmail}>{l.actorEmail}</p>
                       <p className="text-[11px] text-fg-subtle mt-0.5 truncate">
                         {l.ipAddress ?? '—'} · {l.userAgent.slice(0, 60) || t('dash_logins_unknown')}{l.userAgent.length > 60 ? '…' : ''}
                       </p>

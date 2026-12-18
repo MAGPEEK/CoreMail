@@ -4,13 +4,14 @@
  * queueing it.
  */
 import { randomUUID } from 'node:crypto';
-import { parseCalendarObject } from '@coremail/core/calendar';
+import { granteeMayWrite, parseCalendarObject } from '@coremail/core/calendar';
+import { eventForViewer } from '@coremail/storage';
 import type {
-  AssociatedRecord, AttachmentRecord, CalendarEventKey, CalendarEventRecord, CalendarEventWrite, CalendarRecord, CalendarWrite, ClientIdOwner, ComposedMessage, DirectoryRecord, DirectoryStore, FolderRecord, IdRange, ImportOptions,
+  AssociatedRecord, AttachmentRecord, CalendarAccess, CalendarEventKey, CalendarEventRecord, CalendarEventWrite, CalendarRecord, CalendarWrite, ClientIdOwner, ComposedMessage, DirectoryRecord, DirectoryStore, FolderRecord, IdRange, ImportOptions,
   MailboxRef, MailStore, MapiObjectTarget, MapiUser, MessageContent, MessageSummary, NewMessage, SubmissionLimits, SubmitResult,
   SyncRow,
 } from '../store/types.js';
-import { MAX_ASSOCIATED_PER_FOLDER } from '../store/types.js';
+import { DELETED_APPOINTMENT_FLAG, MailboxFullError, MAX_ASSOCIATED_PER_FOLDER } from '../store/types.js';
 import type { FolderPointerValue } from '../store/folder-pointers.js';
 import { LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
@@ -387,23 +388,31 @@ export class MemoryStore implements MailStore {
     return (this.access.get(user.userId) ?? []).find((m) => m.mailboxId === mailbox.mailboxId) ?? null;
   }
 
-  // ── Calendar (10.11): calendars of a user (MailboxRef.directoryId) ──
-  readonly calendars: Array<Omit<CalendarRecord, 'eventCount'> & { userId: string }> = [];
+  // ── Calendar (10.11; 10.12: shared and delegated calendars, as prisma-store calendarGrants) ──
+  readonly calendars: Array<Omit<CalendarRecord, 'eventCount' | 'access' | 'masked' | 'sharedBy'> & { userId: string }> = [];
   readonly events: CalendarEventRecord[] = [];
+  /** 10.12: CalendarShare rows. */
+  readonly shares: Array<{ calendarId: string; granteeId: string; permission: 'READ' | 'WRITE' }> = [];
+  /** 10.12: the classification column of events (absent: PUBLIC). */
+  readonly classes = new Map<string, string>();
+  /** 10.12: names of calendar owners (sharedBy, organizer defaults); absent: `<userId>@example.test`. */
+  readonly users = new Map<string, { email: string; displayName: string }>();
 
-  addCalendar(userId: string, name: string, fields: Partial<Omit<CalendarRecord, 'eventCount'>> = {}): Omit<CalendarRecord, 'eventCount'> & { userId: string } {
-    const c = { id: `c${++this.seq}`, name, isDefault: false, sortOrder: 0, createdAt: new Date('2026-01-01T00:00:00Z'), userId, ...fields };
+  addCalendar(userId: string, name: string, fields: Partial<Omit<CalendarRecord, 'eventCount'>> = {}): Omit<CalendarRecord, 'eventCount' | 'access' | 'masked' | 'sharedBy'> & { userId: string } {
+    const c = { id: `c${++this.seq}`, name, isDefault: false, sortOrder: 0, createdAt: new Date('2026-01-01T00:00:00Z'), clientId: null, userId, ...fields };
     this.calendars.push(c);
     return c;
   }
 
-  addEvent(calendarId: string, icalData: string, fields: Partial<CalendarEventRecord> = {}): CalendarEventRecord {
+  addEvent(calendarId: string, icalData: string, fields: Partial<CalendarEventRecord> & { classification?: string } = {}): CalendarEventRecord {
+    const { classification, ...rest } = fields;
     const e = {
       id: `e${++this.seq}`, calendarId, icalData,
       createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, this.seq)), updatedAt: new Date('2026-03-01T00:00:00Z'), mapiProps: null,
-      changeNumber: 0n, pcl: null, ...fields,
+      changeNumber: 0n, pcl: null, ...rest,
     };
     this.events.push(e);
+    if (classification) this.classes.set(e.id, classification);
     return e;
   }
 
@@ -414,15 +423,48 @@ export class MemoryStore implements MailStore {
   private eventClock = Date.UTC(2026, 2, 1, 12);
 
   /** Another client (webmail, CalDAV) changes an event: a new version, the MAPI bag goes stale. */
-  touchEvent(id: string, icalData: string): void {
+  touchEvent(id: string, icalData: string, classification?: string): void {
     const e = this.events.find((x) => x.id === id)!;
     e.icalData = icalData;
     e.updatedAt = new Date(this.eventClock += 1000);
+    if (classification) this.classes.set(id, classification);
   }
 
-  private ownEvent(mailbox: MailboxRef, id: string): CalendarEventRecord | undefined {
-    const own = new Set(this.ownCalendars(mailbox));
-    return this.events.find((e) => e.id === id && own.has(e.calendarId));
+  private userOf(id: string): { email: string; displayName: string } {
+    return this.users.get(id) ?? { email: `${id}@example.test`, displayName: id };
+  }
+
+  private grants(mailbox: MailboxRef): Map<string, { ownerUserId: string; access: CalendarAccess; masked: boolean; viewer: boolean }> {
+    const out = new Map<string, { ownerUserId: string; access: CalendarAccess; masked: boolean; viewer: boolean }>();
+    if (mailbox.kind === 'shared') return out;
+    const own = mailbox.kind === 'own';
+    const access: CalendarAccess = own ? 'owner' : mailbox.readOnly ? 'read' : 'write';
+    for (const c of this.calendars) if (c.userId === mailbox.directoryId) out.set(c.id, { ownerUserId: c.userId, access, masked: !own, viewer: false });
+    if (!own) return out;
+    for (const s of this.shares) {
+      const c = this.calendars.find((x) => x.id === s.calendarId);
+      if (!c || c.userId === mailbox.directoryId || s.granteeId !== mailbox.directoryId) continue;
+      out.set(c.id, { ownerUserId: c.userId, access: s.permission === 'WRITE' ? 'write' : 'read', masked: true, viewer: true });
+    }
+    return out;
+  }
+
+  /** The event as the logon sees it (storage eventForViewer), null: hidden or not in its calendars. */
+  private viewed(mailbox: MailboxRef, e: CalendarEventRecord): (CalendarEventRecord & { masked: boolean }) | null {
+    const g = this.grants(mailbox).get(e.calendarId);
+    return g ? eventForViewer(e, this.classes.get(e.id) ?? 'PUBLIC', !g.masked) : null;
+  }
+
+  private writableCalendar(mailbox: MailboxRef, calendarId: string): { ownerUserId: string; viewer: boolean } | null {
+    const g = mailbox.readOnly ? undefined : this.grants(mailbox).get(calendarId);
+    return g && g.access !== 'read' ? g : null;
+  }
+
+  private writableEvent(mailbox: MailboxRef, id: string): CalendarEventRecord | undefined {
+    const e = this.events.find((x) => x.id === id);
+    const g = e ? this.writableCalendar(mailbox, e.calendarId) : null;
+    if (!e || !g) return undefined;
+    return !this.grants(mailbox).get(e.calendarId)!.masked || granteeMayWrite(e.icalData, this.classes.get(e.id) ?? 'PUBLIC') ? e : undefined;
   }
 
   private setBag(id: string, props: Buffer | null, version: Date): void {
@@ -430,80 +472,93 @@ export class MemoryStore implements MailStore {
     else this.bags.delete(id);
   }
 
-  private ownCalendars(mailbox: MailboxRef): string[] {
-    return mailbox.kind === 'own' ? this.calendars.filter((c) => c.userId === mailbox.directoryId).map((c) => c.id) : [];
-  }
-
-  private clientIdOf(column: 'calendarId' | 'calendarEventId', id: string): bigint | null {
-    return this.mapiObjects.find((o) => o[column] === id)?.clientId ?? null;
+  /** A client ID of an object, only while its MapiObject row belongs to `mailbox` (prisma-store). */
+  private clientIdOf(column: 'calendarId' | 'calendarEventId', id: string, mailbox: MailboxRef): bigint | null {
+    const o = this.mapiObjects.find((x) => x[column] === id);
+    return o && o.mailboxId === mailbox.mailboxId ? o.clientId : null;
   }
 
   async listCalendars(mailbox: MailboxRef): Promise<CalendarRecord[]> {
-    const own = new Set(this.ownCalendars(mailbox));
-    return this.calendars.filter((c) => own.has(c.id)).map(({ userId: _u, ...c }) => ({
-      ...c, eventCount: this.events.filter((e) => e.calendarId === c.id).length, clientId: this.clientIdOf('calendarId', c.id),
-    }));
+    const grants = this.grants(mailbox);
+    return this.calendars.filter((c) => grants.has(c.id)).map(({ userId, ...c }) => {
+      const g = grants.get(c.id)!;
+      return {
+        ...c, eventCount: this.events.filter((e) => e.calendarId === c.id && this.viewed(mailbox, e)).length, clientId: this.clientIdOf('calendarId', c.id, mailbox),
+        access: g.access, masked: g.masked, sharedBy: g.viewer ? { userId, ...this.userOf(userId) } : null,
+      };
+    });
   }
 
   async calendarEventKeys(mailbox: MailboxRef): Promise<CalendarEventKey[]> {
-    const own = new Set(this.ownCalendars(mailbox));
-    return this.events.filter((e) => own.has(e.calendarId))
+    return this.events.filter((e) => this.viewed(mailbox, e))
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
-      .map((e) => ({ id: e.id, calendarId: e.calendarId, clientId: this.clientIdOf('calendarEventId', e.id) }));
+      .map((e) => ({ id: e.id, calendarId: e.calendarId, clientId: this.clientIdOf('calendarEventId', e.id, mailbox) }));
   }
 
-  /** Change numbers of event versions (storage MapiEventChange): a version first seen gets the next modSeq. */
+  /** Change numbers of event versions (storage MapiEventChange / 10.12 MapiEventView): a version first seen gets the next modSeq. */
   private readonly eventChanges = new Map<string, { key: string; changeNumber: bigint; pcl: Buffer | null }>();
   private versionKey = (e: CalendarEventRecord): string => `${e.calendarId}:${e.updatedAt.getTime()}`;
-
-  private observe(e: CalendarEventRecord): { changeNumber: bigint; pcl: Buffer | null } {
-    const c = this.eventChanges.get(e.id);
-    if (c && c.key === this.versionKey(e)) return c;
-    return this.stamp(e, null);
+  /** The row of the CN `mailbox` sees: the owner's (event id) or a viewer mailbox's own. */
+  private changeKey(mailbox: MailboxRef, e: CalendarEventRecord): string {
+    return this.grants(mailbox).get(e.calendarId)?.viewer ? `${mailbox.mailboxId}|${e.id}` : e.id;
   }
 
-  private stamp(e: CalendarEventRecord, pcl: Buffer | null): { changeNumber: bigint; pcl: Buffer | null } {
+  private observe(mailbox: MailboxRef, e: CalendarEventRecord): { changeNumber: bigint; pcl: Buffer | null } {
+    const c = this.eventChanges.get(this.changeKey(mailbox, e));
+    if (c && c.key === this.versionKey(e)) return c;
+    return this.stamp(mailbox, e, null);
+  }
+
+  /** A MAPI write's CN; the CNs every other mailbox holds for the event go stale (storage writeChangeNumber). */
+  private stamp(mailbox: MailboxRef, e: CalendarEventRecord, pcl: Buffer | null): { changeNumber: bigint; pcl: Buffer | null } {
     const c = { key: this.versionKey(e), changeNumber: ++this.modSeq, pcl };
-    this.eventChanges.set(e.id, c);
+    const mine = this.changeKey(mailbox, e);
+    for (const k of [...this.eventChanges.keys()]) if (k !== mine && (k === e.id || k.endsWith(`|${e.id}`))) this.eventChanges.delete(k);
+    this.eventChanges.set(mine, c);
     return c;
   }
 
   async calendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<CalendarEventRecord[]> {
-    const own = new Set(this.ownCalendars(mailbox));
-    return this.events.filter((e) => ids.includes(e.id) && own.has(e.calendarId)).map((e) => {
+    const grants = this.grants(mailbox);
+    return this.events.filter((e) => ids.includes(e.id)).flatMap((e) => {
       const bag = this.bags.get(e.id);
-      const { changeNumber, pcl } = this.observe(e);
-      return { ...e, mapiProps: bag && bag.eventUpdatedAt.getTime() === e.updatedAt.getTime() ? bag.props : null, changeNumber, pcl };
+      const fresh = { ...e, mapiProps: bag && bag.eventUpdatedAt.getTime() === e.updatedAt.getTime() ? bag.props : null };
+      const g = grants.get(e.calendarId);
+      const view = g ? eventForViewer(fresh, this.classes.get(e.id) ?? 'PUBLIC', !g.masked) : null;
+      if (!view) return [];
+      const { masked, ...rest } = view;
+      const { changeNumber, pcl } = this.observe(mailbox, e);
+      return [{ ...rest, changeNumber, pcl, ...(masked ? { masked } : {}), ...(g!.viewer ? { owner: this.userOf(g!.ownerUserId) } : {}) }];
     });
   }
 
   async calendarChangeNumbers(mailbox: MailboxRef, calendarId: string): Promise<Map<string, bigint>> {
-    if (!this.ownCalendars(mailbox).includes(calendarId)) return new Map();
-    return new Map(this.events.filter((e) => e.calendarId === calendarId).map((e) => [e.id, this.observe(e).changeNumber]));
+    return new Map(this.events.filter((e) => e.calendarId === calendarId && this.viewed(mailbox, e)).map((e) => [e.id, this.observe(mailbox, e).changeNumber]));
   }
 
   async findCalendarEventByUid(mailbox: MailboxRef, uid: string): Promise<CalendarEventRecord | null> {
-    const own = new Set(this.ownCalendars(mailbox));
+    const own = new Set(mailbox.kind === 'own' ? this.calendars.filter((c) => c.userId === mailbox.directoryId).map((c) => c.id) : []);
     const e = this.events.find((x) => own.has(x.calendarId) && parseCalendarObject(x.icalData)?.main.uid?.toLowerCase() === uid.toLowerCase());
     return e ? (await this.calendarEvents(mailbox, [e.id]))[0] ?? null : null;
   }
 
-  // Same rules as storage calendar/event-store.ts (own calendars, UID unique per calendar and unchanged).
+  // Same rules as storage calendar/event-store.ts (UID unique per calendar and unchanged) and prisma-store (writable calendars only).
   async createCalendarEvent(mailbox: MailboxRef, calendarId: string, icalData: string, props: Buffer | null, pcl: Buffer | null = null): Promise<CalendarEventWrite> {
-    if (!this.ownCalendars(mailbox).includes(calendarId)) return { ok: false, reason: 'not-found' };
+    if (!this.writableCalendar(mailbox, calendarId)) return { ok: false, reason: 'not-found' };
     const uid = parseCalendarObject(icalData)?.main.uid;
     if (!uid) return { ok: false, reason: 'invalid' };
     if (this.events.some((e) => e.calendarId === calendarId && parseCalendarObject(e.icalData)?.main.uid === uid)) return { ok: false, reason: 'uid-clash' };
     const at = new Date(this.eventClock += 1000);
-    const e = this.addEvent(calendarId, icalData, { createdAt: at, updatedAt: at });
+    const cls = /^CLASS:(\w+)/m.exec(icalData)?.[1];
+    const e = this.addEvent(calendarId, icalData, { createdAt: at, updatedAt: at, ...(cls ? { classification: cls.toUpperCase() } : {}) });
     this.setBag(e.id, props, at);
-    this.stamp(e, pcl);
+    this.stamp(mailbox, e, pcl);
     this.eventWrites.push(icalData);
     return { ok: true, id: e.id };
   }
 
   async updateCalendarEvent(mailbox: MailboxRef, eventId: string, icalData: string | null, props: Buffer | null, pcl: Buffer | null = null): Promise<CalendarEventWrite> {
-    const e = this.ownEvent(mailbox, eventId);
+    const e = this.writableEvent(mailbox, eventId);
     if (!e) return { ok: false, reason: 'not-found' };
     if (icalData !== null && icalData !== e.icalData) {
       const uid = parseCalendarObject(icalData)?.main.uid;
@@ -513,19 +568,21 @@ export class MemoryStore implements MailStore {
       this.eventWrites.push(icalData);
     }
     this.setBag(e.id, props, e.updatedAt);
-    this.stamp(e, pcl);
+    this.stamp(mailbox, e, pcl);
     return { ok: true, id: e.id };
   }
 
   async deleteCalendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<number> {
-    const doomed = ids.map((id) => this.ownEvent(mailbox, id)).filter((e): e is CalendarEventRecord => e !== undefined);
+    const doomed = ids.map((id) => this.writableEvent(mailbox, id)).filter((e): e is CalendarEventRecord => e !== undefined);
     for (const e of doomed) { this.events.splice(this.events.indexOf(e), 1); this.bags.delete(e.id); this.dropEvent(e.id); }
     return doomed.length;
   }
 
   async moveCalendarEvent(mailbox: MailboxRef, eventId: string, toCalendarId: string, copy: boolean): Promise<CalendarEventWrite> {
-    const e = this.ownEvent(mailbox, eventId);
-    if (!e || !this.ownCalendars(mailbox).includes(toCalendarId)) return { ok: false, reason: 'not-found' };
+    const e = this.writableEvent(mailbox, eventId);
+    const from = e ? this.writableCalendar(mailbox, e.calendarId) : null;
+    const to = this.writableCalendar(mailbox, toCalendarId);
+    if (!e || !from || !to || from.ownerUserId !== to.ownerUserId || from.viewer || to.viewer) return { ok: false, reason: 'not-found' };
     if (copy) {
       const uid = parseCalendarObject(e.icalData)!.main.uid!;
       return this.createCalendarEvent(mailbox, toCalendarId, e.icalData.split(`UID:${uid}`).join(`UID:${randomUUID()}`), null);
@@ -534,14 +591,32 @@ export class MemoryStore implements MailStore {
     return { ok: true, id: e.id };
   }
 
+  /** 10.12: messages stored by storeDeletedAppointment, with the calendar object each carries. */
+  readonly deletedAppointments = new Map<string, string>();
+
+  async storeDeletedAppointment(mailbox: MailboxRef, folderId: string, icalData: string, subject: string): Promise<MessageSummary> {
+    if (this.quotaFull) throw new MailboxFullError();
+    const m = this.addMessage(folderId, { flags: ['\\Seen', DELETED_APPOINTMENT_FLAG], subject, fromAddr: mailbox.email, fromName: mailbox.displayName, toAddrs: [], bodyText: subject });
+    m.content.appointment = icalData;
+    this.deletedAppointments.set(m.summary.id, icalData);
+    return { ...m.summary };
+  }
+
+  /** 10.12: true = the hard quota is reached (storeDeletedAppointment → MailboxFullError). */
+  quotaFull = false;
+
+  private ownCalendar(mailbox: MailboxRef, calendarId: string): (typeof this.calendars)[number] | undefined {
+    return mailbox.kind === 'shared' || mailbox.readOnly ? undefined : this.calendars.find((x) => x.id === calendarId && x.userId === mailbox.directoryId);
+  }
+
   async createCalendar(mailbox: MailboxRef, name: string): Promise<CalendarWrite> {
-    if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
+    if (mailbox.kind === 'shared' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
     if (!name.trim() || name.trim().length > 80) return { ok: false, reason: 'invalid' };
     return { ok: true, id: this.addCalendar(mailbox.directoryId, name.trim(), { sortOrder: 100 + this.seq }).id };
   }
 
   async renameCalendar(mailbox: MailboxRef, calendarId: string, name: string): Promise<CalendarWrite> {
-    const c = this.calendars.find((x) => x.id === calendarId && this.ownCalendars(mailbox).includes(x.id));
+    const c = this.ownCalendar(mailbox, calendarId);
     if (!c) return { ok: false, reason: 'not-found' };
     if (!name.trim() || name.trim().length > 80) return { ok: false, reason: 'invalid' };
     c.name = name.trim();
@@ -549,7 +624,7 @@ export class MemoryStore implements MailStore {
   }
 
   async deleteCalendar(mailbox: MailboxRef, calendarId: string): Promise<CalendarWrite> {
-    const c = this.calendars.find((x) => x.id === calendarId && this.ownCalendars(mailbox).includes(x.id));
+    const c = this.ownCalendar(mailbox, calendarId);
     if (!c) return { ok: false, reason: 'not-found' };
     if (c.isDefault) return { ok: false, reason: 'default-calendar' };
     this.calendars.splice(this.calendars.indexOf(c), 1);
@@ -558,9 +633,9 @@ export class MemoryStore implements MailStore {
     return { ok: true, id: c.id };
   }
 
-  /** An event row is gone: its change cascades, its client ID retires (onDelete SetNull). */
+  /** An event row is gone: its changes cascade, its client ID retires (onDelete SetNull). */
   private dropEvent(id: string): void {
-    this.eventChanges.delete(id);
+    for (const k of [...this.eventChanges.keys()]) if (k === id || k.endsWith(`|${id}`)) this.eventChanges.delete(k);
     for (const o of this.mapiObjects) if (o.calendarEventId === id) o.calendarEventId = null;
   }
 

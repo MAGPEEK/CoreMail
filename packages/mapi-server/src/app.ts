@@ -10,6 +10,7 @@ import { readMapiHeaders, ResponseCode } from './http/envelope.js';
 import { respondFailure } from './http/responder.js';
 import { emsmdbHandler, type EmsmdbDeps } from './emsmdb/handler.js';
 import { nspiHandler, type NspiDeps } from './nspi/handler.js';
+import { ewsRouter } from './ews/handler.js';
 
 export const MAX_BODY = 0x40000 + 0x1008 + 64;
 
@@ -28,6 +29,8 @@ export function createApp(deps: AppDeps): express.Express {
   };
   app.all(['/mapi/emsmdb', '/mapi/emsmdb/'], raw, safe(emsmdbHandler(deps)));
   app.all(['/mapi/nspi', '/mapi/nspi/'], raw, safe(nspiHandler(deps)));
+  // 10.12: POST /EWS/Exchange.asmx — availability (free/busy) only, see ews/handler.ts
+  app.use(ewsRouter(deps));
 
   app.use((err: Error & { type?: string }, req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) { next(err); return; }

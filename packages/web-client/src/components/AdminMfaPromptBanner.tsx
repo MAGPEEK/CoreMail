@@ -35,7 +35,7 @@ export function AdminMfaPromptBanner({ info }: { info: MfaEnforcementInfo | unde
     <div role="status" className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm bg-warning-bg text-warning-fg ${BANNER_CARD_CLASS}`}>
       <ShieldAlert size={16} aria-hidden="true" className="shrink-0" />
       <span className="flex-1 min-w-0">{fmt(t('mfa_admin_prompt'), { date, days })}</span>
-      <Link to="/settings#security" className="font-medium underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded">
+      <Link to="/settings#signin" className="font-medium underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded">
         {t('mfa_enforce_banner_action')}
       </Link>
       <button type="button" onClick={later} className="font-medium underline underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded">

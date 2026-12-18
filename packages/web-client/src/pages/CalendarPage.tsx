@@ -138,7 +138,7 @@ export function CalendarPage() {
   const fcBusinessHours = useMemo(() => businessHours(calPrefs), [calPrefs]);
   const fcLocale = useMemo(() => LOCALE_MAP[lang] ?? deLocale, [lang]);
 
-  const { data: calendars } = useQuery({
+  const calendarsQuery = useQuery({
     queryKey: ['calendars'],
     queryFn: () => api.get<Calendar[]>('/calendar'),
     // 9.4: calendar events (hooks/useRealtime.ts) invalidate the cache live —
@@ -147,6 +147,7 @@ export function CalendarPage() {
     refetchOnWindowFocus: true,
     refetchInterval: SAFETY_REFETCH_MS,
   });
+  const calendars = calendarsQuery.data;
 
   const { data: events } = useQuery({
     queryKey: ['calendar-events', visibleRange?.start, visibleRange?.end],
@@ -204,7 +205,7 @@ export function CalendarPage() {
     const query = recurrenceId ? `?occurrence=${encodeURIComponent(recurrenceId)}` : '';
     api.put(`/calendar/events/${ev.id}${query}`, body)
       .then(() => queryClient.invalidateQueries({ queryKey: ['calendar-events'] }))
-      .catch((e: Error) => { info.revert(); toast.error(e.message || 'Termin konnte nicht verschoben werden'); });
+      .catch((e: Error) => { info.revert(); toast.error(e.message || t('dlg_ev_move_failed')); });
   };
 
   const openEvent = (eventId: string, recurrenceId: string | null, summary: string) => {
@@ -273,7 +274,7 @@ export function CalendarPage() {
 
   const shareCalendar = () => {
     if (ownedCalendars.length === 0) {
-      toast.error('Du hast noch keinen eigenen Kalender zum Teilen');
+      toast.error(t('dlg_cal_no_own'));
       return;
     }
     setShareDialogOpen(true);
@@ -365,7 +366,7 @@ export function CalendarPage() {
     if (!e.dataTransfer.types.includes('Files')) return;
     e.preventDefault(); // never let the browser open the dropped file
     const files = [...e.dataTransfer.files].filter(isIcsFile);
-    if (files.length === 0) { toast.error('Nur .ics-Dateien können importiert werden'); return; }
+    if (files.length === 0) { toast.error(t('dlg_ics_only')); return; }
     Promise.all(files.map((f) => importIcsFile(f, defaultWritableCalId || undefined)))
       .then((rs) => showIcsImport(sumIcsImports(rs)))
       .catch(toastError);
@@ -381,6 +382,7 @@ export function CalendarPage() {
             selectedDate={selectedDate}
             onSelectDate={handleSelectDate}
             onNewEvent={newEvent}
+            query={calendarsQuery}
           />
         </div>
       )}
@@ -401,8 +403,8 @@ export function CalendarPage() {
               id="calendar-list-toggle"
               onClick={() => setCalendarListOpen(true)}
               aria-haspopup="dialog"
-              aria-label="Kalender"
-              title="Kalender"
+              aria-label={t('dlg_calendar')}
+              title={t('dlg_calendar')}
               className="inline-flex items-center justify-center w-8 h-8 rounded text-accent-fg hover:bg-surface-2 shrink-0"
             >
               <PanelLeft size={16} aria-hidden="true" />
@@ -459,15 +461,15 @@ export function CalendarPage() {
       {/* Phones: the calendar list is a sheet (Modal: focus trap, Escape, focus returns to the button) */}
       {compactScreen && calendarListOpen && (
         <Modal
-          label="Kalender"
+          label={t('dlg_calendar')}
           onClose={() => setCalendarListOpen(false)}
           className="relative h-full w-72 max-w-[90%] bg-surface-2 shadow-xl overflow-y-auto"
-          overlayClassName="fixed inset-0 z-50 flex justify-start bg-scrim/50"
+          overlayClassName="fixed inset-0 z-50 flex justify-start bg-scrim/40"
         >
           <button
             type="button"
             onClick={() => setCalendarListOpen(false)}
-            aria-label="Schließen"
+            aria-label={t('close')}
             className="absolute right-2 top-2 z-10 p-1.5 rounded text-fg-subtle hover:bg-surface-3"
           >
             <X size={16} aria-hidden="true" />
@@ -477,6 +479,7 @@ export function CalendarPage() {
             selectedDate={selectedDate}
             onSelectDate={(d) => { handleSelectDate(d); setCalendarListOpen(false); }}
             onNewEvent={() => { setCalendarListOpen(false); newEvent(); }}
+            query={calendarsQuery}
           />
         </Modal>
       )}

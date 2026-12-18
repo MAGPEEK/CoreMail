@@ -81,7 +81,7 @@ server failure (the device keeps the message and retries).
   `<Status>1</Status>`.
 - **Maximum message size**: the message as it will be sent — for SmartReply / SmartForward
   including the appended original — must not exceed the configured maximum message size (the
-  stricter of BCP → SMTP and BCP → Settings → Mail; one storage helper shared with REST and JMAP,
+  one value set in BCP → SMTP & Routing → Verbindung (stored in both settings rows); one storage helper shared with REST and JMAP,
   cached 60 s). Too large: Status 122 (AttachmentIsTooLarge, the size status of [MS-ASCMD] 2.2.2;
   115 SendQuotaExceeded is a quota) in 14.x, HTTP 413 in 12.1. A settings save applies at once (settings reload drops the cache).
 - **Request-body cap** (`src/body-limit.ts`): every ActiveSync request body is limited to the

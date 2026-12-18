@@ -8,6 +8,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { Modal } from './Modal.js';
+import { useConfirm } from './ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import {
   initialTab, needsDiscardConfirm, rememberTab, tabForKey, withDirty,
@@ -50,6 +51,7 @@ export function EditPanel({ kind, title, subtitle, tabs, onClose }: {
   onClose: () => void;
 }) {
   const t = useT();
+  const confirm = useConfirm();
   const titleId = useId();
   const ids = useMemo(() => tabs.map((x) => x.id), [tabs]);
   const [active, setActive] = useState(() => initialTab(tabMemory, kind, ids));
@@ -61,9 +63,11 @@ export function EditPanel({ kind, title, subtitle, tabs, onClose }: {
     setActive(id);
   }, [kind]);
 
-  const requestClose = useCallback(() => {
-    if (!needsDiscardConfirm(dirty) || window.confirm(t('editpanel_discard'))) onClose();
-  }, [dirty, onClose]);
+  const requestClose = useCallback(async () => {
+    if (!needsDiscardConfirm(dirty) || await confirm({
+      title: t('editpanel_discard'), message: t('unsaved_leave_message'), confirmLabel: t('savebar_discard'),
+    })) onClose();
+  }, [dirty, onClose, confirm, t]);
 
   const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const next = tabForKey(ids, active, e.key);
@@ -84,8 +88,8 @@ export function EditPanel({ kind, title, subtitle, tabs, onClose }: {
     >
       <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-line">
         <div className="min-w-0">
-          <h2 id={titleId} className="text-base font-semibold text-fg truncate">{title}</h2>
-          {subtitle && <p className="text-xs text-fg-subtle truncate">{subtitle}</p>}
+          <h2 id={titleId} className="text-base font-semibold text-fg truncate" title={title}>{title}</h2>
+          {subtitle && <p className="text-xs text-fg-subtle truncate" title={subtitle}>{subtitle}</p>}
         </div>
         <button type="button" onClick={requestClose} aria-label={t('action_close')} className="btn-ghost p-1 rounded shrink-0">
           <X size={16} className="text-fg-subtle" aria-hidden="true" />

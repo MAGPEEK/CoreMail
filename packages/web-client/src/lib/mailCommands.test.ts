@@ -162,7 +162,7 @@ test('10.7 selection bar: every command in order, snooze is own-mailbox only', (
   assert.equal(foreign.snooze.tooltip, OWN_ONLY_HINT);
 });
 
-test('"Neue E-Mail" menu: E-Mail, E-Mail aus Vorlage (only with a template source), Ereignis', () => {
+test('"Neue E-Mail" menu: E-Mail, E-Mail aus Vorlage (only with a template source), Termin', () => {
   assert.deepEqual(newMenuItems(true), ['mail', 'template', 'event']);
   assert.deepEqual(newMenuItems(false), ['mail', 'event']);
   // the own-mailbox mail is a fourth, last entry — only while a shared / delegated mailbox is open

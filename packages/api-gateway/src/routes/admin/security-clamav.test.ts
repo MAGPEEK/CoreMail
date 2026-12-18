@@ -22,6 +22,7 @@ const DEFAULTS: Row = {
 let row: Row | null = null;
 const audits: Row[] = [];
 const upserts: Row[] = [];
+const smtpUpserts: Row[] = [];
 
 installFakePrisma({
   user: {
@@ -39,6 +40,10 @@ installFakePrisma({
       row = row ? { ...row, ...q.update } : { ...DEFAULTS, ...q.create };
       return row;
     },
+  },
+  smtpSettings: {
+    findUnique: () => ({ greylistingEnabled: true, greylistWaitSec: 300, greylistTtlHours: 4, greylistWhitelist: ['10.0.0.0/8'] }),
+    upsert: (a) => { smtpUpserts.push((a as { update: Row }).update); return {}; },
   },
   auditLog: { create: (a) => { audits.push((a as { data: Row }).data); return {}; } },
 });
@@ -180,4 +185,17 @@ test('PUT /settings: spam score must stay below the reject score, also against t
   const onlySpam = await put({ rspamdSpamScore: 20 }); // stored reject score 15
   assert.equal(onlySpam.status, 400);
   assert.equal(upserts.length, 0);
+});
+
+test('10.12: the greylisting whitelist is read from and written to SmtpSettings only (Schutzfilter → Greylisting)', async () => {
+  const url = base.replace(/\/clamav$/, '/settings');
+  const headers = { authorization: `Bearer ${token('HYGIENE_MANAGEMENT')}`, 'content-type': 'application/json' };
+  const got = await fetch(url, { headers });
+  assert.equal(got.status, 200);
+  assert.deepEqual(((await got.json()) as Row)['greylistWhitelist'], ['10.0.0.0/8']);
+  smtpUpserts.length = 0;
+  const put = await fetch(url, { method: 'PUT', headers, body: JSON.stringify({ greylistWhitelist: ['192.0.2.1', 'example.org'], greylistWaitSec: 120 }) });
+  assert.equal(put.status, 200);
+  assert.ok(upserts.every((u) => !('greylistWhitelist' in u)), 'never written to SecuritySettings');
+  assert.deepEqual(smtpUpserts.at(-1), { greylistWaitSec: 120, greylistWhitelist: ['192.0.2.1', 'example.org'] });
 });

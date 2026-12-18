@@ -125,11 +125,12 @@ export function EmptyFilter() {
 }
 
 export function EmptyReader() {
+  const t = useT();
   return (
     <EmptyState
       icon={<Mail size={36} strokeWidth={1.5} />}
-      title="Nachricht auswählen"
-      subtitle="Wählen Sie eine Nachricht aus der Liste, um sie zu lesen."
+      title={t('mlx_reader_empty_title')}
+      subtitle={t('mlx_reader_empty_sub')}
     />
   );
 }

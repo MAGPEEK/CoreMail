@@ -10,6 +10,8 @@ import { Toggle } from './Toggle.js';
 import { WriteGuard } from './Can.js';
 import { useT } from '../i18n/useT.js';
 import { errorMessage } from '../lib/errors.js';
+import { changeCount } from '../lib/unsaved.js';
+import { SaveBar } from './SaveBar.js';
 import { sendRateForm, sendRatePayload, SEND_RATE_LIMITS, type SendRateForm, type SendRateView } from '../lib/sendRate.js';
 
 const inputCls = 'w-full border border-line-strong rounded px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent-fg';
@@ -35,6 +37,9 @@ export function SendRateSection() {
     onError: (e) => toast.error(errorMessage(e, t('srate_save_error'))),
   });
 
+  const saved = data ? sendRateForm(data) : null;
+  const count = changeCount(saved, form);
+
   if (!data || !form) return <div className="text-sm text-fg-subtle">{t('srate_loading')}</div>;
   const set = <K extends keyof SendRateForm>(k: K, v: SendRateForm[K]) => setForm({ ...form, [k]: v });
   const submit = () => {
@@ -46,14 +51,9 @@ export function SendRateSection() {
   return (
     <WriteGuard area="servers">
       <div className="space-y-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-fg">{t('srate_title')}</h2>
-            <p className="text-xs text-fg-subtle mt-0.5">{t('srate_subtitle')}</p>
-          </div>
-          <button onClick={submit} disabled={save.isPending} className="btn-primary text-sm disabled:opacity-50">
-            {save.isPending ? 'Speichern…' : 'Speichern'}
-          </button>
+        <div>
+          <h2 className="text-base font-semibold text-fg">{t('srate_title')}</h2>
+          <p className="text-xs text-fg-subtle mt-0.5">{t('srate_subtitle')}</p>
         </div>
 
         <div className="card p-5 space-y-4">
@@ -65,20 +65,22 @@ export function SendRateSection() {
             <Toggle active={form.enabled} label={t('srate_enabled')} onToggle={() => set('enabled', !form.enabled)} />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor={ids.messages} className="block text-xs font-medium text-fg-muted mb-1">{t('srate_messages')}</label>
               <input id={ids.messages} type="number" min={SEND_RATE_LIMITS.messagesPerHour[0]} max={SEND_RATE_LIMITS.messagesPerHour[1]}
                 value={form.messagesPerHour} disabled={!form.enabled}
                 onChange={(e) => set('messagesPerHour', e.target.value)} className={inputCls} />
+              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_srate_messages_hint')}</p>
             </div>
             <div>
               <label htmlFor={ids.recipients} className="block text-xs font-medium text-fg-muted mb-1">{t('srate_recipients')}</label>
               <input id={ids.recipients} type="number" min={SEND_RATE_LIMITS.recipientsPerHour[0]} max={SEND_RATE_LIMITS.recipientsPerHour[1]}
                 value={form.recipientsPerHour} disabled={!form.enabled} aria-describedby={ids.recipientsHint}
                 onChange={(e) => set('recipientsPerHour', e.target.value)} className={inputCls} />
+              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_srate_recipients_default')}</p>
             </div>
-            <p id={ids.recipientsHint} className="col-span-2 text-[11px] text-fg-subtle">{t('srate_recipients_hint')}</p>
+            <p id={ids.recipientsHint} className="sm:col-span-2 text-[11px] text-fg-subtle">{t('srate_recipients_hint')}</p>
           </div>
 
           <div className="flex items-center justify-between">
@@ -95,6 +97,8 @@ export function SendRateSection() {
           <Info size={13} className="shrink-0 mt-0.5" aria-hidden="true" />
           <span>{t('srate_info')}</span>
         </div>
+
+        <SaveBar count={count} saving={save.isPending} onSave={submit} onDiscard={() => setForm(saved)} />
       </div>
     </WriteGuard>
   );

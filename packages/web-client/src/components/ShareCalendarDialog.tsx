@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Trash2, Share2, Eye, UserPlus, Copy, Link as LinkIcon, ChevronDown } from 'lucide-react';
+import { Trash2, Share2, Eye, UserPlus, Copy, Link as LinkIcon, ChevronDown, X } from 'lucide-react';
 import { Modal } from './Modal.js';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import type { Calendar, CalendarShare } from '../api/types.js';
-import { useT } from '../i18n/useT.js';
+import { fmt, useT } from '../i18n/useT.js';
+import { confirmDialog } from '../lib/confirm.js';
 
 /**
  * v3.18.14 Calendar Sharing — dialog for managing the shares of one's own
@@ -176,9 +177,9 @@ export function ShareCalendarDialog({
   const copyToClipboard = async (text: string, label = 'URL') => {
     try {
       await navigator.clipboard.writeText(text);
-      toast.success(`${label} kopiert`);
+      toast.success(fmt(t('dlg_copied'), { label }));
     } catch {
-      toast.error('Kopieren fehlgeschlagen');
+      toast.error(t('dlg_copy_failed'));
     }
   };
 
@@ -189,7 +190,7 @@ export function ShareCalendarDialog({
   return (
     <Modal
       onClose={onClose}
-      label="Kalender teilen"
+      label={t('cal_share_title')}
       overlayClassName="fixed inset-0 bg-scrim/40 flex items-center justify-center z-50 p-4"
       className="bg-surface rounded-lg shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto"
     >
@@ -211,7 +212,7 @@ export function ShareCalendarDialog({
                   >
                     {ownedCalendars.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name}{c.isDefault ? ' (Standard)' : ''}
+                        {c.name}{c.isDefault ? t('dlg_default_suffix') : ''}
                       </option>
                     ))}
                   </select>
@@ -226,9 +227,9 @@ export function ShareCalendarDialog({
             </div>
           </div>
           <button onClick={onClose}
-            className="text-fg-subtle hover:text-fg-muted text-xl leading-none ml-2"
-            aria-label="×">
-            ×
+            className="p-1 text-fg-subtle hover:text-fg-muted ml-2"
+            aria-label={t('close')}>
+            <X size={16} />
           </button>
         </div>
 
@@ -289,7 +290,7 @@ export function ShareCalendarDialog({
               {t('cal_share_current')}
             </label>
             {sharesLoading ? (
-              <p className="text-sm text-fg-subtle py-2">…</p>
+              <p className="text-sm text-fg-subtle py-2" role="status">{t('state_loading')}</p>
             ) : shares.length === 0 ? (
               <div className="border border-dashed border-line rounded p-4 text-center">
                 <Share2 size={20} className="mx-auto text-fg-subtle mb-1.5" />
@@ -318,8 +319,8 @@ export function ShareCalendarDialog({
                       <option value="WRITE">{t('cal_share_perm_write')}</option>
                     </select>
                     <button
-                      onClick={() => {
-                        if (window.confirm(t('cal_share_remove_confirm'))) {
+                      onClick={async () => {
+                        if (await confirmDialog({ title: t('confirm_share_remove_title'), message: t('confirm_share_remove_body'), confirmLabel: t('confirm_remove') })) {
                           removeShare.mutate(s.id);
                         }
                       }}
@@ -354,26 +355,26 @@ export function ShareCalendarDialog({
             <div className="border border-line rounded p-3 space-y-2">
               <div className="flex items-center gap-2 text-xs font-medium text-fg-muted">
                 <LinkIcon size={14} className="text-accent-fg" />
-                Externer Zugriff (CalDAV)
+                {t('dlg_caldav_external')}
               </div>
               <div className="text-xs text-fg-subtle">
-                Für Apple Kalender, Thunderbird Lightning, DAVx⁵ usw.
+                {t('dlg_caldav_clients')}
               </div>
 
               {/* Account-URL (Auto-Discovery) */}
               <div>
                 <label className="block text-[10px] font-medium text-fg-subtle uppercase tracking-wide mt-2 mb-1">
-                  Account-URL (Auto-Discovery, empfohlen)
+                  {t('dlg_caldav_account')}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <code className="flex-1 px-2 py-1.5 text-[11px] bg-surface-2 border border-line rounded font-mono text-fg-muted truncate">
                     {caldavInfo.accountUrl}
                   </code>
                   <button
-                    onClick={() => copyToClipboard(caldavInfo.accountUrl, 'Account-URL')}
+                    onClick={() => copyToClipboard(caldavInfo.accountUrl, t('dlg_caldav_account_short'))}
                     className="p-1.5 text-fg-subtle hover:text-accent-fg hover:bg-accent/10 rounded shrink-0"
-                    aria-label="Kopieren"
-                    title="Account-URL kopieren"
+                    aria-label={t('dlg_copy')}
+                    title={fmt(t('dlg_copy_label'), { label: t('dlg_caldav_account_short') })}
                   >
                     <Copy size={13} />
                   </button>
@@ -384,17 +385,17 @@ export function ShareCalendarDialog({
               {currentCalDavUrl && (
                 <div>
                   <label className="block text-[10px] font-medium text-fg-subtle uppercase tracking-wide mt-2 mb-1">
-                    Direkte URL für „{calendar.name}"
+                    {fmt(t('dlg_caldav_direct'), { name: calendar.name })}
                   </label>
                   <div className="flex items-center gap-1.5">
                     <code className="flex-1 px-2 py-1.5 text-[11px] bg-surface-2 border border-line rounded font-mono text-fg-muted truncate">
                       {currentCalDavUrl}
                     </code>
                     <button
-                      onClick={() => copyToClipboard(currentCalDavUrl, 'Kalender-URL')}
+                      onClick={() => copyToClipboard(currentCalDavUrl, t('dlg_caldav_cal_url'))}
                       className="p-1.5 text-fg-subtle hover:text-accent-fg hover:bg-accent/10 rounded shrink-0"
-                      aria-label="Kopieren"
-                      title="Kalender-URL kopieren"
+                      aria-label={t('dlg_copy')}
+                      title={fmt(t('dlg_copy_label'), { label: t('dlg_caldav_cal_url') })}
                     >
                       <Copy size={13} />
                     </button>
@@ -404,10 +405,9 @@ export function ShareCalendarDialog({
 
               <div className="mt-2 pt-2 border-t border-line">
                 <div className="flex flex-col gap-0.5 text-[11px] text-fg-muted">
-                  <div><strong>Benutzer:</strong> <span className="font-mono">{caldavInfo.username}</span></div>
+                  <div><strong>{t('dlg_username')}</strong> <span className="font-mono">{caldavInfo.username}</span></div>
                   <div className="text-warning-fg">
-                    <strong>Passwort:</strong> App-Passwort erforderlich
-                    (Einstellungen → Sicherheit → App-Passwörter)
+                    <strong>{t('dlg_password')}</strong> {t('dlg_app_pw_needed')}
                   </div>
                 </div>
               </div>
@@ -417,8 +417,7 @@ export function ShareCalendarDialog({
 
         {/* Footer */}
         <div className="px-6 py-3 border-t border-line flex justify-end">
-          <button onClick={onClose}
-            className="px-4 py-1.5 text-sm text-fg-muted border border-line-strong rounded hover:bg-surface-2">
+          <button onClick={onClose} className="btn-secondary">
             {t('cal_share_done')}
           </button>
         </div>

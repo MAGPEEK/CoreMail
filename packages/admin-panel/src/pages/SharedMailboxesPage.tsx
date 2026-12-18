@@ -2,7 +2,7 @@ import { useId, useState, useEffect } from 'react';
 import { Modal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Inbox, Plus, Trash2, Pencil, UserPlus, X, Loader2, Shield, RefreshCw, HardDrive } from 'lucide-react';
+import { Plus, Trash2, Pencil, UserPlus, X, Loader2, Shield, RefreshCw, HardDrive } from 'lucide-react';
 import { api } from '../api/client.js';
 import { MailboxAliasesSection } from '../components/MailboxAliasesSection.js';
 import { MailFlowEditor } from '../components/MailFlowEditor.js';
@@ -12,6 +12,8 @@ import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { Can, WriteGuard } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { gbInputToBytes, bytesToGbInput, gbInputValid, quotaOptions, quotaLabel } from '../lib/quotaInput.js';
 
@@ -45,6 +47,7 @@ const PERM_ORDER: PermType[] = ['FULL_ACCESS', 'SEND_AS', 'SEND_ON_BEHALF', 'REA
 
 export function SharedMailboxesPage() {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const { can } = usePermissions();
   const canWrite = can('recipients', 'write');
@@ -90,8 +93,10 @@ export function SharedMailboxesPage() {
   // the new state (it used to keep the snapshot taken when it was opened).
   const editItem = items.find((i) => i.id === editId) ?? null;
   const permItem = items.find((i) => i.id === permId) ?? null;
-  const confirmDelete = (item: SharedMailbox) => {
-    if (window.confirm(`"${item.email}" ${t('shared_delete_confirm')}`)) deleteMutation.mutate(item.id);
+  const confirmDelete = async (item: SharedMailbox) => {
+    if (await confirm({
+      title: t('rcx_delete_title'), message: t('rcx_delete_msg').replace('{email}', item.email), confirmLabel: t('tb_delete'),
+    })) deleteMutation.mutate(item.id);
   };
 
   const columns: Column<SharedMailbox>[] = [
@@ -151,14 +156,18 @@ export function SharedMailboxesPage() {
   ];
 
   return (
-    <div className="p-6 space-y-4">
-      <div className="flex items-center gap-3">
-        <Inbox size={22} className="text-info-fg" aria-hidden="true" />
-        <div>
-          <h1 className="text-xl font-bold text-fg">{t('shared_title')}</h1>
-          <p className="text-sm text-fg-subtle">{total} {t('shared_count')}</p>
-        </div>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader
+        titleKey="nav_shared_mailboxes"
+        description={<>{t('rcx_shared_intro')} <span className="text-fg-subtle">({total} {t('shared_count')})</span></>}
+        action={(
+          <Can area="recipients" access="write">
+            <button onClick={() => setCreateOpen(true)} className="btn-primary flex items-center gap-1.5">
+              <Plus size={14} aria-hidden="true" /> {t('shared_new')}
+            </button>
+          </Can>
+        )}
+      />
 
       <DataTable<SharedMailbox>
         caption={t('shared_title')}
@@ -175,11 +184,6 @@ export function SharedMailboxesPage() {
         toolbar={({ selectedRows, clearSelection }) => (
           <>
             <Can area="recipients" access="write">
-              <button onClick={() => setCreateOpen(true)} className="btn-primary flex items-center gap-1.5">
-                <Plus size={14} aria-hidden="true" /> {t('shared_new')}
-              </button>
-            </Can>
-            <Can area="recipients" access="write">
               <button className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-40" disabled={selectedRows.length !== 1}
                 onClick={() => selectedRows[0] && setEditId(selectedRows[0].id)}>
                 <Pencil size={13} aria-hidden="true" /> {t('tb_edit')}
@@ -188,8 +192,12 @@ export function SharedMailboxesPage() {
             <Can area="recipients" access="write">
               <button className="btn-secondary flex items-center gap-1.5 text-xs text-danger-fg disabled:opacity-40"
                 disabled={selectedRows.length === 0 || bulkDelete.isPending}
-                onClick={() => {
-                  if (!window.confirm(`${t('tb_delete_selected_confirm')} (${selectedRows.length})\n${selectedRows.map((r) => r.email).join('\n')}`)) return;
+                onClick={async () => {
+                  if (!(await confirm({
+                    title: t('tb_delete_selected_confirm'),
+                    message: t('rcx_bulk_delete_msg').replace('{n}', String(selectedRows.length)).replace('{list}', selectedRows.map((r) => r.email).join(', ')),
+                    confirmLabel: t('tb_delete'),
+                  }))) return;
                   bulkDelete.mutate(selectedRows.map((r) => r.id), { onSuccess: clearSelection });
                 }}>
                 <Trash2 size={13} aria-hidden="true" /> {t('tb_delete')}
@@ -403,7 +411,7 @@ function SharedMailboxEditPanel({ item, onClose }: { item: SharedMailbox; onClos
               ))}
             </select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="field-label" htmlFor="sm-quota-warning">{t('mbox_quota_warning')}</label>
               <input id="sm-quota-warning" className="input w-full" inputMode="decimal" value={warningGb}
@@ -440,6 +448,7 @@ function SharedMailboxEditPanel({ item, onClose }: { item: SharedMailbox; onClos
 // ── Permissions modal — multiple permissions per user ────
 function PermissionsModal({ item, onClose }: { item: SharedMailbox; onClose: () => void }) {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const [userId, setUserId]     = useState('');
   const [perms, setPerms]       = useState<PermType[]>(['FULL_ACCESS']);
@@ -528,7 +537,7 @@ function PermissionsModal({ item, onClose }: { item: SharedMailbox; onClose: () 
                 <div className="flex items-start justify-between">
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-fg">{g.user.displayName}</p>
-                    <p className="text-xs text-fg-subtle truncate">{g.user.email}</p>
+                    <p className="text-xs text-fg-subtle truncate" title={g.user.email}>{g.user.email}</p>
                     <div className="flex flex-wrap gap-1 mt-1.5">
                       {g.perms.map((p) => (
                         <span key={p.id} className="text-[10px] bg-accent/10 text-accent-fg border border-accent/20 px-1.5 py-0.5 rounded">
@@ -553,7 +562,12 @@ function PermissionsModal({ item, onClose }: { item: SharedMailbox; onClose: () 
                     </button>
                     <button type="button" aria-label={`${t('shared_perm_remove_all')}: ${g.user.email}`} title={t('shared_perm_remove_all')}
                       disabled={removeAllMutation.isPending}
-                      onClick={() => { if (confirm(`${t('shared_perm_remove_confirm')}\n${g.user.email}`)) removeAllMutation.mutate(uid); }}
+                      onClick={async () => {
+                        if (await confirm({
+                          title: t('shared_perm_remove_confirm'), message: t('rcx_shared_perm_remove_msg').replace('{email}', g.user.email),
+                          confirmLabel: t('shared_perm_remove_all'),
+                        })) removeAllMutation.mutate(uid);
+                      }}
                       className="p-1 text-fg-subtle hover:text-danger-fg transition-colors">
                       <X size={14} />
                     </button>

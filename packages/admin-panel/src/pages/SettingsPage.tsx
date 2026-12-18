@@ -1,15 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Building2, Mail, Shield, Wrench,
-  Save, AlertTriangle, Info,
-  Eye, RefreshCw, Globe,
-  ToggleLeft, ToggleRight, KeyRound,
+  Building2, Shield, Wrench,
+  AlertTriangle, Info,
+  Eye, RefreshCw, Globe, Mail,
+  ToggleLeft, ToggleRight,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { SaveBar } from '../components/SaveBar.js';
+import { changeCount } from '../lib/unsaved.js';
 import { API_RATE_LIMIT_FORM_DEFAULTS, rateLimitForm, rateLimitEnvNote, rateLimitLocked } from '../lib/apiRateLimit.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -18,7 +21,7 @@ interface GlobalSettings {
   // Organisation
   orgName:        string;
   adminEmail:     string;
-  // Mail
+  // Mail (read-only here since 10.12 — edited under SMTP & Routing → Verbindung)
   maxMessageSizeMb:    number;
   // Security
   minPasswordLength:           number;
@@ -46,6 +49,9 @@ interface GlobalSettings {
   updatedAt: string;
 }
 
+/** Schema defaults (prisma ServerSettings) shown in the hint lines. */
+const DEFAULTS = { minPasswordLength: 8, inactivityTimeoutMinutes: 30, mailboxAccessAuditRetentionDays: 180 } as const;
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleString('de-DE', {
@@ -54,12 +60,30 @@ function fmtDate(iso: string) {
   });
 }
 
+/** The three groups of the page, each saved to its own endpoint. */
+function groupsOf(cfg: GlobalSettings) {
+  return {
+    org: { orgName: cfg.orgName, adminEmail: cfg.adminEmail },
+    sec: {
+      minPasswordLength: cfg.minPasswordLength,
+      inactivityTimeoutMinutes: cfg.inactivityTimeoutMinutes,
+      auditLogEnabled: cfg.auditLogEnabled ?? true,
+      ...rateLimitForm(cfg),
+      mailboxAccessAuditEnabled: cfg.mailboxAccessAuditEnabled ?? true,
+      mailboxAccessAuditRetentionDays: cfg.mailboxAccessAuditRetentionDays ?? DEFAULTS.mailboxAccessAuditRetentionDays,
+    },
+    maint: { maintenanceMode: cfg.maintenanceMode, maintenanceMessage: cfg.maintenanceMessage },
+  };
+}
+type Groups = ReturnType<typeof groupsOf>;
+const GROUP_PATH: Record<keyof Groups, string> = { org: '/admin/settings/org', sec: '/admin/settings/security', maint: '/admin/settings/maintenance' };
+
 // ── Field components ──────────────────────────────────────────────────────────
-function FieldGroup({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function FieldGroup({ label, hint, htmlFor, children }: { label: string; hint?: string; htmlFor?: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[220px_1fr] gap-4 py-4 border-b border-line last:border-0">
+    <div className="grid grid-cols-1 sm:grid-cols-[220px_1fr] gap-2 sm:gap-4 py-4 border-b border-line last:border-0">
       <div>
-        <label className="text-sm font-medium text-fg-muted">{label}</label>
+        <label className="text-sm font-medium text-fg-muted" {...(htmlFor ? { htmlFor } : {})}>{label}</label>
         {hint && <p className="text-xs text-fg-subtle mt-0.5 leading-snug">{hint}</p>}
       </div>
       <div className="space-y-1">{children}</div>
@@ -67,77 +91,73 @@ function FieldGroup({ label, hint, children }: { label: string; hint?: string; c
   );
 }
 
-function TextInput({ value, onChange, placeholder = '', type = 'text', maxLength }: {
-  value: string; onChange: (v: string) => void;
+function TextInput({ id, value, onChange, placeholder = '', type = 'text', maxLength }: {
+  id: string; value: string; onChange: (v: string) => void;
   placeholder?: string; type?: string; maxLength?: number;
 }) {
   return (
-    <input type={type} value={value} onChange={(e) => onChange(e.target.value)}
+    <input id={id} type={type} value={value} onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder} maxLength={maxLength} className="input" />
   );
 }
 
-function NumberInput({ value, onChange, min, max, unit, disabled = false, label }: {
-  value: number; onChange: (v: number) => void; min: number; max: number; unit?: string; disabled?: boolean; label?: string;
+function NumberInput({ id, value, onChange, min, max, unit, dflt, disabled = false, label }: {
+  id?: string; value: number; onChange: (v: number) => void; min: number; max: number; unit?: string;
+  /** Default shown after the unit ("Minuten · Standard: 30"). */
+  dflt?: number; disabled?: boolean; label?: string;
 }) {
+  const t = useT();
   return (
     <div className="flex items-center gap-2">
-      <input type="number" value={value} onChange={(e) => onChange(parseInt(e.target.value, 10) || min)}
+      <input id={id} type="number" value={value} onChange={(e) => onChange(parseInt(e.target.value, 10) || min)}
         min={min} max={max} disabled={disabled} aria-label={label} className="input w-28 disabled:opacity-50" />
-      {unit && <span className="text-sm text-fg-subtle">{unit}</span>}
+      {(unit || dflt !== undefined) && (
+        <span className="text-sm text-fg-subtle">
+          {[unit, dflt !== undefined ? `${t('hint_default')}: ${dflt}` : null].filter(Boolean).join(' · ')}
+        </span>
+      )}
     </div>
   );
 }
 
-function Textarea({ value, onChange, placeholder = '', rows = 3 }: {
-  value: string; onChange: (v: string) => void; placeholder?: string; rows?: number;
+function Textarea({ id, value, onChange, placeholder = '', rows = 3 }: {
+  id: string; value: string; onChange: (v: string) => void; placeholder?: string; rows?: number;
 }) {
   return (
-    <textarea value={value} onChange={(e) => onChange(e.target.value)}
+    <textarea id={id} value={value} onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder} rows={rows} className="input resize-none" />
   );
 }
 
-function Toggle({ value, onChange, label, disabled = false }: {
-  value: boolean; onChange: (v: boolean) => void; label?: string; disabled?: boolean;
+function Toggle({ id, value, onChange, label, disabled = false }: {
+  id?: string; value: boolean; onChange: (v: boolean) => void; label?: string; disabled?: boolean;
 }) {
   return (
-    <button type="button" onClick={() => onChange(!value)} disabled={disabled}
+    <button id={id} type="button" role="switch" aria-checked={value} onClick={() => onChange(!value)} disabled={disabled}
       className={`flex items-center gap-2 text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${value ? 'text-accent-fg' : 'text-fg-subtle'}`}>
-      {value ? <ToggleRight size={26} className="text-accent-fg" /> : <ToggleLeft size={26} className="text-fg-subtle" />}
+      {value ? <ToggleRight size={26} className="text-accent-fg" aria-hidden="true" /> : <ToggleLeft size={26} className="text-fg-subtle" aria-hidden="true" />}
       {label && <span>{label}</span>}
     </button>
   );
 }
 
 // ── Section wrapper ───────────────────────────────────────────────────────────
-function Section({ icon: Icon, title, description, children, saving, onSave, dirty }: {
-  icon: React.ElementType; title: string; description: string;
-  children: React.ReactNode; saving?: boolean; onSave?: () => void; dirty?: boolean;
+function Section({ icon: Icon, title, description, children }: {
+  icon: React.ElementType; title: string; description: string; children: React.ReactNode;
 }) {
-  const t = useT();
   return (
-    <div className="card">
-      <div className="flex items-start justify-between mb-1">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-accent/10 flex items-center justify-center shrink-0 mt-0.5">
-            <Icon size={16} className="text-accent-fg" />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-fg">{title}</h2>
-            <p className="text-xs text-fg-subtle mt-0.5">{description}</p>
-          </div>
+    <section className="card">
+      <div className="flex items-start gap-3 mb-1">
+        <div className="w-9 h-9 rounded-lg bg-accent/10 flex items-center justify-center shrink-0 mt-0.5">
+          <Icon size={16} className="text-accent-fg" aria-hidden="true" />
         </div>
-        {onSave && (
-          <button type="button" onClick={onSave} disabled={saving || !dirty}
-            className={`btn-primary text-xs disabled:opacity-40 ml-4 shrink-0 ${dirty ? '' : 'opacity-40'}`}>
-            {saving ? <RefreshCw size={13} className="animate-spin" /> : <Save size={13} />}
-            {saving ? t('action_saving') : t('action_save')}
-          </button>
-        )}
+        <div>
+          <h2 className="text-sm font-semibold text-fg">{title}</h2>
+          <p className="text-xs text-fg-subtle mt-0.5">{description}</p>
+        </div>
       </div>
       <div className="mt-4">{children}</div>
-    </div>
+    </section>
   );
 }
 
@@ -154,102 +174,59 @@ export function SettingsPage() {
   // Only settings the server actually applies are offered (v9.1 review: the former
   // description/logo/language/time zone/welcome text, attachment size, trash days,
   // lockout count, token lifetime and self-registration fields were saved but never read).
-  const [org, setOrg] = useState({ orgName: '', adminEmail: '' });
-  const [mail, setMail] = useState({ maxMessageSizeMb: 25 });
-  const [sec, setSec] = useState({
-    minPasswordLength: 8,
-    inactivityTimeoutMinutes: 30,
-    auditLogEnabled: true,
-    ...API_RATE_LIMIT_FORM_DEFAULTS,
-    mailboxAccessAuditEnabled: true,
-    mailboxAccessAuditRetentionDays: 180,
-  });
-  const [maint, setMaint] = useState({
-    maintenanceMode: false,
-    maintenanceMessage: '',
-  });
+  // 10.12: one draft for the whole page, one SaveBar; each changed group goes to its endpoint.
+  const saved = useMemo(() => (cfg ? groupsOf(cfg) : null), [cfg]);
+  const [draft, setDraft] = useState<Groups | null>(saved);
+  useEffect(() => { setDraft(saved); }, [saved]);
+  const count = saved && draft
+    ? changeCount(saved.org, draft.org) + changeCount(saved.sec, draft.sec) + changeCount(saved.maint, draft.maint)
+    : 0;
 
-  const [orgDirty,   setOrgDirty]   = useState(false);
-  const [mailDirty,  setMailDirty]  = useState(false);
-  const [secDirty,   setSecDirty]   = useState(false);
-  const [maintDirty, setMaintDirty] = useState(false);
-
-  useEffect(() => {
-    if (!cfg) return;
-    setOrg({ orgName: cfg.orgName, adminEmail: cfg.adminEmail });
-    setMail({ maxMessageSizeMb: cfg.maxMessageSizeMb });
-    setSec({ minPasswordLength: cfg.minPasswordLength,
-             inactivityTimeoutMinutes: cfg.inactivityTimeoutMinutes,
-             auditLogEnabled: cfg.auditLogEnabled ?? true,
-             ...rateLimitForm(cfg),
-             mailboxAccessAuditEnabled: cfg.mailboxAccessAuditEnabled ?? true,
-             mailboxAccessAuditRetentionDays: cfg.mailboxAccessAuditRetentionDays ?? 180 });
-    setMaint({ maintenanceMode: cfg.maintenanceMode, maintenanceMessage: cfg.maintenanceMessage });
-    setOrgDirty(false); setMailDirty(false); setSecDirty(false); setMaintDirty(false);
-  }, [cfg]);
-
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['admin-settings'] });
-
-  const orgMut = useMutation({
-    mutationFn: () => api.put<GlobalSettings>('/admin/settings/org', org),
-    onSuccess: () => { toast.success(t('settings_org_saved')); setOrgDirty(false); void invalidate(); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-  const mailMut = useMutation({
-    mutationFn: () => api.put<GlobalSettings>('/admin/settings/mail', mail),
-    onSuccess: () => { toast.success(t('settings_mail_saved')); setMailDirty(false); void invalidate(); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-  const secMut = useMutation({
-    mutationFn: () => api.put<GlobalSettings>('/admin/settings/security', sec),
-    onSuccess: () => { toast.success(t('settings_sec_saved')); setSecDirty(false); void invalidate(); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-  const maintMut = useMutation({
-    mutationFn: () => api.put<GlobalSettings>('/admin/settings/maintenance', maint),
-    onSuccess: () => { toast.success(t('settings_maint_saved')); setMaintDirty(false); void invalidate(); },
+  const saveMut = useMutation({
+    mutationFn: async (d: Groups) => {
+      // sequential: a failing group keeps its edits (no re-init before all succeeded)
+      for (const g of ['org', 'sec', 'maint'] as const) {
+        if (saved && changeCount(saved[g], d[g]) > 0) await api.put<GlobalSettings>(GROUP_PATH[g], d[g]);
+      }
+    },
+    onSuccess: () => { toast.success(t('aux_settings_saved')); void qc.invalidateQueries({ queryKey: ['admin-settings'] }); },
     onError: (e: Error) => toast.error(e.message),
   });
 
-  function updOrg<K extends keyof typeof org>(k: K, v: typeof org[K])   { setOrg(p => ({ ...p, [k]: v })); setOrgDirty(true); }
-  function updMail<K extends keyof typeof mail>(k: K, v: typeof mail[K]) { setMail(p => ({ ...p, [k]: v })); setMailDirty(true); }
-  function updSec<K extends keyof typeof sec>(k: K, v: typeof sec[K])   { setSec(p => ({ ...p, [k]: v })); setSecDirty(true); }
-  function updMaint<K extends keyof typeof maint>(k: K, v: typeof maint[K]) { setMaint(p => ({ ...p, [k]: v })); setMaintDirty(true); }
-
-  if (isLoading) {
+  if (isLoading || !draft) {
     return (
       <div className="flex items-center justify-center h-64">
         <div className="flex items-center gap-2 text-fg-subtle">
-          <RefreshCw size={16} className="animate-spin" />
+          <RefreshCw size={16} className="animate-spin" aria-hidden="true" />
           <span className="text-sm">{t('settings_loading')}</span>
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="p-6 space-y-5 max-w-[860px]">
+  const { org, sec, maint } = draft;
+  function updOrg<K extends keyof Groups['org']>(k: K, v: Groups['org'][K])       { setDraft(d => d && ({ ...d, org: { ...d.org, [k]: v } })); }
+  function updSec<K extends keyof Groups['sec']>(k: K, v: Groups['sec'][K])       { setDraft(d => d && ({ ...d, sec: { ...d.sec, [k]: v } })); }
+  function updMaint<K extends keyof Groups['maint']>(k: K, v: Groups['maint'][K]) { setDraft(d => d && ({ ...d, maint: { ...d.maint, [k]: v } })); }
+  const envNote = rateLimitEnvNote(cfg?.apiRateLimitEnvOverrides);
 
-      {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-semibold text-fg">{t('settings_page_title')}</h1>
-          <p className="text-xs text-fg-subtle mt-0.5">
-            {t('settings_page_saved')} {cfg ? fmtDate(cfg.updatedAt) : '—'}
-            {cfg?.publicHostname && (
-              <span className="ml-3 inline-flex items-center gap-1">
-                <Globe size={11} />
-                {cfg.publicHostname}
-              </span>
-            )}
-          </p>
-        </div>
-      </div>
+  return (
+    <div className={`${PAGE_CLASS} space-y-5`}>
+      <PageHeader titleKey="nav_global_settings" description={t('aux_settings_desc')} />
+      <p className="-mt-4 text-xs text-fg-subtle">
+        {t('settings_page_saved')} {cfg ? fmtDate(cfg.updatedAt) : '—'}
+        {cfg?.publicHostname && (
+          <span className="ml-3 inline-flex items-center gap-1">
+            <Globe size={11} aria-hidden="true" />
+            {cfg.publicHostname}
+          </span>
+        )}
+      </p>
 
       {/* ── Maintenance mode banner ────────────────────────────────────────── */}
       {maint.maintenanceMode && (
         <div className="flex items-center gap-3 bg-warning-bg border border-warning-line rounded-lg px-4 py-3 text-warning-fg">
-          <AlertTriangle size={16} className="shrink-0 text-warning-fg" />
+          <AlertTriangle size={16} className="shrink-0 text-warning-fg" aria-hidden="true" />
           <div>
             <p className="text-sm font-semibold">{t('settings_maint_banner_hd')}</p>
             <p className="text-xs mt-0.5">{t('settings_maint_banner_body')}</p>
@@ -258,35 +235,24 @@ export function SettingsPage() {
       )}
 
       {/* ══ SECTION 1: ORGANIZATION ══════════════════════════════════════════ */}
-      <Section icon={Building2} title={t('settings_org_title')} description={t('settings_org_desc')}
-        saving={orgMut.isPending} dirty={orgDirty} onSave={() => orgMut.mutate()}>
+      <Section icon={Building2} title={t('settings_org_title')} description={t('settings_org_desc')}>
 
-        <FieldGroup label={t('settings_org_name')} hint={t('settings_org_name_hint')}>
-          <TextInput value={org.orgName} onChange={(v) => updOrg('orgName', v)} placeholder="z.B. Musterfirma Mail" maxLength={100} />
+        <FieldGroup label={t('settings_org_name')} hint={t('settings_org_name_hint')} htmlFor="set-org-name">
+          <TextInput id="set-org-name" value={org.orgName} onChange={(v) => updOrg('orgName', v)} placeholder="z.B. Musterfirma Mail" maxLength={100} />
         </FieldGroup>
 
-        <FieldGroup label={t('settings_org_admin_email')} hint={t('settings_org_admin_hint')}>
-          <TextInput value={org.adminEmail} onChange={(v) => updOrg('adminEmail', v)} type="email" placeholder="admin@example.com" />
-        </FieldGroup>
-
-      </Section>
-
-      {/* ══ SECTION 2: MAIL SETTINGS ═════════════════════════════════════════ */}
-      <Section icon={Mail} title={t('settings_mail_title')} description={t('settings_mail_desc')}
-        saving={mailMut.isPending} dirty={mailDirty} onSave={() => mailMut.mutate()}>
-
-        <FieldGroup label={t('settings_mail_max_msg')} hint={t('settings_mail_max_msg_hint')}>
-          <NumberInput value={mail.maxMessageSizeMb} onChange={(v) => updMail('maxMessageSizeMb', v)} min={1} max={500} unit={t('unit_mb')} />
+        <FieldGroup label={t('settings_org_admin_email')} hint={t('settings_org_admin_hint')} htmlFor="set-org-admin">
+          <TextInput id="set-org-admin" value={org.adminEmail} onChange={(v) => updOrg('adminEmail', v)} type="email" placeholder="admin@example.com" />
         </FieldGroup>
 
       </Section>
 
-      {/* ══ SECTION 3: SECURITY POLICIES ═════════════════════════════════════ */}
-      <Section icon={Shield} title={t('settings_sec_title')} description={t('settings_sec_desc')}
-        saving={secMut.isPending} dirty={secDirty} onSave={() => secMut.mutate()}>
+      {/* ══ SECTION 2: SECURITY POLICIES ═════════════════════════════════════ */}
+      <Section icon={Shield} title={t('settings_sec_title')} description={t('settings_sec_desc')}>
 
-        <FieldGroup label={t('settings_sec_pw_len')} hint={t('settings_sec_pw_len_hint')}>
-          <NumberInput value={sec.minPasswordLength} onChange={(v) => updSec('minPasswordLength', v)} min={8} max={64} unit={t('unit_chars')} />
+        <FieldGroup label={t('settings_sec_pw_len')} hint={t('settings_sec_pw_len_hint')} htmlFor="set-pw-len">
+          <NumberInput id="set-pw-len" value={sec.minPasswordLength} onChange={(v) => updSec('minPasswordLength', v)} min={8} max={64}
+            unit={t('unit_chars')} dflt={DEFAULTS.minPasswordLength} />
           <div className="flex gap-1 mt-1">
             {[8, 10, 12, 14, 16].map((n) => (
               <button key={n} type="button" onClick={() => updSec('minPasswordLength', n)}
@@ -297,8 +263,9 @@ export function SettingsPage() {
           </div>
         </FieldGroup>
 
-        <FieldGroup label={t('settings_sec_inactivity')} hint={t('settings_sec_inactivity_hint')}>
-          <NumberInput value={sec.inactivityTimeoutMinutes} onChange={(v) => updSec('inactivityTimeoutMinutes', v)} min={0} max={1440} unit={t('unit_minutes')} />
+        <FieldGroup label={t('settings_sec_inactivity')} hint={t('settings_sec_inactivity_hint')} htmlFor="set-inactivity">
+          <NumberInput id="set-inactivity" value={sec.inactivityTimeoutMinutes} onChange={(v) => updSec('inactivityTimeoutMinutes', v)} min={0} max={1440}
+            unit={t('unit_minutes')} dflt={DEFAULTS.inactivityTimeoutMinutes} />
           <div className="flex gap-1 mt-1 flex-wrap">
             {[0, 5, 10, 15, 30, 60, 120].map((n) => (
               <button key={n} type="button" onClick={() => updSec('inactivityTimeoutMinutes', n)}
@@ -319,20 +286,6 @@ export function SettingsPage() {
           )}
         </FieldGroup>
 
-        {/* 10.6: the MFA policies moved to Authentifizierung → Mehrstufige Anmeldung (MFA) */}
-        <FieldGroup label={t('settings_sec_mfa_moved_label')} hint={t('mfap_settings_moved')}>
-          <Link to="/mfa" className="inline-flex items-center gap-1 text-sm text-accent-fg hover:underline">
-            <KeyRound size={13} aria-hidden="true" /> {t('nav_mfa')}
-          </Link>
-        </FieldGroup>
-
-        {/* 10.6: self-service password reset moved to BCP → Authentifizierung → Passwort-Zurücksetzung */}
-        <FieldGroup label={t('sspr_title')} hint={t('settings_sec_sspr_moved')}>
-          <Link to="/password-reset" className="text-sm text-accent-fg hover:underline">
-            {t('settings_sec_sspr_open')}
-          </Link>
-        </FieldGroup>
-
         <FieldGroup
           label="Audit-Log"
           hint="Protokolliert alle ändernden Admin-Aktionen sowie Exporte und Backup-Downloads. Kritische Aktionen (Einstellungen, der Audit-Schalter selbst, Audit-Log-Exporte, Postfach- und Domain-Löschungen) werden auch bei ausgeschaltetem Audit-Log IMMER protokolliert — Compliance-Anforderung gegen Insider-Threats."
@@ -346,7 +299,7 @@ export function SettingsPage() {
           />
           {!sec.auditLogEnabled && (
             <div className="flex items-start gap-2 mt-2 text-xs text-danger-fg bg-danger-bg border border-danger-line rounded px-3 py-2">
-              <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+              <AlertTriangle size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
               <div>
                 <strong>Achtung:</strong> Compliance-Anforderungen (DSGVO Art. 32, SOX, HIPAA, TISAX, ISO 27001) verlangen lückenlose Protokollierung administrativer Aktionen.
                 Ein Ausschalten kann zu Audit-Findings führen. Diese Aktion selbst wird ungeachtet des Toggle-Werts protokolliert.
@@ -355,72 +308,80 @@ export function SettingsPage() {
           )}
         </FieldGroup>
 
-        <FieldGroup
-          label="API-Ratenbegrenzung"
-          hint="Begrenzt die Anfragen je Zeitfenster. Angemeldete Webmail- und Verwaltungssitzungen zählen je Benutzer, alle übrigen Anfragen – auch Mailprogramme über ActiveSync, CalDAV/CardDAV oder JMAP – je IP-Adresse. Statische Dateien und der Live-Ereignisstrom zählen nicht."
-        >
-          <Toggle value={sec.apiRateLimitEnabled} onChange={(v) => updSec('apiRateLimitEnabled', v)}
-            disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitEnabled')}
-            label={sec.apiRateLimitEnabled ? 'Aktiviert' : 'Deaktiviert — keine globale Begrenzung (der Anmeldeschutz bleibt aktiv)'} />
-          {sec.apiRateLimitEnabled && (
-            <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 mt-2 text-sm text-fg-muted">
-              <span>Zeitfenster</span>
-              <NumberInput value={sec.apiRateLimitWindowMin} onChange={(v) => updSec('apiRateLimitWindowMin', v)} min={1} max={1440} unit={t('unit_minutes')}
-                label="Zeitfenster" disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitWindowMin')} />
-              <span>Je Benutzer</span>
-              <NumberInput value={sec.apiRateLimitPerUser} onChange={(v) => updSec('apiRateLimitPerUser', v)} min={10} max={1000000} unit="Anfragen"
-                label="Anfragen je Benutzer" disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitPerUser')} />
-              <span>Je IP-Adresse (übrige Anfragen)</span>
-              <NumberInput value={sec.apiRateLimitPerIp} onChange={(v) => updSec('apiRateLimitPerIp', v)} min={10} max={1000000} unit="Anfragen"
-                label="Anfragen je IP-Adresse" disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitPerIp')} />
-            </div>
-          )}
-          {rateLimitEnvNote(cfg?.apiRateLimitEnvOverrides) && (
-            <div role="note" className="flex items-start gap-2 mt-2 text-xs text-fg-muted bg-surface-2 border border-line rounded px-3 py-2">
-              <Info size={12} className="shrink-0 mt-0.5" />
-              {rateLimitEnvNote(cfg?.apiRateLimitEnvOverrides)}
-            </div>
-          )}
-        </FieldGroup>
-
         {/* 9.4: mailbox access audit (delegates / shared mailbox users) */}
         <FieldGroup label={t('settings_sec_mbx_audit')} hint={t('settings_sec_mbx_audit_hint')}>
           <Toggle value={sec.mailboxAccessAuditEnabled} onChange={(v) => updSec('mailboxAccessAuditEnabled', v)}
             label={sec.mailboxAccessAuditEnabled ? t('settings_sec_mbx_audit_on') : t('status_disabled')} />
-          <div className="mt-2">
-            <NumberInput value={sec.mailboxAccessAuditRetentionDays} onChange={(v) => updSec('mailboxAccessAuditRetentionDays', v)} min={0} max={3650} unit={t('settings_sec_mbx_audit_days')} />
-            <p className="text-xs text-fg-subtle mt-1">{t('settings_sec_mbx_audit_retention_hint')}</p>
-          </div>
         </FieldGroup>
+
+        {/* 10.12: rarely changed fields */}
+        <details className="mt-2 group">
+          <summary className="cursor-pointer select-none py-2 text-sm font-medium text-fg-muted hover:text-fg">{t('advanced_section')}</summary>
+
+          <FieldGroup
+            label="API-Ratenbegrenzung"
+            hint="Begrenzt die Anfragen je Zeitfenster. Angemeldete Webmail- und Verwaltungssitzungen zählen je Benutzer, alle übrigen Anfragen – auch Mailprogramme über ActiveSync, CalDAV/CardDAV oder JMAP – je IP-Adresse. Statische Dateien und der Live-Ereignisstrom zählen nicht."
+          >
+            <Toggle value={sec.apiRateLimitEnabled} onChange={(v) => updSec('apiRateLimitEnabled', v)}
+              disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitEnabled')}
+              label={sec.apiRateLimitEnabled ? 'Aktiviert' : 'Deaktiviert — keine globale Begrenzung (der Anmeldeschutz bleibt aktiv)'} />
+            {sec.apiRateLimitEnabled && (
+              <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 mt-2 text-sm text-fg-muted">
+                <label htmlFor="set-rl-window">Zeitfenster</label>
+                <NumberInput id="set-rl-window" value={sec.apiRateLimitWindowMin} onChange={(v) => updSec('apiRateLimitWindowMin', v)} min={1} max={1440}
+                  unit={t('unit_minutes')} dflt={API_RATE_LIMIT_FORM_DEFAULTS.apiRateLimitWindowMin}
+                  disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitWindowMin')} />
+                <label htmlFor="set-rl-user">Je Benutzer</label>
+                <NumberInput id="set-rl-user" value={sec.apiRateLimitPerUser} onChange={(v) => updSec('apiRateLimitPerUser', v)} min={10} max={1000000}
+                  unit="Anfragen" dflt={API_RATE_LIMIT_FORM_DEFAULTS.apiRateLimitPerUser}
+                  disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitPerUser')} />
+                <label htmlFor="set-rl-ip">Je IP-Adresse (übrige Anfragen)</label>
+                <NumberInput id="set-rl-ip" value={sec.apiRateLimitPerIp} onChange={(v) => updSec('apiRateLimitPerIp', v)} min={10} max={1000000}
+                  unit="Anfragen" dflt={API_RATE_LIMIT_FORM_DEFAULTS.apiRateLimitPerIp}
+                  disabled={rateLimitLocked(cfg?.apiRateLimitEnvOverrides, 'apiRateLimitPerIp')} />
+              </div>
+            )}
+            {envNote && (
+              <div role="note" className="flex items-start gap-2 mt-2 text-xs text-fg-muted bg-surface-2 border border-line rounded px-3 py-2">
+                <Info size={12} className="shrink-0 mt-0.5" aria-hidden="true" />
+                {envNote}
+              </div>
+            )}
+          </FieldGroup>
+
+          <FieldGroup label={t('aux_settings_mbx_retention')} hint={t('settings_sec_mbx_audit_retention_hint')} htmlFor="set-mbx-retention">
+            <NumberInput id="set-mbx-retention" value={sec.mailboxAccessAuditRetentionDays} onChange={(v) => updSec('mailboxAccessAuditRetentionDays', v)}
+              min={0} max={3650} unit={t('settings_sec_mbx_audit_days')} dflt={DEFAULTS.mailboxAccessAuditRetentionDays} />
+          </FieldGroup>
+        </details>
       </Section>
 
-      {/* ══ SECTION 4: MAINTENANCE MODE ═══════════════════════════════════════ */}
-      <Section icon={Wrench} title={t('settings_maint_title')} description={t('settings_maint_desc')}
-        saving={maintMut.isPending} dirty={maintDirty} onSave={() => maintMut.mutate()}>
+      {/* ══ SECTION 3: MAINTENANCE MODE ═══════════════════════════════════════ */}
+      <Section icon={Wrench} title={t('settings_maint_title')} description={t('settings_maint_desc')}>
 
         <FieldGroup label={t('settings_maint_field')} hint={t('settings_maint_field_hint')}>
           <Toggle value={maint.maintenanceMode} onChange={(v) => updMaint('maintenanceMode', v)}
             label={maint.maintenanceMode ? t('settings_maint_on') : t('settings_maint_off')} />
           {maint.maintenanceMode && (
             <div className="flex items-center gap-2 mt-2 px-3 py-2 bg-danger-bg border border-danger-line rounded text-xs text-danger-fg">
-              <AlertTriangle size={12} className="shrink-0" />
+              <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
               <strong>Achtung:</strong>&nbsp;{t('settings_maint_warn')}
             </div>
           )}
         </FieldGroup>
 
-        <FieldGroup label={t('settings_maint_msg')} hint={t('settings_maint_msg_hint')}>
-          <Textarea value={maint.maintenanceMessage} onChange={(v) => updMaint('maintenanceMessage', v)} rows={3} />
+        <FieldGroup label={t('settings_maint_msg')} hint={t('settings_maint_msg_hint')} htmlFor="set-maint-msg">
+          <Textarea id="set-maint-msg" value={maint.maintenanceMessage} onChange={(v) => updMaint('maintenanceMessage', v)} rows={3} />
           <p className="text-xs text-fg-subtle">{t('settings_maint_msg_chars')}</p>
         </FieldGroup>
 
         {maint.maintenanceMessage && (
           <div className="mt-3 border border-dashed border-warning-line rounded-lg p-4 bg-warning-bg">
             <p className="text-xs font-medium text-warning-fg mb-2 flex items-center gap-1">
-              <Eye size={12} /> {t('settings_maint_preview')}
+              <Eye size={12} aria-hidden="true" /> {t('settings_maint_preview')}
             </p>
             <div className="bg-surface rounded p-3 border border-warning-line text-sm text-fg-muted text-center">
-              <Wrench size={28} className="mx-auto mb-2 text-warning-fg" />
+              <Wrench size={28} className="mx-auto mb-2 text-warning-fg" aria-hidden="true" />
               <p className="font-semibold text-fg mb-1">{t('settings_maint_preview_hd')}</p>
               <p className="text-fg-muted text-xs">{maint.maintenanceMessage}</p>
             </div>
@@ -428,13 +389,25 @@ export function SettingsPage() {
         )}
       </Section>
 
+      {/* ══ Read-only: values edited on other pages (10.12) ═════════════════════ */}
+      <Section icon={Mail} title={t('subnav_references')} description={t('aux_settings_refs_desc')}>
+        <FieldGroup label={t('aux_settings_max_msg')} hint={t('settings_mail_max_msg_hint')}>
+          <p className="text-sm text-fg">{cfg?.maxMessageSizeMb ?? '—'} {t('unit_mb')}</p>
+          <Link to="/smtp-config?section=connection" className="text-xs text-accent-fg hover:underline">
+            {t('edit_under')} {t('nav_smtp_config')} → {t('smx_nav_connection')}
+          </Link>
+        </FieldGroup>
+      </Section>
+
       {/* ── Info-Box ──────────────────────────────────────────────────────────── */}
       <div className="flex items-center gap-3 bg-info-bg border border-info-line rounded-lg px-4 py-3 text-info-fg">
-        <Info size={15} className="shrink-0" />
+        <Info size={15} className="shrink-0" aria-hidden="true" />
         <p className="text-xs">
           {t('settings_urls_info')}
         </p>
       </div>
+
+      <SaveBar count={count} saving={saveMut.isPending} onSave={() => saveMut.mutate(draft)} onDiscard={() => setDraft(saved)} />
     </div>
   );
 }

@@ -150,8 +150,11 @@ async function getOrCreate() {
 // GET /admin/smtp-config/settings
 adminSmtpConfigRouter.get('/settings', async (_req: Request, res: Response) => {
   const s = await getOrCreate();
+  // 10.12: the ServerSettings copy of the maximum message size (IMAP, clients);
+  // the BCP notes a difference left over from before both were written together.
+  const server = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { maxMessageSizeMb: true } }).catch(() => null);
   // Mask the password for the response (security)
-  res.json({ ...s, smarthostPassword: s.smarthostPassword ? '••••••••' : '' });
+  res.json({ ...s, smarthostPassword: s.smarthostPassword ? '••••••••' : '', serverMaxMessageSizeMb: server?.maxMessageSizeMb ?? null });
 });
 
 // PUT /admin/smtp-config/settings
@@ -231,11 +234,25 @@ adminSmtpConfigRouter.put('/settings', async (req: Request, res: Response) => {
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const settings = await prisma.smtpSettings.upsert({
-    where:  { id: 'singleton' },
-    update: data as any,
-    create: { id: 'singleton', ...data } as any,
+  // 10.12: one maximum message size. The SMTP listener reads SmtpSettings, IMAP
+  // APPEND reads ServerSettings and REST/JMAP/EAS/MAPI the stricter of both
+  // (storage submission-limits.ts), so this editor writes both columns together.
+  const maxMessageSizeMb = parsed.data.maxMessageSizeMb;
+  const settings = await prisma.$transaction(async (tx) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const row = await tx.smtpSettings.upsert({
+      where:  { id: 'singleton' },
+      update: data as any,
+      create: { id: 'singleton', ...data } as any,
+    });
+    if (maxMessageSizeMb !== undefined) {
+      await tx.serverSettings.upsert({
+        where:  { id: 'singleton' },
+        update: { maxMessageSizeMb },
+        create: { id: 'singleton', maxMessageSizeMb },
+      });
+    }
+    return row;
   });
 
   // Invalidate the SMTP server cache (banner, ESMTP flags, maxSize, outbound

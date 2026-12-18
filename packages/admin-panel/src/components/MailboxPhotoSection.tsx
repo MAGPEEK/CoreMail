@@ -12,12 +12,14 @@ import toast from 'react-hot-toast';
 import { api, fetchBlob } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import { Can } from './Can.js';
+import { useConfirm } from './ConfirmDialog.js';
 
 export interface MailboxPhoto { userId: string; version: string; updatedAt: string | null }
 
 export function MailboxPhotoSection({ userId, email, photo }: { userId: string; email: string; photo: MailboxPhoto }) {
   const t = useT();
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -51,7 +53,14 @@ export function MailboxPhotoSection({ userId, email, photo }: { userId: string; 
         <h3 className="text-xs font-medium text-fg-subtle">{t('mbox_photo_title')}</h3>
         <Can area="recipients" access="write">
           <button type="button" className="btn-secondary text-xs flex items-center gap-1 text-danger-fg" disabled={remove.isPending}
-            onClick={() => { if (confirm(`${t('mbox_photo_remove_confirm')}\n\n${email}`)) remove.mutate(); }}>
+            onClick={async () => {
+              if (!(await confirm({
+                title: t('rcx_photo_remove_title'),
+                message: t('rcx_photo_remove_msg').replace('{email}', email),
+                confirmLabel: t('mbox_photo_remove'),
+              }))) return;
+              remove.mutate();
+            }}>
             <ImageOff size={12} aria-hidden="true" /> {t('mbox_photo_remove')}
           </button>
         </Can>

@@ -128,7 +128,7 @@ reaches user A, and runs a FolderSync with a base64-encoded request line; a 14.0
 Status 142 in WBXML, provisions, syncs (Email2 ConversationId present), reads UserInformation in the
 EmailAddresses form and sends with ComposeMail WBXML (9.4: empty success response). 9.4: the 14.0
 device pings without `X-MS-PolicyKey` (served — Status 5 for the too short heartbeat — while
-FolderSync without key and an unknown device still get 142); with BCP → Settings → Mail set to 1 MB
+FolderSync without key and an unknown device still get 142); with the maximum message size (BCP → SMTP & Routing → Verbindung) set to 1 MB
 (applied at once through the settings reload) a 2 MB SendMail gets Status 122 (14.0) / HTTP 413
 (12.1) and a 3 MB body HTTP 413 at the request-body cap, then the limit is restored to 25 MB. See [activesync.md](activesync.md).
 `dav-tasks` (9.5): the calendar home lists the task list (`/dav/calendars/<id>/tasks/`, VTODO); a

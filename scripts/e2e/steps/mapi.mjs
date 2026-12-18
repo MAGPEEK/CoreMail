@@ -354,4 +354,275 @@ export async function run(state) {
   } finally {
     await setMapi(admin, state.users.a.id, 'inherit').catch(() => undefined);
   }
+
+  await availability(state, admin, A, B, passA);
+  // after availability(): it expects that B has not shared a calendar with A
+  await calendarSharesAndTrash(state, admin, A, B, passA);
+}
+
+// ── 10.12: availability (colleagues' free/busy) for MAPI clients — POST /EWS/Exchange.asmx ──
+// MS-OXWAVLS GetUserAvailability only, Basic + the mapi switch like /mapi: switch off → 403
+// after the password; on → own mailbox Success, a same-domain colleague Success (busy time;
+// without a share at the free/busy level), an unknown address ErrorMailRecipientNotFound; another operation
+// is a SOAP fault. Autodiscover names the URL (ASUrl) only next to the mapiHttp block.
+
+function availabilityRequest(addresses) {
+  const T = 'http://schemas.microsoft.com/exchange/services/2006/types';
+  const zone = '<StandardTime><Bias>0</Bias><Time>00:00:00</Time><DayOrder>0</DayOrder><Month>0</Month><DayOfWeek>Sunday</DayOfWeek></StandardTime>'
+    + '<DaylightTime><Bias>0</Bias><Time>00:00:00</Time><DayOrder>0</DayOrder><Month>0</Month><DayOfWeek>Sunday</DayOfWeek></DaylightTime>';
+  const day = new Date().toISOString().slice(0, 10);
+  return `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>`
+    + `<GetUserAvailabilityRequest xmlns="http://schemas.microsoft.com/exchange/services/2006/messages">`
+    + `<TimeZone xmlns="${T}"><Bias>0</Bias>${zone}</TimeZone><MailboxDataArray>`
+    + addresses.map((a) => `<MailboxData xmlns="${T}"><Email><Address>${a}</Address></Email><AttendeeType>Required</AttendeeType></MailboxData>`).join('')
+    + `</MailboxDataArray><FreeBusyViewOptions xmlns="${T}"><TimeWindow><StartTime>${day}T00:00:00</StartTime><EndTime>${day}T23:59:59</EndTime></TimeWindow>`
+    + '<MergedFreeBusyIntervalInMinutes>30</MergedFreeBusyIntervalInMinutes><RequestedView>FreeBusyMerged</RequestedView></FreeBusyViewOptions>'
+    + '</GetUserAvailabilityRequest></soap:Body></soap:Envelope>';
+}
+
+async function availability(state, admin, A, B, passA) {
+  const ask = (body) => http('POST', '/EWS/Exchange.asmx', { body, headers: { 'Content-Type': 'text/xml; charset=utf-8', Authorization: basic(A, passA) } });
+  const unknown = `nobody-${Date.now()}@example.invalid`;
+
+  await check('mapi availability: switch off → 403 after the password', async () => {
+    const off = await ask(availabilityRequest([B]));
+    assert(off.status === 403, `switch off → ${off.status}`);
+    return 'off 403';
+  });
+
+  try {
+    await check('mapi availability: switch on → own Success, same-domain colleague busy time, unknown not found', async () => {
+      assert(await setMapi(admin, state.users.a.id, 'on') === true, 'mapi not effective');
+      const r = await waitFor(async () => {
+        const x = await ask(availabilityRequest([A, B, unknown]));
+        return x.status === 200 ? x : null;
+      }, { timeout: 45_000, interval: 2000, what: 'availability allowed (protocol switch caches)' });
+      const codes = [...r.text.matchAll(/<ResponseCode>(\w+)<\/ResponseCode>/g)].map((m) => m[1]);
+      // 10.12: B is in A's domain → busy time (free/busy level unless B shared a calendar with A)
+      assert(codes.join() === 'NoError,NoError,ErrorMailRecipientNotFound', `codes ${codes.join()}`);
+      assert((r.text.match(/<MergedFreeBusy[^>]*>[0-3]{48}<\/MergedFreeBusy>/g) ?? []).length === 2, 'merged free/busy of A and B');
+      const other = await ask('<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>'
+        + '<FindItem xmlns="http://schemas.microsoft.com/exchange/services/2006/messages"/></soap:Body></soap:Envelope>');
+      assert(other.status === 500 && /ErrorInvalidRequest/.test(other.text), `another operation → ${other.status}`);
+      return codes.join(', ');
+    });
+
+    await check('mapi availability: Autodiscover names the availability URL (ASUrl) next to mapiHttp', async () => {
+      const xml = await waitFor(async () => {
+        const x = await autodiscover(A, passA);
+        return /<ASUrl>/.test(x) ? x : null;
+      }, { timeout: 45_000, interval: 2000, what: 'the availability URL (protocol switch caches)' });
+      assert(/<Protocol Type="WEB">\s*<ASUrl>https:\/\/[^<]+\/EWS\/Exchange\.asmx<\/ASUrl>/.test(xml), 'ASUrl');
+      assert(!/<Type>(EXCH|EXPR)<\/Type>|EwsUrl/.test(xml), 'no RPC blocks, no EWS URL');
+      return 'ASUrl announced';
+    });
+  } finally {
+    await setMapi(admin, state.users.a.id, 'inherit').catch(() => undefined);
+  }
+}
+
+// ── 10.12: shared calendars and deleted appointments over MAPI (docs/mapi.md) ──
+// B shares a new calendar READ with A (REST) and puts an event in it: A's logon lists it below
+// Calendar as `[Geteilt] <name>`, its contents table shows B's event, CreateMessage in it →
+// ecAccessDenied. A's own appointment (created over REST) moved to Deleted Items
+// (RopMoveCopyMessages — how a desktop client deletes) leaves the calendar and REST and is an
+// IPM.Appointment in Deleted Items; moved back it is the event again; RopDeleteMessages is a
+// hard delete (neither in the calendar nor in Deleted Items nor over REST).
+
+const EC_ACCESS_DENIED = 0x80070005;
+const DELETED_ITEMS = 7; // logon folder ID index: Root … IPM subtree 3, Inbox 4, Outbox 5, Sent 6, Deleted Items 7
+
+/** Rows of a folder's hierarchy (`hierarchy`) or contents table with the given columns. */
+async function folderRows(client, logonHandle, fid, kind, cols) {
+  const r = await client.execute([
+    rop.openFolder(0, 1, fid), kind === 'hierarchy' ? rop.getHierarchyTable(1, 2) : rop.getContentsTable(1, 2), rop.setColumns(2, cols), rop.queryRows(2, 500),
+  ], [logonHandle, U, U]);
+  const resp = r.rop.responses;
+  for (const [what, skip] of [['OpenFolder', 2], [kind, 4], ['SetColumns', 1]]) {
+    const head = responseHead(resp);
+    assert(head.returnValue === 0, `${what} 0x${head.returnValue.toString(16)}`);
+    resp.bytes(skip);
+  }
+  const q = decodeQueryRows(resp, cols);
+  assert(q.returnValue === 0, `QueryRows 0x${q.returnValue.toString(16)}`);
+  return q.rows;
+}
+
+/** Logon; the Calendar folder's ID from the IPM subtree hierarchy. */
+async function mapiLogon(client) {
+  const logon = await client.execute([rop.logon(0)], [U]);
+  assert(logon.responseCode === 0, `Logon: X-ResponseCode ${logon.responseCode}`);
+  const l = decodeLogon(logon.rop.responses);
+  assert(l.returnValue === 0, `RopLogon 0x${l.returnValue.toString(16)}`);
+  const handle = logon.rop.handles[0];
+  const top = await folderRows(client, handle, l.folderIds[3], 'hierarchy', [TAG.DisplayName, TAG.FolderId]);
+  const calendar = top.find((row) => row[0] === 'Calendar')?.[1];
+  assert(calendar, `no Calendar folder among ${JSON.stringify(top.map((row) => row[0]))}`);
+  return { handle, folderIds: l.folderIds, calendar };
+}
+
+/** Contents rows [Mid, Subject, MessageClass]. */
+const contentsOf = (client, handle, fid) => folderRows(client, handle, fid, 'contents', [TAG.Mid, TAG.Subject, TAG.MessageClass]);
+
+async function calendarSharesAndTrash(state, admin, A, B, passA) {
+  const c = creds();
+  const tokB = await session(state, 'b', B, c.userB);
+  const tokA = await session(state, 'a', A, c.userA);
+  const stamp = Date.now();
+  const sharedName = `E2E MAPI shared ${stamp}`;
+  const sharedSubject = `E2E MAPI shared event ${stamp}`;
+  const ownSubject = `E2E MAPI trash ${stamp}`;
+  const start = new Date(stamp + 2 * 864e5);
+  const end = new Date(start.getTime() + 36e5);
+  const window = `start=${new Date(stamp).toISOString()}&end=${new Date(stamp + 7 * 864e5).toISOString()}`;
+  const client = new MapiHttpClient(BASE, A, passA);
+  let sharedCalendarId;
+  let shareId;
+  let ownEventId;
+
+  try {
+    await check('mapi shared calendar: B creates a calendar with an event and shares it READ with A (REST)', async () => {
+      const cal = await http('POST', '/api/v1/calendar', { token: tokB, body: { name: sharedName } });
+      assert(cal.status === 201, `create calendar ${cal.status} ${cal.text.slice(0, 200)}`);
+      sharedCalendarId = cal.json.id;
+      const ev = await http('POST', '/api/v1/calendar/events', { token: tokB, body: {
+        calendarId: sharedCalendarId, summary: sharedSubject, dtStart: start.toISOString(), dtEnd: end.toISOString(),
+      } });
+      assert(ev.status === 201, `create event ${ev.status} ${ev.text.slice(0, 200)}`);
+      const share = await http('POST', `/api/v1/calendar/${sharedCalendarId}/shares`, { token: tokB, body: { granteeId: state.users.a.id, permission: 'READ' } });
+      assert(share.status === 201 && share.json.permission === 'READ', `share ${share.status} ${share.text.slice(0, 200)}`);
+      shareId = share.json.id;
+      return `calendar ${sharedCalendarId}, share ${share.json.id}`;
+    });
+
+    await check('mapi shared calendar: switch on for A, Connect', async () => {
+      assert(await setMapi(admin, state.users.a.id, 'on') === true, 'mapi not effective');
+      const r = await waitFor(async () => {
+        const x = await client.connect(LEGACY_DN + state.users.a.id);
+        return x.status === 200 ? x : null;
+      }, { timeout: 45_000, interval: 2000, what: 'MAPI Connect allowed (protocol switch caches)' });
+      assert(r.responseCode === 0, `Connect code ${r.responseCode}`);
+      return 'connected';
+    });
+
+    let shared;
+    await check('mapi shared calendar: the hierarchy below Calendar lists "[Geteilt] <name>"', async () => {
+      const l = await mapiLogon(client);
+      const subs = await folderRows(client, l.handle, l.calendar, 'hierarchy', [TAG.DisplayName, TAG.FolderId]);
+      const row = subs.find((x) => x[0] === `[Geteilt] ${sharedName}`);
+      assert(row, `not among ${JSON.stringify(subs.map((x) => x[0]))}`);
+      shared = { ...l, fid: row[1] };
+      return `fid 0x${row[1].toString(16)} among ${subs.length} subfolder(s)`;
+    });
+
+    await check('mapi shared calendar: its contents table shows B\'s event as an appointment', async () => {
+      const rows = await contentsOf(client, shared.handle, shared.fid);
+      const row = rows.find((x) => x[1] === sharedSubject);
+      assert(row && row[2] === 'IPM.Appointment', `B's event among ${JSON.stringify(rows.map((x) => [x[1], x[2]]))}`);
+      return `${rows.length} row(s)`;
+    });
+
+    await check('mapi shared calendar: CreateMessage in a READ share → ecAccessDenied', async () => {
+      const r = await client.execute([rop.openFolder(0, 1, shared.fid), rop.createMessage(1, 2, shared.fid)], [shared.handle, U, U]);
+      const resp = r.rop.responses;
+      assert(responseHead(resp).returnValue === 0, 'OpenFolder');
+      resp.bytes(2);
+      const code = responseHead(resp).returnValue;
+      assert(code === EC_ACCESS_DENIED, `CreateMessage → 0x${code.toString(16)} (expected ecAccessDenied 0x80070005)`);
+      return 'ecAccessDenied';
+    });
+
+    let l;
+    let mid;
+    let trashMid;
+    const restEvents = async () => {
+      const r = await http('GET', `/api/v1/calendar/events?${window}`, { token: tokA });
+      assert(r.status === 200, `events ${r.status}`);
+      return r.json.filter((e) => e.summary === ownSubject);
+    };
+    const has = async (fid) => (await contentsOf(client, l.handle, fid)).find((x) => x[1] === ownSubject);
+    const move = async (fromFid, toFid, m) => {
+      const r = await client.execute([rop.openFolder(0, 1, fromFid), rop.openFolder(0, 2, toFid), rop.moveCopyMessages(1, 2, [m], false)], [l.handle, U, U]);
+      const resp = r.rop.responses;
+      for (const what of ['OpenFolder source', 'OpenFolder target']) { assert(responseHead(resp).returnValue === 0, what); resp.bytes(2); }
+      const code = responseHead(resp).returnValue;
+      assert(code === 0, `MoveCopyMessages 0x${code.toString(16)}`);
+      assert(resp.u8() === 0, 'MoveCopyMessages PartialCompletion');
+    };
+
+    await check('mapi deleted appointment: A\'s own appointment (REST) is in the MAPI Calendar', async () => {
+      const cals = await http('GET', '/api/v1/calendar', { token: tokA });
+      assert(cals.status === 200, `calendars ${cals.status}`);
+      const own = cals.json.find((x) => x.isDefault && !x.shared) ?? cals.json.find((x) => !x.shared);
+      assert(own, `no own calendar among ${cals.json.length}`);
+      const ev = await http('POST', '/api/v1/calendar/events', { token: tokA, body: {
+        calendarId: own.id, summary: ownSubject, dtStart: start.toISOString(), dtEnd: end.toISOString(),
+      } });
+      assert(ev.status === 201, `create event ${ev.status} ${ev.text.slice(0, 200)}`);
+      ownEventId = ev.json.id;
+      assert((await restEvents()).length === 1, 'REST lists the new event'); // so the "gone from REST" checks below mean something
+      l = await mapiLogon(client);
+      const row = await has(l.calendar);
+      assert(row, 'the appointment in the Calendar contents table');
+      mid = row[0];
+      return `mid 0x${mid.toString(16)}`;
+    });
+
+    await check('mapi deleted appointment: a move to Deleted Items takes it out of the calendar and REST; Deleted Items has it as IPM.Appointment', async () => {
+      await move(l.calendar, l.folderIds[DELETED_ITEMS], mid);
+      assert(!(await has(l.calendar)), 'still in the Calendar contents table');
+      const trash = await has(l.folderIds[DELETED_ITEMS]);
+      assert(trash && trash[2] === 'IPM.Appointment', `in Deleted Items: ${JSON.stringify(trash)}`);
+      trashMid = trash[0];
+      const rest = await restEvents();
+      assert(rest.length === 0, `REST still lists it: ${rest.map((e) => e.id).join(',')}`);
+      ownEventId = undefined;
+      return `Deleted Items mid 0x${trashMid.toString(16)}`;
+    });
+
+    await check('mapi deleted appointment: moved back into Calendar it is the event again (MAPI + REST), Deleted Items no longer has it', async () => {
+      await move(l.folderIds[DELETED_ITEMS], l.calendar, trashMid);
+      const row = await has(l.calendar);
+      assert(row, 'not back in the Calendar contents table');
+      mid = row[0];
+      assert(!(await has(l.folderIds[DELETED_ITEMS])), 'still in Deleted Items');
+      const rest = await restEvents();
+      assert(rest.length === 1, `REST lists ${rest.length} event(s)`);
+      ownEventId = rest[0].id;
+      return `event ${ownEventId}`;
+    });
+
+    await check('mapi deleted appointment: RopDeleteMessages is a hard delete (not in Calendar, Deleted Items or REST)', async () => {
+      const r = await client.execute([rop.openFolder(0, 1, l.calendar), rop.deleteMessages(1, [mid])], [l.handle, U]);
+      const resp = r.rop.responses;
+      assert(responseHead(resp).returnValue === 0, 'OpenFolder');
+      resp.bytes(2);
+      const code = responseHead(resp).returnValue;
+      assert(code === 0, `DeleteMessages 0x${code.toString(16)}`);
+      assert(resp.u8() === 0, 'DeleteMessages PartialCompletion');
+      assert(!(await has(l.calendar)), 'still in the Calendar');
+      assert(!(await has(l.folderIds[DELETED_ITEMS])), 'kept in Deleted Items');
+      assert((await restEvents()).length === 0, 'REST still lists it');
+      ownEventId = undefined;
+      return 'gone';
+    });
+  } finally {
+    await setMapi(admin, state.users.a.id, 'inherit').catch(() => undefined);
+    // later steps (and a re-run of this step: availability() expects no share B → A) must see no share
+    await check('mapi shared calendar: cleanup — share, B\'s calendar and A\'s event removed', async () => {
+      const done = [];
+      if (ownEventId) done.push(`event ${(await http('DELETE', `/api/v1/calendar/events/${ownEventId}`, { token: tokA })).status}`);
+      if (shareId) {
+        const r = await http('DELETE', `/api/v1/calendar/${sharedCalendarId}/shares/${shareId}`, { token: tokB });
+        assert(r.status < 300, `delete share ${r.status} ${r.text.slice(0, 200)}`);
+        done.push(`share ${r.status}`);
+      }
+      if (sharedCalendarId) {
+        const r = await http('DELETE', `/api/v1/calendar/${sharedCalendarId}`, { token: tokB });
+        assert(r.status < 300, `delete calendar ${r.status} ${r.text.slice(0, 200)}`);
+        done.push(`calendar ${r.status}`);
+      }
+      return done.join(', ') || 'nothing to remove';
+    });
+  }
 }

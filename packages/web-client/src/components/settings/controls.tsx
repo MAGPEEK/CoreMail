@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 export function SectionHeader({ title, description }: { title: string; description: string }) {
   return (
     <div>
-      <h2 className="text-xl font-semibold text-fg mb-1">{title}</h2>
+      <h2 className="text-lg font-semibold text-fg mb-1">{title}</h2>
       <p className="text-sm text-fg-muted">{description}</p>
     </div>
   );

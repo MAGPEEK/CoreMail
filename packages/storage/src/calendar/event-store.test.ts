@@ -14,8 +14,8 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 
 type Row = Record<string, unknown>;
-const db: Record<'calendars' | 'events' | 'props' | 'shares' | 'tombstones' | 'changes' | 'mailboxes', Row[]> = {
-  calendars: [], events: [], props: [], shares: [], tombstones: [], changes: [], mailboxes: [],
+const db: Record<'calendars' | 'events' | 'props' | 'shares' | 'tombstones' | 'changes' | 'views' | 'mailboxes', Row[]> = {
+  calendars: [], events: [], props: [], shares: [], tombstones: [], changes: [], views: [], mailboxes: [],
 };
 const announced: string[][] = [];
 let seq = 0;
@@ -29,6 +29,8 @@ function matches(row: Row, where: Row = {}): boolean {
       return !!cal && matches(cal, v as Row);
     }
     if (v && typeof v === 'object' && 'in' in (v as Row)) return ((v as Row)['in'] as unknown[]).includes(row[k]);
+    if (v && typeof v === 'object' && 'not' in (v as Row)) return row[k] !== (v as Row)['not'];
+    if (k.includes('_') && v && typeof v === 'object') return matches(row, v as Row); // a compound unique key
     if (v && typeof v === 'object' && 'lt' in (v as Row)) return false; // nothing expires in a test
     return row[k] === v;
   });
@@ -97,6 +99,7 @@ const fake: Row = {
   calendarShare: model(() => db.shares),
   davTombstone: model(() => db.tombstones),
   mapiEventChange: model(() => db.changes, 'calendarEventId'),
+  mapiEventView: model(() => db.views, 'calendarEventId'),
   // allocateModSeqs (message-store): the counter of the mailbox row, no messages
   mailbox: {
     update: async (a: { where: Row; data: { highestModSeq?: { increment: number }; highestChangeNumber?: bigint } }) => {
@@ -127,6 +130,7 @@ beforeEach(() => {
   db.calendars.push({ id: 'cal-x', userId: 'u2', name: 'Other', isDefault: true, sortOrder: 0 });
   db.shares.push({ calendarId: 'cal-a', granteeId: 'u3' });
   db.mailboxes.push({ id: 'mb1', highestModSeq: 5n });
+  db.mailboxes.push({ id: 'mb3', highestModSeq: 100n });
 });
 
 test('MAPI change numbers: a MAPI write takes the next mailbox modSeq (with its PCL); another writer\'s version gets a new one when MAPI next reads; deleted events get none', async () => {
@@ -142,6 +146,34 @@ test('MAPI change numbers: a MAPI write takes the next mailbox modSeq (with its 
   assert.ok((await store.updateCalendarEvent({ ownerId: 'u1', eventId: r.id, icalData: ICAL('cn-1', 'C'), mapi: { mailboxId: 'mb1', pcl: null } })).ok);
   assert.equal((await store.eventChangeNumbers('mb1', [version()])).get(r.id)!.changeNumber > 7n, true, 'strictly increasing');
   assert.equal(db.mailboxes[0]!['highestModSeq'], 5n, '10.11.1: MAPI writes and reads never move the mail-visible highestModSeq (IMAP / JMAP / EAS)');
+});
+
+test('10.12 shared calendars: a viewer mailbox gets CNs from its own counter; a MAPI write in one mailbox makes the CNs of the others stale', async () => {
+  const r = await store.createCalendarEvent({ ownerId: 'u1', calendarId: 'cal-a', icalData: ICAL('v-1', 'A'), props: null, mapi: { mailboxId: 'mb1', pcl: null } });
+  assert.ok(r.ok);
+  const version = () => { const e = db.events[0]!; return { id: e['id'] as string, calendarId: 'cal-a', updatedAt: e['updatedAt'] as Date }; };
+  assert.equal((await store.eventChangeNumbers('mb3', [version()], true)).get(r.id)!.changeNumber, 101n, 'the grantee mailbox counter');
+  assert.equal((await store.eventChangeNumbers('mb1', [version()])).get(r.id)!.changeNumber, 6n, 'the owner keeps its own');
+  assert.equal((await store.eventChangeNumbers('mb3', [version()], true)).get(r.id)!.changeNumber, 101n, 'a known version allocates nothing');
+  // a bag-only save by the grantee keeps the version key: the owner's CN must still go stale
+  assert.ok((await store.updateCalendarEvent({ ownerId: 'u1', eventId: r.id, icalData: null, props: Buffer.from('bag'), mapi: { mailboxId: 'mb3', pcl: Buffer.from('p3'), viewer: true } })).ok);
+  assert.deepEqual((await store.eventChangeNumbers('mb3', [version()], true)).get(r.id), { changeNumber: 102n, pcl: Buffer.from('p3') });
+  assert.equal((await store.eventChangeNumbers('mb1', [version()])).get(r.id)!.changeNumber, 7n, 'the owner gets a new CN');
+  // and the owner's bag-only save makes the grantee's stale
+  assert.ok((await store.updateCalendarEvent({ ownerId: 'u1', eventId: r.id, icalData: null, props: Buffer.from('bag2'), mapi: { mailboxId: 'mb1', pcl: null } })).ok);
+  assert.equal((await store.eventChangeNumbers('mb3', [version()], true)).get(r.id)!.changeNumber, 103n);
+});
+
+test('10.12 eventForViewer: the owner sees everything; others: CONFIDENTIAL hidden, PRIVATE masked without the bag', () => {
+  const bag = Buffer.from('bag');
+  const event = { id: 'e', icalData: ICAL('m-1', 'Secret'), mapiProps: bag };
+  assert.deepEqual(store.eventForViewer(event, 'PRIVATE', true), { ...event, masked: false });
+  assert.equal(store.eventForViewer(event, 'CONFIDENTIAL', false), null);
+  const masked = store.eventForViewer(event, 'PRIVATE', false)!;
+  assert.equal(masked.masked, true);
+  assert.equal(masked.mapiProps, null);
+  assert.ok(!masked.icalData.includes('Secret') && !masked.icalData.includes('X-CUSTOM'));
+  assert.deepEqual(store.eventForViewer(event, 'PUBLIC', false), { ...event, masked: false }, 'a public event keeps its bag');
 });
 
 test('create derives the columns, stores the bag at the event version and announces', async () => {

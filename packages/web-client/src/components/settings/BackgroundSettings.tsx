@@ -20,12 +20,13 @@ import {
   BACKGROUND_FILE_TYPES, BUILTIN_BACKGROUND_IDS, BUILTIN_BACKGROUND_LABELS, backgroundFileError, builtinBackgroundUrl,
   parseBackgroundChoice, parseDefaultBackground, type BackgroundChoice,
 } from '../../lib/backgroundPrefs.js';
+import { fmt, translate, useT } from '../../i18n/useT.js';
 
 async function uploadBackground(file: File): Promise<void> {
   const res = await apiFetch('/user/background', { method: 'PUT', body: file }, file.type);
   if (res.ok) return;
   const body = await res.json().catch(() => null) as { error?: string } | null;
-  throw new Error(body?.error ?? `Bild konnte nicht gespeichert werden (HTTP ${res.status})`);
+  throw new Error(body?.error ?? fmt(translate('stg_bg_save_failed'), { status: res.status }));
 }
 
 interface TileProps {
@@ -71,6 +72,7 @@ function Tile({ choice, label, checked, onChoose, children }: TileProps) {
 }
 
 export function BackgroundSettings() {
+  const t = useT();
   const qc = useQueryClient();
   const pref = usePreferences((s) => s.prefs.appearance.background);
   const update = usePreferences((s) => s.update);
@@ -92,7 +94,7 @@ export function BackgroundSettings() {
 
   const upload = useMutation({
     mutationFn: uploadBackground,
-    onSuccess: async () => { await refresh(); choose('custom'); toast.success('Hintergrundbild gespeichert'); },
+    onSuccess: async () => { await refresh(); choose('custom'); toast.success(t('stg_bg_saved')); },
     onError: (err: Error) => toast.error(err.message),
   });
   const remove = useMutation({
@@ -100,7 +102,7 @@ export function BackgroundSettings() {
     onSuccess: async () => {
       if (own === 'custom') update({ appearance: { background: null } });
       await refresh();
-      toast.success('Hintergrundbild entfernt');
+      toast.success(t('stg_bg_removed'));
     },
     onError: (err: Error) => toast.error(err.message),
   });
@@ -117,13 +119,11 @@ export function BackgroundSettings() {
   return (
     <div className="space-y-3">
       <div>
-        <p id="bg-heading" className="text-sm font-medium text-fg-muted">Hintergrund</p>
-        <p className="text-xs text-fg-subtle mt-0.5">
-          Bild hinter den Bereichen der Ansicht. Ohne eigene Auswahl gilt der Standard Ihrer Organisation.
-        </p>
+        <p id="bg-heading" className="text-sm font-medium text-fg-muted">{t('stg_bg_title')}</p>
+        <p className="text-xs text-fg-subtle mt-0.5">{t('stg_bg_desc')}</p>
       </div>
       <div role="radiogroup" aria-labelledby="bg-heading" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-        <Tile choice="none" label="Keiner" checked={current === 'none'} onChoose={choose}>
+        <Tile choice="none" label={t('stg_bg_none')} checked={current === 'none'} onChoose={choose}>
           <span className="absolute inset-0 bg-canvas" />
         </Tile>
         {BUILTIN_BACKGROUND_IDS.map((id) => (
@@ -133,7 +133,7 @@ export function BackgroundSettings() {
         ))}
         {info && (
           <div className="relative">
-            <Tile choice="custom" label="Eigenes Bild" checked={current === 'custom'} onChoose={choose}>
+            <Tile choice="custom" label={t('stg_bg_own')} checked={current === 'custom'} onChoose={choose}>
               {customUrl
                 ? <img src={customUrl} alt="" className="absolute inset-0 w-full h-full object-cover" />
                 : <span className="absolute inset-0 bg-surface-2" />}
@@ -144,7 +144,7 @@ export function BackgroundSettings() {
               disabled={remove.isPending}
               className="mt-1 inline-flex items-center gap-1 text-xs text-danger-fg hover:underline disabled:opacity-60"
             >
-              <Trash2 size={12} aria-hidden="true" /> Entfernen
+              <Trash2 size={12} aria-hidden="true" /> {t('confirm_remove')}
             </button>
           </div>
         )}
@@ -156,14 +156,14 @@ export function BackgroundSettings() {
             className="aspect-[16/10] rounded-lg border-2 border-dashed border-line-strong text-fg-muted hover:text-fg hover:bg-surface-2 flex flex-col items-center justify-center gap-1 text-xs disabled:opacity-60"
           >
             <ImagePlus size={18} aria-hidden="true" />
-            {upload.isPending ? 'Wird hochgeladen …' : 'Eigenes Bild hochladen…'}
+            {upload.isPending ? t('stg_uploading') : t('stg_bg_upload')}
           </button>
-          <span className="text-xs text-fg-subtle">JPEG oder PNG, höchstens 5 MB</span>
+          <span className="text-xs text-fg-subtle">{t('stg_bg_types')}</span>
         </div>
       </div>
       {own !== null && (
         <button type="button" onClick={() => update({ appearance: { background: null } })} className="text-xs text-accent-fg hover:underline">
-          Standard der Organisation verwenden
+          {t('stg_bg_use_default')}
         </button>
       )}
       <input ref={fileRef} type="file" accept={BACKGROUND_FILE_TYPES.join(',')} hidden onChange={onPick} />

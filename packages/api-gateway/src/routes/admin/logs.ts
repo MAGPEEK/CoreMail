@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { areaAccess } from '../../lib/rbac.js';
+import { audit, auditContext } from '../../lib/audit.js';
 
 export const adminLogsRouter: RouterType = Router();
 adminLogsRouter.use(requireArea('servers'));
@@ -21,6 +22,8 @@ export const LogsQuerySchema = z.object({
   to: dateParam.optional(),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),
+  // 10.12: open = not acknowledged yet, acknowledged = acknowledged, all = both
+  ack: z.enum(['open', 'acknowledged', 'all']).default('all'),
 });
 
 /**
@@ -39,6 +42,8 @@ export function buildLogsWhere(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlo
     else if (!q.category) where['category'] = { not: 'MAIL_FLOW' };
   }
   if (q.q) where['message'] = { contains: q.q, mode: 'insensitive' };
+  if (q.ack === 'open') where['acknowledgedAt'] = null;
+  else if (q.ack === 'acknowledged') where['acknowledgedAt'] = { not: null };
   if (q.from || q.to) {
     where['timestamp'] = {
       ...(q.from ? { gte: new Date(q.from) } : {}),
@@ -67,7 +72,85 @@ adminLogsRouter.get('/', async (req: Request, res: Response) => {
     }),
     prisma.systemLog.count({ where }),
   ]);
-  res.json({ logs, total, limit, offset });
+  // "who acknowledged": the acknowledging admin's email (null once the account is gone)
+  const ackIds = [...new Set(logs.map((l) => l.acknowledgedById).filter((id): id is string => !!id))];
+  const emails = new Map<string, string>();
+  if (ackIds.length > 0) {
+    const users = await prisma.user.findMany({ where: { id: { in: ackIds } }, select: { id: true, email: true } });
+    for (const u of users) emails.set(u.id, u.email);
+  }
+  res.json({
+    logs: logs.map((l) => ({ ...l, acknowledgedBy: l.acknowledgedById ? emails.get(l.acknowledgedById) ?? null : null })),
+    total, limit, offset,
+  });
+});
+
+// ── 10.12: acknowledge ERROR/WARN entries (dashboard "Letzte Fehler") ─────────
+// Write access to the servers area (router guard). An admin acknowledges only
+// entries the log viewer shows them: MAIL_FLOW entries need compliance access.
+// Idempotent: `acknowledgedAt: null` in every update keeps the first acknowledger.
+
+const ACK_LEVELS: Array<'ERROR' | 'WARN'> = ['ERROR', 'WARN'];
+
+export const AcknowledgeBodySchema = z.union([
+  z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(100) }).strict(),
+  z.object({ all: z.literal(true), before: dateParam }).strict(),
+]);
+
+/** Visibility of a log entry for the caller (same rule as the GET list). */
+function visibleWhere(req: Request): Record<string, unknown> {
+  return areaAccess(req.apiUser?.role, 'compliance') !== null ? {} : { category: { not: 'MAIL_FLOW' } };
+}
+
+function ackData(req: Request): { acknowledgedAt: Date; acknowledgedById: string } {
+  return { acknowledgedAt: new Date(), acknowledgedById: req.apiUser!.userId };
+}
+
+function auditAck(req: Request, count: number, extra: { targetId?: string; before?: string }): void {
+  audit({
+    actorId: req.apiUser!.userId,
+    actorEmail: req.apiUser!.email,
+    action: 'logs.acknowledge',
+    targetType: 'system_log',
+    ...(extra.targetId ? { targetId: extra.targetId } : {}),
+    changes: { count, ...(extra.before ? { before: extra.before } : {}) },
+    ...auditContext(req),
+  });
+}
+
+// POST /api/v1/admin/logs/acknowledge — { ids: string[] } (max 100) | { all: true, before: ISO }
+adminLogsRouter.post('/acknowledge', async (req: Request, res: Response) => {
+  const parsed = AcknowledgeBodySchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
+  const body = parsed.data;
+  const base = { ...visibleWhere(req), level: { in: ACK_LEVELS }, acknowledgedAt: null };
+  let where: Record<string, unknown>;
+  let before: string | undefined;
+  if ('ids' in body) {
+    where = { ...base, id: { in: body.ids } };
+  } else {
+    // never later than now: a future time would acknowledge errors nobody has seen yet
+    const at = new Date(Math.min(new Date(body.before).getTime(), Date.now()));
+    before = at.toISOString();
+    where = { ...base, timestamp: { lte: at } };
+  }
+  const { count } = await prisma.systemLog.updateMany({ where, data: ackData(req) });
+  auditAck(req, count, before ? { before } : {});
+  res.json({ acknowledged: count });
+});
+
+// POST /api/v1/admin/logs/:id/acknowledge
+adminLogsRouter.post('/:id/acknowledge', async (req: Request, res: Response) => {
+  const id = String(req.params['id']);
+  // unknown id, a level that is never acknowledged, or not visible to the caller → 404 alike
+  const entry = await prisma.systemLog.findFirst({
+    where: { id, level: { in: ACK_LEVELS }, ...visibleWhere(req) },
+    select: { id: true },
+  });
+  if (!entry) { res.status(404).json({ error: 'Log entry not found' }); return; }
+  const { count } = await prisma.systemLog.updateMany({ where: { id, acknowledgedAt: null }, data: ackData(req) });
+  auditAck(req, count, { targetId: id });
+  res.json({ acknowledged: count });
 });
 
 // GET /api/v1/admin/logs/levels — stored per-service overrides

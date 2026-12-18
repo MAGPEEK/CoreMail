@@ -72,8 +72,8 @@ function OpenCard({ summary, active }: { summary: ThreadMessage; active: boolean
     <article aria-label={senderLabel(summary)} className="border-b border-line">
       <div className="px-6 pt-3 pb-2 flex items-start gap-3">
         <div className="flex-1 min-w-0 text-sm">
-          <p className="font-medium text-fg truncate">{senderLabel(summary)}</p>
-          <p className="text-xs text-fg-subtle truncate">&lt;{summary.fromAddr}&gt;{msg && msg.toAddrs.length > 0 && <> · {msg.toAddrs.join(', ')}</>}</p>
+          <p className="font-medium text-fg truncate" title={senderLabel(summary)}>{senderLabel(summary)}</p>
+          <p className="text-xs text-fg-subtle truncate" title={`<${summary.fromAddr}>${msg && msg.toAddrs.length > 0 ? ` · ${msg.toAddrs.join(', ')}` : ''}`}>&lt;{summary.fromAddr}&gt;{msg && msg.toAddrs.length > 0 && <> · {msg.toAddrs.join(', ')}</>}</p>
           <p className="text-xs text-fg-subtle">{formatLongDateTime(new Date(summary.date), regional)}</p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -142,8 +142,8 @@ export function ConversationReader({ threadId }: { threadId: string }) {
           <button key={m.id} type="button" aria-expanded={false} onClick={() => expand(m.id)}
             className="w-full text-left px-6 py-2.5 border-b border-line flex items-center gap-3 text-sm hover:bg-surface-2 transition-colors">
             <ThreadSender m={m} own={own} className={`w-40 shrink-0 ${m.flags.includes('\\Seen') ? 'text-fg-muted' : 'font-semibold text-fg'}`} />
-            <span className="flex-1 min-w-0 truncate text-fg-subtle">{m.preview || m.subject || t('conv_no_subject')}</span>
-            <span className="shrink-0 text-xs text-fg-subtle">{formatListDate(new Date(m.date), new Date(), regional, 'Gestern')}</span>
+            <span className="flex-1 min-w-0 truncate text-fg-subtle" title={m.preview || m.subject || t('conv_no_subject')}>{m.preview || m.subject || t('conv_no_subject')}</span>
+            <span className="shrink-0 text-xs text-fg-subtle">{formatListDate(new Date(m.date), new Date(), regional, t('search_suggest_yesterday'))}</span>
           </button>
         )))}
       </div>

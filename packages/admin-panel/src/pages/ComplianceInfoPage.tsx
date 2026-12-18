@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, Tag, Clock, GitBranch, BookOpen, Shield, Github, HardDriveDownload } from 'lucide-react';
 import { api } from '../api/client';
 import { useT } from '../i18n/useT.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 
 const GITHUB_URL       = 'https://github.com/MAGPEEK/CoreMail';
 const CHANGELOG_URL    = `${GITHUB_URL}/blob/main/CHANGELOG.md`;
@@ -41,12 +42,8 @@ export function ComplianceInfoPage() {
     : '—';
 
   return (
-    <div className="p-6 max-w-3xl space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-2">
-        <Shield size={20} className="text-accent-fg" />
-        <h1 className="text-xl font-semibold text-fg">{t('page_system_info')}</h1>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-6`}>
+      <PageHeader titleKey="nav_info" description={t('cox_info_desc')} />
 
       {/* Version card */}
       <div className="card p-5 flex items-start gap-5">
@@ -67,7 +64,7 @@ export function ComplianceInfoPage() {
       {/* Links */}
       <div className="card p-5 space-y-3">
         <p className="text-sm font-semibold text-fg-muted">Ressourcen</p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <a
             href={GITHUB_URL}
             target="_blank"

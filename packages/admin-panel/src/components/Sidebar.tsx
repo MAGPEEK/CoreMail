@@ -1,21 +1,45 @@
-import { NavLink } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
+import type { MouseEvent } from 'react';
 import {
   LayoutDashboard, Globe, ListOrdered, ScrollText, Shield, Server, LayoutGrid,
   Mail, Settings2, ShieldCheck, Inbox, Workflow,
   ShieldAlert, ShieldBan, Search,
   ShieldHalf, Archive,
   ClipboardList, Activity, Info, Terminal,
-  Fingerprint, ServerCog, HardDriveDownload, Palette, Bot, KeyRound, UserPlus,
+  Fingerprint, ServerCog, HardDriveDownload, Palette, Bot, KeyRound, UserPlus, Smartphone, LockKeyhole,
 } from 'lucide-react';
 import { useT } from '../i18n/useT.js';
+import type { TranslationKey } from '../i18n/translations.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { areaForPath } from '../lib/adminAreas.js';
+import { NAV, isNavGroup } from '../lib/navMap.js';
+import { clearUnsaved, hasUnsaved } from '../lib/unsaved.js';
+import { useConfirm } from './ConfirmDialog.js';
 
-type NavItem  = { path: string; labelKey: string; icon: React.ElementType };
-type NavGroup = { groupKey: string; items: NavItem[] };
+/** Sidebar icon per page (the page map itself is lib/navMap.ts). */
+const ICONS: Record<string, React.ElementType> = {
+  '/dashboard': LayoutDashboard, '/settings': Settings2, '/branding': Palette,
+  '/mailboxes': Mail, '/shared-mailboxes': Inbox, '/domains': Globe,
+  '/transport-rules': Workflow, '/message-trace': Search,
+  '/protection': Shield, '/attack-protection': ShieldBan, '/quarantine': ShieldAlert,
+  '/mfa': Smartphone, '/passkeys': KeyRound, '/password-reset': LockKeyhole,
+  '/authentication/self-registration': UserPlus, '/sso': Fingerprint, '/ldap': ServerCog,
+  '/services': Server, '/webmail-policies': LayoutGrid, '/smtp-config': Terminal,
+  '/certificates': ShieldCheck, '/mcp': Bot,
+  '/queues': ListOrdered, '/servers': Activity, '/logs': ScrollText,
+  '/rbac': ShieldHalf, '/audit-log': ClipboardList, '/retention': Archive,
+  '/backups': HardDriveDownload, '/compliance-info': Info,
+};
+
+const linkClass = (pad: string) => ({ isActive }: { isActive: boolean }) =>
+  `flex items-center gap-2.5 pl-3 pr-4 ${pad} text-sm transition-colors ${
+    isActive ? 'bg-surface-3 text-fg font-semibold border-l-4 border-accent' : 'border-l-4 border-transparent hover:bg-surface-2 hover:text-fg'
+  }`;
 
 export function Sidebar() {
   const t = useT();
+  const navigate = useNavigate();
+  const confirm = useConfirm();
   const { canSeePath, ready } = usePermissions();
   // Only areas the role may at least read (EAC: features without rights are not shown).
   // Until the permissions are known only the always-visible entries are shown.
@@ -26,116 +50,41 @@ export function Sidebar() {
     return ready && canSeePath(path);
   };
 
-  const ALL_NAV: (NavItem | NavGroup)[] = [
-    { path: '/dashboard',        labelKey: 'nav_overview',         icon: LayoutDashboard },
-    { path: '/settings',         labelKey: 'nav_global_settings',  icon: Settings2 },
-    { path: '/branding',         labelKey: 'nav_branding',         icon: Palette },
-    {
-      groupKey: 'nav_group_recipients',
-      items: [
-        { path: '/mailboxes',        labelKey: 'nav_mailboxes',        icon: Mail },
-        { path: '/shared-mailboxes', labelKey: 'nav_shared_mailboxes', icon: Inbox },
-        { path: '/domains',          labelKey: 'nav_domains',          icon: Globe },
-      ],
-    },
-    {
-      groupKey: 'nav_group_mailflow',
-      items: [
-        { path: '/transport-rules',  labelKey: 'nav_transport_rules',  icon: Workflow },
-        { path: '/message-trace',    labelKey: 'nav_message_trace',    icon: Search },
-      ],
-    },
-    {
-      groupKey: 'nav_group_protection',
-      items: [
-        { path: '/protection',       labelKey: 'nav_protection',       icon: Shield },
-        { path: '/attack-protection', labelKey: 'nav_attack_protection', icon: ShieldBan },
-        { path: '/quarantine',       labelKey: 'nav_quarantine',       icon: ShieldAlert },
-      ],
-    },
-    {
-      // 10.6: sign-in methods + account self-service (Passkeys right after MFA); routes unchanged
-      groupKey: 'nav_group_auth',
-      items: [
-        { path: '/mfa',              labelKey: 'nav_mfa',              icon: KeyRound },
-        { path: '/passkeys',         labelKey: 'nav_passkeys',         icon: KeyRound },
-        { path: '/password-reset', labelKey: 'nav_password_reset', icon: KeyRound },
-        { path: '/authentication/self-registration', labelKey: 'nav_self_registration', icon: UserPlus },
-        { path: '/sso',              labelKey: 'nav_sso',              icon: Fingerprint },
-        { path: '/ldap',             labelKey: 'nav_ldap',             icon: ServerCog },
-      ],
-    },
-    {
-      groupKey: 'nav_group_infra',
-      items: [
-        { path: '/services',         labelKey: 'nav_services',         icon: Server },
-        { path: '/webmail-policies', labelKey: 'nav_webmail_policies', icon: LayoutGrid },
-        { path: '/smtp-config',      labelKey: 'nav_smtp_config',      icon: Terminal },
-        { path: '/certificates',     labelKey: 'nav_certificates',     icon: ShieldCheck },
-        { path: '/mcp',              labelKey: 'nav_mcp',              icon: Bot },
-      ],
-    },
-    {
-      groupKey: 'nav_group_monitoring',
-      items: [
-        { path: '/queues',           labelKey: 'nav_queues',           icon: ListOrdered },
-        { path: '/servers',          labelKey: 'nav_servers',          icon: Activity },
-      ],
-    },
-    {
-      groupKey: 'nav_group_compliance',
-      items: [
-        { path: '/retention',        labelKey: 'nav_retention',        icon: Archive },
-      ],
-    },
-    { path: '/rbac',             labelKey: 'nav_rbac',             icon: ShieldHalf },
-    { path: '/audit-log',        labelKey: 'nav_audit_log',        icon: ClipboardList },
-    { path: '/logs',             labelKey: 'nav_logs',             icon: ScrollText },
-    { path: '/backups',          labelKey: 'nav_backups',          icon: HardDriveDownload },
-    { path: '/compliance-info',  labelKey: 'nav_info',             icon: Info },
-  ];
+  // 10.12: leaving a page with unsaved changes asks first (the browser's own
+  // navigation is covered by beforeunload in useUnsavedChanges).
+  const guard = (path: string) => (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!hasUnsaved() || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    void confirm({
+      title: t('unsaved_leave_title'), message: t('unsaved_leave_message'), confirmLabel: t('unsaved_leave_confirm'),
+    }).then((ok) => { if (ok) { clearUnsaved(); navigate(path); } });
+  };
 
-  const NAV = ALL_NAV
-    .map((entry) => ('groupKey' in entry ? { ...entry, items: entry.items.filter((i) => visible(i.path)) } : entry))
-    .filter((entry) => ('groupKey' in entry ? entry.items.length > 0 : visible(entry.path)));
+  const nav = NAV
+    .map((entry) => (isNavGroup(entry) ? { ...entry, items: entry.items.filter((i) => visible(i.path)) } : entry))
+    .filter((entry) => (isNavGroup(entry) ? entry.items.length > 0 : visible(entry.path)));
+
+  const link = (path: string, labelKey: string, pad: string, size: number) => {
+    const Icon = ICONS[path] ?? Info;
+    return (
+      <NavLink key={path} to={path} onClick={guard(path)} className={linkClass(pad)}>
+        <Icon size={size} className="shrink-0" aria-hidden="true" />
+        {t(labelKey as TranslationKey)}
+      </NavLink>
+    );
+  };
 
   return (
     <aside className="w-52 shrink-0 bg-surface border-r border-line text-fg-muted flex flex-col h-full">
       <nav className="flex-1 overflow-y-auto py-2">
-        {NAV.map(entry => {
-          if ('groupKey' in entry) {
-            return (
-              <div key={entry.groupKey}>
-                <p className="px-4 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-widest text-fg-subtle">
-                  {t(entry.groupKey as Parameters<typeof t>[0])}
-                </p>
-                {entry.items.map(({ path, labelKey, icon: Icon }) => (
-                  <NavLink key={path} to={path}
-                    className={({ isActive }) =>
-                      `flex items-center gap-2.5 pl-3 pr-4 py-2 text-sm transition-colors ${
-                        isActive ? 'bg-surface-3 text-fg font-semibold border-l-4 border-accent' : 'border-l-4 border-transparent hover:bg-surface-2 hover:text-fg'
-                      }`
-                    }>
-                    <Icon size={14} className="shrink-0" aria-hidden="true" />
-                    {t(labelKey as Parameters<typeof t>[0])}
-                  </NavLink>
-                ))}
-              </div>
-            );
-          }
-          const { path, labelKey, icon: Icon } = entry;
-          return (
-            <NavLink key={path} to={path}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 pl-3 pr-4 py-2.5 text-sm transition-colors ${
-                  isActive ? 'bg-surface-3 text-fg font-semibold border-l-4 border-accent' : 'border-l-4 border-transparent hover:bg-surface-2 hover:text-fg'
-                }`
-              }>
-              <Icon size={15} className="shrink-0" aria-hidden="true" />
-              {t(labelKey as Parameters<typeof t>[0])}
-            </NavLink>
-          );
-        })}
+        {nav.map((entry) => isNavGroup(entry) ? (
+          <div key={entry.groupKey}>
+            <p className="px-4 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-widest text-fg-subtle">
+              {t(entry.groupKey as TranslationKey)}
+            </p>
+            {entry.items.map(({ path, labelKey }) => link(path, labelKey, 'py-2', 14))}
+          </div>
+        ) : link(entry.path, entry.labelKey, 'py-2.5', 15))}
       </nav>
     </aside>
   );

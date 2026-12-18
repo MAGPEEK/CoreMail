@@ -22,6 +22,8 @@ import { usePermissions } from '../hooks/usePermissions.js';
 import { Can, WriteGuard } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
 import { DetailPanel } from '../components/DetailPanel.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { useConfirm } from '../components/ConfirmDialog.js';
 import { gbInputToBytes, bytesToGbInput, gbInputValid, quotaOptions, quotaLabel } from '../lib/quotaInput.js';
 import { assignableRoles } from '../lib/permissions.js';
 
@@ -119,6 +121,7 @@ const EMPTY_FORM = {
 
 export function MailboxesPage() {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const { can, canManage, role: actorRole } = usePermissions();
   const canWrite = can('recipients', 'write');
@@ -297,7 +300,11 @@ export function MailboxesPage() {
     setForm({ ...form, email: d ? `${val}@${d.name}` : val });
   }
   const openReset = (u: User) => { setShowResetPw(u); setNewPassword(''); setRevokeAppPw(false); };
-  const confirmDelete = (u: User) => { if (confirm(`${t('mbox_delete_confirm')} "${u.email}"`)) deleteMutation.mutate(u.id); };
+  const confirmDelete = async (u: User) => {
+    if (await confirm({
+      title: t('rcx_delete_title'), message: t('rcx_delete_msg').replace('{email}', u.email), confirmLabel: t('tb_delete'),
+    })) deleteMutation.mutate(u.id);
+  };
 
   const columns: Column<User>[] = [
     {
@@ -309,8 +316,8 @@ export function MailboxesPage() {
             <span className="text-sm font-semibold text-accent-fg">{(u.displayName ?? u.email ?? '?').charAt(0).toUpperCase()}</span>
           </div>
           <div className="min-w-0">
-            <p className="font-medium text-fg truncate">{u.displayName ?? u.email}</p>
-            <p className="text-xs text-fg-subtle flex items-center gap-1 truncate"><Mail size={10} aria-hidden="true" />{u.email}</p>
+            <p className="font-medium text-fg truncate" title={u.displayName ?? u.email}>{u.displayName ?? u.email}</p>
+            <p className="text-xs text-fg-subtle flex items-center gap-1 truncate" title={u.email}><Mail size={10} aria-hidden="true" />{u.email}</p>
           </div>
         </div>
       ),
@@ -381,17 +388,24 @@ export function MailboxesPage() {
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="p-6 space-y-4">
-      {/* Header */}
-      <div>
-        <h1 className="text-xl font-semibold text-fg">{t('mbox_page_title')}</h1>
-        <p className="text-xs text-fg-subtle mt-0.5">{mailboxes.length} {t('mbox_total')}</p>
-      </div>
+    <div className={`${PAGE_CLASS} space-y-4`}>
+      <PageHeader
+        titleKey="nav_mailboxes"
+        description={<>{t('rcx_mbox_intro')} <span className="text-fg-subtle">({mailboxes.length} {t('mbox_total')})</span></>}
+        action={(
+          <Can area="recipients" access="write">
+            <button onClick={() => { setForm({ ...EMPTY_FORM }); setLocalPart(''); setShowCreate(true); }}
+              className="btn-primary flex items-center gap-1.5">
+              <Plus size={15} aria-hidden="true" /> {t('shared_new')}
+            </button>
+          </Can>
+        )}
+      />
 
       <div className="flex flex-col lg:flex-row gap-4 items-start">
         <div className="flex-1 min-w-0 w-full">
           <DataTable<User>
-            caption={t('mbox_page_title')}
+            caption={t('nav_mailboxes')}
             rows={rows}
             columns={columns}
             rowKey={(u) => u.id}
@@ -421,12 +435,6 @@ export function MailboxesPage() {
             toolbar={({ selectedRows, clearSelection }) => (
               <>
                 <Can area="recipients" access="write">
-                  <button onClick={() => { setForm({ ...EMPTY_FORM }); setLocalPart(''); setShowCreate(true); }}
-                    className="btn-primary flex items-center gap-1.5">
-                    <Plus size={15} aria-hidden="true" /> {t('mbox_new_user')}
-                  </button>
-                </Can>
-                <Can area="recipients" access="write">
                   <button className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-40"
                     disabled={selectedRows.length !== 1}
                     onClick={() => selectedRows[0] && setEditUserId(selectedRows[0].id)}>
@@ -436,8 +444,12 @@ export function MailboxesPage() {
                 <Can area="recipients" access="write">
                   <button className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-40"
                     disabled={selectedRows.length === 0 || bulkMutation.isPending}
-                    onClick={() => {
-                      if (!confirm(`${t('mbox_bulk_disable_confirm')} (${selectedRows.length})`)) return;
+                    onClick={async () => {
+                      if (!(await confirm({
+                        title: t('rcx_bulk_disable_title'),
+                        message: t('rcx_bulk_disable_msg').replace('{n}', String(selectedRows.length)),
+                        confirmLabel: t('mbox_quick_disable'),
+                      }))) return;
                       bulkMutation.mutate({ ids: selectedRows.map((u) => u.id), op: 'disable' }, { onSuccess: clearSelection });
                     }}>
                     <UserX size={13} aria-hidden="true" /> {t('mbox_quick_disable')}
@@ -446,8 +458,12 @@ export function MailboxesPage() {
                 <Can area="recipients" access="write">
                   <button className="btn-secondary flex items-center gap-1.5 text-xs text-danger-fg disabled:opacity-40"
                     disabled={selectedRows.length === 0 || bulkMutation.isPending}
-                    onClick={() => {
-                      if (!confirm(`${t('tb_delete_selected_confirm')} (${selectedRows.length})\n${selectedRows.map((u) => u.email).join('\n')}`)) return;
+                    onClick={async () => {
+                      if (!(await confirm({
+                        title: t('tb_delete_selected_confirm'),
+                        message: t('rcx_bulk_delete_msg').replace('{n}', String(selectedRows.length)).replace('{list}', selectedRows.map((u) => u.email).join(', ')),
+                        confirmLabel: t('tb_delete'),
+                      }))) return;
                       bulkMutation.mutate({ ids: selectedRows.map((u) => u.id), op: 'delete' }, { onSuccess: clearSelection });
                     }}>
                     <Trash2 size={13} aria-hidden="true" /> {t('tb_delete')}
@@ -495,15 +511,23 @@ export function MailboxesPage() {
                     </Can>
                     <Can action="revokeSessions">
                       <button className="btn-secondary text-xs flex items-center gap-1"
-                        onClick={() => { if (confirm(`${t('mbox_signout_confirm')}\n\n${active.email}`)) revokeSessionsMutation.mutate(active.id); }}
+                        onClick={async () => {
+                          if (await confirm({
+                            title: t('rcx_signout_title'), message: t('rcx_signout_msg').replace('{email}', active.email),
+                            confirmLabel: t('mbox_signout_title'), tone: 'primary',
+                          })) revokeSessionsMutation.mutate(active.id);
+                        }}
                         disabled={revokeSessionsMutation.isPending}>
                         <LogOut size={12} aria-hidden="true" /> {t('mbox_signout_title')}
                       </button>
                     </Can>
                     <Can action="toggleActive">
                       <button className="btn-secondary text-xs flex items-center gap-1"
-                        onClick={() => {
-                          if (active.active && !confirm(`${t('mbox_disable_confirm')} "${active.email}"`)) return;
+                        onClick={async () => {
+                          if (active.active && !(await confirm({
+                            title: t('rcx_disable_title'), message: t('rcx_disable_msg').replace('{email}', active.email),
+                            confirmLabel: t('mbox_quick_disable'),
+                          }))) return;
                           toggleMutation.mutate({ id: active.id, active: !active.active });
                         }}
                         disabled={toggleMutation.isPending}>
@@ -651,7 +675,7 @@ export function MailboxesPage() {
                 <p className="text-xs text-danger-fg mt-1">{t('mbox_create_pw_short')}</p>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="field-label" htmlFor="mbox-create-role">{t('mbox_create_role')}</label>
                 <select id="mbox-create-role" className="input w-full" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
@@ -811,7 +835,7 @@ function UserEditPanel({ user, domains, onSave, isPending, onClose }:
               </select>
             </div>
             {/* v8.1: quota levels (warning / prohibit send / prohibit send+receive) */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="field-label" htmlFor="mbox-quota-warning">{t('mbox_quota_warning')}</label>
                 <input id="mbox-quota-warning" className="input w-full" inputMode="decimal" value={warningGb}

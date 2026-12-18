@@ -12,6 +12,7 @@ import { AtSign, Plus, Trash2, Loader2, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { useConfirm } from './ConfirmDialog.js';
 
 interface Alias {
   id:           string;
@@ -39,6 +40,7 @@ export function MailboxAliasesSection({
   allDomains:      DomainLite[];
 }) {
   const t = useT();
+  const confirm = useConfirm();
   const qc = useQueryClient();
   const basePath = mailboxType === 'user'
     ? `/admin/mailboxes/${mailboxId}/aliases`
@@ -112,7 +114,7 @@ export function MailboxAliasesSection({
               }`}
             >
               <AtSign size={12} className={a.active ? 'text-accent-fg' : 'text-warning-fg'} />
-              <span className={`text-sm font-mono flex-1 truncate ${a.active ? 'text-fg' : 'text-fg-subtle line-through'}`}>
+              <span title={a.address} className={`text-sm font-mono flex-1 truncate ${a.active ? 'text-fg' : 'text-fg-subtle line-through'}`}>
                 {a.address}
               </span>
               {!a.active && (
@@ -131,8 +133,12 @@ export function MailboxAliasesSection({
               </button>
               <button aria-label={`${t('alias_delete')}: ${a.address}`}
                 type="button"
-                onClick={() => {
-                  if (window.confirm(`${t('alias_delete_confirm')}\n${a.address}`)) {
+                onClick={async () => {
+                  if (await confirm({
+                    title: t('rcx_alias_delete_title'),
+                    message: t('rcx_alias_delete_msg').replace('{address}', a.address),
+                    confirmLabel: t('action_delete'),
+                  })) {
                     deleteMutation.mutate(a.id);
                   }
                 }}

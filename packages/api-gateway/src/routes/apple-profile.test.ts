@@ -289,7 +289,7 @@ test('9.4 client-config (external clients page): only protocols switched on for 
   })).json() as Promise<ClientConfig>;
   const { invalidateProtocolAccessCache } = await import('@coremail/storage');
   const all = await get();
-  assert.deepEqual(all.protocols, { imap: true, pop3: true, smtp: true, activesync: true, dav: true });
+  assert.deepEqual(all.protocols, { imap: true, pop3: true, smtp: true, activesync: true, dav: true, mapi: false });
   assert.equal(all.mail.imap?.host, 'imap.example.com');
   assert.ok(all.caldav?.accountUrl && all.carddav?.accountUrl);
 
@@ -299,7 +299,7 @@ test('9.4 client-config (external clients page): only protocols switched on for 
   invalidateProtocolAccessCache();
   try {
     const some = await get();
-    assert.deepEqual(some.protocols, { imap: false, pop3: true, smtp: true, activesync: false, dav: false });
+    assert.deepEqual(some.protocols, { imap: false, pop3: true, smtp: true, activesync: false, dav: false, mapi: false });
     assert.equal(some.mail.imap, null);
     assert.ok(some.mail.pop3 && some.mail.smtp);
     assert.equal(some.caldav, null);

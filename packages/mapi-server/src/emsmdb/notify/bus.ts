@@ -132,12 +132,16 @@ export async function dispatchMailboxChange(change: MailboxChangeEvent, deps: No
   return runs.length;
 }
 
-/** 10.11: routes a calendar change of a user to the sessions with an own logon of that user. Returns the sessions notified. */
+/**
+ * 10.11: routes a calendar change of a user to the sessions with an own logon of that user (10.12: or
+ * a delegated logon to that user's mailbox; a grantee of a shared calendar hears it as its own event).
+ * Returns the sessions notified.
+ */
 export async function dispatchUserEvent(userId: string, event: UserEvent, deps: NotifyBusDeps): Promise<number> {
   if (event.type !== 'calendar' || !event.calendarIds?.length) return 0;
   const runs: Array<Promise<void>> = [];
   for (const session of deps.sessions.sessionsOf('emsmdb')) {
-    const logons = [...session.logons.values()].filter((l) => l.mailbox.kind === 'own' && l.mailbox.directoryId === userId);
+    const logons = [...session.logons.values()].filter((l) => l.mailbox.kind !== 'shared' && l.mailbox.directoryId === userId);
     if (logons.length === 0) continue;
     const run = (chains.get(session) ?? Promise.resolve()).then(async () => {
       for (const logon of logons) await notifyLogon(session, logon, event, deps.store);

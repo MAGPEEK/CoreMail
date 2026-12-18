@@ -204,10 +204,23 @@ adminGlobalSettingsRouter.put('/org', async (req: Request, res: Response) => {
 adminGlobalSettingsRouter.put('/mail', async (req: Request, res: Response) => {
   const parsed = MailSchema.safeParse(req.body);
   if (!parsed.success) { invalid(res, parsed.error.issues); return; }
-  const cfg = await prisma.serverSettings.upsert({
-    where:  { id: 'singleton' },
-    create: { id: 'singleton', ...definedOnly(parsed.data) },
-    update: definedOnly(parsed.data),
+  // 10.12: the maximum message size is one value — written to SmtpSettings too
+  // (edited in BCP → SMTP & Routing → Verbindung; this API path keeps them equal).
+  const maxMessageSizeMb = parsed.data.maxMessageSizeMb;
+  const cfg = await prisma.$transaction(async (tx) => {
+    const row = await tx.serverSettings.upsert({
+      where:  { id: 'singleton' },
+      create: { id: 'singleton', ...definedOnly(parsed.data) },
+      update: definedOnly(parsed.data),
+    });
+    if (maxMessageSizeMb !== undefined) {
+      await tx.smtpSettings.upsert({
+        where:  { id: 'singleton' },
+        update: { maxMessageSizeMb },
+        create: { id: 'singleton', maxMessageSizeMb },
+      });
+    }
+    return row;
   });
   log.info(parsed.data, 'Mail settings updated');
   publishReload('mail');

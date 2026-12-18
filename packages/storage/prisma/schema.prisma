@@ -744,6 +744,7 @@ model Mailbox {
   delegates       MailboxDelegate[]
   folderPermissions FolderPermission[]
   mapiAssociatedMessages MapiAssociatedMessage[]
+  mapiEventViews  MapiEventView[]
   createdAt       DateTime         @default(now())
 
   @@map("mailboxes")
@@ -1167,6 +1168,8 @@ model CalendarEvent {
   mapiProps   MapiCalendarProps?
   // 10.11: MAPI change number of the event's current version; the client ID of an event a desktop client created
   mapiChange  MapiEventChange?
+  // 10.12: change numbers of the event in the mailboxes of users it is shared with
+  mapiViews   MapiEventView[]
   mapiObject  MapiObject?
 
   @@unique([calendarId, uid])
@@ -1483,6 +1486,10 @@ model SystemLog {
   metadata  Json?
   userId    String?
   messageId String?
+  // 10.12: acknowledged in the BCP (dashboard "Letzte Fehler"); plain user id, no
+  // relation, so deleting the admin never touches the log
+  acknowledgedAt   DateTime?
+  acknowledgedById String?
 
   @@index([timestamp])
   @@index([service, timestamp])
@@ -1661,6 +1668,24 @@ model MapiEventChange {
   pcl             Bytes?
 
   @@map("mapi_event_changes")
+}
+
+// 10.12 (docs/mapi.md): the change number of an event's current version as seen from a mailbox
+// that is not its owner's — a calendar shared with that mailbox's user (CalendarShare) is a
+// calendar folder there, and its CNs must come from that mailbox's CN counter (MS-OXCFXICS
+// 3.1.5.5). Same rules as MapiEventChange (versionKey, pcl), one row per (event, mailbox).
+model MapiEventView {
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+  calendarEventId String
+  mailbox         Mailbox       @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  mailboxId       String
+  versionKey      String
+  changeNumber    BigInt
+  pcl             Bytes?
+
+  @@id([calendarEventId, mailboxId])
+  @@index([mailboxId])
+  @@map("mapi_event_views")
 }
 
 // ─────────────────────────────────────────────
