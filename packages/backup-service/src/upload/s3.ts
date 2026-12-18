@@ -50,9 +50,11 @@ export async function bucketLockState(force = false): Promise<BucketLockState> {
   } catch (err) {
     const name = (err as { name?: string })?.name ?? '';
     // no lock configuration on the bucket (S3: ObjectLockConfigurationNotFoundError; MinIO: 404)
-    if (/ObjectLockConfigurationNotFound|NotImplemented/i.test(name) || httpStatusOf(err) === 404 || httpStatusOf(err) === 403) {
-      // 403: no right to read the lock configuration; S3 still enforces any object lock on delete
+    if (/ObjectLockConfigurationNotFound|NotImplemented/i.test(name) || httpStatusOf(err) === 404) {
       state = { available: false, reason: 'not-enabled' };
+    } else if (!(await loadObjectLockSettings().catch(() => ({ enabled: true }))).enabled) {
+      // unreadable (403, odd codes) while CoreMail's Object Lock is off: deletes go ahead; S3 still enforces any lock itself
+      return { available: false, reason: 'not-enabled' };
     } else {
       log.warn({ err }, 'Backup bucket Object Lock state not readable');
       return { available: false, reason: 'unreachable', detail: err instanceof Error ? err.message : String(err) };
