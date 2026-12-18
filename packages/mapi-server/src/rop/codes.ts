@@ -155,6 +155,8 @@ export const Ec = {
   InvalidObject: 0x80040108,
   NotFound: 0x8004010f,
   TooComplex: 0x80040117,
+  /** MS-OXCDATA 2.4.2 CorruptData (MAPI_E_CORRUPT_DATA): 10.11.1, a malformed FastTransfer stream. */
+  CorruptData: 0x8004011b,
   NotSearchFolder: 0x00000461,
   CollidingNames: 0x80040604,
   NoRecipients: 0x80040607,

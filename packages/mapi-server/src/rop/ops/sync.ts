@@ -101,6 +101,8 @@ export const ropFastTransferSourceGetBuffer = defineRop<GetBufferReq>({
     const obj = objectOf(ctx, req.inputIndex, 'syncDownload', 'fastTransfer');
     let source: FastTransferSource;
     if (obj.kind === 'fastTransfer') {
+      // 10.11.1: a copy stream loads content through this Execute's store (its views, its limits)
+      if (obj.copy) obj.copy.store = ctx.store;
       source = obj.source;
     } else {
       const sync = obj.sync;

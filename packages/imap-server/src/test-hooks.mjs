@@ -49,6 +49,13 @@ export * from '${storageUrl('raw-message.ts')}';
 export * from '${storageUrl('mailbox-access.ts')}';
 export * from '${storageUrl('references.ts')}';
 export * from '${storageUrl('folder-delete.ts')}';
+// recoverable-items.ts imports prisma and the quota/purge modules, so its pure names are copied here
+// (keep in step with storage src/recoverable-items.ts)
+export const RECOVERABLE_ROOT = 'Recoverable Items';
+export const RECOVERABLE_DELETIONS = 'Recoverable Items/Deletions';
+export const isRecoverableItemsName = (name) => name.trim().toLowerCase().startsWith(RECOVERABLE_ROOT.toLowerCase());
+export const RECOVERABLE_ITEMS_NAME_ERROR = 'Folder names starting with "' + RECOVERABLE_ROOT + '" are reserved for the system';
+export const RECOVERABLE_ITEMS_TARGET_ERROR = 'Messages cannot be moved, copied or added to "' + RECOVERABLE_ROOT + '" folders';
 // w3 folder permissions: the real rights model and access check; published
 // changes are collected in globalThis.__coremailTest.permissionEvents.
 export * from '${storageUrl('folder-permissions.ts')}';
@@ -131,6 +138,15 @@ export const recordMailboxAccess = async (event) => { (g.accessAudit ??= []).pus
 export const prisma = new Proxy({}, {
   get(_target, model) {
     const db = g.prisma;
+    // 10.10.4 folderUidNext (commands/qresync.ts) pins a folder's UIDNEXT with raw SQL; a fake without
+    // $queryRawUnsafe answers it with the mailbox counter (not stored: fake folders have no uidNext)
+    if (db && model === '$queryRawUnsafe' && !(model in db)) {
+      return async (sql, folderId) => {
+        if (!/^UPDATE "folders" AS f SET "uidNext"/.test(sql.trim())) throw new Error('test stub: prisma.$queryRawUnsafe is not faked for: ' + sql);
+        const folder = await db.folder.findFirst({ where: { id: folderId } });
+        return folder?.mailbox ? [{ uidNext: folder.mailbox.uidNext }] : [];
+      };
+    }
     if (!db || !(model in db)) throw new Error('test stub: prisma.' + String(model) + ' was accessed but is not faked');
     return db[model];
   },

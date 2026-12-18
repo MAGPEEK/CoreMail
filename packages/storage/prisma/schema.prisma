@@ -737,6 +737,9 @@ model Mailbox {
   uidValidity     Int              @default(dbgenerated("((((EXTRACT(epoch FROM now()))::bigint % (2147483646)::bigint) + 1))::integer"))
   uidNext         Int              @default(1)
   highestModSeq   BigInt           @default(0)
+  // 10.11.1: highest MAPI change number given to something that is no message (appointments, FAI
+  // messages); the counter of the shared CN space is max(highestModSeq, this) — message-store.ts
+  highestChangeNumber BigInt       @default(0)
   folders         Folder[]
   delegates       MailboxDelegate[]
   folderPermissions FolderPermission[]

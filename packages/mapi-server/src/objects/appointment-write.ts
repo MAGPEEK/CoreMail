@@ -34,6 +34,7 @@ import { Named, RecipFlag, clientOwnedTags, namedTag } from './appointment.js';
 import { encodeAssociated } from './associated.js';
 import { htmlToText } from '@coremail/core/html-to-text';
 import { decodeHtml } from '../rop/ops/compose.js';
+import { rtfBodyOf } from '../props/rtf/reader.js';
 import type { AttachmentState, LogonState, RecipientState } from './state.js';
 
 /** A save that cannot be written (malformed or unsupported values); the event stays as it is. */
@@ -121,25 +122,44 @@ function withOwnResponse(people: People, email: string, status: number | undefin
 }
 
 /**
- * What an absent PidTagBody means: `served` — no description (the read mapping sets none);
- * `online` — the description stays (an online save changes only what the client set);
- * `upload` — a cached-mode upload is the whole message (MS-OXCFXICS 3.2.5.9.4.2), so the text
- * of PidTagHtml, the description unchanged for an RTF-only body (no RTF decompression here),
- * else no description.
+ * The description a save gives. `served`: PidTagBody (none: no description). Otherwise the body
+ * property the client changed against `served`: PidTagBody; else (a cached-mode upload without
+ * PidTagBody, MS-OXCFXICS 3.2.5.9.4.2: the whole message) the text of PidTagHtml; else the text
+ * of a new PidTagRtfCompressed (MS-OXRTFCP / MS-OXRTFEX — desktop clients often write only that,
+ * the served PidTagBody then stays as it was). Unchanged or undecodable: `online` keeps the
+ * description, `upload` takes PidTagBody, else keeps it for an RTF body, else no description.
  */
 type AbsentBody = 'served' | 'online' | 'upload';
 
-function bodyOf(props: PropertyBag, absent: AbsentBody): string | undefined {
+const binaryProp = (props: PropertyBag | undefined, tag: number): Buffer | undefined => {
+  const v = props ? lookupProperty(props, tag) : null;
+  return v?.found && 'value' in v && Buffer.isBuffer(v.value) ? v.value : undefined;
+};
+
+/** The text of an RTF body; the served text when only line ends / trailing space differ (no churn). */
+function rtfText(rtf: Buffer, servedBody: string | undefined): string | undefined {
+  const body = rtfBodyOf(rtf);
+  if (!body) return undefined;
+  const norm = (s: string): string => s.replace(/\r\n?/g, '\n').trimEnd();
+  return servedBody !== undefined && norm(body.text) === norm(servedBody) ? servedBody : body.text;
+}
+
+function bodyOf(props: PropertyBag, absent: AbsentBody, served?: PropertyBag): string | undefined {
   const body = stringProp(props, Tag.Body);
-  if (body !== undefined || absent === 'served') return body ?? '';
-  if (absent === 'online') return undefined;
-  const html = lookupProperty(props, Tag.Html);
-  if (html.found && 'value' in html && Buffer.isBuffer(html.value)) {
+  if (absent === 'served') return body ?? '';
+  const servedBody = served ? stringProp(served, Tag.Body) : undefined;
+  if (body !== undefined && body !== servedBody) return body;
+  const html = binaryProp(props, Tag.Html);
+  if (absent === 'upload' && body === undefined && html) {
     const cp = lookupProperty(props, Tag.InternetCodepage);
-    return htmlToText(decodeHtml(html.value, cp.found && 'value' in cp && typeof cp.value === 'number' ? cp.value : undefined));
+    return htmlToText(decodeHtml(html, cp.found && 'value' in cp && typeof cp.value === 'number' ? cp.value : undefined));
   }
-  // shortcut: an RTF-only body keeps the description (no LZFu decompressor), decompress PidTagRtfCompressed when clients need it
-  return lookupProperty(props, Tag.RtfCompressed).found ? undefined : '';
+  const rtf = binaryProp(props, Tag.RtfCompressed);
+  const newRtf = rtf && !binaryProp(served, Tag.RtfCompressed)?.equals(rtf) ? rtf : undefined;
+  const text = newRtf ? rtfText(newRtf, servedBody) : undefined;
+  if (text !== undefined) return text;
+  if (body !== undefined || absent === 'online') return body;
+  return rtf ? undefined : '';
 }
 
 interface Fields {
@@ -172,7 +192,7 @@ function zoneOf(buf: Buffer | undefined, at: Date | undefined, hints: ReadonlyAr
   }
 }
 
-function fieldsOf(logon: LogonState, c: AppointmentContent, storedZone: string | null, absentBody: AbsentBody): Fields {
+function fieldsOf(logon: LogonState, c: AppointmentContent, storedZone: string | null, absentBody: AbsentBody, served?: PropertyBag): Fields {
   const r = reader(logon, c.props);
   const start = r.nTime(Named.StartWhole) ?? r.time(Tag.StartDate);
   const end = r.nTime(Named.EndWhole) ?? r.time(Tag.EndDate);
@@ -182,7 +202,7 @@ function fieldsOf(logon: LogonState, c: AppointmentContent, storedZone: string |
   const startZone = zoneOf(r.nBin(Named.TZDefinitionStartDisplay), start, [storedZone]);
   return {
     subject: r.str(Tag.Subject) ?? `${r.str(Tag.SubjectPrefix) ?? ''}${r.str(Tag.NormalizedSubject) ?? ''}`,
-    body: bodyOf(c.props, absentBody),
+    body: bodyOf(c.props, absentBody, served),
     location: r.nStr(Named.Location) ?? '',
     start, end,
     allDay: r.nBool(Named.AppointmentSubType) ?? false,
@@ -388,7 +408,7 @@ export function patchedAppointment(
   if (!current) throw new AppointmentWriteError('the stored calendar object is unreadable');
   const storedZone = current.main.allDay ? null : current.main.tzid;
   const b = fieldsOf(logon, served, storedZone, 'served');
-  const f = fieldsOf(logon, final, storedZone, upload ? 'upload' : 'online');
+  const f = fieldsOf(logon, final, storedZone, upload ? 'upload' : 'online', served.props);
   f.people = withKnownOrganizer(f.people, b.people.organizer);
 
   const patch: VEventPatch = { dtstamp: now };

@@ -6,14 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRopOutput, parseRopInput } from './buffer.js';
-import { executeRopBuffer, MAX_LOADS_PER_EXECUTE } from './engine.js';
+import { executeRopBuffer, MAX_LOADS_PER_EXECUTE, SLOW_EXECUTE_MS, type ExecuteLog } from './engine.js';
 import { ROP_REGISTRY } from './registry.js';
 import { Ec, RopId } from './codes.js';
 import { HANDLE_UNUSED } from './handles.js';
 import { WireFormatError } from '../wire/reader.js';
 import { MapiSession } from '../session/session.js';
 import { MemoryStore } from '../testing/memory-store.js';
-import { rop, ropInput, ropOutput, decodeLogon, responseHead, TAG } from '../testing/mapi-client.js';
+import { rop, ropInput, ropOutput, decodeLogon, readRow, responseHead, Writer, TAG, type Reader } from '../testing/mapi-client.js';
+import { makeId } from '../ids.js';
 
 const hex = (s: string): Buffer => Buffer.from(s.replace(/\s+/g, ''), 'hex');
 const USER = { userId: 'u1', email: 'user@example.test', displayName: 'User One', domainId: 'd1' };
@@ -120,4 +121,110 @@ test('RopBufferTooSmall: QueryRows that cannot fit one row returns the unexecute
   assert.deepEqual(r.bytes(r.remaining), Buffer.concat([query, release]), 'RequestBuffers = the unexecuted requests');
   const big = ropOutput(await run([query], prep.handles, 0x8000));
   assert.equal(responseHead(big.responses).returnValue, 0);
+});
+
+function ok(r: Reader, ropId: number): void {
+  const head = responseHead(r);
+  assert.equal(head.ropId, ropId);
+  assert.equal(head.returnValue, 0, `ROP 0x${ropId.toString(16)} returned 0x${head.returnValue.toString(16)}`);
+}
+
+/** Counts the calls of MemoryStore.listFolders. */
+function countFolderLoads(store: MemoryStore): { n: number } {
+  const calls = { n: 0 };
+  const orig = store.listFolders.bind(store);
+  store.listFolders = (mailboxId) => { calls.n++; return orig(mailboxId); };
+  return calls;
+}
+
+test('10.11.1: every Execute logs a debug summary; one over the threshold logs its slowest ROPs at info', async () => {
+  const { store, session } = setup();
+  let t = 0;
+  const lines: Array<{ level: string; obj: object; msg: string }> = [];
+  const recorder: ExecuteLog = {
+    info: (obj, msg) => { lines.push({ level: 'info', obj, msg }); },
+    debug: (obj, msg) => { lines.push({ level: 'debug', obj, msg }); },
+  };
+  const run = (rops: Buffer[], handles: number[]): Promise<Buffer> =>
+    executeRopBuffer(ropInput(rops, handles), { session, store, registry: ROP_REGISTRY, clock: () => t, log: recorder }, 0x8000);
+  const first = ropOutput(await run([rop.logon(0)], [HANDLE_UNUSED, HANDLE_UNUSED, HANDLE_UNUSED]));
+  const inbox = decodeLogon(first.responses).folderIds[4]!;
+  assert.deepEqual(lines, [{ level: 'debug', obj: { ms: 0, rops: ['RopLogon'], loads: 1, tooSmall: false }, msg: 'MAPI Execute' }]);
+
+  lines.length = 0;
+  const listMessages = store.listMessages.bind(store);
+  store.listMessages = (folderId) => { t += SLOW_EXECUTE_MS + 100; return listMessages(folderId); };
+  const rops = [rop.openFolder(0, 1, inbox), rop.getContentsTable(1, 2), rop.getReceiveFolder(0)];
+  await run(rops, first.handles);
+  assert.deepEqual(lines.map((l) => [l.level, l.msg]), [['debug', 'MAPI Execute'], ['info', 'slow MAPI request']]);
+  assert.deepEqual(lines[0]!.obj, { ms: SLOW_EXECUTE_MS + 100, rops: ['RopOpenFolder', 'RopGetContentsTable', 'RopGetReceiveFolder'], loads: 2, tooSmall: false });
+  assert.deepEqual(lines[1]!.obj, {
+    ms: SLOW_EXECUTE_MS + 100,
+    slowest: [{ rop: 'RopGetContentsTable', ms: SLOW_EXECUTE_MS + 100 }, { rop: 'RopOpenFolder', ms: 0 }, { rop: 'RopGetReceiveFolder', ms: 0 }],
+    ropCount: 3, loads: 2, requestBytes: ropInput(rops, first.handles).length,
+  });
+});
+
+test('10.11.1: a folder switch loads the folder tree once per Execute; the next Execute loads it again', async () => {
+  const { run, store } = setup();
+  const inbox = store.folderByName('mb1', 'INBOX');
+  store.addMessage(inbox.id, { subject: 'B' });
+  store.addMessage(inbox.id, { subject: 'A' });
+  const logon = ropOutput(await run([rop.logon(0)], [HANDLE_UNUSED, HANDLE_UNUSED, HANDLE_UNUSED]));
+  const inboxFid = decodeLogon(logon.responses).folderIds[4]!;
+  const folders = countFolderLoads(store);
+  const messageLoads = { n: 0 };
+  const listMessages = store.listMessages.bind(store);
+  store.listMessages = (folderId) => { messageLoads.n++; return listMessages(folderId); };
+  const sort = new Writer().u8(RopId.SortTable).u8(0).u8(2).u8(0).u16(1).u16(0).u16(0).u32(TAG.Subject).u8(0).toBuffer();
+  const out = ropOutput(await run([
+    rop.openFolder(0, 1, inboxFid), rop.getContentsTable(1, 2), rop.setColumns(2, [TAG.Subject]), sort,
+    rop.queryRows(2, 10), rop.getPropertiesSpecific(1, [TAG.ContentCount]),
+  ], logon.handles));
+  assert.equal(folders.n, 1, 'OpenFolder, GetContentsTable, the table reload after SortTable and GetPropertiesSpecific share one view');
+  // shortcut: SortTable drops the loaded rows, so QueryRows lists the messages again; re-sorting the loaded rows would save it
+  assert.equal(messageLoads.n, 2);
+  const r = out.responses;
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.GetContentsTable); assert.equal(r.u32(), 2);
+  ok(r, RopId.SetColumns); r.u8();
+  ok(r, RopId.SortTable); r.u8();
+  ok(r, RopId.QueryRows); r.u8();
+  assert.equal(r.u16(), 2);
+  assert.deepEqual([readRow(r, [TAG.Subject]), readRow(r, [TAG.Subject])], [['A'], ['B']], 'sorted');
+  ok(r, RopId.GetPropertiesSpecific);
+  assert.deepEqual(readRow(r, [TAG.ContentCount]), [2]);
+  await run([rop.openFolder(0, 1, inboxFid)], out.handles);
+  assert.equal(folders.n, 2, 'a new Execute loads again');
+});
+
+test('10.11.1: a store write in the same Execute drops the memoized folder tree', async () => {
+  const { run, store } = setup();
+  const inbox = store.folderByName('mb1', 'INBOX');
+  const m = store.addMessage(inbox.id, { subject: 'A' });
+  store.addMessage(inbox.id, { subject: 'B' });
+  const logon = ropOutput(await run([rop.logon(0)], [HANDLE_UNUSED, HANDLE_UNUSED, HANDLE_UNUSED, HANDLE_UNUSED]));
+  const ids = decodeLogon(logon.responses).folderIds;
+  let out = ropOutput(await run([
+    rop.openFolder(0, 1, ids[4]!), rop.getPropertiesSpecific(1, [TAG.ContentCount]),
+    rop.deleteMessages(1, [makeId(BigInt(m.summary.uid))]), rop.getPropertiesSpecific(1, [TAG.ContentCount]),
+  ], logon.handles));
+  let r = out.responses;
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.GetPropertiesSpecific);
+  assert.deepEqual(readRow(r, [TAG.ContentCount]), [2]);
+  ok(r, RopId.DeleteMessages); r.u8();
+  ok(r, RopId.GetPropertiesSpecific);
+  assert.deepEqual(readRow(r, [TAG.ContentCount]), [1], 'the count after the delete');
+
+  out = ropOutput(await run([
+    rop.openFolder(0, 1, ids[3]!), rop.getHierarchyTable(1, 2), rop.createFolder(1, 3, 'Projects'), rop.getHierarchyTable(1, 2),
+  ], out.handles));
+  r = out.responses;
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.GetHierarchyTable);
+  const before = r.u32();
+  ok(r, RopId.CreateFolder); r.u64(); r.u8();
+  ok(r, RopId.GetHierarchyTable);
+  assert.equal(r.u32(), before + 1, 'the new folder is in the next hierarchy table');
 });

@@ -13,6 +13,8 @@ import type { SyncConfig } from '../ics/config.js';
 import type { IcsState, StateUpload, SyncKind } from '../ics/state.js';
 import type { DownloadTransfer } from '../ics/download.js';
 import type { FastTransferSource } from '../ics/transfer.js';
+import type { FxUpload } from '../ics/fx-upload.js';
+import type { CopyContext } from '../ics/copy-stream.js';
 
 export interface LogonState {
   logonId: number;
@@ -181,7 +183,10 @@ export type ServerObject =
   | { kind: 'logon'; logon: LogonState }
   | { kind: 'syncDownload'; logon: LogonState; sync: SyncDownload }
   | { kind: 'syncUpload'; logon: LogonState; sync: SyncUpload }
-  | { kind: 'fastTransfer'; logon: LogonState; source: FastTransferSource }
+  // 10.11.1: `copy` = the context of a copy stream (CopyTo / CopyProperties / CopyMessages)
+  | { kind: 'fastTransfer'; logon: LogonState; source: FastTransferSource; copy?: CopyContext }
+  // 10.11.1: a FastTransfer upload (RopFastTransferDestinationConfigure)
+  | { kind: 'fastTransferUpload'; logon: LogonState; upload: FxUpload }
   | { kind: 'folder'; logon: LogonState; counter: bigint }
   | { kind: 'table'; logon: LogonState; table: TableState }
   | { kind: 'message'; logon: LogonState; message: MessageState }

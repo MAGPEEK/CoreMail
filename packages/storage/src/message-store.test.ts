@@ -180,6 +180,23 @@ test('allocate returns disjoint UID blocks and strictly increasing modSeqs under
   assert.deepEqual(sorted, Array.from({ length: results.length }, (_, k) => 4n + BigInt(k)));
 });
 
+test('10.11.1: MAPI change numbers of non-messages share the CN space but never move HIGHESTMODSEQ', async () => {
+  const tx = (fn: (t: never) => Promise<bigint>): Promise<bigint> => prisma.$transaction((t) => fn(t as never));
+  const hms = (): bigint => mailbox()['highestModSeq'] as bigint;
+  const steps: Array<[bigint, bigint]> = [];
+  const cn = async (fn: (t: never) => Promise<bigint>): Promise<void> => { steps.push([await tx(fn), hms()]); };
+  await cn((t) => store.nextModSeq(t, 'mb1')); // message
+  await cn((t) => store.allocateModSeqs(t, 'mb1', 1)); // appointment
+  await cn((t) => store.nextModSeq(t, 'mb1')); // message
+  await cn((t) => store.allocateModSeqs(t, 'mb1', 2)); // two appointments (first CN returned)
+  await cn((t) => store.allocateModSeqs(t, 'mb1', 1)); // FAI
+  await cn((t) => store.nextModSeq(t, 'mb1')); // message
+  assert.deepEqual(steps, [[4n, 4n], [5n, 4n], [6n, 6n], [7n, 6n], [9n, 6n], [10n, 10n]], 'CN 7 and 8 for the pair; HIGHESTMODSEQ moves with messages only');
+  assert.equal(store.highestChangeNumberOf(mailbox() as never), 10n);
+  // shortcut: concurrency is not exercised here (the fake has no row locks); the second statement of
+  // both allocations relies on the PostgreSQL row lock of the first, as the folder UIDNEXT update does
+});
+
 test('allocate(…, 0) / nextModSeq bumps only the modSeq', async () => {
   const m = await prisma.$transaction((tx) => store.nextModSeq(tx, 'mb1'));
   assert.equal(m, 4n);

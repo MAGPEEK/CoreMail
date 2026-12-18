@@ -5,6 +5,7 @@
  */
 import { lookupProperty, stringProp } from '../../props/bag.js';
 import { RecipientKind, Tag } from '../../props/tags.js';
+import { rtfBodyOf } from '../../props/rtf/reader.js';
 import type { MessageState } from '../../objects/state.js';
 import type { ComposedMessage, MailStore } from '../../store/types.js';
 
@@ -26,6 +27,15 @@ function htmlBody(message: MessageState): string {
   if (!html.found || !('value' in html) || !Buffer.isBuffer(html.value)) return '';
   const cp = lookupProperty(message.props, Tag.InternetCodepage);
   return decodeHtml(html.value, cp.found && 'value' in cp && typeof cp.value === 'number' ? cp.value : undefined);
+}
+
+/** 10.11.1: a draft written only as PidTagRtfCompressed (no PidTagBody, no PidTagHtml) keeps its body. */
+function rtfOnlyBody(message: MessageState): { bodyText: string; bodyHtml: string } | null {
+  if (lookupProperty(message.props, Tag.Body).found || lookupProperty(message.props, Tag.Html).found) return null;
+  const rtf = lookupProperty(message.props, Tag.RtfCompressed);
+  if (!rtf.found || !('value' in rtf) || !Buffer.isBuffer(rtf.value)) return null;
+  const r = rtfBodyOf(rtf.value);
+  return { bodyText: r && r.html === null ? r.text : '', bodyHtml: r?.html ?? '' };
 }
 
 function subjectOf(message: MessageState): string {
@@ -58,10 +68,11 @@ export async function composeMessage(store: MailStore, message: MessageState): P
       content,
     });
   }
+  const rtf = rtfOnlyBody(message);
   return {
     subject: subjectOf(message),
-    bodyText: stringProp(message.props, Tag.Body) ?? '',
-    bodyHtml: htmlBody(message),
+    bodyText: rtf ? rtf.bodyText : stringProp(message.props, Tag.Body) ?? '',
+    bodyHtml: rtf ? rtf.bodyHtml : htmlBody(message),
     from: requestedFrom(message),
     to: byType(RecipientKind.To),
     cc: byType(RecipientKind.Cc),

@@ -143,6 +143,7 @@ domain level only, as every v2 answer). Details: [autodiscover.md](autodiscover.
 | Named properties | `GetPropertyIdsFromNames` / `GetNamesFromPropertyIds` (registered IDs from 0x8001, stable per mailbox while the service runs; PS_MAPI LIDs are the property ID; only internet header names are case-insensitive; a read-only mailbox registers nothing; no names on the store object lists every ID) |
 | Notifications | `RopRegisterNotification` (whole store or one folder) and every open hierarchy / contents table (unless opened with `NoNotifications`) get events of every client and protocol (Redis `mailbox:changes`, [realtime.md](realtime.md)): **NewMail** for each message that appeared in a folder (not in Sent Items / Drafts; at most 50 per change), **ObjectModified** with the new total / unread counts of a changed folder, **TableModified / TableChanged** for tables showing the change (their snapshot is dropped, the client re-reads). `NotificationWait` returns at once when something is queued, else when an event arrives (typically within a second) or after 5 minutes; the next `Execute` carries the events as `RopNotify` (and `RopPending` when they do not all fit). One outstanding `NotificationWait` per session: a second one is answered at once with `ecRejected` (0x7EE, MS-OXCRPC 3.3.4.1); ending the session (Disconnect, idle timeout, credential change, MAPI switched off) ends a waiting request with EventPending 0. Up to 512 notifications are queued per session (newer replace older ones of the same object) |
 | Cached mode (ICS) | Download and upload of incremental change synchronization, see [Cached mode](#cached-mode-ics); `RopLongTermIdFromId` / `RopIdFromLongTermId` |
+| FastTransfer copy (10.11.1) | MS-OXCFXICS copy operations. **Download**: `RopFastTransferSourceCopyTo` / `CopyProperties` on a message, attachment or folder and `CopyMessages` on a folder give a stream for `RopFastTransferSourceGetBuffer` (`messageContent` with recipients and attachments, `attachmentContent`, folder properties, `messageList`); the property list excludes (CopyTo) or includes (CopyProperties) by property ID, *Level* ≠ 0 leaves out the subobjects, *UseCpid* strings go as code page 1200, properties 0x6600–0x67FF and properties in error are not sent; CopyTo with *Move* → `ecInvalidParameter`, a folder with its messages or subfolders and `CopyFolder` → `ecNotSupported`. **Upload**: `RopFastTransferDestinationConfigure` (CopyTo / CopyProperties) on a writable message or attachment, then `PutBuffer` / `PutBufferExtended` (chunks may split atoms anywhere): properties, recipients (`FXDelProp` replaces them) and attachments (an embedded message is kept on its attachment but, as one made with `OpenEmbeddedMessage`, not sent) land on the open object as `SetProperties` / `ModifyRecipients` / `CreateAttachment` would, so `SaveChangesMessage` / `SubmitMessage` store and send them as before; named properties are mapped to this mailbox, properties 0x6600–0x67FF and `MetaTagDnPrefix` / `MetaTagEcWarning` are ignored. A malformed or over-limit stream fails with `ecCorruptData` / `ecOutOfMemory`, restores the object as it was before the upload and keeps failing; while it (or an unfinished stream) is open, `SaveChangesMessage` / `SubmitMessage` of the message are refused. Folder targets take only properties (ignored); messages or subfolders into a folder → `ecNotSupported`. `RopTellVersion` is accepted on both contexts |
 | Address book code page | `Bind` names the session's 8-bit code page (`STAT.CodePage`): CP_WINUNICODE (1200) or a code page the server does not serve is refused with `InvalidCodepage` (0x8004011E) and no session. Strings requested as `PtypString8` are converted into the request STAT's code page, or the session's when the STAT asks for Unicode (MS-OXNSPI 3.1.4.3.3); characters the code page cannot represent become `?`. Served: the Windows and ISO single-byte code pages, 932 / 936 / 949 / 950, UTF-8 (65001), US-ASCII (20127) and CP_TELETEX (20261, ASCII) |
 | Address book | One container, the Global Address List (ContainerID 0, `GetSpecialTable` with version 1): the active users and Shared Mailboxes of the account's own domain (the GAL scope of every CoreMail directory lookup), sorted by display name. Entries are addressed as type `EX` with their legacy DN; `PidTagSmtpAddress` and `PidTagAddressBookProxyAddresses` carry the SMTP addresses (`SMTP:` primary, `smtp:` aliases). Minimal Entry IDs are derived from the directory id — stable across sessions and restarts. `QueryRows` (paged, STAT positioning incl. fractional), `SeekEntries` (display name), `UpdateStat`, `CompareMIds`, `ResortRestriction`, `GetMatches` (restriction filter, ANR on `PidTagAnr`, more matches than requested → `TableTooBig`), `ResolveNames` (ANR: an exact address or alias, else prefixes of the display name, its words and the local parts; MID_UNRESOLVED / MID_AMBIGUOUS / the entry's MID), `DNToMId`, `GetProps` (permanent or — `fEphID` — ephemeral EntryIDs), `GetPropList`, `QueryColumns`, `GetMailboxUrl` / `GetAddressBookUrl` (the announced URLs). Mailboxes hidden from the address list (mail flow policy) are not listed and never found by name, but a known DN still resolves (`DNToMId`) and the session may then read that entry by its MID (`GetProps`, `GetPropList`, explicit `QueryRows`) — the client needs its own entry even when hidden, and the own entry is always readable. A MID alone never reveals a hidden entry (MIDs are 31-bit and could be enumerated). Result bounds: at most 100 000 cells (rows × columns) per answer — paged reads (`QueryRows`, `SeekEntries`) return fewer rows, explicit MID lists, `GetMatches` and `ResolveNames` answer `TableTooBig`; at most 1000 names per `ResolveNames`, 256 nodes per `GetMatches` filter (else `TooComplex`). The sessions of one domain share one snapshot, reloaded after 60 s |
 
@@ -196,9 +197,12 @@ each exception as an attachment with its embedded message (`StartEmbed` … `End
 properties are written with their name (property set GUID + LID or string, MS-OXCFXICS 2.2.4.1.1).
 Every contents download (with the *FAI* flag) also sends the folder's associated messages first
 (PidTagAssociated set), recorded in MetaTagCnsetSeenFAI; without the flag they are neither sent nor
-reported deleted. **Change numbers** of appointments and FAI messages come from the same mailbox
-counter as message modSeqs (storage `allocateModSeqs`), so they rise strictly per mailbox and the
-compact CnsetSeen range stays correct: a MAPI write takes the next number in its transaction (table
+reported deleted. **Change numbers** of appointments and FAI messages share one number space with
+message modSeqs (storage `allocateModSeqs`; counter = max(`Mailbox.highestModSeq`,
+`Mailbox.highestChangeNumber`), 10.11.1), so they rise strictly per mailbox and the compact
+CnsetSeen range stays correct; they raise only `highestChangeNumber`, so IMAP HIGHESTMODSEQ, the JMAP
+Email state and the ActiveSync sync window do not move when only calendar or FAI data changed (the next
+message modSeq skips the numbers given out meanwhile): a MAPI write takes the next number in its transaction (table
 `mapi_event_changes` for events: version = calendar + `updatedAt`, change number, uploaded PCL;
 column `changeNumber` of `mapi_associated_messages`); a change by another writer (webmail, CalDAV,
 ActiveSync) gets its number when MAPI next reads the event (`updatedAt` alone is not used: equal
@@ -206,7 +210,7 @@ milliseconds, restores with older times and the mail modSeqs would break the ord
 no tombstones: an ID of the client's IdsetGiven that is no longer in the folder is reported deleted
 (3.2.5.3); a deleted FAI message's or appointment's client ID stays known in `mapi_objects`.
 Uploads into a calendar folder write appointments (create / change through the appointment writer —
-the import carries the whole message: without `PidTagBody` the description is the text of `PidTagHtml`, stays as it is for an RTF-only body and is removed without any body —, delete, move between calendars, a move to Deleted Items deletes the event as online (destination ID not kept: reported deleted on the next download), calendar subfolders created,
+the import carries the whole message: without `PidTagBody` the description is the text of `PidTagHtml`, else of `PidTagRtfCompressed`, and is removed without any body —, delete, move between calendars, a move to Deleted Items deletes the event as online (destination ID not kept: reported deleted on the next download), calendar subfolders created,
 renamed, deleted); FAI uploads go to `mapi_associated_messages`; both keep client IDs like messages
 (`mapi_objects` binds calendar folders and events as well) and use the same conflict detection.
 
@@ -268,9 +272,8 @@ the server wins; no conflict resolve message, no last-writer-wins comparison).
   between, is not sent again (the event version is calendar + `updatedAt`, as for CalDAV ETags); a restricted calendar download reads every
   event of the calendar; no partial
   message changes, no progress elements (*Progress* flag), no RTF bodies (*BestBody* is the
-  default: plain text and HTML as stored); the FastTransfer copy ROPs (`RopFastTransferSourceCopyTo`
-  / `CopyMessages` / `CopyFolder` / `CopyProperties`, `RopFastTransferDestination*`) are not
-  implemented; strings for a client without the *Unicode* flag are Latin-1. Changes of received
+  default: plain text and HTML as stored); `RopFastTransferSourceCopyFolder` is not implemented and
+  the other FastTransfer copy ROPs work as described under *FastTransfer copy*; strings for a client without the *Unicode* flag are Latin-1. Changes of received
   messages other than the read state (categories, follow-up flags of the client) are not uploaded.
   Conflicts of message changes are resolved for the server version (no conflict resolve message);
   hierarchy changes have no conflict detection (the last change wins). A flag cleared by another
@@ -279,6 +282,9 @@ the server wins; no conflict resolve message, no last-writer-wins comparison).
 - Unknown ROPs fail the whole Execute with `ecRpcFormat` (as the specification requires) — client
   operations that need further ROPs (rules, permissions, bookmarks …) do not
   work yet. A failed ROP is logged at debug level with the request's scalar fields (sizes, not content, of buffers).
+- Timings (10.11.1): every Execute logs one debug line `MAPI Execute` (ROP names, ms, folder/message-list loads);
+  an Execute over 500 ms logs `slow MAPI request` at info level (its five slowest ROPs with ms, ROP count, loads,
+  request bytes). One Execute loads a logon's folder tree once; any store write in it loads it again.
 - Calendar: meetings as described under *Meetings* (no counter proposals, no forward notifications, no delegate meeting handling), no free/busy, no calendar writes in shared or delegated mailboxes. Contacts,
   Journal, Notes, Tasks and Reminders are empty placeholders (no items, no writes). A folder holds at most
   256 associated messages of at most 256 KB each (serialized; else `ecQuotaExceeded` at `SaveChangesMessage`). Client-set folder pointers live in Redis only: after a Redis loss the client creates its
@@ -288,7 +294,14 @@ the server wins; no conflict resolve message, no last-writer-wins comparison).
   distribution lists.
 - Notifications carry no per-message ObjectCreated / ObjectDeleted / ObjectModified events: views
   refresh through TableChanged.
-- Bodies are plain text and HTML (no RTF; an appointment uploaded with an RTF body only keeps its description); categorized views are returned flat.
+- Bodies are served as plain text and HTML (no RTF; an appointment returns the RTF its client wrote from its property
+  bag, which is dropped whole above 64 KB); categorized views are returned flat. An appointment body written
+  as `PidTagRtfCompressed` only (10.11.1, MS-OXRTFCP compressed or uncompressed, at most 8 MB decompressed) gives the
+  description: the HTML of `\fromhtml1` RTF as text, the text of `\fromtext` RTF, the readable text of other RTF
+  (font code pages, `\uN`; no tables, pictures, objects or field codes); an online save uses it when the client changed
+  the RTF but not `PidTagBody`, an unreadable RTF leaves the description. A mail message with an RTF body only (no
+  `PidTagBody`, no `PidTagHtml`) is saved and sent with its text or `\fromhtml1` HTML (10.11.1); a re-opened draft
+  whose body is changed only in RTF keeps its old body.
 - Properties CoreMail has no column for (flags, categories, custom properties of received mail) are
   accepted but not stored; saving an opened received message does not change it.
 - Named property IDs are kept in memory (per mailbox, per service process).

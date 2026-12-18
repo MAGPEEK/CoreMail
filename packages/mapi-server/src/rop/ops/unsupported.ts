@@ -7,7 +7,8 @@
  *
  * Not listed (no request buffer exists): RopNotify 0x2A, RopPending 0x6E,
  * RopBackoff 0xF9, RopBufferTooSmall 0xFF. RopMoveFolder / RopCopyFolder live in
- * folder.ts, RopRemoveAllRecipients in message.ts.
+ * folder.ts, RopRemoveAllRecipients in message.ts, the FastTransfer copy ROPs (10.11.1)
+ * in fast-transfer.ts — RopFastTransferSourceCopyFolder stays here.
  */
 import { Ec, RopError, RopId } from '../codes.js';
 import { defineRop, type RopDef } from '../context.js';
@@ -108,17 +109,10 @@ export const unsupportedRops: RopDef[] = [
   notSupported(RopId.PublicFolderIsGhosted, 'RopPublicFolderIsGhosted', input(8)),
   notSupported(RopId.SpoolerLockMessage, 'RopSpoolerLockMessage', input(8 + 1)),
   notSupported(RopId.TransportSend, 'RopTransportSend', input(0)),
-  notSupported(RopId.FastTransferSourceCopyMessages, 'RopFastTransferSourceCopyMessages', (r) => { r.u8(); const o = r.u8(); ids(r); r.bytes(1 + 1); return o; }),
   notSupported(RopId.FastTransferSourceCopyFolder, 'RopFastTransferSourceCopyFolder', output(1 + 1)),
-  // Level, CopyFlags (4 bytes here), SendOptions, PropertyTags.
-  notSupported(RopId.FastTransferSourceCopyTo, 'RopFastTransferSourceCopyTo', (r) => { r.u8(); const o = r.u8(); r.bytes(1 + 4 + 1); tags(r); return o; }),
   notSupported(RopId.Progress, 'RopProgress', input(1)),
   notSupported(RopId.TransportNewMail, 'RopTransportNewMail', (r) => { const i = r.u8(); r.bytes(8 + 8); r.asciiZ(); r.u32(); return i; }),
   notSupported(RopId.GetValidAttachments, 'RopGetValidAttachments', input(0)),
-  notSupported(RopId.FastTransferDestinationConfigure, 'RopFastTransferDestinationConfigure', output(1 + 1)),
-  // TransferStatus, InProgressCount, TotalStepCount, Reserved, BufferUsedSize follow ReturnValue.
-  notSupported(RopId.FastTransferDestinationPutBuffer, 'RopFastTransferDestinationPutBuffer', (r) => { const i = r.u8(); sized(r); return i; }, Z(2 + 2 + 2 + 1 + 2)),
-  notSupported(RopId.FastTransferDestinationPutBufferExtended, 'RopFastTransferDestinationPutBufferExtended', (r) => { const i = r.u8(); sized(r); return i; }, Z(2 + 4 + 4 + 1 + 2)),
   notSupported(RopId.UpdateDeferredActionMessages, 'RopUpdateDeferredActionMessages', (r) => { const i = r.u8(); sized(r); sized(r); return i; }),
   notSupported(RopId.EmptyFolder, 'RopEmptyFolder', input(1 + 1), [0]),
   notSupported(RopId.ExpandRow, 'RopExpandRow', input(2 + 8)),
@@ -139,11 +133,9 @@ export const unsupportedRops: RopDef[] = [
   }),
   notSupported(RopId.SetReadFlags, 'RopSetReadFlags', (r) => { const i = r.u8(); r.bytes(1 + 1); ids(r); return i; }, [0]),
   notSupported(RopId.CopyProperties, 'RopCopyProperties', (r) => { const s = r.u8(); r.bytes(1 + 1 + 1); tags(r); return s; }),
-  notSupported(RopId.FastTransferSourceCopyProperties, 'RopFastTransferSourceCopyProperties', (r) => { r.u8(); const o = r.u8(); r.bytes(1 + 1 + 1); tags(r); return o; }),
   notSupported(RopId.GetCollapseState, 'RopGetCollapseState', input(8 + 4)),
   notSupported(RopId.SetCollapseState, 'RopSetCollapseState', (r) => { const i = r.u8(); sized(r); return i; }),
   notSupported(RopId.ResetTable, 'RopResetTable', input(0)),
-  notSupported(RopId.TellVersion, 'RopTellVersion', input(6)),
   notSupported(RopId.FreeBookmark, 'RopFreeBookmark', (r) => { const i = r.u8(); sized(r); return i; }),
   // Response as RopWriteStream: WrittenSize (2) after ReturnValue.
   notSupported(RopId.WriteAndCommitStream, 'RopWriteAndCommitStream', (r) => { const i = r.u8(); sized(r); return i; }, Z(2)),

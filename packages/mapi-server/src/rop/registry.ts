@@ -10,10 +10,12 @@ import { streamRops } from './ops/stream.js';
 import { syncRops } from './ops/sync.js';
 import { syncImportRops } from './ops/sync-import.js';
 import { transportRops } from './ops/transport.js';
+import { fastTransferRops } from './ops/fast-transfer.js';
 import { unsupportedRops } from './ops/unsupported.js';
 
 const ALL: RopDef[] = [
-  ...logonRops, ...folderRops, ...tableRops, ...messageRops, ...propertyRops, ...streamRops, ...syncRops, ...syncImportRops, ...transportRops, ...unsupportedRops,
+  ...logonRops, ...folderRops, ...tableRops, ...messageRops, ...propertyRops, ...streamRops, ...syncRops, ...syncImportRops, ...transportRops,
+  ...fastTransferRops, ...unsupportedRops,
 ];
 
 export const ROP_REGISTRY: RopRegistry = new Map(ALL.map((d) => [d.id, d]));

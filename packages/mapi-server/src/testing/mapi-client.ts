@@ -286,6 +286,31 @@ export const rop = {
     return (size >= 0xbabe ? w.u16(0xbabe).u16(0xffff) : w.u16(size)).toBuffer();
   },
   getTransferState: (input: number, out: number): Buffer => new Writer().u8(0x82).u8(0).u8(input).u8(out).toBuffer(),
+  // 10.11.1: FastTransfer copy operations (MS-OXCROPS 2.2.12)
+  copyTo: (input: number, out: number, level: number, copyFlags: number, sendOptions: number, tags: number[] = []): Buffer => {
+    const w = new Writer().u8(0x4d).u8(0).u8(input).u8(out).u8(level).u32(copyFlags).u8(sendOptions).u16(tags.length);
+    for (const t of tags) w.u32(t);
+    return w.toBuffer();
+  },
+  copyProperties: (input: number, out: number, level: number, copyFlags: number, sendOptions: number, tags: number[]): Buffer => {
+    const w = new Writer().u8(0x69).u8(0).u8(input).u8(out).u8(level).u8(copyFlags).u8(sendOptions).u16(tags.length);
+    for (const t of tags) w.u32(t);
+    return w.toBuffer();
+  },
+  copyMessages: (input: number, out: number, mids: bigint[], copyFlags = 0, sendOptions = 0x01): Buffer => {
+    const w = new Writer().u8(0x4b).u8(0).u8(input).u8(out).u16(mids.length);
+    for (const m of mids) w.u64(m);
+    return w.u8(copyFlags).u8(sendOptions).toBuffer();
+  },
+  destinationConfigure: (input: number, out: number, sourceOperation: number, copyFlags = 0): Buffer =>
+    new Writer().u8(0x53).u8(0).u8(input).u8(out).u8(sourceOperation).u8(copyFlags).toBuffer(),
+  putBuffer: (index: number, data: Buffer): Buffer => new Writer().u8(0x54).u8(0).u8(index).u16(data.length).bytes(data).toBuffer(),
+  putBufferExtended: (index: number, data: Buffer): Buffer => new Writer().u8(0x9d).u8(0).u8(index).u16(data.length).bytes(data).toBuffer(),
+  tellVersion: (index: number, version: number[] = [15, 0, 2000, 0, 0, 0]): Buffer => {
+    const w = new Writer().u8(0x86).u8(0).u8(index);
+    for (const v of version.slice(0, 3)) w.u16(v);
+    return w.toBuffer();
+  },
   openCollector: (input: number, out: number, contents: boolean): Buffer => new Writer().u8(0x7e).u8(0).u8(input).u8(out).u8(contents ? 1 : 0).toBuffer(),
   /**
    * RopSynchronizationImportMessageChange with the four fixed properties; by
@@ -394,7 +419,7 @@ export function readFxStream(buf: Buffer): FxToken[] {
   };
   const variable = (type: number): string | Buffer => {
     const b = r.bytes(r.u32());
-    if (type === 0x001f) return b.subarray(0, b.length - 2).toString('utf16le');
+    if (type === 0x001f || type === 0x84b0) return b.subarray(0, b.length - 2).toString('utf16le');
     if (type === 0x001e) return b.subarray(0, b.length - 1).toString('latin1');
     return b;
   };

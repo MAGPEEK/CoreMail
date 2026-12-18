@@ -24,7 +24,7 @@ import {
   listAllowedSenderAddresses, isSenderAddressAllowed, normalizeSenderAddress, buildRfc822FromFields, submissionLimitsForUser,
   announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders, isWebmailFeatureEnabled,
   freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
-  deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, extractCalendarParts, findVCalendar,
+  deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar,
   type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
@@ -483,8 +483,9 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async highestModSeq(mailboxId) {
-      const row = await prisma.mailbox.findUnique({ where: { id: mailboxId }, select: { highestModSeq: true } });
-      return row?.highestModSeq ?? 0n;
+      // 10.11.1: the counter of the shared CN space (messages, appointments, FAI)
+      const row = await prisma.mailbox.findUnique({ where: { id: mailboxId }, select: { highestModSeq: true, highestChangeNumber: true } });
+      return row ? highestChangeNumberOf(row) : 0n;
     },
 
     async messagesCreatedSince(folderIds, sinceModSeq, limit) {

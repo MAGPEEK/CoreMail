@@ -10,8 +10,9 @@
  * updatedAt on, so the bag is stale from then on (freshMapiProps) and the next MAPI save
  * replaces it. Writes only touch calendars of `ownerId`; the caller checks the logon.
  *
- * Change numbers (cached mode, MS-OXCFXICS): an event's CN comes from the mailbox modSeq
- * counter (allocateModSeqs), so CNs grow strictly per mailbox across mail, appointments and
+ * Change numbers (cached mode, MS-OXCFXICS): an event's CN comes from the mailbox's CN
+ * counter (allocateModSeqs: max(highestModSeq, highestChangeNumber), 10.11.1 without raising the
+ * mail-visible highestModSeq), so CNs grow strictly per mailbox across mail, appointments and
  * FAI messages — updatedAt itself is no CN (equal in one millisecond, older after a restore).
  * The CN belongs to a version key (calendar + updatedAt): a MAPI write allocates it in its
  * own transaction (`mapi`), every other writer's change is noticed by the next MAPI read
@@ -71,7 +72,7 @@ export interface EventChange { changeNumber: bigint; pcl: Buffer | null }
  * The change numbers of the events' current versions (`mailboxId` = the owner's mailbox): a
  * version that has none yet (changed by another writer, moved, new) gets the next CN of the
  * mailbox counter now. The CNs are allocated under the mailbox row lock in the transaction
- * that stores them, so a reader of highestModSeq never sees a CN before its row; what another
+ * that stores them, so a reader of the CN counter never sees a CN before its row; what another
  * reader stored for the same version meanwhile wins. Events deleted meanwhile are left out.
  */
 export async function eventChangeNumbers(mailboxId: string, events: readonly EventVersion[], retry = true): Promise<Map<string, EventChange>> {

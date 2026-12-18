@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.11.1** — Antworten und Weiterleiten aus Desktop-Clients über MAPI, schnellerer Ordnerwechsel, RTF-Notizen, Korrekturen im BCP ([Release-Notes](releases/v10.11.1.md)).
 - **v10.11.0** — Kalender für Desktop-Clients über MAPI: eigene Kalender, Termine und Serien, Besprechungen, Cached Mode ([Release-Notes](releases/v10.11.0.md)).
 - **v10.10.18** — Desktop-Clients über MAPI starten und laden Mails; freigegebene Postfächer erscheinen automatisch; Ordner löschen und Antworten funktionieren ([Release-Notes](releases/v10.10.18.md)).
 - **v10.10.17** — Klarere Ablehnung für den Helpdesk bei Konten mit Zugriff auf Postfach oder Kalender eines Admins ([Release-Notes](releases/v10.10.17.md)).

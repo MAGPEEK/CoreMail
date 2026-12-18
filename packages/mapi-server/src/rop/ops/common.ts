@@ -11,8 +11,32 @@ import { createLogger } from '@coremail/core';
 
 const pointerLog = createLogger('mapi:rop');
 
+/**
+ * 10.11.1: views loaded during one Execute, by the Execute's store (rop/engine.ts). A folder
+ * switch asks for the view in OpenFolder, GetContentsTable, the table load and the property
+ * reads: one load (four queries) serves them all. Any store write drops the memo.
+ */
+interface ViewMemo { views: Map<LogonState, MailboxView>; generation: number }
+const viewMemos = new WeakMap<MailStore, ViewMemo>();
+
+/** Starts the view memo of an Execute's store; the returned function ends it. */
+export function memoizeViews(store: MailStore): () => void {
+  viewMemos.set(store, { views: new Map(), generation: 0 });
+  return () => { viewMemos.delete(store); };
+}
+
+/** Drops the memoized views after a store write. */
+export function forgetViews(store: MailStore): void {
+  const memo = viewMemos.get(store);
+  if (memo) { memo.views.clear(); memo.generation++; }
+}
+
 /** Reloads the folder tree of a logon (counts, new or deleted folders). */
 export async function refreshView(store: MailStore, logon: LogonState): Promise<MailboxView> {
+  const memo = viewMemos.get(store);
+  const cached = memo?.views.get(logon);
+  if (cached && cached === logon.view) return cached;
+  const generation = memo?.generation;
   const [folders, pointers, calendars, associated] = await Promise.all([
     store.listFolders(logon.mailbox.mailboxId),
     store.folderPointers(logon.mailbox.mailboxId).catch((err: unknown) => {
@@ -23,6 +47,8 @@ export async function refreshView(store: MailStore, logon: LogonState): Promise<
     store.associatedCounts(logon.mailbox.mailboxId),
   ]);
   logon.view = new MailboxView(folders, pointers, calendars, associated);
+  // A write while loading may not be in this view: it is not kept.
+  if (memo && memo.generation === generation) memo.views.set(logon, logon.view);
   // A client may resolve the appointment property names without asking to create them.
   if (calendars.length > 0) registerAppointmentNames(logon.named);
   return logon.view;

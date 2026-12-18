@@ -362,10 +362,12 @@ interface DraggableCardProps {
   setCardHover:  (id: WidgetId | null) => void;
   order:         WidgetId[];
   moveWidget:    (from: number, to: number) => void;
+  /** Grid placement of the card (column span), set on the grid item itself. */
+  className?:    string;
 }
 
 function DraggableCard({
-  id, children, cardDrag, cardHover, setCardDrag, setCardHover, order, moveWidget,
+  id, children, cardDrag, cardHover, setCardDrag, setCardHover, order, moveWidget, className,
 }: DraggableCardProps): ReactElement {
   const myGroup     = WIDGET_CATALOG.find((w) => w.id === id)?.group;
   const sourceGroup = cardDrag ? WIDGET_CATALOG.find((w) => w.id === cardDrag)?.group : null;
@@ -406,7 +408,7 @@ function DraggableCard({
         setCardHover(null);
       }}
       onDragEnd={() => { setCardDrag(null); setCardHover(null); }}
-      className={`cursor-move select-none transition-all relative rounded-xl ${
+      className={`cursor-move select-none transition-all relative rounded-lg flex flex-col [&>*]:flex-1 ${className ?? ""} ${
         cardDrag === id ? 'opacity-40 scale-[0.98]' : ''
       } ${
         cardHover === id && sameGroup ? 'ring-2 ring-accent-fg ring-offset-2' : ''
@@ -858,7 +860,7 @@ export function DashboardPage() {
             </div>
           ),
           'mails-chart': (
-            <div className={`card ${isVisible('queue-status') ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+            <div className="card">
               <SectionTitle icon={TrendingUp} title={t('dash_mails_chart_title')} />
               <ResponsiveContainer width="100%" height={160}>
                 <AreaChart data={messages.mailsChart} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
@@ -889,7 +891,8 @@ export function DashboardPage() {
               ? <DraggableCard key={id} id={id}
                   cardDrag={cardDrag} cardHover={cardHover}
                   setCardDrag={setCardDrag} setCardHover={setCardHover}
-                  order={order} moveWidget={moveWidget}>{queueSlots[id]}</DraggableCard>
+                  order={order} moveWidget={moveWidget}
+                  className={id === 'mails-chart' ? (isVisible('queue-status') ? 'lg:col-span-2' : 'lg:col-span-3') : undefined}>{queueSlots[id]}</DraggableCard>
               : null)}
           </div>
         );
@@ -1059,8 +1062,10 @@ export function DashboardPage() {
           ),
         };
         const sorted = sortByOrder(['attack-events', 'recent-errors', 'recent-audit'], order);
+        // One row for whichever of the three are shown, so none is left alone in a half row.
+        const shown = sorted.filter((id) => isVisible(id) && errorSlots[id]).length;
         return (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className={`grid grid-cols-1 gap-4 ${shown >= 3 ? 'lg:grid-cols-3' : shown === 2 ? 'lg:grid-cols-2' : ''}`}>
             {sorted.map((id) => isVisible(id) && errorSlots[id]
               ? <DraggableCard key={id} id={id}
                   cardDrag={cardDrag} cardHover={cardHover}

@@ -13,6 +13,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.11.1] — 2026-12-18 — Replies from desktop clients, faster folder switch
+
+### Fixed
+
+- **MAPI: replying and forwarding from desktop clients** no longer fails with "an object could not be found". FastTransfer copy and upload streams are implemented (MS-OXCFXICS: `RopFastTransferSourceCopyTo`, `…CopyProperties`, `…CopyMessages`, `…GetBuffer`, `RopTellVersion`, `RopFastTransferDestinationConfigure`, `RopFastTransferDestinationPutBuffer[Extended]`). A broken or unfinished upload is rolled back and the message cannot be saved or sent.
+- **MAPI: folder switch** loads the folder tree once per request instead of up to five times. Requests slower than 500 ms are logged at info level (`slow MAPI request`, with the slowest operations).
+- **MAPI: RTF-only bodies.** Appointment notes and drafts a desktop client saves only as compressed RTF (MS-OXRTFCP, MS-OXRTFEX) are stored; an unreadable RTF leaves the stored text unchanged.
+- **Calendar writes over MAPI no longer move the IMAP/JMAP/ActiveSync change counter**: other clients do not resync mail folders after a calendar change. Appointments and mail keep one strictly increasing MAPI change-number sequence (new column `mailboxes.highestChangeNumber`, additive).
+- **Admin panel:** all sidebar icons have the same size; the menu entry is now called "MFA"; the cards of the overview fill their rows evenly (mail chart width, row heights, the error/audit/attack row).
+
+### Known limits
+
+- An attached (embedded) message uploaded by a desktop client is kept in the draft but not sent yet.
+- A re-opened draft edited only in its RTF body keeps the previous text.
+
+---
+
 ## [10.11.0] — 2026-12-18 — Calendar for desktop clients over MAPI
 
 ### Added

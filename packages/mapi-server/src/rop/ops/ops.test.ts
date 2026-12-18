@@ -31,6 +31,7 @@ import { streamRops } from './stream.js';
 import { syncRops } from './sync.js';
 import { syncImportRops } from './sync-import.js';
 import { transportRops } from './transport.js';
+import { fastTransferRops } from './fast-transfer.js';
 import { unsupportedRops } from './unsupported.js';
 
 const U = HANDLE_UNUSED;
@@ -404,6 +405,40 @@ test('vertical slice: compose in Drafts, save, submit (recipients by type, Sent 
 
   r = await h.run(rop.submitMessage(3));
   assert.equal(responseHead(r).returnValue, Ec.AccessDenied, 'a message is sent once');
+});
+
+/** An uncompressed (MS-OXRTFCP "MELA") PidTagRtfCompressed value. */
+function rtfValue(rtf: string): Buffer {
+  const body = Buffer.from(rtf, 'latin1');
+  const header = Buffer.alloc(16);
+  header.writeUInt32LE(body.length + 12, 0);
+  header.writeUInt32LE(body.length, 4);
+  header.writeUInt32LE(0x414c454d, 8);
+  return Buffer.concat([header, body]);
+}
+
+test('10.11.1: a message written only as PidTagRtfCompressed is sent with its text or encapsulated HTML body', async () => {
+  const h = new Harness();
+  await h.logon();
+  const plain = rtfValue('{\\rtf1\\ansi\\ansicpg1252\\fromtext \\deff0{\\fonttbl{\\f0\\fswiss Arial;}}\\f0 Hello\\par Bob}');
+  const html = rtfValue('{\\rtf1\\ansi\\ansicpg1252\\fromhtml1 \\deff0{\\fonttbl{\\f0\\fswiss Arial;}}{\\*\\htmltag64}'
+    + '{\\*\\htmltag <p>}{\\htmlrtf \\b \\htmlrtf0 Bring}{\\*\\htmltag </p>}\\htmlrtf\\par\\htmlrtf0}');
+  for (const [i, rtf] of [plain, html].entries()) {
+    const r = await h.run(
+      rop.openFolder(0, 1, h.outbox), rop.createMessage(1, 2, h.outbox),
+      rop.setProperties(2, [{ tag: TAG.Subject, value: 'RTF' }, { tag: Tag.RtfCompressed, value: rtf }]),
+      rop.modifyRecipients(2, [{ rowId: 0, type: 1, email: 'bob@example.test', name: 'Bob' }]),
+      rop.submitMessage(2),
+    );
+    ok(r, RopId.OpenFolder); r.u8(); r.u8();
+    ok(r, RopId.CreateMessage); r.u8();
+    ok(r, RopId.SetProperties); r.u16();
+    ok(r, RopId.ModifyRecipients);
+    ok(r, RopId.SubmitMessage);
+    const sent = h.store.sent[i]!.message;
+    if (i === 0) assert.deepEqual([sent.bodyText, sent.bodyHtml], ['Hello\r\nBob', '']);
+    else assert.deepEqual([sent.bodyText, sent.bodyHtml.trim()], ['', '<p>Bring</p>']);
+  }
 });
 
 test('submit from the Outbox without recipients fails ecNoRecipients; DeleteAfterSubmit skips the Sent copy', async () => {
@@ -925,14 +960,10 @@ const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
   [0x45, w().u8(0).u64(1n).toBuffer(), 0],
   [0x48, w().u8(0).u64(1n).u8(0).toBuffer(), 0],
   [0x4a, w().u8(0).toBuffer(), 0],
-  [0x4b, w().u8(0).u8(1).u16(1).u64(1n).u8(0).u8(0).toBuffer(), 1],
   [0x4c, w().u8(0).u8(1).u8(0).u8(0).toBuffer(), 1],
-  [0x4d, w().u8(0).u8(1).u8(0).u32(0).u8(0).u16(1).u32(TAG.Subject).toBuffer(), 1],
   [0x50, w().u8(0).u8(0).toBuffer(), 0],
   [0x51, w().u8(0).u64(1n).u64(2n).asciiZ('IPM.Note').u32(0).toBuffer(), 0],
   [0x52, w().u8(0).toBuffer(), 0],
-  [0x53, w().u8(0).u8(1).u8(1).u8(0).toBuffer(), 1],
-  [0x54, w().u8(0).u16(3).bytes(b(3)).toBuffer(), 0],
   [0x57, w().u8(0).u16(2).bytes(b(2)).u16(2).bytes(b(2)).toBuffer(), 0],
   [0x58, w().u8(0).u8(0).u8(0).toBuffer(), 0],
   [0x59, w().u8(0).u16(10).u64(1n).toBuffer(), 0],
@@ -945,21 +976,18 @@ const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
   [0x64, w().u8(0).bytes(b(24)).u8(1).u32(0).u16(2).bytes(b(2)).bytes(b(16)).toBuffer(), 0],
   [0x66, w().u8(0).u8(0).u8(0).u16(1).u64(1n).toBuffer(), 0],
   [0x67, w().u8(0).u8(1).u8(0).u8(0).u16(1).u32(TAG.Subject).toBuffer(), 0],
-  [0x69, w().u8(0).u8(1).u8(0).u8(0).u8(0).u16(1).u32(TAG.Subject).toBuffer(), 1],
   [0x6b, w().u8(0).u64(1n).u32(0).toBuffer(), 0],
   [0x6c, w().u8(0).u16(2).bytes(b(2)).toBuffer(), 0],
   [0x81, w().u8(0).toBuffer(), 0],
-  [0x86, w().u8(0).u16(15).u16(0).u16(0).toBuffer(), 0],
   [0x89, w().u8(0).u16(2).bytes(b(2)).toBuffer(), 0],
   [0x90, w().u8(0).u16(2).bytes(b(2)).toBuffer(), 0],
   [0x91, w().u8(0).u8(0).u8(0).u16(1).u64(1n).toBuffer(), 0],
   [0x92, w().u8(0).u8(0).u8(0).toBuffer(), 0],
-  [0x9d, w().u8(0).u16(3).bytes(b(3)).toBuffer(), 0],
   [0xa3, w().u8(0).u16(2).bytes(b(2)).toBuffer(), 0],
 ];
 
 test('every RopId with a request in MS-OXCROPS is registered, once', () => {
-  const all = [logonRops, folderRops, tableRops, messageRops, propertyRops, streamRops, syncRops, syncImportRops, transportRops, unsupportedRops].flat();
+  const all = [logonRops, folderRops, tableRops, messageRops, propertyRops, streamRops, syncRops, syncImportRops, transportRops, fastTransferRops, unsupportedRops].flat();
   assert.equal(new Set(all.map((d) => d.id)).size, all.length, 'no RopId defined twice');
   assert.deepEqual(SPEC_REQUEST_ROP_IDS.filter((id) => !ROP_REGISTRY.has(id)), []);
   assert.deepEqual([...STUB_REQUESTS.map((x) => x[0])].sort((p, q) => p - q), [...unsupportedRops.map((d) => d.id), RopId.CopyFolder].sort((p, q) => p - q));
@@ -988,13 +1016,13 @@ test('stubbed ROPs answer ecNotSupported with their failure response and the Exe
   assert.equal(r.u64(), h.inbox);
 });
 
-test('a stubbed ROP between two known ROPs fails alone (RopFastTransferDestinationConfigure)', async () => {
+test('a stubbed ROP between two known ROPs fails alone (RopFastTransferSourceCopyFolder)', async () => {
   const h = new Harness();
   await h.logon();
-  const configure = w().u8(RopId.FastTransferDestinationConfigure).u8(0).u8(1).u8(3).u8(1).u8(0).toBuffer();
-  const r = await h.run(rop.openFolder(0, 1, h.inbox), configure, rop.getHierarchyTable(1, 2));
+  const copyFolder = w().u8(RopId.FastTransferSourceCopyFolder).u8(0).u8(1).u8(3).u8(0x10).u8(0x01).toBuffer();
+  const r = await h.run(rop.openFolder(0, 1, h.inbox), copyFolder, rop.getHierarchyTable(1, 2));
   ok(r, RopId.OpenFolder, 1); r.u8(); r.u8();
-  assert.deepEqual(responseHead(r), { ropId: RopId.FastTransferDestinationConfigure, index: 3, returnValue: Ec.NotSupported });
+  assert.deepEqual(responseHead(r), { ropId: RopId.FastTransferSourceCopyFolder, index: 3, returnValue: Ec.NotSupported });
   ok(r, RopId.GetHierarchyTable, 2);
   assert.equal(r.u32(), 0);
   assert.equal(h.handles[3], U, 'no object for the refused ROP');

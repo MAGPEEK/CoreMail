@@ -37,7 +37,30 @@ export const Marker = {
   IncrSyncRead: 0x402f0003,
   IncrSyncStateBegin: 0x403a0003,
   IncrSyncStateEnd: 0x403b0003,
+  // 10.11.1: folders and messages of the FastTransfer copy operations
+  StartTopFld: 0x40090003,
+  StartSubFld: 0x400a0003,
+  EndFolder: 0x400b0003,
+  StartMessage: 0x400c0003,
+  EndMessage: 0x400d0003,
+  StartFAIMsg: 0x40100003,
 } as const;
+
+/** 10.11.1: every marker of 2.2.4.1.4 (a reader must not take one for a property). */
+export const ALL_MARKERS: ReadonlySet<number> = new Set<number>([
+  ...Object.values(Marker),
+  0x407d0003, // IncrSyncChgPartial
+  0x4074000b, // IncrSyncProgressMode
+  0x4075000b, // IncrSyncProgressPerMsg
+  0x407b0102, // IncrSyncGroupInfo
+  0x40180003, // FXErrorInfo
+]);
+
+/**
+ * 10.11.1: code page property type of a Unicode (1200) string (2.2.4.1.1.1): a string
+ * property in a stream configured with UseCpid; the value is UTF-16LE like PtypString.
+ */
+export const CODEPAGE_UNICODE_TYPE = 0x84b0;
 
 const FIRST_NAMED_ID = 0x8000;
 
@@ -65,7 +88,7 @@ function fixedValue(type: number, v: unknown): Buffer | null {
 
 function varValue(type: number, v: unknown): Buffer | null {
   switch (type) {
-    case PropType.String: return Buffer.from(`${String(v)}\u0000`, 'utf16le');
+    case PropType.String: case CODEPAGE_UNICODE_TYPE: return Buffer.from(`${String(v)}\u0000`, 'utf16le');
     case PropType.String8: return Buffer.from(`${toLatin1(String(v))}\u0000`, 'latin1');
     case PropType.Binary: case PropType.ServerId: return v as Buffer;
     default: return null;

@@ -21,6 +21,7 @@ import { MAX_EXTENDED_PAYLOAD } from '../wire/extended-buffer.js';
 import { Ec, RopError, RopId } from './codes.js';
 import { buildRopOutput, outputOverhead, parseRopInput } from './buffer.js';
 import { failureResponse, NeedsMoreSpace, type RopContext, type RopDef, type RopHead } from './context.js';
+import { forgetViews, memoizeViews } from './ops/common.js';
 import type { MapiSession } from '../session/session.js';
 import type { MailStore } from '../store/types.js';
 
@@ -42,15 +43,37 @@ export const MAX_LOADS_PER_EXECUTE = 64;
 
 const LOAD_METHODS = new Set<PropertyKey>(['listFolders', 'listMessages', 'listSyncRows']);
 
+/**
+ * 10.11.1: MailStore methods that only read. Any other call (a write, or a method added
+ * later) drops the views memoized for this Execute (ops/common.ts refreshView).
+ */
+const READ_METHODS = new Set<PropertyKey>([
+  ...LOAD_METHODS, 'listDirectory', 'resolveLogon', 'resolveLegacyDn', 'messagesByRowIds', 'findMessage', 'loadContent',
+  'loadAttachment', 'submissionLimits', 'highestModSeq', 'messagesCreatedSince', 'replacedLocalIds', 'folderPointers',
+  'localIdsHandedOutBelow', 'findMessagesByCounters', 'messageByRowId', 'clientIdOwner', 'assignedClientIds', 'foreignAccess',
+  'listCalendars', 'calendarEventKeys', 'calendarEvents', 'calendarChangeNumbers', 'findCalendarEventByUid',
+  'listAssociated', 'associatedCounts',
+]);
+
+/** Slower Executes are logged at info level with their slowest ROPs. */
+export const SLOW_EXECUTE_MS = 500;
+
 /** The store with its folder/message-list loads counted in `loads.n` (methods keep the store as `this`). */
 function countingStore(store: MailStore, loads: { n: number }): MailStore {
   return new Proxy(store, {
-    get(target, prop) {
+    get(target, prop, receiver) {
       const value: unknown = Reflect.get(target, prop, target);
       if (typeof value !== 'function') return value;
       return (...args: unknown[]) => {
         if (LOAD_METHODS.has(prop)) loads.n++;
-        return (value as (...a: unknown[]) => unknown).apply(target, args);
+        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (!READ_METHODS.has(prop)) {
+          // Before and after the write: a view loaded meanwhile is not kept either.
+          const forget = (): void => forgetViews(receiver as MailStore);
+          forget();
+          if (result instanceof Promise) void result.then(forget, forget);
+        }
+        return result;
       };
     },
   });
@@ -87,11 +110,21 @@ export function parseRops(ropsList: Buffer, registry: RopRegistry): ParsedRop[] 
   return out;
 }
 
+/** The two log levels the Execute timings use (pino logger; tests pass a recorder). */
+export interface ExecuteLog {
+  info(obj: object, msg: string): void;
+  debug(obj: object, msg: string): void;
+}
+
 export interface ExecuteDeps {
   session: MapiSession;
   store: MailStore;
   registry: RopRegistry;
   now?: () => Date;
+  /** Milliseconds for the Execute timings (default performance.now). */
+  clock?: () => number;
+  /** Logger for the Execute timings (default mapi:rop). */
+  log?: ExecuteLog;
   /**
    * Responses appended after the last ROP response (RopNotify / RopPending,
    * MS-OXCROPS 3.2.4.1), given the bytes left; not called when the buffer
@@ -102,6 +135,8 @@ export interface ExecuteDeps {
 
 /** Output buffer for an input buffer; `maxOut` = largest ROP output buffer allowed. */
 export async function executeRopBuffer(input: Buffer, deps: ExecuteDeps, maxOut: number): Promise<Buffer> {
+  const clock = deps.clock ?? (() => performance.now());
+  const started = clock();
   const { ropsList, handles } = parseRopInput(input);
   const rops = parseRops(ropsList, deps.registry);
   const available = maxOut - outputOverhead(handles.length);
@@ -123,40 +158,64 @@ export async function executeRopBuffer(input: Buffer, deps: ExecuteDeps, maxOut:
 
   const loads = { n: 0 };
   const store = countingStore(deps.store, loads);
+  const endMemo = memoizeViews(store);
+  const timings: Array<{ rop: string; ms: number }> = [];
   let executed = 0;
   let endedTooSmall = false;
-  for (let i = 0; i < rops.length; i++) {
-    const { def, req } = rops[i]!;
-    const budget = available - out.length - TOO_SMALL_HEADER - restSize(i + 1);
-    const overLimit = executed >= MAX_ROPS_PER_EXECUTE || loads.n >= MAX_LOADS_PER_EXECUTE;
-    if (budget < MIN_ROP_SPACE || overLimit) { tooSmall(i, MIN_ROP_SPACE); endedTooSmall = true; break; }
-    if (req.ropId !== RopId.Release) executed++;
-    const ctx: RopContext = {
-      session: deps.session, store, handles, budget, now: deps.now ?? (() => new Date()),
-    };
-    let response: Buffer | null;
-    let needed = 0;
-    try {
-      response = await def.execute(ctx, req);
-    } catch (err) {
-      if (err instanceof NeedsMoreSpace) {
-        response = null;
-        needed = err.needed;
-      } else {
-        const code = err instanceof RopError ? err.code : Ec.GeneralFailure;
-        if (!(err instanceof RopError)) log.error({ err, rop: def.name }, 'ROP handler failed');
-        else log.debug({ rop: def.name, code: code.toString(16), req: describeRequest(req) }, 'ROP failed');
-        response = failureResponse(def, req, code);
+  try {
+    for (let i = 0; i < rops.length; i++) {
+      const { def, req } = rops[i]!;
+      const budget = available - out.length - TOO_SMALL_HEADER - restSize(i + 1);
+      const overLimit = executed >= MAX_ROPS_PER_EXECUTE || loads.n >= MAX_LOADS_PER_EXECUTE;
+      if (budget < MIN_ROP_SPACE || overLimit) { tooSmall(i, MIN_ROP_SPACE); endedTooSmall = true; break; }
+      if (req.ropId !== RopId.Release) executed++;
+      const ctx: RopContext = {
+        session: deps.session, store, handles, budget, now: deps.now ?? (() => new Date()),
+      };
+      let response: Buffer | null;
+      let needed = 0;
+      const ropStarted = clock();
+      try {
+        response = await def.execute(ctx, req);
+      } catch (err) {
+        if (err instanceof NeedsMoreSpace) {
+          response = null;
+          needed = err.needed;
+        } else {
+          const code = err instanceof RopError ? err.code : Ec.GeneralFailure;
+          if (!(err instanceof RopError)) log.error({ err, rop: def.name }, 'ROP handler failed');
+          else log.debug({ rop: def.name, code: code.toString(16), req: describeRequest(req) }, 'ROP failed');
+          response = failureResponse(def, req, code);
+        }
+      } finally {
+        timings.push({ rop: def.name, ms: clock() - ropStarted });
       }
+      if (response !== null && response.length > budget) needed = response.length;
+      if (needed > 0) {
+        if (!neverFits(needed)) { tooSmall(i, needed); endedTooSmall = true; break; }
+        response = failureResponse(def, req, Ec.BufferTooSmall);
+      }
+      if (response === null) continue;
+      out.bytes(response);
     }
-    if (response !== null && response.length > budget) needed = response.length;
-    if (needed > 0) {
-      if (!neverFits(needed)) { tooSmall(i, needed); endedTooSmall = true; break; }
-      response = failureResponse(def, req, Ec.BufferTooSmall);
-    }
-    if (response === null) continue;
-    out.bytes(response);
+  } finally {
+    endMemo();
   }
   if (!endedTooSmall && deps.tail) out.bytes(deps.tail(available - out.length));
+  logExecute(deps.log ?? log, { ms: clock() - started, timings, loads: loads.n, bytes: input.length, endedTooSmall });
   return buildRopOutput(out.toBuffer(), handles);
+}
+
+const roundMs = (ms: number): number => Math.round(ms * 10) / 10;
+
+/** 10.11.1: one debug line per Execute; slow ones also at info with the slowest ROPs. */
+function logExecute(
+  logger: ExecuteLog,
+  e: { ms: number; timings: Array<{ rop: string; ms: number }>; loads: number; bytes: number; endedTooSmall: boolean },
+): void {
+  const ms = roundMs(e.ms);
+  logger.debug({ ms, rops: e.timings.map((t) => t.rop), loads: e.loads, tooSmall: e.endedTooSmall }, 'MAPI Execute');
+  if (e.ms <= SLOW_EXECUTE_MS) return;
+  const slowest = [...e.timings].sort((a, b) => b.ms - a.ms).slice(0, 5).map((t) => ({ rop: t.rop, ms: roundMs(t.ms) }));
+  logger.info({ ms, slowest, ropCount: e.timings.length, loads: e.loads, requestBytes: e.bytes }, 'slow MAPI request');
 }

@@ -39,8 +39,8 @@ import type { MailStore, MessageSummary } from '../store/types.js';
 /** MetaTagFXDelProp (2.2.4.1.5.1): the subobjects that follow replace the existing ones. */
 const META_FX_DEL_PROP = 0x40160003;
 
-/** Properties that are never part of a message propList. */
-const NOT_IN_PROPLIST = new Set<number>([
+/** Properties that are never part of a message propList (10.11.1: nor of a copied one, ics/copy-stream.ts). */
+export const NOT_IN_PROPLIST = new Set<number>([
   Tag.Mid, Tag.FolderId, Tag.ParentFolderId, Tag.EntryId, Tag.ParentEntryId, Tag.InstanceKey, Tag.InstID,
   Tag.InstanceNum, Tag.RowType, Tag.RecordKey, Tag.ObjectType, Tag.SourceKey, Tag.ParentSourceKey, Tag.ChangeKey,
   Tag.PredecessorChangeList, Tag.ChangeNumber, Tag.LastModificationTime, Tag.HasAttachments, Tag.DisplayTo,
@@ -55,7 +55,7 @@ function writeBag(w: FxWriter, bag: PropertyBag, unicode: boolean, keep: (tag: n
   }
 }
 
-function recipientBag(r: RecipientState): PropertyBag {
+export function recipientBag(r: RecipientState): PropertyBag {
   const bag: PropertyBag = new Map();
   bag.set(Tag.Rowid, r.rowId);
   bag.set(Tag.RecipientType, r.type);

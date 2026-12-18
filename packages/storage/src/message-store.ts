@@ -9,7 +9,8 @@
  *     via @@unique([folderId, uid])) and are never derived from a value read earlier;
  *   - every change (create, flag change, move, copy, expunge, other metadata) gets
  *     `message.modSeq = ++Mailbox.highestModSeq`, so HIGHESTMODSEQ (CONDSTORE),
- *     the JMAP Email state and the ActiveSync sync key all see it;
+ *     the JMAP Email state and the ActiveSync sync key all see it (10.11.1: it skips
+ *     the MAPI change numbers given to non-messages since, see {@link allocateModSeqs});
  *   - a moved message gets a new UID in the target folder (RFC 6851 §4.3).
  *
  * The allocation is one `UPDATE mailboxes SET "uidNext" = "uidNext" + n,
@@ -135,11 +136,19 @@ export async function allocate(tx: MessageStoreTx, mailboxId: string, count = 1,
       ...(count > 0 ? { uidNext: { increment: count } } : {}),
       highestModSeq: { increment: 1 },
     },
-    select: { uidNext: true, highestModSeq: true },
+    select: { uidNext: true, highestModSeq: true, highestChangeNumber: true },
   });
+  let modSeq = mbx.highestModSeq;
+  // 10.11.1: above every MAPI change number given out since (one CN space, allocateModSeqs);
+  // the row lock taken by the update above makes the second statement atomic with it
+  const changeNumber = mbx.highestChangeNumber ?? 0n;
+  if (changeNumber >= modSeq) {
+    modSeq = changeNumber + 1n;
+    await tx.mailbox.update({ where: { id: mailboxId }, data: { highestModSeq: modSeq } });
+  }
   // the mailbox row lock is held until commit, so the folder value only grows
   if (count > 0 && folderId) await tx.folder.update({ where: { id: folderId }, data: { uidNext: mbx.uidNext } });
-  return { firstUid: mbx.uidNext - count, modSeq: mbx.highestModSeq };
+  return { firstUid: mbx.uidNext - count, modSeq };
 }
 
 /** New modSeq for a change that does not need a UID. */
@@ -148,16 +157,34 @@ export async function nextModSeq(tx: MessageStoreTx, mailboxId: string): Promise
 }
 
 /**
- * 10.11: `count` consecutive modSeqs for changes that are not messages (MAPI change numbers of
- * appointments and folder-associated messages share the mailbox's counter, docs/mapi.md);
- * returns the first. Takes the mailbox row lock like {@link allocate}, so the rows written
- * with them in the same transaction become visible in allocation order.
+ * 10.11: `count` consecutive MAPI change numbers for changes that are not messages
+ * (appointments, folder-associated messages, docs/mapi.md); returns the first.
+ *
+ * 10.11.1: one CN space per mailbox, counter C = max(highestModSeq, highestChangeNumber).
+ * These CNs raise only highestChangeNumber, so HIGHESTMODSEQ (IMAP CONDSTORE/QRESYNC), the JMAP
+ * Email state and the ActiveSync sync window — all read highestModSeq — stay put when no
+ * message changed. Both kinds of allocation return C+1… under the mailbox row lock (this one
+ * C+1…C+count and sets highestChangeNumber = C+count; {@link allocate} C+1 and sets
+ * highestModSeq = C+1), so every CN is unique and strictly increasing per mailbox, and the
+ * rows written with them in the same transaction become visible in allocation order.
+ * Must run inside a transaction (the second statement relies on the row lock of the first).
  */
 export async function allocateModSeqs(tx: MessageStoreTx, mailboxId: string, count: number): Promise<bigint> {
   if (!Number.isInteger(count) || count < 1) throw new RangeError(`allocateModSeqs: invalid count ${count}`);
   await ensureCounterFloor(tx, mailboxId);
-  const mbx = await tx.mailbox.update({ where: { id: mailboxId }, data: { highestModSeq: { increment: count } }, select: { highestModSeq: true } });
-  return mbx.highestModSeq - BigInt(count) + 1n;
+  // a no-op UPDATE takes the row lock; the value read under it cannot move until commit
+  const mbx = await tx.mailbox.update({
+    where: { id: mailboxId }, data: { highestModSeq: { increment: 0 } }, select: { highestModSeq: true, highestChangeNumber: true },
+  });
+  const first = highestChangeNumberOf(mbx) + 1n;
+  await tx.mailbox.update({ where: { id: mailboxId }, data: { highestChangeNumber: first + BigInt(count) - 1n } });
+  return first;
+}
+
+/** 10.11.1: the counter of the mailbox's MAPI change numbers (every CN given out is at most this). */
+export function highestChangeNumberOf(mbx: { highestModSeq: bigint; highestChangeNumber?: bigint | null }): bigint {
+  const other = mbx.highestChangeNumber ?? 0n;
+  return other > mbx.highestModSeq ? other : mbx.highestModSeq;
 }
 
 /** Fields a writer supplies for a new message (uid/modSeq/folderId are assigned here). */

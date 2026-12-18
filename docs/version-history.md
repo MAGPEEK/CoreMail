@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.11.1** — Replies and forwards from desktop clients over MAPI, faster folder switch, RTF-only notes, admin panel fixes ([release notes](releases/v10.11.1.md)).
 - **v10.11.0** — Calendar for desktop clients over MAPI: own calendars, appointments and series, meetings, cached mode ([release notes](releases/v10.11.0.md)).
 - **v10.10.18** — Desktop clients over MAPI start and load mail; shared mailboxes appear automatically; folder deletion and replies work ([release notes](releases/v10.10.18.md)).
 - **v10.10.17** — Clearer refusal for help desk on accounts with access to an admin mailbox or calendar ([release notes](releases/v10.10.17.md)).

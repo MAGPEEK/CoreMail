@@ -99,10 +99,11 @@ const fake: Row = {
   mapiEventChange: model(() => db.changes, 'calendarEventId'),
   // allocateModSeqs (message-store): the counter of the mailbox row, no messages
   mailbox: {
-    update: async (a: { where: Row; data: { highestModSeq: { increment: number } } }) => {
+    update: async (a: { where: Row; data: { highestModSeq?: { increment: number }; highestChangeNumber?: bigint } }) => {
       const m = db.mailboxes.find((x) => x['id'] === a.where['id'])!;
-      m['highestModSeq'] = (m['highestModSeq'] as bigint) + BigInt(a.data.highestModSeq.increment);
-      return { highestModSeq: m['highestModSeq'] };
+      if (a.data.highestModSeq) m['highestModSeq'] = (m['highestModSeq'] as bigint) + BigInt(a.data.highestModSeq.increment);
+      if (a.data.highestChangeNumber !== undefined) m['highestChangeNumber'] = a.data.highestChangeNumber;
+      return { highestModSeq: m['highestModSeq'], highestChangeNumber: m['highestChangeNumber'] };
     },
     updateMany: async () => ({ count: 0 }),
   },
@@ -133,13 +134,14 @@ test('MAPI change numbers: a MAPI write takes the next mailbox modSeq (with its 
   assert.ok(r.ok);
   const version = () => { const e = db.events[0]!; return { id: e['id'] as string, calendarId: 'cal-a', updatedAt: e['updatedAt'] as Date }; };
   assert.deepEqual(await store.eventChangeNumbers('mb1', [version()]), new Map([[r.id, { changeNumber: 6n, pcl: Buffer.from('pcl') }]]));
-  assert.equal(db.mailboxes[0]!['highestModSeq'], 6n, 'a known version allocates nothing');
+  assert.equal(db.mailboxes[0]!['highestChangeNumber'], 6n, 'a known version allocates nothing');
   assert.ok((await store.updateCalendarEvent({ ownerId: 'u1', eventId: r.id, icalData: ICAL('cn-1', 'B') })).ok, 'another writer (no MAPI info)');
   const gone = { id: 'deleted', calendarId: 'cal-a', updatedAt: new Date() };
   const seen = await store.eventChangeNumbers('mb1', [version(), gone]);
   assert.deepEqual(seen, new Map([[r.id, { changeNumber: 7n, pcl: null }]]), 'a newer change number, no client PCL; nothing for a deleted event');
   assert.ok((await store.updateCalendarEvent({ ownerId: 'u1', eventId: r.id, icalData: ICAL('cn-1', 'C'), mapi: { mailboxId: 'mb1', pcl: null } })).ok);
   assert.equal((await store.eventChangeNumbers('mb1', [version()])).get(r.id)!.changeNumber > 7n, true, 'strictly increasing');
+  assert.equal(db.mailboxes[0]!['highestModSeq'], 5n, '10.11.1: MAPI writes and reads never move the mail-visible highestModSeq (IMAP / JMAP / EAS)');
 });
 
 test('create derives the columns, stores the bag at the event version and announces', async () => {

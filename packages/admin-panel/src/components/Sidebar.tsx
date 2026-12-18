@@ -116,7 +116,7 @@ export function Sidebar() {
                         isActive ? 'bg-surface-3 text-fg font-semibold border-l-4 border-accent' : 'border-l-4 border-transparent hover:bg-surface-2 hover:text-fg'
                       }`
                     }>
-                    <Icon size={14} />
+                    <Icon size={14} className="shrink-0" aria-hidden="true" />
                     {t(labelKey as Parameters<typeof t>[0])}
                   </NavLink>
                 ))}
@@ -131,7 +131,7 @@ export function Sidebar() {
                   isActive ? 'bg-surface-3 text-fg font-semibold border-l-4 border-accent' : 'border-l-4 border-transparent hover:bg-surface-2 hover:text-fg'
                 }`
               }>
-              <Icon size={15} />
+              <Icon size={15} className="shrink-0" aria-hidden="true" />
               {t(labelKey as Parameters<typeof t>[0])}
             </NavLink>
           );
