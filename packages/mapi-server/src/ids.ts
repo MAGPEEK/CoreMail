@@ -14,6 +14,13 @@
  *    are always addressed within their folder, so even legacy duplicate UIDs in
  *    different folders stay unambiguous.
  *  - Unsaved new messages: counters from 0x7F00_0000_0000 per session.
+ *  - 10.11: own calendars: the default one is the Calendar folder (counter 11),
+ *    every other one a subfolder of it with 0x8000_0000_0000 | 47 bits of
+ *    sha256(calendar id) (own label, so never equal to a mail folder's counter).
+ *  - 10.11: appointments (calendar events): 0x7F80_0000_0000 | 39 bits of
+ *    sha256(event id) — the upper half of the session-draft range, which a
+ *    session never counts up to. A collision within the mailbox is resolved in
+ *    creation order (appointmentCounters).
  *
  * EntryIDs (MS-OXCDATA 2.2.4): ProviderUID = the mailbox GUID, the database GUID
  * = the replica GUID; both are derived from the mailbox id.
@@ -73,6 +80,48 @@ export function replidOf(id: bigint): number {
 export function folderCounterForRow(folderId: string): bigint {
   const h = createHash('sha256').update(`mapi-folder:${folderId}`).digest();
   return DB_FOLDER_BIT | (BigInt(h.readUIntBE(0, 6)) & (DB_FOLDER_BIT - 1n));
+}
+
+export function calendarFolderCounter(calendarId: string): bigint {
+  const h = createHash('sha256').update(`mapi-calendar:${calendarId}`).digest();
+  return DB_FOLDER_BIT | (BigInt(h.readUIntBE(0, 6)) & (DB_FOLDER_BIT - 1n));
+}
+
+export const APPOINTMENT_COUNTER_BASE = 0x7f80_0000_0000n;
+const APPOINTMENT_MASK = 0x7f_ffff_ffffn;
+
+function appointmentHash(key: string): bigint {
+  const h = createHash('sha256').update(`mapi-appointment:${key}`).digest();
+  return APPOINTMENT_COUNTER_BASE | (BigInt(h.readUIntBE(0, 5)) & APPOINTMENT_MASK);
+}
+
+/** The appointment IDs the server assigns (the deletion scope of a calendar folder's download). */
+export const APPOINTMENT_COUNTER_RANGE = { low: APPOINTMENT_COUNTER_BASE, high: APPOINTMENT_COUNTER_BASE | APPOINTMENT_MASK } as const;
+
+export function isAppointmentCounter(counter: bigint): boolean {
+  return counter >= APPOINTMENT_COUNTER_BASE && counter <= (APPOINTMENT_COUNTER_BASE | APPOINTMENT_MASK);
+}
+
+/**
+ * Message counters of the events of a mailbox, given in creation order (createdAt,
+ * id): an event a desktop client created keeps the client's ID; the others hash their
+ * calendar and id (a move is a new ID, like a moved mail's new UID); the first event
+ * keeps its hash, a later one that collides takes the hash of `<key>#<n>`. shortcut: deleting the earlier of two colliding events changes the
+ * later one's ID (a client sees it as deleted and new); at 2^39 values practically
+ * never — persist counters if a mailbox ever shows it.
+ */
+export function appointmentCounters(events: ReadonlyArray<{ id: string; calendarId: string; clientId: bigint | null }>): Map<string, bigint> {
+  const taken = new Set<bigint>();
+  const out = new Map<string, bigint>();
+  for (const { id, calendarId, clientId } of events) {
+    if (clientId !== null) { out.set(id, clientId); continue; }
+    const key = `${calendarId}/${id}`;
+    let c = appointmentHash(key);
+    for (let n = 1; taken.has(c); n++) c = appointmentHash(`${key}#${n}`);
+    taken.add(c);
+    out.set(id, c);
+  }
+  return out;
 }
 
 function guidFrom(label: string, mailboxId: string): Buffer {

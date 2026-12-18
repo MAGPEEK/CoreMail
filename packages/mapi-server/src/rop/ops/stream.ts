@@ -84,7 +84,7 @@ export const ropOpenStream = defineRop<OpenReq>({
       }
     } else {
       target = { kind: 'message', message };
-      await ensureContent(ctx.store, message);
+      await ensureContent(ctx.store, message, owner.logon);
       const found = lookupProperty(message.props, req.tag);
       current = found.found && 'value' in found ? encodeStreamValue(req.tag, found.value) : null;
     }

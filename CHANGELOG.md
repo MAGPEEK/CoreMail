@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.11.0] — 2026-12-18 — Calendar for desktop clients over MAPI
+
+### Added
+
+- **Calendar over MAPI/HTTP** (opt-in switch `mapi`): desktop clients see and edit the user's own calendars, online and in cached mode.
+  - The default calendar is the Calendar folder the client already knows; further calendars are its subfolders. Creating, renaming and deleting subfolders creates, renames and deletes calendars.
+  - Appointments with recurrence (MS-OXOCAL recurrence blob), modified and deleted occurrences, reminders, busy status, sensitivity, categories, all-day events and time zones. Saving patches the stored iCalendar: attendees, alarms, extension properties and series data another client wrote stay as they were. Properties only the desktop client knows are kept per event until another client changes it.
+  - Meetings: invitations, cancellations and responses sent from the desktop client go out as iMIP mails (text/calendar); received invitations open as meeting requests with Accept / Tentative / Decline. Counter proposals and meetings sent from shared or delegated mailboxes are refused, never sent as plain mail.
+  - Folder-associated messages (view settings) are stored per folder, so the client no longer reports "error processing items".
+  - `ReadRecipients`: messages with many recipients open completely.
+- Database: new tables `mapi_associated_messages`, `mapi_calendar_props`, `mapi_event_changes` and new nullable columns on `mapi_objects` (additive; applied by schema-sync without data loss).
+
+### Known limits
+
+- Free/busy of colleagues is not available over MAPI. Calendars shared with the user and calendars of shared mailboxes are not shown there.
+- Deleting an appointment in the desktop client deletes it for good (as in webmail).
+- Bodies the client writes as RTF only are not saved yet.
+
+---
+
 ## [10.10.18] — 2026-12-18 — Desktop client over MAPI: start, mail, shared mailboxes
 
 ### Fixed

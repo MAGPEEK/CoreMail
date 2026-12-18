@@ -79,8 +79,9 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.PredecessorChangeList, predecessorChangeList(folderChange));
   bag.set(Tag.ObjectType, ObjectType.Folder);
   bag.set(Tag.FolderType, node.special === 'root' ? FOLDER_TYPE_ROOT : node.special === 'reminders' ? FOLDER_TYPE_SEARCH : FOLDER_TYPE_GENERIC);
-  bag.set(Tag.ContentCount, node.record?.totalCount ?? 0);
+  bag.set(Tag.ContentCount, node.record?.totalCount ?? node.calendar?.eventCount ?? 0);
   bag.set(Tag.ContentUnreadCount, node.record?.unreadCount ?? 0);
+  bag.set(Tag.AssociatedContentCount, view.associatedCount(node.counter));
   bag.set(Tag.Subfolders, children.length > 0);
   bag.set(Tag.FolderChildCount, children.length);
   bag.set(Tag.AttributeHidden, node.hidden);

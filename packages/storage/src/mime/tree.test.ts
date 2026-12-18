@@ -137,3 +137,18 @@ test('legacy builder: text + html + attachments → mixed(alternative, attachmen
   assert.match(text(headerBytes(raw, resolvePart(root, [2])!)), /filename\*=UTF-8''Bericht%20%C3%BC\.pdf/);
   assert.equal(headerValue(root.headers, 'message-id'), '<id@x.test>');
 });
+
+test('legacy builder: iMIP calendar → mixed(alternative(text, text/calendar;method), invite.ics)', () => {
+  const ics = 'BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+  const raw = buildRfc822FromFields({
+    subject: 'Meet', fromAddr: 'a@x.test', fromName: '', toAddrs: ['b@x.test'], ccAddrs: [], replyTo: null,
+    messageId: 'id@x.test', inReplyTo: null, date: new Date(0), bodyText: 'see you', bodyHtml: '',
+    calendar: { method: 'REQUEST', ics },
+  });
+  const root = parseMimeTree(raw);
+  assert.equal(root.subtype, 'mixed');
+  assert.equal(root.children[0]!.subtype, 'alternative');
+  assert.match(text(headerBytes(raw, resolvePart(root, [1, 2])!)), /text\/calendar; charset=utf-8; method=REQUEST/);
+  assert.match(text(headerBytes(raw, resolvePart(root, [2])!)), /application\/ics; method=REQUEST; name="invite.ics"/);
+  assert.equal(Buffer.from(text(bodyBytes(raw, resolvePart(root, [1, 2])!)).replace(/\r\n/g, ''), 'base64').toString('utf8'), ics);
+});

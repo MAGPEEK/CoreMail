@@ -10,7 +10,7 @@ import { LiveConnectionRegistry } from '@coremail/core';
 import { folderModifiedData, newMailData, ropNotify, ropPending, tableChangedData } from './data.js';
 import { MAX_QUEUED_NOTIFICATIONS, NotificationQueue } from './queue.js';
 import { planNotifications, type FolderFacts, type PlanInput } from './planner.js';
-import { dispatchMailboxChange } from './bus.js';
+import { dispatchMailboxChange, dispatchUserEvent } from './bus.js';
 import { makeId } from '../../ids.js';
 import { SessionRegistry } from '../../session/registry.js';
 import { MemoryRedis } from '../../testing/memory-redis.js';
@@ -141,4 +141,32 @@ test('bus: a delivery queues NewMail for the subscribed logon; Sent copies never
   await sessions.end(session);
   store.addMessage(inbox.id, { subject: 'after the end' });
   assert.equal(await dispatchMailboxChange({ mailboxId: 'mb1', kinds: ['messages'] }, { sessions, store }), 0);
+});
+
+test('10.11 bus: a calendar change of another client queues ObjectModified (event count) and TableChanged for the calendar folder of the own logon only', async () => {
+  const store = new MemoryStore();
+  store.addMailbox({ mailboxId: 'mb1', kind: 'own', email: 'u@example.test', displayName: 'U', readOnly: false, directoryId: 'u1' });
+  const main = store.addCalendar('u1', 'Calendar', { isDefault: true });
+  const other = store.addCalendar('u2', 'Calendar', { isDefault: true });
+  const sessions = new SessionRegistry({ redis: new MemoryRedis(), live: new LiveConnectionRegistry('test'), idleMs: 60_000 });
+  const { session } = await sessions.create({ user: { userId: 'u1', email: 'u@example.test', displayName: 'U', domainId: 'd' }, credential: 'password', authKey: 'k' }, Date.now());
+  const run = (rops: Buffer[], handles: number[]): Promise<Buffer> =>
+    executeRopBuffer(ropInput(rops, handles), { session, store, registry: ROP_REGISTRY, tail: (room) => session.notifications.take(room) }, 0x8000);
+  const logon = ropOutput(await run([rop.logon(0)], [HANDLE_UNUSED]));
+  decodeLogon(logon.responses);
+  await run([rop.registerNotification(0, 1, 0x0010)], [logon.handles[0]!, HANDLE_UNUSED]);
+
+  assert.equal(await dispatchUserEvent('u2', { type: 'calendar', action: 'update', calendarIds: [other.id] }, { sessions, store }), 0, 'another user');
+  assert.equal(await dispatchUserEvent('u1', { type: 'tasks', action: 'update' }, { sessions, store }), 0, 'not a calendar change');
+  store.addEvent(main.id, 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n');
+  assert.equal(await dispatchUserEvent('u1', { type: 'calendar', action: 'create', calendarIds: [main.id] }, { sessions, store }), 1);
+  assert.equal(session.notifications.size, 1);
+  const out = ropOutput(await run([], []));
+  assert.equal(out.responses.u8(), 0x2a, 'RopNotify');
+  out.responses.u32(); out.responses.u8();
+  assert.equal(out.responses.bytes(out.responses.remaining).toString('hex'), folderModifiedData(makeId(11n), 1, 0).toString('hex'), 'Calendar (11): one appointment');
+
+  await dispatchUserEvent('u1', { type: 'calendar', action: 'update', calendarIds: [main.id] }, { sessions, store });
+  assert.equal(session.notifications.size, 1, 'a change in place: ObjectModified with the same counts');
+  await sessions.end(session);
 });

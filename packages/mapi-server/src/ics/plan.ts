@@ -28,6 +28,14 @@
  * message of the folder at or below it was sent or already known; a message
  * that enters the folder later gets a newer modSeq), which keeps the state
  * one compact range.
+ *
+ * 10.11: FAI messages (the folder's associated messages, SynchronizationFlags
+ * FAI) are planned against CnsetSeenFAI and sent before the normal messages;
+ * their IDs always count as present (a Normal-only download never reports
+ * them deleted, and the other way round). Appointments are changed in place
+ * (`rewrites`): every unseen CN of a known ID is a full change. Their change
+ * numbers and those of FAI messages come from the mailbox modSeq counter too
+ * (storage message-store allocateModSeqs), so the compact range holds for them.
  */
 import { intersect, rangesOf, subtract, union, type Range } from './globset.js';
 import { folderChangeNumber, messageCounter } from './keys.js';
@@ -54,6 +62,10 @@ export interface ContentsOptions {
   orderByDeliveryTime: boolean;
   /** A restriction limits the scope. */
   restricted: boolean;
+  /** 10.11: FAI messages are synchronized (SynchronizationFlags FAI). */
+  associated?: boolean;
+  /** 10.11: stored objects change in place (appointments): a known ID with a new CN is a full change. */
+  rewrites?: boolean;
 }
 
 export interface ContentsInput<M extends SyncRow = MessageSummary> {
@@ -67,11 +79,17 @@ export interface ContentsInput<M extends SyncRow = MessageSummary> {
   highestModSeq: bigint;
   /** Client-assigned IDs of IdsetGiven the server knows (kept by an object, live or retired; replaced). */
   knownClientIds: ReadonlySet<bigint>;
+  /** 10.11: the folder's FAI messages (modSeq = change number, clientId = ID). */
+  associated?: readonly M[];
+  /** IDs the server assigns in this folder (default: UIDs; 10.11 calendar folders: appointment IDs). */
+  serverRanges?: readonly Range[];
 }
 
 export interface ContentsPlan<M extends SyncRow = MessageSummary> {
-  /** Full message changes in send order. */
+  /** Full message changes in send order (FAI messages first). */
   changes: M[];
+  /** 10.11: the FAI messages among `changes`. */
+  associated: ReadonlySet<M>;
   /** Known messages whose only change is the read state. */
   readChanges: M[];
   deleted: Range[];
@@ -90,12 +108,13 @@ export function planContents<M extends SyncRow>(input: ContentsInput<M>): Conten
   const inScope = input.messages.filter(input.inScope);
   const changes: M[] = [];
   const readChanges: M[] = [];
+  const fai = input.associated ?? [];
   if (options.normal) {
     for (const m of inScope) {
       if (state.cnsetSeen.has(replica, m.modSeq)) continue;
       const known = state.idsetGiven.has(replica, messageCounter(m));
       if (known && state.cnsetRead.has(replica, m.modSeq)) continue; // the client's own read-state upload
-      const onlyRead = known && options.readState && !m.flags.some((f) => FULL_CHANGE_FLAGS.includes(f));
+      const onlyRead = known && options.readState && !options.rewrites && !m.flags.some((f) => FULL_CHANGE_FLAGS.includes(f));
       (onlyRead ? readChanges : changes).push(m);
     }
   }
@@ -103,18 +122,20 @@ export function planContents<M extends SyncRow>(input: ContentsInput<M>): Conten
     ? (a: M, b: M): number => b.createdAt.getTime() - a.createdAt.getTime() || b.uid - a.uid
     : (a: M, b: M): number => a.uid - b.uid;
   changes.sort(order);
+  const associated = options.associated ? fai.filter((m) => !state.cnsetSeenFai.has(replica, m.modSeq)) : [];
+  changes.unshift(...associated);
 
   let deleted: Range[] = [];
   let noLongerInScope: Range[] = [];
   if (!options.noDeletions) {
-    const present = rangesOf(input.messages.map(messageCounter));
-    deleted = subtract(deletable(given, input.knownClientIds, [UID_RANGE]), present);
+    const present = rangesOf([...input.messages, ...fai].map(messageCounter));
+    deleted = subtract(deletable(given, input.knownClientIds, input.serverRanges ?? [UID_RANGE]), present);
     if (!options.ignoreNoLongerInScope) {
       const outOfScope = rangesOf(input.messages.filter((m) => !input.inScope(m)).map(messageCounter));
       noLongerInScope = intersect(given, outOfScope);
     }
   }
-  return { changes, readChanges, deleted, noLongerInScope };
+  return { changes, associated: new Set(associated), readChanges, deleted, noLongerInScope };
 }
 
 /**
@@ -126,15 +147,17 @@ export function contentsStateAfter<M extends SyncRow>(input: ContentsInput<M>, p
   const out = emptyState();
   const changes = plan.changes.slice(0, sent);
   const reads = complete ? plan.readChanges : [];
-  const sentCns = rangesOf([...changes, ...reads].map((m) => m.modSeq));
-  const allSeen: Range[] = complete && input.options.normal && !input.options.restricted
-    ? [{ low: 1n, high: input.highestModSeq }]
-    : [];
+  const sentCns = rangesOf([...changes, ...reads].filter((m) => !plan.associated.has(m)).map((m) => m.modSeq));
+  const sentFaiCns = rangesOf(changes.filter((m) => plan.associated.has(m)).map((m) => m.modSeq));
+  const upTo: Range[] = [{ low: 1n, high: input.highestModSeq }];
+  const allSeen = complete && input.options.normal && !input.options.restricted ? upTo : [];
+  // every FAI message of the folder at or below the mailbox modSeq was sent or already seen
+  const allSeenFai = complete && input.options.associated ? upTo : [];
   out.idsetGiven = input.state.idsetGiven.clone().add(replica, changes.map(messageCounter));
   if (complete) out.idsetGiven.removeRanges(replica, plan.deleted).removeRanges(replica, plan.noLongerInScope);
   out.cnsetSeen = input.state.cnsetSeen.clone().addRanges(replica, union(sentCns, allSeen));
   out.cnsetRead = input.state.cnsetRead.clone().addRanges(replica, union(sentCns, allSeen));
-  out.cnsetSeenFai = input.state.cnsetSeenFai.clone();
+  out.cnsetSeenFai = input.state.cnsetSeenFai.clone().addRanges(replica, union(sentFaiCns, allSeenFai));
   return out;
 }
 

@@ -7,6 +7,10 @@
  * deleting a folder moves its mail into Deleted Items (storage
  * deleteFolderMovingMail). Special folders and the default folders (Inbox,
  * Drafts, Sent Items, Deleted Items, Junk Email, Archive) cannot be deleted.
+ * 10.11: calendar folders (rop/ops/calendar.ts) — subfolders of Calendar are
+ * calendars (create / rename / delete); appointments are deleted, moved and copied
+ * between calendars; moving one to Deleted Items deletes it (calendar events have no
+ * Deleted Items).
  */
 import { Ec, RopError, RopId } from '../codes.js';
 import {
@@ -18,8 +22,12 @@ import { BufferWriter } from '../../wire/writer.js';
 import { counterOf, folderNode, folderRecordId, messagesByIds, refreshView } from './common.js';
 import { loadTableRows } from './table.js';
 import { updateFolder } from './sync-import.js';
-import { MailboxFullError } from '../../store/types.js';
+import {
+  calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, renameCalendarFolder,
+} from './calendar.js';
+import { MailboxFullError, type MailStore } from '../../store/types.js';
 import type { LogonState, TableSource, TableState } from '../../objects/state.js';
+import type { FolderNode } from '../../objects/mailbox-view.js';
 import { BufferReader } from '../../wire/reader.js';
 import { parseRestriction } from '../../props/restriction.js';
 
@@ -72,12 +80,18 @@ export const ropCreateFolder = defineRop<CreateReq>({
     if (!name) throw new RopError(Ec.InvalidParameter, 'empty folder name');
     const view = await refreshView(ctx.store, logon);
     const parent = folderNode(logon, counter);
-    if (!parent.record && parent.special !== 'ipmSubtree') throw new RopError(Ec.AccessDenied, 'folders cannot be created here');
+    // 10.11: a folder under Calendar is a calendar
+    const inCalendar = parent.special === 'calendar' && parent.calendar !== undefined;
+    if (!parent.record && parent.special !== 'ipmSubtree' && !inCalendar) throw new RopError(Ec.AccessDenied, 'folders cannot be created here');
 
     const existing = view.children(parent.counter).find((c) => c.displayName.toLowerCase() === name.toLowerCase());
     let created = false;
     let target = existing;
-    if (!target) {
+    if (!target && inCalendar) {
+      const id = await createCalendarFolder(ctx.store, logon, name);
+      target = (await refreshView(ctx.store, logon)).ofCalendar(id);
+      created = true;
+    } else if (!target) {
       const result = await ctx.store.createFolder(logon.mailbox, parent.record, name);
       if (result === 'invalid-name') throw new RopError(Ec.InvalidParameter, 'reserved folder name');
       if (result === 'exists') throw new RopError(Ec.CollidingNames, 'a folder with this name exists');
@@ -112,6 +126,11 @@ export const ropDeleteFolder = defineRop<DeleteFolderReq>({
     assertWritable(logon);
     const view = await refreshView(ctx.store, logon);
     const node = folderNode(logon, counterOf(req.folderId));
+    if (node.calendar) {
+      await deleteCalendarFolder(ctx.store, logon, node, (req.flags & DEL_MESSAGES) !== 0);
+      await refreshView(ctx.store, logon);
+      return okResponse(RopId.DeleteFolder, req.inputIndex).u8(0).toBuffer();
+    }
     if (!node.record || node.role) throw new RopError(Ec.AccessDenied, 'this folder cannot be deleted');
     const recursive = (req.flags & DEL_FOLDERS) !== 0;
     if (!recursive && view.children(node.counter).length > 0) throw new RopError(Ec.HasFolders);
@@ -206,12 +225,31 @@ export const ropDeleteMessages = defineRop<DeleteMessagesReq>({
     const { logon, counter } = objectOf(ctx, req.inputIndex, 'folder');
     assertWritable(logon);
     await refreshView(ctx.store, logon);
-    const folderId = folderRecordId(folderNode(logon, counter));
-    const uids = (await messagesByIds(ctx.store, folderId, req.messageIds)).map((m) => m.uid);
-    const deleted = await ctx.store.deleteMessages(logon.mailbox, folderId, uids);
+    const deleted = await deleteFolderMessages(ctx.store, logon, folderNode(logon, counter), req.messageIds.map(counterOf));
     return okResponse(RopId.DeleteMessages, req.inputIndex).u8(deleted < req.messageIds.length ? 1 : 0).toBuffer();
   },
 });
+
+/**
+ * Deletes messages of a folder by counter (RopDeleteMessages, RopSynchronizationImportDeletes):
+ * 10.11: folder-associated messages first (any folder); the rest are appointments or stored
+ * mail. Unknown counters are ignored; returns how many were deleted.
+ */
+export async function deleteFolderMessages(store: MailStore, logon: LogonState, node: FolderNode, counters: readonly bigint[]): Promise<number> {
+  const fai = new Set((await store.listAssociated(logon.mailbox.mailboxId, node.counter)).map((r) => r.counter));
+  const faiIds = counters.filter((c) => fai.has(c));
+  const rest = counters.filter((c) => !fai.has(c));
+  // refused before anything is deleted (MS-OXCFXICS 3.2.5.9.4.5)
+  if (rest.length > 0 && node.calendar && logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+  let deleted = await store.deleteAssociated(logon.mailbox, node.counter, faiIds);
+  if (rest.length > 0 && node.calendar) {
+    deleted += await store.deleteCalendarEvents(logon.mailbox, await calendarEventIds(store, logon, node.calendar.id, rest));
+  } else if (rest.length > 0 && node.record) {
+    const uids = [...(await store.findMessagesByCounters(node.record.id, rest)).values()].map((m) => m.uid);
+    deleted += await store.deleteMessages(logon.mailbox, node.record.id, uids);
+  }
+  return deleted;
+}
 
 interface MoveCopyReq { sourceIndex: number; destIndex: number; messageIds: bigint[]; copy: boolean }
 
@@ -241,6 +279,11 @@ export const ropMoveCopyMessages = defineRop<MoveCopyReq>({
     assertWritable(dest.logon);
     await refreshView(ctx.store, source.logon);
     if (dest.logon !== source.logon) await refreshView(ctx.store, dest.logon);
+    const sourceNode = folderNode(source.logon, source.counter);
+    if (sourceNode.calendar) {
+      const done = await moveAppointments(ctx, source.logon, sourceNode.calendar.id, dest.logon === source.logon ? folderNode(dest.logon, dest.counter) : null, req);
+      return okResponse(RopId.MoveCopyMessages, req.sourceIndex).u8(done < req.messageIds.length ? 1 : 0).toBuffer();
+    }
     const from = { mailbox: source.logon.mailbox, folderId: folderRecordId(folderNode(source.logon, source.counter)) };
     const to = { mailbox: dest.logon.mailbox, folderId: folderRecordId(folderNode(dest.logon, dest.counter)) };
     const uids = (await messagesByIds(ctx.store, from.folderId, req.messageIds)).map((m) => m.uid);
@@ -250,6 +293,24 @@ export const ropMoveCopyMessages = defineRop<MoveCopyReq>({
     return okResponse(RopId.MoveCopyMessages, req.sourceIndex).u8(done < req.messageIds.length ? 1 : 0).toBuffer();
   },
 });
+
+/**
+ * 10.11: appointments moved or copied to another calendar of the same mailbox, or moved to
+ * Deleted Items (deleted). `dest` null: another logon (refused).
+ */
+async function moveAppointments(ctx: RopContext, logon: LogonState, calendarId: string, dest: FolderNode | null, req: MoveCopyReq): Promise<number> {
+  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+  const toTrash = dest?.role === 'trash' && !req.copy;
+  if (!dest || (!dest.calendar && !toTrash)) throw new RopError(Ec.NotSupported, 'appointments move only between calendars');
+  const ids = await calendarEventIds(ctx.store, logon, calendarId, req.messageIds.map(counterOf));
+  if (toTrash) return ctx.store.deleteCalendarEvents(logon.mailbox, ids);
+  let done = 0;
+  for (const id of ids) {
+    const result = await ctx.store.moveCalendarEvent(logon.mailbox, id, dest.calendar!.id, req.copy);
+    if (result.ok) done++;
+  }
+  return done;
+}
 
 // ── RopMoveFolder / RopCopyFolder ────────────────────────────────────────────
 
@@ -293,6 +354,13 @@ export const ropMoveFolder = defineRop<MoveFolderReq>({
     const node = folderNode(logon, counterOf(req.folderId));
     if (node.parentCounter !== source.counter) throw new RopError(Ec.NotFound, 'folder is not in the source folder');
     const parent = folderNode(logon, dest.counter);
+    if (node.calendar) {
+      // calendars stay under Calendar: a move there is a rename; Deleted Items has no calendars
+      if (parent.counter !== node.parentCounter || !calendarSubfolder(node)) throw new RopError(Ec.AccessDenied, 'calendar folders stay under Calendar');
+      await renameCalendarFolder(ctx.store, logon, node, req.name.trim() || node.displayName);
+      await refreshView(ctx.store, logon);
+      return okResponse(RopId.MoveFolder, req.sourceIndex).u8(0).toBuffer();
+    }
     if (!parent.record && parent.special !== 'ipmSubtree') throw new RopError(Ec.AccessDenied, 'folders cannot be moved here');
     if (parent.counter === node.counter || view.descendants(node.counter).some((d) => d.node.counter === parent.counter)) {
       throw new RopError(Ec.FolderCycle, 'a folder cannot move under itself');

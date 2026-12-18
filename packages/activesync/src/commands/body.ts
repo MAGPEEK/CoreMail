@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { getText, pel, CP, type WbxmlElement } from '../wbxml.js';
 import { supports, type EasVersion } from '../protocol-version.js';
 import { flagOfMessage } from './flag.js';
+import { htmlToText } from '@coremail/core/html-to-text';
 
 export type BodyType = 1 | 2 | 3 | 4; // 1 plain, 2 HTML, 3 RTF, 4 MIME
 
@@ -162,25 +163,8 @@ export function chooseBodyPreference(opts: BodyOptions | null, msg: Pick<EasMess
   return first ? { ...first, type: 1 } : DEFAULT_BODY_PREFERENCE;
 }
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-
-export function htmlToText(html: string): string {
-  return html
-    .replace(/<(script|style|head)\b[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n')
-    .replace(/<[^>]*>/g, '')
-    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
-      if (e[0] === '#') {
-        const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
-      }
-      return ENTITIES[e.toLowerCase()] ?? m;
-    })
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
+// 10.11: shared with the MAPI server (@coremail/core/html-to-text); callers keep importing it from here
+export { htmlToText };
 
 export function textToHtml(text: string): string {
   const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

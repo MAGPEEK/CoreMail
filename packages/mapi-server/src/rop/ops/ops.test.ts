@@ -12,7 +12,7 @@ import { HANDLE_UNUSED } from '../handles.js';
 import { MapiSession } from '../../session/session.js';
 import { MemoryStore } from '../../testing/memory-store.js';
 import {
-  rop, ropInput, ropOutput, decodeLogon, decodeQueryRows, decodeOpenMessage, readRow, responseHead, Writer, TAG,
+  rop, ropInput, ropOutput, decodeLogon, decodeQueryRows, decodeOpenMessage, decodeReadRecipients, readRow, responseHead, Writer, TAG,
   type Reader,
 } from '../../testing/mapi-client.js';
 import { Tag, PropType, tag } from '../../props/tags.js';
@@ -335,6 +335,10 @@ test('vertical slice: read a message from the Inbox (contents row, OpenMessage, 
     { type: 1, email: 'user@example.test', name: 'user@example.test' },
     { type: 2, email: 'cc@example.test', name: 'cc@example.test' },
   ]);
+  assert.equal(opened.recipientCount, 2);
+  // RowIds of a mail's recipients are their positions: RopReadRecipients from 1 returns the Cc row
+  const read = decodeReadRecipients(await h.run(rop.readRecipients(3, 1)), opened.columns);
+  assert.deepEqual(read.rows.map((x) => [x.rowId, x.type, x.email]), [[1, 2, 'cc@example.test']]);
 
   r = await h.run(rop.getPropertiesSpecific(3, [TAG.Subject, TAG.NativeBody, tag(0x0037, PropType.String8), TAG.DisplayName]));
   ok(r, RopId.GetPropertiesSpecific, 3);
@@ -897,7 +901,6 @@ const setBody = w().u16(1).u32(TAG.Subject).utf16Z('x').toBuffer();
 
 /** A minimal well-formed request (fields after RopId/LogonId) per stubbed ROP, and the handle index its response carries. */
 const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
-  [0x0f, w().u8(0).u32(0).u16(0).toBuffer(), 0],
   [0x10, w().u8(0).u16(0).toBuffer(), 0],
   [0x16, w().u8(0).toBuffer(), 0],
   [0x19, w().u8(0).u16(2).bytes(b(2)).u32(1).u8(1).toBuffer(), 0],
@@ -905,7 +908,6 @@ const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
   [0x1b, w().u8(0).toBuffer(), 0],
   [0x1f, w().u8(0).u64(1n).toBuffer(), 0],
   [0x20, w().u8(0).u64(1n).u32(0).u32(0).toBuffer(), 0],
-  [0x24, w().u8(0).u32(0).toBuffer(), 0],
   [0x26, w().u8(0).u64(1n).asciiZ('IPM.Note').toBuffer(), 0],
   [0x2e, w().u8(0).u8(0).u64(0n).toBuffer(), 0],
   [0x2f, w().u8(0).u64(0n).toBuffer(), 0],
@@ -921,7 +923,6 @@ const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
   [0x41, w().u8(0).u8(0).u16(1).u8(0x01).u16(3).bytes(ruleValues).toBuffer(), 0],
   [0x42, w().u8(0).u64(1n).toBuffer(), 0],
   [0x45, w().u8(0).u64(1n).toBuffer(), 0],
-  [0x46, w().u8(0).u8(1).u16(1252).u8(0).toBuffer(), 1],
   [0x48, w().u8(0).u64(1n).u8(0).toBuffer(), 0],
   [0x4a, w().u8(0).toBuffer(), 0],
   [0x4b, w().u8(0).u8(1).u16(1).u64(1n).u8(0).u8(0).toBuffer(), 1],

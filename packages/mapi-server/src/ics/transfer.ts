@@ -15,6 +15,13 @@ import type { FxPiece } from './fx-stream.js';
 /** The largest atom (a PtypGuid value); a buffer must hold at least that. */
 export const MIN_TRANSFER_BUFFER = 16;
 
+/**
+ * 10.11: the largest named propDef written (tag, property set GUID, kind, a name of at most
+ * 255 bytes, fx-stream.ts). A client asking for smaller buffers fails on it like on any atom
+ * larger than its buffer; desktop clients ask for kilobytes.
+ */
+export const MAX_NAMED_PROP_DEF = 4 + 16 + 1 + 255;
+
 export interface TransferChunk {
   data: Buffer;
   done: boolean;

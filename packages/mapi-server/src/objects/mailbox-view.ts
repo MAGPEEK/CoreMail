@@ -6,13 +6,15 @@
  * Special folders have no database row; their contents tables are empty. 10.10.18: the
  * Calendar, Contacts, Journal, Notes and Tasks folders exist so a desktop client starts
  * (it refuses a store without them); they hold no items yet and refuse new ones.
+ * 10.11: on an own logon the Calendar folder shows the default calendar; every other
+ * calendar of the owner is a subfolder of it (appointments: objects/appointment.ts, writes: rop/ops/calendar.ts).
  * The Outbox only holds messages being sent in the current session (a message
  * created there lives in memory until it is submitted). Recoverable-items
  * folders are not part of the tree.
  */
 import { RECOVERABLE_ROOT } from '@coremail/storage';
-import { SpecialCounter, folderCounterForRow } from '../ids.js';
-import type { FolderRecord } from '../store/types.js';
+import { SpecialCounter, calendarFolderCounter, folderCounterForRow } from '../ids.js';
+import type { CalendarRecord, FolderRecord } from '../store/types.js';
 import { pointerDigest, type FolderPointerValue } from '../store/folder-pointers.js';
 
 export type SpecialFolder =
@@ -35,6 +37,8 @@ export interface FolderNode {
   containerClass: string | null;
   /** 10.10.18: digest of the client-stored folder pointers (Inbox only; part of its change number). */
   pointerDigest?: string;
+  /** 10.11: the calendar a calendar folder shows. */
+  calendar?: CalendarRecord;
 }
 
 const SPECIALS: ReadonlyArray<{ special: SpecialFolder; counter: bigint; parent: bigint | null; name: string; hidden: boolean; cls: string | null }> = [
@@ -78,8 +82,15 @@ const IPM_SPECIAL_NAMES: ReadonlySet<string> = new Set(
 export class MailboxView {
   private readonly nodes = new Map<bigint, FolderNode>();
   private readonly byRecord = new Map<string, FolderNode>();
+  private readonly byCalendar = new Map<string, bigint>();
 
-  constructor(records: readonly FolderRecord[], readonly pointers: ReadonlyMap<number, FolderPointerValue> = new Map()) {
+  constructor(
+    records: readonly FolderRecord[],
+    readonly pointers: ReadonlyMap<number, FolderPointerValue> = new Map(),
+    calendars: readonly CalendarRecord[] = [],
+    /** 10.11: FAI messages per folder counter (PidTagAssociatedContentCount). */
+    private readonly associated: ReadonlyMap<bigint, number> = new Map(),
+  ) {
     for (const s of SPECIALS) {
       this.nodes.set(s.counter, {
         counter: s.counter, parentCounter: s.parent, displayName: s.name, record: null,
@@ -108,10 +119,36 @@ export class MailboxView {
       this.nodes.set(node.counter, node);
       this.byRecord.set(r.id, node);
     }
+    // The default calendar keeps the Calendar folder (its ID never changes); others sort as webmail lists them.
+    const ordered = [...calendars].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
+    const main = ordered.find((c) => c.isDefault) ?? ordered[0];
+    for (const c of ordered) {
+      if (c === main) {
+        this.nodes.get(SpecialCounter.Calendar)!.calendar = c;
+        continue;
+      }
+      // a calendar a desktop client created keeps the folder ID it assigned
+      const counter = c.clientId ?? calendarFolderCounter(c.id);
+      this.byCalendar.set(c.id, counter);
+      this.nodes.set(counter, {
+        counter, parentCounter: SpecialCounter.Calendar, displayName: c.name, record: null, special: null, role: null,
+        hidden: false, containerClass: 'IPF.Appointment', calendar: c,
+      });
+    }
   }
 
   get(counter: bigint): FolderNode | undefined { return this.nodes.get(counter); }
+
+  /** 10.11: the number of FAI messages of a folder. */
+  associatedCount(counter: bigint): number { return this.associated.get(counter) ?? 0; }
   ofRecord(id: string): FolderNode | undefined { return this.byRecord.get(id); }
+  /** 10.11: the folder of a calendar (the default one: Calendar). */
+  ofCalendar(id: string): FolderNode | undefined {
+    const counter = this.byCalendar.get(id);
+    if (counter !== undefined) return this.nodes.get(counter);
+    const main = this.nodes.get(SpecialCounter.Calendar);
+    return main?.calendar?.id === id ? main : undefined;
+  }
   special(s: SpecialFolder): FolderNode { return [...this.nodes.values()].find((n) => n.special === s)!; }
   role(role: FolderRole): FolderNode | undefined { return [...this.nodes.values()].find((n) => n.role === role); }
 

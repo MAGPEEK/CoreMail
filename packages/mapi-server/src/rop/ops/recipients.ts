@@ -9,8 +9,9 @@
  */
 import { BufferReader, WireFormatError } from '../../wire/reader.js';
 import type { BufferWriter } from '../../wire/writer.js';
-import { readPropertyRow } from '../../props/row.js';
-import type { PropertyBag } from '../../props/bag.js';
+import { readPropertyRow, writePropertyRow } from '../../props/row.js';
+import { lookupProperty, type PropertyBag } from '../../props/bag.js';
+import { Tag } from '../../props/tags.js';
 
 const TYPE_MASK = 0x0007;
 const TYPE_NONE = 0x0;
@@ -61,9 +62,13 @@ export function readRecipientRow(r: BufferReader, columns: readonly number[]): P
   return { addressType, x500Dn, emailAddress, displayName, props };
 }
 
-/** SMTP recipient row with display name and address, no extra columns. */
-export function writeSmtpRecipientRow(w: BufferWriter, displayName: string, email: string): void {
-  w.u16(TYPE_SMTP | F_E | F_D | F_S | F_U).utf16Z(email).utf16Z(displayName || email).u16(0).u8(0x00);
+/** 10.11: RecipientColumns of an appointment's recipients (MS-OXOCAL 2.2.4.10: organizer flag, response). */
+export const APPOINTMENT_RECIPIENT_COLUMNS: readonly number[] = [Tag.RecipientFlags, Tag.RecipientTrackStatus];
+
+/** SMTP recipient row with display name and address, then the values of `columns` (MS-OXCDATA 2.8.3.1). */
+export function writeSmtpRecipientRow(w: BufferWriter, displayName: string, email: string, columns: readonly number[] = [], props: PropertyBag = new Map()): void {
+  w.u16(TYPE_SMTP | F_E | F_D | F_S | F_U).utf16Z(email).utf16Z(displayName || email).u16(columns.length);
+  writePropertyRow(w, columns, (c) => lookupProperty(props, c));
 }
 
 /** TypedString: 0x01 empty, 0x04 UTF-16LE with terminator. */

@@ -84,14 +84,12 @@ const Z = (n: number): number[] => new Array<number>(n).fill(0);
 
 export const unsupportedRops: RopDef[] = [
   ropGetMessageStatus,
-  notSupported(RopId.ReadRecipients, 'RopReadRecipients', input(4 + 2)),
   notSupported(RopId.ReloadCachedInformation, 'RopReloadCachedInformation', input(2)),
   notSupported(RopId.GetStatus, 'RopGetStatus', input(0)),
   notSupported(RopId.SeekRowBookmark, 'RopSeekRowBookmark', (r) => { const i = r.u8(); sized(r); r.bytes(4 + 1); return i; }),
   notSupported(RopId.SeekRowFractional, 'RopSeekRowFractional', input(4 + 4)),
   notSupported(RopId.CreateBookmark, 'RopCreateBookmark', input(0)),
   notSupported(RopId.SetMessageStatus, 'RopSetMessageStatus', input(8 + 4 + 4)),
-  notSupported(RopId.DeleteAttachment, 'RopDeleteAttachment', input(4)),
   notSupported(RopId.SetReceiveFolder, 'RopSetReceiveFolder', (r) => { const i = r.u8(); r.u64(); r.asciiZ(); return i; }),
   notSupported(RopId.SeekStream, 'RopSeekStream', input(1 + 8)),
   notSupported(RopId.SetStreamSize, 'RopSetStreamSize', input(8)),
@@ -108,7 +106,6 @@ export const unsupportedRops: RopDef[] = [
   notSupported(RopId.ModifyRules, 'RopModifyRules', modifyRows(skipRuleValue)),
   notSupported(RopId.GetOwningServers, 'RopGetOwningServers', input(8)),
   notSupported(RopId.PublicFolderIsGhosted, 'RopPublicFolderIsGhosted', input(8)),
-  notSupported(RopId.OpenEmbeddedMessage, 'RopOpenEmbeddedMessage', output(2 + 1)),
   notSupported(RopId.SpoolerLockMessage, 'RopSpoolerLockMessage', input(8 + 1)),
   notSupported(RopId.TransportSend, 'RopTransportSend', input(0)),
   notSupported(RopId.FastTransferSourceCopyMessages, 'RopFastTransferSourceCopyMessages', (r) => { r.u8(); const o = r.u8(); ids(r); r.bytes(1 + 1); return o; }),

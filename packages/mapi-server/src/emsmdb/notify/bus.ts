@@ -11,8 +11,16 @@
  * TableChanged drop their row snapshot, so the client's re-read is current.
  * Sessions ended by a credential change or the protocol switch are gone from
  * the registry and get nothing.
+ *
+ * 10.11: calendar changes (`user:<id>:events`, type calendar) reach the own
+ * logons of that user as a content change of the calendar folders concerned
+ * (ObjectModified with the new appointment count, TableChanged); changes of
+ * calendars the logon does not show are ignored.
  */
-import { CHANNEL_MAILBOX_CHANGES, createLogger, getRedisClient, parseMailboxChange, type MailboxChangeEvent } from '@coremail/core';
+import {
+  CHANNEL_MAILBOX_CHANGES, USER_EVENTS_PATTERN, createLogger, getRedisClient, parseMailboxChange, parseUserEvent, userIdOfChannel,
+  type MailboxChangeEvent, type UserEvent,
+} from '@coremail/core';
 import { refreshView } from '../../rop/ops/common.js';
 import { NotificationType } from './data.js';
 import { planNotifications, type FolderFacts, type NewMessageFact } from './planner.js';
@@ -40,6 +48,7 @@ function folderFacts(view: MailboxView): Map<bigint, FolderFacts> {
   for (const node of view.descendants(view.special('root').counter)) {
     const r = node.node.record;
     if (r) out.set(node.node.counter, { counter: node.node.counter, total: r.totalCount, unread: r.unreadCount });
+    else if (node.node.calendar) out.set(node.node.counter, { counter: node.node.counter, total: node.node.calendar.eventCount, unread: 0 });
   }
   return out;
 }
@@ -73,19 +82,34 @@ async function newMessages(store: MailStore, logon: LogonState, view: MailboxVie
   return rows.map((r) => ({ folderCounter: view.ofRecord(r.folderId)!.counter, counter: messageCounter(r), read: r.read }));
 }
 
-async function notifyLogon(session: MapiSession, logon: LogonState, change: MailboxChangeEvent, store: MailStore): Promise<void> {
+async function notifyLogon(session: MapiSession, logon: LogonState, change: MailboxChangeEvent | UserEvent, store: MailStore): Promise<void> {
   const targets = targetsOf(session, logon);
   if (targets.subscriptions.length === 0 && targets.tables.length === 0) return;
   const before = folderFacts(logon.view);
   const view = await refreshView(store, logon);
-  const wantsNewMail = targets.subscriptions.some((s) => s.subscription.notificationTypes & NotificationType.NewMail);
-  const arrived = change.kinds.includes('messages') && wantsNewMail ? await newMessages(store, logon, view, change) : [];
-  const changedFolders = change.folderIds
-    ? new Set(change.folderIds.map((id) => view.ofRecord(id)?.counter).filter((c): c is bigint => c !== undefined))
-    : null;
+  let kinds: MailboxChangeEvent['kinds'];
+  let changedFolders: Set<bigint> | null;
+  let arrived: NewMessageFact[] = [];
+  let modified: ReadonlySet<bigint> | undefined;
+  if ('kinds' in change) {
+    kinds = change.kinds;
+    const wantsNewMail = targets.subscriptions.some((s) => s.subscription.notificationTypes & NotificationType.NewMail);
+    if (change.kinds.includes('messages') && wantsNewMail) arrived = await newMessages(store, logon, view, change);
+    changedFolders = change.folderIds
+      ? new Set(change.folderIds.map((id) => view.ofRecord(id)?.counter).filter((c): c is bigint => c !== undefined))
+      : null;
+  } else {
+    // a calendar change: the folders of the calendars named (an event changed in place keeps the counts, so always ObjectModified)
+    changedFolders = new Set((change.calendarIds ?? []).map((id) => view.ofCalendar(id)?.counter).filter((c): c is bigint => c !== undefined));
+    const after = folderFacts(view);
+    const folderSetChanged = before.size !== after.size || [...after.keys()].some((c) => !before.has(c));
+    if (changedFolders.size === 0 && !folderSetChanged) return; // a calendar this logon does not show
+    kinds = folderSetChanged ? ['messages', 'folders'] : ['messages'];
+    modified = changedFolders;
+  }
   const planned = planNotifications({
-    logonId: logon.logonId, kinds: change.kinds, changedFolders, before, after: folderFacts(view),
-    newMessages: arrived, subscriptions: targets.subscriptions, tables: targets.tables,
+    logonId: logon.logonId, kinds, changedFolders, before, after: folderFacts(view),
+    newMessages: arrived, subscriptions: targets.subscriptions, tables: targets.tables, ...(modified ? { modified } : {}),
   });
   const changedTables = new Set(planned.filter((n) => n.key.endsWith(':table')).map((n) => n.handle));
   for (const t of targets.tables) if (changedTables.has(t.handle)) t.table.rows = null;
@@ -108,17 +132,39 @@ export async function dispatchMailboxChange(change: MailboxChangeEvent, deps: No
   return runs.length;
 }
 
-/** Subscribes to `mailbox:changes` (a duplicated Redis connection). */
+/** 10.11: routes a calendar change of a user to the sessions with an own logon of that user. Returns the sessions notified. */
+export async function dispatchUserEvent(userId: string, event: UserEvent, deps: NotifyBusDeps): Promise<number> {
+  if (event.type !== 'calendar' || !event.calendarIds?.length) return 0;
+  const runs: Array<Promise<void>> = [];
+  for (const session of deps.sessions.sessionsOf('emsmdb')) {
+    const logons = [...session.logons.values()].filter((l) => l.mailbox.kind === 'own' && l.mailbox.directoryId === userId);
+    if (logons.length === 0) continue;
+    const run = (chains.get(session) ?? Promise.resolve()).then(async () => {
+      for (const logon of logons) await notifyLogon(session, logon, event, deps.store);
+    }).catch((err: unknown) => log.warn({ err, userId: session.user.userId }, 'MAPI notifications not built'));
+    chains.set(session, run);
+    runs.push(run);
+  }
+  await Promise.all(runs);
+  return runs.length;
+}
+
+/** Subscribes to `mailbox:changes` and `user:*:events` (a duplicated Redis connection). */
 export function startNotificationBus(deps: NotifyBusDeps): void {
   const sub = getRedisClient().duplicate();
-  void sub.subscribe(CHANNEL_MAILBOX_CHANGES).catch((err: unknown) => {
-    log.error({ err }, 'MAPI notification bus subscription failed — NotificationWait only ends by its timer');
-  });
+  const failed = (err: unknown): void => log.error({ err }, 'MAPI notification bus subscription failed — NotificationWait only ends by its timer');
+  void sub.subscribe(CHANNEL_MAILBOX_CHANGES).catch(failed);
+  void sub.psubscribe(USER_EVENTS_PATTERN).catch(failed);
   sub.on('message', (channel: string, message: string) => {
     if (channel !== CHANNEL_MAILBOX_CHANGES) return;
     const change = parseMailboxChange(message);
     if (!change) { log.warn('Malformed mailbox change ignored'); return; }
     void dispatchMailboxChange(change, deps);
   });
-  log.info('MAPI notification bus started (mailbox:changes)');
+  sub.on('pmessage', (_pattern: string, channel: string, message: string) => {
+    const userId = userIdOfChannel(channel);
+    const event = userId ? parseUserEvent(message) : null;
+    if (userId && event) void dispatchUserEvent(userId, event, deps);
+  });
+  log.info('MAPI notification bus started (mailbox:changes, user:*:events)');
 }

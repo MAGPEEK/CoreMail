@@ -106,7 +106,7 @@ export const ropFastTransferSourceGetBuffer = defineRop<GetBufferReq>({
       const sync = obj.sync;
       if (sync.stateUpload) throw new RopError(Ec.InvalidParameter, 'state upload not ended');
       if (!sync.transfer) {
-        const transfer = await startDownload(ctx.store, obj.logon, sync.config, sync.state);
+        const transfer = await startDownload(ctx.store, obj.logon, sync.config, sync.state, ctx.now());
         assertMemory(ctx, transfer.bytes); // 10.9.6: the plan stays with the context
         sync.transfer = transfer;
       }

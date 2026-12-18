@@ -22,7 +22,9 @@ import {
   DEFAULT_FOLDERS, deleteFolderMovingMail, loadRawMessage, parseRawMessage, downloadBuffer, storeRawInFolder,
   expunge, modifyFlags, moveMessages, copyMessages, isMailboxWriteBlocked, checkSendQuota,
   listAllowedSenderAddresses, isSenderAddressAllowed, normalizeSenderAddress, buildRfc822FromFields, submissionLimitsForUser,
-  announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders,
+  announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders, isWebmailFeatureEnabled,
+  freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
+  deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, extractCalendarParts, findVCalendar,
   type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
@@ -32,8 +34,8 @@ import { isServerMessageId, LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
 import { Ec, RopError } from '../rop/codes.js';
 import {
-  MailboxFullError,
-  type ComposedMessage, type FolderRecord, type FolderTarget, type MailboxRef, type MailStore, type MapiUser,
+  MailboxFullError, MAX_ASSOCIATED_PER_FOLDER,
+  type CalendarEventWrite, type ComposedMessage, type FolderRecord, type FolderTarget, type MailboxRef, type MailStore, type MapiUser,
   type MessageContent, type MessageSummary, type SubmissionLimits, type SubmitResult,
 } from './types.js';
 
@@ -48,6 +50,11 @@ const SUMMARY_SELECT = {
   toAddrs: true, ccAddrs: true, messageId: true, inReplyTo: true, date: true, createdAt: true,
   rawSize: true, modSeq: true, createdModSeq: true,
 } as const;
+
+const ASSOCIATED_SELECT = { counter: true, folderCounter: true, props: true, createdAt: true, updatedAt: true, changeNumber: true, pcl: true } as const;
+const associatedOf = <T extends { pcl: Uint8Array | null }>(r: T): T & { pcl: Buffer | null } => ({ ...r, pcl: r.pcl ? Buffer.from(r.pcl) : null });
+/** The MapiObject columns a client ID binds to (one of them is set, the others null). */
+const UNBOUND = { messageId: null, folderId: null, calendarId: null, calendarEventId: null } as const;
 
 const SEEN = '\\Seen';
 const DRAFT = '\\Draft';
@@ -125,8 +132,21 @@ export function buildMime(m: ComposedMessage, from: { address: string; name: str
   return buildRfc822FromFields({
     subject: m.subject, fromAddr: from.address, fromName: from.name, toAddrs: m.to, ccAddrs: m.cc,
     replyTo: null, messageId: `<${randomUUID()}@${domainOf(from.address)}>`, inReplyTo: m.inReplyTo,
-    date, bodyText: m.bodyText, bodyHtml: m.bodyHtml,
+    date, bodyText: m.bodyText, bodyHtml: m.bodyHtml, ...(m.calendar ? { calendar: m.calendar } : {}),
   }, m.attachments);
+}
+
+/** 10.11: the first iMIP calendar object (a VCALENDAR with METHOD) of a raw message, null: none. */
+export function imipPart(raw: Buffer): string | null {
+  // most mail has none: no full-size string for it (a byte pre-filter; the parts are matched case-insensitively below)
+  if (!['alendar', 'ALENDAR', '/ics', '/ICS', '/Ics'].some((k) => raw.includes(k))) return null;
+  const text = raw.toString('utf8');
+  if (!/text\/calendar|application\/ics/i.test(text)) return null;
+  for (const part of extractCalendarParts(text)) {
+    const vcal = findVCalendar(part);
+    if (vcal && /^METHOD:/im.test(vcal)) return vcal;
+  }
+  return null;
 }
 
 /** Quota and retention skip "Recoverable Items…": no client move, copy or save puts mail there. */
@@ -177,6 +197,11 @@ export const defaultStoreDeps: PrismaStoreDeps = {
   localIds: createRedisLocalIdStore(() => getRedisClient() as unknown as LocalIdRedis),
   pointers: createRedisFolderPointerStore(() => getRedisClient() as unknown as FolderPointerRedis),
 };
+
+/** The storage writer's result as the MailStore reports it. */
+function eventWrite(r: { ok: true; id: string } | { ok: false; reason: 'not-found' | 'invalid' | 'uid-clash' }): CalendarEventWrite {
+  return r.ok ? { ok: true, id: r.id } : r;
+}
 
 export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): MailStore {
   /** Mailbox access audit of an open / write in a shared or delegated mailbox (fire-and-forget). */
@@ -322,7 +347,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
         where: { messageId: message.id }, orderBy: { createdAt: 'asc' },
         select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true },
       });
-      return { bodyText: parsed.bodyText, bodyHtml: parsed.bodyHtml, bccAddrs: row.bccAddrs ?? [], attachments };
+      return { bodyText: parsed.bodyText, bodyHtml: parsed.bodyHtml, bccAddrs: row.bccAddrs ?? [], attachments, calendar: imipPart(raw) };
     },
 
     async loadAttachment(attachmentId) {
@@ -513,10 +538,14 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
 
     async reserveLocalIds(mailboxId, count) {
       // Above every client ID the mailbox's objects keep, also when the Redis counter was lost.
-      const top = await prisma.mapiObject.findFirst({
-        where: { mailboxId, clientId: { gte: LOCAL_ID_BASE } }, select: { clientId: true }, orderBy: { clientId: 'desc' },
-      });
-      return deps.localIds.reserve(mailboxId, count, (top?.clientId ?? 0n) + 1n);
+      const [top, fai] = await Promise.all([
+        prisma.mapiObject.findFirst({
+          where: { mailboxId, clientId: { gte: LOCAL_ID_BASE } }, select: { clientId: true }, orderBy: { clientId: 'desc' },
+        }),
+        prisma.mapiAssociatedMessage.findFirst({ where: { mailboxId }, select: { counter: true }, orderBy: { counter: 'desc' } }),
+      ]);
+      const highest = [top?.clientId ?? 0n, fai?.counter ?? 0n].reduce((a, b) => (a > b ? a : b));
+      return deps.localIds.reserve(mailboxId, count, highest + 1n);
     },
     replacedLocalIds: (mailboxId) => deps.localIds.replaced(mailboxId),
     folderPointers: (mailboxId) => (deps.pointers ?? defaultStoreDeps.pointers!).get(mailboxId),
@@ -552,9 +581,15 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async clientIdOwner(mailboxId, clientId) {
-      const o = await prisma.mapiObject.findFirst({ where: { mailboxId, clientId }, select: { messageId: true, folderId: true } });
+      const [o, fai] = await Promise.all([
+        prisma.mapiObject.findFirst({ where: { mailboxId, clientId }, select: { messageId: true, folderId: true, calendarId: true, calendarEventId: true } }),
+        prisma.mapiAssociatedMessage.findFirst({ where: { mailboxId, counter: clientId }, select: { folderCounter: true } }),
+      ]);
+      if (fai) return { kind: 'associated', folderCounter: fai.folderCounter };
       if (!o) return null;
       if (o.folderId) return { kind: 'folder', folderId: o.folderId };
+      if (o.calendarId) return { kind: 'calendar', calendarId: o.calendarId };
+      if (o.calendarEventId) return { kind: 'event', eventId: o.calendarEventId };
       if (o.messageId) {
         const live = await prisma.message.findFirst({ where: { id: o.messageId, deletedAt: null, softDeletedAt: null }, select: { id: true } });
         if (live) return { kind: 'message', messageId: o.messageId };
@@ -566,22 +601,26 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       if (ranges.length === 0) return [];
       const low = ranges.reduce((m, r) => (r.low < m ? r.low : m), ranges[0]!.low);
       const high = ranges.reduce((m, r) => (r.high > m ? r.high : m), ranges[0]!.high);
-      const rows = await prisma.mapiObject.findMany({
-        where: { mailboxId, clientId: { gte: low, lte: high } }, select: { clientId: true }, take: MAX_ASSIGNED_LOOKUP,
-      });
+      const [rows, fai] = await Promise.all([
+        prisma.mapiObject.findMany({
+          where: { mailboxId, clientId: { gte: low, lte: high } }, select: { clientId: true }, take: MAX_ASSIGNED_LOOKUP,
+        }),
+        // 10.11: live FAI messages keep their IDs in the same range (deleted ones retire into MapiObject)
+        prisma.mapiAssociatedMessage.findMany({ where: { mailboxId, counter: { gte: low, lte: high } }, select: { counter: true } }),
+      ]);
       const sorted = normalize(ranges);
-      return rows.map((r) => r.clientId!).filter((id) => contains(sorted, id));
+      return [...rows.map((r) => r.clientId!), ...fai.map((r) => r.counter)].filter((id) => contains(sorted, id));
     },
 
     async bindMapiObject(mailboxId, target, data) {
-      const own = 'messageId' in target ? { messageId: target.messageId } : { folderId: target.folderId };
-      const bind = 'messageId' in target ? { messageId: target.messageId, folderId: null } : { folderId: target.folderId, messageId: null };
+      const own = target as Partial<Record<keyof typeof UNBOUND, string>>;
+      const bind = { ...UNBOUND, ...own };
       const pcl = data.pcl ? { pcl: data.pcl } : {};
       await prisma.$transaction(async (tx) => {
         let mine = await tx.mapiObject.findFirst({ where: own, select: { id: true, clientId: true } });
         if (data.clientId !== undefined && mine && mine.clientId !== null && mine.clientId !== data.clientId) {
           // The row's previous client ID retires (its clients are told it is gone).
-          await tx.mapiObject.update({ where: { id: mine.id }, data: { messageId: null, folderId: null } });
+          await tx.mapiObject.update({ where: { id: mine.id }, data: UNBOUND });
           mine = null;
         }
         const holder = data.clientId === undefined ? null
@@ -601,6 +640,153 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       const accessible = await listAccessibleMailboxes(prisma, user.userId);
       const hit = accessible.find((a) => a.mailboxId === mailbox.mailboxId);
       return hit ? { ...mailbox, readOnly: hit.readOnly } : null;
+    },
+
+    async listCalendars(mailbox) {
+      // Same rule as the ActiveSync calendar class: the owner's calendars, while the webmail module is on.
+      if (mailbox.kind !== 'own' || !(await isWebmailFeatureEnabled(mailbox.directoryId, 'calendar'))) return [];
+      const rows = await prisma.calendar.findMany({
+        where: { userId: mailbox.directoryId },
+        select: {
+          id: true, name: true, isDefault: true, sortOrder: true, createdAt: true, _count: { select: { events: true } },
+          mapiObject: { select: { clientId: true } },
+        },
+      });
+      return rows.map(({ _count, mapiObject, ...c }) => ({ ...c, eventCount: _count.events, clientId: mapiObject?.clientId ?? null }));
+    },
+
+    async calendarEventKeys(mailbox) {
+      if (mailbox.kind !== 'own') return [];
+      const rows = await prisma.calendarEvent.findMany({
+        where: { calendar: { userId: mailbox.directoryId } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, calendarId: true, mapiObject: { select: { clientId: true } } },
+      });
+      return rows.map(({ mapiObject, ...k }) => ({ ...k, clientId: mapiObject?.clientId ?? null }));
+    },
+
+    async findCalendarEventByUid(mailbox, uid) {
+      if (mailbox.kind !== 'own' || !uid) return null;
+      const row = await prisma.calendarEvent.findFirst({
+        where: { uid: { equals: uid, mode: 'insensitive' }, calendar: { userId: mailbox.directoryId } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true },
+      });
+      return row ? (await this.calendarEvents(mailbox, [row.id]))[0] ?? null : null;
+    },
+
+    async calendarEvents(mailbox, ids) {
+      if (mailbox.kind !== 'own' || ids.length === 0) return [];
+      const rows = await prisma.calendarEvent.findMany({
+        where: { id: { in: [...ids] }, calendar: { userId: mailbox.directoryId } },
+        select: {
+          id: true, calendarId: true, icalData: true, createdAt: true, updatedAt: true,
+          mapiProps: { select: { props: true, eventUpdatedAt: true } },
+        },
+      });
+      const changes = await eventChangeNumbers(mailbox.mailboxId, rows);
+      // an event deleted while its change number was read is left out like an unknown id
+      return rows.filter((e) => changes.has(e.id)).map(({ mapiProps, ...e }) => ({
+        ...e, mapiProps: freshMapiProps(e, mapiProps), changeNumber: changes.get(e.id)!.changeNumber, pcl: changes.get(e.id)!.pcl,
+      }));
+    },
+
+    async calendarChangeNumbers(mailbox, calendarId) {
+      if (mailbox.kind !== 'own') return new Map();
+      const rows = await prisma.calendarEvent.findMany({
+        where: { calendarId, calendar: { userId: mailbox.directoryId } }, select: { id: true, calendarId: true, updatedAt: true },
+      });
+      const changes = await eventChangeNumbers(mailbox.mailboxId, rows);
+      return new Map([...changes].map(([id, c]) => [id, c.changeNumber]));
+    },
+
+    // 10.11: calendar writes go through the storage writer (one writer for every client's columns);
+    // a shared / delegated logon never reaches it (its calendar folders show nothing).
+    async createCalendarEvent(mailbox, calendarId, icalData, props, pcl = null) {
+      if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
+      const mapi = { mailboxId: mailbox.mailboxId, pcl };
+      return eventWrite(await createCalendarEvent({ ownerId: mailbox.directoryId, calendarId, icalData, props, mapi }));
+    },
+
+    async updateCalendarEvent(mailbox, eventId, icalData, props, pcl = null) {
+      if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
+      const mapi = { mailboxId: mailbox.mailboxId, pcl };
+      return eventWrite(await updateCalendarEvent({ ownerId: mailbox.directoryId, eventId, icalData, props, mapi }));
+    },
+
+    async deleteCalendarEvents(mailbox, ids) {
+      return mailbox.kind === 'own' ? deleteCalendarEvents(mailbox.directoryId, ids) : 0;
+    },
+
+    async moveCalendarEvent(mailbox, eventId, toCalendarId, copy) {
+      if (mailbox.kind !== 'own') return { ok: false, reason: 'not-found' };
+      return eventWrite(await moveCalendarEvent({ ownerId: mailbox.directoryId, eventId, toCalendarId, copy }));
+    },
+
+    async createCalendar(mailbox, name) {
+      return mailbox.kind === 'own' ? createOwnCalendar(mailbox.directoryId, name) : { ok: false, reason: 'not-found' };
+    },
+
+    async renameCalendar(mailbox, calendarId, name) {
+      return mailbox.kind === 'own' ? renameOwnCalendar(mailbox.directoryId, calendarId, name) : { ok: false, reason: 'not-found' };
+    },
+
+    async deleteCalendar(mailbox, calendarId) {
+      return mailbox.kind === 'own' ? deleteOwnCalendar(mailbox.directoryId, calendarId) : { ok: false, reason: 'not-found' };
+    },
+
+    // shortcut: FAI rows key on the folder counter (no foreign key) and stay when their folder is deleted; purge them with the folder if that ever matters.
+    async listAssociated(mailboxId, folderCounter) {
+      const rows = await prisma.mapiAssociatedMessage.findMany({
+        where: { mailboxId, folderCounter }, select: ASSOCIATED_SELECT, orderBy: { counter: 'asc' },
+      });
+      return rows.map(associatedOf);
+    },
+
+    async associatedCounts(mailboxId) {
+      const rows = await prisma.mapiAssociatedMessage.groupBy({ by: ['folderCounter'], where: { mailboxId }, _count: { _all: true } });
+      return new Map(rows.map((r) => [r.folderCounter, r._count._all]));
+    },
+
+    async saveAssociated(mailbox, folderCounter, counter, props, opts = {}) {
+      const { mailboxId } = mailbox;
+      const pcl = opts.pcl ?? null;
+      // 10.11: like other writes in a shared / delegated mailbox, an audit event (FAI: folder data)
+      const saved = <T extends { pcl: Uint8Array | null }>(row: T) => {
+        audit(mailbox, 'mailbox.foreign.folder.update', { associated: true, count: 1 });
+        return associatedOf(row);
+      };
+      // The change number is allocated in the transaction that writes the row (visible in CN order, plan.ts).
+      if (counter !== null) {
+        const row = await prisma.$transaction(async (tx) => {
+          if (!(await tx.mapiAssociatedMessage.findFirst({ where: { mailboxId, folderCounter, counter }, select: { id: true } }))) return null;
+          const changeNumber = await allocateModSeqs(tx, mailboxId, 1);
+          return tx.mapiAssociatedMessage.update({
+            where: { mailboxId_counter: { mailboxId, counter } }, data: { props, changeNumber, pcl }, select: ASSOCIATED_SELECT,
+          });
+        });
+        if (row) return saved(row);
+      }
+      // shortcut: count-then-insert is not atomic; two parallel saves may pass the cap by one each.
+      if (await prisma.mapiAssociatedMessage.count({ where: { mailboxId, folderCounter } }) >= MAX_ASSOCIATED_PER_FOLDER) return 'folder-full';
+      const id = counter !== null && opts.keepCounter ? counter : await this.reserveLocalIds(mailboxId, 1);
+      return saved(await prisma.$transaction(async (tx) => {
+        const changeNumber = await allocateModSeqs(tx, mailboxId, 1);
+        return tx.mapiAssociatedMessage.create({ data: { mailboxId, folderCounter, counter: id, props, changeNumber, pcl }, select: ASSOCIATED_SELECT });
+      }));
+    },
+
+    async deleteAssociated(mailbox, folderCounter, counters) {
+      if (counters.length === 0) return 0;
+      const { mailboxId } = mailbox;
+      const count = await prisma.$transaction(async (tx) => {
+        const gone = await tx.mapiAssociatedMessage.findMany({ where: { mailboxId, folderCounter, counter: { in: [...counters] } }, select: { counter: true } });
+        if (gone.length === 0) return 0;
+        await tx.mapiAssociatedMessage.deleteMany({ where: { mailboxId, counter: { in: gone.map((g) => g.counter) } } });
+        // the IDs retire: other clients' downloads report them deleted (plan.ts known client IDs)
+        await tx.mapiObject.createMany({ data: gone.map((g) => ({ mailboxId, clientId: g.counter })), skipDuplicates: true });
+        return gone.length;
+      });
+      if (count > 0) audit(mailbox, 'mailbox.foreign.folder.update', { associated: true, count });
+      return count;
     },
   };
 }

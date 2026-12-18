@@ -80,6 +80,8 @@ export const Tag = {
   Mid: tag(0x674a, T.Integer64),
   ContentCount: tag(0x3602, T.Integer32),
   ContentUnreadCount: tag(0x3603, T.Integer32),
+  /** 10.11: PidTagAssociatedContentCount (MAPI reference: PR_ASSOC_CONTENT_COUNT, 0x3617), FAI messages of the folder. */
+  AssociatedContentCount: tag(0x3617, T.Integer32),
   Subfolders: tag(0x360a, T.Boolean),
   FolderType: tag(0x3601, T.Integer32),
   ContainerClass: tag(0x3613, T.String),
@@ -175,6 +177,9 @@ export const Tag = {
   RecipientDisplayName: tag(0x5ff6, T.String),
   TransmittableDisplayName: tag(0x3a20, T.String),
   Rowid: tag(0x3000, T.Integer32),
+  /** 10.11: PidTagRecipientFlags (MS-OXOCAL 2.2.4.10.1) and PidTagRecipientTrackStatus (MS-OXOCAL 2.2.4.10.2). */
+  RecipientFlags: tag(0x5ffd, T.Integer32),
+  RecipientTrackStatus: tag(0x5fff, T.Integer32),
 
   // Attachments
   AttachNumber: tag(0x0e21, T.Integer32),
@@ -189,6 +194,18 @@ export const Tag = {
   AttachFlags: tag(0x3714, T.Integer32),
   AttachmentHidden: tag(0x7ffe, T.Boolean),
   RenderingPosition: tag(0x370b, T.Integer32),
+
+  // Appointments (10.11, MS-OXOCAL)
+  StartDate: tag(0x0060, T.Time),
+  EndDate: tag(0x0061, T.Time),
+  /** 10.11 meeting messages: PidTagOwnerAppointmentId, PidTagResponseRequested, PidTagReplyRequested (MS-OXPROPS). */
+  OwnerAppointmentId: tag(0x0062, T.Integer32),
+  ResponseRequested: tag(0x0063, T.Boolean),
+  ReplyRequested: tag(0x0c17, T.Boolean),
+  AttachmentFlags: tag(0x7ffd, T.Integer32),
+  ExceptionStartTime: tag(0x7ffb, T.Time),
+  ExceptionEndTime: tag(0x7ffc, T.Time),
+  ExceptionReplaceTime: tag(0x7ff9, T.Time),
 } as const;
 
 /** MAPI object types (PidTagObjectType). */

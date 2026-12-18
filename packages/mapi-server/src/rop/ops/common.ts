@@ -2,6 +2,7 @@
 import { Ec, RopError } from '../codes.js';
 import { globcntOf, replidOf, REPLID } from '../../ids.js';
 import { MailboxView, type FolderNode } from '../../objects/mailbox-view.js';
+import { registerAppointmentNames } from '../../objects/appointment.js';
 import { messageCounter } from '../../ics/keys.js';
 import type { LogonState } from '../../objects/state.js';
 import type { MailStore, MessageSummary } from '../../store/types.js';
@@ -12,14 +13,18 @@ const pointerLog = createLogger('mapi:rop');
 
 /** Reloads the folder tree of a logon (counts, new or deleted folders). */
 export async function refreshView(store: MailStore, logon: LogonState): Promise<MailboxView> {
-  const [folders, pointers] = await Promise.all([
+  const [folders, pointers, calendars, associated] = await Promise.all([
     store.listFolders(logon.mailbox.mailboxId),
     store.folderPointers(logon.mailbox.mailboxId).catch((err: unknown) => {
       pointerLog.warn({ err }, 'folder pointers not readable; served without them');
       return new Map();
     }),
+    store.listCalendars(logon.mailbox),
+    store.associatedCounts(logon.mailbox.mailboxId),
   ]);
-  logon.view = new MailboxView(folders, pointers);
+  logon.view = new MailboxView(folders, pointers, calendars, associated);
+  // A client may resolve the appointment property names without asking to create them.
+  if (calendars.length > 0) registerAppointmentNames(logon.named);
   return logon.view;
 }
 

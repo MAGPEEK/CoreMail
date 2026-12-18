@@ -52,13 +52,14 @@ export const TAG = {
   IpmSubtreeEntryId: 0x35e00102, EntryId: 0x0fff0102, Html: 0x10130102,
 };
 
-export type Value = number | bigint | boolean | string | Buffer | { error: number } | undefined;
+export type Value = number | bigint | boolean | string | Buffer | string[] | { error: number } | undefined;
 
 export function writeValue(w: Writer, type: number, v: Value): void {
   if (type === PT.Integer32 || type === PT.ErrorCode) w.u32(v as number);
   else if (type === PT.Boolean) w.u8(v ? 1 : 0);
-  else if (type === PT.Integer64) w.u64(v as bigint);
+  else if (type === PT.Integer64 || type === PT.Time) w.u64(v as bigint);
   else if (type === PT.String) w.utf16Z(v as string);
+  else if (type === (0x1000 | PT.String)) { w.u32((v as string[]).length); for (const x of v as string[]) w.utf16Z(x); }
   else if (type === PT.String8) w.asciiZ(v as string);
   else if (type === PT.Binary) { w.u16((v as Buffer).length); w.bytes(v as Buffer); }
   else throw new Error(`client cannot encode type ${type}`);
@@ -202,6 +203,8 @@ export const rop = {
     return new Writer().u8(0xfe).u8(0).u8(out).u8(0x01).u32(0x01000000).u32(0).u16(dn.length).bytes(dn).toBuffer();
   },
   release: (index: number): Buffer => new Writer().u8(0x01).u8(0).u8(index).toBuffer(),
+  /** RopReadRecipients from RowId (MS-OXCMSG 2.2.3.6.1). */
+  readRecipients: (index: number, rowId: number): Buffer => new Writer().u8(0x0f).u8(0).u8(index).u32(rowId).u16(0).toBuffer(),
   getReceiveFolder: (index: number): Buffer => new Writer().u8(0x27).u8(0).u8(index).asciiZ('IPM.Note').toBuffer(),
   openFolder: (input: number, out: number, fid: bigint): Buffer => new Writer().u8(0x02).u8(0).u8(input).u8(out).u64(fid).u8(0).toBuffer(),
   getHierarchyTable: (input: number, out: number, flags = 0x40): Buffer => new Writer().u8(0x04).u8(0).u8(input).u8(out).u8(flags).toBuffer(),
@@ -229,16 +232,39 @@ export const rop = {
     return new Writer().u8(0x0a).u8(0).u8(index).u16(body.length + 2).u16(values.length).bytes(body).toBuffer();
   },
   /** SMTP recipients with PidTagSmtpAddress as the one column. */
-  modifyRecipients: (index: number, rows: Array<{ rowId: number; type: number; email: string; name: string }>): Buffer => {
-    const w = new Writer().u8(0x0e).u8(0).u8(index).u16(1).u32(TAG.SmtpAddress).u16(rows.length);
+  /** Recipient rows with PidTagSmtpAddress and, optionally, PtypInteger32 columns (`values` per row). */
+  modifyRecipients: (index: number, rows: Array<{ rowId: number; type: number; email: string; name: string; values?: number[] }>, intColumns: number[] = []): Buffer => {
+    const w = new Writer().u8(0x0e).u8(0).u8(index).u16(1 + intColumns.length).u32(TAG.SmtpAddress);
+    for (const c of intColumns) w.u32(c);
+    w.u16(rows.length);
     for (const row of rows) {
-      const rr = new Writer().u16(0x0003 | 0x0008 | 0x0010 | 0x0200).utf16Z(row.email).utf16Z(row.name).u16(1).u8(0).utf16Z(row.email).toBuffer();
+      const rw = new Writer().u16(0x0003 | 0x0008 | 0x0010 | 0x0200).utf16Z(row.email).utf16Z(row.name).u16(1 + intColumns.length).u8(0).utf16Z(row.email);
+      for (const v of row.values ?? []) rw.u32(v);
+      const rr = rw.toBuffer();
       w.u32(row.rowId).u8(row.type).u16(rr.length).bytes(rr);
     }
     return w.toBuffer();
   },
   saveChangesMessage: (responseIndex: number, index: number): Buffer => new Writer().u8(0x0c).u8(0).u8(responseIndex).u8(index).u8(0x02).toBuffer(),
   submitMessage: (index: number): Buffer => new Writer().u8(0x32).u8(0).u8(index).u8(0).toBuffer(),
+  deleteMessages: (index: number, mids: bigint[]): Buffer => {
+    const w = new Writer().u8(0x1e).u8(0).u8(index).u8(0).u8(0).u16(mids.length);
+    for (const m of mids) w.u64(m);
+    return w.toBuffer();
+  },
+  moveCopyMessages: (source: number, dest: number, mids: bigint[], copy: boolean): Buffer => {
+    const w = new Writer().u8(0x33).u8(0).u8(source).u8(dest).u16(mids.length);
+    for (const m of mids) w.u64(m);
+    return w.u8(0).u8(copy ? 1 : 0).toBuffer();
+  },
+  createFolder: (input: number, out: number, name: string, openExisting = false): Buffer =>
+    new Writer().u8(0x1c).u8(0).u8(input).u8(out).u8(1).u8(1).u8(openExisting ? 1 : 0).u8(0).utf16Z(name).utf16Z('').toBuffer(),
+  deleteFolder: (index: number, fid: bigint, flags = 0x05): Buffer => new Writer().u8(0x1d).u8(0).u8(index).u8(flags).u64(fid).toBuffer(),
+  openAttachment: (input: number, out: number, num: number): Buffer => new Writer().u8(0x22).u8(0).u8(input).u8(out).u8(0).u32(num).toBuffer(),
+  createAttachment: (input: number, out: number): Buffer => new Writer().u8(0x23).u8(0).u8(input).u8(out).toBuffer(),
+  saveChangesAttachment: (responseIndex: number, index: number): Buffer => new Writer().u8(0x25).u8(0).u8(responseIndex).u8(index).u8(0x02).toBuffer(),
+  deleteAttachment: (index: number, num: number): Buffer => new Writer().u8(0x24).u8(0).u8(index).u32(num).toBuffer(),
+  openEmbeddedMessage: (input: number, out: number, mode = 0x01): Buffer => new Writer().u8(0x46).u8(0).u8(input).u8(out).u16(1252).u8(mode).toBuffer(),
   /** RopRegisterNotification on the whole store (types: NewMail 0x2, ObjectModified 0x10 …). */
   registerNotification: (input: number, out: number, types: number): Buffer =>
     new Writer().u8(0x29).u8(0).u8(input).u8(out).u16(types).u8(1).toBuffer(),
@@ -323,6 +349,7 @@ export const ICS = {
   FlagUnicode: 0x0001,
   FlagNoDeletions: 0x0002,
   FlagReadState: 0x0008,
+  FlagFAI: 0x0010,
   FlagNormal: 0x0020,
   FlagOnlySpecified: 0x0080,
   ExtraEid: 0x01,
@@ -349,9 +376,12 @@ const MARKERS = new Set([
 ]);
 const FIXED_SIZES: Record<number, number> = { 0x0002: 2, 0x0003: 4, 0x0004: 4, 0x0005: 8, 0x0006: 8, 0x0007: 8, 0x000a: 4, 0x000b: 2, 0x0014: 8, 0x0040: 8, 0x0048: 16 };
 
-export type FxToken = { marker: number } | { tag: number; value: bigint | number | boolean | string | Buffer | Array<Buffer | string | number | bigint> };
+/** A named property's name in a propDef (MS-OXCFXICS 2.2.4.1.1: GUID + LID or string name). */
+export interface FxName { guid: Buffer; lid?: number; name?: string }
 
-/** Lexical tokens of a FastTransfer stream (MS-OXCFXICS 2.2.4.1; MetaTagIdsetGiven is binary). */
+export type FxToken = { marker: number } | { tag: number; name?: FxName; value: bigint | number | boolean | string | Buffer | Array<Buffer | string | number | bigint> };
+
+/** Lexical tokens of a FastTransfer stream (MS-OXCFXICS 2.2.4.1; MetaTagIdsetGiven is binary; named propDefs carry their name). */
 export function readFxStream(buf: Buffer): FxToken[] {
   const r = new Reader(buf);
   const out: FxToken[] = [];
@@ -368,22 +398,34 @@ export function readFxStream(buf: Buffer): FxToken[] {
     if (type === 0x001e) return b.subarray(0, b.length - 1).toString('latin1');
     return b;
   };
+  const nameOf = (): FxName => {
+    const guid = r.bytes(16);
+    if (r.u8() === 0x00) return { guid, lid: r.u32() };
+    let end = r.pos;
+    while (r.buf.readUInt16LE(end) !== 0) end += 2;
+    const name = r.bytes(end - r.pos).toString('utf16le');
+    r.u16();
+    return { guid, name };
+  };
   while (r.remaining > 0) {
     const tag = r.u32();
     if (MARKERS.has(tag)) { out.push({ marker: tag }); continue; }
     const type = tag & 0xffff;
     if (tag === ICS.IdsetGiven) { out.push({ tag, value: r.bytes(r.u32()) }); continue; }
+    const name = tag >>> 16 >= 0x8000 ? nameOf() : undefined;
+    let value: bigint | number | boolean | string | Buffer | Array<Buffer | string | number | bigint>;
     if (type & 0x1000) {
       const single = type & ~0x1000;
       const n = r.u32();
       const list: Array<Buffer | string | number | bigint> = [];
       for (let i = 0; i < n; i++) list.push(FIXED_SIZES[single] ? fixed(single) as number | bigint : variable(single));
-      out.push({ tag, value: list });
+      value = list;
     } else if (FIXED_SIZES[type]) {
-      out.push({ tag, value: fixed(type) });
+      value = fixed(type);
     } else {
-      out.push({ tag, value: variable(type) });
+      value = variable(type);
     }
+    out.push(name ? { tag, name, value } : { tag, value });
   }
   return out;
 }
@@ -488,7 +530,18 @@ export function readIdset(buf: Buffer, guidForm: boolean): bigint[] {
   return out;
 }
 
-export interface IcsMessage { header: Map<number, unknown>; props: Map<number, unknown>; recipients: Array<Map<number, unknown>>; attachments: Array<Map<number, unknown>> }
+export interface IcsMessage {
+  header: Map<number, unknown>;
+  props: Map<number, unknown>;
+  recipients: Array<Map<number, unknown>>;
+  attachments: Array<Map<number, unknown>>;
+  /** Embedded messages by attachment index (StartEmbed … EndEmbed). */
+  embedded: Map<number, IcsMessage>;
+  /** Named properties: "<guid hex>:<lid | name>" → value (the propList's named propDefs). */
+  named: Map<string, unknown>;
+}
+
+const namedKey = (n: FxName): string => `${n.guid.toString('hex')}:${n.lid !== undefined ? n.lid.toString(16) : n.name}`;
 
 export interface IcsResult {
   messages: IcsMessage[];
@@ -507,14 +560,25 @@ export function decodeIcsStream(buf: Buffer): IcsResult {
   let target: Map<number, unknown> | null = null;
   let section = '';
   let message: IcsMessage | null = null;
+  const outer: IcsMessage[] = [];
+  const empty = (): IcsMessage => ({ header: new Map(), props: new Map(), recipients: [], attachments: [], embedded: new Map(), named: new Map() });
   for (const t of readFxStream(buf)) {
     if ('marker' in t) {
       switch (t.marker) {
         case 0x40120003: // IncrSyncChg
           section = 'change';
-          message = { header: new Map(), props: new Map(), recipients: [], attachments: [] };
+          message = empty();
           target = message.header;
           break;
+        case 0x40010003: { // StartEmbed: the current attachment's embedded message
+          const inner = empty();
+          message!.embedded.set(message!.attachments.length - 1, inner);
+          outer.push(message!);
+          message = inner;
+          target = inner.props;
+          break;
+        }
+        case 0x40020003: message = outer.pop()!; target = message.attachments.at(-1)!; break; // EndEmbed
         case 0x40150003: section = 'message'; target = message!.props; res.messages.push(message!); break; // IncrSyncMessage
         case 0x40030003: target = new Map(); message!.recipients.push(target); break; // StartRecip
         case 0x40000003: target = new Map(); message!.attachments.push(target); break; // NewAttach
@@ -538,6 +602,7 @@ export function decodeIcsStream(buf: Buffer): IcsResult {
       res.state.set(t.tag, t.value as Buffer);
     } else if (target) {
       target.set(t.tag, t.value);
+      if (t.name && message && target === message.props) message.named.set(namedKey(t.name), t.value);
     }
   }
   return res;
@@ -770,25 +835,64 @@ export function decodeQueryRows(r: Reader, columns: number[]): { returnValue: nu
   return { returnValue: 0, origin, rows };
 }
 
-export function decodeOpenMessage(r: Reader): { returnValue: number; subject: string; recipients: Array<{ type: number; email: string; name: string }> } {
+export interface OpenedMessage { returnValue: number; subject: string; recipients: Array<{ type: number; email: string; name: string }>; columns: number[]; values: Array<Array<number | null>>; recipientCount?: number }
+
+/** RopOpenMessage response; `columns` and each recipient's `values` (PtypInteger32 columns only, null = error). */
+export function decodeOpenMessage(r: Reader): OpenedMessage {
   const head = responseHead(r);
-  if (head.returnValue !== 0) return { returnValue: head.returnValue, subject: '', recipients: [] };
+  if (head.returnValue !== 0) return { returnValue: head.returnValue, subject: '', recipients: [], columns: [], values: [] };
+  return openedTail(r);
+}
+
+/** RopOpenEmbeddedMessage response (MS-OXCMSG 2.2.3.16.2): Reserved, MessageId, then as RopOpenMessage. */
+export function decodeOpenEmbeddedMessage(r: Reader): OpenedMessage & { mid: bigint } {
+  const head = responseHead(r);
+  if (head.returnValue !== 0) return { returnValue: head.returnValue, subject: '', recipients: [], columns: [], values: [], mid: 0n };
+  r.u8();
+  const mid = r.u64();
+  return { ...openedTail(r), mid };
+}
+
+function openedTail(r: Reader): OpenedMessage {
   r.u8();
   const typed = (): string => { const t = r.u8(); return t === 0x04 ? r.utf16Z() : t === 0x02 || t === 0x03 ? r.asciiZ() : ''; };
   const prefix = typed();
   const normalized = typed();
-  r.u16();
-  const cols = r.u16();
-  for (let i = 0; i < cols; i++) r.u32();
+  const recipientCount = r.u16();
+  const columns = Array.from({ length: r.u16() }, () => r.u32());
   const n = r.u8();
   const recipients: Array<{ type: number; email: string; name: string }> = [];
+  const values: Array<Array<number | null>> = [];
   for (let i = 0; i < n; i++) {
-    const type = r.u8(); r.u16(); r.u16();
-    const row = new Reader(r.bytes(r.u16()));
-    row.u16();
-    recipients.push({ type, email: row.utf16Z(), name: row.utf16Z() });
+    const rcpt = recipientRow(r, columns);
+    recipients.push(rcpt.recipient);
+    values.push(rcpt.values);
   }
-  return { returnValue: 0, subject: prefix + normalized, recipients };
+  return { returnValue: 0, subject: prefix + normalized, recipients, columns, values, recipientCount };
+}
+
+/** OpenRecipientRow / the tail of a ReadRecipientRow: type, code page, reserved, sized SMTP RecipientRow. */
+function recipientRow(r: Reader, columns: number[]): { recipient: { type: number; email: string; name: string }; values: Array<number | null> } {
+  const type = r.u8(); r.u16(); r.u16();
+  const row = new Reader(r.bytes(r.u16()));
+  row.u16();
+  const recipient = { type, email: row.utf16Z(), name: row.utf16Z() };
+  const count = row.u16();
+  const flagged = row.u8() === 1;
+  return { recipient, values: columns.slice(0, count).map(() => (flagged && row.u8() !== 0 ? (row.u32(), null) : row.u32())) };
+}
+
+/** RopReadRecipients response (MS-OXCMSG 2.2.3.6.2): RowCount, then ReadRecipientRows (RowId first); the columns are those RopOpenMessage announced. */
+export function decodeReadRecipients(r: Reader, columns: number[]): { returnValue: number; rows: Array<{ rowId: number; type: number; email: string; name: string; values: Array<number | null> }> } {
+  const head = responseHead(r);
+  if (head.returnValue !== 0) return { returnValue: head.returnValue, rows: [] };
+  const n = r.u8();
+  const rows = Array.from({ length: n }, () => {
+    const rowId = r.u32();
+    const { recipient, values } = recipientRow(r, columns);
+    return { rowId, ...recipient, values };
+  });
+  return { returnValue: 0, rows };
 }
 
 // ── HTTP client ──────────────────────────────────────────────────────────────

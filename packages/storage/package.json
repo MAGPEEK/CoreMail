@@ -1,6 +1,6 @@
 {
   "name": "@coremail/storage",
-  "version": "10.10.18",
+  "version": "10.11.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -17,7 +17,8 @@
     "./idn": "./dist/idn.js",
     "./file-types": "./dist/file-types.js",
     "./follow-up": "./dist/follow-up.js",
-    "./contact-card": "./dist/contacts/contact-card.js"
+    "./contact-card": "./dist/contacts/contact-card.js",
+    "./calendar": "./dist/calendar/index.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

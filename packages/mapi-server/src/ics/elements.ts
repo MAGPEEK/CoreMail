@@ -13,11 +13,19 @@
  * keeps itself (IDs, entry IDs, instance keys, the recipient display strings).
  * Strings are written as PtypString, or PtypString8 for a client without the
  * Unicode flag.
+ *
+ * 10.11: appointments and FAI messages (objectChange) also carry named
+ * properties (propDef with the name, fx-stream.ts); an exception attachment
+ * holds its embedded message (attachmentContent = propList [StartEmbed
+ * messageContent EndEmbed], 2.2.4.3.1); a FAI message has PidTagAssociated set
+ * in its header.
  */
 import { applyContent, attachmentBag, folderBag, messageSummaryBag, recipientsFromRow } from '../objects/props.js';
+import { meetingOfInvitation } from '../objects/meeting.js';
 import { tagForUnicodePreference, type PropertyBag } from '../props/bag.js';
 import { ObjectType, Tag } from '../props/tags.js';
-import { makeId } from '../ids.js';
+import { makeId } from '../ids.js';
+import { changeNumberId } from './keys.js';
 import { isPropError } from '../props/values.js';
 import { has, SyncExtraFlag, SyncFlag, type PropertyFilter, type SyncConfig } from './config.js';
 import { Marker, FxWriter, type FxPiece } from './fx-stream.js';
@@ -25,7 +33,7 @@ import { replidIdset, MetaTag } from './state.js';
 import type { Range } from './globset.js';
 import { messageCounter } from './keys.js';
 import type { FolderNode } from '../objects/mailbox-view.js';
-import type { LogonState, RecipientState } from '../objects/state.js';
+import type { AttachmentState, LogonState, RecipientState } from '../objects/state.js';
 import type { MailStore, MessageSummary } from '../store/types.js';
 
 /** MetaTagFXDelProp (2.2.4.1.5.1): the subobjects that follow replace the existing ones. */
@@ -70,6 +78,67 @@ export interface MessageChangeContext {
   filter: PropertyFilter;
 }
 
+/** 10.11: an appointment or FAI message as one messageChangeFull (its content is computed, nothing to load). */
+export interface ObjectChange {
+  counter: bigint;
+  bag: PropertyBag;
+  recipients: readonly RecipientState[];
+  attachments: readonly AttachmentState[];
+  associated: boolean;
+  changeNumber: bigint;
+  lastModified: Date;
+  size: number;
+}
+
+/** messageChildren of an appointment (recipients with their own properties, exceptions with embedded messages). */
+function writeChildren(w: FxWriter, recipients: readonly RecipientState[], attachments: readonly AttachmentState[], unicode: boolean, filter: Pick<PropertyFilter, 'recipients' | 'attachments'>): void {
+  if (filter.recipients) {
+    w.prop(META_FX_DEL_PROP, Tag.MessageRecipients);
+    for (const r of recipients) {
+      const bag = recipientBag(r);
+      for (const [t, v] of r.props) bag.set(t, v);
+      w.marker(Marker.StartRecip);
+      writeBag(w, bag, unicode);
+      w.marker(Marker.EndToRecip);
+    }
+  }
+  if (filter.attachments) {
+    w.prop(META_FX_DEL_PROP, Tag.MessageAttachments);
+    for (const a of attachments) {
+      w.marker(Marker.NewAttach);
+      w.prop(Tag.AttachNumber, a.num);
+      writeBag(w, a.props, unicode, (t) => t !== Tag.AttachNumber);
+      if (a.data) w.prop(Tag.AttachDataBinary, a.data);
+      if (a.embedded) {
+        w.marker(Marker.StartEmbed);
+        writeBag(w, a.embedded.props, unicode, (t) => !NOT_IN_PROPLIST.has(t >>> 16));
+        writeChildren(w, a.embedded.recipients, a.embedded.attachments, unicode, { recipients: true, attachments: true });
+        w.marker(Marker.EndEmbed);
+      }
+      w.marker(Marker.EndAttach);
+    }
+  }
+}
+
+/** 10.11: messageChangeFull of an appointment or a FAI message. */
+export function objectChange(ctx: Pick<MessageChangeContext, 'logon' | 'config' | 'filter'>, o: ObjectChange): FxPiece[] {
+  const { config, filter, logon } = ctx;
+  const unicode = has(config.flags, SyncFlag.Unicode);
+  const w = new FxWriter((id) => logon.named.nameOf(id)).marker(Marker.IncrSyncChg);
+  w.prop(Tag.SourceKey, o.bag.get(Tag.SourceKey)!);
+  w.prop(Tag.LastModificationTime, o.lastModified);
+  w.prop(Tag.ChangeKey, o.bag.get(Tag.ChangeKey)!);
+  w.prop(Tag.PredecessorChangeList, o.bag.get(Tag.PredecessorChangeList)!);
+  w.prop(Tag.Associated, o.associated);
+  if (has(config.extraFlags, SyncExtraFlag.Eid)) w.prop(Tag.Mid, makeId(o.counter));
+  if (has(config.extraFlags, SyncExtraFlag.MessageSize)) w.prop(Tag.MessageSize, o.size);
+  if (has(config.extraFlags, SyncExtraFlag.CN)) w.prop(Tag.ChangeNumber, changeNumberId(o.changeNumber));
+  w.marker(Marker.IncrSyncMessage);
+  writeBag(w, o.bag, unicode, (t) => !NOT_IN_PROPLIST.has(t >>> 16) && filter.property(t));
+  writeChildren(w, o.recipients, o.attachments, unicode, filter);
+  return w.pieces;
+}
+
 /** messageChangeFull of a stored message (content and attachment data loaded from the store). */
 export async function messageChange(ctx: MessageChangeContext, m: MessageSummary): Promise<FxPiece[]> {
   const { config, filter } = ctx;
@@ -77,8 +146,15 @@ export async function messageChange(ctx: MessageChangeContext, m: MessageSummary
   const bag = messageSummaryBag(ctx.logon, ctx.folderCounter, m);
   const content = await ctx.store.loadContent(m);
   applyContent(bag, content);
+  let recipients = recipientsFromRow(m, content);
+  // 10.11: an iMIP mail is a meeting message (objects/meeting.ts)
+  const meeting = content.calendar ? meetingOfInvitation(ctx.logon, ctx.folderCounter, messageCounter(m), content.calendar, new Date()) : null;
+  if (meeting) {
+    for (const [t, v] of meeting.props) bag.set(t, v);
+    if (meeting.recipients) recipients = meeting.recipients;
+  }
 
-  const w = new FxWriter().marker(Marker.IncrSyncChg);
+  const w = new FxWriter((id) => ctx.logon.named.nameOf(id)).marker(Marker.IncrSyncChg);
   w.prop(Tag.SourceKey, bag.get(Tag.SourceKey)!);
   w.prop(Tag.LastModificationTime, m.createdAt);
   w.prop(Tag.ChangeKey, bag.get(Tag.ChangeKey)!);
@@ -93,9 +169,11 @@ export async function messageChange(ctx: MessageChangeContext, m: MessageSummary
 
   if (filter.recipients) {
     w.prop(META_FX_DEL_PROP, Tag.MessageRecipients);
-    for (const r of recipientsFromRow(m, content)) {
+    for (const r of recipients) {
+      const rb = recipientBag(r);
+      for (const [t, v] of r.props) rb.set(t, v);
       w.marker(Marker.StartRecip);
-      writeBag(w, recipientBag(r), unicode);
+      writeBag(w, rb, unicode);
       w.marker(Marker.EndToRecip);
     }
   }

@@ -21,6 +21,9 @@ import { BufferWriter } from '../../wire/writer.js';
 import { folderBag, messageSummaryBag } from '../../objects/props.js';
 import { rowsBytes } from '../../objects/footprint.js';
 import { folderNode, refreshView } from './common.js';
+import { calendarItems } from './calendar.js';
+import { appointmentOf } from '../../objects/appointment.js';
+import { associatedBag } from '../../objects/associated.js';
 import type { LogonState, SortOrder, TableState } from '../../objects/state.js';
 
 const TABLE_STATUS_COMPLETE = 0x00;
@@ -51,7 +54,17 @@ async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState)
       return bag;
     });
   }
-  if (src.associated || !node.record) return [];
+  if (src.associated) {
+    const rows = await ctx.store.listAssociated(logon.mailbox.mailboxId, node.counter);
+    return rows.map((r) => associatedBag(logon.guids, logon.named, r));
+  }
+  if (node.calendar) {
+    const now = ctx.now();
+    return (await calendarItems(ctx.store, logon, node.calendar.id))
+      .map((i) => appointmentOf(logon, node.counter, i.counter, i.record, now)?.props)
+      .filter((bag): bag is PropertyBag => bag !== undefined);
+  }
+  if (!node.record) return [];
   const messages = await ctx.store.listMessages(node.record.id);
   return messages.map((m) => messageSummaryBag(logon, node.counter, m));
 }

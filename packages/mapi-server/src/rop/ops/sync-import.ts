@@ -12,12 +12,16 @@
  * (MapiObject, persistent) — so the object is reachable by that ID at once and
  * a later change updates it; a draft saved again keeps its ID. An ID that
  * cannot be kept is replaced by a server ID (the next download swaps the
- * client's copy). Folder associated information is accepted and not kept. A
- * stored message is never rewritten: an imported change of a received
- * message applies its read state; a changed draft replaces the draft.
+ * client's copy). A stored message is never rewritten: an imported change of a
+ * received message applies its read state; a changed draft replaces the draft.
+ * 10.11: appointments (calendar folders) and folder associated information (FAI,
+ * any folder) are written by their own writers (message.ts persistAppointment /
+ * persistAssociated), keep client IDs the same way and are versioned by their
+ * change numbers; calendar subfolders are created, renamed and deleted as
+ * calendars (rop/ops/calendar.ts).
  *
  * The collector's ICS state records the change number of every change written
- * (CnsetSeen; read states: CnsetRead), so the client's next download does not
+ * (CnsetSeen; read states: CnsetRead; FAI messages: CnsetSeenFAI), so the client's next download does not
  * send its own changes back (3.2.5.9.4.3–3.2.5.9.4.6).
  *
  * Conflict detection on RopSynchronizationImportMessageChange (3.1.5.6.1) with
@@ -43,10 +47,13 @@ import { emptyState, type IcsState, type SyncKind } from '../../ics/state.js';
 import { MAX_LOCAL_IDS_PER_REQUEST, MAX_LOCAL_IDS_PER_SESSION } from '../../store/local-ids.js';
 import { composeMessage } from './compose.js';
 import { folderNode, folderRecordId, keepFolderPointers, keepMessageId, refreshView } from './common.js';
+import { calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, findCalendarItem, renameCalendarFolder } from './calendar.js';
+import { deleteFolderMessages } from './folder.js';
+import { appointmentOf, snapshotOf } from '../../objects/appointment.js';
 import type { StoreGuids } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { ImportTarget, LogonState, MessageState, SyncUpload } from '../../objects/state.js';
-import { MailboxFullError, type MailStore, type MessageSummary } from '../../store/types.js';
+import { MailboxFullError, type MailStore, type MapiObjectTarget, type MessageSummary } from '../../store/types.js';
 
 const IMPORT_ASSOCIATED = 0x10;
 const IMPORT_FAIL_ON_CONFLICT = 0x40;
@@ -87,21 +94,16 @@ function collector(ctx: RopContext, index: number, kind: SyncKind): { logon: Log
   return obj;
 }
 
-async function collectorFolder(ctx: RopContext, logon: LogonState, sync: SyncUpload): Promise<string> {
-  await refreshView(ctx.store, logon);
-  return folderRecordId(folderNode(logon, sync.folderCounter));
-}
-
-/** Records a written change number in the collector's state (3.2.5.9.4). */
-function recordChange(state: IcsState, guids: StoreGuids, cn: bigint, readOnly = false): void {
-  (readOnly ? state.cnsetRead : state.cnsetSeen).add(guids.replica, [cn]);
+/** Records a written change number in the collector's state (3.2.5.9.4); `set` read: a read state, fai: a FAI message. */
+export function recordChange(state: IcsState, guids: StoreGuids, cn: bigint, set: 'seen' | 'read' | 'fai' = 'seen'): void {
+  ({ seen: state.cnsetSeen, read: state.cnsetRead, fai: state.cnsetSeenFai })[set].add(guids.replica, [cn]);
 }
 
 /**
  * A client ID a new object may keep: from a range RopGetLocalReplicaIds handed
  * to this mailbox (when the counter is known) and used by no object yet.
  */
-async function keepableClientId(store: MailStore, mailboxId: string, id: bigint): Promise<boolean> {
+export async function keepableClientId(store: MailStore, mailboxId: string, id: bigint): Promise<boolean> {
   if (!isLocalReplicaId(id)) return false;
   const below = await store.localIdsHandedOutBelow(mailboxId);
   if (below !== null && id >= below) return false;
@@ -109,7 +111,7 @@ async function keepableClientId(store: MailStore, mailboxId: string, id: bigint)
 }
 
 /** Binds a client ID to a new object when it may keep it, else remembers it as replaced; returns whether it was kept. */
-async function adoptOrReplace(store: MailStore, mailboxId: string, target: { messageId: string } | { folderId: string }, id: bigint | null): Promise<boolean> {
+export async function adoptOrReplace(store: MailStore, mailboxId: string, target: MapiObjectTarget, id: bigint | null): Promise<boolean> {
   if (id === null) return false;
   if (await keepableClientId(store, mailboxId, id)) {
     await store.bindMapiObject(mailboxId, target, { clientId: id });
@@ -141,7 +143,7 @@ export const ropOpenCollector = defineRop<OpenCollectorReq>({
 interface ImportMessageReq { inputIndex: number; outputIndex: number; importFlag: number; values: TaggedValue[] }
 
 /** The version decision of 3.1.5.6.1: the server already has it, the client's is newer, or a conflict. */
-export function compareVersions(guids: StoreGuids, stored: MessageSummary, uploaded: Buffer | null): 'known' | 'newer' | 'conflict' {
+export function compareVersions(guids: StoreGuids, stored: Pick<MessageSummary, 'createdModSeq' | 'pcl'>, uploaded: Buffer | null): 'known' | 'newer' | 'conflict' {
   if (!uploaded) return 'newer'; // no PCL: nothing to compare, the change applies
   const client = parsePcl(uploaded);
   const server = contentPcl(guids, stored);
@@ -176,9 +178,14 @@ export const ropImportMessageChange = defineRop<ImportMessageReq>({
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
     const { logon, sync } = collector(ctx, req.inputIndex, 'contents');
-    const folderId = await collectorFolder(ctx, logon, sync);
+    await refreshView(ctx.store, logon);
+    const node = folderNode(logon, sync.folderCounter);
     const associated = (req.importFlag & IMPORT_ASSOCIATED) !== 0;
-    const imported: ImportTarget = associated ? { kind: 'dropped' } : await messageImportTarget(ctx, logon, sync, folderId, req);
+    if (associated || node.calendar) {
+      putObject(ctx, req.outputIndex, { kind: 'message', logon, message: await objectImport(ctx, logon, sync, node, req, associated) });
+      return okResponse(RopId.SynchronizationImportMessageChange, req.outputIndex).u64(0n).toBuffer();
+    }
+    const imported: ImportTarget = await messageImportTarget(ctx, logon, sync, folderRecordId(node), req);
     // The server object starts without client-settable properties (3.2.5.9.4.2).
     const message: MessageState = {
       folderCounter: sync.folderCounter, counter: ctx.session.nextDraftCounter(), summary: null, props: new Map(),
@@ -256,7 +263,7 @@ async function saveNew(store: MailStore, logon: LogonState, message: MessageStat
 /** RopSaveChangesMessage of a message created by RopSynchronizationImportMessageChange. */
 export async function saveImported(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
   const target = message.imported;
-  if (!target || message.associated || target.kind === 'dropped') return;
+  if (!target || message.associated || target.kind === 'dropped' || target.kind === 'object') return;
   const saved = target.kind === 'existing'
     ? await saveExisting(store, logon, message, target.summary, target.pcl)
     : await saveNew(store, logon, message, target);
@@ -265,6 +272,50 @@ export async function saveImported(store: MailStore, logon: LogonState, message:
   message.counter = messageCounter(saved.row);
   // A second save of the same object changes the stored message, never adds another one.
   message.imported = { kind: 'existing', summary: saved.row, pcl: saved.row.pcl, uploadState: target.uploadState };
+}
+
+/**
+ * 10.11: the new server object of an imported appointment (calendar folder) or FAI message:
+ * the version decision against the stored one's change number and PCL; a new object keeps
+ * the client's ID when it may (decided when it is saved). The object starts empty.
+ */
+async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload, node: FolderNode, req: ImportMessageReq, associated: boolean): Promise<MessageState> {
+  const id = globcntOfSourceKey(logon.guids, binaryOf(req.values, Tag.SourceKey));
+  const pcl = uploadedPcl(req.values);
+  const message: MessageState = {
+    folderCounter: node.counter, counter: ctx.session.nextDraftCounter(), summary: null, props: new Map(),
+    recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true, submitted: false,
+    associated, imported: { kind: 'object', clientId: null, pcl, uploadState: sync.state },
+  };
+  if (!associated) {
+    if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+    message.appointment = { calendarId: node.calendar!.id, record: null, base: null };
+  }
+  if (id === null) return message; // a foreign source key: a new object with a server ID
+  let stored: { changeNumber: bigint; pcl: Buffer | null } | null = null;
+  if (associated) {
+    stored = (await ctx.store.listAssociated(logon.mailbox.mailboxId, node.counter)).find((r) => r.counter === id) ?? null;
+  } else {
+    const record = await findCalendarItem(ctx.store, logon, node.calendar!.id, id);
+    // the client's change applies to the appointment as the server has it now
+    const served = record ? appointmentOf(logon, node.counter, id, record, ctx.now()) : null;
+    if (record && served) message.appointment = { calendarId: record.calendarId, record, base: snapshotOf(served) };
+    stored = served ? record : null;
+  }
+  if (stored) {
+    const verdict = compareVersions(logon.guids, { createdModSeq: stored.changeNumber, pcl: stored.pcl }, pcl);
+    if (verdict === 'known') throw new RopError(Ec.SyncIgnore, 'the server has this change or a successor');
+    if (verdict === 'conflict') {
+      if (req.importFlag & IMPORT_FAIL_ON_CONFLICT) throw new RopError(Ec.SyncConflict, 'conflicting versions');
+      message.imported = { kind: 'dropped' };
+    }
+    message.counter = id;
+    return message;
+  }
+  // Not here: a server object or a kept client ID that is gone (deleted, moved away) — the deletion wins.
+  if (!isLocalReplicaId(id) || (await ctx.store.clientIdOwner(logon.mailbox.mailboxId, id)) !== null) message.imported = { kind: 'dropped' };
+  else message.imported = { kind: 'object', clientId: id, pcl, uploadState: sync.state };
+  return message;
 }
 
 // ── RopSynchronizationImportHierarchyChange ──────────────────────────────────
@@ -292,6 +343,10 @@ export const ropImportHierarchyChange = defineRop<ImportHierarchyReq>({
     if (!name) throw new RopError(Ec.InvalidParameter, 'empty folder name');
     const gc = globcntOfSourceKey(logon.guids, binaryOf(req.hierarchy, Tag.SourceKey));
     const existing = gc !== null ? view.get(gc) : undefined;
+    if (existing?.calendar || (parent.special === 'calendar' && parent.calendar)) {
+      await importCalendarFolder(ctx, logon, sync, existing, parent, name, gc);
+      return okResponse(RopId.SynchronizationImportHierarchyChange, req.inputIndex).u64(0n).toBuffer();
+    }
     // An unchanged folder (also a special one outside the IPM subtree) is accepted as it is.
     const unchanged = existing !== undefined && existing.displayName === name && existing.parentCounter === parent.counter;
     if (!unchanged && !parent.record && parent.special !== 'ipmSubtree') {
@@ -311,6 +366,32 @@ export const ropImportHierarchyChange = defineRop<ImportHierarchyReq>({
     return okResponse(RopId.SynchronizationImportHierarchyChange, req.inputIndex).u64(0n).toBuffer();
   },
 });
+
+/**
+ * 10.11: a calendar folder change: a folder under Calendar is a calendar (created under the
+ * client's ID when it may keep it, renamed); the Calendar folder itself stays as it is.
+ */
+async function importCalendarFolder(
+  ctx: RopContext, logon: LogonState, sync: SyncUpload, existing: FolderNode | undefined, parent: FolderNode, name: string, gc: bigint | null,
+): Promise<void> {
+  const mailboxId = logon.mailbox.mailboxId;
+  let calendarId: string | null = null; // the calendar whose new state the client has
+  if (existing) {
+    const unchanged = existing.displayName === name && existing.parentCounter === parent.counter;
+    if (!unchanged) {
+      if (parent.special !== 'calendar' || !existing.calendar) throw new RopError(Ec.AccessDenied, 'calendar folders stay under Calendar');
+      await renameCalendarFolder(ctx.store, logon, existing, name);
+    }
+    calendarId = existing.calendar?.id ?? null;
+  } else if (logon.view.children(parent.counter).some((c) => c.displayName.toLowerCase() === name.toLowerCase())) {
+    if (gc !== null && isLocalReplicaId(gc)) await ctx.store.addReplacedLocalIds(mailboxId, [gc]);
+  } else {
+    const id = await createCalendarFolder(ctx.store, logon, name);
+    if (await adoptOrReplace(ctx.store, mailboxId, { calendarId: id }, gc)) calendarId = id;
+  }
+  const node = calendarId !== null ? (await refreshView(ctx.store, logon)).ofCalendar(calendarId) : undefined;
+  if (node) recordChange(sync.state, logon.guids, folderChangeNumber(node));
+}
 
 /**
  * A folder the client created: stored under the client's ID when it may keep
@@ -362,15 +443,16 @@ export const ropImportDeletes = defineRop<ImportDeletesReq>({
     if (hierarchy) {
       const view = await refreshView(ctx.store, logon);
       const nodes = ids.map((id) => view.get(id)).filter((n): n is FolderNode => n !== undefined);
-      if (nodes.some((n) => !n.record || n.role)) throw new RopError(Ec.AccessDenied, 'this folder cannot be deleted');
-      for (const n of nodes) await ctx.store.deleteFolder(logon.mailbox, n.record!.id, true);
+      if (nodes.some((n) => !calendarSubfolder(n) && (!n.record || n.role))) throw new RopError(Ec.AccessDenied, 'this folder cannot be deleted');
+      for (const n of nodes) {
+        if (calendarSubfolder(n)) await deleteCalendarFolder(ctx.store, logon, n, true);
+        else await ctx.store.deleteFolder(logon.mailbox, n.record!.id, true);
+      }
       await refreshView(ctx.store, logon);
     } else {
-      const folderId = await collectorFolder(ctx, logon, sync);
-      // Messages already gone are ignored (3.2.5.9.4.5).
-      const stored = await ctx.store.findMessagesByCounters(folderId, ids);
-      const uids = [...stored.values()].map((m) => m.uid);
-      if (uids.length > 0) await ctx.store.deleteMessages(logon.mailbox, folderId, uids);
+      await refreshView(ctx.store, logon);
+      // FAI messages, appointments or mail; those already gone are ignored (3.2.5.9.4.5).
+      await deleteFolderMessages(ctx.store, logon, folderNode(logon, sync.folderCounter), ids);
     }
     return okResponse(RopId.SynchronizationImportDeletes, req.inputIndex).toBuffer();
   },
@@ -396,7 +478,11 @@ export const ropImportReadStateChanges = defineRop<ReadStateReq>({
   responseIndex: (req) => req.inputIndex,
   async execute(ctx, req) {
     const { logon, sync } = collector(ctx, req.inputIndex, 'contents');
-    const folderId = await collectorFolder(ctx, logon, sync);
+    await refreshView(ctx.store, logon);
+    const node = folderNode(logon, sync.folderCounter);
+    // 10.11: appointments have no read state (a calendar download sends none): nothing to apply
+    if (node.calendar) return okResponse(RopId.SynchronizationImportReadStateChanges, req.inputIndex).toBuffer();
+    const folderId = folderRecordId(node);
     const wanted = new Map<bigint, boolean>();
     for (const s of req.states) {
       const gc = globcntOfSourceKey(logon.guids, s.key);
@@ -407,7 +493,7 @@ export const ropImportReadStateChanges = defineRop<ReadStateReq>({
       const read = wanted.get(gc)!;
       if (summary.flags.includes(SEEN) === read) continue;
       const cn = await ctx.store.setRead(logon.mailbox, summary, read);
-      if (cn !== null) recordChange(sync.state, logon.guids, cn, true);
+      if (cn !== null) recordChange(sync.state, logon.guids, cn, 'read');
     }
     return okResponse(RopId.SynchronizationImportReadStateChanges, req.inputIndex).toBuffer();
   },
@@ -432,9 +518,16 @@ export const ropImportMessageMove = defineRop<MoveReq>({
   responseIndex: (req) => req.inputIndex,
   async execute(ctx, req) {
     const { logon, sync } = collector(ctx, req.inputIndex, 'contents');
-    const targetId = await collectorFolder(ctx, logon, sync);
+    await refreshView(ctx.store, logon);
+    const targetNode = folderNode(logon, sync.folderCounter);
     const folder = globcntOfSourceKey(logon.guids, req.sourceFolder);
-    const sourceId = folder !== null ? logon.view.get(folder)?.record?.id : undefined;
+    const sourceNode = folder !== null ? logon.view.get(folder) : undefined;
+    if (targetNode.calendar || sourceNode?.calendar) {
+      await importAppointmentMove(ctx, logon, sync, sourceNode, targetNode, req);
+      return okResponse(RopId.SynchronizationImportMessageMove, req.inputIndex).u64(0n).toBuffer();
+    }
+    const targetId = folderRecordId(targetNode);
+    const sourceId = sourceNode?.record?.id;
     const id = globcntOfSourceKey(logon.guids, req.sourceMessage);
     const source = sourceId && id !== null ? (await ctx.store.findMessagesByCounters(sourceId, [id])).get(id) : undefined;
     if (!sourceId || !source) throw new RopError(Ec.NotFound, 'source message not found');
@@ -450,6 +543,36 @@ export const ropImportMessageMove = defineRop<MoveReq>({
     return okResponse(RopId.SynchronizationImportMessageMove, req.inputIndex).u64(0n).toBuffer();
   },
 });
+
+/**
+ * 10.11: a move with a calendar on either side, as online mode (folder.ts moveAppointments) does
+ * it: an appointment moved into the collector's calendar from another calendar takes the client's
+ * destination ID; one moved to Deleted Items is deleted (Deleted Items keeps no appointments), and
+ * the client's destination ID is retired so the next download of Deleted Items removes its copy.
+ * Mail into a calendar or appointments into another mail folder: ecNotSupported.
+ */
+async function importAppointmentMove(ctx: RopContext, logon: LogonState, sync: SyncUpload, source: FolderNode | undefined, target: FolderNode, req: MoveReq): Promise<void> {
+  if (!source?.calendar) throw new RopError(Ec.NotSupported, 'only appointments move into a calendar');
+  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+  const toTrash = target.role === 'trash';
+  if (!target.calendar && !toTrash) throw new RopError(Ec.NotSupported, 'appointments move only between calendars');
+  const id = globcntOfSourceKey(logon.guids, req.sourceMessage);
+  const [eventId] = id !== null ? await calendarEventIds(ctx.store, logon, source.calendar.id, [id]) : [];
+  if (!eventId) throw new RopError(Ec.NotFound, 'source appointment not found');
+  const destination = globcntOfSourceKey(logon.guids, req.destinationMessage);
+  const mailboxId = logon.mailbox.mailboxId;
+  if (toTrash) {
+    if ((await ctx.store.deleteCalendarEvents(logon.mailbox, [eventId])) === 0) throw new RopError(Ec.NotFound, 'source appointment not found');
+    // no message in the destination folder: no change number to record (3.2.5.9.4.4)
+    if (destination !== null && isLocalReplicaId(destination)) await ctx.store.addReplacedLocalIds(mailboxId, [destination]);
+    return;
+  }
+  const moved = await ctx.store.moveCalendarEvent(logon.mailbox, eventId, target.calendar!.id, false);
+  if (!moved.ok) throw new RopError(Ec.NotFound, 'source appointment not found');
+  if (!(await adoptOrReplace(ctx.store, mailboxId, { calendarEventId: eventId }, destination))) return;
+  const after = (await ctx.store.calendarEvents(logon.mailbox, [eventId]))[0];
+  if (after) recordChange(sync.state, logon.guids, after.changeNumber);
+}
 
 // ── RopGetLocalReplicaIds / RopSetLocalReplicaMidsetDeleted ──────────────────
 

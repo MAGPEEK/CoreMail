@@ -7,7 +7,7 @@ import type { PropertyBag } from '../props/bag.js';
 import type { Restriction } from '../props/restriction.js';
 import type { NamedPropertyMap } from '../props/named.js';
 import type { StoreGuids } from '../ids.js';
-import type { AttachmentRecord, MailboxRef, MessageSummary } from '../store/types.js';
+import type { AttachmentRecord, CalendarEventRecord, MailboxRef, MessageSummary } from '../store/types.js';
 import type { MailboxView } from './mailbox-view.js';
 import type { SyncConfig } from '../ics/config.js';
 import type { IcsState, StateUpload, SyncKind } from '../ics/state.js';
@@ -49,6 +49,8 @@ export interface AttachmentState {
   data: Buffer | null;
   /** SaveChangesAttachment was called (new attachments only count afterwards). */
   saved: boolean;
+  /** 10.11: the embedded message of an appointment exception (RopOpenEmbeddedMessage). */
+  embedded?: MessageState;
 }
 
 export interface MessageState {
@@ -69,6 +71,28 @@ export interface MessageState {
   associated: boolean;
   /** Created by RopSynchronizationImportMessageChange: what RopSaveChangesMessage writes. */
   imported: ImportTarget | null;
+  /** 10.11: an appointment of a calendar folder (what RopSaveChangesMessage writes to). */
+  appointment?: AppointmentContext;
+  /** 10.11: an embedded message (appointment exception): RopSaveChangesMessage commits it to this attachment only. */
+  embeddedIn?: AttachmentState;
+}
+
+/**
+ * 10.11: the calendar event behind an appointment. record = the event as last served or
+ * saved (null: created in this session, not saved yet); base = a copy of the message as
+ * the client got it then, so a save writes only what the client changed since.
+ */
+export interface AppointmentContext {
+  calendarId: string;
+  record: CalendarEventRecord | null;
+  base: MessageSnapshot | null;
+}
+
+/** 10.11: properties, recipients and attachments of a message at one point in time. */
+export interface MessageSnapshot {
+  props: PropertyBag;
+  recipients: RecipientState[];
+  attachments: AttachmentState[];
 }
 
 /**
@@ -82,6 +106,11 @@ export interface MessageState {
 export type ImportTarget =
   | { kind: 'new'; folderId: string; clientId: bigint | null; replacedId: bigint | null; pcl: Buffer | null; uploadState: IcsState }
   | { kind: 'existing'; summary: MessageSummary; pcl: Buffer | null; uploadState: IcsState }
+  /**
+   * 10.11: an appointment (MessageState.appointment) or a FAI message (associated): written by
+   * their own writers; `clientId` = the ID a new object may keep (null: stored or foreign).
+   */
+  | { kind: 'object'; clientId: bigint | null; pcl: Buffer | null; uploadState: IcsState }
   | { kind: 'dropped' };
 
 export type StreamTarget =

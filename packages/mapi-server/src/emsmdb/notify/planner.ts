@@ -37,6 +37,8 @@ export interface PlanInput {
   newMessages: readonly NewMessageFact[];
   subscriptions: ReadonlyArray<{ handle: number; subscription: NotificationSubscription }>;
   tables: ReadonlyArray<{ handle: number; source: TableSource }>;
+  /** 10.11: folders whose content changed with the same counts (appointments changed in place): ObjectModified anyway. */
+  modified?: ReadonlySet<bigint>;
 }
 
 const MSGFLAG_READ = 0x0001;
@@ -54,7 +56,7 @@ function countsChanged(before: FolderFacts | undefined, after: FolderFacts): boo
 export function planNotifications(input: PlanInput): QueuedNotification[] {
   const out: QueuedNotification[] = [];
   const touched = [...input.after.values()].filter((f) => !input.changedFolders || input.changedFolders.has(f.counter));
-  const recounted = touched.filter((f) => countsChanged(input.before.get(f.counter), f));
+  const recounted = touched.filter((f) => input.modified?.has(f.counter) || countsChanged(input.before.get(f.counter), f));
   const contentChange = input.kinds.includes('messages') || input.kinds.includes('flags');
 
   for (const { handle, subscription: sub } of input.subscriptions) {

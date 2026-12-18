@@ -8,13 +8,20 @@
  *   hierarchy: *folderChange  [deletions] state IncrSyncEnd
  * The checkpoint state (RopSynchronizationGetTransferState) reflects the
  * elements handed out so far.
+ * 10.11: every contents download lists the folder's FAI messages (sent with
+ * SynchronizationFlags FAI); a calendar folder's messages are its appointments,
+ * versioned by the change numbers the store keeps per event version.
  */
 import { lookupProperty } from '../props/bag.js';
 import { evaluateRestriction } from '../props/restriction.js';
 import { messageSummaryBag } from '../objects/props.js';
+import { appointmentOf } from '../objects/appointment.js';
+import { associatedBag } from '../objects/associated.js';
+import { APPOINTMENT_COUNTER_RANGE } from '../ids.js';
+import { countersOf } from '../rop/ops/calendar.js';
 import { heldBytes } from '../objects/footprint.js';
 import { has, propertyFilter, SyncExtraFlag, SyncFlag, type SyncConfig } from './config.js';
-import { deletions, folderChange, messageChange, readStateChanges } from './elements.js';
+import { deletions, folderChange, messageChange, objectChange, readStateChanges } from './elements.js';
 import { FxWriter, Marker, type FxPiece } from './fx-stream.js';
 import { contains, intersect, rangesOf } from './globset.js';
 import { LOCAL_ID_RANGE, messageCounter } from './keys.js';
@@ -26,7 +33,8 @@ import { FastTransferSource } from './transfer.js';
 import { writeState, type IcsState } from './state.js';
 import { refreshView } from '../rop/ops/common.js';
 import type { LogonState } from '../objects/state.js';
-import type { MailStore, MessageSummary, SyncRow } from '../store/types.js';
+import type { AssociatedRecord, CalendarEventRecord, MailStore, MessageSummary, SyncRow } from '../store/types.js';
+import type { PropertyBag } from '../props/bag.js';
 
 export interface DownloadTransfer {
   source: FastTransferSource;
@@ -58,24 +66,49 @@ async function knownClientIds(store: MailStore, logon: LogonState, state: IcsSta
 /** Full message summaries read per query while the changes are sent. */
 const FULL_SUMMARY_BATCH = 200;
 
-async function contentsDownload(store: MailStore, logon: LogonState, config: SyncConfig, state: IcsState): Promise<DownloadTransfer> {
+/** 10.11: an appointment or FAI message as a plan row (modSeq = its change number, clientId = its ID). */
+const objectRow = (id: string, counter: bigint, changeNumber: bigint, createdAt: Date): SyncRow => (
+  { id, uid: 0, flags: ['\\Seen'], modSeq: changeNumber, createdAt, clientId: counter }
+);
+
+/** 10.11: the appointments of a calendar as plan rows, in creation order. */
+async function calendarRows(store: MailStore, logon: LogonState, calendarId: string): Promise<SyncRow[]> {
+  // change numbers first: an event created in between has a newer one than the mailbox modSeq read before
+  const cns = await store.calendarChangeNumbers(logon.mailbox, calendarId);
+  const { keys, counters } = await countersOf(store, logon);
+  return keys.filter((k) => k.calendarId === calendarId && cns.has(k.id)).map((k) => objectRow(k.id, counters.get(k.id)!, cns.get(k.id)!, new Date(0)));
+}
+
+async function contentsDownload(store: MailStore, logon: LogonState, config: SyncConfig, state: IcsState, now: Date): Promise<DownloadTransfer> {
   const mailboxId = logon.mailbox.mailboxId;
   const highestModSeq = await store.highestModSeq(mailboxId);
   const view = await refreshView(store, logon);
-  const record = view.get(config.folderCounter)?.record ?? null;
+  const node = view.get(config.folderCounter);
+  const record = node?.record ?? null;
+  const calendar = node?.calendar ?? null;
   const restriction = config.restriction;
+  const fai = new Map((await store.listAssociated(mailboxId, config.folderCounter)).map((r) => [`fai:${r.counter}`, r]));
+  const faiRows = [...fai.values()].map((r) => objectRow(`fai:${r.counter}`, r.counter, r.changeNumber, r.createdAt));
   // 10.9.6: plan from a slim read; full summaries only for the changes, read in batches as they are sent.
   // A restriction is evaluated on the full summary, so a restricted download reads it all.
-  const messages: SyncRow[] = !record ? [] : restriction ? await store.listMessages(record.id) : await store.listSyncRows(record.id);
+  const messages: SyncRow[] = calendar ? await calendarRows(store, logon, calendar.id)
+    : !record ? [] : restriction ? await store.listMessages(record.id) : await store.listSyncRows(record.id);
+  // shortcut: a restricted calendar download reads every event of the calendar up front.
+  const events = calendar && restriction ? await store.calendarEvents(logon.mailbox, messages.map((m) => m.id)) : [];
+  const eventBags = new Map(events.map((e) => [e.id, appointmentOf(logon, config.folderCounter, 0n, e, now)?.props ?? new Map()]));
   const inScope = (m: SyncRow): boolean => {
     if (!restriction) return true;
-    const bag = messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
+    const bag: PropertyBag = calendar ? eventBags.get(m.id) ?? new Map() : messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
     return evaluateRestriction(restriction, (t) => lookupProperty(bag, t));
   };
   const input: ContentsInput<SyncRow> = {
     guids: logon.guids, messages, inScope, state, highestModSeq,
     knownClientIds: await knownClientIds(store, logon, state),
+    associated: faiRows,
+    ...(calendar ? { serverRanges: [APPOINTMENT_COUNTER_RANGE] } : {}),
     options: {
+      associated: has(config.flags, SyncFlag.FAI),
+      rewrites: calendar !== null,
       normal: has(config.flags, SyncFlag.Normal),
       readState: has(config.flags, SyncFlag.ReadState),
       noDeletions: has(config.flags, SyncFlag.NoDeletions),
@@ -86,14 +119,33 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   };
   const plan = planContents(input);
   const changeCtx = { store, logon, folderCounter: config.folderCounter, config, filter: propertyFilter(config) };
+  const faiChange = (r: AssociatedRecord): FxPiece[] => objectChange(changeCtx, {
+    counter: r.counter, bag: associatedBag(logon.guids, logon.named, r), recipients: [], attachments: [], associated: true,
+    changeNumber: r.changeNumber, lastModified: r.updatedAt, size: r.props.length,
+  });
+  const appointmentChange = (m: SyncRow, e: CalendarEventRecord): FxPiece[] => {
+    const a = appointmentOf(logon, config.folderCounter, m.clientId!, e, now);
+    return a ? objectChange(changeCtx, {
+      counter: m.clientId!, bag: a.props, recipients: a.recipients, attachments: a.attachments, associated: false,
+      changeNumber: e.changeNumber, lastModified: e.updatedAt, size: Buffer.byteLength(e.icalData),
+    }) : [];
+  };
   async function* elements(): AsyncGenerator<FxPiece[]> {
     for (let i = 0; i < plan.changes.length; i += FULL_SUMMARY_BATCH) {
       const batch = plan.changes.slice(i, i + FULL_SUMMARY_BATCH);
-      const loaded = restriction || !record ? batch as MessageSummary[] : await store.messagesByRowIds(record.id, batch.map((m) => m.id));
+      const normal = batch.filter((m) => !plan.associated.has(m));
+      const loaded: Array<MessageSummary | CalendarEventRecord> = calendar
+        ? (events.length > 0 ? events : await store.calendarEvents(logon.mailbox, normal.map((m) => m.id)))
+        : restriction || !record ? normal as MessageSummary[] : await store.messagesByRowIds(record.id, normal.map((m) => m.id));
       const full = new Map(loaded.map((m) => [m.id, m]));
       // A change deleted or moved away since the slim read is an empty element: the
       // client's state names its ID, so the next download reports it deleted.
-      for (const m of batch) { const f = full.get(m.id); yield f ? await messageChange(changeCtx, f) : []; }
+      for (const m of batch) {
+        if (plan.associated.has(m)) { yield faiChange(fai.get(m.id)!); continue; }
+        const f = full.get(m.id);
+        if (!f) yield [];
+        else yield calendar ? appointmentChange(m, f as CalendarEventRecord) : await messageChange(changeCtx, f as MessageSummary);
+      }
     }
     const reads = plan.readChanges.filter(isRead).map(messageCounter);
     const unreads = plan.readChanges.filter((m) => !isRead(m)).map(messageCounter);
@@ -106,7 +158,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   return {
     source,
     checkpoint: () => contentsStateAfter(input, plan, Math.min(source.completed, plan.changes.length), source.finished),
-    bytes: heldBytes(messages),
+    bytes: heldBytes(messages) + heldBytes(events) + [...fai.values()].reduce((n, r) => n + r.props.length, 0),
   };
 }
 
@@ -130,6 +182,6 @@ async function hierarchyDownload(store: MailStore, logon: LogonState, config: Sy
   };
 }
 
-export function startDownload(store: MailStore, logon: LogonState, config: SyncConfig, state: IcsState): Promise<DownloadTransfer> {
-  return config.kind === 'contents' ? contentsDownload(store, logon, config, state) : hierarchyDownload(store, logon, config, state);
+export function startDownload(store: MailStore, logon: LogonState, config: SyncConfig, state: IcsState, now = new Date()): Promise<DownloadTransfer> {
+  return config.kind === 'contents' ? contentsDownload(store, logon, config, state, now) : hierarchyDownload(store, logon, config, state);
 }

@@ -14,32 +14,20 @@
  * 5 = last), wHour:wMinute the local time of the change (before the change). wMonth 0 =
  * no daylight saving time.
  *
- * Encoding derives the rule of an IANA zone from its offsets in a given year; decoding
- * maps a device's structure back to the IANA zone with the same rule (name hints first,
- * then every zone the runtime knows).
+ * The rule logic (IANA zone ↔ rule) is shared with MAPI in @coremail/storage/calendar.
  */
-import { resolveTzid, utcToWallClockMs, isValidTimeZone } from '@coremail/core/calendar';
+import { isValidTimeZone } from '@coremail/core/calendar';
+import { ianaForZoneRule, zoneRuleOf, type SystemTime, type ZoneRule } from '@coremail/storage/calendar';
 
-export interface SystemTime {
-  year: number; month: number; dayOfWeek: number; day: number;
-  hour: number; minute: number; second: number; milliseconds: number;
-}
+export type { SystemTime } from '@coremail/storage/calendar';
 
-export interface EasTimeZone {
-  bias: number;
+export interface EasTimeZone extends ZoneRule {
   standardName: string;
-  standardDate: SystemTime;
-  standardBias: number;
   daylightName: string;
-  daylightDate: SystemTime;
-  daylightBias: number;
 }
 
 const SIZE = 172;
 const NAME_CHARS = 32;
-const DAY_MS = 86_400_000;
-const MINUTE_MS = 60_000;
-const NO_DATE: SystemTime = { year: 0, month: 0, dayOfWeek: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 };
 
 // ─── Binary form ─────────────────────────────────────────────────────────────
 
@@ -90,98 +78,13 @@ export function decodeTimeZone(b64: string): EasTimeZone | null {
   };
 }
 
-// ─── IANA zone → structure ───────────────────────────────────────────────────
-
-const offsetMinutes = (utcMs: number, zone: string): number => Math.round((utcToWallClockMs(utcMs, zone) - utcMs) / MINUTE_MS);
-
-interface Transition { at: number; before: number; after: number }
-
-/** Offset changes of `zone` in `year` (to the minute). */
-function transitions(zone: string, year: number): Transition[] {
-  const out: Transition[] = [];
-  const end = Date.UTC(year + 1, 0, 1);
-  for (let t = Date.UTC(year, 0, 1); t < end; t += DAY_MS) {
-    const before = offsetMinutes(t, zone);
-    if (before === offsetMinutes(t + DAY_MS, zone)) continue;
-    let lo = t / MINUTE_MS, hi = (t + DAY_MS) / MINUTE_MS;
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (offsetMinutes(mid * MINUTE_MS, zone) === before) lo = mid; else hi = mid;
-    }
-    out.push({ at: hi * MINUTE_MS, before, after: offsetMinutes(hi * MINUTE_MS, zone) });
-  }
-  return out;
-}
-
-/** Yearly rule of a change: month, weekday, week of the month (5 = last) and local time before it. */
-function ruleOf(tr: Transition): SystemTime {
-  const wall = new Date(tr.at + tr.before * MINUTE_MS);
-  const day = wall.getUTCDate();
-  const daysInMonth = new Date(Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth() + 1, 0)).getUTCDate();
-  return {
-    ...NO_DATE,
-    month: wall.getUTCMonth() + 1,
-    dayOfWeek: wall.getUTCDay(),
-    day: day + 7 > daysInMonth ? 5 : Math.ceil(day / 7),
-    hour: wall.getUTCHours(),
-    minute: wall.getUTCMinutes(),
-  };
-}
-
-/** -n without a negative zero (Bias of UTC is 0). */
-const minus = (n: number): number => (n === 0 ? 0 : -n);
+// ─── IANA zone ↔ structure ───────────────────────────────────────────────────
 
 /** The structure of IANA `zone` (or UTC for an unknown one) with the rules in effect in `year`. */
 export function timeZoneOf(zone: string, year: number): EasTimeZone {
   const name = isValidTimeZone(zone) ? zone : 'UTC';
-  const changes = transitions(name, year);
-  const toDaylight = changes.find((c) => c.after > c.before);
-  const toStandard = changes.find((c) => c.after < c.before);
-  if (!toDaylight || !toStandard) {
-    const offset = offsetMinutes(Date.UTC(year, 11, 31), name);
-    return { bias: minus(offset), standardName: name, standardDate: NO_DATE, standardBias: 0, daylightName: name, daylightDate: NO_DATE, daylightBias: 0 };
-  }
-  return {
-    bias: minus(toStandard.after),
-    standardName: name,
-    standardDate: ruleOf(toStandard),
-    standardBias: 0,
-    daylightName: name,
-    daylightDate: ruleOf(toDaylight),
-    daylightBias: minus(toDaylight.after - toDaylight.before),
-  };
+  return { ...zoneRuleOf(name, year), standardName: name, daylightName: name };
 }
-
-// ─── Structure → IANA zone ───────────────────────────────────────────────────
-
-const sameRule = (a: SystemTime, b: SystemTime, withTime: boolean): boolean =>
-  a.month === b.month && a.dayOfWeek === b.dayOfWeek && a.day === b.day && (!withTime || (a.hour === b.hour && a.minute === b.minute));
-
-function hasDaylight(tz: EasTimeZone): boolean {
-  return tz.daylightDate.month !== 0 && tz.standardDate.month !== 0 && tz.daylightBias !== tz.standardBias;
-}
-
-function matches(device: EasTimeZone, zone: string, year: number, withTime: boolean): boolean {
-  // cheap pre-check on two offsets before the per-day scan
-  const winter = offsetMinutes(Date.UTC(year, 0, 15), zone);
-  const summer = offsetMinutes(Date.UTC(year, 6, 15), zone);
-  const std = -(device.bias + device.standardBias);
-  const dst = -(device.bias + device.daylightBias);
-  if (!hasDaylight(device)) return winter === std && summer === std;
-  if (!((winter === std && summer === dst) || (winter === dst && summer === std))) return false;
-  const own = timeZoneOf(zone, year);
-  return own.bias === device.bias + device.standardBias && own.daylightBias === device.daylightBias - device.standardBias
-    && sameRule(own.standardDate, device.standardDate, withTime) && sameRule(own.daylightDate, device.daylightDate, withTime);
-}
-
-let allZones: string[] | null = null;
-function knownZones(): string[] {
-  allZones ??= Intl.supportedValuesOf('timeZone');
-  return allZones;
-}
-
-const cache = new Map<string, string | null>();
-const MAX_CACHE = 500;
 
 /**
  * The IANA zone with the offsets and change rules of `device` in `year`; candidates in
@@ -189,22 +92,7 @@ const MAX_CACHE = 500;
  * a fixed `Etc/GMT±h` zone, every zone of the runtime. Null when none matches.
  */
 export function ianaForTimeZone(device: EasTimeZone, year: number, hints: ReadonlyArray<string | null> = []): string | null {
-  const key = `${encodeTimeZone(device)}|${year}|${hints.join(',')}`;
-  if (cache.has(key)) return cache.get(key)!;
-  const named = [device.standardName, device.daylightName].map((n) => (n ? resolveTzid(n) : null));
-  const offsetHours = -(device.bias + device.standardBias) / 60;
-  const etc = !hasDaylight(device) && Number.isInteger(offsetHours) && Math.abs(offsetHours) <= 14
-    ? [offsetHours === 0 ? 'UTC' : `Etc/GMT${offsetHours > 0 ? '-' : '+'}${Math.abs(offsetHours)}`]
-    : [];
-  const preferred = [...hints, ...named, ...etc].filter((z): z is string => !!z && isValidTimeZone(z));
-  let found: string | null = null;
-  for (const withTime of [true, false]) {
-    found = [...preferred, ...knownZones()].find((z) => matches(device, z, year, withTime)) ?? null;
-    if (found) break;
-  }
-  if (cache.size >= MAX_CACHE) cache.clear();
-  cache.set(key, found);
-  return found;
+  return ianaForZoneRule(device, year, [device.standardName, device.daylightName], hints);
 }
 
 /** The standard-time UTC offset of a structure in minutes (local = UTC + offset). */

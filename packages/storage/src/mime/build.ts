@@ -28,6 +28,12 @@ export interface FallbackFields {
   date: Date;
   bodyText: string;
   bodyHtml: string;
+  /**
+   * 10.11: an iMIP calendar object (RFC 6047), sent as an inline
+   * `text/calendar; method=…` alternative and as `invite.ics` (the layout of the
+   * other iMIP builders: api-gateway lib/imip.ts, itip-reply.ts).
+   */
+  calendar?: { method: 'REQUEST' | 'CANCEL' | 'REPLY'; ics: string };
 }
 
 export interface FallbackAttachment {
@@ -161,12 +167,28 @@ function multipart(subtype: string, boundary: string, parts: Part[]): Part {
   };
 }
 
+/** The inline iMIP part and the `invite.ics` attachment of a calendar object (base64: line lengths never matter). */
+function calendarParts(method: string, ics: string): { inline: Part; file: Part } {
+  const body = base64Lines(Buffer.from(crlf(ics), 'utf8'));
+  return {
+    inline: { headers: [`Content-Type: text/calendar; charset=utf-8; method=${method}`, 'Content-Transfer-Encoding: base64'], body },
+    file: {
+      headers: [
+        `Content-Type: application/ics; method=${method}; name="invite.ics"`, 'Content-Transfer-Encoding: base64',
+        'Content-Disposition: attachment; filename="invite.ics"',
+      ],
+      body,
+    },
+  };
+}
+
 /** Rebuilds an RFC 5322 message from database columns (legacy rows only). */
 export function buildRfc822FromFields(f: FallbackFields, attachments: FallbackAttachment[] = []): Buffer {
   const hash = createHash('sha256');
   hash.update(JSON.stringify([
     f.subject, f.fromAddr, f.fromName, f.toAddrs, f.ccAddrs, f.replyTo, f.messageId, f.inReplyTo,
     f.date instanceof Date ? f.date.toISOString() : String(f.date), f.bodyText, f.bodyHtml,
+    ...(f.calendar ? [f.calendar.method, f.calendar.ics] : []),
   ]));
   for (const a of attachments) hash.update(a.filename).update(a.mimeType).update(a.content);
   const digest = hash.digest('hex');
@@ -194,11 +216,15 @@ export function buildRfc822FromFields(f: FallbackFields, attachments: FallbackAt
   const hasText = !!f.bodyText;
   const hasHtml = !!f.bodyHtml;
   let body: Part;
-  if (hasText && hasHtml) body = multipart('alternative', boundary(2), [textPart('plain', f.bodyText), textPart('html', f.bodyHtml)]);
+  const cal = f.calendar ? calendarParts(f.calendar.method, f.calendar.ics) : null;
+  if (cal) {
+    const texts = [textPart('plain', f.bodyText ?? ''), ...(hasHtml ? [textPart('html', f.bodyHtml)] : [])];
+    body = multipart('alternative', boundary(2), [...texts, cal.inline]);
+  } else if (hasText && hasHtml) body = multipart('alternative', boundary(2), [textPart('plain', f.bodyText), textPart('html', f.bodyHtml)]);
   else if (hasHtml) body = textPart('html', f.bodyHtml);
   else body = textPart('plain', f.bodyText ?? '');
 
-  if (attachments.length > 0) {
+  if (attachments.length > 0 || cal) {
     const attParts: Part[] = attachments.map((a) => {
       const headers = [
         `Content-Type: ${safeMimeType(a.mimeType)}; ${param('name', a.filename || 'attachment')}`,
@@ -209,7 +235,7 @@ export function buildRfc822FromFields(f: FallbackFields, attachments: FallbackAt
       if (cid) headers.push(`Content-ID: ${cid}`);
       return { headers, body: base64Lines(a.content) };
     });
-    body = multipart('mixed', boundary(1), [body, ...attParts]);
+    body = multipart('mixed', boundary(1), [body, ...(cal ? [cal.file] : []), ...attParts]);
   }
 
   return Buffer.concat([

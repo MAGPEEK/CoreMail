@@ -21,6 +21,7 @@ import { NameKind, readPropertyName, writePropertyName, type PropertyName } from
 import { folderBag, storeBag } from '../../objects/props.js';
 import { ensureContent } from './content.js';
 import { folderNode, keepFolderPointers, refreshView } from './common.js';
+import { calendarSubfolder, renameCalendarFolder } from './calendar.js';
 import { SpecialCounter } from '../../ids.js';
 import { messageBagWithRecipients } from './message.js';
 import type { ServerObject } from '../../objects/state.js';
@@ -38,7 +39,7 @@ export async function bagOf(ctx: RopContext, obj: ServerObject, want: readonly n
       return folderBag(obj.logon, folderNode(obj.logon, obj.counter));
     }
     case 'message':
-      await ensureContent(ctx.store, obj.message);
+      await ensureContent(ctx.store, obj.message, obj.logon);
       return messageBagWithRecipients(obj.message);
     case 'attachment': {
       const bag = new Map(obj.attachment.props);
@@ -157,13 +158,22 @@ export const ropSetProperties = defineRop<SetReq>({
       for (const v of req.values) setProperty(obj.message.props, v.tag, v.value);
     } else if (obj.kind === 'attachment') {
       assertWritable(obj.logon);
+      if (obj.message.readOnly || obj.message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
       assertMemory(ctx, incoming);
       for (const v of req.values) {
         if (v.tag === Tag.AttachDataBinary && Buffer.isBuffer(v.value)) obj.attachment.data = v.value;
         else setProperty(obj.attachment.props, v.tag, v.value);
       }
     } else if (obj.kind === 'folder') {
-      await keepFolderPointers(ctx.store, obj.logon, folderNode(obj.logon, obj.counter), req.values);
+      const node = folderNode(obj.logon, obj.counter);
+      // 10.11: a calendar subfolder's display name is its calendar's name
+      const name = req.values.find((v) => propIdOf(v.tag) === propIdOf(Tag.DisplayName) && typeof v.value === 'string');
+      if (name && calendarSubfolder(node)) {
+        assertWritable(obj.logon);
+        await renameCalendarFolder(ctx.store, obj.logon, node, (name.value as string).trim());
+        await refreshView(ctx.store, obj.logon);
+      }
+      await keepFolderPointers(ctx.store, obj.logon, node, req.values);
     } else if (obj.kind === 'logon') {
       // MS-OXOSFLD 2.2.5: PidTagAdditionalRenEntryIdsEx lives on the store object.
       await keepFolderPointers(ctx.store, obj.logon, folderNode(obj.logon, SpecialCounter.Root), req.values);
@@ -310,6 +320,7 @@ function deletePropertiesRop(id: number, name: string): RopDef {
         bag = obj.message.props;
       } else if (obj.kind === 'attachment') {
         assertWritable(obj.logon);
+        if (obj.message.readOnly || obj.message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
         bag = obj.attachment.props;
       } else if (obj.kind !== 'folder' && obj.kind !== 'logon') {
         throw new RopError(Ec.NotSupported, `${obj.kind} objects have no properties`);

@@ -1,6 +1,6 @@
 {
   "name": "@coremail/core",
-  "version": "10.10.18",
+  "version": "10.11.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -18,6 +18,7 @@
     "./http": "./dist/http/index.js",
     "./ssrf": "./dist/net/ssrf.js",
     "./domain-alignment": "./dist/net/domain-alignment.js",
+    "./html-to-text": "./dist/text/html-to-text.js",
     "./tls-errors": "./dist/tls/tls-errors.js",
     "./tls-policy": "./dist/tls/legacy-tls.js",
     "./cert-serial": "./dist/tls/cert-serial.js",

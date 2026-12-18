@@ -104,6 +104,8 @@ export interface MessageContent {
   bodyHtml: string;
   bccAddrs: string[];
   attachments: AttachmentRecord[];
+  /** 10.11: the iMIP calendar object of the message (METHOD REQUEST / CANCEL / REPLY …); absent: none. */
+  calendar?: string | null;
 }
 
 /** An outgoing / draft message composed by the client. */
@@ -118,9 +120,74 @@ export interface ComposedMessage {
   bcc: string[];
   inReplyTo: string | null;
   attachments: Array<{ filename: string; mimeType: string; contentId: string | null; inline: boolean; content: Buffer }>;
+  /** 10.11: a meeting message: its iMIP calendar object (sent inline as text/calendar and as invite.ics). */
+  calendar?: { method: 'REQUEST' | 'CANCEL' | 'REPLY'; ics: string };
 }
 
 export interface FolderTarget { mailbox: MailboxRef; folderId: string }
+
+/** 10.11: a calendar of the mailbox owner (shown as a calendar folder). */
+export interface CalendarRecord {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  sortOrder: number;
+  createdAt: Date;
+  eventCount: number;
+  /** The ID a desktop client assigned to the calendar folder (MapiObject), null: server-assigned. */
+  clientId: bigint | null;
+}
+
+/** 10.11: what an appointment's message ID derives from (ids.ts appointmentCounters). */
+export interface CalendarEventKey {
+  id: string;
+  calendarId: string;
+  /** The ID a desktop client assigned to the appointment (MapiObject), null: derived from the event. */
+  clientId: bigint | null;
+}
+
+/** 10.11: a calendar event; the iCalendar object is the source of every appointment property. */
+export interface CalendarEventRecord {
+  id: string;
+  calendarId: string;
+  icalData: string;
+  createdAt: Date;
+  updatedAt: Date;
+  /**
+   * The properties a desktop client set over MAPI that iCalendar cannot hold
+   * (objects/appointment-write.ts), only while no other client changed the event since.
+   */
+  mapiProps: Buffer | null;
+  /**
+   * The change number of this version (mailbox modSeq counter, storage calendar/event-store.ts
+   * eventChangeNumbers: a version first seen by a MAPI read gets the next one).
+   */
+  changeNumber: bigint;
+  /** PidTagPredecessorChangeList a client uploaded with exactly this version (null: none). */
+  pcl: Buffer | null;
+}
+
+/** 10.11: result of a calendar event write (storage calendar/event-store.ts). */
+export type CalendarEventWrite = { ok: true; id: string } | { ok: false; reason: 'not-found' | 'invalid' | 'uid-clash' };
+/** 10.11: result of a calendar create / rename / delete. */
+export type CalendarWrite = { ok: true; id: string } | { ok: false; reason: 'not-found' | 'invalid' | 'default-calendar' };
+
+/** 10.11: a folder-associated (FAI) message: the client's properties, kept opaque (objects/associated.ts). */
+export interface AssociatedRecord {
+  counter: bigint;
+  folderCounter: bigint;
+  props: Buffer;
+  createdAt: Date;
+  updatedAt: Date;
+  /** Change number of the stored version (mailbox modSeq counter, allocated by every save). */
+  changeNumber: bigint;
+  /** PidTagPredecessorChangeList a client uploaded with this version (null: none). */
+  pcl: Buffer | null;
+}
+
+/** FAI caps: serialized properties of one message, messages per folder. */
+export const MAX_ASSOCIATED_BYTES = 256 * 1024;
+export const MAX_ASSOCIATED_PER_FOLDER = 256;
 
 /** The mailbox is at its hard quota: nothing may be added (drafts included). */
 export class MailboxFullError extends Error {
@@ -210,14 +277,65 @@ export interface MailStore {
    * logged on to (null = revoked); no mailbox access audit entry.
    */
   foreignAccess(user: MapiUser, mailbox: MailboxRef): Promise<MailboxRef | null>;
+
+  // ── Calendar (10.11, read side): the owner's calendars on an own logon; none otherwise ──
+  /** The calendars of the mailbox owner (none for shared / delegated logons or without the calendar module). */
+  listCalendars(mailbox: MailboxRef): Promise<CalendarRecord[]>;
+  /** Every event of the owner's calendars, in creation order (createdAt, id): what appointment IDs derive from. */
+  calendarEventKeys(mailbox: MailboxRef): Promise<CalendarEventKey[]>;
+  /** Events of the owner's calendars by id (others are left out, any order), with their change numbers. */
+  calendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<CalendarEventRecord[]>;
+  /** The change number of every event of an own calendar (event id → CN; cached mode). */
+  calendarChangeNumbers(mailbox: MailboxRef, calendarId: string): Promise<Map<string, bigint>>;
+  /** 10.11 meetings: the event of the owner's calendars with this UID (compared case-insensitively), null: none. */
+  findCalendarEventByUid(mailbox: MailboxRef, uid: string): Promise<CalendarEventRecord | null>;
+
+  // ── Calendar writes (10.11): own logons only (anything else is 'not-found'); storage
+  //    calendar/event-store.ts derives the columns, keeps the MAPI property bag, writes
+  //    the DAV tombstones and announces the change to the owner and the grantees ──
+  /**
+   * A new event in an own calendar; `props` = the MAPI property bag (null: none). Every MAPI
+   * write gives the version a new change number; `pcl` = the PCL a client uploaded with it.
+   */
+  createCalendarEvent(mailbox: MailboxRef, calendarId: string, icalData: string, props: Buffer | null, pcl?: Buffer | null): Promise<CalendarEventWrite>;
+  /** `icalData` null: the event is not changed (only the bag, which keeps its version). */
+  updateCalendarEvent(mailbox: MailboxRef, eventId: string, icalData: string | null, props: Buffer | null, pcl?: Buffer | null): Promise<CalendarEventWrite>;
+  deleteCalendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<number>;
+  /** Move (or copy: a new event with a new UID) to another own calendar. */
+  moveCalendarEvent(mailbox: MailboxRef, eventId: string, toCalendarId: string, copy: boolean): Promise<CalendarEventWrite>;
+  createCalendar(mailbox: MailboxRef, name: string): Promise<CalendarWrite>;
+  renameCalendar(mailbox: MailboxRef, calendarId: string, name: string): Promise<CalendarWrite>;
+  /** The default calendar is refused ('default-calendar'). */
+  deleteCalendar(mailbox: MailboxRef, calendarId: string): Promise<CalendarWrite>;
+
+  // ── Folder-associated messages (10.11) ──
+  listAssociated(mailboxId: string, folderCounter: bigint): Promise<AssociatedRecord[]>;
+  /** FAI messages per folder counter (PidTagAssociatedContentCount). */
+  associatedCounts(mailboxId: string): Promise<Map<bigint, number>>;
+  /**
+   * Stores a FAI message with a new change number: a new one (`counter` null, or not
+   * stored and not `keepCounter`) gets an ID from the client range, `keepCounter` keeps the
+   * client's ID for a new one (an upload; the caller checked it is free); 'folder-full' when
+   * the folder already holds MAX_ASSOCIATED_PER_FOLDER. A write in a shared / delegated
+   * mailbox is a mailbox access audit event.
+   */
+  saveAssociated(
+    mailbox: MailboxRef, folderCounter: bigint, counter: bigint | null, props: Buffer,
+    opts?: { keepCounter?: boolean; pcl?: Buffer | null },
+  ): Promise<AssociatedRecord | 'folder-full'>;
+  /** Deletes FAI messages of a folder; returns how many (audited like saveAssociated). Their IDs stay known (retired). */
+  deleteAssociated(mailbox: MailboxRef, folderCounter: bigint, counters: readonly bigint[]): Promise<number>;
 }
 
 export interface IdRange { low: bigint; high: bigint }
 
-export type MapiObjectTarget = { messageId: string } | { folderId: string };
+export type MapiObjectTarget = { messageId: string } | { folderId: string } | { calendarId: string } | { calendarEventId: string };
 
 /** The object a client-assigned ID names; `retired`: that object no longer exists. */
-export type ClientIdOwner = { kind: 'message'; messageId: string } | { kind: 'folder'; folderId: string } | { kind: 'retired' };
+export type ClientIdOwner =
+  | { kind: 'message'; messageId: string } | { kind: 'folder'; folderId: string }
+  | { kind: 'calendar'; calendarId: string } | { kind: 'event'; eventId: string }
+  | { kind: 'associated'; folderCounter: bigint } | { kind: 'retired' };
 
 export interface ImportOptions {
   read: boolean;

@@ -147,6 +147,19 @@ export async function nextModSeq(tx: MessageStoreTx, mailboxId: string): Promise
   return (await allocate(tx, mailboxId, 0)).modSeq;
 }
 
+/**
+ * 10.11: `count` consecutive modSeqs for changes that are not messages (MAPI change numbers of
+ * appointments and folder-associated messages share the mailbox's counter, docs/mapi.md);
+ * returns the first. Takes the mailbox row lock like {@link allocate}, so the rows written
+ * with them in the same transaction become visible in allocation order.
+ */
+export async function allocateModSeqs(tx: MessageStoreTx, mailboxId: string, count: number): Promise<bigint> {
+  if (!Number.isInteger(count) || count < 1) throw new RangeError(`allocateModSeqs: invalid count ${count}`);
+  await ensureCounterFloor(tx, mailboxId);
+  const mbx = await tx.mailbox.update({ where: { id: mailboxId }, data: { highestModSeq: { increment: count } }, select: { highestModSeq: true } });
+  return mbx.highestModSeq - BigInt(count) + 1n;
+}
+
 /** Fields a writer supplies for a new message (uid/modSeq/folderId are assigned here). */
 export type NewMessageData = Omit<Prisma.MessageUncheckedCreateInput, 'uid' | 'modSeq' | 'folderId'>;
 

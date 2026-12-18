@@ -7,13 +7,17 @@
  *
  * Serialization as in MS-OXCDATA except (2.2.4.1.3): PtypBoolean is 2 bytes,
  * strings carry their terminating null (counted in the length), PtypBinary /
- * PtypString lengths and multi-value counts are 32 bits. Named properties
- * (ID ≥ 0x8000) are never written: every property CoreMail produces is tagged.
- * Pure module.
+ * PtypString lengths and multi-value counts are 32 bits. A named property
+ * (ID ≥ 0x8000) is written only by a writer that can name it (10.11:
+ * appointments, FAI messages): its propDef carries the property set and the
+ * dispid or name (2.2.4.1.1 namedPropInfo) in the same atom; otherwise it is
+ * skipped. Pure module.
  */
 import { BufferWriter } from '../wire/writer.js';
 import { PropType, propIdOf, propTypeOf, MULTI_VALUE_FLAG } from '../props/tags.js';
 import { isPropError, toFileTime, toLatin1, type PropError, type PropValue } from '../props/values.js';
+import { NameKind, type PropertyName } from '../props/named.js';
+import { MAX_NAMED_PROP_DEF } from './transfer.js';
 
 /** A piece of the stream; `splittable` = the inside of a variable-size value. */
 export interface FxPiece { bytes: Buffer; splittable: boolean }
@@ -24,6 +28,8 @@ export const Marker = {
   EndToRecip: 0x40040003,
   NewAttach: 0x40000003,
   EndAttach: 0x400e0003,
+  StartEmbed: 0x40010003,
+  EndEmbed: 0x40020003,
   IncrSyncChg: 0x40120003,
   IncrSyncDel: 0x40130003,
   IncrSyncEnd: 0x40140003,
@@ -69,6 +75,9 @@ function varValue(type: number, v: unknown): Buffer | null {
 export class FxWriter {
   readonly pieces: FxPiece[] = [];
 
+  /** `names`: the name of a named property ID (the logon's registry); without it named properties are skipped. */
+  constructor(private readonly names?: (id: number) => PropertyName | undefined) {}
+
   private atom(bytes: Buffer): void { this.pieces.push({ bytes, splittable: false }); }
 
   marker(m: number): this {
@@ -77,44 +86,67 @@ export class FxWriter {
   }
 
   /**
-   * A propValue; values of unsupported types and named properties are
-   * skipped, a property error becomes a PtypErrorCode value. Returns whether
-   * something was written.
+   * propDef: the tag, for a named property followed by namedPropInfo (property set GUID,
+   * then 0x00 + dispid or 0x01 + null-terminated UTF-16 name); null = cannot be named.
+   */
+  private propDef(tag: number): Buffer | null {
+    if (propIdOf(tag) < FIRST_NAMED_ID) return u32(tag);
+    const n = this.names?.(propIdOf(tag));
+    if (!n || n.kind === NameKind.None) return null;
+    const w = new BufferWriter(32).u32(tag).bytes(n.guid).u8(n.kind);
+    if (n.kind === NameKind.Lid) w.u32(n.lid ?? 0);
+    else w.bytes(Buffer.from(`${n.name ?? ''}\u0000`, 'utf16le'));
+    const def = w.toBuffer();
+    // shortcut: a name longer than 127 UTF-16 units is skipped (one atom that large); none of ours is.
+    return def.length <= MAX_NAMED_PROP_DEF ? def : null;
+  }
+
+  /**
+   * A propValue; values of unsupported types and named properties without a
+   * name are skipped, a property error becomes a PtypErrorCode value. Returns
+   * whether something was written.
    */
   prop(tag: number, value: PropValue | PropError): boolean {
-    if (propIdOf(tag) >= FIRST_NAMED_ID) return false;
     if (isPropError(value)) {
-      this.atom(u32(((propIdOf(tag) << 16) | PropType.ErrorCode) >>> 0));
+      const def = this.propDef(((propIdOf(tag) << 16) | PropType.ErrorCode) >>> 0);
+      if (!def) return false;
+      this.atom(def);
       this.atom(u32(value.error));
       return true;
     }
+    const def = this.propDef(tag);
+    if (!def) return false;
     const type = propTypeOf(tag);
-    if (type & MULTI_VALUE_FLAG) return this.multi(tag, value as readonly unknown[]);
+    if (type & MULTI_VALUE_FLAG) return this.multi(def, type, value as readonly unknown[]);
     const fixed = fixedValue(type, value);
     if (fixed) {
-      this.atom(u32(tag));
+      this.atom(def);
       this.atom(fixed);
       return true;
     }
     const bytes = varValue(type, value);
     if (!bytes) return false;
-    this.binaryAs(tag, bytes);
+    this.variable(def, bytes);
     return true;
   }
 
   /** propDef + length + bytes for any tag (also MetaTagIdsetGiven, which has an Integer32 tag). */
   binaryAs(tag: number, bytes: Buffer): this {
-    this.atom(u32(tag));
-    this.atom(u32(bytes.length));
-    if (bytes.length > 0) this.pieces.push({ bytes, splittable: true });
+    this.variable(u32(tag), bytes);
     return this;
   }
 
-  private multi(tag: number, list: readonly unknown[]): boolean {
-    const single = propTypeOf(tag) & ~MULTI_VALUE_FLAG;
+  private variable(def: Buffer, bytes: Buffer): void {
+    this.atom(def);
+    this.atom(u32(bytes.length));
+    if (bytes.length > 0) this.pieces.push({ bytes, splittable: true });
+  }
+
+  private multi(def: Buffer, type: number, list: readonly unknown[]): boolean {
+    const single = type & ~MULTI_VALUE_FLAG;
     const encoded = list.map((v) => ({ fixed: fixedValue(single, v), bytes: varValue(single, v) }));
     if (encoded.some((e) => !e.fixed && !e.bytes)) return false;
-    this.atom(u32(tag));
+    this.atom(def);
     this.atom(u32(list.length));
     for (const e of encoded) {
       if (e.fixed) { this.atom(e.fixed); continue; }

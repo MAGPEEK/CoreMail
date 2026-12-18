@@ -2,7 +2,7 @@
  * In-memory Prisma stand-in for the quota / recoverable-items / OOF tests
  * (installed through the globalThis.__prisma seam). Supports the where-clause
  * shapes those modules use: equality, in/not/lt/lte/gt/gte/startsWith/contains/has,
- * AND/OR/NOT and the relations message.folder, folder.mailbox; also the MAPI object table (mapiObject).
+ * AND/OR/NOT and the relations message.folder, folder.mailbox; also the MAPI object table (mapiObject) and FAI messages (mapiAssociatedMessage).
  */
 export type Row = Record<string, unknown>;
 
@@ -17,10 +17,11 @@ export interface FakeDb {
   userSettings: Row[];
   attachments: Row[];
   mapiObjects: Row[];
+  mapiAssociatedMessages: Row[];
 }
 
 export function emptyDb(): FakeDb {
-  return { users: [], sharedMailboxes: [], mailboxes: [], folders: [], messages: [], aliases: [], serverSettings: [], userSettings: [], attachments: [], mapiObjects: [] };
+  return { users: [], sharedMailboxes: [], mailboxes: [], folders: [], messages: [], aliases: [], serverSettings: [], userSettings: [], attachments: [], mapiObjects: [], mapiAssociatedMessages: [] };
 }
 
 function cmp(a: unknown, b: unknown): number {
@@ -141,6 +142,12 @@ export function createFake(db: FakeDb) {
         return list.map((r) => project(table, r, select));
       },
       count: async ({ where }: { where?: Row } = {}) => rows().filter((x) => match(table, x, where)).length,
+      /** groupBy with one key and _count._all (what the MAPI FAI counts need). */
+      groupBy: async ({ by, where }: { by: string[]; where?: Row }) => {
+        const counts = new Map<unknown, number>();
+        for (const r of rows().filter((x) => match(table, x, where))) counts.set(r[by[0]!], (counts.get(r[by[0]!]) ?? 0) + 1);
+        return [...counts].map(([k, n]) => ({ [by[0]!]: k, _count: { _all: n } }));
+      },
       aggregate: async ({ where }: { where?: Row }) => {
         const list = rows().filter((x) => match(table, x, where));
         const sum = list.reduce((s, r) => s + Number(r['rawSize'] ?? 0), 0);
@@ -151,6 +158,12 @@ export function createFake(db: FakeDb) {
         const row: Row = { id: `${String(table)}${++seq}`, ...defaults(), ...data };
         rows().push(row);
         return { ...row };
+      },
+      /** skipDuplicates: a row whose given fields all equal an existing row's is left out. */
+      createMany: async ({ data, skipDuplicates }: { data: Row[]; skipDuplicates?: boolean }) => {
+        const fresh = skipDuplicates ? data.filter((d) => !rows().some((r) => Object.keys(d).every((k) => r[k] === d[k]))) : data;
+        for (const d of fresh) rows().push({ id: `${String(table)}${++seq}`, ...defaults(), ...d });
+        return { count: fresh.length };
       },
       update: async ({ where, data, select }: { where: Row; data: Row; select?: Row }) => {
         const r = rows().find((x) => match(table, x, where));
@@ -193,7 +206,8 @@ export function createFake(db: FakeDb) {
     serverSettings: model('serverSettings'),
     userSettings: model('userSettings'),
     attachment: model('attachments'),
-    mapiObject: model('mapiObjects', () => ({ clientId: null, messageId: null, folderId: null, pcl: null })),
+    mapiObject: model('mapiObjects', () => ({ clientId: null, messageId: null, folderId: null, calendarId: null, calendarEventId: null, pcl: null })),
+    mapiAssociatedMessage: model('mapiAssociatedMessages'),
   };
   fake['$transaction'] = async <T>(arg: ((tx: unknown) => Promise<T>) | Promise<unknown>[]): Promise<T | unknown[]> =>
     (Array.isArray(arg) ? Promise.all(arg) : arg(fake));

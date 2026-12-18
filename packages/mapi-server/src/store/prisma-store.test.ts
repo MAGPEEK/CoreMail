@@ -29,7 +29,7 @@ const objects = new Map<string, Buffer>();
 
 const { createPrismaStore } = await import('./prisma-store.js');
 const { resetMessageStoreCache, legacyDnFor, setMailboxChangePublisher } = await import('@coremail/storage');
-const { MailboxFullError } = await import('./types.js');
+const { MailboxFullError, MAX_ASSOCIATED_PER_FOLDER } = await import('./types.js');
 type Job = { messageId: string; from: string; to: string[]; senderUserId: string; rawMessage: string; foreignSendSource?: string; foreignSendAuditOnly?: true };
 
 const USER = { userId: 'u1', email: 'alice@example.test', displayName: 'Alice', domainId: 'd1' };
@@ -71,6 +71,8 @@ beforeEach(() => {
   db.sharedMailboxes.push({ id: 'sm1', email: 'team@example.test', displayName: 'Team', active: true });
   db.mailboxes.push({ id: 'mb1', userId: 'u1', sharedBoxId: null, uidNext: 10, highestModSeq: 5n });
   db.mailboxes.push({ id: 'mb2', userId: null, sharedBoxId: 'sm1', uidNext: 1, highestModSeq: 0n });
+  db.mailboxes.push({ id: 'mb4', userId: 'u1', sharedBoxId: null, uidNext: 1, highestModSeq: 7n });
+  db.mailboxes.push({ id: 'mb5', userId: 'u9', sharedBoxId: null, uidNext: 1, highestModSeq: 0n });
   for (const [id, name] of [['inbox', 'INBOX'], ['drafts', 'Drafts'], ['sent', 'Sent'], ['trash', 'Trash'], ['archive', 'Archive']]) {
     db.folders.push({ id, mailboxId: 'mb1', name, displayName: name, parentId: null, totalCount: 0, unreadCount: 0, createdAt: new Date(0), sortOrder: 0 });
   }
@@ -400,4 +402,51 @@ test('client IDs (MapiObject): a kept ID names its row in listings and lookups, 
   assert.equal(await store.reserveLocalIds('mb3', 4), localIdSeed(NOW_MS) + 1_000_001n, 'a new counter starts above every kept ID');
   assert.equal(await store.localIdsHandedOutBelow('mb3'), localIdSeed(NOW_MS) + 1_000_005n);
   assert.equal(await store.localIdsHandedOutBelow('mb9'), null);
+});
+
+test('10.11 FAI messages: saved per folder with a fresh client-range ID, updated in place, listed, counted, deleted; the per-folder cap answers folder-full', async () => {
+  const MB4 = { ...OWN, mailboxId: 'mb4' };
+  const a = await store.saveAssociated(MB4, 11n, null, Buffer.from('[1]'));
+  assert.ok(a !== 'folder-full' && a.counter >= LOCAL_ID_BASE);
+  if (a === 'folder-full') return;
+  assert.deepEqual(await store.associatedCounts('mb4'), new Map([[11n, 1]]));
+  assert.equal(a.changeNumber, 8n, 'change number from the mailbox modSeq counter');
+  const again = await store.saveAssociated(MB4, 11n, a.counter, Buffer.from('[2]'));
+  assert.ok(again !== 'folder-full' && again.counter === a.counter, 'same row');
+  assert.equal(again.changeNumber, 9n, 'a new change number per write');
+  assert.deepEqual((await store.listAssociated('mb4', 11n)).map((r) => [r.counter, r.props.toString()]), [[a.counter, '[2]']]);
+  assert.deepEqual(await store.listAssociated('mb4', 12n), [], 'per folder');
+  const next = await store.reserveLocalIds('mb4', 1);
+  assert.ok(next > a.counter, 'reservations start above stored FAI IDs');
+  assert.equal(await store.deleteAssociated(MB4, 11n, [a.counter, 5n]), 1);
+  assert.deepEqual(await store.listAssociated('mb4', 11n), []);
+  assert.deepEqual(await store.clientIdOwner('mb4', a.counter), { kind: 'retired' }, 'a deleted FAI ID stays known');
+  for (let i = 0; i < MAX_ASSOCIATED_PER_FOLDER; i++) db.mapiAssociatedMessages.push({ id: `f${i}`, mailboxId: 'mb4', folderCounter: 13n, counter: BigInt(i), props: Buffer.alloc(0) });
+  assert.equal(await store.saveAssociated(MB4, 13n, null, Buffer.from('[]')), 'folder-full');
+  await settle();
+  assert.deepEqual(audits, [], 'own mailbox: no access audit');
+});
+
+test('10.11 FAI writes in a delegated mailbox are mailbox access audit events', async () => {
+  const delegated = { ...OWN, mailboxId: 'mb5', kind: 'delegated' as const, directoryId: 'u9', actor: { userId: 'u2', email: 'bob@example.test' } };
+  const a = await store.saveAssociated(delegated, 11n, null, Buffer.from('[1]'));
+  assert.ok(a !== 'folder-full');
+  if (a === 'folder-full') return;
+  assert.equal(await store.deleteAssociated(delegated, 11n, [a.counter]), 1);
+  await settle();
+  assert.deepEqual(audits.map((x) => [x['action'], x['actorId'], x['changes']]), [
+    ['mailbox.foreign.folder.update', 'u2', { associated: true, count: 1 }],
+    ['mailbox.foreign.folder.update', 'u2', { associated: true, count: 1 }],
+  ]);
+});
+
+test('10.11 calendar writes need an own logon', async () => {
+  const delegated = { ...OWN, kind: 'delegated' as const, directoryId: 'u9', actor: { userId: 'u2', email: 'bob@example.test' } };
+  assert.deepEqual(await store.createCalendarEvent(delegated, 'c1', 'BEGIN:VCALENDAR', null), { ok: false, reason: 'not-found' });
+  assert.deepEqual(await store.updateCalendarEvent(delegated, 'e1', null, null), { ok: false, reason: 'not-found' });
+  assert.deepEqual(await store.moveCalendarEvent(delegated, 'e1', 'c2', false), { ok: false, reason: 'not-found' });
+  assert.equal(await store.deleteCalendarEvents(delegated, ['e1']), 0);
+  assert.deepEqual(await store.createCalendar(delegated, 'X'), { ok: false, reason: 'not-found' });
+  assert.deepEqual(await store.renameCalendar(delegated, 'c1', 'X'), { ok: false, reason: 'not-found' });
+  assert.deepEqual(await store.deleteCalendar(delegated, 'c1'), { ok: false, reason: 'not-found' });
 });

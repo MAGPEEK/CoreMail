@@ -7,29 +7,43 @@
  *
  * Storage model: a message created by the client lives in the session until
  * RopSaveChangesMessage writes it as a draft (raw MIME through the message
- * store) or RopSubmitMessage sends it. Messages created in the Outbox and
- * folder-associated messages stay in the session. Saving an opened received
- * message does not rewrite it (CoreMail keeps the original MIME).
+ * store) or RopSubmitMessage sends it. Messages created in the Outbox stay in
+ * the session; folder-associated messages are stored by their properties.
+ * Saving an opened received message does not rewrite it (CoreMail keeps the
+ * original MIME). 10.11: an appointment (calendar folder, own logon) is saved
+ * into its calendar event (objects/appointment-write.ts); an embedded message
+ * (appointment exception) is committed to its attachment, which the appointment's
+ * save writes. Meeting requests, cancellations and responses are sent as iMIP
+ * (rop/ops/meeting.ts); other meeting classes are refused.
  */
 import { Ec, RopError, RopId } from '../codes.js';
 import {
-  assertMemory, assertWritable, defineRop, NeedsMoreSpace, objectOf, okResponse, putObject, type RopDef,
+  assertMemory, assertWritable, defineRop, NeedsMoreSpace, objectOf, okResponse, putObject, type RopContext, type RopDef,
 } from '../context.js';
 import { valueBytes } from '../../objects/footprint.js';
 import { lookupProperty, setProperty, stringProp, type PropertyBag } from '../../props/bag.js';
-import { MessageFlag, RecipientKind, Tag } from '../../props/tags.js';
+import { MessageFlag, RecipientKind, Tag, propIdOf } from '../../props/tags.js';
 import { makeId } from '../../ids.js';
-import { messageCounter } from '../../ics/keys.js';
+import { isLocalReplicaId, messageCounter } from '../../ics/keys.js';
+import { appointmentMessage, appointmentOf, snapshotOf } from '../../objects/appointment.js';
+import { AppointmentWriteError, appointmentBag, newAppointment, patchedAppointment } from '../../objects/appointment-write.js';
+import { associatedBag, encodeAssociated } from '../../objects/associated.js';
+import { eventCounter, findCalendarItem } from './calendar.js';
+import { afterMeeting, prepareMeeting } from './meeting.js';
+import { isMeetingClass, meetingKindOf } from '../../objects/meeting.js';
+import type { BufferWriter } from '../../wire/writer.js';
 import {
   messageSummaryBag, newAttachment, newMessageBag, recipientsFromRow, splitSubject,
 } from '../../objects/props.js';
 import { counterOf, folderNode, keepMessageId, messagesByIds, refreshView } from './common.js';
 import { ensureContent } from './content.js';
 import { composeMessage } from './compose.js';
-import { saveImported } from './sync-import.js';
-import { readRecipientRow, writeSmtpRecipientRow, writeTypedString, type ParsedRecipientRow } from './recipients.js';
-import type { LogonState, MessageState, RecipientState, TableState } from '../../objects/state.js';
-import { MailboxFullError, type MailStore } from '../../store/types.js';
+import { adoptOrReplace, keepableClientId, recordChange, saveImported } from './sync-import.js';
+import {
+  APPOINTMENT_RECIPIENT_COLUMNS, readRecipientRow, writeSmtpRecipientRow, writeTypedString, type ParsedRecipientRow,
+} from './recipients.js';
+import type { ImportTarget, LogonState, MessageState, RecipientState, TableState } from '../../objects/state.js';
+import { MailboxFullError, MAX_ASSOCIATED_BYTES, MAX_ASSOCIATED_PER_FOLDER, type CalendarEventRecord, type MailStore } from '../../store/types.js';
 import type { BufferReader } from '../../wire/reader.js';
 
 const OPEN_READ_ONLY = 0x00;
@@ -70,9 +84,9 @@ function isDraft(message: MessageState): boolean {
 
 // ── RopOpenMessage ───────────────────────────────────────────────────────────
 
-/** OpenRecipientRow header (7) + SMTP RecipientRow (flags, two strings, column count, row flag). */
-function openRecipientRowSize(r: RecipientState): number {
-  return 7 + 2 + (r.email.length + 1) * 2 + ((r.displayName || r.email).length + 1) * 2 + 2 + 1;
+/** OpenRecipientRow header (7) + SMTP RecipientRow (flags, two strings, column count, row flag, column values). */
+function openRecipientRowSize(r: RecipientState, columns: number): number {
+  return 7 + 2 + (r.email.length + 1) * 2 + ((r.displayName || r.email).length + 1) * 2 + 2 + 1 + columns * 5;
 }
 
 interface OpenReq { inputIndex: number; outputIndex: number; folderId: bigint; mode: number; messageId: bigint }
@@ -97,40 +111,132 @@ export const ropOpenMessage = defineRop<OpenReq>({
     await refreshView(ctx.store, logon);
     const folderCounter = counterOf(req.folderId);
     const node = folderNode(logon, folderCounter);
-    // Special folders (Outbox …) hold no stored messages.
-    const summary = node.record ? (await messagesByIds(ctx.store, node.record.id, [req.messageId]))[0] : undefined;
-    if (!summary) throw new RopError(Ec.NotFound, 'message not found');
-    const message: MessageState = {
-      folderCounter, counter: messageCounter(summary), summary,
-      props: messageSummaryBag(logon, folderCounter, summary),
-      recipients: recipientsFromRow(summary, null), attachments: [], nextAttachNum: 0,
-      readOnly: req.mode === OPEN_READ_ONLY || logon.mailbox.readOnly,
-      contentLoaded: false, submitted: false, associated: false, imported: null,
-    };
-    putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
-
-    const { prefix, normalized } = splitSubject(summary.subject);
-    const w = okResponse(RopId.OpenMessage, req.outputIndex).u8(0);
-    writeTypedString(w, prefix);
-    writeTypedString(w, normalized);
-    const rows: RecipientState[] = [];
-    let rowBytes = 0;
-    const room = ctx.budget - w.length - 5;
-    if (room < 0) throw new NeedsMoreSpace(OPEN_MIN);
-    for (const rcpt of message.recipients.slice(0, 255)) {
-      const size = openRecipientRowSize(rcpt);
-      if (rowBytes + size > room) break;
-      rows.push(rcpt);
-      rowBytes += size;
+    const counter = counterOf(req.messageId);
+    const readOnly = req.mode === OPEN_READ_ONLY || logon.mailbox.readOnly;
+    let message: MessageState | null = null;
+    if (isLocalReplicaId(counter)) {
+      // A folder-associated message (its ID comes from the client range, like cached-mode IDs).
+      const fai = (await ctx.store.listAssociated(logon.mailbox.mailboxId, folderCounter)).find((r) => r.counter === counter);
+      if (fai) {
+        message = {
+          folderCounter, counter, summary: null, props: associatedBag(logon.guids, logon.named, fai), recipients: [], attachments: [],
+          nextAttachNum: 0, readOnly, contentLoaded: true, submitted: false, associated: true, imported: null,
+        };
+      }
     }
-    // RecipientCount = rows sent, so the client never needs RopReadRecipients.
-    w.u16(rows.length).u16(0).u8(rows.length);
+    if (!message && node.calendar) {
+      // 10.11: writable on the own logon only (a delegate or shared logon reads).
+      const record = await findCalendarItem(ctx.store, logon, node.calendar.id, counter);
+      message = record ? appointmentMessage(logon, folderCounter, counter, record, ctx.now(), !readOnly && logon.mailbox.kind === 'own') : null;
+    }
+    if (!message && node.record) {
+      // Special folders (Outbox …) hold no stored messages.
+      const summary = (await messagesByIds(ctx.store, node.record.id, [req.messageId]))[0];
+      if (summary) {
+        message = {
+          folderCounter, counter: messageCounter(summary), summary,
+          props: messageSummaryBag(logon, folderCounter, summary),
+          recipients: recipientsFromRow(summary, null), attachments: [], nextAttachNum: 0,
+          readOnly, contentLoaded: false, submitted: false, associated: false, imported: null,
+        };
+      }
+    }
+    if (!message) throw new RopError(Ec.NotFound, 'message not found');
+    // 10.11: the content first: an iMIP mail's recipient rows are its organizer and attendees (with their flags)
+    await ensureContent(ctx.store, message, logon);
+    putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
+    return openResponse(okResponse(RopId.OpenMessage, req.outputIndex), message, ctx.budget);
+  },
+});
+
+/** The tail RopOpenMessage and RopOpenEmbeddedMessage share: names flag, subject, recipient rows. */
+function openResponse(w: BufferWriter, message: MessageState, budget: number): Buffer {
+  const { prefix, normalized } = splitSubject(stringProp(message.props, Tag.Subject) ?? '');
+  w.u8([...message.props.keys()].some((t) => propIdOf(t) >= 0x8000) ? 1 : 0);
+  writeTypedString(w, prefix);
+  writeTypedString(w, normalized);
+  const columns = recipientColumns(message);
+  const room = budget - w.length - 5 - columns.length * 4;
+  if (room < 0) throw new NeedsMoreSpace(OPEN_MIN);
+  const recipients = sortedRecipients(message);
+  const rows = fittingRows(recipients, columns, room, 0, 255);
+  // RecipientCount = all recipients; the client reads those that did not fit with RopReadRecipients (MS-OXCMSG 3.1.5.6).
+  w.u16(Math.min(recipients.length, 0xffff)).u16(columns.length);
+  for (const c of columns) w.u32(c);
+  w.u8(rows.length);
+  for (const rcpt of rows) writeRecipientRow(w, rcpt, columns);
+  return w.toBuffer();
+}
+
+/** 10.11: appointment recipients carry PidTagRecipientFlags / …TrackStatus (organizer, responses) as columns. */
+function recipientColumns(message: MessageState): readonly number[] {
+  return message.recipients.some((r) => r.props.has(Tag.RecipientFlags)) ? APPOINTMENT_RECIPIENT_COLUMNS : [];
+}
+
+/** The recipients in RowId order (the order RopOpenMessage sends them and RopReadRecipients counts from). */
+function sortedRecipients(message: MessageState): RecipientState[] {
+  return [...message.recipients].sort((a, b) => a.rowId - b.rowId);
+}
+
+/** The leading recipients (at most `max`) whose rows (+ `extra` bytes each) fit into `room` bytes. */
+function fittingRows(recipients: readonly RecipientState[], columns: readonly number[], room: number, extra: number, max: number): RecipientState[] {
+  const rows: RecipientState[] = [];
+  let used = 0;
+  for (const rcpt of recipients.slice(0, max)) {
+    const size = openRecipientRowSize(rcpt, columns.length) + extra;
+    if (used + size > room) break;
+    rows.push(rcpt);
+    used += size;
+  }
+  return rows;
+}
+
+/** RecipientType, CodePageId, Reserved, RecipientRowSize, RecipientRow (OpenRecipientRow; ReadRecipientRow after its RowId). */
+function writeRecipientRow(w: BufferWriter, rcpt: RecipientState, columns: readonly number[]): void {
+  w.u8(rcpt.type).u16(0x04e4).u16(0);
+  const sizeAt = w.length;
+  w.u16(0);
+  writeSmtpRecipientRow(w, rcpt.displayName, rcpt.email, columns, rcpt.props);
+  w.patchU16(sizeAt, w.length - sizeAt - 2);
+}
+
+// ── RopReadRecipients ────────────────────────────────────────────────────────
+
+interface ReadRecipientsReq { inputIndex: number; rowId: number }
+
+/** ReadRecipientRow: RowId (4) before the OpenRecipientRow fields. */
+const READ_ROW_EXTRA = 4;
+/** RowCount is less than 0xFF (MS-OXCMSG 2.2.3.6.2). */
+const MAX_READ_ROWS = 254;
+
+/**
+ * MS-OXCMSG 3.2.5.6: the recipients from the one with RowId on (in RowId order), as many as fit;
+ * the columns are those RopOpenMessage announced. No recipient from there on: ecNotFound.
+ */
+export const ropReadRecipients = defineRop<ReadRecipientsReq>({
+  id: RopId.ReadRecipients,
+  name: 'RopReadRecipients',
+  parse(r) {
+    const inputIndex = r.u8();
+    const rowId = r.u32();
+    r.u16(); // Reserved
+    return { inputIndex, rowId };
+  },
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
+    await ensureContent(ctx.store, message, logon);
+    const columns = recipientColumns(message);
+    const from = sortedRecipients(message).filter((r) => r.rowId >= req.rowId);
+    if (from.length === 0) throw new RopError(Ec.NotFound, 'no recipient from this row on');
+    const w = okResponse(RopId.ReadRecipients, req.inputIndex);
+    const rows = fittingRows(from, columns, ctx.budget - w.length - 1, READ_ROW_EXTRA, MAX_READ_ROWS);
+    // never an empty answer while rows remain: the client would ask again for ever
+    if (rows.length === 0) throw new NeedsMoreSpace(w.length + 1 + READ_ROW_EXTRA + openRecipientRowSize(from[0]!, columns.length));
+    w.u8(rows.length);
     for (const rcpt of rows) {
-      w.u8(rcpt.type).u16(0x04e4).u16(0);
-      const sizeAt = w.length;
-      w.u16(0);
-      writeSmtpRecipientRow(w, rcpt.displayName, rcpt.email);
-      w.patchU16(sizeAt, w.length - sizeAt - 2);
+      w.u32(rcpt.rowId);
+      writeRecipientRow(w, rcpt, columns);
     }
     return w.toBuffer();
   },
@@ -156,13 +262,25 @@ export const ropCreateMessage = defineRop<CreateReq>({
     assertWritable(logon);
     const folderCounter = counterOf(req.folderId);
     const node = folderNode(logon, folderCounter);
-    if (!node.record && node.special !== 'outbox') throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
+    // 10.11: folder-associated messages may live in any folder; appointments in a calendar of the own mailbox.
+    const calendar = req.associated ? undefined : node.calendar;
+    if (!req.associated && !node.record && node.special !== 'outbox' && !calendar) throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
+    if (calendar && logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
     const counter = ctx.session.nextDraftCounter();
     const message: MessageState = {
       folderCounter, counter, summary: null, props: newMessageBag(logon, folderCounter, counter, ctx.now()),
       recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true,
       submitted: false, associated: req.associated, imported: null,
     };
+    if (req.associated) {
+      message.props.set(Tag.Associated, true);
+      message.props.set(Tag.MessageFlags, MessageFlag.Read | MessageFlag.Associated);
+    }
+    if (calendar) {
+      message.props.set(Tag.MessageClass, 'IPM.Appointment');
+      message.props.set(Tag.MessageFlags, MessageFlag.Read);
+      message.appointment = { calendarId: calendar.id, record: null, base: null };
+    }
     putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
     return okResponse(RopId.CreateMessage, req.outputIndex).u8(0).toBuffer();
   },
@@ -172,9 +290,45 @@ export const ropCreateMessage = defineRop<CreateReq>({
 
 interface SaveReq { responseIndex: number; inputIndex: number; saveFlags: number }
 
+/** 10.11: the import an appointment / FAI message came from (RopSynchronizationImportMessageChange), else null. */
+function objectImportOf(message: MessageState): Extract<ImportTarget, { kind: 'object' }> | null {
+  return message.imported?.kind === 'object' ? message.imported : null;
+}
+
+/**
+ * 10.11: after an imported appointment / FAI message was saved: its change number goes into
+ * the collector's state (unless its client ID was replaced: the next download sends the
+ * server copy), and a second save changes the same object.
+ */
+function importSaved(logon: LogonState, message: MessageState, imp: Extract<ImportTarget, { kind: 'object' }>, cn: bigint, replaced: boolean): void {
+  if (!replaced) recordChange(imp.uploadState, logon.guids, cn, message.associated ? 'fai' : 'seen');
+  message.imported = { ...imp, clientId: null };
+}
+
+/** 10.11: stores a folder-associated message (its properties only; objects/associated.ts). */
+async function persistAssociated(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
+  const props = encodeAssociated(message.props, logon.named);
+  if (props.length > MAX_ASSOCIATED_BYTES) throw new RopError(Ec.QuotaExceeded, `associated message over ${MAX_ASSOCIATED_BYTES} bytes`);
+  const imp = objectImportOf(message);
+  const mailboxId = logon.mailbox.mailboxId;
+  // A stored FAI message has its ID from the client range; a new one still has its session counter,
+  // an imported new one keeps the client's ID when it may.
+  let stored = isLocalReplicaId(message.counter) ? message.counter : null;
+  const keep = stored === null && imp?.clientId != null && await keepableClientId(store, mailboxId, imp.clientId);
+  if (keep) stored = imp!.clientId;
+  const saved = await store.saveAssociated(logon.mailbox, message.folderCounter, stored, props, { keepCounter: keep, pcl: imp?.pcl ?? null });
+  if (saved === 'folder-full') throw new RopError(Ec.QuotaExceeded, `more than ${MAX_ASSOCIATED_PER_FOLDER} associated messages in the folder`);
+  const replaced = stored === null && imp?.clientId != null;
+  if (replaced && isLocalReplicaId(imp.clientId!)) await store.addReplacedLocalIds(mailboxId, [imp.clientId!]);
+  if (imp) importSaved(logon, message, imp, saved.changeNumber, replaced);
+  message.counter = saved.counter;
+  setProperty(message.props, Tag.Mid, makeId(saved.counter));
+}
+
 async function persistDraft(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
+  if (message.associated) return persistAssociated(store, logon, message);
   const node = folderNode(logon, message.folderCounter);
-  if (message.associated || !node.record || !isDraft(message)) return;
+  if (!node.record || !isDraft(message)) return;
   const composed = await composeMessage(store, message);
   const previous = message.summary;
   const saved = await store.saveDraft(logon.mailbox, node.record.id, composed, previous).catch((err: unknown) => {
@@ -186,6 +340,69 @@ async function persistDraft(store: MailStore, logon: LogonState, message: Messag
   setProperty(message.props, Tag.Mid, makeId(message.counter));
 }
 
+/** MailStore calendar write failures. */
+const EVENT_WRITE_ERRORS = { 'not-found': Ec.NotFound, invalid: Ec.InvalidParameter, 'uid-clash': Ec.CollidingNames } as const;
+
+/**
+ * 10.11: writes an appointment into its calendar event: a new one is created, a stored
+ * one gets only what the client changed since it was served (patched, never rebuilt),
+ * plus the property bag of what iCalendar cannot hold.
+ */
+async function persistAppointment(ctx: RopContext, logon: LogonState, message: MessageState): Promise<void> {
+  if (logon.mailbox.kind !== 'own') throw new RopError(Ec.AccessDenied, 'appointments are written in the own mailbox only');
+  const a = message.appointment!;
+  const now = ctx.now();
+  const bagFor = (record: CalendarEventRecord, counter: bigint): Buffer | null => {
+    const computed = appointmentOf(logon, message.folderCounter, counter, { ...record, mapiProps: null }, now, false);
+    return computed ? appointmentBag(logon, message.props, computed.props) : null;
+  };
+  const imp = objectImportOf(message);
+  const pcl = imp?.pcl ?? null;
+  let id: string;
+  let replaced = false;
+  try {
+    if (!a.record) {
+      const icalData = newAppointment(logon, message, now);
+      const draft = { id: '', calendarId: a.calendarId, icalData, createdAt: now, updatedAt: now, mapiProps: null, changeNumber: 0n, pcl: null };
+      const result = await ctx.store.createCalendarEvent(logon.mailbox, a.calendarId, icalData, bagFor(draft, message.counter), pcl);
+      if (!result.ok) throw new RopError(EVENT_WRITE_ERRORS[result.reason], `appointment not created: ${result.reason}`);
+      id = result.id;
+      // an imported new appointment keeps the client's ID when it may (MapiObject)
+      if (imp?.clientId != null) replaced = !(await adoptOrReplace(ctx.store, logon.mailbox.mailboxId, { calendarEventId: id }, imp.clientId));
+    } else {
+      const current = (await ctx.store.calendarEvents(logon.mailbox, [a.record.id]))[0];
+      if (!current) throw new RopError(Ec.NotFound, 'the appointment was deleted');
+      // a cached-mode import carries the whole message; an online save only what the client set
+      const icalData = patchedAppointment(logon, a.base ?? snapshotOf(message), message, current.icalData, now, imp !== null);
+      const bag = bagFor({ ...current, icalData: icalData ?? current.icalData }, message.counter);
+      const sameBag = bag === null ? current.mapiProps === null : current.mapiProps?.equals(bag) === true;
+      if (icalData !== null || !sameBag) {
+        const result = await ctx.store.updateCalendarEvent(logon.mailbox, current.id, icalData, bag, pcl);
+        if (!result.ok) throw new RopError(EVENT_WRITE_ERRORS[result.reason], `appointment not saved: ${result.reason}`);
+      }
+      id = current.id;
+    }
+  } catch (err) {
+    if (err instanceof AppointmentWriteError) throw new RopError(err.unsupported ? Ec.NotSupported : Ec.InvalidParameter, err.message);
+    throw err;
+  }
+  const record = (await ctx.store.calendarEvents(logon.mailbox, [id]))[0];
+  const counter = await eventCounter(ctx.store, logon, id);
+  if (!record || counter === null) throw new RopError(Ec.GeneralFailure, 'saved appointment not visible');
+  if (imp) importSaved(logon, message, imp, record.changeNumber, replaced);
+  message.counter = counter;
+  setProperty(message.props, Tag.Mid, makeId(counter));
+  a.record = record;
+  a.base = snapshotOf(message);
+}
+
+/** 10.11: RopSaveChangesMessage on an embedded message: its attachment holds it from now on (MS-OXCMSG 3.2.5.16). */
+function commitEmbedded(message: MessageState): void {
+  const attachment = message.embeddedIn!;
+  const copy = snapshotOf(message);
+  attachment.embedded = { ...message, props: copy.props, recipients: copy.recipients, attachments: copy.attachments };
+}
+
 export const ropSaveChangesMessage = defineRop<SaveReq>({
   id: RopId.SaveChangesMessage,
   name: 'RopSaveChangesMessage',
@@ -195,8 +412,16 @@ export const ropSaveChangesMessage = defineRop<SaveReq>({
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
     if (message.readOnly || message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
     assertWritable(logon);
+    if (message.embeddedIn) {
+      commitEmbedded(message);
+      return okResponse(RopId.SaveChangesMessage, req.responseIndex).u8(req.inputIndex).u64(makeId(message.counter)).toBuffer();
+    }
     await refreshView(ctx.store, logon);
-    if (message.imported) await saveImported(ctx.store, logon, message);
+    // a dropped import (conflict, object gone) writes nothing; appointments and FAI messages have their own writers
+    if (message.imported?.kind === 'dropped') { /* the server version stays */ }
+    else if (message.associated) await persistAssociated(ctx.store, logon, message);
+    else if (message.appointment) await persistAppointment(ctx, logon, message);
+    else if (message.imported) await saveImported(ctx.store, logon, message);
     else await persistDraft(ctx.store, logon, message);
     return okResponse(RopId.SaveChangesMessage, req.responseIndex).u8(req.inputIndex).u64(makeId(message.counter)).toBuffer();
   },
@@ -272,7 +497,7 @@ export const ropRemoveAllRecipients = defineRop<{ inputIndex: number }>({
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
     assertWritable(logon);
     if (message.readOnly || message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
-    await ensureContent(ctx.store, message); // a later content load must not bring the stored recipients back
+    await ensureContent(ctx.store, message, logon); // a later content load must not bring the stored recipients back
     message.recipients = [];
     return okResponse(RopId.RemoveAllRecipients, req.inputIndex).toBuffer();
   },
@@ -338,6 +563,7 @@ const SUBMIT_ERRORS = {
   'rate-limited': Ec.QuotaExceeded,
 } as const;
 
+
 export const ropSubmitMessage = defineRop<SubmitReq>({
   id: RopId.SubmitMessage,
   name: 'RopSubmitMessage',
@@ -346,10 +572,16 @@ export const ropSubmitMessage = defineRop<SubmitReq>({
   async execute(ctx, req) {
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
     if (message.submitted) throw new RopError(Ec.AccessDenied, 'already submitted');
+    // 10.11: appointments are saved, not sent; meeting messages go as iMIP (own logon, request / cancellation / response only)
+    if (message.appointment || message.embeddedIn) throw new RopError(Ec.NotSupported, 'appointments cannot be sent');
+    const cls = stringProp(message.props, Tag.MessageClass) ?? '';
+    const meeting = isMeetingClass(cls) ? meetingKindOf(cls) : null;
+    if (isMeetingClass(cls) && (!meeting || logon.mailbox.kind !== 'own')) throw new RopError(Ec.NotSupported, 'this meeting message cannot be sent');
     if (message.associated) throw new RopError(Ec.AccessDenied, 'folder associated information cannot be sent');
     if (message.readOnly || !isDraft(message)) throw new RopError(Ec.AccessDenied, 'only unsent messages can be submitted');
     if (message.recipients.length > MAX_RECIPIENTS) throw new RopError(Ec.TooManyRecips, `more than ${MAX_RECIPIENTS} recipients`);
     const composed = await composeMessage(ctx.store, message);
+    const afterSubmit = meeting ? await prepareMeeting(ctx, logon, message, meeting, composed) : null;
     const deleteAfter = lookupProperty(message.props, Tag.DeleteAfterSubmit);
     const result = await ctx.store.submit(ctx.session.user, logon.mailbox, composed, {
       saveCopy: !(deleteAfter.found && 'value' in deleteAfter && deleteAfter.value === true),
@@ -357,6 +589,7 @@ export const ropSubmitMessage = defineRop<SubmitReq>({
     });
     if (!result.ok) throw new RopError(SUBMIT_ERRORS[result.reason], `submit refused: ${result.reason}`);
     message.submitted = true;
+    if (afterSubmit) await afterMeeting(afterSubmit);
     return okResponse(RopId.SubmitMessage, req.inputIndex).toBuffer();
   },
 });
@@ -372,7 +605,7 @@ export const ropGetAttachmentTable = defineRop<TableReq>({
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
-    await ensureContent(ctx.store, message);
+    await ensureContent(ctx.store, message, logon);
     const table: TableState = {
       source: { kind: 'attachments', message }, columns: [], sort: [], restriction: null, position: 0, rows: null, notify: false,
     };
@@ -395,7 +628,7 @@ export const ropOpenAttachment = defineRop<OpenAttachmentReq>({
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
-    await ensureContent(ctx.store, message);
+    await ensureContent(ctx.store, message, logon);
     const attachment = message.attachments.find((a) => a.num === req.attachmentId);
     if (!attachment) throw new RopError(Ec.NotFound, 'attachment not found');
     putObject(ctx, req.outputIndex, { kind: 'attachment', logon, message, attachment });
@@ -414,7 +647,7 @@ export const ropCreateAttachment = defineRop<CreateAttachmentReq>({
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
     assertWritable(logon);
     if (message.readOnly || message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
-    await ensureContent(ctx.store, message);
+    await ensureContent(ctx.store, message, logon);
     if (message.attachments.length >= MAX_ATTACHMENTS) throw new RopError(Ec.MaxAttachmentExceeded, `more than ${MAX_ATTACHMENTS} attachments`);
     const attachment = newAttachment(message.nextAttachNum++);
     message.attachments.push(attachment);
@@ -437,7 +670,71 @@ export const ropSaveChangesAttachment = defineRop<SaveAttachmentReq>({
   },
 });
 
+interface DeleteAttachmentReq { inputIndex: number; attachmentId: number }
+
+/** 10.11: MS-OXCMSG 3.2.5.15 — gone from the message; the message's save makes it permanent. */
+export const ropDeleteAttachment = defineRop<DeleteAttachmentReq>({
+  id: RopId.DeleteAttachment,
+  name: 'RopDeleteAttachment',
+  parse: (r) => ({ inputIndex: r.u8(), attachmentId: r.u32() }),
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
+    assertWritable(logon);
+    if (message.readOnly || message.submitted) throw new RopError(Ec.AccessDenied, 'message is read-only');
+    await ensureContent(ctx.store, message, logon);
+    const at = message.attachments.findIndex((a) => a.num === req.attachmentId);
+    if (at < 0) throw new RopError(Ec.NotFound, 'attachment not found');
+    message.attachments.splice(at, 1);
+    return okResponse(RopId.DeleteAttachment, req.inputIndex).toBuffer();
+  },
+});
+
+interface OpenEmbeddedReq { inputIndex: number; outputIndex: number; mode: number }
+
+/** OpenModeFlags of RopOpenEmbeddedMessage (MS-OXCMSG 2.2.3.16.1). */
+const EMBEDDED_READ_ONLY = 0x00;
+const EMBEDDED_CREATE = 0x02;
+
+/**
+ * 10.11: the embedded message of an attachment — appointment exceptions have one; on a
+ * writable appointment it can be changed or created. The client works on a copy that
+ * RopSaveChangesMessage commits to the attachment (MS-OXCMSG 3.2.5.16). Each embedded
+ * message gets its own MID of the session.
+ */
+export const ropOpenEmbeddedMessage = defineRop<OpenEmbeddedReq>({
+  id: RopId.OpenEmbeddedMessage,
+  name: 'RopOpenEmbeddedMessage',
+  parse(r) {
+    const inputIndex = r.u8();
+    const outputIndex = r.u8();
+    r.u16(); // CodePageId
+    return { inputIndex, outputIndex, mode: r.u8() };
+  },
+  responseIndex: (req) => req.outputIndex,
+  async execute(ctx, req) {
+    const { logon, message: parent, attachment } = objectOf(ctx, req.inputIndex, 'attachment');
+    const writable = req.mode !== EMBEDDED_READ_ONLY && !parent.readOnly && !parent.submitted && !logon.mailbox.readOnly;
+    if (!attachment.embedded) {
+      if (req.mode !== EMBEDDED_CREATE || !parent.appointment) throw new RopError(Ec.NotFound, 'no embedded message');
+      if (!writable) throw new RopError(Ec.AccessDenied, 'message is read-only');
+      attachment.embedded = {
+        folderCounter: 0n, counter: 0n, summary: null, props: new Map(), recipients: [], attachments: [], nextAttachNum: 0,
+        readOnly: false, contentLoaded: true, submitted: false, associated: false, imported: null, embeddedIn: attachment,
+      };
+    }
+    const stored = attachment.embedded;
+    if (stored.counter === 0n) stored.counter = ctx.session.nextDraftCounter();
+    const copy = snapshotOf(stored);
+    const message: MessageState = { ...stored, ...copy, readOnly: !writable, embeddedIn: attachment };
+    putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
+    const w = okResponse(RopId.OpenEmbeddedMessage, req.outputIndex).u8(0).u64(makeId(message.counter));
+    return openResponse(w, message, ctx.budget);
+  },
+});
+
 export const messageRops: RopDef[] = [
-  ropOpenMessage, ropCreateMessage, ropSaveChangesMessage, ropModifyRecipients, ropRemoveAllRecipients, ropSetMessageReadFlag,
-  ropSubmitMessage, ropGetAttachmentTable, ropOpenAttachment, ropCreateAttachment, ropSaveChangesAttachment,
+  ropOpenMessage, ropCreateMessage, ropSaveChangesMessage, ropReadRecipients, ropModifyRecipients, ropRemoveAllRecipients, ropSetMessageReadFlag,
+  ropSubmitMessage, ropGetAttachmentTable, ropOpenAttachment, ropCreateAttachment, ropSaveChangesAttachment, ropDeleteAttachment,
+  ropOpenEmbeddedMessage,
 ];

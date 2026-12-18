@@ -740,6 +740,7 @@ model Mailbox {
   folders         Folder[]
   delegates       MailboxDelegate[]
   folderPermissions FolderPermission[]
+  mapiAssociatedMessages MapiAssociatedMessage[]
   createdAt       DateTime         @default(now())
 
   @@map("mailboxes")
@@ -1088,6 +1089,8 @@ model Calendar {
   syncToken   String          @default("")
   events      CalendarEvent[]
   shares      CalendarShare[]
+  // 10.11: the ID a desktop client assigned to this calendar folder (MAPI cached mode)
+  mapiObject  MapiObject?
   createdAt   DateTime        @default(now())
 
   @@index([userId])
@@ -1157,6 +1160,11 @@ model CalendarEvent {
   changeKey   String   @default("")
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  // 10.11: properties a desktop client set over MAPI that iCalendar cannot hold
+  mapiProps   MapiCalendarProps?
+  // 10.11: MAPI change number of the event's current version; the client ID of an event a desktop client created
+  mapiChange  MapiEventChange?
+  mapiObject  MapiObject?
 
   @@unique([calendarId, uid])
   @@index([calendarId, dtStart])
@@ -1585,12 +1593,71 @@ model MapiObject {
   messageId String?  @unique
   folder    Folder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
   folderId  String?  @unique
+  // 10.11: a calendar folder / an appointment a desktop client created (same rules; an
+  // appointment's PCL lives in MapiEventChange, versioned with its change number)
+  calendar        Calendar?      @relation(fields: [calendarId], references: [id], onDelete: SetNull)
+  calendarId      String?        @unique
+  calendarEvent   CalendarEvent? @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
+  calendarEventId String?        @unique
   pcl       Bytes?
   updatedAt DateTime @updatedAt
 
   @@unique([mailboxId, clientId])
   @@index([mailboxId])
   @@map("mapi_objects")
+}
+
+// MAPI over HTTP (10.11, docs/mapi.md): folder-associated (FAI) messages a desktop client stores
+// (view settings, categories, …), kept as an opaque property bag per (mailbox, folder counter).
+// counter = the message's GLOBCNT from the client-ID range (RopGetLocalReplicaIds, never reused).
+model MapiAssociatedMessage {
+  id            String   @id @default(cuid())
+  mailbox       Mailbox  @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  mailboxId     String
+  folderCounter BigInt
+  counter       BigInt
+  props         Bytes
+  // the change number of the stored version (mailbox modSeq counter, allocated by every save) and
+  // the PidTagPredecessorChangeList a client uploaded with it (conflict detection)
+  changeNumber  BigInt   @default(0)
+  pcl           Bytes?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([mailboxId, counter])
+  @@index([mailboxId, folderCounter])
+  @@map("mapi_associated_messages")
+}
+
+// MAPI over HTTP (10.11, docs/mapi.md): the appointment properties a desktop client saved that
+// iCalendar cannot hold, as one opaque bag per event (storage calendar/event-store.ts). Valid only
+// while the event is unchanged since: eventUpdatedAt = the event's updatedAt written with the bag,
+// so a later change by another client (webmail, CalDAV, ActiveSync) makes the bag stale.
+model MapiCalendarProps {
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+  calendarEventId String        @id
+  props           Bytes
+  eventUpdatedAt  DateTime
+  updatedAt       DateTime      @updatedAt
+
+  @@map("mapi_calendar_props")
+}
+
+// MAPI over HTTP cached mode (10.11, docs/mapi.md): the change number (CN) of an event's current
+// version. CNs come from the mailbox modSeq counter (message-store allocateModSeqs), so they grow
+// strictly per mailbox across mail, appointments and FAI messages (MS-OXCFXICS 3.1.5.5).
+// versionKey = calendarId + updatedAt of the version the CN belongs to: any other writer moves
+// updatedAt, so the next MAPI read gives the event a new CN (storage calendar/event-store.ts
+// eventChangeNumbers); MAPI writes allocate it in their own transaction. pcl = the
+// PidTagPredecessorChangeList a client uploaded with exactly this version, null otherwise.
+model MapiEventChange {
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+  calendarEventId String        @id
+  versionKey      String
+  changeNumber    BigInt
+  pcl             Bytes?
+
+  @@map("mapi_event_changes")
 }
 
 // ─────────────────────────────────────────────

@@ -60,6 +60,8 @@ export * from './mapi-endpoints.js';
 export * from './store-raw.js';
 export * from './thread.js';
 export * from './dav-tombstones.js';
+// 10.11: MAPI calendar writer (desktop clients); the shared pure logic is @coremail/storage/calendar
+export * from './calendar/event-store.js';
 export * from './submission-limits.js';
 export * from './submission-rate.js';
 export * from './importance.js';
