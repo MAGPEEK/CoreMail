@@ -20,7 +20,7 @@
  */
 import { createLogger } from '@coremail/core';
 import {
-  prisma, ensureMailboxProvisioned, registerExternalPasswordVerifier, type ExternalPasswordVerifier,
+  prisma, ensureMailboxProvisioned, registerExternalPasswordVerifier, safeAccountLabel, type ExternalPasswordVerifier,
 } from '@coremail/storage';
 import {
   isSelfRegisteredAccount, reportRefusedAccountLink, revokeOnAccountLink, type ExternalAuthenticator,
@@ -204,7 +204,7 @@ export async function authenticateLdap(email: string, password: string): Promise
     const d = await ldapAuthDecision(email, password);
     if (d.ok) return { userId: d.userId };
     if (d.reason !== 'not_configured' && d.reason !== 'unknown_domain' && d.reason !== 'local_account') {
-      log.info({ email, reason: d.reason }, 'LDAP authentication refused');
+      log.info({ email: safeAccountLabel(email), reason: d.reason }, 'LDAP authentication refused');
     }
     return null;
   } catch (err) {

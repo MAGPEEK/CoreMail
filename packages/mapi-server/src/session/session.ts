@@ -54,6 +54,8 @@ export class MapiSession {
   readonly endpoint: Endpoint;
   /** Client IDs reserved by RopGetLocalReplicaIds in this session (bounded, store/local-ids.ts). */
   localIdsReserved = 0;
+  /** When the shared / delegated logons were last re-checked (session/foreign-access.ts). */
+  foreignCheckedAt = 0;
   private draftCounter = DRAFT_COUNTER_BASE;
 
   constructor(

@@ -15,6 +15,7 @@ import { namedPropertiesOf } from '../../props/named.js';
 import { toFileTime } from '../../props/values.js';
 import { MailboxView, type FolderRole } from '../../objects/mailbox-view.js';
 import { commitStream } from './stream.js';
+import { accessGeneration } from '../../session/foreign-access.js';
 import type { LogonState } from '../../objects/state.js';
 
 const LOGON_PRIVATE = 0x01;
@@ -62,7 +63,8 @@ export const ropLogon = defineRop<LogonReq>({
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
     if ((req.logonFlags & LOGON_PRIVATE) === 0) throw new RopError(Ec.NotFound, 'public folder logons are not supported');
-    const mailbox = await ctx.store.resolveLogon(ctx.session.user, req.essdn);
+    let seen = accessGeneration();
+    let mailbox = await ctx.store.resolveLogon(ctx.session.user, req.essdn);
     if (!mailbox) throw new RopError(Ec.LoginPerm, 'no access to the requested mailbox');
 
     // Logging on with an active LogonId replaces that logon (MS-OXCROPS 2.2.3.1.1).
@@ -70,6 +72,15 @@ export const ropLogon = defineRop<LogonReq>({
 
     const view = new MailboxView(await ctx.store.listFolders(mailbox.mailboxId));
     const { maxMessageBytes } = await ctx.store.submissionLimits(ctx.session.user);
+    // 10.12.1: a revocation event during the lookups above has not seen this logon yet — check again.
+    while (mailbox.kind !== 'own' && accessGeneration() !== seen) {
+      seen = accessGeneration();
+      const current = await ctx.store.foreignAccess(ctx.session.user, mailbox);
+      if (!current) throw new RopError(Ec.LoginPerm, 'no access to the requested mailbox');
+      mailbox = { ...mailbox, readOnly: current.readOnly };
+    }
+    const foreignBefore = [...ctx.session.logons.values()].some((l) => l.mailbox.kind !== 'own');
+    if (mailbox.kind !== 'own' && !foreignBefore) ctx.session.foreignCheckedAt = ctx.now().getTime();
     const logon: LogonState = {
       logonId: req.logonId, logonFlags: req.logonFlags, mailbox, guids: storeGuids(mailbox.mailboxId), view,
       named: namedPropertiesOf(mailbox.mailboxId), maxSubmitBytes: maxMessageBytes, notifiedModSeq: null,

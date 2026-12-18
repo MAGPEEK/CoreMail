@@ -434,6 +434,32 @@ test('10.12: free/busy of a same-domain colleague without a share — busy block
   assert.deepEqual(eve, { email: 'eve@other.test', displayName: null, found: false, visible: false, busy: [] });
 });
 
+test('10.12.1: free/busy answers an address requested twice once (case-insensitive) and at most 2000 busy blocks per user', async () => {
+  const dayStart = Date.UTC(2026, 11, 1);
+  const added = Array.from({ length: 2100 }, (_, i) => {
+    const s = new Date(dayStart + i * 60_000);
+    return { id: `dense${i}`, calendarId: 'calCarl', uid: `dense${i}`, summary: 'x', description: '', location: '', dtStart: s,
+      dtEnd: new Date(s.getTime() + 30_000), allDay: false, recurring: false, rrule: null, classification: 'PUBLIC', showAs: 'BUSY',
+      status: 'CONFIRMED', sequence: 0, organizer: null, attendees: [], icalData: '', createdAt: new Date(), updatedAt: new Date() };
+  });
+  events.push(...added);
+  try {
+    (globalThis as any).__prisma.user.findMany = async () => [{ id: 'carl', email: 'carl@example.com', displayName: 'Carl', domainId: 'd1' }];
+    const fb = await call('POST', '/freebusy', {
+      userEmails: ['Carl@example.com', 'carl@example.com', 'CARL@EXAMPLE.COM', 'nobody@example.com', 'NOBODY@example.com'],
+      start: '2026-12-01T00:00:00.000Z', end: '2026-12-03T00:00:00.000Z',
+    });
+    assert.equal(fb.status, 200);
+    assert.deepEqual(fb.json.users.map((u: any) => [u.email, u.found]), [['Carl@example.com', true], ['nobody@example.com', false]]);
+    const busy = fb.json.users[0].busy as Array<{ start: string }>;
+    assert.equal(busy.length, 2000);
+    assert.equal(busy[0]!.start, '2026-12-01T00:00:00.000Z', 'earliest first');
+    assert.equal(busy[1999]!.start, new Date(dayStart + 1999 * 60_000).toISOString());
+  } finally {
+    for (const a of added) events.splice(events.indexOf(a), 1);
+  }
+});
+
 /** A stored meeting of someone else (as an invitation leaves it in the attendee's calendar). */
 function storedMeeting(id: string, calendarId: string, organizer: string, people: string[], start: string) {
   const s = new Date(start);

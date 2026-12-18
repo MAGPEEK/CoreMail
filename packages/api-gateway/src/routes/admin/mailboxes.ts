@@ -12,7 +12,7 @@ import { canAssignRole, canManageAccount, refuseManageAccount, hasAdminAction, m
 import { ensureMailboxProvisioned } from '../../lib/provision-mailbox.js';
 import { audit, auditContext } from '../../lib/audit.js';
 import { quotaLevelError, quotaLevelPatchError } from '../../lib/quota-levels.js';
-import { publishPermissionChange } from '../../lib/permission-events.js';
+import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
 import { addressCollision } from '../../lib/address-collision.js';
 import { getMailFlowHandler, putMailFlowHandler } from '../../lib/mail-flow-admin.js';
 import { listFolderPermissionsHandler, getFolderPermissionsHandler, putFolderPermissionsHandler } from '../../lib/folder-permissions-admin.js';
@@ -364,6 +364,8 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
   if (quotaBytes !== undefined || quotaWarningBytes !== undefined || quotaProhibitSendBytes !== undefined) {
     announceUserEvent(id, { type: 'quota' });
   }
+  // 10.12.1: the mailbox goes away for (or comes back to) its delegates and folder grantees at once
+  if (active !== undefined && active !== user.active) await publishPermissionChange(await ownerMailboxGrantees(id));
   // v7.0.0: an admin password reset or a deactivation ends all web/API sessions
   // (app passwords are kept unless revokeAppPasswords is set; inactive users
   // cannot use them anyway).
@@ -422,11 +424,13 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
   }
   if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   const objectKeys = await userMessageObjectKeys(id);
+  const grantees = await ownerMailboxGrantees(id); // before the cascade removes the grants
   await prisma.user.delete({ where: { id } });
   void releaseMessageObjectsQuietly(objectKeys);
   // v7.1.0: access tokens + cached mail logins of the deleted user end now
   // (session rows are already gone via cascade; this sets the revocation mark).
   await revokeAllSessions(id, { reason: 'deleted' });
+  await publishPermissionChange(grantees);
   // 9.5: the photo object goes with the account (unless another account shares it)
   await releaseProfilePhotoQuietly(user.photoKey);
   // 10.1: so does the uploaded webmail background

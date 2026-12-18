@@ -28,3 +28,26 @@ export async function sharedMailboxGrantees(sharedMailboxId: string): Promise<st
     return [];
   }
 }
+
+/**
+ * 10.12.1: every user with a delegation or a folder permission on the user's
+ * own mailbox (the owner's id once for a Default grant, as
+ * folderPermissionAudience). Load it BEFORE deleting the user: the rows go
+ * with the cascade. Shared Mailbox permissions do not apply (no owner user).
+ */
+export async function ownerMailboxGrantees(ownerUserId: string): Promise<string[]> {
+  try {
+    const where = { mailbox: { userId: ownerUserId } };
+    const [delegates, folders] = await Promise.all([
+      prisma.mailboxDelegate.findMany({ where, select: { granteeId: true } }),
+      prisma.folderPermission.findMany({ where, select: { granteeId: true } }),
+    ]);
+    return [...new Set([
+      ...delegates.map((d) => d.granteeId),
+      ...folders.map((f) => f.granteeId ?? ownerUserId), // null = Default (everyone)
+    ])];
+  } catch (err) {
+    log.warn({ err, ownerUserId }, 'mailbox grantees not loaded');
+    return [];
+  }
+}

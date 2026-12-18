@@ -35,6 +35,7 @@ import {
 import { verifyUserTotp } from './totp.js';
 import { consumeBackupCode } from './backup-codes.js';
 import { sharedLoginLockout } from '../mail-auth.js';
+import { safeAccountLabel } from '../mail-auth-core.js';
 import { loadUserMfaPolicy } from './mfa-policy.js';
 import { checkTrustedDevice, issueTrustedDevice, type DeviceSurface } from './trusted-devices.js';
 import { getAuthFactors } from './factors.js';
@@ -243,10 +244,10 @@ export async function login(email: string, password: string, client: ClientInfo,
   const release = () => lockout.release(normalized, client.ip, lock.claim);
   if (lock.locked) {
     if (lock.scope === 'delay') {
-      log.warn({ email: normalized, ip: client.ip, retryAfterSec: lock.retryAfterSec }, 'Login refused — wait time after failed attempts');
+      log.warn({ email: safeAccountLabel(normalized), ip: client.ip, retryAfterSec: lock.retryAfterSec }, 'Login refused — wait time after failed attempts');
       return { kind: 'throttled', retryAfterSec: lock.retryAfterSec };
     }
-    log.warn({ email: normalized, ip: client.ip, scope: lock.scope }, 'Login refused — locked out');
+    log.warn({ email: safeAccountLabel(normalized), ip: client.ip, scope: lock.scope }, 'Login refused — locked out');
     return { kind: 'locked', retryAfterSec: lock.retryAfterSec };
   }
 
@@ -254,7 +255,7 @@ export async function login(email: string, password: string, client: ClientInfo,
   const user = await authenticatePassword(normalized, password).catch(async (err: unknown) => { await release(); throw err; });
   if (!user) {
     await lockout.fail(normalized, client.ip, hints, lock.claim);
-    log.warn({ email: normalized, ip: client.ip }, 'Login failed');
+    log.warn({ email: safeAccountLabel(normalized), ip: client.ip }, 'Login failed');
     return { kind: 'invalid' };
   }
 

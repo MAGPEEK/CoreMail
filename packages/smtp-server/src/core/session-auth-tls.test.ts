@@ -208,3 +208,22 @@ describe('AUTH failure handling', () => {
     assert.match((await client.cmd(b64('secret'))).at(-1) ?? '', /^235 /);
   });
 });
+
+describe('10.12.1: failed AUTH never logs the raw username', () => {
+  test('a password typed into the username field reaches the log only as a masked placeholder', async (t) => {
+    const core = await import('@coremail/core');
+    const root = core.logger as unknown as Record<symbol, unknown>;
+    const streamSym = Object.getOwnPropertySymbols(root).find((s) => s.description === 'pino.stream')!;
+    const original = root[streamSym];
+    const lines: string[] = [];
+    root[streamSym] = { write: (s: string) => { lines.push(s); } };
+    t.after(() => { root[streamSym] = original; });
+    const { client } = await connect(t, { implicitTls: true, verify: async () => null });
+    await client.cmd('EHLO c.example.test');
+    assert.match((await client.cmd(`AUTH PLAIN ${b64('\0Sommer2026!Geheim\0x')}`)).at(-1) ?? '', /^535 /);
+    assert.match((await client.cmd(`AUTH PLAIN ${b64('\0bob@example.test\0x')}`)).at(-1) ?? '', /^535 /);
+    const failed = lines.map((l) => JSON.parse(l) as { msg: string; username?: string }).filter((l) => l.msg === 'SMTP auth failed');
+    assert.deepEqual(failed.map((l) => l.username), ['(ungültige Eingabe, 17 Zeichen)', 'bob@example.test']);
+    assert.ok(!lines.join('').includes('Sommer2026'), 'the raw value is in no log line');
+  });
+});

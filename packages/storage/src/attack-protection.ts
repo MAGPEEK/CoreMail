@@ -385,7 +385,8 @@ export function createLockoutEventHandler(deps: LockoutHandlerDeps): (e: Lockout
       const at = new Date(now()).toISOString();
       switch (e.kind) {
         case 'failure': {
-          deps.record({ type: 'AUTH_BRUTE_FORCE', ip: e.ip, protocol: e.protocol, target: e.account, detail: { status: e.status } });
+          // 10.12.1: one failed login is AUTH_FAILURE; AUTH_BRUTE_FORCE only when the failure alert threshold trips
+          deps.record({ type: 'AUTH_FAILURE', ip: e.ip, protocol: e.protocol, target: e.account, detail: { status: e.status } });
           const s = await deps.settings();
           const r = deps.notifyRedis();
           if (s.failureAlertThreshold > 0 && r) {
@@ -393,7 +394,14 @@ export function createLockoutEventHandler(deps: LockoutHandlerDeps): (e: Lockout
             const key = NOTIFY_KEYS.failures(bucket);
             const n = await r.incr(key);
             await r.expire(key, FAILURE_WINDOW_SEC * 2, 'NX'); // 10.10.5: NX on every call — a lost TTL heals
-            if (n === s.failureAlertThreshold) await queue({ kind: 'failures', count: n, windowMin: FAILURE_WINDOW_SEC / 60, at }, s);
+            if (n === s.failureAlertThreshold) {
+              // the counter spans every address and protocol: no single IP is blamed (ip '-', protocol 'all')
+              deps.record({
+                type: 'AUTH_BRUTE_FORCE', ip: null, protocol: 'all', important: true,
+                detail: { failures: n, windowMin: FAILURE_WINDOW_SEC / 60, lastIp: e.ip, lastProtocol: e.protocol },
+              });
+              await queue({ kind: 'failures', count: n, windowMin: FAILURE_WINDOW_SEC / 60, at }, s);
+            }
           }
           return;
         }

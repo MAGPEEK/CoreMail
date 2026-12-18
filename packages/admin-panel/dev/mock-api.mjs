@@ -270,7 +270,34 @@ function route(method, url, body) {
     if (t) Object.assign(t, { status: 'revoked', revokedAt: new Date().toISOString() });
     return { ok: true, revoked: true };
   }
+  if (path === '/admin/dashboard') return dashboard();
+  if (path === '/admin/security/attacks/summary') {
+    return { total24h: 3, total1h: 0, byType: [{ type: 'BRUTE_FORCE', count: 3 }], topIps: [{ ip: '203.0.113.7', count: 3 }], latestEvents: [], isUnderAttack: false };
+  }
   return {};
+}
+
+function dashboard() {
+  const now = Date.now();
+  const iso = (minAgo) => new Date(now - minAgo * 60_000).toISOString();
+  const days = Array.from({ length: 7 }, (_, i) => ({ day: new Date(now - (6 - i) * 86_400_000).toISOString().slice(0, 10), count: 20 + i * 7 }));
+  return {
+    users: { total: 42, active: 40, inactive: 2, newWeek: 3 },
+    domains: { total: 2, list: [{ id: 'd1', name: 'example.test', active: true, userCount: 30 }, { id: 'd2', name: 'example.org', active: true, userCount: 12 }] },
+    messages: { total: 18234, newDay: 57, newWeek: 410, mailsChart: days },
+    storage: { totalUsedBytes: 12.4 * 2 ** 30, topUsers: USERS.map((u) => ({ id: u.id, email: u.email, displayName: u.displayName, domainName: 'example.test', usedBytes: u.usedBytes, quotaBytes: u.quotaBytes, usedPercent: Math.round((u.usedBytes / u.quotaBytes) * 100) })) },
+    groups: 0, sharedMailboxes: 1,
+    queues: { waiting: 2, active: 0, failed: 1, delayed: 0, completed: 980 },
+    recentErrors: [{ id: 'e1', timestamp: iso(12), level: 'error', service: 'smtp-server', message: 'Relay to mx.example.net failed: 451 try again later' }],
+    recentAuditEvents: [{ id: 'a1', timestamp: iso(30), actorEmail: 'admin@example.test', action: 'settings.put', targetType: 'settings', targetName: 'server', success: true }],
+    server: { version: '10.12.1', hostname: 'mail.example.test', platform: 'linux', arch: 'x64', nodeVersion: 'v22', pid: 1, uptimeSeconds: 86_400 * 3 + 3600, startedAt: iso(4380),
+      memory: { heapUsed: 180e6, heapTotal: 220e6, heapLimit: 2e9, rss: 400e6, systemTotal: 8e9, systemFree: 3e9 },
+      cpu: { cores: 4, model: 'Mock CPU', load1: 0.6, load5: 0.5, load15: 0.4 } },
+    activeSessions: 5,
+    recentLogins: [{ id: 'l1', timestamp: iso(5), actorEmail: 'anna@example.test', ipAddress: '198.51.100.4', userAgent: 'Mozilla/5.0' }],
+    securityHits24h: 3,
+    generatedAt: new Date(now).toISOString(),
+  };
 }
 
 function serve(port) {

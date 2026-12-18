@@ -330,8 +330,8 @@ export function ServersPage() {
                 </div>
               </>
             )}
-            {/* 10.4.2: restart the coremail container (independent of the health query) */}
-            <div className="max-w-3xl">
+            {/* 10.4.2: restart the coremail container (independent of the health query); 10.12.1: full width, flush with the cards above */}
+            <div>
               <ServerRestartCard publicHostname={settings?.publicHostname ?? null} />
             </div>
           </div>

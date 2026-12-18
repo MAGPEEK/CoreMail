@@ -14,6 +14,7 @@ setTestEnv();
 type Row = Record<string, unknown>;
 const upserts: Row[] = [];
 const logQueries: Row[] = [];
+const auditToggle = { on: true };
 installFakePrisma({
   user: {
     findUnique: (a) => {
@@ -23,7 +24,7 @@ installFakePrisma({
     },
   },
   serverSettings: {
-    findUnique: () => ({ id: 'singleton', requireMfaForAdmins: false, auditLogEnabled: true }),
+    findUnique: () => ({ id: 'singleton', requireMfaForAdmins: false, auditLogEnabled: auditToggle.on }),
     upsert: (a) => { upserts.push(a as Row); return { id: 'singleton', ...((a as { update: Row }).update) }; },
   },
   systemLog: {
@@ -77,7 +78,7 @@ const { dashboardSections } = await import('./dashboard.js');
 const { buildLogsWhere, LogsQuerySchema } = await import('./logs.js');
 const { auditFilterError, auditPage } = await import('./audit-log.js');
 const { pageFiltered, tracePage, traceWhere } = await import('./message-trace.js');
-const { ALWAYS_AUDIT } = await import('../../lib/audit.js');
+const { ALWAYS_AUDIT, auditNow, buildAction, invalidateAuditCache } = await import('../../lib/audit.js');
 
 const tok = (role: string) => core.signAccessToken({
   sub: `actor-${role}`, email: `${role}@ex.com`, role: role as Parameters<typeof core.signAccessToken>[0]['role'],
@@ -159,6 +160,49 @@ test('ALWAYS_AUDIT covers the action names the middleware really writes', () => 
   }
   assert.equal(ALWAYS_AUDIT.test('usermfa.x'), false, 'escaped dots');
   assert.ok(ALWAYS_AUDIT.test('passkey.admin_recovery_issue') && ALWAYS_AUDIT.test('mailbox.mfa.reset'), 'existing alternatives kept');
+});
+
+test('10.12.1: retention policy / tag / assignment changes and backup deletions are audited with the toggle off', async () => {
+  const id = 'c' + 'a'.repeat(24);
+  const id2 = 'c' + 'b'.repeat(24);
+  // the routes of routes/admin/retention.ts and the deletions of routes/admin/backups.ts, as the middleware sees them
+  const routes: Array<[string, string, string]> = [
+    ['POST', '/compliance/retention/tags', 'compliance.retention.tags.post'],
+    ['PUT', `/compliance/retention/tags/${id}`, 'compliance.retention.tags.put'],
+    ['DELETE', `/compliance/retention/tags/${id}`, 'compliance.retention.tags.delete'],
+    ['POST', `/compliance/retention/${id}/tags/${id2}`, 'compliance.retention.tags.post'],
+    ['DELETE', `/compliance/retention/${id}/tags/${id2}`, 'compliance.retention.tags.delete'],
+    ['POST', '/compliance/retention', 'compliance.retention.post'],
+    ['PUT', `/compliance/retention/${id}`, 'compliance.retention.put'],
+    ['DELETE', `/compliance/retention/${id}`, 'compliance.retention.delete'],
+    ['POST', `/compliance/retention/${id}/toggle`, 'compliance.retention.toggle.post'],
+    ['POST', `/compliance/retention/${id}/assignments`, 'compliance.retention.assignments.post'],
+    ['DELETE', `/compliance/retention/${id}/assignments/${id2}`, 'compliance.retention.assignments.delete'],
+    ['POST', '/compliance/retention/run', 'compliance.retention.run.post'],
+    ['DELETE', `/backups/jobs/${id}`, 'backups.jobs.delete'],
+    ['DELETE', '/backups/archive', 'backups.archive.delete'],
+    ['DELETE', `/backups/schedules/${id}`, 'backups.schedules.delete'],
+  ];
+  // the explicit audit() calls of routes/admin/backups.ts
+  const explicit = ['backup.job.delete', 'backup.archive.delete', 'backup.schedule.delete'];
+  const actions = [...routes.map(([method, path, expected]) => {
+    assert.equal(buildAction(method, path).action, expected, `${method} ${path}`);
+    return expected;
+  }), ...explicit];
+  for (const a of actions) assert.ok(ALWAYS_AUDIT.test(a), a);
+  for (const a of ['backups.full.post', 'backups.schedules.put', 'backup.schedule.update', 'compliance.journaling.post']) {
+    assert.equal(ALWAYS_AUDIT.test(a), false, a);
+  }
+  auditToggle.on = false;
+  invalidateAuditCache();
+  try {
+    audits.length = 0;
+    for (const action of [...actions, 'backups.schedules.put']) await auditNow({ action });
+    assert.deepEqual(audits.map((r) => r['action']), actions, 'all of them written, the ordinary update skipped');
+  } finally {
+    auditToggle.on = true;
+    invalidateAuditCache();
+  }
 });
 
 test('message trace: filtered paging is consistent; dates validated', () => {

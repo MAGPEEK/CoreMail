@@ -23,6 +23,7 @@ import { generateStoredDkimKey } from '../../lib/dkim.js';
 import { invalidRegexConditionMessage } from '../../lib/rule-validation.js';
 import { addressCollision } from '../../lib/address-collision.js';
 import { quotaLevelPatchError } from '../../lib/quota-levels.js';
+import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
 // 10.9.3: the cmdlet bridge enforces the same rules as the regular mailbox routes
 import { LAST_ORG_ADMIN, SELF_DELETE, removesLastOrgAdmin } from './mailboxes.js';
 
@@ -187,6 +188,8 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
   // sessions; any change of the enabled state drops cached logins.
   if (IsEnabled === false && user.active) await revokeAllSessions(user.id, { reason: 'deactivated' });
   else if (IsEnabled !== undefined && IsEnabled !== user.active) await publishUserAuthChange(user.id, 'reactivated');
+  // 10.12.1: delegates and folder grantees lose (or regain) the mailbox at once
+  if (IsEnabled !== undefined && IsEnabled !== user.active) await publishPermissionChange(await ownerMailboxGrantees(user.id));
   res.json({ Identity: user.id, Result: 'Success' });
 });
 
@@ -199,9 +202,11 @@ adminEmsRouter.delete('/mailboxes/:identity', async (req: Request, res: Response
   if (req.apiUser?.userId === user.id) { res.status(409).json(SELF_DELETE); return; }
   if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   const objectKeys = await userMessageObjectKeys(user.id);
+  const grantees = await ownerMailboxGrantees(user.id); // before the cascade removes the grants
   await prisma.user.delete({ where: { id: user.id } });
   void releaseMessageObjectsQuietly(objectKeys);
   await revokeAllSessions(user.id, { reason: 'deleted' });
+  await publishPermissionChange(grantees);
   // the photo / background objects go with the account, as in DELETE /admin/mailboxes/:id
   await releaseProfilePhotoQuietly(user.photoKey);
   await releaseUserBackgroundQuietly(user.backgroundKey);

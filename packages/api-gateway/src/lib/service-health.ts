@@ -47,6 +47,7 @@ export function httpServiceDefs(env: NodeJS.ProcessEnv = process.env): HttpServi
     { name: 'backup-service',  description: 'Backups + retention',      url: env['BACKUP_SERVICE_URL'] ?? 'http://localhost:3004' },
     { name: 'activesync',      description: 'ActiveSync (mobile)',      url: env['EAS_SERVICE_URL'] ?? 'http://localhost:3005' },
     { name: 'jmap-server',     description: 'JMAP',                     url: env['JMAP_SERVICE_URL'] ?? 'http://localhost:3006' },
+    { name: 'mapi-server',     description: 'MAPI over HTTP + free/busy', url: env['MAPI_SERVICE_URL'] ?? 'http://localhost:3007' },
     { name: 'autodiscover',    description: 'Autodiscover v1 + v2',     url: env['AUTODISCOVER_SERVICE_URL'] ?? 'http://localhost:8081' },
     { name: 'caldav-server',   description: 'CalDAV + CardDAV',         url: env['CALDAV_SERVICE_URL'] ?? 'http://localhost:8082' },
   ];

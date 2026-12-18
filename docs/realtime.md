@@ -99,14 +99,19 @@ FLAGS. Folder-list changes do not wake IDLE. Wake-ups coalesce: while a re-read
 waits for the session lock, further changes join it (`queueIdleSync`), so a burst
 costs at most one running and one waiting re-read per session. The per-session
 timer is a fallback (120 s, `setIdlePollInterval`). Sessions ended by a credential change or the
-protocol switch are already gone and are never woken.
+protocol switch are already gone and are never woken. A `permission-change` wakes the user's IDLE
+sessions with a foreign folder selected, a deactivated or deleted owner (10.12.1) every session with a
+folder of that owner's mailbox selected: the access is re-checked at once (`* OK [CLOSED]`).
 
 ### JMAP push
 
 `jmap-server` (`push/bus.ts`) maps `mailbox:changes` to the JMAP account
 (user id or `shared-<id>`) and wakes EventSource/WebSocket listeners (StateChange
 built 300 ms later from the current states) and JMAP Web Push subscriptions
-(batched 1 s, only users with JMAP switched on).
+(batched 1 s, only users with JMAP switched on). EventSource and WebSocket resolve the user's
+accounts again for every StateChange (10.12.1 for EventSource), so a revoked account's changes
+stop at once; a newly granted account is pushed after its `permission-change` (EventSource) or
+the periodic account refresh (WebSocket, ~5 min).
 
 ### MAPI notifications
 
@@ -115,7 +120,9 @@ sessions with a logon on that mailbox: their notification subscriptions and open
 tables get NewMail, folder counts and TableChanged notifications (planned in
 `notify/planner.ts`), which wake a waiting `NotificationWait`; the next `Execute`
 carries them as RopNotify. Sessions ended by a credential change or the `mapi`
-switch are gone and get nothing. See [mapi.md](mapi.md).
+switch are gone and get nothing. A revoked shared / delegated logon gets nothing
+further from the event on, or at the latest 30 s later (the next Execute
+re-checks it). See [mapi.md](mapi.md).
 
 ## Web Push in the webmail
 

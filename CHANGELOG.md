@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.12.1] — 2026-12-18 — Attached messages from desktop clients, free/busy fixes
+
+### Fixed
+
+- **MAPI: a message attached to a draft in a desktop client is sent along as an attached message** (`message/rfc822`, unencoded, nested up to 8 levels). Its file name always ends in `.eml` (appended when the display name lacks it). A re-opened draft shows it as an attached item again; while it is not changed, its original octets are sent unchanged. Limitation: a draft downloaded into cached mode on another device shows the attached message as an `.eml` file; sending it works.
+- **IMAP protocol test suite** runs green again on Node 22 and 26 (273 tests: stale test fakes and fixtures; no server change).
+- **Availability endpoint** (`/EWS/Exchange.asmx`): the request body is capped at 32 KB (was 64 KB), and a body with more than 2000 attributes is refused before parsing.
+- **Free/busy:** an event saved before 10.12.0 with an unknown `CLASS` value is now treated as private (its stored classification still said `PUBLIC`); the class is derived from the stored iCalendar data on read, no data is changed.
+- **REST free/busy** (`POST /api/v1/calendar/freebusy`): an address requested more than once (case-insensitive) is answered once, and at most 2000 busy blocks are returned per user, as by the availability endpoint.
+
+### Tests
+
+- IMAP: a grantee with the Author role reading the owner's message with `FETCH BODY[]` does not set `\Seen` on it implicitly (own items still become read).
+
+---
+
 ## [10.12.0] — 2026-12-18 — Shared calendars and free/busy for desktop clients, acknowledged errors
 
 ### Added

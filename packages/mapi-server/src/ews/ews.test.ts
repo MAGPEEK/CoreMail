@@ -18,7 +18,7 @@ import { createAuthenticator, type AuthOutcome, type Authenticator, type CachedA
 import { createApp, type AppDeps } from '../app.js';
 import { ewsRouter, MAX_BUSY_BLOCKS, type FreeBusySource } from './handler.js';
 import { mergedFreeBusy } from './availability.js';
-import { EWS_MAX_BODY, nestingDepth, NS_M, NS_SOAP, NS_T, parseAvailabilityRequest, SoapFault } from './soap.js';
+import { EWS_MAX_BODY, nestingDepth, NS_M, scanMarkup, NS_SOAP, NS_T, parseAvailabilityRequest, SoapFault } from './soap.js';
 import { formatLocal, parseRequestDateTime, toLocalMs, UTC_ZONE, type RequestTimeZone } from './time-zone.js';
 
 // ─── fixtures ────────────────────────────────────────────────────────────────
@@ -114,14 +114,14 @@ test('parser: only XML is parsed — YAML (alias bomb), JSON and other text refu
 
 test('parser: nesting is measured before parsing — deep bodies refused fast, quoted "/>" and CDATA do not hide levels', () => {
   const op = (inner: string) => envelope(`<GetUserAvailabilityRequest xmlns="${NS_M}">${inner}</GetUserAvailabilityRequest>`);
-  const n = 8000; // ~63 KB
+  const n = 4000; // ~31 KB
   const bodies: Array<[string, string]> = [
     [op(`${'<a>'.repeat(n)}${'</a>'.repeat(n)}`), 'plain'],
     [op(`${'<a b="/>">'.repeat(n / 2)}${'</a>'.repeat(n / 2)}`), 'quoted />'],
     [op(`${"<a b='>'>".repeat(n / 2)}`), 'quoted > in single quotes, never closed'],
     [op('<a><![CDATA[</x></x></x>]]>'.repeat(n / 4)), 'CDATA with close tags'],
     [op('<a><!-- </x></x> -->'.repeat(n / 4)), 'comments with close tags'],
-    [op('<a><?p </b></b>?>'.repeat(3000)), 'processing instructions with ">" and close tags'],
+    [op('<a><?p </b></b>?>'.repeat(1500)), 'processing instructions with ">" and close tags'],
   ];
   for (const [body, what] of bodies) {
     assert.ok(body.length < EWS_MAX_BODY, what);
@@ -135,6 +135,29 @@ test('parser: nesting is measured before parsing — deep bodies refused fast, q
   assert.equal(nestingDepth('<a b="/>"><c/></a>'), 1);
   assert.equal(nestingDepth('<a><?p </b>?><b/></a>'), 1);
   assert.equal(nestingDepth(`<a b="/>" c='>'><c></c></a>`), 2);
+});
+
+test('parser: attributes are counted before parsing — an attribute flood is refused fast', () => {
+  const op = (inner: string) => envelope(`<GetUserAvailabilityRequest xmlns="${NS_M}">${inner}</GetUserAvailabilityRequest>`);
+  const floods: Array<[string, string]> = [
+    [op(`<a ${Array.from({ length: 2500 }, (_, i) => `a${i.toString(36)}=""`).join(' ')}/>`), 'one element, many attributes'],
+    [op('<a b="" c=""/>'.repeat(2000)), 'many elements'],
+  ];
+  for (const [body, what] of floods) {
+    assert.ok(body.length < EWS_MAX_BODY, `${what}: ${body.length}`);
+    const t0 = performance.now();
+    const f = faultOf(() => parseAvailabilityRequest(body));
+    const ms = performance.now() - t0;
+    assert.equal(f.responseCode, 'ErrorInvalidRequest', what);
+    assert.match(f.message, /too many attributes/, what);
+    assert.ok(ms < 50, `${what}: ${ms.toFixed(1)} ms`);
+  }
+  // quoted "=" is no attribute; PIs, comments and CDATA are skipped
+  assert.equal(scanMarkup('<?xml version="1.0"?><a x="a=b" y=\'=\'><!-- c=d --><![CDATA[e=f]]><b z="1"/></a>').attributes, 3);
+  // a real request is far below the limit
+  const fifty = availabilityXml({ addresses: Array.from({ length: 50 }, (_, i) => `user${i}@example.com`) });
+  assert.ok(scanMarkup(fifty).attributes < 200);
+  assert.ok(fifty.length < EWS_MAX_BODY / 2, `50 mailboxes: ${fifty.length} bytes`);
 });
 
 test('parser: the MS-OXWAVLS 4.1 example request', () => {

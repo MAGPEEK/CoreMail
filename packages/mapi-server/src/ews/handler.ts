@@ -14,7 +14,7 @@
  */
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { createLogger, type FixedWindowLimiter } from '@coremail/core';
-import { busyForUser, freeBusyDirectory, type BusySlot, type FreeBusyCaller, type FreeBusyTarget, type UserBusy } from '@coremail/storage';
+import { busyForUser, freeBusyDirectory, MAX_BUSY_BLOCKS, type BusySlot, type FreeBusyCaller, type FreeBusyTarget, type UserBusy } from '@coremail/storage';
 import { BASIC_CHALLENGE, type Authenticator, type AuthOutcome } from '../http/auth.js';
 import { transportOf } from '../emsmdb/handler.js';
 import { availabilityResponse, type MailboxAvailability } from './availability.js';
@@ -40,14 +40,8 @@ const STORAGE_SOURCE: FreeBusySource = { directory: freeBusyDirectory, busy: bus
 
 type Admitted = Extract<AuthOutcome, { ok: true }>;
 
-/**
- * Most busy blocks answered per mailbox.
- * shortcut: no fitting MS-OXWAVLS error code for "too many events" was identified, so a mailbox with more is
- * truncated (earliest first, storage sorts by start) and logged; the time after the last
- * block kept then shows free. 2000 keeps a 42-day window of dense calendars whole; raise it
- * (or page) if real calendars hit the log line.
- */
-export const MAX_BUSY_BLOCKS = 2000;
+/** Most busy blocks answered per mailbox (shared with the REST free/busy, see storage free-busy.ts). */
+export { MAX_BUSY_BLOCKS };
 
 function capSlots(slots: readonly BusySlot[], userId: string, targetId: string): readonly BusySlot[] {
   if (slots.length <= MAX_BUSY_BLOCKS) return slots;

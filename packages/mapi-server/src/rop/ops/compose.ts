@@ -89,11 +89,15 @@ async function attachedMessage(store: MailStore, a: AttachmentState, depth: numb
   }, c.attachments);
 }
 
-/** File name of an attached message: PidTagAttachLongFilename, PidTagDisplayName, else its subject + ".eml". */
-function attachedMessageName(a: AttachmentState): string {
+/**
+ * File name of an attached message: PidTagAttachLongFilename, PidTagDisplayName, else its subject;
+ * 10.12.1: always ending in ".eml" (the display name is usually the subject, which has no extension
+ * or one that only looks like it, such as "news from example.com"), so the receiving side opens it as a mail.
+ */
+export function attachedMessageName(a: AttachmentState): string {
   const subject = a.embedded ? subjectOf(a.embedded).trim() : '';
-  const name = stringProp(a.props, Tag.AttachLongFilename) || stringProp(a.props, Tag.DisplayName) || `${subject || 'message'}.eml`;
-  return name.replace(/[\\/]/g, '_');
+  const name = (stringProp(a.props, Tag.AttachLongFilename) || stringProp(a.props, Tag.DisplayName) || subject || 'message').replace(/[\\/]/g, '_');
+  return /\.eml$/i.test(name) ? name : `${name}.eml`;
 }
 
 /** `depth` = nesting level of `message` (0: the message stored or sent). */

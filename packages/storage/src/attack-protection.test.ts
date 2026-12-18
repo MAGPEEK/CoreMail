@@ -112,20 +112,27 @@ describe('lockout event handler', () => {
     strikes: 1, lockSec: 900, failures: 50, locksInWindow,
   });
 
-  test('a failure is recorded (sampled by the recorder) — no notice below the threshold', async () => {
+  test('a failure is recorded as AUTH_FAILURE (sampled by the recorder) — no notice below the threshold', async () => {
     const { h, recorded, redis } = handler();
     await h({ kind: 'failure', protocol: 'pop3', ip: '198.51.100.7', account: 'a@example.test', status: 'invalid' });
-    assert.equal(recorded[0]!['type'], 'AUTH_BRUTE_FORCE');
+    assert.deepEqual(recorded.map((r) => r['type']), ['AUTH_FAILURE'], '10.12.1: a single failure is no brute-force event');
     assert.equal(recorded[0]!['protocol'], 'pop3');
     assert.equal((redis.lists.get(ap.NOTIFY_KEYS.pending) ?? []).length, 0);
   });
 
-  test('the failure threshold queues exactly one notice per window', async () => {
-    const { h, redis } = handler({ failureAlertThreshold: 3 });
+  test('the failure threshold queues exactly one notice per window and records AUTH_BRUTE_FORCE once (10.12.1)', async () => {
+    const { h, redis, recorded } = handler({ failureAlertThreshold: 3 });
     for (let i = 0; i < 6; i++) await h({ kind: 'failure', protocol: 'imap', ip: `198.51.100.${i}`, account: null, status: 'invalid' });
     const items = (redis.lists.get(ap.NOTIFY_KEYS.pending) ?? []).map((s) => JSON.parse(s) as Row);
     assert.deepEqual(items.map((i) => i['kind']), ['failures']);
     assert.equal(items[0]!['count'], 3);
+    assert.equal(recorded.filter((r) => r['type'] === 'AUTH_FAILURE').length, 6, 'every failure keeps its own row');
+    const brute = recorded.filter((r) => r['type'] === 'AUTH_BRUTE_FORCE');
+    assert.equal(brute.length, 1);
+    assert.equal(brute[0]!['important'], true);
+    assert.equal(brute[0]!['ip'], null, 'the window counts every address: no IP is blamed');
+    assert.equal(brute[0]!['protocol'], 'all');
+    assert.deepEqual(brute[0]!['detail'], { failures: 3, windowMin: ap.FAILURE_WINDOW_SEC / 60, lastIp: '198.51.100.2', lastProtocol: 'imap' });
   });
 
   test('a lock is recorded as important and queued; the 3rd IP lock in 7 days escalates (G)', async () => {

@@ -4,7 +4,7 @@ import {
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
   hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters, renewFolders,
-  isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR,
+  isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, safeAccountLabel,
   type FolderAccess, type FolderTreeNode, type RawSourceMessage,
 } from '@coremail/storage';
 import { type Chunk, flagList, isValidFlag, literal, joinChunks, toBuffer } from '../fetch/imap-string.js';
@@ -1267,7 +1267,7 @@ async function loginUser(
       return;
     default:
       // invalid and mfa_app_password_required get the same text (no oracle).
-      log.warn({ login: username, status: result.status, command, ip: session.socket.remoteAddress }, 'IMAP login failed');
+      log.warn({ login: safeAccountLabel(username), status: result.status, command, ip: session.socket.remoteAddress }, 'IMAP login failed');
       sendNo(session, tag, '[AUTHENTICATIONFAILED] Invalid credentials (accounts with two-factor authentication need an app password)');
   }
 }

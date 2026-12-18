@@ -8,6 +8,12 @@
  * reaches the session. A permission that became read-only applies to the
  * next write. When the access cannot be read the logon ends as well (it can
  * log on again).
+ *
+ * 10.12.1: the event is not the only path. An Execute of a session with a
+ * foreign logon checks the access again when the last check is older than
+ * FOREIGN_RECHECK_MS (the IMAP access cache lifetime), so a lost event ends
+ * the access at the latest 30 s later. RopLogon compares accessGeneration()
+ * before and after its lookups: an event in between makes it check again.
  */
 import { createLogger, onAuthInvalidation, type AuthInvalidationEvent } from '@coremail/core';
 import type { MapiSession } from './session.js';
@@ -15,6 +21,17 @@ import type { SessionRegistry } from './registry.js';
 import type { MailStore } from '../store/types.js';
 
 const log = createLogger('mapi:foreign-access');
+
+/** How long a foreign logon's access check stays valid without an event (as the IMAP access cache). */
+export const FOREIGN_RECHECK_MS = 30_000;
+
+/**
+ * Bumped by every auth invalidation event. Process-wide, not per session: an
+ * event that names the owner cannot find a session whose logon to that owner
+ * is still being set up.
+ */
+let generation = 0;
+export const accessGeneration = (): number => generation;
 
 /** Re-checks every shared / delegated logon of a session; returns the logons ended. */
 export async function revalidateForeignLogons(session: MapiSession, store: MailStore): Promise<number> {
@@ -42,9 +59,19 @@ export function sessionsConcerned(sessions: readonly MapiSession[], userId: stri
     || [...s.logons.values()].some((l) => l.mailbox.kind !== 'own' && l.mailbox.directoryId === userId));
 }
 
+/** Before an Execute: re-checks the foreign logons when the last check is older than FOREIGN_RECHECK_MS. */
+export async function revalidateIfDue(session: MapiSession, store: MailStore, now = Date.now()): Promise<number> {
+  if (now - session.foreignCheckedAt < FOREIGN_RECHECK_MS) return 0;
+  if (![...session.logons.values()].some((l) => l.mailbox.kind !== 'own')) return 0;
+  session.foreignCheckedAt = now;
+  return revalidateForeignLogons(session, store);
+}
+
 export async function applyForeignAccessChange(event: AuthInvalidationEvent, deps: { sessions: SessionRegistry; store: MailStore }): Promise<number> {
+  generation++; // first, before any await: a RopLogon in flight sees it
   let ended = 0;
   for (const session of sessionsConcerned(deps.sessions.sessionsOf('emsmdb'), event.userId)) {
+    session.foreignCheckedAt = Date.now();
     ended += await revalidateForeignLogons(session, deps.store);
   }
   return ended;

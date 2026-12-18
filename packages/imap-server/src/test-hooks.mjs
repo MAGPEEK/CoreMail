@@ -37,7 +37,7 @@ export const threadForNewMessage = async () => undefined;
 export const createMessageInThread = (tx, mailboxId, folderId, data, thread) =>
   createMessageForThread(tx, mailboxId, folderId, thread ? { ...data, threadId: thread } : data);
 import { createMailCredentialVerifier, createMemoryAuthRedis } from '${MAIL_AUTH_CORE_URL}';
-export { createMemoryAuthRedis, normalizeIp, isPrivateOrLoopbackIp, createExemptIpMatcher } from '${MAIL_AUTH_CORE_URL}';
+export { createMemoryAuthRedis, normalizeIp, isPrivateOrLoopbackIp, createExemptIpMatcher, safeAccountLabel } from '${MAIL_AUTH_CORE_URL}';
 export * from '${new URL('../../core/src/net/connection-limiter.ts', import.meta.url).href}';
 export * from '${new URL('../../core/src/tls/tls-errors.ts', import.meta.url).href}';
 export * from '${new URL('../../core/src/tls/legacy-tls.ts', import.meta.url).href}';

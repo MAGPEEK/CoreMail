@@ -868,12 +868,21 @@ async function dispatchCommand(session: ImapSession, segments: CommandSegment[])
  * their next command. w3 review: a `permission-change` wakes EVERY idling
  * session with a foreign folder selected — a change of Default (everyone) is
  * published for one user only and must not wait for the IDLE fallback timer.
+ * 10.12.1: a deactivated (also by the LDAP sync) or deleted owner wakes the IDLE sessions that have a
+ * folder of that owner's mailbox selected (owner taken from the session's
+ * cached access list; without one the session is woken to be safe).
  */
 export function applyAuthInvalidation(event: { userId: string; reason?: string }): void {
   invalidateAccessCaches();
   const everyone = event.reason === 'permission-change';
+  const ownerGone = event.reason === 'deactivated' || event.reason === 'deleted' || event.reason === 'ldap-sync-removed';
+  const ofOwner = (session: ImapSession): boolean => {
+    const entry = session.foreignAccess?.list.find((m) => m.mailboxId === session.selected?.mailboxId);
+    return !entry || entry.ownerUserId === event.userId;
+  };
   for (const session of sessions.values()) {
-    if ((everyone || session.userId === event.userId) && session.idleActive && session.selected?.foreign) {
+    if (!session.idleActive || !session.selected?.foreign) continue;
+    if (everyone || session.userId === event.userId || (ownerGone && ofOwner(session))) {
       notifyMailboxChanged(session);
     }
   }

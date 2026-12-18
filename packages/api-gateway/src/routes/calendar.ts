@@ -13,7 +13,7 @@ import {
 import { audit, auditContext } from '../lib/audit.js';
 import { notifyUserInbox } from '../lib/internal-notify.js';
 import { loadPreferences } from '../lib/preferences-store.js';
-import { createBullMqConnection, type UserEventAction } from '@coremail/core';
+import { createBullMqConnection, createLogger, type UserEventAction } from '@coremail/core';
 import { announceOnWrite } from '../lib/realtime.js';
 import { Queue } from 'bullmq';
 import {
@@ -29,7 +29,7 @@ import {
 } from '@coremail/core/calendar';
 import { excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
 import { expandStoredEvent, recurrenceRuleProblem } from '../lib/recurrence.js';
-import { busyForUser, freeBusyDirectory } from '../lib/calendar-busy.js';
+import { busyForUser, freeBusyDirectory, MAX_BUSY_BLOCKS } from '../lib/calendar-busy.js';
 import { isOrganizerCopy } from '../lib/organizer-copy.js';
 import { calendarSchedulingRouter } from './calendar-scheduling.js';
 import { findReadableAttachment } from '../lib/mailbox-access.js';
@@ -136,6 +136,7 @@ function announceShare(calendarId: string, ownerId: string, granteeId: string, g
   announceUserEvent(granteeId, { type: 'calendar', scope: 'shares', action: granteeAction, calendarIds: [calendarId] });
 }
 
+const log = createLogger('api:calendar');
 export const calendarRouter: RouterType = Router();
 calendarRouter.use(requireAuth);
 // 9.4: the acting user's own calendar list (create, reorder, colours of shared
@@ -770,6 +771,8 @@ calendarRouter.delete('/:id/shares/:shareId', async (req: Request, res: Response
 // caller with subject; 10.12: every other calendar of a colleague of the caller's
 // own domain as busy time only (no subject). CONFIDENTIAL stays hidden, PRIVATE
 // is returned as a generic „Busy" without subject.
+// 10.12.1: an address requested more than once (case-insensitive) is answered once, at
+// most MAX_BUSY_BLOCKS busy blocks per user (earliest first) — as the availability endpoint.
 const FreeBusySchema = z.object({
   userEmails: z.array(z.string().email()).min(1).max(50),
   start: z.string(),
@@ -806,19 +809,26 @@ calendarRouter.post('/freebusy', async (req: Request, res: Response) => {
     busy: Array<{ start: string; end: string; type: 'busy' | 'tentative' | 'oof'; subject?: string }>;
   }> = [];
 
+  const seen = new Set<string>();
   for (const requestedEmail of parsed.data.userEmails) {
+    const key = requestedEmail.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     const targetUser = usersByEmail.get(requestedEmail.toLowerCase());
     if (!targetUser) {
       result.push({ email: requestedEmail, displayName: null, found: false, visible: false, busy: [] });
       continue;
     }
     const info = await busyForUser(req.apiUser!, targetUser, start, end);
+    if (info.slots.length > MAX_BUSY_BLOCKS) {
+      log.info({ userId: callerId, targetId: targetUser.id, blocks: info.slots.length, kept: MAX_BUSY_BLOCKS }, 'free/busy: busy blocks truncated');
+    }
     result.push({
       email: requestedEmail,
       displayName: targetUser.displayName ?? null,
       found: true,
       visible: info.visible,
-      busy: info.slots.map((s) => ({
+      busy: info.slots.slice(0, MAX_BUSY_BLOCKS).map((s) => ({
         start: s.start.toISOString(), end: s.end.toISOString(), type: s.kind,
         ...(s.subject !== undefined ? { subject: s.subject } : {}),
       })),

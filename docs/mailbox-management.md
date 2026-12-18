@@ -34,6 +34,22 @@ BCP → Postfächer → Zugriffsrechte, `POST /api/v1/admin/shared-mailboxes/:id
 {userId, permissions, autoMap}`, `POST /api/v1/admin/mailboxes/:id/delegates
 {granteeId, permission, autoMap}`, `coremail shared grant <box> <user> <perms…> --no-automap`.
 
+### Revoking access
+
+Every grant change publishes `permission-change` for the grantees. 10.12.1:
+deactivating or deleting a user (`PUT|DELETE /api/v1/admin/mailboxes/:id`,
+EMS `Set-Mailbox -IsEnabled` / `Remove-Mailbox`) publishes it as well for
+every delegate and folder-permission grantee of that user's mailbox (collected
+before the delete removes the rows; the owner's id once for a Default grant).
+Open clients drop the mailbox then:
+
+| Client | When the access ends |
+|---|---|
+| Webmail / REST | at once (every request is checked; the folder pane refreshes on the event) |
+| IMAP | on the event; a selected folder in IDLE gets `* OK [CLOSED]` at once, also when the owner is deactivated or deleted; otherwise before the next command (access list cached ≤ 30 s) |
+| MAPI | on the event, or at the latest 30 s later at the next Execute |
+| JMAP push | EventSource / WebSocket re-resolve the accounts on each flush (a revoked account's changes stop at once; a new grant is pushed after its event) |
+
 ### Sent items in the shared mailbox
 
 `SharedMailbox.sentCopySendAs` / `sentCopySendOnBehalf` (default off). When on, a

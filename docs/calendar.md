@@ -64,11 +64,14 @@ service of MAPI clients, [mapi.md](mapi.md#freebusy-availability)):
 - **Other domains**: only calendars the user shared with the caller.
 - Confidential events of others are always left out; an occurrence counts with the stricter
   classification of its series and its own override (a private occurrence of a public series is
-  masked — in the event list too).
+  masked — in the event list too). The series class is the stricter of the stored column and the
+  stored `CLASS` (10.12.1): an event saved before 10.12.0 with an unknown `CLASS` value is private.
 
 `FREE` events do not block; `TENTATIVE` (or `STATUS:TENTATIVE`) is reported as `tentative`, `OOF`
 as `oof`; `CANCELLED` events are left out. Users without access are returned with
-`visible: false` — their availability is unknown, not free. Addresses are looked up only among the
+`visible: false` — their availability is unknown, not free. At most 50 addresses per request, an
+address requested more than once (case-insensitive) is answered once, and at most 2000 busy blocks
+are returned per user (earliest first, as the availability service; 10.12.1). Addresses are looked up only among the
 caller, the address-list users and Shared Mailboxes of the caller's domain (not hidden from the
 address list) and users who shared a calendar with the caller; anything else — unknown, another
 domain, inactive — is `found: false` (no directory enumeration). Meeting-time suggestions use the

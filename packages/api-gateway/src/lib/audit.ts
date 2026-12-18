@@ -79,7 +79,9 @@ async function isAuditEnabled(): Promise<boolean> {
 // 10.6: 'passkey.' and the per-mailbox sign-in changes (passkey policy, MFA reset, passkey removal).
 // 10.6 review: 'mfa.' (per-user MFA overrides, remembered-device revocation by an admin) and
 // 'user.mfa.' (the user's own remembered devices) — sign-in factor changes are always traceable.
-export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.)/i;
+// 10.12.1: 'compliance.retention.' (retention policies, tags, assignments, runs — they delete mail) and
+// deleting backup jobs / archives / schedules ('backups.jobs.delete' … and the explicit 'backup.job.delete' …).
+export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.retention\.|backups?\.(jobs?|archive|schedules?)\.delete$)/i;
 
 /**
  * Write an audit log entry asynchronously (fire-and-forget).
@@ -229,7 +231,7 @@ export function auditMiddleware(
  *   PUT    /settings/security          → settings.security.put
  *   DELETE /mailboxes/<cuid>           → mailboxes.delete              targetId=<cuid>
  */
-function buildAction(
+export function buildAction(
   method: string,
   path: string,
 ): { action: string; targetType: string; targetId?: string } {

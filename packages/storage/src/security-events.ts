@@ -29,7 +29,7 @@ import { isLoopbackIp, normalizeIp, safeAccountLabel } from './mail-auth-core.js
 const log = createLogger('security-events');
 
 export interface SecurityEventInput {
-  /** AUTH_BRUTE_FORCE | AUTH_LOCKOUT | AUTH_LOCKED | IP_BLOCKLIST | IP_AUTO_BLOCKED | IP_RATE_LIMIT | … */
+  /** AUTH_FAILURE | AUTH_BRUTE_FORCE (failure threshold tripped) | AUTH_LOCKOUT | AUTH_LOCKED | IP_BLOCKLIST | IP_AUTO_BLOCKED | IP_RATE_LIMIT | … */
   type: string;
   ip: string | null | undefined;
   /** smtp | imap | pop3 | web | jmap | caldav | activesync | mapi | autodiscover | mcp | http */

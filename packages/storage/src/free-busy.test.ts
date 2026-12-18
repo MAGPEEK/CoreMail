@@ -20,6 +20,7 @@ const calendars = [
   { id: 'calCarl', userId: 'carl', sharedWith: [] as string[] },
   { id: 'calDave', userId: 'dave', sharedWith: [] as string[] },
   { id: 'calErin', userId: 'erin', sharedWith: ['alice'] },
+  { id: 'calFay', userId: 'fay', sharedWith: ['alice'] },
 ];
 const day = (h: number, m = 0): Date => new Date(Date.UTC(2026, 11, 21, h, m));
 const ev = (over: Row): Row => ({
@@ -39,7 +40,18 @@ const events: Row[] = [
   ev({ calendarId: 'calCarl', dtStart: day(15), dtEnd: day(16), summary: 'Carl private', classification: 'PRIVATE', showAs: 'OOF' }),
   ev({ calendarId: 'calDave', summary: 'Dave other domain' }),
   ev({ calendarId: 'calErin', summary: 'Erin shared' }),
+  // 10.12.1: saved before 10.12.0 — unknown CLASS value, column still PUBLIC
+  ev({ calendarId: 'calFay', summary: 'Fay legacy x-class', icalData: vevent('fay1', 'CLASS;X-P=1:X-SECRET\r\n') }),
+  ev({ calendarId: 'calFay', dtStart: day(11), dtEnd: day(12), summary: 'Fay public', icalData: vevent('fay2', 'CLASS:PUBLIC\r\n') }),
+  ev({ calendarId: 'calFay', dtStart: day(13), dtEnd: day(14), summary: 'Fay no class', icalData: vevent('fay3', '') }),
+  // an unknown CLASS only on an override: the series stays PUBLIC
+  ev({ calendarId: 'calFay', dtStart: day(15), dtEnd: day(16), summary: 'Fay override only', icalData:
+    'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fay4\r\nDTSTART:20261221T150000Z\r\nDTEND:20261221T160000Z\r\nSUMMARY:Fay override only\r\nEND:VEVENT\r\n'
+    + 'BEGIN:VEVENT\r\nUID:fay4\r\nRECURRENCE-ID:20261228T150000Z\r\nDTSTART:20261228T150000Z\r\nDTEND:20261228T160000Z\r\nCLASS:X-SECRET\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' }),
 ];
+function vevent(uid: string, extra: string): string {
+  return `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTART:20261221T090000Z\r\nDTEND:20261221T100000Z\r\nSUMMARY:x\r\n${extra}END:VEVENT\r\nEND:VCALENDAR\r\n`;
+}
 const queries: { user?: Row; shared?: Row | undefined } = {};
 
 (globalThis as Record<string, unknown>)['__prisma'] = {
@@ -56,7 +68,7 @@ const queries: { user?: Row; shared?: Row | undefined } = {};
   },
 };
 
-const { busyForUser, freeBusyDirectory } = await import('./free-busy.js');
+const { busyForUser, freeBusyDirectory, seriesClass } = await import('./free-busy.js');
 const ALICE = { userId: 'alice', domainId: 'd1' };
 const window = [day(0), day(23)] as const;
 
@@ -110,4 +122,18 @@ test('the owner sees everything; a Shared Mailbox (no calendars) of the own doma
     [['Planning', false], ['Doctor', false], ['Salary talk', false], ['Offsite', false], ['Bob side calendar', false]]);
   assert.deepEqual(await busyForUser(ALICE, { id: 'sm1', domainId: 'd1' }, ...window), { visible: true, detailed: false, slots: [] });
   assert.deepEqual(await busyForUser(ALICE, { id: 'sm2', domainId: 'd2' }, ...window), { visible: false, detailed: false, slots: [] });
+});
+
+test('10.12.1: an event saved before 10.12.0 with an unknown CLASS value is private, although its column says PUBLIC', async () => {
+  const r = await busyForUser(ALICE, { id: 'fay', domainId: 'd2' }, ...window);
+  assert.equal(r.detailed, true);
+  assert.deepEqual(r.slots.map((s) => [s.subject ?? null, s.private]), [
+    [null, true], // CLASS;X-P=1:X-SECRET → PRIVATE: masked
+    ['Fay public', false],
+    ['Fay no class', false],
+    ['Fay override only', false], // the unknown class of an override does not touch the series
+  ]);
+  assert.equal(seriesClass({ classification: 'PUBLIC', icalData: 'CLASS:Public\r\n' }), 'PUBLIC');
+  assert.equal(seriesClass({ classification: 'PUBLIC', icalData: 'not a calendar\r\nCLASS:X-Y' }), 'PUBLIC', 'unparsable: the column');
+  assert.equal(seriesClass({ classification: 'CONFIDENTIAL', icalData: '' }), 'CONFIDENTIAL');
 });

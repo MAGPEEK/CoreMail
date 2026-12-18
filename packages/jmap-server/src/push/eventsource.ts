@@ -1,8 +1,12 @@
 /**
  * EventSource push (RFC 8620 §7.3): GET /jmap/eventsource?types=…&closeafter=…&ping=…
+ *
+ * 10.12.1: the accounts are resolved again on every flush (a revoked account's
+ * state changes stop, as on the WebSocket) and on a `permission-change` of the
+ * user (a newly granted account is pushed without a reconnect).
  */
 import type { Request, Response } from 'express';
-import { createLogger } from '@coremail/core';
+import { createLogger, onAuthInvalidation } from '@coremail/core';
 import { resolveAccounts } from '../accounts.js';
 import { accountsOf, buildStateChange, changeBus } from './bus.js';
 import { registerPushConnection } from './live.js';
@@ -21,9 +25,14 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
   }
   res.once('close', release); // every end of the stream (client gone, closeafter, credential change, error)
   if (req.socket.destroyed) { release(); return; } // client left during authentication: 'close' already fired
-  const accounts = await resolveAccounts(user);
-  const mine = accountsOf(accounts);
-  const mineIds = new Set(mine.map((a) => a.accountId));
+  /** Accounts of the user at the last resolution: changes of other accounts are dropped without a query (10.9.6). */
+  let mineIds = new Set<string>();
+  const refresh = async (): Promise<Array<{ accountId: string; mailboxId: string | null }>> => {
+    const mine = accountsOf(await resolveAccounts(user));
+    mineIds = new Set(mine.map((a) => a.accountId));
+    return mine;
+  };
+  await refresh();
 
   const typesParam = String(req.query['types'] ?? '*');
   const types = typesParam === '*' || !typesParam ? undefined : new Set(typesParam.split(',').map((t) => t.trim()).filter(Boolean));
@@ -40,8 +49,10 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
   const dirty = new Set<string>();
   const flush = async (): Promise<void> => {
     timer = null;
-    const list = mine.filter((a) => dirty.has(a.accountId));
+    const ids = new Set(dirty);
     dirty.clear();
+    if (!ids.size) return;
+    const list = (await refresh()).filter((a) => ids.has(a.accountId));
     if (!list.length) return;
     const change = await buildStateChange(list, types);
     if (!Object.keys(change.changed).length) return;
@@ -60,8 +71,12 @@ export async function eventSourceHandler(req: Request, res: Response): Promise<v
   // v7.1.0: the stream ends when its credentials become invalid (the client's
   // reconnect then fails with 401).
   const unregister = registerPushConnection(user, () => cleanup());
+  const unwatchGrants = onAuthInvalidation((e) => {
+    if (e.userId === user.userId && e.reason === 'permission-change') void refresh().catch((err) => log.warn({ err }, 'accounts refresh'));
+  });
   const cleanup = (): void => {
     unregister();
+    unwatchGrants();
     changeBus.off('change', onChange);
     if (ping) clearInterval(ping);
     if (timer) clearTimeout(timer);

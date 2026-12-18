@@ -14,9 +14,12 @@
  * Without access the result is `visible: false` (unknown, not "free").
  * 9.4: "Anzeigen als" — FREE events do not block, TENTATIVE/OOF are reported as such.
  * CONFIDENTIAL events of others are always left out.
+ * 10.12.1: the series class is the stricter of the `classification` column and the stored
+ * CLASS (seriesClass): events saved before 10.12.0 with an unknown CLASS value have PUBLIC in
+ * the column, RFC 5545 makes them PRIVATE.
  */
 import { expandStoredEvent } from '@coremail/core/recurrence';
-import { stricterClassification } from '@coremail/core/calendar';
+import { parseCalendarObject, stricterClassification } from '@coremail/core/calendar';
 import { busyKindOf, type BusyKind } from '@coremail/core/free-busy';
 import { prisma } from './prisma/index.js';
 import { GAL_VISIBLE_WHERE } from './gal-visible.js';
@@ -46,6 +49,15 @@ export interface UserBusy {
   detailed: boolean;
   slots: BusySlot[];
 }
+
+/**
+ * Most busy blocks answered per mailbox (REST free/busy and the availability endpoint).
+ * shortcut: no fitting MS-OXWAVLS error code for "too many events" was identified, so a mailbox with more is
+ * truncated (earliest first, busyForUser sorts by start) and logged; the time after the last
+ * block kept then shows free. 2000 keeps a 42-day window of dense calendars whole; raise it
+ * (or page) if real calendars hit the log line.
+ */
+export const MAX_BUSY_BLOCKS = 2000;
 
 export interface FreeBusyCaller {
   userId: string;
@@ -94,6 +106,19 @@ export async function freeBusyDirectory(
 
 const hasAttendees = (a: unknown): boolean => Array.isArray(a) && a.length > 0;
 
+/** A CLASS line whose value is not PUBLIC / PRIVATE / CONFIDENTIAL (an x-name or iana-token). */
+const UNKNOWN_CLASS_LINE = /^CLASS(?:;[^:\r\n]*)?:[ \t]*(?!(?:PUBLIC|PRIVATE|CONFIDENTIAL)[ \t]*\r?$)/im;
+
+/**
+ * Class of the series: the column, made stricter by the master's stored CLASS. Before 10.12.0 an
+ * unknown CLASS value was stored as PUBLIC in the column; derived on read instead of a data
+ * migration. Only rows whose text has an unknown CLASS value are parsed (rare).
+ */
+export function seriesClass(e: { classification: string; icalData: string }): string {
+  if (e.classification !== 'PUBLIC' || !UNKNOWN_CLASS_LINE.test(e.icalData)) return e.classification;
+  return stricterClassification(e.classification, parseCalendarObject(e.icalData)?.main.classification);
+}
+
 export async function busyForUser(caller: FreeBusyCaller, target: FreeBusyTarget, start: Date, end: Date): Promise<UserBusy> {
   const self = target.id === caller.userId;
   const sameDomain = !!caller.domainId && target.domainId === caller.domainId;
@@ -120,9 +145,10 @@ export async function busyForUser(caller: FreeBusyCaller, target: FreeBusyTarget
   const slots: BusySlot[] = [];
   for (const e of events) {
     const meeting = !!e.organizer || hasAttendees(e.attendees);
+    const series = seriesClass(e);
     for (const inst of expandStoredEvent(e, start, end)) {
       // an override may be stricter than its series (a private occurrence of a public series)
-      const cls = stricterClassification(e.classification, inst.override?.classification);
+      const cls = stricterClassification(series, inst.override?.classification);
       if (cls === 'CONFIDENTIAL' && !self) continue;
       const kind = busyKindOf(inst.override?.showAs ?? e.showAs, e.status);
       if (!kind) continue;

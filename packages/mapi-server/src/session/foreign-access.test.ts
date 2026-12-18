@@ -12,7 +12,7 @@ import { ROP_REGISTRY } from '../rop/registry.js';
 import { RopId } from '../rop/codes.js';
 import { HANDLE_UNUSED } from '../rop/handles.js';
 import { SessionRegistry } from './registry.js';
-import { applyForeignAccessChange, sessionsConcerned } from './foreign-access.js';
+import { applyForeignAccessChange, FOREIGN_RECHECK_MS, revalidateIfDue, sessionsConcerned } from './foreign-access.js';
 import { MemoryRedis } from '../testing/memory-redis.js';
 import { MemoryStore } from '../testing/memory-store.js';
 import { decodeLogon, ropInput, ropOutput, responseHead, Writer, type Reader } from '../testing/mapi-client.js';
@@ -84,5 +84,50 @@ test('a deactivated owner ends the delegate logon to the owner mailbox (the even
   assert.deepEqual(sessionsConcerned(sessions.sessionsOf('emsmdb'), 'owner1'), [session] as MapiSession[]);
   store.access.set('u1', []);
   assert.equal(await applyForeignAccessChange({ userId: 'owner1', reason: 'deactivated' }, { sessions, store }), 1);
+  assert.equal(session.logons.has(1), false);
+});
+
+const getHierarchy = (logonId: number, input: number, out: number): Buffer =>
+  new Writer().u8(RopId.GetHierarchyTable).u8(logonId).u8(input).u8(out).u8(0).toBuffer();
+
+test('10.12.1: a lost revocation event — the Execute after 30 s finds the logon released and its ROPs fail', async () => {
+  const { store, session, run } = await setup(SHARED);
+  const t0 = session.foreignCheckedAt;
+  assert.ok(t0 > 0, 'the foreign logon stamped its access check');
+  store.access.set('u1', []); // revoked, but no event arrives
+  assert.equal(await revalidateIfDue(session, store, t0 + FOREIGN_RECHECK_MS - 1_000), 0);
+  assert.equal(session.logons.has(1), true, 'within 30 s the cached check stands');
+  assert.equal(await revalidateIfDue(session, store, t0 + FOREIGN_RECHECK_MS + 1_000), 1);
+  assert.deepEqual([...session.logons.keys()], [0]);
+  const r = await run(getHierarchy(1, 2, 4), getHierarchy(0, 3, 5));
+  assert.notEqual(responseHead(r).returnValue, 0, 'the shared Inbox handle is gone');
+  assert.equal(responseHead(r).returnValue, 0, 'the own Inbox still works');
+});
+
+test('10.12.1: a lost read-only downgrade applies after 30 s; a session with only its own logon is never re-checked', async () => {
+  const { store, session, run } = await setup(SHARED);
+  store.access.set('u1', [{ ...SHARED, readOnly: true }]);
+  await revalidateIfDue(session, store, session.foreignCheckedAt + FOREIGN_RECHECK_MS);
+  assert.equal(session.logons.get(1)!.mailbox.readOnly, true);
+  assert.equal((responseHead(await run(createFolder(1, 2, 4, 'New')))).returnValue, 0x80070005, 'AccessDenied');
+  session.dropLogon(1);
+  let reads = 0;
+  store.foreignAccess = async () => { reads++; return null; };
+  assert.equal(await revalidateIfDue(session, store, session.foreignCheckedAt + 10 * FOREIGN_RECHECK_MS), 0);
+  assert.equal(reads, 0);
+});
+
+test('10.12.1: a revocation while RopLogon awaits its lookups refuses the logon (no stale logon is kept)', async () => {
+  const { store, sessions, session, run } = await setup(SHARED);
+  session.dropLogon(1);
+  const limits = store.submissionLimits.bind(store);
+  store.submissionLimits = async () => {
+    store.access.set('u1', []);
+    // the event is processed now; the logon is not in session.logons yet
+    assert.equal(await applyForeignAccessChange({ userId: 'u1', reason: 'permission-change' }, { sessions, store }), 0);
+    return limits();
+  };
+  const r = await run(logon(1, 1, DN + SHARED.directoryId));
+  assert.equal(responseHead(r).returnValue, 0x3f2, 'ecLoginPerm');
   assert.equal(session.logons.has(1), false);
 });

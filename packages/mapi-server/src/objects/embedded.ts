@@ -25,9 +25,15 @@ export function isEmbeddedAttachment(a: AttachmentState): boolean {
   return method.found && 'value' in method && method.value === ATTACH_EMBEDDED_MESSAGE;
 }
 
-/** A message/rfc822 part is an attached message (afEmbeddedMessage). */
+/**
+ * A message/rfc822 part is an attached message (afEmbeddedMessage). 10.12.1: its display name
+ * drops the ".eml" the part's file name carries since (rop/ops/compose.ts attachedMessageName).
+ */
 export function markEmbedded(bag: PropertyBag, mimeType: string): void {
-  if (mimeType.toLowerCase() === MESSAGE_RFC822) bag.set(Tag.AttachMethod, ATTACH_EMBEDDED_MESSAGE);
+  if (mimeType.toLowerCase() !== MESSAGE_RFC822) return;
+  bag.set(Tag.AttachMethod, ATTACH_EMBEDDED_MESSAGE);
+  const name = lookupProperty(bag, Tag.DisplayName);
+  if (name.found && 'value' in name && typeof name.value === 'string' && /.\.eml$/i.test(name.value)) bag.set(Tag.DisplayName, name.value.slice(0, -4));
 }
 
 /** Nesting level of a message: 0 top level, 1 attached to it, … */

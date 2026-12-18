@@ -302,3 +302,35 @@ test('deleting an account releases its raw and attachment objects after the casc
     delete (globalThis as Record<string, unknown>)['__objectStore'];
   }
 });
+
+test('10.12.1: deactivating or deleting an owner publishes permission-change to every delegate and folder grantee', async () => {
+  users['own'] = { id: 'own', email: 'own@ex.com', role: 'USER', active: true };
+  const order: string[] = [];
+  const ofOwner = (a: unknown) => assert.deepEqual((a as { where: Row }).where, { mailbox: { userId: 'own' } });
+  fake.models['mailboxDelegate'] = { findMany: (a) => { ofOwner(a); order.push('grantees'); return [{ granteeId: 'd1' }, { granteeId: 'd2' }]; } };
+  // a user grant, a repeated grantee and a Default (everyone) grant
+  fake.models['folderPermission'] = { findMany: (a) => { ofOwner(a); return [{ granteeId: 'f1' }, { granteeId: 'd1' }, { granteeId: null }]; } };
+  fake.models['message'] = { findMany: () => [] };
+  const userDelete = fake.models['user']!['delete']!;
+  fake.models['user']!['delete'] = (a) => { order.push('user.delete'); return userDelete(a); };
+  const events: Array<{ userId: string; reason: string }> = [];
+  const stop = core.onAuthInvalidation((e) => events.push({ userId: e.userId, reason: String(e.reason) }));
+  const permissionChanges = () => events.filter((e) => e.reason === 'permission-change').map((e) => e.userId).sort();
+  try {
+    assert.equal((await call('PUT', `${M}/own`, { displayName: 'Own' })).status, 200);
+    assert.deepEqual(permissionChanges(), [], 'other updates publish nothing');
+    assert.equal((await call('PUT', `${M}/own`, { active: false })).status, 200);
+    assert.deepEqual(permissionChanges(), ['d1', 'd2', 'f1', 'own']);
+    events.length = 0;
+    order.length = 0;
+    assert.equal((await call('DELETE', `${M}/own`)).status, 200);
+    assert.deepEqual(permissionChanges(), ['d1', 'd2', 'f1', 'own']);
+    assert.deepEqual(order, ['grantees', 'user.delete'], 'grantees loaded before the cascade');
+  } finally {
+    stop();
+    fake.models['user']!['delete'] = userDelete;
+    delete fake.models['mailboxDelegate'];
+    delete fake.models['folderPermission'];
+    delete fake.models['message'];
+  }
+});

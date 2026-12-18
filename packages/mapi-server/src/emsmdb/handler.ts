@@ -32,6 +32,7 @@ import {
   parseConnectRequest, parseDisconnectRequest, parseExecuteRequest, parseNotificationWaitRequest,
 } from './bodies.js';
 import type { NotificationSource } from './notification-wait.js';
+import { revalidateIfDue } from '../session/foreign-access.js';
 import type { SessionRegistry } from '../session/registry.js';
 import type { MapiSession, SessionAuth } from '../session/session.js';
 import type { MailStore } from '../store/types.js';
@@ -227,6 +228,9 @@ export function emsmdbHandler(deps: EmsmdbDeps): RequestHandler {
     const maxOut = Math.min(maxRopOut - RPC_HEADER_EXT_SIZE, MAX_EXTENDED_PAYLOAD);
     try {
       const input = ropBuffer.length === 0 ? NO_ROPS : readExtendedBuffer(ropBuffer);
+      // 10.12.1: a lost revocation event ends a foreign logon here, at the latest after 30 s
+      // (before the ROPs, so no queued notification of a dropped logon rides on this response)
+      await revalidateIfDue(session, deps.store);
       const output = await executeRopBuffer(input, {
         session, store: deps.store, registry: deps.rops, tail: (room) => session.notifications.take(room),
       }, maxOut);

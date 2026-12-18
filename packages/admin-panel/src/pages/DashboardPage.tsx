@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type ReactElement } from 'react';
+import { useState, useRef, useEffect, createContext, useContext, type ReactElement } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
@@ -22,6 +22,7 @@ import { ServedCertWarning } from '../components/ServedCert.js';
 import { PageHeader } from '../components/PageHeader.js';
 import { CertificateSetupCard } from '../components/CertificateSetupCard.js';
 import { protocolLabel } from '../lib/attackProtection.js';
+import { layoutRows, moveByStep, moveCard, sortByOrder, spanClass } from '../lib/dashboardOrder.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface DashboardData {
@@ -219,7 +220,7 @@ function MiniBar({ pct, color }: { pct: number; color: string }) {
 // ── Settings popover with drag reorder ───────────────────────────────────────
 // Native HTML5 drag-and-drop — no @dnd-kit needed because the interaction is
 // limited to a simple vertical list. The position within the global
-// `order` list determines the order in the dashboard (sorted per group).
+// `order` list is the order of the dashboard grid.
 function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
   const t = useT();
   const visible    = useDashboardStore((s) => s.visible);
@@ -342,56 +343,49 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
   );
 }
 
-// ── Reorder helper for the dashboard sections ────────────────────────────────
-// Sorts a list of widget IDs by their position in the user's `order`.
-// Unknown IDs (not in the order list) end up at the end in their original order.
-function sortByOrder(ids: WidgetId[], order: WidgetId[]): WidgetId[] {
-  const idx = new Map(order.map((id, i) => [id, i] as const));
-  return [...ids].sort((a, b) => (idx.get(a) ?? 9999) - (idx.get(b) ?? 9999));
-}
-
 // ── DraggableCard ───────────────────────────────────────────────────────────
 // IMPORTANT: must be defined at module level. Inline in DashboardPage causes
 // every re-render to create a new function reference → React remounts
 // the cards on the first setState call → the running drag is aborted.
 //
-// `select-none` prevents text selection on mousedown on text inside the card
-// (otherwise Chrome/Firefox starts text selection instead of a drag).
-interface DraggableCardProps {
-  id:            WidgetId;
-  children:      React.ReactNode;
-  cardDrag:      WidgetId | null;
-  cardHover:     WidgetId | null;
-  setCardDrag:   (id: WidgetId | null) => void;
-  setCardHover:  (id: WidgetId | null) => void;
-  order:         WidgetId[];
-  moveWidget:    (from: number, to: number) => void;
-  /** Grid placement of the card (column span), set on the grid item itself. */
-  className?:    string;
+// Only the grip handle starts a drag (buttons/links inside a card keep working,
+// text stays selectable). The card itself is the drop target. Cards move anywhere
+// in the one global `order`; positions count shown cards only.
+interface CardDnd {
+  cardDrag:     WidgetId | null;
+  cardHover:    WidgetId | null;
+  setCardDrag:  (id: WidgetId | null) => void;
+  setCardHover: (id: WidgetId | null) => void;
+  order:        WidgetId[];
+  setOrder:     (order: WidgetId[]) => void;
+  /** Cards on screen, in order. */
+  shown:        WidgetId[];
+  announce:     (message: string) => void;
 }
+const CardDndContext = createContext<CardDnd | null>(null);
 
-function DraggableCard({
-  id, children, cardDrag, cardHover, setCardDrag, setCardHover, order, moveWidget, className,
-}: DraggableCardProps): ReactElement {
-  const myGroup     = WIDGET_CATALOG.find((w) => w.id === id)?.group;
-  const sourceGroup = cardDrag ? WIDGET_CATALOG.find((w) => w.id === cardDrag)?.group : null;
-  const sameGroup   = sourceGroup === myGroup;
+function DraggableCard({ id, children, className }: {
+  id:         WidgetId;
+  children:   React.ReactNode;
+  /** Grid placement of the card (column span), set on the grid item itself. */
+  className?: string;
+}): ReactElement {
+  const t = useT();
+  const dnd = useContext(CardDndContext)!;
+  const { cardDrag, cardHover, setCardDrag, setCardHover, order, setOrder, shown, announce } = dnd;
+  const cardRef   = useRef<HTMLDivElement>(null);
+  const handleRef = useRef<HTMLButtonElement>(null);
+  const isTarget  = cardDrag !== null && cardDrag !== id && shown.includes(cardDrag);
+  const title     = WIDGET_CATALOG.find((w) => w.id === id)?.label ?? id;
+
+  const clear = () => { setCardDrag(null); setCardHover(null); };
 
   return (
     <div
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData('text/plain', id);
-        e.dataTransfer.effectAllowed = 'move';
-        setCardDrag(id);
-      }}
-      onDragEnter={(e) => {
-        if (!cardDrag || cardDrag === id) return;
-        e.preventDefault();
-        setCardHover(id);
-      }}
+      ref={cardRef}
+      onDragEnter={(e) => { if (isTarget) { e.preventDefault(); setCardHover(id); } }}
       onDragOver={(e) => {
-        if (!cardDrag || cardDrag === id) return;
+        if (!isTarget) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
       }}
@@ -401,25 +395,55 @@ function DraggableCard({
       }}
       onDrop={(e) => {
         e.preventDefault();
-        if (!cardDrag || cardDrag === id) {
-          setCardDrag(null); setCardHover(null);
-          return;
-        }
-        const fromIdx = order.indexOf(cardDrag);
-        const toIdx   = order.indexOf(id);
-        if (fromIdx >= 0 && toIdx >= 0) moveWidget(fromIdx, toIdx);
-        setCardDrag(null);
-        setCardHover(null);
+        if (isTarget && cardDrag) setOrder(moveCard(order, shown, cardDrag, id));
+        clear();
       }}
-      onDragEnd={() => { setCardDrag(null); setCardHover(null); }}
-      className={`cursor-move select-none transition-all relative rounded-lg flex flex-col [&>*]:flex-1 ${className ?? ""} ${
-        cardDrag === id ? 'opacity-40 scale-[0.98]' : ''
+      className={`group/card relative rounded-lg flex flex-col [&>*]:flex-1 motion-safe:transition-opacity ${className ?? ''} ${
+        cardDrag === id ? 'opacity-50' : ''
       } ${
-        cardHover === id && sameGroup ? 'ring-2 ring-accent-fg ring-offset-2' : ''
+        isTarget && cardHover === id ? 'ring-2 ring-accent-fg ring-offset-2 ring-offset-canvas' : ''
       }`}
-      title=""
     >
       {children}
+      {shown.length > 1 && (
+        <button
+          ref={handleRef}
+          type="button"
+          draggable
+          aria-label={t('dash_card_move').replace('{title}', title)}
+          title={t('dash_card_move').replace('{title}', title)}
+          onDragStart={(e) => {
+            // Firefox: without setData the drag is aborted immediately
+            e.dataTransfer.setData('text/plain', id);
+            e.dataTransfer.effectAllowed = 'move';
+            const card = cardRef.current;
+            if (card) {
+              const r = card.getBoundingClientRect();
+              e.dataTransfer.setDragImage(card, e.clientX - r.left, e.clientY - r.top);
+            }
+            setCardDrag(id);
+          }}
+          onDragEnd={clear}
+          onKeyDown={(e) => {
+            const delta = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1
+              : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : 0;
+            if (!delta) return;
+            e.preventDefault();
+            const next = moveByStep(order, shown, id, delta);
+            if (next !== order) setOrder(next);
+            const pos = sortByOrder(shown, next).indexOf(id) + 1;
+            announce(t('dash_card_position').replace('{pos}', String(pos)).replace('{total}', String(shown.length)));
+            // React moves the keyed node, which drops focus in most browsers
+            requestAnimationFrame(() => handleRef.current?.focus());
+          }}
+          // top-left inside the card padding (16px of 20px), clear of header actions on the right
+          className="absolute top-1 left-1 z-10 rounded cursor-grab active:cursor-grabbing text-fg-muted hover:text-fg
+                     opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 [@media(pointer:coarse)]:opacity-100
+                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg"
+        >
+          <GripVertical size={16} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }
@@ -453,6 +477,7 @@ function AttackEventsWidget() {
 
   const typeLabel: Record<string, string> = {
     AUTH_BRUTE_FORCE: 'Brute-Force',
+    AUTH_FAILURE: 'Fehlanmeldung',
     IP_RATE_LIMIT:    'IP-Rate-Limit',
     OPEN_RELAY:       'Open-Relay',
     SPAM:             'Spam',
@@ -602,7 +627,7 @@ export function DashboardPage() {
   const [showSettings, setShowSettings] = useState(false);
   const visible    = useDashboardStore((s) => s.visible);
   const order      = useDashboardStore((s) => s.order);
-  const moveWidget = useDashboardStore((s) => s.moveWidget);
+  const setOrder   = useDashboardStore((s) => s.setOrder);
   // Widgets whose data the role may not read are left out entirely (server sends `sections`)
   const allowed: Partial<Record<WidgetId, boolean | undefined>> = {
     'recent-errors':   data?.sections?.errors,
@@ -616,6 +641,7 @@ export function DashboardPage() {
   // ── Drag state for direct reordering on the dashboard cards ────────────────
   const [cardDrag, setCardDrag]   = useState<WidgetId | null>(null);
   const [cardHover, setCardHover] = useState<WidgetId | null>(null);
+  const [liveMsg, setLiveMsg]     = useState('');
 
   const lastUpdate = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString('de-DE') : '—';
 
@@ -656,13 +682,424 @@ export function DashboardPage() {
   const sysMemPct = server.memory.systemTotal > 0 ? Math.round((sysMemUsed / server.memory.systemTotal) * 100) : 0;
   const cpuPct = server.cpu.cores > 0 ? Math.min(100, Math.round((server.cpu.load1 / server.cpu.cores) * 100)) : 0;
 
-  const anyKpi = isVisible('kpi-users') || isVisible('kpi-domains') || isVisible('kpi-messages') || isVisible('kpi-storage');
-  const anyQueueOrChart = isVisible('queue-status') || isVisible('mails-chart');
-  const anyRankOrDomain = isVisible('storage-ranking') || isVisible('domains-chart');
-  const anyErrorOrAudit = isVisible('recent-errors') || isVisible('recent-audit') || isVisible('attack-events');
-  const anyServer = isVisible('server-info') || isVisible('server-resources') || isVisible('security-stats');
+  const kpiSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'kpi-users': (
+      <KpiCard
+        icon={Users}  color="bg-accent"
+        label={t('dash_kpi_users')}
+        value={users.total}
+        sub={`${users.active} ${t('dash_kpi_users_sub')} · ${users.inactive} ${t('dash_kpi_users_sub2')}`}
+        trend={{ value: users.newWeek, label: t('dash_kpi_users_trend') }}
+      />
+    ),
+    'kpi-domains': (
+      <KpiCard
+        icon={Globe} color="bg-info"
+        label={t('dash_kpi_domains')}
+        value={domains.total}
+        sub={`${data.sharedMailboxes} ${t('dash_kpi_domains_sub')}`}
+      />
+    ),
+    'kpi-messages': (
+      <KpiCard
+        icon={Mail}  color="bg-info"
+        label={t('dash_kpi_messages')}
+        value={messages.total}
+        sub={`${fmtNum(messages.newDay)} ${t('dash_kpi_messages_today')} · ${fmtNum(messages.newWeek)} ${t('dash_kpi_messages_week')}`}
+        trend={{ value: messages.newDay, label: t('dash_kpi_messages_today') }}
+      />
+    ),
+    'kpi-storage': (
+      <KpiCard
+        icon={HardDrive} color="bg-info"
+        label={t('dash_kpi_storage')}
+        value={fmtBytes(storage.totalUsedBytes)}
+        sub={`${t('dash_kpi_storage_top')} ${storage.topUsers[0]?.displayName ?? '—'} (${fmtBytes(storage.topUsers[0]?.usedBytes ?? 0)})`}
+      />
+    ),
+  };
+  const serverSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'server-info': (
+      <div className="card">
+        <SectionTitle icon={Server} title="Server" />
+        <div className="space-y-3">
+          <div className="flex items-end gap-2">
+            <p className="text-3xl font-bold text-fg tabular-nums leading-none">{uptime.primary}</p>
+            <p className="text-sm text-fg-subtle mb-0.5">{uptime.secondary}</p>
+          </div>
+          <p className="text-xs text-fg-subtle">{t('dash_server_uptime')} {new Date(server.startedAt).toLocaleString('de-DE')}</p>
+          <div className="pt-3 border-t border-line grid grid-cols-2 gap-y-1.5 gap-x-3 text-xs">
+            <span className="text-fg-subtle">{t('dash_server_version')}</span>
+            <span className="text-fg-muted font-mono">v{server.version}</span>
+            <span className="text-fg-subtle">{t('dash_server_hostname')}</span>
+            <span className="text-fg-muted font-mono truncate" title={server.hostname}>{server.hostname}</span>
+            <span className="text-fg-subtle">{t('dash_server_platform')}</span>
+            <span className="text-fg-muted font-mono">{server.platform}/{server.arch}</span>
+            <span className="text-fg-subtle">{t('dash_server_nodejs')}</span>
+            <span className="text-fg-muted font-mono">{server.nodeVersion}</span>
+            <span className="text-fg-subtle">{t('dash_server_pid')}</span>
+            <span className="text-fg-muted font-mono">{server.pid}</span>
+            <span className="text-fg-subtle">{t('dash_server_sessions')}</span>
+            <span className="text-fg-muted tabular-nums">{fmtNum(activeSessions)}</span>
+          </div>
+        </div>
+      </div>
+    ),
+    'server-resources': (
+      <div className="card">
+        <SectionTitle icon={Cpu} title="Ressourcen" />
+        <div className="space-y-4">
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs font-medium text-fg-muted flex items-center gap-1.5"><Cpu size={12} className="text-fg-subtle" /> {t('dash_server_cpu')}</span>
+              <span className="text-xs font-semibold text-fg-muted tabular-nums">{server.cpu.load1.toFixed(2)} / {server.cpu.cores} Cores</span>
+            </div>
+            <MiniBar pct={cpuPct} color={barColor(cpuPct)} />
+            <p className="text-[11px] text-fg-subtle mt-1">5 min: {server.cpu.load5.toFixed(2)} · 15 min: {server.cpu.load15.toFixed(2)}</p>
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs font-medium text-fg-muted flex items-center gap-1.5"><MemoryStick size={12} className="text-fg-subtle" /> {t('dash_server_ram')}</span>
+              <span className="text-xs font-semibold text-fg-muted tabular-nums">{fmtBytes(sysMemUsed)} / {fmtBytes(server.memory.systemTotal)}</span>
+            </div>
+            <MiniBar pct={sysMemPct} color={barColor(sysMemPct)} />
+            <p className="text-[11px] text-fg-subtle mt-1">{t('dash_server_free')} {fmtBytes(server.memory.systemFree)}</p>
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs font-medium text-fg-muted flex items-center gap-1.5"><Activity size={12} className="text-fg-subtle" /> {t('dash_server_heap')}</span>
+              <span className="text-xs font-semibold text-fg-muted tabular-nums">{fmtBytes(server.memory.heapUsed)} / {fmtBytes(heapBudget)}</span>
+            </div>
+            <MiniBar pct={heapPct} color={barColor(heapPct)} />
+            <p className="text-[11px] text-fg-subtle mt-1">{t('dash_server_allocated')} {fmtBytes(server.memory.heapTotal)} · {t('dash_server_rss')} {fmtBytes(server.memory.rss)}</p>
+          </div>
+        </div>
+      </div>
+    ),
+    'security-stats': (
+      <div className="card">
+        <SectionTitle icon={ShieldAlert} title="Sicherheit (24h)" />
+        <div className="space-y-3">
+          <div className="flex items-end gap-2">
+            <p className="text-3xl font-bold text-fg tabular-nums leading-none">{fmtNum(securityHits24h)}</p>
+            <p className="text-sm text-fg-subtle mb-0.5">{t('dash_security_hits')}</p>
+          </div>
+          <p className="text-xs text-fg-subtle">{t('dash_security_blocked')}</p>
+          <div className="pt-3 border-t border-line grid grid-cols-2 gap-y-1.5 gap-x-3 text-xs">
+            <span className="text-fg-subtle">{t('dash_security_errors')}</span>
+            <span className="text-fg-muted tabular-nums">{allowed['recent-errors'] === false ? '—' : recentErrors.length}</span>
+            <span className="text-fg-subtle">{t('dash_security_audit')}</span>
+            <span className="text-fg-muted tabular-nums">{allowed['recent-audit'] === false ? '—' : recentAuditEvents.length}</span>
+            <span className="text-fg-subtle">{t('dash_security_logins')}</span>
+            <span className="text-fg-muted tabular-nums">{allowed['recent-logins'] === false ? '—' : recentLogins.length}</span>
+          </div>
+        </div>
+      </div>
+    ),
+  };
+  const queueSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'queue-status': (
+      <div className="card">
+        <SectionTitle icon={Layers} title="SMTP-Queue-Status" />
+        <div className="grid grid-cols-2 gap-3">
+          <QueueBadge label={t('dash_queue_waiting')} value={queues.waiting}
+            variant={queues.waiting > 100 ? 'warn' : 'default'} />
+          <QueueBadge label={t('dash_queue_active')} value={queues.active}
+            variant={queues.active > 0 ? 'success' : 'default'} />
+          <QueueBadge label={t('dash_queue_failed')} value={queues.failed}
+            variant={queues.failed > 0 ? 'error' : 'success'} />
+          <QueueBadge label={t('dash_queue_delayed')} value={queues.delayed}
+            variant={queues.delayed > 0 ? 'warn' : 'default'} />
+        </div>
+        <div className={`mt-3 flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium ${
+          hasQueueProblem
+            ? 'bg-danger-bg text-danger-fg'
+            : totalQueueItems > 200
+            ? 'bg-warning-bg text-warning-fg'
+            : 'bg-success-bg text-success-fg'
+        }`}>
+          {hasQueueProblem
+            ? <><XCircle size={13} /> {queues.failed} {t('dash_queue_jobs_error')}</>
+            : totalQueueItems > 200
+            ? <><AlertTriangle size={13} /> {t('dash_queue_high_load')} ({t('rcx_dash_queue_jobs').replace('{n}', String(totalQueueItems))})</>
+            : <><CheckCircle size={13} /> {t('dash_queue_normal')}</>
+          }
+        </div>
+      </div>
+    ),
+    'mails-chart': (
+      <div className="card">
+        <SectionTitle icon={TrendingUp} title={t('dash_mails_chart_title')} />
+        <ResponsiveContainer width="100%" height={160}>
+          <AreaChart data={messages.mailsChart} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
+            <defs>
+              <linearGradient id="mailGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%"  stopColor={chart.series} stopOpacity={0.3} />
+                <stop offset="95%" stopColor={chart.series} stopOpacity={0}   />
+              </linearGradient>
+            </defs>
+            <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
+            <XAxis dataKey="day" tick={{ fontSize: 11, fill: chart.axis }} axisLine={false} tickLine={false} />
+            <YAxis tick={{ fontSize: 11, fill: chart.axis }} axisLine={false} tickLine={false} allowDecimals={false} />
+            <Tooltip content={<ChartTooltip />} cursor={{ stroke: chart.border }} />
+            <Area
+              type="monotone" dataKey="count"
+              stroke={chart.series} strokeWidth={2}
+              fill="url(#mailGrad)"
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    ),
+  };
+  const rankSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'storage-ranking': (
+      <div className="card">
+        <SectionTitle icon={HardDrive} title={t('dash_storage_ranking')} />
+        <div className="space-y-3">
+          {storage.topUsers.length === 0 && (
+            <p className="text-xs text-fg-subtle text-center py-4">{t('dash_storage_no_data')}</p>
+          )}
+          {storage.topUsers.map((u, i) => (
+            <div key={u.id}>
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs text-fg-subtle w-4 shrink-0">#{i + 1}</span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-fg truncate" title={u.displayName}>{u.displayName}</p>
+                    <p className="text-[11px] text-fg-subtle truncate" title={u.email}>{u.email}</p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0 ml-2">
+                  <p className="text-xs font-semibold text-fg-muted">{fmtBytes(u.usedBytes)}</p>
+                  <p className="text-[11px] text-fg-subtle">{u.usedPercent}%</p>
+                </div>
+              </div>
+              <div className="h-1.5 bg-surface-2 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${barColor(u.usedPercent)}`}
+                  style={{ width: `${Math.min(u.usedPercent, 100)}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    ),
+    'domains-chart': (
+      <div className="card">
+        <SectionTitle icon={Globe} title={t('dash_domains_chart')} />
+        {domains.list.length === 0 ? (
+          <p className="text-xs text-fg-subtle text-center py-4">{t('dash_domains_no_domains')}</p>
+        ) : (
+          <>
+            <ResponsiveContainer width="100%" height={120}>
+              <BarChart data={domains.list} margin={{ top: 4, right: 8, left: -20, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
+                <XAxis dataKey="name" tick={{ fontSize: 10, fill: chart.axis }} axisLine={false} tickLine={false} />
+                <YAxis tick={{ fontSize: 10, fill: chart.axis }} axisLine={false} tickLine={false} allowDecimals={false} />
+                <Tooltip
+                  formatter={(v: number) => [`${v} ${t('dash_domains_users')}`, '']}
+                  contentStyle={{ fontSize: 12, borderRadius: 8, background: chart.surface, borderColor: chart.border, color: chart.fg }}
+                  itemStyle={{ color: chart.fg }}
+                  labelStyle={{ color: chart.fg }}
+                  cursor={{ fill: chart.hover }}
+                />
+                {/* One series (users per domain): the domain name on the axis and in the
+                    list below carries the meaning, so every bar uses the accent token. */}
+                <Bar dataKey="userCount" radius={[4, 4, 0, 0]} maxBarSize={40} fill={chart.series} />
+              </BarChart>
+            </ResponsiveContainer>
+            <div className="mt-3 divide-y divide-line">
+              {domains.list.map((d) => (
+                <div key={d.id} className="flex items-center justify-between py-1.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${d.active ? 'bg-success-fg' : 'border border-line-strong'}`}
+                      title={d.active ? t('status_active') : t('status_inactive')}
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">{d.active ? t('status_active') : t('status_inactive')}</span>
+                    <span className="text-xs font-mono text-fg-muted">{d.name}</span>
+                  </div>
+                  <span className="text-xs text-fg-subtle">{d.userCount} {t('dash_domains_users')}</span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    ),
+  };
+  const errorSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'attack-events': (
+      <AttackEventsWidget />
+    ),
+    'recent-errors': (
+      <div className="card">
+        <SectionTitle
+          icon={AlertTriangle}
+          title={t('dash_errors_title')}
+          action={canAcknowledge && recentErrors.length > 0 ? (
+            <button
+              type="button"
+              className="btn-secondary text-xs"
+              disabled={acknowledge.isPending}
+              // up to the newest entry shown: errors that arrive later stay open
+              onClick={() => acknowledge.mutate({ all: true, before: recentErrors[0]!.timestamp })}
+            >
+              {t('dash_errors_ack_all')}
+            </button>
+          ) : undefined}
+        />
+        {recentErrors.length === 0 ? (
+          <div className="flex items-center gap-2 py-6 justify-center text-success-fg">
+            <CheckCircle size={16} />
+            <span className="text-sm">{t('dash_errors_empty')}</span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {recentErrors.map((e) => (
+              <div key={e.id} className="flex items-start gap-2.5 p-2 rounded-lg bg-surface-2 hover:bg-surface-2 transition-colors">
+                <span className={`shrink-0 mt-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
+                  e.level === 'ERROR' ? 'bg-danger-bg text-danger-fg' : 'bg-warning-bg text-warning-fg'
+                }`}>
+                  {e.level}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-fg-muted truncate" title={e.message}>{e.message}</p>
+                  <p className="text-[11px] text-fg-subtle mt-0.5">
+                    <span className="font-mono">{e.service}</span> · {timeAgo(e.timestamp)}
+                  </p>
+                </div>
+                {canAcknowledge && (
+                  <button
+                    type="button"
+                    className="shrink-0 p-1 rounded text-fg-subtle hover:text-fg hover:bg-surface-3"
+                    aria-label={t('dash_errors_ack_aria')}
+                    title={t('dash_errors_ack')}
+                    disabled={acknowledge.isPending}
+                    onClick={() => acknowledge.mutate({ ids: [e.id] })}
+                  >
+                    <Check size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ),
+    'recent-audit': (
+      <div className="card">
+        <SectionTitle icon={ShieldCheck} title={t('dash_audit_title')} />
+        {recentAuditEvents.length === 0 ? (
+          <p className="text-xs text-fg-subtle text-center py-6">{t('dash_audit_empty')}</p>
+        ) : (
+          <div className="divide-y divide-line">
+            {recentAuditEvents.map((e) => (
+              <div key={e.id} className="flex items-start gap-2.5 py-2.5">
+                <div className={`shrink-0 mt-0.5 w-5 h-5 rounded-full flex items-center justify-center ${
+                  e.success ? 'bg-success-bg' : 'bg-danger-bg'
+                }`}>
+                  {e.success
+                    ? <CheckCircle size={11} className="text-success-fg" />
+                    : <XCircle    size={11} className="text-danger-fg"   />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-fg-muted">
+                    <span className="font-medium">{e.actorEmail}</span>
+                    <span className="text-fg-subtle"> · </span>
+                    <span className="font-mono text-fg-muted">{e.action}</span>
+                    {e.targetName && (
+                      <span className="text-fg-subtle"> → {e.targetName}</span>
+                    )}
+                  </p>
+                  <p className="text-[11px] text-fg-subtle mt-0.5">{e.targetType} · {timeAgo(e.timestamp)}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    ),
+  };
+  const loginSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'recent-logins': (
+        <div className="card">
+          <SectionTitle icon={LogIn} title={t('dash_logins_title')} />
+          {recentLogins.length === 0 ? (
+            <p className="text-xs text-fg-subtle text-center py-6">{t('dash_logins_empty')}</p>
+          ) : (
+            <div className="divide-y divide-line">
+              {recentLogins.map((l) => (
+                <div key={l.id} className="flex items-center justify-between py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-fg-muted font-medium truncate" title={l.actorEmail}>{l.actorEmail}</p>
+                    <p className="text-[11px] text-fg-subtle mt-0.5 truncate">
+                      {l.ipAddress ?? '—'} · {l.userAgent.slice(0, 60) || t('dash_logins_unknown')}{l.userAgent.length > 60 ? '…' : ''}
+                    </p>
+                  </div>
+                  <span className="text-[11px] text-fg-subtle shrink-0 ml-2">{timeAgo(l.timestamp)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+    ),
+  };
+  const stripSlots: Partial<Record<WidgetId, ReactElement>> = {
+    'system-strip': (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="card flex items-center gap-3 py-3">
+            <div className="w-8 h-8 rounded-lg bg-info-bg flex items-center justify-center shrink-0">
+              <Inbox size={14} className="text-info-fg" />
+            </div>
+            <div>
+              <p className="text-xs text-fg-subtle">{t('dash_strip_queue')}</p>
+              <p className="text-base font-bold text-fg">{fmtNum(totalQueueItems)}</p>
+            </div>
+          </div>
+          <div className="card flex items-center gap-3 py-3">
+            <div className="w-8 h-8 rounded-lg bg-success-bg flex items-center justify-center shrink-0">
+              <Activity size={14} className="text-success-fg" />
+            </div>
+            <div>
+              <p className="text-xs text-fg-subtle">{t('dash_strip_delivered')}</p>
+              <p className="text-base font-bold text-fg">{fmtNum(queues.completed)}</p>
+            </div>
+          </div>
+          <div className="card flex items-center gap-3 py-3">
+            <div className="w-8 h-8 rounded-lg bg-info-bg flex items-center justify-center shrink-0">
+              <UserPlus size={14} className="text-info-fg" />
+            </div>
+            <div>
+              <p className="text-xs text-fg-subtle">{t('dash_strip_new_users')}</p>
+              <p className="text-base font-bold text-fg">{fmtNum(users.newWeek)}</p>
+            </div>
+          </div>
+          <div className="card flex items-center gap-3 py-3">
+            <div className="w-8 h-8 rounded-lg bg-warning-bg flex items-center justify-center shrink-0">
+              <Clock size={14} className="text-warning-fg" />
+            </div>
+            <div>
+              <p className="text-xs text-fg-subtle">{t('dash_strip_mails_today')}</p>
+              <p className="text-base font-bold text-fg">{fmtNum(messages.newDay)}</p>
+            </div>
+          </div>
+        </div>
+    ),
+  };
+  const slots: Partial<Record<WidgetId, ReactElement>> = { ...kpiSlots, ...serverSlots, ...queueSlots, ...rankSlots, ...errorSlots, ...loginSlots, ...stripSlots };
+  const shownCards = order.filter((id) => isVisible(id) && slots[id]);
+  const cardRows = layoutRows(shownCards);
+  const cardDnd: CardDnd = {
+    cardDrag, cardHover, setCardDrag, setCardHover, order, setOrder, shown: shownCards, announce: setLiveMsg,
+  };
 
   return (
+    <CardDndContext.Provider value={cardDnd}>
+    <div aria-live="polite" className="sr-only">{liveMsg}</div>
     <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
 
       {/* ── Header ─────────────────────────────────────────────────────────── */}
@@ -698,498 +1135,14 @@ export function DashboardPage() {
       {/* 10.4.2: no trusted certificate for the public host name yet — one-click Let's Encrypt (dismissible) */}
       <CertificateSetupCard />
 
-      {/* ── KPI cards (row 1) — order according to user `order` ────────────── */}
-      {anyKpi && (() => {
-        const kpiSlots: Partial<Record<WidgetId, ReactElement>> = {
-          'kpi-users': (
-            <KpiCard
-              icon={Users}  color="bg-accent"
-              label={t('dash_kpi_users')}
-              value={users.total}
-              sub={`${users.active} ${t('dash_kpi_users_sub')} · ${users.inactive} ${t('dash_kpi_users_sub2')}`}
-              trend={{ value: users.newWeek, label: t('dash_kpi_users_trend') }}
-            />
-          ),
-          'kpi-domains': (
-            <KpiCard
-              icon={Globe} color="bg-info"
-              label={t('dash_kpi_domains')}
-              value={domains.total}
-              sub={`${data.sharedMailboxes} ${t('dash_kpi_domains_sub')}`}
-            />
-          ),
-          'kpi-messages': (
-            <KpiCard
-              icon={Mail}  color="bg-info"
-              label={t('dash_kpi_messages')}
-              value={messages.total}
-              sub={`${fmtNum(messages.newDay)} ${t('dash_kpi_messages_today')} · ${fmtNum(messages.newWeek)} ${t('dash_kpi_messages_week')}`}
-              trend={{ value: messages.newDay, label: t('dash_kpi_messages_today') }}
-            />
-          ),
-          'kpi-storage': (
-            <KpiCard
-              icon={HardDrive} color="bg-info"
-              label={t('dash_kpi_storage')}
-              value={fmtBytes(storage.totalUsedBytes)}
-              sub={`${t('dash_kpi_storage_top')} ${storage.topUsers[0]?.displayName ?? '—'} (${fmtBytes(storage.topUsers[0]?.usedBytes ?? 0)})`}
-            />
-          ),
-        };
-        const sorted = sortByOrder(['kpi-users','kpi-domains','kpi-messages','kpi-storage'], order);
-        return (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            {sorted.map((id) => isVisible(id) && kpiSlots[id]
-              ? <DraggableCard key={id} id={id}
-                  cardDrag={cardDrag} cardHover={cardHover}
-                  setCardDrag={setCardDrag} setCardHover={setCardHover}
-                  order={order} moveWidget={moveWidget}>{kpiSlots[id]}</DraggableCard>
-              : null)}
-          </div>
-        );
-      })()}
-
-      {/* ── Server section ────────────────────────────────────────────────── */}
-      {anyServer && (() => {
-        const serverSlots: Partial<Record<WidgetId, ReactElement>> = {
-          'server-info': (
-            <div className="card">
-              <SectionTitle icon={Server} title="Server" />
-              <div className="space-y-3">
-                <div className="flex items-end gap-2">
-                  <p className="text-3xl font-bold text-fg tabular-nums leading-none">{uptime.primary}</p>
-                  <p className="text-sm text-fg-subtle mb-0.5">{uptime.secondary}</p>
-                </div>
-                <p className="text-xs text-fg-subtle">{t('dash_server_uptime')} {new Date(server.startedAt).toLocaleString('de-DE')}</p>
-                <div className="pt-3 border-t border-line grid grid-cols-2 gap-y-1.5 gap-x-3 text-xs">
-                  <span className="text-fg-subtle">{t('dash_server_version')}</span>
-                  <span className="text-fg-muted font-mono">v{server.version}</span>
-                  <span className="text-fg-subtle">{t('dash_server_hostname')}</span>
-                  <span className="text-fg-muted font-mono truncate" title={server.hostname}>{server.hostname}</span>
-                  <span className="text-fg-subtle">{t('dash_server_platform')}</span>
-                  <span className="text-fg-muted font-mono">{server.platform}/{server.arch}</span>
-                  <span className="text-fg-subtle">{t('dash_server_nodejs')}</span>
-                  <span className="text-fg-muted font-mono">{server.nodeVersion}</span>
-                  <span className="text-fg-subtle">{t('dash_server_pid')}</span>
-                  <span className="text-fg-muted font-mono">{server.pid}</span>
-                  <span className="text-fg-subtle">{t('dash_server_sessions')}</span>
-                  <span className="text-fg-muted tabular-nums">{fmtNum(activeSessions)}</span>
-                </div>
-              </div>
-            </div>
-          ),
-          'server-resources': (
-            <div className="card">
-              <SectionTitle icon={Cpu} title="Ressourcen" />
-              <div className="space-y-4">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-medium text-fg-muted flex items-center gap-1.5"><Cpu size={12} className="text-fg-subtle" /> {t('dash_server_cpu')}</span>
-                    <span className="text-xs font-semibold text-fg-muted tabular-nums">{server.cpu.load1.toFixed(2)} / {server.cpu.cores} Cores</span>
-                  </div>
-                  <MiniBar pct={cpuPct} color={barColor(cpuPct)} />
-                  <p className="text-[11px] text-fg-subtle mt-1">5 min: {server.cpu.load5.toFixed(2)} · 15 min: {server.cpu.load15.toFixed(2)}</p>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-medium text-fg-muted flex items-center gap-1.5"><MemoryStick size={12} className="text-fg-subtle" /> {t('dash_server_ram')}</span>
-                    <span className="text-xs font-semibold text-fg-muted tabular-nums">{fmtBytes(sysMemUsed)} / {fmtBytes(server.memory.systemTotal)}</span>
-                  </div>
-                  <MiniBar pct={sysMemPct} color={barColor(sysMemPct)} />
-                  <p className="text-[11px] text-fg-subtle mt-1">{t('dash_server_free')} {fmtBytes(server.memory.systemFree)}</p>
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-medium text-fg-muted flex items-center gap-1.5"><Activity size={12} className="text-fg-subtle" /> {t('dash_server_heap')}</span>
-                    <span className="text-xs font-semibold text-fg-muted tabular-nums">{fmtBytes(server.memory.heapUsed)} / {fmtBytes(heapBudget)}</span>
-                  </div>
-                  <MiniBar pct={heapPct} color={barColor(heapPct)} />
-                  <p className="text-[11px] text-fg-subtle mt-1">{t('dash_server_allocated')} {fmtBytes(server.memory.heapTotal)} · {t('dash_server_rss')} {fmtBytes(server.memory.rss)}</p>
-                </div>
-              </div>
-            </div>
-          ),
-          'security-stats': (
-            <div className="card">
-              <SectionTitle icon={ShieldAlert} title="Sicherheit (24h)" />
-              <div className="space-y-3">
-                <div className="flex items-end gap-2">
-                  <p className="text-3xl font-bold text-fg tabular-nums leading-none">{fmtNum(securityHits24h)}</p>
-                  <p className="text-sm text-fg-subtle mb-0.5">{t('dash_security_hits')}</p>
-                </div>
-                <p className="text-xs text-fg-subtle">{t('dash_security_blocked')}</p>
-                <div className="pt-3 border-t border-line grid grid-cols-2 gap-y-1.5 gap-x-3 text-xs">
-                  <span className="text-fg-subtle">{t('dash_security_errors')}</span>
-                  <span className="text-fg-muted tabular-nums">{allowed['recent-errors'] === false ? '—' : recentErrors.length}</span>
-                  <span className="text-fg-subtle">{t('dash_security_audit')}</span>
-                  <span className="text-fg-muted tabular-nums">{allowed['recent-audit'] === false ? '—' : recentAuditEvents.length}</span>
-                  <span className="text-fg-subtle">{t('dash_security_logins')}</span>
-                  <span className="text-fg-muted tabular-nums">{allowed['recent-logins'] === false ? '—' : recentLogins.length}</span>
-                </div>
-              </div>
-            </div>
-          ),
-        };
-        const sorted = sortByOrder(['server-info','server-resources','security-stats'], order);
-        return (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {sorted.map((id) => isVisible(id) && serverSlots[id]
-              ? <DraggableCard key={id} id={id}
-                  cardDrag={cardDrag} cardHover={cardHover}
-                  setCardDrag={setCardDrag} setCardHover={setCardHover}
-                  order={order} moveWidget={moveWidget}>{serverSlots[id]}</DraggableCard>
-              : null)}
-          </div>
-        );
-      })()}
-
-      {/* ── Queue status + messages chart ────────────────────────────────── */}
-      {anyQueueOrChart && (() => {
-        const queueSlots: Partial<Record<WidgetId, ReactElement>> = {
-          'queue-status': (
-            <div className="card">
-              <SectionTitle icon={Layers} title="SMTP-Queue-Status" />
-              <div className="grid grid-cols-2 gap-3">
-                <QueueBadge label={t('dash_queue_waiting')} value={queues.waiting}
-                  variant={queues.waiting > 100 ? 'warn' : 'default'} />
-                <QueueBadge label={t('dash_queue_active')} value={queues.active}
-                  variant={queues.active > 0 ? 'success' : 'default'} />
-                <QueueBadge label={t('dash_queue_failed')} value={queues.failed}
-                  variant={queues.failed > 0 ? 'error' : 'success'} />
-                <QueueBadge label={t('dash_queue_delayed')} value={queues.delayed}
-                  variant={queues.delayed > 0 ? 'warn' : 'default'} />
-              </div>
-              <div className={`mt-3 flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium ${
-                hasQueueProblem
-                  ? 'bg-danger-bg text-danger-fg'
-                  : totalQueueItems > 200
-                  ? 'bg-warning-bg text-warning-fg'
-                  : 'bg-success-bg text-success-fg'
-              }`}>
-                {hasQueueProblem
-                  ? <><XCircle size={13} /> {queues.failed} {t('dash_queue_jobs_error')}</>
-                  : totalQueueItems > 200
-                  ? <><AlertTriangle size={13} /> {t('dash_queue_high_load')} ({t('rcx_dash_queue_jobs').replace('{n}', String(totalQueueItems))})</>
-                  : <><CheckCircle size={13} /> {t('dash_queue_normal')}</>
-                }
-              </div>
-            </div>
-          ),
-          'mails-chart': (
-            <div className="card">
-              <SectionTitle icon={TrendingUp} title={t('dash_mails_chart_title')} />
-              <ResponsiveContainer width="100%" height={160}>
-                <AreaChart data={messages.mailsChart} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="mailGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor={chart.series} stopOpacity={0.3} />
-                      <stop offset="95%" stopColor={chart.series} stopOpacity={0}   />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
-                  <XAxis dataKey="day" tick={{ fontSize: 11, fill: chart.axis }} axisLine={false} tickLine={false} />
-                  <YAxis tick={{ fontSize: 11, fill: chart.axis }} axisLine={false} tickLine={false} allowDecimals={false} />
-                  <Tooltip content={<ChartTooltip />} cursor={{ stroke: chart.border }} />
-                  <Area
-                    type="monotone" dataKey="count"
-                    stroke={chart.series} strokeWidth={2}
-                    fill="url(#mailGrad)"
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          ),
-        };
-        const sorted = sortByOrder(['queue-status', 'mails-chart'], order);
-        return (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {sorted.map((id) => isVisible(id) && queueSlots[id]
-              ? <DraggableCard key={id} id={id}
-                  cardDrag={cardDrag} cardHover={cardHover}
-                  setCardDrag={setCardDrag} setCardHover={setCardHover}
-                  order={order} moveWidget={moveWidget}
-                  className={id === 'mails-chart' ? (isVisible('queue-status') ? 'lg:col-span-2' : 'lg:col-span-3') : undefined}>{queueSlots[id]}</DraggableCard>
-              : null)}
-          </div>
-        );
-      })()}
-
-      {/* ── Storage ranking + domain overview ────────────────────────────── */}
-      {anyRankOrDomain && (() => {
-        const rankSlots: Partial<Record<WidgetId, ReactElement>> = {
-          'storage-ranking': (
-            <div className="card">
-              <SectionTitle icon={HardDrive} title={t('dash_storage_ranking')} />
-              <div className="space-y-3">
-                {storage.topUsers.length === 0 && (
-                  <p className="text-xs text-fg-subtle text-center py-4">{t('dash_storage_no_data')}</p>
-                )}
-                {storage.topUsers.map((u, i) => (
-                  <div key={u.id}>
-                    <div className="flex items-center justify-between mb-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs text-fg-subtle w-4 shrink-0">#{i + 1}</span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-fg truncate" title={u.displayName}>{u.displayName}</p>
-                          <p className="text-[11px] text-fg-subtle truncate" title={u.email}>{u.email}</p>
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0 ml-2">
-                        <p className="text-xs font-semibold text-fg-muted">{fmtBytes(u.usedBytes)}</p>
-                        <p className="text-[11px] text-fg-subtle">{u.usedPercent}%</p>
-                      </div>
-                    </div>
-                    <div className="h-1.5 bg-surface-2 rounded-full overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${barColor(u.usedPercent)}`}
-                        style={{ width: `${Math.min(u.usedPercent, 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ),
-          'domains-chart': (
-            <div className="card">
-              <SectionTitle icon={Globe} title={t('dash_domains_chart')} />
-              {domains.list.length === 0 ? (
-                <p className="text-xs text-fg-subtle text-center py-4">{t('dash_domains_no_domains')}</p>
-              ) : (
-                <>
-                  <ResponsiveContainer width="100%" height={120}>
-                    <BarChart data={domains.list} margin={{ top: 4, right: 8, left: -20, bottom: 4 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
-                      <XAxis dataKey="name" tick={{ fontSize: 10, fill: chart.axis }} axisLine={false} tickLine={false} />
-                      <YAxis tick={{ fontSize: 10, fill: chart.axis }} axisLine={false} tickLine={false} allowDecimals={false} />
-                      <Tooltip
-                        formatter={(v: number) => [`${v} ${t('dash_domains_users')}`, '']}
-                        contentStyle={{ fontSize: 12, borderRadius: 8, background: chart.surface, borderColor: chart.border, color: chart.fg }}
-                        itemStyle={{ color: chart.fg }}
-                        labelStyle={{ color: chart.fg }}
-                        cursor={{ fill: chart.hover }}
-                      />
-                      {/* One series (users per domain): the domain name on the axis and in the
-                          list below carries the meaning, so every bar uses the accent token. */}
-                      <Bar dataKey="userCount" radius={[4, 4, 0, 0]} maxBarSize={40} fill={chart.series} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                  <div className="mt-3 divide-y divide-line">
-                    {domains.list.map((d) => (
-                      <div key={d.id} className="flex items-center justify-between py-1.5">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${d.active ? 'bg-success-fg' : 'border border-line-strong'}`}
-                            title={d.active ? t('status_active') : t('status_inactive')}
-                            aria-hidden="true"
-                          />
-                          <span className="sr-only">{d.active ? t('status_active') : t('status_inactive')}</span>
-                          <span className="text-xs font-mono text-fg-muted">{d.name}</span>
-                        </div>
-                        <span className="text-xs text-fg-subtle">{d.userCount} {t('dash_domains_users')}</span>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          ),
-        };
-        const sorted = sortByOrder(['storage-ranking', 'domains-chart'], order);
-        return (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {sorted.map((id) => isVisible(id) && rankSlots[id]
-              ? <DraggableCard key={id} id={id}
-                  cardDrag={cardDrag} cardHover={cardHover}
-                  setCardDrag={setCardDrag} setCardHover={setCardHover}
-                  order={order} moveWidget={moveWidget}>{rankSlots[id]}</DraggableCard>
-              : null)}
-          </div>
-        );
-      })()}
-
-      {/* ── Error log + audit trail + attack detection ──────────────────── */}
-      {anyErrorOrAudit && (() => {
-        const errorSlots: Partial<Record<WidgetId, ReactElement>> = {
-          'attack-events': (
-            <AttackEventsWidget />
-          ),
-          'recent-errors': (
-            <div className="card">
-              <SectionTitle
-                icon={AlertTriangle}
-                title={t('dash_errors_title')}
-                action={canAcknowledge && recentErrors.length > 0 ? (
-                  <button
-                    type="button"
-                    className="btn-secondary text-xs"
-                    disabled={acknowledge.isPending}
-                    // up to the newest entry shown: errors that arrive later stay open
-                    onClick={() => acknowledge.mutate({ all: true, before: recentErrors[0]!.timestamp })}
-                  >
-                    {t('dash_errors_ack_all')}
-                  </button>
-                ) : undefined}
-              />
-              {recentErrors.length === 0 ? (
-                <div className="flex items-center gap-2 py-6 justify-center text-success-fg">
-                  <CheckCircle size={16} />
-                  <span className="text-sm">{t('dash_errors_empty')}</span>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {recentErrors.map((e) => (
-                    <div key={e.id} className="flex items-start gap-2.5 p-2 rounded-lg bg-surface-2 hover:bg-surface-2 transition-colors">
-                      <span className={`shrink-0 mt-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
-                        e.level === 'ERROR' ? 'bg-danger-bg text-danger-fg' : 'bg-warning-bg text-warning-fg'
-                      }`}>
-                        {e.level}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs text-fg-muted truncate" title={e.message}>{e.message}</p>
-                        <p className="text-[11px] text-fg-subtle mt-0.5">
-                          <span className="font-mono">{e.service}</span> · {timeAgo(e.timestamp)}
-                        </p>
-                      </div>
-                      {canAcknowledge && (
-                        <button
-                          type="button"
-                          className="shrink-0 p-1 rounded text-fg-subtle hover:text-fg hover:bg-surface-3"
-                          aria-label={t('dash_errors_ack_aria')}
-                          title={t('dash_errors_ack')}
-                          disabled={acknowledge.isPending}
-                          onClick={() => acknowledge.mutate({ ids: [e.id] })}
-                        >
-                          <Check size={14} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ),
-          'recent-audit': (
-            <div className="card">
-              <SectionTitle icon={ShieldCheck} title={t('dash_audit_title')} />
-              {recentAuditEvents.length === 0 ? (
-                <p className="text-xs text-fg-subtle text-center py-6">{t('dash_audit_empty')}</p>
-              ) : (
-                <div className="divide-y divide-line">
-                  {recentAuditEvents.map((e) => (
-                    <div key={e.id} className="flex items-start gap-2.5 py-2.5">
-                      <div className={`shrink-0 mt-0.5 w-5 h-5 rounded-full flex items-center justify-center ${
-                        e.success ? 'bg-success-bg' : 'bg-danger-bg'
-                      }`}>
-                        {e.success
-                          ? <CheckCircle size={11} className="text-success-fg" />
-                          : <XCircle    size={11} className="text-danger-fg"   />}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs text-fg-muted">
-                          <span className="font-medium">{e.actorEmail}</span>
-                          <span className="text-fg-subtle"> · </span>
-                          <span className="font-mono text-fg-muted">{e.action}</span>
-                          {e.targetName && (
-                            <span className="text-fg-subtle"> → {e.targetName}</span>
-                          )}
-                        </p>
-                        <p className="text-[11px] text-fg-subtle mt-0.5">{e.targetType} · {timeAgo(e.timestamp)}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ),
-        };
-        const sorted = sortByOrder(['attack-events', 'recent-errors', 'recent-audit'], order);
-        // One row for whichever of the three are shown, so none is left alone in a half row.
-        const shown = sorted.filter((id) => isVisible(id) && errorSlots[id]).length;
-        return (
-          <div className={`grid grid-cols-1 gap-4 ${shown >= 3 ? 'lg:grid-cols-3' : shown === 2 ? 'lg:grid-cols-2' : ''}`}>
-            {sorted.map((id) => isVisible(id) && errorSlots[id]
-              ? <DraggableCard key={id} id={id}
-                  cardDrag={cardDrag} cardHover={cardHover}
-                  setCardDrag={setCardDrag} setCardHover={setCardHover}
-                  order={order} moveWidget={moveWidget}>{errorSlots[id]}</DraggableCard>
-              : null)}
-          </div>
-        );
-      })()}
-
-      {/* ── Recent logins ────────────────────────────────────────────────── */}
-      {isVisible('recent-logins') && (
-        <DraggableCard id="recent-logins" cardDrag={cardDrag} cardHover={cardHover}
-          setCardDrag={setCardDrag} setCardHover={setCardHover} order={order} moveWidget={moveWidget}>
-          <div className="card">
-            <SectionTitle icon={LogIn} title={t('dash_logins_title')} />
-            {recentLogins.length === 0 ? (
-              <p className="text-xs text-fg-subtle text-center py-6">{t('dash_logins_empty')}</p>
-            ) : (
-              <div className="divide-y divide-line">
-                {recentLogins.map((l) => (
-                  <div key={l.id} className="flex items-center justify-between py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs text-fg-muted font-medium truncate" title={l.actorEmail}>{l.actorEmail}</p>
-                      <p className="text-[11px] text-fg-subtle mt-0.5 truncate">
-                        {l.ipAddress ?? '—'} · {l.userAgent.slice(0, 60) || t('dash_logins_unknown')}{l.userAgent.length > 60 ? '…' : ''}
-                      </p>
-                    </div>
-                    <span className="text-[11px] text-fg-subtle shrink-0 ml-2">{timeAgo(l.timestamp)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </DraggableCard>
-      )}
-
-      {/* ── System info strip ─────────────────────────────────────────────── */}
-      {isVisible('system-strip') && (
-        <DraggableCard id="system-strip" cardDrag={cardDrag} cardHover={cardHover}
-          setCardDrag={setCardDrag} setCardHover={setCardHover} order={order} moveWidget={moveWidget}>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="card flex items-center gap-3 py-3">
-              <div className="w-8 h-8 rounded-lg bg-info-bg flex items-center justify-center shrink-0">
-                <Inbox size={14} className="text-info-fg" />
-              </div>
-              <div>
-                <p className="text-xs text-fg-subtle">{t('dash_strip_queue')}</p>
-                <p className="text-base font-bold text-fg">{fmtNum(totalQueueItems)}</p>
-              </div>
-            </div>
-            <div className="card flex items-center gap-3 py-3">
-              <div className="w-8 h-8 rounded-lg bg-success-bg flex items-center justify-center shrink-0">
-                <Activity size={14} className="text-success-fg" />
-              </div>
-              <div>
-                <p className="text-xs text-fg-subtle">{t('dash_strip_delivered')}</p>
-                <p className="text-base font-bold text-fg">{fmtNum(queues.completed)}</p>
-              </div>
-            </div>
-            <div className="card flex items-center gap-3 py-3">
-              <div className="w-8 h-8 rounded-lg bg-info-bg flex items-center justify-center shrink-0">
-                <UserPlus size={14} className="text-info-fg" />
-              </div>
-              <div>
-                <p className="text-xs text-fg-subtle">{t('dash_strip_new_users')}</p>
-                <p className="text-base font-bold text-fg">{fmtNum(users.newWeek)}</p>
-              </div>
-            </div>
-            <div className="card flex items-center gap-3 py-3">
-              <div className="w-8 h-8 rounded-lg bg-warning-bg flex items-center justify-center shrink-0">
-                <Clock size={14} className="text-warning-fg" />
-              </div>
-              <div>
-                <p className="text-xs text-fg-subtle">{t('dash_strip_mails_today')}</p>
-                <p className="text-base font-bold text-fg">{fmtNum(messages.newDay)}</p>
-              </div>
-            </div>
-          </div>
-        </DraggableCard>
-      )}
+      {/* ── Cards: one flowing 12-column grid in the user's `order` ─────────── */}
+      <div className="grid grid-cols-12 grid-flow-row-dense items-start gap-x-4 gap-y-6">
+        {cardRows.flat().map(({ id, span }) => (
+          <DraggableCard key={id} id={id} className={spanClass(id, span)}>{slots[id]}</DraggableCard>
+        ))}
+      </div>
 
     </div>
+    </CardDndContext.Provider>
   );
 }

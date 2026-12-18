@@ -6,13 +6,15 @@
  * document type declaration is refused before parsing (SOAP 1.1 §3 forbids one;
  * no DTD, no entities), only a body starting with `<` is parsed (no JSON / YAML
  * format sniffing), the parser (xmlbuilder2) expands no entities, nesting is capped
- * (MAX_DEPTH, measured before parsing), and the request limits (mailboxes, time window, merge
+ * (MAX_DEPTH) and so is the number of attributes (MAX_ATTRIBUTES), both measured before parsing,
+ * and the request limits (mailboxes, time window, merge
  * interval) are checked before any data is read.
  */
 import { create } from 'xmlbuilder2';
 import { DAY_NAMES, parseRequestDateTime, type RequestTimeZone, type ZoneChange } from './time-zone.js';
 
-export const EWS_MAX_BODY = 64 * 1024;
+/** A GetUserAvailability request for 50 mailboxes is about 15 KB. */
+export const EWS_MAX_BODY = 32 * 1024;
 export const NS_SOAP = 'http://schemas.xmlsoap.org/soap/envelope/';
 export const NS_M = 'http://schemas.microsoft.com/exchange/services/2006/messages';
 export const NS_T = 'http://schemas.microsoft.com/exchange/services/2006/types';
@@ -23,6 +25,8 @@ export const MAX_MAILBOXES = 50;
 /** Longest time window (MS-OXWAVLS 3.1.4.1.3.13: 42 or 62 days; REST free/busy: 90). */
 export const MAX_WINDOW_DAYS = 42;
 const MAX_DEPTH = 32;
+/** Attributes (namespace declarations included) per document; a real request has a few dozen. */
+const MAX_ATTRIBUTES = 2000;
 
 export type FreeBusyView = 'MergedOnly' | 'FreeBusy' | 'FreeBusyMerged' | 'Detailed' | 'DetailedMerged';
 const VIEWS: readonly FreeBusyView[] = ['MergedOnly', 'FreeBusy', 'FreeBusyMerged', 'Detailed', 'DetailedMerged'];
@@ -65,14 +69,16 @@ const skipTo = (xml: string, from: number, end: string): number => {
 };
 
 /**
- * Deepest element nesting of `xml` (root = 1) by one linear scan, without parsing: a start tag
- * opens a level (quoted attribute values are skipped, so `<a b="/>">` is no empty-element tag),
- * `</` closes one; empty-element tags, comments, CDATA, PIs and declarations do not count.
- * Returns as soon as `limit` is passed.
+ * Deepest element nesting of `xml` (root = 1) and number of attributes by one linear scan,
+ * without parsing: a start tag opens a level (quoted attribute values are skipped, so
+ * `<a b="/>">` is no empty-element tag), `</` closes one; empty-element tags, comments, CDATA,
+ * PIs and declarations do not count. An attribute is an `=` outside quotes in a start tag.
+ * Returns as soon as either limit is passed.
  */
-export function nestingDepth(xml: string, limit = Infinity): number {
+export function scanMarkup(xml: string, depthLimit = Infinity, attributeLimit = Infinity): { depth: number; attributes: number } {
   let depth = 0;
   let max = 0;
+  let attributes = 0;
   for (let i = xml.indexOf('<'); i >= 0; i = xml.indexOf('<', i + 1)) {
     const next = xml[i + 1];
     if (next === '/') { if (depth > 0) depth--; continue; }
@@ -85,27 +91,34 @@ export function nestingDepth(xml: string, limit = Infinity): number {
     for (; j < xml.length; j++) {
       const c = xml[j];
       if (quote) { if (c === quote) quote = ''; } else if (c === '"' || c === "'") quote = c; else if (c === '>') break;
+      else if (c === '=' && ++attributes > attributeLimit) return { depth: max, attributes };
     }
     if (xml[j - 1] !== '/' && ++depth > max) {
       max = depth;
-      if (max > limit) return max;
+      if (max > depthLimit) return { depth: max, attributes };
     }
     i = j;
   }
-  return max;
+  return { depth: max, attributes };
 }
+
+/** Deepest element nesting of `xml` (see scanMarkup); returns as soon as `limit` is passed. */
+export const nestingDepth = (xml: string, limit = Infinity): number => scanMarkup(xml, limit).depth;
 
 /**
  * Parses the XML document; DTDs are refused, malformed XML is a fault. Only XML reaches the
  * parser: xmlbuilder2 `create(string)` sniffs the format (JSON, or YAML whose aliases expand)
  * and takes XML exactly when the text starts with `<` (XMLBuilderImpl.ele), so every other
- * first character is refused here. Nesting is measured before parsing (toEl checks again).
+ * first character is refused here. Nesting (toEl checks again) and attributes are counted
+ * before parsing: an attribute flood costs the parser far more than the scan.
  */
 export function parseXmlDocument(body: string): El {
   if (/<!DOCTYPE|<!ENTITY/i.test(body)) throw new SoapFault('ErrorInvalidRequest', 'Document type declarations are not allowed.');
   const xml = body.replace(/^\uFEFF/, '').trimStart();
   if (!xml.startsWith('<')) throw new SoapFault('ErrorInvalidRequest', 'The request is not well-formed XML.');
-  if (nestingDepth(xml, MAX_DEPTH) > MAX_DEPTH) throw new SoapFault('ErrorInvalidRequest', 'The request is nested too deeply.');
+  const scan = scanMarkup(xml, MAX_DEPTH, MAX_ATTRIBUTES);
+  if (scan.depth > MAX_DEPTH) throw new SoapFault('ErrorInvalidRequest', 'The request is nested too deeply.');
+  if (scan.attributes > MAX_ATTRIBUTES) throw new SoapFault('ErrorInvalidRequest', 'The request has too many attributes.');
   let root: DomNode;
   try {
     root = create(xml).root().node as unknown as DomNode;

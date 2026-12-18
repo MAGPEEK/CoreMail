@@ -179,7 +179,8 @@ Manual entries keep their behaviour.
 
 `recordSecurityEvent()` writes `attack_events` rows (new additive column
 `protocol`; older rows carry the protocol in `service`) and publishes the live
-event (`CHANNEL_ADMIN_ATTACK`). Sources: every failure (`AUTH_BRUTE_FORCE`),
+event (`CHANNEL_ADMIN_ATTACK`). Sources: every failure (`AUTH_FAILURE`; since 10.12.1 — `AUTH_BRUTE_FORCE`
+once per 15-min window when the failure alert threshold trips, ip `-`, protocol `all`),
 lock (`AUTH_LOCKOUT`) and refusal of a locked client (`AUTH_LOCKED`) of the
 shared lockout, connect-time block list refusals (`IP_BLOCKLIST`), automatic
 blocks (`IP_AUTO_BLOCKED`) and the connection / request limiters

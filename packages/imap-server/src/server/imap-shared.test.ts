@@ -924,6 +924,22 @@ describe('permission changes take effect on a live session', () => {
     assert.ok(r.lines.includes('* OK [CLOSED] Access to the selected mailbox was revoked'), r.raw);
     assert.match(r.tagged, /NO \[NOPERM\]/);
   });
+
+  test('10.12.1: a deactivated owner closes the delegate\'s IDLE on the owner\'s folder at once; another owner\'s event does not wake it', async (t) => {
+    setIdlePollInterval(60_000);
+    const { client, db } = await login(t);
+    assert.equal((await client.cmd(`SELECT ${ALICE}`)).status, 'OK');
+    client.write('I4 IDLE\r\n');
+    assert.match(await client.line(), /^\+ /);
+    await new Promise((r) => setTimeout(r, 50));
+    db.users.find((u) => u.id === 'u2')!.active = false; // alice deactivated (the event below is all bob hears)
+    applyAuthInvalidation({ userId: 'u3', reason: 'deactivated' });
+    await assert.rejects(client.line(200), /timeout/, 'carol\'s deactivation leaves the session idling');
+    applyAuthInvalidation({ userId: 'u2', reason: 'deactivated' });
+    assert.equal(await client.line(), '* OK [CLOSED] Access to the selected mailbox was revoked');
+    client.write('DONE\r\n');
+    assert.match(await client.line(), /^I4 OK/);
+  });
 });
 
 // ─── 9.4 auto-mapping and mailbox access audit ──────────────────────────────
@@ -1074,6 +1090,24 @@ describe('w3: folder permissions', () => {
     assert.ok(mine.deletedAt, 'own item expunged');
     assert.equal(daves.deletedAt, null);
     assert.match((await client.cmd(`UID MOVE ${daves.uid} INBOX`)).tagged, /NO \[NOPERM\]/, 'moving the owner\'s message out = deleting it');
+  });
+
+  test('Author: FETCH BODY[] sets \\Seen implicitly only on own items, never on the owner\'s', async (t) => {
+    const { client, db } = await login(t);
+    daveFolders(db);
+    db.permissions.push(grant('f-dave-proj', 'mb-dave', 'user:u1', ROLE.author));
+    invalidateAccessCaches();
+    assert.equal((await client.append(DAVE_PROJ, 'Subject: mine\r\n\r\nbody')).status, 'OK');
+    const mine = db.messages.find((m) => m.subject === 'mine')!;
+    const daves = db.messages.find((m) => m.subject === 'Dave project')!;
+    assert.deepEqual([mine.flags, daves.flags], [[], []]);
+    assert.match((await client.cmd(`SELECT ${DAVE_PROJ}`)).tagged, /OK \[READ-WRITE\]/);
+    const fetch = await client.cmd(`UID FETCH ${daves.uid},${mine.uid} (BODY[] FLAGS)`);
+    assert.equal(fetch.status, 'OK', fetch.tagged);
+    const byId = (id: string) => db.messages.find((m) => m.id === id)!;
+    assert.deepEqual(byId(daves.id).flags, [], 'the owner\'s message stays unread');
+    assert.deepEqual(byId(mine.id).flags, ['\\Seen'], 'the own item is read');
+    assert.doesNotMatch(untagged(fetch, new RegExp(`UID ${daves.uid}\\b`)).join('\n'), /\\Seen/, 'no \\Seen reported for it');
   });
 
   test('READ_ONLY delegation + Editor folder grant: writes in that folder only', async (t) => {

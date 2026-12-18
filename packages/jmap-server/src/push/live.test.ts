@@ -26,6 +26,7 @@ const user = (id: string, email: string) => ({
 const users = [user('u1', 'bob@example.com'), user('u2', 'carol@example.com'), user('u3', 'dave@example.com')];
 /** 9.4: ProtocolPolicy rows (protocol switches). */
 const policies: Array<Record<string, unknown>> = [];
+const sharedGrants = new Map<string, string[]>();
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
   ...fakeProtocolPolicies(policies),
@@ -41,9 +42,18 @@ const policies: Array<Record<string, unknown>> = [];
   },
   domain: { findFirst: async () => ({ name: 'example.com' }) },
   serverSettings: { findUnique: async () => ({ jmapEnabled: true }) },
-  mailbox: { findFirst: async () => null },
-  sharedMailboxPerm: { findMany: async () => [] },
+  mailbox: { findFirst: async () => null, findUnique: async () => ({ highestModSeq: 0n }) },
+  // 10.12.1: FULL_ACCESS Shared Mailbox grants (userId → box ids) for the EventSource account tests
+  sharedMailboxPerm: {
+    findMany: async ({ where }: { where: { userId: string; permission: string | { in: string[] } } }) =>
+      (typeof where.permission === 'string' ? [] : sharedGrants.get(where.userId) ?? []).map((box) => ({
+        permission: 'FULL_ACCESS', autoMap: true, sharedMailboxId: box,
+        sharedMailbox: { id: box, email: `${box}@example.com`, displayName: box, active: true, mailbox: { id: `mb-${box}` } },
+      })),
+  },
   mailboxDelegate: { findMany: async () => [] },
+  message: { aggregate: async () => ({ _max: { modSeq: null, createdAt: null }, _count: { _all: 0 } }) },
+  folder: { findMany: async () => [] },
 };
 const kv = new Map<string, string>();
 (globalThis as Record<string, unknown>)['__authRedis'] = {
@@ -65,6 +75,7 @@ const { jmapAuthMiddleware } = await import('../auth.js');
 const { attachWebSocket } = await import('./websocket.js');
 const { eventSourceHandler } = await import('./eventsource.js');
 const { jmapLiveConnections, WS_CLOSE_CREDENTIALS_CHANGED } = await import('./live.js');
+const { changeBus } = await import('./bus.js');
 
 jmapLiveConnections.attachInvalidation();
 const publish = (event: Parameters<typeof core.publishAuthInvalidation>[0]) => core.publishAuthInvalidation(event, { redis: null });
@@ -182,6 +193,36 @@ describe('JMAP EventSource after credential changes', () => {
     await one.ended;
     assert.equal(await pendingFor(two.ended), true);
     two.abort();
+  });
+
+  test('10.12.1: a revoked account\'s state changes stop; a newly granted one is pushed after its permission-change', async () => {
+    sharedGrants.set('u2', ['team']);
+    const ctrl = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/jmap/eventsource?types=*&closeafter=no&ping=0`, { headers: { authorization: basic('carol@example.com', 'secret') }, signal: ctrl.signal });
+    assert.equal(res.status, 200);
+    let text = '';
+    const reader = res.body!.getReader();
+    void (async () => { try { for (;;) { const { done, value } = await reader.read(); if (done) return; text += Buffer.from(value).toString(); } } catch { /* aborted */ } })();
+    const states = async (accountId: string): Promise<string[]> => {
+      changeBus.emit('change', accountId);
+      await new Promise((r) => setTimeout(r, 450)); // the 300 ms flush debounce
+      const frames = text.split('\n\n').filter((f) => f.startsWith('event: state'));
+      text = '';
+      return frames.flatMap((f) => Object.keys((JSON.parse(f.slice(f.indexOf('data: ') + 6)) as { changed: Record<string, unknown> }).changed));
+    };
+    try {
+      assert.deepEqual(await states('shared-team'), ['shared-team']);
+      sharedGrants.set('u2', []); // revoked — no event needed
+      assert.deepEqual(await states('shared-team'), []);
+      sharedGrants.set('u2', ['sales']);
+      assert.deepEqual(await states('shared-sales'), [], 'not yet known to the stream');
+      await publish({ userId: 'u2', reason: 'permission-change' });
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(await states('shared-sales'), ['shared-sales']);
+    } finally {
+      sharedGrants.clear();
+      ctrl.abort();
+    }
   });
 });
 

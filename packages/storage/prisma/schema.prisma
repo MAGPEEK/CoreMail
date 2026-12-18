@@ -1949,7 +1949,7 @@ model AuditLog {
 model AttackEvent {
   id        String   @id @default(cuid())
   timestamp DateTime @default(now())
-  // Attack type: AUTH_BRUTE_FORCE | IP_RATE_LIMIT | DNSBL_HIT | VIRUS | SPAM | DMARC_FAIL | RELAY_ATTEMPT
+  // Attack type: AUTH_FAILURE (one failed login, 10.12.1) | AUTH_BRUTE_FORCE (failure threshold tripped) | IP_RATE_LIMIT | DNSBL_HIT | VIRUS | SPAM | DMARC_FAIL | RELAY_ATTEMPT
   type      String
   // Source IP of the attacker
   ip        String

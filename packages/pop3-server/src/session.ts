@@ -9,7 +9,7 @@ import {
 } from '@coremail/core/auth';
 import { prisma } from '@coremail/storage/prisma';
 import {
-  expunge, refreshFolderCounters, verifyMailCredentials, loadRawMessage, parseMimeTree, headerBytes, type RawSourceMessage,
+  expunge, refreshFolderCounters, verifyMailCredentials, loadRawMessage, parseMimeTree, headerBytes, safeAccountLabel, type RawSourceMessage,
 } from '@coremail/storage';
 import { acquireMaildropLock, type AcquireResult } from './maildrop-lock.js';
 
@@ -406,7 +406,7 @@ export class POP3Session {
       }
       if (result.status !== 'ok') {
         // invalid and mfa_app_password_required: identical text (no oracle)
-        log.warn({ user: this.user, status: result.status, ip: this.socket.remoteAddress }, 'POP3 auth failure');
+        log.warn({ user: safeAccountLabel(this.user), status: result.status, ip: this.socket.remoteAddress }, 'POP3 auth failure');
         return this.send('-ERR [AUTH] invalid credentials (accounts with two-factor authentication need an app password)');
       }
 

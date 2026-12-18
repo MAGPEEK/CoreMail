@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { createLogger } from '@coremail/core/logger';
-import { verifyMailCredentials, clientIpInfoFromRequest } from '@coremail/storage';
+import { verifyMailCredentials, clientIpInfoFromRequest, safeAccountLabel } from '@coremail/storage';
 import { sendEasDisabled, type EasCredentialInfo } from './live-sessions.js';
 import { parseRequestLine } from './request.js';
 
@@ -78,7 +78,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
   if (result.status !== 'ok') {
-    log.warn({ login, status: result.status }, 'EAS auth failed');
+    log.warn({ login: safeAccountLabel(login), status: result.status }, 'EAS auth failed');
     res.setHeader('WWW-Authenticate', 'Basic realm="CoreMail ActiveSync"');
     res.status(401).send('Unauthorized');
     return;

@@ -36,7 +36,7 @@ const STUB_SOURCE = `
 export * from '${MESSAGE_STORE_URL}';
 export * from '${new URL('../../core/src/tls/tls-errors.ts', import.meta.url).href}';
 import { createMailCredentialVerifier, createMemoryAuthRedis } from '${MAIL_AUTH_CORE_URL}';
-export { createMemoryAuthRedis, normalizeIp, isPrivateOrLoopbackIp } from '${MAIL_AUTH_CORE_URL}';
+export { createMemoryAuthRedis, normalizeIp, isPrivateOrLoopbackIp, safeAccountLabel } from '${MAIL_AUTH_CORE_URL}';
 export * from '${storageUrl('mime/tree.ts')}';
 export * from '${storageUrl('mime/address.ts')}';
 export * from '${storageUrl('mime/build.ts')}';

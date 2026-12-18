@@ -22,6 +22,9 @@ import { toFileTime } from '../../props/values.js';
 import { Marker } from '../../ics/fx-stream.js';
 import { buildMime } from '../../store/prisma-store.js';
 import { makeId } from '../../ids.js';
+import { attachedMessageName } from './compose.js';
+import { newAttachment } from '../../objects/props.js';
+import type { MessageState } from '../../objects/state.js';
 
 const U = HANDLE_UNUSED;
 const USER = { userId: 'u1', email: 'user@example.test', displayName: 'User One', domainId: 'd1' };
@@ -131,13 +134,13 @@ test('10.11.2 a submitted draft carries its attached message as a message/rfc822
 
   const sent = h.store.sent[0]!.message;
   assert.equal(sent.attachments.length, 1);
-  assert.deepEqual([sent.attachments[0]!.filename, sent.attachments[0]!.mimeType, sent.attachments[0]!.embeddedMessage], ['Report', 'message/rfc822', true]);
+  assert.deepEqual([sent.attachments[0]!.filename, sent.attachments[0]!.mimeType, sent.attachments[0]!.embeddedMessage], ['Report.eml', 'message/rfc822', true]);
   const raw = buildMime(sent, { address: USER.email, name: USER.displayName }, new Date('2026-03-03T08:00:00Z'));
-  assert.match(raw.toString('latin1'), /Content-Type: message\/rfc822; name="Report"\r\nContent-Transfer-Encoding: 7bit\r\nContent-Disposition: attachment; filename="Report"/,
+  assert.match(raw.toString('latin1'), /Content-Type: message\/rfc822; name="Report.eml"\r\nContent-Transfer-Encoding: 7bit\r\nContent-Disposition: attachment; filename="Report.eml"/,
     'unencoded (RFC 2046 5.2.1: no base64 for message/rfc822)');
 
   const { part, inner } = await attachedOf(raw);
-  assert.equal(part.filename, 'Report');
+  assert.equal(part.filename, 'Report.eml', '10.12.1: the display name had no extension');
   // what storage storeRawInFolder keeps as the attachment row (the parser's attachment): the composed part itself
   assert.ok(part.buffer.equals(sent.attachments[0]!.content), 'the stored row holds the whole attached message');
   assert.equal((await parseRawMessage(raw)).bodyText.trim(), 'See the attached mail', 'the attached message stays out of the body');
@@ -167,14 +170,14 @@ test('10.11.2 a saved draft opened again: the part is an attached message again 
   await h.logon();
   let r = await h.run(
     rop.openFolder(0, 1, h.drafts), rop.openMessage(1, 2, h.drafts, makeId(mid), 0x03),
-    rop.openAttachment(2, 3, 0), rop.getPropertiesSpecific(3, [Tag.AttachMethod, Tag.AttachLongFilename]),
+    rop.openAttachment(2, 3, 0), rop.getPropertiesSpecific(3, [Tag.AttachMethod, Tag.AttachLongFilename, Tag.DisplayName]),
     rop.openEmbeddedMessage(3, 4, READ_ONLY), rop.getPropertiesSpecific(4, [TAG.Body, Tag.SentRepresentingSmtpAddress]),
   );
   ok(r, RopId.OpenFolder); r.u8(); r.u8();
   assert.equal(decodeOpenMessage(r).returnValue, 0);
   ok(r, RopId.OpenAttachment, 3);
   ok(r, RopId.GetPropertiesSpecific);
-  assert.deepEqual(readRow(r, [Tag.AttachMethod, Tag.AttachLongFilename]), [EMBEDDED, 'Report']);
+  assert.deepEqual(readRow(r, [Tag.AttachMethod, Tag.AttachLongFilename, Tag.DisplayName]), [EMBEDDED, 'Report.eml', 'Report'], 'shown without the .eml again');
   const embedded = decodeOpenEmbeddedMessage(r);
   assert.equal(embedded.returnValue, 0);
   assert.equal(embedded.subject, 'Report');
@@ -271,4 +274,20 @@ test('10.11.2 attached messages: a received mail keeps message/rfc822 as a file;
   ok(r, RopId.GetPropertiesSpecific);
   assert.deepEqual(readRow(r, [Tag.AttachMethod]), [1], 'by value, as before');
   assert.notEqual(decodeOpenEmbeddedMessage(r).returnValue, 0, 'a read-only message gets no new embedded message');
+});
+
+test('10.12.1 the file name of an attached message always ends in .eml (display name, long file name or subject)', () => {
+  const name = (props: Array<[number, string]>, subject?: string): string => {
+    const a = newAttachment(0);
+    for (const [tag, value] of props) a.props.set(tag, value);
+    if (subject !== undefined) a.embedded = { props: new Map([[Tag.Subject, subject]]) } as unknown as MessageState;
+    return attachedMessageName(a);
+  };
+  assert.equal(name([[Tag.DisplayName, 'Report']]), 'Report.eml');
+  assert.equal(name([[Tag.DisplayName, 'Version 2.0']]), 'Version 2.0.eml');
+  assert.equal(name([[Tag.DisplayName, 'News from example.com']]), 'News from example.com.eml', 'a dot in a subject is no extension');
+  assert.equal(name([[Tag.DisplayName, 'Old mail.EML']]), 'Old mail.EML', 'no second .eml');
+  assert.equal(name([[Tag.AttachLongFilename, 'a/b'], [Tag.DisplayName, 'ignored']]), 'a_b.eml', 'long file name first, no path separators');
+  assert.equal(name([[Tag.DisplayName, '']], 'Quarterly'), 'Quarterly.eml', 'empty name: the subject');
+  assert.equal(name([]), 'message.eml', 'nothing: message.eml');
 });

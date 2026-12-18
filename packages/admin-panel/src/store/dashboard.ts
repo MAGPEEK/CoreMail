@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { DEFAULT_ORDER as FLOW_ORDER, migrateLegacyOrder } from '../lib/dashboardOrder.js';
 
 // ── Widget catalog ──────────────────────────────────────────────────────────
 // Each value must be unique — it is stored as a key in localStorage.
@@ -60,7 +61,7 @@ const DEFAULT_VISIBILITY: Record<WidgetId, boolean> = {
   'attack-events':    true,
 };
 
-const DEFAULT_ORDER: WidgetId[] = WIDGET_CATALOG.map((w) => w.id);
+const DEFAULT_ORDER: WidgetId[] = [...FLOW_ORDER];
 
 interface DashboardStore {
   visible:       Record<WidgetId, boolean>;
@@ -69,6 +70,7 @@ interface DashboardStore {
   setAll:        (value: boolean) => void;
   resetDefaults: () => void;
   moveWidget:    (from: number, to: number) => void;
+  setOrder:      (order: WidgetId[]) => void;
 }
 
 export const useDashboardStore = create<DashboardStore>()(
@@ -81,6 +83,7 @@ export const useDashboardStore = create<DashboardStore>()(
         visible: Object.fromEntries(WIDGET_CATALOG.map((w) => [w.id, value])) as Record<WidgetId, boolean>,
       }),
       resetDefaults: () => set({ visible: { ...DEFAULT_VISIBILITY }, order: [...DEFAULT_ORDER] }),
+      setOrder: (order) => set({ order }),
       // Semantics: `to` is the "insert before this index" position.
       // Value `to === length` = append to the end.
       // Important: if `from < to`, `splice(from,1)` shifts all subsequent
@@ -99,6 +102,12 @@ export const useDashboardStore = create<DashboardStore>()(
     }),
     {
       name: 'coremail-dashboard-v1',
+      // v2 (10.12.1): one flowing grid instead of fixed rows; keep the layout a saved order showed
+      version: 2,
+      migrate: (persisted, version) => {
+        const p = (persisted ?? {}) as Partial<DashboardStore>;
+        return (version < 2 && Array.isArray(p.order) ? { ...p, order: migrateLegacyOrder(p.order) } : p) as DashboardStore;
+      },
       // Set missing keys (e.g. after an update with new widgets) to default
       merge: (persisted, current) => {
         const p = persisted as Partial<DashboardStore> | undefined;

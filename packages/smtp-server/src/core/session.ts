@@ -17,7 +17,7 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
-import { createLogger, tlsServerOptions, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent } from '@coremail/core';
+import { createLogger, safeAccountLabel, tlsServerOptions, PROTOCOL_ACCESS_CHANGE, type AuthInvalidationEvent } from '@coremail/core';
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import type { SmtpState, AuthMechanism, AuthUser, Transaction, SmtpSessionConfig, MessageMeta, EsmtpExtensions, MessageConnection } from './types.js';
 import { DEFAULT_ESMTP_EXTENSIONS } from './types.js';
@@ -1137,17 +1137,17 @@ export class SmtpSession {
       if (result && 'failure' in result && result.failure === 'protocol_disabled') {
         // 9.4: correct credentials, submission switched off for the account.
         this.send(SUBMISSION_DISABLED_REPLY);
-        log.warn({ id: this.id, ip: this.ip, username }, 'SMTP auth refused — submission disabled for this account');
+        log.warn({ id: this.id, ip: this.ip, username: safeAccountLabel(username) }, 'SMTP auth refused — submission disabled for this account');
       } else if (result && 'failure' in result) {
         // Lockout or temporary failure (database down …) — RFC 4954 §6: 454 4.7.0.
         this.send(result.failure === 'locked'
           ? '454 4.7.0 Too many failed authentication attempts, try again later'
           : '454 4.7.0 Temporary authentication failure');
-        log.warn({ id: this.id, ip: this.ip, username, failure: result.failure }, 'SMTP auth not possible');
+        log.warn({ id: this.id, ip: this.ip, username: safeAccountLabel(username), failure: result.failure }, 'SMTP auth not possible');
         if (result.failure === 'locked') this.countAuthFailure();
       } else if (result && authzid && !sameIdentity(authzid, username, result.email)) {
         this.send('535 5.7.8 Authentication credentials invalid');
-        log.warn({ id: this.id, ip: this.ip, username, authzid }, 'SMTP auth: authorization identity not allowed');
+        log.warn({ id: this.id, ip: this.ip, username: safeAccountLabel(username), authzid: safeAccountLabel(authzid) }, 'SMTP auth: authorization identity not allowed');
         this.countAuthFailure();
       } else if (result) {
         this.authUser = result;
@@ -1157,7 +1157,7 @@ export class SmtpSession {
         return;
       } else {
         this.send('535 5.7.8 Authentication credentials invalid');
-        log.warn({ id: this.id, ip: this.ip, username }, 'SMTP auth failed');
+        log.warn({ id: this.id, ip: this.ip, username: safeAccountLabel(username) }, 'SMTP auth failed');
         this.countAuthFailure();
       }
     } catch (err) {
