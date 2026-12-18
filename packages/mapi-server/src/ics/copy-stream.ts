@@ -29,6 +29,7 @@ import { PropType, propIdOf, propTypeOf, tag as makeTag, Tag } from '../props/ta
 import { isPropError } from '../props/values.js';
 import { NOT_IN_PROPLIST, recipientBag } from './elements.js';
 import { CODEPAGE_UNICODE_TYPE, FxWriter, Marker, type FxPiece } from './fx-stream.js';
+import { embedLevelOf, isEmbeddedAttachment, MAX_EMBED_DEPTH, readEmbedded } from '../objects/embedded.js';
 import type { AttachmentState, LogonState, MessageState } from '../objects/state.js';
 import type { MailStore } from '../store/types.js';
 
@@ -108,26 +109,33 @@ function writeHead(w: FxWriter, form: StringForm, m: MessageState, filter: CopyF
   if (filter.subobjects && filter.keep(Tag.MessageAttachments)) w.prop(META_FX_DEL_PROP, Tag.MessageAttachments);
 }
 
-/** attachmentContent (with NewAttach … EndAttach around it when `framed`). */
-async function writeAttachment(w: FxWriter, ctx: CopyContext, a: AttachmentState, filter: CopyFilter, framed: boolean): Promise<void> {
+/**
+ * attachmentContent (with NewAttach … EndAttach around it when `framed`); `level` = nesting
+ * level of the message the attachment belongs to. 10.11.2: an attached message still held as
+ * its octets (objects/embedded.ts) is read for the stream, not kept.
+ */
+async function writeAttachment(w: FxWriter, ctx: CopyContext, a: AttachmentState, filter: CopyFilter, framed: boolean, level = 0): Promise<void> {
   if (framed) w.marker(Marker.NewAttach).prop(Tag.AttachNumber, a.num);
   writeProps(w, a.props, ctx.form, (t) => t !== Tag.AttachNumber && propIdOf(t) !== ATTACH_DATA_ID && filter.keep(t));
   if (filter.keep(Tag.AttachDataBinary)) {
-    const data = a.data ?? (a.record ? await ctx.store.loadAttachment(a.record.id) : null);
-    if (data) w.prop(Tag.AttachDataBinary, data);
-    if (a.embedded) {
+    // shortcut: below MAX_EMBED_DEPTH an attached message goes as its octets (PidTagAttachDataBinary); no client nests that deep
+    const embedded = a.embedded ?? (isEmbeddedAttachment(a) && level < MAX_EMBED_DEPTH ? await readEmbedded(ctx.store, a, level + 1) : null);
+    if (embedded) {
       w.marker(Marker.StartEmbed);
-      await writeMessage(w, ctx, a.embedded);
+      await writeMessage(w, ctx, embedded, level + 1);
       w.marker(Marker.EndEmbed);
+    } else {
+      const data = a.data ?? (a.record ? await ctx.store.loadAttachment(a.record.id) : null);
+      if (data) w.prop(Tag.AttachDataBinary, data);
     }
   }
   if (framed) w.marker(Marker.EndAttach);
 }
 
 /** An embedded message, whole. */
-async function writeMessage(w: FxWriter, ctx: CopyContext, m: MessageState): Promise<void> {
+async function writeMessage(w: FxWriter, ctx: CopyContext, m: MessageState, level: number): Promise<void> {
   writeHead(w, ctx.form, m, COPY_ALL);
-  for (const a of saved(m)) await writeAttachment(w, ctx, a, COPY_ALL, true);
+  for (const a of saved(m)) await writeAttachment(w, ctx, a, COPY_ALL, true, level);
 }
 
 /** messageContent of `m` (its content loaded), one element for the message, then one per attachment. */
@@ -139,7 +147,7 @@ export async function* messageContent(ctx: CopyContext, m: MessageState, filter:
   if (!filter.subobjects || !filter.keep(Tag.MessageAttachments)) return;
   for (const a of saved(m)) {
     const aw = new FxWriter((id) => ctx.logon.named.nameOf(id));
-    await writeAttachment(aw, ctx, a, COPY_ALL, true);
+    await writeAttachment(aw, ctx, a, COPY_ALL, true, embedLevelOf(m));
     yield aw.pieces;
   }
 }

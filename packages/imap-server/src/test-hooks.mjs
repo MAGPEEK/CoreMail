@@ -10,8 +10,8 @@
  *   2. Relative `./x.js` specifiers fall back to `./x.ts` (the repo uses NodeNext
  *      `.js` extensions in TypeScript sources).
  *
- * Usage (from the repository root):
- *   node --experimental-transform-types --import ./packages/<pkg>/src/test-hooks.mjs --test <file.test.ts>
+ * Usage (in packages/imap-server; src/run-protocol-tests.mjs does this):
+ *   node --import tsx --import ./src/test-hooks.mjs --test <file.test.ts>
  */
 import { registerHooks } from 'node:module';
 
@@ -114,8 +114,16 @@ export const publishMailboxChange = async (event) => { await getRedisClient().pu
 export const publishUserEvent = async () => {};
 // v8.1 hard quota for client writes — g.overQuota(mailboxId) decides in tests.
 export const isMailboxWriteBlocked = async (mailboxId, incomingBytes = 0) => (g.overQuota ? !!(await g.overQuota(mailboxId, incomingBytes)) : false);
-// 10.9.6: folder counter refreshes are recorded (globalThis.__coremailTest.counterRefreshes).
-export const refreshFolderCounters = async (folderIds) => { (g.counterRefreshes ??= []).push(...new Set(folderIds)); };
+// 10.9.6: folder counter refreshes are recorded (globalThis.__coremailTest.counterRefreshes), each folder once
+// until the test resets the list: a write is recounted by the change scope and, for some, explicitly too.
+export const refreshFolderCounters = async (folderIds) => {
+  const seen = (g.counterRefreshes ??= []);
+  for (const id of new Set(folderIds)) if (!seen.includes(id)) seen.push(id);
+};
+// 10.9.10: like storage prisma/index.ts — interactive transactions run in a change scope
+// (wrapped in the prisma proxy below) and the touched folders are recounted after the commit.
+import { installChangeScope, setFolderCounterRefresher } from '${storageUrl('realtime/change-scope.ts')}';
+setFolderCounterRefresher(refreshFolderCounters);
 export const OVER_QUOTA_MESSAGE = 'Mailbox is full (over its storage quota): delete items and empty the Trash';
 // v7.1.0 live-connection registry (credential changes) — inert in these tests.
 export class LiveConnectionRegistry {
@@ -148,6 +156,7 @@ export const prisma = new Proxy({}, {
       };
     }
     if (!db || !(model in db)) throw new Error('test stub: prisma.' + String(model) + ' was accessed but is not faked');
+    if (model === '$transaction') installChangeScope(db); // idempotent per fake client
     return db[model];
   },
 });

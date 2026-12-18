@@ -121,7 +121,8 @@ export interface ComposedMessage {
   cc: string[];
   bcc: string[];
   inReplyTo: string | null;
-  attachments: Array<{ filename: string; mimeType: string; contentId: string | null; inline: boolean; content: Buffer }>;
+  /** 10.11.2: `embeddedMessage` = an attached message (message/rfc822, sent unencoded: storage buildRfc822FromFields). */
+  attachments: Array<{ filename: string; mimeType: string; contentId: string | null; inline: boolean; content: Buffer; embeddedMessage?: boolean }>;
   /** 10.11: a meeting message: its iMIP calendar object (sent inline as text/calendar and as invite.ics). */
   calendar?: { method: 'REQUEST' | 'CANCEL' | 'REPLY'; ics: string };
 }

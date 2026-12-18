@@ -48,6 +48,8 @@ export class MemoryStore implements MailStore {
   allowedSenders: string[] | null = null;
   /** Messages stored by importMessage (with their options). */
   readonly imported: Array<{ message: ComposedMessage; opts: ImportOptions }> = [];
+  /** 10.11.2: every composed draft saveDraft stored, in order. */
+  readonly savedDrafts: ComposedMessage[] = [];
   readonly replaced = new Map<string, Set<bigint>>();
   readonly mapiObjects: MemoryMapiObject[] = [];
   private seq = 0;
@@ -229,7 +231,12 @@ export class MemoryStore implements MailStore {
     const m = this.addMessage(folderId, {
       flags: ['\\Draft', '\\Seen'], subject: message.subject, fromAddr: mailbox.email, toAddrs: message.to, ccAddrs: message.cc,
       bodyText: message.bodyText, bodyHtml: message.bodyHtml,
+      // as the MIME parser stores them: one row per part, its decoded content
+      attachments: message.attachments.map((a) => ({
+        id: `att${++this.seq}`, filename: a.filename, mimeType: a.mimeType, size: a.content.length, contentId: a.contentId, inline: a.inline, data: a.content,
+      })),
     });
+    this.savedDrafts.push(message);
     return { ...m.summary };
   }
 

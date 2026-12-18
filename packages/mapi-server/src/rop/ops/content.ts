@@ -2,6 +2,7 @@
 import { applyContent, attachmentBag, recipientsFromRow } from '../../objects/props.js';
 import { meetingOfInvitation } from '../../objects/meeting.js';
 import { applyAppointment, deletedAppointmentOf } from '../../objects/deleted-appointment.js';
+import { markEmbedded } from '../../objects/embedded.js';
 import type { LogonState, MessageState } from '../../objects/state.js';
 import type { MailStore } from '../../store/types.js';
 
@@ -19,9 +20,13 @@ export async function ensureContent(store: MailStore, message: MessageState, log
     for (const [t, v] of meeting.props) message.props.set(t, v);
     if (meeting.recipients) message.recipients = meeting.recipients;
   }
-  message.attachments = content.attachments.map((record, num) => ({
-    num, props: attachmentBag(num, record), record, data: null, saved: true,
-  }));
+  // 10.12.1: a draft's message/rfc822 parts are its attached messages (embedded.ts); other mail keeps them as files
+  const draft = message.summary.flags.includes('\\Draft');
+  message.attachments = content.attachments.map((record, num) => {
+    const props = attachmentBag(num, record);
+    if (draft) markEmbedded(props, record.mimeType);
+    return { num, props, record, data: null, saved: true };
+  });
   // 10.12: a deleted appointment is the appointment it was (its exceptions instead of the .ics part)
   const appointment = content.appointment ? deletedAppointmentOf(logon, message.folderCounter, message.summary, content.appointment, new Date()) : null;
   if (appointment) {

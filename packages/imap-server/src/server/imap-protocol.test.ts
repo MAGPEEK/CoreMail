@@ -14,9 +14,7 @@
  *          the sequence numbers 1, 2, 3 so that UID and sequence addressing can be told apart.
  *   Work:  UID 1, UID 2 (sequence number == UID).
  *
- * Run (from the repository root, Node >= 22.15):
- *   node --experimental-transform-types --import ./packages/imap-server/src/test-hooks.mjs \
- *        --test packages/imap-server/src/server/imap-protocol.test.ts
+ * Run (Node >= 22.15): node packages/imap-server/src/run-protocol-tests.mjs
  */
 import { test, describe, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -218,7 +216,10 @@ function installFakes(): { db: FakeDb; redis: RedisFake } {
     ...fakeFolderPermissionModels(db.permissions, db.audit),
     appPassword: {
       findMany: async ({ where }: { where: { userId: string } }) =>
-        where.userId === 'u1' ? [{ id: 'ap1', userId: 'u1', hash: 'hash:app-password' }] : [],
+        // 10.9.6: app passwords are issued as XXXX-XXXX-XXXX-XXXX (hex); ap0 holds a free-form value
+        where.userId === 'u1'
+          ? [{ id: 'ap0', userId: 'u1', hash: 'hash:app-password' }, { id: 'ap1', userId: 'u1', hash: 'hash:ABCD-EF01-2345-6789' }]
+          : [],
       update: async () => ({}),
     },
     // Interactive transaction: the message-store primitives run against this same fake.
@@ -268,6 +269,13 @@ function installFakes(): { db: FakeDb; redis: RedisFake } {
         db.messageReads++;
         await tick();
         return sortByUid(db.messages.filter((m) => matches(asRow(m), where)), orderBy).map((m) => ({ ...m, flags: [...m.flags] }));
+      },
+      // 10.9.3: FETCH reads bodyText/bodyHtml of a legacy row (no storagePath) by id (legacyBodies)
+      findUnique: async ({ where, select }: { where: { id: string }; select?: Record<string, boolean> }) => {
+        await tick();
+        const m = db.messages.find((x) => x.id === where.id);
+        if (!m) return null;
+        return select ? Object.fromEntries(Object.keys(select).map((k) => [k, asRow(m)[k]])) : { ...m, flags: [...m.flags] };
       },
       count: async ({ where }: { where: Row }) => { await tick(); return db.messages.filter((m) => matches(asRow(m), where)).length; },
       // message-store counter floor check: { where: { folder: { mailboxId } }, _max: { modSeq, uid } }
@@ -680,10 +688,14 @@ describe('LOGIN and AUTHENTICATE (RFC 9051 §6.2.2–3, RFC 4616, RFC 4959)', ()
   });
 
   test('LOGIN accepts an app password', async (t) => {
+    // CHANGELOG [10.9.6]: "app passwords are now tried only for input in app-password format"
+    // (storage mail-auth-core.ts APP_PASSWORD_FORMAT: the XXXX-XXXX-XXXX-XXXX hex form auth-service issues).
     const { client } = await connect(t);
 
-    const response = await client.cmd('LOGIN bob@example.test app-password');
+    const freeForm = await client.cmd('LOGIN bob@example.test app-password');
+    const response = await client.cmd('LOGIN bob@example.test ABCD-EF01-2345-6789');
 
+    assert.match(freeForm.tagged, /NO \[AUTHENTICATIONFAILED\]/, 'input outside the app-password format is never tried');
     assert.equal(response.status, 'OK');
   });
 

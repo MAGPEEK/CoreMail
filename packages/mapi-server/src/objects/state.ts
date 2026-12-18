@@ -51,7 +51,11 @@ export interface AttachmentState {
   data: Buffer | null;
   /** SaveChangesAttachment was called (new attachments only count afterwards). */
   saved: boolean;
-  /** 10.11: the embedded message of an appointment exception (RopOpenEmbeddedMessage). */
+  /**
+   * 10.11: the embedded message (RopOpenEmbeddedMessage) of an appointment exception; 10.11.2: also
+   * of an attached message (afEmbeddedMessage), whose original octets `record` / `data` hold until
+   * the client changes it (objects/embedded.ts).
+   */
   embedded?: MessageState;
 }
 
@@ -77,6 +81,8 @@ export interface MessageState {
   appointment?: AppointmentContext;
   /** 10.11: an embedded message (appointment exception): RopSaveChangesMessage commits it to this attachment only. */
   embeddedIn?: AttachmentState;
+  /** 10.11.2: nesting level of an embedded message (1 = attached to a top-level message; objects/embedded.ts). */
+  embedLevel?: number;
 }
 
 /**

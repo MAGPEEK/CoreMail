@@ -27,6 +27,7 @@ import { PropType, propIdOf, propTypeOf, tag as makeTag, Tag } from '../props/ta
 import type { NamedPropertyMap } from '../props/named.js';
 import { newAttachment } from '../objects/props.js';
 import { valueBytes } from '../objects/footprint.js';
+import { MAX_EMBED_DEPTH } from '../objects/embedded.js';
 import { NOT_IN_PROPLIST } from './elements.js';
 import { META_FX_DEL_PROP } from './copy-stream.js';
 import { Marker } from './fx-stream.js';
@@ -40,8 +41,6 @@ export const SourceOperation = { CopyTo: 1, CopyProperties: 2, CopyMessages: 3, 
 
 /** MetaTagDnPrefix and MetaTagEcWarning (2.2.4.1.5), by ID (the reader keeps strings as PtypString): ignored on receipt. */
 const IGNORED_META = new Set<number>([0x4008, 0x400f]);
-/** Embedded messages inside embedded messages. */
-export const MAX_EMBED_DEPTH = 8;
 const ROW_TYPE_MASK = 0x0f;
 
 export type UploadTarget =
@@ -91,10 +90,11 @@ function snapshot(target: UploadTarget): () => void {
   if (target.kind === 'attachment') {
     const a = target.attachment;
     const props = bag(a.props);
-    const { data, embedded } = a;
+    const { data, embedded, record } = a;
     return () => {
       props();
       a.data = data;
+      a.record = record;
       if (embedded) a.embedded = embedded;
       else delete a.embedded;
     };
@@ -206,6 +206,9 @@ export class FxUpload {
         const parent = this.stack[this.stack.length - 1]!;
         if (parent.kind !== 'attachment') break;
         parent.attachment.embedded = top.message;
+        // 10.11.2: the uploaded message replaces the octets an attached message was read from (objects/embedded.ts)
+        parent.attachment.record = null;
+        parent.attachment.data = null;
         parent.embedded = true;
         return this.settle();
       }

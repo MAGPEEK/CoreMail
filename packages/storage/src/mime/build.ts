@@ -42,6 +42,12 @@ export interface FallbackAttachment {
   contentId: string | null;
   inline: boolean;
   content: Buffer;
+  /**
+   * 10.11.2: `content` is a whole RFC 5322 message (an attached message): sent unencoded as
+   * 7bit / 8bit (RFC 2046 5.2.1 allows no other encoding for message/rfc822). Opt-in, so the
+   * legacy reconstruction (raw-message.ts) keeps its octets.
+   */
+  embeddedMessage?: boolean;
 }
 
 /** Removes CR, LF, NUL and other C0/C1 controls (except TAB → space) from a header value. */
@@ -182,6 +188,18 @@ function calendarParts(method: string, ics: string): { inline: Part; file: Part 
   };
 }
 
+/**
+ * An attached message as a 7bit / 8bit body with CRLF line ends; null when it cannot be one
+ * (a line over 998 octets, NUL). shortcut: such a message stays base64 (most readers accept
+ * it); "binary" would need BINARYMIME end to end.
+ */
+function messageBody(raw: Buffer): { cte: string; body: Buffer } | null {
+  const text = crlf(raw.toString('latin1'));
+  if (text.includes('\u0000') || text.split('\r\n').some((l) => l.length > 998)) return null;
+  // eslint-disable-next-line no-control-regex
+  return { cte: /[^\x00-\x7f]/.test(text) ? '8bit' : '7bit', body: Buffer.from(text, 'latin1') };
+}
+
 /** Rebuilds an RFC 5322 message from database columns (legacy rows only). */
 export function buildRfc822FromFields(f: FallbackFields, attachments: FallbackAttachment[] = []): Buffer {
   const hash = createHash('sha256');
@@ -233,6 +251,11 @@ export function buildRfc822FromFields(f: FallbackFields, attachments: FallbackAt
       ];
       const cid = a.contentId ? formatMsgId(a.contentId) : '';
       if (cid) headers.push(`Content-ID: ${cid}`);
+      const unencoded = a.embeddedMessage ? messageBody(a.content) : null;
+      if (unencoded) {
+        headers[1] = `Content-Transfer-Encoding: ${unencoded.cte}`;
+        return { headers, body: unencoded.body };
+      }
       return { headers, body: base64Lines(a.content) };
     });
     body = multipart('mixed', boundary(1), [body, ...(cal ? [cal.file] : []), ...attParts]);

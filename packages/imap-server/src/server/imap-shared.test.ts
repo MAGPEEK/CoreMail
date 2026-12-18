@@ -283,6 +283,13 @@ function install(): Db {
         if (orderBy && !Array.isArray(orderBy) && (orderBy as { uid?: string }).uid === 'desc') rows.reverse();
         return rows.map((m) => ({ ...m, flags: [...m.flags] }));
       },
+      // 10.9.3: FETCH reads bodyText/bodyHtml of a legacy row (no storagePath) by id (legacyBodies)
+      findUnique: async ({ where, select }: { where: { id: string }; select?: Record<string, boolean> }) => {
+        await tick();
+        const m = db.messages.find((x) => x.id === where.id) as unknown as Row | undefined;
+        if (!m) return null;
+        return select ? Object.fromEntries(Object.keys(select).map((k) => [k, m[k]])) : { ...m };
+      },
       count: async ({ where }: { where: Row }) => { await tick(); return db.messages.filter((m) => matches(m as unknown as Row, where)).length; },
       aggregate: async ({ where }: { where: { folder: { mailboxId: string } } }) => {
         const rows = db.messages.filter((m) => msgMailbox(m) === where.folder.mailboxId);

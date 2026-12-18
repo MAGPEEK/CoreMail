@@ -38,6 +38,7 @@ import {
 import { counterOf, folderNode, keepMessageId, refreshView } from './common.js';
 import { ensureContent } from './content.js';
 import { composeMessage } from './compose.js';
+import { embeddedFromRaw, embedLevelOf, isEmbeddedAttachment, MAX_EMBED_DEPTH, originalOf } from '../../objects/embedded.js';
 import { blockingUpload } from '../../ics/fx-upload.js';
 import { adoptEventId, keepableClientId, recordChange, saveImported } from './sync-import.js';
 import {
@@ -442,6 +443,9 @@ function commitEmbedded(message: MessageState): void {
   const attachment = message.embeddedIn!;
   const copy = snapshotOf(message);
   attachment.embedded = { ...message, props: copy.props, recipients: copy.recipients, attachments: copy.attachments };
+  // 10.11.2: changed — the octets it was read from no longer describe it (objects/embedded.ts)
+  attachment.record = null;
+  attachment.data = null;
 }
 
 export const ropSaveChangesMessage = defineRop<SaveReq>({
@@ -742,10 +746,11 @@ const EMBEDDED_READ_ONLY = 0x00;
 const EMBEDDED_CREATE = 0x02;
 
 /**
- * 10.11: the embedded message of an attachment — appointment exceptions have one; on a
- * writable appointment it can be changed or created. The client works on a copy that
- * RopSaveChangesMessage commits to the attachment (MS-OXCMSG 3.2.5.16). Each embedded
- * message gets its own MID of the session.
+ * 10.11: the embedded message of an attachment — appointment exceptions have one; 10.11.2:
+ * an attached message (afEmbeddedMessage) of a draft is read from its message/rfc822 octets
+ * (objects/embedded.ts), and any writable message may create one (MS-OXCMSG 3.1.5.11), at most
+ * MAX_EMBED_DEPTH deep. The client works on a copy that RopSaveChangesMessage commits to the
+ * attachment (MS-OXCMSG 3.2.5.16). Each embedded message gets its own MID of the session.
  */
 export const ropOpenEmbeddedMessage = defineRop<OpenEmbeddedReq>({
   id: RopId.OpenEmbeddedMessage,
@@ -760,13 +765,21 @@ export const ropOpenEmbeddedMessage = defineRop<OpenEmbeddedReq>({
   async execute(ctx, req) {
     const { logon, message: parent, attachment } = objectOf(ctx, req.inputIndex, 'attachment');
     const writable = req.mode !== EMBEDDED_READ_ONLY && !parent.readOnly && !parent.submitted && !logon.mailbox.readOnly;
+    const level = embedLevelOf(parent) + 1;
     if (!attachment.embedded) {
-      if (req.mode !== EMBEDDED_CREATE || !parent.appointment) throw new RopError(Ec.NotFound, 'no embedded message');
-      if (!writable) throw new RopError(Ec.AccessDenied, 'message is read-only');
-      attachment.embedded = {
-        folderCounter: 0n, counter: 0n, summary: null, props: new Map(), recipients: [], attachments: [], nextAttachNum: 0,
-        readOnly: false, contentLoaded: true, submitted: false, associated: false, imported: null, embeddedIn: attachment,
-      };
+      const raw = isEmbeddedAttachment(attachment) ? await originalOf(ctx.store, attachment) : null;
+      if (raw) {
+        assertMemory(ctx, raw.length * 2); // bodies and parts decoded next to the octets
+        attachment.embedded = await embeddedFromRaw(raw, attachment, level);
+      } else {
+        if (req.mode !== EMBEDDED_CREATE) throw new RopError(Ec.NotFound, 'no embedded message');
+        if (!writable) throw new RopError(Ec.AccessDenied, 'message is read-only');
+        if (level > MAX_EMBED_DEPTH) throw new RopError(Ec.TooComplex, 'embedded messages nested too deep');
+        attachment.embedded = {
+          folderCounter: 0n, counter: 0n, summary: null, props: new Map(), recipients: [], attachments: [], nextAttachNum: 0,
+          readOnly: false, contentLoaded: true, submitted: false, associated: false, imported: null, embeddedIn: attachment, embedLevel: level,
+        };
+      }
     }
     const stored = attachment.embedded;
     if (stored.counter === 0n) stored.counter = ctx.session.nextDraftCounter();
