@@ -198,8 +198,8 @@ function emptyFolderTable(id: number, name: string, kind: 'permissions' | 'rules
 }
 
 /**
- * RopGetPermissionsTable (MS-OXCPERM): an empty table, so a desktop client's permissions
- * dialog opens. shortcut: permissions are not mapped to MAPI rows; map FolderPermission when MAPI should manage them.
+ * RopGetPermissionsTable (MS-OXCPERM): the reserved default and anonymous entries without
+ * rights (10.15.0; rows in table.ts), so a desktop client's permissions dialog opens. shortcut: permissions are not mapped to MAPI rows; map FolderPermission when MAPI should manage them.
  */
 export const ropGetPermissionsTable = emptyFolderTable(RopId.GetPermissionsTable, 'RopGetPermissionsTable', 'permissions');
 

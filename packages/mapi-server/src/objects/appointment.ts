@@ -34,7 +34,7 @@ import type { PropValue } from '../props/values.js';
 import { encodeAppointmentRecur, EndType, RecurFrequency, type RecurrenceModel } from '../calendar/recurrence-blob.js';
 import { localMinutes, recurrenceModel } from '../calendar/recurrence.js';
 import { cleanGlobalObjectId, globalObjectId } from '../calendar/goid.js';
-import { encodeTimeZoneDefinition, encodeTimeZoneStruct, zoneRule } from '../calendar/timezone.js';
+import { encodeTimeZoneDefinition, encodeTimeZoneStruct, ianaOfTimeZoneDefinition, zoneRule } from '../calendar/timezone.js';
 import { oneOffEntryId, splitSubject } from './props.js';
 import { decodeAssociated } from './associated.js';
 import type { AttachmentState, LogonState, MessageState, RecipientState, MessageSnapshot } from './state.js';
@@ -359,25 +359,45 @@ export function appointmentOf(logon: LogonState, folderCounter: bigint, counter:
   const attachments = kept.filter((o) => o.status !== 'CANCELLED')
     .sort((a, b) => a.start.getTime() - b.start.getTime())
     .map((o, num) => exceptionAttachment(logon, num, main, o, zone, recipients, meeting));
-  if (overlay && record.mapiProps) overlayBag(logon, bag, record.mapiProps);
+  if (overlay && record.mapiProps) overlayBag(logon, bag, record.mapiProps, zone, startYear);
   return { props: bag, recipients, attachments };
 }
 
 /**
  * Named properties a client keeps up itself (dismiss / snooze move the reminder): its
- * stored value wins over the computed one while the bag is valid.
+ * stored value wins over the computed one while the bag is valid. 10.15.0: and the display
+ * time zone definitions it wrote, while they describe the zone of the event (overlayBag);
+ * `zones` false leaves these out (their computed value is as good as the client's).
  */
-export function clientOwnedTags(named: NamedPropertyMap): Set<number> {
-  return new Set([Named.ReminderTime, Named.ReminderSignalTime].map((d) => namedTag(named, d)).filter((t): t is number => t !== null).map(propIdOf));
+export function clientOwnedTags(named: NamedPropertyMap, zones = true): Set<number> {
+  return new Set([Named.ReminderTime, Named.ReminderSignalTime, ...(zones ? ZONE_DISPLAY : [])].map((d) => namedTag(named, d)).filter((t): t is number => t !== null).map(propIdOf));
 }
 
-/** The client's properties kept for the event (computed values win, see clientOwnedTags). */
-function overlayBag(logon: LogonState, bag: PropertyBag, data: Buffer): void {
+const ZONE_DISPLAY = [Named.TZDefinitionStartDisplay, Named.TZDefinitionEndDisplay];
+
+/** Whether a client's time zone definition BLOB still describes the zone of the event. */
+function namesZone(value: unknown, zone: string, year: number): boolean {
+  if (!Buffer.isBuffer(value)) return false;
+  try {
+    return ianaOfTimeZoneDefinition(value, year, [zone]) === zone;
+  } catch {
+    return false; // not a definition this server reads: the computed one is sent
+  }
+}
+
+/**
+ * The client's properties kept for the event (computed values win, see clientOwnedTags).
+ * 10.15.0: the display time zone definitions a client wrote (MS-OXOCAL 2.2.1.42 / 2.2.1.43, with
+ * its own key name) come back as written while they describe the zone of the event.
+ */
+function overlayBag(logon: LogonState, bag: PropertyBag, data: Buffer, zone: string, year: number): void {
   const computed = new Set([...bag.keys()].map(propIdOf));
   const owned = clientOwnedTags(logon.named);
+  const zoneTags = new Set(ZONE_DISPLAY
+    .map((d) => namedTag(logon.named, d)).filter((t): t is number => t !== null).map(propIdOf));
   for (const [t, v] of decodeAssociated(data, logon.named)) {
     const id = propIdOf(t);
-    if (computed.has(id) && !owned.has(id)) continue;
+    if (computed.has(id) && (!owned.has(id) || (zoneTags.has(id) && !namesZone(v, zone, year)))) continue;
     for (const k of [...bag.keys()]) if (propIdOf(k) === id) bag.delete(k);
     bag.set(t, v);
   }

@@ -20,6 +20,7 @@ import {
   BACKGROUND_FILE_TYPES, BUILTIN_BACKGROUND_IDS, BUILTIN_BACKGROUND_LABELS, backgroundFileError, builtinBackgroundUrl,
   parseBackgroundChoice, parseDefaultBackground, type BackgroundChoice,
 } from '../../lib/backgroundPrefs.js';
+import { PANE_TRANSLUCENCY_LEVELS } from '../../lib/paneLayout.js';
 import { fmt, translate, useT } from '../../i18n/useT.js';
 
 async function uploadBackground(file: File): Promise<void> {
@@ -68,6 +69,38 @@ function Tile({ choice, label, checked, onChoose, children }: TileProps) {
       </span>
       <span className={`text-xs leading-tight ${checked ? 'text-accent-fg font-semibold' : 'text-fg-muted'}`}>{label}</span>
     </label>
+  );
+}
+
+const TRANSLUCENCY_LABELS = { subtle: 'stg_pane_subtle', medium: 'stg_pane_medium', strong: 'stg_pane_strong' } as const;
+
+/** 10.15.0: "Durchsichtigkeit der Bereiche" — segmented radio group, roaming `appearance.paneTranslucency`. */
+function PaneTranslucencySetting({ disabled }: { disabled: boolean }) {
+  const t = useT();
+  const level = usePreferences((s) => s.prefs.appearance.paneTranslucency);
+  const update = usePreferences((s) => s.update);
+  return (
+    <fieldset disabled={disabled} aria-describedby="pane-translucency-hint" className="space-y-1.5 pt-1">
+      <legend id="pane-translucency-heading" className="text-sm font-medium text-fg-muted">{t('stg_pane_title')}</legend>
+      <div className="inline-flex rounded-lg border border-line-strong p-0.5 bg-surface-2">
+        {PANE_TRANSLUCENCY_LEVELS.map((id) => (
+          <label key={id} className={disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}>
+            <input
+              type="radio"
+              name="pane-translucency"
+              value={id}
+              checked={level === id}
+              onChange={() => update({ appearance: { paneTranslucency: id } })}
+              className="peer sr-only"
+            />
+            <span className="block px-3 py-1 rounded-md text-xs font-medium text-fg-muted peer-checked:bg-surface peer-checked:text-accent-fg peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-accent-fg">
+              {t(TRANSLUCENCY_LABELS[id])}
+            </span>
+          </label>
+        ))}
+      </div>
+      <p id="pane-translucency-hint" className="text-xs text-fg-subtle">{t('stg_pane_hint')}</p>
+    </fieldset>
   );
 }
 
@@ -166,6 +199,7 @@ export function BackgroundSettings() {
           {t('stg_bg_use_default')}
         </button>
       )}
+      <PaneTranslucencySetting disabled={current === 'none'} />
       <input ref={fileRef} type="file" accept={BACKGROUND_FILE_TYPES.join(',')} hidden onChange={onPick} />
     </div>
   );

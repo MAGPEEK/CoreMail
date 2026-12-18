@@ -5,7 +5,7 @@
  *
  * A table is a snapshot taken when it is first used and re-taken after
  * RopSortTable / RopRestrict. Rows are filtered and sorted in memory.
- * Categorized sorts are answered flat (no header rows). In rows, strings are
+ * Categorized sorts are answered flat (no header rows; the debug log names such a sort). In rows, strings are
  * cut to 255 characters and binaries to 510 bytes (the full value is read
  * from the object). QueryRows returns as many rows as fit into the output
  * buffer; when not even one fits, RopBufferTooSmall asks for more room.
@@ -27,13 +27,14 @@ import { appointmentOf } from '../../objects/appointment.js';
 import { associatedBag } from '../../objects/associated.js';
 import { FREEBUSY_ITEMS_KEY } from '../../ids.js';
 import type { LogonState, SortOrder, TableState } from '../../objects/state.js';
+import type { PropValue } from '../../props/values.js';
 import { describeSource, describeTag, ropLog as log } from './debug.js';
 
 /**
  * 10.14.1 (debug): the columns the rows just sent do not have, with how many rows miss each —
  * such a column is an error value inside the row, never a failed ROP.
  */
-function logRows(rop: string, logon: LogonState, table: TableState, sent: readonly PropertyBag[], total: number): void {
+function logRows(rop: string, logon: LogonState, table: TableState, sent: readonly PropertyBag[], total: number, read: Record<string, unknown> = {}): void {
   if (!log.isLevelEnabled('debug')) return;
   const missing: Record<string, number> = {};
   for (const bag of sent) {
@@ -44,7 +45,7 @@ function logRows(rop: string, logon: LogonState, table: TableState, sent: readon
       missing[k] = (missing[k] ?? 0) + 1;
     }
   }
-  log.debug({ table: describeSource(table.source), sent: sent.length, total, missing }, `${rop}: rows`);
+  log.debug({ table: describeSource(table.source), sent: sent.length, total, ...read, missing }, `${rop}: rows`);
 }
 
 const TABLE_STATUS_COMPLETE = 0x00;
@@ -59,9 +60,32 @@ export const MAX_RESTRICTION_NODES = 1024;
 /** RopId + index + ReturnValue + Origin + RowCount. */
 const QUERY_HEADER = 9;
 
+/**
+ * 10.15.0: the reserved entries of every permissions list (MS-OXCPERM 2.2.5 / 2.2.6): the default
+ * user (0, name "") and the anonymous user (all ones, "Anonymous"). Neither gets a right here:
+ * folder permissions are managed in webmail and this path must never show more than they grant.
+ */
+function reservedPermissionRows(): PropertyBag[] {
+  const row = (id: bigint, name: string): PropertyBag => new Map<number, PropValue>([
+    [Tag.MemberId, id], [Tag.MemberName, name], [Tag.MemberRights, 0], [Tag.EntryId, Buffer.alloc(0)],
+  ]);
+  return [row(0n, ''), row(-1n, 'Anonymous')];
+}
+
+/**
+ * 10.15.0: what every row of a contents table has. Without categories the depth of a row is 0
+ * (MS-OXCTABL 2.2.1.4); a message always has a status (MS-OXCMSG 2.2.1.8), 0 as no bit is kept.
+ */
+function contentsRow(bag: PropertyBag): PropertyBag {
+  if (!bag.has(Tag.Depth)) bag.set(Tag.Depth, 0);
+  if (!bag.has(Tag.MessageStatus)) bag.set(Tag.MessageStatus, 0);
+  return bag;
+}
+
 async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState): Promise<PropertyBag[]> {
   const src = table.source;
-  if (src.kind === 'permissions' || src.kind === 'rules') return [];
+  if (src.kind === 'permissions') return reservedPermissionRows();
+  if (src.kind === 'rules') return [];
   if (src.kind === 'attachments') {
     return src.message.attachments.filter((a) => a.saved).map((a) => a.props);
   }
@@ -122,6 +146,7 @@ export function sortRows(rows: PropertyBag[], sort: readonly SortOrder[]): Prope
 export async function loadTableRows(ctx: RopContext, logon: LogonState, table: TableState): Promise<PropertyBag[]> {
   if (table.rows) return table.rows;
   let rows = await sourceRows(ctx, logon, table);
+  if (table.source.kind === 'contents') rows = rows.map(contentsRow);
   const restriction = table.restriction;
   if (restriction) rows = rows.filter((bag) => evaluateRestriction(restriction, (t) => lookupProperty(bag, t)));
   // 10.9.6: the rows stay with the table, so they must fit the session budget (one Execute can open many tables)
@@ -177,7 +202,7 @@ export const ropSetColumns = defineRop<SetColumnsReq>({
 
 // ── RopSortTable ─────────────────────────────────────────────────────────────
 
-interface SortReq { inputIndex: number; sort: SortOrder[] }
+interface SortReq { inputIndex: number; sort: SortOrder[]; categories: number; expanded: number }
 
 const ORDER_DESCENDING = 0x01;
 
@@ -188,21 +213,21 @@ export const ropSortTable = defineRop<SortReq>({
     const inputIndex = r.u8();
     r.u8(); // SortTableFlags
     const n = r.u16();
-    r.u16(); // CategoryCount
-    r.u16(); // ExpandedCount
+    const categories = r.u16();
+    const expanded = r.u16();
     const sort: SortOrder[] = [];
     for (let i = 0; i < n; i++) {
       const tag = r.u32();
       sort.push({ tag, descending: (r.u8() & ORDER_DESCENDING) !== 0 });
     }
-    return { inputIndex, sort };
+    return { inputIndex, sort, categories, expanded };
   },
   responseIndex: (req) => req.inputIndex,
   async execute(ctx, req) {
     const { logon, table } = objectOf(ctx, req.inputIndex, 'table');
     table.sort = req.sort;
     invalidate(table);
-    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), sort: req.sort.map((s) => `${describeTag(logon.named, s.tag)}${s.descending ? ' desc' : ''}`) }, 'RopSortTable: order');
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), sort: req.sort.map((s) => `${describeTag(logon.named, s.tag)}${s.descending ? ' desc' : ''}`), categories: req.categories, expanded: req.expanded }, 'RopSortTable: order');
     return okResponse(RopId.SortTable, req.inputIndex).u8(TABLE_STATUS_COMPLETE).toBuffer();
   },
 });
@@ -284,7 +309,7 @@ export const ropQueryRows = defineRop<QueryReq>({
     const end = req.forward ? start + sent : start - sent;
     // NoAdvance (0x01): "the server MUST NOT change the position of the cursor"
     if ((req.flags & QUERY_NO_ADVANCE) === 0) table.position = end;
-    if (log.isLevelEnabled('debug')) logRows('RopQueryRows', logon, table, order.slice(0, sent).map((i) => rows[i]!), rows.length);
+    if (log.isLevelEnabled('debug')) logRows('RopQueryRows', logon, table, order.slice(0, sent).map((i) => rows[i]!), rows.length, { from: start, asked: req.rowCount, forward: req.forward, flags: req.flags });
     return okResponse(RopId.QueryRows, req.inputIndex)
       .u8(originOf(end, rows.length, req.forward)).u16(sent).bytes(Buffer.concat(encoded)).toBuffer();
   },
@@ -306,6 +331,8 @@ export const ropSeekRow = defineRop<SeekReq>({
     const target = Math.max(0, Math.min(rows.length, base + req.rowCount));
     const sought = target - base;
     table.position = target;
+    // 10.15.0 (debug): where a client moved the cursor before it read rows
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), origin: req.origin, asked: req.rowCount, sought, position: target, total: rows.length }, 'RopSeekRow: position');
     return okResponse(RopId.SeekRow, req.inputIndex).u8(sought !== req.rowCount ? 1 : 0).i32(sought).toBuffer();
   },
 });
@@ -361,7 +388,7 @@ export const ropFindRow = defineRop<FindReq>({
     if (found < 0) {
       // 10.14.0: which table and properties a client looked for (diagnosing client errors after a miss)
       if (log.isLevelEnabled('debug')) {
-        log.debug({ table: describeSource(table.source), rows: rows.length, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: no matching row');
+        log.debug({ table: describeSource(table.source), rows: rows.length, from: base, backward, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: no matching row');
       }
       throw new RopError(Ec.NotFound, 'no matching row');
     }
@@ -369,7 +396,7 @@ export const ropFindRow = defineRop<FindReq>({
     writePropertyRow(w, table.columns, (c) => tableLookup(rows[found]!, c));
     if (w.length > ctx.budget) throw new NeedsMoreSpace(w.length);
     table.position = found; // only once the row is sent: a retry after BufferTooSmall finds it again
-    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), row: found, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: found');
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), row: found, from: base, backward, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: found');
     logRows('RopFindRow', logon, table, [rows[found]!], rows.length);
     return w.toBuffer();
   },
@@ -385,6 +412,8 @@ export const ropQueryPosition = defineRop<PositionReq>({
   async execute(ctx, req) {
     const { logon, table } = objectOf(ctx, req.inputIndex, 'table');
     const rows = await loadTableRows(ctx, logon, table);
+    // 10.15.0 (debug): a client that only asks for the position reads the row count from it
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), position: table.position, total: rows.length }, 'RopQueryPosition: position');
     return okResponse(RopId.QueryPosition, req.inputIndex).u32(table.position).u32(rows.length).toBuffer();
   },
 });

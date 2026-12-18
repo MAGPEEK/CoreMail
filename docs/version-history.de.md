@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.15.0** — Webmail: Einstellung „Durchsichtigkeit der Bereiche“ mit Glas-Effekt; Desktop-Kalender über MAPI: Nachrichtenstatus, Tiefe und eigene Zeitzonen-Definition des Clients ([Release Notes](releases/v10.15.0.md)).
 - **v10.14.1** — Desktop-Clients über MAPI: ein neu gespeicherter Termin hat seine Kennungen sofort nach dem Speichern (wahrscheinliche Ursache der verbliebenen Meldung „Kalender konnte nicht gelesen werden“); Debug-Log nennt fehlende Eigenschaften ([Release Notes](releases/v10.14.1.md)).
 - **v10.14.0** — Desktop-Clients über MAPI speichern Termine ohne die Meldung „Kalender konnte nicht gelesen werden“ (Ordner Freebusy Data); SSO gehärtet (eine Organisation, https, Adressprüfung) und Fehler behoben; Korrekturen bei MFA- und Passkey-Anmeldung (abgelaufener Schritt, Bestätigung, Authenticator-Einrichtung in der BCP); Branding-Seite in drei Bereichen; Länder zu IP-Adressen im Angriffsschutz ([Release Notes](releases/v10.14.0.md)).
 - **v10.13.0** — Log-Weiterleitung an ein SIEM (Syslog/Webhook, ECS); Verfolgungs-ID und Schema 2 für den Mailfluss, protokollierte SMTP-Ablehnungen; einstellbare Aufbewahrung der Protokolle; Nachweise zur Aufbewahrung (Audit je Paket, Vorschau, Alarm-Mail, Export-Prüfsummen, S3 Object Lock); LDAP-Bind-Passwort verschlüsselt; Ansichtsgröße pro Admin und breitere Seiten im BCP ([Release-Notes](releases/v10.13.0.md)).

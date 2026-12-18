@@ -114,6 +114,8 @@ async function notifyLogon(session: MapiSession, logon: LogonState, change: Mail
   const changedTables = new Set(planned.filter((n) => n.key.endsWith(':table')).map((n) => n.handle));
   for (const t of targets.tables) if (changedTables.has(t.handle)) t.table.rows = null;
   if (!session.closed) session.notifications.push(planned);
+  // 10.15.0 (debug): what a change queued, as `<handle>:table` / `:folder:<counter>` / `:new:<folder>:<message>`
+  if (log.isLevelEnabled('debug')) log.debug({ logonId: logon.logonId, queued: planned.map((n) => n.key) }, 'MAPI notifications queued');
 }
 
 /** Routes one change to every mailbox session with a logon on that mailbox. Returns the sessions notified. */

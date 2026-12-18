@@ -78,6 +78,8 @@ export function messageBagWithRecipients(
   const bag = new Map(message.props);
   setProperty(bag, Tag.Access, message.readOnly ? MESSAGE_ACCESS_READ : MESSAGE_ACCESS_FULL);
   setProperty(bag, Tag.AccessLevel, message.readOnly ? 0 : 1);
+  // 10.15.0: every message has a status (MS-OXCMSG 2.2.1.8); no status bit is kept, so it is 0
+  if (!bag.has(Tag.MessageStatus)) bag.set(Tag.MessageStatus, 0);
   if (message.summary === null || message.contentLoaded) {
     const display = (t: number): string => message.recipients.filter((r) => r.type === t).map((r) => r.displayName || r.email).join('; ');
     bag.set(Tag.DisplayTo, display(RecipientKind.To));
@@ -497,7 +499,7 @@ async function persistAppointment(ctx: RopContext, logon: LogonState, message: M
     adoptStored(message, stored.props);
     // and what the stored appointment has beyond what the client set (read state, an empty body …)
     // but not the computed values a client may own (reminder times): a later save would store them as the client's
-    const have = new Set([...[...message.props.keys()].map(propIdOf), ...clientOwnedTags(logon.named)]);
+    const have = new Set([...[...message.props.keys()].map(propIdOf), ...clientOwnedTags(logon.named, false)]);
     for (const [t, v] of stored.props) if (!have.has(propIdOf(t))) message.props.set(t, v);
   }
   a.record = record;

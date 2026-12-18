@@ -58,6 +58,8 @@ export interface UserPreferences {
     background: string | null;
     /** 10.13: BCP display size of an admin — kept in step with the server table, unused by the webmail */
     bcpScale: 'small' | 'medium' | 'large';
+    /** 10.15.0: translucency of the pane cards over a background picture (lib/paneLayout.ts) */
+    paneTranslucency: 'subtle' | 'medium' | 'strong';
   };
   /**
    * 10.1: the ribbon above the mail view.
@@ -96,7 +98,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     showWeekNumbers: true, hiddenCalendarIds: [],
   },
   signatures: { defaults: {} },
-  appearance: { background: null, bcpScale: 'small' },
+  appearance: { background: null, bcpScale: 'small', paneTranslucency: 'subtle' },
   ribbon: { collapsed: false },
   folders: { favorites: ['INBOX', 'Sent', 'Drafts', 'Trash'] },
 };

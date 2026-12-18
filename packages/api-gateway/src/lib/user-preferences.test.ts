@@ -188,3 +188,16 @@ test('compose.replyQuote / forwardQuote: include by default, missing field gets 
   assert.equal(p.compose.forwardQuote, 'prefix');
   assert.equal(p.compose.replyQuote, 'include');
 });
+
+test('10.15.0 appearance.paneTranslucency: subtle (default) | medium | strong only', () => {
+  assert.equal(DEFAULT_PREFERENCES.appearance.paneTranslucency, 'subtle');
+  for (const ok of ['subtle', 'medium', 'strong']) {
+    assert.equal(PreferencesPatchSchema.safeParse({ appearance: { paneTranslucency: ok } }).success, true, ok);
+  }
+  for (const bad of ['glass', '', null, 0.8]) {
+    assert.equal(PreferencesPatchSchema.safeParse({ appearance: { paneTranslucency: bad } }).success, false, String(bad));
+  }
+  assert.equal(readPreferences({ appearance: { paneTranslucency: 'opaque' } }).appearance.paneTranslucency, 'subtle');
+  assert.equal(readPreferences({ appearance: { background: 'none' } }).appearance.paneTranslucency, 'subtle');
+  assert.equal(readPreferences({ appearance: { paneTranslucency: 'strong' } }).appearance.paneTranslucency, 'strong');
+});

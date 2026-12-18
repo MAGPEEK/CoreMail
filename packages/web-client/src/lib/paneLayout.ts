@@ -5,17 +5,50 @@
  * `data-bg="on"`). On the canvas, with 8 px gaps and an 8 px outer margin, the
  * page's cards: in the mail view the folder card, the message list card and the
  * content card (reading pane, or the compose card while a draft is shown).
- * Cards: rounded-xl, 1 px token border, the surface — at PANE_SURFACE_ALPHA
- * (92 %) with a light blur while a picture is shown, opaque otherwise. Below
+ * Cards: rounded-xl, 1 px token border, the surface — translucent with a blur
+ * while a picture is shown (ON_PICTURE, three levels), opaque otherwise. Below
  * 768 px the single-pane flow keeps full-width panes without gaps or rounding.
  * Literal class names so Tailwind finds them. No imports — unit-tested.
  */
 
-/** Translucent surface while the app body shows a picture (lib/paneSurface.test.ts checks the contrast). */
-export const ON_PICTURE = 'group-data-[bg=on]/app:bg-surface/[0.92] group-data-[bg=on]/app:backdrop-blur-sm';
+/**
+ * Translucent surface while the app body shows a picture. 10.15.0: three levels
+ * from the roaming preference `appearance.paneTranslucency`; App.tsx sets
+ * `data-pane` (paneAttr) next to `data-bg`. `subtle` is the 10.1 look
+ * (lib/paneSurface.test.ts checks its contrast); `medium` / `strong` are a glass
+ * surface (stronger blur plus a saturation boost); `off` matches no variant.
+ */
+export const ON_PICTURE =
+  'group-data-[pane=subtle]/app:bg-surface/[0.92] group-data-[pane=subtle]/app:backdrop-blur-sm '
+  + 'group-data-[pane=medium]/app:bg-surface/[0.72] group-data-[pane=medium]/app:backdrop-blur-xl group-data-[pane=medium]/app:backdrop-saturate-150 '
+  + 'group-data-[pane=strong]/app:bg-surface/[0.55] group-data-[pane=strong]/app:backdrop-blur-2xl group-data-[pane=strong]/app:backdrop-saturate-[1.8]';
+
+/**
+ * The glass edge of a card at `medium` / `strong` (from 768 px, cards only — not
+ * the app rail): a 1 px light inner highlight along the top and left edge plus
+ * a soft low-opacity shadow, next to the existing token border. Colours are the
+ * theme tokens --glass-highlight / --glass-shadow (tokens.css, light and dark).
+ */
+export const GLASS_EDGE =
+  'md:group-data-[pane=medium]/app:shadow-[inset_1px_1px_0_var(--glass-highlight),0_10px_15px_-3px_var(--glass-shadow)] '
+  + 'md:group-data-[pane=strong]/app:shadow-[inset_1px_1px_0_var(--glass-highlight),0_10px_15px_-3px_var(--glass-shadow)]';
+
+export const PANE_TRANSLUCENCY_LEVELS = ['subtle', 'medium', 'strong'] as const;
+export type PaneTranslucency = typeof PANE_TRANSLUCENCY_LEVELS[number];
+
+/**
+ * `data-pane` of the app body: the level while a picture is shown, `off` without
+ * one. Unknown values and `reduceTransparency` (prefers-reduced-transparency /
+ * forced-colors) fall back to `subtle`.
+ */
+export function paneAttr(pictureShown: boolean, level: string, reduceTransparency = false): PaneTranslucency | 'off' {
+  if (!pictureShown) return 'off';
+  if (reduceTransparency) return 'subtle';
+  return (PANE_TRANSLUCENCY_LEVELS as readonly string[]).includes(level) ? level as PaneTranslucency : 'subtle';
+}
 
 /** Card without its background colour (a pane that keeps its own tint, e.g. bg-surface-2). */
-export const PANE_CARD_BASE = `border-line md:rounded-xl md:border overflow-hidden ${ON_PICTURE}`;
+export const PANE_CARD_BASE = `border-line md:rounded-xl md:border overflow-hidden ${ON_PICTURE} ${GLASS_EDGE}`;
 
 /** A card of the floating layout (from 768 px; flat and full width below). */
 export const PANE_CARD_CLASS = `bg-surface ${PANE_CARD_BASE}`;

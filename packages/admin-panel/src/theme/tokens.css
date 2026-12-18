@@ -57,6 +57,10 @@
   --header: 0 109 119;
   --header-fg: 255 255 255;
   --header-overlay: 0 0 0;
+  /* 10.15.0: glass pane edge over a background picture (lib/paneLayout.ts GLASS_EDGE): light top/left
+     inner highlight + soft shadow; decorative only, never behind text on its own */
+  --glass-highlight: rgb(255 255 255 / 0.25);
+  --glass-shadow: rgb(0 0 0 / 0.10);
 }
 
 :root.dark {
@@ -89,4 +93,6 @@
   --info-bg: 22 36 61;
   --info-line: 36 66 110;
   --color-accent-fg: 110 184 190;
+  --glass-highlight: rgb(255 255 255 / 0.10);
+  --glass-shadow: rgb(0 0 0 / 0.20);
 }

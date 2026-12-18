@@ -544,4 +544,6 @@ export function appointmentBag(logon: LogonState, props: PropertyBag, computed: 
   return data.toString() === '[]' ? null : data;
 }
 
-const sameValue = (a: unknown, b: unknown): boolean => (a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : a === b);
+const sameValue = (a: unknown, b: unknown): boolean => (
+  a instanceof Date && b instanceof Date ? a.getTime() === b.getTime() : Buffer.isBuffer(a) && Buffer.isBuffer(b) ? a.equals(b) : a === b
+);

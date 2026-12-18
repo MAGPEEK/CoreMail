@@ -19,6 +19,7 @@ and how each setting takes effect.
 | Out of office, rules, categories, inactivity timeout, hidden shared mailboxes | unchanged (own columns / tables) | server / webmail |
 | Profile photo (9.5) | `User.photoKey` + object store `profile-photos/` | webmail avatars of the organisation (see [Profile photo](#profile-photo)) |
 | Background (10.1): none / built-in / own picture | `preferences.appearance.background`; the picture in `User.backgroundKey` + object store `backgrounds/` | webmail canvas behind the panes (see [Background](#background)) |
+| Pane translucency (10.15.0): subtle / medium / strong | `preferences.appearance.paneTranslucency` | pane cards over a background picture (see [Background](#background)) |
 | Ribbon (10.1): collapsed — **deprecated in 10.7** (the webmail has no ribbon any more; the value is still read tolerantly and accepted by PATCH, nothing uses it; removal only in a MAJOR) | `preferences.ribbon` | — (formerly the ribbon of the mail, calendar and contacts views) |
 | Favourite folders (10.1) | `preferences.folders.favorites` | webmail folder pane ("Favoriten") |
 | Panel widths, collapsed folder sections, expanded shared mailboxes | browser only | webmail (they depend on the screen) |
@@ -246,6 +247,26 @@ The roaming preference `appearance.background` is
 
 Panes over a picture use the surface at 92 % opacity with a light blur; every text token keeps
 4.5:1 on that surface whatever the picture is (`web-client/src/lib/paneSurface.test.ts`).
+
+"Durchsichtigkeit der Bereiche" (10.15.0, same section) — the roaming preference
+`appearance.paneTranslucency` (`subtle` default | `medium` | `strong`; tolerant read: anything
+else reads as `subtle`, PATCH accepts only these three). It changes only the pane cards (folders,
+list, reading / compose pane, calendar and contacts panes; the app rail follows the surface and
+blur) while a picture is shown, and is disabled in the settings without one:
+
+| Value | Label | Surface | Backdrop |
+|---|---|---|---|
+| `subtle` | Gering | 92 % | light blur (the 10.1 look) |
+| `medium` | Mittel | 72 % | strong blur + saturation 1.5, glass edge |
+| `strong` | Stark | 55 % | stronger blur + saturation 1.8, glass edge |
+
+The glass edge is a 1 px light inner highlight along the top and left edge plus a soft shadow
+(tokens `--glass-highlight` / `--glass-shadow`, light and dark), from 768 px only. The web client
+sets `data-pane` on the app body (`lib/paneLayout.ts` `paneAttr`); with
+`prefers-reduced-transparency: reduce` or `forced-colors: active` it always uses `subtle`.
+Only `subtle` meets the 4.5:1 worst-case text contrast. `medium` / `strong` are an opt-in
+exception: over a large light or dark area of the picture the text contrast can drop to about 2.3:1
+(medium) or 1.4:1 (strong); the blur helps only over busy pictures.
 
 ```
 GET    /api/v1/user/background/info   → { background: { version, updatedAt } | null }

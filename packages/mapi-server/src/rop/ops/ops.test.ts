@@ -167,7 +167,7 @@ test('10.10.18: folder pointers a client sets on the Inbox are kept and change i
   assert.notDeepEqual(after[2], before[2], 'new change key: a cached client downloads the Inbox again');
 });
 
-test('10.10.18: DeletePropertiesNoReplicate on a folder and GetPermissionsTable (empty) succeed', async () => {
+test('10.10.18: DeletePropertiesNoReplicate on a folder and GetPermissionsTable (10.15.0: the reserved entries) succeed', async () => {
   const h = new Harness();
   await h.logon();
   const del = new Writer().u8(RopId.DeletePropertiesNoReplicate).u8(0).u8(1).u16(1).u32(TAG.Subject).toBuffer();
@@ -178,7 +178,7 @@ test('10.10.18: DeletePropertiesNoReplicate on a folder and GetPermissionsTable 
   assert.equal(r.u16(), 0, 'no property problems');
   ok(r, RopId.GetPermissionsTable, 2);
   ok(r, RopId.SetColumns, 2); r.u8();
-  assert.equal(decodeQueryRows(r, [TAG.DisplayName]).rows.length, 0);
+  assert.equal(decodeQueryRows(r, [TAG.DisplayName]).rows.length, 2, 'default and anonymous');
 });
 
 test('10.10.18 review: a mail folder named like a special folder is shown apart; a delegate cannot set folder pointers', async () => {

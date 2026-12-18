@@ -169,3 +169,11 @@ test('replyQuote / forwardQuote: include by default, an older stored copy gets t
   assert.equal(normalizePreferences({ compose: { forwardQuote: 3 } }).compose.forwardQuote, 'include');
   assert.equal(applyPatch(DEFAULT_PREFERENCES, { compose: { replyQuote: 'prefix' } }).compose.replyQuote, 'prefix');
 });
+
+test('10.15.0 appearance.paneTranslucency: subtle by default, an older stored copy gets the default', () => {
+  assert.equal(DEFAULT_PREFERENCES.appearance.paneTranslucency, 'subtle');
+  assert.equal(normalizePreferences({ appearance: { background: 'none' } }).appearance.paneTranslucency, 'subtle');
+  assert.equal(normalizePreferences({ appearance: { paneTranslucency: 'strong' } }).appearance.paneTranslucency, 'strong');
+  assert.equal(normalizePreferences({ appearance: { paneTranslucency: 2 } }).appearance.paneTranslucency, 'subtle');
+  assert.equal(applyPatch(DEFAULT_PREFERENCES, { appearance: { paneTranslucency: 'medium' } }).appearance.paneTranslucency, 'medium');
+});

@@ -15,7 +15,7 @@ import { Paperclip } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { ComposeCommandRow, type ComposeCommandActions, type ComposeCommandState, type ComposeStatusLine } from './ComposeCommandRow.js';
 import { ComposeFormatBar } from './ComposeFormatBar.js';
-import { ON_PICTURE } from '../../lib/paneLayout.js';
+import { GLASS_EDGE, ON_PICTURE } from '../../lib/paneLayout.js';
 import { MessageOptionsDialog, type MessageOptions } from './MessageOptionsDialog.js';
 import { AccessibilityDialog } from './AccessibilityDialog.js';
 import { ComposeFields } from './ComposeFields.js';
@@ -98,7 +98,7 @@ const ROOT_CLASS: Record<ComposeVariant, string> = {
 
 /** The card itself: raised with a border and a soft shadow inline from 768 px, flat otherwise. */
 const CARD_CLASS: Record<ComposeVariant, string> = {
-  inline: `relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface md:rounded-xl md:border md:border-line md:shadow-md animate-compose-in ${ON_PICTURE}`,
+  inline: `relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface md:rounded-xl md:border md:border-line md:shadow-md animate-compose-in ${ON_PICTURE} ${GLASS_EDGE}`,
   window: 'relative flex flex-col flex-1 min-w-0 min-h-0 bg-surface',
 };
 

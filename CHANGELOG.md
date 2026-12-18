@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.15.0] — 2026-12-19 — Glass panes in webmail, desktop calendar fixes
+
+### Added
+
+- **Webmail:** new setting "Durchsichtigkeit der Bereiche" (Einstellungen, next to the background picture) for the pane cards over a background picture: Gering (the previous look), Mittel or Stark, the last two with a glass effect (stronger blur, saturation boost, light edge, soft shadow). It roams between devices as `appearance.paneTranslucency`, falls back to Gering when the system asks for reduced transparency or uses forced colours, and only has an effect with a background picture. Text contrast at Mittel and Stark depends on the picture; the default stays Gering.
+
+### Changed
+
+- **MAPI debug log** also shows sort categories, cursor moves, positions, read direction and queued change notifications (level debug, no content).
+
+### Fixed
+
+- **Desktop clients over MAPI (calendar):** contents table rows and messages carry `PidTagDepth` and `PidTagMessageStatus` (MS-OXCTABL 2.2.1.4, MS-OXCMSG 2.2.1.8); an appointment keeps the display time zone definitions its client wrote (MS-OXOCAL 2.2.1.42/43) instead of a recomputed one; permissions tables list the reserved default and anonymous entries without rights (MS-OXCPERM). These address the desktop calendar that stays empty and reports "calendar cannot be read" after saving; the fix is not yet confirmed with the client.
+
+---
+
 ## [10.14.1] — 2026-12-18 — Desktop appointment save: server-assigned IDs right after saving
 
 ### Changed

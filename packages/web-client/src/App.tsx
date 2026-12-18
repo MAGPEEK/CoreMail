@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { AppRail } from './components/AppRail.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { ComposePopoutPage } from './pages/ComposePopoutPage.js';
@@ -44,7 +44,19 @@ import { brandCssVars, headerHex, resolveAccentChannels } from './lib/branding.j
 import { useBranding, useBrandingSync } from './hooks/useBranding.js';
 import { mailPageUrl, parseMailboxKey } from './lib/mailboxContext.js';
 import { useAppBackground } from './hooks/useAppBackground.js';
-import { APP_BODY_CLASS, CANVAS_COLUMN_CLASS } from './lib/paneLayout.js';
+import { APP_BODY_CLASS, CANVAS_COLUMN_CLASS, paneAttr } from './lib/paneLayout.js';
+import { usePreferences } from './store/preferences.js';
+
+// 10.15.0: the glass panes fall back to the subtle look when the system asks for less transparency
+const REDUCED_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce), (forced-colors: active)';
+function subscribeReducedTransparency(onChange: () => void): () => void {
+  const mq = window.matchMedia(REDUCED_TRANSPARENCY_QUERY);
+  mq.addEventListener('change', onChange);
+  return () => mq.removeEventListener('change', onChange);
+}
+function useReducedTransparency(): boolean {
+  return useSyncExternalStore(subscribeReducedTransparency, () => window.matchMedia(REDUCED_TRANSPARENCY_QUERY).matches);
+}
 
 // ── Theme-Applier ─────────────────────────────────────────────────────────────
 function ThemeApplier() {
@@ -132,6 +144,8 @@ function Layout({ children }: { children: React.ReactNode }) {
   const { features } = useWebmailFeatures();
   const pageFeature = featureForPath(location.pathname);
   const background = useAppBackground();
+  const paneTranslucency = usePreferences((s) => s.prefs.appearance.paneTranslucency);
+  const reduceTransparency = useReducedTransparency();
   const pageDisabled = pageFeature !== null && !features[pageFeature];
   // 10.5: grace period of "MFA für alle Benutzer erzwingen" → banner
   const { data: mfaEnforcement } = useMfaEnforcement();
@@ -151,6 +165,7 @@ function Layout({ children }: { children: React.ReactNode }) {
           below md (column-reverse puts it last), beside it the canvas — plain, or the background
           picture (Einstellungen → Darstellung) */}
       <div className={APP_BODY_CLASS} data-bg={background.imageUrl ? 'on' : 'off'}
+        data-pane={paneAttr(!!background.imageUrl, paneTranslucency, reduceTransparency)}
         style={background.imageUrl ? { backgroundImage: `url("${background.imageUrl}")` } : undefined}>
         <AppRail />
         <div className={CANVAS_COLUMN_CLASS}>
