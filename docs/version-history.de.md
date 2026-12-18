@@ -6,7 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
-- **v10.12.1** — An Entwürfe angehängte Nachrichten aus Desktop-Clients über MAPI werden mitgesendet; engere Grenzen für den Verfügbarkeitsdienst und die REST-Frei/Gebucht-Abfrage; ältere Termine mit unbekannter Klassifizierung gelten als privat ([Release-Notes](releases/v10.12.1.md)).
+- **v10.12.1** — Entzogene Berechtigungen greifen auf allen Protokollen (MAPI-Nachprüfung, JMAP-Push, IMAP IDLE, Deaktivierung des Inhabers); verschiebbare Kacheln im BCP-Dashboard; maskierte Benutzernamen bei Fehlanmeldungen in Logs; An Entwürfe angehängte Nachrichten aus Desktop-Clients über MAPI werden mitgesendet; engere Grenzen für den Verfügbarkeitsdienst und die REST-Frei/Gebucht-Abfrage; ältere Termine mit unbekannter Klassifizierung gelten als privat ([Release-Notes](releases/v10.12.1.md)).
 - **v10.12.0** — Geteilte Kalender, gelöschte Termine und Frei/Gebucht-Zeiten von Kollegen für Desktop-Clients über MAPI; Fehler im BCP quittieren; Frei/Gebucht innerhalb der Domain sichtbar; übersichtlichere Webmail und BCP ([Release-Notes](releases/v10.12.0.md)).
 - **v10.11.1** — Antworten und Weiterleiten aus Desktop-Clients über MAPI, schnellerer Ordnerwechsel, RTF-Notizen, Korrekturen im BCP ([Release-Notes](releases/v10.11.1.md)).
 - **v10.11.0** — Kalender für Desktop-Clients über MAPI: eigene Kalender, Termine und Serien, Besprechungen, Cached Mode ([Release-Notes](releases/v10.11.0.md)).

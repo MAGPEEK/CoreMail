@@ -13,10 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [10.12.1] — 2026-12-18 — Attached messages from desktop clients, free/busy fixes
+## [10.12.1] — 2026-12-18 — Permission revocation everywhere, attached messages from desktop clients, movable dashboard cards
+
+### Added
+
+- **BCP dashboard:** cards can be rearranged by drag and drop (grip at the top left, or arrow keys); cards that do not fit next to each other wrap and widen automatically. The order is saved per browser.
 
 ### Fixed
 
+- **Permission revocation takes effect everywhere.** MAPI re-checks shared and delegated logons at least every 30 s (also when the revocation event was lost, and for a logon still being set up when access was revoked). JMAP EventSource re-reads the accounts after a permission change. IMAP IDLE sessions on a mailbox whose owner is deactivated or deleted are woken and ended. Deactivating or deleting a mailbox owner now notifies its delegates and folder grantees.
+- **Logs:** a failed login's user name is written to the logs only when it looks like a mail address; anything else (such as a password typed into the user name field) is masked with its length.
+- **Security events:** a single failed login is recorded as `AUTH_FAILURE` ("Fehlanmeldung"); `AUTH_BRUTE_FORCE` is recorded once when the failed-login alert threshold is reached.
+- **Audit log:** changes to retention policies and tags, and deleting backup jobs, archives and schedules, are always logged, also when the audit log is switched off.
+- **BCP:** the "CoreMail neu starten" card spans the full width; the service status list includes the MAPI server.
 - **MAPI: a message attached to a draft in a desktop client is sent along as an attached message** (`message/rfc822`, unencoded, nested up to 8 levels). Its file name always ends in `.eml` (appended when the display name lacks it). A re-opened draft shows it as an attached item again; while it is not changed, its original octets are sent unchanged. Limitation: a draft downloaded into cached mode on another device shows the attached message as an `.eml` file; sending it works.
 - **IMAP protocol test suite** runs green again on Node 22 and 26 (273 tests: stale test fakes and fixtures; no server change).
 - **Availability endpoint** (`/EWS/Exchange.asmx`): the request body is capped at 32 KB (was 64 KB), and a body with more than 2000 attributes is refused before parsing.

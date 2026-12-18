@@ -6,7 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
-- **v10.12.1** — Messages attached to drafts in desktop clients over MAPI are sent; tighter limits for the availability endpoint and REST free/busy; legacy events with an unknown classification are private ([release notes](releases/v10.12.1.md)).
+- **v10.12.1** — Removing a permission takes effect on every protocol (MAPI re-check, JMAP push, IMAP IDLE, owner deactivation); movable BCP dashboard cards; masked failed-login names in logs; Messages attached to drafts in desktop clients over MAPI are sent; tighter limits for the availability endpoint and REST free/busy; legacy events with an unknown classification are private ([release notes](releases/v10.12.1.md)).
 - **v10.12.0** — Shared calendars, deleted appointments and colleagues' free/busy for desktop clients over MAPI; acknowledge errors in the admin panel; free/busy visible within the domain; clearer webmail and admin panel ([release notes](releases/v10.12.0.md)).
 - **v10.11.1** — Replies and forwards from desktop clients over MAPI, faster folder switch, RTF-only notes, admin panel fixes ([release notes](releases/v10.11.1.md)).
 - **v10.11.0** — Calendar for desktop clients over MAPI: own calendars, appointments and series, meetings, cached mode ([release notes](releases/v10.11.0.md)).
