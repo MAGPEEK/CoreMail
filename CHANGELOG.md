@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.14.1] — 2026-12-18 — Desktop appointment save: server-assigned IDs right after saving
+
+### Changed
+
+- **MAPI debug log** names the properties and table columns a client reads and which of them are missing (logger `mapi:rop`, level debug; IDs, classes and tags only, no content).
+
+### Fixed
+
+- **Desktop clients over MAPI:** a newly saved appointment, draft or folder-associated message has its server-assigned IDs, keys, version, times and size on the open object right after `RopSaveChangesMessage` (MS-OXCMSG 3.2.5.3), as a reopened message and the table row have. Before, the client read them back as not found right after saving, which is the likely cause of the remaining "calendar cannot be read" message after saving an appointment (not yet confirmed with the client).
+- **Desktop clients over MAPI:** messages report the client's access (`PidTagAccess`, `PidTagAccessLevel`); calendar table rows carry the recipient display strings, the attachments flag and the access like the opened appointment.
+
+---
+
 ## [10.14.0] — 2026-12-18 — Desktop calendar save, SSO and MFA fixes, branding page, IP countries
 
 ### Added

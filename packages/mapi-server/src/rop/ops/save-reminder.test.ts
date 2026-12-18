@@ -1,0 +1,52 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { executeRopBuffer } from '../engine.js';
+import { ROP_REGISTRY } from '../registry.js';
+import { RopId } from '../codes.js';
+import { HANDLE_UNUSED } from '../handles.js';
+import { MapiSession } from '../../session/session.js';
+import { MemoryStore } from '../../testing/memory-store.js';
+import { rop, ropInput, ropOutput, decodeLogon, decodeOpenMessage, readRow, responseHead, Writer, type Reader } from '../../testing/mapi-client.js';
+import { PropType, Tag, tag } from '../../props/tags.js';
+import { toFileTime } from '../../props/values.js';
+import { makeId } from '../../ids.js';
+import { encodeTimeZoneDefinition, zoneRule } from '../../calendar/timezone.js';
+const U = HANDLE_UNUSED;
+const USER = { userId: 'u1', email: 'user@example.test', displayName: 'User One', domainId: 'd1' };
+const CALENDAR = makeId(11n);
+const PA = Buffer.from('0220060000000000c000000000000046', 'hex');
+const PC = Buffer.from('0820060000000000c000000000000046', 'hex');
+const ft = (iso: string): bigint => toFileTime(new Date(iso));
+function ok(r: Reader): void { const h = responseHead(r); assert.equal(h.returnValue, 0, 'rop 0x' + h.ropId.toString(16)); }
+test('a reminder follows a moved start on a second save of the same handle (10.14.1)', async () => {
+  const store = new MemoryStore();
+  const session = new MapiSession('s1', { user: USER, credential: 'password', authKey: 'k' } as any, 'seq', Date.now());
+  store.addMailbox({ mailboxId: 'mb1', kind: 'own', email: USER.email, displayName: USER.displayName, readOnly: false, directoryId: 'u1' } as any);
+  store.addCalendar('u1', 'Calendar', { isDefault: true });
+  let handles: number[] = Array.from({ length: 10 }, () => U);
+  const now = new Date('2026-03-01T00:00:00Z');
+  const run = async (...rops: Buffer[]) => { const out = ropOutput(await executeRopBuffer(ropInput(rops, handles), { session, store, registry: ROP_REGISTRY, now: () => now } as any, 0x8000)); handles = out.handles; return out.responses; };
+  decodeLogon(await run(rop.logon(0)));
+  const w = new Writer().u8(RopId.GetPropertyIdsFromNames).u8(0).u8(0).u8(0x02).u16(5);
+  for (const [g, l] of [[PA, 0x820d], [PA, 0x820e], [PA, 0x825e], [PC, 0x8503], [PC, 0x8501]] as const) w.u8(0).bytes(g).u32(l);
+  let r = await run(w.toBuffer()); ok(r);
+  const ids = Array.from({ length: r.u16() }, () => r.u16());
+  const START = tag(ids[0]!, PropType.Time), END = tag(ids[1]!, PropType.Time), TZ = tag(ids[2]!, PropType.Binary), RSET = tag(ids[3]!, PropType.Boolean), RDELTA = tag(ids[4]!, PropType.Integer32);
+  const w2 = new Writer().u8(RopId.GetPropertyIdsFromNames).u8(0).u8(0).u8(0x02).u16(2);
+  for (const l of [0x8502, 0x8560]) w2.u8(0).bytes(PC).u32(l);
+  r = await run(w2.toBuffer()); ok(r);
+  const ids2 = Array.from({ length: r.u16() }, () => r.u16());
+  const RTIME = tag(ids2[0]!, PropType.Time);
+  const zone = encodeTimeZoneDefinition('W. Europe Standard Time', [zoneRule('Europe/Berlin', 2026)], 0, false);
+  r = await run(rop.openFolder(0, 1, CALENDAR), rop.createMessage(1, 2, CALENDAR)); ok(r); r.u8(); r.u8(); ok(r); r.u8();
+  r = await run(rop.setProperties(2, [{ tag: Tag.MessageClass, value: 'IPM.Appointment' }, { tag: Tag.Subject, value: 'x' },
+    { tag: START, value: ft('2026-04-14T08:00:00Z') }, { tag: END, value: ft('2026-04-14T08:30:00Z') }, { tag: TZ, value: zone },
+    { tag: RSET, value: true }, { tag: RDELTA, value: 15 }]), rop.saveChangesMessage(2, 2));
+  ok(r); r.u16(); ok(r); r.u8(); const mid = r.u64();
+    r = await run(rop.setProperties(2, [{ tag: START, value: ft('2026-04-20T08:00:00Z') }, { tag: END, value: ft('2026-04-20T08:30:00Z') }]), rop.saveChangesMessage(2, 2));
+  ok(r); r.u16(); ok(r);
+  r = await run(rop.release(2), rop.openMessage(1, 3, CALENDAR, mid), rop.getPropertiesSpecific(3, [START, RTIME]));
+  assert.equal(decodeOpenMessage(r).returnValue, 0); ok(r);
+  const row = readRow(r, [START, RTIME]) as unknown[];
+  assert.deepEqual(row.map(String), [ft('2026-04-20T08:00:00Z'), ft('2026-04-20T08:00:00Z')].map(String));
+});

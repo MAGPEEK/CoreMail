@@ -23,9 +23,10 @@ import {
 import { valueBytes } from '../../objects/footprint.js';
 import { lookupProperty, setProperty, stringProp, type PropertyBag } from '../../props/bag.js';
 import { MessageFlag, RecipientKind, Tag, propIdOf } from '../../props/tags.js';
+import { isPropError } from '../../props/values.js';
 import { FREEBUSY_ITEMS_KEY, makeId } from '../../ids.js';
 import { isLocalReplicaId, messageCounter } from '../../ics/keys.js';
-import { appointmentMessage, appointmentOf, snapshotOf } from '../../objects/appointment.js';
+import { appointmentMessage, appointmentOf, clientOwnedTags, snapshotOf } from '../../objects/appointment.js';
 import { AppointmentWriteError, appointmentBag, newAppointment, patchedAppointment } from '../../objects/appointment-write.js';
 import { associatedBag, encodeAssociated } from '../../objects/associated.js';
 import { appointmentWritable, assertCalendarWritable, assertEventWritable, countersOf, eventCounter } from './calendar.js';
@@ -63,9 +64,20 @@ const DRAFT_FLAG = '\\Draft';
 export const MAX_RECIPIENTS = 10_000;
 export const MAX_ATTACHMENTS = 250;
 
-/** Message properties including the recipient display strings. */
-export function messageBagWithRecipients(message: MessageState): PropertyBag {
+/** PidTagAccess of a message (MS-OXCPRPT 2.2.1.1): read, or modify | read | delete. */
+const MESSAGE_ACCESS_READ = 0x02;
+const MESSAGE_ACCESS_FULL = 0x01 | 0x02 | 0x04;
+
+/**
+ * Message properties including the recipient display strings; 10.14.1: and the access of
+ * the client to the message (PidTagAccess, PidTagAccessLevel: MS-OXCPRPT 2.2.1.1 / 2.2.1.2).
+ */
+export function messageBagWithRecipients(
+  message: Pick<MessageState, 'props' | 'summary' | 'contentLoaded' | 'recipients' | 'attachments' | 'readOnly'>,
+): PropertyBag {
   const bag = new Map(message.props);
+  setProperty(bag, Tag.Access, message.readOnly ? MESSAGE_ACCESS_READ : MESSAGE_ACCESS_FULL);
+  setProperty(bag, Tag.AccessLevel, message.readOnly ? 0 : 1);
   if (message.summary === null || message.contentLoaded) {
     const display = (t: number): string => message.recipients.filter((r) => r.type === t).map((r) => r.displayName || r.email).join('; ');
     bag.set(Tag.DisplayTo, display(RecipientKind.To));
@@ -360,6 +372,25 @@ function importSaved(logon: LogonState, message: MessageState, imp: Extract<Impo
   message.imported = { ...imp, clientId: null };
 }
 
+/**
+ * 10.14.1: what the server assigns when it stores a message — IDs, keys, version, times and
+ * size (MS-OXCMSG 3.2.5.3; PidTagSourceKey, PidTagChangeKey and PidTagPredecessorChangeList:
+ * MS-OXCFXICS 2.2.1.2). The open Message object has them from the save on, as a later
+ * RopOpenMessage or a table row has; a client reads them right after RopSaveChangesMessage.
+ */
+const ASSIGNED_ON_SAVE = [
+  Tag.Mid, Tag.InstID, Tag.InstanceNum, Tag.RowType, Tag.FolderId, Tag.ParentFolderId, Tag.EntryId, Tag.ParentEntryId,
+  Tag.RecordKey, Tag.InstanceKey, Tag.SearchKey, Tag.SourceKey, Tag.ParentSourceKey, Tag.ChangeKey, Tag.PredecessorChangeList,
+  Tag.ChangeNumber, Tag.CreationTime, Tag.LastModificationTime, Tag.MessageSize,
+];
+
+function adoptStored(message: MessageState, stored: PropertyBag): void {
+  for (const t of ASSIGNED_ON_SAVE) {
+    const v = stored.get(t);
+    if (v !== undefined && !isPropError(v)) setProperty(message.props, t, v);
+  }
+}
+
 /** 10.14.0: a normal message of Freebusy Data (the Delegate Information object), kept as a property bag like FAI. */
 export function isFreebusyItem(logon: LogonState, message: MessageState): boolean {
   return !message.associated && logon.view.get(message.folderCounter)?.special === 'freebusy';
@@ -386,7 +417,7 @@ async function persistAssociated(store: MailStore, logon: LogonState, message: M
   if (replaced && isLocalReplicaId(imp.clientId!)) await store.addReplacedLocalIds(mailboxId, [imp.clientId!]);
   if (imp) importSaved(logon, message, imp, saved.changeNumber, replaced);
   message.counter = saved.counter;
-  setProperty(message.props, Tag.Mid, makeId(saved.counter));
+  adoptStored(message, associatedBag(logon.guids, logon.named, saved, message.associated ? undefined : message.folderCounter));
 }
 
 async function persistDraft(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
@@ -401,7 +432,7 @@ async function persistDraft(store: MailStore, logon: LogonState, message: Messag
   // A draft the client created in cached mode keeps the ID it assigned.
   message.summary = previous?.clientId != null ? await keepMessageId(store, logon.mailbox.mailboxId, previous, saved, previous.pcl) : saved;
   message.counter = messageCounter(message.summary);
-  setProperty(message.props, Tag.Mid, makeId(message.counter));
+  adoptStored(message, messageSummaryBag(logon, message.folderCounter, message.summary));
 }
 
 /** MailStore calendar write failures. */
@@ -461,6 +492,14 @@ async function persistAppointment(ctx: RopContext, logon: LogonState, message: M
   if (imp) importSaved(logon, message, imp, record.changeNumber, replaced);
   message.counter = counter;
   setProperty(message.props, Tag.Mid, makeId(counter));
+  const stored = appointmentOf(logon, message.folderCounter, counter, record, now);
+  if (stored) {
+    adoptStored(message, stored.props);
+    // and what the stored appointment has beyond what the client set (read state, an empty body …)
+    // but not the computed values a client may own (reminder times): a later save would store them as the client's
+    const have = new Set([...[...message.props.keys()].map(propIdOf), ...clientOwnedTags(logon.named)]);
+    for (const [t, v] of stored.props) if (!have.has(propIdOf(t))) message.props.set(t, v);
+  }
   a.record = record;
   a.base = snapshotOf(message);
 }

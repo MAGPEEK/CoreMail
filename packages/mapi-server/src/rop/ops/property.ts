@@ -24,6 +24,7 @@ import { folderNode, keepFolderPointers, refreshView } from './common.js';
 import { calendarSubfolder, renameCalendarFolder } from './calendar.js';
 import { SpecialCounter } from '../../ids.js';
 import { messageBagWithRecipients } from './message.js';
+import { describeObject, describeTag, ropLog } from './debug.js';
 import type { ServerObject } from '../../objects/state.js';
 
 const DEFAULT_VALUE_LIMIT = 0x2000;
@@ -82,12 +83,24 @@ export const ropGetPropertiesSpecific = defineRop<SpecificReq>({
   },
   responseIndex: (req) => req.inputIndex,
   async execute(ctx, req) {
-    const bag = await bagOf(ctx, objectAt(ctx, req.inputIndex), req.tags);
+    const obj = objectAt(ctx, req.inputIndex);
+    const bag = await bagOf(ctx, obj, req.tags);
     const limit = req.sizeLimit > 0 ? req.sizeLimit : DEFAULT_VALUE_LIMIT;
     const results = new Map<number, LookupResult>();
     for (const t of req.tags) {
       const r = lookupFor(bag, t, req.wantUnicode);
       results.set(t, tooLarge(r, limit) ? { found: true, tag: t, error: Ec.OutOfMemory } : r);
+    }
+    // 10.14.1 (debug): which properties a client reads on which object, and which the object does not have
+    if (ropLog.isLevelEnabled('debug')) {
+      const named = obj.logon.named;
+      // not found (0x8004010f in the row), or another error value such as "too large, read it as a stream"
+      const missing = req.tags.flatMap((t) => {
+        const r = results.get(t)!;
+        if (r.found && 'value' in r) return [];
+        return [r.found && r.error !== Ec.NotFound ? `${describeTag(named, t)}=0x${r.error.toString(16)}` : describeTag(named, t)];
+      });
+      ropLog.debug({ object: describeObject(obj), asked: req.tags.map((t) => describeTag(named, t)), missing }, 'RopGetPropertiesSpecific: properties');
     }
     for (;;) {
       const w = okResponse(RopId.GetPropertiesSpecific, req.inputIndex);

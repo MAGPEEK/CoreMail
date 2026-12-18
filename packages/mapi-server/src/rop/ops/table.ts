@@ -21,20 +21,30 @@ import { BufferWriter } from '../../wire/writer.js';
 import { folderBag, messageSummaryBag } from '../../objects/props.js';
 import { rowsBytes } from '../../objects/footprint.js';
 import { folderNode, refreshView } from './common.js';
-import { calendarItems } from './calendar.js';
+import { appointmentWritable, calendarItems } from './calendar.js';
+import { messageBagWithRecipients } from './message.js';
 import { appointmentOf } from '../../objects/appointment.js';
 import { associatedBag } from '../../objects/associated.js';
 import { FREEBUSY_ITEMS_KEY } from '../../ids.js';
-import type { LogonState, SortOrder, TableSource, TableState } from '../../objects/state.js';
-import { createLogger } from '@coremail/core';
+import type { LogonState, SortOrder, TableState } from '../../objects/state.js';
+import { describeSource, describeTag, ropLog as log } from './debug.js';
 
-const log = createLogger('mapi:rop');
-
-/** A table's source for debug logs. */
-function describeSource(src: TableSource): string {
-  if (src.kind === 'contents') return `contents(${src.folderCounter}${src.associated ? ',associated' : ''})`;
-  if (src.kind === 'hierarchy') return `hierarchy(${src.folderCounter})`;
-  return src.kind;
+/**
+ * 10.14.1 (debug): the columns the rows just sent do not have, with how many rows miss each —
+ * such a column is an error value inside the row, never a failed ROP.
+ */
+function logRows(rop: string, logon: LogonState, table: TableState, sent: readonly PropertyBag[], total: number): void {
+  if (!log.isLevelEnabled('debug')) return;
+  const missing: Record<string, number> = {};
+  for (const bag of sent) {
+    for (const c of table.columns) {
+      const r = lookupProperty(bag, c);
+      if (r.found && 'value' in r) continue;
+      const k = describeTag(logon.named, c);
+      missing[k] = (missing[k] ?? 0) + 1;
+    }
+  }
+  log.debug({ table: describeSource(table.source), sent: sent.length, total, missing }, `${rop}: rows`);
 }
 
 const TABLE_STATUS_COMPLETE = 0x00;
@@ -71,9 +81,12 @@ async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState)
   }
   if (node.calendar) {
     const now = ctx.now();
-    return (await calendarItems(ctx.store, logon, node.calendar.id))
-      .map((i) => appointmentOf(logon, node.counter, i.counter, i.record, now)?.props)
-      .filter((bag): bag is PropertyBag => bag !== undefined);
+    const calendar = node.calendar;
+    // 10.14.1: a row has what the opened appointment has (recipient display strings, attachments flag, access)
+    return (await calendarItems(ctx.store, logon, calendar.id)).flatMap((i) => {
+      const a = appointmentOf(logon, node.counter, i.counter, i.record, now);
+      return a ? [messageBagWithRecipients({ ...a, summary: null, contentLoaded: true, readOnly: !appointmentWritable(logon, calendar, i.record) })] : [];
+    });
   }
   if (node.special === 'freebusy') {
     // 10.14.0: the Delegate Information object, a property bag kept like FAI messages
@@ -154,9 +167,10 @@ export const ropSetColumns = defineRop<SetColumnsReq>({
   },
   responseIndex: (req) => req.inputIndex,
   async execute(ctx, req) {
-    const { table } = objectOf(ctx, req.inputIndex, 'table');
+    const { logon, table } = objectOf(ctx, req.inputIndex, 'table');
     if (req.columns.length === 0 || req.columns.length > MAX_COLUMNS) throw new RopError(Ec.InvalidParameter, 'column count');
     table.columns = req.columns;
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), columns: req.columns.map((c) => describeTag(logon.named, c)) }, 'RopSetColumns: columns');
     return okResponse(RopId.SetColumns, req.inputIndex).u8(TABLE_STATUS_COMPLETE).toBuffer();
   },
 });
@@ -185,9 +199,10 @@ export const ropSortTable = defineRop<SortReq>({
   },
   responseIndex: (req) => req.inputIndex,
   async execute(ctx, req) {
-    const { table } = objectOf(ctx, req.inputIndex, 'table');
+    const { logon, table } = objectOf(ctx, req.inputIndex, 'table');
     table.sort = req.sort;
     invalidate(table);
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), sort: req.sort.map((s) => `${describeTag(logon.named, s.tag)}${s.descending ? ' desc' : ''}`) }, 'RopSortTable: order');
     return okResponse(RopId.SortTable, req.inputIndex).u8(TABLE_STATUS_COMPLETE).toBuffer();
   },
 });
@@ -216,6 +231,7 @@ export const ropRestrict = defineRop<RestrictReq>({
     }
     table.restriction = restriction;
     invalidate(table);
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), restriction: restriction ? describeRestriction(restriction) : null }, 'RopRestrict: restriction');
     return okResponse(RopId.Restrict, req.inputIndex).u8(TABLE_STATUS_COMPLETE).toBuffer();
   },
 });
@@ -268,6 +284,7 @@ export const ropQueryRows = defineRop<QueryReq>({
     const end = req.forward ? start + sent : start - sent;
     // NoAdvance (0x01): "the server MUST NOT change the position of the cursor"
     if ((req.flags & QUERY_NO_ADVANCE) === 0) table.position = end;
+    if (log.isLevelEnabled('debug')) logRows('RopQueryRows', logon, table, order.slice(0, sent).map((i) => rows[i]!), rows.length);
     return okResponse(RopId.QueryRows, req.inputIndex)
       .u8(originOf(end, rows.length, req.forward)).u16(sent).bytes(Buffer.concat(encoded)).toBuffer();
   },
@@ -352,6 +369,8 @@ export const ropFindRow = defineRop<FindReq>({
     writePropertyRow(w, table.columns, (c) => tableLookup(rows[found]!, c));
     if (w.length > ctx.budget) throw new NeedsMoreSpace(w.length);
     table.position = found; // only once the row is sent: a retry after BufferTooSmall finds it again
+    if (log.isLevelEnabled('debug')) log.debug({ table: describeSource(table.source), row: found, restriction: restriction ? describeRestriction(restriction) : null }, 'RopFindRow: found');
+    logRows('RopFindRow', logon, table, [rows[found]!], rows.length);
     return w.toBuffer();
   },
 });
