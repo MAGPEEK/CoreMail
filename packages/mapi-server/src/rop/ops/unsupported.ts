@@ -107,7 +107,6 @@ export const unsupportedRops: RopDef[] = [
   notSupported(RopId.GetOwningServers, 'RopGetOwningServers', input(8)),
   notSupported(RopId.PublicFolderIsGhosted, 'RopPublicFolderIsGhosted', input(8)),
   notSupported(RopId.SpoolerLockMessage, 'RopSpoolerLockMessage', input(8 + 1)),
-  notSupported(RopId.TransportSend, 'RopTransportSend', input(0)),
   notSupported(RopId.FastTransferSourceCopyFolder, 'RopFastTransferSourceCopyFolder', output(1 + 1)),
   notSupported(RopId.Progress, 'RopProgress', input(1)),
   notSupported(RopId.TransportNewMail, 'RopTransportNewMail', (r) => { const i = r.u8(); r.bytes(8 + 8); r.asciiZ(); r.u32(); return i; }),

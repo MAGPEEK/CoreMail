@@ -958,7 +958,6 @@ const STUB_REQUESTS: ReadonlyArray<[number, Buffer, number]> = [
   [0x42, w().u8(0).u64(1n).toBuffer(), 0],
   [0x45, w().u8(0).u64(1n).toBuffer(), 0],
   [0x48, w().u8(0).u64(1n).u8(0).toBuffer(), 0],
-  [0x4a, w().u8(0).toBuffer(), 0],
   [0x4c, w().u8(0).u8(1).u8(0).u8(0).toBuffer(), 1],
   [0x50, w().u8(0).u8(0).toBuffer(), 0],
   [0x51, w().u8(0).u64(1n).u64(2n).asciiZ('IPM.Note').u32(0).toBuffer(), 0],

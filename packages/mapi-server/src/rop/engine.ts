@@ -208,20 +208,28 @@ export async function executeRopBuffer(input: Buffer, deps: ExecuteDeps, maxOut:
   // 10.16.1: named-property IDs these ROPs registered are stored before the client sees them;
   // a failed save fails the Execute (props/named.ts)
   await saveNamedProperties(deps.store, [...logonsBefore, ...deps.session.logons.values()]);
-  if (!endedTooSmall && deps.tail) out.bytes(deps.tail(available - out.length));
-  logExecute(deps.log ?? log, { ms: clock() - started, timings, loads: loads.n, bytes: input.length, endedTooSmall });
+  const notified = !endedTooSmall && deps.tail ? deps.tail(available - out.length) : null;
+  if (notified) out.bytes(notified);
+  logExecute(deps.log ?? log, {
+    ms: clock() - started, timings, loads: loads.n, bytes: input.length, endedTooSmall, session: deps.session.id.slice(0, 8), notifyBytes: notified?.length ?? 0,
+  });
   return buildRopOutput(out.toBuffer(), handles);
 }
 
 const roundMs = (ms: number): number => Math.round(ms * 10) / 10;
 
-/** 10.11.1: one debug line per Execute; slow ones also at info with the slowest ROPs. */
+/**
+ * 10.11.1: one debug line per Execute; slow ones also at info with the slowest ROPs.
+ * 10.16.3: with the session (digest prefix, as on 'MAPI notifications queued') and the RopNotify bytes it carried.
+ */
 function logExecute(
   logger: ExecuteLog,
-  e: { ms: number; timings: Array<{ rop: string; ms: number }>; loads: number; bytes: number; endedTooSmall: boolean },
+  e: { ms: number; timings: Array<{ rop: string; ms: number }>; loads: number; bytes: number; endedTooSmall: boolean; session: string; notifyBytes: number },
 ): void {
   const ms = roundMs(e.ms);
-  logger.debug({ ms, rops: e.timings.map((t) => t.rop), loads: e.loads, tooSmall: e.endedTooSmall }, 'MAPI Execute');
+  logger.debug({
+    ms, rops: e.timings.map((t) => t.rop), loads: e.loads, tooSmall: e.endedTooSmall, session: e.session, ...(e.notifyBytes > 0 ? { notifyBytes: e.notifyBytes } : {}),
+  }, 'MAPI Execute');
   if (e.ms <= SLOW_EXECUTE_MS) return;
   const slowest = [...e.timings].sort((a, b) => b.ms - a.ms).slice(0, 5).map((t) => ({ rop: t.rop, ms: roundMs(t.ms) }));
   logger.info({ ms, slowest, ropCount: e.timings.length, loads: e.loads, requestBytes: e.bytes }, 'slow MAPI request');

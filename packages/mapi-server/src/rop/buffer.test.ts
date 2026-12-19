@@ -156,7 +156,7 @@ test('10.11.1: every Execute logs a debug summary; one over the threshold logs i
     executeRopBuffer(ropInput(rops, handles), { session, store, registry: ROP_REGISTRY, clock: () => t, log: recorder }, 0x8000);
   const first = ropOutput(await run([rop.logon(0)], [HANDLE_UNUSED, HANDLE_UNUSED, HANDLE_UNUSED]));
   const inbox = decodeLogon(first.responses).folderIds[4]!;
-  assert.deepEqual(lines, [{ level: 'debug', obj: { ms: 0, rops: ['RopLogon'], loads: 1, tooSmall: false }, msg: 'MAPI Execute' }]);
+  assert.deepEqual(lines, [{ level: 'debug', obj: { ms: 0, rops: ['RopLogon'], loads: 1, tooSmall: false, session: session.id.slice(0, 8) }, msg: 'MAPI Execute' }]);
 
   lines.length = 0;
   const listMessages = store.listMessages.bind(store);
@@ -164,7 +164,7 @@ test('10.11.1: every Execute logs a debug summary; one over the threshold logs i
   const rops = [rop.openFolder(0, 1, inbox), rop.getContentsTable(1, 2), rop.getReceiveFolder(0)];
   await run(rops, first.handles);
   assert.deepEqual(lines.map((l) => [l.level, l.msg]), [['debug', 'MAPI Execute'], ['info', 'slow MAPI request']]);
-  assert.deepEqual(lines[0]!.obj, { ms: SLOW_EXECUTE_MS + 100, rops: ['RopOpenFolder', 'RopGetContentsTable', 'RopGetReceiveFolder'], loads: 2, tooSmall: false });
+  assert.deepEqual(lines[0]!.obj, { ms: SLOW_EXECUTE_MS + 100, rops: ['RopOpenFolder', 'RopGetContentsTable', 'RopGetReceiveFolder'], loads: 2, tooSmall: false, session: session.id.slice(0, 8) });
   assert.deepEqual(lines[1]!.obj, {
     ms: SLOW_EXECUTE_MS + 100,
     slowest: [{ rop: 'RopGetContentsTable', ms: SLOW_EXECUTE_MS + 100 }, { rop: 'RopOpenFolder', ms: 0 }, { rop: 'RopGetReceiveFolder', ms: 0 }],

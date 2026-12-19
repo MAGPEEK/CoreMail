@@ -250,6 +250,9 @@ export const rop = {
   },
   saveChangesMessage: (responseIndex: number, index: number): Buffer => new Writer().u8(0x0c).u8(0).u8(responseIndex).u8(index).u8(0x02).toBuffer(),
   submitMessage: (index: number): Buffer => new Writer().u8(0x32).u8(0).u8(index).u8(0).toBuffer(),
+  /** 10.16.3: RopGetTransportFolder on the logon, RopTransportSend on the message (MS-OXCROPS 2.2.7.8.1 / 2.2.7.6.1). */
+  getTransportFolder: (index: number): Buffer => new Writer().u8(0x6d).u8(0).u8(index).toBuffer(),
+  transportSend: (index: number): Buffer => new Writer().u8(0x4a).u8(0).u8(index).toBuffer(),
   deleteMessages: (index: number, mids: bigint[]): Buffer => {
     const w = new Writer().u8(0x1e).u8(0).u8(index).u8(0).u8(0).u16(mids.length);
     for (const m of mids) w.u64(m);

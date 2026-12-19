@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.16.3** — Cached-mode desktop clients can send over MAPI (RopTransportSend) ([release notes](releases/v10.16.3.md)).
 - **v10.16.2** — Cached-mode desktop clients receive events and contacts made in webmail, CalDAV/CardDAV or ActiveSync ([release notes](releases/v10.16.2.md)).
 - **v10.16.1** — Desktop calendar over MAPI keeps showing appointments after a server restart (named-property IDs stored per mailbox) ([release notes](releases/v10.16.1.md)).
 - **v10.16.0** — Contacts over MAPI (desktop clients, online and cached mode: list, create, change, delete) and sending from the desktop client fixed ([release notes](releases/v10.16.0.md)).

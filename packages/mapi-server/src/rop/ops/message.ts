@@ -1,7 +1,7 @@
 /**
  * Message ROPs (MS-OXCMSG 2.2.3, MS-OXOMSG 2.2.3.1): RopOpenMessage,
  * RopCreateMessage, RopSaveChangesMessage, RopModifyRecipients,
- * RopSetMessageReadFlag, RopSubmitMessage and the attachment ROPs
+ * RopSetMessageReadFlag, RopSubmitMessage, RopTransportSend and the attachment ROPs
  * RopGetAttachmentTable, RopOpenAttachment, RopCreateAttachment,
  * RopSaveChangesAttachment.
  *
@@ -19,7 +19,7 @@
  */
 import { Ec, RopError, RopId } from '../codes.js';
 import {
-  assertMemory, assertWritable, defineRop, NeedsMoreSpace, objectOf, okResponse, putObject, type RopContext, type RopDef,
+  assertMemory, assertWritable, defineRop, NeedsMoreSpace, objectAt, objectOf, okResponse, putObject, type RopContext, type RopDef,
 } from '../context.js';
 import { valueBytes } from '../../objects/footprint.js';
 import { lookupProperty, setProperty, stringProp, type PropertyBag } from '../../props/bag.js';
@@ -40,6 +40,7 @@ import {
 import { counterOf, folderNode, keepMessageId, refreshView } from './common.js';
 import { ensureContent } from './content.js';
 import { composeMessage } from './compose.js';
+import { describeObject, describeTag, ropLog } from './debug.js';
 import { embeddedFromRaw, embedLevelOf, isEmbeddedAttachment, MAX_EMBED_DEPTH, originalOf } from '../../objects/embedded.js';
 import { blockingUpload } from '../../ics/fx-upload.js';
 import { adoptEventId, keepableClientId, recordChange, saveImported } from './sync-import.js';
@@ -745,34 +746,73 @@ export const ropSubmitMessage = defineRop<SubmitReq>({
   async execute(ctx, req) {
     const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
     if (message.submitted) throw new RopError(Ec.AccessDenied, 'already submitted');
-    const upload = blockingUpload(ctx.session.objects.all(), message);
-    if (upload) throw upload;
-    // 10.11: appointments are saved, not sent; meeting messages go as iMIP (own logon, request / cancellation / response only)
-    if (message.appointment || message.embeddedIn) throw new RopError(Ec.NotSupported, 'appointments cannot be sent');
-    const cls = stringProp(message.props, Tag.MessageClass) ?? '';
-    const meeting = isMeetingClass(cls) ? meetingKindOf(cls) : null;
-    if (isMeetingClass(cls) && (!meeting || logon.mailbox.kind !== 'own')) throw new RopError(Ec.NotSupported, 'this meeting message cannot be sent');
-    if (message.associated || isFreebusyItem(logon, message)) throw new RopError(Ec.AccessDenied, 'folder associated information cannot be sent');
-    if (message.readOnly || !isDraft(message)) throw new RopError(Ec.AccessDenied, 'only unsent messages can be submitted');
-    if (message.recipients.length > MAX_RECIPIENTS) throw new RopError(Ec.TooManyRecips, `more than ${MAX_RECIPIENTS} recipients`);
-    const composed = await composeMessage(ctx.store, message);
-    // 10.16.0: a stored Message-ID this logon did not assign (a copy, another protocol's draft) or already sent: a new one
-    const assigned = composed.messageId !== undefined && logon.messageIds?.has(composed.messageId) === true;
-    if (!assigned) delete composed.messageId;
-    const afterSubmit = meeting ? await prepareMeeting(ctx, logon, message, meeting, composed) : null;
-    const deleteAfter = lookupProperty(message.props, Tag.DeleteAfterSubmit);
-    const result = await ctx.store.submit(ctx.session.user, logon.mailbox, composed, {
-      saveCopy: !(deleteAfter.found && 'value' in deleteAfter && deleteAfter.value === true),
-      draft: message.summary,
-    });
-    if (!result.ok) throw new RopError(SUBMIT_ERRORS[result.reason], `submit refused: ${result.reason}`);
-    message.submitted = true;
-    logon.outbox?.delete(message.counter); // sent: its Drafts row is gone (store.submit)
-    if (assigned) logon.messageIds!.delete(composed.messageId!);
-    if (afterSubmit) await afterMeeting(afterSubmit);
+    await sendMessage(ctx, logon, message, true);
     return okResponse(RopId.SubmitMessage, req.inputIndex).toBuffer();
   },
 });
+
+/**
+ * 10.16.3: RopTransportSend (MS-OXOMSG 2.2.5.4, 3.2.4.8, 3.3.5.7): a client that is its own spooler
+ * (cached mode) creates the message in the transport folder (RopGetTransportFolder: the Outbox) and
+ * has the server send it. The input handle is that Message object (MS-OXOMSG 4.6.5.1; 2.2.5.4.1 says
+ * Logon object; a logon or folder handle → ecNotSupported). Same checks and send path as
+ * RopSubmitMessage, but without a Sent Items copy: the client files its own (moved from its local
+ * Outbox; MS-OXCFXICS 3.3.4.3.3.2.1.2 — the Outbox move is ecNotFound here, the client then uploads
+ * the item as new). A refused send fails with the RopSubmitMessage error codes (the client reports
+ * them in its own non-delivery report) instead of a server-generated one (3.3.5.7).
+ */
+export const ropTransportSend = defineRop<{ inputIndex: number }>({
+  id: RopId.TransportSend,
+  name: 'RopTransportSend',
+  parse: (r) => ({ inputIndex: r.u8() }),
+  responseIndex: (req) => req.inputIndex,
+  async execute(ctx, req) {
+    if (ropLog.isLevelEnabled('debug')) {
+      // the object the client names (a refused kind shows here too) and the property tags of a message
+      const obj = objectAt(ctx, req.inputIndex);
+      const tags = obj.kind === 'message' ? [...obj.message.props.keys()].map((t) => describeTag(obj.logon.named, t)) : [];
+      ropLog.debug({ object: describeObject(obj), tags }, 'RopTransportSend: input object');
+    }
+    const { logon, message } = objectOf(ctx, req.inputIndex, 'message');
+    // the same message again (a resent request): sent once, the answer stays success
+    if (!message.submitted) await sendMessage(ctx, logon, message, false);
+    // NoPropertiesReturned 0x01: no PropertyValueCount / PropertyValues follow (MS-OXOMSG 2.2.5.4.2)
+    return okResponse(RopId.TransportSend, req.inputIndex).u8(0x01).toBuffer();
+  },
+});
+
+/**
+ * The one MAPI send path (RopSubmitMessage, RopTransportSend): refusals before store.submit, nothing
+ * after it may fail the ROP (the mail is queued). `sentCopy`: the server files the Sent Items copy
+ * (unless PidTagDeleteAfterSubmit); else the client does.
+ */
+async function sendMessage(ctx: RopContext, logon: LogonState, message: MessageState, sentCopy: boolean): Promise<void> {
+  const upload = blockingUpload(ctx.session.objects.all(), message);
+  if (upload) throw upload;
+  // 10.11: appointments are saved, not sent; meeting messages go as iMIP (own logon, request / cancellation / response only)
+  if (message.appointment || message.embeddedIn) throw new RopError(Ec.NotSupported, 'appointments cannot be sent');
+  const cls = stringProp(message.props, Tag.MessageClass) ?? '';
+  const meeting = isMeetingClass(cls) ? meetingKindOf(cls) : null;
+  if (isMeetingClass(cls) && (!meeting || logon.mailbox.kind !== 'own')) throw new RopError(Ec.NotSupported, 'this meeting message cannot be sent');
+  if (message.associated || isFreebusyItem(logon, message)) throw new RopError(Ec.AccessDenied, 'folder associated information cannot be sent');
+  if (message.readOnly || !isDraft(message)) throw new RopError(Ec.AccessDenied, 'only unsent messages can be submitted');
+  if (message.recipients.length > MAX_RECIPIENTS) throw new RopError(Ec.TooManyRecips, `more than ${MAX_RECIPIENTS} recipients`);
+  const composed = await composeMessage(ctx.store, message);
+  // 10.16.0: a stored Message-ID this logon did not assign (a copy, another protocol's draft) or already sent: a new one
+  const assigned = composed.messageId !== undefined && logon.messageIds?.has(composed.messageId) === true;
+  if (!assigned) delete composed.messageId;
+  const afterSubmit = meeting ? await prepareMeeting(ctx, logon, message, meeting, composed) : null;
+  const deleteAfter = lookupProperty(message.props, Tag.DeleteAfterSubmit);
+  const result = await ctx.store.submit(ctx.session.user, logon.mailbox, composed, {
+    saveCopy: sentCopy && !(deleteAfter.found && 'value' in deleteAfter && deleteAfter.value === true),
+    draft: message.summary,
+  });
+  if (!result.ok) throw new RopError(SUBMIT_ERRORS[result.reason], `submit refused: ${result.reason}`);
+  message.submitted = true;
+  logon.outbox?.delete(message.counter); // sent: its Drafts row is gone (store.submit)
+  if (assigned) logon.messageIds!.delete(composed.messageId!);
+  if (afterSubmit) await afterMeeting(afterSubmit);
+}
 
 // ── Attachments ──────────────────────────────────────────────────────────────
 
@@ -924,6 +964,6 @@ export const ropOpenEmbeddedMessage = defineRop<OpenEmbeddedReq>({
 
 export const messageRops: RopDef[] = [
   ropOpenMessage, ropCreateMessage, ropSaveChangesMessage, ropReadRecipients, ropModifyRecipients, ropRemoveAllRecipients, ropSetMessageReadFlag,
-  ropSubmitMessage, ropGetAttachmentTable, ropOpenAttachment, ropCreateAttachment, ropSaveChangesAttachment, ropDeleteAttachment,
+  ropSubmitMessage, ropTransportSend, ropGetAttachmentTable, ropOpenAttachment, ropCreateAttachment, ropSaveChangesAttachment, ropDeleteAttachment,
   ropOpenEmbeddedMessage,
 ];

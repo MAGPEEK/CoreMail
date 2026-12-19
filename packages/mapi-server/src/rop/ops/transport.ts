@@ -1,7 +1,7 @@
 /**
  * Transport ROPs a desktop client sends when it opens a store (MS-OXCROPS 2.2.7,
  * MS-OXOMSG): RopGetAddressTypes, RopSetSpooler, RopGetTransportFolder, RopOptionsData.
- * CoreMail submits through RopSubmitMessage only, so these answer without state.
+ * These keep no state; RopTransportSend (10.16.3) sends through the RopSubmitMessage path (message.ts).
  */
 import { RopId } from '../codes.js';
 import { defineRop, objectAt, okResponse, type RopDef } from '../context.js';

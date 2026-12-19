@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.16.3] — 2026-12-19 — Sending from cached-mode desktop clients
+
+### Fixed
+
+- **MAPI cached mode: sending failed.** Replies and new mails from a desktop client in cached mode came back with "a client operation failed" (0x80040102), because RopTransportSend (MS-OXOMSG) was not implemented. It now sends through the same path, limits and sender checks as RopSubmitMessage; the client files its own Sent Items copy and the server adds none (apart from the per-mailbox sent-copy setting for send as / on behalf), and a repeat on the same message does not send twice.
+
+### Changed
+
+- **MAPI debug logging:** each Execute names its session and the notification bytes it carried, each ICS download logs its folder and change numbers, and uploads log the client's modification time next to the server clock (to diagnose calendar changes that a cached-mode client does not pick up).
+
+---
+
 ## [10.16.2] — 2026-12-19 — Cached-mode desktop clients receive calendar and contact changes
 
 ### Fixed

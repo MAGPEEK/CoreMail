@@ -57,6 +57,7 @@ import { deleteFolderMessages } from './folder.js';
 import { appointmentOf, snapshotOf } from '../../objects/appointment.js';
 import { contactOf } from '../../objects/contact.js';
 import { assertContactsWritable, findContact, moveContacts } from './contacts.js';
+import { ropLog } from './debug.js';
 import { FREEBUSY_ITEMS_KEY, type StoreGuids } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { ImportTarget, LogonState, MessageState, SyncUpload } from '../../objects/state.js';
@@ -192,6 +193,13 @@ export const ropImportMessageChange = defineRop<ImportMessageReq>({
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
     const { logon, sync } = collector(ctx, req.inputIndex, 'contents');
+    // 10.16.3 (debug): the client's modification time next to the server clock (a skewed client clock shows here)
+    if (ropLog.isLevelEnabled('debug')) {
+      const modified = valueOf(req.values, Tag.LastModificationTime);
+      ropLog.debug({
+        folder: sync.folderCounter.toString(), clientModified: modified instanceof Date ? modified.toISOString() : null, serverNow: ctx.now().toISOString(),
+      }, 'RopSynchronizationImportMessageChange: times');
+    }
     await refreshView(ctx.store, logon);
     const node = folderNode(logon, sync.folderCounter);
     const associated = (req.importFlag & IMPORT_ASSOCIATED) !== 0;

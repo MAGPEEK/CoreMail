@@ -13,6 +13,7 @@
  * versioned by the change numbers the store keeps per event version.
  * 10.16.0: the Contacts folder's messages are its contacts, versioned the same way per contact version.
  */
+import { createLogger } from '@coremail/core';
 import { lookupProperty } from '../props/bag.js';
 import { evaluateRestriction } from '../props/restriction.js';
 import { messageSummaryBag } from '../objects/props.js';
@@ -38,6 +39,15 @@ import { refreshView } from '../rop/ops/common.js';
 import type { LogonState } from '../objects/state.js';
 import type { AssociatedRecord, CalendarEventRecord, ContactRecord, MailStore, MessageSummary, SyncRow } from '../store/types.js';
 import type { PropertyBag } from '../props/bag.js';
+
+const log = createLogger('mapi:ics');
+
+/** 10.16.3 (debug): which folder a download covers and what it sends (change numbers capped at 20). */
+function logPlan(folderCounter: bigint, kind: SyncConfig['kind'], state: IcsState, logon: LogonState, fields: Record<string, unknown>): void {
+  if (!log.isLevelEnabled('debug')) return;
+  const seenUpTo = state.cnsetSeen.ranges(logon.guids.replica).at(-1)?.high.toString() ?? null;
+  log.debug({ folder: folderCounter.toString(), kind, seenUpTo, ...fields }, 'ICS download planned');
+}
 
 export interface DownloadTransfer {
   source: FastTransferSource;
@@ -137,6 +147,10 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
     },
   };
   const plan = planContents(input);
+  logPlan(config.folderCounter, 'contents', state, logon, {
+    highestModSeq: highestModSeq.toString(), changes: plan.changes.length,
+    changeNumbers: plan.changes.slice(0, 20).map((m) => m.modSeq.toString()), readChanges: plan.readChanges.length, deletedRanges: plan.deleted.length,
+  });
   const changeCtx = { store, logon, folderCounter: config.folderCounter, config, filter: propertyFilter(config) };
   const faiChange = (r: AssociatedRecord): FxPiece[] => objectChange(changeCtx, {
     counter: r.counter, bag: associatedBag(logon.guids, logon.named, r), recipients: [], attachments: [], associated: true,
@@ -202,6 +216,7 @@ async function hierarchyDownload(store: MailStore, logon: LogonState, config: Sy
     knownClientIds: await knownClientIds(store, logon, state),
   };
   const plan = planHierarchy(input);
+  logPlan(config.folderCounter, 'hierarchy', state, logon, { changes: plan.changes.length, deletedRanges: plan.deleted.length });
   function* elements(): Generator<FxPiece[]> {
     for (const node of plan.changes) yield folderChange(logon, node, config.folderCounter, config);
     yield tail([deletions(logon, plan.deleted, [])], hierarchyStateAfter(input, plan, plan.changes.length, true), 'hierarchy');
