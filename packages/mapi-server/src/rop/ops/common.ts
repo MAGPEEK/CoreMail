@@ -4,6 +4,7 @@ import { globcntOf, replidOf, REPLID } from '../../ids.js';
 import { MailboxView, type FolderNode } from '../../objects/mailbox-view.js';
 import { registerAppointmentNames } from '../../objects/appointment.js';
 import { registerContactNames } from '../../objects/contact.js';
+import { watchFolders } from '../../objects/folder-watch.js';
 import { messageCounter } from '../../ics/keys.js';
 import type { LogonState } from '../../objects/state.js';
 import type { MailStore, MessageSummary } from '../../store/types.js';
@@ -49,6 +50,7 @@ export async function refreshView(store: MailStore, logon: LogonState): Promise<
     store.contactBook(logon.mailbox),
   ]);
   logon.view = new MailboxView(folders, pointers, calendars, associated, contacts);
+  watchFolders(logon);
   // A write while loading may not be in this view: it is not kept.
   if (memo && memo.generation === generation) memo.views.set(logon, logon.view);
   // A client may resolve the appointment property names without asking to create them.

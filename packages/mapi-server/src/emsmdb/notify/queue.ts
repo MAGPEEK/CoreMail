@@ -9,8 +9,12 @@
  * changes costs one entry per folder / table. The queue is bounded; beyond the
  * bound the oldest entries go — a TableChanged for the client's views is
  * queued with every change, so a dropped NewMail never leaves a stale view.
+ * 10.16.4: a hierarchy table told row by row gets no TableChanged; a dropped
+ * row event becomes a TableChanged for its table, so the client re-reads it.
  */
-import { NOTIFY_HEADER_SIZE, PENDING_SIZE, ropNotify, ropPending } from './data.js';
+import { NOTIFY_HEADER_SIZE, PENDING_SIZE, ropNotify, ropPending, tableChangedData } from './data.js';
+
+const ROW_EVENT_KEY = /:(row|add|del):/;
 
 export const MAX_QUEUED_NOTIFICATIONS = 512;
 
@@ -35,9 +39,18 @@ export class NotificationQueue {
     for (const n of list) {
       this.items.delete(n.key);
       this.items.set(n.key, n);
-      if (this.items.size > MAX_QUEUED_NOTIFICATIONS) this.items.delete(this.items.keys().next().value!);
+      while (this.items.size > MAX_QUEUED_NOTIFICATIONS) this.evictOldest();
     }
     for (const wake of [...this.waiters]) wake();
+  }
+
+  private evictOldest(): void {
+    const [key, old] = this.items.entries().next().value!;
+    this.items.delete(key);
+    if (!ROW_EVENT_KEY.test(key)) return;
+    const table = `${old.handle}:table`;
+    this.items.delete(table);
+    this.items.set(table, { key: table, handle: old.handle, logonId: old.logonId, data: tableChangedData() });
   }
 
   /** Calls `wake` once when something is queued; returns the cancel function. */

@@ -12,7 +12,7 @@ import {
   makeId, folderEntryId, messageEntryId, addressBookEntryId, objectKey, SpecialCounter, FREEBUSY_ITEMS_KEY,
 } from '../ids.js';
 import { changeKey, changeNumberId, downloadPcl, folderChangeNumber, messageCounter, predecessorChangeList, sourceKey } from '../ics/keys.js';
-import type { FolderNode } from './mailbox-view.js';
+import type { FolderNode, MailboxView } from './mailbox-view.js';
 import type { LogonState, AttachmentState, RecipientState } from './state.js';
 import { DELETED_APPOINTMENT_FLAG, type AttachmentRecord, type MessageContent, type MessageSummary } from '../store/types.js';
 
@@ -77,12 +77,26 @@ const NO_COMMIT = new Date(Date.UTC(2000, 0, 1));
  * (MS-OXCFOLD 2.2.2.2.1.14 / .15): the newest change or deletion of an item and the recorded
  * deletions (DAV tombstones). A cached-mode client compares them with what it kept from its last
  * synchronization of the folder to decide whether to synchronize its contents again (MS-OXCFXICS
- * 3.1.5.3: the folder's change number does not move when its items change). Mail folders: null,
- * not served (mail reaches a cached-mode client through NewMail).
+ * 3.1.5.3: the folder's change number does not move when its items change).
+ * 10.16.4: every other folder: when the service saw its contents or subfolders change
+ * (objects/folder-watch.ts) — a mail moved, flagged or deleted by another client reaches a
+ * cached-mode client through these values too. null only on a view that was not stamped (the
+ * first view of a logon).
  */
 export function folderCommit(node: FolderNode): { at: Date; deleted: number } | null {
   const c = node.calendar?.commit ?? node.contacts?.commit;
-  return c ? { at: c.at ?? NO_COMMIT, deleted: c.deleted } : null;
+  return c ? { at: c.at ?? NO_COMMIT, deleted: c.deleted } : node.watch ? { at: node.watch.at, deleted: node.watch.deleted } : null;
+}
+
+const FOLDER_FLAG_IPM = 1;
+const FOLDER_FLAG_SEARCH = 2;
+const FOLDER_FLAG_NORMAL = 4;
+
+/** 10.16.4: PidTagFolderFlags (MS-OXCFOLD 2.2.2.2.1.5): IPM below "Top of Information Store"; a search folder or a generic one. */
+function folderFlags(view: MailboxView, node: FolderNode): number {
+  let ipm = false;
+  for (let p = node.parentCounter; p !== null && !ipm; p = view.get(p)?.parentCounter ?? null) ipm = p === SpecialCounter.IpmSubtree;
+  return (ipm ? FOLDER_FLAG_IPM : 0) | (node.special === 'reminders' ? FOLDER_FLAG_SEARCH : FOLDER_FLAG_NORMAL);
 }
 
 export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
@@ -123,6 +137,9 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
     bag.set(Tag.LocalCommitTimeMax, commit.at);
     bag.set(Tag.DeletedCountTotal, commit.deleted);
   }
+  // 10.16.4: what a cached-mode client reads beside them in its root hierarchy table
+  if (node.watch) bag.set(Tag.HierRev, node.watch.hierRev);
+  bag.set(Tag.FolderFlags, folderFlags(view, node));
   if (node.containerClass) bag.set(Tag.ContainerClass, node.containerClass);
   if (node.record) {
     bag.set(Tag.CreationTime, node.record.createdAt);

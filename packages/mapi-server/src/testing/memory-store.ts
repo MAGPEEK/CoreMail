@@ -127,7 +127,10 @@ export class MemoryStore implements MailStore {
 
   async listFolders(mailboxId: string): Promise<FolderRecord[]> {
     return this.folders.filter((f) => f.mailboxId === mailboxId)
-      .map(({ mailboxId: _m, ...f }) => ({ ...f, clientId: this.mapiObjects.find((o) => o.folderId === f.id)?.clientId ?? null }));
+      .map(({ mailboxId: _m, ...f }) => ({
+        ...f, clientId: this.mapiObjects.find((o) => o.folderId === f.id)?.clientId ?? null,
+        modSeq: this.messages.filter((m) => m.summary.folderId === f.id).reduce((max, m) => (m.summary.modSeq > max ? m.summary.modSeq : max), 0n),
+      }));
   }
 
   /** A summary with its MapiObject data (only while the row lies in the ID's mailbox). */

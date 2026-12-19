@@ -94,6 +94,9 @@ export const Tag = {
   /** 10.16.2: PidTagLocalCommitTimeMax / PidTagDeletedCountTotal (MS-OXCFOLD 2.2.2.2.1.14 / .15). */
   LocalCommitTimeMax: tag(0x670a, T.Time),
   DeletedCountTotal: tag(0x670b, T.Integer32),
+  /** 10.16.4: PidTagHierRev / PidTagFolderFlags (MS-OXCFOLD 2.2.2.2.1.9 / .5). */
+  HierRev: tag(0x4082, T.Time),
+  FolderFlags: tag(0x66a8, T.Integer32),
   AttributeHidden: tag(0x10f4, T.Boolean),
   MessageSizeExtended: tag(0x0e08, T.Integer64),
 

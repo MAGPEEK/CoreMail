@@ -94,6 +94,14 @@ const composed = (over: Record<string, unknown> = {}) => ({
   inReplyTo: null, attachments: [], ...over,
 });
 
+test('10.16.4 listFolders: the newest modSeq among the messages of each folder (tombstones too; 0n: none)', async () => {
+  addMessage('m1', 'inbox', 1);
+  addMessage('m2', 'inbox', 2);
+  Object.assign(db.messages[1]!, { modSeq: 9n, deletedAt: new Date(0) });
+  const folders = await store.listFolders('mb1');
+  assert.deepEqual(folders.filter((f) => f.id === 'inbox' || f.id === 'sent').map((f) => [f.id, f.modSeq]), [['inbox', 9n], ['sent', 0n]]);
+});
+
 test('resolveLogon: own mailbox (empty Essdn or own DN), shared mailbox with access, none without', async () => {
   assert.deepEqual(await store.resolveLogon(USER, ''), OWN);
   assert.deepEqual(await store.resolveLogon(USER, legacyDnFor('u1')), OWN);

@@ -60,6 +60,11 @@ export interface FolderRecord {
   createdAt: Date;
   /** The ID the client assigned (cached mode, MapiObject): replaces the folder counter. */
   clientId: bigint | null;
+  /**
+   * 10.16.4 (listFolders only): highest modSeq among the folder's messages (0n: none). With the
+   * counts it tells that the contents changed (objects/folder-watch.ts).
+   */
+  modSeq?: bigint;
 }
 
 /**

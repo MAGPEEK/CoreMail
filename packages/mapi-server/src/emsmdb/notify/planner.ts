@@ -17,21 +17,31 @@
  *    hierarchy table gets TableRowModified with the new row of each changed
  *    folder it shows instead (MS-OXCNOTIF 3.1.4.3: informative notifications
  *    whenever possible): a cached-mode client watches the commit values in its
- *    root hierarchy table to know which folders to synchronize.
+ *    root hierarchy table to know which folders to synchronize. 10.16.4: a
+ *    hierarchy table whose rows the client read gets exactly what changed in
+ *    them — TableRowAdded / TableRowDeleted / TableRowModified, also when the
+ *    folder list changed (such a client does not read the table again after
+ *    TableChanged); TableChanged stays for tables without known rows.
  * Folders are identified by their global counter, messages by their UID
  * (ids.ts); the encoded IDs carry replica ID 1.
  */
 import type { MailboxChangeEvent } from '@coremail/core';
 import { makeId } from '../../ids.js';
-import { folderModifiedData, newMailData, NotificationType, tableChangedData, tableRowModifiedData } from './data.js';
+import { folderModifiedData, newMailData, NotificationType, tableChangedData, tableRowData, type TableRowEvent } from './data.js';
 import type { QueuedNotification } from './queue.js';
 import type { NotificationSubscription, TableSource } from '../../objects/state.js';
 
 /** 10.16.2: `commit` = the folder's PidTagLocalCommitTimeMax / PidTagDeletedCountTotal (bus.ts), absent: not compared. */
 export interface FolderFacts { counter: bigint; total: number; unread: number; commit?: string }
 
-/** 10.16.2: the new row of a changed folder in a hierarchy table; `after` = folder ID of the row before it (0n: first). */
-export interface RowChange { counter: bigint; after: bigint; data: Buffer }
+/**
+ * 10.16.2: the new row of a changed folder in a hierarchy table; `after` = folder ID of the row before it (0n: first).
+ * 10.16.4: `kind`: the folder's row changed, appeared or left (deleted: no `after` / `data` on the wire).
+ */
+export interface RowChange { kind: TableRowEvent; counter: bigint; after: bigint; data: Buffer }
+
+/** Queue key part per row event: a row added and then changed (or deleted) before the client asks keeps both events, in order. */
+const ROW_KEY: Readonly<Record<TableRowEvent, string>> = { modified: 'row', added: 'add', deleted: 'del' };
 
 /** A message that appeared; `counter` = its MAPI message counter (ics/keys messageCounter). */
 export interface NewMessageFact { folderCounter: bigint; counter: bigint; read: boolean }
@@ -46,10 +56,10 @@ export interface PlanInput {
   newMessages: readonly NewMessageFact[];
   subscriptions: ReadonlyArray<{ handle: number; subscription: NotificationSubscription }>;
   /**
-   * 10.16.2: `rowChanges` (hierarchy tables): the rows of the given changed folders the table shows,
+   * 10.16.2: `rowChanges` (hierarchy tables): what changed in the rows the client read (10.16.4: none: []),
    * null when only TableChanged describes the change (rows not read yet, sorted or restricted).
    */
-  tables: ReadonlyArray<{ handle: number; source: TableSource; rowChanges?: (counters: readonly bigint[]) => RowChange[] | null }>;
+  tables: ReadonlyArray<{ handle: number; source: TableSource; rowChanges?: () => RowChange[] | null }>;
   /** 10.11: folders whose content changed with the same counts (appointments changed in place): ObjectModified anyway. */
   modified?: ReadonlySet<bigint>;
 }
@@ -63,7 +73,8 @@ function covers(sub: NotificationSubscription, folderCounter: bigint): boolean {
 }
 
 function factsChanged(before: FolderFacts | undefined, after: FolderFacts): boolean {
-  return !before || before.total !== after.total || before.unread !== after.unread || before.commit !== after.commit;
+  // 10.16.4: no commit value before = the logon's first view (mail folders only, not stamped): nothing to compare
+  return !before || before.total !== after.total || before.unread !== after.unread || (before.commit !== undefined && before.commit !== after.commit);
 }
 
 export function planNotifications(input: PlanInput): QueuedNotification[] {
@@ -96,11 +107,10 @@ export function planNotifications(input: PlanInput): QueuedNotification[] {
   const hierarchyChange = input.kinds.includes('folders') || recounted.length > 0;
   const touchedCounters = new Set(touched.map((f) => f.counter));
   for (const { handle, source, rowChanges } of input.tables) {
-    const rows = source.kind === 'hierarchy' && hierarchyChange && !input.kinds.includes('folders')
-      ? rowChanges?.(recounted.map((f) => f.counter)) ?? null : null;
+    const rows = source.kind === 'hierarchy' ? rowChanges?.() ?? null : null;
     if (rows) {
       for (const r of rows) {
-        out.push({ key: `${handle}:row:${r.counter}`, handle, logonId: input.logonId, data: tableRowModifiedData(makeId(r.counter), r.after, r.data) });
+        out.push({ key: `${handle}:${ROW_KEY[r.kind]}:${r.counter}`, handle, logonId: input.logonId, data: tableRowData(r.kind, makeId(r.counter), r.after, r.data) });
       }
       continue;
     }

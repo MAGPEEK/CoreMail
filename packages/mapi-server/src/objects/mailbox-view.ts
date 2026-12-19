@@ -49,6 +49,8 @@ export interface FolderNode {
   calendar?: CalendarRecord;
   /** 10.16.0: the address book the Contacts folder shows. */
   contacts?: ContactBook;
+  /** 10.16.4: when the logon saw the contents / the subfolder list change (objects/folder-watch.ts; absent on a view not stamped). */
+  watch?: { at: Date; deleted: number; hierRev: Date };
 }
 
 const SPECIALS: ReadonlyArray<{ special: SpecialFolder; counter: bigint; parent: bigint | null; name: string; hidden: boolean; cls: string | null }> = [

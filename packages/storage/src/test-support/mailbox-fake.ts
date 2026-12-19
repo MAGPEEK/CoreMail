@@ -142,11 +142,15 @@ export function createFake(db: FakeDb) {
         return list.map((r) => project(table, r, select));
       },
       count: async ({ where }: { where?: Row } = {}) => rows().filter((x) => match(table, x, where)).length,
-      /** groupBy with one key and _count._all (what the MAPI FAI counts need). */
-      groupBy: async ({ by, where }: { by: string[]; where?: Row }) => {
-        const counts = new Map<unknown, number>();
-        for (const r of rows().filter((x) => match(table, x, where))) counts.set(r[by[0]!], (counts.get(r[by[0]!]) ?? 0) + 1);
-        return [...counts].map(([k, n]) => ({ [by[0]!]: k, _count: { _all: n } }));
+      /** groupBy with one key, _count._all (what the MAPI FAI counts need) and _max of the fields asked (the MAPI folder list). */
+      groupBy: async ({ by, where, _max }: { by: string[]; where?: Row; _max?: Row }) => {
+        const groups = new Map<unknown, Row[]>();
+        for (const r of rows().filter((x) => match(table, x, where))) groups.set(r[by[0]!], [...(groups.get(r[by[0]!]) ?? []), r]);
+        const max = (list: Row[], f: string): unknown => list.map((r) => r[f]).reduce((a, b) => (cmp(b, a) > 0 ? b : a));
+        return [...groups].map(([k, list]) => ({
+          [by[0]!]: k, _count: { _all: list.length },
+          ...(_max ? { _max: Object.fromEntries(Object.keys(_max).map((f) => [f, max(list, f)])) } : {}),
+        }));
       },
       aggregate: async ({ where }: { where?: Row }) => {
         const list = rows().filter((x) => match(table, x, where));

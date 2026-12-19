@@ -11,7 +11,9 @@
  *  - TableModified / TableChanged (0x0100, TableEventType 0x0001) for an open
  *    hierarchy or contents table: the client re-reads the table;
  *  - 10.16.2: TableModified / TableRowModified (0x0005) for a folder row of a
- *    hierarchy table whose properties changed: the new row in the table's columns.
+ *    hierarchy table whose properties changed: the new row in the table's columns;
+ *  - 10.16.4: TableRowAdded (0x0003) / TableRowDeleted (0x0004) for a folder that
+ *    appeared in / left a hierarchy table.
  */
 import { BufferWriter } from '../../wire/writer.js';
 
@@ -30,7 +32,8 @@ const FLAG_TOTAL_COUNT = 0x1000;
 const FLAG_UNREAD_COUNT = 0x2000;
 const FLAG_MESSAGE = 0x8000;
 const TABLE_CHANGED = 0x0001;
-const TABLE_ROW_MODIFIED = 0x0005;
+const TABLE_ROW_EVENT = { added: 0x0003, deleted: 0x0004, modified: 0x0005 } as const;
+export type TableRowEvent = keyof typeof TABLE_ROW_EVENT;
 /**
  * 10.16.2: largest row a TableRowModified carries; a larger one is announced as TableChanged. Far
  * below the u16 TableRowDataSize and the 0x8000 output payload of an Execute, so a queued row
@@ -71,14 +74,13 @@ export function tableChangedData(): Buffer {
  * 10.16.2: TableModified / TableRowModified (TableEventType 0x0005) for a folder row of a hierarchy
  * table (no M bit: no message ID or instance fields): TableRowFolderID, InsertAfterTableRowFolderID
  * (the row before it, 0 = first), TableRowDataSize, TableRowData (PropertyRow of the table's columns).
+ * 10.16.4: TableRowAdded (0x0003) has the same fields; TableRowDeleted (0x0004) only TableRowFolderID.
  */
-export function tableRowModifiedData(folderId: bigint, insertAfterFolderId: bigint, row: Buffer): Buffer {
+export function tableRowData(event: TableRowEvent, folderId: bigint, insertAfterFolderId: bigint, row: Buffer): Buffer {
   if (row.length > MAX_TABLE_ROW_SIZE) throw new RangeError(`table row of ${row.length} bytes is too large for a notification`);
-  return new BufferWriter(22 + row.length)
-    .u16(NotificationType.TableModified).u16(TABLE_ROW_MODIFIED)
-    .u64(folderId).u64(insertAfterFolderId)
-    .u16(row.length).bytes(row)
-    .toBuffer();
+  const w = new BufferWriter(22 + row.length).u16(NotificationType.TableModified).u16(TABLE_ROW_EVENT[event]).u64(folderId);
+  if (event !== 'deleted') w.u64(insertAfterFolderId).u16(row.length).bytes(row);
+  return w.toBuffer();
 }
 
 /** RopNotify response: RopId 0x2A, NotificationHandle, LogonId, NotificationData. */

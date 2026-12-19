@@ -9,6 +9,8 @@
  * that appeared since the last announcement (by the mailbox modSeq). Changes
  * are handled one after the other per session. Tables that get a
  * TableChanged drop their row snapshot, so the client's re-read is current.
+ * 10.16.4: a hierarchy table whose rows the client read is told what changed
+ * in them (hierarchyRows) and keeps a current snapshot.
  * Sessions ended by a credential change or the protocol switch are gone from
  * the registry and get nothing.
  *
@@ -29,7 +31,7 @@ import { MAX_TABLE_ROW_SIZE, NotificationType } from './data.js';
 import { planNotifications, type FolderFacts, type NewMessageFact, type RowChange } from './planner.js';
 import { messageCounter } from '../../ics/keys.js';
 import { folderCommit } from '../../objects/props.js';
-import { makeId } from '../../ids.js';
+import { globcntOf } from '../../ids.js';
 import { Tag } from '../../props/tags.js';
 import type { PropertyBag } from '../../props/bag.js';
 import type { MailboxView } from '../../objects/mailbox-view.js';
@@ -54,7 +56,7 @@ function folderFacts(view: MailboxView): Map<bigint, FolderFacts> {
   const out = new Map<bigint, FolderFacts>();
   for (const { node } of view.descendants(view.special('root').counter)) {
     const c = folderCommit(node);
-    const commit = c ? { commit: `${c.at.getTime()}:${c.deleted}` } : {}; // 10.16.2: a change in place moves the commit values only
+    const commit = c ? { commit: `${c.at.getTime()}:${c.deleted}` } : {}; // 10.16.2: a change in place moves the commit values only (10.16.4: of mail folders too)
     if (node.record) out.set(node.counter, { counter: node.counter, total: node.record.totalCount, unread: node.record.unreadCount, ...commit });
     else if (node.calendar) out.set(node.counter, { counter: node.counter, total: node.calendar.eventCount, unread: 0, ...commit });
     else if (node.contacts) out.set(node.counter, { counter: node.counter, total: node.contacts.count, unread: 0, ...commit });
@@ -63,33 +65,42 @@ function folderFacts(view: MailboxView): Map<bigint, FolderFacts> {
 }
 
 /**
- * 10.16.2: the new rows of changed calendar / Contacts folders in a hierarchy table (TableRowModified),
- * also kept in the table's snapshot. The rows come from the view: a cached-mode client keeps its root
- * hierarchy table without reading it again after TableChanged, so one folder-list change must not end
- * row notifications for it. null when only TableChanged describes the change (as before 10.16.2): a
- * mail folder changed, no columns, sorted or restricted, a snapshot no longer in step with the view,
- * a row too large for a notification.
+ * 10.16.2 / 10.16.4: what changed in a hierarchy table since the rows the client last read or was told
+ * (the table's snapshot), in the table's columns: TableRowDeleted for a folder that left, then
+ * TableRowAdded / TableRowModified in row order (MS-OXCNOTIF 3.1.4.3: informative notifications whenever
+ * possible). A cached-mode client keeps its root hierarchy table without reading it again after
+ * TableChanged: it learns from these rows — the commit values of any folder, a new, renamed or deleted
+ * folder — what to synchronize. The snapshot follows (`fresh`: it is current, the bus keeps it).
+ * null when only TableChanged describes the change: rows not read yet, no columns, sorted or
+ * restricted, a row too large for a notification.
  */
-function hierarchyRows(logon: LogonState, table: TableState): (counters: readonly bigint[]) => RowChange[] | null {
-  return (counters) => {
+function hierarchyRows(logon: LogonState, table: TableState, fresh: Set<TableState>): () => RowChange[] | null {
+  return () => {
     const src = table.source;
-    if (table.columns.length === 0 || table.sort.length > 0 || table.restriction || src.kind !== 'hierarchy') return null;
-    if (!logon.view.get(src.folderCounter)) return null;
-    if (counters.some((c) => { const node = logon.view.get(c); return !node?.calendar && !node?.contacts; })) return null;
-    const current = hierarchyBags(logon, src);
     const kept = table.rows;
-    const fid = (r: PropertyBag | undefined): unknown => r?.get(Tag.FolderId);
-    if (kept && (kept.length !== current.length || kept.some((r, i) => fid(r) !== fid(current[i])))) return null;
-    const out: Array<RowChange & { i: number }> = [];
-    for (const counter of counters) {
-      const i = current.findIndex((r) => fid(r) === makeId(counter));
-      if (i < 0) continue; // a folder this table does not show
-      const data = encodeTableRow(table, current[i]!);
+    if (!kept || table.columns.length === 0 || table.sort.length > 0 || table.restriction || src.kind !== 'hierarchy') return null;
+    if (!logon.view.get(src.folderCounter)) return null;
+    const current = hierarchyBags(logon, src);
+    // the snapshot follows even when an oversized row falls back to TableChanged: the client does not re-read
+    table.rows = current;
+    table.position = Math.min(table.position, current.length);
+    fresh.add(table);
+    const fid = (r: PropertyBag): bigint => r.get(Tag.FolderId) as bigint;
+    const told = new Map(kept.map((r) => [fid(r), r]));
+    const shown = new Map(current.map((r) => [fid(r), r]));
+    // a folder under another parent took another place in the table: its row left and came back
+    const gone = (id: bigint): boolean => shown.get(id)?.get(Tag.ParentFolderId) !== told.get(id)?.get(Tag.ParentFolderId);
+    const empty = Buffer.alloc(0);
+    const out: RowChange[] = [...told.keys()].filter(gone).map((id) => ({ kind: 'deleted', counter: globcntOf(id), after: 0n, data: empty }));
+    for (const [i, row] of current.entries()) {
+      const id = fid(row);
+      const data = encodeTableRow(table, row);
+      const was = gone(id) ? undefined : told.get(id);
+      if (was && encodeTableRow(table, was).equals(data)) continue;
       if (data.length > MAX_TABLE_ROW_SIZE) return null;
-      out.push({ i, counter, after: i > 0 ? fid(current[i - 1]) as bigint : 0n, data });
+      out.push({ kind: was ? 'modified' : 'added', counter: globcntOf(id), after: i > 0 ? fid(current[i - 1]!) : 0n, data });
     }
-    if (kept) for (const { i } of out) kept[i] = current[i]!;
-    return out.map(({ counter, after, data }) => ({ counter, after, data }));
+    return out;
   };
 }
 
@@ -151,15 +162,16 @@ async function notifyLogon(session: MapiSession, logon: LogonState, change: Mail
     kinds = folderSetChanged ? ['messages', 'folders'] : ['messages'];
     modified = changedFolders;
   }
+  const fresh = new Set<TableState>();
   const planned = planNotifications({
     logonId: logon.logonId, kinds, changedFolders, before, after: folderFacts(view),
     newMessages: arrived, subscriptions: targets.subscriptions, ...(modified ? { modified } : {}),
-    tables: targets.tables.map((t) => (t.source.kind === 'hierarchy' ? { ...t, rowChanges: hierarchyRows(logon, t.table) } : t)),
+    tables: targets.tables.map((t) => (t.source.kind === 'hierarchy' ? { ...t, rowChanges: hierarchyRows(logon, t.table, fresh) } : t)),
   });
   const changedTables = new Set(planned.filter((n) => n.key.endsWith(':table')).map((n) => n.handle));
-  for (const t of targets.tables) if (changedTables.has(t.handle)) t.table.rows = null;
+  for (const t of targets.tables) if (changedTables.has(t.handle) && !fresh.has(t.table)) t.table.rows = null;
   if (!session.closed) session.notifications.push(planned);
-  // 10.15.0 (debug): what a change queued, as `<handle>:table` / `:row:<folder>` / `:folder:<counter>` / `:new:<folder>:<message>`
+  // 10.15.0 (debug): what a change queued, as `<handle>:table` / `:row:<folder>` (10.16.4: `:add:` / `:del:`) / `:folder:<counter>` / `:new:<folder>:<message>`
   // 10.16.3: with the session (digest prefix, as on 'MAPI Execute')
   if (log.isLevelEnabled('debug')) log.debug({ session: session.id.slice(0, 8), logonId: logon.logonId, queued: planned.map((n) => n.key) }, 'MAPI notifications queued');
 }

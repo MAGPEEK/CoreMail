@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.16.4] — 2026-12-19 — Live changes for cached-mode desktop clients
+
+### Fixed
+
+- **MAPI cached mode: changes from other clients did not reach the desktop client.** A folder created, renamed or deleted, a mail moved, flagged or deleted, or an event made in webmail, IMAP or ActiveSync only showed up in a cached-mode desktop client after a restart. Every folder now serves PidTagLocalCommitTimeMax, PidTagDeletedCountTotal, PidTagHierRev and PidTagFolderFlags (MS-OXCFOLD), and the client's root hierarchy table is told exactly what changed in its rows (TableRowModified / TableRowAdded / TableRowDeleted, MS-OXCNOTIF 3.1.4.3) instead of only TableChanged, which such a client does not re-read. The change times are kept per mailbox in the service process; after a service restart every folder looks changed once.
+
+---
+
 ## [10.16.3] — 2026-12-19 — Sending from cached-mode desktop clients
 
 ### Fixed

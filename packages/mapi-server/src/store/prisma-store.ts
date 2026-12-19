@@ -386,7 +386,16 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     },
 
     async listFolders(mailboxId) {
-      return withClientIds(await prisma.folder.findMany({ where: { mailboxId }, select: FOLDER_SELECT, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] }));
+      const rows = await prisma.folder.findMany({ where: { mailboxId }, select: FOLDER_SELECT, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] });
+      // 10.16.4: the newest write per folder; every message write goes through the message store.
+      // shortcut: reads the (folderId, modSeq) index entries of every message of the mailbox on each folder
+      // list load, reuse the result while Mailbox.highestModSeq stands when large mailboxes make it slow.
+      const [folders, newest] = await Promise.all([
+        withClientIds(rows),
+        rows.length === 0 ? [] : prisma.message.groupBy({ by: ['folderId'], where: { folderId: { in: rows.map((r) => r.id) } }, _max: { modSeq: true } }),
+      ]);
+      const modSeq = new Map(newest.map((r) => [r.folderId, r._max.modSeq ?? 0n]));
+      return folders.map((f) => ({ ...f, modSeq: modSeq.get(f.id) ?? 0n }));
     },
 
     async createFolder(mailbox, parent, displayName) {

@@ -1,6 +1,6 @@
 {
   "name": "@coremail/caldav-server",
-  "version": "10.16.3",
+  "version": "10.16.4",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",

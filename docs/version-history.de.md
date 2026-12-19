@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.16.4** — Desktop-Clients im Cache-Modus sehen Änderungen aus Webmail, IMAP und ActiveSync (Ordner, verschobene Mails, Termine) ohne Neustart ([Release Notes](releases/v10.16.4.md)).
 - **v10.16.3** — Desktop-Clients im Cache-Modus können über MAPI wieder senden (RopTransportSend) ([Release Notes](releases/v10.16.3.md)).
 - **v10.16.2** — Desktop-Clients im Cache-Modus erhalten Termine und Kontakte aus Webmail, CalDAV/CardDAV und ActiveSync ([Release Notes](releases/v10.16.2.md)).
 - **v10.16.1** — Desktop-Kalender über MAPI zeigt Termine auch nach einem Neustart des Servers (Eigenschafts-IDs werden pro Postfach gespeichert) ([Release Notes](releases/v10.16.1.md)).

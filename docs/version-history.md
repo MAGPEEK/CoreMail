@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.16.4** — Cached-mode desktop clients pick up changes from webmail, IMAP and ActiveSync (folders, moved mail, events) without a restart ([release notes](releases/v10.16.4.md)).
 - **v10.16.3** — Cached-mode desktop clients can send over MAPI (RopTransportSend) ([release notes](releases/v10.16.3.md)).
 - **v10.16.2** — Cached-mode desktop clients receive events and contacts made in webmail, CalDAV/CardDAV or ActiveSync ([release notes](releases/v10.16.2.md)).
 - **v10.16.1** — Desktop calendar over MAPI keeps showing appointments after a server restart (named-property IDs stored per mailbox) ([release notes](releases/v10.16.1.md)).
