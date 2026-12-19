@@ -163,6 +163,11 @@ dump_preflight() {
       fi
       ;;
   esac
+  # 10.15.1: root writes the dump — never through a symlink planted by another user
+  if [ -L "${BACKUP_DIR}" ]; then
+    DUMP_PROBLEM="backup directory ${BACKUP_DIR} is a symbolic link (COREMAIL_SCHEMA_BACKUP_DIR)"
+    return 1
+  fi
   if ! mkdir -p "${BACKUP_DIR}" 2>/dev/null || [ ! -w "${BACKUP_DIR}" ]; then
     DUMP_PROBLEM="backup directory ${BACKUP_DIR} is not writable (COREMAIL_SCHEMA_BACKUP_DIR)"
     return 1

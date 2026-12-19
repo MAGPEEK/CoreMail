@@ -272,7 +272,7 @@ in your shell.
 
 | Container | User (UID:GID) | Directory | What the image does by itself |
 |---|---|---|---|
-| coremail | `node` 1000:1000 | `/data` → `/data/objects` 0750, files 0640 | The entrypoint (root) creates `STORAGE_PATH`, `chown -R node:node` it when its owner is not `node`, and `chmod 750`. `/data/backups` is created by root, 0700/0600 files. `/data` itself is left as it is (root-owned is fine). |
+| coremail | `node` 1000:1000 | `/data` → `/data/objects` 0750, files 0640 | The entrypoint (root) creates `STORAGE_PATH`, `chown -R node:node` it when its owner is not `node`, and `chmod 750`. `/data/backups` is created by root, 0700/0600 files. Since 10.15.1 `/data` itself belongs to root (a node-owned `/data` from an older volume is handed back at start); a storage or backup directory that is a symlink is refused. |
 | postgres | `postgres` 70:70 (alpine! The Debian image uses 999) | `/var/lib/postgresql/data` 0700 | The entrypoint chowns the data directory to `postgres` and sets 0700. |
 | redis | `redis` 999:1000 | `/data` | The entrypoint chowns `/data` to `redis`. |
 | rspamd | `_rspamd` 11333:11333 | `/var/lib/rspamd` | Runs as `_rspamd` directly — a bind mount must belong to 11333. |

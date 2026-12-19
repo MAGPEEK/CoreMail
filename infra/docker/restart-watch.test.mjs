@@ -17,7 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, statSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +51,23 @@ test('per-boot secret: 64 hex, rotated per start, stale request deleted, not wor
   const b = py(`${load}print(rw.write_token())`, dir);
   assert.notEqual(a, b, 'a new secret on every start');
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('run dir (10.15.1): created when missing, a symlink refused, root:node 1770 as root', { skip }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'rw-'));
+  const dir = join(base, 'restart');
+  py(`${load}rw.ensure_run_dir(${JSON.stringify(dir)})`, dir);
+  const st = statSync(dir);
+  assert.ok(st.isDirectory(), 'missing directory created (Kubernetes emptyDir)');
+  if (process.getuid?.() === 0) assert.equal(st.mode & 0o7777, 0o1770);
+  const target = join(base, 'elsewhere');
+  mkdirSync(target);
+  const link = join(base, 'link');
+  symlinkSync(target, link);
+  const before = statSync(target).mode;
+  assert.throws(() => py(`${load}rw.ensure_run_dir(${JSON.stringify(link)})`, link), /not a directory/);
+  assert.equal(statSync(target).mode, before, 'symlink target untouched');
+  rmSync(base, { recursive: true, force: true });
 });
 
 test('check: right secret accepted once per cooldown; old fixed token / wrong / oversized / symlink / FIFO rejected', { skip }, () => {

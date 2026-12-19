@@ -183,7 +183,10 @@ test('conflicts: a resource keeps its kind, UIDs are unique across contacts and 
   assert.equal(clash.status, 409);
   assert.match(clash.text, /no-uid-conflict/);
   assert.match(clash.text, /erika\.vcf/);
-  assert.equal((await dav('PUT', '/dav/addressbooks/mallory/default/grp-v4.vcf', { user: 'mallory', body: V4_GROUP, type: 'text/vcard' })).status, 403);
+  // 10.15.1: another user's id answers the neutral 409 of events/tasks, not a 403 existence oracle
+  const foreign = await dav('PUT', '/dav/addressbooks/mallory/default/grp-v4.vcf', { user: 'mallory', body: V4_GROUP, type: 'text/vcard' });
+  assert.equal(foreign.status, 409);
+  assert.doesNotMatch(foreign.text, /grp-v4|alice/);
 });
 
 test('deleting a contact removes it from every group (vCard and members) and changes the group ETag', async () => {

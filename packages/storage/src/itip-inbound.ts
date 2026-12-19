@@ -47,6 +47,7 @@ import {
 } from '@coremail/core/calendar';
 import { expandOccurrences } from '@coremail/core/recurrence';
 import { isAlignedWithAny } from '@coremail/core/domain-alignment';
+import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { announceCalendarChange } from './realtime/announce.js';
 
@@ -340,9 +341,25 @@ export async function processITipInbound(rawBuffer: Buffer, ctx: ITipContext): P
   // The From header alone is forgeable: the attendee must be authenticated.
   if (!isAttendeeAuthenticated(reply.attendeeEmail, ctx.senderAuth)) return false;
 
+  // 10.15.1: optimistic concurrency — a write that lost against a concurrent REPLY or
+  // organizer edit (updatedAt changed) re-reads the event and applies the REPLY again.
+  for (let attempt = 0; attempt < REPLY_WRITE_ATTEMPTS; attempt++) {
+    const outcome = await applyReplyOnce(reply, ctx.recipientUserId);
+    if (outcome !== 'conflict') return outcome;
+  }
+  log.warn({ uid: reply.uid, attendee: reply.attendeeEmail }, 'iTIP REPLY not applied: the event kept changing concurrently');
+  return false;
+}
+
+const log = createLogger('storage:itip');
+/** Bounded re-reads when the event changed between read and write. */
+const REPLY_WRITE_ATTEMPTS = 5;
+
+/** One read-apply-write round; 'conflict' when the event changed since it was read. */
+async function applyReplyOnce(reply: ParsedReply, recipientUserId: string): Promise<boolean | 'conflict'> {
   const event = await prisma.calendarEvent.findFirst({
-    where: { uid: reply.uid, calendar: { userId: ctx.recipientUserId } },
-    select: { id: true, calendarId: true, sequence: true, attendees: true, icalData: true, organizer: true },
+    where: { uid: reply.uid, calendar: { userId: recipientUserId } },
+    select: { id: true, calendarId: true, sequence: true, attendees: true, icalData: true, organizer: true, updatedAt: true },
   });
   if (!event) return false;
 
@@ -351,7 +368,7 @@ export async function processITipInbound(rawBuffer: Buffer, ctx: ITipContext): P
 
   // Only the organizer's copy takes REPLYs — not an invitee's copy of the same meeting
   if (event.organizer) {
-    const own = await recipientAddresses(ctx.recipientUserId);
+    const own = await recipientAddresses(recipientUserId);
     if (!own.has(event.organizer.trim().replace(/^mailto:/i, '').toLowerCase())) return false;
   }
 
@@ -387,10 +404,11 @@ export async function processITipInbound(rawBuffer: Buffer, ctx: ITipContext): P
     : null;
   if (ridKey && !icalData) return false; // instance reply that could not be applied
 
-  await prisma.calendarEvent.update({
-    where: { id: event.id },
+  const { count } = await prisma.calendarEvent.updateMany({
+    where: { id: event.id, updatedAt: event.updatedAt },
     data: { attendees: attendees as object, ...(icalData ? { icalData } : {}) },
   });
+  if (count === 0) return 'conflict';
   // 9.4: the organizer's open webmail shows the new attendee status right away
   announceCalendarChange([event.calendarId], { action: 'update', ids: [event.id] });
   return true;

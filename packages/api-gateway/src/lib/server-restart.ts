@@ -5,9 +5,9 @@
  * of tini = PID 1). It can neither signal supervisord nor use its control socket
  * (root-only, chmod 0700). The root event listener `restart-watch`
  * (infra/docker/restart-watch.py) writes a new random secret to
- * /var/run/supervisor/restart.token on every container start (root:node 0440).
+ * /var/run/supervisor/restart/restart.token on every container start (root:node 0440).
  * To restart, this gateway writes that secret into
- * /var/run/supervisor/restart.request; the listener checks the file every 5 s
+ * /var/run/supervisor/restart/restart.request; the listener checks the file every 5 s
  * (TICK_5), compares in constant time and sends SIGTERM to supervisord, which
  * stops every program gracefully and exits; tini exits, the container stops and
  * its restart policy (`restart: unless-stopped`, Kubernetes `restartPolicy:
@@ -30,9 +30,9 @@ import { getRedisClient, createLogger } from '@coremail/core';
 
 const log = createLogger('admin:restart');
 
-/** Directory shared with restart-watch (writable by supervisord's run dir owner). */
+/** Directory shared with restart-watch (root:node 1770; supervisord's own run dir is root-only — 10.15.1). */
 export function restartDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env['COREMAIL_RESTART_DIR'] || '/var/run/supervisor';
+  return env['COREMAIL_RESTART_DIR'] || '/var/run/supervisor/restart';
 }
 export const TOKEN_FILE_NAME = 'restart.token';
 export const REQUEST_FILE_NAME = 'restart.request';

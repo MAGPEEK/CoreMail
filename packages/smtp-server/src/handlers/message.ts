@@ -272,6 +272,9 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       ...(opts.quarantineRelease ? { quarantineRelease: true } : {}),
       trace:     trace.stages(),
       ...(opts.traceId ? { traceId: opts.traceId } : {}),
+      ...(opts.deliveryKey ? { deliveryKey: opts.deliveryKey } : {}),
+      // the message-wide verdict, not this recipient's own junk list: extra deliveries run once per message
+      ...(opts.toJunk ? { forceJunk: true } : {}),
     });
     if (decision === 'stop') {
       return transportOutcome.rejected || (transportOutcome.quarantined && !opts.quarantineRelease) ? 'withheld' : 'stored';

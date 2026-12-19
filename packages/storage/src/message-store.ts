@@ -523,6 +523,8 @@ export async function moveMessages(
     const followUp = newFlags ? followUpAfterKeywords(m, newFlags) : null;
     const data = {
       // w3: the creator claim ("own items" of folder permissions) never travels to another mailbox
+      // 10.15.1: a moved message is live (out of Deletions too); retention sets softDeletedAt via opts.data
+      softDeletedAt: null,
       ...(followUp ?? {}), ...(crossMailbox ? { createdBy: null } : {}), ...(opts.data ?? {}),
       folderId: targetFolderId, uid: newUid, modSeq, changeKey: modSeq.toString(),
       ...(crossMailbox ? { createdModSeq: modSeq } : {}),
@@ -596,9 +598,10 @@ export interface CopyOpts {
 
 /**
  * Fields that identify a row or are derived per copy and must not be duplicated
- * (w3: `createdBy` — a copy is a new item, its creator is set by the caller).
+ * (w3: `createdBy` — a copy is a new item, its creator is set by the caller;
+ * 10.15.1: `softDeletedAt` — a copy is a live message, also out of Deletions).
  */
-const NON_COPY_FIELDS = new Set(['id', 'folderId', 'uid', 'modSeq', 'createdModSeq', 'changeKey', 'createdAt', 'threadId', 'attachments', 'createdBy']);
+const NON_COPY_FIELDS = new Set(['id', 'folderId', 'uid', 'modSeq', 'createdModSeq', 'changeKey', 'createdAt', 'threadId', 'attachments', 'createdBy', 'softDeletedAt']);
 
 /**
  * Copy messages into `targetFolderId` with fresh UIDs (never the source UIDs) and

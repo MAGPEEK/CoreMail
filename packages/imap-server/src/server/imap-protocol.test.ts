@@ -1012,8 +1012,9 @@ describe('CREATE, DELETE and RENAME (RFC 9051 §6.3.4–6)', () => {
       { id: 'f-leaf', mailboxId: 'mb1', name: 'Leaf', displayName: 'Leaf', parentId: 'f-mid' },
     );
 
-    assert.equal((await client.cmd('DELETE Archive')).status, 'OK');
-    assert.ok(db.folders.some((f) => f.name === 'Archive.2025'), 'RFC 9051 §6.3.5: inferior names remain');
+    db.folders.push({ id: 'f-proj', mailboxId: 'mb1', name: 'Proj', displayName: 'Proj' }, { id: 'f-proj-2025', mailboxId: 'mb1', name: 'Proj.2025', displayName: '2025' });
+    assert.equal((await client.cmd('DELETE Proj')).status, 'OK');
+    assert.ok(db.folders.some((f) => f.name === 'Proj.2025'), 'RFC 9051 §6.3.5: inferior names remain');
 
     assert.equal((await client.cmd('DELETE Mid')).status, 'OK');
     assert.ok(!db.folders.some((f) => f.id === 'f-mid'));
@@ -1055,6 +1056,25 @@ describe('CREATE, DELETE and RENAME (RFC 9051 §6.3.4–6)', () => {
     assert.equal(response.status, 'NO');
   });
 
+  test('10.15.1: DELETE of a top-level system folder fails with NO [CANNOT], even when it is empty', async (t) => {
+    const { client, db } = await login(t);
+    db.folders.push({ id: 'f-trash', mailboxId: 'mb1', name: 'Trash', displayName: 'Trash' });
+
+    for (const name of ['Trash', 'Sent', 'Archive']) {
+      assert.match((await client.cmd(`DELETE ${name}`)).tagged, new RegExp(`NO \\[CANNOT\\] ${name} is a system folder$`), name);
+    }
+    assert.ok(['f-trash', 'f-sent', 'f-archive'].every((id) => db.folders.some((f) => f.id === id)), 'nothing deleted');
+  });
+
+  test('10.15.1: RENAME of a top-level system folder fails with NO [CANNOT]; its inferiors may still be renamed', async (t) => {
+    const { client, db } = await login(t);
+
+    assert.match((await client.cmd('RENAME Sent Gesendet')).tagged, /NO \[CANNOT\] Sent is a system folder/);
+    assert.match((await client.cmd('RENAME Archive Old')).tagged, /NO \[CANNOT\] Archive is a system folder/);
+    assert.ok(db.folders.some((f) => f.name === 'Sent') && db.folders.some((f) => f.name === 'Archive.2025'));
+    assert.equal((await client.cmd('RENAME Archive.2025 Archive.Y2025')).status, 'OK');
+  });
+
   test('DELETE of a missing mailbox fails with NO', async (t) => {
     const { client } = await login(t);
 
@@ -1084,8 +1104,9 @@ describe('CREATE, DELETE and RENAME (RFC 9051 §6.3.4–6)', () => {
     // RFC 9051 §6.3.6: 'If the name has inferior hierarchical names, then the inferior hierarchical names
     // MUST also be renamed. For example, a rename of "foo" to "zap" will rename "foo/bar" to "zap/bar".'
     const { client, db } = await login(t);
+    db.folders.push({ id: 'f-work-2025', mailboxId: 'mb1', name: 'Work.2025', displayName: '2025' });
 
-    await client.cmd('RENAME Archive Old');
+    await client.cmd('RENAME Work Old');
 
     assert.ok(db.folders.some((f) => f.name === 'Old.2025'), db.folders.map((f) => f.name).join(','));
   });
@@ -2150,10 +2171,11 @@ describe('mailbox names (RFC 9051 §5.1, RFC 3501 §5.1.3)', () => {
   test('RENAME of a mailbox with inferiors renames them as well', async (t) => {
     const { client, db } = await login(t);
 
-    const response = await client.cmd('RENAME Archive Old');
+    db.folders.push({ id: 'f-work-2025', mailboxId: 'mb1', name: 'Work.2025', displayName: '2025' });
+    const response = await client.cmd('RENAME Work Old');
 
     assert.equal(response.status, 'OK');
-    assert.deepEqual(db.folders.map((f) => f.name).filter((n) => n.startsWith('Old') || n.startsWith('Archive')).sort(), ['Old', 'Old.2025']);
+    assert.deepEqual(db.folders.map((f) => f.name).filter((n) => n.startsWith('Old') || n.startsWith('Work')).sort(), ['Old', 'Old.2025']);
   });
 
   // v8.0 review: up to 7.0.0, CREATE stored non-ASCII names as the client sent them

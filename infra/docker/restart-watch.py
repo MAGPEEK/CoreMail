@@ -8,7 +8,11 @@ logs can contain attacker-controlled text (a login e-mail, a path, a header),
 and supervisor's stdout capture mode would turn such text into events (and an
 injected BEGIN marker alone would swallow every following log line).
 
-  start  this listener generates a random secret (32 bytes, hex) and writes it to
+  start  this listener checks RUN_DIR (10.15.1: its own directory, created when
+         missing — a Kubernetes emptyDir hides the image's copy; a symlink or a
+         non-directory is refused; as root it is set to root:node 1770, sticky,
+         so node can create its request but never replace TOKEN_FILE), then
+         generates a random secret (32 bytes, hex) and writes it to
          TOKEN_FILE (root:node 0440 when running as root, else 0400); a request
          file left over from before the start is deleted.
   POST   /api/v1/admin/servers/restart → the api-gateway writes the secret into
@@ -29,7 +33,8 @@ import stat
 import sys
 import time
 
-RUN_DIR = os.environ.get('COREMAIL_RESTART_DIR', '/var/run/supervisor')
+# 10.15.1: a subdirectory — supervisord's run dir (pid file, socket) is root-only.
+RUN_DIR = os.environ.get('COREMAIL_RESTART_DIR', '/var/run/supervisor/restart')
 TOKEN_FILE = os.path.join(RUN_DIR, 'restart.token')
 REQUEST_FILE = os.path.join(RUN_DIR, 'restart.request')
 COOLDOWN_SECONDS = 120
@@ -47,6 +52,28 @@ def remove(path):
         os.unlink(path)
     except FileNotFoundError:
         pass
+
+
+def ensure_run_dir(run_dir=RUN_DIR):
+    """RUN_DIR as a real directory: created when missing, never used through a symlink.
+
+    As root its owner/mode are set through a descriptor opened without following
+    links. Raises ValueError when the path is not a directory.
+    """
+    try:
+        os.mkdir(run_dir, 0o700)
+    except FileExistsError:
+        pass
+    if not stat.S_ISDIR(os.lstat(run_dir).st_mode):
+        raise ValueError('%s is not a directory' % run_dir)
+    fd = os.open(run_dir, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    try:
+        if os.geteuid() == 0:
+            import pwd
+            os.fchown(fd, 0, pwd.getpwnam(READER_USER).pw_gid)
+            os.fchmod(fd, 0o1770)
+    finally:
+        os.close(fd)
 
 
 def write_token(token_file=TOKEN_FILE, request_file=REQUEST_FILE):
@@ -120,6 +147,7 @@ def parse_tokens(line):
 
 
 def main():
+    ensure_run_dir()
     token = write_token()
     log('ready (secret rotated)')
     watch = Watch(token)

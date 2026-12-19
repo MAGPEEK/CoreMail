@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.15.1] — 2026-12-19 — Audit fixes: DKIM on junk forwards, container ownership, permissions, concurrent writes
+
+### Security
+
+- **Transport rules:** mail filed as Junk (for example a forged sender using one of our domains) is no longer sent to external redirect or add-recipient targets, so it no longer leaves the server signed with our DKIM key. Local copies are still made, filed as Junk too; when an external target is skipped the original stays in Junk.
+- **Container (Docker Compose):** code and directories that root runs or opens (`/app`, supervisord's log and run directories, `/data`) no longer belong to the service user `node`, so a compromised service can no longer become root at the next start. The BCP restart request moves to its own sticky directory `/var/run/supervisor/restart`; the entrypoint no longer changes ownership through a symlinked storage directory and the schema sync writes no dump into a symlinked backup directory. A node-owned `/data` from an older volume is handed back to root at start.
+- **Shared and delegated mailboxes:** the webmail API needs the delete right to set `\Deleted`, as IMAP STORE does; the edit right alone no longer allows it, also not by writing a system flag in another letter case.
+- **CalDAV/CardDAV:** a WRITE grantee who reuses the UID of a CONFIDENTIAL event gets a plain `no-uid-conflict` 409 without the event's resource name; another user's contact id gets the same neutral 409 as events and tasks instead of a 403.
+
+### Fixed
+
+- **IMAP:** DELETE and RENAME refuse the system folders (Drafts, Sent, Trash, Junk, Archive) at the top level of the own and shared mailboxes (`NO [CANNOT] <name> is a system folder`), like the other protocols; an empty Trash could be deleted before.
+- **Transport rules:** copies (compliance BCC, redirects) and rule-reject DSNs are no longer duplicated when the sender retries after a temporary 451.
+- **Recoverable Items:** a message moved or copied out of Deletions (for example over IMAP) is a normal message again: desktop clients show it and retention handles it.
+- **Meeting replies:** two attendee replies arriving at the same time both keep their response (each reply is applied to the latest version of the event).
+- **Quota:** incoming mail is no longer refused with "mailbox full" for up to a minute after the user freed space (a refusal is re-checked against the database, at most every 5 seconds per mailbox).
+- **JMAP:** Email/set no longer moves or destroys a message again after IMAP moved or expunged it moments earlier; the id is reported `notFound`, retention and folder counters stay right.
+
+---
+
 ## [10.15.0] — 2026-12-19 — Glass panes in webmail, desktop calendar fixes
 
 ### Added

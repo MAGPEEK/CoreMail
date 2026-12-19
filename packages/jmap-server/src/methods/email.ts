@@ -296,7 +296,7 @@ export async function runEmailSet(
       await destroyEmail(account, msg);
       r.destroyed.push(id);
     } catch (e) {
-      r.notDestroyed[id] = setError('serverFail', e instanceof Error ? e.message : undefined);
+      r.notDestroyed[id] = isSetError(e) ? e : setError('serverFail', e instanceof Error ? e.message : undefined);
     }
   }
   return r;

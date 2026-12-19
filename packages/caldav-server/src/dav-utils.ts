@@ -384,9 +384,12 @@ export function isUniqueViolation(err: unknown): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'P2002';
 }
 
-/** CALDAV:no-uid-conflict (RFC 4791 §5.3.2.1) naming the resource that holds the UID. */
-export function sendUidConflict(res: Response, href: string): void {
-  sendDavError(res, 409, 'c:no-uid-conflict', (el) => { el.ele('d:href').txt(href); });
+/**
+ * CALDAV:no-uid-conflict (RFC 4791 §5.3.2.1) naming the resource that holds the UID;
+ * without `href` when the caller may not see that resource (10.15.1).
+ */
+export function sendUidConflict(res: Response, href?: string): void {
+  sendDavError(res, 409, 'c:no-uid-conflict', href ? (el) => { el.ele('d:href').txt(href); } : undefined);
 }
 
 /** Express 4 does not catch rejected promises — answer 500 instead of crashing/hanging. */

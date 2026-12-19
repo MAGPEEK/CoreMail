@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  folders, messages, settings, writes, summarySelects, auditRows, seed, addFolder, addMessage, msg, folderById,
+  folders, messages, settings, writes, summarySelects, auditRows, seed, addFolder, addMessage, addFolderPerm, msg, folderById,
   tok, call, S, D, flush, type Row,
 } from '../test-support/foreign-mailbox-fixture.js';
 
@@ -300,4 +300,19 @@ test('A3: writes in a foreign mailbox are audited (shared → sharedMailbox id, 
   await call('POST', `${S('sm2')}/folders`, t, { name: 'nope' });
   await flush();
   assert.deepEqual(auditRows, []);
+});
+
+test('10.15.1: a grantee with the edit right but not the delete right cannot set \\Deleted (like IMAP STORE)', async () => {
+  addFolder('f-erin-proj', 'mb-erin', 'Projekte');
+  addMessage('m-p1', 'f-erin-proj');
+  addFolderPerm('f-erin-proj', 'user:hank', 0x421); // read + edit all + visible, no delete
+  const t = tok('hank');
+  const del = await call('PATCH', `${D('mb-erin')}/messages/m-p1`, t, { flags: ['\\Deleted'] });
+  assert.deepEqual([del.status, del.json['code']], [403, 'NO_PERMISSION']);
+  assert.deepEqual(msg('m-p1')['flags'], [], 'nothing written');
+  assert.equal((await call('PATCH', `${D('mb-erin')}/messages/m-p1`, t, { flags: ['\\Flagged'] })).status, 200, 'other flags need only the edit right');
+  // a case-only spelling is the same flag: no way around the delete right, stored canonically
+  assert.equal((await call('PATCH', `${D('mb-erin')}/messages/m-p1`, t, { flags: ['\\FLAGGED', '\\deleted'] })).status, 403);
+  assert.equal((await call('PATCH', `${D('mb-erin')}/messages/m-p1`, t, { flags: ['\\FLAGGED'] })).status, 200);
+  assert.deepEqual(msg('m-p1')['flags'], ['\\Flagged']);
 });

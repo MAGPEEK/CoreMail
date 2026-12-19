@@ -712,6 +712,9 @@ describe('CREATE/DELETE/RENAME and ACL rights', () => {
     assert.equal((await client.cmd('DELETE "Shared/team@example.test/Renamed"')).status, 'OK');
     assert.match((await client.cmd('CREATE "Shared/ro@example.test/New"')).tagged, /NO \[NOPERM\]/);
     assert.match((await client.cmd(`DELETE "Other Users/carol@example.test/INBOX"`)).tagged, /NO/);
+    // 10.15.1: system folders of a foreign mailbox stay, even with FULL_ACCESS
+    assert.match((await client.cmd('DELETE "Other Users/alice@example.test/Archive"')).tagged, /NO \[CANNOT\] Archive is a system folder/);
+    assert.match((await client.cmd('RENAME "Other Users/alice@example.test/Archive" "Other Users/alice@example.test/Alt"')).tagged, /NO \[CANNOT\] Archive is a system folder/);
     assert.match((await client.cmd('CREATE "Shared/team@example.test"')).tagged, /NO \[NOPERM\]/);
     assert.match((await client.cmd('CREATE "Shared/team@example.test/a.b"')).tagged, /NO \[NOPERM\]/);
   });

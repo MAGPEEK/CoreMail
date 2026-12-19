@@ -411,6 +411,20 @@ const ICS_SECRET = [
   'END:VEVENT', 'END:VCALENDAR', '',
 ].join('\r\n');
 
+test('10.15.1: a WRITE grantee PUTting the UID of a CONFIDENTIAL event gets a 409 without its href', async () => {
+  const secret = ICS_SECRET.replace('uid-secret@test', 'uid-conf-clash@test').replace('CLASS:PRIVATE', 'CLASS:CONFIDENTIAL');
+  assert.equal((await dav('PUT', `${CALW}/hidden-conf.ics`, { body: secret, type: 'text/calendar' })).status, 201);
+  const probe = ICS_TZ.replace('uid-tz@test', 'uid-conf-clash@test');
+  const asCarol = await dav('PUT', `${CAROL}/probe.ics`, { user: 'carol', body: probe, type: 'text/calendar' });
+  assert.equal(asCarol.status, 409);
+  assert.match(asCarol.text, /no-uid-conflict/);
+  assert.doesNotMatch(asCarol.text, /hidden-conf|<d:href/);
+  // the owner still learns which resource holds the UID
+  const asOwner = await dav('PUT', `${CALW}/probe.ics`, { body: probe, type: 'text/calendar' });
+  assert.equal(asOwner.status, 409);
+  assert.match(asOwner.text, /hidden-conf\.ics/);
+});
+
 test('PRIVATE mask is an allowlist: CONFERENCE/GEO/STYLED-DESCRIPTION/RELATED-TO/IMAGE/URL/X- are stripped', () => {
   const view = granteeView(ICS_SECRET, 'PRIVATE', false)!;
   assert.equal(view.masked, true);

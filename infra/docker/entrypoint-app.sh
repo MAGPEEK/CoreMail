@@ -160,6 +160,19 @@ if [ -n "${REDIS_HOST}" ]; then
   done
 fi
 
+# ── 1b. /data belongs to root (10.15.1) ──────────────────────────────────────
+# Root writes the pre-migration dump below /data (schema sync) and hands
+# /data/objects to node (step 3); a node-owned /data would let a compromised
+# service swap those paths for symlinks. Volumes created before 10.15.1 have a
+# node-owned /data — only that top directory is handed back, never its content.
+DATA_DIR=/data
+if [ "$(id -u)" = "0" ] && [ -d "${DATA_DIR}" ] && [ ! -L "${DATA_DIR}" ] \
+   && [ "${STORAGE_PATH:-/data/objects}" != "${DATA_DIR}" ] && id node >/dev/null 2>&1 \
+   && [ "$(stat -c %u "${DATA_DIR}" 2>/dev/null)" = "$(id -u node)" ]; then
+  log "Handing ${DATA_DIR} back to root (user node keeps its subdirectories)"
+  { chown root:root "${DATA_DIR}" && chmod 755 "${DATA_DIR}"; } || log "WARNING: chown ${DATA_DIR} failed"
+fi
+
 # ── 2. Create / update Prisma schema ─────────────────────────────────────────
 # Important: nc -z only checks TCP connectivity.
 # On Synology NAS (slow volume mount) the DB initialization keeps running
@@ -186,11 +199,16 @@ case "${STORAGE_DIR}" in
   /?*) ;;
   *) log "WARNING: STORAGE_PATH must be absolute (got '${STORAGE_DIR}') — skipped"; STORAGE_DIR="" ;;
 esac
+# 10.15.1: never chown through a symlink (it could point at a root-owned path)
+if [ -n "${STORAGE_DIR}" ] && [ -L "${STORAGE_DIR}" ]; then
+  log "WARNING: ${STORAGE_DIR} is a symbolic link — not handing it to user node"
+  STORAGE_DIR=""
+fi
 if [ -n "${STORAGE_DIR}" ] && { [ "${OBJECT_STORAGE:-minio}" = "filesystem" ] || [ -d "$(dirname "${STORAGE_DIR}")" ]; }; then
   if mkdir -p "${STORAGE_DIR}" 2>/dev/null; then
     if [ "$(stat -c %u "${STORAGE_DIR}" 2>/dev/null)" != "$(id -u node)" ]; then
       log "Handing ${STORAGE_DIR} to user node (first start or bind mount)"
-      chown -R node:node "${STORAGE_DIR}" || log "WARNING: chown ${STORAGE_DIR} failed"
+      chown -hR node:node "${STORAGE_DIR}" || log "WARNING: chown ${STORAGE_DIR} failed"
     fi
     chmod 750 "${STORAGE_DIR}" 2>/dev/null || true
   else

@@ -74,7 +74,12 @@ export async function applyEmailChange(
     const isSeen = after.includes('\\Seen');
     if (newFolder !== msg.folderId) {
       // Move: new UID in the target folder + new modSeq (RFC 6851 semantics for IMAP clients).
-      await moveMessages(tx, [msg.id], newFolder, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId });
+      // 10.15.1: re-checked in the UPDATE — a message IMAP moved/expunged since the read is not
+      // moved again and the counters stay; the throw rolls back the flag change too
+      const { mapping } = await moveMessages(tx, [msg.id], newFolder, {
+        targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: { folderId: msg.folderId, deletedAt: null },
+      });
+      if (mapping.length === 0) throw setError('notFound');
       await tx.folder.update({
         where: { id: msg.folderId },
         data: { totalCount: { decrement: 1 }, ...(wasSeen ? {} : { unreadCount: { decrement: 1 } }) },
@@ -98,7 +103,10 @@ export async function destroyEmail(account: AccountContext, msg: { id: string; f
     // Soft delete like IMAP EXPUNGE (30-day recovery window). The row stays as a
     // tombstone with a fresh modSeq, which lets Email/changes report it in
     // "destroyed" (RFC 8620 §5.2) instead of failing with cannotCalculateChanges.
-    await expunge(tx, [msg.id], { mailboxId });
+    // 10.15.1: a row moved or expunged by IMAP since the read keeps its deletedAt (retention
+    // window) and did not get this modSeq → notFound, the throw rolls the bump back
+    const modSeq = (await expunge(tx, [msg.id], { mailboxId, where: { folderId: msg.folderId, deletedAt: null } })).get(mailboxId);
+    if (!await tx.message.findFirst({ where: { id: msg.id, modSeq: modSeq ?? -1n }, select: { id: true } })) throw setError('notFound');
     await tx.folder.update({
       where: { id: msg.folderId },
       data: { totalCount: { decrement: 1 }, ...(msg.flags.includes('\\Seen') ? {} : { unreadCount: { decrement: 1 } }) },

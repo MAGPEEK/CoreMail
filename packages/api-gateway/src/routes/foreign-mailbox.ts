@@ -59,7 +59,7 @@ import { z } from 'zod';
 import {
   prisma, moveMessages, setFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
   reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, loadMailboxFolderAccess, accessToFolder, listableFolders,
-  canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder,
+  canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder, mayChangeFlags,
   canAdministerFolder, hasWriteRightSomewhere, folderRightsView, reparentedFolders, subfolderAuthorizer, folderNameCollision,
   isMailboxWriteBlocked, OVER_QUOTA_MESSAGE,
   type AccessibleMailbox, type FolderAccess, type FolderAccessDb, type FolderTreeNode, type MailboxFolderAccess,
@@ -101,6 +101,9 @@ const FOLDER_SELECT = {
 
 const NO_ACCESS = { error: 'Kein Zugriff auf dieses Postfach', code: 'NO_ACCESS' };
 const READ_ONLY = { error: 'Nur Lesezugriff auf dieses Postfach', code: 'READ_ONLY' };
+// 10.15.1: system flags in their canonical case — a case-only change is a change (and needs its right)
+const SYSTEM_FLAGS = ['\\Seen', '\\Answered', '\\Flagged', '\\Deleted', '\\Draft'];
+const canonicalFlag = (flag: string): string => SYSTEM_FLAGS.find((s) => s.toLowerCase() === flag.toLowerCase()) ?? flag;
 const NO_PERMISSION = { error: 'Keine Berechtigung für diese Aktion in diesem Ordner', code: 'NO_PERMISSION' };
 
 const FolderName = z.string().trim().min(1).max(100).regex(/^[^/\\]+$/, 'Ungültiger Ordnername');
@@ -593,7 +596,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     if (parsed.data.flagged !== undefined) {
       flags = parsed.data.flagged ? [...new Set([...flags, '\\Flagged'])] : flags.filter((fl) => fl !== '\\Flagged');
     }
-    if (parsed.data.flags) flags = parsed.data.flags;
+    if (parsed.data.flags) flags = parsed.data.flags.map(canonicalFlag);
 
     let target: { id: string; name: string } | null = null;
     if (parsed.data.folderId) {
@@ -605,7 +608,8 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const source = accessOf(f, msg.folderId);
     const own = ownItem(f, msg);
     const flagsChanged = flags.length !== msg.flags.length || flags.some((fl) => !msg.flags.includes(fl));
-    if ((flagsChanged && !canEditItem(source, own))
+    // \Deleted needs the delete right, every other flag the edit right (same rule as IMAP STORE)
+    if ((flagsChanged && !mayChangeFlags(source, own, msg.flags, flags))
       || (moving && !(canDeleteItem(source, own) && canCreateItems(accessOf(f, target!.id))))) {
       refuse(f, res);
       return;

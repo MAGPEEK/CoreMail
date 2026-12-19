@@ -808,8 +808,15 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
   // (v7.1.0: no longer server-wide — invitees keep their own copy). Checked on create
   // and when an update changes the UID.
   if (!existing || existing.uid !== uid) {
-    const clash = await prisma.calendarEvent.findUnique({ where: { calendarId_uid: { calendarId, uid } }, select: { id: true, calendarId: true } });
-    if (clash && clash.id !== id) { sendUidConflict(res, eventHref(userId, clash.calendarId, clash.id)); return; }
+    const clash = await prisma.calendarEvent.findUnique({
+      where: { calendarId_uid: { calendarId, uid } }, select: { id: true, calendarId: true, icalData: true, classification: true },
+    });
+    if (clash && clash.id !== id) {
+      // 10.15.1: a grantee never learns the href of an event hidden from it (CONFIDENTIAL)
+      const visible = granteeView(clash.icalData, clash.classification, access.permission === 'OWNER') !== null;
+      sendUidConflict(res, visible ? eventHref(userId, clash.calendarId, clash.id) : undefined);
+      return;
+    }
   }
 
   try {

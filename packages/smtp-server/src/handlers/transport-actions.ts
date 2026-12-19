@@ -13,8 +13,13 @@
  * Transport rules match on message content only, so every recipient of the same
  * message produces the same outcome. Side effects that are per MESSAGE (DSN,
  * extra-recipient deliveries) are de-duplicated with a short-lived "once" claim
- * keyed on the raw message hash, so a mail to N local recipients does not
+ * keyed on the SMTP transaction (StoreOptions.deliveryKey, raw message hash
+ * without one), so a mail to N local recipients — or its 451 retry — does not
  * produce N DSNs or N compliance copies.
+ *
+ * Junk (10.15.1) never gets an EXTERNAL extra delivery: it would leave signed
+ * with our DKIM key (forged local sender). Local copies stay; when an external
+ * target is skipped the original is kept (in Junk), like the 10.9.6 forward rule.
  *
  * Extra deliveries are stored with `skipTransportRules` → no rule loops.
  */
@@ -40,9 +45,13 @@ export interface TransportActionContext {
   trace?: readonly TraceStage[];
   /** 10.13: correlation id — carried into the quarantine row and redirect copies. */
   traceId?: string;
+  /** Same for a failed attempt and its retry (handlers/delivery.ts attemptKey); keys the once-claims. */
+  deliveryKey?: string;
+  /** The message is filed as Junk: no external extra deliveries. */
+  forceJunk?: boolean;
 }
 
-export interface ExtraDeliveryOptions { skipTransportRules: true; traceId?: string }
+export interface ExtraDeliveryOptions { skipTransportRules: true; traceId?: string; toJunk?: boolean }
 
 export interface TransportActionDeps {
   sendDsn: (opts: {
@@ -128,7 +137,8 @@ export async function handleTransportOutcome(
   ctx: TransportActionContext,
   deps: TransportActionDeps = defaultDeps,
 ): Promise<TransportDecision> {
-  const msgKey = crypto.createHash('sha256').update(ctx.raw).digest('hex');
+  // Not the raw hash when a transaction key exists: our Received header changes on every retry.
+  const msgKey = ctx.deliveryKey ?? crypto.createHash('sha256').update(ctx.raw).digest('hex');
 
   // 1. reject — terminal. SMTP already answered 250 → bounce via DSN.
   if (outcome.rejected) {
@@ -180,7 +190,9 @@ export async function handleTransportOutcome(
     // Same header/subject/disclaimer modifications as the original delivery.
     const extraRaw = applyOutcomeToBuffer(ctx.raw, outcome);
     const todo: string[] = [];
+    const skippedJunk: string[] = [];
     for (const addr of plan.extra) {
+      if (ctx.forceJunk && !(await deps.isLocalAddress(addr))) { skippedJunk.push(addr); continue; }
       if (await deps.claimOnce(`rcpt:${msgKey}:${addr}`)) todo.push(addr);
     }
     const local: string[] = [];
@@ -197,7 +209,7 @@ export async function handleTransportOutcome(
       try {
         // expanded per address: a failed target releases only the claim of its own address
         for (const addr of await deps.expand([rcpt])) {
-          const result = await deps.storeLocal(extraRaw, ctx.fromAddr, addr, { skipTransportRules: true, ...(ctx.traceId ? { traceId: ctx.traceId } : {}) });
+          const result = await deps.storeLocal(extraRaw, ctx.fromAddr, addr, { skipTransportRules: true, ...(ctx.traceId ? { traceId: ctx.traceId } : {}), ...(ctx.forceJunk ? { toJunk: true } : {}) });
           if (result === 'unknown') unknown.push(addr);
           if (result === 'quota') full.push(addr);
           if (result === 'policy') refused.push(addr);
@@ -237,6 +249,10 @@ export async function handleTransportOutcome(
     }
     log.info({ rcptTo: ctx.rcptTo, local, external, keepOriginal: plan.keepOriginal },
       'TransportRule recipient changes applied');
+    if (skippedJunk.length > 0) {
+      log.info({ rcptTo: ctx.rcptTo, skipped: skippedJunk }, 'TransportRule external delivery skipped for junk — original kept in Junk');
+      return 'continue';
+    }
   }
 
   return plan.keepOriginal ? 'continue' : 'stop';

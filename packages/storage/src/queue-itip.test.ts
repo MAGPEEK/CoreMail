@@ -165,7 +165,7 @@ test('processITipInbound scopes the event lookup to the recipient and rejects fo
   const updates: unknown[] = [];
   fakePrisma['calendarEvent'] = {
     findFirst: async (q: unknown) => { queries.push(q); return { id: 'e1', sequence: 1, attendees: [{ email: 'Bob@partner.example', partstat: 'NEEDS-ACTION' }] }; },
-    update: async (u: unknown) => { updates.push(u); return {}; },
+    updateMany: async (u: unknown) => { updates.push(u); return { count: 1 }; },
   };
   const m = mail('Bob <bob@partner.example>', b64Part);
   assert.equal(await processITipInbound(m, { envelopeFrom: 'mallory@evil.example', recipientUserId: 'u1', senderAuth: AUTH }), false);
@@ -206,7 +206,7 @@ function fakeEvent(over: Record<string, unknown> = {}) {
   const updates: Array<Record<string, unknown>> = [];
   fakePrisma['calendarEvent'] = {
     findFirst: async () => row,
-    update: async (u: { data: Record<string, unknown> }) => { updates.push(u.data); Object.assign(row, u.data); return row; },
+    updateMany: async (u: { data: Record<string, unknown> }) => { updates.push(u.data); Object.assign(row, u.data); return { count: 1 }; },
   };
   fakePrisma['user'] = { findUnique: async () => ({ email: 'alice@local.example' }) };
   fakePrisma['emailAlias'] = { findMany: async () => [{ address: 'team@local.example' }] };

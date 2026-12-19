@@ -278,6 +278,21 @@ test('createdModSeq marks when a row entered its mailbox (create, copy, cross-ma
   assert.equal(byId('b')['createdModSeq'], moved.modSeq);
 });
 
+test('10.15.1: a move or copy out of Recoverable Items/Deletions is a live message again (softDeletedAt cleared)', async () => {
+  const at = new Date();
+  byId('a')['softDeletedAt'] = at;
+  byId('b')['softDeletedAt'] = at;
+  await prisma.$transaction((tx) => store.moveMessages(tx, ['a'], 'archive'));
+  assert.equal(byId('a')['softDeletedAt'], null);
+  const { mapping } = await prisma.$transaction((tx) => store.copyMessages(tx, ['b'], 'archive'));
+  assert.equal(byId(mapping[0]!.newId)['softDeletedAt'] ?? null, null);
+  assert.equal(byId('b')['softDeletedAt'], at, 'the source keeps its soft-delete');
+  // retention itself moves into Deletions with an explicit softDeletedAt
+  const now = new Date();
+  await prisma.$transaction((tx) => store.moveMessages(tx, ['c'], 'archive', { data: { softDeletedAt: now } }));
+  assert.equal(byId('c')['softDeletedAt'], now);
+});
+
 test('copyMessages never reuses source UIDs and duplicates attachment rows', async () => {
   // Stale snapshot of the mailbox, as the old IMAP COPY used it: uidNext=4.
   await prisma.$transaction((tx) => store.allocate(tx, 'mb1', 2)); // concurrent writer takes 4,5

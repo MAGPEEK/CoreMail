@@ -110,6 +110,17 @@ test('receive quota: by address (user, shared, alias target), only at prohibit-s
   assert.match((await q.checkReceiveQuotaForAddress('bob@example.com', { env: {} }))!, /^552 5\.2\.2 /);
 });
 
+test('10.15.1 receive quota: a refusal is confirmed against a fresh aggregate (space freed elsewhere), at most every 5 s', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-19T10:00:00Z') });
+  addMsg('in1', 100 * MB);
+  assert.match((await q.checkReceiveQuotaForAddress('bob@example.com', { env: {} }))!, /^552 5\.2\.2 /);
+  db.messages[0]!['deletedAt'] = new Date(); // freed by another process: the cache still says 100 MB
+  t.mock.timers.tick(1000);
+  assert.match((await q.checkReceiveQuotaForAddress('bob@example.com', { env: {} }))!, /^552 5\.2\.2 /, 'within 5 s: no new SUM per refused RCPT');
+  t.mock.timers.tick(5000);
+  assert.equal(await q.checkReceiveQuotaForAddress('bob@example.com', { env: {} }), null);
+});
+
 test('warning mail: once per 24 h, again after the interval; not below the warning level', async () => {
   const t0 = new Date('2026-11-01T10:00:00Z');
   addMsg('in1', 50 * MB);

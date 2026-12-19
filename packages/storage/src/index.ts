@@ -79,6 +79,8 @@ export * from './follow-up.js';
 export * from './task-rules.js';
 export * from './task-store.js';
 export * from './folder-permissions.js';
+export * from './flag-permissions.js';
+export * from './system-folders.js';
 export * from './folder-access.js';
 export * from './folder-grantees.js';
 export * from './permission-events.js';

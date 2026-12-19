@@ -61,6 +61,11 @@ export const RECOVERABLE_ITEMS_TARGET_ERROR = 'Messages cannot be moved, copied 
 export * from '${storageUrl('folder-permissions.ts')}';
 export * from '${storageUrl('folder-access.ts')}';
 export * from '${storageUrl('folder-grantees.ts')}';
+export * from '${storageUrl('flag-permissions.ts')}';
+// system-folders.ts imports provision-mailbox (prisma), so its pure names are copied here
+// (keep in step with storage src/system-folders.ts + DEFAULT_FOLDERS)
+export const SYSTEM_FOLDER_NAMES = new Set(['INBOX', 'Drafts', 'Sent', 'Trash', 'Junk', 'Archive']);
+export const isSystemFolder = (folder) => !folder.parentId && SYSTEM_FOLDER_NAMES.has(folder.name);
 export const publishFolderPermissionChange = async (changes, fallbackUserId) => {
   (g.permissionEvents ??= []).push({ changes, fallbackUserId });
 };

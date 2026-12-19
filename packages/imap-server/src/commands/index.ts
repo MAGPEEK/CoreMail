@@ -4,7 +4,7 @@ import {
   attachmentKey, uploadBuffer, loadThreadReferences, deleteFolderMovingMail, announceFolderListChange,
   canCreateItems, canCreateSubfolder, canDeleteItem, canEditItem, canManageFolder, canReadFolder, canSeeFolder, hasAnyWriteRight,
   hasWriteRightSomewhere, reparentedFolders, folderNameCollision, refreshFolderCounters, renewFolders,
-  isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, safeAccountLabel,
+  isRecoverableItemsName, isSystemFolder, mayChangeFlags, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, safeAccountLabel,
   type FolderAccess, type FolderTreeNode, type RawSourceMessage,
 } from '@coremail/storage';
 import { type Chunk, flagList, isValidFlag, literal, joinChunks, toBuffer } from '../fetch/imap-string.js';
@@ -113,19 +113,6 @@ function mayDeleteAll(session: ImapSession, access: FolderAccess, rows: Array<{ 
 /** The \Deleted messages an EXPUNGE / CLOSE removes: all with "delete all", only own ones with "delete own". */
 function expungeable<T extends { createdBy?: string | null }>(session: ImapSession, access: FolderAccess, rows: T[]): T[] {
   return rows.filter((m) => canDeleteItem(access, m.createdBy === session.userId));
-}
-
-/**
- * May the user change a message's flags to `updated` (RFC 4314 §4: \Deleted
- * needs "t", other flags "s"/"w")? \Deleted needs the delete right, any other
- * flag the edit right — for all items, or for the user's own ones.
- */
-function mayChangeFlags(session: ImapSession, access: FolderAccess, msg: { flags: string[]; createdBy?: string | null }, updated: string[]): boolean {
-  const own = msg.createdBy === session.userId;
-  const changed = [...msg.flags.filter((f) => !hasFlag(updated, f)), ...updated.filter((f) => !hasFlag(msg.flags, f))];
-  const isDeleted = (f: string): boolean => f.toLowerCase() === '\\deleted';
-  if (changed.some(isDeleted) && !canDeleteItem(access, own)) return false;
-  return !changed.some((f) => !isDeleted(f)) || canEditItem(access, own);
 }
 
 /**
@@ -293,6 +280,7 @@ export async function handleDeleteFolder(
     sendNo(session, tag, '[NONEXISTENT] Mailbox does not exist');
     return;
   }
+  if (isSystemFolder(folder)) { sendNo(session, tag, `[CANNOT] ${folder.target.folderName} is a system folder`); return; }
   if (!canManageFolder(folder.access)) { sendNo(session, tag, NOPERM); return; }
   // w3 review: the folders linked to it move up, its inferior names lose their parent — not for a grantee
   const reparented = (tree: FolderTreeNode[]): FolderTreeNode[] => tree
@@ -345,7 +333,7 @@ export async function handleRename(
   }
   const folders = await prisma.folder.findMany({
     where: { mailboxId },
-    select: { id: true, name: true },
+    select: { id: true, name: true, parentId: true },
   });
   // Hierarchy works on display names: inferiors of a legacy (modified UTF-7)
   // folder may be stored either way. Renamed rows are written in UTF-8.
@@ -358,6 +346,7 @@ export async function handleRename(
     sendNo(session, tag, '[NONEXISTENT] Mailbox does not exist');
     return;
   }
+  if (isSystemFolder(folder)) { sendNo(session, tag, `[CANNOT] ${oldName} is a system folder`); return; }
   if (isRecoverableItemsName(newName)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_NAME_ERROR}`); return; }
   if (newName === oldName || newName.startsWith(`${oldName}${DELIMITER}`)) {
     sendNo(session, tag, '[CANNOT] A mailbox cannot be renamed into itself');
@@ -1695,7 +1684,7 @@ export async function handleStore(
   }
   // w3: all or nothing — every changed message needs the right for its change.
   const byId = new Map(messages.map((m) => [m.id, m]));
-  if (results.some((r) => r.changed && !mayChangeFlags(session, access, byId.get(r.id)!, r.flags))) {
+  if (results.some((r) => r.changed && !mayChangeFlags(access, byId.get(r.id)!.createdBy === session.userId, byId.get(r.id)!.flags, r.flags))) {
     sendNo(session, tag, NOPERM);
     return;
   }

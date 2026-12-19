@@ -250,7 +250,8 @@ carddavRouter.put('/addressbooks/:userId/default/:contactId', asyncHandler(async
   if (countVcards(vcardData) !== 1 || !parseVcard(vcardData)) { sendDavError(res, 403, 'ab:valid-address-data'); return; }
 
   const existing = await findAnyObject(id);
-  if (existing && existing.userId !== userId) { res.status(403).send('Forbidden'); return; }
+  // 10.15.1: another user's id gets the neutral 409 of events/tasks (a 403 was an existence oracle)
+  if (existing && existing.userId !== userId) { res.status(409).send('Conflict — choose another resource name'); return; }
 
   const pre = checkPreconditions('PUT', preconditionHeaders(req), existing ? etagFor(existing.id, existing.updatedAt) : null);
   if (pre !== null) { res.status(412).send('Precondition Failed'); return; }

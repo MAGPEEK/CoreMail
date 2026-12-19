@@ -278,14 +278,27 @@ RUN sed -i 's/\r$//' /entrypoint.sh /etc/supervisord.conf /usr/local/bin/coremai
  && ln -sf /usr/local/lib/coremail/decrypt-backup.mjs /usr/local/bin/coremail-decrypt-backup
 
 # ── Directories + permissions ─────────────────────────────────────────────────
-# All runtime directories belong to the node user (uid 1000, gid 1000).
 # supervisord starts as root (PID 1 via tini) and switches to node via user=node
 # for every child process — this requires the SETUID/SETGID capability.
+# 10.15.1: nothing root executes or opens is writable by node. /app (code,
+# node_modules, prisma CLI run by the root schema sync, the CLI behind
+# `docker exec coremail coremail`) stays root-owned and world-readable; the
+# services write only to /tmp, /data/objects, /home/node and the mounted
+# /secrets (the Helm chart runs this image with a read-only root filesystem and
+# exactly these writable mounts). supervisord's log/pid/socket directories are
+# root-only; the one node-writable spot there is the restart request directory
+# /var/run/supervisor/restart (root:node 1770, sticky: node cannot touch root's
+# restart.token; restart-watch.py re-creates and checks it on every start).
 # /data/objects: filesystem object storage (v8.0, volume coremail-data:/data) —
-# a fresh named volume copies this directory incl. owner/mode on first use.
-RUN mkdir -p /var/log/supervisor /var/run/supervisor /tmp/coremail /data/objects \
- && chown -R node:node /app /var/log/supervisor /var/run/supervisor /tmp/coremail /data \
- && chmod 750 /var/log/supervisor /var/run/supervisor /data /data/objects
+# a fresh named volume copies these directories incl. owner/mode on first use;
+# /data itself is root-owned (the root schema sync writes /data/backups).
+RUN mkdir -p /var/log/supervisor /var/run/supervisor/restart /tmp/coremail /data/objects \
+ && chown root:root /var/log/supervisor /var/run/supervisor /data \
+ && chmod 750 /var/log/supervisor \
+ && chmod 755 /var/run/supervisor /data \
+ && chown root:node /var/run/supervisor/restart && chmod 1770 /var/run/supervisor/restart \
+ && chown node:node /tmp/coremail /data/objects \
+ && chmod 750 /data/objects
 
 # Ports:
 #   3000 — HTTP (MWA, BCP, API, Auth, JMAP, ActiveSync, CalDAV, Autodiscover proxy)

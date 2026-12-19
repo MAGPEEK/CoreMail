@@ -121,6 +121,7 @@ function usageTtlMs(env: Record<string, string | undefined> = process.env): numb
 const usageCache = new Map<string, { bytes: number; at: number }>();
 let defaultsCache: { value: QuotaDefaults; at: number } | null = null;
 const DEFAULTS_TTL_MS = 60_000;
+const RECEIVE_RECHECK_MS = 5_000;
 
 const keyOf = (o: QuotaOwner): string => `${o.kind}:${o.id}`;
 
@@ -387,6 +388,17 @@ export async function checkReceiveQuota(owner: QuotaOwner, opts: { now?: Date; e
   } catch (err) {
     log.warn({ err, owner }, 'receive quota check failed — accepting');
     return null;
+  }
+  if (!status || status.level !== 'prohibitSendReceive') return null;
+  // 10.15.1: confirm a refusal against a fresh aggregate (space freed elsewhere counts at once),
+  // at most once per RECEIVE_RECHECK_MS per mailbox, so refused RCPTs to a full mailbox cannot each run a SUM
+  const hit = usageCache.get(keyOf(owner));
+  if (!hit || Date.now() - hit.at >= RECEIVE_RECHECK_MS) {
+    try {
+      status = await getQuotaStatus(owner, { fresh: true });
+    } catch (err) {
+      log.warn({ err, owner }, 'receive quota re-check failed — using the cached usage');
+    }
   }
   if (!status || status.level !== 'prohibitSendReceive') return null;
   void maybeSendQuotaWarning(status, opts.now);
