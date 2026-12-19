@@ -29,6 +29,11 @@ A Shared Mailbox counts as auto-mapped when any of the user's read grants
 hiding in `hiddenSharedMailboxes`; `PATCH /api/v1/user/accessible-mailboxes/:ref
 {hidden:false}` adds, `{hidden:true}` hides. Mapping never changes access.
 
+Desktop mail clients over MAPI learn the auto-mapped mailboxes from Autodiscover
+(`AlternativeMailbox`). When a grant is revoked or auto-mapping is turned off, the server
+refuses access at once, but the client removes the mailbox from its folder list only at its next
+Autodiscover refresh, which a restart of the client triggers (see *Revoking access* below).
+
 Set it: BCP → Freigegebene Postfächer → Berechtigungen ("Automatisch einblenden"),
 BCP → Postfächer → Zugriffsrechte, `POST /api/v1/admin/shared-mailboxes/:id/permissions
 {userId, permissions, autoMap}`, `POST /api/v1/admin/mailboxes/:id/delegates
