@@ -7,8 +7,9 @@
  *
  * Storage model: a message created by the client lives in the session until
  * RopSaveChangesMessage writes it as a draft (raw MIME through the message
- * store) or RopSubmitMessage sends it. Messages created in the Outbox stay in
- * the session; folder-associated messages are stored by their properties.
+ * store) or RopSubmitMessage sends it. 10.16.0: a message saved in the Outbox is
+ * a Drafts row the Outbox lists and opens until it is sent (outboxRows; before,
+ * it stayed in the session); folder-associated messages are stored by their properties.
  * Saving an opened received message does not rewrite it (CoreMail keeps the
  * original MIME). 10.11: an appointment (calendar folder, own logon) is saved
  * into its calendar event (objects/appointment-write.ts); an embedded message
@@ -24,8 +25,8 @@ import { valueBytes } from '../../objects/footprint.js';
 import { lookupProperty, setProperty, stringProp, type PropertyBag } from '../../props/bag.js';
 import { MessageFlag, RecipientKind, Tag, propIdOf } from '../../props/tags.js';
 import { isPropError } from '../../props/values.js';
-import { FREEBUSY_ITEMS_KEY, makeId } from '../../ids.js';
-import { isLocalReplicaId, messageCounter } from '../../ics/keys.js';
+import { FREEBUSY_ITEMS_KEY, makeId, messageEntryId } from '../../ids.js';
+import { isLocalReplicaId, messageCounter, sourceKey } from '../../ics/keys.js';
 import { appointmentMessage, appointmentOf, clientOwnedTags, snapshotOf } from '../../objects/appointment.js';
 import { AppointmentWriteError, appointmentBag, newAppointment, patchedAppointment } from '../../objects/appointment-write.js';
 import { associatedBag, encodeAssociated } from '../../objects/associated.js';
@@ -34,7 +35,7 @@ import { afterMeeting, prepareMeeting } from './meeting.js';
 import { isMeetingClass, meetingKindOf } from '../../objects/meeting.js';
 import type { BufferWriter } from '../../wire/writer.js';
 import {
-  messageSummaryBag, newAttachment, newMessageBag, recipientsFromRow, splitSubject,
+  messageSummaryBag, newAttachment, newMessageBag, newMessageId, recipientsFromRow, splitSubject,
 } from '../../objects/props.js';
 import { counterOf, folderNode, keepMessageId, refreshView } from './common.js';
 import { ensureContent } from './content.js';
@@ -42,11 +43,15 @@ import { composeMessage } from './compose.js';
 import { embeddedFromRaw, embedLevelOf, isEmbeddedAttachment, MAX_EMBED_DEPTH, originalOf } from '../../objects/embedded.js';
 import { blockingUpload } from '../../ics/fx-upload.js';
 import { adoptEventId, keepableClientId, recordChange, saveImported } from './sync-import.js';
+import { openContacts, persistContact, startContact } from './contacts.js';
 import {
   APPOINTMENT_RECIPIENT_COLUMNS, readRecipientRow, writeSmtpRecipientRow, writeTypedString, type ParsedRecipientRow,
 } from './recipients.js';
 import type { ImportTarget, LogonState, MessageState, RecipientState, TableState } from '../../objects/state.js';
-import { MailboxFullError, MAX_ASSOCIATED_BYTES, MAX_ASSOCIATED_PER_FOLDER, type AssociatedRecord, type CalendarEventRecord, type MailStore } from '../../store/types.js';
+import {
+  MailboxFullError, MAX_ASSOCIATED_BYTES, MAX_ASSOCIATED_PER_FOLDER, type AssociatedRecord, type CalendarEventRecord, type FolderRecord, type MailStore,
+} from '../../store/types.js';
+import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { BufferReader } from '../../wire/reader.js';
 
 const OPEN_READ_ONLY = 0x00;
@@ -62,6 +67,8 @@ const DRAFT_FLAG = '\\Draft';
  *    recipient limit (storage MAX_FLOW_RECIPIENTS).
  */
 export const MAX_RECIPIENTS = 10_000;
+/** 10.16.0: Message-IDs a logon remembers as its own until they are sent (LogonState.messageIds). */
+const MAX_ASSIGNED_IDS = 256;
 export const MAX_ATTACHMENTS = 250;
 
 /** PidTagAccess of a message (MS-OXCPRPT 2.2.1.1): read, or modify | read | delete. */
@@ -185,10 +192,12 @@ export async function findMessages(
       }
     }
   }
-  const record = node.record;
+  if (node.contacts) await openContacts(store, logon, node, counters, out, readOnly); // 10.16.0
+  // Other special folders hold no stored messages; 10.16.0: the Outbox those of outboxRows.
+  const outbox = outboxRows(logon, node);
+  const record = node.record ?? outbox?.folder;
   if (record && missing().length > 0) {
-    // Special folders (Outbox …) hold no stored messages.
-    const rest = missing();
+    const rest = missing().filter((i) => !outbox || outbox.counters.has(counters[i]!));
     const found = await store.findMessagesByCounters(record.id, rest.map((i) => counters[i]!));
     for (const i of rest) {
       const summary = found.get(counters[i]!);
@@ -202,6 +211,15 @@ export async function findMessages(
     }
   }
   return out;
+}
+
+/**
+ * 10.16.0: the messages of the Outbox (it has no folder row): the Drafts rows saved through it
+ * in this logon (persistDraft), until they are sent; null for any other folder or none.
+ */
+export function outboxRows(logon: LogonState, node: FolderNode): { folder: FolderRecord; counters: Set<bigint> } | null {
+  const folder = node.special === 'outbox' && logon.outbox?.size ? logon.view.role('drafts')?.record : undefined;
+  return folder ? { folder, counters: logon.outbox! } : null;
 }
 
 /**
@@ -331,16 +349,25 @@ export const ropCreateMessage = defineRop<CreateReq>({
     // 10.11: folder-associated messages may live in any folder; appointments in a calendar of the own mailbox.
     // 10.14.0: the Delegate Information object in Freebusy Data (MS-OXODLGT 3.1.4.2).
     const calendar = req.associated ? undefined : node.calendar;
-    if (!req.associated && !node.record && node.special !== 'outbox' && node.special !== 'freebusy' && !calendar) {
+    const contacts = req.associated ? undefined : node.contacts; // 10.16.0: a new contact
+    if (!req.associated && !node.record && node.special !== 'outbox' && node.special !== 'freebusy' && !calendar && !contacts) {
       throw new RopError(Ec.AccessDenied, 'messages cannot be created here');
     }
     if (calendar) assertCalendarWritable(logon, calendar);
     const counter = ctx.session.nextDraftCounter();
+    // 10.16.0: mail (a mail folder or the Outbox) gets its Message-ID, search and change key at once (objects/props.ts)
+    const messageId = !req.associated && !calendar && (!!node.record || node.special === 'outbox') ? newMessageId(logon.mailbox.email) : undefined;
     const message: MessageState = {
-      folderCounter, counter, summary: null, props: newMessageBag(logon, folderCounter, counter, ctx.now()),
+      folderCounter, counter, summary: null, props: newMessageBag(logon, folderCounter, counter, ctx.now(), messageId),
       recipients: [], attachments: [], nextAttachNum: 0, readOnly: false, contentLoaded: true,
-      submitted: false, associated: req.associated, imported: null,
+      submitted: false, associated: req.associated, imported: null, ...(messageId ? { messageId } : {}),
     };
+    if (messageId) {
+      // only a Message-ID this logon assigned is ever sent, and once (ropSubmitMessage); the oldest are forgotten
+      const ids = (logon.messageIds ??= new Set());
+      ids.add(messageId);
+      if (ids.size > MAX_ASSIGNED_IDS) ids.delete(ids.values().next().value!);
+    }
     if (req.associated) {
       message.props.set(Tag.Associated, true);
       message.props.set(Tag.MessageFlags, MessageFlag.Read | MessageFlag.Associated);
@@ -350,6 +377,7 @@ export const ropCreateMessage = defineRop<CreateReq>({
       message.props.set(Tag.MessageFlags, MessageFlag.Read);
       message.appointment = { calendarId: calendar.id, record: null, base: null };
     }
+    if (contacts) startContact(logon, contacts, message);
     putObject(ctx, req.outputIndex, { kind: 'message', logon, message });
     return okResponse(RopId.CreateMessage, req.outputIndex).u8(0).toBuffer();
   },
@@ -360,7 +388,7 @@ export const ropCreateMessage = defineRop<CreateReq>({
 interface SaveReq { responseIndex: number; inputIndex: number; saveFlags: number }
 
 /** 10.11: the import an appointment / FAI message came from (RopSynchronizationImportMessageChange), else null. */
-function objectImportOf(message: MessageState): Extract<ImportTarget, { kind: 'object' }> | null {
+export function objectImportOf(message: MessageState): Extract<ImportTarget, { kind: 'object' }> | null {
   return message.imported?.kind === 'object' ? message.imported : null;
 }
 
@@ -369,7 +397,7 @@ function objectImportOf(message: MessageState): Extract<ImportTarget, { kind: 'o
  * the collector's state (unless its client ID was replaced: the next download sends the
  * server copy), and a second save changes the same object.
  */
-function importSaved(logon: LogonState, message: MessageState, imp: Extract<ImportTarget, { kind: 'object' }>, cn: bigint, replaced: boolean): void {
+export function importSaved(logon: LogonState, message: MessageState, imp: Extract<ImportTarget, { kind: 'object' }>, cn: bigint, replaced: boolean): void {
   if (!replaced) recordChange(imp.uploadState, logon.guids, cn, message.associated ? 'fai' : 'seen');
   message.imported = { ...imp, clientId: null };
 }
@@ -386,7 +414,7 @@ const ASSIGNED_ON_SAVE = [
   Tag.ChangeNumber, Tag.CreationTime, Tag.LastModificationTime, Tag.MessageSize,
 ];
 
-function adoptStored(message: MessageState, stored: PropertyBag): void {
+export function adoptStored(message: MessageState, stored: PropertyBag): void {
   for (const t of ASSIGNED_ON_SAVE) {
     const v = stored.get(t);
     if (v !== undefined && !isPropError(v)) setProperty(message.props, t, v);
@@ -425,16 +453,45 @@ async function persistAssociated(store: MailStore, logon: LogonState, message: M
 async function persistDraft(store: MailStore, logon: LogonState, message: MessageState): Promise<void> {
   if (message.associated || isFreebusyItem(logon, message)) return persistAssociated(store, logon, message);
   const node = folderNode(logon, message.folderCounter);
-  if (!node.record || !isDraft(message)) return;
+  // 10.16.0: a message saved in the Outbox is committed (MS-OXCMSG 3.2.5.3) as a Drafts row the Outbox shows (outboxRows)
+  // (mail only: meeting messages and reports keep the session path, as before 10.16.0)
+  const outbox = !node.record && node.special === 'outbox';
+  const mail = /^ipm\.note(\.|$)/i.test(stringProp(message.props, Tag.MessageClass) ?? '');
+  const folder = outbox ? (mail ? logon.view.role('drafts')?.record : undefined) : node.record;
+  if (!folder || !isDraft(message)) return outbox ? outboxSaved(logon, message) : undefined;
   const composed = await composeMessage(store, message);
   const previous = message.summary;
-  const saved = await store.saveDraft(logon.mailbox, node.record.id, composed, previous).catch((err: unknown) => {
+  const saved = await store.saveDraft(logon.mailbox, folder.id, composed, previous).catch((err: unknown) => {
+    if (outbox && err instanceof MailboxFullError) return null; // a full mailbox can still send it, as before 10.16.0
     throw err instanceof MailboxFullError ? new RopError(Ec.QuotaExceeded, err.message) : err;
   });
+  if (!saved) return outboxSaved(logon, message);
   // A draft the client created in cached mode keeps the ID it assigned.
   message.summary = previous?.clientId != null ? await keepMessageId(store, logon.mailbox.mailboxId, previous, saved, previous.pcl) : saved;
+  if (outbox) {
+    logon.outbox ??= new Set();
+    logon.outbox.delete(message.counter);
+    logon.outbox.add(messageCounter(message.summary));
+  }
   message.counter = messageCounter(message.summary);
   adoptStored(message, messageSummaryBag(logon, message.folderCounter, message.summary));
+}
+
+/**
+ * 10.16.0: an Outbox message that is not written (not mail, no Drafts folder, mailbox full) stays in
+ * the session until it is sent; from the save on it has the identity of a saved message
+ * (MS-OXCMSG 3.2.5.3), from its folder and session counter, but cannot be opened again.
+ */
+function outboxSaved(logon: LogonState, message: MessageState): void {
+  const { guids } = logon;
+  const entryId = messageEntryId(guids, message.folderCounter, message.counter);
+  const identity: PropertyBag = new Map();
+  identity.set(Tag.InstID, makeId(message.counter));
+  identity.set(Tag.EntryId, entryId);
+  identity.set(Tag.RecordKey, entryId);
+  identity.set(Tag.SourceKey, sourceKey(guids, message.counter));
+  identity.set(Tag.ParentSourceKey, sourceKey(guids, message.folderCounter));
+  adoptStored(message, identity);
 }
 
 /** MailStore calendar write failures. */
@@ -536,6 +593,7 @@ export const ropSaveChangesMessage = defineRop<SaveReq>({
     if (message.imported?.kind === 'dropped') { /* the server version stays */ }
     else if (message.associated || isFreebusyItem(logon, message)) await persistAssociated(ctx.store, logon, message);
     else if (message.appointment) await persistAppointment(ctx, logon, message);
+    else if (message.contact) await persistContact(ctx, logon, message);
     else if (message.imported) await saveImported(ctx.store, logon, message);
     else await persistDraft(ctx.store, logon, message);
     return okResponse(RopId.SaveChangesMessage, req.responseIndex).u8(req.inputIndex).u64(makeId(message.counter)).toBuffer();
@@ -698,6 +756,9 @@ export const ropSubmitMessage = defineRop<SubmitReq>({
     if (message.readOnly || !isDraft(message)) throw new RopError(Ec.AccessDenied, 'only unsent messages can be submitted');
     if (message.recipients.length > MAX_RECIPIENTS) throw new RopError(Ec.TooManyRecips, `more than ${MAX_RECIPIENTS} recipients`);
     const composed = await composeMessage(ctx.store, message);
+    // 10.16.0: a stored Message-ID this logon did not assign (a copy, another protocol's draft) or already sent: a new one
+    const assigned = composed.messageId !== undefined && logon.messageIds?.has(composed.messageId) === true;
+    if (!assigned) delete composed.messageId;
     const afterSubmit = meeting ? await prepareMeeting(ctx, logon, message, meeting, composed) : null;
     const deleteAfter = lookupProperty(message.props, Tag.DeleteAfterSubmit);
     const result = await ctx.store.submit(ctx.session.user, logon.mailbox, composed, {
@@ -706,6 +767,8 @@ export const ropSubmitMessage = defineRop<SubmitReq>({
     });
     if (!result.ok) throw new RopError(SUBMIT_ERRORS[result.reason], `submit refused: ${result.reason}`);
     message.submitted = true;
+    logon.outbox?.delete(message.counter); // sent: its Drafts row is gone (store.submit)
+    if (assigned) logon.messageIds!.delete(composed.messageId!);
     if (afterSubmit) await afterMeeting(afterSubmit);
     return okResponse(RopId.SubmitMessage, req.inputIndex).toBuffer();
   },

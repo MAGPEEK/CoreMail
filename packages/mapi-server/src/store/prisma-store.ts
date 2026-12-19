@@ -26,7 +26,8 @@ import {
   announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders, isWebmailFeatureEnabled,
   freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
   deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar, eventForViewer,
-  eventHiddenFromGrantees, recordMailFlow, newTraceId, rawHeaderFacts, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
+  eventHiddenFromGrantees, recordMailFlow, newTraceId, rawHeaderFacts, createContactRow, updateContactRow, deleteContactRow,
+  contactChangeNumbers, announceUserEvent, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
 import { createRedisLocalIdStore, type LocalIdRedis, type LocalIdStore } from './local-ids.js';
@@ -55,7 +56,7 @@ const SUMMARY_SELECT = {
 const ASSOCIATED_SELECT = { counter: true, folderCounter: true, props: true, createdAt: true, updatedAt: true, changeNumber: true, pcl: true } as const;
 const associatedOf = <T extends { pcl: Uint8Array | null }>(r: T): T & { pcl: Buffer | null } => ({ ...r, pcl: r.pcl ? Buffer.from(r.pcl) : null });
 /** The MapiObject columns a client ID binds to (one of them is set, the others null). */
-const UNBOUND = { messageId: null, folderId: null, calendarId: null, calendarEventId: null } as const;
+const UNBOUND = { messageId: null, folderId: null, calendarId: null, calendarEventId: null, contactId: null } as const;
 
 const SEEN = '\\Seen';
 const DRAFT = '\\Draft';
@@ -128,11 +129,11 @@ function domainOf(address: string): string {
   return address.slice(address.lastIndexOf('@') + 1) || 'localhost';
 }
 
-/** RFC 5322 octets of a composed message. Bcc never goes into the header. */
+/** RFC 5322 octets of a composed message. Bcc never goes into the header; 10.16.0: its Message-ID kept (sanitized by the builder). */
 export function buildMime(m: ComposedMessage, from: { address: string; name: string }, date: Date): Buffer {
   return buildRfc822FromFields({
     subject: m.subject, fromAddr: from.address, fromName: from.name, toAddrs: m.to, ccAddrs: m.cc,
-    replyTo: null, messageId: `<${randomUUID()}@${domainOf(from.address)}>`, inReplyTo: m.inReplyTo,
+    replyTo: null, messageId: m.messageId ?? `<${randomUUID()}@${domainOf(from.address)}>`, inReplyTo: m.inReplyTo,
     date, bodyText: m.bodyText, bodyHtml: m.bodyHtml, ...(m.calendar ? { calendar: m.calendar } : {}),
   }, m.attachments);
 }
@@ -216,6 +217,16 @@ export const defaultStoreDeps: PrismaStoreDeps = {
  * not the owner sees PRIVATE events masked and no CONFIDENTIAL ones (`masked`, the CalDAV rule).
  */
 interface CalendarGrant { id: string; ownerUserId: string; access: CalendarAccess; masked: boolean; viewer: boolean }
+
+/**
+ * 10.16.0: whose address book a logon shows (the calendar rule above): the mailbox user's own on an
+ * own or delegated logon ('write' unless the delegation is read-only), none on a shared mailbox or
+ * while the user's contacts module is off.
+ */
+async function contactOwner(mailbox: MailboxRef): Promise<{ userId: string; access: 'write' | 'read' } | null> {
+  if (mailbox.kind === 'shared' || !(await isWebmailFeatureEnabled(mailbox.directoryId, 'contacts'))) return null;
+  return { userId: mailbox.directoryId, access: mailbox.readOnly ? 'read' : 'write' };
+}
 
 async function calendarGrants(mailbox: MailboxRef): Promise<Map<string, CalendarGrant>> {
   const out = new Map<string, CalendarGrant>();
@@ -551,10 +562,19 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
           if (sentId) {
             await storeRawInFolder({ mailboxId: mailbox.mailboxId, folderId: sentId, raw, flags: [SEEN], bccAddrs: unique(message.bcc) });
           }
-          if (opts.draft) await tombstone(mailbox, opts.draft.folderId, [{ id: opts.draft.id, flags: opts.draft.flags }]);
         });
       } catch (err) {
-        log.error({ err, userId: user.userId, jobId }, 'Sent copy / draft cleanup failed (mail was sent)');
+        log.error({ err, userId: user.userId, jobId }, 'Sent copy failed (mail was sent)');
+      }
+      // 10.16.0: a draft left behind (an Outbox message is one) could be sent again: one retry, then a warning
+      const draft = opts.draft;
+      for (let attempt = 1; draft && attempt <= 2; attempt++) {
+        try {
+          await deferMailboxChanges(() => tombstone(mailbox, draft.folderId, [{ id: draft.id, flags: draft.flags }]));
+          break;
+        } catch (err) {
+          if (attempt === 2) log.warn({ err, userId: user.userId, jobId, mailboxId: mailbox.mailboxId, draftId: draft.id }, 'MAPI draft cleanup failed twice (mail was sent, the draft stays)');
+        }
       }
       return { ok: true, jobId };
     },
@@ -660,7 +680,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
 
     async clientIdOwner(mailboxId, clientId) {
       const [o, fai] = await Promise.all([
-        prisma.mapiObject.findFirst({ where: { mailboxId, clientId }, select: { messageId: true, folderId: true, calendarId: true, calendarEventId: true } }),
+        prisma.mapiObject.findFirst({ where: { mailboxId, clientId }, select: { messageId: true, folderId: true, calendarId: true, calendarEventId: true, contactId: true } }),
         prisma.mapiAssociatedMessage.findFirst({ where: { mailboxId, counter: clientId }, select: { folderCounter: true } }),
       ]);
       if (fai) return { kind: 'associated', folderCounter: fai.folderCounter };
@@ -668,6 +688,7 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       if (o.folderId) return { kind: 'folder', folderId: o.folderId };
       if (o.calendarId) return { kind: 'calendar', calendarId: o.calendarId };
       if (o.calendarEventId) return { kind: 'event', eventId: o.calendarEventId };
+      if (o.contactId) return { kind: 'contact', contactId: o.contactId };
       if (o.messageId) {
         const live = await prisma.message.findFirst({ where: { id: o.messageId, deletedAt: null, softDeletedAt: null }, select: { id: true } });
         if (live) return { kind: 'message', messageId: o.messageId };
@@ -874,6 +895,80 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     async deleteCalendar(mailbox, calendarId) {
       if (mailbox.kind !== 'own' || mailbox.readOnly) return { ok: false, reason: 'not-found' };
       return deleteOwnCalendar(mailbox.directoryId, calendarId);
+    },
+
+    // 10.16.0: contacts. The address book is the mailbox user's (contactOwner); writes go through the
+    // storage contact writer and are announced like every other contact writer's (realtime `contacts`).
+    async contactBook(mailbox) {
+      const o = await contactOwner(mailbox);
+      if (!o) return null;
+      const [all, adopted] = await Promise.all([
+        prisma.contact.aggregate({ where: { userId: o.userId }, _count: { _all: true }, _max: { createdAt: true } }),
+        prisma.mapiObject.count({ where: { mailboxId: mailbox.mailboxId, contactId: { not: null } } }),
+      ]);
+      return { access: o.access, count: all._count._all, newest: all._max.createdAt?.getTime() ?? 0, adopted };
+    },
+
+    async contactKeys(mailbox, since) {
+      const o = await contactOwner(mailbox);
+      if (!o) return [];
+      const rows = await prisma.contact.findMany({
+        where: { userId: o.userId, ...(since ? { createdAt: { gte: since } } : {}) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, mapiObject: { select: { clientId: true, mailboxId: true } } },
+      });
+      return rows.map(({ id, mapiObject }) => ({ id, clientId: mapiObject?.mailboxId === mailbox.mailboxId ? mapiObject.clientId : null }));
+    },
+
+    async contacts(mailbox, ids) {
+      const o = ids.length === 0 ? null : await contactOwner(mailbox);
+      if (!o) return [];
+      const rows = await prisma.contact.findMany({
+        where: { userId: o.userId, id: { in: [...ids] } }, select: { id: true, vcardData: true, createdAt: true, updatedAt: true },
+      });
+      const changes = await contactChangeNumbers(mailbox.mailboxId, rows);
+      // a contact deleted while its change number was read is left out like an unknown id
+      return rows.filter((r) => changes.has(r.id)).map((r) => ({ ...r, ...changes.get(r.id)! }));
+    },
+
+    async contactChangeNumbers(mailbox) {
+      const o = await contactOwner(mailbox);
+      if (!o) return new Map();
+      const rows = await prisma.contact.findMany({ where: { userId: o.userId }, select: { id: true, updatedAt: true } });
+      return new Map([...(await contactChangeNumbers(mailbox.mailboxId, rows))].map(([id, c]) => [id, c.changeNumber]));
+    },
+
+    async createContact(mailbox, vcardData, pcl = null) {
+      const o = await contactOwner(mailbox);
+      if (o?.access !== 'write') return { ok: false, reason: 'not-found' };
+      if (await deps.writeBlocked(mailbox.mailboxId)) throw new MailboxFullError();
+      const row = await createContactRow(o.userId, vcardData, undefined, { mailboxId: mailbox.mailboxId, pcl });
+      announceUserEvent(o.userId, { type: 'contacts', action: 'create', ids: [row.id] });
+      audit(mailbox, 'mailbox.foreign.folder.update', { contacts: true, count: 1 });
+      return { ok: true, id: row.id };
+    },
+
+    async updateContact(mailbox, id, vcardData, pcl = null) {
+      const o = await contactOwner(mailbox);
+      const mine = o?.access === 'write' && await prisma.contact.findFirst({ where: { id, userId: o.userId }, select: { id: true } });
+      if (!o || !mine) return { ok: false, reason: 'not-found' };
+      if (await deps.writeBlocked(mailbox.mailboxId)) throw new MailboxFullError();
+      await updateContactRow(id, vcardData, { mailboxId: mailbox.mailboxId, pcl });
+      announceUserEvent(o.userId, { type: 'contacts', action: 'update', ids: [id] });
+      audit(mailbox, 'mailbox.foreign.folder.update', { contacts: true, count: 1 });
+      return { ok: true, id };
+    },
+
+    async deleteContacts(mailbox, ids) {
+      const o = ids.length === 0 ? null : await contactOwner(mailbox);
+      if (o?.access !== 'write') return 0;
+      const rows = await prisma.contact.findMany({ where: { userId: o.userId, id: { in: [...ids] } }, select: { id: true, uid: true, vcardData: true } });
+      const groups = new Set<string>();
+      for (const r of rows) for (const g of await deleteContactRow(o.userId, r)) groups.add(g);
+      if (rows.length === 0) return 0;
+      announceUserEvent(o.userId, { type: 'contacts', action: 'delete', ids: rows.map((r) => r.id) });
+      if (groups.size > 0) announceUserEvent(o.userId, { type: 'contacts', action: 'update', ids: [...groups] });
+      audit(mailbox, 'mailbox.foreign.message.delete', { contacts: true, count: rows.length });
+      return rows.length;
     },
 
     // shortcut: FAI rows key on the folder counter (no foreign key) and stay when their folder is deleted; purge them with the folder if that ever matters.

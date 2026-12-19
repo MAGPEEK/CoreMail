@@ -19,6 +19,8 @@
  * persistAssociated), keep client IDs the same way and are versioned by their
  * change numbers; calendar subfolders are created, renamed and deleted as
  * calendars (rop/ops/calendar.ts).
+ * 10.16.0: so are contacts (Contacts folder, rop/ops/contacts.ts persistContact); they have no
+ * read state, and a contact moved to Deleted Items is deleted.
  *
  * The collector's ICS state records the change number of every change written
  * (CnsetSeen; read states: CnsetRead; FAI messages: CnsetSeenFAI), so the client's next download does not
@@ -53,6 +55,8 @@ import {
 import { restoreAppointment, trashAppointment } from './appointment-trash.js';
 import { deleteFolderMessages } from './folder.js';
 import { appointmentOf, snapshotOf } from '../../objects/appointment.js';
+import { contactOf } from '../../objects/contact.js';
+import { assertContactsWritable, findContact, moveContacts } from './contacts.js';
 import { FREEBUSY_ITEMS_KEY, type StoreGuids } from '../../ids.js';
 import type { FolderNode } from '../../objects/mailbox-view.js';
 import type { ImportTarget, LogonState, MessageState, SyncUpload } from '../../objects/state.js';
@@ -191,7 +195,7 @@ export const ropImportMessageChange = defineRop<ImportMessageReq>({
     await refreshView(ctx.store, logon);
     const node = folderNode(logon, sync.folderCounter);
     const associated = (req.importFlag & IMPORT_ASSOCIATED) !== 0;
-    if (associated || node.calendar || node.special === 'freebusy') {
+    if (associated || node.calendar || node.contacts || node.special === 'freebusy') {
       putObject(ctx, req.outputIndex, { kind: 'message', logon, message: await objectImport(ctx, logon, sync, node, req, associated) });
       return okResponse(RopId.SynchronizationImportMessageChange, req.outputIndex).u64(0n).toBuffer();
     }
@@ -299,7 +303,11 @@ async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload
   };
   // 10.14.0: a normal message of Freebusy Data is kept like a FAI message (ids.ts FREEBUSY_ITEMS_KEY)
   const bagKey = associated ? node.counter : node.special === 'freebusy' ? FREEBUSY_ITEMS_KEY : null;
-  if (bagKey === null) {
+  // 10.16.0: a contact of the Contacts folder (rop/ops/contacts.ts persistContact)
+  if (bagKey === null && node.contacts) {
+    assertContactsWritable(logon, node.contacts);
+    message.contact = { id: null, base: null };
+  } else if (bagKey === null) {
     assertCalendarWritable(logon, node.calendar);
     message.appointment = { calendarId: node.calendar!.id, record: null, base: null };
   }
@@ -307,6 +315,11 @@ async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload
   let stored: { changeNumber: bigint; pcl: Buffer | null } | null = null;
   if (bagKey !== null) {
     stored = (await ctx.store.listAssociated(logon.mailbox.mailboxId, bagKey)).find((r) => r.counter === id) ?? null;
+  } else if (message.contact) {
+    const record = await findContact(ctx.store, logon, id);
+    // the client's change applies to the contact as the server has it now
+    if (record) message.contact = { id: record.id, base: contactOf(logon, node.counter, id, record) };
+    stored = record;
   } else {
     const record = await findCalendarItem(ctx.store, logon, node.calendar!.id, id);
     // the client's change applies to the appointment as the server has it now
@@ -495,7 +508,7 @@ export const ropImportReadStateChanges = defineRop<ReadStateReq>({
     await refreshView(ctx.store, logon);
     const node = folderNode(logon, sync.folderCounter);
     // 10.11: appointments have no read state (a calendar download sends none): nothing to apply
-    if (node.calendar) return okResponse(RopId.SynchronizationImportReadStateChanges, req.inputIndex).toBuffer();
+    if (node.calendar || node.contacts) return okResponse(RopId.SynchronizationImportReadStateChanges, req.inputIndex).toBuffer();
     const folderId = folderRecordId(node);
     const wanted = new Map<bigint, boolean>();
     for (const s of req.states) {
@@ -536,6 +549,20 @@ export const ropImportMessageMove = defineRop<MoveReq>({
     const targetNode = folderNode(logon, sync.folderCounter);
     const folder = globcntOfSourceKey(logon.guids, req.sourceFolder);
     const sourceNode = folder !== null ? logon.view.get(folder) : undefined;
+    if (targetNode.contacts || sourceNode?.contacts) {
+      // 10.16.0: a contact moved to Deleted Items is deleted (rop/ops/contacts.ts moveContacts)
+      const id = globcntOfSourceKey(logon.guids, req.sourceMessage);
+      if (!sourceNode?.contacts) {
+        // moved back into Contacts: the client's copy of a deleted contact is not in Deleted Items either
+        const there = sourceNode?.record && id !== null && (await ctx.store.findMessagesByCounters(sourceNode.record.id, [id])).has(id);
+        if (!there) throw new RopError(Ec.NotFound, 'source message not found');
+      }
+      if (id === null || (await moveContacts(ctx.store, logon, sourceNode, targetNode, [id], false)) === 0) throw new RopError(Ec.NotFound, 'source contact not found');
+      // nothing takes the destination ID: known as replaced, the next download of Deleted Items removes the client's copy
+      const destination = globcntOfSourceKey(logon.guids, req.destinationMessage);
+      if (destination !== null && isLocalReplicaId(destination)) await ctx.store.addReplacedLocalIds(logon.mailbox.mailboxId, [destination]);
+      return okResponse(RopId.SynchronizationImportMessageMove, req.inputIndex).u64(0n).toBuffer();
+    }
     if (targetNode.calendar || sourceNode?.calendar) {
       await importAppointmentMove(ctx, logon, sync, sourceNode, targetNode, req);
       return okResponse(RopId.SynchronizationImportMessageMove, req.inputIndex).u64(0n).toBuffer();

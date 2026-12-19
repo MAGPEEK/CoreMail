@@ -121,6 +121,8 @@ export interface ComposedMessage {
   cc: string[];
   bcc: string[];
   inReplyTo: string | null;
+  /** 10.16.0: the Message-ID it is stored and sent with (PidTagInternetMessageId); absent: a new one. */
+  messageId?: string;
   /** 10.11.2: `embeddedMessage` = an attached message (message/rfc822, sent unencoded: storage buildRfc822FromFields). */
   attachments: Array<{ filename: string; mimeType: string; contentId: string | null; inline: boolean; content: Buffer; embeddedMessage?: boolean }>;
   /** 10.11: a meeting message: its iMIP calendar object (sent inline as text/calendar and as invite.ics). */
@@ -194,6 +196,42 @@ export interface CalendarEventRecord {
 export type CalendarEventWrite = { ok: true; id: string } | { ok: false; reason: 'not-found' | 'invalid' | 'uid-clash' };
 /** 10.11: result of a calendar create / rename / delete. */
 export type CalendarWrite = { ok: true; id: string } | { ok: false; reason: 'not-found' | 'invalid' | 'default-calendar' };
+
+/**
+ * 10.16.0: the logon's address book, shown in the Contacts folder: the contacts of the mailbox's
+ * user (own logon: the user's own; delegated logon: the delegator's). Shared mailboxes have none.
+ */
+export interface ContactBook {
+  /** 'write': an own logon or a delegation with full access; 'read': a read-only delegation. */
+  access: 'write' | 'read';
+  count: number;
+  /** createdAt (ms) of the newest contact, 0: none; with `count` and `adopted` what tells a logon its contact IDs are unchanged (rop/ops/contacts.ts contactItems). */
+  newest: number;
+  /** Contacts that keep an ID a desktop client assigned in this mailbox (MapiObject). */
+  adopted: number;
+}
+
+/** 10.16.0: what a contact's message ID derives from (ids.ts contactCounters). */
+export interface ContactKey {
+  id: string;
+  /** The ID a desktop client assigned to the contact (MapiObject), null: derived from the contact. */
+  clientId: bigint | null;
+}
+
+/** 10.16.0: a contact; its vCard is the source of every contact property (objects/contact.ts). */
+export interface ContactRecord {
+  id: string;
+  vcardData: string;
+  createdAt: Date;
+  updatedAt: Date;
+  /** The change number of this version (storage contacts/contact-mapi.ts contactChangeNumbers). */
+  changeNumber: bigint;
+  /** PidTagPredecessorChangeList a client uploaded with exactly this version (null: none). */
+  pcl: Buffer | null;
+}
+
+/** 10.16.0: result of a contact write. */
+export type ContactWrite = { ok: true; id: string } | { ok: false; reason: 'not-found' };
 
 /** 10.11: a folder-associated (FAI) message: the client's properties, kept opaque (objects/associated.ts). */
 export interface AssociatedRecord {
@@ -341,6 +379,22 @@ export interface MailStore {
   /** The default calendar is refused ('default-calendar'). */
   deleteCalendar(mailbox: MailboxRef, calendarId: string): Promise<CalendarWrite>;
 
+  // ── Contacts (10.16.0): the logon's address book (ContactBook; none without the contacts
+  //    module). Writes need access 'write' (checked again on every write), go through the storage
+  //    contact writer (vCard + derived columns, the change number in the same transaction) and
+  //    are announced to the user's clients (realtime `contacts`). ──
+  contactBook(mailbox: MailboxRef): Promise<ContactBook | null>;
+  /** Every contact of the address book in creation order (createdAt, id): what contact IDs derive from; `since`: only those created then or later. */
+  contactKeys(mailbox: MailboxRef, since?: Date): Promise<ContactKey[]>;
+  /** Contacts of the address book by id (others are left out, any order), with their change numbers. */
+  contacts(mailbox: MailboxRef, ids: readonly string[]): Promise<ContactRecord[]>;
+  /** The change number of every contact of the address book (contact id → CN; cached mode). */
+  contactChangeNumbers(mailbox: MailboxRef): Promise<Map<string, bigint>>;
+  /** A new contact; `pcl` = the PCL a client uploaded with it. */
+  createContact(mailbox: MailboxRef, vcardData: string, pcl?: Buffer | null): Promise<ContactWrite>;
+  updateContact(mailbox: MailboxRef, id: string, vcardData: string, pcl?: Buffer | null): Promise<ContactWrite>;
+  deleteContacts(mailbox: MailboxRef, ids: readonly string[]): Promise<number>;
+
   // ── Folder-associated messages (10.11) ──
   listAssociated(mailboxId: string, folderCounter: bigint): Promise<AssociatedRecord[]>;
   /** FAI messages per folder counter (PidTagAssociatedContentCount). */
@@ -362,12 +416,12 @@ export interface MailStore {
 
 export interface IdRange { low: bigint; high: bigint }
 
-export type MapiObjectTarget = { messageId: string } | { folderId: string } | { calendarId: string } | { calendarEventId: string };
+export type MapiObjectTarget = { messageId: string } | { folderId: string } | { calendarId: string } | { calendarEventId: string } | { contactId: string };
 
 /** The object a client-assigned ID names; `retired`: that object no longer exists. */
 export type ClientIdOwner =
   | { kind: 'message'; messageId: string } | { kind: 'folder'; folderId: string }
-  | { kind: 'calendar'; calendarId: string } | { kind: 'event'; eventId: string }
+  | { kind: 'calendar'; calendarId: string } | { kind: 'event'; eventId: string } | { kind: 'contact'; contactId: string }
   | { kind: 'associated'; folderCounter: bigint } | { kind: 'retired' };
 
 export interface ImportOptions {

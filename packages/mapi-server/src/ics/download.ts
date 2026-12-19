@@ -11,13 +11,16 @@
  * 10.11: every contents download lists the folder's FAI messages (sent with
  * SynchronizationFlags FAI); a calendar folder's messages are its appointments,
  * versioned by the change numbers the store keeps per event version.
+ * 10.16.0: the Contacts folder's messages are its contacts, versioned the same way per contact version.
  */
 import { lookupProperty } from '../props/bag.js';
 import { evaluateRestriction } from '../props/restriction.js';
 import { messageSummaryBag } from '../objects/props.js';
 import { appointmentOf } from '../objects/appointment.js';
 import { associatedBag } from '../objects/associated.js';
-import { APPOINTMENT_COUNTER_RANGE, FREEBUSY_ITEMS_KEY } from '../ids.js';
+import { APPOINTMENT_COUNTER_RANGE, CONTACT_COUNTER_RANGE, FREEBUSY_ITEMS_KEY } from '../ids.js';
+import { contactOf } from '../objects/contact.js';
+import { contactItems } from '../rop/ops/contacts.js';
 import { countersOf } from '../rop/ops/calendar.js';
 import { heldBytes } from '../objects/footprint.js';
 import { has, propertyFilter, SyncExtraFlag, SyncFlag, type SyncConfig } from './config.js';
@@ -33,7 +36,7 @@ import { FastTransferSource } from './transfer.js';
 import { writeState, type IcsState } from './state.js';
 import { refreshView } from '../rop/ops/common.js';
 import type { LogonState } from '../objects/state.js';
-import type { AssociatedRecord, CalendarEventRecord, MailStore, MessageSummary, SyncRow } from '../store/types.js';
+import type { AssociatedRecord, CalendarEventRecord, ContactRecord, MailStore, MessageSummary, SyncRow } from '../store/types.js';
 import type { PropertyBag } from '../props/bag.js';
 
 export interface DownloadTransfer {
@@ -79,6 +82,12 @@ async function calendarRows(store: MailStore, logon: LogonState, calendarId: str
   return keys.filter((k) => k.calendarId === calendarId && cns.has(k.id)).map((k) => objectRow(k.id, counters.get(k.id)!, cns.get(k.id)!, new Date(0)));
 }
 
+/** 10.16.0: the contacts of the address book as plan rows, in creation order. */
+async function contactRows(store: MailStore, logon: LogonState): Promise<SyncRow[]> {
+  const cns = await store.contactChangeNumbers(logon.mailbox);
+  return [...(await contactItems(store, logon)).byId].filter(([id]) => cns.has(id)).map(([id, counter]) => objectRow(id, counter, cns.get(id)!, new Date(0)));
+}
+
 async function contentsDownload(store: MailStore, logon: LogonState, config: SyncConfig, state: IcsState, now: Date): Promise<DownloadTransfer> {
   const mailboxId = logon.mailbox.mailboxId;
   const highestModSeq = await store.highestModSeq(mailboxId);
@@ -86,6 +95,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   const node = view.get(config.folderCounter);
   const record = node?.record ?? null;
   const calendar = node?.calendar ?? null;
+  const book = node?.contacts ?? null;
   const restriction = config.restriction;
   const fai = new Map((await store.listAssociated(mailboxId, config.folderCounter)).map((r) => [`fai:${r.counter}`, r]));
   const faiRows = [...fai.values()].map((r) => objectRow(`fai:${r.counter}`, r.counter, r.changeNumber, r.createdAt));
@@ -96,25 +106,28 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   // 10.9.6: plan from a slim read; full summaries only for the changes, read in batches as they are sent.
   // A restriction is evaluated on the full summary, so a restricted download reads it all.
   const messages: SyncRow[] = calendar ? await calendarRows(store, logon, calendar.id)
+    : book ? await contactRows(store, logon)
     : bags.size > 0 ? [...bags].map(([id, r]) => objectRow(id, r.counter, r.changeNumber, r.createdAt))
     : !record ? [] : restriction ? await store.listMessages(record.id) : await store.listSyncRows(record.id);
   // shortcut: a restricted calendar download reads every event of the calendar up front.
   const events = calendar && restriction ? await store.calendarEvents(logon.mailbox, messages.map((m) => m.id)) : [];
   const eventBags = new Map(events.map((e) => [e.id, appointmentOf(logon, config.folderCounter, 0n, e, now)?.props ?? new Map()]));
+  const contacts = book && restriction ? await store.contacts(logon.mailbox, messages.map((m) => m.id)) : [];
+  for (const c of contacts) eventBags.set(c.id, contactOf(logon, config.folderCounter, 0n, c));
   const inScope = (m: SyncRow): boolean => {
     if (!restriction) return true;
     const fb = bags.get(m.id);
-    const bag: PropertyBag = calendar ? eventBags.get(m.id) ?? new Map() : fb ? bagOf(fb) : messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
+    const bag: PropertyBag = calendar || book ? eventBags.get(m.id) ?? new Map() : fb ? bagOf(fb) : messageSummaryBag(logon, config.folderCounter, m as MessageSummary);
     return evaluateRestriction(restriction, (t) => lookupProperty(bag, t));
   };
   const input: ContentsInput<SyncRow> = {
     guids: logon.guids, messages, inScope, state, highestModSeq,
     knownClientIds: await knownClientIds(store, logon, state),
     associated: faiRows,
-    ...(calendar ? { serverRanges: [APPOINTMENT_COUNTER_RANGE] } : node?.special === 'freebusy' ? { serverRanges: [] } : {}),
+    ...(calendar ? { serverRanges: [APPOINTMENT_COUNTER_RANGE] } : book ? { serverRanges: [CONTACT_COUNTER_RANGE] } : node?.special === 'freebusy' ? { serverRanges: [] } : {}),
     options: {
       associated: has(config.flags, SyncFlag.FAI),
-      rewrites: calendar !== null || bags.size > 0,
+      rewrites: calendar !== null || book !== null || bags.size > 0,
       normal: has(config.flags, SyncFlag.Normal),
       readState: has(config.flags, SyncFlag.ReadState),
       noDeletions: has(config.flags, SyncFlag.NoDeletions),
@@ -136,12 +149,17 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
       changeNumber: e.changeNumber, lastModified: e.updatedAt, size: Buffer.byteLength(e.icalData),
     }) : [];
   };
+  const contactChange = (m: SyncRow, c: ContactRecord): FxPiece[] => objectChange(changeCtx, {
+    counter: m.clientId!, bag: contactOf(logon, config.folderCounter, m.clientId!, c), recipients: [], attachments: [], associated: false,
+    changeNumber: c.changeNumber, lastModified: c.updatedAt, size: Buffer.byteLength(c.vcardData),
+  });
   async function* elements(): AsyncGenerator<FxPiece[]> {
     for (let i = 0; i < plan.changes.length; i += FULL_SUMMARY_BATCH) {
       const batch = plan.changes.slice(i, i + FULL_SUMMARY_BATCH);
       const normal = batch.filter((m) => !plan.associated.has(m));
-      const loaded: Array<MessageSummary | CalendarEventRecord> = calendar
+      const loaded: Array<MessageSummary | CalendarEventRecord | ContactRecord> = calendar
         ? (events.length > 0 ? events : await store.calendarEvents(logon.mailbox, normal.map((m) => m.id)))
+        : book ? (contacts.length > 0 ? contacts : await store.contacts(logon.mailbox, normal.map((m) => m.id)))
         : restriction || !record ? normal as MessageSummary[] : await store.messagesByRowIds(record.id, normal.map((m) => m.id));
       const full = new Map(loaded.map((m) => [m.id, m]));
       // A change deleted or moved away since the slim read is an empty element: the
@@ -158,7 +176,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
         }
         const f = full.get(m.id);
         if (!f) yield [];
-        else yield calendar ? appointmentChange(m, f as CalendarEventRecord) : await messageChange(changeCtx, f as MessageSummary);
+        else yield calendar ? appointmentChange(m, f as CalendarEventRecord) : book ? contactChange(m, f as ContactRecord) : await messageChange(changeCtx, f as MessageSummary);
       }
     }
     const reads = plan.readChanges.filter(isRead).map(messageCounter);
@@ -172,7 +190,7 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   return {
     source,
     checkpoint: () => contentsStateAfter(input, plan, Math.min(source.completed, plan.changes.length), source.finished),
-    bytes: heldBytes(messages) + heldBytes(events) + [...fai.values(), ...bags.values()].reduce((n, r) => n + r.props.length, 0),
+    bytes: heldBytes(messages) + heldBytes(events) + heldBytes(contacts) + [...fai.values(), ...bags.values()].reduce((n, r) => n + r.props.length, 0),
   };
 }
 

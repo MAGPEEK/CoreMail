@@ -3,6 +3,8 @@
  * properties, MS-OXCFOLD folder properties, MS-OXCMSG message and attachment
  * properties). Pure mapping from records to property bags.
  */
+import { randomUUID } from 'node:crypto';
+import { domainToASCII } from 'node:url';
 import { legacyDnFor } from '@coremail/storage';
 import type { PropertyBag } from '../props/bag.js';
 import { Tag, ObjectType, MessageFlag, RecipientKind } from '../props/tags.js';
@@ -84,7 +86,9 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.ObjectType, ObjectType.Folder);
   bag.set(Tag.FolderType, node.special === 'root' ? FOLDER_TYPE_ROOT : node.special === 'reminders' ? FOLDER_TYPE_SEARCH : FOLDER_TYPE_GENERIC);
   // 10.14.0: Freebusy Data's messages are kept in the FAI store under their own key
-  bag.set(Tag.ContentCount, node.record?.totalCount ?? node.calendar?.eventCount ?? (node.special === 'freebusy' ? view.associatedCount(FREEBUSY_ITEMS_KEY) : 0));
+  bag.set(Tag.ContentCount, node.record?.totalCount ?? node.calendar?.eventCount ?? node.contacts?.count ?? (node.special === 'freebusy' ? view.associatedCount(FREEBUSY_ITEMS_KEY)
+    // 10.16.0: the Drafts rows the Outbox lists (rop/ops/message.ts outboxRows)
+    : node.special === 'outbox' ? logon.outbox?.size ?? 0 : 0));
   bag.set(Tag.ContentUnreadCount, node.record?.unreadCount ?? 0);
   bag.set(Tag.AssociatedContentCount, view.associatedCount(node.counter));
   bag.set(Tag.Subfolders, children.length > 0);
@@ -255,8 +259,22 @@ export function applyContent(bag: PropertyBag, content: MessageContent): void {
   if (content.bccAddrs.length > 0) bag.set(Tag.DisplayBcc, content.bccAddrs.join('; '));
 }
 
-/** Properties of a new message created by the client (RopCreateMessage). */
-export function newMessageBag(logon: LogonState, folderCounter: bigint, counter: bigint, now: Date): PropertyBag {
+/** 10.16.0: the Message-ID of a new mail message (ASCII domain: a MIME build and parse gives back exactly this string). */
+export function newMessageId(email: string): string {
+  return `<${randomUUID()}@${domainToASCII(email.slice(email.lastIndexOf('@') + 1)) || 'localhost'}>`;
+}
+
+/**
+ * Properties of a new message created by the client (RopCreateMessage, MS-OXCMSG 3.2.5.2).
+ * 10.16.0: a mail message (`messageId`: its newMessageId; not for appointments or folder-associated
+ * messages) also gets its keys at once — a client reads them before the first save:
+ *  - PidTagSearchKey, server generated (MS-OXCMSG 3.2.5.2). It must not change (MS-OXCPRPT 2.2.1.9:
+ *    even a copy keeps it), so it is derived like a stored message's (messageSummaryBag) from the
+ *    Message-ID the message is stored and sent with (MessageState.messageId, rop/ops/compose.ts);
+ *  - PidTagChangeKey, which every Message object has (MS-OXCMSG 2.2.1.1): a provisional XID of the
+ *    session counter (MS-OXCFXICS 2.2.1.2.7) until a save assigns the stored version's.
+ */
+export function newMessageBag(logon: LogonState, folderCounter: bigint, counter: bigint, now: Date, messageId?: string): PropertyBag {
   const bag: PropertyBag = new Map();
   bag.set(Tag.MessageClass, 'IPM.Note');
   bag.set(Tag.MessageFlags, MessageFlag.Unsent | MessageFlag.Read);
@@ -268,6 +286,13 @@ export function newMessageBag(logon: LogonState, folderCounter: bigint, counter:
   bag.set(Tag.CreationTime, now);
   bag.set(Tag.LastModificationTime, now);
   bag.set(Tag.Mid, makeId(counter));
+  if (messageId !== undefined) {
+    bag.set(Tag.SearchKey, objectKey('message-search', messageId));
+    const change = changeKey(logon.guids, counter);
+    bag.set(Tag.ChangeKey, change);
+    bag.set(Tag.PredecessorChangeList, predecessorChangeList(change));
+    bag.set(Tag.Sensitivity, 0);
+  }
   return bag;
 }
 

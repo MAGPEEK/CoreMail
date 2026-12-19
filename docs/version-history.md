@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.16.0** — Contacts over MAPI (desktop clients, online and cached mode: list, create, change, delete) and sending from the desktop client fixed ([release notes](releases/v10.16.0.md)).
 - **v10.15.1** — Code audit fixes: no DKIM-signed junk forwards by transport rules, container ownership hardened, delete right for \Deleted, system folders protected over IMAP, concurrent writes (meeting replies, JMAP, quota) fixed ([release notes](releases/v10.15.1.md)).
 - **v10.15.0** — Webmail: "Durchsichtigkeit der Bereiche" setting with a glass effect; desktop calendar over MAPI: message status, depth and the client's own time zone definition ([release notes](releases/v10.15.0.md)).
 - **v10.14.1** — Desktop clients over MAPI: a newly saved appointment has its server-assigned IDs right after saving (likely cause of the remaining "calendar cannot be read" message); the debug log names missing properties ([release notes](releases/v10.14.1.md)).

@@ -16,6 +16,8 @@
  * logons of that user as a content change of the calendar folders concerned
  * (ObjectModified with the new appointment count, TableChanged); changes of
  * calendars the logon does not show are ignored.
+ * 10.16.0: so do contact changes (type contacts) for the Contacts folder of a logon that shows
+ * the user's address book (own or delegated logon).
  */
 import {
   CHANNEL_MAILBOX_CHANGES, USER_EVENTS_PATTERN, createLogger, getRedisClient, parseMailboxChange, parseUserEvent, userIdOfChannel,
@@ -49,6 +51,7 @@ function folderFacts(view: MailboxView): Map<bigint, FolderFacts> {
     const r = node.node.record;
     if (r) out.set(node.node.counter, { counter: node.node.counter, total: r.totalCount, unread: r.unreadCount });
     else if (node.node.calendar) out.set(node.node.counter, { counter: node.node.counter, total: node.node.calendar.eventCount, unread: 0 });
+    else if (node.node.contacts) out.set(node.node.counter, { counter: node.node.counter, total: node.node.contacts.count, unread: 0 });
   }
   return out;
 }
@@ -73,7 +76,7 @@ function targetsOf(session: MapiSession, logon: LogonState): LogonTargets {
 async function newMessages(store: MailStore, logon: LogonState, view: MailboxView, change: MailboxChangeEvent): Promise<NewMessageFact[]> {
   if (logon.notifiedModSeq === null) return [];
   const excluded = new Set([view.role('sent')?.counter, view.role('drafts')?.counter]);
-  const folderIds = (change.folderIds ?? [...folderFacts(view).keys()].map((c) => view.get(c)!.record!.id))
+  const folderIds = (change.folderIds ?? [...folderFacts(view).keys()].flatMap((c) => view.get(c)?.record?.id ?? []))
     .filter((id) => { const node = view.ofRecord(id); return node !== undefined && !excluded.has(node.counter); });
   const rows = await store.messagesCreatedSince(folderIds, logon.notifiedModSeq, MAX_NEW_MAIL_PER_CHANGE);
   const last = rows.at(-1)?.createdModSeq ?? logon.notifiedModSeq;
@@ -100,7 +103,11 @@ async function notifyLogon(session: MapiSession, logon: LogonState, change: Mail
       : null;
   } else {
     // a calendar change: the folders of the calendars named (an event changed in place keeps the counts, so always ObjectModified)
-    changedFolders = new Set((change.calendarIds ?? []).map((id) => view.ofCalendar(id)?.counter).filter((c): c is bigint => c !== undefined));
+    // 10.16.0: a contacts change: the Contacts folder, when the logon shows the address book
+    const contacts = view.special('contacts');
+    changedFolders = change.type === 'contacts'
+      ? new Set(contacts.contacts ? [contacts.counter] : [])
+      : new Set((change.calendarIds ?? []).map((id) => view.ofCalendar(id)?.counter).filter((c): c is bigint => c !== undefined));
     const after = folderFacts(view);
     const folderSetChanged = before.size !== after.size || [...after.keys()].some((c) => !before.has(c));
     if (changedFolders.size === 0 && !folderSetChanged) return; // a calendar this logon does not show
@@ -135,12 +142,12 @@ export async function dispatchMailboxChange(change: MailboxChangeEvent, deps: No
 }
 
 /**
- * 10.11: routes a calendar change of a user to the sessions with an own logon of that user (10.12: or
+ * 10.11: routes a calendar change (10.16.0: or a contacts change) of a user to the sessions with an own logon of that user (10.12: or
  * a delegated logon to that user's mailbox; a grantee of a shared calendar hears it as its own event).
  * Returns the sessions notified.
  */
 export async function dispatchUserEvent(userId: string, event: UserEvent, deps: NotifyBusDeps): Promise<number> {
-  if (event.type !== 'calendar' || !event.calendarIds?.length) return 0;
+  if (event.type !== 'contacts' && (event.type !== 'calendar' || !event.calendarIds?.length)) return 0;
   const runs: Array<Promise<void>> = [];
   for (const session of deps.sessions.sessionsOf('emsmdb')) {
     const logons = [...session.logons.values()].filter((l) => l.mailbox.kind !== 'shared' && l.mailbox.directoryId === userId);

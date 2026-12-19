@@ -5,7 +5,9 @@
  *
  * Special folders have no database row; their contents tables are empty. 10.10.18: the
  * Calendar, Contacts, Journal, Notes and Tasks folders exist so a desktop client starts
- * (it refuses a store without them); they hold no items yet and refuse new ones.
+ * (it refuses a store without them); Journal, Notes and Tasks hold no items and refuse new ones.
+ * 10.16.0: the Contacts folder shows the address book of the mailbox's user (ContactBook;
+ * contacts: objects/contact.ts, writes: rop/ops/contacts.ts); a shared mailbox has none.
  * 10.11: on an own logon the Calendar folder shows the default calendar; every other
  * calendar of the owner is a subfolder of it (appointments: objects/appointment.ts, writes: rop/ops/calendar.ts).
  * 10.12: so are the calendars other users shared with the user ("[Geteilt] <name>"); a delegated
@@ -20,7 +22,7 @@
  */
 import { RECOVERABLE_ROOT } from '@coremail/storage';
 import { SpecialCounter, calendarFolderCounter, folderCounterForRow } from '../ids.js';
-import type { CalendarRecord, FolderRecord } from '../store/types.js';
+import type { CalendarRecord, ContactBook, FolderRecord } from '../store/types.js';
 import { pointerDigest, type FolderPointerValue } from '../store/folder-pointers.js';
 
 export type SpecialFolder =
@@ -45,6 +47,8 @@ export interface FolderNode {
   pointerDigest?: string;
   /** 10.11: the calendar a calendar folder shows. */
   calendar?: CalendarRecord;
+  /** 10.16.0: the address book the Contacts folder shows. */
+  contacts?: ContactBook;
 }
 
 const SPECIALS: ReadonlyArray<{ special: SpecialFolder; counter: bigint; parent: bigint | null; name: string; hidden: boolean; cls: string | null }> = [
@@ -108,11 +112,13 @@ export class MailboxView {
     calendars: readonly CalendarRecord[] = [],
     /** 10.11: FAI messages per folder counter (PidTagAssociatedContentCount). */
     private readonly associated: ReadonlyMap<bigint, number> = new Map(),
+    contacts: ContactBook | null = null,
   ) {
     for (const s of SPECIALS) {
       this.nodes.set(s.counter, {
         counter: s.counter, parentCounter: s.parent, displayName: s.name, record: null,
         special: s.special, role: null, hidden: s.hidden, containerClass: s.cls,
+        ...(s.special === 'contacts' && contacts ? { contacts } : {}),
       });
     }
     const visible = records.filter((r) => !r.name.startsWith(RECOVERABLE_ROOT));

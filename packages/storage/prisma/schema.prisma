@@ -1223,6 +1223,9 @@ model Contact {
   searchText  String   @default("")   // lower-case text of all fields (REST search)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+  // 10.16.0: MAPI over HTTP (docs/mapi.md): a client-assigned ID and the change number of the current version
+  mapiObject  MapiObject?
+  mapiChange  MapiContactChange?
 
   @@index([userId])
   @@index([email])
@@ -1630,6 +1633,9 @@ model MapiObject {
   calendarId      String?        @unique
   calendarEvent   CalendarEvent? @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
   calendarEventId String?        @unique
+  // 10.16.0: a contact a desktop client created (same rules; its PCL lives in MapiContactChange)
+  contact         Contact?       @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  contactId       String?        @unique
   pcl       Bytes?
   updatedAt DateTime @updatedAt
 
@@ -1689,6 +1695,22 @@ model MapiEventChange {
   pcl             Bytes?
 
   @@map("mapi_event_changes")
+}
+
+// MAPI over HTTP cached mode (10.16.0, docs/mapi.md): the change number (CN) of a contact's current
+// version, same rules as MapiEventChange. versionKey = the contact's updatedAt (ms) of the version
+// the CN belongs to: any other writer (webmail, CardDAV, ActiveSync) moves updatedAt, so the next
+// MAPI read gives the contact a new CN (storage contacts/contact-mapi.ts contactChangeNumbers);
+// MAPI writes allocate it in their own transaction. pcl = the PidTagPredecessorChangeList a client
+// uploaded with exactly this version, null otherwise.
+model MapiContactChange {
+  contact      Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  contactId    String  @id
+  versionKey   String
+  changeNumber BigInt
+  pcl          Bytes?
+
+  @@map("mapi_contact_changes")
 }
 
 // 10.12 (docs/mapi.md): the change number of an event's current version as seen from a mailbox

@@ -30,6 +30,10 @@ export interface LogonState {
    * the first notification subscription of the logon is registered.
    */
   notifiedModSeq: bigint | null;
+  /** 10.16.0: message counters of the Drafts rows saved through the Outbox in this logon, listed there until sent (rop/ops/message.ts). */
+  outbox?: Set<bigint>;
+  /** 10.16.0: Message-IDs this logon assigned at RopCreateMessage and has not sent yet; only these are sent (rop/ops/message.ts). */
+  messageIds?: Set<string>;
 }
 
 export interface RecipientState {
@@ -83,6 +87,10 @@ export interface MessageState {
   embeddedIn?: AttachmentState;
   /** 10.11.2: nesting level of an embedded message (1 = attached to a top-level message; objects/embedded.ts). */
   embedLevel?: number;
+  /** 10.16.0: the Message-ID a new mail message got at RopCreateMessage, stored and sent with it (objects/props.ts). */
+  messageId?: string;
+  /** 10.16.0: a contact of the Contacts folder (objects/contact.ts): its id (null: not stored yet) and the properties it was served with. */
+  contact?: { id: string | null; base: PropertyBag | null };
 }
 
 /**

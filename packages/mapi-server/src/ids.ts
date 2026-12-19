@@ -133,6 +133,38 @@ export function appointmentCounters(events: ReadonlyArray<{ id: string; calendar
   return out;
 }
 
+/**
+ * 10.16.0: contacts (the Contacts folder, objects/contact.ts) take the top quarter of the
+ * session draft range: sha256 of the contact id in 38 bits (drafts count up from
+ * DRAFT_COUNTER_BASE, one per created message of a session, far below).
+ */
+export const CONTACT_COUNTER_BASE = 0x7f40_0000_0000n;
+const CONTACT_MASK = 0x3f_ffff_ffffn;
+
+function contactHash(key: string): bigint {
+  const h = createHash('sha256').update(`mapi-contact:${key}`).digest();
+  return CONTACT_COUNTER_BASE | (BigInt(h.readUIntBE(0, 5)) & CONTACT_MASK);
+}
+
+/** The contact IDs the server assigns (the deletion scope of the Contacts folder's download). */
+export const CONTACT_COUNTER_RANGE = { low: CONTACT_COUNTER_BASE, high: CONTACT_COUNTER_BASE | CONTACT_MASK } as const;
+
+/**
+ * Message counters of a user's contacts in creation order: the rules of appointmentCounters.
+ * `taken`: the derived counters of the contacts before these (contacts added later continue it).
+ */
+export function contactCounters(contacts: ReadonlyArray<{ id: string; clientId: bigint | null }>, taken = new Set<bigint>()): Map<string, bigint> {
+  const out = new Map<string, bigint>();
+  for (const { id, clientId } of contacts) {
+    if (clientId !== null) { out.set(id, clientId); continue; }
+    let c = contactHash(id);
+    for (let n = 1; taken.has(c); n++) c = contactHash(`${id}#${n}`);
+    taken.add(c);
+    out.set(id, c);
+  }
+  return out;
+}
+
 function guidFrom(label: string, mailboxId: string): Buffer {
   return createHash('sha256').update(`${label}:${mailboxId}`).digest().subarray(0, 16);
 }

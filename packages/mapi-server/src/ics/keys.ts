@@ -19,6 +19,7 @@
  *    1 … 2^32-1                  messages (UIDs)
  *    2^32 … 0x7EFF_FFFF_FFFF     IDs handed to the client (RopGetLocalReplicaIds)
  *    0x7F00_0000_0000 …          unsaved messages of a session
+ *    0x7F40_0000_0000 …          contacts (sha256 of the contact id, 10.16.0; ids.ts)
  *    0x7F80_0000_0000 …          appointments (sha256 of the event id, 10.11; ids.ts)
  *    0x8000_0000_0000 …          database folders and calendars (sha256 of the row id)
  * Folder-associated messages (10.11) take IDs from the client range (store side).

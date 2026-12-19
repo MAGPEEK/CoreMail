@@ -3,6 +3,7 @@ import { Ec, RopError } from '../codes.js';
 import { globcntOf, replidOf, REPLID } from '../../ids.js';
 import { MailboxView, type FolderNode } from '../../objects/mailbox-view.js';
 import { registerAppointmentNames } from '../../objects/appointment.js';
+import { registerContactNames } from '../../objects/contact.js';
 import { messageCounter } from '../../ics/keys.js';
 import type { LogonState } from '../../objects/state.js';
 import type { MailStore, MessageSummary } from '../../store/types.js';
@@ -37,7 +38,7 @@ export async function refreshView(store: MailStore, logon: LogonState): Promise<
   const cached = memo?.views.get(logon);
   if (cached && cached === logon.view) return cached;
   const generation = memo?.generation;
-  const [folders, pointers, calendars, associated] = await Promise.all([
+  const [folders, pointers, calendars, associated, contacts] = await Promise.all([
     store.listFolders(logon.mailbox.mailboxId),
     store.folderPointers(logon.mailbox.mailboxId).catch((err: unknown) => {
       pointerLog.warn({ err }, 'folder pointers not readable; served without them');
@@ -45,12 +46,14 @@ export async function refreshView(store: MailStore, logon: LogonState): Promise<
     }),
     store.listCalendars(logon.mailbox),
     store.associatedCounts(logon.mailbox.mailboxId),
+    store.contactBook(logon.mailbox),
   ]);
-  logon.view = new MailboxView(folders, pointers, calendars, associated);
+  logon.view = new MailboxView(folders, pointers, calendars, associated, contacts);
   // A write while loading may not be in this view: it is not kept.
   if (memo && memo.generation === generation) memo.views.set(logon, logon.view);
   // A client may resolve the appointment property names without asking to create them.
   if (calendars.length > 0) registerAppointmentNames(logon.named);
+  if (contacts) registerContactNames(logon.named);
   return logon.view;
 }
 

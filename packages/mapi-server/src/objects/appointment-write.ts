@@ -129,7 +129,7 @@ function withOwnResponse(people: People, email: string, status: number | undefin
  * the served PidTagBody then stays as it was). Unchanged or undecodable: `online` keeps the
  * description, `upload` takes PidTagBody, else keeps it for an RTF body, else no description.
  */
-type AbsentBody = 'served' | 'online' | 'upload';
+export type AbsentBody = 'served' | 'online' | 'upload';
 
 const binaryProp = (props: PropertyBag | undefined, tag: number): Buffer | undefined => {
   const v = props ? lookupProperty(props, tag) : null;
@@ -144,7 +144,7 @@ function rtfText(rtf: Buffer, servedBody: string | undefined): string | undefine
   return servedBody !== undefined && norm(body.text) === norm(servedBody) ? servedBody : body.text;
 }
 
-function bodyOf(props: PropertyBag, absent: AbsentBody, served?: PropertyBag): string | undefined {
+export function bodyOf(props: PropertyBag, absent: AbsentBody, served?: PropertyBag): string | undefined {
   const body = stringProp(props, Tag.Body);
   if (absent === 'served') return body ?? '';
   const servedBody = served ? stringProp(served, Tag.Body) : undefined;

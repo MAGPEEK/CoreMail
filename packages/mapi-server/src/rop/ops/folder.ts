@@ -11,6 +11,7 @@
  * calendars (create / rename / delete); appointments are deleted, moved and copied
  * between calendars; moving one to Deleted Items deletes it (calendar events have no
  * Deleted Items).
+ * 10.16.0: contacts (rop/ops/contacts.ts) are deleted; moving one to Deleted Items deletes it.
  */
 import { Ec, RopError, RopId } from '../codes.js';
 import {
@@ -23,6 +24,8 @@ import { counterOf, folderNode, folderRecordId, messagesByIds, refreshView } fro
 import { loadTableRows } from './table.js';
 import { updateFolder } from './sync-import.js';
 import { restoreAppointment, trashAppointment } from './appointment-trash.js';
+import { outboxRows } from './message.js';
+import { assertContactsWritable, deleteContactCounters, moveContacts } from './contacts.js';
 import {
   assertCalendarWritable, assertEventWritable, calendarEventIds, calendarSubfolder, createCalendarFolder, deleteCalendarFolder, renameCalendarFolder,
 } from './calendar.js';
@@ -257,12 +260,20 @@ export async function deleteFolderMessages(store: MailStore, logon: LogonState, 
     assertCalendarWritable(logon, node.calendar);
     for (const r of await store.calendarEvents(logon.mailbox, eventIds)) assertEventWritable(r);
   }
+  if (rest.length > 0 && node.contacts) assertContactsWritable(logon, node.contacts); // 10.16.0
   let deleted = await store.deleteAssociated(logon.mailbox, node.counter, faiIds);
+  const outbox = outboxRows(logon, node);
   if (rest.length > 0 && node.calendar) {
     deleted += await store.deleteCalendarEvents(logon.mailbox, eventIds);
-  } else if (rest.length > 0 && node.record) {
-    const uids = [...(await store.findMessagesByCounters(node.record.id, rest)).values()].map((m) => m.uid);
-    deleted += await store.deleteMessages(logon.mailbox, node.record.id, uids);
+  } else if (rest.length > 0 && node.contacts) {
+    deleted += await deleteContactCounters(store, logon, node, rest);
+  } else if (rest.length > 0 && (node.record ?? outbox)) {
+    // 10.16.0: the Outbox deletes only the Drafts rows it lists (rop/ops/message.ts outboxRows)
+    const record = node.record ?? outbox!.folder;
+    const ids = outbox ? rest.filter((c) => outbox.counters.has(c)) : rest;
+    const uids = [...(await store.findMessagesByCounters(record.id, ids)).values()].map((m) => m.uid);
+    deleted += await store.deleteMessages(logon.mailbox, record.id, uids);
+    if (outbox) for (const c of ids) outbox.counters.delete(c);
   } else if (rest.length > 0 && node.special === 'freebusy') {
     deleted += await store.deleteAssociated(logon.mailbox, FREEBUSY_ITEMS_KEY, rest); // 10.14.0: the Delegate Information object
   }
@@ -299,6 +310,11 @@ export const ropMoveCopyMessages = defineRop<MoveCopyReq>({
     if (dest.logon !== source.logon) await refreshView(ctx.store, dest.logon);
     const sourceNode = folderNode(source.logon, source.counter);
     const destNode = folderNode(dest.logon, dest.counter);
+    if (sourceNode.contacts || destNode.contacts) {
+      // 10.16.0: contacts only move to Deleted Items, which deletes them (rop/ops/contacts.ts)
+      const done = await moveContacts(ctx.store, source.logon, sourceNode, dest.logon === source.logon ? destNode : null, req.messageIds.map(counterOf), req.copy);
+      return okResponse(RopId.MoveCopyMessages, req.sourceIndex).u8(done < req.messageIds.length ? 1 : 0).toBuffer();
+    }
     if (sourceNode.calendar || destNode.calendar) {
       const same = dest.logon === source.logon;
       const done = sourceNode.calendar

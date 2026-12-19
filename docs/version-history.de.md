@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.16.0** — Kontakte über MAPI (Desktop-Mailprogramme, online und im Cache-Modus: anzeigen, anlegen, ändern, löschen) und Senden aus dem Desktop-Mailprogramm repariert ([Release Notes](releases/v10.16.0.md)).
 - **v10.15.1** — Korrekturen aus dem Code-Audit: keine DKIM-signierte Weiterleitung von Junk durch Transportregeln, Container-Rechte gehärtet, Löschrecht für \Deleted, Systemordner über IMAP geschützt, gleichzeitige Schreibvorgänge (Termin-Antworten, JMAP, Kontingent) korrigiert ([Release Notes](releases/v10.15.1.md)).
 - **v10.15.0** — Webmail: Einstellung „Durchsichtigkeit der Bereiche“ mit Glas-Effekt; Desktop-Kalender über MAPI: Nachrichtenstatus, Tiefe und eigene Zeitzonen-Definition des Clients ([Release Notes](releases/v10.15.0.md)).
 - **v10.14.1** — Desktop-Clients über MAPI: ein neu gespeicherter Termin hat seine Kennungen sofort nach dem Speichern (wahrscheinliche Ursache der verbliebenen Meldung „Kalender konnte nicht gelesen werden“); Debug-Log nennt fehlende Eigenschaften ([Release Notes](releases/v10.14.1.md)).

@@ -22,7 +22,9 @@ import { folderBag, messageSummaryBag } from '../../objects/props.js';
 import { rowsBytes } from '../../objects/footprint.js';
 import { folderNode, refreshView } from './common.js';
 import { appointmentWritable, calendarItems } from './calendar.js';
-import { messageBagWithRecipients } from './message.js';
+import { contactTableRows } from './contacts.js';
+import { messageBagWithRecipients, outboxRows } from './message.js';
+import { messageCounter } from '../../ics/keys.js';
 import { appointmentOf } from '../../objects/appointment.js';
 import { associatedBag } from '../../objects/associated.js';
 import { FREEBUSY_ITEMS_KEY } from '../../ids.js';
@@ -112,14 +114,21 @@ async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState)
       return a ? [messageBagWithRecipients({ ...a, summary: null, contentLoaded: true, readOnly: !appointmentWritable(logon, calendar, i.record) })] : [];
     });
   }
+  if (node.contacts) return contactTableRows(ctx.store, logon, node); // 10.16.0
   if (node.special === 'freebusy') {
     // 10.14.0: the Delegate Information object, a property bag kept like FAI messages
     const rows = await ctx.store.listAssociated(logon.mailbox.mailboxId, FREEBUSY_ITEMS_KEY);
     return rows.map((r) => associatedBag(logon.guids, logon.named, r, node.counter));
   }
-  if (!node.record) return [];
-  const messages = await ctx.store.listMessages(node.record.id);
-  return messages.map((m) => messageSummaryBag(logon, node.counter, m));
+  // 10.16.0: the Outbox lists the Drafts rows saved through it (rop/ops/message.ts outboxRows)
+  const outbox = outboxRows(logon, node);
+  const record = node.record ?? outbox?.folder;
+  if (!record) return [];
+  const messages = await ctx.store.listMessages(record.id);
+  if (!outbox) return messages.map((m) => messageSummaryBag(logon, node.counter, m));
+  const listed = messages.filter((m) => outbox.counters.has(messageCounter(m)));
+  logon.outbox = new Set(listed.map(messageCounter)); // rows deleted elsewhere drop out: PidTagContentCount follows
+  return listed.map((m) => messageSummaryBag(logon, node.counter, m));
 }
 
 function valueFor(bag: PropertyBag, t: number): unknown {

@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { granteeMayWrite, parseCalendarObject } from '@coremail/core/calendar';
 import { eventForViewer } from '@coremail/storage';
 import type {
-  AssociatedRecord, AttachmentRecord, CalendarAccess, CalendarEventKey, CalendarEventRecord, CalendarEventWrite, CalendarRecord, CalendarWrite, ClientIdOwner, ComposedMessage, DirectoryRecord, DirectoryStore, FolderRecord, IdRange, ImportOptions,
+  AssociatedRecord, AttachmentRecord, CalendarAccess, CalendarEventKey, CalendarEventRecord, CalendarEventWrite, CalendarRecord, CalendarWrite, ClientIdOwner, ComposedMessage, ContactBook, ContactKey, ContactRecord, ContactWrite, DirectoryRecord, DirectoryStore, FolderRecord, IdRange, ImportOptions,
   MailboxRef, MailStore, MapiObjectTarget, MapiUser, MessageContent, MessageSummary, NewMessage, SubmissionLimits, SubmitResult,
   SyncRow,
 } from '../store/types.js';
@@ -26,12 +26,12 @@ export interface MemoryMessage {
 /** A MapiObject row (the prisma-store table). */
 export interface MemoryMapiObject {
   mailboxId: string; clientId: bigint | null; messageId: string | null; folderId: string | null; pcl: Buffer | null;
-  calendarId?: string | null; calendarEventId?: string | null;
+  calendarId?: string | null; calendarEventId?: string | null; contactId?: string | null;
 }
 
 export interface SentRecord { user: MapiUser; mailbox: MailboxRef; message: ComposedMessage; saveCopy: boolean }
 
-const UNBOUND = { messageId: null, folderId: null, calendarId: null, calendarEventId: null };
+const UNBOUND = { messageId: null, folderId: null, calendarId: null, calendarEventId: null, contactId: null };
 
 export class MemoryStore implements MailStore {
   readonly mailboxes = new Map<string, MailboxRef>();
@@ -230,7 +230,7 @@ export class MemoryStore implements MailStore {
     if (replaces) await this.deleteMessages(mailbox, replaces.folderId, [replaces.uid]);
     const m = this.addMessage(folderId, {
       flags: ['\\Draft', '\\Seen'], subject: message.subject, fromAddr: mailbox.email, toAddrs: message.to, ccAddrs: message.cc,
-      bodyText: message.bodyText, bodyHtml: message.bodyHtml,
+      bodyText: message.bodyText, bodyHtml: message.bodyHtml, inReplyTo: message.inReplyTo, ...(message.messageId ? { messageIdHeader: message.messageId } : {}),
       // as the MIME parser stores them: one row per part, its decoded content
       attachments: message.attachments.map((a) => ({
         id: `att${++this.seq}`, filename: a.filename, mimeType: a.mimeType, size: a.content.length, contentId: a.contentId, inline: a.inline, data: a.content,
@@ -279,6 +279,7 @@ export class MemoryStore implements MailStore {
     const m = this.addMessage(folderId, {
       flags: opts.read ? ['\\Seen'] : [], subject: message.subject, fromAddr: message.from ?? '', toAddrs: message.to,
       ccAddrs: message.cc, bodyText: message.bodyText, bodyHtml: message.bodyHtml, ...(opts.date ? { date: opts.date } : {}),
+      ...(message.messageId ? { messageIdHeader: message.messageId } : {}),
     });
     return { ...m.summary };
   }
@@ -329,6 +330,7 @@ export class MemoryStore implements MailStore {
     if (o.folderId) return { kind: 'folder', folderId: o.folderId };
     if (o.calendarId) return { kind: 'calendar', calendarId: o.calendarId };
     if (o.calendarEventId) return { kind: 'event', eventId: o.calendarEventId };
+    if (o.contactId) return { kind: 'contact', contactId: o.contactId };
     if (o.messageId && this.messages.some((m) => m.summary.id === o.messageId && !m.deleted)) return { kind: 'message', messageId: o.messageId };
     return { kind: 'retired' };
   }
@@ -645,6 +647,120 @@ export class MemoryStore implements MailStore {
   private dropEvent(id: string): void {
     for (const k of [...this.eventChanges.keys()]) if (k === id || k.endsWith(`|${id}`)) this.eventChanges.delete(k);
     for (const o of this.mapiObjects) if (o.calendarEventId === id) o.calendarEventId = null;
+  }
+
+  // ── Contacts (10.16.0, as prisma-store contactOwner and storage contacts/contact-mapi.ts) ──
+  readonly contactRows: Array<{ id: string; userId: string; vcardData: string; createdAt: Date; updatedAt: Date }> = [];
+  /** Users whose contacts module is off. */
+  readonly contactsOff = new Set<string>();
+  /** vCards written by the contact write methods (create / update), in order. */
+  readonly contactWrites: string[] = [];
+  /** What the contact writes announced (realtime `contacts`). */
+  readonly contactEvents: Array<{ userId: string; action: 'create' | 'update' | 'delete'; ids: string[] }> = [];
+  private readonly contactChanges = new Map<string, { key: number; changeNumber: bigint; pcl: Buffer | null }>();
+
+  addContact(userId: string, vcardData: string, fields: { createdAt?: Date; updatedAt?: Date } = {}): { id: string } {
+    const c = {
+      id: `k${++this.seq}`, userId, vcardData,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, this.seq)), updatedAt: new Date('2026-03-01T00:00:00Z'), ...fields,
+    };
+    this.contactRows.push(c);
+    return c;
+  }
+
+  /** Another client (webmail, CardDAV, ActiveSync) changes a contact: a new version. */
+  touchContact(id: string, vcardData: string): void {
+    const c = this.contactRows.find((x) => x.id === id)!;
+    c.vcardData = vcardData;
+    c.updatedAt = new Date(this.eventClock += 1000);
+  }
+
+  private contactOwner(mailbox: MailboxRef): { userId: string; access: 'write' | 'read' } | null {
+    if (mailbox.kind === 'shared' || this.contactsOff.has(mailbox.directoryId)) return null;
+    return { userId: mailbox.directoryId, access: mailbox.readOnly ? 'read' : 'write' };
+  }
+
+  private contactChange(c: { id: string; updatedAt: Date }, pcl: Buffer | null, write: boolean): { changeNumber: bigint; pcl: Buffer | null } {
+    const stored = this.contactChanges.get(c.id);
+    if (!write && stored && stored.key === c.updatedAt.getTime()) return stored;
+    const next = { key: c.updatedAt.getTime(), changeNumber: ++this.modSeq, pcl };
+    this.contactChanges.set(c.id, next);
+    return next;
+  }
+
+  private writableContacts(mailbox: MailboxRef): string | null {
+    const o = this.contactOwner(mailbox);
+    return o?.access === 'write' ? o.userId : null;
+  }
+
+  async contactBook(mailbox: MailboxRef): Promise<ContactBook | null> {
+    const o = this.contactOwner(mailbox);
+    if (!o) return null;
+    const rows = this.contactRows.filter((c) => c.userId === o.userId);
+    const adopted = this.mapiObjects.filter((m) => m.mailboxId === mailbox.mailboxId && m.contactId != null).length;
+    return { access: o.access, count: rows.length, newest: Math.max(0, ...rows.map((c) => c.createdAt.getTime())), adopted };
+  }
+
+  /** How often every contact key was read (contactKeys without `since`). */
+  contactKeyLoads = 0;
+
+  async contactKeys(mailbox: MailboxRef, since?: Date): Promise<ContactKey[]> {
+    const o = this.contactOwner(mailbox);
+    if (!since) this.contactKeyLoads++;
+    return this.contactRows.filter((c) => c.userId === o?.userId && (!since || c.createdAt >= since))
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1))
+      .map((c) => {
+        const m = this.mapiObjects.find((x) => x.contactId === c.id);
+        return { id: c.id, clientId: m && m.mailboxId === mailbox.mailboxId ? m.clientId : null };
+      });
+  }
+
+  async contacts(mailbox: MailboxRef, ids: readonly string[]): Promise<ContactRecord[]> {
+    const o = this.contactOwner(mailbox);
+    return this.contactRows.filter((c) => c.userId === o?.userId && ids.includes(c.id))
+      .map(({ userId, ...c }) => ({ ...c, ...this.contactChange(c, null, false) }));
+  }
+
+  async contactChangeNumbers(mailbox: MailboxRef): Promise<Map<string, bigint>> {
+    const o = this.contactOwner(mailbox);
+    return new Map(this.contactRows.filter((c) => c.userId === o?.userId).map((c) => [c.id, this.contactChange(c, null, false).changeNumber]));
+  }
+
+  async createContact(mailbox: MailboxRef, vcardData: string, pcl: Buffer | null = null): Promise<ContactWrite> {
+    const userId = this.writableContacts(mailbox);
+    if (!userId) return { ok: false, reason: 'not-found' };
+    if (this.quotaFull) throw new MailboxFullError();
+    const at = new Date(this.eventClock += 1000);
+    const c = this.addContact(userId, vcardData, { createdAt: at, updatedAt: at });
+    this.contactChange(this.contactRows.find((x) => x.id === c.id)!, pcl, true);
+    this.contactWrites.push(vcardData);
+    this.contactEvents.push({ userId, action: 'create', ids: [c.id] });
+    return { ok: true, id: c.id };
+  }
+
+  async updateContact(mailbox: MailboxRef, id: string, vcardData: string, pcl: Buffer | null = null): Promise<ContactWrite> {
+    const userId = this.writableContacts(mailbox);
+    const c = this.contactRows.find((x) => x.id === id && x.userId === userId);
+    if (!c) return { ok: false, reason: 'not-found' };
+    if (this.quotaFull) throw new MailboxFullError();
+    c.vcardData = vcardData;
+    c.updatedAt = new Date(this.eventClock += 1000);
+    this.contactChange(c, pcl, true);
+    this.contactWrites.push(vcardData);
+    this.contactEvents.push({ userId: c.userId, action: 'update', ids: [id] });
+    return { ok: true, id };
+  }
+
+  async deleteContacts(mailbox: MailboxRef, ids: readonly string[]): Promise<number> {
+    const userId = this.writableContacts(mailbox);
+    const doomed = this.contactRows.filter((c) => c.userId === userId && ids.includes(c.id));
+    for (const c of doomed) {
+      this.contactRows.splice(this.contactRows.indexOf(c), 1);
+      this.contactChanges.delete(c.id);
+      for (const o of this.mapiObjects) if (o.contactId === c.id) o.contactId = null; // onDelete SetNull
+    }
+    if (doomed.length > 0) this.contactEvents.push({ userId: userId!, action: 'delete', ids: doomed.map((c) => c.id) });
+    return doomed.length;
   }
 
   // ── Folder-associated messages (10.11) ──

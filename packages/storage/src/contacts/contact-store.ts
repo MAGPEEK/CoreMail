@@ -3,7 +3,9 @@
  * ActiveSync — stores the vCard (the source of truth) together with the columns
  * derived from it in one place (contactColumnsFromVcard); a deleted contact leaves
  * every contact group. Realtime announcements stay with the callers (the REST
- * middleware, the CardDAV handler, the ActiveSync class module).
+ * middleware, the CardDAV handler, the ActiveSync class module, MAPI).
+ * `mapi` (10.16.0, MAPI over HTTP): the write also gives the new version its change number
+ * in the same transaction (contact-mapi.ts).
  */
 import { prisma } from '../prisma/index.js';
 import {
@@ -11,17 +13,28 @@ import {
 } from './contact-vcard.js';
 import { contactRowData, detachCardFromGroups } from './contact-groups.js';
 import { davContactCollection, deleteWithTombstones } from '../dav-tombstones.js';
+import { writeContactChangeNumber, type ContactMapiWrite } from './contact-mapi.js';
 
 /** Create a contact of `userId` from its vCard (`id`: a client-chosen resource id, CardDAV). */
-export async function createContactRow(userId: string, vcardData: string, id?: string) {
-  return prisma.contact.create({
-    data: { ...(id ? { id } : {}), userId, vcardData, ...contactRowData(contactColumnsFromVcard(vcardData)) },
+export async function createContactRow(userId: string, vcardData: string, id?: string, mapi?: ContactMapiWrite) {
+  const data = { ...(id ? { id } : {}), userId, vcardData, ...contactRowData(contactColumnsFromVcard(vcardData)) };
+  if (!mapi) return prisma.contact.create({ data });
+  return prisma.$transaction(async (tx) => {
+    const row = await tx.contact.create({ data });
+    await writeContactChangeNumber(tx, row.id, row.updatedAt, mapi);
+    return row;
   });
 }
 
 /** Replace the vCard of contact `id` (the derived columns follow). */
-export async function updateContactRow(id: string, vcardData: string) {
-  return prisma.contact.update({ where: { id }, data: { vcardData, ...contactRowData(contactColumnsFromVcard(vcardData)) } });
+export async function updateContactRow(id: string, vcardData: string, mapi?: ContactMapiWrite) {
+  const data = { vcardData, ...contactRowData(contactColumnsFromVcard(vcardData)) };
+  if (!mapi) return prisma.contact.update({ where: { id }, data });
+  return prisma.$transaction(async (tx) => {
+    const row = await tx.contact.update({ where: { id }, data });
+    await writeContactChangeNumber(tx, row.id, row.updatedAt, mapi);
+    return row;
+  });
 }
 
 /** Delete a contact of `userId`; it leaves every group. Returns the ids of the groups that changed. */

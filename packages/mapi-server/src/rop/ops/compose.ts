@@ -128,7 +128,12 @@ export async function composeMessage(store: MailStore, message: MessageState, de
     });
   }
   const rtf = rtfOnlyBody(message);
+  // 10.16.0: the stored row's or the one RopCreateMessage assigned, never a client-written PidTagInternetMessageId
+  // (a copied value would send a duplicate): the search key stays (objects/props.ts). ropSubmitMessage sends
+  // it only when this logon assigned it and has not sent it yet.
+  const messageId = message.summary?.messageIdHeader ?? message.messageId;
   return {
+    ...(messageId ? { messageId } : {}),
     subject: subjectOf(message),
     bodyText: rtf ? rtf.bodyText : stringProp(message.props, Tag.Body) ?? '',
     bodyHtml: rtf ? rtf.bodyHtml : htmlBody(message),

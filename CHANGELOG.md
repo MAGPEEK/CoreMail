@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.16.0] — 2026-12-19 — Contacts over MAPI, desktop sending fixed
+
+### Added
+
+- **MAPI over HTTP: contacts.** The user's contacts appear in the Contacts folder of desktop clients, in online and cached mode, with names, company, email addresses, phone numbers, postal addresses, birthday, notes and categories. Desktop clients can create, change and delete contacts; a change is patched into the stored vCard, so values the client does not show are kept, and changes made in webmail, CardDAV or ActiveSync appear in the client. A contact is limited to 10 MB (as over CardDAV) and is refused when the mailbox is over its quota. Contact groups are not shown (a group a client uploads in cached mode stays in that client); shared mailboxes have no contacts; a read-only delegate can read but not change them. A contact moved to Deleted Items is deleted.
+- **Schema (additive):** table `mapi_contact_changes` and column `mapi_objects.contactId`.
+
+### Fixed
+
+- **MAPI: sending from the desktop client** no longer fails with "object not found". A new message has its search key and change key from the moment it is created (MS-OXCMSG 3.2.5.2); its search key stays the same through saves, sending and the Sent Items copy when it is sent in the session that created it. A message the client saves in the Outbox is kept as a draft (visible under Drafts until it is sent), can be opened again and is counted by the Outbox until it is sent. A stored Message-ID is only sent when the same session assigned it (copied drafts and drafts from other clients get a new one).
+
+---
+
 ## [10.15.1] — 2026-12-19 — Audit fixes: DKIM on junk forwards, container ownership, permissions, concurrent writes
 
 ### Security

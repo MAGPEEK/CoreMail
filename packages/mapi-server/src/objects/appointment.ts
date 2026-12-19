@@ -41,7 +41,7 @@ import type { AttachmentState, LogonState, MessageState, RecipientState, Message
 import type { CalendarEventRecord } from '../store/types.js';
 
 /** A property set GUID in its wire form (FlatUID: the first three fields little-endian). */
-function guid(s: string): Buffer {
+export function guid(s: string): Buffer {
   const b = Buffer.from(s.replace(/-/g, ''), 'hex');
   return Buffer.concat([Buffer.from(b.subarray(0, 4)).reverse(), Buffer.from(b.subarray(4, 6)).reverse(), Buffer.from(b.subarray(6, 8)).reverse(), b.subarray(8)]);
 }
@@ -52,7 +52,7 @@ const PSETID_COMMON = guid('00062008-0000-0000-C000-000000000046');
 const PS_PUBLIC_STRINGS = guid('00020329-0000-0000-C000-000000000046');
 
 const T = PropType;
-type NamedDef = readonly [set: Buffer, lidOrName: number | string, type: number];
+export type NamedDef = readonly [set: Buffer, lidOrName: number | string, type: number];
 
 /** The named properties of appointments (MS-OXPROPS LIDs). */
 export const Named = {

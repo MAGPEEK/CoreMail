@@ -52,6 +52,7 @@ const READ_METHODS = new Set<PropertyKey>([
   'loadAttachment', 'submissionLimits', 'highestModSeq', 'messagesCreatedSince', 'replacedLocalIds', 'folderPointers',
   'localIdsHandedOutBelow', 'findMessagesByCounters', 'messageByRowId', 'clientIdOwner', 'assignedClientIds', 'foreignAccess',
   'listCalendars', 'calendarEventKeys', 'calendarEvents', 'calendarChangeNumbers', 'findCalendarEventByUid',
+  'contactBook', 'contactKeys', 'contacts', 'contactChangeNumbers',
   'listAssociated', 'associatedCounts',
 ]);
 

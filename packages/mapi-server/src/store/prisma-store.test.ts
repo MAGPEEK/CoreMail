@@ -287,6 +287,28 @@ test('submit: queue job (envelope incl. Bcc, raw without Bcc), Sent copy, draft 
   assert.deepEqual([meta['queue']['id'], meta['protocol']], [job.messageId, 'MAPI']);
 });
 
+test('10.16.0 submit: a failed draft clean-up after queueing is retried once; failing twice still reports the mail sent', async () => {
+  const transaction = fake['$transaction'] as (...a: unknown[]) => Promise<unknown>;
+  let failures = 0;
+  fake['$transaction'] = async (...a: unknown[]) => { if (failures > 0) { failures--; throw new Error('db down'); } return transaction(...a); };
+  try {
+    // the queue job arms the failures: only the clean-up runs after it (no Sent copy)
+    const failing = (n: number) => createPrismaStore({
+      enqueue: async (j) => { jobs.push(j); failures = n; },
+      now: () => new Date('2026-11-17T09:00:00Z'), sendAllowed: async () => true,
+      allowedSenders: async () => ['alice@example.test'], writeBlocked: async () => false, limits: async () => limits,
+    });
+    const once = await store.saveDraft(OWN, 'drafts', composed(), null);
+    assert.equal((await failing(1).submit(USER, OWN, composed(), { saveCopy: false, draft: once })).ok, true);
+    assert.ok(db.messages.find((m) => m['id'] === once.id)!['deletedAt'] instanceof Date, 'removed on the retry');
+    const twice = await store.saveDraft(OWN, 'drafts', composed(), null);
+    assert.equal((await failing(2).submit(USER, OWN, composed(), { saveCopy: false, draft: twice })).ok, true);
+    assert.equal(db.messages.find((m) => m['id'] === twice.id)!['deletedAt'], null, 'the draft stays (logged)');
+  } finally {
+    fake['$transaction'] = transaction;
+  }
+});
+
 test('submit with DeleteAfterSubmit (saveCopy false) files no Sent copy; send as a shared mailbox', async () => {
   const shared = { mailboxId: 'mb1', kind: 'shared' as const, email: 'team@example.test', displayName: 'Team', readOnly: false, directoryId: 'sm1' };
   assert.equal((await store.submit(USER, shared, composed(), { saveCopy: false, draft: null })).ok, true);
