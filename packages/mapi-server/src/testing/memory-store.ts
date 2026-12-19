@@ -14,6 +14,7 @@ import type {
 import { DELETED_APPOINTMENT_FLAG, MailboxFullError, MAX_ASSOCIATED_PER_FOLDER } from '../store/types.js';
 import type { FolderPointerValue } from '../store/folder-pointers.js';
 import { LOCAL_ID_BASE } from '../ics/keys.js';
+import { keyOf, type NamedEntry } from '../props/named.js';
 import { contains, normalize } from '../ics/globset.js';
 
 export interface MemoryMessage {
@@ -774,6 +775,23 @@ export class MemoryStore implements MailStore {
     const counts = new Map<bigint, number>();
     for (const a of this.associated) if (a.mailboxId === mailboxId) counts.set(a.folderCounter, (counts.get(a.folderCounter) ?? 0) + 1);
     return counts;
+  }
+
+  /** 10.16.1: the stored named-property maps (mailbox → entries); survive forgetNamedProperties like the DB. */
+  readonly namedEntries = new Map<string, NamedEntry[]>();
+
+  async namedProperties(mailboxId: string): Promise<NamedEntry[]> {
+    return [...(this.namedEntries.get(mailboxId) ?? [])];
+  }
+
+  async addNamedProperties(mailboxId: string, entries: readonly NamedEntry[]): Promise<void> {
+    const list = this.namedEntries.get(mailboxId) ?? [];
+    for (const e of entries) {
+      const same = list.find((x) => x.id === e.id || keyOf(x.name) === keyOf(e.name));
+      if (same && (same.id !== e.id || keyOf(same.name) !== keyOf(e.name))) throw new Error('named property ID or name registered for another entry');
+      if (!same) list.push(e);
+    }
+    this.namedEntries.set(mailboxId, list);
   }
 
   /** FAI writes per mailbox (the production store audits those of shared / delegated logons). */

@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.16.1] — 2026-12-19 — Desktop calendar keeps its appointments across restarts
+
+### Fixed
+
+- **MAPI: desktop calendar empty in online mode after a service restart.** Named-property IDs (the numbers a client uses for appointment properties such as start and end) were numbered per process, so a restart gave them out differently and an online desktop client that kept its old IDs got appointments without their properties and did not show them (events from webmail, CalDAV, ActiveSync and the desktop client alike). The IDs are now stored per mailbox and never change once handed out (MS-OXCPRPT, RopGetPropertyIdsFromNames). Cached mode was not affected.
+- **Schema (additive):** table `mapi_named_properties`.
+
+---
+
 ## [10.16.0] — 2026-12-19 — Contacts over MAPI, desktop sending fixed
 
 ### Added

@@ -146,6 +146,27 @@ test('PropertyName codec (LID and string names) and the name ↔ id map', () => 
   assert.deepEqual(map.registeredIds(), [0x8001, 0x8002]);
 });
 
+test('10.16.1 named property map: stored entries keep their IDs, new ones are saved once, a failed save is kept', async () => {
+  const guid = Buffer.from('0820060000000000c000000000000046', 'hex');
+  const a = { kind: NameKind.Lid, guid, lid: 0x8516 };
+  const b = { kind: NameKind.Name, guid, name: 'x' };
+  const map = new NamedPropertyMap();
+  map.seed([{ id: 0x8005, name: a }]);
+  assert.equal(map.lookup({ ...a }, false), 0x8005, 'a stored name keeps its ID');
+  assert.equal(map.lookup(b, true), 0x8006, 'new IDs follow the highest stored one');
+  const saved: number[][] = [];
+  let fail = true;
+  const save = async (batch: readonly { id: number }[]): Promise<void> => {
+    if (fail) throw new Error('db down');
+    saved.push(batch.map((e) => e.id));
+  };
+  await assert.rejects(map.persist(save), /db down/);
+  fail = false;
+  await map.persist(save);
+  await map.persist(save);
+  assert.deepEqual(saved, [[0x8006]], 'the failed batch is saved by the next call, once');
+});
+
 test('named property map: PS_MAPI LIDs are the property ID, internet header names are case-insensitive, IDs run out', () => {
   const map = new NamedPropertyMap();
   assert.equal(map.lookup({ kind: NameKind.Lid, guid: PS_MAPI, lid: 0x0037 }, true), 0x0037, 'PS_MAPI: the LID is the ID');

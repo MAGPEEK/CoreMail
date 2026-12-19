@@ -4,6 +4,7 @@
  * storage, object store, BullMQ); ROP handlers only see this interface.
  */
 import type { FolderPointerValue } from './folder-pointers.js';
+import type { NamedEntry } from '../props/named.js';
 
 /** The authenticated account of a MAPI session. */
 export interface MapiUser {
@@ -394,6 +395,11 @@ export interface MailStore {
   createContact(mailbox: MailboxRef, vcardData: string, pcl?: Buffer | null): Promise<ContactWrite>;
   updateContact(mailbox: MailboxRef, id: string, vcardData: string, pcl?: Buffer | null): Promise<ContactWrite>;
   deleteContacts(mailbox: MailboxRef, ids: readonly string[]): Promise<number>;
+
+  // ── 10.16.1: the named-property map of a mailbox (props/named.ts) ──
+  namedProperties(mailboxId: string): Promise<NamedEntry[]>;
+  /** An entry stored already is fine; an ID or a name stored for another entry fails. */
+  addNamedProperties(mailboxId: string, entries: readonly NamedEntry[]): Promise<void>;
 
   // ── Folder-associated messages (10.11) ──
   listAssociated(mailboxId: string, folderCounter: bigint): Promise<AssociatedRecord[]>;

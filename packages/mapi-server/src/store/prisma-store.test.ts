@@ -546,3 +546,31 @@ test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL h
     for (const k of ['webmailPolicy', 'calendar', 'calendarShare', 'calendarEvent']) delete fake[k];
   }
 });
+
+test('10.16.1 named properties: stored by name key, LIDs above 0x7FFFFFFF round-trip, a batch saved again is fine, a clash fails', async () => {
+  type Row = { mailboxId: string; propId: number; nameKey: string; guid: Buffer; lid?: number; name?: string };
+  const rows: Row[] = [];
+  fake['mapiNamedProperty'] = {
+    findMany: async ({ where }: { where: { mailboxId: string } }) => rows.filter((r) => r.mailboxId === where.mailboxId).map((r) => ({ propId: r.propId, guid: r.guid, lid: r.lid ?? null, name: r.name ?? null })),
+    createMany: async ({ data, skipDuplicates }: { data: Row[]; skipDuplicates: boolean }) => {
+      for (const d of data) {
+        const dup = rows.some((r) => r.mailboxId === d.mailboxId && (r.propId === d.propId || r.nameKey === d.nameKey));
+        if (dup && !skipDuplicates) throw new Error('P2002');
+        if (!dup) rows.push(d);
+      }
+    },
+    count: async ({ where }: { where: { mailboxId: string; OR: Array<{ propId: number; nameKey: string }> } }) =>
+      rows.filter((r) => r.mailboxId === where.mailboxId && where.OR.some((o) => o.propId === r.propId && o.nameKey === r.nameKey)).length,
+  };
+  try {
+    const guid = Buffer.from('0820060000000000c000000000000046', 'hex');
+    const entries = [{ id: 0x8001, name: { kind: 0, guid, lid: 0x8516 } }, { id: 0x8002, name: { kind: 0, guid, lid: 0xfffffffe } }, { id: 0x8003, name: { kind: 1, guid, name: 'x-custom' } }];
+    await store.addNamedProperties('mb1', entries);
+    await store.addNamedProperties('mb1', entries); // the same batch again (a lost reply)
+    assert.deepEqual(await store.namedProperties('mb1'), entries);
+    await assert.rejects(store.addNamedProperties('mb1', [{ id: 0x8004, name: { kind: 1, guid, name: 'x-custom' } }]), /another entry/);
+    await assert.rejects(store.addNamedProperties('mb1', [{ id: 0x8001, name: { kind: 1, guid, name: 'other' } }]), /another entry/);
+  } finally {
+    delete fake['mapiNamedProperty'];
+  }
+});

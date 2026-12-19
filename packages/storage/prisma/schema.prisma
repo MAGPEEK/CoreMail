@@ -748,6 +748,7 @@ model Mailbox {
   folderPermissions FolderPermission[]
   mapiAssociatedMessages MapiAssociatedMessage[]
   mapiEventViews  MapiEventView[]
+  mapiNamedProperties MapiNamedProperty[]
   createdAt       DateTime         @default(now())
 
   @@map("mailboxes")
@@ -1729,6 +1730,25 @@ model MapiEventView {
   @@id([calendarEventId, mailboxId])
   @@index([mailboxId])
   @@map("mapi_event_views")
+}
+
+// MAPI over HTTP (10.16.1, docs/mapi.md): the named-property mapping of a mailbox (MS-OXCPRPT,
+// Processing RopGetPropertyIdsFromNames): a property ID registered for a name stays that name's,
+// also across service restarts — desktop clients keep the IDs they resolved. nameKey = property set
+// + LID or name (mapi-server props/named.ts), lid = the LID as a signed 32-bit value.
+model MapiNamedProperty {
+  mailbox   Mailbox  @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  mailboxId String
+  propId    Int
+  nameKey   String
+  guid      Bytes
+  lid       Int?
+  name      String?
+  createdAt DateTime @default(now())
+
+  @@id([mailboxId, propId])
+  @@unique([mailboxId, nameKey])
+  @@map("mapi_named_properties")
 }
 
 // ─────────────────────────────────────────────

@@ -35,6 +35,7 @@ import { createRedisFolderPointerStore, type FolderPointerRedis, type FolderPoin
 import { isServerMessageId, LOCAL_ID_BASE } from '../ics/keys.js';
 import { contains, normalize } from '../ics/globset.js';
 import { Ec, RopError } from '../rop/codes.js';
+import { keyOf, NameKind } from '../props/named.js';
 import {
   MailboxFullError, MAX_ASSOCIATED_PER_FOLDER, DELETED_APPOINTMENT_FLAG,
   type CalendarAccess, type CalendarEventWrite, type ComposedMessage, type FolderRecord, type FolderTarget, type MailboxRef, type MailStore, type MapiUser,
@@ -982,6 +983,26 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     async associatedCounts(mailboxId) {
       const rows = await prisma.mapiAssociatedMessage.groupBy({ by: ['folderCounter'], where: { mailboxId }, _count: { _all: true } });
       return new Map(rows.map((r) => [r.folderCounter, r._count._all]));
+    },
+
+    async namedProperties(mailboxId) {
+      const rows = await prisma.mapiNamedProperty.findMany({ where: { mailboxId }, select: { propId: true, guid: true, lid: true, name: true } });
+      // a LID is a uint32, kept as a signed Int
+      return rows.map((r) => ({
+        id: r.propId,
+        name: r.lid !== null ? { kind: NameKind.Lid, guid: Buffer.from(r.guid), lid: r.lid >>> 0 } : { kind: NameKind.Name, guid: Buffer.from(r.guid), name: r.name ?? '' },
+      }));
+    },
+
+    async addNamedProperties(mailboxId, entries) {
+      const data = entries.map(({ id, name }) => ({
+        mailboxId, propId: id, nameKey: keyOf(name), guid: name.guid,
+        ...(name.kind === NameKind.Lid ? { lid: (name.lid ?? 0) | 0 } : { name: name.name ?? '' }),
+      }));
+      // a batch saved again after a lost reply is stored already; an ID or name kept for another entry is a conflict
+      await prisma.mapiNamedProperty.createMany({ data, skipDuplicates: true });
+      const stored = await prisma.mapiNamedProperty.count({ where: { mailboxId, OR: data.map((d) => ({ propId: d.propId, nameKey: d.nameKey })) } });
+      if (stored !== data.length) throw new Error('named property ID or name registered for another entry');
     },
 
     async saveAssociated(mailbox, folderCounter, counter, props, opts = {}) {

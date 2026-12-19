@@ -11,7 +11,7 @@ import {
 } from '../context.js';
 import { HANDLE_UNUSED } from '../handles.js';
 import { makeId, storeGuids, SpecialCounter } from '../../ids.js';
-import { namedPropertiesOf } from '../../props/named.js';
+import { loadNamedProperties } from '../../props/named.js';
 import { toFileTime } from '../../props/values.js';
 import { MailboxView, type FolderRole } from '../../objects/mailbox-view.js';
 import { commitStream } from './stream.js';
@@ -72,6 +72,7 @@ export const ropLogon = defineRop<LogonReq>({
 
     const view = new MailboxView(await ctx.store.listFolders(mailbox.mailboxId));
     const { maxMessageBytes } = await ctx.store.submissionLimits(ctx.session.user);
+    const named = await loadNamedProperties(ctx.store, mailbox.mailboxId); // 10.16.1: the stored map
     // 10.12.1: a revocation event during the lookups above has not seen this logon yet — check again.
     while (mailbox.kind !== 'own' && accessGeneration() !== seen) {
       seen = accessGeneration();
@@ -83,7 +84,7 @@ export const ropLogon = defineRop<LogonReq>({
     if (mailbox.kind !== 'own' && !foreignBefore) ctx.session.foreignCheckedAt = ctx.now().getTime();
     const logon: LogonState = {
       logonId: req.logonId, logonFlags: req.logonFlags, mailbox, guids: storeGuids(mailbox.mailboxId), view,
-      named: namedPropertiesOf(mailbox.mailboxId), maxSubmitBytes: maxMessageBytes, notifiedModSeq: null,
+      named, maxSubmitBytes: maxMessageBytes, notifiedModSeq: null,
     };
     putObject(ctx, req.outputIndex, { kind: 'logon', logon });
     ctx.session.logons.set(req.logonId, logon);

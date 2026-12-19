@@ -19,6 +19,7 @@ import { PropType, Tag, tag } from '../../props/tags.js';
 import { toFileTime } from '../../props/values.js';
 import { makeId } from '../../ids.js';
 import { decodeTimeZoneDefinition, encodeTimeZoneDefinition, zoneRule } from '../../calendar/timezone.js';
+import { forgetNamedProperties } from '../../props/named.js';
 
 const U = HANDLE_UNUSED;
 const USER = { userId: 'u1', email: 'user@example.test', displayName: 'User One', domainId: 'd1' };
@@ -123,4 +124,62 @@ test('10.15.0 a permissions table has the default and the anonymous entry, witho
   assert.equal(r.u16(), 2);
   assert.deepEqual(readRow(r, columns), [0n, Buffer.alloc(0), 0, '']);
   assert.deepEqual(readRow(r, columns), [0xffff_ffff_ffff_ffffn, Buffer.alloc(0), 0, 'Anonymous']);
+});
+
+/** A webmail event exactly as api-gateway stores it (all-day, VALARM, organizer with a non-ASCII CN). */
+const WEBMAIL_ALL_DAY = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//CoreMail//CoreMail Calendar//EN\r\nCALSCALE:GREGORIAN\r\nBEGIN:VEVENT\r\n'
+  + 'UID:ec0d80e2-dad6-46ac-a7ad-a191ce5fd208@mail.example.test\r\nDTSTAMP:20261219T125531Z\r\nDTSTART;VALUE=DATE:20261219\r\nDTEND;VALUE=DATE:20261220\r\n'
+  + 'SUMMARY:fhfhfghfhfgh\r\nSEQUENCE:0\r\nORGANIZER;CN=User Ünë:mailto:user@example.test\r\nTRANSP:OPAQUE\r\nX-MICROSOFT-CDO-BUSYSTATUS:BUSY\r\n'
+  + 'BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:fhfhfghfhfgh\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n';
+
+test('10.16.1 named property IDs a client resolved stay valid after a service restart (webmail event in the calendar view)', async () => {
+  forgetNamedProperties(); // a fresh service process
+  const store = new MemoryStore();
+  store.addMailbox(MAILBOX);
+  const calendarId = store.addCalendar('u1', 'Calendar', { isDefault: true }).id;
+  await store.createCalendarEvent(MAILBOX, calendarId, WEBMAIL_ALL_DAY, null);
+  const connect = async (): Promise<(...rops: Buffer[]) => Promise<Reader>> => {
+    const session = new MapiSession(`s${Math.random()}`, { user: USER, credential: 'password', authKey: 'k' }, 'seq', Date.now());
+    let handles: number[] = Array.from({ length: 10 }, () => U);
+    const run = async (...rops: Buffer[]): Promise<Reader> => {
+      const out = ropOutput(await executeRopBuffer(ropInput(rops, handles), { session, store, registry: ROP_REGISTRY, now: () => new Date('2026-12-19T13:00:00Z') }, 0x8000));
+      handles = out.handles;
+      return out.responses;
+    };
+    decodeLogon(await run(rop.logon(0)));
+    return run;
+  };
+
+  // process 1: the client resolves its names first (PSETID_Common before the appointment set)
+  const PSETID_COMMON = Buffer.from('0820060000000000c000000000000046', 'hex');
+  const names: Array<[Buffer, number, number]> = [
+    [PSETID_COMMON, 0x8517, T.Time], [PSETID_COMMON, 0x8516, T.Time], [PSETID_APPOINTMENT, 0x820d, T.Time], [PSETID_APPOINTMENT, 0x820e, T.Time],
+    [PSETID_APPOINTMENT, 0x8223, T.Boolean], [PSETID_APPOINTMENT, 0x8208, T.String], [PSETID_APPOINTMENT, 0x8215, T.Boolean],
+  ];
+  let run = await connect();
+  const req = new Writer().u8(RopId.GetPropertyIdsFromNames).u8(0).u8(0).u8(0x02).u16(names.length);
+  for (const [set, lid] of names) req.u8(0).bytes(set).u32(lid);
+  let r = await run(req.toBuffer());
+  ok(r);
+  const ids = Array.from({ length: r.u16() }, () => r.u16());
+  const [, , START, END, RECURRING, LOCATION, ALL_DAY] = ids.map((id, i) => tag(id, names[i]![2]));
+
+  // restart: the new process registers the appointment names in its own order before the client asks anything
+  forgetNamedProperties();
+  run = await connect();
+  const columns = [Tag.Subject, START!, END!, RECURRING!, LOCATION!, ALL_DAY!];
+  r = await run(rop.openFolder(0, 1, CALENDAR), rop.getContentsTable(1, 2), rop.setColumns(2, columns), rop.queryRows(2, 10));
+  ok(r); r.u8(); r.u8(); ok(r); r.u32(); ok(r); r.u8(); ok(r); r.u8();
+  assert.equal(r.u16(), 1);
+  assert.deepEqual(readRow(r, columns), ['fhfhfghfhfgh', ft('2026-12-19T00:00:00Z'), ft('2026-12-20T00:00:00Z'), false, '', true],
+    'the client\'s IDs still name the same properties');
+
+  // the calendar view's range lookup finds the event
+  const restriction = new Writer().u8(0x01).u16(2)
+    .u8(0x04).u8(3).u32(END!).u32(END!).u64(ft('2026-11-29T23:00:00Z'))
+    .u8(0x04).u8(5).u32(RECURRING!).u32(RECURRING!).u8(0).toBuffer();
+  r = await run(new Writer().u8(RopId.FindRow).u8(0).u8(2).u8(0).u16(restriction.length).bytes(restriction).u8(0).u16(0).toBuffer());
+  ok(r);
+  assert.deepEqual([r.u8(), r.u8()], [0, 1]);
+  assert.equal(readRow(r, columns)[0], 'fhfhfghfhfgh');
 });

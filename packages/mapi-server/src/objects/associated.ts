@@ -3,8 +3,8 @@
  * the Associated flag): view settings, categories and other client data kept
  * per folder. CoreMail stores the client's properties as an opaque bag
  * (store: MapiAssociatedMessage) and adds the computed ones (IDs, keys) when
- * it serves them. Named properties are stored by name, because their IDs are
- * per server process (props/named.ts). Recipients and attachments of FAI
+ * it serves them. Named properties are stored by name, so a bag does not depend
+ * on the mailbox's ID map (props/named.ts). Recipients and attachments of FAI
  * messages are not kept.
  */
 import { makeId, folderEntryId, messageEntryId, objectKey, type StoreGuids } from '../ids.js';

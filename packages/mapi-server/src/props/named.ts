@@ -6,9 +6,12 @@
  * other return data for this entry" (MS-OXCPRPT 3.2.5.9, RopGetNamesFromPropertyIds).
  *
  * The registry maps names to property IDs from 0x8001 upwards, one map per
- * mailbox and process: IDs are stable for every session of this server process.
- * Values of named properties are not stored by CoreMail, so a restart (new IDs)
- * loses nothing that was persisted.
+ * mailbox. 10.16.1: the map is stored (MailStore namedProperties / addNamedProperties)
+ * and an ID is stored before a response hands it out (saveNamedProperties after every
+ * Execute): a client keeps the IDs it resolved, also across a service restart, so an
+ * ID must never come back for another name (MS-OXCPRPT, Processing
+ * RopGetPropertyIdsFromNames: a registered ID "MUST NOT be assigned to another named
+ * property"). Stored property bags keep named properties by name (objects/associated.ts).
  */
 import { BufferReader, WireFormatError } from '../wire/reader.js';
 import type { BufferWriter } from '../wire/writer.js';
@@ -56,7 +59,7 @@ export const PS_MAPI = Buffer.from('2803020000000000c000000000000046', 'hex');
 export const PS_INTERNET_HEADERS = Buffer.from('8603020000000000c000000000000046', 'hex');
 
 /** Internet header names are coerced to lower case; every other name matches exactly. */
-function keyOf(n: PropertyName): string {
+export function keyOf(n: PropertyName): string {
   const g = n.guid.toString('hex');
   if (n.kind === NameKind.Lid) return `${g}:l:${n.lid}`;
   const name = n.guid.equals(PS_INTERNET_HEADERS) ? (n.name ?? '').toLowerCase() : (n.name ?? '');
@@ -65,6 +68,16 @@ function keyOf(n: PropertyName): string {
 
 /** An ID, or why there is none. */
 export type IdLookup = number | 'unknown' | 'exhausted';
+
+/** 10.16.1: a registered named property as the store keeps it. */
+export interface NamedEntry { id: number; name: PropertyName }
+
+/** 10.16.1: where the map of a mailbox is kept (MailStore). */
+export interface NamedPropertyStore {
+  namedProperties(mailboxId: string): Promise<NamedEntry[]>;
+  /** An entry stored already is fine; an ID or a name stored for another entry fails (the batch is kept). */
+  addNamedProperties(mailboxId: string, entries: readonly NamedEntry[]): Promise<void>;
+}
 
 /**
  * Name ↔ ID map of one mailbox (MS-OXCPRPT, Processing RopGetPropertyIdsFromNames
@@ -78,6 +91,32 @@ export class NamedPropertyMap {
   private readonly ids = new Map<string, number>();
   private readonly names = new Map<number, PropertyName>();
   private next = FIRST_NAMED_ID;
+  /** Registered since the last save (persist). */
+  private pending: NamedEntry[] = [];
+  private saving: Promise<void> = Promise.resolve();
+  loading: Promise<void> | null = null;
+
+  /** Entries read from the store; new IDs continue after the highest one. */
+  seed(entries: readonly NamedEntry[]): void {
+    for (const { id, name } of entries) {
+      this.ids.set(keyOf(name), id);
+      this.names.set(id, name);
+      if (id >= this.next) this.next = id + 1;
+    }
+  }
+
+  /**
+   * Saves the IDs registered since the last call and waits for every save in flight
+   * (another Execute may have taken IDs this one handed out); a failed batch is kept.
+   */
+  persist(save: (entries: readonly NamedEntry[]) => Promise<void>): Promise<void> {
+    if (this.pending.length > 0) {
+      const batch = this.pending.splice(0);
+      const run = (): Promise<void> => save(batch).catch((err: unknown) => { this.pending.unshift(...batch); throw err; });
+      this.saving = this.saving.then(run, run);
+    }
+    return this.saving;
+  }
 
   lookup(n: PropertyName, create: boolean): IdLookup {
     if (n.kind === NameKind.None) return 'unknown';
@@ -89,7 +128,9 @@ export class NamedPropertyMap {
     if (this.next > LAST_NAMED_ID) return 'exhausted';
     const id = this.next++;
     this.ids.set(keyOf(n), id);
-    this.names.set(id, { ...n, guid: Buffer.from(n.guid) });
+    const name = { ...n, guid: Buffer.from(n.guid) };
+    this.names.set(id, name);
+    this.pending.push({ id, name });
     return id;
   }
 
@@ -106,9 +147,28 @@ export class NamedPropertyMap {
 
 const maps = new Map<string, NamedPropertyMap>();
 
-/** The (process-wide) named-property map of a mailbox. */
-export function namedPropertiesOf(mailboxId: string): NamedPropertyMap {
+/** The (process-wide) named-property map of a mailbox, read from the store once. */
+export async function loadNamedProperties(store: NamedPropertyStore, mailboxId: string): Promise<NamedPropertyMap> {
   let m = maps.get(mailboxId);
   if (!m) { m = new NamedPropertyMap(); maps.set(mailboxId, m); }
-  return m;
+  const map = m;
+  map.loading ??= store.namedProperties(mailboxId).then((entries) => map.seed(entries), (err: unknown) => { map.loading = null; throw err; });
+  await map.loading;
+  return map;
+}
+
+/**
+ * 10.16.1: stores the IDs the logons' maps registered (before the response hands them out).
+ * shortcut: one mapi-server process assigns the IDs of a mailbox (its sessions live in that process
+ * anyway); a second writer's clash fails its Executes until it restarts and reads the stored map.
+ */
+export async function saveNamedProperties(store: NamedPropertyStore, logons: Iterable<{ mailbox: { mailboxId: string }; named: NamedPropertyMap }>): Promise<void> {
+  const seen = new Map<NamedPropertyMap, string>();
+  for (const l of logons) seen.set(l.named, l.mailbox.mailboxId);
+  await Promise.all([...seen].map(([map, mailboxId]) => map.persist((batch) => store.addNamedProperties(mailboxId, batch))));
+}
+
+/** Tests: a new service process (the maps are read from the store again). */
+export function forgetNamedProperties(): void {
+  maps.clear();
 }

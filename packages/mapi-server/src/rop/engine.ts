@@ -22,6 +22,7 @@ import { Ec, RopError, RopId } from './codes.js';
 import { buildRopOutput, outputOverhead, parseRopInput } from './buffer.js';
 import { failureResponse, NeedsMoreSpace, type RopContext, type RopDef, type RopHead } from './context.js';
 import { forgetViews, memoizeViews } from './ops/common.js';
+import { saveNamedProperties } from '../props/named.js';
 import type { MapiSession } from '../session/session.js';
 import type { MailStore } from '../store/types.js';
 
@@ -53,7 +54,7 @@ const READ_METHODS = new Set<PropertyKey>([
   'localIdsHandedOutBelow', 'findMessagesByCounters', 'messageByRowId', 'clientIdOwner', 'assignedClientIds', 'foreignAccess',
   'listCalendars', 'calendarEventKeys', 'calendarEvents', 'calendarChangeNumbers', 'findCalendarEventByUid',
   'contactBook', 'contactKeys', 'contacts', 'contactChangeNumbers',
-  'listAssociated', 'associatedCounts',
+  'listAssociated', 'associatedCounts', 'namedProperties',
 ]);
 
 /** Slower Executes are logged at info level with their slowest ROPs. */
@@ -162,6 +163,7 @@ export async function executeRopBuffer(input: Buffer, deps: ExecuteDeps, maxOut:
   const store = countingStore(deps.store, loads);
   const endMemo = memoizeViews(store);
   const timings: Array<{ rop: string; ms: number }> = [];
+  const logonsBefore = [...deps.session.logons.values()];
   let executed = 0;
   let endedTooSmall = false;
   try {
@@ -203,6 +205,9 @@ export async function executeRopBuffer(input: Buffer, deps: ExecuteDeps, maxOut:
   } finally {
     endMemo();
   }
+  // 10.16.1: named-property IDs these ROPs registered are stored before the client sees them;
+  // a failed save fails the Execute (props/named.ts)
+  await saveNamedProperties(deps.store, [...logonsBefore, ...deps.session.logons.values()]);
   if (!endedTooSmall && deps.tail) out.bytes(deps.tail(available - out.length));
   logExecute(deps.log ?? log, { ms: clock() - started, timings, loads: loads.n, bytes: input.length, endedTooSmall });
   return buildRopOutput(out.toBuffer(), handles);
