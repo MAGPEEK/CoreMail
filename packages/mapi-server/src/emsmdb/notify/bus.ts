@@ -24,9 +24,14 @@ import {
   type MailboxChangeEvent, type UserEvent,
 } from '@coremail/core';
 import { refreshView } from '../../rop/ops/common.js';
-import { NotificationType } from './data.js';
-import { planNotifications, type FolderFacts, type NewMessageFact } from './planner.js';
+import { encodeTableRow, hierarchyBags } from '../../rop/ops/table.js';
+import { MAX_TABLE_ROW_SIZE, NotificationType } from './data.js';
+import { planNotifications, type FolderFacts, type NewMessageFact, type RowChange } from './planner.js';
 import { messageCounter } from '../../ics/keys.js';
+import { folderCommit } from '../../objects/props.js';
+import { makeId } from '../../ids.js';
+import { Tag } from '../../props/tags.js';
+import type { PropertyBag } from '../../props/bag.js';
 import type { MailboxView } from '../../objects/mailbox-view.js';
 import type { LogonState, NotificationSubscription, TableSource, TableState } from '../../objects/state.js';
 import type { MapiSession } from '../../session/session.js';
@@ -47,13 +52,45 @@ const chains = new WeakMap<MapiSession, Promise<void>>();
 
 function folderFacts(view: MailboxView): Map<bigint, FolderFacts> {
   const out = new Map<bigint, FolderFacts>();
-  for (const node of view.descendants(view.special('root').counter)) {
-    const r = node.node.record;
-    if (r) out.set(node.node.counter, { counter: node.node.counter, total: r.totalCount, unread: r.unreadCount });
-    else if (node.node.calendar) out.set(node.node.counter, { counter: node.node.counter, total: node.node.calendar.eventCount, unread: 0 });
-    else if (node.node.contacts) out.set(node.node.counter, { counter: node.node.counter, total: node.node.contacts.count, unread: 0 });
+  for (const { node } of view.descendants(view.special('root').counter)) {
+    const c = folderCommit(node);
+    const commit = c ? { commit: `${c.at.getTime()}:${c.deleted}` } : {}; // 10.16.2: a change in place moves the commit values only
+    if (node.record) out.set(node.counter, { counter: node.counter, total: node.record.totalCount, unread: node.record.unreadCount, ...commit });
+    else if (node.calendar) out.set(node.counter, { counter: node.counter, total: node.calendar.eventCount, unread: 0, ...commit });
+    else if (node.contacts) out.set(node.counter, { counter: node.counter, total: node.contacts.count, unread: 0, ...commit });
   }
   return out;
+}
+
+/**
+ * 10.16.2: the new rows of changed calendar / Contacts folders in a hierarchy table (TableRowModified),
+ * also kept in the table's snapshot. The rows come from the view: a cached-mode client keeps its root
+ * hierarchy table without reading it again after TableChanged, so one folder-list change must not end
+ * row notifications for it. null when only TableChanged describes the change (as before 10.16.2): a
+ * mail folder changed, no columns, sorted or restricted, a snapshot no longer in step with the view,
+ * a row too large for a notification.
+ */
+function hierarchyRows(logon: LogonState, table: TableState): (counters: readonly bigint[]) => RowChange[] | null {
+  return (counters) => {
+    const src = table.source;
+    if (table.columns.length === 0 || table.sort.length > 0 || table.restriction || src.kind !== 'hierarchy') return null;
+    if (!logon.view.get(src.folderCounter)) return null;
+    if (counters.some((c) => { const node = logon.view.get(c); return !node?.calendar && !node?.contacts; })) return null;
+    const current = hierarchyBags(logon, src);
+    const kept = table.rows;
+    const fid = (r: PropertyBag | undefined): unknown => r?.get(Tag.FolderId);
+    if (kept && (kept.length !== current.length || kept.some((r, i) => fid(r) !== fid(current[i])))) return null;
+    const out: Array<RowChange & { i: number }> = [];
+    for (const counter of counters) {
+      const i = current.findIndex((r) => fid(r) === makeId(counter));
+      if (i < 0) continue; // a folder this table does not show
+      const data = encodeTableRow(table, current[i]!);
+      if (data.length > MAX_TABLE_ROW_SIZE) return null;
+      out.push({ i, counter, after: i > 0 ? fid(current[i - 1]) as bigint : 0n, data });
+    }
+    if (kept) for (const { i } of out) kept[i] = current[i]!;
+    return out.map(({ counter, after, data }) => ({ counter, after, data }));
+  };
 }
 
 interface LogonTargets {
@@ -116,12 +153,13 @@ async function notifyLogon(session: MapiSession, logon: LogonState, change: Mail
   }
   const planned = planNotifications({
     logonId: logon.logonId, kinds, changedFolders, before, after: folderFacts(view),
-    newMessages: arrived, subscriptions: targets.subscriptions, tables: targets.tables, ...(modified ? { modified } : {}),
+    newMessages: arrived, subscriptions: targets.subscriptions, ...(modified ? { modified } : {}),
+    tables: targets.tables.map((t) => (t.source.kind === 'hierarchy' ? { ...t, rowChanges: hierarchyRows(logon, t.table) } : t)),
   });
   const changedTables = new Set(planned.filter((n) => n.key.endsWith(':table')).map((n) => n.handle));
   for (const t of targets.tables) if (changedTables.has(t.handle)) t.table.rows = null;
   if (!session.closed) session.notifications.push(planned);
-  // 10.15.0 (debug): what a change queued, as `<handle>:table` / `:folder:<counter>` / `:new:<folder>:<message>`
+  // 10.15.0 (debug): what a change queued, as `<handle>:table` / `:row:<folder>` / `:folder:<counter>` / `:new:<folder>:<message>`
   if (log.isLevelEnabled('debug')) log.debug({ logonId: logon.logonId, queued: planned.map((n) => n.key) }, 'MAPI notifications queued');
 }
 

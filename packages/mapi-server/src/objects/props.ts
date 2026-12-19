@@ -69,6 +69,22 @@ export function storeBag(logon: LogonState): PropertyBag {
   return bag;
 }
 
+/** A calendar or address book whose items never changed: a fixed commit time. */
+const NO_COMMIT = new Date(Date.UTC(2000, 0, 1));
+
+/**
+ * 10.16.2: PidTagLocalCommitTimeMax and PidTagDeletedCountTotal of a calendar or the Contacts folder
+ * (MS-OXCFOLD 2.2.2.2.1.14 / .15): the newest change or deletion of an item and the recorded
+ * deletions (DAV tombstones). A cached-mode client compares them with what it kept from its last
+ * synchronization of the folder to decide whether to synchronize its contents again (MS-OXCFXICS
+ * 3.1.5.3: the folder's change number does not move when its items change). Mail folders: null,
+ * not served (mail reaches a cached-mode client through NewMail).
+ */
+export function folderCommit(node: FolderNode): { at: Date; deleted: number } | null {
+  const c = node.calendar?.commit ?? node.contacts?.commit;
+  return c ? { at: c.at ?? NO_COMMIT, deleted: c.deleted } : null;
+}
+
 export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   const { guids, view, mailbox } = logon;
   const bag: PropertyBag = new Map();
@@ -102,6 +118,11 @@ export function folderBag(logon: LogonState, node: FolderNode): PropertyBag {
   bag.set(Tag.AccessLevel, readOnly ? 0 : 1);
   bag.set(Tag.Rights, readOnly ? RIGHTS_READ_ONLY : delegateCalendar ? RIGHTS_EDITOR : RIGHTS_OWNER);
   bag.set(Tag.HierarchyChangeNumber, children.length);
+  const commit = folderCommit(node);
+  if (commit) {
+    bag.set(Tag.LocalCommitTimeMax, commit.at);
+    bag.set(Tag.DeletedCountTotal, commit.deleted);
+  }
   if (node.containerClass) bag.set(Tag.ContainerClass, node.containerClass);
   if (node.record) {
     bag.set(Tag.CreationTime, node.record.createdAt);

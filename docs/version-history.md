@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.16.2** — Cached-mode desktop clients receive events and contacts made in webmail, CalDAV/CardDAV or ActiveSync ([release notes](releases/v10.16.2.md)).
 - **v10.16.1** — Desktop calendar over MAPI keeps showing appointments after a server restart (named-property IDs stored per mailbox) ([release notes](releases/v10.16.1.md)).
 - **v10.16.0** — Contacts over MAPI (desktop clients, online and cached mode: list, create, change, delete) and sending from the desktop client fixed ([release notes](releases/v10.16.0.md)).
 - **v10.15.1** — Code audit fixes: no DKIM-signed junk forwards by transport rules, container ownership hardened, delete right for \Deleted, system folders protected over IMAP, concurrent writes (meeting replies, JMAP, quota) fixed ([release notes](releases/v10.15.1.md)).

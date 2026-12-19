@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.16.2] — 2026-12-19 — Cached-mode desktop clients receive calendar and contact changes
+
+### Fixed
+
+- **MAPI cached mode: events and contacts from webmail, CalDAV/CardDAV or ActiveSync now reach the desktop client.** Calendar and Contacts folders did not serve PidTagLocalCommitTimeMax and PidTagDeletedCountTotal (MS-OXCFOLD), which a cached-mode client watches to decide which folders to synchronise (MS-OXCFXICS), so calendar and contacts changes made elsewhere arrived neither live nor on Send/Receive. Calendar and Contacts folders now report when their items last changed, and open folder lists get a TableRowModified notification for such a folder; mail folders are unchanged (MS-OXCNOTIF).
+
+---
+
 ## [10.16.1] — 2026-12-19 — Desktop calendar keeps its appointments across restarts
 
 ### Fixed

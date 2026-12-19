@@ -9,7 +9,9 @@
  *  - ObjectModified on a folder (0x0010, T|U): FolderId, TagCount 0 (the
  *    SHOULD of the spec), TotalMessageCount, UnreadMessageCount;
  *  - TableModified / TableChanged (0x0100, TableEventType 0x0001) for an open
- *    hierarchy or contents table: the client re-reads the table.
+ *    hierarchy or contents table: the client re-reads the table;
+ *  - 10.16.2: TableModified / TableRowModified (0x0005) for a folder row of a
+ *    hierarchy table whose properties changed: the new row in the table's columns.
  */
 import { BufferWriter } from '../../wire/writer.js';
 
@@ -28,6 +30,13 @@ const FLAG_TOTAL_COUNT = 0x1000;
 const FLAG_UNREAD_COUNT = 0x2000;
 const FLAG_MESSAGE = 0x8000;
 const TABLE_CHANGED = 0x0001;
+const TABLE_ROW_MODIFIED = 0x0005;
+/**
+ * 10.16.2: largest row a TableRowModified carries; a larger one is announced as TableChanged. Far
+ * below the u16 TableRowDataSize and the 0x8000 output payload of an Execute, so a queued row
+ * notification always fits into the next response.
+ */
+export const MAX_TABLE_ROW_SIZE = 0x1000;
 
 export const ROP_NOTIFY = 0x2a;
 export const ROP_PENDING = 0x6e;
@@ -56,6 +65,20 @@ export function folderModifiedData(folderId: bigint, total: number, unread: numb
 
 export function tableChangedData(): Buffer {
   return new BufferWriter(4).u16(NotificationType.TableModified).u16(TABLE_CHANGED).toBuffer();
+}
+
+/**
+ * 10.16.2: TableModified / TableRowModified (TableEventType 0x0005) for a folder row of a hierarchy
+ * table (no M bit: no message ID or instance fields): TableRowFolderID, InsertAfterTableRowFolderID
+ * (the row before it, 0 = first), TableRowDataSize, TableRowData (PropertyRow of the table's columns).
+ */
+export function tableRowModifiedData(folderId: bigint, insertAfterFolderId: bigint, row: Buffer): Buffer {
+  if (row.length > MAX_TABLE_ROW_SIZE) throw new RangeError(`table row of ${row.length} bytes is too large for a notification`);
+  return new BufferWriter(22 + row.length)
+    .u16(NotificationType.TableModified).u16(TABLE_ROW_MODIFIED)
+    .u64(folderId).u64(insertAfterFolderId)
+    .u16(row.length).bytes(row)
+    .toBuffer();
 }
 
 /** RopNotify response: RopId 0x2A, NotificationHandle, LogonId, NotificationData. */

@@ -62,6 +62,13 @@ export interface FolderRecord {
   clientId: bigint | null;
 }
 
+/**
+ * 10.16.2: newest change or deletion of the items of a calendar / the address book (null: none)
+ * and how many deletions are recorded (DAV tombstones) — what PidTagLocalCommitTimeMax and
+ * PidTagDeletedCountTotal of its folder derive from (objects/props.ts folderCommit).
+ */
+export interface FolderCommit { at: Date | null; deleted: number }
+
 export interface MessageSummary {
   id: string;
   folderId: string;
@@ -158,6 +165,8 @@ export interface CalendarRecord {
   masked: boolean;
   /** 10.12: a calendar another user shared with this user (CalendarShare): its owner; null: one of the mailbox's own. */
   sharedBy: { userId: string; email: string; displayName: string } | null;
+  /** 10.16.2: what the logon sees change (a masked calendar: only the events it shows). */
+  commit: FolderCommit;
 }
 
 /** 10.11: what an appointment's message ID derives from (ids.ts appointmentCounters). */
@@ -210,6 +219,8 @@ export interface ContactBook {
   newest: number;
   /** Contacts that keep an ID a desktop client assigned in this mailbox (MapiObject). */
   adopted: number;
+  /** 10.16.2: newest contact change or deletion. */
+  commit: FolderCommit;
 }
 
 /** 10.16.0: what a contact's message ID derives from (ids.ts contactCounters). */

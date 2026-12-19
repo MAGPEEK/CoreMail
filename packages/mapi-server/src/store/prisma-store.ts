@@ -26,7 +26,7 @@ import {
   announceFolderListChange, deferMailboxChanges, recordMailboxAccess, consumeSendRate, renewFolders, isWebmailFeatureEnabled,
   freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
   deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar, eventForViewer,
-  eventHiddenFromGrantees, recordMailFlow, newTraceId, rawHeaderFacts, createContactRow, updateContactRow, deleteContactRow,
+  eventHiddenFromGrantees, davCalendarCollection, davContactCollection, recordMailFlow, newTraceId, rawHeaderFacts, createContactRow, updateContactRow, deleteContactRow,
   contactChangeNumbers, announceUserEvent, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
@@ -260,6 +260,20 @@ async function hiddenEvents(calendarIds: readonly string[]): Promise<Set<string>
     select: { id: true, icalData: true, classification: true },
   });
   return new Set(suspects.filter((s) => eventHiddenFromGrantees(s.icalData, s.classification)).map((s) => s.id));
+}
+
+/** 10.16.2: newest deletion and number of deletions per DAV collection (storage dav-tombstones; hidden ones only `withHidden`). */
+async function tombstoneFacts(collections: readonly string[], withHidden: boolean): Promise<Map<string, { at: Date | null; count: number }>> {
+  if (collections.length === 0) return new Map();
+  const rows = await prisma.davTombstone.groupBy({
+    by: ['collection'], where: { collection: { in: [...collections] }, ...(withHidden ? {} : { hidden: false }) },
+    _max: { deletedAt: true }, _count: { _all: true },
+  });
+  return new Map(rows.map((r) => [r.collection, { at: r._max.deletedAt, count: r._count._all }]));
+}
+
+function newest(...dates: Array<Date | null | undefined>): Date | null {
+  return dates.reduce<Date | null>((a, d) => (d && (!a || d > a) ? d : a), null);
 }
 
 /** Change numbers of events in the logon mailbox's CN space (the owner's MapiEventChange or this mailbox's MapiEventView). */
@@ -754,18 +768,32 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       });
       // a masked calendar counts only what the viewer sees (no hint of CONFIDENTIAL events)
       const masked = [...grants.values()].filter((g) => g.masked).map((g) => g.id);
-      const hidden = await hiddenEvents(masked);
+      const full = [...grants.values()].filter((g) => !g.masked).map((g) => g.id);
+      const [hidden, changed, deletedFull, deletedMasked] = await Promise.all([
+        hiddenEvents(masked),
+        full.length === 0 ? [] : prisma.calendarEvent.groupBy({ by: ['calendarId'], where: { calendarId: { in: full } }, _max: { updatedAt: true } }),
+        tombstoneFacts(full.map(davCalendarCollection), true),
+        tombstoneFacts(masked.map(davCalendarCollection), false),
+      ]);
       const visible = masked.length === 0 ? [] : await prisma.calendarEvent.findMany({
-        where: { calendarId: { in: masked }, ...GRANTEE_VISIBLE }, select: { id: true, calendarId: true },
+        where: { calendarId: { in: masked }, ...GRANTEE_VISIBLE }, select: { id: true, calendarId: true, updatedAt: true },
       });
       const seen = new Map<string, number>();
-      for (const e of visible) if (!hidden.has(e.id)) seen.set(e.calendarId, (seen.get(e.calendarId) ?? 0) + 1);
+      // 10.16.2: newest change a logon sees per calendar (a masked one: of the events it shows)
+      const latest = new Map(changed.map((r) => [r.calendarId, r._max.updatedAt]));
+      for (const e of visible) {
+        if (hidden.has(e.id)) continue;
+        seen.set(e.calendarId, (seen.get(e.calendarId) ?? 0) + 1);
+        latest.set(e.calendarId, newest(latest.get(e.calendarId), e.updatedAt));
+      }
       return rows.map(({ _count, mapiObject, user, ...c }) => {
         const g = grants.get(c.id)!;
+        const deleted = (g.masked ? deletedMasked : deletedFull).get(davCalendarCollection(c.id));
         return {
           ...c, eventCount: g.masked ? seen.get(c.id) ?? 0 : _count.events, clientId: mapiObject?.mailboxId === mailbox.mailboxId ? mapiObject.clientId : null,
           access: g.access, masked: g.masked,
           sharedBy: g.viewer ? { userId: g.ownerUserId, email: user.email, displayName: user.displayName || user.email } : null,
+          commit: { at: newest(latest.get(c.id), deleted?.at), deleted: deleted?.count ?? 0 },
         };
       });
     },
@@ -903,11 +931,17 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     async contactBook(mailbox) {
       const o = await contactOwner(mailbox);
       if (!o) return null;
-      const [all, adopted] = await Promise.all([
-        prisma.contact.aggregate({ where: { userId: o.userId }, _count: { _all: true }, _max: { createdAt: true } }),
+      const collection = davContactCollection(o.userId);
+      const [all, adopted, deleted] = await Promise.all([
+        prisma.contact.aggregate({ where: { userId: o.userId }, _count: { _all: true }, _max: { createdAt: true, updatedAt: true } }),
         prisma.mapiObject.count({ where: { mailboxId: mailbox.mailboxId, contactId: { not: null } } }),
+        tombstoneFacts([collection], true),
       ]);
-      return { access: o.access, count: all._count._all, newest: all._max.createdAt?.getTime() ?? 0, adopted };
+      const gone = deleted.get(collection);
+      return {
+        access: o.access, count: all._count._all, newest: all._max.createdAt?.getTime() ?? 0, adopted,
+        commit: { at: newest(all._max.updatedAt, gone?.at), deleted: gone?.count ?? 0 },
+      };
     },
 
     async contactKeys(mailbox, since) {

@@ -84,6 +84,18 @@ function contentsRow(bag: PropertyBag): PropertyBag {
   return bag;
 }
 
+/** Rows of a hierarchy table from the logon's current view (10.16.2: also the notification bus). */
+export function hierarchyBags(logon: LogonState, src: { folderCounter: bigint; depth: boolean }): PropertyBag[] {
+  const view = logon.view;
+  const counter = folderNode(logon, src.folderCounter).counter;
+  const entries = src.depth ? view.descendants(counter) : view.children(counter).map((n) => ({ node: n, depth: 1 }));
+  return entries.map(({ node: child, depth }) => {
+    const bag = folderBag(logon, child);
+    bag.set(Tag.Depth, depth - 1);
+    return bag;
+  });
+}
+
 async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState): Promise<PropertyBag[]> {
   const src = table.source;
   if (src.kind === 'permissions') return reservedPermissionRows();
@@ -91,16 +103,9 @@ async function sourceRows(ctx: RopContext, logon: LogonState, table: TableState)
   if (src.kind === 'attachments') {
     return src.message.attachments.filter((a) => a.saved).map((a) => a.props);
   }
-  const view = await refreshView(ctx.store, logon);
+  await refreshView(ctx.store, logon);
   const node = folderNode(logon, src.folderCounter);
-  if (src.kind === 'hierarchy') {
-    const entries = src.depth ? view.descendants(node.counter) : view.children(node.counter).map((n) => ({ node: n, depth: 1 }));
-    return entries.map(({ node: child, depth }) => {
-      const bag = folderBag(logon, child);
-      bag.set(Tag.Depth, depth - 1);
-      return bag;
-    });
-  }
+  if (src.kind === 'hierarchy') return hierarchyBags(logon, src);
   if (src.associated) {
     const rows = await ctx.store.listAssociated(logon.mailbox.mailboxId, node.counter);
     return rows.map((r) => associatedBag(logon.guids, logon.named, r));
@@ -177,6 +182,13 @@ function tableLookup(bag: PropertyBag, column: number): LookupResult {
     return { ...r, value: r.value.subarray(0, MAX_TABLE_BINARY) };
   }
   return r;
+}
+
+/** 10.16.2: a row as the table sends it (its columns, the table truncation): TableRowModified notifications. */
+export function encodeTableRow(table: TableState, bag: PropertyBag): Buffer {
+  const w = new BufferWriter(256);
+  writePropertyRow(w, table.columns, (c) => tableLookup(bag, c));
+  return w.toBuffer();
 }
 
 function invalidate(table: TableState): void {

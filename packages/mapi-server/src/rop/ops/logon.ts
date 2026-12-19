@@ -15,6 +15,7 @@ import { loadNamedProperties } from '../../props/named.js';
 import { toFileTime } from '../../props/values.js';
 import { MailboxView, type FolderRole } from '../../objects/mailbox-view.js';
 import { commitStream } from './stream.js';
+import { ropLog } from './debug.js';
 import { accessGeneration } from '../../session/foreign-access.js';
 import type { LogonState } from '../../objects/state.js';
 
@@ -160,6 +161,13 @@ export const ropRegisterNotification = defineRop<RegisterReq>({
     const logon = logonOf(ctx, req.logonId);
     // NewMail is announced for messages that arrive after the first subscription.
     logon.notifiedModSeq ??= await ctx.store.highestModSeq(logon.mailbox.mailboxId);
+    // 10.16.2 (debug): what a client subscribes to (which events a session gets: emsmdb/notify/planner.ts)
+    if (ropLog.isLevelEnabled('debug')) {
+      ropLog.debug({
+        logonId: req.logonId, types: `0x${req.notificationTypes.toString(16)}`, wholeStore: req.wholeStore,
+        folderId: `0x${req.folderId.toString(16)}`, messageId: `0x${req.messageId.toString(16)}`,
+      }, 'RopRegisterNotification: subscription');
+    }
     putObject(ctx, req.outputIndex, {
       kind: 'notification',
       logon,

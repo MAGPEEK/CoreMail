@@ -521,11 +521,22 @@ test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL h
   fake['calendarEvent'] = {
     findMany: async ({ where }: { where: Where }) => rows.filter((e) => match(e, where)).map((e) => ({ ...e, mapiObject: null })),
     findUnique: async ({ where }: { where: Where }) => rows.find((e) => e.id === where['id']) ?? null,
+    // 10.16.2: newest change per calendar (commit values of the calendar folders)
+    groupBy: async ({ where }: { where: Where }) => [...new Set(rows.filter((e) => match(e, where)).map((e) => e.calendarId))]
+      .map((calendarId) => ({ calendarId, _max: { updatedAt: at } })),
+  };
+  const tombstones = [{ collection: 'cal:c2', hidden: true, deletedAt: new Date('2026-03-05T00:00:00Z') }];
+  fake['davTombstone'] = {
+    groupBy: async ({ where }: { where: Where }) => {
+      const hit = tombstones.filter((t) => match(t, where));
+      return [...new Set(hit.map((t) => t.collection))].map((collection) => ({ collection, _count: { _all: hit.length }, _max: { deletedAt: hit[0]!.deletedAt } }));
+    },
   };
   try {
     const own = await store.listCalendars(OWN);
     assert.deepEqual(own.map((c) => [c.id, c.access, c.masked, c.sharedBy?.userId ?? null, c.eventCount]), [['c1', 'owner', false, null, 0], ['c2', 'read', true, 'u2', 2]],
       'never the owner\'s unshared calendar');
+    assert.deepEqual(own.map((c) => c.commit), [{ at: null, deleted: 0 }, { at, deleted: 0 }], '10.16.2: a grantee never sees the deletion of a hidden event');
     assert.deepEqual((await store.calendarEventKeys(OWN)).map((k) => k.id), ['e1', 'e4'], 'CONFIDENTIAL hidden by column and by object');
     assert.deepEqual(await store.createCalendarEvent(OWN, 'c2', rows[0]!.icalData, null), { ok: false, reason: 'not-found' }, 'READ share');
     assert.deepEqual(await store.updateCalendarEvent(OWN, 'e1', null, null), { ok: false, reason: 'not-found' });
@@ -543,7 +554,7 @@ test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL h
     assert.deepEqual(theirs.map((c) => [c.id, c.access, c.masked]), [['c2', 'write', true], ['c3', 'write', true]]);
     assert.deepEqual((await store.listCalendars({ ...delegated, readOnly: true })).map((c) => c.access), ['read', 'read']);
   } finally {
-    for (const k of ['webmailPolicy', 'calendar', 'calendarShare', 'calendarEvent']) delete fake[k];
+    for (const k of ['webmailPolicy', 'calendar', 'calendarShare', 'calendarEvent', 'davTombstone']) delete fake[k];
   }
 });
 

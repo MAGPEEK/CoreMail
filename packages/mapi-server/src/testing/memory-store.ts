@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { granteeMayWrite, parseCalendarObject } from '@coremail/core/calendar';
 import { eventForViewer } from '@coremail/storage';
 import type {
-  AssociatedRecord, AttachmentRecord, CalendarAccess, CalendarEventKey, CalendarEventRecord, CalendarEventWrite, CalendarRecord, CalendarWrite, ClientIdOwner, ComposedMessage, ContactBook, ContactKey, ContactRecord, ContactWrite, DirectoryRecord, DirectoryStore, FolderRecord, IdRange, ImportOptions,
+  AssociatedRecord, AttachmentRecord, CalendarAccess, CalendarEventKey, CalendarEventRecord, CalendarEventWrite, CalendarRecord, CalendarWrite, ClientIdOwner, ComposedMessage, ContactBook, ContactKey, ContactRecord, ContactWrite, DirectoryRecord, DirectoryStore, FolderCommit, FolderRecord, IdRange, ImportOptions,
   MailboxRef, MailStore, MapiObjectTarget, MapiUser, MessageContent, MessageSummary, NewMessage, SubmissionLimits, SubmitResult,
   SyncRow,
 } from '../store/types.js';
@@ -492,11 +492,27 @@ export class MemoryStore implements MailStore {
     const grants = this.grants(mailbox);
     return this.calendars.filter((c) => grants.has(c.id)).map(({ userId, ...c }) => {
       const g = grants.get(c.id)!;
+      const shown = this.events.filter((e) => e.calendarId === c.id && this.viewed(mailbox, e));
       return {
-        ...c, eventCount: this.events.filter((e) => e.calendarId === c.id && this.viewed(mailbox, e)).length, clientId: this.clientIdOf('calendarId', c.id, mailbox),
+        ...c, eventCount: shown.length, clientId: this.clientIdOf('calendarId', c.id, mailbox),
         access: g.access, masked: g.masked, sharedBy: g.viewer ? { userId, ...this.userOf(userId) } : null,
+        commit: this.commitOf(shown, `cal:${c.id}`),
       };
     });
+  }
+
+  /** 10.16.2: DAV tombstones (storage dav-tombstones) the delete methods record. */
+  readonly tombstones: Array<{ collection: string; deletedAt: Date }> = [];
+
+  private tombstone(collection: string): void {
+    this.tombstones.push({ collection, deletedAt: new Date(this.eventClock += 1000) });
+  }
+
+  /** 10.16.2: newest change or deletion of `items` (prisma-store listCalendars / contactBook). */
+  private commitOf(items: ReadonlyArray<{ updatedAt: Date }>, collection: string): FolderCommit {
+    const gone = this.tombstones.filter((t) => t.collection === collection);
+    const times = [...items.map((i) => i.updatedAt.getTime()), ...gone.map((t) => t.deletedAt.getTime())];
+    return { at: times.length === 0 ? null : new Date(Math.max(...times)), deleted: gone.length };
   }
 
   async calendarEventKeys(mailbox: MailboxRef): Promise<CalendarEventKey[]> {
@@ -584,7 +600,7 @@ export class MemoryStore implements MailStore {
 
   async deleteCalendarEvents(mailbox: MailboxRef, ids: readonly string[]): Promise<number> {
     const doomed = ids.map((id) => this.writableEvent(mailbox, id)).filter((e): e is CalendarEventRecord => e !== undefined);
-    for (const e of doomed) { this.events.splice(this.events.indexOf(e), 1); this.bags.delete(e.id); this.dropEvent(e.id); }
+    for (const e of doomed) { this.events.splice(this.events.indexOf(e), 1); this.bags.delete(e.id); this.dropEvent(e.id); this.tombstone(`cal:${e.calendarId}`); }
     return doomed.length;
   }
 
@@ -699,7 +715,7 @@ export class MemoryStore implements MailStore {
     if (!o) return null;
     const rows = this.contactRows.filter((c) => c.userId === o.userId);
     const adopted = this.mapiObjects.filter((m) => m.mailboxId === mailbox.mailboxId && m.contactId != null).length;
-    return { access: o.access, count: rows.length, newest: Math.max(0, ...rows.map((c) => c.createdAt.getTime())), adopted };
+    return { access: o.access, count: rows.length, newest: Math.max(0, ...rows.map((c) => c.createdAt.getTime())), adopted, commit: this.commitOf(rows, `contacts:${o.userId}`) };
   }
 
   /** How often every contact key was read (contactKeys without `since`). */
@@ -758,6 +774,7 @@ export class MemoryStore implements MailStore {
     for (const c of doomed) {
       this.contactRows.splice(this.contactRows.indexOf(c), 1);
       this.contactChanges.delete(c.id);
+      this.tombstone(`contacts:${c.userId}`);
       for (const o of this.mapiObjects) if (o.contactId === c.id) o.contactId = null; // onDelete SetNull
     }
     if (doomed.length > 0) this.contactEvents.push({ userId: userId!, action: 'delete', ids: doomed.map((c) => c.id) });

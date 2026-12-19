@@ -91,6 +91,9 @@ export const Tag = {
   MemberRights: tag(0x6673, T.Integer32),
   FolderChildCount: tag(0x6638, T.Integer32),
   HierarchyChangeNumber: tag(0x663e, T.Integer32),
+  /** 10.16.2: PidTagLocalCommitTimeMax / PidTagDeletedCountTotal (MS-OXCFOLD 2.2.2.2.1.14 / .15). */
+  LocalCommitTimeMax: tag(0x670a, T.Time),
+  DeletedCountTotal: tag(0x670b, T.Integer32),
   AttributeHidden: tag(0x10f4, T.Boolean),
   MessageSizeExtended: tag(0x0e08, T.Integer64),
 
