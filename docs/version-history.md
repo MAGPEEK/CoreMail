@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.22.0** — Notes editor: focus mode, contents, callouts, toggles, code blocks, note links, templates; compose suggestions from sent mail ([release notes](releases/v10.22.0.md)).
 - **v10.21.0** — Tasks rework: list header, table view, "Mein Tag", files on tasks, collapsed done section, tasks open from the calendar ([release notes](releases/v10.21.0.md)).
 - **v10.20.0** — Notes with notebooks, rich editor, checklists, pinning, trash and backup ([release notes](releases/v10.20.0.md)).
 - **v10.19.0** — Task lists with subtasks, smart lists and quick add, server reminders, lists over CalDAV and ActiveSync ([release notes](releases/v10.19.0.md)).

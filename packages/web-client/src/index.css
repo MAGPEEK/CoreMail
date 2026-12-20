@@ -394,3 +394,61 @@
   /* tap target of 44 px without growing the row */
   .note-editor .ProseMirror ul[data-type="taskList"] > li > label { padding: 0 0.75rem; margin: 0 -0.5rem 0 -0.75rem; min-height: 2.75rem; height: 2.75rem; margin-top: -0.625rem; margin-bottom: -0.625rem; }
 }
+
+/* ── 10.22 notes: callout, toggle, code block, note link, block grip ── */
+:root { --hl-keyword: 124 58 237; --hl-string: 15 118 110; --hl-number: 180 83 9; --hl-comment: 93 100 112; --hl-title: 29 78 216; --hl-attr: 190 18 60; }
+:root.dark { --hl-keyword: 196 167 255; --hl-string: 127 224 208; --hl-number: 245 194 85; --hl-comment: 155 162 173; --hl-title: 147 188 255; --hl-attr: 255 159 176; }
+/* 10.22 note text colours (extensions/colors.ts): >= 4.5:1 on every surface of the theme */
+:root { --nt-c-red: #c0262d; --nt-c-orange: #9a4d00; --nt-c-green: #1b6e3e; --nt-c-blue: #1f5fbf; --nt-c-violet: #7044b8; --nt-c-grey: #5c6270; }
+:root.dark { --nt-c-red: #ff8a8f; --nt-c-orange: #f0a050; --nt-c-green: #5fcf8e; --nt-c-blue: #7fb2ff; --nt-c-violet: #c4a3f5; --nt-c-grey: #a8aeb8; }
+.note-editor .ProseMirror mark { color: #1f2937; border-radius: 0.125rem; padding: 0 0.125rem; }
+.note-editor .ProseMirror span[data-note-id] { color: rgb(var(--color-accent-fg)); background: rgb(var(--color-accent) / 0.12); border-radius: 0.25rem; padding: 0 0.25rem; cursor: pointer; }
+.note-editor .ProseMirror span[data-note-id]:hover { background: rgb(var(--color-accent) / 0.2); }
+
+.note-editor .note-callout { display: flex; gap: 0.5rem; border: 1px solid rgb(var(--line-strong)); border-radius: 0.5rem; padding: 0.5rem 0.75rem; background: rgb(var(--surface-2)); }
+.note-editor .note-callout[data-callout="info"] { background: rgb(var(--info-bg)); border-color: rgb(var(--info-line)); }
+.note-editor .note-callout[data-callout="warning"] { background: rgb(var(--warning-bg)); border-color: rgb(var(--warning-line)); }
+.note-editor .note-callout[data-callout="success"] { background: rgb(var(--success-bg)); border-color: rgb(var(--success-line)); }
+.note-editor .note-callout-side { position: relative; flex: 0 0 auto; padding-top: 0.25rem; }
+.note-editor .note-callout-icon { display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem; border-radius: 0.375rem; color: rgb(var(--fg-muted)); }
+.note-editor .note-callout[data-callout="info"] .note-callout-icon { color: rgb(var(--info-fg)); }
+.note-editor .note-callout[data-callout="warning"] .note-callout-icon { color: rgb(var(--warning-fg)); }
+.note-editor .note-callout[data-callout="success"] .note-callout-icon { color: rgb(var(--success-fg)); }
+.note-editor .note-callout-icon:hover { background: rgb(var(--surface) / 0.6); }
+.note-editor .note-callout-icon:focus-visible, .note-editor .note-callout-menu button:focus-visible, .note-editor .note-toggle-chevron:focus-visible { outline: 2px solid rgb(var(--color-accent-fg)); outline-offset: 1px; }
+.note-editor .note-callout-menu { position: absolute; z-index: 20; top: 2rem; left: 0; min-width: 9rem; padding: 0.25rem 0; background: rgb(var(--surface)); border: 1px solid rgb(var(--line)); border-radius: 0.375rem; box-shadow: 0 8px 24px rgb(var(--scrim) / 0.18); }
+.note-editor .note-callout-menu button { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0.375rem 0.75rem; font-size: 1rem; color: rgb(var(--fg)); text-align: left; }
+.note-editor .note-callout-menu button:hover, .note-editor .note-callout-menu button[aria-checked="true"] { background: rgb(var(--surface-3)); }
+.note-editor .note-callout-body { flex: 1 1 auto; min-width: 0; }
+/* React node views put the content in an inner wrapper ([data-node-view-content-react]) */
+.note-editor .note-callout-body > [data-node-view-content-react] > * + * { margin-top: 0.5rem; }
+
+.note-editor .note-toggle { display: flex; gap: 0.25rem; }
+.note-editor .note-toggle-chevron { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem; border-radius: 0.375rem; color: rgb(var(--fg-muted)); }
+.note-editor .note-toggle-chevron:hover { background: rgb(var(--surface-2)); }
+.note-editor .note-toggle-chevron svg { transition: transform 150ms ease; }
+.note-editor .note-toggle[data-open="true"] .note-toggle-chevron svg { transform: rotate(90deg); }
+.note-editor .note-toggle-content { flex: 1 1 auto; min-width: 0; }
+.note-editor .note-toggle-content > [data-node-view-content-react] > * + * { margin-top: 0.5rem; }
+.note-editor .note-toggle-content > [data-node-view-content-react] > summary { display: block; list-style: none; font-weight: 600; line-height: 1.75rem; }
+.note-editor .note-toggle-content summary::-webkit-details-marker { display: none; }
+.note-editor .note-toggle[data-open="false"] > .note-toggle-content > [data-node-view-content-react] > :not(summary) { display: none; }
+@media (prefers-reduced-motion: reduce) { .note-editor .note-toggle-chevron svg { transition: none; } }
+
+.note-editor .note-code { position: relative; }
+.note-editor .note-code select { position: absolute; top: 0.375rem; right: 0.5rem; z-index: 1; max-width: 8rem; font-size: 0.875rem; color: rgb(var(--fg-muted)); background: rgb(var(--surface)); border: 1px solid rgb(var(--line)); border-radius: 0.375rem; padding: 0 0.25rem; height: 1.75rem; opacity: 0; }
+.note-editor .note-code:hover select, .note-editor .note-code:focus-within select { opacity: 1; }
+.note-editor .ProseMirror pre code { background: none; padding: 0; font-size: inherit; color: rgb(var(--fg)); }
+.note-editor .hljs-keyword, .note-editor .hljs-selector-tag, .note-editor .hljs-literal, .note-editor .hljs-doctag { color: rgb(var(--hl-keyword)); }
+.note-editor .hljs-string, .note-editor .hljs-regexp, .note-editor .hljs-addition { color: rgb(var(--hl-string)); }
+.note-editor .hljs-number, .note-editor .hljs-symbol, .note-editor .hljs-bullet { color: rgb(var(--hl-number)); }
+.note-editor .hljs-comment, .note-editor .hljs-quote, .note-editor .hljs-meta { color: rgb(var(--hl-comment)); font-style: italic; }
+.note-editor .hljs-title, .note-editor .hljs-section, .note-editor .hljs-selector-id, .note-editor .hljs-selector-class { color: rgb(var(--hl-title)); }
+.note-editor .hljs-attr, .note-editor .hljs-attribute, .note-editor .hljs-built_in, .note-editor .hljs-type, .note-editor .hljs-variable, .note-editor .hljs-deletion, .note-editor .hljs-name { color: rgb(var(--hl-attr)); }
+.note-editor .hljs-emphasis { font-style: italic; }
+.note-editor .hljs-strong { font-weight: 600; }
+
+.note-grip { position: absolute; display: none; align-items: center; justify-content: center; width: 1.375rem; height: 1.5rem; border-radius: 0.25rem; color: rgb(var(--fg-subtle)); cursor: grab; user-select: none; z-index: 5; }
+.note-grip:hover { background: rgb(var(--surface-3)); color: rgb(var(--fg)); }
+.note-grip:active { cursor: grabbing; }
+@media (pointer: coarse) { .note-grip { display: none !important; } }

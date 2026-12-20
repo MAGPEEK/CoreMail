@@ -17,6 +17,13 @@ type Row = Record<string, unknown>;
 const contacts: Row[] = [];
 let seq = 0;
 const matches = (row: Row, where: Row): boolean => Object.entries(where).every(([k, v]) => row[k] === v);
+let settingsRow: Row | null = null;
+const day = (d: number) => new Date(Date.now() - d * 86_400_000);
+const sentMessages: Row[] = [
+  { date: day(1), toAddrs: ['Bobby Sent <bobby@example.com>', 'a.alias@example.com'], ccAddrs: [], bccAddrs: [] },
+  { date: day(2), toAddrs: ['bobby@example.com'], ccAddrs: ['alice@example.com'], bccAddrs: [] },
+  { date: day(3), toAddrs: ['bob@example.com', 'bobo@elsewhere.org'], ccAddrs: [], bccAddrs: [] },
+];
 const COLUMNS = { email: '', email2: '', phone: '', mobile: '', company: '', department: '', jobTitle: '', notes: '' };
 
 (globalThis as Record<string, unknown>)['__prisma'] = {
@@ -37,6 +44,16 @@ const COLUMNS = { email: '', email2: '', phone: '', mobile: '', company: '', dep
       return row;
     },
     delete: async (a: { where: Row }) => contacts.splice(contacts.findIndex((c) => matches(c, a.where)), 1)[0],
+  },
+  mailbox: { findFirst: async (a: { where: Row }) => (a.where['userId'] === 'alice' ? { id: 'mb-alice' } : null) },
+  contactGroup: { findMany: async () => [] },
+  emailAlias: { findMany: async () => [{ address: 'a.alias@example.com' }] },
+  folder: { findFirst: async (a: { where: Row }) => (a.where['mailboxId'] === 'mb-alice' && a.where['name'] === 'Sent' ? { id: 'sent-alice' } : null) },
+  message: { findMany: async () => sentMessages },
+  userSettings: {
+    findUnique: async () => (settingsRow ? { ...settingsRow } : null),
+    create: async (a: { data: Row }) => { settingsRow = { ...a.data, updatedAt: new Date(1) }; return settingsRow; },
+    updateMany: async (a: { data: Row }) => { settingsRow = { ...settingsRow!, ...a.data, updatedAt: new Date(settingsRow!['updatedAt'] as Date) }; return { count: 1 }; },
   },
   user: {
     findUnique: async (a: { where: { id: string } }) => users.find((u) => u['id'] === a.where.id) ?? null,
@@ -196,4 +213,31 @@ test('GET / pages the address book with limit / offset (old cap of 100 without t
   const page = (await call('GET', '/?limit=2&offset=1')).json as Row[];
   assert.deepEqual(page.map((c) => c['id']), all.slice(1, 3).map((c) => c['id']));
   assert.equal((await call('GET', '/?offset=9999&limit=10')).json.length, 0);
+});
+
+test('compose suggestions: Sent-folder addresses come first, own addresses are left out, a GAL duplicate collapses', async () => {
+  const r = await call('GET', '/?q=bob&groups=1&recent=1');
+  assert.equal(r.status, 200);
+  const list = r.json as Array<{ id: string; kind?: string; email: string; displayName: string }>;
+  assert.deepEqual(list.slice(0, 3).map((e) => e.email), ['bobby@example.com', 'bob@example.com', 'bobo@elsewhere.org']);
+  assert.equal(list[0]!.id, 'recent-bobby@example.com');
+  assert.equal(list[0]!.kind, 'recent');
+  assert.equal(list[0]!.displayName, 'Bobby Sent');
+  assert.equal(list.filter((e) => e.email === 'bob@example.com').length, 1); // GAL user bob is the same address
+  const own = (await call('GET', '/?q=alias&recent=1')).json as Array<{ email: string }>;
+  assert.ok(!own.some((e) => e.email === 'a.alias@example.com'));
+  // other pickers (sharing, permissions, contact search) never get Sent-folder entries
+  const plain = (await call('GET', '/?q=bob&groups=1')).json as Array<{ kind?: string; id: string }>;
+  assert.ok(!plain.some((e) => e.kind === 'recent' || e.id.startsWith('recent-')));
+});
+
+test('POST /recent/hide stores the address, lower-cased, and the suggestion disappears', async () => {
+  assert.equal((await call('POST', '/recent/hide', { email: ' Bobby@Example.com ' })).status, 204);
+  assert.equal((await call('POST', '/recent/hide', { email: 'bobby@example.com' })).status, 204); // idempotent
+  assert.deepEqual((settingsRow!['preferences'] as { compose: { hiddenRecipientSuggestions: string[] } }).compose.hiddenRecipientSuggestions, ['bobby@example.com']);
+  const list = (await call('GET', '/?q=bob&recent=1')).json as Array<{ email: string; kind?: string }>;
+  assert.ok(!list.some((e) => e.email === 'bobby@example.com'));
+  assert.equal(list[0]!.email, 'bob@example.com');
+  assert.equal((await call('POST', '/recent/hide', { email: 'nope' })).status, 400);
+  assert.equal((await call('POST', '/recent/hide', {})).status, 400);
 });

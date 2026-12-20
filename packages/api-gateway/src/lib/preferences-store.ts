@@ -35,12 +35,13 @@ function isUniqueViolation(err: unknown): boolean {
   return (err as { code?: unknown } | null)?.code === 'P2002';
 }
 
-export async function savePreferencesPatch(userId: string, patch: PreferencesPatch, opts: SaveOptions = {}): Promise<SaveResult> {
+/** `patch` may be a function of the stored preferences; it is called again on every retry. */
+export async function savePreferencesPatch(userId: string, patch: PreferencesPatch | ((current: UserPreferences) => PreferencesPatch), opts: SaveOptions = {}): Promise<SaveResult> {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const row = await prisma.userSettings.findUnique({ where: { userId }, select: { preferences: true, updatedAt: true } });
     const current = readPreferences(row?.preferences);
     if (opts.onlyIfUnmigrated && current.migratedAt) return { preferences: current, applied: false };
-    const next = applyPreferencesPatch(current, patch);
+    const next = applyPreferencesPatch(current, typeof patch === 'function' ? patch(current) : patch);
     const json = next as unknown as object;
     if (!row) {
       try {

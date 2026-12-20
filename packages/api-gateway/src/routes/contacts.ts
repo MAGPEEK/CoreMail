@@ -1,11 +1,14 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import {
-  prisma, GAL_VISIBLE_WHERE, isWebmailFeatureEnabled,
+  prisma, GAL_VISIBLE_WHERE, isWebmailFeatureEnabled, suggestSentRecipients,
   applyContactCard, applyContactPatch, contactCardFromRow, contactCardFromVcard, createContactRow, deleteContactRow, updateContactRow,
   emptyContactCard, flatContactColumns, isGroupVcard, membersFromJson, sameContactCard, vcardUidKey, type ContactRowFlat,
 } from '@coremail/storage';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
+import { createLogger } from '@coremail/core';
 import { announceOnWrite } from '../lib/realtime.js';
+import { loadPreferences, savePreferencesPatch } from '../lib/preferences-store.js';
+import { EMAIL_ISH, MAX_HIDDEN_RECIPIENTS } from '../lib/user-preferences.js';
 import {
   ContactCreateSchema, contactPatchFromInput, contactUpdateSchema, firstIssue, withoutUnchangedFields,
 } from '../lib/contact-input.js';
@@ -24,6 +27,9 @@ const CONTACT_LIST_SELECT = {
 
 /** Groups offered by the compose autocomplete (`?groups=1`). */
 const GROUP_SUGGESTIONS = 10;
+/** Sent-folder addresses offered by the compose autocomplete (10.22.0). */
+const SENT_SUGGESTIONS = 8;
+const log = createLogger('api:contacts');
 
 /**
  * Domain of the caller — the GAL boundary (8.0.0). A server may host several
@@ -34,6 +40,30 @@ const GROUP_SUGGESTIONS = 10;
 async function callerDomainId(userId: string): Promise<string | null> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { domainId: true } });
   return u?.domainId ?? null;
+}
+
+/**
+ * 10.22.0: addresses the caller already wrote to (own Sent folder only), ranked by
+ * frequency and recency, minus the ones the user removed and the user's own addresses.
+ * A suggestion is a convenience: any failure yields no suggestions, never an error.
+ */
+async function sentSuggestions(userId: string, ownEmail: string, q: string) {
+  try {
+    const mailbox = await prisma.mailbox.findFirst({ where: { userId }, select: { id: true } });
+    if (!mailbox) return [];
+    const [prefs, aliases] = await Promise.all([
+      loadPreferences(userId),
+      prisma.emailAlias.findMany({ where: { targetUserId: userId }, select: { address: true } }),
+    ]);
+    return await suggestSentRecipients({
+      mailboxId: mailbox.id, query: q, limit: SENT_SUGGESTIONS,
+      hidden: prefs.compose.hiddenRecipientSuggestions,
+      own: [ownEmail, ...aliases.map((a) => a.address)],
+    });
+  } catch (err) {
+    log.warn({ err }, 'sent-folder suggestions unavailable');
+    return [];
+  }
 }
 
 /** Hard cap for one GAL page. */
@@ -111,10 +141,24 @@ contactsRouter.get('/', async (req: Request, res: Response) => {
 
   // Unified format. Dedup by email.
   const seen = new Set<string>(privateContacts.map((c) => c.email.toLowerCase()));
-  const merged: Array<{ id: string; displayName: string; email: string; company?: string; kind?: 'group'; memberCount?: number }> = [
+  type Suggestion = { id: string; displayName: string; email: string; company?: string; kind?: 'group' | 'recent'; memberCount?: number };
+  const rest: Suggestion[] = [
     ...privateContacts,
     ...groups.map((g) => ({ id: `group-${g.id}`, kind: 'group' as const, displayName: g.name, email: '', memberCount: membersFromJson(g.members).length })),
   ];
+  // 10.22.0: addresses from the caller's own Sent folder come first. When a private
+  // contact has the same address, the contact entry (no "recent" kind, so no remove
+  // button) takes the recent position instead of appearing twice.
+  const recent: Suggestion[] = [];
+  // Only the compose autocomplete asks for them (`recent=1`); pickers that need directory
+  // entries (sharing, permissions, contact search, group members) keep their old results.
+  const sent = req.query['recent'] === '1' ? await sentSuggestions(userId, req.apiUser!.email, q) : [];
+  for (const r of sent) {
+    const i = rest.findIndex((c) => c.email.toLowerCase() === r.email);
+    if (i >= 0) recent.push(rest.splice(i, 1)[0]!);
+    else { seen.add(r.email); recent.push({ id: `recent-${r.email}`, kind: 'recent', displayName: r.name ?? '', email: r.email }); }
+  }
+  const merged: Suggestion[] = [...recent, ...rest];
   for (const u of galUsers) {
     const key = u.email.toLowerCase();
     if (seen.has(key)) continue;
@@ -122,6 +166,20 @@ contactsRouter.get('/', async (req: Request, res: Response) => {
     merged.push({ id: `gal-${u.id}`, displayName: u.displayName ?? u.email, email: u.email });
   }
   res.json(merged.slice(0, limit ?? 50));
+});
+
+// POST /api/v1/contacts/recent/hide { email } — stop suggesting an address from the Sent
+// folder (roaming preference compose.hiddenRecipientSuggestions, newest 500 kept).
+contactsRouter.post('/recent/hide', async (req: Request, res: Response) => {
+  const raw = (req.body as { email?: unknown } | undefined)?.email;
+  const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!EMAIL_ISH.test(email)) { res.status(400).json({ error: 'Invalid e-mail address' }); return; }
+  const userId = req.apiUser!.userId;
+  // Built from the row each attempt reads, so two quick hides never drop one another.
+  await savePreferencesPatch(userId, (current) => ({
+    compose: { hiddenRecipientSuggestions: [...current.compose.hiddenRecipientSuggestions.filter((e) => e !== email), email].slice(-MAX_HIDDEN_RECIPIENTS) },
+  }));
+  res.status(204).end();
 });
 
 // GET /api/v1/contacts/gal?q=&type=&limit=&offset= — Global Address List (Browse + Search)

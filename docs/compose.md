@@ -220,6 +220,7 @@ state (`aria-pressed`, checkable menu entries).
 | Alt+N (CoreMail set, not on a Mac) | Another new mail; this one goes into the tab strip |
 | ←/→, Home/End | Move inside the command row, the formatting toolbar and the action bar |
 | ↑/↓, Enter/Tab, Esc | Recipient suggestions |
+| Shift+Delete (on a suggestion with a clock icon) | Stop suggesting that address |
 | Backspace (empty recipient field) | Remove the last recipient |
 | Ctrl/⌘+B / I / U, Ctrl/⌘+Z / Y | Editor formatting / undo (Tiptap) |
 | Tab / Shift+Tab (in a table) | Next / previous cell; Tab in the last cell adds a row |
@@ -288,3 +289,7 @@ German texts from the translation table, ARIA wiring, the order of the bars), pl
 conflict, flush and send-delay tests. e2e: the `webmail` step checks the draft round trip the popout
 window relies on (`POST` → `GET` → `PUT` → `/compose/<id>` serves the webmail → `DELETE`), with a
 table, the importance and the sensitivity surviving load and replace.
+
+## Recipient suggestions from the Sent folder (10.22.0)
+
+`GET /api/v1/contacts?q=…&recent=1` (2+ characters; only the compose autocomplete passes `recent=1`, so sharing, permission and contact pickers keep plain directory results) also suggests addresses the user already wrote to. They come from the newest 2000 live messages of the caller's own Sent folder (To, Cc and Bcc; storage `recipient-history.ts`), are shown first with a clock icon (`kind: "recent"`, id `recent-<email>`), and are ranked by score = sum over the mails of `0.5^(ageInDays / 30)` — frequency weighted by recency with a 30-day half-life. The user's own address and aliases are left out; a private contact with the same address takes the entry's place (and so has no remove button); a GAL user with the same address is folded into the entry. The ✕ button (or Shift+Delete) calls `POST /api/v1/contacts/recent/hide { email }`, which stores the address in the roaming preference `compose.hiddenRecipientSuggestions` (lower case, max. 500, newest kept); hidden addresses are no longer suggested on any device. Sent messages are never changed.

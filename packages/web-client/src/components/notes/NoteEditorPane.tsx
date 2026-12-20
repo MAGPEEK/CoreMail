@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { EditorContent, useEditor, type ChainedCommands, type Editor } from '@tiptap/react';
+import { TextStyle } from '@tiptap/extension-text-style';
+import { Color } from '@tiptap/extension-color';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
@@ -13,13 +15,20 @@ import TableCell from '@tiptap/extension-table-cell';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import toast from 'react-hot-toast';
+import { CalloutNode, CodeBlockNode, ToggleNode } from './extensions/views.js';
+import { ToggleSummary } from './extensions/toggle.js';
+import { NoteLink } from './extensions/noteLink.js';
+import { BlockMoves } from './extensions/blockMoves.js';
+import { NoteHighlight } from './extensions/colors.js';
+import { TextBubble, TableBubble } from './NoteBubble.js';
+import { NoteToc } from './NoteToc.js';
 import {
-  Bold, ChevronLeft, Code, Heading1, Heading2, Heading3, Image as ImageIcon, Italic, Link as LinkIcon, List, ListChecks, ListOrdered,
-  Minus, MoreHorizontal, Pin, Quote, Table as TableIcon, Underline as UnderlineIcon,
+  Bold, ChevronLeft, ChevronRight, Code, Heading1, Heading2, Heading3, Image as ImageIcon, Info, Italic, LayoutTemplate, Link as LinkIcon, Link2, List, ListChecks, ListOrdered,
+  ListTree, Maximize2, Minimize2, Minus, MoreHorizontal, PanelLeft, Pin, Quote, Table as TableIcon, Underline as UnderlineIcon,
 } from 'lucide-react';
 import { api } from '../../api/client.js';
 import type { NoteDetail, NoteItem, Notebook } from '../../api/types.js';
-import { detailKey, type NoteOps } from '../../hooks/useNoteOps.js';
+import { detailKey, notesKey, type NoteOps } from '../../hooks/useNoteOps.js';
 import { PaneCard } from '../PaneCard.js';
 import { CategoryChips, CategoryPicker, useCategoryDefs } from '../CategoryPicker.js';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu.js';
@@ -29,7 +38,14 @@ import {
   isImageType, matchesQuery, subjectToShow, moveTargets, normalizeLink, notebookPath, plainTextToHtml, slashQuery, subjectToSave,
 } from '../../lib/noteItems.js';
 import { queryView } from '../../lib/queryView.js';
-import { useT } from '../../i18n/useT.js';
+import { readingMinutes, tocOf, tocVisible, wordCount, type TocEntry } from '../../lib/noteText.js';
+import { linkTargets, wikiQuery } from '../../lib/noteLinks.js';
+import { noteTemplates, TEMPLATE_IDS, type NoteTemplate } from '../../lib/noteTemplates.js';
+import { useLanguageStore } from '../../store/language.js';
+import { useRegional } from '../../store/preferences.js';
+import { formatDate } from '../../lib/regionalFormat.js';
+import { isMacPlatform } from '../../lib/shortcuts.js';
+import { fmt, useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 
 const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg';
@@ -48,20 +64,46 @@ const BLOCKS: SlashItem[] = [
   { id: 'check', label: 'nt_t_check', icon: ListChecks, run: (c) => c.toggleTaskList() },
   { id: 'table', label: 'nt_t_table', icon: TableIcon, run: (c) => c.insertTable({ rows: 3, cols: 3, withHeaderRow: true }) },
   { id: 'quote', label: 'nt_t_quote', icon: Quote, run: (c) => c.toggleBlockquote() },
+  { id: 'callout', label: 'nt_t_callout', icon: Info, run: (c) => c.setCallout('info') },
+  { id: 'toggle', label: 'nt_t_toggle', icon: ChevronRight, run: (c) => c.insertToggle() },
   { id: 'code', label: 'nt_t_code', icon: Code, run: (c) => c.toggleCodeBlock() },
   { id: 'rule', label: 'nt_t_rule', icon: Minus, run: (c) => c.setHorizontalRule() },
   { id: 'image', label: 'nt_t_image', icon: ImageIcon, run: (c) => c },
+  { id: 'notelink', label: 'nt_t_notelink', icon: Link2, run: (c) => c.insertContent('[[') },
+  { id: 'template', label: 'nt_t_template', icon: LayoutTemplate, run: (c) => c },
 ];
 
 interface SlashState { query: string; from: number; to: number; left: number; top: number; bottom: number }
+const TEMPLATE_LABEL = { meeting: 'nt_tpl_meeting', project: 'nt_tpl_project', checklist: 'nt_tpl_checklist', daily: 'nt_tpl_daily' } as const;
 
 const imageFilesOf = (data: DataTransfer | null): File[] => [...(data?.files ?? [])].filter((f) => f.type.startsWith('image/'));
 
 type SaveStatus = 'saved' | 'saving' | 'error';
 
 /** The note's own body: title, tags, toolbar and editor; keyed by the note id, so it reads `note` once. */
-function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDetail; readOnly: boolean; ops: NoteOps; titleRef: RefObject<HTMLTextAreaElement | null>; focusTitle: boolean }) {
+interface BodyProps {
+  note: NoteDetail; readOnly: boolean; ops: NoteOps; titleRef: RefObject<HTMLTextAreaElement | null>; focusTitle: boolean;
+  /** Element in the pane header the template and contents buttons render into. */
+  headerSlot: HTMLElement | null;
+  focus: boolean; tocOn: boolean; onToggleToc: () => void;
+  onOpenNote: (id: string) => void;
+}
+
+function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus, tocOn, onToggleToc, onOpenNote }: BodyProps) {
   const t = useT();
+  const lang = useLanguageStore((s) => s.lang);
+  const regional = useRegional();
+  const [stats, setStats] = useState<{ words: number; toc: TocEntry[] }>({ words: 0, toc: [] });
+  const [colWidth, setColWidth] = useState(0);
+  const [wiki, setWiki] = useState<SlashState | null>(null);
+  const [wikiIndex, setWikiIndex] = useState(0);
+  const [tplMenu, setTplMenu] = useState<{ x: number; y: number } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const statsTimer = useRef<number | undefined>(undefined);
+  const openNoteRef = useRef(onOpenNote);
+  openNoteRef.current = onOpenNote;
+  const noteLinkHintRef = useRef('');
+  noteLinkHintRef.current = t(isMacPlatform(typeof navigator === 'undefined' ? undefined : navigator) ? 'nt_link_open_mac' : 'nt_link_open');
   const [title, setTitle] = useState(subjectToShow(note.subject));
   const [tagsOpen, setTagsOpen] = useState(false);
   const defs = useCategoryDefs();
@@ -126,21 +168,60 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
   const slashRef = useRef({ slash, items: slashItems, index: slashIndex });
   slashRef.current = { slash, items: slashItems, index: slashIndex };
 
+  // links to other notes: `[[` opens a picker over the user's notes
+  const notesQuery = useQuery({ queryKey: notesKey('title'), queryFn: () => api.get<NoteItem[]>('/notes?view=all&sort=title'), enabled: !!wiki, staleTime: 30_000 });
+  const wikiItems = useMemo(() => (wiki ? linkTargets(notesQuery.data ?? [], wiki.query, note.id) : []), [wiki, notesQuery.data, note.id]);
+  const wikiRef = useRef({ wiki, items: wikiItems, index: wikiIndex });
+  wikiRef.current = { wiki, items: wikiItems, index: wikiIndex };
+  const insertNoteLink = useCallback((n: NoteItem) => {
+    const w = wikiRef.current.wiki;
+    const editor = editorRef.current;
+    if (!editor || !w) return;
+    editor.chain().focus().deleteRange({ from: w.from, to: w.to })
+      .insertContent([{ type: 'text', text: subjectToShow(n.subject) || t('nt_untitled'), marks: [{ type: 'noteLink', attrs: { id: n.id } }] }, { type: 'text', text: ' ' }]).run();
+    setWiki(null);
+  }, [t]);
+
+  // templates: into an empty note, else at the cursor; an empty title takes the template's
+  const templates = useMemo(() => noteTemplates(lang, formatDate(new Date(), regional)), [lang, regional]);
+  const insertTemplate = (tpl: NoteTemplate) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (!title.trim()) { setTitle(tpl.title); schedule({ subject: subjectToSave(tpl.title) }); }
+    if (ed.isEmpty) ed.chain().focus().setContent(tpl.html, true).run(); else ed.chain().focus().insertContent(tpl.html).run();
+  };
+  const templateItems = (): ContextMenuItem[] => TEMPLATE_IDS.map((id) => ({ label: t(TEMPLATE_LABEL[id]), onClick: () => insertTemplate(templates.find((x) => x.id === id)!) }));
+
   const runBlock = useCallback((item: SlashItem) => {
     const editor = editorRef.current;
     const s = slashRef.current.slash;
     if (!editor) return;
     const c = editor.chain().focus();
     if (s) c.deleteRange({ from: s.from, to: s.to });
-    if (item.id === 'image') { c.run(); fileRef.current?.click(); } else item.run(c).run();
+    if (item.id === 'image') { c.run(); fileRef.current?.click(); }
+    else if (item.id === 'template') { c.run(); if (s) setTplMenu({ x: s.left, y: s.bottom + 4 }); }
+    else item.run(c).run();
     setSlash(null);
   }, []);
+
+  const refreshStats = useCallback((e: Editor) => setStats({ words: wordCount(e.getText()), toc: tocOf(e.state.doc) }), []);
 
   const updateSlash = useCallback((editor: Editor) => {
     const { selection } = editor.state;
     const { $from } = selection;
-    if (!selection.empty || !$from.parent.isTextblock || $from.parent.type.name === 'codeBlock' || !editor.isEditable) { setSlash(null); return; }
+    if (!selection.empty || !$from.parent.isTextblock || $from.parent.type.name === 'codeBlock' || !editor.isEditable) { setSlash(null); setWiki(null); return; }
     const before = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
+    const wq = wikiQuery(before);
+    if (wq !== null) {
+      setSlash(null);
+      const wfrom = $from.pos - wq.length - 2;
+      if (dismissedFrom.current === wfrom) { setWiki(null); return; }
+      const wc = editor.view.coordsAtPos($from.pos);
+      if (wikiRef.current.wiki?.query !== wq) setWikiIndex(0);
+      setWiki({ query: wq, from: wfrom, to: $from.pos, left: wc.left, top: wc.top, bottom: wc.bottom });
+      return;
+    }
+    setWiki(null);
     const query = slashQuery(before);
     if (query === null) { dismissedFrom.current = null; setSlash(null); return; }
     const from = $from.pos - query.length - 1;
@@ -152,7 +233,10 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+      StarterKit.configure({ heading: { levels: [1, 2, 3] }, codeBlock: false }),
+      CodeBlockNode, CalloutNode, ToggleNode, ToggleSummary, NoteLink,
+      TextStyle, Color, NoteHighlight,
+      BlockMoves.configure({ label: t('nt_grip') }),
       Underline,
       Link.configure({ openOnClick: false, autolink: true, HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: '_blank' } }),
       Image.configure({ inline: false, allowBase64: true }),
@@ -179,7 +263,35 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
         void insertImages(files, view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos);
         return true;
       },
+      // while editing, a plain click places the cursor in the link text; Ctrl/Cmd+click opens the note
+      // (read-only notes in the trash open on a plain click)
+      handleClick: (view, _pos, event) => {
+        const id = (event.target as HTMLElement).closest?.('[data-note-id]')?.getAttribute('data-note-id');
+        if (!id || (view.editable && !event.ctrlKey && !event.metaKey)) return false;
+        openNoteRef.current(id);
+        return true;
+      },
+      handleDOMEvents: {
+        // the hint sits on the element around the editor (outside the DOM ProseMirror watches),
+        // so hovering a link never makes the editor re-read its content
+        mouseover: (view, event) => {
+          const host = view.dom.parentElement;
+          const onLink = !!(event.target as HTMLElement).closest?.('[data-note-id]');
+          if (host) host.title = onLink && view.editable ? noteLinkHintRef.current : '';
+          return false;
+        },
+        mouseleave: (view) => { const host = view.dom.parentElement; if (host) host.title = ''; return false; },
+      },
       handleKeyDown: (_view, event) => {
+        const { wiki: w, items: wItems, index: wIndex } = wikiRef.current;
+        if (w) {
+          if (event.key === 'Escape') { dismissedFrom.current = w.from; setWiki(null); return true; }
+          if (!wItems.length) return false;
+          if (event.key === 'ArrowDown') { setWikiIndex((wIndex + 1) % wItems.length); return true; }
+          if (event.key === 'ArrowUp') { setWikiIndex((wIndex - 1 + wItems.length) % wItems.length); return true; }
+          if (event.key === 'Enter' || event.key === 'Tab') { insertNoteLink(wItems[wIndex]!); return true; }
+          return false;
+        }
         const { slash: s, items, index } = slashRef.current;
         if (!s) return false;
         if (event.key === 'Escape') { dismissedFrom.current = s.from; setSlash(null); return true; }
@@ -194,12 +306,33 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
       const html = e.getHTML();
       schedule({ bodyHtml: html === '<p></p>' ? '' : html });
       updateSlash(e);
+      window.clearTimeout(statsTimer.current);
+      statsTimer.current = window.setTimeout(() => refreshStats(e), 250);
     },
+    onCreate: ({ editor: e }) => refreshStats(e),
     onSelectionUpdate: ({ editor: e }) => updateSlash(e),
     onBlur: () => flush(),
   });
   editorRef.current = editor;
   useEffect(() => { editor?.setEditable(!readOnly); }, [editor, readOnly]);
+  useEffect(() => () => window.clearTimeout(statsTimer.current), []);
+
+  // width of the scroll area decides whether the contents column fits
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setColWidth(el.clientWidth));
+    ro.observe(el);
+    setColWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const showToc = tocVisible(stats.toc, tocOn, colWidth);
+  const goToHeading = (pos: number) => {
+    if (!editor || editor.state.doc.nodeAt(pos)?.type.name !== 'heading') return;
+    const dom = editor.view.nodeDOM(pos);
+    editor.commands.setTextSelection(pos + 1);
+    if (dom instanceof HTMLElement) dom.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  };
 
   // the title grows with its text so a long one wraps
   useLayoutEffect(() => {
@@ -288,8 +421,23 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="note-editor mx-auto w-full max-w-[72ch] px-6 max-md:px-4 py-4 flex flex-col gap-4">
+      {headerSlot && createPortal(
+        <>
+          {!readOnly && (
+            <button type="button" className={TOOL} aria-haspopup="menu" aria-label={t('nt_tpl_menu')} title={t('nt_tpl_menu')}
+              onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setTplMenu({ x: r.left, y: r.bottom }); }}>
+              <LayoutTemplate size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          )}
+          <button type="button" className={`${TOOL} ${tocOn ? 'bg-surface-3 text-fg' : ''}`} aria-pressed={tocOn} aria-label={t('nt_toc_toggle')} title={t('nt_toc_toggle')} onClick={onToggleToc}>
+            <ListTree size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        </>,
+        headerSlot,
+      )}
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto">
+        <div className="flex justify-center">
+        <div className={`note-editor flex-1 min-w-0 ${focus ? 'max-w-[720px]' : 'max-w-[72ch]'} px-6 max-md:px-4 py-4 flex flex-col gap-4`}>
           <textarea
             ref={titleRef}
             rows={1}
@@ -324,10 +472,14 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
             <EditorContent editor={editor} />
           </div>
         </div>
+        {showToc && <NoteToc entries={stats.toc} onGo={goToHeading} />}
+        </div>
       </div>
+      {editor && <TextBubble editor={editor} onLink={openLink} />}
+      {editor && <TableBubble editor={editor} />}
 
       <p role="status" aria-live="polite" className="sr-only">{status === 'saved' ? t('nt_saved') : status === 'saving' ? t('nt_saving') : t('nt_save_failed')}</p>
-      <SaveBadge status={status} />
+      <NoteFooter status={status} words={stats.words} />
 
       {slash && createPortal(
         <div
@@ -354,18 +506,41 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle }: { note: NoteDet
         </div>,
         document.body,
       )}
+      {wiki && createPortal(
+        <div
+          role="listbox"
+          aria-label={t('nt_link_picker')}
+          style={{ left: Math.min(wiki.left, window.innerWidth - 256), ...(wiki.bottom + 320 > window.innerHeight ? { bottom: window.innerHeight - wiki.top + 4 } : { top: wiki.bottom + 4 }) }}
+          className="fixed z-[100] w-60 max-h-[20rem] overflow-y-auto bg-surface border border-line rounded-md shadow-lg py-1"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {wikiItems.length === 0 && <p className="px-3 h-8 flex items-center text-base text-fg-subtle">{t('nt_link_none')}</p>}
+          {wikiItems.map((n, i) => (
+            <div key={n.id} role="option" aria-selected={i === wikiIndex} onClick={() => insertNoteLink(n)} onMouseEnter={() => setWikiIndex(i)}
+              className={`flex items-center gap-3 px-3 h-8 max-md:h-11 text-base text-fg cursor-pointer ${i === wikiIndex ? 'bg-surface-3' : ''}`}>
+              <Link2 size={16} strokeWidth={1.5} className="shrink-0 text-fg-muted" aria-hidden="true" />
+              <span className="truncate">{subjectToShow(n.subject) || t('nt_untitled')}</span>
+            </div>
+          ))}
+        </div>,
+        document.body,
+      )}
+      {tplMenu && <ContextMenu x={tplMenu.x} y={tplMenu.y} items={templateItems()} onClose={() => setTplMenu(null)} autoFocus />}
       {tableMenu && <ContextMenu x={tableMenu.x} y={tableMenu.y} items={tableItems()} onClose={() => setTableMenu(null)} autoFocus />}
     </div>
   );
 }
 
-/** "Gespeichert" / "Speichert…" as a small label in the lower corner of the editor. */
-function SaveBadge({ status }: { status: SaveStatus }) {
+/** Word count and reading time on the left, "Gespeichert" / "Speichert…" on the right. */
+function NoteFooter({ status, words }: { status: SaveStatus; words: number }) {
   const t = useT();
   return (
-    <p aria-hidden="true" className={`shrink-0 px-4 h-8 flex items-center justify-end text-sm tabular-nums ${status === 'error' ? 'text-danger-fg' : 'text-fg-subtle'}`}>
-      {status === 'saved' ? t('nt_saved') : status === 'saving' ? t('nt_saving') : t('nt_save_failed')}
-    </p>
+    <div className="shrink-0 px-4 h-8 flex items-center justify-between gap-3 text-sm tabular-nums text-fg-subtle">
+      <p>{fmt(t(words === 1 ? 'nt_words_1' : 'nt_words_n'), { n: words })} · {fmt(t('nt_read_min'), { n: readingMinutes(words) })}</p>
+      <p aria-hidden="true" className={status === 'error' ? 'text-danger-fg' : ''}>
+        {status === 'saved' ? t('nt_saved') : status === 'saving' ? t('nt_saving') : t('nt_save_failed')}
+      </p>
+    </div>
   );
 }
 
@@ -387,10 +562,22 @@ interface Props {
   focusTitle: boolean;
   /** Wide layout without a note: an invitation in the empty pane. */
   showEmpty: boolean;
+  /** Focus mode (10.22): the buttons are only there when the layout has other panes to hide. */
+  focus: boolean;
+  onToggleFocus: (() => void) | undefined;
+  /** Notebooks column shown (three-column layout only; undefined = no button). */
+  notebooksShown: boolean | undefined;
+  onToggleNotebooks: (() => void) | undefined;
+  listShown: boolean | undefined;
+  onToggleList: (() => void) | undefined;
+  tocOn: boolean;
+  onToggleToc: () => void;
+  onOpenNote: (id: string) => void;
 }
 
-export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleRef, onBack, onTrash, onPurge, onRestore, showEmpty, focusTitle }: Props) {
+export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleRef, onBack, onTrash, onPurge, onRestore, showEmpty, focusTitle, focus, onToggleFocus, notebooksShown, onToggleNotebooks, listShown, onToggleList, tocOn, onToggleToc, onOpenNote }: Props) {
   const t = useT();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const detail = useQuery({ queryKey: detailKey(noteId ?? ''), queryFn: () => api.get<NoteDetail>(`/notes/${noteId}`), enabled: !!noteId, gcTime: 0 });
 
@@ -432,9 +619,28 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
             <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         )}
+        {onToggleNotebooks && !focus && (
+          <button type="button" className={`${TOOL} ${notebooksShown ? 'bg-surface-3 text-fg' : ''}`} aria-pressed={!!notebooksShown}
+            aria-label={t('nt_notebooks_toggle')} title={t('nt_notebooks_toggle')} onClick={onToggleNotebooks}>
+            <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
+        {onToggleList && !focus && (
+          <button type="button" className={`${TOOL} ${listShown ? 'bg-surface-3 text-fg' : ''}`} aria-pressed={!!listShown}
+            aria-label={t('nt_list_toggle')} title={t('nt_list_toggle')} onClick={onToggleList}>
+            <List size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
+        {onToggleFocus && (
+          <button type="button" className={`${TOOL} ${focus ? 'bg-surface-3 text-fg' : ''}`} aria-pressed={focus} aria-keyshortcuts="Control+. Meta+."
+            aria-label={t(focus ? 'nt_focus_off' : 'nt_focus')} title={`${t(focus ? 'nt_focus_off' : 'nt_focus')} (Ctrl+.)`} onClick={onToggleFocus}>
+            {focus ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden="true" /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden="true" />}
+          </button>
+        )}
         <nav aria-label={t('nt_lists_label')} className="flex-1 min-w-0 text-sm text-fg-subtle truncate">
-          {path.map((p, i) => <span key={i}>{i > 0 && <span aria-hidden="true"> / </span>}{p}</span>)}
+          {[...path, subjectToShow(meta?.subject ?? '') || t('nt_untitled')].map((p, i) => <span key={i}>{i > 0 && <span aria-hidden="true"> / </span>}{p}</span>)}
         </nav>
+        <div ref={setSlot} className="flex items-center gap-0.5" />
         {!trashed && (
           <button type="button" className={`${TOOL} ${pinned ? 'bg-surface-3 text-fg' : ''}`} aria-pressed={pinned}
             aria-label={t(pinned ? 'nt_unpin' : 'nt_pin')} title={t(pinned ? 'nt_unpin' : 'nt_pin')}
@@ -454,7 +660,8 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
         </div>
       )}
       {note ? (
-        <NoteBody key={note.id} note={note} readOnly={trashed} ops={ops} titleRef={titleRef} focusTitle={focusTitle} />
+        <NoteBody key={note.id} note={note} readOnly={trashed} ops={ops} titleRef={titleRef} focusTitle={focusTitle} headerSlot={slot}
+          focus={focus} tocOn={tocOn} onToggleToc={onToggleToc} onOpenNote={onOpenNote} />
       ) : (
         <QueryState view={view === 'data' ? 'loading' : view} onRetry={() => { void detail.refetch(); }} emptyText="" />
       )}

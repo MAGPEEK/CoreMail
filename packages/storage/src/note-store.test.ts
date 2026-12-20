@@ -266,6 +266,18 @@ test('list columns: set on every body write, kept on other writes; backfill keep
   assert.equal((await store.backfillNoteListColumns('u2', ['old'])).size, 0, "another user's note is not touched");
 });
 
+test('sanitizer 10.22: callouts, toggles, code language and note links keep only their allowed form', () => {
+  const s = html.sanitizeNoteHtml;
+  assert.equal(s('<div data-callout="warning" class="x" onclick="y()"><p>a</p></div>'), '<div data-callout="warning"><p>a</p></div>');
+  assert.equal(s('<div data-callout="evil"><p>a</p></div>'), '<p>a</p>', 'unknown kind: unwrapped');
+  assert.equal(s('<details data-toggle="true" open ontoggle="x()"><summary>T</summary><p>b</p></details>'), '<details data-toggle="true" open><summary>T</summary><p>b</p></details>');
+  assert.equal(s('<pre><code class="language-ts evil">c</code></pre>'), '<pre><code class="language-ts">c</code></pre>');
+  assert.equal(s('<pre><code class="language-\"x">c</code></pre>'), '<pre><code>c</code></pre>');
+  assert.equal(s('<span data-note-id="clx1234abcd">N</span>'), '<span data-note-id="clx1234abcd">N</span>');
+  assert.equal(s('<span data-note-id="../x" style="color:red">N</span>'), '<span style="color:red">N</span>');
+  assert.equal(html.noteChecklist(s('<details data-toggle="true"><summary>T</summary><ul data-type="taskList"><li data-type="taskItem" data-checked="true">a</li></ul></details>'))?.total, 1);
+});
+
 test('sanitizer: scripts, handlers, javascript: links, external and non-raster images go; allowed markup stays', () => {
   const s = html.sanitizeNoteHtml;
   assert.equal(s('<p>a<script>alert(1)</script>b</p>'), '<p>ab</p>');

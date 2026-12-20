@@ -26,7 +26,9 @@ backup restore use only it (like `task-store.ts` and `contact-store.ts`):
   links (http, https, mailto; `rel="noopener noreferrer nofollow"`, `target="_blank"`), tables
   (colspan/rowspan), images only as inline `data:image/(png|jpeg|gif|webp);base64` of at most
   1.5 million characters, span/mark with a colour or background colour. Scripts, styles, event
-  handlers, other URL schemes, external images and every other attribute are dropped. `body` is
+  handlers, other URL schemes, external images and every other attribute are dropped. Since 10.22 it also keeps `div[data-callout=info|warning|success|note]`,
+  `details[data-toggle="true"][open]` with `summary`, the class `language-x` on `code`, and
+  `span[data-note-id]` (an id of 8–40 letters or digits); any other `div` is unwrapped. `body` is
   the plain text of the sanitized HTML.
 - Writing only `body` (ActiveSync, older clients) clears `bodyHtml` only when the text changed.
 - **Trash**: delete sets `deletedAt`; restore puts the note back into its notebook (the default
@@ -71,3 +73,60 @@ Rule errors answer `{ error, code }`: 400 `NOTEBOOK_NOT_FOUND`, `NOTEBOOK_NESTIN
 and backfill, limits, sanitizer), `packages/api-gateway/src/routes/notes.test.ts` (REST),
 `packages/activesync/src/pim/pim-sync.test.ts` (trash and device delete),
 `packages/backup-service/src/restore/restore-roundtrip.test.ts` (export and restore).
+
+## Webmail editor (10.22)
+
+`packages/web-client`: `pages/NotesPage.tsx`, `components/notes/*`, pure helpers in `lib/noteText.ts`,
+`noteLinks.ts`, `noteTemplates.ts`, `noteBlocks.ts`. The editor writes only the shapes the server keeps
+(see "Single writer"): a node that would write anything else loses its content on save, so each new
+node renders exactly one allowed form and nothing more (`extensions/noteExtensions.test.ts`,
+`packages/storage/src/note-editor-html.test.ts`).
+
+### Layout
+
+- Three panes (notebooks, list, editor) as before. **Focus mode** hides notebooks and list; the text
+  column is centred at 720 px. Button at the left of the editor header or **Ctrl+.** (Cmd+. on a Mac).
+  A second button shows or hides only the notebooks column (three-column layout). Both choices, and
+  the contents column, are kept per browser (`localStorage` `coremail:notes:focus|notebooks|toc`).
+  One-pane layouts (below 768 px) behave as before and offer no focus button.
+- Header: breadcrumb `Notebook / Title`, insert template, contents on/off, pin, "…".
+- **Contents** (about 140 px, right of the text): h1–h3 of the note, a click scrolls to the heading.
+  Only with two or more headings and at least 900 px of editor width; no ids are stored in the HTML.
+- Footer: word count and reading time (200 words a minute, at least 1 minute), then the save state.
+
+### Blocks (slash menu `/`)
+
+| Block | Stored as |
+|---|---|
+| Callout (info, warning, success, note; the kind is switched from the icon on the block) | `<div data-callout="info">…</div>` |
+| Toggle (chevron opens and closes; the open state is saved) | `<details data-toggle="true" [open]><summary>…</summary>…</details>` |
+| Code block with syntax colours and a language select (lowlight `common` grammars) | `<pre><code class="language-x">` |
+| Link to a note (`[[` or slash entry "Link zu Notiz") | `<span data-note-id="ID">title</span>` |
+| Text colour (6) and highlight (4), from the bubble menu | `span style="color:var(--nt-c-<name>)"` (red, orange, green, blue, violet, grey; light and dark value from the webmail theme), `mark style="background-color:…"` |
+
+A note link keeps the title it had when it was made (the server stores only the id); Ctrl+click (Cmd+click on a Mac) opens
+the note; a plain click places the cursor in the link text. In the trash (read-only) a plain click opens it.
+
+### Editing aids
+
+- **Bubble menu** over a selection: bold, italic, underline, strikethrough, colour, highlight, link,
+  inline code. **Table bar** while the cursor is in a table: row above/below, column left/right,
+  delete row, column, table.
+- **Moving blocks**: a grip left of the top-level block under the pointer (drag to move; hidden on
+  touch screens) and **Alt+Shift+ArrowUp/ArrowDown** for the keyboard.
+- **Templates** (client-side only, nothing stored on the server): meeting notes, project plan,
+  checklist, daily note (with the date). Into an empty note, otherwise at the cursor; an empty title
+  takes the template's. Header button or slash entry "Vorlage".
+
+### Markdown shortcuts
+
+`#`, `##`, `###` + space (headings), `-` / `*` + space (list), `1.` + space (numbered list),
+`[ ]` + space (checklist), `>` + space (quote), three backticks (+ language, e.g. ````ts`) + space or Enter (code block),
+`**x**`, `_x_`, `~~x~~`, `\`x\`` (bold, italic, strikethrough, inline code), `---` (rule),
+**`>!` + space** (callout, info) and **`>>` + space** (toggle, open, cursor in its title).
+
+### Tests
+
+`extensions/noteExtensions.test.ts` (real Tiptap editor in jsdom: exact HTML of every new node, the
+commands, the `>!` and `>>` rules), `lib/noteText.test.ts`, `noteLinks.test.ts`, `noteTemplates.test.ts`,
+`noteBlocks.test.ts` (block moves on a small schema).

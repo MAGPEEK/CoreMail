@@ -46,6 +46,8 @@ export interface UserPreferences {
   compose: {
     format: ComposeFormat; fontFamily: string; fontSize: string; attachmentReminder: boolean; composeFormatBar: boolean;
     replyQuote: ReplyQuote; forwardQuote: ForwardQuote;
+    /** 10.22.0: Sent-folder suggestions the user removed (lower-case emails), written by POST /contacts/recent/hide */
+    hiddenRecipientSuggestions: string[];
   };
   calendar: {
     workDays: number[]; workStart: string; workEnd: string; weekStart: WeekStart;
@@ -91,7 +93,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     markRead: 'immediately', markReadDelaySec: 5,
     requestReceipts: 'never', answerReceipts: 'ask', emptyTrashOnLogout: false,
   },
-  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true, replyQuote: 'include', forwardQuote: 'include' },
+  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true, replyQuote: 'include', forwardQuote: 'include', hiddenRecipientSuggestions: [] },
   calendar: {
     workDays: [1, 2, 3, 4, 5], workStart: '08:00', workEnd: '17:00', weekStart: 1,
     defaultReminderMinutes: 15, slotMinutes: 30, defaultEventMinutes: 30,

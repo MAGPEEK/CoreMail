@@ -36,6 +36,7 @@ t['auditLog'] = { create: async (a: { data: Record<string, unknown> }) => { audi
 t['$transaction'] = (fn: (tx: unknown) => unknown) => fn(db);
 // a rejected account's mailbox objects are collected before the delete (none here)
 t['message'] = { findMany: async () => [] };
+t['taskAttachment'] = { findMany: async () => [] }; // 10.21: account deletion also releases task files
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 

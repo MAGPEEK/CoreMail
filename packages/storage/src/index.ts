@@ -59,6 +59,7 @@ export * from './log-retention.js';
 export * from './profile-photo.js';
 export * from './user-background.js';
 export * from './shared-sent-copy.js';
+export * from './recipient-history.js';
 export * from './legacy-dn.js';
 export * from './mapi-endpoints.js';
 // 10.12: free/busy shared by REST, the scheduling assistant and the desktop-client availability endpoint

@@ -23,6 +23,9 @@ const IDENTITY_KEY = /^(own|shared:[A-Za-z0-9_-]{1,64})$/;
 export const MAX_HIDDEN_CALENDARS = 200;
 export const MAX_SIGNATURE_IDENTITIES = 50;
 export const MAX_FAVORITE_FOLDERS = 50;
+/** 10.22.0: Sent-folder recipient suggestions the user removed (lower-case emails, newest last). */
+export const MAX_HIDDEN_RECIPIENTS = 500;
+export const EMAIL_ISH =/^[^\s@<>,;]{1,128}@[^\s@<>,;]{1,128}$/;
 /**
  * 10.1: built-in webmail backgrounds (KEEP IN STEP with storage
  * BUILTIN_BACKGROUND_IDS and web-client lib/backgrounds.ts — the test checks both).
@@ -89,6 +92,7 @@ const FIELDS = {
     // 10.10.12: how the original is inserted when replying / forwarding
     replyQuote: z.enum(['include', 'indent', 'prefix', 'attach', 'none']),
     forwardQuote: z.enum(['include', 'indent', 'prefix', 'attach']),
+    hiddenRecipientSuggestions: z.array(z.string().regex(EMAIL_ISH)).max(MAX_HIDDEN_RECIPIENTS),
   },
   calendar: {
     workDays: z.array(z.number().int().min(0).max(6)).max(7).refine((d) => new Set(d).size === d.length, 'duplicate day'),
@@ -146,7 +150,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = Object.freeze({
     markRead: 'immediately', markReadDelaySec: 5,
     requestReceipts: 'never', answerReceipts: 'ask', emptyTrashOnLogout: false,
   },
-  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true, replyQuote: 'include', forwardQuote: 'include' },
+  compose: { format: 'html', fontFamily: '', fontSize: '', attachmentReminder: true, composeFormatBar: true, replyQuote: 'include', forwardQuote: 'include', hiddenRecipientSuggestions: [] },
   calendar: {
     workDays: [1, 2, 3, 4, 5], workStart: '08:00', workEnd: '17:00', weekStart: 1,
     defaultReminderMinutes: 15, slotMinutes: 30, defaultEventMinutes: 30,

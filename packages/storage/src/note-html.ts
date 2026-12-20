@@ -7,7 +7,9 @@
  * (`ul[data-type="taskList"] > li[data-type="taskItem"][data-checked]`), blockquote, pre/code,
  * hr, a[href] (http/https/mailto, rel/target forced), tables (colspan/rowspan), img with an
  * inline `data:image/(png|jpeg|gif|webp);base64` source of at most MAX_NOTE_IMAGE_CHARS,
- * span/mark with a colour / background colour style. Everything else is dropped: scripts and
+ * span/mark with a colour / background colour style. 10.22: callouts (`div[data-callout]` of
+ * CALLOUT_KINDS), toggle blocks (`details[data-toggle][open]` + `summary`), the language class of a
+ * code block (`code.language-x`), links to other notes (`span[data-note-id]`, an id only). Everything else is dropped: scripts and
  * styles with their content, event handlers, other URL schemes, external images (a
  * read-tracking vector), any other attribute or style.
  */
@@ -22,15 +24,21 @@ export const MAX_NOTE_IMAGE_CHARS = 1_500_000;
 const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const COLOUR = [
   /^#[0-9a-f]{3,8}$/i,
+  // 10.22: the webmail's named note colours; any other custom property is dropped
+  /^var\(--nt-c-(red|orange|green|blue|violet|grey)\)$/,
   /^rgba?\(\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*(,\s*(0|1|0?\.\d+)\s*)?\)$/i,
   /^[a-z]{3,20}$/i,
 ];
 const COLOUR_STYLES = { color: COLOUR, 'background-color': COLOUR };
+/** Kinds of a callout block (`div[data-callout]`, 10.22). */
+export const CALLOUT_KINDS = ['info', 'warning', 'success', 'note'] as const;
+const NOTE_ID = /^[a-z0-9]{8,40}$/i;
 
 const OPTIONS: sanitizeHtml.IOptions = {
   allowedTags: [
     'p', 'br', 'h1', 'h2', 'h3', 'strong', 'b', 'em', 'i', 'u', 's', 'ul', 'ol', 'li', 'blockquote',
     'pre', 'code', 'hr', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'span', 'mark',
+    'div', 'details', 'summary',
   ],
   allowedAttributes: {
     a: ['href', 'rel', 'target'],
@@ -39,9 +47,12 @@ const OPTIONS: sanitizeHtml.IOptions = {
     th: ['colspan', 'rowspan'],
     td: ['colspan', 'rowspan'],
     img: ['src', 'alt'],
-    span: ['style'],
+    span: ['style', 'data-note-id'],
+    div: [{ name: 'data-callout', values: [...CALLOUT_KINDS] }],
+    details: [{ name: 'data-toggle', values: ['true'] }, 'open'],
     mark: ['style'],
   },
+  allowedClasses: { code: [/^language-[a-z0-9+#-]{1,20}$/] },
   allowedStyles: { span: COLOUR_STYLES, mark: COLOUR_STYLES },
   allowedSchemes: ['http', 'https', 'mailto'],
   allowedSchemesByTag: { img: ['data'] },
@@ -50,6 +61,15 @@ const OPTIONS: sanitizeHtml.IOptions = {
   disallowedTagsMode: 'discard',
   nestingLimit: 100,
   transformTags: {
+    // only a callout keeps its div; any other div is unwrapped (its content stays)
+    div: (tagName, attribs) => ((CALLOUT_KINDS as readonly string[]).includes(attribs['data-callout'] ?? '')
+      ? { tagName, attribs: { 'data-callout': attribs['data-callout']! } }
+      : { tagName: 'cm-unwrap', attribs: {} }),
+    // a note link carries only a well-formed id; anything else loses the attribute
+    span: (tagName, attribs) => {
+      const { 'data-note-id': id, ...rest } = attribs;
+      return { tagName, attribs: id !== undefined && NOTE_ID.test(id) ? { ...rest, 'data-note-id': id } : rest };
+    },
     a: (tagName, attribs) => ({
       tagName,
       attribs: { ...(attribs['href'] ? { href: attribs['href'] } : {}), rel: 'noopener noreferrer nofollow', target: '_blank' },

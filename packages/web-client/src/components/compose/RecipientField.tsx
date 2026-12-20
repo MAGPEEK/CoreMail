@@ -10,8 +10,8 @@
  * Rules: lib/recipients.ts, lib/contactGroups.ts.
  */
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Users, X } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Clock, Users, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { Avatar } from '../Avatar.js';
@@ -24,7 +24,7 @@ import { groupIdOfSuggestion, recipientEntries, type GroupExpansion } from '../.
 import type { UnresolvedReason } from '../../lib/nameCheck.js';
 import { fmt, useT } from '../../i18n/useT.js';
 
-interface ContactSuggest { id: string; displayName: string; email: string; company?: string; kind?: 'group'; memberCount?: number }
+interface ContactSuggest { id: string; displayName: string; email: string; company?: string; kind?: 'group' | 'recent'; memberCount?: number }
 
 const SUGGEST_DEBOUNCE_MS = 220;
 const MAX_SUGGESTIONS = 8;
@@ -62,13 +62,13 @@ function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresol
         title={fmt(t('compose_remove_recipient'), { name: label })}
         className="w-[1.7143rem] h-full shrink-0 inline-flex items-center justify-center rounded-r-full opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 hover:text-danger-fg"
       >
-        <X size={12} aria-hidden="true" />
+        <X size={14} strokeWidth={1.5} aria-hidden="true" />
       </button>
     </li>
   );
 }
 
-function SuggestionOption({ c, id, active, onPick }: { c: ContactSuggest; id: string; active: boolean; onPick: () => void }) {
+function SuggestionOption({ c, id, active, onPick, onHide }: { c: ContactSuggest; id: string; active: boolean; onPick: () => void; onHide: () => void }) {
   const t = useT();
   if (groupIdOfSuggestion(c)) {
     return (
@@ -107,6 +107,22 @@ function SuggestionOption({ c, id, active, onPick }: { c: ContactSuggest; id: st
         <span className={`block truncate ${c.displayName ? 'text-xs text-fg-subtle' : 'text-sm text-fg'}`}>{c.email}</span>
         {c.company && <span className="block text-xs text-fg-subtle truncate">{c.company}</span>}
       </span>
+      {c.kind === 'recent' && (
+        <>
+          <Clock size={16} strokeWidth={1.5} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+          <span className="sr-only">{t('compose_suggestion_recent')}</span>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t('compose_suggestion_remove')}
+            title={t('compose_suggestion_remove')}
+            onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); onHide(); }}
+            className="shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-full text-fg-subtle hover:text-danger-fg hover:bg-surface-3"
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </>
+      )}
     </li>
   );
 }
@@ -140,7 +156,7 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
 
   const { data } = useQuery({
     queryKey: ['contact-suggest', query],
-    queryFn: () => api.get<ContactSuggest[]>(`/contacts?q=${encodeURIComponent(query)}&groups=1`),
+    queryFn: () => api.get<ContactSuggest[]>(`/contacts?q=${encodeURIComponent(query)}&groups=1&recent=1`),
     enabled: query.length >= 1,
     staleTime: 30_000,
   });
@@ -164,6 +180,16 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
     } catch (err) {
       toast.error((err as Error).message);
     }
+  };
+
+  // 10.22.0: stop suggesting an address from the Sent folder (removed at once, stored on the server)
+  const queryClient = useQueryClient();
+  const hide = (c: ContactSuggest) => {
+    queryClient.setQueriesData<ContactSuggest[]>({ queryKey: ['contact-suggest'] }, (old) => old?.filter((s) => s.id !== c.id));
+    setActiveIdx(0);
+    api.post('/contacts/recent/hide', { email: c.email })
+      .then(() => { onAnnounce(t('compose_suggestion_removed')); return queryClient.invalidateQueries({ queryKey: ['contact-suggest'] }); })
+      .catch((err: Error) => { toast.error(err.message); void queryClient.invalidateQueries({ queryKey: ['contact-suggest'] }); });
   };
 
   const pick = (c: ContactSuggest) => {
@@ -197,6 +223,8 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
         if (s) { e.preventDefault(); pick(s); return; }
       }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); return; }
+      const cur = suggestions[activeIdx];
+      if (e.key === 'Delete' && e.shiftKey && cur?.kind === 'recent') { e.preventDefault(); hide(cur); return; }
     }
     if (commitsOnKey(e.key, value.text)) {
       if (e.key !== 'Tab') e.preventDefault();
@@ -253,7 +281,7 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
         className="absolute top-full left-0 right-0 mt-1 bg-surface border border-line rounded-lg shadow-xl z-[60] max-h-60 overflow-y-auto"
       >
         {showList && suggestions.map((c, i) => (
-          <SuggestionOption key={c.id} c={c} id={optionId(i)} active={i === activeIdx} onPick={() => pick(c)} />
+          <SuggestionOption key={c.id} c={c} id={optionId(i)} active={i === activeIdx} onPick={() => pick(c)} onHide={() => hide(c)} />
         ))}
       </ul>
     </div>

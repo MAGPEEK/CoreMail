@@ -14,6 +14,8 @@ import { notebookTotal, notesForSelection, notesLayout, subjectToSave, tagCounts
 import { formatDate } from '../lib/regionalFormat.js';
 import { MAIL_VIEW_COLUMN_CLASS, MAIL_VIEW_ROOT_CLASS } from '../lib/mailLayout.js';
 import { queryView } from '../lib/queryView.js';
+import { NOTES_PREFS_KEY, flagToStore, isFocusShortcut, parseFlag } from '../lib/noteText.js';
+import { isMacPlatform } from '../lib/shortcuts.js';
 import { confirmDialog } from '../lib/confirm.js';
 import { fmt, useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
@@ -29,6 +31,19 @@ const VIEW_TITLE: Record<'all' | 'pinned' | 'recent' | 'trash', TranslationKey> 
 };
 
 type Pane = 'lists' | 'list' | 'editor';
+
+/** A yes/no setting kept in this browser (localStorage), like the tasks page preferences. */
+function useFlag(name: string, fallback: boolean): [boolean, () => void] {
+  const key = NOTES_PREFS_KEY + name;
+  const [value, setValue] = useState(() => { try { return parseFlag(localStorage.getItem(key), fallback); } catch { return fallback; } });
+  const toggle = useCallback(() => {
+    setValue((v) => {
+      try { localStorage.setItem(key, flagToStore(!v)); } catch { /* private mode: the choice lasts until reload */ }
+      return !v;
+    });
+  }, [key]);
+  return [value, toggle];
+}
 
 export function NotesPage() {
   const t = useT();
@@ -48,6 +63,16 @@ export function NotesPage() {
   const [pane, setPane] = useState<Pane>('list');
   const [newId, setNewId] = useState<string | null>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  const [focusPref, toggleFocus] = useFlag('focus', false);
+  const [notebooksShown, toggleNotebooks] = useFlag('notebooks', true);
+  const [listShown, toggleList] = useFlag('list', true);
+  const [tocOn, toggleToc] = useFlag('toc', true);
+  useEffect(() => {
+    const mac = isMacPlatform(typeof navigator === 'undefined' ? undefined : navigator);
+    const on = (e: KeyboardEvent) => { if (isFocusShortcut(e, mac)) { e.preventDefault(); toggleFocus(); } };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, [toggleFocus]);
 
   const inTrash = selection.kind === 'view' && selection.id === 'trash';
   const q = search.trim().length >= 2 ? search.trim() : '';
@@ -128,8 +153,12 @@ export function NotesPage() {
 
   const single = mode === 'single';
   // three: all panes. two: list + editor, the notebooks replace the editor behind the list's back button. single: one pane.
-  const showLists = mode === 'three' || pane === 'lists';
-  const showList = mode !== 'single' || pane === 'list' || (pane === 'editor' && !selectedId);
+  // focus mode (10.22): with a note open, only the editor shows; the buttons are not offered on one-pane layouts
+  const focus = focusPref && !single && !!selectedId && pane !== 'lists';
+  const showLists = mode === 'three' ? notebooksShown && !focus : pane === 'lists';
+  // the list folds away only next to an open note, so a pane always stays visible
+  const listFolded = !listShown && !single && !!selectedId && pane !== 'lists';
+  const showList = !focus && !listFolded && (mode !== 'single' || pane === 'list' || (pane === 'editor' && !selectedId));
   const showEditor = !!selectedId && (mode === 'three' || (mode === 'two' ? pane !== 'lists' : pane === 'editor'));
   const showEmptyEditor = mode !== 'single' && !selectedId && (mode === 'three' || pane !== 'lists');
   const listsClass = single ? 'flex-1 min-w-0' : 'w-[264px] shrink-0';
@@ -190,6 +219,15 @@ export function NotesPage() {
               onPurge={(n) => { void purgeNote(n); }}
               onRestore={restoreNote}
               showEmpty={showEmptyEditor}
+              focus={focus}
+              onToggleFocus={single ? undefined : toggleFocus}
+              notebooksShown={mode === 'three' ? notebooksShown : undefined}
+              onToggleNotebooks={mode === 'three' ? toggleNotebooks : undefined}
+              listShown={single ? undefined : listShown}
+              onToggleList={single ? undefined : toggleList}
+              tocOn={tocOn}
+              onToggleToc={toggleToc}
+              onOpenNote={open}
             />
           )}
         </div>
