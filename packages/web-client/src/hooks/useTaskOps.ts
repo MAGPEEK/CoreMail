@@ -2,10 +2,13 @@ import { useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
-import type { Task, TaskAttachment, TaskList } from '../api/types.js';
+import type { SharePerson, Task, TaskAttachment, TaskList } from '../api/types.js';
 
 export const TASKS_KEY = ['tasks', 'all'] as const;
 export const LISTS_KEY = ['task-lists'] as const;
+
+/** 10.23: every cached task list of the page (all, one shared list, assigned to me) — not the comments. */
+const TASK_ARRAYS = { queryKey: ['tasks'] as const, predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[1] !== 'comments' };
 
 /** Server order step (storage reorders to 1000, 2000, …). */
 const STEP = 1000;
@@ -24,14 +27,15 @@ export function useTaskOps() {
       call: () => Promise<R>,
     ): Promise<R | undefined> => {
       await Promise.all([qc.cancelQueries({ queryKey: ['tasks'] }), qc.cancelQueries({ queryKey: LISTS_KEY })]);
-      const prevTasks = qc.getQueryData<Task[]>(TASKS_KEY);
+      const prevTasks = qc.getQueriesData<Task[]>(TASK_ARRAYS);
       const prevLists = qc.getQueryData<TaskList[]>(LISTS_KEY);
-      if (change.tasks && prevTasks) qc.setQueryData(TASKS_KEY, change.tasks(prevTasks));
+      const changeTasks = change.tasks;
+      if (changeTasks) qc.setQueriesData<Task[]>(TASK_ARRAYS, (old) => (Array.isArray(old) ? changeTasks(old) : old));
       if (change.lists && prevLists) qc.setQueryData(LISTS_KEY, change.lists(prevLists));
       try {
         return await call();
       } catch (err) {
-        if (prevTasks) qc.setQueryData(TASKS_KEY, prevTasks);
+        for (const [key, data] of prevTasks) qc.setQueryData(key, data);
         if (prevLists) qc.setQueryData(LISTS_KEY, prevLists);
         toast.error((err as Error).message);
         return undefined;
@@ -45,6 +49,18 @@ export function useTaskOps() {
       new Set([id, ...all.filter((t) => t.parentId === id).map((t) => t.id)]);
 
     return {
+      /** 10.23: give a task to a member of its list (null = nobody). */
+      assign: (id: string, person: SharePerson | null) => apply(
+        { tasks: (all) => all.map((t) => (t.id === id ? { ...t, assigneeId: person?.id ?? null, assignee: person } : t)) },
+        () => api.patch(`/tasks/${id}`, { assigneeId: person?.id ?? null }),
+      ),
+
+      /** 10.23: a member leaves a list shared with them. */
+      leaveList: (id: string) => apply({
+        lists: (all) => all.filter((l) => l.id !== id),
+        tasks: (all) => all.filter((t) => t.listId !== id),
+      }, () => api.delete(`/task-lists/${id}/shares/me`)),
+
       /** PUT a partial task; the cache shows the patch (plus `local` extras) meanwhile. */
       patch: (id: string, patch: Record<string, unknown>, local: Partial<Task> = {}) =>
         apply({ tasks: (all) => all.map((t) => (t.id === id ? { ...t, ...(patch as Partial<Task>), ...local } : t)) }, () => api.put(`/tasks/${id}`, patch)),

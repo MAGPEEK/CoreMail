@@ -4,13 +4,15 @@ import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
 import type { NoteItem, Notebook } from '../api/types.js';
 import { PageShell } from '../components/PageShell.js';
+import { ShareDialog } from '../components/sharing/ShareDialog.js';
+import { canWrite, isOwner } from '../lib/sharing.js';
 import { NotebooksPane } from '../components/notes/NotebooksPane.js';
 import { NoteListPane, type EmptyKind } from '../components/notes/NoteListPane.js';
 import { NoteEditorPane } from '../components/notes/NoteEditorPane.js';
 import { NOTEBOOKS_KEY, TRASH_KEY, notesKey, useNoteOps } from '../hooks/useNoteOps.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useRegional } from '../store/preferences.js';
-import { notebookTotal, notesForSelection, notesLayout, subjectToSave, tagCounts, viewCounts, type NoteSelection, type NoteSort } from '../lib/noteItems.js';
+import { matchesQuery, notebookTotal, notesForSelection, notesLayout, subjectToSave, tagCounts, viewCounts, type NoteSelection, type NoteSort } from '../lib/noteItems.js';
 import { formatDate } from '../lib/regionalFormat.js';
 import { MAIL_VIEW_COLUMN_CLASS, MAIL_VIEW_ROOT_CLASS } from '../lib/mailLayout.js';
 import { queryView } from '../lib/queryView.js';
@@ -62,6 +64,7 @@ export function NotesPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pane, setPane] = useState<Pane>('list');
   const [newId, setNewId] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<Notebook | null>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const [focusPref, toggleFocus] = useFlag('focus', false);
   const [notebooksShown, toggleNotebooks] = useFlag('notebooks', true);
@@ -89,16 +92,25 @@ export function NotesPage() {
   const all = useMemo(() => allQuery.data ?? [], [allQuery.data]);
   const trash = useMemo(() => trashQuery.data ?? [], [trashQuery.data]);
   const notebooks = useMemo(() => notebooksQuery.data ?? [], [notebooksQuery.data]);
+  const ownNotebooks = useMemo(() => notebooks.filter(isOwner), [notebooks]);
+  // a notebook shared with me: its notes come from their own request ("Alle Notizen" etc. stay my own)
+  const sharedNb = selection.kind === 'notebook' ? notebooks.find((n) => n.id === selection.id && !isOwner(n)) : undefined;
+  const sharedQuery = useQuery({
+    queryKey: ['notes', 'notebook', sharedNb?.id, sort],
+    queryFn: () => api.get<NoteItem[]>(`/notes?view=all&sort=${sort}&notebookId=${sharedNb!.id}`),
+    enabled: !!sharedNb,
+  });
 
   const counts = useMemo(() => viewCounts(all, trash, new Date()), [all, trash]);
   const tags = useMemo(() => tagCounts(all), [all]);
   const shown = useMemo((): NoteItem[] => {
     const hits = searchQuery.data ?? [];
-    return q ? notesForSelection(inTrash ? [] : hits, inTrash ? hits : [], selection, notebooks, new Date()) : notesForSelection(all, trash, selection, notebooks, new Date());
-  }, [q, searchQuery.data, all, trash, selection, notebooks, inTrash]);
-  const listQuery = q ? searchQuery : inTrash ? trashQuery : allQuery;
+    if (sharedNb) { const rows = sharedQuery.data ?? []; return q ? rows.filter((n) => matchesQuery(n.subject, q)) : rows; }
+    return q ? notesForSelection(inTrash ? [] : hits, inTrash ? hits : [], selection, ownNotebooks, new Date()) : notesForSelection(all, trash, selection, ownNotebooks, new Date());
+  }, [q, searchQuery.data, all, trash, selection, ownNotebooks, inTrash, sharedNb, sharedQuery.data]);
+  const listQuery = sharedNb ? sharedQuery : q ? searchQuery : inTrash ? trashQuery : allQuery;
   const view = queryView(listQuery, shown.length);
-  const selectedItem = [...all, ...trash].find((n) => n.id === selectedId);
+  const selectedItem = [...all, ...trash, ...(sharedQuery.data ?? [])].find((n) => n.id === selectedId);
 
   const title = selection.kind === 'view'
     ? t(VIEW_TITLE[selection.id])
@@ -107,26 +119,28 @@ export function NotesPage() {
 
   // a note that is gone (deleted elsewhere) closes
   useEffect(() => {
-    if (selectedId && allQuery.isSuccess && trashQuery.isSuccess && !allQuery.isFetching && !trashQuery.isFetching && !selectedItem) { setSelectedId(null); setPane('list'); }
-  }, [selectedId, selectedItem, allQuery.isSuccess, trashQuery.isSuccess, allQuery.isFetching, trashQuery.isFetching]);
+    if (selectedId && allQuery.isSuccess && trashQuery.isSuccess && !allQuery.isFetching && !trashQuery.isFetching && !(sharedNb && sharedQuery.isFetching) && !selectedItem) { setSelectedId(null); setPane('list'); }
+  }, [selectedId, selectedItem, allQuery.isSuccess, trashQuery.isSuccess, allQuery.isFetching, trashQuery.isFetching, sharedNb, sharedQuery.isFetching]);
 
   const pick = (s: NoteSelection) => { setSelection(s); setSelectedId(null); setSearch(''); setPane('list'); };
   const open = (id: string) => { setSelectedId(id); setPane('editor'); setNewId((n) => (n === id ? n : null)); };
   const close = () => { setSelectedId(null); setPane('list'); };
 
   const newNote = useCallback(async () => {
-    const notebookId = selection.kind === 'notebook' ? selection.id : undefined;
+    // a read-only notebook cannot take the note: it starts in my own default notebook
+    const target = selection.kind === 'notebook' ? notebooks.find((n) => n.id === selection.id) : undefined;
+    const notebookId = target && canWrite(target) ? target.id : undefined;
     const note = await ops.create({
       subject: subjectToSave(''),
       ...(notebookId ? { notebookId } : {}),
       ...(selection.kind === 'tag' ? { categories: [selection.name] } : {}),
     });
     if (!note) return;
-    if (inTrash) setSelection({ kind: 'view', id: 'all' });
+    if (inTrash || (target && !canWrite(target))) setSelection({ kind: 'view', id: 'all' });
     setSearch('');
     setNewId(note.id);
     open(note.id);
-  }, [ops, selection, inTrash]);
+  }, [ops, selection, inTrash, notebooks]);
 
   useShortcutHandlers({ 'notes.add': () => { void newNote(); return true; } });
 
@@ -149,6 +163,12 @@ export function NotesPage() {
     if (!ok) return;
     if ((selection.kind === 'notebook' && (selection.id === nb.id || notebooks.find((x) => x.id === selection.id)?.parentId === nb.id))) pick({ kind: 'view', id: 'all' });
     void ops.deleteNotebook(nb.id);
+  };
+  const leaveNotebook = async (nb: Notebook) => {
+    const ok = await confirmDialog({ title: fmt(t('nt_share_leave_title'), { name: nb.name }), message: t('nt_share_leave_body'), confirmLabel: t('nt_share_leave') });
+    if (!ok) return;
+    if (selection.kind === 'notebook' && selection.id === nb.id) pick({ kind: 'view', id: 'all' });
+    void ops.leaveNotebook(nb.id);
   };
 
   const single = mode === 'single';
@@ -182,6 +202,8 @@ export function NotesPage() {
               }}
               onRename={(id, name) => { void ops.patchNotebook(id, { name }); }}
               onDelete={(nb) => { void deleteNotebook(nb); }}
+              onShare={setSharing}
+              onLeave={(nb) => { void leaveNotebook(nb); }}
             />
           )}
           {showList && (
@@ -232,6 +254,7 @@ export function NotesPage() {
           )}
         </div>
       </div>
+      {sharing && <ShareDialog kind="notebook" id={sharing.id} name={sharing.name} onClose={() => setSharing(null)} />}
     </PageShell>
   );
 }

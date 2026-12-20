@@ -60,6 +60,8 @@ export interface FolderRecord {
   createdAt: Date;
   /** The ID the client assigned (cached mode, MapiObject): replaces the folder counter. */
   clientId: bigint | null;
+  /** 10.23: a desktop client's own helper folder (Sync Issues and its subfolders); hidden in the webmail. */
+  clientHidden?: boolean;
   /**
    * 10.16.4 (listFolders only): highest modSeq among the folder's messages (0n: none). With the
    * counts it tells that the contents changed (objects/folder-watch.ts).
@@ -330,6 +332,8 @@ export interface MailStore {
   /** 10.10.18: entry IDs of the folders the client created itself (store/folder-pointers.ts). */
   folderPointers(mailboxId: string): Promise<Map<number, FolderPointerValue>>;
   setFolderPointers(mailboxId: string, values: ReadonlyMap<number, FolderPointerValue>): Promise<void>;
+  /** 10.23: marks folders of the mailbox as a client's helper folders (Folder.clientHidden). */
+  hideClientFolders(mailboxId: string, folderIds: readonly string[]): Promise<void>;
   addReplacedLocalIds(mailboxId: string, ids: readonly bigint[]): Promise<void>;
   /** 10.18.0: folder IDs the server deleted or replaced on behalf of a client upload (store/local-ids.ts). */
   isDeletedFolder(mailboxId: string, id: bigint): Promise<boolean>;

@@ -4,6 +4,7 @@ import {
   WEEKDAYS, WEEKDAY_LABEL, buildRrule, defaultModel, describeRrule, parseRrule, recurrencePresets,
   type Freq, type RecurrenceModel, type Weekday,
 } from '../../lib/recurrence.js';
+import { NumberInput } from '../NumberInput.js';
 
 /**
  * 9.4: "Wiederholen" of the event form — presets from the start date plus a full
@@ -82,9 +83,9 @@ export function RecurrenceField({ date, rrule, onChange, disabled, bare }: Props
             <legend className="px-1 text-xs text-fg-subtle">Serie bearbeiten</legend>
             <div className="flex items-center gap-2 flex-wrap">
               <label htmlFor="rec-interval">Wiederholen alle</label>
-              <input
-                id="rec-interval" type="number" min={1} max={99} value={model.interval}
-                onChange={(e) => update({ interval: Math.max(1, Number(e.target.value) || 1) })}
+              <NumberInput
+                id="rec-interval" min={1} max={99} value={model.interval}
+                onValueChange={(n) => update({ interval: n })}
                 className={`${inputCls} w-16`}
               />
               <select aria-label="Einheit" value={model.freq} onChange={(e) => update({ ...defaultModel(date, e.target.value as Freq), interval: model.interval, end: model.end })} className={inputCls}>
@@ -117,9 +118,9 @@ export function RecurrenceField({ date, rrule, onChange, disabled, bare }: Props
                 <label className="flex items-center gap-2 flex-wrap">
                   <input type="radio" name="rec-mode" checked={model.monthlyMode === 'day'} onChange={() => update({ monthlyMode: 'day' })} />
                   am
-                  <input
-                    type="number" min={1} max={31} aria-label="Tag des Monats" value={model.monthDay}
-                    onChange={(e) => update({ monthlyMode: 'day', monthDay: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })}
+                  <NumberInput
+                    min={1} max={31} aria-label="Tag des Monats" value={model.monthDay}
+                    onValueChange={(n) => update({ monthlyMode: 'day', monthDay: n })}
                     className={`${inputCls} w-16`}
                   />
                   . Tag
@@ -154,10 +155,10 @@ export function RecurrenceField({ date, rrule, onChange, disabled, bare }: Props
               <label className="flex items-center gap-2 flex-wrap">
                 <input type="radio" name="rec-end" checked={model.end.type === 'count'} onChange={() => update({ end: { type: 'count', count: 10 } })} />
                 nach
-                <input
-                  type="number" min={1} max={999} aria-label="Anzahl Termine"
+                <NumberInput
+                  min={1} max={999} aria-label="Anzahl Termine"
                   value={model.end.type === 'count' ? model.end.count : 10}
-                  onChange={(e) => update({ end: { type: 'count', count: Math.max(1, Number(e.target.value) || 1) } })}
+                  onValueChange={(n) => update({ end: { type: 'count', count: n } })}
                   className={`${inputCls} w-20`}
                 />
                 Terminen

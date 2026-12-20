@@ -23,6 +23,7 @@ import {
   INVITE_DEFAULTS, inviteFormError, sameIds, type InviteStatus, type InviteView, type PendingView,
   type SelfRegistrationMode, type SelfRegistrationView,
 } from '../lib/selfRegistration.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 const fmtDate = (iso: string | null): string =>
   (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
@@ -219,12 +220,12 @@ export function SelfRegistrationPage() {
               </label>
               <label className="text-xs text-fg-muted flex flex-col gap-1 w-32">
                 {t('sr_invite_days')}
-                <input className="input" type="number" min={1} max={INVITE_DEFAULTS.maxDays} value={days} onChange={(e) => setDays(Number(e.target.value))} />
+                <NumberInput className="input" min={1} max={INVITE_DEFAULTS.maxDays} value={days} onValueChange={setDays} />
                 <span className="text-fg-subtle">{t('unit_days')} · {t('hint_default')}: {INVITE_DEFAULTS.days}</span>
               </label>
               <label className="text-xs text-fg-muted flex flex-col gap-1 w-32">
                 {t('sr_invite_uses')}
-                <input className="input" type="number" min={1} max={INVITE_DEFAULTS.maxUses} value={uses} onChange={(e) => setUses(Number(e.target.value))} />
+                <NumberInput className="input" min={1} max={INVITE_DEFAULTS.maxUses} value={uses} onValueChange={setUses} />
                 <span className="text-fg-subtle">{t('hint_default')}: {INVITE_DEFAULTS.uses}</span>
               </label>
               <button type="submit" className="btn-primary" disabled={!!inviteError || createInvite.isPending}>{t('sr_invite_create')}</button>

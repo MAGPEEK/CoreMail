@@ -31,6 +31,7 @@ import { usePreferencesSync } from './hooks/usePreferencesSync.js';
 import { useRealtime } from './hooks/useRealtime.js';
 import { useServiceWorkerNavigation } from './hooks/useWebPush.js';
 import { useInactivityLogout } from './hooks/useInactivityLogout.js';
+import { useSyncIssueNotice } from './hooks/useSyncIssueNotice.js';
 import { useTaskReminders } from './hooks/useTaskReminders.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { ConfirmHost } from './components/ConfirmDialog.js';
@@ -140,6 +141,8 @@ function Layout({ children }: { children: React.ReactNode }) {
   useInactivityLogout();
   // Task reminders fire on every page, not only while /tasks is open
   useTaskReminders();
+  // 10.23: bell hint while the desktop client's sync helper folders hold mail
+  useSyncIssueNotice();
   // Keyboard shortcuts (Settings → View) + undo-send unload guard
   useGlobalShortcuts();
   useSendGuard();

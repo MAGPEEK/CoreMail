@@ -1,21 +1,23 @@
 import { useMemo, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, List, MoreHorizontal, PanelRight, Plus, Star, Table2 } from 'lucide-react';
+import { ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, List, MoreHorizontal, PanelRight, Plus, Share2, Star, Table2 } from 'lucide-react';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { PaneCard } from '../PaneCard.js';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu.js';
-import { TABLE_GRID, TaskRow, type TaskRowProps } from './TaskRow.js';
+import { tableGrid, TaskRow, type TaskRowProps } from './TaskRow.js';
+import { MemberAvatars } from '../sharing/MemberAvatars.js';
+import { isOwner, type Shareable } from '../../lib/sharing.js';
 import { parseQuickAdd, type QuickAddResult } from '../../lib/taskQuickAdd.js';
 import { LIST_COLORS, listTitleColors, TASK_SORT_KEYS, type TaskSortKey, type TaskViewMode } from '../../lib/taskItems.js';
 import { fmt, useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 
 /** One row of the list; `meta` is the muted second line the page builds. */
-export type RowModel = Omit<TaskRowProps, 'selected' | 'onSelect' | 'onToggle' | 'view'> & { onOpen: () => void; onToggleDone: () => void };
+export type RowModel = Omit<TaskRowProps, 'selected' | 'onSelect' | 'onToggle' | 'view' | 'withAssignee'> & { onOpen: () => void; onToggleDone: () => void };
 
 export interface RowSection { key: string; heading?: string; rows: RowModel[] }
 
 /** A real list (not a smart list): the heading shows its colour and the "…" menu edits it. */
-export interface ListHeading { id: string; name: string; color: string; isDefault: boolean }
+export interface ListHeading extends Shareable { id: string; name: string; color: string; isDefault: boolean }
 
 interface Props {
   className: string;
@@ -26,6 +28,13 @@ interface Props {
   onRenameList: (name: string) => void;
   onColorList: (color: string) => void;
   onDeleteList: () => void;
+  /** 10.23: owner opens the share dialog; a member leaves the list. */
+  onShareList?: (() => void) | undefined;
+  onLeaveList?: (() => void) | undefined;
+  /** 10.23: filter chips of a shared list ("Alle" / "Mir zugewiesen"). */
+  assignedFilter?: { value: 'all' | 'me'; onChange: (v: 'all' | 'me') => void } | undefined;
+  /** 10.23: no add card on a READ list. */
+  canAdd?: boolean | undefined;
   view: TaskViewMode;
   onView: (v: TaskViewMode) => void;
   sort: TaskSortKey;
@@ -101,27 +110,31 @@ function QuickAdd({ quickAddRef, listNames, now, timeZone, formatDay, formatInst
 }
 
 /** Icon, name and "…" menu of the list; the name turns into an input while renaming. */
-function Heading({ title, icon, list, onRenameList, onColorList, onDeleteList }: Pick<Props, 'title' | 'icon' | 'list' | 'onRenameList' | 'onColorList' | 'onDeleteList'>) {
+function Heading({ title, icon, list, onRenameList, onColorList, onDeleteList, onShareList, onLeaveList }: Pick<Props, 'title' | 'icon' | 'list' | 'onRenameList' | 'onColorList' | 'onDeleteList' | 'onShareList' | 'onLeaveList'>) {
   const t = useT();
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const colors = list ? listTitleColors(list.color) : null;
   const style = colors ? ({ '--tk-light': colors.light, '--tk-dark': colors.dark } as CSSProperties) : undefined;
   const nameClass = `min-w-0 text-xl font-medium truncate ${colors ? 'tk-list-title' : 'text-fg'}`;
-  const items: ContextMenuItem[] = list ? [
+  const owner = isOwner(list);
+  const items: ContextMenuItem[] = !list ? [] : !owner ? [
+    { label: t('share_leave'), danger: true, onClick: () => onLeaveList?.() },
+  ] : [
+    ...(onShareList ? [{ label: t('share_menu'), onClick: onShareList }] : []),
     { label: t('tk_list_rename'), onClick: () => setTimeout(() => setRenaming(true), 0) },
     {
       type: 'color-grid', separator: 'before', colors: LIST_COLORS.map((c) => c.value), current: list.color,
       onPick: (color) => { onColorList(color); setMenu(null); },
     },
     { label: t('tk_list_delete'), danger: true, separator: 'before', disabled: list.isDefault, onClick: onDeleteList },
-  ] : [];
+  ];
   return (
     <div className="min-w-0 flex items-center gap-2" style={style}>
       <span className="shrink-0 flex" style={list ? { color: list.color } : undefined} aria-hidden="true">
         {list ? <List size={20} strokeWidth={1.5} /> : icon}
       </span>
-      {renaming && list ? (
+      {renaming && list && owner ? (
         <input
           autoFocus
           defaultValue={list.name}
@@ -160,9 +173,10 @@ export function TaskListPane(props: Props) {
   const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
   const rowOf = (r: RowModel): ReactNode => {
     const { onOpen, onToggleDone, ...rest } = r;
-    return <TaskRow key={r.rowKey} {...rest} view={view} selected={selectedKey === r.rowKey} onSelect={onOpen} onToggle={onToggleDone} />;
+    return <TaskRow key={r.rowKey} {...rest} withAssignee={withAssignee} view={view} selected={selectedKey === r.rowKey} onSelect={onOpen} onToggle={onToggleDone} />;
   };
   const dragIds = sections.flatMap((s) => s.rows).flatMap((r) => (r.dragId ? [r.dragId] : []));
+  const withAssignee = [...sections.flatMap((x) => x.rows), ...done].some((r) => r.assignee !== undefined);
   const empty = sections.every((s) => s.rows.length === 0) && done.length === 0;
   const sortItems: ContextMenuItem[] = TASK_SORT_KEYS.map((k) => ({ label: t(SORT_LABEL[k]), checked: sort === k, onClick: () => onSort(k) }));
   const viewButton = (v: TaskViewMode, label: string, Icon: typeof List) => (
@@ -189,6 +203,18 @@ export function TaskListPane(props: Props) {
             </button>
           )}
           <div className="flex-1 min-w-[8rem]"><Heading {...props} /></div>
+          {props.list && (props.list.members?.length ?? 0) > 1 && (
+            <div className="flex items-center gap-2">
+              <MemberAvatars members={props.list.members} />
+              {props.list.access === 'read' && <span className="text-sm text-fg-subtle">{t('share_readonly')}</span>}
+            </div>
+          )}
+          {props.list && isOwner(props.list) && props.onShareList && (
+            <button type="button" className={TOOL} onClick={props.onShareList}>
+              <Share2 size={16} strokeWidth={1.5} aria-hidden="true" />
+              <span>{t('share_button')}</span>
+            </button>
+          )}
           <div className="flex items-center gap-1">
             <div role="group" aria-label={t('tk_view_label')} className="flex items-center gap-0.5">
               {viewButton('table', t('tk_view_table'), Table2)}
@@ -224,18 +250,31 @@ export function TaskListPane(props: Props) {
         {sortMenu && <ContextMenu x={sortMenu.x} y={sortMenu.y} items={sortItems} onClose={() => setSortMenu(null)} autoFocus />}
       </PaneCard>
 
-      <PaneCard label={t('tk_add_label')} className="shrink-0">
-        <QuickAdd {...props} />
-      </PaneCard>
+      {props.canAdd !== false && (
+        <PaneCard label={t('tk_add_label')} className="shrink-0">
+          <QuickAdd {...props} />
+        </PaneCard>
+      )}
 
       <PaneCard label={t('tk_tasks_label')} className="flex-1">
         <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2">
+          {props.assignedFilter && (
+            <div role="group" aria-label={t('as_filter')} className="flex items-center gap-1 px-1 pb-2">
+              {(['all', 'me'] as const).map((v) => (
+                <button key={v} type="button" aria-pressed={props.assignedFilter!.value === v} onClick={() => props.assignedFilter!.onChange(v)}
+                  className={`h-8 max-md:h-11 px-3 rounded-full text-sm transition-colors ${FOCUS} ${props.assignedFilter!.value === v ? 'bg-accent/10 text-fg font-medium' : 'bg-surface-2 text-fg-muted hover:bg-surface-3'}`}>
+                  {t(v === 'all' ? 'as_filter_all' : 'as_filter_me')}
+                </button>
+              ))}
+            </div>
+          )}
           {view === 'table' && !empty && (
-            <div aria-hidden="true" className={`${TABLE_GRID} px-3 pb-1 border-b border-line text-sm text-fg-subtle`}>
+            <div aria-hidden="true" className={`${tableGrid(withAssignee)} px-3 pb-1 border-b border-line text-sm text-fg-subtle`}>
               <span />
               <span>{t('tk_col_title')}</span>
               <span>{t('tk_col_due')}</span>
               <Star size={16} strokeWidth={1.5} className="justify-self-center" aria-hidden="true" />
+              {withAssignee && <span />}
             </div>
           )}
           <SortableContext items={dragIds} strategy={canReorder ? verticalListSortingStrategy : () => null}>

@@ -25,6 +25,8 @@ import {
 import { davTaskCollection, deleteWithTombstones } from './dav-tombstones.js';
 import { ensureDefaultTaskList, findOwnTaskList, TASK_SORT_STEP, TaskRuleError } from './task-lists.js';
 import { releaseTaskAttachmentObjects } from './task-attachments.js';
+import { canWrite, isTaskListMember, resolveTask, resolveTaskList } from './share-access.js';
+import type { TaskList } from '@prisma/client';
 
 /** A task row (Prisma model Task). */
 export type StoredTask = Task;
@@ -58,6 +60,8 @@ export interface TaskColumns {
   categories?: string[];
   /** 10.21: "Mein Tag" date (YYYY-MM-DD, null = not in My Day); REST only. */
   myDayDate?: string | null;
+  /** 10.23: assignee (a member of the task's list; checked by {@link updateTaskAs}); REST only. */
+  assigneeId?: string | null;
 }
 
 const NEW_TASK: TaskProgress = { status: 'NOT_STARTED', percentComplete: 0, completedAt: null };
@@ -194,8 +198,17 @@ export async function updateTaskWithRules(
   // a top-level task that changed list takes its subtasks along (same transaction)
   const parentAfter = placed.parentId !== undefined ? placed.parentId : task.parentId;
   const childList = placed.listId !== undefined && !parentAfter ? placed.listId : null;
-  const moveChildren = (tx: Prisma.TransactionClient) =>
-    (childList ? tx.task.updateMany({ where: { parentId: task.id, userId: task.userId }, data: { listId: childList } }) : Promise.resolve());
+  const moveChildren = async (tx: Prisma.TransactionClient): Promise<void> => {
+    if (!childList) return;
+    await tx.task.updateMany({ where: { parentId: task.id, userId: task.userId }, data: { listId: childList } });
+    // 10.23: a subtask's assignee who is no member of the new list loses the assignment
+    const kids = await tx.task.findMany({ where: { parentId: task.id, userId: task.userId }, select: { id: true, assigneeId: true } });
+    const assigned = kids.filter((k) => k.assigneeId && k.assigneeId !== task.userId);
+    if (assigned.length === 0) return;
+    const members = new Set((await tx.taskListShare.findMany({ where: { listId: childList }, select: { granteeId: true } })).map((m) => m.granteeId));
+    const strays = assigned.filter((k) => !members.has(k.assigneeId!)).map((k) => k.id);
+    if (strays.length > 0) await tx.task.updateMany({ where: { id: { in: strays }, userId: task.userId }, data: { assigneeId: null } });
+  };
 
   if (!next) {
     if (!childList) return { updated: await prisma.task.update({ where: { id: task.id }, data }), created: null };
@@ -313,4 +326,104 @@ export async function claimTaskReminder(task: Pick<Task, 'id' | 'updatedAt'>, no
     data: { reminderFiredAt: now, updatedAt: task.updatedAt },
   });
   return count === 1;
+}
+
+/** 10.23: columns only the owner writes (they are the owner's reminder and My Day). */
+const OWNER_ONLY_COLUMNS = ['reminder', 'reminderByMail', 'myDayDate'] as const;
+
+// ── 10.23: writes by an actor (the owner or a grantee of a shared list) ─────────
+// The task rows stay the list owner's (`userId`); these functions check the actor's access
+// (share-access.ts) and then call the writers above with the owner's id. Unknown, not
+// shared and read-only give the same answer (null / LIST_NOT_FOUND / PARENT_NOT_FOUND).
+
+/**
+ * A list the actor may write to; LIST_NOT_FOUND when unknown, not shared with it or read-only,
+ * CROSS_OWNER_MOVE when it belongs to another owner than `ownerId`.
+ */
+export async function writableTaskList(actorId: string, listId: string, ownerId?: string): Promise<TaskList> {
+  const r = await resolveTaskList(actorId, listId);
+  if (!r || !canWrite(r.access)) throw new TaskRuleError('LIST_NOT_FOUND', 'Unknown task list');
+  if (ownerId !== undefined && r.list.userId !== ownerId) {
+    throw new TaskRuleError('CROSS_OWNER_MOVE', 'A task stays with the owner of its list');
+  }
+  return r.list;
+}
+
+async function writableParent(actorId: string, parentId: string): Promise<Task> {
+  const p = await resolveTask(actorId, parentId);
+  if (!p || !canWrite(p.access)) throw new TaskRuleError('PARENT_NOT_FOUND', 'Unknown parent task');
+  return p.task;
+}
+
+/** Create a task as `actorId`: in its own default list, or in a list / under a parent it may write to. */
+export async function createTaskAs(actorId: string, subject: string, columns: TaskColumns, patch: TaskProgressPatch, now = new Date()): Promise<Task> {
+  let ownerId = actorId;
+  if (columns.parentId) ownerId = (await writableParent(actorId, columns.parentId)).userId;
+  if (columns.listId !== undefined) {
+    ownerId = (await writableTaskList(actorId, columns.listId, columns.parentId ? ownerId : undefined)).userId;
+  }
+  const { assigneeId: _ignored, ...rest } = columns; // assignment is an update (PATCH)
+  // 10.23: reminder and My Day are the owner's (one row for everybody); grantees cannot set them
+  if (ownerId !== actorId) for (const k of OWNER_ONLY_COLUMNS) delete rest[k];
+  return createTaskWithRules(ownerId, subject, rest, patch, now);
+}
+
+/**
+ * Update a task as `actorId` (owner or WRITE grantee of its list); null when unknown, not shared
+ * or read-only. A move needs write access on the target list of the same owner
+ * (CROSS_OWNER_MOVE otherwise). `assigneeId` must be a member of the (target) list
+ * (ASSIGNEE_INVALID); an existing assignee who is no member of the target list is cleared.
+ */
+export async function updateTaskAs(actorId: string, taskId: string, columns: TaskColumns, patch: TaskProgressPatch, now = new Date()): Promise<TaskUpdateResult | null> {
+  const r = await resolveTask(actorId, taskId);
+  if (!r || !canWrite(r.access)) return null;
+  const { task } = r;
+  const cols: TaskColumns = { ...columns };
+  if (r.access !== 'owner') for (const k of OWNER_ONLY_COLUMNS) delete cols[k];
+  let targetList = task.listId;
+  if (cols.parentId) {
+    const parent = await writableParent(actorId, cols.parentId);
+    if (parent.userId !== task.userId) throw new TaskRuleError('CROSS_OWNER_MOVE', 'A task stays with the owner of its list');
+    targetList = parent.listId;
+  }
+  if (cols.listId !== undefined && cols.listId !== task.listId) {
+    await writableTaskList(actorId, cols.listId, task.userId);
+    targetList = cols.listId;
+  }
+  const assignee = cols.assigneeId !== undefined ? cols.assigneeId : task.assigneeId;
+  if (assignee && (cols.assigneeId !== undefined || targetList !== task.listId)) {
+    const member = targetList ? await isTaskListMember({ id: targetList, userId: task.userId }, assignee) : assignee === task.userId;
+    if (!member) {
+      if (cols.assigneeId !== undefined) throw new TaskRuleError('ASSIGNEE_INVALID', 'The assignee must be a member of the list');
+      cols.assigneeId = null;
+    }
+  }
+  const result = await updateTaskWithRules(task, cols, patch, now);
+  // a share removed between the membership check and the write: clear the assignment again
+  const after = result.updated;
+  if (after?.assigneeId && cols.assigneeId !== undefined && after.listId
+    && !(await isTaskListMember({ id: after.listId, userId: after.userId }, after.assigneeId))) {
+    await prisma.task.updateMany({ where: { id: after.id, assigneeId: after.assigneeId }, data: { assigneeId: null } });
+    return { ...result, updated: { ...after, assigneeId: null } };
+  }
+  return result;
+}
+
+/** Delete a task (with its subtasks) as `actorId`; the deleted ids, empty when not allowed. */
+export async function deleteTaskAs(actorId: string, taskId: string): Promise<string[]> {
+  const r = await resolveTask(actorId, taskId);
+  if (!r || !canWrite(r.access)) return [];
+  return deleteTasks(r.task.userId, [taskId]);
+}
+
+/** {@link moveTask} as `actorId`. */
+export async function moveTaskAs(actorId: string, taskId: string, listId: string, sortOrder?: number): Promise<Task | null> {
+  const result = await updateTaskAs(actorId, taskId, { listId, ...(sortOrder !== undefined ? { sortOrder } : {}) }, {});
+  return result?.updated ?? null;
+}
+
+/** {@link reorderTasks} as `actorId` (write access on the list). */
+export async function reorderTasksAs(actorId: string, listId: string, ids: string[]): Promise<void> {
+  const list = await writableTaskList(actorId, listId);
+  await reorderTasks(list.userId, listId, ids);
 }

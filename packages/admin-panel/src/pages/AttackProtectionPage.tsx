@@ -25,6 +25,7 @@ import {
   AUTO_REFRESH_MS, EXPIRY_CHOICES, GEOIP_ATTRIBUTION_URL, countrySuffix, eventsView, formatRemaining, lastRefreshedAt, looksLikeCidr, protocolLabel,
   type ActiveLockView, type IpRuleView, type LocksView, type ProtectionSettingsView, type RulesView,
 } from '../lib/attackProtection.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 type T = ReturnType<typeof useT>;
 
@@ -232,9 +233,9 @@ function NumberField({ label, value, min, max, unit, fallback, disabled, onChang
   return (
     <label className="flex flex-col gap-1 text-xs text-fg-muted">
       {label}
-      <input
-        type="number" value={value} min={min} max={max} disabled={disabled} aria-label={label}
-        onChange={(e) => onChange(Number(e.target.value))}
+      <NumberInput
+        value={value} min={min} max={max} disabled={disabled} aria-label={label}
+        onValueChange={onChange}
         className="w-32 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg disabled:opacity-60"
       />
       <span className="text-xs text-fg-subtle">{unit} · {t('hint_default')}: {fallback} · {min}–{max}</span>

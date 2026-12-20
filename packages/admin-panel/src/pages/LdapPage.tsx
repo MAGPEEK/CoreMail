@@ -16,6 +16,7 @@ import { useConfirm } from '../components/ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { changeCount, hasUnsaved } from '../lib/unsaved.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 type T = ReturnType<typeof useT>;
 
@@ -305,7 +306,7 @@ function ConfigForm({ domainId, domains, onSaved }: {
           </div>
           <div>
             <label className={labelCls} htmlFor="ldap-port">Port *</label>
-            <input id="ldap-port" type="number" value={form.port} onChange={e => set('port', e.target.value === '' ? 0 : Number(e.target.value))}
+            <NumberInput id="ldap-port" value={form.port} onValueChange={n => set('port', n)}
               className={inputCls} />
             <p className="text-xs text-fg-subtle mt-1">{t('hint_default')}: 636 (LDAPS) / 389</p>
           </div>

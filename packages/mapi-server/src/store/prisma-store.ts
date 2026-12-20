@@ -45,7 +45,7 @@ import {
 const log = createLogger('mapi:store');
 
 const FOLDER_SELECT = {
-  id: true, name: true, displayName: true, parentId: true, totalCount: true, unreadCount: true, createdAt: true,
+  id: true, name: true, displayName: true, parentId: true, totalCount: true, unreadCount: true, createdAt: true, clientHidden: true,
 } as const;
 
 const SUMMARY_SELECT = {
@@ -672,6 +672,9 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     replacedLocalIds: (mailboxId) => deps.localIds.replaced(mailboxId),
     folderPointers: (mailboxId) => (deps.pointers ?? defaultStoreDeps.pointers!).get(mailboxId),
     setFolderPointers: (mailboxId, values) => (deps.pointers ?? defaultStoreDeps.pointers!).set(mailboxId, values),
+    async hideClientFolders(mailboxId, folderIds) {
+      await prisma.folder.updateMany({ where: { mailboxId, id: { in: [...folderIds] }, clientHidden: false }, data: { clientHidden: true } });
+    },
     addReplacedLocalIds: (mailboxId, ids) => deps.localIds.addReplaced(mailboxId, ids),
     isDeletedFolder: (mailboxId, id) => deps.localIds.isDeletedFolder(mailboxId, id),
     addDeletedFolderIds: (mailboxId, ids) => deps.localIds.addDeletedFolders(mailboxId, ids),

@@ -11,6 +11,7 @@ import type { Folder, Category } from '../api/types.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { fmt, useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
+import { NumberInput } from './NumberInput.js';
 
 interface Props {
   rule: MailRule | null;            // null = new rule
@@ -130,13 +131,20 @@ function ConditionRow({ value, onChange, onRemove }: {
           <option value="normal">{t('dlg_imp_normal')}</option>
           <option value="low">{t('dlg_imp_low')}</option>
         </select>
+      ) : NUM_FIELDS.includes(value.field) ? (
+        <NumberInput
+          value={Number(value.value) || 0}
+          onValueChange={(n) => onChange({ ...value, value: n })}
+          className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
+          placeholder={t('dlg_rule_bytes')}
+        />
       ) : (
         <input
-          type={NUM_FIELDS.includes(value.field) ? 'number' : 'text'}
+          type="text"
           value={String(value.value)}
-          onChange={(e) => onChange({ ...value, value: NUM_FIELDS.includes(value.field) ? Number(e.target.value) : e.target.value })}
+          onChange={(e) => onChange({ ...value, value: e.target.value })}
           className="flex-1 text-sm border border-line-strong rounded px-2 py-1.5"
-          placeholder={t(NUM_FIELDS.includes(value.field) ? 'dlg_rule_bytes' : 'dlg_rule_value_ph')}
+          placeholder={t('dlg_rule_value_ph')}
         />
       )}
 

@@ -28,6 +28,16 @@ export function pointerValues(values: ReadonlyArray<{ tag: number; value: unknow
   return out;
 }
 
+/**
+ * 10.23: the folder EntryIDs of PidTagAdditionalRenEntryIds that name a client's sync helper
+ * folders (MS-OXOSFLD 2.2.4: 0 Conflicts, 1 Sync Issues, 2 Local Failures, 3 Server Failures;
+ * 4 is the Junk folder the server provides). Empty entries are left out.
+ */
+export function syncIssueEntryIds(pointers: ReadonlyMap<number, FolderPointerValue>): Buffer[] {
+  const v = pointers.get(Tag.AdditionalRenEntryIds);
+  return Array.isArray(v) ? (v as readonly Buffer[]).slice(0, 4).filter((b) => b.length > 0) : [];
+}
+
 /** Stable digest of stored pointers (part of the Inbox change number, so cached clients download them). */
 export function pointerDigest(pointers: ReadonlyMap<number, FolderPointerValue>): string {
   return [...pointers.keys()].sort((a, b) => a - b)

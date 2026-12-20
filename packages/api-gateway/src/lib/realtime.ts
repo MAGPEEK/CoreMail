@@ -85,3 +85,11 @@ export const announcePersonalSettings: RequestHandler = announceOnWrite(({ path 
   const section = personalSettingsSectionOf(path);
   return section ? { type: 'settings', section } : null;
 });
+
+/**
+ * 10.23: a write in a shared task list / notebook reaches its owner and every grantee (the
+ * acting user hears it through {@link announceOnWrite}).
+ */
+export function announceToOthers(actorId: string, userIds: Iterable<string>, event: UserEvent): void {
+  for (const id of new Set(userIds)) if (id !== actorId) announceUserEvent(id, event);
+}

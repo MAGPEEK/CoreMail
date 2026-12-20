@@ -16,6 +16,7 @@ import {
   clampDays, formProblem, overrideLeavesAdminWithoutMfa, rememberChoice,
   type AdminAccount, type AdminRule, type MfaLevel, type MfaPolicyForm, type MfaSource, type OverrideChoice,
 } from '../lib/mfaPolicy.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 /**
  * 10.6: BCP → Authentifizierung → Mehrstufige Anmeldung (MFA).
@@ -93,8 +94,8 @@ function DaysInput({ id, value, onChange, min, max, disabled, label, dflt }: {
   const t = useT();
   return (
     <div className="flex items-center gap-2">
-      <input id={id} type="number" value={value} min={min} max={max} disabled={disabled} aria-label={label}
-        onChange={(e) => onChange(clampDays(parseInt(e.target.value, 10), min, max))}
+      <NumberInput id={id} value={value} min={min} max={max} disabled={disabled} aria-label={label}
+        onValueChange={onChange}
         className="input w-28 disabled:opacity-50" />
       <span className="text-sm text-fg-subtle">{t('unit_days')}{dflt !== undefined ? ` · ${t('hint_default')}: ${dflt}` : ''}</span>
     </div>

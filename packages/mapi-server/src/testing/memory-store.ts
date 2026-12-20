@@ -387,6 +387,10 @@ export class MemoryStore implements MailStore {
     this.pointers.set(mailboxId, new Map([...(this.pointers.get(mailboxId) ?? []), ...values]));
   }
 
+  async hideClientFolders(mailboxId: string, folderIds: readonly string[]): Promise<void> {
+    for (const f of this.folders) if (f.mailboxId === mailboxId && folderIds.includes(f.id)) f.clientHidden = true;
+  }
+
   async replacedLocalIds(mailboxId: string): Promise<Set<bigint>> {
     return new Set(this.replaced.get(mailboxId) ?? []);
   }

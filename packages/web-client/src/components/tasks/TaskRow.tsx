@@ -9,8 +9,8 @@ import type { TaskViewMode } from '../../lib/taskItems.js';
  * shared by the task rows and the steps of the detail pane. The hit area reaches
  * 12 px past the circle (44 px in total) without moving the layout.
  */
-export function RoundCheck({ checked, color, label, onToggle, className = '' }: {
-  checked: boolean; color: string; label: string; onToggle: () => void; className?: string;
+export function RoundCheck({ checked, color, label, onToggle, className = '', disabled = false }: {
+  checked: boolean; color: string; label: string; onToggle: () => void; className?: string; disabled?: boolean;
 }) {
   return (
     <button
@@ -19,8 +19,9 @@ export function RoundCheck({ checked, color, label, onToggle, className = '' }: 
       aria-checked={checked}
       aria-label={label}
       title={label}
+      disabled={disabled}
       onClick={onToggle}
-      className={`relative shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center text-white transition-colors hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg after:absolute after:-inset-3 after:content-[''] ${className}`}
+      className={`relative shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center text-white transition-colors enabled:hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg after:absolute after:-inset-3 after:content-[''] ${className}`}
       style={{ borderColor: color, ...(checked ? { backgroundColor: color } : {}) }}
     >
       {checked && <Check size={16} strokeWidth={1.5} aria-hidden="true" />}
@@ -50,6 +51,12 @@ export interface TaskRowProps {
   important?: boolean | undefined;
   importantLabel?: string | undefined;
   onToggleImportant?: (() => void) | undefined;
+  /** 10.23: shared list — who the task is assigned to (the cell the page builds). */
+  assignee?: ReactNode;
+  /** 10.23: the table has the assignee column (some row of the pane is in a shared list). */
+  withAssignee?: boolean | undefined;
+  /** 10.23: READ access — no check, no star, no drag. */
+  readOnly?: boolean | undefined;
   view: TaskViewMode;
   onSelect: () => void;
   onToggle: () => void;
@@ -59,13 +66,16 @@ const reduceMotion = (): boolean => typeof window !== 'undefined' && window.matc
 
 /** Columns of the table view; the header row of TaskListPane uses the same. */
 export const TABLE_GRID = 'grid grid-cols-[1.25rem_minmax(0,1fr)_6.5rem_2rem] max-md:grid-cols-[1.25rem_minmax(0,1fr)_5rem_2.75rem] items-center gap-3';
+/** With the assignee column (10.23). */
+export const TABLE_GRID_SHARED = 'grid grid-cols-[1.25rem_minmax(0,1fr)_6.5rem_2rem_2rem] max-md:grid-cols-[1.25rem_minmax(0,1fr)_5rem_2.75rem_2.75rem] items-center gap-3';
+export const tableGrid = (withAssignee: boolean | undefined): string => (withAssignee ? TABLE_GRID_SHARED : TABLE_GRID);
 
 export function TaskRow({
-  rowKey, dragId, title, done, color, selected, toggleLabel, meta, due, steps, extra, important, importantLabel, onToggleImportant, view, onSelect, onToggle,
+  rowKey, dragId, title, done, color, selected, toggleLabel, meta, due, steps, extra, important, importantLabel, onToggleImportant, assignee, withAssignee, readOnly, view, onSelect, onToggle,
 }: TaskRowProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: dragId ?? rowKey,
-    disabled: !dragId,
+    disabled: !dragId || !!readOnly,
     data: { type: 'task', id: dragId?.slice('task:'.length) },
     transition: reduceMotion() ? null : { duration: 150, easing: 'ease' },
   });
@@ -84,8 +94,8 @@ export function TaskRow({
 
   if (view === 'table') {
     return (
-      <li ref={setNodeRef} style={style} className={`${TABLE_GRID} px-3 min-h-10 max-md:min-h-11 rounded-lg transition-colors ${tone}`}>
-        <RoundCheck checked={done} color={color} label={toggleLabel} onToggle={onToggle} />
+      <li ref={setNodeRef} style={style} className={`${tableGrid(withAssignee)} px-3 min-h-10 max-md:min-h-11 rounded-lg transition-colors ${tone}`}>
+        <RoundCheck checked={done} color={color} label={toggleLabel} onToggle={onToggle} disabled={!!readOnly} />
         <button {...open} className={`min-w-0 text-left py-2 rounded flex items-baseline gap-2 ${focus}`}>
           <span className={`text-base truncate ${titleClass}`}>{title}</span>
           {steps && <span className="shrink-0 text-sm text-fg-subtle tabular-nums">{steps}</span>}
@@ -104,16 +114,18 @@ export function TaskRow({
             <Star size={16} strokeWidth={1.5} className={important ? 'fill-current text-accent-fg' : ''} aria-hidden="true" />
           </button>
         ) : <span />}
+        {withAssignee && (assignee ?? <span />)}
       </li>
     );
   }
   return (
     <li ref={setNodeRef} style={style} className={`flex items-start gap-3 px-3 rounded-lg transition-colors ${tone}`}>
-      <RoundCheck checked={done} color={color} label={toggleLabel} onToggle={onToggle} className="mt-2.5" />
+      <RoundCheck checked={done} color={color} label={toggleLabel} onToggle={onToggle} className="mt-2.5" disabled={!!readOnly} />
       <button {...open} className={`flex-1 min-w-0 text-left py-2 rounded ${focus}`}>
         <span className={`block text-base truncate ${titleClass}`}>{title}</span>
         {meta}
       </button>
+      {assignee && <span className="shrink-0 mt-1.5 flex">{assignee}</span>}
     </li>
   );
 }

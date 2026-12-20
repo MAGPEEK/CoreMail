@@ -8,6 +8,7 @@ import { isoToLocalInput, localInputToIso } from '../../lib/datetime.js';
 import { formatWorkHours, parseWorkHours } from '../../lib/taskItems.js';
 import { sanitizeMailHtml } from '../../lib/mailHtml.js';
 import { translate, useT } from '../../i18n/useT.js';
+import { NumberInput } from '../NumberInput.js';
 
 /**
  * 9.4: the full task form (create and edit): Betreff, Start, Fällig, Abschluss,
@@ -174,7 +175,7 @@ export function TaskForm({ task, pending, onSave, onClose }: Props) {
           </div>
           <div>
             <label htmlFor="task-percent" className={labelCls}>{t('dlg_task_percent')}</label>
-            <input id="task-percent" type="number" min={0} max={100} step={25} value={percent} onChange={(e) => changePercent(Number(e.target.value))} className={inputCls} />
+            <NumberInput id="task-percent" min={0} max={100} step={25} value={percent} onValueChange={changePercent} className={inputCls} />
           </div>
           <div>
             <label htmlFor="task-priority" className={labelCls}>{t('dlg_task_priority')}</label>

@@ -12,6 +12,7 @@
  */
 import {
   prisma, announceUserEvent, createNote, createNotebook, ensureDefaultNotebook, normalizeCategories,
+  upsertShare, MAX_SHARES_PER_COLLECTION, resolvableGrantees, webmailGranteeDirectory, type GranteeDb,
   MAX_NOTE_HTML_BYTES,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -52,6 +53,33 @@ async function readJson(zip: ZipFile, name: string, max: number): Promise<unknow
   return entry ? JSON.parse((await zip.read(entry, max)).toString('utf8')) : null;
 }
 
+/**
+ * 10.23: the archive's shares of a notebook (`[{ email, permission }]`), restored only for a person
+ * the owner could share with in the webmail (storage folder-grantees.ts: active, own domain,
+ * shown in the address list — like api-gateway lib/sharing.ts); anything else is skipped silently.
+ */
+async function restoreShares(userId: string, notebookId: string, raw: unknown): Promise<void> {
+  if (!Array.isArray(raw)) return;
+  const wanted = new Map<string, 'READ' | 'WRITE'>();
+  for (const sh of raw.slice(0, MAX_SHARES_PER_COLLECTION) as Json[]) {
+    const email = str(sh?.['email'], 320)?.trim().toLowerCase();
+    const permission = sh?.['permission'] === 'WRITE' ? 'WRITE' : sh?.['permission'] === 'READ' ? 'READ' : null;
+    if (email && permission) wanted.set(email, permission);
+  }
+  if (wanted.size === 0) return;
+  const db = prisma as unknown as GranteeDb;
+  const found = await resolvableGrantees(db, { emails: [...wanted.keys()], ids: [] }, await webmailGranteeDirectory(db, userId), []);
+  for (const [email, permission] of wanted) {
+    const granteeId = found.byEmail.get(email);
+    if (!granteeId || granteeId === userId) continue;
+    try {
+      await upsertShare('notebook', userId, notebookId, granteeId, permission);
+    } catch (err) {
+      log.warn({ err, notebookId }, 'Restore: notebook share skipped');
+    }
+  }
+}
+
 /** Archive notebook id → target notebook id (parents before children). */
 async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCounts): Promise<Map<string, string>> {
   const map = new Map<string, string>();
@@ -71,7 +99,7 @@ async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCount
       const name = str(b['name'], 100)?.trim();
       const parentArchiveId = str(b['parentId'], 64);
       if (!id || (parentArchiveId === null) !== top) continue;
-      if (b['isDefault'] === true) { map.set(id, def.id); continue; }
+      if (b['isDefault'] === true) { map.set(id, def.id); await restoreShares(userId, def.id, b['shares']); continue; }
       if (!name) { counts.notesFailed++; continue; }
       const parentId = parentArchiveId ? map.get(parentArchiveId) ?? null : null;
       if (parentArchiveId && !parentId) { counts.notesFailed++; continue; }
@@ -82,6 +110,7 @@ async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCount
           name, ...(parentId ? { parentId } : {}), ...(color && /^#[0-9A-Fa-f]{6}$/.test(color) ? { color } : {}),
         });
         map.set(id, target.id);
+        await restoreShares(userId, target.id, b['shares']);
       } catch (err) {
         counts.notesFailed++;
         log.warn({ err, notebook: id }, 'Restore: notebook could not be restored');

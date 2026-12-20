@@ -20,6 +20,7 @@ import { useConfirm } from '../components/ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import { changeCount, changedKeys, hasUnsaved } from '../lib/unsaved.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -129,9 +130,9 @@ function NumInput({ label, desc, hint, value, onChange, min, max }: {
         {desc && <p className="text-xs text-fg-subtle mt-0.5">{desc}</p>}
         <p className="text-xs text-fg-subtle mt-0.5">{hint}</p>
       </div>
-      <input
-        id={id} type="number" min={min} max={max} value={value}
-        onChange={e => onChange(parseInt(e.target.value, 10) || min)}
+      <NumberInput
+        id={id} min={min} max={max} value={value}
+        onValueChange={onChange}
         className="w-24 shrink-0 border border-line-strong rounded px-2 py-1 text-sm text-right focus:outline-none focus:ring-2 focus:ring-accent-fg"
       />
     </div>
@@ -538,10 +539,10 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
               </div>
               <div>
                 <label htmlFor={ids.port} className="block text-xs font-medium text-fg-muted mb-1">{t('smx_out_port')}</label>
-                <input
+                <NumberInput
                   id={ids.port}
-                  type="number" min={1} max={65535} value={port}
-                  onChange={e => set({ smarthostPort: parseInt(e.target.value, 10) || 587 })}
+                  min={1} max={65535} value={port}
+                  onValueChange={n => set({ smarthostPort: n })}
                   className={`${inputCls} text-right font-mono`}
                 />
                 <p className="text-xs text-fg-subtle mt-1">{hint('', 587)}</p>

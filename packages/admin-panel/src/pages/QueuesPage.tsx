@@ -19,6 +19,7 @@ import { useConfirm } from '../components/ConfirmDialog.js';
 import { changeCount, hasUnsaved } from '../lib/unsaved.js';
 import { errorMessage } from '../lib/errors.js';
 import { usePermissions } from '../hooks/usePermissions.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -107,10 +108,10 @@ function NumInput({
         )}
       </div>
       <div className="flex items-center gap-2 ml-4">
-        <input
+        <NumberInput
           id={id}
-          type="number" min={min} max={max} value={value}
-          onChange={e => onChange(Math.max(min, Math.min(max, parseInt(e.target.value) || min)))}
+          min={min} max={max} value={value}
+          onValueChange={onChange}
           className="w-20 text-right border border-line-strong rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg"
         />
         {unit && <span className="text-xs text-fg-subtle w-10">{unit}</span>}

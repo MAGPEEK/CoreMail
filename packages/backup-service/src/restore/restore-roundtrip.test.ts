@@ -76,6 +76,33 @@ const noteTable = memoryTable('note', NOTE_DEFAULTS);
 const notebookTable = memoryTable('nb', NOTEBOOK_DEFAULTS, ['defaultFor']);
 fake['note'] = noteTable;
 fake['notebook'] = notebookTable;
+// 10.23: notebook shares travel as addresses; restored only for users of the owner's domain
+const notebookShareTable = memoryTable('ns', () => ({}));
+fake['notebookShare'] = notebookShareTable;
+db.users.push(
+  { id: 'alice', email: 'alice@x.test', domainId: 'd1', active: true }, { id: 'bob', email: 'bob@x.test', domainId: 'd1', active: true },
+  { id: 'carol', email: 'carol@x.test', domainId: 'd1', active: true }, { id: 'eve', email: 'eve@other.test', domainId: 'd2', active: true },
+  { id: 'off', email: 'off@x.test', domainId: 'd1', active: false }, { id: 'hid', email: 'hid@x.test', domainId: 'd1', active: true, hidden: true },
+);
+// the grantee lookup (storage folder-grantees.ts): AND [named addresses, directory OR alwaysIds]
+const userModel = fake['user'] as Record<string, (a: { where: Row }) => Promise<unknown>>;
+const plainUserFindMany = userModel['findMany']!;
+userModel['findMany'] = async (a: { where: Row }) => {
+  const and = a.where['AND'] as Row[] | undefined;
+  if (!and) return plainUserFindMany(a);
+  const emails = ((and[0]!['OR'] as Row[])[0]!['email'] as { in: string[] }).in;
+  const dir = (and[1]!['OR'] as Row[])[0]!;
+  return db.users.filter((u) => emails.includes(u['email'] as string) && u['domainId'] === dir['domainId'] && u['active'] === true && !u['hidden'])
+    .map((u) => ({ id: u['id'], email: u['email'] }));
+};
+notebookShareTable.rows.push(
+  { id: 'sh1', notebookId: 'nb-proj', ownerId: 'alice', granteeId: 'carol', permission: 'WRITE', createdAt: new Date() },
+  { id: 'sh2', notebookId: 'nb-proj', ownerId: 'alice', granteeId: 'eve', permission: 'READ', createdAt: new Date() },
+  { id: 'sh3', notebookId: 'nb-proj', ownerId: 'alice', granteeId: 'bob', permission: 'READ', createdAt: new Date() },
+  { id: 'sh5', notebookId: 'nb-proj', ownerId: 'alice', granteeId: 'off', permission: 'READ', createdAt: new Date() },
+  { id: 'sh6', notebookId: 'nb-proj', ownerId: 'alice', granteeId: 'hid', permission: 'READ', createdAt: new Date() },
+  { id: 'sh4', notebookId: 'nb-def', ownerId: 'alice', granteeId: 'carol', permission: 'READ', createdAt: new Date() },
+);
 fake['backupJob'] = {
   create: async ({ data }: { data: Record<string, unknown> }) => { const row = { id: `job${jobs.length + 1}`, createdAt: new Date(), ...data }; jobs.push(row); return row; },
   update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
@@ -286,6 +313,11 @@ test('ZIP: export → encrypt → restore into an empty mailbox (original folder
   const bobBooks = notebookTable.rows.filter((b) => b['userId'] === 'bob');
   assert.deepEqual(bobBooks.map((b) => [b['name'], b['isDefault'], b['parentId'] ? 'child' : 'top']).sort(), [['Arbeit', false, 'top'], ['Notizen', true, 'top'], ['Projekt', false, 'child']]);
   assert.ok(bobBooks.every((b) => !String(b['id']).startsWith('nb-')), 'fresh notebook ids');
+  // 10.23: carol (same domain) gets her share back; eve (other domain), off (deactivated), hid (hidden) and bob himself are skipped
+  const projShares = notebookShareTable.rows.filter((r) => r['notebookId'] === bobBooks.find((b) => b['name'] === 'Projekt')!['id']);
+  assert.deepEqual(projShares.map((r) => [r['ownerId'], r['granteeId'], r['permission']]), [['bob', 'carol', 'WRITE']]);
+  const defShares = notebookShareTable.rows.filter((r) => r['notebookId'] === bobBooks.find((b) => b['isDefault'])!['id']);
+  assert.deepEqual(defShares.map((r) => [r['ownerId'], r['granteeId'], r['permission']]), [['bob', 'carol', 'READ']], 'the default notebook too');
   const bobNotes = noteTable.rows.filter((n) => n['userId'] === 'bob');
   const byName = (s: string) => bobNotes.find((n) => n['subject'] === s)!;
   const proj = bobBooks.find((b) => b['name'] === 'Projekt')!;

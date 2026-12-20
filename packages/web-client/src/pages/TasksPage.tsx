@@ -15,6 +15,10 @@ import { TaskForm, type TaskPayload } from '../components/tasks/TaskForm.js';
 import { TaskListsPane, type Selection } from '../components/tasks/TaskListsPane.js';
 import { TaskListPane, type RowModel, type RowSection } from '../components/tasks/TaskListPane.js';
 import { TaskDetailPane } from '../components/tasks/TaskDetailPane.js';
+import { ShareDialog } from '../components/sharing/ShareDialog.js';
+import { AssigneeCell } from '../components/sharing/TaskSharing.js';
+import { assigneeCandidates, canWrite, inSmartLists, isOwner, isShared, sameOwner } from '../lib/sharing.js';
+import { useAuthStore } from '../store/auth.js';
 import { LISTS_KEY, TASKS_KEY, useTaskOps } from '../hooks/useTaskOps.js';
 import { useLayoutMode } from '../hooks/useLayoutMode.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
@@ -79,6 +83,9 @@ export function TasksPage() {
   const [pane, setPane] = useState<Pane>('tasks');
   const [form, setForm] = useState<Task | null>(null);
   const [dragTitle, setDragTitle] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<TaskList | null>(null);
+  const [assigned, setAssigned] = useState<'all' | 'me'>('all');
+  const meId = useAuthStore((s) => s.userId);
   const [viewMode, setViewMode] = useStored<TaskViewMode>(`${KEY}view`, parseTaskView);
   const [sort, setSort] = useStored<TaskSortKey>(`${KEY}sort`, parseTaskSort);
   const [detailPref, setDetailPref] = useStored<boolean>(`${KEY}detail`, (v) => v !== 'false');
@@ -88,10 +95,26 @@ export function TasksPage() {
   const listsQuery = useQuery({ queryKey: LISTS_KEY, queryFn: () => api.get<TaskList[]>('/task-lists') });
   const tasksQuery = useQuery({ queryKey: TASKS_KEY, queryFn: () => api.get<Task[]>('/tasks') });
   const mailsQuery = useQuery({ queryKey: ['follow-up', 'all'], queryFn: () => api.get<FlaggedMail[]>('/mail/follow-up?status=all') });
-  const lists = useMemo(() => [...(listsQuery.data ?? [])].sort((a, b) => a.sortOrder - b.sortOrder), [listsQuery.data]);
-  const tasks = useMemo(() => tasksQuery.data ?? [], [tasksQuery.data]);
+  // own lists in their own order, then the lists shared with me in the server's order (owner, name)
+  const lists = useMemo(() => {
+    const all = listsQuery.data ?? [];
+    return [...all.filter(isOwner).sort((a, b) => a.sortOrder - b.sortOrder), ...all.filter((l) => !isOwner(l))];
+  }, [listsQuery.data]);
+  const sharedAny = lists.some((l) => !isOwner(l));
+  const sharedId = selection.kind === 'list' && lists.some((l) => l.id === selection.id && !isOwner(l)) ? selection.id : null;
+  // tasks of a shared list and tasks assigned to me come with their own requests; the page merges them with /tasks
+  const sharedTasksQuery = useQuery({ queryKey: ['tasks', 'list', sharedId], queryFn: () => api.get<Task[]>(`/tasks?listId=${sharedId}`), enabled: !!sharedId });
+  const assignedQuery = useQuery({ queryKey: ['tasks', 'assigned'], queryFn: () => api.get<Task[]>('/tasks?assigned=me'), enabled: sharedAny });
+  const tasks = useMemo(() => {
+    const merged = new Map<string, Task>();
+    for (const x of [...(tasksQuery.data ?? []), ...(sharedTasksQuery.data ?? []), ...(assignedQuery.data ?? [])]) merged.set(x.id, x);
+    return [...merged.values()];
+  }, [tasksQuery.data, sharedTasksQuery.data, assignedQuery.data]);
+  const listById = useCallback((id: string | null | undefined) => lists.find((l) => l.id === id), [lists]);
+  // smart lists: my own tasks plus those assigned to me elsewhere
+  const ownTasks = useMemo(() => tasks.filter((x) => inSmartLists(x, listById(x.listId), meId)), [tasks, listById, meId]);
   const mails = useMemo(() => mailsQuery.data ?? [], [mailsQuery.data]);
-  const defaultList = lists.find((l) => l.isDefault) ?? lists[0];
+  const defaultList = lists.filter(isOwner).find((l) => l.isDefault) ?? lists[0];
 
   const now = useCallback(() => new Date(), []);
   const today = instantToWallClock(new Date().toISOString(), timeZone).date;
@@ -107,9 +130,10 @@ export function TasksPage() {
 
   // ── what the middle pane shows ─────────────────────────────────────────────
   const counts = useMemo(() => openCounts(tasks), [tasks]);
+  const smartSource = ownTasks;
   const activeMails = useMemo(() => combineItems([], mails, 'active', new Date(), timeZone), [mails, timeZone]);
   const doneMails = useMemo(() => combineItems([], mails, 'completed', new Date(), timeZone), [mails, timeZone]);
-  const smart = useMemo(() => ({ ...smartCounts(tasks, new Date(), timeZone), flagged: activeMails.length }), [tasks, timeZone, activeMails]);
+  const smart = useMemo(() => ({ ...smartCounts(smartSource, new Date(), timeZone), flagged: activeMails.length }), [smartSource, timeZone, activeMails]);
 
   const taskRow = useCallback((task: Task, showList: boolean): RowModel => {
     const done = task.status === 'COMPLETED';
@@ -117,6 +141,8 @@ export function TasksPage() {
     const day = task.dueDate?.slice(0, 10);
     const overdue = !done && !!day && day < today;
     const listName = showList ? lists.find((l) => l.id === task.listId) : undefined;
+    const taskList = listById(task.listId);
+    const writable = canWrite(taskList);
     const parts: ReactNode[] = [];
     const extra: ReactNode[] = [];
     if (listName) extra.push(<span key="list" className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ backgroundColor: listName.color }} aria-hidden="true" />{listName.name}</span>);
@@ -131,7 +157,19 @@ export function TasksPage() {
     if (task.categories?.length) parts.push(<span key="cat">{task.categories.join(', ')}</span>);
     return {
       rowKey: `task:${task.id}`,
-      dragId: `task:${task.id}`,
+      dragId: writable ? `task:${task.id}` : undefined,
+      readOnly: !writable,
+      ...(taskList && isShared(taskList) ? {
+        assignee: (
+          <AssigneeCell
+            assignee={task.assignee}
+            candidates={assigneeCandidates(taskList)}
+            canEdit={writable}
+            taskName={task.subject}
+            onAssign={(person) => { void ops.assign(task.id, person); }}
+          />
+        ),
+      } : {}),
       title: task.subject,
       done,
       color: colorOf(task.listId),
@@ -141,12 +179,12 @@ export function TasksPage() {
       extra: extra.length ? extra : undefined,
       important: task.priority === 'HIGH',
       importantLabel: t('tk_important'),
-      onToggleImportant: () => { void ops.patch(task.id, { priority: task.priority === 'HIGH' ? 'NORMAL' : 'HIGH' }); },
+      ...(writable ? { onToggleImportant: () => { void ops.patch(task.id, { priority: task.priority === 'HIGH' ? 'NORMAL' : 'HIGH' }); } } : {}),
       meta: parts.length ? <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-fg-subtle">{parts}</span> : null,
       onOpen: () => { setSelectedKey(`task:${task.id}`); setPane('detail'); },
       onToggleDone: () => { void ops.complete(task, !done); },
     };
-  }, [tasks, lists, today, t, formatDay, colorOf, ops]);
+  }, [tasks, lists, today, t, formatDay, colorOf, ops, listById]);
 
   const mailRow = useCallback((item: CombinedItem): RowModel => {
     const mail = mails.find((m) => m.id === item.id);
@@ -171,14 +209,17 @@ export function TasksPage() {
   const view = useMemo((): { title: string; sections: RowSection[]; done: RowModel[]; openCount: number } => {
     if (selection.kind === 'list') {
       const list = lists.find((l) => l.id === selection.id);
-      const { open, done } = listTasks(tasks, selection.id);
+      const mine = (x: Task) => assigned === 'all' || x.assigneeId === meId;
+      const split = listTasks(tasks, selection.id);
+      const open = split.open.filter(mine);
+      const done = split.done.filter(mine);
       return { title: list?.name ?? '', sections: [{ key: 'open', rows: sortTasks(open, sort).map((x) => taskRow(x, false)) }], done: done.map((x) => taskRow(x, false)), openCount: open.length };
     }
     const title = t(SMART_TITLE[selection.id]);
     if (selection.id === 'flagged') {
       return { title, sections: [{ key: 'mails', rows: activeMails.map(mailRow) }], done: doneMails.map(mailRow), openCount: activeMails.length };
     }
-    const split = smartListSplit(tasks, selection.id, new Date(), timeZone);
+    const split = smartListSplit(smartSource, selection.id, new Date(), timeZone);
     const found = sortTasks(split.open, sort);
     const doneRows = split.done.map((x) => taskRow(x, true));
     if (selection.id === 'planned' && (sort === 'manual' || sort === 'due')) {
@@ -188,7 +229,7 @@ export function TasksPage() {
       return { title, sections, done: doneRows, openCount: found.length };
     }
     return { title, sections: [{ key: 'found', rows: found.map((x) => taskRow(x, true)) }], done: doneRows, openCount: found.length };
-  }, [selection, lists, tasks, activeMails, doneMails, taskRow, mailRow, t, timeZone, formatDay, sort]);
+  }, [selection, lists, tasks, smartSource, activeMails, doneMails, taskRow, mailRow, t, timeZone, formatDay, sort, assigned, meId]);
 
   // ── selection ──────────────────────────────────────────────────────────────
   const selectedTask = selectedKey?.startsWith('task:') ? tasks.find((x) => x.id === selectedKey.slice(5)) : undefined;
@@ -207,7 +248,7 @@ export function TasksPage() {
     setSearchParams((p) => { p.delete('task'); return p; }, { replace: true });
   }, [wantedTask, tasksQuery.isSuccess, listsQuery.isSuccess, tasks, lists, setSearchParams]);
 
-  const pick = (s: Selection) => { setSelection(s); setSelectedKey(null); setPane('tasks'); };
+  const pick = (s: Selection) => { setSelection(s); setSelectedKey(null); setAssigned('all'); setPane('tasks'); };
   const visibleKeys = useMemo(() => view.sections.flatMap((s) => s.rows.map((r) => r.rowKey)), [view]);
   const allRows = useMemo(() => [...view.sections.flatMap((s) => s.rows), ...view.done], [view]);
 
@@ -236,6 +277,13 @@ export function TasksPage() {
     void ops.removeList(list.id);
   };
 
+  const leaveList = async (list: TaskList) => {
+    const ok = await confirmDialog({ title: fmt(t('share_leave_title'), { name: list.name }), message: t('share_leave_body'), confirmLabel: t('share_leave') });
+    if (!ok) return;
+    if (selection.kind === 'list' && selection.id === list.id) pick({ kind: 'smart', id: 'myday' });
+    void ops.leaveList(list.id);
+  };
+
   useShortcutHandlers({
     'tasks.add': () => { quickAddRef.current?.focus(); return true; },
     'tasks.next': () => step(1),
@@ -250,10 +298,11 @@ export function TasksPage() {
     'tasks.toggle': () => {
       const row = allRows.find((r) => r.rowKey === selectedKey);
       if (!row) return false;
+      if (selectedKey?.startsWith('task:') && !canWrite(listById(selectedTask?.listId))) return false;
       row.onToggleDone();
       return true;
     },
-    'tasks.delete': () => { if (!selectedTask) return false; void askDelete(selectedTask); return true; },
+    'tasks.delete': () => { if (!selectedTask || !canWrite(listById(selectedTask.listId))) return false; void askDelete(selectedTask); return true; },
     'tasks.close': () => {
       if (!selectedKey) return false;
       setSelectedKey(null);
@@ -293,13 +342,17 @@ export function TasksPage() {
     const o = e.over ? String(e.over.id) : '';
     if (!o || a === o) return;
     if (a.startsWith('list:') && o.startsWith('list:')) {
-      const ids = lists.map((l) => l.id);
+      const ids = lists.filter(isOwner).map((l) => l.id);
+      if (!ids.includes(a.slice(5)) || !ids.includes(o.slice(5))) return;
       const next = reorderIds(ids, a.slice(5), o.slice(5));
       if (next.join() !== ids.join()) void ops.reorderLists(next);
     } else if (a.startsWith('task:') && o.startsWith('list:')) {
       const task = tasks.find((x) => x.id === a.slice(5));
-      if (task && task.listId !== o.slice(5)) void ops.move(task.id, o.slice(5));
-    } else if (a.startsWith('task:') && o.startsWith('task:') && selection.kind === 'list' && sort === 'manual') {
+      const target = listById(o.slice(5));
+      const from = listById(task?.listId);
+      // moves stay inside one owner's lists and need write access on both sides
+      if (task && task.listId !== o.slice(5) && sameOwner(from, target) && canWrite(from) && canWrite(target)) void ops.move(task.id, o.slice(5));
+    } else if (a.startsWith('task:') && o.startsWith('task:') && selection.kind === 'list' && sort === 'manual' && canWrite(listById(selection.id))) {
       const { open, done } = listTasks(tasks, selection.id);
       const ids = open.map((x) => x.id);
       const next = reorderIds(ids, a.slice(5), o.slice(5));
@@ -352,6 +405,8 @@ export function TasksPage() {
                 onRename={(id, name) => { void ops.patchList(id, { name }); }}
                 onColor={(id, color) => { void ops.patchList(id, { color }); }}
                 onDelete={(list) => { void askDeleteList(list); }}
+                onShare={setSharing}
+                onLeave={(list) => { void leaveList(list); }}
               />
             )}
             {showTasks && (
@@ -363,6 +418,10 @@ export function TasksPage() {
                 onRenameList={(name) => { if (selectedList) void ops.patchList(selectedList.id, { name }); }}
                 onColorList={(color) => { if (selectedList) void ops.patchList(selectedList.id, { color }); }}
                 onDeleteList={() => { if (selectedList) void askDeleteList(selectedList); }}
+                onShareList={selectedList ? () => setSharing(selectedList) : undefined}
+                onLeaveList={selectedList ? () => { void leaveList(selectedList); } : undefined}
+                assignedFilter={selectedList && isShared(selectedList) ? { value: assigned, onChange: setAssigned } : undefined}
+                canAdd={selection.kind === 'smart' ? true : canWrite(selectedList)}
                 view={viewMode}
                 onView={setViewMode}
                 sort={sort}
@@ -373,7 +432,7 @@ export function TasksPage() {
                 sections={view.sections}
                 done={view.done}
                 selectedKey={selectedKey}
-                canReorder={selection.kind === 'list' && sort === 'manual'}
+                canReorder={selection.kind === 'list' && sort === 'manual' && canWrite(selectedList) && assigned === 'all'}
                 quickAddRef={quickAddRef}
                 listNames={listNames}
                 now={now}
@@ -390,7 +449,8 @@ export function TasksPage() {
                 className={detailClass}
                 task={selectedTask}
                 tasks={tasks}
-                lists={lists}
+                lists={lists.filter((l) => canWrite(l) && sameOwner(l, listById(selectedTask.listId)))}
+                list={listById(selectedTask.listId)}
                 color={colorOf(selectedTask.listId)}
                 ops={ops}
                 today={today}
@@ -416,6 +476,8 @@ export function TasksPage() {
       <DragOverlay dropAnimation={null}>
         {dragTitle ? <div className="h-9 px-3 flex items-center rounded-lg bg-surface border border-line-strong shadow-lg text-base text-fg">{dragTitle}</div> : null}
       </DragOverlay>
+
+      {sharing && <ShareDialog kind="list" id={sharing.id} name={sharing.name} onClose={() => setSharing(null)} />}
 
       {form && (
         <TaskForm

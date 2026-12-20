@@ -1,21 +1,45 @@
+/**
+ * Tasks of the signed-in user (docs/tasks.md).
+ *
+ * 10.23 sharing: every route resolves the caller's access through storage share-access.ts
+ * (owner, or a grantee of the task's list). Unknown, not shared and — for writes — read-only
+ * all answer 404. Tasks written by a grantee stay the list owner's (`userId`).
+ *
+ *   GET    /tasks?listId=&parentId=&status=&dueFrom=&dueTo=&assigned=me
+ *            without listId / parentId: the caller's own tasks plus the tasks assigned to it in
+ *            lists shared with it; with listId: the tasks of that list (own or shared)
+ *   PATCH  /tasks/:id { …, assigneeId: string | null }   assignee = owner or grantee of the list
+ *            (400 ASSIGNEE_INVALID); a new assignee other than the caller gets a mail
+ *   GET    /tasks/:id/comments        → [{ id, body, createdAt, author: { id, name, email } | null, canDelete }]
+ *   POST   /tasks/:id/comments        { body } → 201 comment (owner / WRITE; 400 COMMENT_INVALID)
+ *   DELETE /tasks/:id/comments/:cid   own comment, or any as the list owner → { ok }
+ * Task JSON carries `assigneeId` and `assignee: { id, name, email } | null`.
+ * Moving a task to another owner's list → 400 CROSS_OWNER_MOVE. Changes reach the owner and
+ * every grantee of the affected lists (`tasks` event).
+ */
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
 import {
-  prisma, createTaskWithRules, deleteTasks, ensureDefaultTaskList, moveTask, normTaskRrule, reorderTasks, updateTaskWithRules,
+  prisma, createTaskAs, deleteTaskAs, ensureDefaultTaskList, moveTaskAs, normTaskRrule, reorderTasksAs, updateTaskAs,
   addTaskAttachment, deleteTaskAttachment, findTaskAttachment, taskAttachmentsByTask, taskAttachmentView,
-  effectiveWebmailPolicy, getObjectStore,
+  effectiveWebmailPolicy, getObjectStore, getProductName,
+  resolveTask, resolveTaskList, sharedTaskListAccess, sharePeople, taskListAudience, canWrite,
+  listTaskComments, addTaskComment, deleteTaskComment,
   TaskRuleError, TASK_RRULE_PATTERN, TASK_STATUSES,
-  type StoredTask, type TaskAttachmentView, type TaskColumns, type TaskProgressPatch,
+  type StoredTask, type TaskAttachmentView, type TaskColumns, type TaskProgressPatch, type SharePerson,
 } from '@coremail/storage';
 import { SNIFF_BYTES } from '@coremail/storage/file-types';
 import { createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
-import { announceOnWrite } from '../lib/realtime.js';
+import { announceOnWrite, announceToOthers } from '../lib/realtime.js';
 import { withBodyLimit } from '../lib/send-limits.js';
 import { enforceUploadPolicy } from '../lib/upload-policy.js';
 import { attachmentVerdict, createAttachmentDownloadHandler, safeContentType } from '../lib/attachment-download.js';
+import { audit, auditContext } from '../lib/audit.js';
+import { notifyUserInbox } from '../lib/internal-notify.js';
+import { firstNotice } from '../lib/notify-throttle.js';
 
 const log = createLogger('tasks');
 
@@ -67,12 +91,14 @@ const TaskSchema = z.object({
   myDayDate:         localDate.nullable().optional(),
 });
 type TaskInput = z.infer<typeof TaskSchema>;
+// 10.23: assignment is an update
+const TaskPatchSchema = patchSchema(TaskSchema).extend({ assigneeId: id.nullable().optional() });
 
 const toDate = (v: string | null | undefined): Date | null | undefined => (v === undefined ? undefined : v === null ? null : new Date(v));
 const normRrule = (v: string | null | undefined): string | null | undefined => (v === undefined ? undefined : v ? normTaskRrule(v) : null);
 
 /** Columns of the form fields that were sent (absent = keep). */
-function optionalColumns(d: { [K in keyof TaskInput]?: TaskInput[K] | undefined }): TaskColumns {
+function optionalColumns(d: { [K in keyof TaskInput]?: TaskInput[K] | undefined } & { assigneeId?: string | null | undefined }): TaskColumns {
   const dueDate = toDate(d.dueDate);
   const startDate = toDate(d.startDate);
   const reminder = toDate(d.reminder);
@@ -98,6 +124,7 @@ function optionalColumns(d: { [K in keyof TaskInput]?: TaskInput[K] | undefined 
     ...(d.sortOrder !== undefined ? { sortOrder: d.sortOrder } : {}),
     ...(d.categories !== undefined ? { categories: [...new Set(d.categories)] } : {}),
     ...(d.myDayDate !== undefined ? { myDayDate: d.myDayDate } : {}),
+    ...(d.assigneeId !== undefined ? { assigneeId: d.assigneeId } : {}),
   };
 }
 
@@ -116,27 +143,57 @@ function sendRuleError(res: Response, err: unknown): void {
   res.status(err.code === 'TASK_ATTACHMENT_LIMIT' ? 409 : 400).json({ error: err.message, code: err.code });
 }
 
-type TaskJson = StoredTask & { attachments: TaskAttachmentView[] };
+const notFound = (res: Response): void => { res.status(404).json({ error: 'Task not found' }); };
 
-/** 10.21: task JSON carries `attachments` (id, filename, mimeType, size, createdAt) on every answer. */
-async function withAttachments(userId: string, tasks: StoredTask[]): Promise<TaskJson[]> {
-  const byTask = await taskAttachmentsByTask(userId, tasks.map((t) => t.id));
-  return tasks.map((t) => ({ ...t, attachments: byTask.get(t.id) ?? [] }));
+type TaskJson = StoredTask & { attachments: TaskAttachmentView[]; assignee: SharePerson | null };
+
+/** 10.21: task JSON carries `attachments`; 10.23: and `assignee`. */
+async function toJson(tasks: StoredTask[]): Promise<TaskJson[]> {
+  const byOwner = new Map<string, string[]>();
+  for (const t of tasks) byOwner.set(t.userId, [...(byOwner.get(t.userId) ?? []), t.id]);
+  const files = new Map<string, TaskAttachmentView[]>();
+  for (const [owner, ids] of byOwner) for (const [k, v] of await taskAttachmentsByTask(owner, ids)) files.set(k, v);
+  const people = await sharePeople(tasks.flatMap((t) => (t.assigneeId ? [t.assigneeId] : [])));
+  return tasks.map((t) => ({ ...t, attachments: files.get(t.id) ?? [], assignee: t.assigneeId ? people.get(t.assigneeId) ?? null : null }));
 }
-const oneWithAttachments = async (userId: string, task: StoredTask): Promise<TaskJson> => (await withAttachments(userId, [task]))[0]!;
+const oneJson = async (task: StoredTask): Promise<TaskJson> => (await toJson([task]))[0]!;
 
-// GET /api/v1/tasks — every task (subtasks too: `parentId`); optional ?status, ?listId, ?parentId, due window
+/** 10.23: owner and grantees of the lists hear about the write (the caller through announceOnWrite). */
+async function announceLists(req: Request, listIds: Array<string | null | undefined>): Promise<void> {
+  const ids = listIds.filter((x): x is string => !!x);
+  if (ids.length > 0) announceToOthers(req.apiUser!.userId, await taskListAudience(ids), { type: 'tasks', action: 'update' });
+}
+
+// GET /api/v1/tasks — see the header
 tasksRouter.get('/', async (req: Request, res: Response) => {
   const userId = req.apiUser!.userId;
   const status = req.query['status'] as string | undefined;
-  const where: Record<string, unknown> = { userId };
-  if (status) where['status'] = status;
+  const filters: Record<string, string> = {};
   for (const key of ['listId', 'parentId'] as const) {
     const v = req.query[key];
     if (v === undefined) continue;
     if (typeof v !== 'string' || !id.safeParse(v).success) { res.status(400).json({ error: `Invalid ${key}` }); return; }
-    where[key] = v;
+    filters[key] = v;
   }
+  const assigned = req.query['assigned'];
+  if (assigned !== undefined && assigned !== 'me') { res.status(400).json({ error: 'Invalid assigned' }); return; }
+
+  // 10.19: tasks written before the lists existed join the default list first, so every row has a listId
+  await ensureDefaultTaskList(userId);
+  const where: Record<string, unknown> = {};
+  if (filters['listId'] || filters['parentId']) {
+    // one list or parent (own or shared): the owner's tasks in it; nothing for others
+    const scope = filters['listId']
+      ? (await resolveTaskList(userId, filters['listId']))?.list.userId
+      : (await resolveTask(userId, filters['parentId']!))?.task.userId;
+    if (!scope) { res.json([]); return; }
+    Object.assign(where, filters, { userId: scope });
+  } else {
+    const shared = [...(await sharedTaskListAccess(userId)).keys()];
+    where['OR'] = [{ userId }, ...(shared.length > 0 ? [{ assigneeId: userId, listId: { in: shared } }] : [])];
+  }
+  if (assigned === 'me') where['assigneeId'] = userId;
+  if (status) where['status'] = status;
   // optional due-date window [dueFrom, dueTo) — the calendar asks only for its visible range
   const dueFrom = req.query['dueFrom'], dueTo = req.query['dueTo'];
   if (dueFrom !== undefined || dueTo !== undefined) {
@@ -148,14 +205,11 @@ tasksRouter.get('/', async (req: Request, res: Response) => {
     }
     where['dueDate'] = { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) };
   }
-
-  // 10.19: tasks written before the lists existed join the default list first, so every row has a listId
-  await ensureDefaultTaskList(userId);
   const tasks = await prisma.task.findMany({
     where,
     orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
   });
-  res.json(await withAttachments(userId, tasks));
+  res.json(await toJson(tasks));
 });
 
 const ReorderSchema = z.object({ listId: id, ids: z.array(id).min(1).max(1000) });
@@ -165,17 +219,17 @@ tasksRouter.post('/reorder', async (req: Request, res: Response) => {
   const parsed = ReorderSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request', details: parsed.error.issues }); return; }
   try {
-    await reorderTasks(req.apiUser!.userId, parsed.data.listId, parsed.data.ids);
+    await reorderTasksAs(req.apiUser!.userId, parsed.data.listId, parsed.data.ids);
   } catch (err) { sendRuleError(res, err); return; }
+  await announceLists(req, [parsed.data.listId]);
   res.json({ ok: true });
 });
 
 // GET /api/v1/tasks/:id
 tasksRouter.get('/:id', async (req: Request, res: Response) => {
-  const { id: taskId } = req.params as { id: string };
-  const task = await prisma.task.findFirst({ where: { id: taskId, userId: req.apiUser!.userId } });
-  if (!task) { res.status(404).json({ error: 'Task not found' }); return; }
-  res.json(await oneWithAttachments(req.apiUser!.userId, task));
+  const r = await resolveTask(req.apiUser!.userId, (req.params as { id: string }).id);
+  if (!r) { notFound(res); return; }
+  res.json(await oneJson(r.task));
 });
 
 // POST /api/v1/tasks
@@ -184,8 +238,9 @@ tasksRouter.post('/', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request', details: parsed.error.issues }); return; }
 
   try {
-    const task = await createTaskWithRules(req.apiUser!.userId, parsed.data.subject, optionalColumns(parsed.data), progressPatch(parsed.data));
-    res.status(201).json({ ...task, attachments: [] });
+    const task = await createTaskAs(req.apiUser!.userId, parsed.data.subject, optionalColumns(parsed.data), progressPatch(parsed.data));
+    await announceLists(req, [task.listId]);
+    res.status(201).json({ ...task, attachments: [], assignee: null });
   } catch (err) { sendRuleError(res, err); }
 });
 
@@ -197,30 +252,65 @@ tasksRouter.post('/:id/move', async (req: Request, res: Response) => {
   const parsed = MoveSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request', details: parsed.error.issues }); return; }
   try {
-    const moved = await moveTask(req.apiUser!.userId, taskId, parsed.data.listId, parsed.data.sortOrder);
-    if (!moved) { res.status(404).json({ error: 'Task not found' }); return; }
-    res.json(await oneWithAttachments(req.apiUser!.userId, moved));
+    const before = await resolveTask(req.apiUser!.userId, taskId);
+    const moved = await moveTaskAs(req.apiUser!.userId, taskId, parsed.data.listId, parsed.data.sortOrder);
+    if (!moved) { notFound(res); return; }
+    await announceLists(req, [before?.task.listId, moved.listId]);
+    res.json(await oneJson(moved));
   } catch (err) { sendRuleError(res, err); }
 });
+
+/**
+ * 10.23: the assignment is audited; a new assignee other than the actor gets a mail — at most one
+ * per (task, assignee) in 10 minutes (lib/notify-throttle.ts), sent after the answer.
+ */
+async function onAssigned(req: Request, task: StoredTask): Promise<void> {
+  const actorId = req.apiUser!.userId;
+  audit({
+    actorId, actorEmail: req.apiUser!.email, action: 'tasks.assign', targetType: 'task', targetId: task.id,
+    targetName: task.subject, changes: { assigneeId: task.assigneeId, listId: task.listId }, ...auditContext(req),
+  });
+  if (!task.assigneeId || task.assigneeId === actorId) return;
+  void mailAssignee(req, task, task.assigneeId).catch((err: unknown) => log.warn({ err }, 'Assignment mail failed'));
+}
+
+async function mailAssignee(req: Request, task: StoredTask, assigneeId: string): Promise<void> {
+  if (!(await firstNotice(`assign:${task.id}:${assigneeId}`))) return;
+  const actorId = req.apiUser!.userId;
+  const [actor, list, product] = await Promise.all([
+    sharePeople([actorId]).then((p) => p.get(actorId)?.name ?? req.apiUser!.email),
+    task.listId ? prisma.taskList.findFirst({ where: { id: task.listId }, select: { name: true } }) : null,
+    getProductName(),
+  ]);
+  await notifyUserInbox({
+    recipientUserId: assigneeId,
+    fromName: actor,
+    fromAddr: req.apiUser!.email,
+    subject: `Ihnen wurde die Aufgabe „${task.subject}“ zugewiesen`,
+    bodyText: `Hallo,\n\n${actor} hat Ihnen die Aufgabe „${task.subject}“${list ? ` in der Liste „${list.name}“` : ''} zugewiesen.\n\n`
+      + `Sie finden sie in ${product} unter Aufgaben.\n\n— ${product}`,
+  });
+}
 
 // PUT /api/v1/tasks/:id
 // 9.4: status / % / completion date stay consistent (task-rules.ts); completing a
 // recurring task closes this occurrence and creates the next one (returned as `next`).
 // 9.5: the write itself is storage task-store.ts, shared with the CalDAV task list and ActiveSync.
-// 10.21: PATCH is the same partial update
+// 10.21: PATCH is the same partial update; 10.23: as the owner or a WRITE grantee, with `assigneeId`
 async function updateTask(req: Request, res: Response): Promise<void> {
   const { id: taskId } = req.params as { id: string };
-  const parsed = patchSchema(TaskSchema).safeParse(req.body);
+  const parsed = TaskPatchSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
 
-  const task = await prisma.task.findFirst({ where: { id: taskId, userId: req.apiUser!.userId } });
-  if (!task) { res.status(404).json({ error: 'Task not found' }); return; }
-
   try {
-    const { updated, created } = await updateTaskWithRules(task, optionalColumns(parsed.data), progressPatch(parsed.data));
-    if (!updated) { res.status(404).json({ error: 'Task not found' }); return; }
-    const json = await oneWithAttachments(req.apiUser!.userId, updated);
-    res.json(created ? { ...json, next: { ...created, attachments: [] } } : json);
+    const before = await resolveTask(req.apiUser!.userId, taskId);
+    const result = await updateTaskAs(req.apiUser!.userId, taskId, optionalColumns(parsed.data), progressPatch(parsed.data));
+    if (!before || !result?.updated) { notFound(res); return; }
+    const { updated, created } = result;
+    if (updated.assigneeId !== before.task.assigneeId && parsed.data.assigneeId !== undefined) await onAssigned(req, updated);
+    await announceLists(req, [before.task.listId, updated.listId]);
+    const json = await oneJson(updated);
+    res.json(created ? { ...json, next: { ...created, attachments: [], assignee: null } } : json);
   } catch (err) { sendRuleError(res, err); }
 }
 tasksRouter.put('/:id', updateTask);
@@ -229,15 +319,45 @@ tasksRouter.patch('/:id', updateTask);
 // DELETE /api/v1/tasks/:id — 10.19: its subtasks go with it (`deleted` = all removed ids)
 tasksRouter.delete('/:id', async (req: Request, res: Response) => {
   const { id: taskId } = req.params as { id: string };
-  const deleted = await deleteTasks(req.apiUser!.userId, [taskId]);
-  if (deleted.length === 0) { res.status(404).json({ error: 'Task not found' }); return; }
+  const before = await resolveTask(req.apiUser!.userId, taskId);
+  const deleted = await deleteTaskAs(req.apiUser!.userId, taskId);
+  if (deleted.length === 0) { notFound(res); return; }
+  await announceLists(req, [before?.task.listId]);
   res.json({ ok: true, deleted });
+});
+
+// ── 10.23: comments ──────────────────────────────────────────────────────────
+
+tasksRouter.get('/:id/comments', async (req: Request, res: Response) => {
+  const list = await listTaskComments(req.apiUser!.userId, (req.params as { id: string }).id);
+  if (!list) { notFound(res); return; }
+  res.json(list);
+});
+
+tasksRouter.post('/:id/comments', async (req: Request, res: Response) => {
+  const parsed = z.object({ body: z.string().max(10_000) }).safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid request', code: 'COMMENT_INVALID' }); return; }
+  try {
+    const added = await addTaskComment(req.apiUser!.userId, (req.params as { id: string }).id, parsed.data.body);
+    if (!added) { notFound(res); return; }
+    await announceLists(req, [added.listId]);
+    res.status(201).json(added.comment);
+  } catch (err) { sendRuleError(res, err); }
+});
+
+tasksRouter.delete('/:id/comments/:commentId', async (req: Request, res: Response) => {
+  const { id: taskId, commentId } = req.params as { id: string; commentId: string };
+  const removed = await deleteTaskComment(req.apiUser!.userId, taskId, commentId);
+  if (!removed) { res.status(404).json({ error: 'Comment not found' }); return; }
+  await announceLists(req, [removed.listId]);
+  res.json({ ok: true });
 });
 
 // ── 10.21: attachments ───────────────────────────────────────────────────────
 // Upload: one multipart field `file`; the request is capped at the max. message size and the
 // file at the webmail policy's max. upload (same limits as compose, 413), types on the policy's
 // block list are refused (403 ATTACHMENT_BLOCKED, also on download). Browsers send UTF-8 names.
+// 10.23: rows belong to the task's owner; reading needs access to the task, changes write access.
 const attachmentUpload = withBodyLimit((limit) => multer({
   storage: multer.memoryStorage(),
   defParamCharset: 'utf8',
@@ -264,9 +384,12 @@ tasksRouter.post('/:id/attachments', (req: Request, res: Response, next: NextFun
     res.status(403).json({ error: 'Dieser Dateityp ist gesperrt', code: 'ATTACHMENT_BLOCKED', extension: verdict.extension });
     return;
   }
+  const r = await resolveTask(req.apiUser!.userId, taskId);
+  if (!r || !canWrite(r.access)) { notFound(res); return; }
   try {
-    const row = await addTaskAttachment(req.apiUser!.userId, taskId, { filename, mimeType, data: file.buffer });
-    if (!row) { res.status(404).json({ error: 'Task not found' }); return; }
+    const row = await addTaskAttachment(r.task.userId, taskId, { filename, mimeType, data: file.buffer });
+    if (!row) { notFound(res); return; }
+    await announceLists(req, [r.task.listId]);
     res.status(201).json(taskAttachmentView(row));
   } catch (err) { sendRuleError(res, err); }
 });
@@ -278,7 +401,8 @@ tasksRouter.get('/:id/attachments/:attId', (req: Request, res: Response) => {
   delete (req.query as Record<string, unknown>)['disposition'];
   void createAttachmentDownloadHandler({
     findAttachment: async (_id, userId) => {
-      const a = await findTaskAttachment(userId, taskId, attId);
+      const r = await resolveTask(userId, taskId);
+      const a = r ? await findTaskAttachment(r.task.userId, taskId, attId) : null;
       return a ? { id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.size, storagePath: a.storageKey } : null;
     },
     openStream: (key) => getObjectStore().getStream(key),
@@ -290,6 +414,10 @@ tasksRouter.get('/:id/attachments/:attId', (req: Request, res: Response) => {
 // DELETE /api/v1/tasks/:id/attachments/:attId → { ok: true }
 tasksRouter.delete('/:id/attachments/:attId', async (req: Request, res: Response) => {
   const { id: taskId, attId } = req.params as { id: string; attId: string };
-  if (!(await deleteTaskAttachment(req.apiUser!.userId, taskId, attId))) { res.status(404).json({ error: 'Attachment not found' }); return; }
+  const r = await resolveTask(req.apiUser!.userId, taskId);
+  if (!r || !canWrite(r.access) || !(await deleteTaskAttachment(r.task.userId, taskId, attId))) {
+    res.status(404).json({ error: 'Attachment not found' }); return;
+  }
+  await announceLists(req, [r.task.listId]);
   res.json({ ok: true });
 });

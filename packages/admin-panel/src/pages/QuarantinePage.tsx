@@ -16,6 +16,7 @@ import { DataTable, type Column } from '../components/DataTable.js';
 import { errorMessage } from '../lib/errors.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -273,9 +274,9 @@ function CleanupModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: 
               {t('quar_cleanup_older_than')}
             </label>
             <div className="flex items-center gap-2">
-              <input
-                id={`${titleId}-days`} type="number" min={1} max={365} value={days}
-                onChange={e => setDays(parseInt(e.target.value, 10) || 1)}
+              <NumberInput
+                id={`${titleId}-days`} min={1} max={365} value={days}
+                onValueChange={setDays}
                 className="w-24 border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg"
               />
               <span className="text-sm text-fg-muted">{t('quar_cleanup_warn_days')}</span>

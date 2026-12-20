@@ -40,6 +40,7 @@ import {
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
+import { listedFolders } from '../lib/client-hidden-folders.js';
 import { isWebmailFeatureEnabled, deleteOutboundAttachments, recordMailFlow, newTraceId } from '@coremail/storage';
 
 export const replyLookup = prismaReplyLookup(
@@ -171,13 +172,13 @@ mailRouter.get('/folders', async (req: Request, res: Response) => {
     select: {
       id: true, name: true, displayName: true, parentId: true,
       totalCount: true, unreadCount: true,
-      isFavorite: true, sortOrder: true, color: true,
+      isFavorite: true, sortOrder: true, color: true, clientHidden: true,
       retentionTagId: true,
       retentionTag: { select: { id: true, name: true, retentionDays: true, action: true } },
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   });
-  res.json(folders.map((f) => ({ ...f, isSystem: SYSTEM_FOLDER_NAMES.has(f.name) })));
+  res.json(listedFolders(folders).map((f) => ({ ...f, isSystem: SYSTEM_FOLDER_NAMES.has(f.name) })));
 });
 
 // POST /api/v1/mail/folders — create user folder

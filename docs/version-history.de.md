@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.23.0** — Aufgabenlisten und Notizbücher teilen, Aufgaben zuweisen und kommentieren; Synchronisierungsordner ausgeblendet solange leer; eingefügte Bilder als eingebettete Anhänge; Zahlenfelder repariert ([Release Notes](releases/v10.23.0.md)).
 - **v10.22.0** — Notizen-Editor: Fokus-Modus, Inhaltsverzeichnis, Hinweisboxen, Aufklappbereiche, Code-Blöcke, Notiz-Links, Vorlagen; Adress-Vorschläge aus gesendeten Mails ([Release Notes](releases/v10.22.0.md)).
 - **v10.21.0** — Aufgaben neu gestaltet: Listenkopf, Tabellenansicht, „Mein Tag“, Dateien an Aufgaben, eingeklapptes „Erledigt“, Aufgaben aus dem Kalender öffnen ([Release Notes](releases/v10.21.0.md)).
 - **v10.20.0** — Notizen mit Notizbüchern, Editor mit Formatierung, Checklisten, Anheften, Papierkorb und Sicherung ([Release Notes](releases/v10.20.0.md)).

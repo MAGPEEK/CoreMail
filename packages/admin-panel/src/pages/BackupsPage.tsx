@@ -27,6 +27,7 @@ import { useAccessStore } from '../store/access.js';
 import { backupCapabilities } from '../lib/permissions.js';
 import { Can } from '../components/Can.js';
 import { DataTable, type Column } from '../components/DataTable.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 /**
  * v3.18.28 BackupsPage v3 — tab-based UI with:
@@ -892,8 +893,8 @@ function ObjectLockCard({ canWrite }: { canWrite: boolean }) {
           </div>
           <div>
             <label htmlFor="bk-lock-days" className="block text-xs font-medium text-fg-muted mb-1">{t('rte_lock_days')}</label>
-            <input id="bk-lock-days" type="number" min={1} max={3650} value={form.days}
-              onChange={(e) => setForm({ ...form, days: Number(e.target.value) })}
+            <NumberInput id="bk-lock-days" min={1} max={3650} value={form.days}
+              onValueChange={(n) => setForm({ ...form, days: n })}
               className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg" />
           </div>
         </div>

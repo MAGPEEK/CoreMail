@@ -16,7 +16,7 @@ import {
   type Reader,
 } from '../../testing/mapi-client.js';
 import { Tag, PropType, tag } from '../../props/tags.js';
-import { makeId } from '../../ids.js';
+import { folderCounterForRow, folderEntryId, makeId, storeGuids } from '../../ids.js';
 import { PS_MAPI } from '../../props/named.js';
 import { MAX_ATTACHMENTS, MAX_RECIPIENTS } from './message.js';
 import { MAX_RESTRICTION_NODES } from './table.js';
@@ -179,6 +179,30 @@ test('10.10.18: DeletePropertiesNoReplicate on a folder and GetPermissionsTable 
   ok(r, RopId.GetPermissionsTable, 2);
   ok(r, RopId.SetColumns, 2); r.u8();
   assert.equal(decodeQueryRows(r, [TAG.DisplayName]).rows.length, 2, 'default and anonymous');
+});
+
+test('10.23: the sync helper folders a client names in AdditionalRenEntryIds are marked clientHidden; Junk and other folders are not', async () => {
+  const h = new Harness();
+  const sync = h.store.addFolder('mb1', 'Synchronisierungsprobleme', null);
+  const conflicts = h.store.addFolder('mb1', 'Synchronisierungsprobleme.Konflikte', sync.id, 'Konflikte');
+  const other = h.store.addFolder('mb1', 'Projekte', null);
+  await h.logon();
+  const fe = (id: string): Buffer => folderEntryId(storeGuids('mb1'), folderCounterForRow(id));
+  const r = await h.run(rop.openFolder(0, 1, h.inbox), rop.setProperties(1, [
+    { tag: Tag.AdditionalRenEntryIds, value: [fe(conflicts.id), fe(sync.id), Buffer.alloc(0), Buffer.alloc(0), fe(other.id)] },
+  ]));
+  ok(r, RopId.OpenFolder, 1); r.u8(); r.u8();
+  ok(r, RopId.SetProperties, 1);
+  const hidden = (id: string): boolean => h.store.folders.find((x) => x.id === id)?.clientHidden === true;
+  assert.equal(hidden(sync.id), true);
+  assert.equal(hidden(conflicts.id), true);
+  assert.equal(hidden(other.id), false, 'entry 4 is the Junk slot, never hidden');
+
+  const inboxRow = h.store.folders.find((x) => x.mailboxId === 'mb1' && x.name === 'INBOX')!;
+  const r2 = await h.run(rop.openFolder(0, 1, h.inbox), rop.setProperties(1, [{ tag: Tag.AdditionalRenEntryIds, value: [fe(inboxRow.id)] }]));
+  ok(r2, RopId.OpenFolder, 1); r2.u8(); r2.u8();
+  ok(r2, RopId.SetProperties, 1);
+  assert.equal(hidden(inboxRow.id), false, 'a default folder is never hidden');
 });
 
 test('10.10.18 review: a mail folder named like a special folder is shown apart; a delegate cannot set folder pointers', async () => {

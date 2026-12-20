@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookOpen, Clock, FileText, MoreHorizontal, Pin, Plus, Tag, Trash2 } from 'lucide-react';
+import { BookOpen, Clock, FileText, MoreHorizontal, Pin, Plus, Tag, Trash2, Users } from 'lucide-react';
 import type { Notebook } from '../../api/types.js';
 import { PaneCard } from '../PaneCard.js';
+import { Avatar } from '../Avatar.js';
+import { isOwner, isShared } from '../../lib/sharing.js';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu.js';
 import { useCategoryDefs } from '../CategoryPicker.js';
 import { categoryColor } from '../../lib/itemCategories.js';
@@ -31,6 +33,9 @@ interface Props {
   onCreateNotebook: (name: string, parentId?: string) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (nb: Notebook) => void;
+  /** 10.23: owner opens the share dialog, a member leaves. */
+  onShare: (nb: Notebook) => void;
+  onLeave: (nb: Notebook) => void;
 }
 
 /** Fixed trailing slot: the count, swapped for the "…" menu on hover, focus and while selected. */
@@ -68,17 +73,22 @@ function NameInput({ initial, label, onDone }: { initial: string; label: string;
   );
 }
 
-export function NotebooksPane({ className, notebooks, counts, tags, selection, onSelect, onNewNote, onCreateNotebook, onRename, onDelete }: Props) {
+export function NotebooksPane({ className, notebooks, counts, tags, selection, onSelect, onNewNote, onCreateNotebook, onRename, onDelete, onShare, onLeave }: Props) {
   const t = useT();
   const defs = useCategoryDefs();
   const [menu, setMenu] = useState<{ nb: Notebook; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   // adding: a new notebook (parentId null = top level) is being named
   const [adding, setAdding] = useState<{ parentId: string | null } | null>(null);
-  const tree = notebookTree(notebooks);
+  const own = notebooks.filter(isOwner);
+  const shared = notebooks.filter((nb) => !isOwner(nb));
+  const tree = notebookTree(own);
   const countLabel = (n: number) => fmt(t(n === 1 ? 'nt_count_one' : 'nt_count'), { n });
 
-  const menuItems = (nb: Notebook): ContextMenuItem[] => [
+  const menuItems = (nb: Notebook): ContextMenuItem[] => !isOwner(nb) ? [
+    { label: t('nt_share_leave'), danger: true, onClick: () => onLeave(nb) },
+  ] : [
+    { label: t('share_menu'), onClick: () => onShare(nb) },
     { label: t('nt_notebook_rename'), onClick: () => setTimeout(() => setRenaming(nb.id), 0) },
     ...(nb.parentId ? [] : [{ label: t('nt_notebook_sub'), onClick: () => setTimeout(() => setAdding({ parentId: nb.id }), 0) }]),
     { label: t('nt_notebook_delete'), danger: true, separator: 'before' as const, disabled: nb.isDefault, ...(nb.isDefault ? { title: t('nt_notebook_default') } : {}), onClick: () => onDelete(nb) },
@@ -100,7 +110,7 @@ export function NotebooksPane({ className, notebooks, counts, tags, selection, o
 
   const notebookRow = (nb: Notebook, child: boolean) => {
     const active = selection.kind === 'notebook' && selection.id === nb.id;
-    const n = child ? nb.noteCount : notebookTotal(notebooks, nb.id);
+    const n = child ? nb.noteCount : notebookTotal(own, nb.id);
     return (
       <li key={nb.id}>
         <div
@@ -108,7 +118,13 @@ export function NotebooksPane({ className, notebooks, counts, tags, selection, o
           className={`${ROW} ${child ? 'pl-8' : ''} ${rowTone(active)}`}
           onContextMenu={(e) => { e.preventDefault(); setMenu({ nb, x: e.clientX, y: e.clientY }); }}
         >
-          <BookOpen size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" {...(nb.color ? { style: { color: nb.color } } : {})} />
+          {isOwner(nb) ? (
+            <BookOpen size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" {...(nb.color ? { style: { color: nb.color } } : {})} />
+          ) : (
+            <span className="w-4 h-4 shrink-0 flex items-center justify-center" title={nb.owner?.name}>
+              <Avatar seed={nb.owner?.email ?? nb.id} name={nb.owner?.name} size="chip" />
+            </span>
+          )}
           {renaming === nb.id ? (
             <NameInput initial={nb.name} label={t('nt_notebook_name')} onDone={(name) => {
               setRenaming(null);
@@ -118,6 +134,7 @@ export function NotebooksPane({ className, notebooks, counts, tags, selection, o
             <button type="button" onClick={() => onSelect({ kind: 'notebook', id: nb.id })} aria-current={active ? 'true' : undefined}
               className={`flex-1 min-w-0 text-left truncate rounded ${FOCUS}`}>{nb.name}</button>
           )}
+          {isOwner(nb) && isShared(nb) && <Users size={16} strokeWidth={1.5} className="shrink-0 text-fg-subtle" role="img" aria-label={t('share_shared_list')} />}
           <Trailing
             n={n}
             label={countLabel(n)}
@@ -182,6 +199,13 @@ export function NotebooksPane({ className, notebooks, counts, tags, selection, o
             </li>
           )}
         </ul>
+
+        {shared.length > 0 && (
+          <>
+            <h2 className={LABEL}>{t('share_with_me')}</h2>
+            <ul className="flex flex-col gap-0.5">{shared.map((nb) => notebookRow(nb, false))}</ul>
+          </>
+        )}
 
         {tags.length > 0 && (
           <>

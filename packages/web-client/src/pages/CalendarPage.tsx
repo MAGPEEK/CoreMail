@@ -1,3 +1,4 @@
+import { canWrite } from '../lib/sharing.js';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PanelLeft, Pencil, Repeat, Trash2, X } from 'lucide-react';
@@ -20,7 +21,7 @@ import esLocale from '@fullcalendar/core/locales/es';
 import itLocale from '@fullcalendar/core/locales/it';
 import type { DateSelectArg, DatesSetArg, EventClickArg, EventDropArg } from '@fullcalendar/core';
 import { api } from '../api/client.js';
-import type { Calendar, CalendarEvent, Task } from '../api/types.js';
+import type { Calendar, CalendarEvent, Task, TaskList } from '../api/types.js';
 import { useUiPrefs } from '../store/ui.js';
 import { useLanguageStore } from '../store/language.js';
 import { fmt, useT } from '../i18n/useT.js';
@@ -248,12 +249,16 @@ export function CalendarPage() {
       toastError(e);
     }
   };
+  // 10.23: a task of a list shared read-only cannot be deleted from here
+  const { data: taskLists } = useQuery({ queryKey: ['task-lists'], queryFn: () => api.get<TaskList[]>('/task-lists'), staleTime: 60_000 });
   const openTaskMenu = (taskId: string, title: string, x: number, y: number) => {
+    const listId = tasks?.find((x2) => x2.id === taskId)?.listId;
+    const mayDelete = canWrite(taskLists?.find((l) => l.id === listId));
     setEventMenu({
       x, y,
       items: [
         { label: t('cal_task_open'), icon: <Pencil size={16} aria-hidden="true" />, onClick: () => navigate(taskPath(taskId)) },
-        {
+        ...(!mayDelete ? [] : [{
           label: t('cal_task_delete'), icon: <Trash2 size={16} aria-hidden="true" />, danger: true, separator: 'before' as const,
           onClick: () => { void (async () => {
             const ok = await confirmDialog({ title: fmt(t('cal_task_delete_title'), { name: title }), message: t('cal_task_delete_body'), confirmLabel: t('confirm_delete') });
@@ -264,7 +269,7 @@ export function CalendarPage() {
               void queryClient.invalidateQueries({ queryKey: ['tasks'] });
             } catch (e) { toastError(e); }
           })(); },
-        },
+        }]),
       ],
     });
   };

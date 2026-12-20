@@ -16,6 +16,7 @@ import { errorMessage } from '../lib/errors.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { EditPanel, ReportDirty } from '../components/EditPanel.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 interface Condition { field: string; op: string; value: string }
 interface Action    { type: string; value: string }
@@ -526,7 +527,7 @@ function RulePanel({ rule, initial, onClose }: {
             </div>
             <div>
               <label htmlFor={`${id}-prio`} className="field-label">Priorität (niedriger = zuerst)</label>
-              <input id={`${id}-prio`} type="number" value={priority} onChange={e => setPriority(Number(e.target.value))} className="input" min={0} max={9999} aria-describedby={`${id}-prio-hint`} />
+              <NumberInput id={`${id}-prio`} value={priority} onValueChange={setPriority} className="input" min={0} max={9999} aria-describedby={`${id}-prio-hint`} />
               <p id={`${id}-prio-hint`} className="mt-1 text-xs text-fg-subtle">{t('cox_tr_priority_hint')}</p>
             </div>
             <div className="flex items-end">

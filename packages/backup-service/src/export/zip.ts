@@ -81,9 +81,21 @@ export async function exportZip(
       // read in pages so large rich-text bodies are not all held at once (restore/notes.ts)
       if (userId) {
         const books = await prisma.notebook.findMany({
-          where: { userId }, select: { id: true, name: true, color: true, parentId: true, sortOrder: true, isDefault: true },
+          where: { userId },
+          select: { id: true, name: true, color: true, parentId: true, sortOrder: true, isDefault: true },
         });
-        const booksJson = JSON.stringify(books);
+        // 10.23: shares as addresses (restored only for users of the target domain)
+        const shares = books.length ? await prisma.notebookShare.findMany({
+          where: { notebookId: { in: books.map((b) => b.id) } }, select: { notebookId: true, granteeId: true, permission: true },
+        }) : [];
+        const emails = new Map((shares.length ? await prisma.user.findMany({
+          where: { id: { in: [...new Set(shares.map((sh) => sh.granteeId))] } }, select: { id: true, email: true },
+        }) : []).map((u) => [u.id, u.email]));
+        const booksJson = JSON.stringify(books.map((b) => ({
+          ...b,
+          shares: shares.filter((sh) => sh.notebookId === b.id && emails.has(sh.granteeId))
+            .map((sh) => ({ email: emails.get(sh.granteeId)!, permission: sh.permission })),
+        })));
         archive.append(booksJson, { name: NOTEBOOKS_ENTRY });
         manifest.addFile(NOTEBOOKS_ENTRY, booksJson);
         fileCount++;

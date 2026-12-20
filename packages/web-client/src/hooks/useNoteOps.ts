@@ -45,6 +45,8 @@ export function useNoteOps() {
         void qc.invalidateQueries({ queryKey: ['note-detail'] });
       }
     };
+    // the editor's baseUpdatedAt follows the note: put the answer into the detail cache at once
+    const fresh = (saved: NoteDetail): NoteDetail => { if (saved?.updatedAt) qc.setQueryData(detailKey(saved.id), saved); return saved; };
     const mapNote = (id: string, patch: Partial<NoteItem>): NoteListChange => (all) => all.map((n) => (n.id === id ? { ...n, ...patch } : n));
     const without = (id: string): NoteListChange => (all) => all.filter((n) => n.id !== id);
 
@@ -61,10 +63,10 @@ export function useNoteOps() {
 
       pin: (id: string, pinned: boolean) => apply(
         { notes: mapNote(id, { pinnedAt: pinned ? new Date().toISOString() : null }) },
-        () => api.patch(`/notes/${id}`, { pinned }),
+        () => api.patch<NoteDetail>(`/notes/${id}`, { pinned }).then(fresh),
       ),
 
-      move: (id: string, notebookId: string) => apply({ notes: mapNote(id, { notebookId }) }, () => api.patch(`/notes/${id}`, { notebookId })),
+      move: (id: string, notebookId: string) => apply({ notes: mapNote(id, { notebookId }) }, () => api.patch<NoteDetail>(`/notes/${id}`, { notebookId }).then(fresh)),
 
       trash: (id: string) => apply({ notes: without(id) }, () => api.delete(`/notes/${id}`)),
 
@@ -80,6 +82,12 @@ export function useNoteOps() {
         { notebooks: (all) => all.map((n) => (n.id === id ? { ...n, ...patch } : n)) },
         () => api.patch(`/notebooks/${id}`, patch),
       ),
+
+      /** 10.23: a member leaves a notebook shared with them. */
+      leaveNotebook: (id: string) => apply({
+        notebooks: (all) => all.filter((n) => n.id !== id),
+        notes: (all) => all.filter((n) => n.notebookId !== id),
+      }, () => api.delete(`/notebooks/${id}/shares/me`)),
 
       /** Its notes (and those of its sub-notebooks) go to the trash with it. */
       deleteNotebook: (id: string) => apply({

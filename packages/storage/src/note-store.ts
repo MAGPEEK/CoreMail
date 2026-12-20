@@ -23,6 +23,7 @@ import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { announceUserEvent } from './realtime/announce.js';
 import { noteChecklist, noteHasImage, noteHtmlToText, noteSnippet, sanitizeNoteHtml } from './note-html.js';
+import { canWrite, resolveNote, resolveNotebook, sharedNotebookAccess, type ShareAccess } from './share-access.js';
 
 const log = createLogger('storage:notes');
 
@@ -39,7 +40,18 @@ export const NOTEBOOK_SORT_STEP = 1000;
 
 export type NoteRuleCode =
   | 'NOTEBOOK_NOT_FOUND' | 'NOTEBOOK_NESTING' | 'NOTEBOOK_DEFAULT' | 'TOO_MANY_NOTEBOOKS'
-  | 'NOTE_LIMIT' | 'NOTE_NOT_TRASHED' | 'NOTE_TOO_LARGE';
+  | 'NOTE_LIMIT' | 'NOTE_NOT_TRASHED' | 'NOTE_TOO_LARGE'
+  // 10.23: sharing (the *As writers) and edit conflicts (`baseUpdatedAt`)
+  | 'CROSS_OWNER_MOVE' | 'NOTE_CONFLICT';
+
+/** 10.23: the note changed since `baseUpdatedAt`; `current` is the stored note. */
+export class NoteConflictError extends Error {
+  readonly code = 'NOTE_CONFLICT' as const;
+  constructor(readonly current: Note) {
+    super('The note was changed meanwhile');
+    this.name = 'NoteConflictError';
+  }
+}
 
 /** A request that breaks a notebook or note rule (REST maps the code to 400 / 409). */
 export class NoteRuleError extends Error {
@@ -203,6 +215,8 @@ export interface NoteInput {
   categories?: string[];
   pinned?: boolean;
   sortOrder?: number;
+  /** 10.23 (update only): the `updatedAt` the client edited; another stored one → {@link NoteConflictError}. */
+  baseUpdatedAt?: Date;
 }
 
 function sanitized(html: string): string {
@@ -311,18 +325,22 @@ export async function updateNote(userId: string, id: string, input: NoteInput): 
   const note = await findOwnNote(userId, id);
   if (!note) return null;
   const notebookId = input.notebookId !== undefined ? await ownNotebookId(userId, input.notebookId) : undefined;
-  return prisma.note.update({
-    where: { id },
-    data: {
-      ...bodyColumns(input, note),
-      ...(input.subject !== undefined ? { subject: input.subject } : {}),
-      ...(input.color !== undefined ? { color: input.color } : {}),
-      ...(input.categories !== undefined ? { categories: input.categories } : {}),
-      ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
-      ...(notebookId !== undefined ? { notebookId } : {}),
-      ...(input.pinned !== undefined ? { pinnedAt: input.pinned ? (note.pinnedAt ?? new Date()) : null } : {}),
-    },
-  });
+  const data = {
+    ...bodyColumns(input, note),
+    ...(input.subject !== undefined ? { subject: input.subject } : {}),
+    ...(input.color !== undefined ? { color: input.color } : {}),
+    ...(input.categories !== undefined ? { categories: input.categories } : {}),
+    ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+    ...(notebookId !== undefined ? { notebookId } : {}),
+    ...(input.pinned !== undefined ? { pinnedAt: input.pinned ? (note.pinnedAt ?? new Date()) : null } : {}),
+  };
+  if (!input.baseUpdatedAt) return prisma.note.update({ where: { id }, data });
+  // 10.23: written only while it is still the version the client edited (atomic)
+  const { count } = await prisma.note.updateMany({ where: { id, userId, updatedAt: input.baseUpdatedAt }, data });
+  const current = await findOwnNote(userId, id);
+  if (!current) return null;
+  if (count === 0) throw new NoteConflictError(current);
+  return current;
 }
 
 /** Moves a note to the trash (idempotent); null when unknown. */
@@ -410,4 +428,60 @@ export function startNoteTrashPurger(redis: NotePurgeRedis, opts: { intervalMs?:
   first.unref?.();
   timer.unref?.();
   return { stop: () => { clearTimeout(first); clearInterval(timer); } };
+}
+
+// ── 10.23: shared notebooks ─────────────────────────────────────────────────
+// Notes stay the notebook owner's (`userId`, MAX_NOTES_PER_USER, trash). These functions check
+// the actor's access (share-access.ts) and call the writers above with the owner's id.
+// Pin, restore, permanent delete and the trash are owner-only (grantees: null = 404).
+
+/** 10.23: a notebook shared with the user, with its access and owner. */
+export interface SharedNotebookView extends NotebookView { access: ShareAccess; ownerId: string }
+
+/** The notebooks shared with the user (the owner's name and colour) with their note counts. */
+export async function listSharedNotebooks(userId: string): Promise<SharedNotebookView[]> {
+  const access = await sharedNotebookAccess(userId);
+  if (access.size === 0) return [];
+  const ids = [...access.keys()];
+  const [books, counts] = await Promise.all([
+    prisma.notebook.findMany({ where: { id: { in: ids } }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] }),
+    prisma.note.groupBy({ by: ['notebookId'], where: { notebookId: { in: ids }, deletedAt: null }, _count: { _all: true } }),
+  ]);
+  const byBook = new Map(counts.map((c) => [c.notebookId, c._count._all]));
+  // a shared child notebook shows at the top level for the grantee (its parent is not shared)
+  return books.map((b) => ({ ...notebookView(b, byBook.get(b.id) ?? 0), parentId: null, access: access.get(b.id)!, ownerId: b.userId }));
+}
+
+async function writableNotebook(actorId: string, notebookId: string, ownerId?: string): Promise<Notebook> {
+  const r = await resolveNotebook(actorId, notebookId);
+  if (!r || !canWrite(r.access)) throw new NoteRuleError('NOTEBOOK_NOT_FOUND', 'Unknown notebook');
+  if (ownerId !== undefined && r.notebook.userId !== ownerId) {
+    throw new NoteRuleError('CROSS_OWNER_MOVE', 'A note stays with the owner of its notebook');
+  }
+  return r.notebook;
+}
+
+/** A new note as `actorId`: in its own default notebook or in a notebook it may write to. */
+export async function createNoteAs(actorId: string, input: NoteInput): Promise<Note> {
+  const ownerId = input.notebookId !== undefined ? (await writableNotebook(actorId, input.notebookId)).userId : actorId;
+  const { pinned, ...rest } = input;
+  return createNote(ownerId, ownerId === actorId && pinned !== undefined ? { ...rest, pinned } : rest);
+}
+
+/** Updates a note as `actorId` (owner or WRITE grantee); null when not allowed (a grantee sending `pinned` too). */
+export async function updateNoteAs(actorId: string, id: string, input: NoteInput): Promise<Note | null> {
+  const r = await resolveNote(actorId, id);
+  if (!r || !canWrite(r.access)) return null;
+  if (r.access !== 'owner' && input.pinned !== undefined) return null;
+  if (input.notebookId !== undefined && input.notebookId !== r.note.notebookId) {
+    await writableNotebook(actorId, input.notebookId, r.note.userId);
+  }
+  return updateNote(r.note.userId, id, input);
+}
+
+/** Moves a note to its owner's trash as `actorId`; null when not allowed. */
+export async function deleteNoteAs(actorId: string, id: string): Promise<Note | null> {
+  const r = await resolveNote(actorId, id);
+  if (!r || !canWrite(r.access)) return null;
+  return deleteNote(r.note.userId, id);
 }

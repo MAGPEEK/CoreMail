@@ -46,6 +46,7 @@ import { useRegional } from '../../store/preferences.js';
 import { formatDate } from '../../lib/regionalFormat.js';
 import { isMacPlatform } from '../../lib/shortcuts.js';
 import { fmt, useT } from '../../i18n/useT.js';
+import { canWrite, isNoteConflict, refetchAction, isOwner, sameOwner } from '../../lib/sharing.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 
 const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg';
@@ -82,14 +83,18 @@ type SaveStatus = 'saved' | 'saving' | 'error';
 
 /** The note's own body: title, tags, toolbar and editor; keyed by the note id, so it reads `note` once. */
 interface BodyProps {
-  note: NoteDetail; readOnly: boolean; ops: NoteOps; titleRef: RefObject<HTMLTextAreaElement | null>; focusTitle: boolean;
+  note: NoteDetail; readOnly: boolean; ops: NoteOps;
+  /** 10.23: a READ notebook shows the note without any tools. */
+  hideTools: boolean;
+  /** 10.23: the note changed elsewhere (409): read the current version. */
+  onReload: () => void; onRemount: () => void; titleRef: RefObject<HTMLTextAreaElement | null>; focusTitle: boolean;
   /** Element in the pane header the template and contents buttons render into. */
   headerSlot: HTMLElement | null;
   focus: boolean; tocOn: boolean; onToggleToc: () => void;
   onOpenNote: (id: string) => void;
 }
 
-function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus, tocOn, onToggleToc, onOpenNote }: BodyProps) {
+function NoteBody({ note, readOnly, hideTools, onReload, onRemount, ops, titleRef, focusTitle, headerSlot, focus, tocOn, onToggleToc, onOpenNote }: BodyProps) {
   const t = useT();
   const lang = useLanguageStore((s) => s.lang);
   const regional = useRegional();
@@ -110,6 +115,13 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
   useEffect(() => { if (focusTitle) titleRef.current?.focus(); }, [focusTitle, titleRef]);
   const [categories, setCategories] = useState(note.categories);
   const [status, setStatus] = useState<SaveStatus>('saved');
+  // 10.23: the updatedAt this editor last saw; the server refuses a save over a newer one (409 NOTE_CONFLICT)
+  const base = useRef(note.updatedAt);
+  const [conflict, setConflict] = useState(false);
+  const conflictRef = useRef(false);
+  const inflight = useRef(0);
+  // what this editor shows, as the server stores it: a refetch that differs from it is somebody else's change
+  const known = useRef({ subject: note.subject, bodyHtml: note.bodyHtml, categories: note.categories });
   const [slash, setSlash] = useState<SlashState | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [linkBar, setLinkBar] = useState<{ value: string; error: boolean } | null>(null);
@@ -126,13 +138,24 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
   const flush = useCallback(() => {
     window.clearTimeout(timer.current);
     const patch = pending.current;
-    if (!Object.keys(patch).length) return;
+    if (!Object.keys(patch).length || conflictRef.current) return;
     pending.current = {};
     chain.current = chain.current.then(async () => {
+      if (conflictRef.current) return;
+      inflight.current += 1;
       try {
-        await ops.save(note.id, patch);
+        const saved = await ops.save(note.id, { ...patch, baseUpdatedAt: base.current });
+        if (saved?.updatedAt) { base.current = saved.updatedAt; known.current = { subject: saved.subject, bodyHtml: saved.bodyHtml, categories: saved.categories }; }
+        inflight.current -= 1;
         if (mounted.current && !Object.keys(pending.current).length) setStatus('saved');
       } catch (err) {
+        inflight.current -= 1;
+        if (isNoteConflict(err)) {
+          conflictRef.current = true;
+          pending.current = {};
+          if (mounted.current) { setConflict(true); setStatus('error'); }
+          return;
+        }
         pending.current = { ...patch, ...pending.current };
         if (mounted.current) setStatus('error');
         toast.error((err as Error).message);
@@ -145,6 +168,13 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(flush, AUTOSAVE_MS);
   }, [flush]);
+  // refetched data: another person's change shows (remount, base follows what is shown); a change that leaves the content alone (pin, move) only moves base
+  useEffect(() => {
+    const busy = Object.keys(pending.current).length > 0 || inflight.current > 0 || conflictRef.current;
+    const act = refetchAction(base.current, note, known.current, busy);
+    if (act === 'adopt') base.current = note.updatedAt;
+    else if (act === 'reload') onRemount();
+  }, [note, onRemount]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; flush(); }; }, [flush]);
 
   // ── images ──
@@ -314,7 +344,7 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
     onBlur: () => flush(),
   });
   editorRef.current = editor;
-  useEffect(() => { editor?.setEditable(!readOnly); }, [editor, readOnly]);
+  useEffect(() => { editor?.setEditable(!readOnly && !conflict); }, [editor, readOnly, conflict]);
   useEffect(() => () => window.clearTimeout(statsTimer.current), []);
 
   // width of the scroll area decides whether the contents column fits
@@ -381,7 +411,13 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="shrink-0 px-4 max-md:px-3 pt-2">
+      {conflict && (
+        <div role="alert" className="shrink-0 mx-4 mt-2 px-3 py-2 rounded-lg bg-surface-2 flex flex-wrap items-center gap-3">
+          <p className="flex-1 min-w-0 text-base text-fg-muted">{t('nt_conflict')}</p>
+          <button type="button" className="btn-secondary h-8 max-md:h-11 text-base rounded-lg" onClick={onReload}>{t('nt_conflict_reload')}</button>
+        </div>
+      )}
+      {!hideTools && <div className="shrink-0 px-4 max-md:px-3 pt-2">
         <div role="toolbar" aria-label={t('nt_toolbar')} className="flex flex-wrap items-center gap-0.5 pb-2 border-b border-line">
           {tool(t('nt_t_heading'), ic(Heading2), () => editor?.chain().focus().toggleHeading({ level: 2 }).run(), !!editor?.isActive('heading'))}
           {tool(t('nt_t_bold'), ic(Bold), () => editor?.chain().focus().toggleBold().run(), !!editor?.isActive('bold'))}
@@ -419,7 +455,7 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
             {linkBar.error && <p role="alert" className="basis-full text-sm text-danger-fg">{t('nt_link_invalid')}</p>}
           </form>
         )}
-      </div>
+      </div>}
 
       {headerSlot && createPortal(
         <>
@@ -442,7 +478,7 @@ function NoteBody({ note, readOnly, ops, titleRef, focusTitle, headerSlot, focus
             ref={titleRef}
             rows={1}
             value={title}
-            readOnly={readOnly}
+            readOnly={readOnly || conflict}
             aria-label={t('nt_title')}
             placeholder={t('nt_title_ph')}
             maxLength={500}
@@ -579,6 +615,7 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
   const t = useT();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [reloads, setReloads] = useState(0);
   const detail = useQuery({ queryKey: detailKey(noteId ?? ''), queryFn: () => api.get<NoteDetail>(`/notes/${noteId}`), enabled: !!noteId, gcTime: 0 });
 
   if (!noteId) {
@@ -593,9 +630,13 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
   const note = detail.data;
   const meta = item ?? note;
   const trashed = !!meta?.deletedAt;
+  const notebook = notebooks.find((n) => n.id === meta?.notebookId);
+  const mayWrite = canWrite(notebook);
+  const mayPin = isOwner(notebook);
   const view = queryView(detail, note ? 1 : 0);
   const path = notebookPath(notebooks, meta?.notebookId);
-  const moveItems: ContextMenuItem[] = moveTargets(notebooks).map(({ notebook, depth }) => ({
+  // a note moves only between the notebooks of one owner that it may write to
+  const moveItems: ContextMenuItem[] = moveTargets(notebooks.filter((n) => canWrite(n) && sameOwner(n, notebook))).map(({ notebook, depth }) => ({
     label: depth ? notebookPath(notebooks, notebook.id).join(' / ') : notebook.name,
     checked: notebook.id === meta?.notebookId,
     onClick: () => { void ops.move(noteId, notebook.id); },
@@ -605,7 +646,7 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
       { label: t('nt_restore'), onClick: () => meta && onRestore(meta) },
       { label: t('nt_delete_forever'), danger: true, separator: 'before', onClick: () => meta && onPurge(meta) },
     ]
-    : [
+    : !mayWrite ? [] : [
       { label: t('nt_move_to'), children: moveItems },
       { label: t('nt_delete'), danger: true, separator: 'before', onClick: () => meta && onTrash(meta) },
     ];
@@ -641,17 +682,19 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
           {[...path, subjectToShow(meta?.subject ?? '') || t('nt_untitled')].map((p, i) => <span key={i}>{i > 0 && <span aria-hidden="true"> / </span>}{p}</span>)}
         </nav>
         <div ref={setSlot} className="flex items-center gap-0.5" />
-        {!trashed && (
+        {!trashed && mayPin && (
           <button type="button" className={`${TOOL} ${pinned ? 'bg-surface-3 text-fg' : ''}`} aria-pressed={pinned}
             aria-label={t(pinned ? 'nt_unpin' : 'nt_pin')} title={t(pinned ? 'nt_unpin' : 'nt_pin')}
             onClick={() => { void ops.pin(noteId, !pinned); }}>
             <Pin size={16} strokeWidth={1.5} className={pinned ? 'fill-current' : ''} aria-hidden="true" />
           </button>
         )}
-        <button type="button" className={TOOL} aria-haspopup="menu" aria-label={t('cmdbar_more')} title={t('cmdbar_more')}
-          onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom }); }}>
-          <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden="true" />
-        </button>
+        {menuItems.length > 0 && (
+          <button type="button" className={TOOL} aria-haspopup="menu" aria-label={t('cmdbar_more')} title={t('cmdbar_more')}
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMenu({ x: r.left, y: r.bottom }); }}>
+            <MoreHorizontal size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        )}
       </header>
       {trashed && (
         <div className="shrink-0 mx-4 mb-2 px-3 py-2 rounded-lg bg-surface-2 flex flex-wrap items-center gap-3">
@@ -660,7 +703,7 @@ export function NoteEditorPane({ className, noteId, item, notebooks, ops, titleR
         </div>
       )}
       {note ? (
-        <NoteBody key={note.id} note={note} readOnly={trashed} ops={ops} titleRef={titleRef} focusTitle={focusTitle} headerSlot={slot}
+        <NoteBody key={`${note.id}:${reloads}`} note={note} readOnly={trashed || !mayWrite} hideTools={!mayWrite && !trashed} onRemount={() => setReloads((n) => n + 1)} onReload={() => { void detail.refetch().then(() => setReloads((n) => n + 1)); }} ops={ops} titleRef={titleRef} focusTitle={focusTitle} headerSlot={slot}
           focus={focus} tocOn={tocOn} onToggleToc={onToggleToc} onOpenNote={onOpenNote} />
       ) : (
         <QueryState view={view === 'data' ? 'loading' : view} onRetry={() => { void detail.refetch(); }} emptyText="" />

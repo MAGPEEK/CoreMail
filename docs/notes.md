@@ -58,6 +58,30 @@ backup restore use only it (like `task-store.ts` and `contact-store.ts`):
 Rule errors answer `{ error, code }`: 400 `NOTEBOOK_NOT_FOUND`, `NOTEBOOK_NESTING`,
 `NOTE_TOO_LARGE`; 409 `NOTEBOOK_DEFAULT`, `TOO_MANY_NOTEBOOKS`, `NOTE_LIMIT`, `NOTE_NOT_TRASHED`.
 
+## Sharing notebooks (10.23)
+
+The owner shares a notebook (that notebook only, not its children) with people of the own domain,
+**Bearbeiten** (`WRITE`) or **Lesen** (`READ`), at most 50 shares; grantee lookup, errors,
+notification mail, realtime fan-out and the share routes `/notebooks/:id/shares…` are the same as for
+task lists ([tasks.md](tasks.md#sharing-assignment-and-comments-1023)); audit
+`notes.notebook.share.create|update|delete|leave`.
+
+- Notes stay the owner's (`Note.userId`, `MAX_NOTES_PER_USER`, trash, ActiveSync of the owner).
+  Grantees reach shared notebooks only through the webmail / REST.
+- `GET /notebooks` lists own notebooks, then shared ones (top level, by owner name and name), each
+  with `access`, `owner`, `members` as `/task-lists`.
+- `GET /notes?notebookId=<shared>` lists its live notes (`view` is ignored — grantees never see the
+  owner's trash or pins); `all` / `pinned` / `recent` stay own notes.
+- WRITE grantees create, edit and delete (into the owner's trash) notes of the notebook; READ only
+  reads; pin, restore, permanent delete and emptying the trash stay with the owner (others 404).
+  Writers: `createNoteAs` / `updateNoteAs` / `deleteNoteAs` in `note-store.ts`.
+- Moving a note to another owner's notebook → 400 `CROSS_OWNER_MOVE`.
+- Edit conflicts: `PUT`/`PATCH /notes/:id` take `baseUpdatedAt` (ISO); when the stored note is
+  newer → 409 `{ error, code: 'NOTE_CONFLICT', note }` with the current note (the write is a
+  conditional update, so it is atomic). The webmail always sends it.
+- Backup: `notes/notebooks.json` carries each notebook's `shares` as `[{ email, permission }]`;
+  the restore recreates them only for an existing user of the owner's domain.
+
 ## Sync and backup
 
 - **ActiveSync** (14.0+, [activesync.md](activesync.md)): one Notes folder with every note outside
@@ -72,7 +96,8 @@ Rule errors answer `{ error, code }`: 400 `NOTEBOOK_NOT_FOUND`, `NOTEBOOK_NESTIN
 `packages/storage/src/note-store.test.ts` (trash, restore, purge, notebook rules, default notebook
 and backfill, limits, sanitizer), `packages/api-gateway/src/routes/notes.test.ts` (REST),
 `packages/activesync/src/pim/pim-sync.test.ts` (trash and device delete),
-`packages/backup-service/src/restore/restore-roundtrip.test.ts` (export and restore).
+`packages/backup-service/src/restore/restore-roundtrip.test.ts` (export and restore),
+`packages/api-gateway/src/routes/sharing.test.ts` (10.23 sharing).
 
 ## Webmail editor (10.22)
 

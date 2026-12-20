@@ -23,6 +23,7 @@ import {
   LOG_CATEGORIES, draftOf, patchOf, statusRows, toggleCategory,
   type LogCategory, type LogForwardingDraft, type LogForwardingResponse,
 } from '../lib/logForwarding.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 type T = ReturnType<typeof useT>;
 type TestResult = { ok: true } | { ok: false; error: string };
@@ -141,8 +142,8 @@ export function LogForwardingPage() {
                 onChange={(e) => set('syslogHost', e.target.value)} />
             </Field>
             <Field label={t('lf_syslog_port')} htmlFor="lf-syslog-port">
-              <input id="lf-syslog-port" className="input" type="number" min={1} max={65535} value={draft.syslogPort}
-                onChange={(e) => set('syslogPort', Number(e.target.value))} />
+              <NumberInput id="lf-syslog-port" className="input" min={1} max={65535} value={draft.syslogPort}
+                onValueChange={(n) => set('syslogPort', n)} />
             </Field>
           </div>
           <div className="flex items-start justify-between gap-4">
@@ -171,8 +172,8 @@ export function LogForwardingPage() {
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Field label={t('lf_syslog_facility')} htmlFor="lf-syslog-facility">
-              <input id="lf-syslog-facility" className="input" type="number" min={0} max={23} value={draft.syslogFacility}
-                onChange={(e) => set('syslogFacility', Number(e.target.value))} />
+              <NumberInput id="lf-syslog-facility" className="input" min={0} max={23} value={draft.syslogFacility}
+                onValueChange={(n) => set('syslogFacility', n)} />
             </Field>
             <Field label={t('lf_syslog_appname')} htmlFor="lf-syslog-app">
               <input id="lf-syslog-app" className="input" value={draft.syslogAppName} maxLength={48} autoComplete="off"

@@ -16,6 +16,7 @@ import { WriteGuard } from '../components/Can.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { changeCount } from '../lib/unsaved.js';
 import { API_RATE_LIMIT_FORM_DEFAULTS, rateLimitForm, rateLimitEnvNote, rateLimitLocked } from '../lib/apiRateLimit.js';
+import { NumberInput as SharedNumberInput } from '../components/NumberInput.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface GlobalSettings {
@@ -125,7 +126,7 @@ function NumberInput({ id, value, onChange, min, max, unit, dflt, disabled = fal
   const t = useT();
   return (
     <div className="flex items-center gap-2">
-      <input id={id} type="number" value={value} onChange={(e) => onChange(parseInt(e.target.value, 10) || min)}
+      <SharedNumberInput id={id} value={value} onValueChange={onChange}
         min={min} max={max} disabled={disabled} aria-label={label} className="input w-28 disabled:opacity-50" />
       {(unit || dflt !== undefined) && (
         <span className="text-sm text-fg-subtle">

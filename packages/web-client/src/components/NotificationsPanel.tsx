@@ -10,15 +10,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Bell, CalendarDays, Mail, X } from 'lucide-react';
+import { AlertTriangle, Bell, CalendarDays, Mail, X } from 'lucide-react';
 import { useNotifications } from '../store/notifications.js';
 import type { NotificationKind } from '../lib/notifications.js';
 import { useRegional } from '../store/preferences.js';
 import { formatListDate } from '../lib/regionalFormat.js';
 import { useT } from '../i18n/useT.js';
 
-const KIND_ICON: Record<NotificationKind, typeof Mail> = { mail: Mail, reminder: Bell, calendar: CalendarDays };
-const KIND_LABEL = { mail: 'notifications_kind_mail', reminder: 'notifications_kind_reminder', calendar: 'notifications_kind_calendar' } as const;
+const KIND_ICON: Record<NotificationKind, typeof Mail> = { mail: Mail, reminder: Bell, calendar: CalendarDays, sync: AlertTriangle };
+const KIND_LABEL = { mail: 'notifications_kind_mail', reminder: 'notifications_kind_reminder', calendar: 'notifications_kind_calendar', sync: 'notifications_kind_sync' } as const;
 
 interface Props {
   /** The bell (focus returns to it, the panel is placed next to it). */

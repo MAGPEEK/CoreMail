@@ -8,7 +8,7 @@
 import { mailPath } from './mailLinks.ts';
 import { parseMailboxKey } from './mailboxContext.ts';
 
-export type NotificationKind = 'mail' | 'reminder' | 'calendar';
+export type NotificationKind = 'mail' | 'reminder' | 'calendar' | 'sync';
 
 export interface AppNotification {
   id: string;

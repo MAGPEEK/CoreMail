@@ -59,7 +59,7 @@ test('GET /notebooks creates the default notebook and moves old notes into it (u
   const r = await call('GET', '/notebooks');
   assert.equal(r.status, 200);
   defaultId = r.json[0].id;
-  assert.deepEqual(r.json, [{ id: defaultId, name: 'Notizen', color: null, parentId: null, sortOrder: 0, isDefault: true, noteCount: 1 }]);
+  assert.deepEqual(r.json, [{ id: defaultId, name: 'Notizen', color: null, parentId: null, sortOrder: 0, isDefault: true, noteCount: 1, access: 'owner', owner: null, members: [] }]);
   assert.equal(row('legacy')['notebookId'], defaultId);
   assert.equal((row('legacy')['updatedAt'] as Date).getTime(), OLD.getTime());
   assert.equal((await call('GET', '/notebooks', undefined, 'bob')).json[0].noteCount, 0, 'other users have their own');

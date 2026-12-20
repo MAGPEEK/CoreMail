@@ -43,6 +43,10 @@ const CODE_MESSAGES: Record<string, string> = {
   INVALID_CREDENTIALS:     'E-Mail-Adresse oder Passwort ist falsch.',
   MFA_CHALLENGE_EXPIRED:   'Der Anmeldeschritt ist abgelaufen. Bitte melden Sie sich erneut an.',
   MFA_IP_BLOCKED:          'Zu viele fehlgeschlagene Bestätigungen. Bitte versuchen Sie es später erneut.',
+  // 10.23: sharing task lists and notebooks
+  SHARE_GRANTEE_INVALID:   'Diese Person kann nicht ausgewählt werden. Bitte prüfen Sie die Angabe.',
+  ASSIGNEE_INVALID:        'Die Aufgabe kann dieser Person nicht zugewiesen werden.',
+  CROSS_OWNER_MOVE:        'Das Verschieben in eine Liste oder ein Notizbuch einer anderen Person ist nicht möglich.',
   WEBAUTHN_UNAVAILABLE:    'Für diese Anmeldung ist kein Sicherheitsschlüssel verfügbar. Bitte wählen Sie einen anderen Weg.',
 };
 

@@ -238,6 +238,65 @@ notes, not tasks — so task attachments are not in it either (a known gap of th
 whole). The system backup's database dump contains the rows, its object manifest lists the
 `task-attachments/` objects (the object store itself is backed up outside CoreMail, as for mail).
 
+### Sharing, assignment and comments (10.23)
+
+A list owner shares a list with people of the own domain (webmail **Teilen**), each with
+**Bearbeiten** (`WRITE`) or **Lesen** (`READ`); at most 50 shares per list.
+
+* **Ownership.** Shared data stays the owner's: tasks a grantee creates or edits keep
+  `Task.userId` = the list owner, so quota, CalDAV, ActiveSync, reminders, retention and account
+  deletion of the owner work as before. Grantees reach shared lists only through the webmail /
+  REST — CalDAV and ActiveSync of shared lists are not part of 10.23.
+* **Access** (`storage/src/share-access.ts`, the one place that decides): owner, `write` or
+  `read`. Unknown, not shared and — for writes — read-only answer 404 (`LIST_NOT_FOUND` where
+  a list id is a field). WRITE grantees create, edit, complete, delete, reorder and attach files;
+  READ grantees only read (attachments too). Rename, colour, delete and sharing stay with the
+  owner; a grantee may leave (`DELETE …/shares/me`). The writers stay
+  `task-store.ts` (`createTaskAs` / `updateTaskAs` / `deleteTaskAs` / `moveTaskAs` /
+  `reorderTasksAs` check the actor, then write with the owner's id), `task-attachments.ts` and
+  `task-comments.ts`.
+* **Moves.** A task never changes owner: a move to another owner's list → 400
+  `CROSS_OWNER_MOVE`; moves between lists of the same owner need write access on both.
+* **Grantees** are resolved like folder-permission grantees (`folder-grantees.ts`: active,
+  own domain, shown in the address list); unknown, hidden, deactivated, other domain and self get
+  one identical 400 `SHARE_GRANTEE_INVALID`. A new share mails the grantee (inbox notification).
+* **Owner-only fields.** `reminder`, `reminderByMail` and `myDayDate` exist once per task row and
+  are the owner's reminder and My Day: values a grantee sends on create or update are ignored.
+* **Assignment.** `assigneeId` is the owner or a grantee of the task's list (any permission),
+  set by the owner or a WRITE grantee (`PATCH /tasks/:id`), else 400 `ASSIGNEE_INVALID`. A new
+  assignee other than the actor gets a mail; audit `tasks.assign`. Removing a share (or leaving)
+  clears that person's assignments in the list in the same transaction; a move to a list where the
+  assignee is no member clears it too (subtasks moving with their parent in the same transaction);
+  an assignment written while the share was being removed is cleared again right after the write.
+  Reminders still go to the owner only.
+* **Smart lists** (`GET /tasks` without `listId`): the caller's own tasks plus tasks assigned to
+  it in lists shared with it; `?assigned=me` narrows to the caller's assignments.
+* **Comments** (`TaskComment`): everyone with access reads; owner and WRITE grantees write
+  (plain text, trimmed, 1–4000 characters, 400 `COMMENT_INVALID`, at most 500 per task); the
+  author deletes its own, the list owner any; no editing; deleted with the task.
+* **Realtime / audit.** Every change in a shared list announces `tasks` to the owner and all
+  grantees (share changes too, the removed person included). Notification mails go out at most
+  once per (list, grantee) and per (task, assignee) in 10 minutes (`api-gateway/src/lib/notify-throttle.ts`,
+  Redis `SET NX EX`; sent anyway when Redis fails). Audit actions
+  `tasks.list.share.create|update|delete|leave`.
+
+REST (`/api/v1`):
+
+| Route | Answer |
+|-------|--------|
+| `GET /task-lists` | own lists, then shared ones (by owner name, list name); each with `access` (`owner`/`write`/`read`), `owner` (`{ id, name, email }`, null on own lists), `members` (owner first with `permission: 'OWNER'`, then grantees with `READ`/`WRITE`; empty while not shared) |
+| `GET /task-lists/:id/shares` (owner) | `[{ id, user: { id, name, email }, permission, createdAt }]` |
+| `POST /task-lists/:id/shares` (owner) `{ email, permission }` | 201 share; 200 when the person had one (new permission); 409 `TOO_MANY_SHARES` |
+| `PATCH /task-lists/:id/shares/:shareId` (owner) `{ permission }` | the share |
+| `DELETE /task-lists/:id/shares/:shareId` (owner), `DELETE /task-lists/:id/shares/me` (grantee) | `{ ok }` |
+| `GET /tasks?listId=…&assigned=me` | tasks; every task carries `assigneeId` and `assignee: { id, name, email } \| null` |
+| `PATCH /tasks/:id { assigneeId: string \| null }` | the task |
+| `GET /tasks/:id/comments` | `[{ id, body, createdAt, author: { id, name, email } \| null, canDelete }]` |
+| `POST /tasks/:id/comments { body }` | 201 comment |
+| `DELETE /tasks/:id/comments/:commentId` | `{ ok }` |
+
+Tests: `api-gateway/src/routes/sharing.test.ts`.
+
 ### Server reminders (10.19)
 
 The api-gateway reminder worker (`lib/reminder-worker.ts`) runs every 30 s in one process at a time

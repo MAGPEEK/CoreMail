@@ -33,6 +33,8 @@ export interface Folder {
   sortOrder?: number;
   color?: string | null;
   isSystem?: boolean;
+  /** 10.23: a desktop client's sync helper folder; listed only while it holds mail. */
+  clientHidden?: boolean;
   retentionTagId?: string | null;
   retentionTag?: FolderRetentionTag | null;
   /** w3 (foreign mailboxes): path entry or visible without read right — shown, not selectable, no counts. */
@@ -284,6 +286,16 @@ export interface TaskAttachment {
   createdAt: string;
 }
 
+/** 10.23: access of the caller to a task list / notebook. */
+export type ShareAccess = 'owner' | 'write' | 'read';
+export type SharePermission = 'READ' | 'WRITE';
+export interface SharePerson { id: string; name: string; email: string }
+/** Owner first, then the grantees (GET /task-lists, GET /notebooks). */
+export interface ShareMember extends SharePerson { permission: SharePermission | 'OWNER' | 'owner' }
+/** A row of GET …/shares (owner only). */
+export interface ShareGrant { id: string; user: SharePerson; permission: SharePermission; createdAt: string }
+export interface TaskComment { id: string; body: string; createdAt: string; author: SharePerson | null; canDelete: boolean }
+
 export interface Task {
   id: string;
   subject: string;
@@ -315,6 +327,9 @@ export interface Task {
   // 10.21: "Mein Tag" (the user's local day it was added) and files
   myDayDate?: string | null;
   attachments?: TaskAttachment[];
+  // 10.23: assignment (shared lists)
+  assigneeId?: string | null;
+  assignee?: SharePerson | null;
 }
 
 /** 10.19: a task list of the user (GET /task-lists). */
@@ -328,6 +343,10 @@ export interface TaskList {
   createdAt: string;
   updatedAt: string;
   openCount: number;
+  // 10.23: sharing — absent on servers without it (= own list)
+  access?: ShareAccess;
+  owner?: SharePerson | null;
+  members?: ShareMember[];
 }
 
 export interface Note {
@@ -349,6 +368,10 @@ export interface Notebook {
   isDefault: boolean;
   /** Notes in it, trashed ones excluded. */
   noteCount: number;
+  // 10.23: sharing — absent on servers without it (= own notebook)
+  access?: ShareAccess;
+  owner?: SharePerson | null;
+  members?: ShareMember[];
 }
 
 /** 10.20: a row of GET /notes. */

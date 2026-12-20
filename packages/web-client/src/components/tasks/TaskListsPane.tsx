@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { CalendarDays, Flag, List, Mail, MoreHorizontal, Plus, Sun } from 'lucide-react';
+import { CalendarDays, Flag, List, Mail, MoreHorizontal, Plus, Sun, Users } from 'lucide-react';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { TaskList } from '../../api/types.js';
 import { PaneCard } from '../PaneCard.js';
+import { Avatar } from '../Avatar.js';
+import { isOwner, isShared } from '../../lib/sharing.js';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu.js';
 import { LIST_COLORS, type SmartListId } from '../../lib/taskItems.js';
 import { useT } from '../../i18n/useT.js';
@@ -32,6 +34,9 @@ interface Props {
   onRename: (id: string, name: string) => void;
   onColor: (id: string, color: string) => void;
   onDelete: (list: TaskList) => void;
+  /** 10.23: owner opens the share dialog, a member leaves. */
+  onShare: (list: TaskList) => void;
+  onLeave: (list: TaskList) => void;
 }
 
 /**
@@ -60,6 +65,8 @@ function SortableList({ list, active, count, renaming, onSelect, onRenameDone, o
   const { attributes, listeners, setNodeRef, transform, transition, isDragging, isOver, active: dragging } = useSortable({
     id: `list:${list.id}`,
     data: { type: 'list' },
+    // a list of someone else is not ordered by me, but a task may be dropped on it
+    disabled: isOwner(list) ? false : { draggable: true },
     transition: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? null : { duration: 150, easing: 'ease' },
   });
   const style: CSSProperties = { transform: CSS.Transform.toString(transform), transition };
@@ -72,7 +79,13 @@ function SortableList({ list, active, count, renaming, onSelect, onRenameDone, o
         className={`${ROW} ${dropTarget ? 'bg-accent/10 ring-2 ring-accent-fg' : rowTone(active)}`}
         onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }}
       >
-        <List size={16} strokeWidth={1.5} className="shrink-0" style={{ color: list.color }} aria-hidden="true" />
+        {isOwner(list) ? (
+          <List size={16} strokeWidth={1.5} className="shrink-0" style={{ color: list.color }} aria-hidden="true" />
+        ) : (
+          <span className="w-4 h-4 shrink-0 flex items-center justify-center" title={list.owner?.name}>
+            <Avatar seed={list.owner?.email ?? list.id} name={list.owner?.name} size="chip" />
+          </span>
+        )}
         {renaming ? (
           <input
             autoFocus
@@ -99,6 +112,7 @@ function SortableList({ list, active, count, renaming, onSelect, onRenameDone, o
             {list.name}
           </button>
         )}
+        {isOwner(list) && isShared(list) && <Users size={16} strokeWidth={1.5} className="shrink-0 text-fg-subtle" role="img" aria-label={t('share_shared_list')} />}
         <Trailing
           n={count}
           label={t('tk_list_open_count').replace('{n}', String(count))}
@@ -118,7 +132,7 @@ function SortableList({ list, active, count, renaming, onSelect, onRenameDone, o
   );
 }
 
-export function TaskListsPane({ className, lists, smartCounts, listCounts, selection, onSelect, onCreate, onRename, onColor, onDelete }: Props) {
+export function TaskListsPane({ className, lists, smartCounts, listCounts, selection, onSelect, onCreate, onRename, onColor, onDelete, onShare, onLeave }: Props) {
   const t = useT();
   const [menu, setMenu] = useState<{ list: TaskList; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -126,7 +140,12 @@ export function TaskListsPane({ className, lists, smartCounts, listCounts, selec
   const addRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (adding) addRef.current?.focus(); }, [adding]);
 
-  const menuItems = (list: TaskList): ContextMenuItem[] => [
+  const own = lists.filter(isOwner);
+  const shared = lists.filter((l) => !isOwner(l));
+  const menuItems = (list: TaskList): ContextMenuItem[] => !isOwner(list) ? [
+    { label: t('share_leave'), danger: true, onClick: () => onLeave(list) },
+  ] : [
+    { label: t('share_menu'), onClick: () => onShare(list) },
     { label: t('tk_list_rename'), onClick: () => setTimeout(() => setRenaming(list.id), 0) },
     {
       type: 'color-grid', separator: 'before', colors: LIST_COLORS.map((c) => c.value), current: list.color,
@@ -156,9 +175,9 @@ export function TaskListsPane({ className, lists, smartCounts, listCounts, selec
         <ul className="flex flex-col gap-0.5">{SMART.map(smartRow)}</ul>
         <div>
           <h2 className="px-3 pb-1 text-sm font-medium text-fg-subtle">{t('tk_lists_heading')}</h2>
-          <SortableContext items={lists.map((l) => `list:${l.id}`)} strategy={verticalListSortingStrategy}>
+          <SortableContext items={own.map((l) => `list:${l.id}`)} strategy={verticalListSortingStrategy}>
             <ul className="flex flex-col gap-0.5">
-              {lists.map((l) => (
+              {own.map((l) => (
                 <SortableList
                   key={l.id}
                   list={l}
@@ -201,6 +220,27 @@ export function TaskListsPane({ className, lists, smartCounts, listCounts, selec
             )}
           </div>
         </div>
+        {shared.length > 0 && (
+          <div>
+            <h2 className="px-3 pb-1 text-sm font-medium text-fg-subtle">{t('share_with_me')}</h2>
+            <SortableContext items={[]} strategy={verticalListSortingStrategy}>
+              <ul className="flex flex-col gap-0.5">
+                {shared.map((l) => (
+                  <SortableList
+                    key={l.id}
+                    list={l}
+                    active={selection.kind === 'list' && selection.id === l.id}
+                    count={listCounts.get(l.id) ?? l.openCount}
+                    renaming={false}
+                    onSelect={() => onSelect({ kind: 'list', id: l.id })}
+                    onRenameDone={() => undefined}
+                    onMenu={(x, y) => setMenu({ list: l, x, y })}
+                  />
+                ))}
+              </ul>
+            </SortableContext>
+          </div>
+        )}
       </nav>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.list)} onClose={() => setMenu(null)} autoFocus />}
     </PaneCard>

@@ -13,6 +13,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.23.0] — 2026-12-20 — Sharing tasks and notes
+
+### Added
+
+- **Share task lists and notebooks.** The owner shares a list or notebook with people of the own domain (shown in the address list), with "Bearbeiten" or "Lesen". Shared lists and notebooks appear under "Mit mir geteilt"; a member may leave. The data stays the owner's (quota, backup, sync). New routes `/api/v1/task-lists/:id/shares` and `/api/v1/notebooks/:id/shares`. Shared collections are visible in the webmail and the REST API only, not yet over CalDAV or ActiveSync.
+- **Assign tasks and comment on them.** On a shared list a task can be assigned to the owner or a member ("Mir zugewiesen" filter), and the owner and editors write comments under it. New routes `/api/v1/tasks/:id/comments`; `assigneeId` on tasks.
+- **Notification mails** for a new share and a new assignment, at most one per person and item in 10 minutes.
+- **Note conflicts.** When two people edit the same note, the second save is refused (409 `NOTE_CONFLICT`) and the webmail offers to load the newer version instead of overwriting it.
+- **Sync helper folders of desktop clients.** The folders a desktop mail client keeps for sync problems ("Synchronisierungsprobleme" with Konflikte, Lokale Fehler, Serverfehler) stay hidden in the webmail while empty. Once one holds mail it is listed, and the bell shows a hint that opens it.
+
+### Fixed
+
+- **Mail with pasted images was rejected by some providers.** Pasted or inserted images were sent as `data:` text inside the HTML body; they now go out as inline MIME parts (`cid:`, multipart/related).
+- **Number fields could not be cleared.** In the admin panel and the webmail a number field showing 0 snapped back to 0 when emptied, so typing 365 gave "0365". Fields now stay empty while typing, select their content on focus and apply minimum and maximum when you leave them.
+
+---
+
 ## [10.22.0] — 2026-12-20 — Notes editor and recipient suggestions
 
 ### Added

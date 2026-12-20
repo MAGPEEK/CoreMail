@@ -1,6 +1,6 @@
 /** Helpers shared by the ROP handlers. */
 import { Ec, RopError } from '../codes.js';
-import { globcntOf, replidOf, REPLID } from '../../ids.js';
+import { globcntOf, parseEntryId, replidOf, REPLID, storeGuids } from '../../ids.js';
 import { MailboxView, type FolderNode } from '../../objects/mailbox-view.js';
 import { registerAppointmentNames } from '../../objects/appointment.js';
 import { registerContactNames } from '../../objects/contact.js';
@@ -8,7 +8,7 @@ import { watchFolders } from '../../objects/folder-watch.js';
 import { messageCounter } from '../../ics/keys.js';
 import type { LogonState } from '../../objects/state.js';
 import type { MailStore, MessageSummary } from '../../store/types.js';
-import { pointerValues } from '../../store/folder-pointers.js';
+import { pointerValues, syncIssueEntryIds } from '../../store/folder-pointers.js';
 import { createLogger } from '@coremail/core';
 
 const pointerLog = createLogger('mapi:rop');
@@ -56,7 +56,29 @@ export async function refreshView(store: MailStore, logon: LogonState): Promise<
   // A client may resolve the appointment property names without asking to create them.
   if (calendars.length > 0) registerAppointmentNames(logon.named);
   if (contacts) registerContactNames(logon.named);
+  await hideSyncIssueFolders(store, logon, logon.view);
   return logon.view;
+}
+
+/**
+ * 10.23: marks the sync helper folders the owner's client named in its folder pointers
+ * (Folder.clientHidden), so the webmail lists them only while they hold mail. Once per folder;
+ * a failure only logs, the MAPI session goes on.
+ */
+async function hideSyncIssueFolders(store: MailStore, logon: LogonState, view: MailboxView): Promise<void> {
+  if (logon.mailbox.kind !== 'own') return;
+  const g = storeGuids(logon.mailbox.mailboxId);
+  const ids = syncIssueEntryIds(view.pointers).flatMap((entryId) => {
+    const parsed = parseEntryId(g, entryId);
+    const node = parsed?.kind === 'folder' ? view.get(parsed.folder) : undefined;
+    // A default folder (Inbox, Sent, …) or a server folder is never a helper folder, whatever a client names.
+    const record = node && node.role === null && !node.special ? node.record : null;
+    return record && !record.clientHidden ? [record.id] : [];
+  });
+  if (ids.length === 0) return;
+  await store.hideClientFolders(logon.mailbox.mailboxId, ids).catch((err: unknown) => {
+    pointerLog.warn({ err }, 'sync helper folders not marked');
+  });
 }
 
 /**

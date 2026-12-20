@@ -23,7 +23,8 @@ const rows: Record<string, Row> = {
 const model = (name: string) => ({
   findFirst: async (a: { where: Row }) => {
     const r = rows[String(a.where['id'])];
-    return r && r['userId'] === a.where['userId'] ? r : null;
+    // 10.23: tasks / notes are resolved by id first (storage share-access.ts)
+    return r && (a.where['userId'] === undefined || r['userId'] === a.where['userId']) ? r : null;
   },
   update: async (a: { where: Row; data: Row }) => {
     updates.push({ model: name, data: a.data });

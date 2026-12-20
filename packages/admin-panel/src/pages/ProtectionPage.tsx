@@ -28,6 +28,7 @@ import { useT } from '../i18n/useT.js';
 import { useLanguageStore } from '../store/language.js';
 import { fmtNum } from '../lib/format.js';
 import { changeCount, changedKeys, hasUnsaved } from '../lib/unsaved.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -191,9 +192,9 @@ function NumInput({ label, value, onChange, min, max, step = 1, hint }:
         <label htmlFor={id} className="text-sm text-fg-muted">{label}</label>
         <p className="text-xs text-fg-subtle mt-0.5">{hint}</p>
       </div>
-      <input
-        id={id} type="number" min={min} max={max} step={step} value={value}
-        onChange={e => onChange(parseFloat(e.target.value) || min)}
+      <NumberInput
+        id={id} min={min} max={max} step={step} value={value}
+        onValueChange={onChange}
         className="w-24 shrink-0 border border-line-strong rounded px-2 py-1 text-sm text-right focus:outline-none focus:ring-2 focus:ring-accent-fg"
       />
     </div>
@@ -706,7 +707,7 @@ function DnsblSection({ settings, onSave, pending, rspamdAbsent }: SectionProps 
                 </select>
                 <label className="text-sm text-fg-muted flex items-center gap-1">
                   Score:
-                  <input type="number" min={0} max={100} value={newWeight} onChange={(e) => setNewWeight(parseInt(e.target.value, 10) || 0)}
+                  <NumberInput min={0} max={100} value={newWeight} onValueChange={setNewWeight}
                     className="w-16 border border-line-strong rounded px-2 py-1 text-sm" />
                 </label>
                 <label className="text-sm text-fg-muted flex items-center gap-1.5">

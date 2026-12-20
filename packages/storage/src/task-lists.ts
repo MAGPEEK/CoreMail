@@ -10,6 +10,7 @@
 import type { TaskList } from '@prisma/client';
 import { getProperties, getProperty, parseIcal, unescapeText } from '@coremail/core/calendar';
 import { prisma } from './prisma/index.js';
+import { sharedTaskListAccess, type ShareAccess } from './share-access.js';
 
 export type StoredTaskList = TaskList;
 
@@ -23,7 +24,9 @@ export type TaskRuleCode =
   | 'LIST_NOT_FOUND' | 'PARENT_NOT_FOUND' | 'NESTED_SUBTASK' | 'PARENT_OTHER_LIST' | 'SUBTASK_RRULE'
   | 'SUBTASK_MOVE' | 'DEFAULT_LIST' | 'TOO_MANY_LISTS' | 'TASK_NOT_IN_LIST'
   // 10.21 (task-attachments.ts; REST 409)
-  | 'TASK_ATTACHMENT_LIMIT';
+  | 'TASK_ATTACHMENT_LIMIT'
+  // 10.23 sharing (task-store.ts *As writers, task-comments.ts)
+  | 'CROSS_OWNER_MOVE' | 'ASSIGNEE_INVALID' | 'COMMENT_INVALID';
 
 /** A request that breaks a list or subtask rule (REST: 400 `{ error, code }`). */
 export class TaskRuleError extends Error {
@@ -207,4 +210,24 @@ export async function reorderTaskLists(userId: string, ids: string[]): Promise<v
       await tx.taskList.updateMany({ where: { id, userId }, data: { sortOrder: (i + 1) * TASK_SORT_STEP } });
     }
   });
+}
+
+/** 10.23: a list shared with the user, with its access and owner. */
+export interface SharedTaskListView extends TaskListView { access: ShareAccess; ownerId: string }
+
+/** 10.23: the lists shared with the user (the owner's name, colour, icon) with their open counts. */
+export async function listSharedTaskLists(userId: string): Promise<SharedTaskListView[]> {
+  const access = await sharedTaskListAccess(userId);
+  if (access.size === 0) return [];
+  const ids = [...access.keys()];
+  const [lists, open] = await Promise.all([
+    prisma.taskList.findMany({ where: { id: { in: ids } }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] }),
+    prisma.task.groupBy({
+      by: ['listId'],
+      where: { listId: { in: ids }, parentId: null, status: { not: 'COMPLETED' } },
+      _count: { _all: true },
+    }),
+  ]);
+  const counts = new Map(open.map((g) => [g.listId, g._count._all]));
+  return lists.map((l) => ({ ...view(l, counts.get(l.id) ?? 0), access: access.get(l.id)!, ownerId: l.userId }));
 }

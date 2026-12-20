@@ -85,6 +85,7 @@ import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parseP
 import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
+import { listedFolders } from '../lib/client-hidden-folders.js';
 
 const log = createLogger('api:foreign-mailbox');
 
@@ -96,7 +97,7 @@ const { categories: _personalCategories, ...FOREIGN_SUMMARY_SELECT } = MESSAGE_S
 
 const FOLDER_SELECT = {
   id: true, name: true, displayName: true, parentId: true,
-  totalCount: true, unreadCount: true, isFavorite: true, sortOrder: true, color: true,
+  totalCount: true, unreadCount: true, isFavorite: true, sortOrder: true, color: true, clientHidden: true,
 } as const;
 
 const NO_ACCESS = { error: 'Kein Zugriff auf dieses Postfach', code: 'NO_ACCESS' };
@@ -263,7 +264,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     });
     // w3: folder permissions — visible folders plus their path; a path entry shows no counts
-    const shown = new Map(listableFolders(folders, f.rights).map((l) => [l.id, l.noSelect]));
+    const shown = new Map(listableFolders(listedFolders(folders), f.rights).map((l) => [l.id, l.noSelect]));
     res.json(folders.filter((x) => shown.has(x.id)).map((x) => {
       const noSelect = shown.get(x.id) === true;
       return {

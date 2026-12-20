@@ -1,3 +1,4 @@
+import { inlineDataImages } from './inline-images.js';
 import { Queue, Worker, UnrecoverableError, type Job } from 'bullmq';
 import { Readable } from 'stream';
 import nodemailer, { type SendMailOptions } from 'nodemailer';
@@ -191,6 +192,11 @@ export async function buildRawFromMessage(
       ...attachmentMimeFields(att),
     }))
   );
+  // 10.23: pasted images (data URIs) go out as inline parts with cid: references
+  const inline = msg.html ? inlineDataImages(msg.html) : { html: msg.html, parts: [] };
+  for (const p of inline.parts) {
+    attachments.push({ filename: p.filename, content: p.content, contentType: p.contentType, cid: p.cid, contentDisposition: 'inline' });
+  }
 
   // RFC 5321: SMTP requires CRLF (storage CRLF_STREAM_TRANSPORT, shared by every builder).
   const transport = nodemailer.createTransport(CRLF_STREAM_TRANSPORT);
@@ -210,7 +216,7 @@ export async function buildRawFromMessage(
     date:      new Date(msg.date),
     ...(msg.cc.length         ? { cc: msg.cc }                                : {}),
     // BCC: NEVER in the message headers — only in the SMTP envelope (job.to)
-    ...(msg.html              ? { html: msg.html }                            : {}),
+    ...(inline.html           ? { html: inline.html }                         : {}),
     ...(msg.text              ? { text: msg.text }                            : {}),
     ...(msg.inReplyTo         ? { inReplyTo:  msg.inReplyTo,
                                   references: msg.references ?? msg.inReplyTo } : {}),

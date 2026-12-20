@@ -5,6 +5,7 @@ import { uxDialogsDe, uxDialogsEn } from './uxDialogsTexts.ts';
 import { uxSettingsDe, uxSettingsEn } from './uxSettingsTexts.ts';
 import { uxMailDe, uxMailEn } from './uxMailTexts.ts';
 import { uxPimDe, uxPimEn } from './uxPimTexts.ts';
+import { uxSharingDe, uxSharingEn } from './uxSharingTexts.ts';
 
 // ── Mail command bar, reading-pane actions, app rail, shared command bar ─────
 // Spanish and Italian fall back to the English texts of this block.
@@ -2119,6 +2120,8 @@ const shellUiDe = {
   notifications_kind_mail:           'Neue E-Mail',
   notifications_kind_reminder:       'Erinnerung',
   notifications_kind_calendar:       'Kalender',
+  notifications_kind_sync:           'Synchronisierung',
+  sync_issue_notice:                 'Ihr Desktop-Mailprogramm meldet Synchronisierungsprobleme ({count} Elemente)',
   profile_open_mailbox:              'Weiteres Postfach öffnen',
   profile_shortcuts:                 'Tastenkombinationen',
   profile_about:                     'Über {product}',
@@ -2167,6 +2170,8 @@ const shellUiEn: Record<keyof typeof shellUiDe, string> = {
   notifications_kind_mail:           'New mail',
   notifications_kind_reminder:       'Reminder',
   notifications_kind_calendar:       'Calendar',
+  notifications_kind_sync:           'Sync',
+  sync_issue_notice:                 'Your desktop mail client reports sync issues ({count} items)',
   profile_open_mailbox:              'Open another mailbox',
   profile_shortcuts:                 'Keyboard shortcuts',
   profile_about:                     'About {product}',
@@ -2215,6 +2220,8 @@ const shellUiEs: Record<keyof typeof shellUiDe, string> = {
   notifications_kind_mail:           'Correo nuevo',
   notifications_kind_reminder:       'Recordatorio',
   notifications_kind_calendar:       'Calendario',
+  notifications_kind_sync:           'Sincronización',
+  sync_issue_notice:                 'Su programa de correo de escritorio informa de problemas de sincronización ({count} elementos)',
   profile_open_mailbox:              'Abrir otro buzón',
   profile_shortcuts:                 'Atajos de teclado',
   profile_about:                     'Acerca de {product}',
@@ -2263,6 +2270,8 @@ const shellUiIt: Record<keyof typeof shellUiDe, string> = {
   notifications_kind_mail:           'Nuova e-mail',
   notifications_kind_reminder:       'Promemoria',
   notifications_kind_calendar:       'Calendario',
+  notifications_kind_sync:           'Sincronizzazione',
+  sync_issue_notice:                 'Il programma di posta desktop segnala problemi di sincronizzazione ({count} elementi)',
   profile_open_mailbox:              'Apri un\'altra casella',
   profile_shortcuts:                 'Scorciatoie da tastiera',
   profile_about:                     'Informazioni su {product}',
@@ -2371,6 +2380,7 @@ const de = {
   ...uxSettingsDe,
   ...uxMailDe,
   ...uxPimDe,
+  ...uxSharingDe,
   // General
   language:                'Sprache',
   language_de:             'Deutsch',
@@ -2758,6 +2768,7 @@ const en: Record<TranslationKey, string> = {
   ...uxSettingsEn,
   ...uxMailEn,
   ...uxPimEn,
+  ...uxSharingEn,
   language:                'Language',
   language_de:             'German',
   language_en:             'English',
@@ -3131,6 +3142,7 @@ const es: Record<TranslationKey, string> = {
   ...uxSettingsEn,
   ...uxMailEn,
   ...uxPimEn,
+  ...uxSharingEn,
   language:                'Idioma',
   language_de:             'Alemán',
   language_en:             'Inglés',
@@ -3503,6 +3515,7 @@ const it: Record<TranslationKey, string> = {
   ...uxSettingsEn,
   ...uxMailEn,
   ...uxPimEn,
+  ...uxSharingEn,
   language:                'Lingua',
   language_de:             'Tedesco',
   language_en:             'Inglese',

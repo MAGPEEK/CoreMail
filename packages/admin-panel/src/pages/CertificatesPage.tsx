@@ -45,6 +45,7 @@ import {
   CERT_PROTOCOLS, isCertUsable, isStagingCert, MAIL_PROTOCOLS, PROTOCOL_PURPOSE, protocolBody, protocolHolder, protocolLabel,
   protocolsOf, protocolSwitchesLocked, sniOf, sniPreselect, takenFrom, toggleProtocol, type CertProtocol,
 } from '../lib/mailProtocols.js';
+import { NumberInput } from '../components/NumberInput.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -923,7 +924,7 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
         <ProtocolSwitches on={protocols} onChange={setProtocols} allCerts={allCerts} />
         <SniCheckboxes sni={sni} onChange={setSni} />
         <Field label={t('cox_cert_validity')} id={`${fid}-days`}>
-          <input id={`${fid}-days`} type="number" value={days} onChange={e => setDays(Number(e.target.value))}
+          <NumberInput id={`${fid}-days`} value={days} onValueChange={setDays}
             min={1} max={3650} className="input w-32" aria-describedby={`${fid}-days-hint`} />
           <p id={`${fid}-days-hint`} className="mt-1 text-xs text-fg-subtle">{t('cox_cert_validity_hint')}</p>
         </Field>

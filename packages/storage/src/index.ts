@@ -82,6 +82,8 @@ export * from './task-store.js';
 export * from './task-lists.js';
 export * from './task-attachments.js';
 export * from './note-store.js';
+export * from './share-access.js';
+export * from './task-comments.js';
 export * from './note-html.js';
 export * from './folder-permissions.js';
 export * from './flag-permissions.js';

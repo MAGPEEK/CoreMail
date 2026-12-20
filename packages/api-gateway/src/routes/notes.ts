@@ -12,6 +12,15 @@
  *   DELETE /api/v1/notes/:id              → trash; ?permanent=true deletes a trashed note for good
  *   POST   /api/v1/notes/:id/restore      out of the trash → note
  *   POST   /api/v1/notes/trash/empty      → { purged }
+ *
+ * 10.23 sharing (storage share-access.ts): `?notebookId=` of a notebook shared with the caller
+ * lists its notes (never the owner's trash, `view` is ignored); the other views stay the
+ * caller's own notes. GET / PATCH / DELETE of a note work for the owner and — writes only with
+ * WRITE — for grantees of its notebook; pin, restore, permanent delete and the trash are the
+ * owner's (others: 404). A grantee's delete moves the note into the owner's trash. Moving a note
+ * to another owner's notebook → 400 CROSS_OWNER_MOVE. PUT / PATCH take `baseUpdatedAt` (ISO):
+ * when the stored note is newer → 409 { error, code: 'NOTE_CONFLICT', note } (the current note).
+ * Changes reach the notebook's owner and every grantee (`notes` event).
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -19,9 +28,10 @@ import { patchSchema } from '../lib/zod-compat.js';
 import {
   prisma, normalizeCategories, createNote, updateNote, deleteNote, restoreNote, purgeNote, emptyNoteTrash,
   findOwnNote, ensureDefaultNotebook, noteListColumns, backfillNoteListColumns, NoteRuleError, MAX_NOTE_HTML_BYTES, type StoredNote,
+  createNoteAs, updateNoteAs, deleteNoteAs, resolveNote, resolveNotebook, notebookAudience, canWrite, NoteConflictError,
 } from '@coremail/storage';
 import { requireAuth } from '../middleware/auth.js';
-import { announceOnWrite } from '../lib/realtime.js';
+import { announceOnWrite, announceToOthers } from '../lib/realtime.js';
 import { categoryList, firstIssue } from '../lib/contact-input.js';
 
 export const notesRouter: RouterType = Router();
@@ -59,7 +69,17 @@ const NoteSchema = z.object({
   // 9.5: category names (the user's category list, as for mail)
   categories: categoryList.optional().default([]),
 });
-const NotePatchSchema = patchSchema(NoteSchema).extend({ pinned: z.boolean().optional() });
+const NotePatchSchema = patchSchema(NoteSchema).extend({
+  pinned: z.boolean().optional(),
+  // 10.23: the updatedAt the client edited (conflict check)
+  baseUpdatedAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'ISO date').optional(),
+});
+
+/** 10.23: owner and grantees of the notebooks hear about the write (the caller through announceOnWrite). */
+async function announceNotebooks(req: Request, ids: Array<string | null | undefined>): Promise<void> {
+  const books = ids.filter((x): x is string => !!x);
+  if (books.length > 0) announceToOthers(req.apiUser!.userId, await notebookAudience(books), { type: 'notes', action: 'update' });
+}
 
 const ListQuery = z.object({
   view: z.enum(['all', 'pinned', 'recent', 'trash']).optional().default('all'),
@@ -107,9 +127,18 @@ notesRouter.get('/', async (req: Request, res: Response) => {
 
   // notes from before 10.20 get their notebook first (a no-op once done)
   await ensureDefaultNotebook(req.apiUser!.userId);
-  const where: Record<string, unknown> = { userId: req.apiUser!.userId, deletedAt: view === 'trash' ? { not: null } : null };
-  if (view === 'pinned') where['pinnedAt'] = { not: null };
-  if (view === 'recent') where['updatedAt'] = { gte: new Date(Date.now() - RECENT_DAYS * 86_400_000) };
+  let ownerId = req.apiUser!.userId;
+  let sharedView = false;
+  if (notebookId) {
+    const book = await resolveNotebook(ownerId, notebookId);
+    if (!book) { res.json([]); return; }
+    sharedView = book.access !== 'owner';
+    ownerId = book.notebook.userId;
+  }
+  // 10.23: a shared notebook shows its live notes only (no trash, no owner pins)
+  const where: Record<string, unknown> = { userId: ownerId, deletedAt: view === 'trash' && !sharedView ? { not: null } : null };
+  if (view === 'pinned' && !sharedView) where['pinnedAt'] = { not: null };
+  if (view === 'recent' && !sharedView) where['updatedAt'] = { gte: new Date(Date.now() - RECENT_DAYS * 86_400_000) };
   if (notebookId) where['notebookId'] = notebookId;
   if (q.length >= 2) {
     where['OR'] = [
@@ -134,7 +163,7 @@ notesRouter.get('/', async (req: Request, res: Response) => {
     },
   });
   const legacy = rows.filter((n) => n.snippet === null).map((n) => n.id);
-  const filled = await backfillNoteListColumns(req.apiUser!.userId, legacy);
+  const filled = await backfillNoteListColumns(ownerId, legacy);
   const items = rows.map((n) => listItem({ ...n, ...filled.get(n.id) }));
   const ordered = view === 'all' ? [...items.filter((n) => n.pinnedAt), ...items.filter((n) => !n.pinnedAt)] : items;
   res.json(ordered);
@@ -147,9 +176,9 @@ notesRouter.post('/trash/empty', async (req: Request, res: Response) => {
 
 // GET /api/v1/notes/:id
 notesRouter.get('/:id', async (req: Request, res: Response) => {
-  const note = await findOwnNote(req.apiUser!.userId, (req.params as { id: string }).id);
-  if (!note) { res.status(404).json({ error: 'Note not found' }); return; }
-  res.json(noteDetail(note));
+  const r = await resolveNote(req.apiUser!.userId, (req.params as { id: string }).id);
+  if (!r) { res.status(404).json({ error: 'Note not found' }); return; }
+  res.json(noteDetail(r.note));
 });
 
 // POST /api/v1/notes
@@ -160,11 +189,12 @@ notesRouter.post('/', async (req: Request, res: Response) => {
   if (!color) { res.status(400).json(UNKNOWN_COLOR); return; }
   const { bodyHtml, notebookId, ...rest } = parsed.data;
   try {
-    const note = await createNote(req.apiUser!.userId, {
+    const note = await createNoteAs(req.apiUser!.userId, {
       ...rest, color, categories: normalizeCategories(rest.categories),
       ...(bodyHtml !== undefined ? { bodyHtml } : {}),
       ...(notebookId !== undefined ? { notebookId } : {}),
     });
+    await announceNotebooks(req, [note.notebookId]);
     res.status(201).json(noteDetail(note));
   } catch (err) { sendNoteRuleError(res, err); }
 });
@@ -175,13 +205,14 @@ async function patchNote(req: Request, res: Response): Promise<void> {
   const parsed = NotePatchSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request', ...firstIssue(parsed.error) }); return; }
   const userId = req.apiUser!.userId;
-  const stored = await findOwnNote(userId, id);
-  if (!stored) { res.status(404).json({ error: 'Note not found' }); return; }
+  const found = await resolveNote(userId, id);
+  if (!found || !canWrite(found.access)) { res.status(404).json({ error: 'Note not found' }); return; }
+  const stored = found.note;
   const d = parsed.data;
   const color = d.color !== undefined ? noteColorToStore(d.color, stored.color) : undefined;
   if (color === null) { res.status(400).json(UNKNOWN_COLOR); return; }
   try {
-    const note = await updateNote(userId, id, {
+    const note = await updateNoteAs(userId, id, {
       ...(d.subject !== undefined ? { subject: d.subject } : {}),
       ...(d.body !== undefined ? { body: d.body } : {}),
       ...(d.bodyHtml !== undefined ? { bodyHtml: d.bodyHtml } : {}),
@@ -189,10 +220,18 @@ async function patchNote(req: Request, res: Response): Promise<void> {
       ...(color !== undefined ? { color } : {}),
       ...(d.categories !== undefined ? { categories: normalizeCategories(d.categories) } : {}),
       ...(d.pinned !== undefined ? { pinned: d.pinned } : {}),
+      ...(d.baseUpdatedAt !== undefined ? { baseUpdatedAt: new Date(d.baseUpdatedAt) } : {}),
     });
     if (!note) { res.status(404).json({ error: 'Note not found' }); return; }
+    await announceNotebooks(req, [stored.notebookId, note.notebookId]);
     res.json(noteDetail(note));
-  } catch (err) { sendNoteRuleError(res, err); }
+  } catch (err) {
+    if (err instanceof NoteConflictError) {
+      res.status(409).json({ error: err.message, code: err.code, note: noteDetail(err.current) });
+      return;
+    }
+    sendNoteRuleError(res, err);
+  }
 }
 notesRouter.put('/:id', patchNote);
 notesRouter.patch('/:id', patchNote);
@@ -215,6 +254,8 @@ notesRouter.delete('/:id', async (req: Request, res: Response) => {
     res.json({ ok: true });
     return;
   }
-  if (!(await deleteNote(userId, id))) { res.status(404).json({ error: 'Note not found' }); return; }
+  const trashed = await deleteNoteAs(userId, id);
+  if (!trashed) { res.status(404).json({ error: 'Note not found' }); return; }
+  await announceNotebooks(req, [trashed.notebookId]);
   res.json({ ok: true });
 });

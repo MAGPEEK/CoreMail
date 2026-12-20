@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, Download, Paperclip, Plus, Star, Sun, Trash2, X } from 'lucide-react';
 import toast from 'react-hot-toast';
-import type { Task, TaskList } from '../../api/types.js';
+import type { SharePerson, Task, TaskList } from '../../api/types.js';
+import { AssigneeCard, TaskComments } from '../sharing/TaskSharing.js';
+import { assigneeCandidates, canWrite, isShared } from '../../lib/sharing.js';
 import { downloadFile } from '../../api/client.js';
 import type { TaskOps } from '../../hooks/useTaskOps.js';
 import { useWebmailFeatures } from '../../hooks/useWebmailFeatures.js';
@@ -60,6 +62,8 @@ interface Props {
   task: Task;
   tasks: Task[];
   lists: TaskList[];
+  /** 10.23: the list of the task (sharing, access). */
+  list?: TaskList | undefined;
   color: string;
   ops: TaskOps;
   /** The user's local day (YYYY-MM-DD): what "Mein Tag" means today. */
@@ -78,7 +82,7 @@ interface Props {
  * 10.21: stacked cards — title and steps, "Mein Tag", dates, categories, files, note.
  */
 export function TaskDetailPane({
-  className, task, tasks, lists, color, ops, today, createdText, titleRef, onClose, onBack, onDelete, onAllFields, onToggleDone,
+  className, task, tasks, lists, list, color, ops, today, createdText, titleRef, onClose, onBack, onDelete, onAllFields, onToggleDone,
 }: Props) {
   const t = useT();
   const categoryDefs = useCategoryDefs();
@@ -92,6 +96,8 @@ export function TaskDetailPane({
   const steps = task.parentId ? [] : subtasksOf(tasks, task.id);
   const files = task.attachments ?? [];
   const done = task.status === 'COMPLETED';
+  const writable = canWrite(list);
+  const shared = isShared(list);
   const important = task.priority === 'HIGH';
   const inMyDay = task.myDayDate === today;
   // grow with the text so a long title wraps instead of being cut off
@@ -135,13 +141,14 @@ export function TaskDetailPane({
               <ChevronLeft size={16} strokeWidth={1.5} aria-hidden="true" />
             </button>
           )}
-          <RoundCheck checked={done} color={color} label={t(done ? 'pim_mark_not_done' : 'pim_mark_done')} onToggle={onToggleDone} className="mt-1.5" />
+          <RoundCheck checked={done} color={color} label={t(done ? 'pim_mark_not_done' : 'pim_mark_done')} onToggle={onToggleDone} className="mt-1.5" disabled={!writable} />
           <textarea
             ref={titleRef}
             rows={1}
             value={title}
             aria-label={t('tk_title')}
             maxLength={500}
+            readOnly={!writable}
             onChange={(e) => { setTitle(e.target.value.replace(/\n/g, ' ')); if (e.target.value.trim()) schedule({ subject: e.target.value.replace(/\n/g, ' ').trim() }); }}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
             onBlur={() => { if (!title.trim()) setTitle(task.subject); flush(); }}
@@ -152,6 +159,7 @@ export function TaskDetailPane({
             aria-pressed={important}
             aria-label={t('tk_important')}
             title={t('tk_important')}
+            disabled={!writable}
             onClick={() => patch({ priority: important ? 'NORMAL' : 'HIGH' })}
             className={`${ICON_BTN} ${important ? 'text-fg' : ''}`}
           >
@@ -169,10 +177,12 @@ export function TaskDetailPane({
                 <li key={s.id} className="group flex items-center gap-3 min-h-10 max-md:min-h-11">
                   <RoundCheck checked={s.status === 'COMPLETED'} color={color}
                     label={t(s.status === 'COMPLETED' ? 'pim_mark_not_done' : 'pim_mark_done')}
+                    disabled={!writable}
                     onToggle={() => { void ops.complete(s, s.status !== 'COMPLETED'); }} />
                   <input
                     defaultValue={s.subject}
                     aria-label={t('tk_step_name')}
+                    readOnly={!writable}
                     maxLength={500}
                     onBlur={(e) => {
                       const v = e.currentTarget.value.trim();
@@ -182,13 +192,15 @@ export function TaskDetailPane({
                     onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                     className={`flex-1 min-w-0 bg-transparent text-base rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg ${s.status === 'COMPLETED' ? 'line-through text-fg-subtle' : 'text-fg'}`}
                   />
-                  <button type="button" className={`${ICON_BTN} opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100`}
-                    aria-label={t('tk_step_delete')} title={t('tk_step_delete')} onClick={() => { void ops.remove(s.id); }}>
-                    <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
-                  </button>
+                  {writable && (
+                    <button type="button" className={`${ICON_BTN} opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100`}
+                      aria-label={t('tk_step_delete')} title={t('tk_step_delete')} onClick={() => { void ops.remove(s.id); }}>
+                      <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+                  )}
                 </li>
               ))}
-              <li className="flex items-center gap-3 min-h-10 max-md:min-h-11">
+              {writable && <li className="flex items-center gap-3 min-h-10 max-md:min-h-11">
                 <Plus size={16} strokeWidth={1.5} className="shrink-0 mx-0.5 text-fg-subtle" aria-hidden="true" />
                 <input
                   value={newStep}
@@ -199,12 +211,24 @@ export function TaskDetailPane({
                   onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addStep(); } }}
                   className="flex-1 min-w-0 bg-transparent text-base text-fg placeholder-fg-subtle rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg"
                 />
-              </li>
+              </li>}
             </ul>
           </section>
         )}
       </Card>
 
+      {shared && !task.parentId && (
+        <Card label={t('as_assigned_label')}>
+          <AssigneeCard
+            assignee={task.assignee}
+            candidates={assigneeCandidates(list)}
+            canEdit={writable}
+            onAssign={(p: SharePerson | null) => { void ops.assign(task.id, p); }}
+          />
+        </Card>
+      )}
+
+      <fieldset disabled={!writable} className="contents">
       {!task.parentId && (
         <Card>
           {inMyDay ? (
@@ -326,15 +350,25 @@ export function TaskDetailPane({
 
       <Card>
         <span className={`${LABEL} block mb-1`}>{t('tk_note')}</span>
-        <RichNoteEditor html={note} label={t('tk_note')} onChange={(html, text) => { setNote(html); schedule({ body: text, bodyHtml: html }); }} />
+        <RichNoteEditor html={note} label={t('tk_note')} readOnly={!writable} onChange={(html, text) => { setNote(html); schedule({ body: text, bodyHtml: html }); }} />
       </Card>
+      </fieldset>
+
+      {shared && !task.parentId && (
+        <Card label={t('as_comments')}>
+          <h3 className={`${LABEL} block mb-2`}>{t('as_comments')}</h3>
+          <TaskComments taskId={task.id} canWrite={writable} />
+        </Card>
+      )}
 
       <footer className={`shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 ${PANE_CARD_CLASS}`}>
         <p className="flex-1 min-w-0 text-sm text-fg-subtle truncate">{fmt(t('tk_created'), { when: createdText })}</p>
-        <button type="button" className="btn-secondary text-sm max-md:min-h-11" onClick={() => { flush(); onAllFields(); }}>{t('tk_all_fields')}</button>
-        <button type="button" className="btn-secondary text-sm max-md:min-h-11 inline-flex items-center gap-1.5 text-danger-fg" onClick={onDelete}>
-          <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />{t('tk_delete')}
-        </button>
+        {writable && <button type="button" className="btn-secondary text-sm max-md:min-h-11" onClick={() => { flush(); onAllFields(); }}>{t('tk_all_fields')}</button>}
+        {writable && (
+          <button type="button" className="btn-secondary text-sm max-md:min-h-11 inline-flex items-center gap-1.5 text-danger-fg" onClick={onDelete}>
+            <Trash2 size={16} strokeWidth={1.5} aria-hidden="true" />{t('tk_delete')}
+          </button>
+        )}
       </footer>
     </section>
   );
