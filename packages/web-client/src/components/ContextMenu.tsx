@@ -129,7 +129,7 @@ export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }:
       data-coremail-contextmenu
       // long menus (e.g. the compose font list) scroll inside the viewport
       className="fixed z-[100] min-w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-surface border border-line rounded-md shadow-lg py-1 text-sm select-none animate-fly-in"
-      style={{ left: pos.x, top: pos.y }}
+      style={{ left: pos.x, top: pos.y, transformOrigin: `${x - pos.x}px ${y - pos.y}px` }}
       onContextMenu={(e) => e.preventDefault()}
       onKeyDown={onMenuKeyDown}
     >
@@ -151,7 +151,7 @@ export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }:
                       key={c}
                       type="button"
                       onClick={() => { item.onPick?.(c); onClose(); }}
-                      className={`w-5 h-5 rounded-full transition-all duration-150 hover:scale-125 active:scale-90 ${
+                      className={`w-5 h-5 rounded-full transition-transform duration-150 active:scale-90 ${
                         isActive ? 'ring-2 ring-offset-1 ring-line-strong' : 'ring-1 ring-inset ring-line'
                       }`}
                       style={{ backgroundColor: c }}
@@ -205,8 +205,8 @@ export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }:
                 item.disabled
                   ? 'text-fg-disabled cursor-not-allowed'
                   : item.danger
-                    ? 'text-danger-fg hover:bg-danger-bg focus:bg-danger-bg'
-                    : 'text-fg-muted hover:bg-surface-2 focus:bg-surface-2'
+                    ? 'text-danger-fg hover:bg-danger-bg active:bg-danger-bg focus:bg-danger-bg'
+                    : 'text-fg-muted hover:bg-surface-2 active:bg-surface-3 focus:bg-surface-2'
               }`}
             >
               <span className="w-4 h-4 flex items-center justify-center shrink-0 text-fg-subtle" aria-hidden="true">

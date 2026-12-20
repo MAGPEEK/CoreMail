@@ -380,7 +380,7 @@ export function CalendarSidebar({
         {/* Checkbox / color circle */}
         <button
           onClick={() => toggleCalendar(cal.id)}
-          className="shrink-0 w-4 h-4 rounded-full border-2 flex items-center justify-center transition-all duration-150 active:scale-90"
+          className="shrink-0 w-4 h-4 rounded-full border-2 flex items-center justify-center transition duration-150 active:scale-90"
           style={{
             borderColor: cal.color,
             backgroundColor: isHidden ? 'transparent' : cal.color,
@@ -389,7 +389,7 @@ export function CalendarSidebar({
           aria-checked={!isHidden}
           aria-label={cal.name}
         >
-          {!isHidden && <span className="text-[10px] leading-none" style={{ color: readableTextOn(cal.color) }}>✓</span>}
+          {!isHidden && <span className="text-xs leading-none" style={{ color: readableTextOn(cal.color) }}>✓</span>}
         </button>
 
         {isShared
@@ -400,7 +400,7 @@ export function CalendarSidebar({
         <div className="flex-1 min-w-0">
           <span className="block text-sm text-fg-muted truncate" title={cal.name}>{cal.name}</span>
           {isShared && (
-            <span className="block text-[10px] text-fg-subtle truncate" title={cal.ownerDisplayName ?? cal.ownerEmail ?? undefined}>
+            <span className="block text-xs text-fg-subtle truncate" title={cal.ownerDisplayName ?? cal.ownerEmail ?? undefined}>
               {t(cal.permission === 'WRITE' ? 'dlg_perm_edit_short' : 'dlg_perm_read_short')} · {cal.ownerDisplayName ?? cal.ownerEmail ?? '?'}
             </span>
           )}
@@ -416,7 +416,7 @@ export function CalendarSidebar({
               items: isShared ? buildSharedMenu(cal) : buildOwnedMenu(cal),
             });
           }}
-          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100 p-1 rounded hover:bg-surface-3 text-fg-subtle transition-all duration-150 active:scale-90"
+          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100 p-1 rounded hover:bg-surface-3 text-fg-subtle transition duration-150 active:scale-90"
           aria-label={t('dlg_options')}
         >
           <MoreHorizontal size={14} />
@@ -440,7 +440,7 @@ export function CalendarSidebar({
       <div className="px-3 my-2">
         <button
           onClick={() => setDialog({ kind: 'create' })}
-          className="w-full flex items-center gap-2 px-2 py-1.5 text-sm text-accent-fg hover:bg-accent/10 rounded transition-all duration-150 active:scale-95"
+          className="w-full flex items-center gap-2 px-2 py-1.5 text-sm text-accent-fg hover:bg-accent/10 rounded transition duration-150 active:scale-95"
         >
           <Plus size={15} />
           <span className="font-medium">{t('dlg_cal_add')}</span>
@@ -452,7 +452,7 @@ export function CalendarSidebar({
         <button
           onClick={() => setExpandedOwned(!expandedOwned)}
           aria-expanded={expandedOwned}
-          className="w-full flex items-center gap-1 mt-2 mb-1 px-2 text-xs font-semibold text-fg-subtle uppercase tracking-wide hover:text-fg-muted"
+          className="w-full flex items-center gap-1 mt-2 mb-1 px-2 text-xs font-medium text-fg-subtle hover:text-fg-muted"
         >
           {expandedOwned ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           {t('cal_share_my_calendars')}
@@ -470,7 +470,7 @@ export function CalendarSidebar({
             <button
               onClick={() => setExpandedShared(!expandedShared)}
               aria-expanded={expandedShared}
-              className="w-full flex items-center gap-1 mt-3 mb-1 px-2 text-xs font-semibold text-fg-subtle uppercase tracking-wide hover:text-fg-muted"
+              className="w-full flex items-center gap-1 mt-3 mb-1 px-2 text-xs font-medium text-fg-subtle hover:text-fg-muted"
             >
               {expandedShared ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               {t('cal_share_shared_with_me')}

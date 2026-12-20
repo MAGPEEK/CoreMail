@@ -132,8 +132,8 @@ export function ConversationReader({ threadId }: { threadId: string }) {
 
   return (
     <div className="flex-1 flex flex-col bg-surface overflow-hidden">
-      <div className="px-6 py-4 border-b border-line shrink-0 animate-page-in">
-        <h2 className="text-lg font-semibold text-fg">{subject}</h2>
+      <div className="px-6 py-4 border-b border-line shrink-0">
+        <h2 className="text-lg font-semibold leading-snug text-fg">{subject}</h2>
       </div>
       <div className="flex-1 overflow-y-auto" aria-label={fmt(t('conv_reader'), { subject })}>
         {cardStack(data, order).map((m) => (openIds.includes(m.id) ? (

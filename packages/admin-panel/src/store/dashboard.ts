@@ -90,6 +90,7 @@ export const useDashboardStore = create<DashboardStore>()(
       // indices down by 1, hence the correction via `to - 1`.
       moveWidget: (from, to) => {
         const current = get().order;
+        if (!Number.isInteger(from) || !Number.isInteger(to)) return;
         if (from < 0 || from >= current.length) return;
         if (to < 0 || to > current.length) return;
         if (from === to || from + 1 === to) return; // no no-op move

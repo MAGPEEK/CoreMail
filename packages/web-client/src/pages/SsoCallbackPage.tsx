@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ShieldCheck } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { api, exchangeSsoCode, type MfaMethod } from '../api/client.js';
 import { useAuthStore } from '../store/auth.js';
 import type { UserProfile } from '../api/types.js';
 import { useT } from '../i18n/useT.js';
 import { MfaChallengeForm } from '../components/MfaChallengeForm.js';
+import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 import { ssoExchangeError } from '../lib/ssoCallback.js';
 
 interface MfaStep { challengeToken: string; method: string; methods: MfaMethod[] | undefined }
@@ -67,11 +68,9 @@ export function SsoCallbackPage() {
 
   // MFA step: "back" returns to the login; a reason (e.g. too many failed codes) stays visible here
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-accent to-blue-800">
+    <AuthShell>
       <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm space-y-4">
-        <h1 className="text-lg font-bold text-fg flex items-center gap-2">
-          <ShieldCheck size={18} /> Single Sign-On
-        </h1>
+        <AuthBrandHeader subtitle={t('sso_title')} />
         {mfa && !error ? (
           <MfaChallengeForm
             challengeToken={mfa.challengeToken}
@@ -87,9 +86,11 @@ export function SsoCallbackPage() {
             <Link to="/login" className="text-sm text-accent-fg hover:underline">{t('auth_back_to_login')}</Link>
           </>
         ) : (
-          <p className="text-sm text-fg-subtle animate-pulse">{t('auth_completing')}</p>
+          <p className="text-sm text-fg-subtle flex items-center gap-2">
+            <Loader2 size={16} className="animate-spin" aria-hidden="true" />{t('auth_completing')}
+          </p>
         )}
       </div>
-    </div>
+    </AuthShell>
   );
 }

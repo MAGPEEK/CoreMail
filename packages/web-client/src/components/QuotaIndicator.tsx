@@ -26,16 +26,16 @@ export function QuotaIndicator({ sharedMailboxId, label, className }: { sharedMa
       : data.level === 'warning' ? t('quota_warning') : null;
   return (
     <div className={className ?? 'px-3 py-2 border-t border-line'} title={`${pct.toFixed(1)} %`}>
-      {label && <p className="mb-1 text-[11px] font-medium text-fg-muted truncate">{label}</p>}
+      {label && <p className="mb-1 text-xs font-medium text-fg-muted truncate">{label}</p>}
       <div className="h-1.5 w-full bg-surface-3 rounded-full overflow-hidden"
         role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}
         {...(label ? { 'aria-label': label } : {})}>
         <div className={`h-full ${color.bar}`} style={{ width: `${pct}%` }} />
       </div>
-      <p className={`mt-1 text-[11px] ${color.text}`}>
+      <p className={`mt-1 text-xs ${color.text}`}>
         {fmt(t('quota_used'), { used: fmtQuotaBytes(data.usedBytes), total: fmtQuotaBytes(data.prohibitSendReceiveBytes) })}
       </p>
-      {notice && <p className={`text-[11px] font-medium ${color.text}`}>{notice}</p>}
+      {notice && <p className={`text-xs font-medium ${color.text}`}>{notice}</p>}
     </div>
   );
 }

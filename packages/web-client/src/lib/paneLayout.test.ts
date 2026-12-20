@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GLASS_EDGE, ON_PICTURE, PANE_CARD_CLASS, paneAttr } from './paneLayout.ts';
 
-test('10.15.0 paneAttr: the level only while a picture is shown; unknown values and reduced transparency → subtle', () => {
+test('10.15.0 paneAttr: the level only while a picture is shown; unknown values → subtle, reduced transparency → off', () => {
   assert.equal(paneAttr(false, 'strong'), 'off');
   assert.equal(paneAttr(true, 'subtle'), 'subtle');
   assert.equal(paneAttr(true, 'medium'), 'medium');
   assert.equal(paneAttr(true, 'strong'), 'strong');
   assert.equal(paneAttr(true, 'huge'), 'subtle');
-  assert.equal(paneAttr(true, 'strong', true), 'subtle');
+  assert.equal(paneAttr(true, 'strong', true), 'off');
   assert.equal(paneAttr(false, 'strong', true), 'off');
 });
 

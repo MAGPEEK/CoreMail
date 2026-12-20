@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Fingerprint, Plus, Trash2, RefreshCw, CheckCircle2, XCircle,
-  TestTube2, ExternalLink, Edit2, AlertTriangle, Copy,
+  TestTube2, ExternalLink, Edit2, AlertTriangle, Copy, Check, X,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import toast from 'react-hot-toast';
@@ -72,6 +72,17 @@ const PRESET_PROVIDERS: { name: string; url: string; hintKey?: TranslationKey; r
 
 const input = 'w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg';
 const labelCls = 'text-xs font-medium text-fg-muted block mb-1';
+
+/** Status mark in the provider summary: icon in the matching text colour + text. */
+function Mark({ kind, children }: { kind: 'ok' | 'no' | 'warn'; children: React.ReactNode }) {
+  const Icon = kind === 'ok' ? Check : kind === 'no' ? X : AlertTriangle;
+  const tone = kind === 'ok' ? 'text-success-fg' : kind === 'no' ? 'text-danger-fg' : 'text-warning-fg';
+  return (
+    <span className="inline-flex items-center gap-1">
+      <Icon size={14} className={tone} aria-hidden="true" />{children}
+    </span>
+  );
+}
 
 function DiscoveryBox({ r }: { r: DiscoveryResult }) {
   const t = useT();
@@ -428,10 +439,10 @@ function ProvidersSection() {
               </div>
               <div className="pt-3 border-t border-line flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg-subtle">
                 <span>Client ID: <code className="font-mono text-fg-muted">{p.clientId}</code></span>
-                <span>{p.autoProvision ? `✓ ${t('aux_sso_autoprov')}` : `✗ ${t('aux_sso_no_autoprov')}`}</span>
-                <span>{p.requireEmailVerified ? `✓ ${t('aux_sso_verified_required')}` : `⚠ ${t('aux_sso_verified_unchecked')}`}</span>
-                {p.allowLinking && <span>✓ {t('aux_sso_linking_short')}</span>}
-                {p.requireMfa && <span>✓ {t('aux_sso_mfa_short')}</span>}
+                {p.autoProvision ? <Mark kind="ok">{t('aux_sso_autoprov')}</Mark> : <Mark kind="no">{t('aux_sso_no_autoprov')}</Mark>}
+                {p.requireEmailVerified ? <Mark kind="ok">{t('aux_sso_verified_required')}</Mark> : <Mark kind="warn">{t('aux_sso_verified_unchecked')}</Mark>}
+                {p.allowLinking && <Mark kind="ok">{t('aux_sso_linking_short')}</Mark>}
+                {p.requireMfa && <Mark kind="ok">{t('aux_sso_mfa_short')}</Mark>}
               </div>
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-fg-subtle shrink-0">{t('aux_sso_redirect_uri')}:</span>

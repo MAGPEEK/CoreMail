@@ -198,7 +198,7 @@ export function SenderListsSection() {
                   </td>
                   <td className="px-3 py-2">
                     <IdnText display={patternDisplay(e)} />
-                    <span className="block text-[10px] text-fg-subtle">{PATTERN_TYPE_LABEL[e.patternType]}</span>
+                    <span className="block text-xs text-fg-subtle">{PATTERN_TYPE_LABEL[e.patternType]}</span>
                   </td>
                   <td className="px-3 py-2 text-xs text-fg-muted">
                     {SCOPE_LABEL[e.scope]}

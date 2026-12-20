@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle, MailCheck, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle, XCircle } from 'lucide-react';
 import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 import { useT } from '../i18n/useT.js';
 
@@ -40,11 +40,6 @@ export function RecoveryEmailConfirmPage() {
       <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm">
         <AuthBrandHeader
           subtitle={t('sspr_confirm_title')}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <MailCheck size={22} className="text-white" aria-hidden="true" />
-            </div>
-          }
         />
         <div className="text-center space-y-4" role="status" aria-live="polite">
           {state === 'checking' && (
@@ -55,19 +50,21 @@ export function RecoveryEmailConfirmPage() {
           )}
           {state === 'done' && (
             <>
-              <CheckCircle size={48} className="mx-auto text-success-fg" aria-hidden="true" />
-              <p className="text-sm text-fg-muted">{t('sspr_confirm_done')}</p>
+              <p className="flex items-center justify-center gap-2 text-sm text-fg-muted">
+                <CheckCircle size={20} className="shrink-0 text-success-fg" aria-hidden="true" />{t('sspr_confirm_done')}
+              </p>
             </>
           )}
           {state === 'failed' && (
             <>
-              <XCircle size={48} className="mx-auto text-danger-fg" aria-hidden="true" />
-              <p className="text-sm text-fg-muted">{t('sspr_confirm_failed')}</p>
+              <p className="flex items-center justify-center gap-2 text-sm text-fg-muted">
+                <XCircle size={20} className="shrink-0 text-danger-fg" aria-hidden="true" />{t('sspr_confirm_failed')}
+              </p>
             </>
           )}
           {state !== 'checking' && (
             <Link to="/login" className="flex items-center justify-center gap-1.5 text-sm text-fg-subtle hover:text-fg-muted py-1">
-              <ArrowLeft size={13} aria-hidden="true" /> {t('sspr_back_to_login')}
+              <ArrowLeft size={16} aria-hidden="true" /> {t('sspr_back_to_login')}
             </Link>
           )}
         </div>

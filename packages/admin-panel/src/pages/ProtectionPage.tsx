@@ -26,6 +26,7 @@ import { SaveBar } from '../components/SaveBar.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
 import { useT } from '../i18n/useT.js';
 import { useLanguageStore } from '../store/language.js';
+import { fmtNum } from '../lib/format.js';
 import { changeCount, changedKeys, hasUnsaved } from '../lib/unsaved.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -188,7 +189,7 @@ function NumInput({ label, value, onChange, min, max, step = 1, hint }:
     <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-b border-line last:border-0">
       <div className="min-w-0 flex-1">
         <label htmlFor={id} className="text-sm text-fg-muted">{label}</label>
-        <p className="text-[11px] text-fg-subtle mt-0.5">{hint}</p>
+        <p className="text-xs text-fg-subtle mt-0.5">{hint}</p>
       </div>
       <input
         id={id} type="number" min={min} max={max} step={step} value={value}
@@ -325,16 +326,16 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
           {r?.online && stat && (
             <div className="grid grid-cols-3 gap-2 pt-1 border-t border-line">
               <div className="text-center">
-                <p className="text-lg font-bold text-fg">{(stat.scanned ?? 0).toLocaleString()}</p>
-                <p className="text-[10px] text-fg-subtle">{t('smx_ov_scanned')}</p>
+                <p className="text-lg font-semibold text-fg tabular-nums">{fmtNum(stat.scanned ?? 0)}</p>
+                <p className="text-xs text-fg-subtle">{t('smx_ov_scanned')}</p>
               </div>
               <div className="text-center">
-                <p className="text-lg font-bold text-danger-fg">{(stat.spam_count ?? 0).toLocaleString()}</p>
-                <p className="text-[10px] text-fg-subtle">Spam</p>
+                <p className="text-lg font-semibold text-danger-fg tabular-nums">{fmtNum(stat.spam_count ?? 0)}</p>
+                <p className="text-xs text-fg-subtle">Spam</p>
               </div>
               <div className="text-center">
-                <p className="text-lg font-bold text-success-fg">{(stat.ham_count ?? 0).toLocaleString()}</p>
-                <p className="text-[10px] text-fg-subtle">Ham</p>
+                <p className="text-lg font-semibold text-success-fg tabular-nums">{fmtNum(stat.ham_count ?? 0)}</p>
+                <p className="text-xs text-fg-subtle">Ham</p>
               </div>
             </div>
           )}
@@ -393,7 +394,7 @@ function OverviewSection({ settings, caps }: { settings: SecuritySettings; caps:
       {/* Feature matrix */}
       <div className="card overflow-hidden">
         <div className="px-4 py-2.5 bg-surface-2 border-b border-line">
-          <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t('smx_ov_active_measures')}</p>
+          <p className="text-xs font-semibold text-fg-subtle">{t('smx_ov_active_measures')}</p>
         </div>
         <table className="w-full text-sm">
           <tbody className="divide-y divide-line">
@@ -458,12 +459,12 @@ function RspamdSection({ settings, onSave, pending }: SectionProps) {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {[
             { label: t('smx_rspamd_version'), value: stat.version ?? '—' },
-            { label: t('smx_ov_scanned'),     value: (stat.scanned ?? 0).toLocaleString() },
-            { label: 'Spam',                  value: (stat.spam_count ?? 0).toLocaleString() },
+            { label: t('smx_ov_scanned'),     value: fmtNum(stat.scanned ?? 0) },
+            { label: 'Spam',                  value: fmtNum(stat.spam_count ?? 0) },
             { label: t('smx_ov_uptime'),      value: stat.uptime ? `${Math.floor(stat.uptime / 3600)}h` : '—' },
           ].map(s => (
             <div key={s.label} className="card p-3 text-center">
-              <p className="text-lg font-bold text-fg">{s.value}</p>
+              <p className="text-lg font-semibold text-fg tabular-nums">{s.value}</p>
               <p className="text-xs text-fg-subtle">{s.label}</p>
             </div>
           ))}
@@ -472,7 +473,7 @@ function RspamdSection({ settings, onSave, pending }: SectionProps) {
 
       {/* ── Action thresholds ──────────────────────────────────────────── */}
       <div className="card p-4 space-y-1">
-        <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide pb-2 border-b border-line">
+        <p className="text-xs font-semibold text-fg-subtle pb-2 border-b border-line">
           {t('smx_rspamd_thresholds')}
         </p>
         <div className="bg-info-bg border border-info-line rounded-lg px-3 py-2 text-xs text-info-fg my-2">
@@ -552,7 +553,7 @@ function ActionBadge({ action }: { action: DnsblZone['action'] }) {
   } as const;
   const labels = { REJECT: t('smx_dnsbl_reject'), TAG: t('smx_dnsbl_tag'), SCORE_ONLY: 'Score' } as const;
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${styles[action]}`}>
+    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold border ${styles[action]}`}>
       {labels[action]}
     </span>
   );
@@ -713,7 +714,7 @@ function DnsblSection({ settings, onSave, pending, rspamdAbsent }: SectionProps 
                   {t('smx_dnsbl_whitelist')}
                 </label>
               </div>
-              <p className="text-[11px] text-fg-subtle">{t('smx_dnsbl_score_hint')}</p>
+              <p className="text-xs text-fg-subtle">{t('smx_dnsbl_score_hint')}</p>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setShowAdd(false)} className="btn-ghost text-sm">{t('action_cancel')}</button>
                 <button
@@ -739,13 +740,13 @@ function DnsblSection({ settings, onSave, pending, rspamdAbsent }: SectionProps 
                       <span className="text-sm font-semibold text-fg">{z.name}</span>
                       <code className="text-xs text-fg-subtle">{z.host}</code>
                       {z.isWhitelist && (
-                        <span className="text-[10px] bg-success-bg text-success-fg border border-success-line px-1.5 py-0.5 rounded">WHITELIST</span>
+                        <span className="text-xs bg-success-bg text-success-fg border border-success-line px-1.5 py-0.5 rounded">WHITELIST</span>
                       )}
                       {z.isBuiltin && (
-                        <span className="text-[10px] bg-surface-2 text-fg-muted px-1.5 py-0.5 rounded">{t('smx_dnsbl_builtin')}</span>
+                        <span className="text-xs bg-surface-2 text-fg-muted px-1.5 py-0.5 rounded">{t('smx_dnsbl_builtin')}</span>
                       )}
                       {!z.enabled && (
-                        <span className="text-[10px] bg-surface-3 text-fg-muted px-1.5 py-0.5 rounded">{t('smx_state_off')}</span>
+                        <span className="text-xs bg-surface-3 text-fg-muted px-1.5 py-0.5 rounded">{t('smx_state_off')}</span>
                       )}
                       <ActionBadge action={z.action} />
                     </div>
@@ -821,7 +822,7 @@ function DnsblSection({ settings, onSave, pending, rspamdAbsent }: SectionProps 
                     : <XCircle size={14} className="text-fg-subtle" />}
                   <span className="font-medium">{r.name}</span>
                   <code className="text-xs text-fg-subtle">{r.host}</code>
-                  {!r.enabled && <span className="text-[10px] bg-surface-3 px-1.5 rounded">{t('smx_state_off')}</span>}
+                  {!r.enabled && <span className="text-xs bg-surface-3 px-1.5 rounded">{t('smx_state_off')}</span>}
                   <span className="ml-auto text-xs">
                     {r.listed
                       ? <span className={r.isWhitelist ? 'text-success-fg font-mono' : 'text-danger-fg font-mono'}>{t('smx_dnsbl_listed')} → {r.response}</span>
@@ -855,7 +856,7 @@ function DnsblSection({ settings, onSave, pending, rspamdAbsent }: SectionProps 
           {stats && (
             <>
               <div className="card p-4">
-                <p className="text-2xl font-bold text-fg">{stats.total.toLocaleString(lang)}</p>
+                <p className="text-2xl font-semibold text-fg tabular-nums">{stats.total.toLocaleString(lang)}</p>
                 <p className="text-xs text-fg-subtle">{t('smx_dnsbl_hits_in').replace('{period}', daysLabel(stats.days))}</p>
               </div>
 
@@ -957,9 +958,9 @@ function GreylistingSection({ settings, onSave, pending }: SectionProps) {
           { label: t('smx_grey_protocol'), value: 'SMTP 451',   sub: t('smx_grey_temp_error') },
         ].map(c => (
           <div key={c.label} className="card p-3 text-center">
-            <p className="text-lg font-bold text-fg">{c.value}</p>
+            <p className="text-lg font-semibold text-fg tabular-nums">{c.value}</p>
             <p className="text-xs text-fg-subtle">{c.label}</p>
-            <p className="text-[10px] text-fg-subtle mt-0.5">{c.sub}</p>
+            <p className="text-xs text-fg-subtle mt-0.5">{c.sub}</p>
           </div>
         ))}
       </div>
@@ -986,7 +987,7 @@ function GreylistingSection({ settings, onSave, pending }: SectionProps) {
           {t('smx_grey_wl_warn')}
         </div>
         {whitelist.length === 0 && (
-          <p className="text-xs text-fg-subtle italic">{t('smx_grey_wl_empty')}</p>
+          <p className="text-xs text-fg-subtle">{t('smx_grey_wl_empty')}</p>
         )}
         <div className="space-y-1.5">
           {whitelist.map(e => (
@@ -1070,7 +1071,7 @@ function GeoipSection({ settings, onSave, pending }: SectionProps) {
                 mode === m ? 'border-accent-fg bg-accent/10 text-accent-fg' : 'border-line text-fg-muted hover:border-line-strong'
               }`}>
               <p className="font-semibold">{MODES[m].title}</p>
-              <p className="text-[10px] mt-0.5 text-fg-subtle">{MODES[m].desc}</p>
+              <p className="text-xs mt-0.5 text-fg-subtle">{MODES[m].desc}</p>
             </button>
           ))}
         </div>

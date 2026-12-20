@@ -5,7 +5,7 @@
  */
 import { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
-import { Lock, CheckCircle, XCircle, Eye, EyeOff, KeyRound, ArrowLeft, ShieldCheck } from 'lucide-react';
+import { Lock, CheckCircle, XCircle, Eye, EyeOff, ArrowLeft, ShieldCheck } from 'lucide-react';
 import { api } from '../api/client.js';
 import { ApiError } from '../lib/errors.js';
 import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
@@ -113,11 +113,6 @@ export function ResetPasswordPage() {
       <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm">
         <AuthBrandHeader
           subtitle={t('sspr_reset_subtitle')}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <KeyRound size={22} className="text-white" aria-hidden="true" />
-            </div>
-          }
         />
 
         {tokenValid === null && (
@@ -129,22 +124,26 @@ export function ResetPasswordPage() {
 
         {tokenValid === false && !success && (
           <div className="text-center space-y-4" role="alert">
-            <XCircle size={48} className="mx-auto text-danger-fg" aria-hidden="true" />
-            <h2 className="font-semibold text-fg">{t('sspr_invalid_title')}</h2>
+            <h2 className="font-semibold text-fg flex items-center justify-center gap-2">
+              <XCircle size={20} className="shrink-0 text-danger-fg" aria-hidden="true" />
+              {t('sspr_invalid_title')}
+            </h2>
             <p className="text-sm text-fg-muted">{t('sspr_invalid_text')}</p>
-            <Link to="/forgot-password" className="btn-primary w-full justify-center py-2 text-sm">
+            <Link to="/forgot-password" className="btn-primary w-full justify-center text-sm">
               {t('sspr_request_new')}
             </Link>
             <Link to="/login" className="flex items-center justify-center gap-1.5 text-sm text-fg-subtle hover:text-fg-muted py-1">
-              <ArrowLeft size={13} aria-hidden="true" /> {t('sspr_back_to_login')}
+              <ArrowLeft size={16} aria-hidden="true" /> {t('sspr_back_to_login')}
             </Link>
           </div>
         )}
 
         {success && (
           <div className="text-center space-y-4" role="status" aria-live="polite">
-            <CheckCircle size={48} className="mx-auto text-success-fg" aria-hidden="true" />
-            <h2 className="font-semibold text-fg">{t('sspr_done_title')}</h2>
+            <h2 className="font-semibold text-fg flex items-center justify-center gap-2">
+              <CheckCircle size={20} className="shrink-0 text-success-fg" aria-hidden="true" />
+              {t('sspr_done_title')}
+            </h2>
             <p className="text-sm text-fg-muted">{t('sspr_done_text')}</p>
           </div>
         )}
@@ -156,7 +155,7 @@ export function ResetPasswordPage() {
             <div>
               <label htmlFor="sspr-new-pw" className="block text-sm font-medium text-fg-muted mb-1">{t('sspr_new_pw')}</label>
               <div className="relative">
-                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
+                <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
                   id="sspr-new-pw"
                   type={showPw ? 'text' : 'password'}
@@ -173,7 +172,7 @@ export function ResetPasswordPage() {
                   onClick={() => setShowPw((v) => !v)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg-muted"
                 >
-                  {showPw ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                  {showPw ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
                 </button>
               </div>
               <PasswordStrengthBar password={password} minLen={minLen} />
@@ -182,7 +181,7 @@ export function ResetPasswordPage() {
             <div>
               <label htmlFor="sspr-confirm-pw" className="block text-sm font-medium text-fg-muted mb-1">{t('sspr_confirm_pw')}</label>
               <div className="relative">
-                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
+                <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
                   id="sspr-confirm-pw"
                   type={showPw ? 'text' : 'password'}
@@ -203,7 +202,7 @@ export function ResetPasswordPage() {
             {mfaRequired && (
               <fieldset className="space-y-2 border-t border-line pt-4">
                 <legend className="flex items-center gap-1.5 text-sm font-medium text-fg">
-                  <ShieldCheck size={15} className="text-accent-fg" aria-hidden="true" /> {t('sspr_mfa_title')}
+                  <ShieldCheck size={16} className="text-accent-fg" aria-hidden="true" /> {t('sspr_mfa_title')}
                 </legend>
                 <p id="sspr-mfa-hint" className="text-xs text-fg-muted">
                   {totpOffered ? t('sspr_mfa_text_totp') : t('sspr_mfa_text_backup')}
@@ -234,7 +233,7 @@ export function ResetPasswordPage() {
             <button
               type="submit"
               disabled={loading || !password || password !== confirm || mfaMissing}
-              className="btn-primary w-full justify-center py-2 disabled:opacity-60"
+              className="btn-primary w-full justify-center disabled:opacity-60"
             >
               {loading ? t('sspr_saving') : t('sspr_submit')}
             </button>

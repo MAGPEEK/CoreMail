@@ -80,7 +80,7 @@ export function TableSizePicker({ onPick, onClose }: Props) {
         ))}
       </div>
       {/* The corner cell's label is announced through aria-activedescendant */}
-      <div aria-hidden="true" className="mt-2 text-center text-[13px] tabular-nums text-fg-muted">
+      <div aria-hidden="true" className="mt-2 text-center text-[0.9286rem] tabular-nums text-fg-muted">
         {fmt(t('compose_table_size'), { rows: size.rows, cols: size.cols })}
       </div>
     </div>

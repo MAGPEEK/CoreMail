@@ -80,7 +80,7 @@ export function NotificationsPanel({ anchor, onClose }: Props) {
       aria-label={t('notifications_title')}
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}
       style={{ left: pos.left, top: pos.top }}
-      className="fixed z-[95] w-80 max-w-[calc(100vw-16px)] max-h-[70vh] flex flex-col bg-surface border border-line rounded-xl shadow-xl animate-fly-in"
+      className="fixed z-[95] w-80 max-w-[calc(100vw-16px)] max-h-[70vh] flex flex-col bg-surface border border-line rounded-xl shadow-xl animate-fly-in origin-bottom-left"
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-line">
         <h2 className="flex-1 text-sm font-semibold text-fg">{t('notifications_title')}</h2>
@@ -90,8 +90,8 @@ export function NotificationsPanel({ anchor, onClose }: Props) {
           </button>
         )}
         <button type="button" onClick={close} aria-label={t('compose_close')} title={t('compose_close')}
-          className="p-1 rounded text-fg-subtle hover:bg-surface-2 hover:text-fg">
-          <X size={14} aria-hidden="true" />
+          className="btn-icon">
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       {items.length === 0 ? (

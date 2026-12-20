@@ -258,7 +258,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
                   onFocus={(e) => { if (e.target === e.currentTarget) setFocusIdx(i); }}
                   className={`outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg transition-colors ${
                     onActivate ? 'cursor-pointer' : ''} ${
-                    isActive ? 'bg-accent/10' : isSelected ? 'bg-accent-light' : 'hover:bg-surface-2'} ${
+                    isActive ? 'bg-accent/10' : isSelected ? 'bg-accent-light' : `hover:bg-surface-2${onActivate ? ' active:bg-surface-3' : ''}`} ${
                     rowClassName?.(row) ?? ''}`}
                 >
                   {selectable && (

@@ -92,7 +92,7 @@ function RunStats({ run }: { run: ManagedFolderRun }) {
   if (!run.completedAt) return <>{t('arx_rt_run_open')}</>;
   return (
     <>
-      {run.dryRun && <span className="inline-flex items-center px-1.5 py-0.5 mr-1 rounded text-[10px] font-semibold bg-info-bg text-info-fg">{t('rte_dry_run')}</span>}
+      {run.dryRun && <span className="inline-flex items-center px-1.5 py-0.5 mr-1 rounded text-xs font-semibold bg-info-bg text-info-fg">{t('rte_dry_run')}</span>}
       {t('arx_rt_run_stats')
         .replace('{mb}', String(run.mailboxesScanned)).replace('{items}', String(run.itemsScanned))
         .replace('{arch}', String(run.itemsArchived)).replace('{del}', String(run.itemsSoftDeleted + run.itemsHardDeleted))}
@@ -136,10 +136,10 @@ function PreviewModal({ policy, onClose }: { policy: RetentionPolicy; onClose: (
             </p>
             {data.throttled && <p role="status" className="px-3 py-2 rounded border border-warning-line bg-warning-bg text-warning-fg text-xs">{t('rte_preview_throttled')}</p>}
             {data.errors.length > 0 && <p role="alert" className="text-xs text-danger-fg">{data.errors.join(' · ')}</p>}
-            {total === 0 ? <p className="text-fg-subtle italic">{t('rte_preview_none')}</p> : (
+            {total === 0 ? <p className="text-fg-subtle">{t('rte_preview_none')}</p> : (
               <>
                 <div>
-                  <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-1">
+                  <p className="text-xs font-semibold text-fg-subtle mb-1">
                     {t('rte_preview_mailboxes').replace('{shown}', String(data.mailboxes.length)).replace('{total}', String(data.mailboxesTotal))}
                   </p>
                   <ul className="space-y-1">
@@ -154,7 +154,7 @@ function PreviewModal({ policy, onClose }: { policy: RetentionPolicy; onClose: (
                   </ul>
                 </div>
                 <div>
-                  <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-1">{t('rte_preview_sample').replace('{n}', String(data.sample.length))}</p>
+                  <p className="text-xs font-semibold text-fg-subtle mb-1">{t('rte_preview_sample').replace('{n}', String(data.sample.length))}</p>
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-left text-fg-subtle border-b border-line">
@@ -255,7 +255,7 @@ function AssignmentsModal({ policy, onClose }: { policy: RetentionPolicy; onClos
         )}
 
         <div className="border-t border-line pt-4 space-y-2">
-          <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t('arx_rt_assign_new')}</p>
+          <p className="text-xs font-semibold text-fg-subtle">{t('arx_rt_assign_new')}</p>
           <div className="flex gap-2">
             {(['GLOBAL', 'DOMAIN', 'USER'] as const).map((k) => (
               <button key={k} type="button" onClick={() => { setTarget(k); setTargetId(''); }}
@@ -549,8 +549,8 @@ function TemplatePickerModal({ onClose }: { onClose: () => void }) {
                       <p className="text-sm font-medium text-fg mb-0.5 group-hover:text-accent-fg">{t(tp.name)}</p>
                       <p className="text-xs text-fg-muted leading-relaxed mb-1.5">{t(tp.description)}</p>
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${TAG_TYPE_COLORS[tp.tag.type]}`}>{tp.tag.type}</span>
-                        <span className="text-[10px] text-fg-subtle">
+                        <span className={`text-xs font-semibold px-1.5 py-0.5 rounded ${TAG_TYPE_COLORS[tp.tag.type]}`}>{tp.tag.type}</span>
+                        <span className="text-xs text-fg-subtle">
                           {t(TAG_ACTION_LABELS[tp.tag.action])} · {t('arx_rt_after').replace('{d}', daysLabel(t, tp.tag.retentionDays))}
                         </span>
                       </div>
@@ -649,11 +649,11 @@ function TagModal({ tag, onClose }: { tag: RetentionTag | null; onClose: () => v
                     form.type === k ? 'bg-accent/10 border-accent-fg text-accent-fg font-medium' : 'bg-surface border-line-strong text-fg-muted hover:bg-surface-2'
                   }`}>
                   <p className="text-xs font-semibold">{k}</p>
-                  <p className="text-[10px] text-fg-subtle mt-0.5">{t(TAG_TYPE_LABELS[k])}</p>
+                  <p className="text-xs text-fg-subtle mt-0.5">{t(TAG_TYPE_LABELS[k])}</p>
                 </button>
               ))}
             </div>
-            <p className="text-[11px] text-fg-subtle mt-1">
+            <p className="text-xs text-fg-subtle mt-1">
               {form.type === 'DPT' && t('arx_rt_type_dpt_hint')}
               {form.type === 'RPT' && t('arx_rt_type_rpt_hint')}
               {form.type === 'PERSONAL' && t('arx_rt_type_personal_hint')}
@@ -678,7 +678,7 @@ function TagModal({ tag, onClose }: { tag: RetentionTag | null; onClose: () => v
               <input id="rt-tag-days" type="number" min="1" value={form.retentionDays}
                 onChange={(e) => set('retentionDays', e.target.value)}
                 className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
-              <p className="text-[11px] text-fg-subtle mt-0.5">{daysLabel(t, parseInt(form.retentionDays) || 0)} · {t('hint_default')}: 365</p>
+              <p className="text-xs text-fg-subtle mt-0.5">{daysLabel(t, parseInt(form.retentionDays) || 0)} · {t('hint_default')}: 365</p>
             </div>
             <div>
               <label htmlFor="rt-tag-action" className="block text-xs font-medium text-fg-muted mb-1">{t('arx_rt_action')} *</label>
@@ -811,7 +811,7 @@ function PolicyModal({ policy, allTags, onClose }: { policy: RetentionPolicy | n
             <input type="checkbox" checked={form.countFromDeactivation} onChange={(e) => set('countFromDeactivation', e.target.checked)} className="accent-accent mt-0.5" />
             <span>
               <span className="block text-sm text-fg-muted">{t('rte_count_from_deactivation')}</span>
-              <span className="block text-[11px] text-fg-subtle">{t('rte_count_from_deactivation_hint')}</span>
+              <span className="block text-xs text-fg-subtle">{t('rte_count_from_deactivation_hint')}</span>
             </span>
           </label>
 
@@ -819,14 +819,14 @@ function PolicyModal({ policy, allTags, onClose }: { policy: RetentionPolicy | n
             <input type="checkbox" checked={form.includeInactive} onChange={(e) => set('includeInactive', e.target.checked)} className="accent-accent mt-0.5" />
             <span>
               <span className="block text-sm text-fg-muted">{t('rte_include_inactive')}</span>
-              <span className="block text-[11px] text-fg-subtle">{t('rte_include_inactive_hint')}</span>
+              <span className="block text-xs text-fg-subtle">{t('rte_include_inactive_hint')}</span>
             </span>
           </label>
 
           <div className="border-t border-line pt-4">
             <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t('arx_rt_assign_tags')}</p>
-              <span className="text-[11px] text-fg-subtle">{t('arx_rt_selected').replace('{n}', String(selectedTags.size))}</span>
+              <p className="text-xs font-semibold text-fg-subtle">{t('arx_rt_assign_tags')}</p>
+              <span className="text-xs text-fg-subtle">{t('arx_rt_selected').replace('{n}', String(selectedTags.size))}</span>
             </div>
             {dptCount > 1 && (
               <div className="flex items-center gap-2 mb-3 px-3 py-2 bg-warning-bg border border-warning-line rounded text-xs text-warning-fg">
@@ -836,11 +836,11 @@ function PolicyModal({ policy, allTags, onClose }: { policy: RetentionPolicy | n
 
             {(['DPT', 'RPT', 'PERSONAL'] as TagType[]).map((tt) => (
               <div key={tt} className="mb-3">
-                <p className="text-[11px] font-medium text-fg-subtle uppercase tracking-wider mb-1.5">
+                <p className="text-xs font-medium text-fg-subtle mb-1.5">
                   {t(TAG_TYPE_LABELS[tt])} {tt === 'DPT' && <span className="text-warning-fg">(max. 1)</span>}
                 </p>
                 {tagsByType[tt].length === 0 ? (
-                  <p className="text-xs text-fg-subtle italic">{t('arx_rt_no_tags_of_type').replace('{type}', tt)}</p>
+                  <p className="text-xs text-fg-subtle">{t('arx_rt_no_tags_of_type').replace('{type}', tt)}</p>
                 ) : (
                   <div className="space-y-1">
                     {tagsByType[tt].map((tg) => (
@@ -849,12 +849,12 @@ function PolicyModal({ policy, allTags, onClose }: { policy: RetentionPolicy | n
                           className="h-4 w-4 rounded border-line-strong text-accent-fg focus:ring-accent-fg" />
                         <div className="min-w-0 flex-1">
                           <p className="text-sm text-fg">{tg.name}</p>
-                          <p className="text-[11px] text-fg-subtle">
+                          <p className="text-xs text-fg-subtle">
                             {t(TAG_ACTION_LABELS[tg.action])} · {t('arx_rt_after').replace('{d}', daysLabel(t, tg.retentionDays))}
                             {tg.folderTarget && tg.type === 'RPT' ? ` · ${t('arx_rt_folder')}: ${t(FOLDER_TARGET_LABELS[tg.folderTarget])}` : ''}
                           </p>
                         </div>
-                        {!tg.enabled && <span className="text-[10px] bg-surface-3 text-fg-muted rounded px-1.5">{t('arx_disabled')}</span>}
+                        {!tg.enabled && <span className="text-xs bg-surface-3 text-fg-muted rounded px-1.5">{t('arx_disabled')}</span>}
                       </label>
                     ))}
                   </div>
@@ -1004,7 +1004,7 @@ export function RetentionPage() {
         <div className="bg-surface rounded-lg border border-line overflow-hidden">
           <table className="w-full text-sm">
             <thead>
-              <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle uppercase tracking-wide">
+              <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle">
                 <th className="text-left px-4 py-3">{t('arx_rt_col_policy')}</th>
                 <th className="text-left px-4 py-3">{t('arx_rt_tags')}</th>
                 <th className="text-left px-4 py-3">{t('arx_rt_col_assignments')}</th>
@@ -1027,17 +1027,17 @@ export function RetentionPage() {
                     {p.policyTags && p.policyTags.length > 0 ? (
                       <div className="flex flex-wrap gap-1">
                         {p.policyTags.map((pt) => (
-                          <span key={pt.tagId} className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] ${TAG_TYPE_COLORS[pt.tag.type]}`}>
+                          <span key={pt.tagId} className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs ${TAG_TYPE_COLORS[pt.tag.type]}`}>
                             <span className="font-semibold">{pt.tag.type}</span> {pt.tag.name}
                           </span>
                         ))}
                       </div>
                     ) : p.retentionDays > 0 ? (
-                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] ${LEGACY_ACTION_COLORS[p.action]}`}>
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs ${LEGACY_ACTION_COLORS[p.action]}`}>
                         {t('arx_rt_legacy')}: {t(LEGACY_ACTION_LABELS[p.action])} · {t('arx_rt_after').replace('{d}', daysLabel(t, p.retentionDays))} ({t(SCOPE_LABELS[p.scope])})
                       </span>
                     ) : (
-                      <span className="text-xs text-fg-subtle italic">{t('arx_rt_no_tags')}</span>
+                      <span className="text-xs text-fg-subtle">{t('arx_rt_no_tags')}</span>
                     )}
                   </td>
                   <td className="px-4 py-3 text-fg-muted">
@@ -1076,7 +1076,7 @@ export function RetentionPage() {
         <div className="bg-surface rounded-lg border border-line overflow-hidden">
           <table className="w-full text-sm">
             <thead>
-              <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle uppercase tracking-wide">
+              <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle">
                 <th className="text-left px-4 py-3">{t('arx_rt_col_tag')}</th>
                 <th className="text-left px-4 py-3">{t('arx_rt_type')}</th>
                 <th className="text-left px-4 py-3">{t('arx_rt_action')}</th>
@@ -1099,7 +1099,7 @@ export function RetentionPage() {
                     {tg.description && <p className="text-xs text-fg-subtle">{tg.description}</p>}
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${TAG_TYPE_COLORS[tg.type]}`}>{tg.type}</span>
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${TAG_TYPE_COLORS[tg.type]}`}>{tg.type}</span>
                   </td>
                   <td className="px-4 py-3 text-xs text-fg-muted">{t(TAG_ACTION_LABELS[tg.action])}</td>
                   <td className="px-4 py-3 text-xs text-fg-muted font-medium">{daysLabel(t, tg.retentionDays)}</td>
@@ -1128,7 +1128,7 @@ export function RetentionPage() {
                         </>
                       )}
                       {tg.isSystem && (
-                        <span className="text-[10px] text-fg-subtle italic">{t('arx_rt_system')}</span>
+                        <span className="text-xs text-fg-subtle">{t('arx_rt_system')}</span>
                       )}
                     </div>
                   </td>

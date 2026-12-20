@@ -1,6 +1,6 @@
 import { Navigate, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Info, Loader2, LogOut, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Info, Loader2, LogOut } from 'lucide-react';
 import { api, apiFetch, logoutSession } from '../api/client.js';
 import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 import { SecuritySection } from './SettingsPage.js';
@@ -69,11 +69,6 @@ export function MfaEnrolmentPage() {
       <main className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-lg border border-transparent">
         <AuthBrandHeader
           subtitle={t('mfa_enrol_subtitle')}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <ShieldCheck size={22} className="text-white" aria-hidden="true" />
-            </div>
-          }
         />
         <h2 className="text-lg font-semibold text-fg">{t('mfa_enrol_title')}</h2>
         <p className="mt-1 text-sm text-fg-muted">{t('mfa_enrol_text')}</p>
@@ -81,7 +76,7 @@ export function MfaEnrolmentPage() {
         {canEnrol ? (
           <>
             <p className="mt-3 flex items-start gap-2 rounded border border-info-line bg-info-bg px-3 py-2 text-xs text-info-fg">
-              <Info size={14} aria-hidden="true" className="shrink-0 mt-px" />{t('mfa_enrol_mail_clients')}
+              <Info size={16} aria-hidden="true" className="shrink-0 mt-px" />{t('mfa_enrol_mail_clients')}
             </p>
             <div className="mt-5">
               <SecuritySection enrolmentOnly />
@@ -105,7 +100,7 @@ export function MfaEnrolmentPage() {
             </>
           )}
           <button type="button" onClick={signOut} className="btn-secondary text-sm inline-flex items-center gap-1.5 ml-auto">
-            <LogOut size={14} aria-hidden="true" />{t('mfa_enrol_sign_out')}
+            <LogOut size={16} aria-hidden="true" />{t('mfa_enrol_sign_out')}
           </button>
         </div>
       </main>

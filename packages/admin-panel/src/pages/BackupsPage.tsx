@@ -126,7 +126,7 @@ function tabLabel(icon: ReactNode, text: string, badge?: number) {
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
       {icon}{text}
-      {badge !== undefined && badge > 0 && <span className="ml-1 px-1.5 py-0.5 text-[10px] rounded-full bg-surface-3 text-fg-muted">{badge}</span>}
+      {badge !== undefined && badge > 0 && <span className="ml-1 px-1.5 py-0.5 text-xs rounded-full bg-surface-3 text-fg-muted">{badge}</span>}
     </span>
   );
 }
@@ -359,10 +359,10 @@ export function BackupsPage() {
               </div>
             )}
             {j.scope === 'restore' && restoreSummary(j.progressMeta) && (
-              <div className="text-[10px] text-fg-muted mt-1">{restoreSummary(j.progressMeta)}</div>
+              <div className="text-xs text-fg-muted mt-1">{restoreSummary(j.progressMeta)}</div>
             )}
             {j.errorMsg && (
-              <div className="text-[10px] text-danger-fg mt-1" title={j.errorMsg}>
+              <div className="text-xs text-danger-fg mt-1" title={j.errorMsg}>
                 {j.errorClass ? `[${j.errorClass}] ` : ''}{j.errorMsg.slice(0, 40)}{j.errorMsg.length > 40 ? '…' : ''}
               </div>
             )}
@@ -564,7 +564,7 @@ export function BackupsPage() {
               </div>
             ) : (
               <table className="w-full text-sm">
-                <thead className="bg-surface-2 text-xs uppercase text-fg-subtle">
+                <thead className="bg-surface-2 text-xs text-fg-subtle">
                   <tr>
                     <th className="px-4 py-2 text-left font-medium">{t('arx_rt_name')}</th>
                     <th className="px-4 py-2 text-left font-medium">{t('arx_bk_col_when')}</th>
@@ -581,7 +581,7 @@ export function BackupsPage() {
                       <td className="px-4 py-2 font-medium text-fg">{s.name}</td>
                       <td className="px-4 py-2 text-xs text-fg-muted">
                         <div>{describeCron(s.cron)}</div>
-                        <div className="font-mono text-[10px] text-fg-subtle">{s.cron}</div>
+                        <div className="font-mono text-xs text-fg-subtle">{s.cron}</div>
                       </td>
                       <td className="px-4 py-2 text-fg-muted text-xs">
                         {s.scope === 'full' ? t('arx_bk_scope_full') : s.scope === 'system' ? t('arx_bk_scope_system') : t('arx_bk_scope_user').replace('{email}', userEmailById(s.targetUserId))}
@@ -637,7 +637,7 @@ export function BackupsPage() {
           ) : (
             <div className="max-h-[60vh] overflow-y-auto">
               <table className="w-full text-sm">
-                <thead className="bg-surface-2 text-xs uppercase text-fg-subtle sticky top-0">
+                <thead className="bg-surface-2 text-xs text-fg-subtle sticky top-0">
                   <tr>
                     <th className="px-4 py-2 text-left font-medium">{t('arx_bk_col_location')}</th>
                     <th className="px-4 py-2 text-right font-medium">{t('bk_col_size')}</th>
@@ -819,7 +819,7 @@ function ActionsTab(props: {
               aria-describedby="bk-mailbox-case-hint"
               className="w-full border border-line-strong rounded px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent-fg"
             />
-            <p id="bk-mailbox-case-hint" className="text-[11px] text-fg-subtle mt-1">{t('rte_case_reference_hint')}</p>
+            <p id="bk-mailbox-case-hint" className="text-xs text-fg-subtle mt-1">{t('rte_case_reference_hint')}</p>
           </div>
           <Can action="backupMailboxData">
           <button
@@ -1029,7 +1029,7 @@ function ArchiveRestoreCard(props: { users: UserItem[]; sources: RestoreSource[]
             {visible.map((s) => <option key={s.key} value={s.key}>{sourceLabel(s, fmtDate)}</option>)}
           </select>
           {source && (
-            <p className="text-[11px] text-fg-subtle mt-1 font-mono truncate" title={source.key}>{source.key} · {fmtBytes(source.size)}</p>
+            <p className="text-xs text-fg-subtle mt-1 font-mono truncate" title={source.key}>{source.key} · {fmtBytes(source.size)}</p>
           )}
         </div>
         <div>
@@ -1262,7 +1262,7 @@ function ScheduleEditorModal(props: {
           <h2 id={titleId} className="text-base font-semibold text-fg">
             {props.initial.id ? t('arx_bk_sched_edit') : t('arx_bk_sched_new')}
           </h2>
-          <button type="button" onClick={props.onClose} aria-label={t('action_close')} className="text-fg-subtle hover:text-fg-muted text-xl leading-none">×</button>
+          <button type="button" onClick={props.onClose} aria-label={t('action_close')} className="btn-icon"><X size={16} aria-hidden="true" /></button>
         </div>
 
         <div className="px-5 py-4 space-y-3 overflow-y-auto">
@@ -1352,7 +1352,7 @@ function ScheduleEditorModal(props: {
             </div>
           )}
 
-          <div className="text-[10px] text-fg-subtle bg-surface-2 px-3 py-2 rounded border border-line">
+          <div className="text-xs text-fg-subtle bg-surface-2 px-3 py-2 rounded border border-line">
             {t('arx_bk_active_cron')}: <code className="font-mono">{effectiveCron}</code>
           </div>
 
@@ -1399,7 +1399,7 @@ function ScheduleEditorModal(props: {
                 className="w-full border border-line-strong rounded px-3 py-1.5 text-sm">
                 {[7, 14, 30, 60, 90, 180, 365, 730, 1825, 3650].map((d) => <option key={d} value={d}>{t('arx_rt_days').replace('{n}', String(d))}</option>)}
               </select>
-              <p className="text-[11px] text-fg-subtle mt-0.5">{t('hint_default')}: {t('arx_rt_days').replace('{n}', '30')}</p>
+              <p className="text-xs text-fg-subtle mt-0.5">{t('hint_default')}: {t('arx_rt_days').replace('{n}', '30')}</p>
             </div>
             <div className="flex items-end">
               <label className="flex items-center gap-2 text-sm text-fg-muted">

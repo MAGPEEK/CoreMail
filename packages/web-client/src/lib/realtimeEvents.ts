@@ -19,11 +19,10 @@ export type QueryKey = readonly unknown[];
 export interface RealtimePlan {
   /** Query key prefixes to invalidate. */
   invalidate: QueryKey[];
-  /** Short hint for the user (German UI text), if any, with its leading symbol. */
+  /** Short hint for the user (German UI text), if any. */
   hint?: string;
   /** Translation key of the hint (the hook translates it); used instead of `hint`. */
   hintKey?: 'realtime_calendar_shared' | 'realtime_calendar_unshared';
-  icon?: string;
   /** Re-read the public branding. */
   refreshBranding?: boolean;
   /** Re-read the roaming preferences (hooks/usePreferencesSync.ts — not a query). */
@@ -108,8 +107,8 @@ function settingsPlan(d: Obj): RealtimePlan {
 function calendarPlan(d: Obj): RealtimePlan {
   const invalidate: QueryKey[] = [['calendars'], ['calendar-events'], ['event'], ['calendar-shares']];
   if (d['scope'] !== 'shares') return { invalidate };
-  if (d['action'] === 'create') return { invalidate, hintKey: 'realtime_calendar_shared', icon: '🗓️' };
-  if (d['action'] === 'delete') return { invalidate, hintKey: 'realtime_calendar_unshared', icon: '🗓️' };
+  if (d['action'] === 'create') return { invalidate, hintKey: 'realtime_calendar_shared' };
+  if (d['action'] === 'delete') return { invalidate, hintKey: 'realtime_calendar_unshared' };
   return { invalidate };
 }
 
@@ -124,7 +123,7 @@ export function realtimePlan(name: string, data: unknown): RealtimePlan {
   const d: Obj = data && typeof data === 'object' && !Array.isArray(data) ? data as Obj : {};
   switch (name) {
     case 'mailbox': return mailboxPlan(d);
-    case 'mail:new': return { invalidate: [], hint: newMailHint(d), icon: '✉️' };
+    case 'mail:new': return { invalidate: [], hint: newMailHint(d) };
     case 'calendar': return calendarPlan(d);
     // tasks with a due date show in the calendar as well
     case 'tasks': return { invalidate: [['tasks'], ['calendar-events']] };

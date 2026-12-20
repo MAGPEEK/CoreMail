@@ -330,7 +330,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
           <div>
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-sm font-semibold text-fg-muted">
-                <span className="inline-block w-6 h-6 rounded-full bg-accent text-white text-xs font-bold leading-6 text-center mr-2">1</span>
+                <span className="inline-block w-6 h-6 rounded-full bg-accent text-white text-xs font-semibold leading-6 text-center mr-2">1</span>
                 {t('dlg_rule_when')}
               </h3>
               <label className="flex items-center gap-2 text-xs text-fg-muted">
@@ -367,7 +367,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
           {/* Actions */}
           <div>
             <h3 className="text-sm font-semibold text-fg-muted mb-2">
-              <span className="inline-block w-6 h-6 rounded-full bg-accent text-white text-xs font-bold leading-6 text-center mr-2">2</span>
+              <span className="inline-block w-6 h-6 rounded-full bg-accent text-white text-xs font-semibold leading-6 text-center mr-2">2</span>
               {t('dlg_rule_do')}
             </h3>
             {actions.length === 0 && (
@@ -400,7 +400,7 @@ export function RuleEditorModal({ rule, preset, onClose, onSaved }: Props) {
               className="flex items-center gap-1.5 text-sm font-semibold text-fg-muted hover:text-accent-fg"
             >
               {showExceptions ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              <span className="inline-block w-6 h-6 rounded-full bg-surface-3 text-fg-muted text-xs font-bold leading-6 text-center">3</span>
+              <span className="inline-block w-6 h-6 rounded-full bg-surface-3 text-fg-muted text-xs font-semibold leading-6 text-center">3</span>
               {t('dlg_rule_except')}
             </button>
             {showExceptions && (

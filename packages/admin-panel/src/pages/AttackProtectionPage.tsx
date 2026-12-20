@@ -46,7 +46,7 @@ function LockTable({ title, locks, scope, canWrite, busy, onUnlock, t }: {
 }) {
   return (
     <div className="space-y-2">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">{title} ({locks.length})</h3>
+      <h3 className="text-xs font-semibold text-fg-subtle">{title} ({locks.length})</h3>
       {locks.length === 0 ? (
         <p className="text-sm text-fg-subtle">{t('ap_none_locked')}</p>
       ) : (
@@ -237,7 +237,7 @@ function NumberField({ label, value, min, max, unit, fallback, disabled, onChang
         onChange={(e) => onChange(Number(e.target.value))}
         className="w-32 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg disabled:opacity-60"
       />
-      <span className="text-[11px] text-fg-subtle">{unit} · {t('hint_default')}: {fallback} · {min}–{max}</span>
+      <span className="text-xs text-fg-subtle">{unit} · {t('hint_default')}: {fallback} · {min}–{max}</span>
     </label>
   );
 }

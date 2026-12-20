@@ -117,7 +117,7 @@ function CommandButton({ item, measure = false, tabStop, openKey, descId, onOpen
   const t = useT();
   const split = !!(item.onClick && item.menu);
   const dropdownOnly = !item.onClick && !!item.menu;
-  const common = `transition-all duration-150 active:scale-95 ${DISABLED} ${toneClass(item)}`;
+  const common = `transition duration-150 active:scale-95 ${DISABLED} ${toneClass(item)}`;
   const disabledProps = item.disabled
     ? { 'aria-disabled': true as const, ...(descId ? { 'aria-describedby': descId } : {}) }
     : {};
@@ -193,7 +193,7 @@ function MoreButton({ measure = false, tabStop, open, onOpen }: {
       aria-haspopup="menu"
       aria-expanded={!!open}
       onClick={measure ? undefined : (e) => onOpen?.(e.currentTarget)}
-      className={`${SHAPE.more} text-fg-muted hover:bg-surface-2 hover:text-fg transition-all duration-150 active:scale-95`}
+      className={`${SHAPE.more} text-fg-muted hover:bg-surface-2 hover:text-fg transition duration-150 active:scale-95`}
     >
       <MoreHorizontal size={16} aria-hidden="true" />
     </button>

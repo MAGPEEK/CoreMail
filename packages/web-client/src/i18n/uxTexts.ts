@@ -3,7 +3,7 @@
 
 export const uxUiDe = {
   // shared list states (components/QueryState.tsx)
-  state_loading:                     'Wird geladen …',
+  state_loading:                     'Wird geladen…',
   state_error:                       'Die Daten konnten nicht geladen werden.',
   state_retry:                       'Erneut versuchen',
 
@@ -40,7 +40,7 @@ export const uxUiDe = {
   confirm_folder_body_mail:          '{count} Nachricht(en) werden in den Papierkorb verschoben.',
   confirm_folder_body_tree:          '{subfolders} Unterordner werden ebenfalls gelöscht, {count} Nachricht(en) in den Papierkorb verschoben.',
   confirm_empty_folder_title:        'Ordner „{name}“ leeren?',
-  confirm_empty_folder_body:         'Alle Nachrichten in diesem Ordner werden gelöscht.',
+  confirm_empty_folder_body:         'Alle Nachrichten in diesem Ordner werden entfernt. Sie lassen sich über „Gelöschte Elemente wiederherstellen“ zurückholen – standardmäßig 30 Tage lang.',
   confirm_purge_title:               'Ausgewählte Elemente endgültig löschen?',
   confirm_rule_delete_title:         'Regel „{name}“ löschen?',
   confirm_rule_delete_body:          'Die Regel wird auf neue Nachrichten nicht mehr angewendet.',
@@ -110,7 +110,7 @@ export const uxUiDe = {
   set_nav_compose:                   'Verfassen & Signaturen',
   set_nav_appearance:                'Design & Sprache',
   set_nav_devices:                   'Geräte & Programme',
-  set_saving:                        'Wird gespeichert …',
+  set_saving:                        'Wird gespeichert…',
   set_unsaved:                       'Nicht gespeicherte Änderungen',
   set_saved:                         'Einstellung gespeichert',
   set_save_failed:                   'Die Einstellung konnte nicht gespeichert werden.',
@@ -242,10 +242,19 @@ export const uxUiDe = {
   reminder_mail_task:                'Ihre Aufgabe „{subject}“ hat die gesetzte Erinnerungszeit erreicht.',
   realtime_calendar_shared:          'Ein Kalender wurde mit Ihnen geteilt',
   realtime_calendar_unshared:        'Eine Kalender-Freigabe wurde entfernt',
+  auth_product_subtitle:             'Webmail',
+  sso_title:                         'Single Sign-On',
+  auth_powered_by:                   'Betrieben mit CoreMail',
+  folder_unread_title:               '{n} ungelesen',
+  app_loading_named:                 '{name} wird geladen…',
+  task_toast_due:                    'Aufgabe fällig: {subject}',
+  task_toast_reminder:               'Erinnerung: {subject}',
+  cal_share_added:                   'Freigabe hinzugefügt',
+  cal_share_updated:                 'Freigabe aktualisiert',
 } as const;
 
 export const uxUiEn: Record<keyof typeof uxUiDe, string> = {
-  state_loading:                     'Loading …',
+  state_loading:                     'Loading…',
   state_error:                       'The data could not be loaded.',
   state_retry:                       'Try again',
 
@@ -281,7 +290,7 @@ export const uxUiEn: Record<keyof typeof uxUiDe, string> = {
   confirm_folder_body_mail:          '{count} message(s) are moved to the trash.',
   confirm_folder_body_tree:          '{subfolders} subfolder(s) are deleted too, {count} message(s) are moved to the trash.',
   confirm_empty_folder_title:        'Empty the folder “{name}”?',
-  confirm_empty_folder_body:         'All messages in this folder are deleted.',
+  confirm_empty_folder_body:         'All messages in this folder are removed. You can bring them back with “Recover deleted items” – for 30 days by default.',
   confirm_purge_title:               'Permanently delete the selected items?',
   confirm_rule_delete_title:         'Delete the rule “{name}”?',
   confirm_rule_delete_body:          'The rule is no longer applied to new messages.',
@@ -351,7 +360,7 @@ export const uxUiEn: Record<keyof typeof uxUiDe, string> = {
   set_nav_compose:                   'Compose & signatures',
   set_nav_appearance:                'Theme & language',
   set_nav_devices:                   'Devices & programs',
-  set_saving:                        'Saving …',
+  set_saving:                        'Saving…',
   set_unsaved:                       'Unsaved changes',
   set_saved:                         'Setting saved',
   set_save_failed:                   'The setting could not be saved.',
@@ -483,4 +492,13 @@ export const uxUiEn: Record<keyof typeof uxUiDe, string> = {
   reminder_mail_task:                'Your task “{subject}” has reached its reminder time.',
   realtime_calendar_shared:          'A calendar was shared with you',
   realtime_calendar_unshared:        'A calendar share was removed',
+  auth_product_subtitle:             'Webmail',
+  sso_title:                         'Single Sign-On',
+  auth_powered_by:                   'Powered by CoreMail',
+  folder_unread_title:               '{n} unread',
+  app_loading_named:                 '{name} loading…',
+  task_toast_due:                    'Task due: {subject}',
+  task_toast_reminder:               'Reminder: {subject}',
+  cal_share_added:                   'Share added',
+  cal_share_updated:                 'Share updated',
 };

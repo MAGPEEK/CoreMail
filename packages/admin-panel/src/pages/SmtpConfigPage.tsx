@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Terminal, Package, MessageSquare, Clock, Network, CheckCircle, Info, SendHorizonal,
-  Loader2, XCircle, Globe, Printer, Gauge,
+  Loader2, XCircle, Globe, GitFork, Printer, Gauge,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import toast from 'react-hot-toast';
@@ -127,7 +127,7 @@ function NumInput({ label, desc, hint, value, onChange, min, max }: {
       <div className="min-w-0 flex-1">
         <label htmlFor={id} className="text-sm font-medium text-fg">{label}</label>
         {desc && <p className="text-xs text-fg-subtle mt-0.5">{desc}</p>}
-        <p className="text-[11px] text-fg-subtle mt-0.5">{hint}</p>
+        <p className="text-xs text-fg-subtle mt-0.5">{hint}</p>
       </div>
       <input
         id={id} type="number" min={min} max={max} value={value}
@@ -229,14 +229,14 @@ function EsmtpSection({ s, onSave, pending }: SectionProps) {
                   <td className="px-4 py-2.5">
                     <span className="font-mono text-xs font-semibold text-fg">{ext.label}</span>
                     {ext.warnOff && !active && (
-                      <p className="text-[10px] text-warning-fg mt-0.5 flex items-center gap-0.5">
+                      <p className="text-xs text-warning-fg mt-0.5 flex items-center gap-0.5">
                         <Info size={9} /> {t(ext.warnOff)}
                       </p>
                     )}
                   </td>
                   <td className="px-4 py-2.5 text-xs text-fg-subtle hidden lg:table-cell max-w-xs">{t(ext.desc)}</td>
                   <td className="px-4 py-2.5 text-center">
-                    <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${RISK_BADGE[ext.risk]}`}>
+                    <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${RISK_BADGE[ext.risk]}`}>
                       {t(RISK_LABEL[ext.risk])}
                     </span>
                   </td>
@@ -357,7 +357,7 @@ function BannerSection({ s, onSave, pending }: SectionProps) {
 
       <div className="card p-5 space-y-4">
         <div>
-          <label htmlFor={textId} className="block text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-2">
+          <label htmlFor={textId} className="block text-xs font-semibold text-fg-subtle mb-2">
             {override ? t('smx_banner_custom') : t('smx_banner_default')}
           </label>
           {override ? (
@@ -380,7 +380,7 @@ function BannerSection({ s, onSave, pending }: SectionProps) {
         </div>
 
         <div>
-          <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('smx_banner_preview')}</p>
+          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('smx_banner_preview')}</p>
           <div className="bg-surface-2 border border-line rounded-lg p-4 font-mono text-xs space-y-1">
             <p className="text-fg-subtle">{'# telnet mail.example.com 25'}</p>
             <p className="text-success-fg">
@@ -482,8 +482,8 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
       {/* Mode Selector */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {([
-          { value: 'mx' as const,        label: t('smx_out_mx'),        desc: t('smx_out_mx_desc'),        icon: '🌐' },
-          { value: 'smarthost' as const, label: t('smx_out_smarthost'), desc: t('smx_out_smarthost_desc'), icon: '🔀' },
+          { value: 'mx' as const,        label: t('smx_out_mx'),        desc: t('smx_out_mx_desc'),        icon: <Globe size={16} /> },
+          { value: 'smarthost' as const, label: t('smx_out_smarthost'), desc: t('smx_out_smarthost_desc'), icon: <GitFork size={16} /> },
         ]).map(opt => (
           <button
             key={opt.value}
@@ -497,7 +497,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
             }`}
           >
             <div className="flex items-center gap-2 mb-1.5">
-              <span className="text-xl" aria-hidden="true">{opt.icon}</span>
+              <span className="text-fg-subtle" aria-hidden="true">{opt.icon}</span>
               <span className="font-semibold text-sm text-fg">{opt.label}</span>
               {mode === opt.value && (
                 <CheckCircle size={14} className="ml-auto text-accent-fg" />
@@ -524,7 +524,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
         <div className="space-y-4">
           {/* Host + Port */}
           <div className="card p-5 space-y-4">
-            <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide border-b border-line pb-2">{t('smx_nav_connection')}</p>
+            <p className="text-xs font-semibold text-fg-subtle border-b border-line pb-2">{t('smx_nav_connection')}</p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
@@ -544,7 +544,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
                   onChange={e => set({ smarthostPort: parseInt(e.target.value, 10) || 587 })}
                   className={`${inputCls} text-right font-mono`}
                 />
-                <p className="text-[11px] text-fg-subtle mt-1">{hint('', 587)}</p>
+                <p className="text-xs text-fg-subtle mt-1">{hint('', 587)}</p>
               </div>
             </div>
 
@@ -574,7 +574,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
 
           {/* TLS — implicit TLS and STARTTLS are mutually exclusive */}
           <div className="card p-5 space-y-0">
-            <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide pb-3 border-b border-line">{t('smx_out_tls')}</p>
+            <p className="text-xs font-semibold text-fg-subtle pb-3 border-b border-line">{t('smx_out_tls')}</p>
             <ToggleRow
               label={t('smx_out_starttls')}
               desc={t('smx_out_starttls_desc')}
@@ -591,7 +591,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
 
           {/* Auth */}
           <div className="card p-5 space-y-4">
-            <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide border-b border-line pb-2">{t('smx_out_auth')}</p>
+            <p className="text-xs font-semibold text-fg-subtle border-b border-line pb-2">{t('smx_out_auth')}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor={ids.user} className="block text-xs font-medium text-fg-muted mb-1">{t('smx_out_user')}</label>
@@ -651,7 +651,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
 
           {/* Provider presets */}
           <details className="card p-4">
-            <summary className="cursor-pointer text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t('smx_out_presets')}</summary>
+            <summary className="cursor-pointer text-xs font-semibold text-fg-subtle">{t('smx_out_presets')}</summary>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 mt-3">
               {PROVIDER_PRESETS.map(p => (
                 <button
@@ -661,7 +661,7 @@ function OutgoingSection({ s, onSave, pending }: SectionProps) {
                   className="text-left px-3 py-2 rounded border border-line hover:border-accent-fg hover:bg-accent/5 transition-colors"
                 >
                   <p className="text-xs font-semibold text-fg-muted">{p.name}</p>
-                  <p className="text-[10px] text-fg-subtle font-mono truncate" title={`${p.host}:${p.port}`}>{p.host}:{p.port}</p>
+                  <p className="text-xs text-fg-subtle font-mono truncate" title={`${p.host}:${p.port}`}>{p.host}:{p.port}</p>
                 </button>
               ))}
             </div>
@@ -708,7 +708,7 @@ function ConnectionSection({ s, onSave, pending }: SectionProps) {
           { label: t('smx_conn_card_per_ip'), value: draft.maxConnectionsPerIp.toLocaleString() },
         ].map(c => (
           <div key={c.label} className="card p-3 text-center">
-            <p className="text-xl font-bold text-fg">{c.value}</p>
+            <p className="text-xl font-semibold text-fg tabular-nums">{c.value}</p>
             <p className="text-xs text-fg-subtle">{c.label}</p>
           </div>
         ))}

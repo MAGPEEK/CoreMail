@@ -127,7 +127,7 @@ export function ShareCalendarDialog({
       void qc.invalidateQueries({ queryKey: ['calendar-shares', calendar.id] });
       void qc.invalidateQueries({ queryKey: ['calendars'] });
       setSearch(''); setDebouncedQ(''); setShowSug(false);
-      toast.success('✓');
+      toast.success(t('cal_share_added'));
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -140,7 +140,7 @@ export function ShareCalendarDialog({
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['calendar-shares', calendar.id] });
       void qc.invalidateQueries({ queryKey: ['calendars'] });
-      toast.success('✓');
+      toast.success(t('cal_share_updated'));
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -363,11 +363,11 @@ export function ShareCalendarDialog({
 
               {/* Account-URL (Auto-Discovery) */}
               <div>
-                <label className="block text-[10px] font-medium text-fg-subtle uppercase tracking-wide mt-2 mb-1">
+                <label className="block text-xs font-medium text-fg-subtle mt-2 mb-1">
                   {t('dlg_caldav_account')}
                 </label>
                 <div className="flex items-center gap-1.5">
-                  <code className="flex-1 px-2 py-1.5 text-[11px] bg-surface-2 border border-line rounded font-mono text-fg-muted truncate">
+                  <code className="flex-1 px-2 py-1.5 text-xs bg-surface-2 border border-line rounded font-mono text-fg-muted truncate">
                     {caldavInfo.accountUrl}
                   </code>
                   <button
@@ -384,11 +384,11 @@ export function ShareCalendarDialog({
               {/* Per-calendar URL (show only the currently selected one) */}
               {currentCalDavUrl && (
                 <div>
-                  <label className="block text-[10px] font-medium text-fg-subtle uppercase tracking-wide mt-2 mb-1">
+                  <label className="block text-xs font-medium text-fg-subtle mt-2 mb-1">
                     {fmt(t('dlg_caldav_direct'), { name: calendar.name })}
                   </label>
                   <div className="flex items-center gap-1.5">
-                    <code className="flex-1 px-2 py-1.5 text-[11px] bg-surface-2 border border-line rounded font-mono text-fg-muted truncate">
+                    <code className="flex-1 px-2 py-1.5 text-xs bg-surface-2 border border-line rounded font-mono text-fg-muted truncate">
                       {currentCalDavUrl}
                     </code>
                     <button
@@ -404,7 +404,7 @@ export function ShareCalendarDialog({
               )}
 
               <div className="mt-2 pt-2 border-t border-line">
-                <div className="flex flex-col gap-0.5 text-[11px] text-fg-muted">
+                <div className="flex flex-col gap-0.5 text-xs text-fg-muted">
                   <div><strong>{t('dlg_username')}</strong> <span className="font-mono">{caldavInfo.username}</span></div>
                   <div className="text-warning-fg">
                     <strong>{t('dlg_password')}</strong> {t('dlg_app_pw_needed')}

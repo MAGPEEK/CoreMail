@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, CheckCircle, Clock, UserPlus } from 'lucide-react';
+import { ArrowLeft, CheckCircle, Clock } from 'lucide-react';
 import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 import { useT, fmt } from '../i18n/useT.js';
 import {
@@ -116,11 +116,6 @@ export function RegisterPage() {
       <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm">
         <AuthBrandHeader
           subtitle={t('register_title')}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <UserPlus size={22} className="text-white" aria-hidden="true" />
-            </div>
-          }
         />
 
         {phase === 'loading' && (
@@ -134,23 +129,23 @@ export function RegisterPage() {
               {t('register_unavailable')}
             </p>
             <Link to="/login" className="flex items-center justify-center gap-1.5 text-sm text-accent-fg hover:underline py-1">
-              <ArrowLeft size={13} aria-hidden="true" /> {t('register_back')}
+              <ArrowLeft size={16} aria-hidden="true" /> {t('register_back')}
             </Link>
           </div>
         )}
 
         {phase === 'done' && result && (
           <div className="text-center space-y-4">
-            {result.status === 'pending'
-              ? <Clock size={48} className="mx-auto text-warning-fg" aria-hidden="true" />
-              : <CheckCircle size={48} className="mx-auto text-success-fg" aria-hidden="true" />}
-            <h1 ref={resultHeading} tabIndex={-1} className="font-semibold text-fg outline-none">
+            <h1 ref={resultHeading} tabIndex={-1} className="font-semibold text-fg outline-none flex items-center justify-center gap-2">
+              {result.status === 'pending'
+                ? <Clock size={20} className="shrink-0 text-warning-fg" aria-hidden="true" />
+                : <CheckCircle size={20} className="shrink-0 text-success-fg" aria-hidden="true" />}
               {t(result.status === 'pending' ? 'register_pending_title' : 'register_active_title')}
             </h1>
             <p className="text-sm text-fg-muted" role="status">
               {fmt(t(result.status === 'pending' ? 'register_pending_text' : 'register_active_text'), { email: result.email })}
             </p>
-            <Link to="/login" className="btn-primary w-full justify-center py-2">{t('register_to_login')}</Link>
+            <Link to="/login" className="btn-primary w-full justify-center">{t('register_to_login')}</Link>
           </div>
         )}
 
@@ -241,12 +236,12 @@ export function RegisterPage() {
               )}
             </div>
 
-            <button type="submit" disabled={busy} className="btn-primary w-full justify-center py-2 disabled:opacity-60">
+            <button type="submit" disabled={busy} className="btn-primary w-full justify-center disabled:opacity-60">
               {busy ? t('register_submitting') : t('register_submit')}
             </button>
 
             <Link to="/login" className="w-full flex items-center justify-center gap-1.5 text-sm text-fg-subtle hover:text-fg-muted py-1">
-              <ArrowLeft size={13} aria-hidden="true" /> {t('register_back')}
+              <ArrowLeft size={16} aria-hidden="true" /> {t('register_back')}
             </Link>
           </form>
         )}

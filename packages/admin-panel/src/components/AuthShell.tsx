@@ -65,7 +65,7 @@ export function AuthBrandHeader({ icon, subtitle, nameSuffix = '', withLoginText
       <div className="flex items-center justify-center gap-2">
         <BrandLogo className="max-h-10 max-w-[8rem]" fallback={icon} />
         <div className="min-w-0">
-          <h1 className="text-xl font-bold text-fg break-words">{productName}{nameSuffix}</h1>
+          <h1 className="text-xl font-semibold text-fg break-words">{productName}{nameSuffix}</h1>
           <p className="text-xs text-fg-subtle">{subtitle}</p>
         </div>
       </div>

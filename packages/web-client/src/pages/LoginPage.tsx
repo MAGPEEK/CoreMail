@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Mail, Lock, ShieldCheck, AlertTriangle, KeyRound, Loader2 } from 'lucide-react';
+import { Mail, Lock, AlertTriangle, KeyRound, Loader2 } from 'lucide-react';
 import { login, type MfaMethod } from '../api/client.js';
 import { useAuthStore } from '../store/auth.js';
 import { api } from '../api/client.js';
@@ -203,11 +203,9 @@ export function LoginPage() {
         <div className="fixed top-0 inset-x-0 z-50 bg-warning text-white px-4 py-3 flex items-start gap-3 shadow-lg">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" />
           <div>
-            <span className="font-semibold">{t('auth_maintenance_title')}</span>
-            <span className="text-sm">
-              {maintenanceMessage || t('auth_maintenance_default')}
-            </span>
-            <span className="ml-2 text-xs opacity-80">{t('auth_maintenance_admins_only')}</span>
+            <p className="font-semibold">{t('auth_maintenance_active')}</p>
+            <p className="text-sm">{maintenanceMessage || t('auth_maintenance_default')}</p>
+            <p className="text-xs opacity-80">{t('auth_maintenance_admins_only')}</p>
           </div>
         </div>
       )}
@@ -216,15 +214,7 @@ export function LoginPage() {
         {/* Logo, product name, login text (branding) */}
         <AuthBrandHeader
           withLoginText={step === 'credentials'}
-          subtitle={step === 'mfa' ? t('auth_two_factor') : 'Mail Web Access'}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              {step === 'mfa'
-                ? <ShieldCheck size={22} className="text-white" aria-hidden="true" />
-                : <Mail size={22} className="text-white" aria-hidden="true" />
-              }
-            </div>
-          }
+          subtitle={step === 'mfa' ? t('auth_two_factor') : t('auth_product_subtitle')}
         />
 
         {/* ── STEP 1: Credentials ── */}
@@ -233,7 +223,7 @@ export function LoginPage() {
             <div>
               <label htmlFor="login-email" className="block text-sm font-medium text-fg-muted mb-1">{t('auth_email')}</label>
               <div className="relative">
-                <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
+                <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
                   id="login-email"
                   type="email"
@@ -251,7 +241,7 @@ export function LoginPage() {
             <div>
               <label htmlFor="login-password" className="block text-sm font-medium text-fg-muted mb-1">{t('auth_password')}</label>
               <div className="relative">
-                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
+                <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
                   id="login-password"
                   type="password"
@@ -273,7 +263,7 @@ export function LoginPage() {
               </div>
             )}
 
-            <button type="submit" disabled={loading || passkeyBusy || throttle.remaining > 0} className="btn-primary w-full justify-center py-2 disabled:opacity-60">
+            <button type="submit" disabled={loading || passkeyBusy || throttle.remaining > 0} className="btn-primary w-full justify-center disabled:opacity-60">
               {loading ? t('auth_signing_in') : t('auth_sign_in')}
             </button>
 
@@ -288,12 +278,12 @@ export function LoginPage() {
                   onClick={() => { void handlePasskeyButton(); }}
                   disabled={loading || passkeyBusy}
                   aria-describedby="passkey-signin-hint"
-                  className="btn-secondary w-full justify-center py-2 inline-flex items-center gap-2 disabled:opacity-60"
+                  className="btn-secondary w-full justify-center inline-flex items-center gap-2 disabled:opacity-60"
                 >
-                  {passkeyBusy ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <KeyRound size={15} aria-hidden="true" />}
+                  {passkeyBusy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <KeyRound size={16} aria-hidden="true" />}
                   {t('pk_sign_in')}
                 </button>
-                <p id="passkey-signin-hint" className="text-[11px] text-fg-subtle text-center">{t('pk_sign_in_hint')}</p>
+                <p id="passkey-signin-hint" className="text-xs text-fg-subtle text-center">{t('pk_sign_in_hint')}</p>
                 {passkeyBusy && <p role="status" className="sr-only">{t('pk_signing_in')}</p>}
               </>
             )}

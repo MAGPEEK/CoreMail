@@ -2,7 +2,7 @@ import { useId, useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Modal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, X, Copy, Check, CheckCircle, AlertCircle, Globe, RefreshCw } from 'lucide-react';
+import { Pencil, Plus, X, Copy, Check, CheckCircle, AlertCircle, AlertTriangle, Globe, RefreshCw } from 'lucide-react';
 import { api } from '../api/client.js';
 import { ApiError } from '../lib/errors.js';
 import toast from 'react-hot-toast';
@@ -89,7 +89,7 @@ function SrvFields({ record, domain }: { record: DnsRec; domain: string }) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
         {fields.map(([label, v]) => (
           <div key={label} className="min-w-0">
-            <div className="text-[10px] text-fg-subtle">{label}</div>
+            <div className="text-xs text-fg-subtle">{label}</div>
             <div className="flex items-center gap-1">
               <code className="flex-1 bg-surface-2 border border-line rounded px-2 py-0.5 text-xs font-mono truncate min-w-0" title={v}>{v}</code>
               <CopyBtn value={v} />
@@ -98,11 +98,11 @@ function SrvFields({ record, domain }: { record: DnsRec; domain: string }) {
         ))}
       </div>
       <div className="flex items-start gap-1.5">
-        <span className="text-[10px] text-fg-subtle w-16 shrink-0 pt-0.5">{t('domain_dns_srv_zone')}</span>
+        <span className="text-xs text-fg-subtle w-16 shrink-0 pt-0.5">{t('domain_dns_srv_zone')}</span>
         <code className="flex-1 bg-surface-2 border border-line rounded px-2 py-0.5 text-xs font-mono break-all min-w-0 leading-relaxed">{zone}</code>
         <CopyBtn value={zone} />
       </div>
-      <p className="text-[10px] text-fg-subtle leading-relaxed">{t('domain_dns_srv_hint')}</p>
+      <p className="text-xs text-fg-subtle leading-relaxed">{t('domain_dns_srv_hint')}</p>
     </div>
   );
 }
@@ -128,7 +128,7 @@ function DnsRow({ label, record, domain, hostOverride, valueOverride, extra }: D
               : record.warning ? 'text-warning-fg'
               : record.optional ? 'text-fg-subtle'
               : record.recommended ? 'text-warning-fg' : 'text-danger-fg'}`} />}
-        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 mt-0.5 leading-none ${
+        <span className={`text-xs font-semibold px-1.5 py-0.5 rounded shrink-0 mt-0.5 leading-none ${
           record.type === 'TXT'  ? 'bg-info-bg text-info-fg' :
           record.type === 'MX'   ? 'bg-info-bg   text-info-fg'   :
           record.type === 'A'    ? 'bg-success-bg  text-success-fg'  :
@@ -140,38 +140,38 @@ function DnsRow({ label, record, domain, hostOverride, valueOverride, extra }: D
           <div className="text-xs font-semibold text-fg-muted mb-1.5 flex flex-wrap items-center gap-1.5">
             {label}
             {record.optional && (
-              <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-surface-2 text-fg-subtle leading-none">{t('domain_dns_optional_badge')}</span>
+              <span className="text-xs font-normal px-1.5 py-0.5 rounded bg-surface-2 text-fg-subtle leading-none">{t('domain_dns_optional_badge')}</span>
             )}
           </div>
           {/* Host */}
           <div className="flex items-center gap-1.5 mb-1">
-            <span className="text-[10px] text-fg-subtle w-16 shrink-0">{t('domain_dns_host_label')}</span>
+            <span className="text-xs text-fg-subtle w-16 shrink-0">{t('domain_dns_host_label')}</span>
             <code className="flex-1 bg-surface-2 border border-line rounded px-2 py-0.5 text-xs font-mono truncate min-w-0" title={record.name}>{host}</code>
             <CopyBtn value={host} />
           </div>
           {/* Value — SRV split into provider fields + zone-file line */}
           {isSrv ? <SrvFields record={record} domain={domain} /> : value && (
             <div className="flex items-start gap-1.5">
-              <span className="text-[10px] text-fg-subtle w-16 shrink-0 pt-0.5">{t('domain_dns_value_label')}</span>
+              <span className="text-xs text-fg-subtle w-16 shrink-0 pt-0.5">{t('domain_dns_value_label')}</span>
               <code className="flex-1 bg-surface-2 border border-line rounded px-2 py-0.5 text-xs font-mono break-all min-w-0 leading-relaxed">{value}</code>
               <CopyBtn value={value} />
             </div>
           )}
           {record.optional && !record.ok && (
-            <p className="mt-1 text-[10px] text-fg-subtle leading-relaxed">ℹ {t('domain_dns_optional_hint')}</p>
+            <p className="mt-1 text-xs text-fg-subtle leading-relaxed">ℹ {t('domain_dns_optional_hint')}</p>
           )}
           {extra}
           {/* Currently in DNS — if different */}
           {record.found && record.found !== record.expected && (
-            <div className="mt-1.5 text-[10px] text-fg-subtle bg-surface-2 rounded px-2 py-0.5 font-mono break-all">
+            <div className="mt-1.5 text-xs text-fg-subtle bg-surface-2 rounded px-2 py-0.5 font-mono break-all">
               {t('domain_dns_found_label')}: {record.found.slice(0, 80)}{record.found.length > 80 ? '…' : ''}
             </div>
           )}
           {record.error && (
-            <div className="mt-1.5 text-[10px] text-danger-fg bg-danger-bg rounded px-2 py-1 leading-relaxed" role="alert">✖ {record.error}</div>
+            <div className="mt-1.5 text-xs text-danger-fg bg-danger-bg rounded px-2 py-1 leading-relaxed" role="alert"><span className="inline-flex items-start gap-1.5"><X size={14} className="shrink-0 mt-0.5" aria-hidden="true" />{record.error}</span></div>
           )}
           {record.warning && (
-            <div className="mt-1.5 text-[10px] text-warning-fg bg-warning-bg rounded px-2 py-1 leading-relaxed">⚠ {record.warning}</div>
+            <div className="mt-1.5 text-xs text-warning-fg bg-warning-bg rounded px-2 py-1 leading-relaxed"><span className="inline-flex items-start gap-1.5"><AlertTriangle size={14} className="shrink-0 mt-0.5" aria-hidden="true" />{record.warning}</span></div>
           )}
         </div>
       </div>
@@ -191,7 +191,7 @@ function DkimDnsRow({ record, domain, label }: { record: DnsRec; domain: string;
       full.length > 255 ? (
         <div className="mt-1.5">
           <button onClick={() => setShowChunked(s => !s)}
-            className="text-[10px] text-info-fg hover:underline flex items-center gap-1">
+            className="text-xs text-info-fg hover:underline flex items-center gap-1">
             {showChunked ? '▲' : '▼'} {t('domain_dns_dkim_chunked')}
           </button>
           {showChunked && (
@@ -226,11 +226,11 @@ function ClientSetupDnsSection({ dnsCheck }: { dnsCheck: DnsCheckResult }) {
       <div className="bg-warning-bg px-3 py-2 border-b border-line">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-semibold text-fg-muted">{t('domain_dns_recommended_title')}</span>
-          <span className={`text-[10px] font-mono ${summary.ok === summary.total ? 'text-success-fg' : 'text-warning-fg'}`}>
+          <span className={`text-xs font-mono ${summary.ok === summary.total ? 'text-success-fg' : 'text-warning-fg'}`}>
             {summary.ok}/{summary.total} {t('domain_dns_recommended_count')}
           </span>
         </div>
-        <p className="mt-1 text-[10px] text-fg-subtle leading-relaxed">{t('domain_dns_recommended_hint')}</p>
+        <p className="mt-1 text-xs text-fg-subtle leading-relaxed">{t('domain_dns_recommended_hint')}</p>
       </div>
       <div className="px-3">
         {rows.map((row) => (
@@ -238,7 +238,7 @@ function ClientSetupDnsSection({ dnsCheck }: { dnsCheck: DnsCheckResult }) {
         ))}
       </div>
       {dnsCheck.certificateHostnames && dnsCheck.certificateHostnames.length > 0 && (
-        <div className="px-3 py-2 border-t border-line text-[10px] text-fg-subtle leading-relaxed">
+        <div className="px-3 py-2 border-t border-line text-xs text-fg-subtle leading-relaxed">
           ℹ {t('domain_dns_cert_hint')}{' '}
           {dnsCheck.certificateHostnames.map((h, i) => (
             <span key={h}>{i > 0 && ', '}<code className="font-mono text-fg-muted">{h}</code></span>
@@ -455,7 +455,7 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
 
           {/* Info */}
           <div className="flex items-center gap-4 pt-1">
-            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${domain.primary ? 'bg-info-bg text-info-fg' : 'bg-surface-2 text-fg-subtle'}`}>
+            <span className={`text-xs px-2 py-0.5 rounded font-medium ${domain.primary ? 'bg-info-bg text-info-fg' : 'bg-surface-2 text-fg-subtle'}`}>
               {domain.primary ? t('domain_edit_primary') : t('domain_edit_secondary')}
             </span>
             <span className="text-xs text-fg-subtle">{domain._count.users} {t('domain_edit_mailbox_count')}</span>
@@ -532,7 +532,7 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
                   <span className="text-xs font-semibold text-fg-muted">
                     {t('domain_dns_panel_title')} <span className="text-info-fg">{dnsCheck.domain}</span>
                   </span>
-                  <span className="text-[10px] text-fg-subtle font-mono">
+                  <span className="text-xs text-fg-subtle font-mono">
                     {dnsCheck.hostname}
                     {dnsCheck.serverIp ? <> · <span className="text-success-fg">{dnsCheck.serverIp}</span></> : <span className="text-warning-fg"> · {t('domain_dns_ip_unknown')}</span>}
                   </span>
@@ -563,7 +563,7 @@ function EditDomainModal({ domain, onClose }: { domain: Domain; onClose: () => v
                     domain={dnsCheck.domain}
                     hostOverride={dnsCheck.serverIp || t('domain_dns_server_ip')}
                     valueOverride={dnsCheck.hostname}
-                    extra={<p className="mt-1 text-[10px] text-fg-subtle">ℹ {t('domain_dns_ptr_note')}</p>}
+                    extra={<p className="mt-1 text-xs text-fg-subtle">ℹ {t('domain_dns_ptr_note')}</p>}
                   />
                 </div>
                 <ClientSetupDnsSection dnsCheck={dnsCheck} />
@@ -674,7 +674,7 @@ export function DomainsPage() {
           <button
             onClick={() => makePrimaryMutation.mutate(d.id)}
             disabled={makePrimaryMutation.isPending}
-            className="px-4 py-1.5 text-xs font-bold text-info-fg border border-info-line rounded hover:bg-info-bg transition-colors uppercase tracking-wide disabled:opacity-50"
+            className="px-4 py-1.5 text-xs font-semibold text-info-fg border border-info-line rounded hover:bg-info-bg transition-colors disabled:opacity-50"
           >
             {t('domain_make_primary')}
           </button>

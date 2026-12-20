@@ -641,7 +641,7 @@ export function SetupPage() {
   if (!ready) {
     return (
       <AuthShell>
-        <div className="text-white text-sm animate-pulse" role="status">{t('wiz_loading')}</div>
+        <div className="text-white text-sm flex items-center gap-2" role="status"><Loader2 size={16} className="animate-spin" aria-hidden="true" />{t('wiz_loading')}</div>
       </AuthShell>
     );
   }

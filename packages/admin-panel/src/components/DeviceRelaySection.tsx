@@ -87,7 +87,7 @@ export function DeviceRelaySection() {
             <label htmlFor={ids.networks} className="block text-xs font-medium text-fg-muted mb-1">Erlaubte Netze (IP oder CIDR, eines pro Zeile)</label>
             <textarea id={ids.networks} rows={4} value={form.networks} onChange={(e) => set('networks', e.target.value)}
               placeholder={'192.168.10.0/24\n10.0.0.25'} className={inputCls} />
-            <p className="text-[11px] text-fg-subtle mt-1">Nur interne Netze eintragen. Netze größer als /8 (IPv4) bzw. /32 (IPv6) werden abgelehnt.</p>
+            <p className="text-xs text-fg-subtle mt-1">Nur interne Netze eintragen. Netze größer als /8 (IPv4) bzw. /32 (IPv6) werden abgelehnt.</p>
             {(data.warnings ?? []).map((w) => (
               <div key={w} role="alert" className="mt-2 flex items-start gap-2 rounded-lg border border-warning-line bg-warning-bg px-3 py-2.5 text-xs text-warning-fg">
                 <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -103,7 +103,7 @@ export function DeviceRelaySection() {
             <label htmlFor={ids.domains} className="block text-xs font-medium text-fg-muted mb-1">Erlaubte Absender-Domains (eine pro Zeile)</label>
             <textarea id={ids.domains} rows={3} value={form.senderDomains} onChange={(e) => set('senderDomains', e.target.value)}
               placeholder="example.com" className={inputCls} />
-            <p className="text-[11px] text-fg-subtle mt-1">Nur Domains dieses Servers. Absender (MAIL FROM) und „Von"-Kopfzeile müssen dazu passen.</p>
+            <p className="text-xs text-fg-subtle mt-1">Nur Domains dieses Servers. Absender (MAIL FROM) und „Von"-Kopfzeile müssen dazu passen.</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -111,13 +111,13 @@ export function DeviceRelaySection() {
               <label htmlFor={ids.port} className="block text-xs font-medium text-fg-muted mb-1">Listener-Port</label>
               <input id={ids.port} type="number" min={1} max={65535} value={form.port}
                 onChange={(e) => set('port', e.target.value)} className={inputCls} />
-              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_relay_port_hint')}</p>
+              <p className="text-xs text-fg-subtle mt-1">{t('smx_relay_port_hint')}</p>
             </div>
             <div>
               <label htmlFor={ids.rate} className="block text-xs font-medium text-fg-muted mb-1">Max. Nachrichten pro Minute und Gerät</label>
               <input id={ids.rate} type="number" min={1} max={1000} value={form.maxMessagesPerMinute}
                 onChange={(e) => set('maxMessagesPerMinute', e.target.value)} className={inputCls} />
-              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_relay_rate_hint')}</p>
+              <p className="text-xs text-fg-subtle mt-1">{t('smx_relay_rate_hint')}</p>
             </div>
           </div>
 

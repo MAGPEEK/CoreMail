@@ -51,8 +51,8 @@ export function ComplianceInfoPage() {
           <Tag size={24} className="text-accent-fg" />
         </div>
         <div className="flex-1">
-          <p className="text-xs text-fg-subtle uppercase tracking-wide font-medium mb-0.5">Aktuelle Version</p>
-          <p className="text-3xl font-bold text-fg">v{liveVersion}</p>
+          <p className="text-xs text-fg-subtle font-medium mb-0.5">Aktuelle Version</p>
+          <p className="text-3xl font-semibold tracking-tight leading-tight text-fg">v{liveVersion}</p>
           <p className="text-sm text-fg-subtle mt-0.5">CoreMail — Open-Source Mailserver</p>
         </div>
         <div className="flex gap-3">
@@ -149,7 +149,7 @@ export function ComplianceInfoPage() {
               </div>
               <div className="pb-4">
                 <div className="flex items-center gap-2 mb-0.5">
-                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
+                  <span className={`text-xs font-semibold px-2 py-0.5 rounded ${
                     i === 0 ? 'bg-accent/10 text-accent-fg' : 'bg-surface-2 text-fg-muted'
                   }`}>
                     v{h.version}
@@ -184,7 +184,7 @@ export function ComplianceInfoPage() {
             'Prisma 5', 'PostgreSQL 16', 'Redis 7', 'Rspamd 4.0', 'ClamAV',
             'Docker', 'pnpm Workspaces',
           ].map(t => (
-            <span key={t} className="bg-surface-2 text-fg-muted text-xs px-2.5 py-1 rounded-full font-medium">
+            <span key={t} className="bg-surface-2 text-fg-muted text-xs px-2 py-1 rounded font-medium">
               {t}
             </span>
           ))}

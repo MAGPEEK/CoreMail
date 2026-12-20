@@ -32,8 +32,8 @@ const ICONS: Record<string, React.ElementType> = {
 };
 
 const linkClass = (pad: string) => ({ isActive }: { isActive: boolean }) =>
-  `flex items-center gap-2.5 pl-3 pr-4 ${pad} text-sm transition-colors ${
-    isActive ? 'bg-surface-3 text-fg font-semibold border-l-4 border-accent' : 'border-l-4 border-transparent hover:bg-surface-2 hover:text-fg'
+  `flex items-center gap-3 pl-3 pr-4 ${pad} text-sm transition-colors ${
+    isActive ? 'bg-surface-3 text-fg font-semibold border-l-2 border-accent' : 'border-l-2 border-transparent hover:bg-surface-2 hover:text-fg active:bg-surface-3'
   }`;
 
 export function Sidebar() {
@@ -79,12 +79,14 @@ export function Sidebar() {
       <nav className="flex-1 overflow-y-auto py-2">
         {nav.map((entry) => isNavGroup(entry) ? (
           <div key={entry.groupKey}>
-            <p className="px-4 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-widest text-fg-subtle">
+            <p className="px-4 pt-6 pb-2 text-xs font-medium text-fg-subtle">
               {t(entry.groupKey as TranslationKey)}
             </p>
-            {entry.items.map(({ path, labelKey }) => link(path, labelKey, 'py-2', 14))}
+            <div className="space-y-0.5">
+              {entry.items.map(({ path, labelKey }) => link(path, labelKey, 'py-2', 16))}
+            </div>
           </div>
-        ) : link(entry.path, entry.labelKey, 'py-2.5', 15))}
+        ) : link(entry.path, entry.labelKey, 'py-2', 16))}
       </nav>
     </aside>
   );

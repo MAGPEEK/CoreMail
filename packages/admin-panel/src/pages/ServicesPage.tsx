@@ -45,7 +45,7 @@ function useInvalidateOverview(): () => void {
 // ── Legacy TLS warning (listener modal, port table, HTTPS card) ───────────────
 function LegacyTlsWarning() {
   return (
-    <p role="alert" className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning-line bg-warning-bg px-3 py-2 text-[11px] text-warning-fg">
+    <p role="alert" className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning-line bg-warning-bg px-3 py-2 text-xs text-warning-fg">
       <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
       <span>{LEGACY_TLS_WARNING}</span>
     </p>
@@ -54,7 +54,7 @@ function LegacyTlsWarning() {
 
 /** Under the switch while it is off: an optional extra, not a requirement. */
 function LegacyTlsHint() {
-  return <p className="mt-1 text-[11px] text-fg-subtle">{LEGACY_TLS_HINT}</p>;
+  return <p className="mt-1 text-xs text-fg-subtle">{LEGACY_TLS_HINT}</p>;
 }
 
 function LegacyTlsBadge() {
@@ -104,7 +104,7 @@ function ListenerModal({ initial, smtp, onSave, onClose, saving }: {
             <input id={addressId} type="text" value={form.address} onChange={e => set('address', e.target.value)}
               placeholder="0.0.0.0"
               className="w-full border border-line-strong rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
-            <p className="text-[11px] text-fg-subtle mt-1">0.0.0.0 = alle Schnittstellen. Eine feste IP muss auf dem Server existieren.</p>
+            <p className="text-xs text-fg-subtle mt-1">0.0.0.0 = alle Schnittstellen. Eine feste IP muss auf dem Server existieren.</p>
           </div>
           <div>
             <label htmlFor={portId} className="block text-xs font-medium text-fg-muted mb-1">Port</label>
@@ -112,7 +112,7 @@ function ListenerModal({ initial, smtp, onSave, onClose, saving }: {
               placeholder="25" min={1} max={65535}
               className="w-full border border-line-strong rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent-fg" />
             {smtp && (
-              <p className="text-[11px] text-fg-subtle mt-1">Die Ports 465 und 587 sind Versand (mit Anmeldung), alle anderen SMTP-Ports nehmen Mail von anderen Servern an.</p>
+              <p className="text-xs text-fg-subtle mt-1">Die Ports 465 und 587 sind Versand (mit Anmeldung), alle anderen SMTP-Ports nehmen Mail von anderen Servern an.</p>
             )}
           </div>
           <div className="flex items-center justify-between py-1">
@@ -142,7 +142,7 @@ function ListenerModal({ initial, smtp, onSave, onClose, saving }: {
             if (!Number.isInteger(port) || port < 1 || port > 65535) { toast.error('Bitte einen gültigen Port (1–65535) eingeben'); return; }
             if (!form.address.trim()) { toast.error('Bitte eine IP-Adresse eingeben (0.0.0.0 = alle)'); return; }
             onSave({ ...form, address: form.address.trim() });
-          }} className="px-4 py-2 text-sm text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50">
+          }} className="btn-primary">
             {saving ? 'Speichern…' : 'Speichern'}
           </button>
         </div>
@@ -311,6 +311,7 @@ function ProtocolCard({ row, https }: { row: ProtocolOverviewRow; https: HttpsSt
     },
     onError: (e) => toast.error(`${name}: Zugriff konnte nicht gespeichert werden: ${errorMessage(e)}`),
   });
+  // switching webmail off ends every webmail session server-wide: confirm it; the rest toggles directly
   const toggle = async () => {
     if (on && row.protocol === 'webmail' && !(await confirm({
       title: t('mox_webmail_off_title'), message: t('mox_webmail_off_message'), confirmLabel: t('mox_webmail_off_confirm'),

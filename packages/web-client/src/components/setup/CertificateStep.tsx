@@ -107,7 +107,7 @@ function CheckRow({ domain, label, status, why, evidence }: {
         <span className="text-fg">{label}</span>
         <span className="sr-only"> ({domain}): {t(STATUS_TEXT[status])}</span>
         {why && <span className="block text-xs text-fg-muted break-words">{why}</span>}
-        {evidence && <span className="block text-[11px] text-fg-subtle font-mono break-words">{evidence}</span>}
+        {evidence && <span className="block text-xs text-fg-subtle font-mono break-words">{evidence}</span>}
       </span>
     </li>
   );
@@ -243,7 +243,7 @@ export function CertificateStep({ info, loading, form, invalidField, phase, repo
   const t = useT();
   const lang = useLanguageStore((s) => s.lang);
   if (loading || !info) {
-    return <p className="text-sm text-fg-muted animate-pulse" role="status">{t('wiz_cert_loading')}</p>;
+    return <p className="text-sm text-fg-muted flex items-center gap-2" role="status"><Loader2 size={16} className="animate-spin" aria-hidden="true" />{t('wiz_cert_loading')}</p>;
   }
   const running = isCertRunning(phase);
   const done = phase === 'done';

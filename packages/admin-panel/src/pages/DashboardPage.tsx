@@ -18,6 +18,8 @@ import { openReconnectingEventSource, eventStreamUrl } from '../lib/reconnecting
 import { useDashboardStore, WIDGET_CATALOG, type WidgetId } from '../store/dashboard.js';
 import { useT } from '../i18n/useT.js';
 import { usePermissions } from '../hooks/usePermissions.js';
+import { fmtNum } from '../lib/format.js';
+import { usePointerDrag } from '../hooks/usePointerDrag.js';
 import { ServedCertWarning } from '../components/ServedCert.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { CertificateSetupCard } from '../components/CertificateSetupCard.js';
@@ -79,10 +81,6 @@ function fmtBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function fmtNum(n: number): string {
-  return n.toLocaleString('de-DE');
-}
-
 function timeAgo(iso: string): string {
   const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
   if (diff < 60)    return `vor ${diff}s`;
@@ -142,29 +140,28 @@ function useChartTheme(): ChartTheme {
 
 // ── KPI card ──────────────────────────────────────────────────────────────────
 function KpiCard({
-  label, value, sub, icon: Icon, color, trend,
+  label, value, sub, icon: Icon, trend,
 }: {
   label: string;
   value: string | number;
   sub?: string;
   icon: React.ElementType;
-  color: string;
   trend?: { value: number; label: string };
 }) {
   return (
     <div className="card flex flex-col gap-3">
       <div className="flex items-start justify-between">
-        <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${color}`}>
-          <Icon size={18} className="text-white" />
+        <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-surface-2">
+          <Icon size={18} className="text-fg-subtle" aria-hidden="true" />
         </div>
         {trend && (
-          <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${trend.value >= 0 ? 'bg-success-bg text-success-fg' : 'bg-danger-bg text-danger-fg'}`}>
-            {trend.value >= 0 ? '↑' : '↓'} {Math.abs(trend.value)} {trend.label}
+          <span className="text-xs text-fg-subtle tabular-nums">
+            {trend.value >= 0 ? '+' : '−'}{fmtNum(Math.abs(trend.value))} {trend.label}
           </span>
         )}
       </div>
       <div>
-        <p className="text-2xl font-bold text-fg tabular-nums">{typeof value === 'number' ? fmtNum(value) : value}</p>
+        <p className="text-2xl font-semibold tracking-tight leading-tight text-fg tabular-nums">{typeof value === 'number' ? fmtNum(value) : value}</p>
         <p className="text-xs font-medium text-fg-subtle mt-0.5">{label}</p>
         {sub && <p className="text-xs text-fg-subtle mt-0.5">{sub}</p>}
       </div>
@@ -184,16 +181,15 @@ function SectionTitle({ icon: Icon, title, action }: { icon: React.ElementType; 
 }
 
 // ── Queue-Badge ───────────────────────────────────────────────────────────────
-function QueueBadge({ label, value, variant }: { label: string; value: number; variant: 'default' | 'warn' | 'error' | 'success' }) {
+function QueueBadge({ label, value, variant }: { label: string; value: number; variant: 'default' | 'warn' | 'error' }) {
   const colors: Record<string, string> = {
-    default: 'bg-info-bg border-info-line text-info-fg',
+    default: 'bg-surface-2 border-line text-fg',
     warn:    'bg-warning-bg border-warning-line text-warning-fg',
     error:   'bg-danger-bg border-danger-line text-danger-fg',
-    success: 'bg-success-bg border-success-line text-success-fg',
   };
   return (
     <div className={`flex flex-col items-center justify-center border rounded-xl p-4 ${colors[variant]}`}>
-      <p className="text-2xl font-bold tabular-nums">{fmtNum(value)}</p>
+      <p className="text-2xl font-semibold tracking-tight leading-tight tabular-nums">{fmtNum(value)}</p>
       <p className="text-xs mt-1 font-medium">{label}</p>
     </div>
   );
@@ -220,8 +216,8 @@ function MiniBar({ pct, color }: { pct: number; color: string }) {
 }
 
 // ── Settings popover with drag reorder ───────────────────────────────────────
-// Native HTML5 drag-and-drop — no @dnd-kit needed because the interaction is
-// limited to a simple vertical list. The position within the global
+// Pointer-event drag (hooks/usePointerDrag) — no @dnd-kit needed because the
+// interaction is limited to a simple vertical list. The position within the global
 // `order` list is the order of the dashboard grid.
 function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
   const t = useT();
@@ -232,9 +228,15 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
   const reset      = useDashboardStore((s) => s.resetDefaults);
   const moveWidget = useDashboardStore((s) => s.moveWidget);
   const ref = useRef<HTMLDivElement | null>(null);
-  const dragIndex = useRef<number | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
+  // Drop keys are row indexes; the end-of-list zone is orderedItems.length
+  const dragProps = usePointerDrag({
+    onActiveChange: (k) => setDraggingIndex(k === null ? null : Number(k)),
+    // the dashboard cards behind the popover carry drop keys too (widget ids): only row indexes count
+    onOverChange:   (k) => { const n = Number(k); setHoverIndex(k !== null && Number.isInteger(n) ? n : null); },
+    onDrop:         (from, to) => { const n = Number(to); if (Number.isInteger(n)) moveWidget(Number(from), n); },
+  });
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -261,83 +263,55 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
       <div className="px-4 py-3 border-b border-line flex items-center justify-between">
         <div>
           <h3 className="text-sm font-semibold text-fg">{t('dash_widget_settings')}</h3>
-          <p className="text-[11px] text-fg-subtle mt-0.5">{t('dash_widget_drag_hint')}</p>
+          <p className="text-xs text-fg-subtle mt-0.5">{t('dash_widget_drag_hint')}</p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <button onClick={() => setAll(true)}  className="text-[11px] px-2 py-0.5 rounded border border-line-strong text-fg-muted hover:bg-surface-2">{t('dash_widget_all')}</button>
-          <button onClick={() => setAll(false)} className="text-[11px] px-2 py-0.5 rounded border border-line-strong text-fg-muted hover:bg-surface-2">{t('dash_widget_none')}</button>
-          <button onClick={reset}               className="text-[11px] px-2 py-0.5 rounded border border-line-strong text-fg-muted hover:bg-surface-2">{t('dash_widget_reset')}</button>
+          <button onClick={() => setAll(true)}  className="text-xs px-2 py-0.5 rounded border border-line-strong text-fg-muted hover:bg-surface-2">{t('dash_widget_all')}</button>
+          <button onClick={() => setAll(false)} className="text-xs px-2 py-0.5 rounded border border-line-strong text-fg-muted hover:bg-surface-2">{t('dash_widget_none')}</button>
+          <button onClick={reset}               className="text-xs px-2 py-0.5 rounded border border-line-strong text-fg-muted hover:bg-surface-2">{t('dash_widget_reset')}</button>
         </div>
       </div>
       <div className="max-h-[60vh] overflow-y-auto py-1">
         {orderedItems.map((w, i) => (
           <div
             key={w.id}
-            draggable
-            onDragStart={(e) => {
-              dragIndex.current = i;
-              setDraggingIndex(i);
-              // Firefox: without setData the drag is aborted immediately
-              e.dataTransfer.setData('text/plain', w.id);
-              e.dataTransfer.effectAllowed = 'move';
-            }}
-            onDragEnter={(e) => { e.preventDefault(); if (dragIndex.current !== null) setHoverIndex(i); }}
-            onDragOver={(e) => {
-              if (dragIndex.current === null) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'move';
-            }}
-            onDragLeave={(e) => {
-              // Only clear when the cursor really leaves the entire row
-              if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-              setHoverIndex((h) => (h === i ? null : h));
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const from = dragIndex.current;
-              if (from !== null && from !== i) moveWidget(from, i);
-              dragIndex.current = null;
-              setHoverIndex(null);
-              setDraggingIndex(null);
-            }}
-            onDragEnd={() => { dragIndex.current = null; setHoverIndex(null); setDraggingIndex(null); }}
-            className={`flex items-center gap-2 px-3 py-1.5 hover:bg-surface-2 cursor-move transition-opacity ${
+            data-drop-key={i}
+            className={`flex items-center gap-2 px-3 py-1.5 hover:bg-surface-2 transition-opacity ${
               hoverIndex === i ? 'border-t-2 border-accent-fg' : 'border-t-2 border-transparent'
             } ${draggingIndex === i ? 'opacity-40' : ''}`}
           >
-            <GripVertical size={13} className="text-fg-subtle shrink-0" />
+            <button
+              type="button"
+              data-grip={w.id}
+              aria-label={t('dash_card_move').replace('{title}', w.label)}
+              title={t('dash_card_move').replace('{title}', w.label)}
+              {...dragProps(String(i))}
+              onKeyDown={(e) => {
+                const delta = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+                if (!delta) return;
+                e.preventDefault();
+                moveWidget(i, delta < 0 ? i - 1 : i + 2);
+                // the keyed row moves, which drops focus in most browsers
+                requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>(`[data-grip="${w.id}"]`)?.focus());
+              }}
+              className="shrink-0 rounded cursor-grab active:cursor-grabbing touch-none text-fg-subtle hover:text-fg
+                         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg"
+            >
+              <GripVertical size={14} aria-hidden="true" />
+            </button>
             <input
               type="checkbox"
               checked={visible[w.id] ?? true}
               onChange={() => toggle(w.id)}
-              onClick={(e) => e.stopPropagation()}
-              draggable={false}
               className="h-4 w-4 rounded border-line-strong text-accent-fg focus:ring-accent-fg shrink-0"
             />
             <span className="text-sm text-fg-muted flex-1 truncate">{w.label}</span>
-            <span className="text-[10px] text-fg-subtle uppercase tracking-wide shrink-0">{GROUP_LABELS[w.group]}</span>
+            <span className="text-xs text-fg-subtle shrink-0">{GROUP_LABELS[w.group]}</span>
           </div>
         ))}
         {/* End-of-list drop zone — allows "drag to the end" */}
         <div
-          onDragEnter={(e) => { e.preventDefault(); if (dragIndex.current !== null) setHoverIndex(orderedItems.length); }}
-          onDragOver={(e) => {
-            if (dragIndex.current === null) return;
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-            setHoverIndex((h) => (h === orderedItems.length ? null : h));
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            const from = dragIndex.current;
-            if (from !== null) moveWidget(from, orderedItems.length);
-            dragIndex.current = null;
-            setHoverIndex(null);
-            setDraggingIndex(null);
-          }}
+          data-drop-key={orderedItems.length}
           className={`h-3 ${hoverIndex === orderedItems.length ? 'border-t-2 border-accent-fg' : 'border-t-2 border-transparent'}`}
         />
       </div>
@@ -351,7 +325,7 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
 // the cards on the first setState call → the running drag is aborted.
 //
 // Only the grip handle starts a drag (buttons/links inside a card keep working,
-// text stays selectable). The card itself is the drop target. Cards move anywhere
+// text stays selectable; pointer events via hooks/usePointerDrag). The card itself is the drop target. Cards move anywhere
 // in the one global `order`; positions count shown cards only.
 interface CardDnd {
   cardDrag:     WidgetId | null;
@@ -380,29 +354,18 @@ function DraggableCard({ id, children, className }: {
   const isTarget  = cardDrag !== null && cardDrag !== id && shown.includes(cardDrag);
   const title     = WIDGET_CATALOG.find((w) => w.id === id)?.label ?? id;
 
-  const clear = () => { setCardDrag(null); setCardHover(null); };
+  const dragProps = usePointerDrag({
+    liftEl:         () => cardRef.current,
+    onActiveChange: (key) => setCardDrag(key as WidgetId | null),
+    onOverChange:   (key) => setCardHover(key as WidgetId | null),
+    onDrop:         (from, to) => setOrder(moveCard(order, shown, from as WidgetId, to as WidgetId)),
+  });
 
   return (
     <div
       ref={cardRef}
-      onDragEnter={(e) => { if (isTarget) { e.preventDefault(); setCardHover(id); } }}
-      onDragOver={(e) => {
-        if (!isTarget) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-        if (cardHover === id) setCardHover(null);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (isTarget && cardDrag) setOrder(moveCard(order, shown, cardDrag, id));
-        clear();
-      }}
-      className={`group/card relative rounded-lg flex flex-col [&>*]:flex-1 motion-safe:transition-opacity ${className ?? ''} ${
-        cardDrag === id ? 'opacity-50' : ''
-      } ${
+      data-drop-key={id}
+      className={`group/card relative rounded-lg flex flex-col [&>*]:flex-1 ${className ?? ''} ${
         isTarget && cardHover === id ? 'ring-2 ring-accent-fg ring-offset-2 ring-offset-canvas' : ''
       }`}
     >
@@ -411,21 +374,9 @@ function DraggableCard({ id, children, className }: {
         <button
           ref={handleRef}
           type="button"
-          draggable
           aria-label={t('dash_card_move').replace('{title}', title)}
           title={t('dash_card_move').replace('{title}', title)}
-          onDragStart={(e) => {
-            // Firefox: without setData the drag is aborted immediately
-            e.dataTransfer.setData('text/plain', id);
-            e.dataTransfer.effectAllowed = 'move';
-            const card = cardRef.current;
-            if (card) {
-              const r = card.getBoundingClientRect();
-              e.dataTransfer.setDragImage(card, e.clientX - r.left, e.clientY - r.top);
-            }
-            setCardDrag(id);
-          }}
-          onDragEnd={clear}
+          {...dragProps(id)}
           onKeyDown={(e) => {
             const delta = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1
               : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : 0;
@@ -439,8 +390,8 @@ function DraggableCard({ id, children, className }: {
             requestAnimationFrame(() => handleRef.current?.focus());
           }}
           // top-left inside the card padding (16px of 20px), clear of header actions on the right
-          className="absolute top-1 left-1 z-10 rounded cursor-grab active:cursor-grabbing text-fg-muted hover:text-fg
-                     opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 [@media(pointer:coarse)]:opacity-100
+          className="absolute top-1 left-1 z-10 rounded cursor-grab active:cursor-grabbing touch-none text-fg-muted hover:text-fg
+                     opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 [@media(pointer:coarse)]:opacity-100 [@media(hover:none)]:opacity-100
                      focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg"
         >
           <GripVertical size={16} aria-hidden="true" />
@@ -506,7 +457,7 @@ function AttackEventsWidget() {
       <div className="flex items-center justify-between mb-3">
         <SectionTitle icon={Siren} title={t('dash_attack_title')} />
         {data.isUnderAttack && (
-          <span className="flex items-center gap-1.5 text-xs font-bold text-danger-fg bg-danger-bg px-2.5 py-1 rounded-full animate-pulse">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-danger-fg bg-danger-bg px-2 py-1 rounded">
             <AlertTriangle size={12} />
             {t('dash_attack_under')}
           </span>
@@ -516,19 +467,19 @@ function AttackEventsWidget() {
       {/* Counters */}
       <div className="grid grid-cols-2 gap-3 mb-4">
         <div className={`rounded-lg p-3 text-center ${data.total1h > 0 ? 'bg-danger-bg border border-danger-line' : 'bg-surface-2'}`}>
-          <p className={`text-2xl font-bold tabular-nums ${data.total1h > 0 ? 'text-danger-fg' : 'text-fg-muted'}`}>{data.total1h}</p>
-          <p className="text-[11px] text-fg-subtle mt-0.5">{t('dash_attack_last_hour')}</p>
+          <p className={`text-2xl font-semibold tracking-tight leading-tight tabular-nums ${data.total1h > 0 ? 'text-danger-fg' : 'text-fg-muted'}`}>{data.total1h}</p>
+          <p className="text-xs text-fg-subtle mt-0.5">{t('dash_attack_last_hour')}</p>
         </div>
         <div className="rounded-lg p-3 text-center bg-surface-2">
-          <p className="text-2xl font-bold tabular-nums text-fg-muted">{data.total24h}</p>
-          <p className="text-[11px] text-fg-subtle mt-0.5">{t('dash_attack_last_24h')}</p>
+          <p className="text-2xl font-semibold tracking-tight leading-tight tabular-nums text-fg-muted">{data.total24h}</p>
+          <p className="text-xs text-fg-subtle mt-0.5">{t('dash_attack_last_24h')}</p>
         </div>
       </div>
 
       {/* Top attack types */}
       {data.byType.length > 0 && (
         <div className="mb-4">
-          <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('dash_attack_types')}</p>
+          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_types')}</p>
           <div className="space-y-1.5">
             {data.byType.map((b) => (
               <div key={b.type} className="flex items-center justify-between">
@@ -543,7 +494,7 @@ function AttackEventsWidget() {
       {/* 10.5: per protocol */}
       {(data.byProtocol?.length ?? 0) > 0 && (
         <div className="mb-4">
-          <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('dash_attack_protocols')}</p>
+          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_protocols')}</p>
           <div className="space-y-1.5">
             {data.byProtocol!.map((b) => (
               <div key={b.protocol} className="flex items-center justify-between">
@@ -558,7 +509,7 @@ function AttackEventsWidget() {
       {/* Top-IPs */}
       {data.topIps.length > 0 && (
         <div className="mb-4">
-          <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('dash_attack_top_ips')}</p>
+          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_top_ips')}</p>
           <div className="space-y-1.5">
             {data.topIps.slice(0, 5).map((t) => (
               <div key={t.ip} className="flex items-center justify-between">
@@ -578,16 +529,16 @@ function AttackEventsWidget() {
         </div>
       ) : (
         <div>
-          <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('dash_attack_events')}</p>
+          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_events')}</p>
           <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
             {data.latestEvents.slice(0, 10).map((e) => (
               <div key={e.id} className="flex items-start gap-2 p-1.5 rounded bg-surface-2 hover:bg-surface-2 transition-colors">
-                <span className="shrink-0 mt-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-danger-bg text-danger-fg whitespace-nowrap">
+                <span className="shrink-0 mt-0.5 text-xs font-semibold px-1.5 py-0.5 rounded bg-danger-bg text-danger-fg whitespace-nowrap">
                   {typeLabel[e.type] ?? e.type}
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-mono text-fg-muted truncate" title={e.country ? `${e.ip} (${e.country})` : e.ip}>{e.ip}<span className="font-sans text-fg-subtle">{countrySuffix(e.country)}</span></p>
-                  <p className="text-[10px] text-fg-subtle">{protocolLabel(e.protocol ?? e.service)} · {timeAgo(e.timestamp)}</p>
+                  <p className="text-xs text-fg-subtle">{protocolLabel(e.protocol ?? e.service)} · {timeAgo(e.timestamp)}</p>
                 </div>
               </div>
             ))}
@@ -687,7 +638,7 @@ export function DashboardPage() {
   const kpiSlots: Partial<Record<WidgetId, ReactElement>> = {
     'kpi-users': (
       <KpiCard
-        icon={Users}  color="bg-accent"
+        icon={Users}
         label={t('dash_kpi_users')}
         value={users.total}
         sub={`${users.active} ${t('dash_kpi_users_sub')} · ${users.inactive} ${t('dash_kpi_users_sub2')}`}
@@ -696,7 +647,7 @@ export function DashboardPage() {
     ),
     'kpi-domains': (
       <KpiCard
-        icon={Globe} color="bg-info"
+        icon={Globe}
         label={t('dash_kpi_domains')}
         value={domains.total}
         sub={`${data.sharedMailboxes} ${t('dash_kpi_domains_sub')}`}
@@ -704,16 +655,15 @@ export function DashboardPage() {
     ),
     'kpi-messages': (
       <KpiCard
-        icon={Mail}  color="bg-info"
+        icon={Mail}
         label={t('dash_kpi_messages')}
         value={messages.total}
         sub={`${fmtNum(messages.newDay)} ${t('dash_kpi_messages_today')} · ${fmtNum(messages.newWeek)} ${t('dash_kpi_messages_week')}`}
-        trend={{ value: messages.newDay, label: t('dash_kpi_messages_today') }}
       />
     ),
     'kpi-storage': (
       <KpiCard
-        icon={HardDrive} color="bg-info"
+        icon={HardDrive}
         label={t('dash_kpi_storage')}
         value={fmtBytes(storage.totalUsedBytes)}
         sub={`${t('dash_kpi_storage_top')} ${storage.topUsers[0]?.displayName ?? '—'} (${fmtBytes(storage.topUsers[0]?.usedBytes ?? 0)})`}
@@ -726,7 +676,7 @@ export function DashboardPage() {
         <SectionTitle icon={Server} title="Server" />
         <div className="space-y-3">
           <div className="flex items-end gap-2">
-            <p className="text-3xl font-bold text-fg tabular-nums leading-none">{uptime.primary}</p>
+            <p className="text-3xl font-semibold tracking-tight text-fg tabular-nums leading-none">{uptime.primary}</p>
             <p className="text-sm text-fg-subtle mb-0.5">{uptime.secondary}</p>
           </div>
           <p className="text-xs text-fg-subtle">{t('dash_server_uptime')} {new Date(server.startedAt).toLocaleString('de-DE')}</p>
@@ -757,7 +707,7 @@ export function DashboardPage() {
               <span className="text-xs font-semibold text-fg-muted tabular-nums">{server.cpu.load1.toFixed(2)} / {server.cpu.cores} Cores</span>
             </div>
             <MiniBar pct={cpuPct} color={barColor(cpuPct)} />
-            <p className="text-[11px] text-fg-subtle mt-1">5 min: {server.cpu.load5.toFixed(2)} · 15 min: {server.cpu.load15.toFixed(2)}</p>
+            <p className="text-xs text-fg-subtle mt-1">5 min: {server.cpu.load5.toFixed(2)} · 15 min: {server.cpu.load15.toFixed(2)}</p>
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -765,7 +715,7 @@ export function DashboardPage() {
               <span className="text-xs font-semibold text-fg-muted tabular-nums">{fmtBytes(sysMemUsed)} / {fmtBytes(server.memory.systemTotal)}</span>
             </div>
             <MiniBar pct={sysMemPct} color={barColor(sysMemPct)} />
-            <p className="text-[11px] text-fg-subtle mt-1">{t('dash_server_free')} {fmtBytes(server.memory.systemFree)}</p>
+            <p className="text-xs text-fg-subtle mt-1">{t('dash_server_free')} {fmtBytes(server.memory.systemFree)}</p>
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -773,7 +723,7 @@ export function DashboardPage() {
               <span className="text-xs font-semibold text-fg-muted tabular-nums">{fmtBytes(server.memory.heapUsed)} / {fmtBytes(heapBudget)}</span>
             </div>
             <MiniBar pct={heapPct} color={barColor(heapPct)} />
-            <p className="text-[11px] text-fg-subtle mt-1">{t('dash_server_allocated')} {fmtBytes(server.memory.heapTotal)} · {t('dash_server_rss')} {fmtBytes(server.memory.rss)}</p>
+            <p className="text-xs text-fg-subtle mt-1">{t('dash_server_allocated')} {fmtBytes(server.memory.heapTotal)} · {t('dash_server_rss')} {fmtBytes(server.memory.rss)}</p>
           </div>
         </div>
       </div>
@@ -783,7 +733,7 @@ export function DashboardPage() {
         <SectionTitle icon={ShieldAlert} title="Sicherheit (24h)" />
         <div className="space-y-3">
           <div className="flex items-end gap-2">
-            <p className="text-3xl font-bold text-fg tabular-nums leading-none">{fmtNum(securityHits24h)}</p>
+            <p className="text-3xl font-semibold tracking-tight text-fg tabular-nums leading-none">{fmtNum(securityHits24h)}</p>
             <p className="text-sm text-fg-subtle mb-0.5">{t('dash_security_hits')}</p>
           </div>
           <p className="text-xs text-fg-subtle">{t('dash_security_blocked')}</p>
@@ -802,16 +752,16 @@ export function DashboardPage() {
   const queueSlots: Partial<Record<WidgetId, ReactElement>> = {
     'queue-status': (
       <div className="card">
-        <SectionTitle icon={Layers} title="SMTP-Queue-Status" />
+        <SectionTitle icon={Layers} title={t('dash_queue_status_title')} />
         <div className="grid grid-cols-2 gap-3">
           <QueueBadge label={t('dash_queue_waiting')} value={queues.waiting}
             variant={queues.waiting > 100 ? 'warn' : 'default'} />
           <QueueBadge label={t('dash_queue_active')} value={queues.active}
-            variant={queues.active > 0 ? 'success' : 'default'} />
+            variant="default" />
           <QueueBadge label={t('dash_queue_failed')} value={queues.failed}
-            variant={queues.failed > 0 ? 'error' : 'success'} />
+            variant={queues.failed > 0 ? 'error' : 'default'} />
           <QueueBadge label={t('dash_queue_delayed')} value={queues.delayed}
-            variant={queues.delayed > 0 ? 'warn' : 'default'} />
+            variant="default" />
         </div>
         <div className={`mt-3 flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium ${
           hasQueueProblem
@@ -869,12 +819,12 @@ export function DashboardPage() {
                   <span className="text-xs text-fg-subtle w-4 shrink-0">#{i + 1}</span>
                   <div className="min-w-0">
                     <p className="text-xs font-medium text-fg truncate" title={u.displayName}>{u.displayName}</p>
-                    <p className="text-[11px] text-fg-subtle truncate" title={u.email}>{u.email}</p>
+                    <p className="text-xs text-fg-subtle truncate" title={u.email}>{u.email}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0 ml-2">
                   <p className="text-xs font-semibold text-fg-muted">{fmtBytes(u.usedBytes)}</p>
-                  <p className="text-[11px] text-fg-subtle">{u.usedPercent}%</p>
+                  <p className="text-xs text-fg-subtle">{u.usedPercent}%</p>
                 </div>
               </div>
               <div className="h-1.5 bg-surface-2 rounded-full overflow-hidden">
@@ -963,14 +913,14 @@ export function DashboardPage() {
           <div className="space-y-2">
             {recentErrors.map((e) => (
               <div key={e.id} className="flex items-start gap-2.5 p-2 rounded-lg bg-surface-2 hover:bg-surface-2 transition-colors">
-                <span className={`shrink-0 mt-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
+                <span className={`shrink-0 mt-0.5 text-xs font-semibold px-1.5 py-0.5 rounded ${
                   e.level === 'ERROR' ? 'bg-danger-bg text-danger-fg' : 'bg-warning-bg text-warning-fg'
                 }`}>
                   {e.level}
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs text-fg-muted truncate" title={e.message}>{e.message}</p>
-                  <p className="text-[11px] text-fg-subtle mt-0.5">
+                  <p className="text-xs text-fg-subtle mt-0.5">
                     <span className="font-mono">{e.service}</span> · {timeAgo(e.timestamp)}
                   </p>
                 </div>
@@ -1017,7 +967,7 @@ export function DashboardPage() {
                       <span className="text-fg-subtle"> → {e.targetName}</span>
                     )}
                   </p>
-                  <p className="text-[11px] text-fg-subtle mt-0.5">{e.targetType} · {timeAgo(e.timestamp)}</p>
+                  <p className="text-xs text-fg-subtle mt-0.5">{e.targetType} · {timeAgo(e.timestamp)}</p>
                 </div>
               </div>
             ))}
@@ -1038,11 +988,11 @@ export function DashboardPage() {
                 <div key={l.id} className="flex items-center justify-between py-2.5">
                   <div className="min-w-0 flex-1">
                     <p className="text-xs text-fg-muted font-medium truncate" title={l.actorEmail}>{l.actorEmail}</p>
-                    <p className="text-[11px] text-fg-subtle mt-0.5 truncate">
+                    <p className="text-xs text-fg-subtle mt-0.5 truncate">
                       {l.ipAddress ?? '—'} · {l.userAgent.slice(0, 60) || t('dash_logins_unknown')}{l.userAgent.length > 60 ? '…' : ''}
                     </p>
                   </div>
-                  <span className="text-[11px] text-fg-subtle shrink-0 ml-2">{timeAgo(l.timestamp)}</span>
+                  <span className="text-xs text-fg-subtle shrink-0 ml-2">{timeAgo(l.timestamp)}</span>
                 </div>
               ))}
             </div>
@@ -1054,39 +1004,39 @@ export function DashboardPage() {
     'system-strip': (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="card flex items-center gap-3 py-3">
-            <div className="w-8 h-8 rounded-lg bg-info-bg flex items-center justify-center shrink-0">
-              <Inbox size={14} className="text-info-fg" />
+            <div className="w-8 h-8 rounded-lg bg-surface-2 flex items-center justify-center shrink-0">
+              <Inbox size={14} className="text-fg-subtle" aria-hidden="true" />
             </div>
             <div>
               <p className="text-xs text-fg-subtle">{t('dash_strip_queue')}</p>
-              <p className="text-base font-bold text-fg">{fmtNum(totalQueueItems)}</p>
+              <p className="text-base font-semibold text-fg tabular-nums">{fmtNum(totalQueueItems)}</p>
             </div>
           </div>
           <div className="card flex items-center gap-3 py-3">
-            <div className="w-8 h-8 rounded-lg bg-success-bg flex items-center justify-center shrink-0">
-              <Activity size={14} className="text-success-fg" />
+            <div className="w-8 h-8 rounded-lg bg-surface-2 flex items-center justify-center shrink-0">
+              <Activity size={14} className="text-fg-subtle" aria-hidden="true" />
             </div>
             <div>
               <p className="text-xs text-fg-subtle">{t('dash_strip_delivered')}</p>
-              <p className="text-base font-bold text-fg">{fmtNum(queues.completed)}</p>
+              <p className="text-base font-semibold text-fg tabular-nums">{fmtNum(queues.completed)}</p>
             </div>
           </div>
           <div className="card flex items-center gap-3 py-3">
-            <div className="w-8 h-8 rounded-lg bg-info-bg flex items-center justify-center shrink-0">
-              <UserPlus size={14} className="text-info-fg" />
+            <div className="w-8 h-8 rounded-lg bg-surface-2 flex items-center justify-center shrink-0">
+              <UserPlus size={14} className="text-fg-subtle" aria-hidden="true" />
             </div>
             <div>
               <p className="text-xs text-fg-subtle">{t('dash_strip_new_users')}</p>
-              <p className="text-base font-bold text-fg">{fmtNum(users.newWeek)}</p>
+              <p className="text-base font-semibold text-fg tabular-nums">{fmtNum(users.newWeek)}</p>
             </div>
           </div>
           <div className="card flex items-center gap-3 py-3">
-            <div className="w-8 h-8 rounded-lg bg-warning-bg flex items-center justify-center shrink-0">
-              <Clock size={14} className="text-warning-fg" />
+            <div className="w-8 h-8 rounded-lg bg-surface-2 flex items-center justify-center shrink-0">
+              <Clock size={14} className="text-fg-subtle" aria-hidden="true" />
             </div>
             <div>
               <p className="text-xs text-fg-subtle">{t('dash_strip_mails_today')}</p>
-              <p className="text-base font-bold text-fg">{fmtNum(messages.newDay)}</p>
+              <p className="text-base font-semibold text-fg tabular-nums">{fmtNum(messages.newDay)}</p>
             </div>
           </div>
         </div>

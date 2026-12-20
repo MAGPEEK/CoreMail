@@ -204,7 +204,7 @@ export function MailboxesPage() {
   const toggleMutation = useMutation({
     mutationFn: ({ id, active: a }: { id: string; active: boolean }) =>
       api.put(`/admin/mailboxes/${id}`, { active: a }),
-    onSuccess: invalidate,
+    onSuccess: (_d, v) => { toast.success(t(v.active ? 'mbox_enabled_toast' : 'mbox_disabled_toast')); invalidate(); },
     onError: (err: Error) => toast.error(err.message),
   });
 
@@ -481,7 +481,9 @@ export function MailboxesPage() {
                     className="btn-secondary flex items-center gap-1.5 text-xs"
                     title={t('mbox_recalc_title')}
                   >
-                    <HardDrive size={13} className={recalcAllMutation.isPending ? 'animate-pulse' : ''} aria-hidden="true" />
+                    {recalcAllMutation.isPending
+                      ? <RefreshCw size={13} className="animate-spin" aria-hidden="true" />
+                      : <HardDrive size={13} aria-hidden="true" />}
                     {t('mbox_recalc_storage')}
                   </button>
                 </Can>
@@ -515,12 +517,7 @@ export function MailboxesPage() {
                     )}
                     <Can action="revokeSessions">
                       <button className="btn-secondary text-xs flex items-center gap-1"
-                        onClick={async () => {
-                          if (await confirm({
-                            title: t('rcx_signout_title'), message: t('rcx_signout_msg').replace('{email}', active.email),
-                            confirmLabel: t('mbox_signout_title'), tone: 'primary',
-                          })) revokeSessionsMutation.mutate(active.id);
-                        }}
+                        onClick={() => revokeSessionsMutation.mutate(active.id)}
                         disabled={revokeSessionsMutation.isPending}>
                         <LogOut size={12} aria-hidden="true" /> {t('mbox_signout_title')}
                       </button>
@@ -528,6 +525,7 @@ export function MailboxesPage() {
                     <Can action="toggleActive">
                       <button className="btn-secondary text-xs flex items-center gap-1"
                         onClick={async () => {
+                          // disabling ends all sessions and bounces inbound mail meanwhile: confirm it
                           if (active.active && !(await confirm({
                             title: t('rcx_disable_title'), message: t('rcx_disable_msg').replace('{email}', active.email),
                             confirmLabel: t('mbox_quick_disable'),

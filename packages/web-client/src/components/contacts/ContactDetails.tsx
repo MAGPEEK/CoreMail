@@ -28,7 +28,7 @@ function DetailRow({ icon, label, children }: { icon: ReactNode; label: string; 
 export function ContactAvatar({ name, email, className }: { name: string; email?: string | null | undefined; className: string }) {
   const photoUrl = usePhotoForAddress(email);
   return (
-    <div className={`${className} rounded-full bg-accent flex items-center justify-center text-white font-bold shrink-0 overflow-hidden`} aria-hidden="true">
+    <div className={`${className} rounded-full bg-accent flex items-center justify-center text-white font-semibold shrink-0 overflow-hidden`} aria-hidden="true">
       {photoUrl ? <AvatarPhoto src={photoUrl} /> : getInitials(name, email)}
     </div>
   );

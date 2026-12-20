@@ -38,7 +38,7 @@ export function EntryList({ label, rows, selectedId, onSelect, empty }: Props) {
 
   return (
     <div className="flex flex-col min-h-0 flex-1">
-      <div aria-hidden="true" className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle border-b border-line">
+      <div aria-hidden="true" className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 px-4 py-1.5 text-xs font-medium text-fg-subtle border-b border-line">
         <span>Name</span>
         <span>Kontaktinformationen</span>
       </div>

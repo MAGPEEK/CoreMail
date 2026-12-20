@@ -15,10 +15,13 @@
     margin: 0;
     padding: 0;
     font-family: "Segoe UI", system-ui, sans-serif;
-    font-size: 14px;
+    font-size: 1rem;
     color: rgb(var(--fg));
     background: rgb(var(--canvas));
   }
+
+  /* 87.5% = 14 px by default, but follows the browser's font-size setting */
+  html { font-size: 87.5%; }
 
   /* SC 2.4.7 / 2.4.11: a visible focus indicator on every focusable element */
   :focus-visible {
@@ -44,19 +47,24 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+    /* a loader must keep showing activity */
+    .animate-spin {
+      animation-duration: 1.2s !important;
+      animation-iteration-count: infinite !important;
+    }
   }
 }
 
 @layer components {
   .btn {
-    @apply inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium cursor-pointer
-           transition-all duration-150 ease-out
+    @apply inline-flex items-center gap-1.5 px-3 py-2 rounded text-sm font-medium cursor-pointer
+           transition-colors duration-150 ease-out
            active:scale-95
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg focus-visible:ring-offset-1 focus-visible:ring-offset-surface
            disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100;
   }
   .btn-primary {
-    @apply btn bg-accent text-white hover:bg-accent-hover hover:shadow-md active:bg-accent-active;
+    @apply btn bg-accent text-white hover:bg-accent-hover active:bg-accent-active;
   }
   .btn-secondary {
     @apply btn bg-surface border border-line-strong text-fg hover:bg-surface-2 hover:shadow-sm;
@@ -67,9 +75,15 @@
   .btn-danger {
     @apply btn bg-danger text-white hover:bg-danger/90;
   }
+  /* Shared icon-only button (close, dismiss): hover and press feedback */
+  .btn-icon {
+    @apply inline-flex items-center justify-center p-1 rounded text-fg-muted cursor-pointer
+           hover:bg-surface-2 hover:text-fg active:bg-surface-3 transition-colors
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg;
+  }
   .input {
-    @apply w-full border border-line-strong rounded px-3 py-1.5 text-sm outline-none bg-surface text-fg
-           focus:border-accent-fg focus:ring-2 focus:ring-accent-fg/30 transition-all duration-150
+    @apply w-full border border-line-strong rounded px-3 py-2 text-sm outline-none bg-surface text-fg
+           focus:border-accent-fg focus:ring-2 focus:ring-accent-fg/30 transition-colors duration-150
            disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
@@ -107,7 +121,7 @@
 
   /* Compose-Window fly-in von rechts-unten */
   @keyframes coremail-fly-in {
-    from { opacity: 0; transform: translateY(20px) scale(0.96); }
+    from { opacity: 0; transform: translateY(4px) scale(0.96); }
     to   { opacity: 1; transform: translateY(0)    scale(1);   }
   }
   .animate-fly-in {
@@ -130,16 +144,6 @@
   }
   .animate-compose-in {
     animation: coremail-compose-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  /* Checkbox Bounce-In (scale 0.5 → 1.15 → 1.0) */
-  @keyframes coremail-bounce-in {
-    0%   { transform: scale(0.5); opacity: 0.6; }
-    60%  { transform: scale(1.15); opacity: 1;   }
-    100% { transform: scale(1);    opacity: 1;   }
-  }
-  .animate-bounce-in {
-    animation: coremail-bounce-in 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 
   /* Counter-Pop: kleiner Scale-Bounce wenn sich die Zahl ändert */

@@ -90,7 +90,7 @@ export function useRealtime() {
       });
       if (how === 'sound') playChime();
       else if (how === 'toast' && hint) {
-        toast(plan.icon ? `${plan.icon} ${hint}` : hint, { duration: 4000 });
+        toast(hint, { duration: 4000 });
       }
       // 10.7: the bell panel of the rail lists what arrived this session (every tab keeps its own list)
       const now = Date.now();

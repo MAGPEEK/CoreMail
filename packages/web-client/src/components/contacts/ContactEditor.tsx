@@ -22,7 +22,7 @@ interface Props {
 }
 
 const LABEL = 'block text-sm font-medium text-fg-muted mb-1';
-const SECTION = 'text-xs font-semibold text-fg-subtle uppercase tracking-wider mb-3';
+const SECTION = 'text-xs font-medium text-fg-subtler mb-3';
 
 function FieldError({ id, text }: { id: string; text: string | undefined }) {
   return text ? <p id={id} className="mt-1 text-xs text-danger-fg">{text}</p> : null;

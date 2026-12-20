@@ -1,3 +1,4 @@
+import { Loader2 } from 'lucide-react';
 import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { AppRail } from './components/AppRail.js';
@@ -46,9 +47,10 @@ import { mailPageUrl, parseMailboxKey } from './lib/mailboxContext.js';
 import { useAppBackground } from './hooks/useAppBackground.js';
 import { APP_BODY_CLASS, CANVAS_COLUMN_CLASS, paneAttr } from './lib/paneLayout.js';
 import { usePreferences } from './store/preferences.js';
+import { fmt, translate } from './i18n/useT.js';
 
-// 10.15.0: the glass panes fall back to the subtle look when the system asks for less transparency
-const REDUCED_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce), (forced-colors: active)';
+// 10.15.0: the glass panes turn opaque when the system asks for less transparency or more contrast
+const REDUCED_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active)';
 function subscribeReducedTransparency(onChange: () => void): () => void {
   const mq = window.matchMedia(REDUCED_TRANSPARENCY_QUERY);
   mq.addEventListener('change', onChange);
@@ -217,7 +219,9 @@ function SetupGuard({ children }: { children: React.ReactNode }) {
   if (setupRequired === null) {
     return (
       <div className="min-h-screen bg-accent flex items-center justify-center">
-        <div className="text-white text-sm animate-pulse">{productName} wird geladen…</div>
+        <div className="text-white text-sm flex items-center gap-2">
+          <Loader2 size={16} className="animate-spin" aria-hidden="true" />{fmt(translate('app_loading_named'), { name: productName })}
+        </div>
       </div>
     );
   }

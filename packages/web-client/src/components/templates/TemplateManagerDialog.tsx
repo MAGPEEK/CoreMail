@@ -60,7 +60,7 @@ function FormatBar({ editor, onLink }: { editor: Editor | null; onLink: () => vo
     item('redo', t('compose_redo'), <Redo2 size={15} />, run((e) => e.chain().focus().redo().run())),
   ];
   return (
-    <div className="px-2 py-1 rounded-t border border-b-0 border-line bg-surface-2 text-[13px] [&_[data-roving-stop]:hover]:bg-surface-3">
+    <div className="px-2 py-1 rounded-t border border-b-0 border-line bg-surface-2 text-[0.9286rem] [&_[data-roving-stop]:hover]:bg-surface-3">
       <CommandBar label={t('compose_format_label')} groups={[{ id: 'format', items }]} dividers={false} />
     </div>
   );

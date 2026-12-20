@@ -130,7 +130,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
   const switchMode = (m: Mode) => { setMode(m); setError(''); };
 
   return (
-    <form onSubmit={submitCode} className="space-y-5">
+    <form onSubmit={submitCode} className="space-y-4">
       <div className="text-center">
         <p className="text-sm text-fg-muted">
           {mode === 'totp' && t('auth_mfa_hint_totp')}
@@ -154,8 +154,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
               value={d}
               onChange={(e) => handleDigitChange(i, e.target.value)}
               onKeyDown={(e) => handleDigitKeyDown(i, e)}
-              className="w-10 h-12 text-center text-xl font-bold border-2 border-line-strong bg-surface text-fg rounded-lg focus:outline-none focus:border-accent-fg focus:ring-2 focus:ring-accent-fg transition-colors"
-              style={{ borderColor: d ? 'rgb(var(--color-accent-fg))' : undefined }}
+              className={`w-10 h-12 text-center text-xl font-semibold tabular-nums border bg-surface text-fg rounded-lg focus:outline-none focus:border-accent-fg focus:ring-2 focus:ring-accent-fg transition-colors ${d ? 'border-accent-fg' : 'border-line-strong'}`}
             />
           ))}
         </div>
@@ -177,8 +176,8 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
 
       {mode === 'webauthn' && (
         <button type="button" onClick={signInWithKey} disabled={loading || waiting}
-          className="btn-primary w-full justify-center py-2 disabled:opacity-60">
-          <KeyRound size={15} /> {loading ? t('auth_mfa_waiting_key') : t('auth_mfa_sign_in_key')}
+          className="btn-primary w-full justify-center disabled:opacity-60">
+          <KeyRound size={16} aria-hidden="true" /> {loading ? t('auth_mfa_waiting_key') : t('auth_mfa_sign_in_key')}
         </button>
       )}
 
@@ -198,7 +197,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
       {mode !== 'webauthn' && (
         <button type="submit"
           disabled={loading || waiting || (mode === 'totp' ? digits.join('').length < 6 : backupCode.trim().length < 6)}
-          className="btn-primary w-full justify-center py-2 disabled:opacity-60">
+          className="btn-primary w-full justify-center disabled:opacity-60">
           {loading ? t('auth_verifying') : t('action_confirm')}
         </button>
       )}
@@ -223,7 +222,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
 
       <button type="button" onClick={() => onBack()}
         className="w-full flex items-center justify-center gap-1.5 text-sm text-fg-subtle hover:text-fg-muted py-1">
-        <ArrowLeft size={13} /> {t('auth_back_to_login')}
+        <ArrowLeft size={16} aria-hidden="true" /> {t('auth_back_to_login')}
       </button>
     </form>
   );

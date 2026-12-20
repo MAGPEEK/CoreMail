@@ -460,8 +460,8 @@ export function BrandingPage() {
           className="flex h-full w-full flex-col bg-surface shadow-2xl md:w-[36rem] md:max-w-full">
           <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
             <h2 id="branding-links-title" className="text-base font-semibold text-fg">{t('arx_br_links')}</h2>
-            <button type="button" onClick={() => setLinksOpen(false)} aria-label={t('action_close')} className="btn-ghost shrink-0 rounded p-1">
-              <X size={16} className="text-fg-subtle" aria-hidden="true" />
+            <button type="button" onClick={() => setLinksOpen(false)} aria-label={t('action_close')} className="btn-icon shrink-0">
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
           <div className="flex-1 overflow-y-auto px-5 py-4">
@@ -864,7 +864,7 @@ function IdentityPreview({ draft, assets, dark }: { draft: BrandingDraft; assets
               {logo
                 ? <img src={logo} alt="" className="max-h-10 max-w-full object-contain" />
                 : <span className="flex h-8 w-8 items-center justify-center rounded bg-accent"><Mail size={16} className="text-white" aria-hidden="true" /></span>}
-              <span className="text-[11px] text-fg-muted">{onDark ? t('arx_br_pv_on_dark') : t('arx_br_pv_on_light')}</span>
+              <span className="text-xs text-fg-muted">{onDark ? t('arx_br_pv_on_dark') : t('arx_br_pv_on_light')}</span>
             </div>
           );
         })}
@@ -899,7 +899,7 @@ function WebmailPreview({ draft, assets, dark }: { draft: BrandingDraft; assets:
       <div className="relative flex gap-2 p-3">
         {bgUrl && <div aria-hidden="true" className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url("${bgUrl}")` }} />}
         <div className="relative w-1/3 space-y-1.5 rounded bg-surface p-2">
-          <div className="rounded bg-accent py-1 text-center text-[11px] font-medium text-white">{t('arx_br_pv_new_mail')}</div>
+          <div className="rounded bg-accent py-1 text-center text-xs font-medium text-white">{t('arx_br_pv_new_mail')}</div>
           <div className="h-2 rounded bg-surface-3" />
           <div className="h-2 w-3/4 rounded bg-surface-3" />
           <div className="h-2 w-2/3 rounded bg-surface-3" />
@@ -944,7 +944,7 @@ function LoginPreview({ draft, assets, dark }: { draft: BrandingDraft; assets: B
             {logo
               ? <img src={logo} alt="" className="max-h-8 max-w-[5rem] w-auto object-contain" />
               : <span className="flex h-7 w-7 items-center justify-center rounded bg-accent"><Mail size={14} className="text-white" aria-hidden="true" /></span>}
-            <span className="min-w-0 break-words text-sm font-bold text-fg">{name}</span>
+            <span className="min-w-0 break-words text-sm font-semibold text-fg">{name}</span>
           </div>
           {draft.loginText.trim() && (
             <p className="mt-2 whitespace-pre-line break-words text-center text-xs text-fg-muted">{draft.loginText}</p>
@@ -952,10 +952,10 @@ function LoginPreview({ draft, assets, dark }: { draft: BrandingDraft; assets: B
           <div className="mt-3 h-6 rounded border border-line-strong bg-surface" />
           <div className="mt-2 h-6 rounded border border-line-strong bg-surface" />
           <div className="mt-2 rounded bg-accent py-1 text-center text-xs font-medium text-white">{t('arx_br_pv_sign_in')}</div>
-          <p className="mt-2 text-center text-[11px] text-accent-fg underline">{t('arx_br_pv_forgot')}</p>
+          <p className="mt-2 text-center text-xs text-accent-fg underline">{t('arx_br_pv_forgot')}</p>
         </div>
         {(links.length > 0 || draft.showPoweredBy) && (
-          <div className="relative flex max-w-[15rem] flex-wrap justify-center gap-x-2 rounded bg-surface px-2 py-1 text-[11px] text-fg-muted">
+          <div className="relative flex max-w-[15rem] flex-wrap justify-center gap-x-2 rounded bg-surface px-2 py-1 text-xs text-fg-muted">
             {links.map((l, i) => <span key={i} className="text-accent-fg underline">{l.label}</span>)}
             {draft.showPoweredBy && <span>Powered by CoreMail</span>}
           </div>

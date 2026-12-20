@@ -44,7 +44,7 @@ export function SubNav<Id extends string>({ label, groups, active, onSelect }: S
       {groups.map((g, gi) => (
         <div key={g.label ?? gi} className={gi > 0 ? 'mt-2' : ''}>
           {g.label && (
-            <p className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-widest text-fg-subtle">{g.label}</p>
+            <p className="px-3 pt-4 pb-2 text-xs font-medium text-fg-subtle">{g.label}</p>
           )}
           <ul className="space-y-0.5">
             {g.items.map(({ id, label: itemLabel, icon: Icon, to }) => {

@@ -1,9 +1,10 @@
 import { useEffect, useState, useRef, useCallback, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  DndContext, DragOverlay, PointerSensor, useSensor, useSensors,
-  type DragEndEvent, type DragStartEvent,
+  DndContext, DragOverlay, MouseSensor, TouchSensor, useSensor, useSensors,
+  type DragEndEvent, type DragStartEvent, type Modifier,
 } from '@dnd-kit/core';
+import { getEventCoordinates } from '@dnd-kit/utilities';
 import { Mail as MailIcon, Folder as FolderIcon, ChevronLeft, PanelLeft } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { FolderTree } from '../components/FolderTree.js';
@@ -54,49 +55,54 @@ function loadPanelWidths(): { folderW: number; listW: number } {
 }
 
 // ── Resize-Handle ─────────────────────────────────────────────────────────────
+// Pointer capture keeps the drag on the handle (mouse, pen, touch); the width is
+// start width + total movement, so the handle stays under the pointer at the bounds.
 function ResizeHandle({
+  width,
   onResize,
 }: {
-  onResize: (delta: number) => void;
+  width: number;
+  onResize: (width: number) => void;
 }) {
-  const dragging = useRef(false);
-  const startX   = useRef(0);
+  const start = useRef<{ x: number; w: number } | null>(null);
 
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    dragging.current = true;
-    startX.current   = e.clientX;
-
-    const onMove = (ev: MouseEvent) => {
-      if (!dragging.current) return;
-      const delta = ev.clientX - startX.current;
-      startX.current = ev.clientX;
-      onResize(delta);
-    };
-    const onUp = () => {
-      dragging.current = false;
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  }, [onResize]);
+  const release = () => {
+    start.current = null;
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+  };
 
   return (
     // 10.1: the handle is the 8 px gap between two cards; a thin bar shows on hover / drag
     <div
-      onMouseDown={onMouseDown}
-      className="w-2 shrink-0 cursor-col-resize bg-transparent group relative z-10 flex justify-center"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, w: width };
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+      }}
+      onPointerMove={(e) => {
+        if (start.current) onResize(start.current.w + (e.clientX - start.current.x));
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
+      className="w-2 shrink-0 cursor-col-resize touch-none bg-transparent group relative z-10 flex justify-center"
       title="Breite anpassen"
     >
       <div className="w-1 h-full rounded-full bg-transparent group-hover:bg-accent/30 group-active:bg-accent/50 transition-colors" />
     </div>
   );
 }
+
+
+// The overlay is a small chip, the dragged row is wide: pin the chip to the pointer instead of the row's corner.
+const snapToPointer: Modifier = ({ activatorEvent, draggingNodeRect, transform }) => {
+  const at = activatorEvent ? getEventCoordinates(activatorEvent) : null;
+  if (!at || !draggingNodeRect) return transform;
+  return { ...transform, x: transform.x + at.x - draggingNodeRect.left + 8, y: transform.y + at.y - draggingNodeRect.top + 8 };
+};
 
 interface ActiveDrag {
   kind: 'message' | 'folder-source';
@@ -130,12 +136,12 @@ export function MailPage() {
     }, 300);
   }, [folderW, listW]);
 
-  const resizeFolder = useCallback((delta: number) => {
-    setFolderW((w) => Math.max(MIN_FOLDER_W, Math.min(MAX_FOLDER_W, w + delta)));
+  const resizeFolder = useCallback((w: number) => {
+    setFolderW(Math.max(MIN_FOLDER_W, Math.min(MAX_FOLDER_W, w)));
   }, []);
 
-  const resizeList = useCallback((delta: number) => {
-    setListW((w) => Math.max(MIN_LIST_W, Math.min(MAX_LIST_W, w + delta)));
+  const resizeList = useCallback((w: number) => {
+    setListW(Math.max(MIN_LIST_W, Math.min(MAX_LIST_W, w)));
   }, []);
 
   // 9.4: the URL holds mailbox / folder / message (/mail/<mailbox>/<folderId>/<messageId>);
@@ -183,7 +189,11 @@ export function MailPage() {
   });
 
   // 5px movement required before drag starts — otherwise clicks/selection break
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    // touch: a short press starts the drag, so swiping still scrolls the list
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 5 } }),
+  );
 
   // Helper: checks whether targetId is a descendant of rootId (cycle check on reparent)
   const isDescendant = (rootId: string, targetId: string, all: Folder[]): boolean => {
@@ -295,7 +305,7 @@ export function MailPage() {
   const composePanel = composeKey ? <ComposePane key={composeKey} tabKey={composeKey} variant="inline" tabStrip={contentStrip} /> : null;
   // 10.1: the reading pane is a card of the floating layout (the compose card is its own)
   const readerPanel = composePanel ?? (selectedMessageId && selectedIds.size === 0 ? (
-    <section key={selectedMessageId} aria-label={t('mail_region_content')} className={`flex-1 animate-page-in flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>
+    <section key={selectedMessageId} aria-label={t('mail_region_content')} className={`flex-1 flex flex-col min-w-0 min-h-0 ${PANE_CARD_CLASS}`}>
       {contentStrip}
       {/* 10.10: a conversation (conversation view) or a single message */}
       {selectedThreadId ? <ConversationReader threadId={selectedThreadId} /> : <MessageReader messageId={selectedMessageId} />}
@@ -442,7 +452,7 @@ export function MailPage() {
             {folderTree}
           </div>
 
-          <ResizeHandle onResize={resizeFolder} />
+          <ResizeHandle width={folderW} onResize={resizeFolder} />
 
           {/* ── List + content cards (a draft without reading pane / folder: the whole area) ── */}
           {composePanel && (readingPane === 'off' || !selectedFolderId) ? composePanel : selectedFolderId ? (
@@ -459,7 +469,7 @@ export function MailPage() {
                   readingPane === 'off' ? undefined : { width: listW })}
                 {readingPane !== 'off' && (
                   <>
-                    <ResizeHandle onResize={resizeList} />
+                    <ResizeHandle width={listW} onResize={resizeList} />
                     {readerPanel}
                   </>
                 )}
@@ -476,7 +486,7 @@ export function MailPage() {
       </PageShell>
       {templates.element}
 
-      <DragOverlay dropAnimation={{ duration: 180, easing: 'ease-out' }}>
+      <DragOverlay modifiers={[snapToPointer]} dropAnimation={{ duration: 180, easing: 'ease-out' }}>
         {activeDrag ? (
           <div className="bg-surface border-2 border-accent-fg shadow-2xl rounded-md px-3 py-2 flex items-center gap-2 text-sm font-medium text-fg cursor-grabbing">
             {activeDrag.kind === 'message'

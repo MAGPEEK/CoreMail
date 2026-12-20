@@ -62,7 +62,7 @@ export function ContactHoverCard({ email, name, anchorRef, onClose }: ContactHov
   return createPortal(
     <div
       ref={cardRef}
-      className="fixed z-[150] w-[260px] bg-surface border border-line rounded-lg shadow-xl p-4 animate-fly-in"
+      className="fixed z-[150] w-[260px] bg-surface border border-line rounded-lg shadow-xl p-4 animate-fly-in origin-top-left"
       style={{ left: pos.x, top: pos.y }}
       onMouseEnter={handleEnter}
       onMouseLeave={handleLeave}
@@ -80,13 +80,13 @@ export function ContactHoverCard({ email, name, anchorRef, onClose }: ContactHov
       <div className="mt-3 flex items-center gap-1">
         <a
           href={`mailto:${email}`}
-          className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded bg-accent text-white hover:opacity-90 transition-all duration-150 active:scale-95"
+          className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs rounded bg-accent text-white hover:opacity-90 transition duration-150 active:scale-95"
         >
           <Mail size={12} /> Mail senden
         </a>
         <button aria-label="Adresse kopieren"
           onClick={copy}
-          className="flex items-center justify-center gap-1 px-2 py-1.5 text-xs rounded border border-line text-fg-muted hover:bg-surface-2 transition-all duration-150 active:scale-95"
+          className="flex items-center justify-center gap-1 px-2 py-1.5 text-xs rounded border border-line text-fg-muted hover:bg-surface-2 transition duration-150 active:scale-95"
           title="Adresse kopieren"
         >
           {copied ? <Check size={12} className="text-success-fg" /> : <Copy size={12} />}

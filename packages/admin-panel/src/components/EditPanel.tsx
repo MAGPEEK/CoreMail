@@ -84,15 +84,15 @@ export function EditPanel({ kind, title, subtitle, tabs, onClose }: {
       closeOnBackdrop={false}
       layout="drawer"
       overlayClassName="fixed inset-0 z-50 flex justify-end bg-scrim/40"
-      className="bg-surface shadow-2xl w-full md:w-[720px] md:max-w-full h-full flex flex-col"
+      className="bg-surface shadow-2xl w-full md:w-[51.5rem] md:max-w-full h-full flex flex-col"
     >
       <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-line">
         <div className="min-w-0">
           <h2 id={titleId} className="text-base font-semibold text-fg truncate" title={title}>{title}</h2>
           {subtitle && <p className="text-xs text-fg-subtle truncate" title={subtitle}>{subtitle}</p>}
         </div>
-        <button type="button" onClick={requestClose} aria-label={t('action_close')} className="btn-ghost p-1 rounded shrink-0">
-          <X size={16} className="text-fg-subtle" aria-hidden="true" />
+        <button type="button" onClick={requestClose} aria-label={t('action_close')} className="btn-icon shrink-0">
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       <div role="tablist" aria-label={title} onKeyDown={onTabKey}

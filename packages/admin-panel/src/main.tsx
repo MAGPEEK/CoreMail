@@ -183,7 +183,7 @@ function SetupGuard({ children }: { children: React.ReactNode }) {
   if (setupRequired === null || setupRequired === true) {
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center">
-        <div className="text-fg-muted text-sm animate-pulse">{productName} wird geladen…</div>
+        <div className="text-fg-muted text-sm flex items-center gap-2"><Loader2 size={16} className="animate-spin" aria-hidden="true" />{productName} wird geladen…</div>
       </div>
     );
   }

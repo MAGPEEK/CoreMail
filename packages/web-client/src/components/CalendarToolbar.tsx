@@ -138,7 +138,7 @@ export function CalendarToolbar({ view, filters, onFiltersChange, hasOwnCalendar
             role="dialog"
             aria-label="Filter"
             onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFilter(); } }}
-            className="fixed z-[95] w-[340px] bg-surface border border-line rounded-md shadow-xl py-1 animate-fly-in"
+            className="fixed z-[95] w-[340px] bg-surface border border-line rounded-md shadow-xl py-1 animate-fly-in origin-top-left"
             style={{ left: filterOpen.x, top: filterOpen.y }}
             data-coremail-contextmenu
           >
@@ -162,13 +162,13 @@ export function CalendarToolbar({ view, filters, onFiltersChange, hasOwnCalendar
                     ? 'bg-accent border-accent-fg text-white'
                     : 'border-line-strong'
                 }`}>
-                  {filters[opt] && <span className="text-[10px] leading-none">✓</span>}
+                  {filters[opt] && <span className="text-xs leading-none">✓</span>}
                 </span>
                 <span className="flex-1 text-left">{opt}</span>
               </button>
             ))}
             <div className="my-1 border-t border-line" />
-            <div className="px-3 py-1.5 text-[10px] text-fg-subtle">
+            <div className="px-3 py-1.5 text-xs text-fg-subtle">
               {filterCount === 0 ? 'Keine Filter aktiv' : `${filterCount} Filter aktiv`}
             </div>
           </div>

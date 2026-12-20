@@ -362,7 +362,7 @@ function KpiCard({
   return (
     <div className="bg-surface border border-line rounded-lg p-4">
       <div className="flex items-center justify-between mb-2">
-        <span className="text-xs text-fg-subtle uppercase tracking-wide">{label}</span>
+        <span className="text-xs text-fg-subtle">{label}</span>
         <Icon size={16} className={accent} />
       </div>
       <div className="text-2xl font-semibold text-fg">{value}</div>
@@ -508,7 +508,7 @@ export function AuditLogPage() {
       cell: (e) => (
         // v3.18.37: Fallback when actorEmail is empty (e.g. cron jobs, system actions)
         <p className="text-fg text-xs font-medium">
-          {e.actorEmail || (e.actorId ? <span className="text-fg-subtle italic">System ({e.actorId.slice(0, 8)}…)</span> : <span className="text-fg-subtle italic">System</span>)}
+          {e.actorEmail || (e.actorId ? <span className="text-fg-subtle">System ({e.actorId.slice(0, 8)}…)</span> : <span className="text-fg-subtle">System</span>)}
         </p>
       ),
     },

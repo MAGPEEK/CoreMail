@@ -45,8 +45,8 @@ export interface AvatarProps {
 }
 
 const SIZE_MAP = {
-  chip: 'w-[20px] h-[20px] text-[9px]',
-  xs: 'w-6 h-6 text-[10px]',
+  chip: 'w-[20px] h-[20px] text-[0.6429rem]',
+  xs: 'w-6 h-6 text-[0.7143rem]',
   sm: 'w-7 h-7 text-xs',
   md: 'w-9 h-9 text-sm',
   lg: 'w-12 h-12 text-base',

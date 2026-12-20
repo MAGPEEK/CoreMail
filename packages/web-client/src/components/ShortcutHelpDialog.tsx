@@ -23,9 +23,9 @@ function Keys({ keys, then, noMeta }: { keys: string; then: string; noMeta?: boo
     <span className="inline-flex items-center gap-1 flex-wrap">
       {steps.map((combo, i) => (
         <Fragment key={i}>
-          {i > 0 && <span className="text-[10px] text-fg-subtle">{then}</span>}
+          {i > 0 && <span className="text-xs text-fg-subtle">{then}</span>}
           {combo.map((k, j) => (
-            <kbd key={j} className="min-w-[1.5rem] text-center px-1.5 py-0.5 text-[11px] font-mono rounded border border-line-strong bg-surface-2 text-fg-muted shadow-[0_1px_0_rgba(0,0,0,0.1)]">{k}</kbd>
+            <kbd key={j} className="min-w-[1.5rem] text-center px-1.5 py-0.5 text-xs font-mono rounded border border-line-strong bg-surface-2 text-fg-muted shadow-[0_1px_0_rgba(0,0,0,0.1)]">{k}</kbd>
           ))}
         </Fragment>
       ))}
@@ -71,14 +71,14 @@ export function ShortcutHelpDialog() {
             <p className="text-xs text-fg-subtle mt-0.5">{t('sc_help_browser_keys')}</p>
           )}
         </div>
-        <button aria-label={t('close')} className="btn-ghost p-1" onClick={() => setShortcutHelpOpen(false)}>
-          <X size={16} />
+        <button aria-label={t('close')} className="btn-icon" onClick={() => setShortcutHelpOpen(false)}>
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       <div className="overflow-y-auto px-5 py-4 grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
         {groups.map(({ group, rows }) => (
           <section key={group} aria-labelledby={`sc-group-${group}`}>
-            <h3 id={`sc-group-${group}`} className="text-xs font-semibold uppercase tracking-wide text-accent-fg mb-2">
+            <h3 id={`sc-group-${group}`} className="text-xs font-medium text-fg-subtle mb-2">
               {t(`sc_group_${group}` as TranslationKey)}
             </h3>
             <dl className="space-y-1.5">
@@ -88,7 +88,7 @@ export function ShortcutHelpDialog() {
                   <dd className="flex items-center gap-1.5 shrink-0">
                     {keys.map((b, i) => (
                       <Fragment key={b.keys}>
-                        {i > 0 && <span className="text-[10px] text-fg-subtle">{t('sc_or')}</span>}
+                        {i > 0 && <span className="text-xs text-fg-subtle">{t('sc_or')}</span>}
                         <Keys keys={b.keys} then={t('sc_then')} noMeta={b.noMeta} />
                       </Fragment>
                     ))}

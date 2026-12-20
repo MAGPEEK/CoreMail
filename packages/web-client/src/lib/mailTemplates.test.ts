@@ -103,5 +103,5 @@ test('texts: German and English for every template text', () => {
   for (const k of keys) assert.ok((translations.en as Record<string, string>)[k], k);
   assert.equal(translations.de.tpl_picker_title_new, 'Neue E-Mail aus Vorlage');
   assert.equal(translations.de.tpl_empty, 'Keine Vorlagen vorhanden');
-  assert.equal(translations.de.compose_template_insert, 'Vorlage einfügen …');
+  assert.equal(translations.de.compose_template_insert, 'Vorlage einfügen…');
 });

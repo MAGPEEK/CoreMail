@@ -800,7 +800,7 @@ function PreflightCheckText({ check: c, t, lang }: { check: PreflightCheck; t: T
   return (
     <span className={CHECK_TONE[c.status]} title={hinted ? c.message : undefined}>
       <span className="font-medium">{CHECK_LABELS[c.id] ?? c.id}:</span> {hinted ?? c.message}
-      {evidence && <span className="block text-[11px] text-fg-subtle font-mono break-words">{evidence}</span>}
+      {evidence && <span className="block text-xs text-fg-subtle font-mono break-words">{evidence}</span>}
     </span>
   );
 }

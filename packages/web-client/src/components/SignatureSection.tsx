@@ -116,7 +116,7 @@ function ColorPickerPopover({
   }, [onClose]);
   return (
     <div ref={ref} className="absolute top-full left-0 mt-1 bg-surface border border-line rounded-lg shadow-xl p-2.5 z-50 min-w-[180px]">
-      <p className="text-[10px] font-semibold text-fg-subtle uppercase tracking-wide mb-1.5">{title}</p>
+      <p className="text-xs font-medium text-fg-subtle mb-1.5">{title}</p>
       <div className="grid grid-cols-6 gap-1">
         {colors.map((c) => (
           <button
@@ -127,7 +127,7 @@ function ColorPickerPopover({
               backgroundColor: c,
               border: c === currentColor ? '2px solid rgb(var(--color-accent-fg))' : '1px solid rgb(var(--line-strong))',
             }}
-            className="w-5 h-5 rounded cursor-pointer hover:scale-110 transition-transform"
+            className="w-5 h-5 rounded cursor-pointer transition-colors"
             title={c} aria-label={c}
           />
         ))}
@@ -371,7 +371,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
         {showPreview ? (
           /* Preview mode: how it looks in the mail reader */
           <div className="p-4 bg-surface-2">
-            <p className="text-[10px] font-semibold text-fg-subtle uppercase tracking-wider mb-3">{t('stg_preview')}</p>
+            <p className="text-xs font-medium text-fg-subtler mb-3">{t('stg_preview')}</p>
             <div
               className="bg-surface border border-line rounded p-4 text-sm text-fg prose prose-sm max-w-none"
               dangerouslySetInnerHTML={{ __html: editor.getHTML() }}
@@ -528,7 +528,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-[10px] px-1.5 h-7 rounded hover:bg-surface-3 text-fg-muted ml-0.5"
+                className="text-xs px-1.5 h-7 rounded hover:bg-surface-3 text-fg-muted ml-0.5"
                 title={t('stg_image_upload_tip')}
               >
                 {t('stg_upload')}
@@ -563,7 +563,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
                   '[&_.ProseMirror_p]:my-0.5',
                 ].join(' ')}
               />
-              <p className="mt-2 text-[10px] text-fg-subtle">
+              <p className="mt-2 text-xs text-fg-subtle">
                 {t('stg_sig_tip')}
               </p>
             </div>

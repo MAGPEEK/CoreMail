@@ -310,7 +310,7 @@ export function ServersPage() {
                           <td className="px-4 py-2.5 text-xs text-fg-muted">{s.description}</td>
                           <td className="px-4 py-2.5">
                             <StatusBadge status={s.status} />
-                            {s.detail && <p className="text-[11px] text-fg-subtle mt-0.5">{s.detail}</p>}
+                            {s.detail && <p className="text-xs text-fg-subtle mt-0.5">{s.detail}</p>}
                           </td>
                         </tr>
                       ))}

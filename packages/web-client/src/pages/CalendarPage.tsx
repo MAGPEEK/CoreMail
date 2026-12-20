@@ -190,7 +190,8 @@ export function CalendarPage() {
   // The permission check is done by EventEditDialog itself via the canWrite flag in the GET response.
   const handleEventClick = (info: EventClickArg) => {
     if (info.event.id.startsWith('task-')) {
-      toast(`Aufgabe: ${info.event.title.replace(/^[✓📋] /, '')}`, { icon: '📋' });
+      // older titles carry a "✓ " / "📋 " prefix; new ones have none
+      toast(`Aufgabe: ${info.event.title.replace(/^(?:✓|📋) /, '')}`);
       return;
     }
     const recurrenceId = info.event.extendedProps['recurrenceId'] as string | null | undefined;
@@ -218,7 +219,7 @@ export function CalendarPage() {
     .filter((t) => !!t.dueDate)
     .map((t) => ({
       id: `task-${t.id}`,
-      title: (t.status === 'COMPLETED' ? '✓ ' : '📋 ') + t.subject,
+      title: (t.status === 'COMPLETED' ? '✓ ' : '') + t.subject,
       start: t.dueDate as string,
       allDay: true,
       backgroundColor: t.status === 'COMPLETED' ? '#9ca3af' : '#f59e0b',
@@ -470,7 +471,7 @@ export function CalendarPage() {
             type="button"
             onClick={() => setCalendarListOpen(false)}
             aria-label={t('close')}
-            className="absolute right-2 top-2 z-10 p-1.5 rounded text-fg-subtle hover:bg-surface-3"
+            className="btn-icon absolute right-2 top-2 z-10"
           >
             <X size={16} aria-hidden="true" />
           </button>

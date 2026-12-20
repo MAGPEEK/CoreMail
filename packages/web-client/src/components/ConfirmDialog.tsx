@@ -31,8 +31,8 @@ export function ConfirmHost() {
     >
       <div className="flex items-start justify-between gap-3 px-5 pt-4">
         <h2 id="confirm-dialog-title" className="text-base font-semibold text-fg">{req.title}</h2>
-        <button type="button" onClick={cancel} aria-label={t('close')} className="text-fg-subtle hover:text-fg-muted shrink-0">
-          <X size={16} />
+        <button type="button" onClick={cancel} aria-label={t('close')} className="btn-icon shrink-0">
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       {req.message && <p className="px-5 pt-2 text-sm text-fg-muted">{req.message}</p>}

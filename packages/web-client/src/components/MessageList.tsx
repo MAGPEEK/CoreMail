@@ -195,7 +195,7 @@ function MessageRow({
           ? 'bg-accent/10 shadow-sm'
           : checked
             ? 'bg-accent/5'
-            : 'hover:bg-surface-2 hover:shadow-sm'
+            : 'hover:bg-surface-2 active:bg-surface-3 hover:shadow-sm'
       } ${isDragging ? 'opacity-30' : ''}`}
       // the three undefined props drop the button semantics dnd-kit's `attributes` add
       role="row"
@@ -236,13 +236,13 @@ function MessageRow({
         >
           <span
             aria-hidden="true"
-            className={`w-4 h-4 rounded-sm border flex items-center justify-center transition-all duration-150 ${
+            className={`w-4 h-4 rounded-sm border flex items-center justify-center transition-colors duration-150 ${
               checked
-                ? 'bg-accent border-accent-fg text-white animate-bounce-in'
-                : 'border-line-strong opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 group-hover/check:border-accent-fg group-hover/check:scale-110'
+                ? 'bg-accent border-accent-fg text-white'
+                : 'border-line-strong opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 group-hover/check:border-accent-fg'
             }`}
           >
-            {checked && <span className="text-[10px] leading-none">✓</span>}
+            {checked && <span className="text-xs leading-none">✓</span>}
           </span>
         </button>
 
@@ -252,7 +252,7 @@ function MessageRow({
           disabled={readOnly}
           tabIndex={tabStop ? 0 : -1}
           title={roTitle(flagTitle)}
-          className="shrink-0 p-1 -m-1 transition-transform duration-150 hover:scale-125 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+          className="shrink-0 p-1 -m-1 transition-transform duration-150 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
           aria-label={flagTitle}
         >
           {followUp === 'complete'
@@ -270,7 +270,7 @@ function MessageRow({
           onClick={(e) => e.stopPropagation()}
           className="shrink-0 cursor-default"
         >
-          <Avatar seed={msg.fromAddr} name={msg.fromName} photoUrl={senderPhoto} size="sm" className="transition-transform duration-150 group-hover:scale-105" />
+          <Avatar seed={msg.fromAddr} name={msg.fromName} photoUrl={senderPhoto} size="sm" />
         </div>
         {showCard && (
           <ContactHoverCard email={msg.fromAddr} name={msg.fromName} anchorRef={avatarRef} onClose={() => setShowCard(false)} />
@@ -312,7 +312,7 @@ function MessageRow({
               {msg.categories.map((c) => (
                 <span
                   key={c.id}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-fg"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium text-fg"
                   style={{ backgroundColor: `${c.color}22`, border: `1px solid ${c.color}55` }}
                 >
                   <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: c.color }} />
@@ -1206,7 +1206,7 @@ export function MessageList({ folderId, leading }: Props) {
           )}
         </div>
         {/* Scope toggle */}
-        <div role="group" aria-label={t('list_search_scope')} className="flex text-[11px] rounded-md border border-line-strong overflow-hidden shrink-0">
+        <div role="group" aria-label={t('list_search_scope')} className="flex text-xs rounded-md border border-line-strong overflow-hidden shrink-0">
           <button
             type="button"
             onClick={() => setSearchScope('folder')}

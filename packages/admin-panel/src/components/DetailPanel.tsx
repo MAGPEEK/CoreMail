@@ -51,8 +51,8 @@ export function DetailPanel({ title, subtitle, onClose, actions, children }: Det
           </h2>
           {subtitle && <p className="text-xs text-fg-subtle truncate">{subtitle}</p>}
         </div>
-        <button type="button" onClick={onClose} className="btn-ghost p-1 rounded shrink-0" aria-label={t('dt_close_details')}>
-          <X size={16} className="text-fg-subtle" />
+        <button type="button" onClick={onClose} className="btn-icon shrink-0" aria-label={t('action_close')}>
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       {actions && <div className="flex flex-wrap gap-1.5 px-4 py-2 border-b border-line bg-surface-2/60">{actions}</div>}

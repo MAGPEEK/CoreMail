@@ -151,7 +151,7 @@ function OverridesTable({ form }: { form: Pick<MfaPolicyForm, 'users' | 'admins'
     mutationFn: (v: { id: string; mfaPolicy: OverrideChoice }) => api.put<{ adminWithoutMfaRequirement?: boolean }>(`/admin/user-mfa/${v.id}`, { mfaPolicy: v.mfaPolicy }),
     onSuccess: (r) => {
       toast.success(t('mfap_override_saved'));
-      if (r.adminWithoutMfaRequirement) toast(t('mfap_override_admin_warn'), { icon: '⚠️' });
+      if (r.adminWithoutMfaRequirement) toast(t('mfap_override_admin_warn'));
       void qc.invalidateQueries({ queryKey: ['admin-user-mfa'] });
       void qc.invalidateQueries({ queryKey: ['admin-mfa-policy'] });
     },

@@ -491,7 +491,7 @@ export function EventEditDialog({
                       value={attendeeInput}
                       onChange={(e) => onAttendeeInputChange(e.target.value)}
                       onKeyDown={onAttendeeKeyDown}
-                      onBlur={() => setTimeout(() => setShowSug(false), 150)}
+                      onBlur={() => setShowSug(false)}
                       aria-label={t('dlg_ev_invite')}
                       placeholder={t(attendees.length === 0 ? 'dlg_ev_invite_first' : 'dlg_ev_invite_more')}
                       className="w-full border-b border-line-strong focus:border-accent-fg bg-transparent px-1 py-1.5 text-sm focus:outline-none placeholder:text-fg-subtle"
@@ -515,7 +515,7 @@ export function EventEditDialog({
                   </div>
                 )}
                 {attendees.length > 0 && (
-                  <p className="text-[11px] text-fg-subtle mt-1">
+                  <p className="text-xs text-fg-subtle mt-1">
                     {fmt(t('dlg_ev_counts'), {
                       accepted: attendees.filter((a) => a.partstat === 'ACCEPTED').length,
                       declined: attendees.filter((a) => a.partstat === 'DECLINED').length,
@@ -675,7 +675,7 @@ export function EventEditDialog({
 
           {/* Edit mode info box */}
           {isEdit && existing && (
-            <div className="text-[11px] text-fg-subtle border-t border-line pt-3 flex items-center gap-3">
+            <div className="text-xs text-fg-subtle border-t border-line pt-3 flex items-center gap-3">
               <CalendarIcon size={12} />
               <span>
                 {t('dlg_ev_organizer')} <strong className="text-fg-muted">{existing.organizer ?? '—'}</strong>

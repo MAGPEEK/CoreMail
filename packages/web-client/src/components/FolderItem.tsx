@@ -134,7 +134,7 @@ export function FolderItem({
   return (
     <div
       ref={setDropRef}
-      className={`group/row relative rounded-sm transition-all duration-150 ${
+      className={`group/row relative rounded-sm transition-colors duration-150 ${
         isOver ? 'ring-2 ring-accent-fg ring-inset bg-accent/15 scale-[1.02] animate-drop-pulse' : ''
       }`}
     >
@@ -157,12 +157,12 @@ export function FolderItem({
           else if (hasChildren && e.key === 'ArrowLeft' && expanded) { e.preventDefault(); onToggleExpand(); }
         }}
         onContextMenu={onContextMenu}
-        style={{ paddingLeft: 6 + indent * 14 }}
-        className={`group w-full flex items-center gap-1.5 pr-3 py-1.5 text-sm rounded-sm transition-all duration-150 ${
+        style={{ paddingLeft: 8 + indent * 16 }}
+        className={`group w-full flex items-center gap-1.5 pr-3 py-2 text-sm rounded-sm transition-colors duration-150 ${
           noSelect ? 'cursor-default' : dragDisabled ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
         } ${
           noSelect ? 'text-fg-subtle italic'
-            : selected ? 'bg-accent/10 text-accent-fg font-medium' : 'text-fg-muted hover:bg-surface-2 hover:translate-x-0.5'
+            : selected ? 'bg-accent/10 text-accent-fg font-medium' : 'text-fg-muted hover:bg-surface-2'
         } ${isDragging ? 'opacity-40' : ''}`}
         // the undefined props drop the button semantics dnd-kit's `attributes` add;
         // aria-disabled stays only for a non-selectable path parent
@@ -191,7 +191,7 @@ export function FolderItem({
         ) : (
           <span className="w-4 h-4 shrink-0" aria-hidden="true" />
         )}
-        <Icon size={15} className="shrink-0 transition-transform duration-150 group-hover:scale-110" style={folder.color ? { color: folder.color } : undefined} />
+        <Icon size={15} className="shrink-0 transition-transform duration-150" style={folder.color ? { color: folder.color } : undefined} />
         {folder.color && (
           <span
             className="shrink-0 w-1.5 h-1.5 rounded-full"
@@ -204,14 +204,14 @@ export function FolderItem({
         {folder.retentionTag && (
           <span
             title={`${folder.retentionTag.name} (${folder.retentionTag.retentionDays}d)`}
-            className="shrink-0 inline-flex items-center text-[10px] text-fg-subtle"
+            className="shrink-0 inline-flex items-center text-xs text-fg-subtle"
           >
             <Clock size={11} />
           </span>
         )}
         {!noSelect && folder.unreadCount > 0 && (
-          <span className="ml-auto pl-1 shrink-0 tabular-nums group-hover/row:invisible group-focus-within/row:invisible" title={`${folder.unreadCount} ungelesen`}>
-            <AnimatedCounter value={folder.unreadCount} className="text-xs font-bold text-accent-fg" />
+          <span className="ml-auto pl-1 shrink-0 tabular-nums group-hover/row:invisible group-focus-within/row:invisible" title={fmt(translate('folder_unread_title'), { n: folder.unreadCount })}>
+            <AnimatedCounter value={folder.unreadCount} className="text-xs font-medium text-accent-fg" />
           </span>
         )}
       </div>

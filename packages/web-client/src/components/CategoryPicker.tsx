@@ -36,7 +36,7 @@ export function CategoryChips({ names }: { names: readonly string[] }) {
   return (
     <ul className="flex flex-wrap gap-1" aria-label="Kategorien">
       {names.map((n) => (
-        <li key={n} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-surface-2 text-[11px] font-medium text-fg">
+        <li key={n} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-line bg-surface-2 text-xs font-medium text-fg">
           <Dot color={categoryColor(n, defs)} />
           {n}
         </li>

@@ -56,9 +56,9 @@ export function SsoButtons({ target }: { target: 'mwa' | 'bcp' }) {
             <a
               key={p.id}
               href={`/auth/sso/${encodeURIComponent(p.id)}/start?target=${target}`}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 text-sm border border-line-strong rounded hover:bg-surface-2 text-fg-muted"
+              className="btn-secondary w-full justify-center"
             >
-              <KeyRound size={14} /> {t('auth_sso_sign_in_with')} {p.name}
+              <KeyRound size={16} aria-hidden="true" /> {t('auth_sso_sign_in_with')} {p.name}
             </a>
           ))}
         </>

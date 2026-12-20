@@ -71,16 +71,16 @@ export function SendRateSection() {
               <input id={ids.messages} type="number" min={SEND_RATE_LIMITS.messagesPerHour[0]} max={SEND_RATE_LIMITS.messagesPerHour[1]}
                 value={form.messagesPerHour} disabled={!form.enabled}
                 onChange={(e) => set('messagesPerHour', e.target.value)} className={inputCls} />
-              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_srate_messages_hint')}</p>
+              <p className="text-xs text-fg-subtle mt-1">{t('smx_srate_messages_hint')}</p>
             </div>
             <div>
               <label htmlFor={ids.recipients} className="block text-xs font-medium text-fg-muted mb-1">{t('srate_recipients')}</label>
               <input id={ids.recipients} type="number" min={SEND_RATE_LIMITS.recipientsPerHour[0]} max={SEND_RATE_LIMITS.recipientsPerHour[1]}
                 value={form.recipientsPerHour} disabled={!form.enabled} aria-describedby={ids.recipientsHint}
                 onChange={(e) => set('recipientsPerHour', e.target.value)} className={inputCls} />
-              <p className="text-[11px] text-fg-subtle mt-1">{t('smx_srate_recipients_default')}</p>
+              <p className="text-xs text-fg-subtle mt-1">{t('smx_srate_recipients_default')}</p>
             </div>
-            <p id={ids.recipientsHint} className="sm:col-span-2 text-[11px] text-fg-subtle">{t('srate_recipients_hint')}</p>
+            <p id={ids.recipientsHint} className="sm:col-span-2 text-xs text-fg-subtle">{t('srate_recipients_hint')}</p>
           </div>
 
           <div className="flex items-center justify-between">

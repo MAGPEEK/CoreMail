@@ -2,7 +2,7 @@ import { useId, useState, useEffect } from 'react';
 import { Modal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Plus, Trash2, Pencil, UserPlus, X, Loader2, Shield, RefreshCw, HardDrive } from 'lucide-react';
+import { Plus, Trash2, Pencil, UserPlus, X, Loader2, Shield, RefreshCw, HardDrive, AlertTriangle } from 'lucide-react';
 import { api } from '../api/client.js';
 import { MailboxAliasesSection } from '../components/MailboxAliasesSection.js';
 import { MailFlowEditor } from '../components/MailFlowEditor.js';
@@ -540,11 +540,11 @@ function PermissionsModal({ item, onClose }: { item: SharedMailbox; onClose: () 
                     <p className="text-xs text-fg-subtle truncate" title={g.user.email}>{g.user.email}</p>
                     <div className="flex flex-wrap gap-1 mt-1.5">
                       {g.perms.map((p) => (
-                        <span key={p.id} className="text-[10px] bg-accent/10 text-accent-fg border border-accent/20 px-1.5 py-0.5 rounded">
+                        <span key={p.id} className="text-xs bg-accent/10 text-accent-fg border border-accent/20 px-1.5 py-0.5 rounded">
                           {t(PERM_KEYS[p.permission].label)}
                         </span>
                       ))}
-                      {!g.autoMap && <span className="text-[10px] text-fg-subtle px-1.5 py-0.5">{t('shared_perm_not_automapped')}</span>}
+                      {!g.autoMap && <span className="text-xs text-fg-subtle px-1.5 py-0.5">{t('shared_perm_not_automapped')}</span>}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -579,7 +579,7 @@ function PermissionsModal({ item, onClose }: { item: SharedMailbox; onClose: () 
 
           {/* New / edit permission */}
           <div className="border-t border-line pt-4 space-y-2">
-            <p className="text-xs font-semibold text-fg-subtle uppercase">
+            <p className="text-xs font-semibold text-fg-subtle">
               {editingUser ? t('shared_perm_edit') : t('shared_perm_add')}
             </p>
 
@@ -656,7 +656,7 @@ function PermissionsModal({ item, onClose }: { item: SharedMailbox; onClose: () 
 
             {sendConflict && (
               <p className="text-xs text-warning-fg bg-warning-bg border border-warning-line rounded px-2 py-1">
-                ⚠ {t('shared_perm_send_conflict')}
+                <AlertTriangle size={14} className="inline mr-1 -mt-0.5" aria-hidden="true" />{t('shared_perm_send_conflict')}
               </p>
             )}
 

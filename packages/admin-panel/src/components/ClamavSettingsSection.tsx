@@ -78,7 +78,7 @@ const OUTCOME_TEXT: Record<EicarResult['outcome'], string> = {
 function SectionCard({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="card p-4 space-y-2">
-      <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide pb-2 border-b border-line">{title}</p>
+      <p className="text-xs font-semibold text-fg-subtle pb-2 border-b border-line">{title}</p>
       {children}
     </div>
   );

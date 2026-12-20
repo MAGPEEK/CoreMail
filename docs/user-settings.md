@@ -263,7 +263,8 @@ blur) while a picture is shown, and is disabled in the settings without one:
 The glass edge is a 1 px light inner highlight along the top and left edge plus a soft shadow
 (tokens `--glass-highlight` / `--glass-shadow`, light and dark), from 768 px only. The web client
 sets `data-pane` on the app body (`lib/paneLayout.ts` `paneAttr`); with
-`prefers-reduced-transparency: reduce` or `forced-colors: active` it always uses `subtle`.
+`prefers-reduced-transparency: reduce`, `prefers-contrast: more` or `forced-colors: active` it uses `off`
+(solid panes, no blur; 10.16.5, before: `subtle`).
 Only `subtle` meets the 4.5:1 worst-case text contrast. `medium` / `strong` are an opt-in
 exception: over a large light or dark area of the picture the text contrast can drop to about 2.3:1
 (medium) or 1.4:1 (strong); the blur helps only over busy pictures.

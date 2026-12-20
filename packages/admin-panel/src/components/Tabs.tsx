@@ -45,7 +45,7 @@ export function Tabs<Id extends string>({ label, tabs, active, onSelect, childre
               aria-selected={selected} aria-controls={panelId} tabIndex={selected ? 0 : -1}
               onClick={() => onSelect(t.id)}
               className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-                selected ? 'border-accent text-accent-fg' : 'border-transparent text-fg-subtle hover:text-fg-muted'}`}>
+                selected ? 'border-accent text-accent-fg' : 'border-transparent text-fg-subtle hover:text-fg-muted active:bg-surface-3'}`}>
               {t.label}
             </button>
           );

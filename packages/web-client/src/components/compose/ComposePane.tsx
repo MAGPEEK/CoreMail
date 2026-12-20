@@ -815,7 +815,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
                 type="button"
                 aria-expanded={!quoteFolded}
                 onClick={() => setQuoteFolded((v) => !v)}
-                className="px-3 h-6 rounded-full border border-line-strong text-fg-muted hover:bg-surface-2 text-[13px] leading-none"
+                className="px-3 h-6 rounded-full border border-line-strong text-fg-muted hover:bg-surface-2 text-[0.9286rem] leading-none"
               >
                 <span aria-hidden="true">… </span>{t(quoteFolded ? 'compose_quote_show' : 'compose_quote_hide')}
               </button>

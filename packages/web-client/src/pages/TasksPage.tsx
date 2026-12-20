@@ -100,12 +100,12 @@ export function TasksPage() {
     onSuccess: (saved, { id, payload }) => {
       invalidate();
       toast.success(id ? t('pim_task_saved') : t('pim_task_created'));
-      if ('next' in saved && saved.next) toast(t('pim_task_next'), { icon: '🔁' });
+      if ('next' in saved && saved.next) toast(t('pim_task_next'));
       const previous = form?.task?.reminder ?? null;
       syncCalendar([
         ...(!id && payload.dueDate ? [{ summary: payload.subject, dtStart: payload.dueDate.slice(0, 10), dtEnd: payload.dueDate.slice(0, 10), allDay: true }] : []),
         ...(payload.reminder && payload.reminder !== previous
-          ? [{ summary: `🔔 ${fmt(t('pim_reminder_event'), { name: payload.subject })}`, dtStart: payload.reminder, dtEnd: addMinutesIso(payload.reminder, 30), allDay: false }]
+          ? [{ summary: fmt(t('pim_reminder_event'), { name: payload.subject }), dtStart: payload.reminder, dtEnd: addMinutesIso(payload.reminder, 30), allDay: false }]
           : []),
       ]);
       setForm(null);

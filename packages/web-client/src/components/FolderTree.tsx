@@ -304,7 +304,7 @@ export function FolderTree({ top }: { /** 10.7: content at the top of the folder
           icon: <Eraser size={14} />,
           danger: true,
           onClick: async () => {
-            // v8.1: emptied items stay recoverable (Recover deleted items)
+            // v8.1: emptied items stay recoverable (Recover deleted items); the dialog text says so
             if (!(await confirmDialog({ title: fmt(t('confirm_empty_folder_title'), { name: folderLabel(folder) }), message: t('confirm_empty_folder_body'), confirmLabel: t('confirm_empty') }))) return;
             emptyFolder.mutate(folder.id);
           },

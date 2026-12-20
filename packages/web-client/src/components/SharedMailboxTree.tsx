@@ -291,7 +291,7 @@ function ForeignMailboxNode({ entry, expanded, onToggle, onHide }: {
           <Icon size={15} className="shrink-0" aria-hidden="true" />
           <span className="truncate" title={title}>{title}</span>
           <span className="sr-only">{`, ${kindLabel}, ${permissionSummary(entry.permissions)}`}</span>
-          {readOnly && <span className="shrink-0 ml-auto text-[10px] text-fg-subtle" aria-hidden="true">Nur lesen</span>}
+          {readOnly && <span className="shrink-0 ml-auto text-xs text-fg-subtle" aria-hidden="true">Nur lesen</span>}
         </button>
         <button
           type="button"

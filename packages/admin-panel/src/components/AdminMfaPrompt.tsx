@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ExternalLink, ShieldAlert } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { fmtDate } from '../lib/format.js';
 import { adminPromptVisible, dayKey, daysLeft } from '../lib/mfaPolicy.js';
 
 /**
@@ -31,7 +32,7 @@ export function AdminMfaPrompt() {
   const now = new Date();
   if (!adminPromptVisible(data, dismissed, now)) return null;
   const days = daysLeft(data!.deadline, now) ?? 0;
-  const date = new Date(Date.parse(data!.deadline!)).toLocaleDateString();
+  const date = fmtDate(new Date(Date.parse(data!.deadline!)));
   const later = () => {
     const key = dayKey(new Date());
     try { window.localStorage.setItem(DISMISS_KEY, key); } catch { /* storage unavailable: hide for this view only */ }
@@ -45,7 +46,7 @@ export function AdminMfaPrompt() {
         {t('mfap_prompt_text').replace('{days}', String(days)).replace('{date}', date)}
       </div>
       <a href="/settings#signin" target="_blank" rel="noopener noreferrer" className="btn-primary text-xs">
-        <ExternalLink size={13} aria-hidden="true" /> {t('mfap_prompt_now')}
+        <ExternalLink size={16} aria-hidden="true" /> {t('mfap_prompt_now')}
       </a>
       <button type="button" onClick={later} className="btn-secondary text-xs">{t('mfap_prompt_later')}</button>
     </div>

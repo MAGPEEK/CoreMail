@@ -37,7 +37,7 @@ const ICONS: Record<AppId, ReactNode> = {
 };
 
 /** Shape of every rail entry (apps and the bottom buttons). */
-const ITEM_SHAPE = 'group relative flex flex-col items-center justify-center gap-0.5 w-full md:w-12 h-14 md:h-12 rounded-md transition-colors';
+const ITEM_SHAPE = 'group relative flex flex-col items-center justify-center gap-0.5 w-full md:w-12 h-14 md:h-12 rounded-md transition-colors active:bg-surface-3';
 const ITEM_IDLE = 'text-fg-muted hover:bg-surface-2 hover:text-fg';
 
 function RailLink({ item, label, active, tipHidden, onHideTip, onShowTip }: {
@@ -68,7 +68,7 @@ function RailLink({ item, label, active, tipHidden, onHideTip, onShowTip }: {
           <span aria-hidden="true" className="absolute bg-accent rounded-full md:left-0 md:top-2 md:bottom-2 md:w-[3px] max-md:top-0 max-md:left-3 max-md:right-3 max-md:h-[3px]" />
         )}
         <span aria-hidden="true">{ICONS[item.id]}</span>
-        <span aria-hidden="true" className="md:hidden max-w-full truncate px-0.5 text-[11px] leading-tight">{label}</span>
+        <span aria-hidden="true" className="md:hidden max-w-full truncate px-0.5 text-xs leading-tight">{label}</span>
         {/* Tooltip (wide screens): hoverable — no gap between link and bubble */}
         <span
           aria-hidden="true"
@@ -131,9 +131,9 @@ export function AppRail() {
           onClick={(e) => setPanelAnchor((a) => (a ? null : e.currentTarget))}
           className={`${ITEM_SHAPE} ${panelAnchor ? 'text-accent-fg bg-accent/10' : ITEM_IDLE}`}
         >
-          <Bell size={20} aria-hidden="true" className="transition-transform duration-150 group-hover:rotate-12" />
+          <Bell size={20} aria-hidden="true" />
           {unread > 0 && (
-            <span aria-hidden="true" className="absolute top-2 right-2.5 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] font-bold leading-4 text-center">
+            <span aria-hidden="true" className="absolute top-2 right-2.5 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-xs font-medium tabular-nums leading-4 text-center">
               {unread > 9 ? '9+' : unread}
             </span>
           )}
@@ -150,7 +150,7 @@ export function AppRail() {
           aria-current={pathname.startsWith('/settings') ? 'page' : undefined}
           className={`${ITEM_SHAPE} ${pathname.startsWith('/settings') ? 'text-accent-fg bg-accent/10' : ITEM_IDLE}`}
         >
-          <Settings size={20} aria-hidden="true" className="transition-transform duration-150 group-hover:rotate-45" />
+          <Settings size={20} aria-hidden="true" />
         </Link>
       </li>
     ),
@@ -161,7 +161,7 @@ export function AppRail() {
           unread={unread}
           onNotifications={(anchor) => setPanelAnchor(anchor)}
           className={`${ITEM_SHAPE} ${ITEM_IDLE}`}
-          label={<span aria-hidden="true" className="md:hidden text-[11px] leading-tight">{t('rail_profile').split(' ')[0]}</span>}
+          label={<span aria-hidden="true" className="md:hidden text-xs leading-tight">{t('rail_profile').split(' ')[0]}</span>}
         />
       </li>
     ),

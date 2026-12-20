@@ -18,13 +18,13 @@ import { useT } from '../../i18n/useT.js';
 function FieldRow({ label, htmlFor, minHeight, children }: { label: string; htmlFor: string; minHeight: number; children: ReactNode }) {
   return (
     <div className="flex items-center gap-2 border-b border-line" style={{ minHeight }}>
-      <label htmlFor={htmlFor} className="text-[13px] text-fg-muted w-[52px] shrink-0">{label}</label>
+      <label htmlFor={htmlFor} className="text-[0.9286rem] text-fg-muted w-[52px] shrink-0">{label}</label>
       {children}
     </div>
   );
 }
 
-const SHOW_BUTTON = 'px-1.5 h-6 text-[13px] rounded text-accent-fg hover:bg-surface-2';
+const SHOW_BUTTON = 'px-1.5 h-6 text-[0.9286rem] rounded text-accent-fg hover:bg-surface-2';
 
 interface Props {
   visibility: FieldVisibility;

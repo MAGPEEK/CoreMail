@@ -9,6 +9,7 @@ import { api } from '../api/client.js';
 import toast from 'react-hot-toast';
 import { Toggle } from '../components/Toggle.js';
 import { useT } from '../i18n/useT.js';
+import { fmtNum } from '../lib/format.js';
 import { Can, WriteGuard } from '../components/Can.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SubNav } from '../components/SubNav.js';
@@ -274,7 +275,7 @@ function JobsSection({
           </div>
         )}
         {(job.stacktrace ?? []).length > 0 && (
-          <pre className="mt-1 p-2 bg-surface-3 text-fg-muted rounded text-[11px] overflow-auto max-h-28 leading-relaxed">
+          <pre className="mt-1 p-2 bg-surface-3 text-fg-muted rounded text-xs overflow-auto max-h-28 leading-relaxed">
             {job.stacktrace?.join('\n')}
           </pre>
         )}
@@ -412,9 +413,9 @@ function OverviewSection({
           >
             <div className={`flex items-center gap-1.5 ${s.color} mb-1`}>
               {s.icon}
-              <span className="text-xl font-bold">{s.value.toLocaleString('de-DE')}</span>
+              <span className="text-xl font-semibold tabular-nums">{fmtNum(s.value)}</span>
             </div>
-            <span className="text-[11px] text-fg-subtle group-hover:text-fg-muted">{s.label}</span>
+            <span className="text-xs text-fg-subtle group-hover:text-fg-muted">{s.label}</span>
           </button>
         ))}
       </div>
@@ -455,7 +456,7 @@ function OverviewSection({
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-xs font-semibold text-fg-subtle uppercase tracking-wide border-b border-line">
+              <tr className="text-xs font-semibold text-fg-subtle border-b border-line">
                 <th className="text-left px-4 py-2">{t('mox_q_col_status')}</th>
                 <th className="text-left px-4 py-2">{t('queue_job_from')}</th>
                 <th className="text-left px-4 py-2">{t('queue_job_to')}</th>

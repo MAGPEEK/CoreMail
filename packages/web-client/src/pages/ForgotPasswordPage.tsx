@@ -6,7 +6,7 @@
  */
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, ArrowLeft, CheckCircle, KeyRound } from 'lucide-react';
+import { Mail, ArrowLeft, CheckCircle } from 'lucide-react';
 import { api } from '../api/client.js';
 import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 import { useT, fmt } from '../i18n/useT.js';
@@ -44,7 +44,7 @@ export function ForgotPasswordPage() {
 
   const back = (
     <Link to="/login" className="w-full flex items-center justify-center gap-1.5 text-sm text-fg-subtle hover:text-fg-muted py-1">
-      <ArrowLeft size={13} aria-hidden="true" /> {t('sspr_back_to_login')}
+      <ArrowLeft size={16} aria-hidden="true" /> {t('sspr_back_to_login')}
     </Link>
   );
 
@@ -53,11 +53,6 @@ export function ForgotPasswordPage() {
       <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm">
         <AuthBrandHeader
           subtitle={t('sspr_forgot_title')}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <KeyRound size={22} className="text-white" aria-hidden="true" />
-            </div>
-          }
         />
 
         {!allowed ? (
@@ -69,8 +64,10 @@ export function ForgotPasswordPage() {
           </div>
         ) : sent ? (
           <div className="text-center space-y-4" role="status" aria-live="polite">
-            <CheckCircle size={48} className="mx-auto text-success-fg" aria-hidden="true" />
-            <h2 className="font-semibold text-fg">{t('sspr_sent_title')}</h2>
+            <h2 className="font-semibold text-fg flex items-center justify-center gap-2">
+              <CheckCircle size={20} className="shrink-0 text-success-fg" aria-hidden="true" />
+              {t('sspr_sent_title')}
+            </h2>
             <p className="text-sm text-fg-muted">{fmt(t('sspr_sent_text'), { email })}</p>
             <p className="text-xs text-fg-subtle">{t('sspr_sent_hint')}</p>
             {back}
@@ -81,7 +78,7 @@ export function ForgotPasswordPage() {
             <div>
               <label htmlFor="sspr-email" className="block text-sm font-medium text-fg-muted mb-1">{t('sspr_email_label')}</label>
               <div className="relative">
-                <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
+                <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
                 <input
                   id="sspr-email"
                   type="email"
@@ -105,7 +102,7 @@ export function ForgotPasswordPage() {
             <button
               type="submit"
               disabled={loading || !email}
-              className="btn-primary w-full justify-center py-2 disabled:opacity-60"
+              className="btn-primary w-full justify-center disabled:opacity-60"
             >
               {loading ? t('sspr_sending') : t('sspr_send')}
             </button>

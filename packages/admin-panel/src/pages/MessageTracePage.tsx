@@ -139,9 +139,9 @@ export function MessageTracePage() {
         const messageId = text(m, 'messageId');
         return (
           <>
-            <p className="text-sm text-fg-muted truncate max-w-[200px]" title={subj}>{subj}</p>
+            <p className="text-sm text-fg-muted truncate max-w-[14.25rem]" title={subj}>{subj}</p>
             {messageId && (
-              <p className="text-xs text-fg-subtle font-mono truncate max-w-[200px]" title={messageId}>{messageId}</p>
+              <p className="text-xs text-fg-subtle font-mono truncate max-w-[14.25rem]" title={messageId}>{messageId}</p>
             )}
           </>
         );

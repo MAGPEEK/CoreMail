@@ -37,7 +37,7 @@ export function DraftTabStrip() {
                 onClick={() => activate(tab.key)}
                 aria-current={active ? 'true' : undefined}
                 aria-label={fmt(t('compose_strip_show'), { title })}
-                className="flex items-center gap-1.5 pl-2 pr-1 py-1 min-w-0 rounded-l"
+                className="flex items-center gap-1.5 pl-2 pr-1 py-1 min-w-0 rounded-l active:bg-surface-3"
               >
                 <PencilLine size={13} className="shrink-0 text-accent-fg" aria-hidden="true" />
                 <span className={`truncate ${active ? 'font-semibold' : ''}`}>{title}</span>
@@ -47,7 +47,7 @@ export function DraftTabStrip() {
                 onClick={() => closeFromStrip(tab.key, t('draft_saved_closed'), t('draft_save_failed'))}
                 aria-label={fmt(t('compose_strip_close'), { title })}
                 title={fmt(t('compose_strip_close'), { title })}
-                className="p-1 mr-0.5 rounded text-fg-subtle hover:text-fg hover:bg-surface-3 shrink-0"
+                className="p-1 mr-0.5 rounded text-fg-subtle hover:text-fg hover:bg-surface-3 active:bg-surface-3 shrink-0"
               >
                 <X size={12} aria-hidden="true" />
               </button>

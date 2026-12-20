@@ -255,7 +255,7 @@ function TemplatePickerModal({
                       <div className="flex items-center gap-2 mb-0.5">
                         <p className="text-sm font-medium text-fg truncate group-hover:text-accent-fg">{t.name}</p>
                       </div>
-                      <p className="text-[10px] uppercase tracking-wide text-fg-subtle mb-1">{CATEGORY_LABELS[t.category]}</p>
+                      <p className="text-xs text-fg-subtle mb-1">{CATEGORY_LABELS[t.category]}</p>
                       <p className="text-xs text-fg-muted leading-relaxed">{t.description}</p>
                     </div>
                   </div>
@@ -328,7 +328,7 @@ export function TransportRulesPage() {
         <>
           <p className="font-medium text-fg text-sm">
             {rule.name}
-            {!rule.enabled && <span className="ml-2 text-[10px] font-normal bg-surface-3 text-fg-muted px-1.5 py-0.5 rounded">{t('status_inactive')}</span>}
+            {!rule.enabled && <span className="ml-2 text-xs font-normal bg-surface-3 text-fg-muted px-1.5 py-0.5 rounded">{t('status_inactive')}</span>}
           </p>
           {rule.description && <p className="text-xs text-fg-subtle">{rule.description}</p>}
         </>
@@ -540,7 +540,7 @@ function RulePanel({ rule, initial, onClose }: {
           {/* Conditions */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold text-fg-subtle uppercase">Bedingungen (alle müssen zutreffen)</p>
+              <p className="text-xs font-semibold text-fg-subtle">Bedingungen (alle müssen zutreffen)</p>
               <button onClick={() => setConds(cs => [...cs, { field: 'from', op: 'contains', value: '' }])}
                 className="text-xs text-accent-fg hover:text-accent-fg">+ Bedingung</button>
             </div>
@@ -563,7 +563,7 @@ function RulePanel({ rule, initial, onClose }: {
           {/* Actions */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <p className="text-xs font-semibold text-fg-subtle uppercase">Aktionen</p>
+              <p className="text-xs font-semibold text-fg-subtle">Aktionen</p>
               <button onClick={() => setActions(as => [...as, { type: 'addHeader', value: '' }])}
                 className="text-xs text-accent-fg hover:text-accent-fg">+ Aktion</button>
             </div>

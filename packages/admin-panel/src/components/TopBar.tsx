@@ -72,9 +72,9 @@ function formatRole(role: string): string {
 
 const THEME_CYCLE: ThemeMode[] = ['system', 'light', 'dark'];
 
-const LANG_OPTIONS: { value: Lang; flag: string; label: string; labelEn: string }[] = [
-  { value: 'de', flag: '🇩🇪', label: 'Deutsch',  labelEn: 'German'  },
-  { value: 'en', flag: '🇬🇧', label: 'English',  labelEn: 'English' },
+const LANG_OPTIONS: { value: Lang; code: string; label: string; labelEn: string }[] = [
+  { value: 'de', code: 'DE', label: 'Deutsch',  labelEn: 'German'  },
+  { value: 'en', code: 'EN', label: 'English',  labelEn: 'English' },
 ];
 
 export function TopBar() {
@@ -132,7 +132,7 @@ export function TopBar() {
         onClick={cycleTheme}
         title={`${t('topbar_theme_hint')}: ${themeLabel}`}
         aria-label={`${t('topbar_theme_hint')}: ${themeLabel}`}
-        className="p-1.5 rounded text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors"
+        className="btn-icon p-1.5"
       >
         <ThemeIcon size={16} aria-hidden="true" />
       </button>
@@ -148,10 +148,10 @@ export function TopBar() {
           aria-label={email ? `Profil: ${email}` : 'Profil'}
           className="flex items-center gap-1.5 px-2 py-1 rounded text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors"
         >
-          <div className="w-6 h-6 rounded-full bg-accent flex items-center justify-center text-xs font-bold text-white select-none">
+          <div className="w-6 h-6 rounded-full bg-accent flex items-center justify-center text-xs font-semibold text-white select-none">
             {initials}
           </div>
-          <span className="text-xs hidden sm:block max-w-[160px] truncate">{email}</span>
+          <span className="text-xs hidden sm:block max-w-[11.5rem] truncate">{email}</span>
           <ChevronDown size={12} />
         </button>
 
@@ -164,12 +164,12 @@ export function TopBar() {
 
               {/* Avatar + Info */}
               <div className="px-4 py-3 border-b border-line text-center">
-                <div className="w-10 h-10 rounded-full bg-accent/20 flex items-center justify-center text-base font-bold text-accent-fg mx-auto mb-2 select-none">
+                <div className="w-10 h-10 rounded-full bg-accent/20 flex items-center justify-center text-base font-semibold text-accent-fg mx-auto mb-2 select-none">
                   {initials}
                 </div>
                 <p className="text-sm font-semibold text-fg truncate">{email}</p>
                 {role && (
-                  <span className="inline-block mt-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-accent/10 text-accent-fg">
+                  <span className="inline-block mt-1 text-xs font-medium px-2 py-0.5 rounded-full bg-accent/10 text-accent-fg">
                     {formatRole(role)}
                   </span>
                 )}
@@ -182,7 +182,7 @@ export function TopBar() {
                   {t('topbar_language')}
                 </p>
                 <div className="flex gap-2">
-                  {LANG_OPTIONS.map(({ value, flag, label }) => (
+                  {LANG_OPTIONS.map(({ value, code, label }) => (
                     <button
                       key={value}
                       onClick={() => setPending(value)}
@@ -192,7 +192,7 @@ export function TopBar() {
                           : 'border-line-strong text-fg-muted hover:bg-surface-2'
                       }`}
                     >
-                      <span className="text-base leading-none">{flag}</span>
+                      <span className="text-xs font-semibold leading-none" aria-hidden="true">{code}</span>
                       {label}
                     </button>
                   ))}
@@ -238,7 +238,7 @@ export function TopBar() {
               {/* Logout */}
               <button
                 onClick={() => { setProfileOpen(false); void logoutSession().finally(() => { window.location.href = '/bcp/login'; }); }}
-                className="w-full flex items-center gap-2 px-4 py-2.5 text-sm text-fg-muted hover:bg-surface-2 transition-colors"
+                className="w-full flex items-center gap-2 px-4 py-2 text-sm text-fg-muted hover:bg-surface-2 transition-colors"
               >
                 <LogOut size={14} />
                 {t('topbar_sign_out')}

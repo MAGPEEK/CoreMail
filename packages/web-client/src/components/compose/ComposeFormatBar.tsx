@@ -262,7 +262,7 @@ export function ComposeFormatBar(p: Props) {
     menu: () => flyoutMenu(p.editor, t, p),
   };
   return (
-    <div className="shrink-0 m-3 mt-0 px-2 py-1 rounded-lg bg-surface-2 text-[13px] [&_[data-roving-stop]:hover]:bg-surface-3">
+    <div className="shrink-0 m-3 mt-0 px-2 py-1 rounded-lg bg-surface-2 text-[0.9286rem] [&_[data-roving-stop]:hover]:bg-surface-3">
       <CommandBar
         label={t('compose_format_label')}
         groups={[{ id: 'format', items: [...FORMAT_BAR.map((id) => items[id]), flyout] }]}

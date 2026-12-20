@@ -56,7 +56,7 @@ function CountdownToast({ visible, seconds, onUndo }: {
       <Send size={14} className="text-accent-fg shrink-0" aria-hidden="true" />
       <span className="flex-1">
         <span className="tabular-nums block">{fmt(translate('send_sending_in'), { n: seconds })}</span>
-        <span className="block text-[11px] text-fg-subtle">{translate('send_server_hold_hint')}</span>
+        <span className="block text-xs text-fg-subtle">{translate('send_server_hold_hint')}</span>
       </span>
       <button onClick={onUndo} aria-keyshortcuts="Z" className="font-semibold text-accent-fg hover:underline inline-flex items-center gap-1 shrink-0">
         <Undo2 size={13} aria-hidden="true" /> {translate('undo')}

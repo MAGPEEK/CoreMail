@@ -37,7 +37,7 @@ interface ModalProps {
 export function Modal({
   onClose, label, labelledBy, children,
   className = 'bg-surface rounded-lg shadow-2xl',
-  overlayClassName = 'fixed inset-0 z-50 flex items-center justify-center bg-scrim/50 p-4',
+  overlayClassName = 'fixed inset-0 z-50 flex items-center justify-center bg-scrim/40 p-4',
   closeOnBackdrop = true,
   layout = 'dialog',
 }: ModalProps) {

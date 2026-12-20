@@ -27,7 +27,7 @@ export function PageHeader({ titleKey, description, action }: PageHeaderProps) {
   return (
     <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold text-fg">{t(titleKey)}</h1>
+        <h1 className="text-xl font-semibold tracking-tight leading-tight text-fg">{t(titleKey)}</h1>
         {description && <p className="mt-1 text-sm text-fg-muted">{description}</p>}
       </div>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}

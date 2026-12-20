@@ -289,9 +289,9 @@ export function MessageReader({ messageId }: Props) {
       <MessageBanners msg={msg} folder={currentFolder} />
 
       {/* Header */}
-      <div className="px-6 py-4 border-b border-line shrink-0 animate-page-in">
+      <div className="px-6 py-4 border-b border-line shrink-0">
         <div className="flex items-start gap-2 mb-3">
-          <h2 className="text-lg font-semibold text-fg flex-1">{msg.subject || t('conv_no_subject')}</h2>
+          <h2 className="text-lg font-semibold leading-snug text-fg flex-1">{msg.subject || t('conv_no_subject')}</h2>
           <ImportanceBadge value={msg.importance} />
           <SensitivityBadge value={msg.sensitivity} />
           {isFlagged && <Flag size={16} className="fill-danger-fg text-danger-fg shrink-0 mt-1" />}
@@ -309,7 +309,7 @@ export function MessageReader({ messageId }: Props) {
               hoverTimer.current = setTimeout(() => setShowAvatarCard(false), 200);
             }}
           >
-            <Avatar seed={msg.fromAddr} name={msg.fromName} photoUrl={senderPhoto} size="lg" className="transition-transform duration-150 hover:scale-105 cursor-default" />
+            <Avatar seed={msg.fromAddr} name={msg.fromName} photoUrl={senderPhoto} size="lg" className="cursor-default" />
           </div>
           <div className="flex-1 min-w-0 space-y-0.5 text-sm">
             <p className="font-medium text-fg">{msg.fromName || msg.fromAddr.split('@')[0]}</p>

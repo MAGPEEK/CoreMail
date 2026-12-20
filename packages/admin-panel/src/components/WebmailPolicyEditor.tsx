@@ -102,7 +102,7 @@ export function WebmailPolicyEditor({ path, area }: {
     <tr key={key}>
       <th scope="row" className={`${cell} text-left font-normal text-fg align-top`}>
         {t(label)}
-        <p className="text-[11px] text-fg-subtle">{t(hint)}</p>
+        <p className="text-xs text-fg-subtle">{t(hint)}</p>
       </th>
       <td className={`${cell} align-top`}>
         {!global && (
@@ -126,7 +126,7 @@ export function WebmailPolicyEditor({ path, area }: {
     <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex items-center gap-2">
         <LayoutGrid size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={headingId} className="text-xs font-semibold text-fg-muted uppercase tracking-wide">{t('wp_title')}</h3>
+        <h3 id={headingId} className="text-xs font-semibold text-fg-muted">{t('wp_title')}</h3>
       </div>
       <p className="text-xs text-fg-subtle">{t(HINT_KEYS[view.level])}</p>
       <WriteGuard area={area}>
@@ -160,7 +160,7 @@ export function WebmailPolicyEditor({ path, area }: {
           </tbody>
         </table>
 
-        <h4 className="mt-4 text-xs font-semibold text-fg-muted uppercase tracking-wide">{t('wp_content_title')}</h4>
+        <h4 className="mt-4 text-xs font-semibold text-fg-muted">{t('wp_content_title')}</h4>
         <table className="w-full text-sm border border-line rounded mt-2">
           <thead>
             <tr className="bg-surface-2 border-b border-line">
@@ -176,7 +176,7 @@ export function WebmailPolicyEditor({ path, area }: {
             <tr>
               <th scope="row" className={`${cell} text-left font-normal text-fg align-top`}>
                 {t('wp_upload')}
-                <p className="text-[11px] text-fg-subtle">{t(global ? 'wp_upload_hint_global' : 'wp_upload_hint')}</p>
+                <p className="text-xs text-fg-subtle">{t(global ? 'wp_upload_hint_global' : 'wp_upload_hint')}</p>
               </th>
               <td className={`${cell} align-top`}>
                 {!global && (
@@ -189,7 +189,7 @@ export function WebmailPolicyEditor({ path, area }: {
                 <input type="number" min={1} aria-label={t('wp_upload')} value={draft.maxUploadMb.text} disabled={draft.maxUploadMb.inherit}
                   onChange={(e) => setDraft({ ...draft, maxUploadMb: { inherit: false, text: e.target.value } })}
                   className="input py-1 w-28 disabled:opacity-60" />
-                {!result.ok && <p className="text-[11px] text-danger-fg mt-1">{t('wp_upload_invalid')}</p>}
+                {!result.ok && <p className="text-xs text-danger-fg mt-1">{t('wp_upload_invalid')}</p>}
               </td>
               <td className={`${cell} text-right text-xs text-fg-muted align-top`}>{effectiveText.maxUploadMb}</td>
               <td className={`${cell} text-right text-xs text-fg-subtle align-top`}>{reason(view.sources.content.maxUploadMb)}</td>

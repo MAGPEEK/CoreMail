@@ -104,7 +104,7 @@ export function SearchSuggestList({ id, groups, flat, active, optionId, onSelect
       className="absolute top-full left-0 right-0 mt-1 py-1 bg-surface text-fg border border-line rounded-lg shadow-lg z-[60] max-h-[24rem] overflow-y-auto text-left">
       {groups.map((g) => (
         <div key={g.key} role="group" aria-labelledby={`${id}-${g.key}`}>
-          <div id={`${id}-${g.key}`} role="presentation" className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle">
+          <div id={`${id}-${g.key}`} role="presentation" className="px-3 pt-2 pb-1 text-xs font-medium text-fg-subtle">
             {t(GROUP_LABEL[g.key])}
           </div>
           {g.items.map((item) => {

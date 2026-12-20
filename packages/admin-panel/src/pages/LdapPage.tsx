@@ -162,7 +162,7 @@ function ConnectionsList({
         <div className="bg-surface rounded-lg border border-line overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle uppercase tracking-wide">
+              <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle">
                 <th className="text-left px-4 py-2.5">{t('aux_ldap_col_domain')}</th>
                 <th className="text-left px-4 py-2.5">Host</th>
                 <th className="text-left px-4 py-2.5">Base DN</th>
@@ -495,7 +495,7 @@ function SyncSection({ configs }: { configs: LdapSummary[] }) {
       <div className="bg-surface rounded-lg border border-line overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
-            <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle uppercase tracking-wide">
+            <tr className="bg-surface-2 border-b border-line text-xs font-semibold text-fg-subtle">
               <th className="text-left px-4 py-2.5">{t('aux_ldap_col_domain')}</th>
               <th className="text-left px-4 py-2.5">{t('aux_ldap_connection')}</th>
               <th className="text-center px-4 py-2.5">Status</th>
@@ -517,7 +517,7 @@ function SyncSection({ configs }: { configs: LdapSummary[] }) {
                 </td>
                 <td className="px-4 py-3 text-xs text-fg-subtle">
                   {fmtDt(c.lastSyncAt)}
-                  <div className="text-[11px] text-fg-subtle">{syncSummary(t, c.lastSyncResult)}</div>
+                  <div className="text-xs text-fg-subtle">{syncSummary(t, c.lastSyncResult)}</div>
                 </td>
                 <td className="px-4 py-3">
                   <Can area="identity" access="write">

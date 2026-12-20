@@ -98,8 +98,8 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
     <Modal
       onClose={onClose}
       labelledBy={titleId}
-      overlayClassName="fixed inset-0 z-50 flex justify-end bg-scrim/30"
-      className="w-[600px] max-w-full bg-surface h-full shadow-2xl flex flex-col overflow-hidden"
+      overlayClassName="fixed inset-0 z-50 flex justify-end bg-scrim/40"
+      className="w-[43rem] max-w-full bg-surface h-full shadow-2xl flex flex-col overflow-hidden"
     >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-line bg-surface-2 shrink-0">
@@ -107,7 +107,7 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
             <Eye size={16} className="text-fg-subtle" aria-hidden="true" />
             <h2 id={titleId} className="font-semibold text-fg text-sm">{t('quar_detail_title')}</h2>
           </div>
-          <button type="button" onClick={onClose} aria-label="Schließen" className="p-1 hover:bg-surface-3 rounded">
+          <button type="button" onClick={onClose} aria-label={t('action_close')} className="btn-icon">
             <X size={16} aria-hidden="true" />
           </button>
         </div>
@@ -164,7 +164,7 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
             {/* Reason details */}
             {Object.keys(data.details).length > 0 && (
               <div className="px-5 py-4 border-b border-line">
-                <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('quar_detail_filter')}</p>
+                <p className="text-xs font-semibold text-fg-subtle mb-2">{t('quar_detail_filter')}</p>
                 <div className="space-y-1.5">
                   {Object.entries(data.details).map(([k, v]) => (
                     <div key={k} className="flex gap-2 text-xs">
@@ -179,7 +179,7 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
             {/* E-Mail Headers */}
             {filteredHdrs.length > 0 && (
               <div className="px-5 py-4 border-b border-line">
-                <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('quar_detail_headers')}</p>
+                <p className="text-xs font-semibold text-fg-subtle mb-2">{t('quar_detail_headers')}</p>
                 <div className="bg-surface-2 rounded-lg p-3 space-y-1 text-xs font-mono max-h-52 overflow-y-auto">
                   {filteredHdrs.map(([h, v]) => (
                     <div key={h} className="flex gap-2">
@@ -194,7 +194,7 @@ function DetailPanel({ id, onClose, onRelease, onDelete }: {
             {/* Body Preview */}
             {body && (
               <div className="px-5 py-4 border-b border-line">
-                <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-2">{t('quar_detail_body')}</p>
+                <p className="text-xs font-semibold text-fg-subtle mb-2">{t('quar_detail_body')}</p>
                 <div className="bg-surface-2 rounded-lg p-3 text-xs text-fg-muted whitespace-pre-wrap max-h-48 overflow-y-auto font-mono leading-relaxed">
                   {body}
                 </div>
@@ -260,7 +260,7 @@ function CleanupModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: 
       onClose={onClose}
       labelledBy={titleId}
       overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-scrim/40 p-4"
-      className="relative bg-surface rounded-xl shadow-2xl w-[400px] max-w-full p-6 space-y-5"
+      className="relative bg-surface rounded-xl shadow-2xl w-[28.5rem] max-w-full p-6 space-y-5"
     >
         <div className="flex items-center gap-2">
           <Trash2 size={18} className="text-danger-fg" aria-hidden="true" />
@@ -407,8 +407,8 @@ export function QuarantinePage() {
       key: 'from', header: t('quar_col_from_to'),
       cell: (item) => (
         <>
-          <p className="font-medium text-fg truncate max-w-[170px]" title={item.fromAddr}>{item.fromAddr}</p>
-          <p className="text-xs text-fg-subtle flex items-center gap-0.5 truncate max-w-[170px]" title={item.toAddr}>
+          <p className="font-medium text-fg truncate max-w-[12rem]" title={item.fromAddr}>{item.fromAddr}</p>
+          <p className="text-xs text-fg-subtle flex items-center gap-0.5 truncate max-w-[12rem]" title={item.toAddr}>
             <ArrowRight size={9} aria-hidden="true" /> {item.toAddr}
           </p>
         </>
@@ -416,7 +416,7 @@ export function QuarantinePage() {
     },
     {
       key: 'subject', header: t('quar_col_subject'),
-      cell: (item) => <p className="text-fg-muted truncate max-w-[220px]" title={item.subject || undefined}>{item.subject || <span className="italic text-fg-subtle">{t('quar_no_subject')}</span>}</p>,
+      cell: (item) => <p className="text-fg-muted truncate max-w-[15.75rem]" title={item.subject || undefined}>{item.subject || <span className="text-fg-subtle">{t('quar_no_subject')}</span>}</p>,
     },
     { key: 'reason', header: t('quar_col_reason'), cell: (item) => <ReasonBadge reason={item.reason} /> },
     {
@@ -510,7 +510,7 @@ export function QuarantinePage() {
                 <Icon size={12} className={color} />
                 <span className="text-xs text-fg-subtle">{label}</span>
               </div>
-              <p className={`text-xl font-bold ${color}`}>{value}</p>
+              <p className={`text-xl font-semibold tabular-nums ${color}`}>{value}</p>
             </button>
           ))}
         </div>

@@ -24,7 +24,7 @@ export function Toggle({
       {...(label ? { 'aria-label': label } : {})}
       onClick={onToggle}
       disabled={disabled}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-50 disabled:cursor-not-allowed ${
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-2 transition-[color,background-color,border-color,opacity] active:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-50 disabled:cursor-not-allowed ${
         active ? 'bg-accent border-transparent' : 'bg-surface-2 border-line-strong'
       }`}
     >

@@ -167,7 +167,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
               value={d}
               onChange={(e) => handleDigitChange(i, e.target.value)}
               onKeyDown={(e) => handleDigitKeyDown(i, e)}
-              className="w-10 h-12 text-center text-xl font-bold border-2 border-line-strong rounded-lg focus:outline-none focus:border-accent-fg focus-visible:ring-2 focus-visible:ring-accent-fg transition-colors"
+              className="w-10 h-12 text-center text-xl font-semibold tabular-nums border-2 border-line-strong rounded-lg focus:outline-none focus:border-accent-fg focus-visible:ring-2 focus-visible:ring-accent-fg transition-colors"
               style={{ borderColor: d ? 'var(--color-accent)' : undefined }}
             />
           ))}
@@ -193,9 +193,9 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
           type="button"
           onClick={signInWithKey}
           disabled={loading || waiting}
-          className="btn-primary w-full justify-center py-2 disabled:opacity-60"
+          className="btn-primary w-full justify-center disabled:opacity-60"
         >
-          <KeyRound size={15} /> {loading ? t('auth_mfa_waiting_key') : t('auth_mfa_sign_in_key')}
+          <KeyRound size={16} /> {loading ? t('auth_mfa_waiting_key') : t('auth_mfa_sign_in_key')}
         </button>
       )}
 
@@ -218,7 +218,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
         <button
           type="submit"
           disabled={loading || waiting || (mode === 'totp' ? digits.join('').length < 6 : backupCode.trim().length < 6)}
-          className="btn-primary w-full justify-center py-2 disabled:opacity-60"
+          className="btn-primary w-full justify-center disabled:opacity-60"
         >
           {loading ? t('auth_verifying') : t('auth_confirm')}
         </button>
@@ -247,7 +247,7 @@ export function MfaChallengeForm({ challengeToken, method, methods, email, onSuc
         onClick={() => onBack()}
         className="w-full flex items-center justify-center gap-1.5 text-sm text-fg-subtle hover:text-fg-muted py-1"
       >
-        <ArrowLeft size={13} /> {t('auth_back_to_login')}
+        <ArrowLeft size={16} /> {t('auth_back_to_login')}
       </button>
     </form>
   );

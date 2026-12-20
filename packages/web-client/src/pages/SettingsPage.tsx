@@ -188,7 +188,7 @@ function SaveBar({ dirty, pending, disabled = false, onSave, children }: {
 function SectionTitle({ title, desc }: { title: string; desc?: string | undefined }) {
   return (
     <div>
-      <h2 className="text-lg font-semibold text-fg">{title}</h2>
+      <h2 className="text-lg font-semibold leading-snug text-fg">{title}</h2>
       {desc && <p className="text-sm text-fg-subtle mt-0.5 leading-relaxed">{desc}</p>}
     </div>
   );
@@ -450,7 +450,7 @@ function ThemeSection() {
                   <Icon size={13} className={active ? 'text-accent-fg' : 'text-fg-subtle'} />
                   <span className={`text-xs font-semibold ${active ? 'text-accent-fg' : 'text-fg-muted'}`}>{t(label)}</span>
                 </div>
-                <p className="text-[10px] text-fg-subtle leading-tight w-full">{t(desc)}</p>
+                <p className="text-xs text-fg-subtle leading-tight w-full">{t(desc)}</p>
               </button>
             );
           })}
@@ -468,7 +468,7 @@ function ThemeSection() {
             aria-pressed={followsBrand}
             onClick={() => setAccent(null)}
             className={`w-9 h-9 rounded-full border-2 transition-all flex items-center justify-center disabled:cursor-not-allowed disabled:opacity-60 ${
-              followsBrand ? 'border-line-strong scale-110 shadow-md' : 'border-transparent hover:scale-105'
+              followsBrand ? 'border-line-strong ring-2 ring-line-strong ring-offset-2' : 'border-transparent'
             }`}
             style={{ backgroundColor: `rgb(${brandFill})` }}
           >
@@ -485,7 +485,7 @@ function ThemeSection() {
                 aria-pressed={active}
                 onClick={() => setAccent(rgb)}
                 className={`w-9 h-9 rounded-full border-2 transition-all flex items-center justify-center disabled:cursor-not-allowed disabled:opacity-60 ${
-                  active ? 'border-line-strong scale-110 shadow-md' : 'border-transparent hover:scale-105'
+                  active ? 'border-line-strong ring-2 ring-line-strong ring-offset-2' : 'border-transparent'
                 }`}
                 style={{ backgroundColor: hex }}
               >
@@ -832,10 +832,10 @@ function StorageSection() {
             <table className="w-full text-sm">
               <thead className="bg-surface-2 border-b border-line">
                 <tr>
-                  <th className="text-left px-4 py-2.5 text-xs font-semibold text-fg-subtle uppercase">{t('spg_storage_col_folder')}</th>
-                  <th className="text-left px-4 py-2.5 text-xs font-semibold text-fg-subtle uppercase">{t('spg_storage_col_size')}</th>
-                  <th className="text-left px-4 py-2.5 text-xs font-semibold text-fg-subtle uppercase">{t('spg_storage_col_messages')}</th>
-                  <th className="text-right px-4 py-2.5 text-xs font-semibold text-fg-subtle uppercase">{t('spg_storage_col_manage')}</th>
+                  <th className="text-left px-4 py-2.5 text-xs font-medium text-fg-subtle">{t('spg_storage_col_folder')}</th>
+                  <th className="text-left px-4 py-2.5 text-xs font-medium text-fg-subtle">{t('spg_storage_col_size')}</th>
+                  <th className="text-left px-4 py-2.5 text-xs font-medium text-fg-subtle">{t('spg_storage_col_messages')}</th>
+                  <th className="text-right px-4 py-2.5 text-xs font-medium text-fg-subtle">{t('spg_storage_col_manage')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -1241,7 +1241,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
                   value={d}
                   onChange={(e) => handleDigitChange(i, e.target.value)}
                   onKeyDown={(e) => handleDigitKeyDown(i, e)}
-                  className="w-9 h-11 text-center text-lg font-bold border-2 border-line-strong rounded-lg focus:outline-none focus:border-accent-fg focus-visible:ring-2 focus-visible:ring-accent-fg transition-colors"
+                  className="w-9 h-11 text-center text-lg font-semibold tabular-nums border-2 border-line-strong rounded-lg focus:outline-none focus:border-accent-fg focus-visible:ring-2 focus-visible:ring-accent-fg transition-colors"
                   style={{ borderColor: d ? 'var(--color-accent)' : undefined }}
                 />
               ))}
@@ -1477,7 +1477,7 @@ function AppPasswordsSection() {
 
       {/* "Here is your new password" — shown once */}
       {createdPw && (
-        <div className="mb-6 border-2 border-accent rounded-md p-4 bg-accent/5 animate-fly-in">
+        <div className="mb-6 border-2 border-accent rounded-md p-4 bg-accent/5 animate-fly-in origin-top">
           <div className="flex items-start gap-2 mb-3">
             <AlertCircle size={18} className="text-accent-fg shrink-0 mt-0.5" />
             <div className="flex-1">
@@ -1506,7 +1506,7 @@ function AppPasswordsSection() {
 
       {/* Inline editor for new passwords */}
       {creating && !createdPw && (
-        <div className="mb-4 border border-line rounded-md p-4 bg-info-bg/40 animate-fly-in">
+        <div className="mb-4 border border-line rounded-md p-4 bg-info-bg/40 animate-fly-in origin-top">
           <label htmlFor="app-password-name" className="block text-sm font-medium text-fg-muted mb-1">{t('spg_app_pw_name_label')}</label>
           <input
             id="app-password-name"
@@ -1550,7 +1550,7 @@ function AppPasswordsSection() {
 
       {/* List */}
       <div className="border border-line rounded-md divide-y divide-line bg-surface">
-        <div className="px-4 py-2 text-xs font-medium text-fg-subtle uppercase tracking-wide bg-surface-2 rounded-t-md">
+        <div className="px-4 py-2 text-xs font-medium text-fg-subtle bg-surface-2 rounded-t-md">
           {t('spg_app_pw_list_head')}
         </div>
         {isLoading ? (
@@ -1648,7 +1648,7 @@ function CategoriesSection() {
 
       {/* List */}
       <div className="border border-line rounded-md divide-y divide-line bg-surface">
-        <div className="px-4 py-2 text-xs font-medium text-fg-subtle uppercase tracking-wide bg-surface-2 rounded-t-md">
+        <div className="px-4 py-2 text-xs font-medium text-fg-subtle bg-surface-2 rounded-t-md">
           {t('category_name')}
         </div>
         {isLoading ? (
@@ -1759,7 +1759,7 @@ function CategoryEditRow({
           <button
             key={c}
             onClick={() => setColor(c)}
-            className={`w-6 h-6 rounded-full transition-all duration-150 ${color === c ? 'ring-2 ring-offset-2 ring-line-strong scale-110' : 'hover:scale-110'}`}
+            className={`w-6 h-6 rounded-full transition-all duration-150 ${color === c ? 'ring-2 ring-offset-2 ring-line-strong' : ''}`}
             style={{ backgroundColor: c }}
             aria-label={fmt(t('spg_color'), { color: c })}
             aria-pressed={color === c}
@@ -2281,14 +2281,14 @@ function ExternalClientsSection() {
         <p className="text-xs text-fg-subtle mb-4">{t('set_dev_mail_desc')}</p>
         <div className="grid md:grid-cols-2 gap-6">
           {cfg.mail.imap && <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle mb-2">{t('set_dev_incoming')}</h4>
+            <h4 className="text-xs font-medium text-fg-subtle mb-2">{t('set_dev_incoming')}</h4>
             <CopyRow label={t('set_dev_server')} value={cfg.mail.imap.host} />
             <CopyRow label={t('set_dev_port')} value={String(cfg.mail.imap.port)} mono={false} />
             <CopyRow label={t('set_dev_security')} value={cfg.mail.imap.ssl ? 'SSL/TLS' : 'STARTTLS'} mono={false} />
             <CopyRow label={t('set_dev_username')} value={cfg.user.email} />
           </div>}
           {cfg.mail.smtp && <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle mb-2">{t('set_dev_outgoing')}</h4>
+            <h4 className="text-xs font-medium text-fg-subtle mb-2">{t('set_dev_outgoing')}</h4>
             <CopyRow label={t('set_dev_server')} value={cfg.mail.smtp.host} />
             <CopyRow label={t('set_dev_port')} value={String(cfg.mail.smtp.port)} mono={false} />
             <CopyRow label={t('set_dev_security')} value={cfg.mail.smtp.tls ? 'STARTTLS' : t('set_dev_security_none')} mono={false} />
@@ -2320,7 +2320,7 @@ function ExternalClientsSection() {
             </summary>
             <div className="mt-2 ml-3 space-y-1">
               {caldav.calendars.map((c) => (
-                <CopyRow key={c.id} label={c.name + (c.isDefault ? ' ★' : '')} value={c.url} />
+                <CopyRow key={c.id} label={c.name + (c.isDefault ? ` (${t('stg_default')})` : '')} value={c.url} />
               ))}
             </div>
           </details>
@@ -2480,7 +2480,7 @@ export function SettingsPage() {
       <nav aria-label={t('rail_settings')} className="w-full md:w-56 shrink-0 max-md:max-h-[35%] md:border-r max-md:border-b border-line pt-4 overflow-y-auto">
         {SETTINGS_NAV.map(({ group, items }) => (
           <div key={group} className="mb-2">
-            <p className="px-4 py-1 text-xs font-semibold text-fg-subtle uppercase tracking-wide">{t(group as TranslationKey)}</p>
+            <p className="px-4 py-1 text-xs font-medium text-fg-subtle">{t(group as TranslationKey)}</p>
             {items.filter(({ id }) => isSettingsSectionVisible(id, features)).map(({ id, label }) => {
               const Icon = NAV_ICONS[id];
               return (

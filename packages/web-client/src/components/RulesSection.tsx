@@ -122,7 +122,7 @@ function SortableRuleRow({ rule, onEdit, onRunNow }: {
         <div className="flex items-center gap-2">
           <p className="font-medium text-sm text-fg truncate" title={rule.name}>{rule.name}</p>
           {rule.stopProcessing && (
-            <span title={t('rules_stop_tip')} className="text-[10px] px-1.5 py-0.5 rounded bg-warning-bg text-warning-fg">{t('rules_stop_badge')}</span>
+            <span title={t('rules_stop_tip')} className="text-xs px-1.5 py-0.5 rounded bg-warning-bg text-warning-fg">{t('rules_stop_badge')}</span>
           )}
         </div>
         <p className="text-xs text-fg-subtle truncate" title={`${t('rules_if')} ${summarizeConditions(rule)} → ${t('rules_then')} ${summarizeActions(rule.actions)}`}>

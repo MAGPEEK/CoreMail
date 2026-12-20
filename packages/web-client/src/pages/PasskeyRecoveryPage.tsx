@@ -53,18 +53,13 @@ export function PasskeyRecoveryPage() {
       <main className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm border border-transparent">
         <AuthBrandHeader
           subtitle={t('pk_recovery_title')}
-          icon={
-            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
-              <Fingerprint size={22} className="text-white" aria-hidden="true" />
-            </div>
-          }
         />
         {done ? (
           <div className="space-y-4">
             <p role="status" className="flex items-start gap-2 text-sm text-success-fg">
               <CheckCircle2 size={16} className="mt-0.5 shrink-0" aria-hidden="true" />{t('pk_recovery_done')}
             </p>
-            <Link to="/login" className="btn-primary w-full justify-center py-2">{t('pk_recovery_to_login')}</Link>
+            <Link to="/login" className="btn-primary w-full justify-center">{t('pk_recovery_to_login')}</Link>
           </div>
         ) : !token ? (
           <p role="alert" className="text-sm text-danger-fg">{t('pk_recovery_missing')}</p>
@@ -80,8 +75,8 @@ export function PasskeyRecoveryPage() {
             </div>
             {error && <p role="alert" className="bg-danger-bg border border-danger-line rounded px-3 py-2 text-sm text-danger-fg">{error}</p>}
             <button type="button" onClick={() => { void start(); }} disabled={busy}
-              className="btn-primary w-full justify-center py-2 inline-flex items-center gap-2 disabled:opacity-60">
-              {busy ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Fingerprint size={15} aria-hidden="true" />}
+              className="btn-primary w-full justify-center inline-flex items-center gap-2 disabled:opacity-60">
+              {busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Fingerprint size={16} aria-hidden="true" />}
               {t('pk_recovery_start')}
             </button>
           </div>

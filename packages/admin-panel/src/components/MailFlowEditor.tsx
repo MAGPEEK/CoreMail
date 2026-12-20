@@ -51,7 +51,7 @@ export function MailFlowEditor({ path, kind }: {
     <section aria-labelledby={field('h')} className="space-y-3">
       <div className="flex items-center gap-2">
         <Waypoints size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={field('h')} className="text-xs font-semibold text-fg-muted uppercase tracking-wide">{t('mflow_title')}</h3>
+        <h3 id={field('h')} className="text-xs font-semibold text-fg-muted">{t('mflow_title')}</h3>
       </div>
       <p className="text-xs text-fg-subtle">{t('mflow_hint')}</p>
       <WriteGuard area="recipients" className="space-y-3">
@@ -80,7 +80,7 @@ export function MailFlowEditor({ path, kind }: {
             <textarea id={field('rej')} className="input w-full font-mono text-xs" rows={3} value={form.rejectFrom}
               aria-describedby={field('lh')} onChange={(e) => set({ rejectFrom: e.target.value })} />
           </div>
-          <p id={field('lh')} className="col-span-2 text-[11px] text-fg-subtle">{t('mflow_list_hint')}</p>
+          <p id={field('lh')} className="col-span-2 text-xs text-fg-subtle">{t('mflow_list_hint')}</p>
         </div>
         <div className="grid grid-cols-3 gap-3">
           <div>
@@ -115,7 +115,7 @@ export function MailFlowEditor({ path, kind }: {
               <input id={field('rph')} className="input w-full" inputMode="numeric" value={form.maxRecipientsPerHour}
                 aria-describedby={field('rh')} placeholder={t('mflow_limit_ph')} onChange={(e) => set({ maxRecipientsPerHour: e.target.value })} />
             </div>
-            <p id={field('rh')} className="col-span-2 text-[11px] text-fg-subtle">{t('mflow_rate_hint')}</p>
+            <p id={field('rh')} className="col-span-2 text-xs text-fg-subtle">{t('mflow_rate_hint')}</p>
           </div>
         )}
         {!result.ok && (

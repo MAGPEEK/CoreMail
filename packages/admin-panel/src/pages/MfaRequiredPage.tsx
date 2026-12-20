@@ -1,7 +1,8 @@
-import { ShieldAlert, ExternalLink, LogOut, RefreshCw } from 'lucide-react';
+import { Shield, AlertTriangle, ExternalLink, LogOut, RefreshCw } from 'lucide-react';
 import { logoutSession } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import { TotpSetupCard } from '../components/TotpSetupCard.js';
+import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 
 /**
  * v3.18.19 D5: Mandatory 2FA setup page.
@@ -19,16 +20,23 @@ import { TotpSetupCard } from '../components/TotpSetupCard.js';
 export function MfaRequiredPage() {
   const t = useT();
   return (
-    <div className="min-h-screen flex items-center justify-center bg-surface-2 p-4">
-      <div className="bg-surface rounded-lg shadow-xl max-w-lg w-full p-8 border border-warning-line">
-        <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-full bg-warning-bg flex items-center justify-center shrink-0">
-            <ShieldAlert size={24} className="text-warning-fg" />
-          </div>
-          <div className="flex-1">
-            <h1 className="text-lg font-semibold text-fg">
+    <AuthShell>
+      <div className="bg-surface rounded-lg shadow-sm border border-line max-w-lg w-full p-8">
+        <AuthBrandHeader
+          nameSuffix=" BCP"
+          subtitle={t('auth_subtitle')}
+          icon={
+            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
+              <Shield size={22} className="text-white" aria-hidden="true" />
+            </div>
+          }
+        />
+        <div>
+          <div>
+            <h2 className="text-lg font-semibold text-fg flex items-center gap-2">
+              <AlertTriangle size={16} className="shrink-0 text-warning-fg" aria-hidden="true" />
               {t('mfa_req_title')}
-            </h1>
+            </h2>
             <p className="text-sm text-fg-muted mt-2">
               {t('mfa_req_text')}
             </p>
@@ -55,31 +63,31 @@ export function MfaRequiredPage() {
                 href="/settings#signin"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium rounded transition-colors"
+                className="btn-primary"
               >
-                <ExternalLink size={14} />
+                <ExternalLink size={16} aria-hidden="true" />
                 {t('mfa_req_step_open')}
               </a>
               <button
                 onClick={() => { window.location.href = '/bcp/'; }}
-                className="inline-flex items-center gap-2 px-4 py-2 border border-line-strong text-fg-muted text-sm rounded hover:bg-surface-2 transition-colors"
+                className="btn-secondary"
               >
-                <RefreshCw size={14} />
+                <RefreshCw size={16} aria-hidden="true" />
                 {t('mfa_req_recheck')}
               </button>
               <button
                 onClick={() => {
                   void logoutSession().finally(() => { window.location.href = '/bcp/login'; });
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2 border border-line-strong text-fg-muted text-sm rounded hover:bg-surface-2 transition-colors ml-auto"
+                className="btn-secondary ml-auto"
               >
-                <LogOut size={14} />
+                <LogOut size={16} aria-hidden="true" />
                 {t('topbar_sign_out')}
               </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </AuthShell>
   );
 }

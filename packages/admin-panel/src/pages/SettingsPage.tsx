@@ -299,7 +299,7 @@ export function SettingsPage() {
             <p className="text-xs text-fg-subtle mt-1">
               Automatischer Logout nach {sec.inactivityTimeoutMinutes} {sec.inactivityTimeoutMinutes === 1 ? 'Minute' : 'Minuten'} Inaktivität
               {sec.inactivityTimeoutMinutes < 5 && (
-                <span className="text-warning-fg ml-2">⚠ Sehr kurze Zeit — könnte Benutzer stören</span>
+                <span className="text-warning-fg ml-2 inline-flex items-center gap-1"><AlertTriangle size={14} aria-hidden="true" />Sehr kurze Zeit — könnte Benutzer stören</span>
               )}
             </p>
           )}

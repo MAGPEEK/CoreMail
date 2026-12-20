@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
+import { Mail } from 'lucide-react';
 import { useBranding } from '../hooks/useBranding.js';
 import { BrandLogo } from './BrandLogo.js';
+import { useT } from '../i18n/useT.js';
 
 /**
  * Page frame of the public pages (login, password reset): branded background
@@ -31,6 +33,7 @@ export function AuthShell({ children, className = '' }: { children: ReactNode; c
 
 /** Footer links + "Powered by CoreMail" on a solid surface (text >= 4.5:1 on any background). */
 export function AuthFooter() {
+  const t = useT();
   const { footerLinks, showPoweredBy } = useBranding();
   if (footerLinks.length === 0 && !showPoweredBy) return null;
   return (
@@ -45,7 +48,7 @@ export function AuthFooter() {
           ))}
         </nav>
       )}
-      {showPoweredBy && <span>Powered by CoreMail</span>}
+      {showPoweredBy && <span>{t('auth_powered_by')}</span>}
     </footer>
   );
 }
@@ -55,8 +58,7 @@ export function AuthFooter() {
  * product name, a subtitle and — when `withLoginText` — the login text of the
  * branding (plain text, rendered as a text node).
  */
-export function AuthBrandHeader({ icon, subtitle, withLoginText = false }: {
-  icon: ReactNode;
+export function AuthBrandHeader({ subtitle, withLoginText = false }: {
   subtitle: ReactNode;
   withLoginText?: boolean;
 }) {
@@ -64,9 +66,14 @@ export function AuthBrandHeader({ icon, subtitle, withLoginText = false }: {
   return (
     <div className="mb-6">
       <div className="flex items-center justify-center gap-2">
-        <BrandLogo className="max-h-10 max-w-[8rem]" fallback={icon} />
+        <BrandLogo className="max-h-10 max-w-[8rem]" fallback={
+          // one fixed glyph on every auth page
+          <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
+            <Mail size={22} className="text-white" aria-hidden="true" />
+          </div>
+        } />
         <div className="min-w-0">
-          <h1 className="text-xl font-bold text-fg break-words">{productName}</h1>
+          <h1 className="text-xl font-semibold leading-tight tracking-tight text-fg break-words">{productName}</h1>
           <p className="text-xs text-fg-subtle">{subtitle}</p>
         </div>
       </div>

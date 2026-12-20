@@ -108,7 +108,7 @@ async function refreshWithRetry(maxAttempts: number): Promise<string | null> {
       toast.error('Server vorübergehend nicht erreichbar — Ihre Sitzung bleibt erhalten.', { id: RETRY_NOTICE_ID, duration: 6000 });
       throw new RefreshUnavailableError();
     }
-    toast.loading('Server ausgelastet — Sitzung wird erneut geprüft …', { id: RETRY_NOTICE_ID });
+    toast.loading('Server ausgelastet — Sitzung wird erneut geprüft…', { id: RETRY_NOTICE_ID });
     await sleep(refreshBackoffMs(attempt, r.retryAfter));
   }
 }

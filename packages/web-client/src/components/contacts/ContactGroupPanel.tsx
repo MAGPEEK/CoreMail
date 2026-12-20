@@ -175,7 +175,7 @@ export function ContactGroupEditor({ initial, saving, onSave, onCancel }: {
       <MemberSearch selfId={initial?.id ?? null} onPick={(m) => setMembers((list) => addMember(list, m))} />
       <AddressAdder onAdd={(m) => setMembers((list) => addMember(list, m))} />
       <div>
-        <h3 className="text-xs font-semibold text-fg-subtle uppercase tracking-wider mb-2">Mitglieder ({members.length})</h3>
+        <h3 className="text-xs font-medium text-fg-subtler mb-2">Mitglieder ({members.length})</h3>
         <MemberList members={members} onRemove={(key) => setMembers((list) => removeMember(list, key))} />
       </div>
       <div className="flex gap-2">

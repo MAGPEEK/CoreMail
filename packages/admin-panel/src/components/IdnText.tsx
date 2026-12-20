@@ -16,7 +16,7 @@ export function IdnText({ display, className = 'font-mono text-xs text-fg break-
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5">
         <span className={className}>{display.ascii}</span>
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-bg text-warning-fg">Ungültige Kodierung</span>
+        <span className="text-xs px-1.5 py-0.5 rounded bg-warning-bg text-warning-fg">Ungültige Kodierung</span>
       </span>
     );
   }
@@ -26,12 +26,12 @@ export function IdnText({ display, className = 'font-mono text-xs text-fg break-
       <span className="inline-block">
         <span className="inline-flex flex-wrap items-center gap-1.5">
           <span className={`${className} font-semibold`}>{display.ascii}</span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-bg text-warning-fg"
+          <span className="text-xs px-1.5 py-0.5 rounded bg-warning-bg text-warning-fg"
             title="Die Unicode-Darstellung mischt Schriftsysteme und kann einer bekannten Domain täuschend ähnlich sehen.">
             Gemischte Schriftzeichen
           </span>
         </span>
-        <span className="block text-[10px] text-fg-subtle break-all" title="Unicode-Darstellung">{display.unicode}</span>
+        <span className="block text-xs text-fg-subtle break-all" title="Unicode-Darstellung">{display.unicode}</span>
       </span>
     );
   }
@@ -39,7 +39,7 @@ export function IdnText({ display, className = 'font-mono text-xs text-fg break-
   return (
     <span className="inline-block" title={display.ascii}>
       <span className={className}>{display.unicode}</span>
-      <span className="block text-[10px] text-fg-subtle font-mono break-all">{display.ascii}</span>
+      <span className="block text-xs text-fg-subtle font-mono break-all">{display.ascii}</span>
     </span>
   );
 }

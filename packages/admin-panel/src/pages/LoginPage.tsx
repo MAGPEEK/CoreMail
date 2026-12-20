@@ -147,12 +147,12 @@ export function LoginPage() {
 
   return (
     <AuthShell>
-      <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm">
+      <div className="bg-surface rounded-lg shadow-sm border border-line p-8 w-full max-w-sm">
         {/* Logo, product name, login text (branding) */}
         <AuthBrandHeader
           nameSuffix=" BCP"
           withLoginText={step === 'credentials'}
-          subtitle={step === 'mfa' ? t('auth_two_factor') : 'Backend Control Panel'}
+          subtitle={step === 'mfa' ? t('auth_two_factor') : t('auth_subtitle')}
           icon={
             <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
               {step === 'mfa'
@@ -169,7 +169,7 @@ export function LoginPage() {
             <div>
               <label htmlFor="bcp-email" className="block text-sm font-medium text-fg-muted mb-1">{t('auth_admin_email')}</label>
               <div className="relative">
-                <Mail size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
+                <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
                 <input id="bcp-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)}
                   className="input pl-9" placeholder="admin@domain.com" required autoComplete={passkeyAvailable ? 'username webauthn' : 'email'} />
               </div>
@@ -177,7 +177,7 @@ export function LoginPage() {
             <div>
               <label htmlFor="bcp-password" className="block text-sm font-medium text-fg-muted mb-1">{t('auth_password')}</label>
               <div className="relative">
-                <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
+                <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle" />
                 <input id="bcp-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)}
                   className="input pl-9" placeholder="••••••••" required autoComplete="current-password" />
               </div>
@@ -188,7 +188,7 @@ export function LoginPage() {
               <div role="alert" className="bg-danger-bg border border-danger-line rounded px-3 py-2 text-sm text-danger-fg">{error}</div>
             )}
             <button type="submit" disabled={loading || passkeyBusy || throttle.remaining > 0}
-              className="btn-primary w-full justify-center py-2 disabled:opacity-60">
+              className="btn-primary w-full justify-center disabled:opacity-60">
               {loading ? t('auth_signing_in') : t('auth_sign_in')}
             </button>
             {/* 10.6: explicit passkey sign-in (this device, a security key or another device via QR code) */}
@@ -199,11 +199,11 @@ export function LoginPage() {
                 </div>
                 <button type="button" onClick={() => { void handlePasskeyButton(); }} disabled={loading || passkeyBusy}
                   aria-describedby="bcp-passkey-hint"
-                  className="btn-secondary w-full justify-center py-2 inline-flex items-center gap-2 disabled:opacity-60">
-                  {passkeyBusy ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <KeyRound size={15} aria-hidden="true" />}
+                  className="btn-secondary w-full justify-center inline-flex items-center gap-2 disabled:opacity-60">
+                  {passkeyBusy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <KeyRound size={16} aria-hidden="true" />}
                   {t('pk_sign_in')}
                 </button>
-                <p id="bcp-passkey-hint" className="text-[11px] text-fg-subtle text-center">{t('pk_sign_in_hint')}</p>
+                <p id="bcp-passkey-hint" className="text-xs text-fg-subtle text-center">{t('pk_sign_in_hint')}</p>
                 {passkeyBusy && <p role="status" className="sr-only">{t('pk_signing_in')}</p>}
               </>
             )}

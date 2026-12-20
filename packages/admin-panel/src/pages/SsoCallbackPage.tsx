@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { MfaChallengeForm } from '../components/MfaChallengeForm.js';
 import { useNavigate, Link } from 'react-router-dom';
-import { ShieldCheck } from 'lucide-react';
+import { Shield, Loader2 } from 'lucide-react';
 import { setToken, setRefreshToken, exchangeSsoCode, type MfaMethod } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { AuthShell, AuthBrandHeader } from '../components/AuthShell.js';
 
 /**
  * v6.1: BCP landing page after the OIDC callback (/bcp/sso/callback?code=…).
@@ -52,11 +53,17 @@ export function SsoCallbackPage() {
 
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-canvas">
-      <div className="bg-surface rounded-lg shadow-2xl p-8 w-full max-w-sm space-y-4">
-        <h1 className="text-lg font-bold text-fg flex items-center gap-2">
-          <ShieldCheck size={18} /> Single Sign-On
-        </h1>
+    <AuthShell>
+      <div className="bg-surface rounded-lg shadow-sm border border-line p-8 w-full max-w-sm space-y-4">
+        <AuthBrandHeader
+          nameSuffix=" BCP"
+          subtitle={t('auth_subtitle')}
+          icon={
+            <div className="w-10 h-10 bg-accent rounded-lg flex items-center justify-center">
+              <Shield size={22} className="text-white" aria-hidden="true" />
+            </div>
+          }
+        />
         {challengeToken ? (
           <MfaChallengeForm
             challengeToken={challengeToken}
@@ -72,9 +79,11 @@ export function SsoCallbackPage() {
             <Link to="/login" className="text-sm text-accent-fg hover:underline">{t('auth_back_to_login')}</Link>
           </>
         ) : (
-          <p className="text-sm text-fg-subtle animate-pulse">{t('auth_completing')}</p>
+          <p role="status" className="text-sm text-fg-subtle flex items-center gap-2">
+            <Loader2 size={16} className="animate-spin" aria-hidden="true" />{t('auth_completing')}
+          </p>
         )}
       </div>
-    </div>
+    </AuthShell>
   );
 }

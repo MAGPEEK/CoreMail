@@ -210,6 +210,7 @@ function RestartOverlay({ startedAt }: { startedAt: number }) {
       role="alertdialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      // intentionally darker: the overlay blocks the whole app while the server restarts
       className="fixed inset-0 z-[60] flex items-center justify-center bg-scrim/70 p-4"
     >
       <div className="bg-surface rounded-lg shadow-2xl w-full max-w-md p-6 space-y-3 text-center">

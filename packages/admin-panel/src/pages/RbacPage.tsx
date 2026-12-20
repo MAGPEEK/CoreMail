@@ -285,7 +285,7 @@ export function RbacPage() {
 
       {/* Role legend */}
       <div className="bg-surface rounded-lg border border-line p-4 mb-4">
-        <p className="text-xs font-semibold text-fg-subtle uppercase tracking-wide mb-3">{t('rbac_legend')}</p>
+        <p className="text-xs font-semibold text-fg-subtle mb-3">{t('rbac_legend')}</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {ROLES.filter((r) => r !== 'USER').map((role) => (
             <div key={role} className="flex items-start gap-2">

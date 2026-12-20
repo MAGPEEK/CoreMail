@@ -38,12 +38,12 @@ export type PaneTranslucency = typeof PANE_TRANSLUCENCY_LEVELS[number];
 
 /**
  * `data-pane` of the app body: the level while a picture is shown, `off` without
- * one. Unknown values and `reduceTransparency` (prefers-reduced-transparency /
- * forced-colors) fall back to `subtle`.
+ * one. `reduceTransparency` (prefers-reduced-transparency / prefers-contrast: more /
+ * forced-colors) also gives `off`: opaque panes, no blur. Unknown values fall back to `subtle`.
  */
 export function paneAttr(pictureShown: boolean, level: string, reduceTransparency = false): PaneTranslucency | 'off' {
   if (!pictureShown) return 'off';
-  if (reduceTransparency) return 'subtle';
+  if (reduceTransparency) return 'off';
   return (PANE_TRANSLUCENCY_LEVELS as readonly string[]).includes(level) ? level as PaneTranslucency : 'subtle';
 }
 

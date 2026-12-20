@@ -91,7 +91,7 @@ export function MailboxAliasesSection({
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <AtSign size={14} className="text-fg-subtle" />
-        <p className="text-xs font-semibold text-fg-muted uppercase tracking-wide">
+        <p className="text-xs font-semibold text-fg-muted">
           {t('alias_title')}
         </p>
         <span className="text-xs text-fg-subtle">({aliases.length})</span>
@@ -103,7 +103,7 @@ export function MailboxAliasesSection({
       {isLoading ? (
         <p className="text-xs text-fg-subtle">{t('alias_loading')}</p>
       ) : aliases.length === 0 ? (
-        <p className="text-xs text-fg-subtle italic">{t('alias_empty')}</p>
+        <p className="text-xs text-fg-subtle">{t('alias_empty')}</p>
       ) : (
         <div className="space-y-1.5">
           {aliases.map((a) => (
@@ -118,7 +118,7 @@ export function MailboxAliasesSection({
                 {a.address}
               </span>
               {!a.active && (
-                <span className="text-[10px] text-warning-fg bg-warning-bg px-1.5 py-0.5 rounded">
+                <span className="text-xs text-warning-fg bg-warning-bg px-1.5 py-0.5 rounded">
                   {t('alias_inactive')}
                 </span>
               )}
@@ -127,7 +127,7 @@ export function MailboxAliasesSection({
                 onClick={() => toggleActiveMutation.mutate({ id: a.id, active: !a.active })}
                 disabled={toggleActiveMutation.isPending}
                 title={a.active ? t('alias_disable') : t('alias_enable')}
-                className="text-[11px] text-fg-subtle hover:text-accent-fg px-1.5"
+                className="text-xs text-fg-subtle hover:text-accent-fg px-1.5"
               >
                 {a.active ? t('alias_disable') : t('alias_enable')}
               </button>
@@ -155,7 +155,7 @@ export function MailboxAliasesSection({
 
       {/* Add new alias */}
       <div className="border-t border-line pt-3 space-y-2">
-        <p className="text-[11px] font-semibold text-fg-subtle uppercase tracking-wide">
+        <p className="text-xs font-semibold text-fg-subtle">
           {t('alias_add_title')}
         </p>
         <div className="flex items-stretch gap-0">

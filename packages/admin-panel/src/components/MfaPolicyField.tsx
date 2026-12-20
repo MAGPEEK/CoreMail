@@ -47,7 +47,7 @@ export function MfaPolicyField({ userId }: { userId: string }) {
     mutationFn: (mfaPolicy: OverrideChoice) => api.put<{ adminWithoutMfaRequirement?: boolean }>(`/admin/user-mfa/${userId}`, { mfaPolicy }),
     onSuccess: (r) => {
       toast.success(t('mfap_override_saved'));
-      if (r.adminWithoutMfaRequirement) toast(t('mfap_override_admin_warn'), { icon: '⚠️' });
+      if (r.adminWithoutMfaRequirement) toast(t('mfap_override_admin_warn'));
       void qc.invalidateQueries({ queryKey: key });
       void qc.invalidateQueries({ queryKey: ['admin-user-mfa'] });
     },
@@ -81,6 +81,7 @@ export function MfaPolicyField({ userId }: { userId: string }) {
         onChange={(e) => {
           const next = e.target.value as OverrideChoice;
           void (async () => {
+            // an admin without an MFA requirement is a security decision: confirm it
             if (leavesAdminWithoutMfa(next) && !(await confirm({
               title: t('aux_mfa_admin_confirm_title'), message: t('mfap_override_admin_warn'), confirmLabel: t('aux_mfa_admin_confirm'),
             }))) return;

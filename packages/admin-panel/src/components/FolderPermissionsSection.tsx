@@ -58,7 +58,7 @@ export function FolderPermissionsSection({ basePath, ownerUserId }: {
     <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex items-center gap-2">
         <FolderLock size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={headingId} className="text-xs font-semibold text-fg-muted uppercase tracking-wide">Ordnerberechtigungen</h3>
+        <h3 id={headingId} className="text-xs font-semibold text-fg-muted">Ordnerberechtigungen</h3>
       </div>
       <p className="text-xs text-fg-subtle">
         Rechte anderer Benutzer auf einzelne Ordner dieses Postfachs. „Standard" gilt für alle Benutzer ohne eigenen Eintrag.

@@ -131,13 +131,13 @@ export function OpenSharedMailboxModal({ onClose }: { onClose: () => void }) {
                           {m.permissions.map((p) => (
                             <span
                               key={p}
-                              className={`text-[10px] px-1.5 py-0.5 rounded ${PERM_COLORS[p] ?? 'bg-surface-2 text-fg-muted'}`}
+                              className={`text-xs px-1.5 py-0.5 rounded ${PERM_COLORS[p] ?? 'bg-surface-2 text-fg-muted'}`}
                             >
                               {permissionLabel(p)}
                             </span>
                           ))}
                           {m.hidden && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-fg-muted inline-flex items-center gap-1">
+                            <span className="text-xs px-1.5 py-0.5 rounded bg-surface-2 text-fg-muted inline-flex items-center gap-1">
                               <EyeOff size={10} aria-hidden="true" /> {t('mlx_open_mailbox_hidden')}
                             </span>
                           )}

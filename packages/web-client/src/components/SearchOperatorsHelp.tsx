@@ -69,7 +69,7 @@ export function SearchOperatorsHelp({ onInsert, tone = 'surface' }: {
           className="absolute right-0 top-full mt-1 w-80 bg-surface border border-line rounded-lg shadow-xl z-50 p-3 animate-fly-in origin-top-right"
         >
           <p className="text-xs font-semibold text-fg">{t('search_help')}</p>
-          <p className="text-[11px] text-fg-subtle mt-0.5 mb-2">{t('search_help_intro')}</p>
+          <p className="text-xs text-fg-subtle mt-0.5 mb-2">{t('search_help_intro')}</p>
           <ul className="space-y-0.5 max-h-72 overflow-y-auto">
             {OPERATORS.map((op) => (
               <li key={op.example}>
@@ -78,8 +78,8 @@ export function SearchOperatorsHelp({ onInsert, tone = 'surface' }: {
                   onClick={() => { onInsert(op.insert); setOpen(false); }}
                   className="w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded text-left hover:bg-surface-2"
                 >
-                  <code className="text-[11px] font-mono text-accent-fg">{op.example}</code>
-                  <span className="text-[11px] text-fg-muted text-right">{t(op.label)}</span>
+                  <code className="text-xs font-mono text-accent-fg">{op.example}</code>
+                  <span className="text-xs text-fg-muted text-right">{t(op.label)}</span>
                 </button>
               </li>
             ))}
@@ -100,7 +100,7 @@ export function SearchChips({ chips, onRemove }: { chips: SearchChip[]; onRemove
         <li
           key={c.raw}
           title={c.valid ? c.raw : `${c.raw} — ${t('search_chip_invalid')}`}
-          className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] border ${
+          className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-xs border ${
             !c.valid
               ? 'border-danger-line text-danger-fg bg-danger-bg line-through'
               : c.negate

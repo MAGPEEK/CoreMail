@@ -41,7 +41,7 @@ function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresol
   const photoUrl = usePhotoForAddress(r.address);
   const tone = problem ? 'bg-danger-bg border-danger-line text-danger-fg' : 'bg-surface-3 border-transparent text-fg';
   return (
-    <li className={`group inline-flex items-center max-w-full h-[24px] rounded-full border text-[13px] ${tone}`}>
+    <li className={`group inline-flex items-center max-w-full h-[24px] rounded-full border text-[0.9286rem] ${tone}`}>
       <button
         type="button"
         aria-expanded={expanded}

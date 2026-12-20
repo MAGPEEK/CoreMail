@@ -78,7 +78,7 @@ export function ProtocolAccessEditor({ path, area }: {
     <section aria-labelledby={headingId} className="space-y-3">
       <div className="flex items-center gap-2">
         <Network size={14} className="text-fg-subtle" aria-hidden="true" />
-        <h3 id={headingId} className="text-xs font-semibold text-fg-muted uppercase tracking-wide">{t('proto_title')}</h3>
+        <h3 id={headingId} className="text-xs font-semibold text-fg-muted">{t('proto_title')}</h3>
       </div>
       <p className="text-xs text-fg-subtle">{t(HINT_KEYS[view.level])}</p>
       <WriteGuard area={area}>
@@ -116,7 +116,7 @@ export function ProtocolAccessEditor({ path, area }: {
             })}
           </tbody>
         </table>
-        <p className="mt-2 text-[11px] text-fg-subtle">{t('proto_mapi_note')}</p>
+        <p className="mt-2 text-xs text-fg-subtle">{t('proto_mapi_note')}</p>
         {locksOutWebmail(view, draft) && <p className="mt-2 text-xs text-warning-fg">{t('proto_webmail_warning')}</p>}
         <div className="flex justify-end mt-3">
           <button

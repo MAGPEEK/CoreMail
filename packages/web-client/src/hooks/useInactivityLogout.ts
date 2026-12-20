@@ -88,8 +88,8 @@ export function useInactivityLogout() {
       warnTimeoutRef.current = setTimeout(() => {
         // the text says "one minute" = WARN_BEFORE_MS
         warnToastId.current = toast(
-          `⚠ ${translate('inactivity_warning')}`,
-          { duration: WARN_BEFORE_MS, icon: '🔒', style: { maxWidth: 400 } },
+          translate('inactivity_warning'),
+          { duration: WARN_BEFORE_MS, style: { maxWidth: 400 } },
         );
       }, limit - WARN_BEFORE_MS);
     }
@@ -97,7 +97,7 @@ export function useInactivityLogout() {
     // Actual logout
     timeoutRef.current = setTimeout(() => {
       if (warnToastId.current) toast.dismiss(warnToastId.current);
-      toast(translate('inactivity_logged_out'), { icon: '🔒', duration: 5000 });
+      toast(translate('inactivity_logged_out'), { duration: 5000 });
       // Revoke the refresh token server-side, then clear local state
       // 8.1: open compose drafts are saved first (max 3 s); the page reload below
       // drops all cached data

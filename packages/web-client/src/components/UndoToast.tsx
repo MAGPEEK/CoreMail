@@ -1,4 +1,5 @@
 import toast from 'react-hot-toast';
+import { X } from 'lucide-react';
 import { toastError } from '../lib/errors.js';
 import { createUndoStack, UNDO_TTL_MS } from '../lib/undo-stack.js';
 import { translate } from '../i18n/useT.js';
@@ -32,7 +33,7 @@ export function showUndoToast({ message, onUndo, duration = UNDO_TTL_MS }: UndoO
       role="status"
       aria-live="polite"
       className={`flex items-center gap-3 px-4 py-2.5 bg-surface text-fg border border-line rounded-md shadow-lg text-sm ${
-        t.visible ? 'animate-in fade-in slide-in-from-top-2' : 'animate-out fade-out'
+        t.visible ? 'animate-fly-in' : 'opacity-0'
       }`}
       style={{ minWidth: 280 }}
     >
@@ -50,10 +51,10 @@ export function showUndoToast({ message, onUndo, duration = UNDO_TTL_MS }: UndoO
       </button>
       <button
         onClick={() => { toast.dismiss(t.id); toastIdByEntry.delete(entry.id); undoStack.remove(entry.id); }}
-        className="text-fg-subtle hover:text-fg"
+        className="btn-icon"
         aria-label={translate('close')}
       >
-        ×
+        <X size={16} aria-hidden="true" />
       </button>
     </div>
   ), { duration });
