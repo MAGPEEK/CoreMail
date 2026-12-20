@@ -10,8 +10,10 @@
  *                     through it) and by folder writers. Consumers resolve who can
  *                     see the mailbox (owner, shared-mailbox members, delegates).
  *   user:<id>:events  UserEvent — calendar (incl. shares), tasks, contacts,
- *                     notes, settings or quota of one user changed. Reminders
- *                     are task/event fields and travel as tasks/calendar events.
+ *                     notes, settings or quota of one user changed; 10.19: also
+ *                     `reminder` — the server reminder worker fired a task or
+ *                     flagged-mail reminder (the reminder times themselves are
+ *                     task/message fields and travel as tasks/mailbox changes).
  *
  * New-mail notifications (sender/subject for toasts and Web Push) stay on
  * `mail:new` (SMTP delivery). Pure module: no I/O, unit-tested.
@@ -112,8 +114,8 @@ function maxModSeq(a: string | undefined, b: string | undefined): string | undef
 // ── User events ─────────────────────────────────────────────────────────────
 
 /** Data area of a user that changed. */
-export type UserEventType = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'settings' | 'quota';
-export const USER_EVENT_TYPES: readonly UserEventType[] = ['calendar', 'tasks', 'contacts', 'notes', 'settings', 'quota'];
+export type UserEventType = 'calendar' | 'tasks' | 'contacts' | 'notes' | 'settings' | 'quota' | 'reminder';
+export const USER_EVENT_TYPES: readonly UserEventType[] = ['calendar', 'tasks', 'contacts', 'notes', 'settings', 'quota', 'reminder'];
 
 export type UserEventAction = 'create' | 'update' | 'delete';
 const ACTIONS: readonly UserEventAction[] = ['create', 'update', 'delete'];
@@ -121,6 +123,21 @@ const ACTIONS: readonly UserEventAction[] = ['create', 'update', 'delete'];
 /** Settings areas the webmail caches separately (`settings` events; `security`: sessions + S/MIME options; `policies` = webmail policy, 9.4; `templates` = mail templates, 10.1). */
 export type SettingsSection = 'profile' | 'preferences' | 'signature' | 'oof' | 'rules' | 'categories' | 'mailboxes' | 'security' | 'policies' | 'templates';
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['profile', 'preferences', 'signature', 'oof', 'rules', 'categories', 'mailboxes', 'security', 'policies', 'templates'];
+
+/** 10.19: a reminder the server fired (`reminder` events; api-gateway lib/reminder-worker.ts). */
+export interface ReminderFired {
+  kind: 'task' | 'mail';
+  /** Task id / message id. */
+  id: string;
+  /** Task subject / mail subject (clipped to {@link MAX_REMINDER_TITLE}). */
+  title: string;
+  /** The reminder time that fired (ISO 8601). */
+  remindAt: string;
+  /** Due date of the task / follow-up flag (ISO 8601), null when none. */
+  dueAt: string | null;
+}
+
+export const MAX_REMINDER_TITLE = 500;
 
 export interface UserEvent {
   type: UserEventType;
@@ -132,6 +149,8 @@ export interface UserEvent {
   scope?: 'shares';
   /** settings: which area changed (absent = all). */
   section?: SettingsSection;
+  /** reminder: what fired (required for `reminder` events). */
+  reminder?: ReminderFired;
 }
 
 export const MAX_EVENT_IDS = 50;
@@ -151,7 +170,25 @@ export function parseUserEvent(raw: string): UserEvent | null {
   if (calendarIds && calendarIds.length > 0) event.calendarIds = calendarIds;
   if (o['scope'] === 'shares') event.scope = 'shares';
   if (SETTINGS_SECTIONS.includes(o['section'] as SettingsSection)) event.section = o['section'] as SettingsSection;
+  if (event.type === 'reminder') {
+    const reminder = parseReminder(o['reminder']);
+    if (!reminder) return null;
+    event.reminder = reminder;
+  }
   return event;
+}
+
+const isIsoDate = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && !Number.isNaN(Date.parse(v));
+
+function parseReminder(v: unknown): ReminderFired | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  const kind = r['kind'];
+  if ((kind !== 'task' && kind !== 'mail') || typeof r['id'] !== 'string' || !ID_RE.test(r['id'])) return null;
+  if (typeof r['title'] !== 'string' || !isIsoDate(r['remindAt'])) return null;
+  const dueAt = r['dueAt'] ?? null;
+  if (dueAt !== null && !isIsoDate(dueAt)) return null;
+  return { kind, id: r['id'], title: r['title'].slice(0, MAX_REMINDER_TITLE), remindAt: r['remindAt'], dueAt };
 }
 
 /** Normalises an event for publishing (drops oversized id lists). */

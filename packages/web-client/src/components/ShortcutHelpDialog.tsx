@@ -9,7 +9,7 @@ import {
   type Binding, type ShortcutAction, type ShortcutGroup,
 } from '../lib/shortcuts.js';
 
-const GROUP_ORDER: ShortcutGroup[] = ['compose', 'actions', 'navigation', 'goto', 'calendar', 'general'];
+const GROUP_ORDER: ShortcutGroup[] = ['compose', 'actions', 'navigation', 'goto', 'calendar', 'tasks', 'general'];
 
 export function actionLabelKey(action: ShortcutAction): TranslationKey {
   return `sc_${action.replace('.', '_')}` as TranslationKey;

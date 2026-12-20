@@ -55,6 +55,7 @@ export function useAriaKeys(): (action: ShortcutAction) => string | undefined {
 function contextFor(pathname: string): ShortcutContext {
   if (pathname.startsWith('/mail')) return 'mail';
   if (pathname.startsWith('/calendar')) return 'calendar';
+  if (pathname.startsWith('/tasks')) return 'tasks';
   return 'other';
 }
 

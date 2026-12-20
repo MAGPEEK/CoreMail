@@ -233,7 +233,6 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
           {...(showList ? { 'aria-activedescendant': optionId(activeIdx) } : {})}
           autoComplete="off"
           value={value.text}
-          placeholder={value.entries.length === 0 ? t('compose_add_recipient') : ''}
           onChange={(e) => { onChange(typeText(value, e.target.value)); setOpen(true); setActiveIdx(0); }}
           onPaste={(e) => {
             const pasted = e.clipboardData.getData('text');

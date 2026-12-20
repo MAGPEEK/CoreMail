@@ -65,18 +65,21 @@ followUpRouter.get('/', async (req: Request, res: Response) => {
     select: {
       id: true, folderId: true, subject: true, fromName: true, fromAddr: true, date: true, flags: true,
       flagStatus: true, flagStartAt: true, flagDueAt: true, flagReminderAt: true, flagCompletedAt: true,
+      flagReminderFiredAt: true,
       folder: { select: { displayName: true } },
     },
     orderBy: [{ flagDueAt: { sort: 'asc', nulls: 'last' } }, { date: 'desc' }],
     take: LIST_LIMIT,
   });
-  res.json(rows.map(({ folder, flags, ...m }) => {
+  res.json(rows.map(({ folder, flags, flagReminderFiredAt, ...m }) => {
     const state = followUpOf({ flags, ...m });
     return {
       id: m.id, folderId: m.folderId, folderName: folder.displayName, subject: m.subject,
       fromName: m.fromName, fromAddr: m.fromAddr, date: m.date,
       flagStatus: state.status, flagStartAt: state.startAt, flagDueAt: state.dueAt,
       flagReminderAt: state.reminderAt, flagCompletedAt: state.completedAt,
+      // 10.19: when the server reminder worker fired flagReminderAt (null = not yet)
+      flagReminderFiredAt: state.reminderAt ? flagReminderFiredAt ?? null : null,
     };
   }));
 });

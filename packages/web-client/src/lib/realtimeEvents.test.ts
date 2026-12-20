@@ -24,7 +24,7 @@ test('mailbox: shared / delegated keys; a folder-list change only refreshes that
 test('typed user events map to their caches', () => {
   assert.deepEqual(realtimePlan('contacts', { type: 'contacts' }).invalidate, [['contacts']]);
   assert.deepEqual(realtimePlan('notes', {}).invalidate, [['notes'], ['note-detail']]);
-  assert.deepEqual(realtimePlan('tasks', {}).invalidate, [['tasks'], ['calendar-events']]);
+  assert.deepEqual(realtimePlan('tasks', {}).invalidate, [['tasks'], ['task-lists'], ['calendar-events']]);
   assert.deepEqual(realtimePlan('settings', { section: 'signature' }).invalidate, [['user-signature'], ['user', 'signature'], ['user', 'signatures']]);
   assert.equal(realtimePlan('settings', { section: 'signature' }).refreshPreferences, undefined);
   assert.equal(realtimePlan('settings', { section: 'preferences' }).refreshPreferences, true, 'roaming preferences are re-read');
@@ -88,4 +88,15 @@ test('hintPresentation: new-mail setting (toast / sound once per browser / none)
   const share = realtimePlan('calendar', { scope: 'shares', action: 'create' });
   assert.equal(hintPresentation('calendar', share, opts('none', true, false)), 'toast', 'the mail setting does not silence other hints');
   assert.equal(hintPresentation('contacts', realtimePlan('contacts', {}), opts('toast', true, true)), null, 'no hint');
+});
+
+test('reminder (10.19): fired by the server → toast data, marker caches refresh; malformed → refresh only', () => {
+  const plan = realtimePlan('reminder', { type: 'reminder', reminder: { kind: 'task', id: 't1', title: 'Steuer', remindAt: '2026-12-20T08:00:00.000Z', dueAt: null } });
+  assert.deepEqual(plan.invalidate, [['tasks'], ['follow-up']]);
+  assert.deepEqual(plan.serverReminder, { kind: 'task', id: 't1', title: 'Steuer', key: 'task:t1:1797753600000' });
+  assert.equal(realtimePlan('reminder', { reminder: { kind: 'mail', id: 'm1', title: ' ' } }).serverReminder?.title, '(Kein Betreff)');
+  assert.equal(realtimePlan('reminder', { reminder: { kind: 'event', id: 'e', title: 'x' } }).serverReminder, undefined);
+  assert.equal(realtimePlan('reminder', { reminder: { kind: 'task', title: 'x' } }).serverReminder, undefined);
+  assert.equal(realtimePlan('reminder', null).serverReminder, undefined);
+  assert.ok(REALTIME_EVENTS.includes('reminder'));
 });

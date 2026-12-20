@@ -180,6 +180,9 @@ test('9.4 webmail policy: calendar / contacts modules gate their DAV collections
   // 9.5: the task list in the calendar home belongs to the tasks module
   assert.equal(davFeatureOf('/calendars/u1/tasks/'), 'tasks');
   assert.equal(davFeatureOf('/Calendars/u1/TASKS/t1.ics'), 'tasks');
+  // 10.19: every task list collection belongs to the tasks module
+  assert.equal(davFeatureOf('/calendars/u1/tasks-l2/t1.ics'), 'tasks');
+  assert.equal(davFeatureOf('/calendars/u1/tasksx/'), 'calendar');
   assert.equal(davFeatureOf('/calendars/u1/'), 'calendar');
   const gate = async (path: string) => {
     const outcome = { status: null as number | null, next: false, modules: undefined as unknown };

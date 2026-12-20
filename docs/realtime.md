@@ -13,7 +13,7 @@ validated with `parseMailboxChange` / `parseUserEvent`):
 | Channel | Payload | Published by |
 |---|---|---|
 | `mailbox:changes` | `{ mailboxId, kinds: ('messages'\|'flags'\|'folders')[], folderIds?, modSeq? }` | the message store (every message write) and every folder writer |
-| `user:<userId>:events` | `{ type: 'calendar'\|'tasks'\|'contacts'\|'notes'\|'settings'\|'quota', action?, ids?, calendarIds?, scope?: 'shares', section? }` | REST, CalDAV/CardDAV, ActiveSync MeetingResponse, iTIP replies (SMTP delivery), admin quota changes |
+| `user:<userId>:events` | `{ type: 'calendar'\|'tasks'\|'contacts'\|'notes'\|'settings'\|'quota'\|'reminder', action?, ids?, calendarIds?, scope?: 'shares', section?, reminder? }` | REST, CalDAV/CardDAV, ActiveSync MeetingResponse, iTIP replies (SMTP delivery), admin quota changes, the reminder worker (10.19: `reminder` = `{ kind: 'task'\|'mail', id, title, remindAt, dueAt }`, required for that type, see [tasks.md](tasks.md#server-reminders-1019)) |
 
 `mail:new` stays the "new mail arrived" notification (sender/subject for the
 webmail hint and Web Push, published by SMTP delivery). The branding broadcast

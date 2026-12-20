@@ -44,6 +44,7 @@ import { ownFolderPermissionsRouter } from './routes/folder-permissions.js';
 import { calendarRouter } from './routes/calendar.js';
 import { contactsRouter } from './routes/contacts.js';
 import { tasksRouter } from './routes/tasks.js';
+import { taskListsRouter } from './routes/task-lists.js';
 import { notesRouter } from './routes/notes.js';
 import { userRouter } from './routes/user.js';
 import { userSettingsRouter } from './routes/user-settings.js';
@@ -104,6 +105,7 @@ import { startAttackProtection, connectGuard } from '@coremail/storage';
 import { createIpBlocklistGuard, upgradeBlocked } from './lib/ip-blocklist-guard.js';
 import { dockerGatewayCandidates, ipVerifiedMark, trustProxyKind, trustProxyWarnings } from './lib/client-ip-trust.js';
 import { startAttackProtectionWorker } from './lib/attack-protection-worker.js';
+import { startReminderWorker } from './lib/reminder-worker.js';
 import { owaRedirect } from './lib/owa-redirect.js';
 import { mountLegacyPaths } from './lib/legacy-paths.js';
 
@@ -476,6 +478,7 @@ app.use('/api/v1/mail',           mailRouter);
 app.use('/api/v1/calendar',       calendarRouter);
 app.use('/api/v1/contacts',       contactsRouter);
 app.use('/api/v1/tasks',          tasksRouter);
+app.use('/api/v1/task-lists',     taskListsRouter); // 10.19: task lists (same tasks module switch)
 app.use('/api/v1/notes',          notesRouter);
 app.use('/api/v1/user/photo',     ownPhotoRouter);     // 9.5: own profile photo (PUT/DELETE)
 app.use('/api/v1/user/background', userBackgroundRouter); // 10.1: own webmail background (GET/PUT/DELETE, own only)
@@ -606,6 +609,7 @@ async function start() {
   // 10.5: block list / exceptions cache + reload subscriber; notice flusher + purge
   startAttackProtection();
   startAttackProtectionWorker();
+  startReminderWorker(); // 10.19: server reminders of tasks + flagged mails (docs/tasks.md)
   // Message store migration: raise Mailbox.highestModSeq / uidNext above legacy
   // Date.now()-sized modSeqs and max(uid)+1 UIDs (idempotent; the first
   // allocation per mailbox repeats this check lazily in every service).

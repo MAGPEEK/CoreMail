@@ -14,6 +14,7 @@ import { tabRole } from '../lib/tabRole.js';
 import { hintNotification, mailNotification } from '../lib/notifications.js';
 import { useNotifications } from '../store/notifications.js';
 import { translate } from '../i18n/useT.js';
+import { showReminderToast } from './useTaskReminders.js';
 
 const CHANNEL_NAME = 'coremail-realtime';
 
@@ -92,6 +93,8 @@ export function useRealtime() {
       else if (how === 'toast' && hint) {
         toast(hint, { duration: 4000 });
       }
+      // 10.19: the server fired a task / flag reminder: the same toast and bell entry the browser used to make
+      if (plan.serverReminder) showReminderToast({ kind: 'reminder', key: plan.serverReminder.key, subject: plan.serverReminder.title });
       // 10.7: the bell panel of the rail lists what arrived this session (every tab keeps its own list)
       const now = Date.now();
       if (name === 'mail:new') {

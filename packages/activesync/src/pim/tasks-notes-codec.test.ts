@@ -26,7 +26,7 @@ const N = (t: number, k?: WNode[] | string): WNode => [23, t, k];
 
 const task = (over: Partial<TaskRow> = {}): TaskRow => ({
   id: 't1', subject: 'A', body: '', bodyHtml: '', status: 'NOT_STARTED', priority: 'NORMAL', startDate: null, dueDate: null,
-  completedAt: null, reminder: null, isPrivate: false, rrule: null, updatedAt: NOW, ...over,
+  completedAt: null, reminder: null, isPrivate: false, rrule: null, categories: [], updatedAt: NOW, ...over,
 });
 const BODY_EMPTY = [0x00, 0x11, 0x4a, 0x46, ...s('1'), 0x4c, ...s('0'), 0x4d, ...s('0'), 0x01];
 
@@ -90,7 +90,7 @@ test('device task Change: absent elements cleared, ghosted ones kept; same text 
   });
   const cleared = taskChange(parseTask(appData([T(0x20, 'A'), T(0x0a, '0')])), stored, write());
   assert.deepEqual(cleared.columns, {
-    subject: 'A', body: '', bodyHtml: '', priority: 'NORMAL', startDate: null, dueDate: null, reminder: null, isPrivate: false, rrule: null,
+    subject: 'A', body: '', bodyHtml: '', priority: 'NORMAL', startDate: null, dueDate: null, reminder: null, isPrivate: false, categories: [], rrule: null,
   });
   const ghosted = taskChange(parseTask(appData([T(0x20, 'A'), T(0x0a, '0')])), stored, write({ supported: new Set(['Subject', 'Complete']) }));
   assert.deepEqual(ghosted.columns, { subject: 'A' });
@@ -103,6 +103,18 @@ test('device task Change: absent elements cleared, ghosted ones kept; same text 
   assert.deepEqual(html.columns, { subject: 'A', body: 'Neu & mehr', bodyHtml: '<p>Neu &amp; mehr</p>' });
 });
 
+
+test('10.19: task Categories (code page 9, Categories 0x08 / Category 0x09) both ways; absent cleared unless ghosted', () => {
+  const tree = decodeWbxml(encodeWbxml(el('ApplicationData', undefined, renderTask(task({ categories: ['Arbeit', 'Q4'] }), render()))));
+  assert.deepEqual(kid(tree, 'Categories')?.children?.map((c) => (c as WbxmlElement).text), ['Arbeit', 'Q4']);
+  assert.equal(kid(decodeWbxml(encodeWbxml(el('ApplicationData', undefined, renderTask(task(), render())))), 'Categories'), undefined);
+  const added = taskChange(parseTask(appData([T(0x20, 'A'), T(0x08, [T(0x09, ' Arbeit '), T(0x09, 'Arbeit'), T(0x09, 'x'.repeat(80))])])), null, write());
+  assert.deepEqual(added.columns.categories, ['Arbeit', 'x'.repeat(50)]);
+  const stored = task({ categories: ['Alt'] });
+  assert.deepEqual(taskChange(parseTask(appData([T(0x20, 'A')])), stored, write()).columns.categories, []);
+  assert.equal(taskChange(parseTask(appData([T(0x20, 'A')])), stored, write({ supported: new Set(['Subject']) })).columns.categories, undefined);
+  assert.equal('parentId' in added.columns || 'listId' in added.columns, false, 'a device change never sets list or parent');
+});
 test('byte fixture: note on code page 23 (Subject 0x05, MessageClass 0x06, LastModifiedDate 0x07)', () => {
   const buf = encodeWbxml(el('ApplicationData', undefined, renderNote({ id: 'n1', subject: 'Idee', body: '', categories: [], updatedAt: new Date('2026-11-18T10:00:00Z') }, render())));
   assert.deepEqual([...buf], [

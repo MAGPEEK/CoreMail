@@ -860,6 +860,9 @@ model Message {
   flagDueAt        DateTime?
   flagReminderAt   DateTime?
   flagCompletedAt  DateTime?
+  // 10.19: when the server reminder worker fired flagReminderAt (null = not yet; a new
+  // reminder time clears it — message-store setFollowUp). Server-only: no modSeq.
+  flagReminderFiredAt DateTime?
   // w3 folder permissions: the user (grantee of a folder permission) who created
   // the item in a foreign folder (IMAP APPEND / COPY into it) — "own" items for
   // the EditOwned / DeleteOwned rights. Null = not created by a grantee.
@@ -1286,12 +1289,50 @@ model Task {
   // columns above win on every read — caldav-server src/caldav/vtodo.ts)
   uid            String?
   icalData       String?
+  // 10.19: task lists, one subtask level, manual order, categories (storage task-store.ts /
+  // task-lists.ts, docs/tasks.md). listId null = a task written before 10.19: it belongs to
+  // the user's default list (backfilled by ensureDefaultTaskList). Restrict: a list is only
+  // deleted by the store, which first deletes its tasks with their DAV tombstones.
+  listId         String?
+  list           TaskList? @relation(fields: [listId], references: [id], onDelete: Restrict)
+  // a subtask's parent (top-level, same user and list); deleting a parent deletes its subtasks
+  parentId       String?
+  parent         Task?     @relation("Subtasks", fields: [parentId], references: [id], onDelete: Cascade)
+  subtasks       Task[]    @relation("Subtasks")
+  sortOrder      Int       @default(0)
+  categories     String[]  @default([])
+  // 10.19: when the server reminder worker fired `reminder` (null = not yet; a new reminder
+  // time clears it — task-store.ts)
+  reminderFiredAt DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@unique([userId, uid])
   @@index([userId])
+  @@index([userId, listId])
+  @@index([parentId])
+  @@index([reminder]) // reminder worker: due reminders (api-gateway lib/reminder-worker.ts)
   @@map("tasks")
+}
+
+// 10.19: a user's task list. Exactly one default list per user: `defaultFor` = the user id on
+// the default list, null on every other one (PostgreSQL unique allows many NULLs), so
+// concurrent ensureDefaultTaskList calls create it once (storage task-lists.ts).
+model TaskList {
+  id         String   @id @default(cuid())
+  userId     String
+  name       String
+  color      String   @default("#0078D4")
+  icon       String?
+  sortOrder  Int      @default(0)
+  isDefault  Boolean  @default(false)
+  defaultFor String?  @unique
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  tasks      Task[]
+
+  @@index([userId])
+  @@map("task_lists")
 }
 
 // 10.10.7: a deleted CalDAV/CardDAV resource, so a sync-collection REPORT (RFC 6578)

@@ -9,9 +9,10 @@
  *   ReminderSet + ReminderTime      reminder
  *   Sensitivity 0 / 2               isPrivate
  *   Recurrence                      rrule (a recurring task repeats on completion)
+ *   Categories                      categories (10.19; normalised and capped like the REST API)
  *
  * Fields without an ActiveSync form (% complete, effort, mileage, billing, companies, mail
- * reminder) stay untouched by device changes.
+ * reminder, and since 10.19 list, parent task and order) stay untouched by device changes.
  */
 import { parseDateString, utcToWallClockMs } from '@coremail/core/calendar';
 import type { StoredTask, TaskColumns, TaskProgressPatch } from '@coremail/storage';
@@ -20,18 +21,21 @@ import { supports } from '../protocol-version.js';
 import { buildTextBody } from '../commands/body.js';
 import { formatCompactDate, formatEasDate, formatLocalEasDate, parseEasDate } from './dates.js';
 import { easToRrule, isRepresentable, parseRecurrence, rruleToEas, taskRecurrenceElements, type EasRecurrence } from './recurrence.js';
-import { changedBody, clears, intIn, itemData, type BodyInput, type ItemData } from './codec.js';
+import { changedBody, clears, deviceCategories, intIn, itemData, type BodyInput, type ItemData } from './codec.js';
 import type { RenderContext, WriteContext } from './types.js';
 
 const T = CP.Tasks;
 const IMPORTANCE: Record<string, string> = { LOW: '0', NORMAL: '1', HIGH: '2' };
 const IMPORTANCE_IN: Record<string, string> = { 0: 'LOW', 1: 'NORMAL', 2: 'HIGH' };
+/** Caps of the REST task route (api-gateway routes/tasks.ts): 20 categories of at most 50 characters. */
+const MAX_CATEGORIES = 20;
+const MAX_CATEGORY_LENGTH = 50;
 /** Subject of a task the device sent without one (the column is required). */
 export const NO_SUBJECT = '(no subject)';
 
 export type TaskRow = Pick<StoredTask,
   'id' | 'subject' | 'body' | 'bodyHtml' | 'status' | 'priority' | 'startDate' | 'dueDate' | 'completedAt'
-  | 'reminder' | 'isPrivate' | 'rrule' | 'updatedAt'>;
+  | 'reminder' | 'isPrivate' | 'rrule' | 'categories' | 'updatedAt'>;
 
 const recurrenceOf = (rrule: string, anchor: Date): EasRecurrence | null =>
   rruleToEas(rrule, anchor, (raw) => parseDateString(raw)?.date ?? null);
@@ -49,6 +53,7 @@ export function renderTask(t: TaskRow, ctx: RenderContext): WbxmlElement[] {
     pel(T, 'Importance', IMPORTANCE[t.priority] ?? '1'),
     ...(t.startDate ? [pel(T, 'UtcStartDate', formatEasDate(t.startDate)), pel(T, 'StartDate', local(t.startDate))] : []),
     ...(t.dueDate ? [pel(T, 'UtcDueDate', formatEasDate(t.dueDate)), pel(T, 'DueDate', local(t.dueDate))] : []),
+    ...(t.categories.length > 0 ? [pel(T, 'Categories', t.categories.map((c) => pel(T, 'Category', c)))] : []),
     ...(recurrence && anchor
       ? [pel(T, 'Recurrence', taskRecurrenceElements(recurrence, anchor, formatEasDate, supports(ctx.version, 'recurrenceFirstDayOfWeek')))]
       : []),
@@ -75,6 +80,7 @@ export interface TaskInput {
   recurrence?: EasRecurrence;
   /** Recurrence Start (the anchor of a recurring task without start / due date). */
   recurrenceStart?: Date;
+  categories?: string[];
 }
 
 /** The client's ApplicationData of a task. UtcStartDate / UtcDueDate win over the local forms. */
@@ -96,6 +102,10 @@ export function parseTask(appData: WbxmlElement): TaskInput {
   set(out, 'reminderTime', parseEasDate(d.text('ReminderTime') ?? '') ?? undefined);
   const sensitivity = intIn(d.text('Sensitivity'), 0, 3);
   if (sensitivity !== undefined) out.isPrivate = sensitivity !== 0;
+  const categories = d.child('Categories');
+  if (categories) {
+    out.categories = [...new Set(deviceCategories(categories).map((c) => c.slice(0, MAX_CATEGORY_LENGTH)))].slice(0, MAX_CATEGORIES);
+  }
   const recurrence = d.child('Recurrence');
   if (recurrence) {
     set(out, 'recurrence', parseRecurrence(recurrence, parseEasDate) ?? undefined);
@@ -128,6 +138,7 @@ export function taskChange(input: TaskInput, stored: TaskRow | null, ctx: WriteC
   else if (input.reminderSet && input.reminderTime) columns.reminder = input.reminderTime;
   else if (clear('ReminderSet')) columns.reminder = null;
   if (input.isPrivate !== undefined) columns.isPrivate = input.isPrivate; else if (clear('Sensitivity')) columns.isPrivate = false;
+  if (input.categories) columns.categories = input.categories; else if (clear('Categories')) columns.categories = [];
   if (input.recurrence) columns.rrule = easToRrule(input.recurrence, formatCompactDate);
   else if (has('Recurrence')) columns.rrule = null;
   else if (clear('Recurrence') && stored?.rrule && isRepresentable(stored.rrule, stored.startDate ?? stored.dueDate ?? new Date(0))) columns.rrule = null;

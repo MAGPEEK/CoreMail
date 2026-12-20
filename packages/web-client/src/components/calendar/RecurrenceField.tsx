@@ -16,6 +16,8 @@ interface Props {
   rrule: string | null;
   onChange: (rrule: string | null) => void;
   disabled?: boolean;
+  /** Tasks page: no icon, a full-width select (the page draws the label). */
+  bare?: boolean;
 }
 
 const NONE = '__none';
@@ -27,8 +29,10 @@ const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'A
 const SHORT: Record<Weekday, string> = { MO: 'Mo', TU: 'Di', WE: 'Mi', TH: 'Do', FR: 'Fr', SA: 'Sa', SU: 'So' };
 
 const inputCls = 'border border-line-strong rounded px-2 py-1 text-sm bg-surface focus:outline-none focus:ring-1 focus:ring-accent-fg disabled:opacity-60';
+/** Bare select: the field style of the tasks detail pane (same height and width as its other controls). */
+const bareSelectCls = 'w-full border border-line-strong rounded-md h-9 px-2 text-base bg-surface text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg disabled:opacity-60';
 
-export function RecurrenceField({ date, rrule, onChange, disabled }: Props) {
+export function RecurrenceField({ date, rrule, onChange, disabled, bare }: Props) {
   const presets = useMemo(() => (date ? recurrencePresets(date) : []), [date]);
   const normalized = rrule ? rrule.replace(/^RRULE:/i, '').toUpperCase() : null;
   const preset = presets.find((p) => p.rrule === normalized);
@@ -50,15 +54,15 @@ export function RecurrenceField({ date, rrule, onChange, disabled }: Props) {
   };
 
   return (
-    <div className="flex items-start gap-3">
-      <Repeat size={18} className="text-fg-subtle mt-2 shrink-0" aria-hidden="true" />
+    <div className={bare ? 'min-w-0' : 'flex items-start gap-3'}>
+      {!bare && <Repeat size={18} className="text-fg-subtle mt-2 shrink-0" aria-hidden="true" />}
       <div className="flex-1 min-w-0 space-y-2">
         <select
           aria-label="Wiederholen"
           value={selectValue}
           onChange={(e) => onSelect(e.target.value)}
           disabled={disabled || !date}
-          className={inputCls}
+          className={bare ? bareSelectCls : inputCls}
         >
           <option value={NONE}>Nicht wiederholen</option>
           {presets.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}

@@ -14,7 +14,7 @@
  */
 
 export type ShortcutSetId = 'coremail' | 'gmail';
-export type ShortcutContext = 'mail' | 'calendar' | 'other';
+export type ShortcutContext = 'mail' | 'calendar' | 'tasks' | 'other';
 
 export type ShortcutAction =
   | 'compose.new' | 'compose.send'
@@ -26,7 +26,8 @@ export type ShortcutAction =
   | 'undo'
   | 'go.inbox' | 'go.flagged' | 'go.sent' | 'go.drafts' | 'go.all' | 'go.contacts' | 'go.calendar'
   | 'search' | 'help'
-  | 'calendar.new' | 'calendar.today' | 'calendar.day' | 'calendar.week' | 'calendar.month';
+  | 'calendar.new' | 'calendar.today' | 'calendar.day' | 'calendar.week' | 'calendar.month'
+  | 'tasks.add' | 'tasks.next' | 'tasks.prev' | 'tasks.open' | 'tasks.toggle' | 'tasks.delete' | 'tasks.close';
 
 export interface Binding {
   keys: string;
@@ -47,7 +48,7 @@ export interface Binding {
   unlisted?: boolean;
 }
 
-export type ShortcutGroup = 'compose' | 'actions' | 'navigation' | 'goto' | 'calendar' | 'general';
+export type ShortcutGroup = 'compose' | 'actions' | 'navigation' | 'goto' | 'calendar' | 'tasks' | 'general';
 
 export const ACTION_GROUP: Record<ShortcutAction, ShortcutGroup> = {
   'compose.new': 'compose', 'compose.send': 'compose',
@@ -63,10 +64,13 @@ export const ACTION_GROUP: Record<ShortcutAction, ShortcutGroup> = {
   search: 'general', help: 'general',
   'calendar.new': 'calendar', 'calendar.today': 'calendar', 'calendar.day': 'calendar',
   'calendar.week': 'calendar', 'calendar.month': 'calendar',
+  'tasks.add': 'tasks', 'tasks.next': 'tasks', 'tasks.prev': 'tasks', 'tasks.open': 'tasks',
+  'tasks.toggle': 'tasks', 'tasks.delete': 'tasks', 'tasks.close': 'tasks',
 };
 
 const MAIL: ShortcutContext[] = ['mail'];
 const CAL: ShortcutContext[] = ['calendar'];
+const TASKS: ShortcutContext[] = ['tasks'];
 
 const GMAIL_BINDINGS: Binding[] = [
   { keys: 'c', action: 'compose.new' },
@@ -106,6 +110,14 @@ const GMAIL_BINDINGS: Binding[] = [
   { keys: 't', action: 'calendar.today', contexts: CAL },
   { keys: 'd', action: 'calendar.day', contexts: CAL },
   { keys: 'w', action: 'calendar.week', contexts: CAL },
+  // 10.19 tasks page (both sets): N = quick add (beats the global new-mail key here), arrows, Enter, Ctrl+Enter, Delete, Esc
+  { keys: 'n', action: 'tasks.add', contexts: TASKS },
+  { keys: 'arrowdown', action: 'tasks.next', contexts: TASKS },
+  { keys: 'arrowup', action: 'tasks.prev', contexts: TASKS },
+  { keys: 'enter', action: 'tasks.open', contexts: TASKS },
+  { keys: 'ctrl+enter', action: 'tasks.toggle', contexts: TASKS, allowInEditable: true },
+  { keys: 'delete', action: 'tasks.delete', contexts: TASKS },
+  { keys: 'escape', action: 'tasks.close', contexts: TASKS },
   { keys: 'm', action: 'calendar.month', contexts: CAL },
 ];
 
@@ -147,7 +159,7 @@ export const RESERVED_BROWSER_KEYS: readonly string[] = ['ctrl+f', 'ctrl+r', 'ct
 
 export const SHORTCUT_SETS: Record<ShortcutSetId, Binding[]> = {
   gmail: GMAIL_BINDINGS,
-  coremail: [...GMAIL_BINDINGS.filter((b) => b.keys !== 'n'), ...COREMAIL_EXTRAS],
+  coremail: [...GMAIL_BINDINGS.filter((b) => b.action !== 'mail.nextInConversation' || b.keys !== 'n'), ...COREMAIL_EXTRAS],
 };
 
 export const SEQUENCE_TIMEOUT_MS = 1500;
@@ -326,7 +338,7 @@ export function keysFor(set: ShortcutSetId, action: ShortcutAction): string[] {
 
 const ARIA_NAMES: Record<string, string> = {
   ctrl: 'Control', shift: 'Shift', alt: 'Alt', enter: 'Enter', delete: 'Delete', insert: 'Insert',
-  escape: 'Escape', backspace: 'Backspace', space: 'Space',
+  escape: 'Escape', backspace: 'Backspace', space: 'Space', arrowdown: 'ArrowDown', arrowup: 'ArrowUp',
 };
 
 /**
@@ -349,6 +361,8 @@ export function displayKeys(keys: string, isMac = false, noMeta = false): string
     if (p === 'alt') return isMac ? '⌥' : 'Alt';
     if (p === 'enter') return 'Enter';
     if (p === 'escape') return 'Esc';
+    if (p === 'arrowdown') return '↓';
+    if (p === 'arrowup') return '↑';
     if (p === 'delete') return isMac ? 'Del' : 'Entf/Del';
     if (p === 'insert') return 'Einfg/Ins';
     return p.length === 1 ? p.toUpperCase() : p;

@@ -35,6 +35,7 @@ const PREFIXES: ReadonlyArray<readonly [string, WebmailFeature]> = [
   ['/api/v1/calendar', 'calendar'],
   ['/api/v1/contacts', 'contacts'],
   ['/api/v1/tasks', 'tasks'],
+  ['/api/v1/task-lists', 'tasks'],
   ['/api/v1/notes', 'notes'],
   ['/api/v1/user/rules', 'rules'],
   ['/api/v1/user/signatures', 'signatures'],

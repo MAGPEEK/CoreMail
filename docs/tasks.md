@@ -59,12 +59,42 @@ keep their value, `null` clears) and `GET /api/v1/mail/follow-up?status=flagged|
 
 ## Tasks
 
-### "Gekennzeichnete Elemente und Aufgaben"
+### Tasks page (webmail, 10.19)
 
-The tasks page lists tasks and flagged mails together, filtered by **Aktiv**, **Überfällig** or
-**Abgeschlossen** and sorted by due date (items without one last). Completing a flagged mail there
-completes the flag of that mail; opening it goes to the mail. Deleting a mail entry clears its flag
-(the mail stays).
+Three columns like the mail view (`pages/TasksPage.tsx`); below 768 px one column at a time with
+back buttons, 768–1100 px lists plus tasks or detail.
+
+* **Lists (264 px).** Smart lists first — *Heute* (open, due today or overdue in the user's time
+  zone), *Geplant* (open with a due date, grouped by day), *Wichtig* (priority high), *Markierte
+  E-Mails* (flagged mails of `GET /mail/follow-up`: completing one completes its flag, opening it
+  goes to the mail) and *Erledigt*. Then the user's lists with colour dot and open count. Context
+  menu (also the "…" button of a row): rename, colour (8 presets), delete — deleting a list deletes
+  its tasks, the confirmation says so; the default list cannot be deleted. Lists are reordered by
+  dragging.
+* **Tasks.** Quick add at the top (Enter creates the task in the open list; in *Heute* it is due
+  today, in *Wichtig* it is high priority, otherwise it goes to the default list). The line is
+  parsed by `lib/taskQuickAdd.ts` (German and English): `heute/today`, `morgen/tomorrow`,
+  `übermorgen`, weekday names (next occurrence), `24.12.` / `24.12.2026`, `9 Uhr` / `9:30` / `14h` /
+  `at 9am` (set the reminder), `jeden Montag` / `every monday` / `täglich` / `wöchentlich` /
+  `monatlich` (repeat rule), `!` (high priority), `#liste` (an existing list, case-insensitive; an
+  unknown one stays in the title). Recognised words leave the title; chips under the input show
+  what was understood. Rows show the title and one muted line (due date, red when overdue; steps
+  "2/5"; bell; repeat; categories). Completed tasks sit in a collapsible *Erledigt (n)* block.
+  Dragging reorders within a list (`POST /tasks/reorder`) or drops onto a list in the left pane
+  (`POST /tasks/:id/move`). All writes update the cached data first and roll back with an error
+  toast on failure (`hooks/useTaskOps.ts`).
+* **Detail (380 px).** Title, steps (check, rename, delete, add), due date, reminder (+ by email),
+  repeat, list, important, categories and note save as you type (title and note after 600 ms, the
+  rest at once; no Save button). Footer: creation date, *Alle Felder* (opens the task form below
+  for status, %, effort, billing) and *Löschen*.
+* **Keys** (tasks page only; listed in the shortcut help under *Aufgaben*): N quick add, ↑ / ↓
+  selection, Enter open the detail, Ctrl+Enter (⌘+Enter) done / not done, Delete delete (with
+  confirmation), Esc close the detail. N / Alt+N for a new mail keep working on the other pages.
+* **Reminders.** Task and flag reminders fire on the server; the webmail shows the live event
+  `reminder` as toast and bell entry (`hooks/useRealtime.ts`) and no longer evaluates them or
+  sends a reminder mail itself. The browser keeps the "due today" toast of tasks and the reminders
+  of calendar events (including their mail). Web Push subscriptions list the topics `mail.new`
+  and `calendar.reminder`.
 
 ### Task form
 
@@ -106,10 +136,100 @@ revive it; reopening it with a rule is the client's explicit choice.
 
 ### CalDAV task list (9.5)
 
-Every user has one task list in the CalDAV calendar home, `/dav/calendars/<id>/tasks/`
-("Aufgaben", component set `VTODO`): Apple Reminders, Thunderbird and DAVx⁵ (jtx Board,
-Tasks.org) sync the same tasks the webmail shows, in both directions, with the status rules above.
+Every task list of a user is a VTODO collection in the CalDAV calendar home — the default list at
+`/dav/calendars/<id>/tasks/`, the others at `/dav/calendars/<id>/tasks-<listId>/` (10.19): Apple
+Reminders, Thunderbird and DAVx⁵ (jtx Board, Tasks.org) sync the same tasks the webmail shows, in
+both directions, with the status rules above.
 Mapping, preconditions and limits: [caldav.md](caldav.md#task-list-vtodo).
+
+### Task lists and subtasks (10.19)
+
+Every task belongs to one list of its owner (`TaskList`: name, colour `#RRGGBB` (default
+`#0078D4`), optional icon, order). Each user has exactly one default list "Aufgaben" (`isDefault`;
+one per user through the unique `defaultFor` column), created on first use by storage
+`ensureDefaultTaskList()`, which is idempotent and safe when called in parallel. The same call moves
+tasks written before 10.19 (`listId` null) into it, so it runs before every task and list read.
+In the same per-row write it restores what such a task had only in its stored VTODO (`icalData`):
+`CATEGORIES` (capped like REST) and the parent from `RELATED-TO` (`RELTYPE=PARENT` or none, resolved
+by UID among the user's tasks; kept only when the subtask rules below hold, else top-level). The
+backfill writes `updatedAt` back unchanged, so no ETag or ActiveSync item version moves.
+New tasks without a list go to the default list, at the end (`sortOrder` = highest + 1000; a
+reorder writes 1000, 2000, …).
+
+Rules (storage `task-lists.ts` + `task-store.ts`; `TaskRuleError` → REST 400 `{ error, code }`):
+
+| Code | When |
+|------|------|
+| `LIST_NOT_FOUND` | the list does not exist or belongs to another user |
+| `PARENT_NOT_FOUND` | the parent does not exist, belongs to another user or is the task itself |
+| `NESTED_SUBTASK` | the parent is a subtask, or a task with subtasks would become one (one level only) |
+| `PARENT_OTHER_LIST` | a subtask is given another list than its parent |
+| `SUBTASK_MOVE` | a subtask alone is moved to another list (move the parent, or detach it with `parentId: null`) |
+| `SUBTASK_RRULE` | a subtask with a recurrence rule (subtasks never repeat) |
+| `DEFAULT_LIST` | deleting the default list |
+| `TOO_MANY_LISTS` | more than 200 lists |
+| `TASK_NOT_IN_LIST` | a reorder names a task that is not in that list |
+
+A subtask always lives in its parent's list; moving the parent moves its subtasks. Completing a
+parent does not complete its subtasks. Deleting a task deletes its subtasks (REST, CalDAV and
+ActiveSync delete through `deleteTasks()`, each task with a DAV tombstone); deleting a list deletes
+its tasks the same way, then the list (`Task.list` is `onDelete: Restrict`, so a list never takes
+its tasks along without tombstones). The next task of a recurring one keeps the list, position and
+categories. `categories`: up to 20 strings of 1–50 characters (duplicates dropped).
+
+REST (webmail module `tasks`; every write publishes a `tasks` user event):
+
+| Request | Response |
+|---------|----------|
+| `GET /api/v1/task-lists` | `[{ id, name, color, icon, sortOrder, isDefault, createdAt, updatedAt, openCount }]` (open top-level tasks) |
+| `POST /api/v1/task-lists` `{ name, color?, icon? }` | 201, the list (`openCount` 0) |
+| `PATCH /api/v1/task-lists/:id` `{ name?, color?, icon? (null clears) }` | the list; 404 when unknown |
+| `DELETE /api/v1/task-lists/:id` | `{ ok: true, deleted: [taskIds] }`; 404; 400 `DEFAULT_LIST` |
+| `POST /api/v1/task-lists/reorder` `{ ids }` | `{ ok: true }` |
+| `GET /api/v1/tasks?listId=&parentId=` | tasks with `listId, parentId, sortOrder, categories, reminderFiredAt` |
+| `POST /api/v1/tasks`, `PUT /api/v1/tasks/:id` | also take `listId, parentId (null detaches), sortOrder, categories` |
+| `POST /api/v1/tasks/:id/move` `{ listId, sortOrder? }` | the task (subtasks follow); 404 when unknown |
+| `POST /api/v1/tasks/reorder` `{ listId, ids }` | `{ ok: true }` |
+| `DELETE /api/v1/tasks/:id` | `{ ok: true, deleted: [ids] }` (the task and its subtasks) |
+
+CalDAV and ActiveSync show one collection / folder per list. CalDAV: the default list stays at
+`/dav/calendars/<id>/tasks/` (no client re-setup), every other list is
+`/dav/calendars/<id>/tasks-<listId>/` with the list name and colour; a PUT into a collection
+creates or moves the task there; subtasks map to `RELATED-TO;RELTYPE=PARENT`, categories to
+`CATEGORIES` ([caldav.md](caldav.md#task-list-vtodo)). ActiveSync: the default list is the Tasks
+folder `tasks:default` (type 7), every other list a user-created task folder `tasks:<listId>`
+(type 15); subtasks arrive as plain tasks, a device edit never changes list or parent, MoveItems
+between task folders moves the task to the other list
+([activesync.md](activesync.md#calendar-tasks-and-notes-w3)). The manual order is not mapped on
+either protocol. A recurrence rule sent for a subtask is refused (CalDAV 403
+`valid-calendar-object-resource`, ActiveSync Status 6).
+
+### Server reminders (10.19)
+
+The api-gateway reminder worker (`lib/reminder-worker.ts`) runs every 30 s in one process at a time
+(Redis lock `reminders:worker:lock`) and fires due reminders whether or not a webmail tab is open:
+
+* tasks: `reminder` reached, not completed, `reminderFiredAt` empty;
+* flagged mails of the user's own mailbox: `flagStatus` `flagged`, `flagReminderAt` reached,
+  `flagReminderFiredAt` empty, not deleted (a shared mailbox has no single user to remind).
+
+Each reminder is claimed with one conditional update (`claimTaskReminder` / `claimFlagReminder`),
+so it fires once across processes and restarts (at most once: a crash right after the claim loses
+that notification). The claim keeps `Task.updatedAt` (no CalDAV ETag or ActiveSync change) and
+gives the mail no new modSeq. Then:
+
+1. realtime user event `{ type: 'reminder', reminder: { kind: 'task'|'mail', id, title, remindAt, dueAt } }`;
+2. Web Push to the devices subscribed to `calendar.reminder` (generic text unless the device allows
+   previews; opens `/tasks` or the mail);
+3. a task with *per E-Mail*: one mail from and to the user's own address through `smtp-outbound`
+   (`Auto-Submitted: auto-generated`, German or English after the webmail language).
+
+Reminders more than 24 h overdue (server down) and those of deactivated users are marked fired
+without a notification, and so are reminders due before the worker first ran (Redis
+`reminders:worker:since`, set once): the webmail had already shown them before 10.19. A new reminder time from any writer
+(REST, CalDAV, ActiveSync, the follow-up flag routes) clears the marker; the same time sent again
+keeps it. `GET /api/v1/mail/follow-up` returns `flagReminderFiredAt`. Calendar event reminders
+(`VALARM` inside the event data, one per occurrence of a series) stay with the webmail.
 
 ### Not covered
 
@@ -118,6 +238,7 @@ tasks of the CalDAV task list or the ActiveSync Tasks folder.
 
 Tests: `storage/src/follow-up.test.ts`, `task-rules.test.ts`, `message-store.test.ts`,
 `activesync/src/commands/flag.test.ts`, `api-gateway/src/routes/tasks-followup.test.ts`,
+`storage/src/task-lists.test.ts`, `api-gateway/src/routes/task-lists.test.ts`, `api-gateway/src/lib/reminder-worker.test.ts`,
 `web-client/src/lib/followUp.test.ts`, `caldav-server/src/caldav/vtodo.test.ts`, `tasks.test.ts`;
 e2e `scripts/e2e/steps/imap.mjs` (IMAP flag visible in REST), `eas.mjs` (EAS flag both
 directions), `rest.mjs`, `dav-tasks.mjs`.

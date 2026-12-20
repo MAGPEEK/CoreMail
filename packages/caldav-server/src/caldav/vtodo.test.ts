@@ -24,7 +24,7 @@ const fields = (text: string): VTodoFields => {
 };
 const task = (over: Partial<TaskRow> = {}): TaskRow => ({
   id: 't1', uid: null, icalData: null, subject: 'Bericht', body: '', status: 'NOT_STARTED', percentComplete: 0,
-  completedAt: null, startDate: null, dueDate: null, reminder: null, priority: 'NORMAL', isPrivate: false, rrule: null,
+  completedAt: null, startDate: null, dueDate: null, reminder: null, priority: 'NORMAL', isPrivate: false, rrule: null, categories: [],
   createdAt: new Date('2026-11-01T08:00:00Z'), updatedAt: new Date('2026-11-02T08:00:00Z'), ...over,
 });
 const unfold = (s: string): string => s.replace(/\r\n[ \t]/g, '');
@@ -131,7 +131,7 @@ test('render keeps the client VTODO: unknown properties, equivalent values and a
     'STATUS:NEEDS-ACTION', 'PRIORITY:5', 'DUE;TZID=Europe/Berlin:20261205T170000', 'CATEGORIES:Arbeit,Q4', 'X-APPLE-SORT-ORDER:12',
     'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER;RELATED=END:-PT1H', 'X-WR-ALARMUID:1', 'END:VALARM',
   );
-  const row = task({ uid: 'abc@client', icalData: stored, dueDate: new Date('2026-12-05T16:00:00Z'), reminder: new Date('2026-12-05T15:00:00Z') });
+  const row = task({ uid: 'abc@client', icalData: stored, categories: ['Arbeit', 'Q4'], dueDate: new Date('2026-12-05T16:00:00Z'), reminder: new Date('2026-12-05T15:00:00Z') });
   assert.equal(renderVTodo(row), normalizeCalendarText(stored), 'nothing changed → the stored object exactly');
 
   // the webmail completes it and moves the reminder: mapped properties change, the rest stays
@@ -171,4 +171,25 @@ test('time-range on tasks (start/due span, due only, completion only, no dates)'
   assert.equal(taskInRange(t('2026-12-03T00:00:00Z', null), s, e), true);
   assert.equal(taskInRange(t(null, null, '2026-12-02T00:00:00Z'), s, e), true);
   assert.equal(taskInRange(t(null, null), s, e), true);
+});
+
+test('10.19: CATEGORIES (lists, several properties, escapes) and RELATED-TO parent both ways', () => {
+  const f = fields(vcal('UID:a', 'SUMMARY:x', 'CATEGORIES:Arbeit,Kunde\\, A', 'CATEGORIES: Arbeit ,Q4',
+    'RELATED-TO:parent@client', 'RELATED-TO;RELTYPE=SIBLING:sib@client'));
+  assert.deepEqual(f.categories, ['Arbeit', 'Kunde, A', 'Q4']);
+  assert.equal(f.parentUid, 'parent@client', 'RELATED-TO without RELTYPE is the parent');
+  assert.equal(fields(vcal('UID:a', 'SUMMARY:x', 'RELATED-TO;RELTYPE=CHILD:c')).parentUid, null);
+
+  const stored = vcal('UID:a', 'SUMMARY:x', 'RELATED-TO;RELTYPE=PARENT:old', 'RELATED-TO;RELTYPE=CHILD:kid', 'CATEGORIES:Arbeit');
+  const same = unfold(renderVTodo(task({ uid: 'a', subject: 'x', icalData: stored, categories: ['Arbeit'], parentUid: 'old' })));
+  assert.match(same, /\r\nRELATED-TO;RELTYPE=PARENT:old\r\n/);
+  assert.match(same, /\r\nCATEGORIES:Arbeit\r\n/);
+  const moved = unfold(renderVTodo(task({ uid: 'a', subject: 'x', icalData: stored, categories: ['Kunde, A', 'Q4'], parentUid: 'new' })));
+  assert.match(moved, /\r\nRELATED-TO;RELTYPE=PARENT:new\r\n/);
+  assert.doesNotMatch(moved, /PARENT:old/);
+  assert.match(moved, /\r\nRELATED-TO;RELTYPE=CHILD:kid\r\n/, 'other relations stay');
+  assert.match(moved, /\r\nCATEGORIES:Kunde\\, A,Q4\r\n/);
+  const top = unfold(renderVTodo(task({ uid: 'a', subject: 'x', icalData: stored, categories: [], parentUid: null })));
+  assert.doesNotMatch(top, /RELTYPE=PARENT|CATEGORIES/);
+  assert.match(unfold(renderVTodo(task({ categories: ['Neu'], parentUid: 'p1' }))), /\r\nCATEGORIES:Neu\r\n[\s\S]*RELATED-TO;RELTYPE=PARENT:p1\r\n/);
 });

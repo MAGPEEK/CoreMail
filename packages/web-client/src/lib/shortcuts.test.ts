@@ -258,3 +258,33 @@ test('help/aria helpers', () => {
     }
   }
 });
+
+test('tasks page (10.19): N adds a task, arrows move, Enter opens, Ctrl+Enter toggles, Delete deletes, Esc closes', () => {
+  for (const set of ['coremail', 'gmail'] as const) {
+    const m = createShortcutMatcher();
+    const o = { set, context: 'tasks' as const };
+    assert.equal(action(m.match({ key: 'n', target: div }, o)), 'tasks.add', `${set}: N is quick add here`);
+    assert.equal(action(m.match({ key: 'ArrowDown', target: div }, o)), 'tasks.next');
+    assert.equal(action(m.match({ key: 'ArrowUp', target: div }, o)), 'tasks.prev');
+    assert.equal(action(m.match({ key: 'Enter', target: div }, o)), 'tasks.open');
+    assert.equal(action(m.match({ key: 'Enter', metaKey: true, target: div }, o)), 'tasks.toggle', 'Cmd+Enter on a Mac');
+    assert.equal(action(m.match({ key: 'Enter', ctrlKey: true, target: input }, o)), 'tasks.toggle', 'also while typing');
+    assert.equal(action(m.match({ key: 'Delete', target: div }, o)), 'tasks.delete');
+    assert.equal(action(m.match({ key: 'Escape', target: div }, o)), 'tasks.close');
+    assert.equal(m.match({ key: 'n', target: input }, o), null, 'typing a task title is not a shortcut');
+    assert.equal(m.match({ key: 'Delete', target: input }, o), null);
+    assert.equal(m.match({ key: 'Enter', target: { tagName: 'BUTTON' } }, o), null, 'Enter on a button stays native');
+  }
+  // the mail page keeps its own N
+  assert.equal(action(createShortcutMatcher().match({ key: 'n', target: div }, { set: 'coremail', context: 'mail' })), 'compose.new');
+  assert.equal(action(createShortcutMatcher().match({ key: 'N', shiftKey: true, target: div }, { set: 'coremail', context: 'mail' })), 'mail.nextInConversation');
+  assert.equal(action(createShortcutMatcher().match({ key: 'n', target: div }, { set: 'gmail', context: 'mail' })), 'mail.nextInConversation');
+  // outside the tasks page the task keys do nothing
+  assert.equal(action(createShortcutMatcher().match({ key: 'Delete', target: div }, { set: 'coremail', context: 'other' })), null);
+  assert.equal(action(createShortcutMatcher().match({ key: 'n', target: div }, { set: 'coremail', context: 'calendar' })), 'compose.new');
+});
+
+test('arrow keys have a display form and an aria name', () => {
+  assert.deepEqual(displayKeys('arrowdown'), [['↓']]);
+  assert.equal(ariaKeyShortcuts('coremail', 'tasks.prev'), 'ArrowUp');
+});

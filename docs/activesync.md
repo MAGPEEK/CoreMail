@@ -124,7 +124,7 @@ of `CLASS_MODULES` (see [Contacts](#contacts-w3)).
 | Class | Collection ids (FolderSync Type) | Items | Writer |
 |---|---|---|---|
 | Calendar ([MS-ASCAL], page 4) | `cal:<calendarId>` — the user's **own** calendars: the default one Type 8, the others 13; no shared calendars | `CalendarEvent` (ServerId = event id, the MeetingResponse `CalendarId`) | calendar object built / patched with `@coremail/core/calendar` (`src/pim/calendar-ical.ts`), row columns derived from it, `announceCalendarChange` |
-| Tasks ([MS-ASTASK], page 9) | `tasks:default` (Type 7) | `Task` | storage `task-store.ts` `createTaskWithRules` / `updateTaskWithRules` — the one task writer of REST, CalDAV and ActiveSync (status rules, the next task of a completed recurring task exactly once, no revived rule on a completed task), `announceUserEvent` `tasks` |
+| Tasks ([MS-ASTASK], page 9) | one folder per task list (10.19): the default list `tasks:default` (Type 7), every other list `tasks:<listId>` (Type 15, user-created tasks folder, parent 0, the list name) | `Task` of that list | storage `task-store.ts` `createTaskWithRules` / `updateTaskWithRules` — the one task writer of REST, CalDAV and ActiveSync (status rules, the next task of a completed recurring task exactly once, no revived rule on a completed task), `announceUserEvent` `tasks` |
 | Notes ([MS-ASNOTE], page 23, 14.0+) | `notes:default` (Type 10) | `Note` (subject, plain-text body, categories ↔ notes:Categories — normalised and capped like the REST API; the colour stays untouched) | row writes, `announceUserEvent` `notes` |
 | Contacts ([MS-ASCNTC], pages 1 and 12) | `contacts:default` (Type 9) | the user's own `Contact` rows; contact groups are not synced | storage `contact-store.ts` (the contact writer of REST, CardDAV and ActiveSync), `announceUserEvent` `contacts` |
 
@@ -185,11 +185,26 @@ nothing is booked or released (see [calendar.md](calendar.md#rooms-and-resources
 **Tasks mapping** (`src/pim/tasks-codec.ts`): Importance ↔ priority, UtcStartDate / UtcDueDate (the
 local StartDate / DueDate in the user's zone), Complete + DateCompleted ↔ status COMPLETED (the
 progress rules keep % complete in step), ReminderSet / ReminderTime ↔ reminder, Sensitivity ↔
-private, Recurrence ↔ RRULE (Start = start or due date). % complete, effort, mileage, billing and
-companies have no ActiveSync form and stay untouched.
+private, Recurrence ↔ RRULE (Start = start or due date), Categories ↔ categories (10.19; normalised and
+capped like the REST API: at most 20 names of 50 characters; absent in a Change clears them unless
+ghosted). % complete, effort, mileage, billing and companies have no ActiveSync form and stay
+untouched.
+
+**Task lists** (10.19, `src/pim/tasks.ts`): FolderSync lists the user's own lists (default first,
+then in list order); a new, renamed or deleted list reaches the device as a folder `Add` /
+`Update` / `Delete` through the folder snapshot (Ping answers Status 7 first). The default list
+exists only as `tasks:default` (`tasks:<default list id>` is unknown, Status 8 like any foreign
+id); tasks written before the lists existed join it on first use. A Sync of a task folder returns
+only that list's tasks, an `Add` creates the task in that list. Subtasks are sent as plain tasks —
+ActiveSync has no task hierarchy — and a device `Change` never touches list, parent or order.
+MoveItems between two task folders moves the task to the other list (storage `moveTask`): its
+subtasks follow and leave the source folder as `Delete` (and arrive in the destination as `Add`)
+on the next Sync; a subtask on its own cannot leave its parent's list (MoveItems Status 1). Task
+folders cannot be created, renamed or deleted from the device (no FolderCreate / FolderUpdate /
+FolderDelete for PIM folders) — lists are managed in the webmail.
 
 **Other commands**: GetItemEstimate counts the next Sync's commands; MoveItems moves an event into
-another own calendar (ServerId kept, item state follows) and answers Status 2 for a move between
+another own calendar or a task into another own task list (ServerId kept, item state follows) and answers Status 2 for a move between
 classes or between mail and a PIM class; ItemOperations Fetch returns the item with its Class;
 Ping watches PIM collections against the device's issued SyncKey (fingerprint = count + newest
 change, the difference only when it moved) and answers Status 7 when the hierarchy differs from the

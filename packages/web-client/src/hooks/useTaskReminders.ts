@@ -2,14 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
-import type { CalendarEvent, FlaggedMail, Task } from '../api/types.js';
+import type { CalendarEvent, Task } from '../api/types.js';
 import { SAFETY_REFETCH_MS } from '../lib/realtimeEvents.js';
 import { tabRole } from '../lib/tabRole.js';
 import { useWebmailFeatures } from './useWebmailFeatures.js';
+import { upgradePushTopics } from './useWebPush.js';
 import {
   dueReminders, markSeen, parseReminderMessage, reminderMessage, type ReminderFire, type ReminderSeen, type ReminderTask,
 } from '../lib/taskReminders.js';
-import { eventReminderItems, flagReminderItems } from '../lib/reminderSources.js';
+import { eventReminderItems } from '../lib/reminderSources.js';
 import { hintNotification, reminderHref } from '../lib/notifications.js';
 import { useNotifications } from '../store/notifications.js';
 import { fmt, translate } from '../i18n/useT.js';
@@ -39,7 +40,7 @@ function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
-function showToast(fire: Pick<ReminderFire, 'kind' | 'key' | 'subject'>): void {
+export function showReminderToast(fire: Pick<ReminderFire, 'kind' | 'key' | 'subject'>): void {
   const text = fmt(translate(fire.kind === 'due' ? 'task_toast_due' : 'task_toast_reminder'), { subject: fire.subject });
   if (fire.kind === 'due') {
     toast(text, { duration: 8000, id: `due:${fire.key}` });
@@ -74,8 +75,11 @@ function reminderEventWindow(): { start: string; end: string } {
  * Due-date + reminder watcher for tasks. Mounted once in the app Layout, so
  * reminders fire on every page (not only while /tasks is open). 9.4: only the
  * leading tab of the browser evaluates them (one toast set, one reminder mail);
- * the other tabs show what it announces (lib/taskReminders.ts). Also the
- * reminders of flagged mails and calendar events (lib/reminderSources.ts).
+ * the other tabs show what it announces (lib/taskReminders.ts). 10.19: the
+ * reminders of tasks and flagged mails fire on the server (reminder worker, live
+ * event `reminder` → hooks/useRealtime.ts), so they are not evaluated here — only
+ * the "due today" toast of tasks and the reminders of calendar events, which keep
+ * their reminder mail here (lib/reminderSources.ts).
  */
 export function useTaskReminders() {
   const seen = useRef<ReminderSeen>({ due: new Set(), reminders: loadNotifiedReminders() });
@@ -90,16 +94,10 @@ export function useTaskReminders() {
     refetchInterval: SAFETY_REFETCH_MS, // 9.4: live via tasks events
     meta: { silentError: true },
   });
-  // 9.4: reminders of flagged mails and of calendar events go through the same engine
-  const { data: flagged } = useQuery({
-    queryKey: ['follow-up', 'flagged'],
-    queryFn: () => api.get<FlaggedMail[]>('/mail/follow-up?status=flagged'),
-    refetchInterval: SAFETY_REFETCH_MS,
-    meta: { silentError: true },
-  });
   const [eventWindow, setEventWindow] = useState(reminderEventWindow);
   useEffect(() => {
     const id = setInterval(() => setEventWindow(reminderEventWindow()), 60 * 60_000);
+    void upgradePushTopics().catch(() => undefined);
     return () => clearInterval(id);
   }, []);
   const { data: events } = useQuery({
@@ -109,9 +107,10 @@ export function useTaskReminders() {
     meta: { silentError: true },
   });
   useEffect(() => {
-    // tasks may be switched off by policy (undefined): flags and events still remind
-    tasksRef.current = [...(allTasks ?? []), ...flagReminderItems(flagged ?? []), ...eventReminderItems(events ?? [], new Date())];
-  }, [allTasks, flagged, events]);
+    // tasks may be switched off by policy (undefined): events still remind. Task reminders belong to the server (10.19)
+    const dueOnly = (allTasks ?? []).filter((t) => !t.parentId).map((t) => ({ ...t, reminder: null, reminderByMail: false }));
+    tasksRef.current = [...dueOnly, ...eventReminderItems(events ?? [], new Date())];
+  }, [allTasks, events]);
 
   // Stable callback; reads data via refs (no stale closure in the interval)
   const check = useCallback(() => {
@@ -121,7 +120,7 @@ export function useTaskReminders() {
     for (const fire of fires) markSeen(seen.current, fire);
     if (fires.some((f) => f.kind === 'reminder')) saveNotifiedReminders(seen.current.reminders);
     for (const fire of fires) {
-      showToast(fire);
+      showReminderToast(fire);
       tabRole.broadcast(reminderMessage(fire));
       if (fire.mail) void sendReminderMail(fire.subject, fire.taskId).catch(() => { /* best-effort */ });
     }
@@ -136,7 +135,7 @@ export function useTaskReminders() {
     });
     const offMessage = tabRole.onMessage((m) => {
       const fire = parseReminderMessage(m);
-      if (fire && markSeen(seen.current, fire)) showToast(fire);
+      if (fire && markSeen(seen.current, fire)) showReminderToast(fire);
     });
     return () => { offLeader(); offMessage(); };
   }, [check]);
@@ -145,5 +144,5 @@ export function useTaskReminders() {
     check();
     const id = setInterval(check, 30_000);
     return () => clearInterval(id);
-  }, [check, allTasks, flagged, events]); // check immediately when the reminder items change
+  }, [check, allTasks, events]); // check immediately when the reminder items change
 }

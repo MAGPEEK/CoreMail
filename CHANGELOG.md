@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.19.0] — 2026-12-20 — Task lists
+
+### Added
+
+- **Webmail: new tasks view in three columns.** Lists on the left (smart lists Heute, Geplant, Wichtig, Markierte E-Mails, Erledigt and your own lists with a colour and open count), the tasks of the list in the middle with a quick-add line, the task details on the right (steps, due date, reminder, repeat, list, categories, note). Lists and tasks can be reordered by dragging; a task dropped on a list moves there.
+- **Task lists and subtasks.** Every user has a default list "Aufgaben" and can add more (up to 200). A task can have one level of subtasks ("Schritte"). New REST routes `/api/v1/task-lists` and task fields `listId`, `parentId`, `sortOrder`, `categories`.
+- **Quick add understands dates.** "Bericht morgen 9 Uhr", "Müll jeden Montag", "!" for important and "#liste" for the list, in German and English.
+- **Task shortcuts.** On the tasks page: N new task, arrow keys, Enter opens, Ctrl+Enter done, Delete, Esc.
+- **Server reminders.** Reminders of tasks and flagged mails now fire on the server, also when no webmail tab is open: live notification, Web Push to devices with push enabled, and the reminder mail when "per E-Mail" is set.
+- **Task lists over CalDAV and ActiveSync.** Every list is its own task list in CalDAV clients (name and colour) and its own task folder on phones. The existing CalDAV address stays the default list, nothing has to be set up again. Subtasks travel as `RELATED-TO` and categories as `CATEGORIES` / `tasks:Categories`.
+
+### Changed
+
+- **Webmail compose: no hint text in the To and Subject fields.** The rows keep their labels.
+- **Webmail calendar: no week-number column in the main view.** Week numbers stay in the small calendar; the setting now applies there only.
+- **Webmail no longer fires task and flagged-mail reminders itself (and no longer sends task reminder mails), and no longer adds calendar events for task due dates and reminders** (the calendar shows tasks directly). Event reminders stay as they were.
+- **Existing Web Push subscriptions** are extended once to include reminders the next time the webmail is opened.
+
+---
+
 ## [10.18.0] — 2026-12-20 — Readable webmail, calendar colours, shortcuts
 
 ### Added

@@ -1,15 +1,27 @@
 /**
- * 9.5: the CalDAV task list — one VTODO collection per user in the calendar home
- * (`/dav/calendars/<user>/tasks/`, supported-calendar-component-set VTODO), so Apple
- * Reminders, Thunderbird and DAVx⁵ (jtx Board, Tasks.org) sync the webmail tasks both
- * ways: PROPFIND, REPORT (calendar-query with comp-filter VTODO, calendar-multiget,
- * sync-collection), GET / PUT / DELETE with ETag / If-Match.
+ * 9.5: the CalDAV task lists — since 10.19 one VTODO collection per task list of the user in
+ * the calendar home (supported-calendar-component-set VTODO), so Apple Reminders, Thunderbird
+ * and DAVx⁵ (jtx Board, Tasks.org) sync the webmail tasks both ways: PROPFIND, REPORT
+ * (calendar-query with comp-filter VTODO, calendar-multiget, sync-collection), GET / PUT /
+ * DELETE with ETag / If-Match.
+ *
+ *   /dav/calendars/<user>/tasks/            the default list (the 9.5 URL — no client re-setup)
+ *   /dav/calendars/<user>/tasks-<listId>/   every other list (displayname = list name,
+ *                                           calendar-color = list colour)
  *
  * Tasks are the Task rows of the user (the same ones the webmail and REST API show);
  * the mapping is vtodo.ts. Writes go through storage task-store.ts (the status rules,
- * the next task of a completed recurring task) and announce `tasks` realtime events.
- * The webmail module policy "tasks" is enforced by davFeatureGate (auth.ts): module
- * off → the collection is not listed in the home and every request to it gets 403.
+ * the next task of a completed recurring task, the list / subtask rules) and announce
+ * `tasks` realtime events. A PUT into a collection creates the task in that list or moves
+ * it there. The webmail module policy "tasks" is enforced by davFeatureGate (auth.ts):
+ * module off → no collection is listed in the home and every request to one gets 403.
+ *
+ * Change tracking: a list's CTag / sync token is its task count plus the newest change or
+ * deletion of ANY task of the user — a task that moved to another list (webmail, CalDAV,
+ * ActiveSync) bumps its updatedAt, so the list it left changes too, and a sync-collection
+ * delta answers every changed task outside the list with 404 at this list's href (the
+ * removal from the old collection, RFC 6578 §3.5.2). Tombstones stay per user (storage
+ * dav-tombstones.ts).
  *
  * Resource names: a task created over CalDAV keeps the client's resource name as its
  * id; tasks created in the webmail appear as `<task id>.ics`.
@@ -19,7 +31,9 @@ import { createLogger } from '@coremail/core';
 import { compileCalendarFilter, UnsupportedFilterError } from '../dav-filter.js';
 import { parseIcal, type IcalComponent } from '@coremail/core/calendar';
 import {
-  prisma, announceUserEvent, createTaskWithRules, davTaskCollection, davTombstoneMax, davTombstonesSince, deleteWithTombstones, updateTaskWithRules, type StoredTask as Task,
+  prisma, announceUserEvent, createTaskWithRules, davTaskCollection, davTombstoneMax, davTombstonesSince, deleteTaskList,
+  deleteTasks, ensureDefaultTaskList, findOwnTaskList, updateTaskWithRules,
+  TaskRuleError, type StoredTask as Task, type StoredTaskList as TaskList, type TaskColumns,
 } from '@coremail/storage';
 import {
   appendCurrentUserPrincipal,
@@ -50,41 +64,74 @@ import {
 const log = createLogger('caldav:tasks');
 
 /**
- * Path segment of the task list inside the calendar home. Reserved: Express routes
- * case-insensitively, so this router answers every spelling (`Tasks`, `TASKS` …) — a
- * MKCALENDAR there gets 405, and a calendar created under such a name before 9.5 is
- * left out of the home listing (isTaskCollectionSegment).
+ * Path segment of the default task list inside the calendar home; the other lists are
+ * `tasks-<listId>`. Reserved: Express routes case-insensitively, so this router answers
+ * every spelling (`Tasks`, `TASKS` …) — a MKCALENDAR there gets 405, and a calendar created
+ * under such a name before 9.5 (or `tasks-…` before 10.19) is left out of the home listing.
  */
 export const TASK_COLLECTION_ID = 'tasks';
+const LIST_SEGMENT_PREFIX = `${TASK_COLLECTION_ID}-`;
 
-/** Is this calendar-home path segment the task list (in any spelling)? */
+/** Is this calendar-home path segment a task list (in any spelling)? */
 export function isTaskCollectionSegment(segment: string): boolean {
-  return segment.toLowerCase() === TASK_COLLECTION_ID;
+  const s = segment.toLowerCase();
+  return s === TASK_COLLECTION_ID || s.startsWith(LIST_SEGMENT_PREFIX);
 }
-/** Display name of the task list (German UI text, like the shared-calendar prefix). */
-export const TASK_LIST_NAME = 'Aufgaben';
 const MAX_RESOURCE_NAME = 200;
 
 export const caldavTasksRouter: RouterType = Router();
 
-function taskListHref(userId: string): string {
-  return `/dav/calendars/${userId}/${TASK_COLLECTION_ID}/`;
+const segmentOf = (list: Pick<TaskList, 'id' | 'isDefault'>): string =>
+  (list.isDefault ? TASK_COLLECTION_ID : `${LIST_SEGMENT_PREFIX}${list.id}`);
+
+function listHref(userId: string, list: Pick<TaskList, 'id' | 'isDefault'>): string {
+  return `/dav/calendars/${userId}/${segmentOf(list)}/`;
 }
 
-function taskHref(userId: string, taskId: string): string {
-  return `${taskListHref(userId)}${encodeURIComponent(taskId)}.ics`;
+function taskHref(userId: string, list: Pick<TaskList, 'id' | 'isDefault'>, taskId: string): string {
+  return `${listHref(userId, list)}${encodeURIComponent(taskId)}.ics`;
+}
+
+/** The list a collection segment names (the default list only at `tasks`), null when unknown. */
+async function resolveList(userId: string, segment: string): Promise<TaskList | null> {
+  // also moves tasks written before 10.19 (listId null) into the default list
+  const def = await ensureDefaultTaskList(userId);
+  if (segment.toLowerCase() === TASK_COLLECTION_ID) return def;
+  const id = segment.slice(LIST_SEGMENT_PREFIX.length);
+  if (!id || id === def.id) return null;
+  return findOwnTaskList(userId, id);
 }
 
 const etagOf = (task: Pick<Task, 'id' | 'updatedAt'>): string => etagFor(task.id, task.updatedAt);
 
-/** CTag / sync-token of the task list (task count + newest change or deletion). */
-async function taskListTag(userId: string): Promise<string> {
+/** Newest change or deletion of any task of the user (a move between lists changes both). */
+async function newestTaskChange(userId: string): Promise<Date | null> {
   const [agg, deleted] = await Promise.all([
-    prisma.task.aggregate({ where: { userId }, _count: { _all: true }, _max: { updatedAt: true } }),
+    prisma.task.aggregate({ where: { userId }, _max: { updatedAt: true } }),
     davTombstoneMax([davTaskCollection(userId)], true),
   ]);
-  return collectionTag(agg._count._all, newest(agg._max.updatedAt, deleted.get(davTaskCollection(userId))));
+  return newest(agg._max.updatedAt, deleted.get(davTaskCollection(userId)));
 }
+
+/** CTag / sync-token of a task list (task count of the list + the user's newest task change). */
+async function taskListTag(userId: string, listId: string): Promise<string> {
+  const [agg, changed] = await Promise.all([
+    prisma.task.aggregate({ where: { userId, listId }, _count: { _all: true } }),
+    newestTaskChange(userId),
+  ]);
+  return collectionTag(agg._count._all, changed);
+}
+
+/** UID of each task's parent (`uid ?? id`), one query for all. */
+async function parentUids(userId: string, tasks: Array<Pick<Task, 'parentId'>>): Promise<Map<string, string>> {
+  const ids = [...new Set(tasks.map((t) => t.parentId).filter((id): id is string => id !== null))];
+  if (ids.length === 0) return new Map();
+  const rows = await prisma.task.findMany({ where: { userId, id: { in: ids } }, select: { id: true, uid: true } });
+  return new Map(rows.map((r) => [r.id, r.uid ?? r.id]));
+}
+
+const render = (task: Task, uids: Map<string, string>): string =>
+  renderVTodo({ ...task, parentUid: task.parentId ? uids.get(task.parentId) ?? null : null });
 
 /** The owner's privileges: tasks are read, written, created and deleted; the collection's properties are fixed. */
 function appendTaskPrivileges(prop: XmlNode): void {
@@ -94,9 +141,11 @@ function appendTaskPrivileges(prop: XmlNode): void {
   }
 }
 
-function appendTaskListProps(prop: XmlNode, req: Request, userId: string, ctag: string): void {
+function appendTaskListProps(prop: XmlNode, req: Request, userId: string, list: TaskList, ctag: string): void {
   prop.ele('d:resourcetype').ele('d:collection').up().ele('c:calendar');
-  prop.ele('d:displayname').txt(TASK_LIST_NAME);
+  prop.ele('d:displayname').txt(list.name);
+  prop.ele('ic:calendar-color').txt(list.color);
+  prop.ele('ic:calendar-order').txt(String(list.sortOrder));
   prop.ele('cs:getctag').txt(ctag);
   prop.ele('d:sync-token').txt(syncTokenFor(ctag));
   prop.ele('c:supported-calendar-component-set').ele('c:comp', { name: 'VTODO' });
@@ -111,13 +160,22 @@ function appendTaskListProps(prop: XmlNode, req: Request, userId: string, ctag: 
   appendCurrentUserPrincipal(prop, req);
 }
 
-/** The task list as a member of the calendar home listing (PROPFIND Depth: 1 on the home). */
-export async function appendTaskCollection(doc: XmlNode, req: Request, userId: string): Promise<void> {
-  const response = doc.ele('d:response');
-  response.ele('d:href').txt(taskListHref(userId));
-  const propstat = response.ele('d:propstat');
-  appendTaskListProps(propstat.ele('d:prop'), req, userId, await taskListTag(userId));
-  propstat.ele('d:status').txt('HTTP/1.1 200 OK');
+/** The task lists as members of the calendar home listing (PROPFIND Depth: 1 on the home), default first. */
+export async function appendTaskCollections(doc: XmlNode, req: Request, userId: string): Promise<void> {
+  await ensureDefaultTaskList(userId);
+  const [lists, counts, changed] = await Promise.all([
+    prisma.taskList.findMany({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }] }),
+    prisma.task.groupBy({ by: ['listId'], where: { userId }, _count: { _all: true } }),
+    newestTaskChange(userId),
+  ]);
+  const countOf = new Map(counts.map((g) => [g.listId, g._count._all]));
+  for (const list of lists) {
+    const response = doc.ele('d:response');
+    response.ele('d:href').txt(listHref(userId, list));
+    const propstat = response.ele('d:propstat');
+    appendTaskListProps(propstat.ele('d:prop'), req, userId, list, collectionTag(countOf.get(list.id) ?? 0, changed));
+    propstat.ele('d:status').txt('HTTP/1.1 200 OK');
+  }
 }
 
 function appendTaskResponse(doc: XmlNode, req: Request, href: string, etag: string): void {
@@ -133,41 +191,64 @@ function appendTaskResponse(doc: XmlNode, req: Request, href: string, etag: stri
   ps.ele('d:status').txt('HTTP/1.1 200 OK');
 }
 
-// ─── The collection ──────────────────────────────────────────────────────────
+function appendNotFound(doc: XmlNode, href: string): void {
+  const r = doc.ele('d:response');
+  r.ele('d:href').txt(href);
+  r.ele('d:status').txt('HTTP/1.1 404 Not Found');
+}
 
-caldavTasksRouter.all(`/calendars/:userId/${TASK_COLLECTION_ID}`, asyncHandler(async (req: Request, res: Response, next) => {
+// ─── The collections ─────────────────────────────────────────────────────────
+
+const COLLECTION = `/calendars/:userId/:list(${TASK_COLLECTION_ID}|${LIST_SEGMENT_PREFIX}[^/]+)`;
+
+caldavTasksRouter.all(COLLECTION, asyncHandler(async (req: Request, res: Response, next) => {
   if (req.method === 'OPTIONS') { next(); return; }
   if (!requireOwnPath(req, res)) return;
-  const { userId } = req.params as { userId: string };
+  const { userId, list: segment } = req.params as { userId: string; list: string };
+  const list = await resolveList(userId, segment);
+  // MKCALENDAR of a new list is not supported (403 like any VTODO-only MKCALENDAR in index.ts)
+  if (!list) { res.status(req.method === 'MKCALENDAR' ? 403 : 404).send(req.method === 'MKCALENDAR' ? 'Forbidden' : 'Not Found'); return; }
   switch (req.method) {
-    case 'PROPFIND': return handleTaskListPropfind(req, res, userId);
-    case 'PROPPATCH': return sendReadOnlyProppatch(req, res, taskListHref(userId));
-    case 'REPORT': return handleTaskListReport(req, res, userId);
+    case 'PROPFIND': return handleTaskListPropfind(req, res, userId, list);
+    case 'PROPPATCH': return sendReadOnlyProppatch(req, res, listHref(userId, list));
+    case 'REPORT': return handleTaskListReport(req, res, userId, list);
+    case 'DELETE': return handleTaskListDelete(res, userId, list);
     case 'MKCALENDAR': res.status(405).send('Calendar already exists'); return;
-    default: res.set('Allow', 'OPTIONS, PROPFIND, PROPPATCH, REPORT').status(405).send('Method Not Allowed');
+    default: res.set('Allow', 'OPTIONS, PROPFIND, PROPPATCH, REPORT, DELETE').status(405).send('Method Not Allowed');
   }
 }));
 
-async function handleTaskListPropfind(req: Request, res: Response, userId: string): Promise<void> {
+/** DELETE of a list collection deletes the list with its tasks (storage); the default list stays. */
+async function handleTaskListDelete(res: Response, userId: string, list: TaskList): Promise<void> {
+  if (list.isDefault) { res.status(403).send('Forbidden — the default task list cannot be deleted'); return; }
+  const deleted = await deleteTaskList(userId, list.id);
+  if (deleted === null) { res.status(404).send('Not Found'); return; }
+  announceUserEvent(userId, { type: 'tasks', action: 'delete', ids: deleted });
+  log.info({ userId, listId: list.id, tasks: deleted.length }, 'CalDAV task list deleted');
+  res.status(204).send();
+}
+
+async function handleTaskListPropfind(req: Request, res: Response, userId: string, list: TaskList): Promise<void> {
   const doc = newMultistatus();
   const self = doc.ele('d:response');
-  self.ele('d:href').txt(taskListHref(userId));
+  self.ele('d:href').txt(listHref(userId, list));
   const ps = self.ele('d:propstat');
-  appendTaskListProps(ps.ele('d:prop'), req, userId, await taskListTag(userId));
+  appendTaskListProps(ps.ele('d:prop'), req, userId, list, await taskListTag(userId, list.id));
   ps.ele('d:status').txt('HTTP/1.1 200 OK');
   if (req.get('Depth') !== '0') {
-    const tasks = await prisma.task.findMany({ where: { userId }, select: { id: true, updatedAt: true } });
-    for (const t of tasks) appendTaskResponse(doc, req, taskHref(userId, t.id), etagOf(t));
+    const tasks = await prisma.task.findMany({ where: { userId, listId: list.id }, select: { id: true, updatedAt: true } });
+    for (const t of tasks) appendTaskResponse(doc, req, taskHref(userId, list, t.id), etagOf(t));
   }
   sendMultistatus(res, doc);
 }
 
-async function handleTaskListReport(req: Request, res: Response, userId: string): Promise<void> {
+async function handleTaskListReport(req: Request, res: Response, userId: string, list: TaskList): Promise<void> {
   const report = parseReportRequest(req.body);
   const doc = newMultistatus();
+  const inList = { userId, listId: list.id };
   const appendTask = (task: Task, data: string): void => {
     const r = doc.ele('d:response');
-    r.ele('d:href').txt(taskHref(userId, task.id));
+    r.ele('d:href').txt(taskHref(userId, list, task.id));
     const ps = r.ele('d:propstat');
     const prop = ps.ele('d:prop');
     prop.ele('d:getetag').txt(etagOf(task));
@@ -178,34 +259,38 @@ async function handleTaskListReport(req: Request, res: Response, userId: string)
   if (report.kind === 'calendar-multiget') {
     if (refuseOversizedMultiget(res, report)) return;
     const ids = report.hrefs.map((h) => resourceIdFromHref(h, '.ics'));
-    const rows = await prisma.task.findMany({ where: { userId, id: { in: ids } } });
+    const rows = await prisma.task.findMany({ where: { ...inList, id: { in: ids } } });
+    const uids = await parentUids(userId, rows);
     const byId = new Map(rows.map((t) => [t.id, t]));
     report.hrefs.forEach((href, i) => {
       const task = byId.get(ids[i] ?? '');
-      if (task) { appendTask(task, renderVTodo(task)); return; }
-      const r = doc.ele('d:response');
-      r.ele('d:href').txt(href);
-      r.ele('d:status').txt('HTTP/1.1 404 Not Found');
+      if (task) appendTask(task, render(task, uids));
+      else appendNotFound(doc, href);
     });
     sendMultistatus(res, doc);
     return;
   }
 
   if (report.kind === 'sync-collection') {
-    const current = syncTokenFor(await taskListTag(userId));
+    const current = syncTokenFor(await taskListTag(userId, list.id));
     const sync = syncRequest(report.syncToken, current);
     // RFC 6578 §3.2: an unknown or expired token makes the client resync in full
     if (sync.kind === 'invalid') { sendDavError(res, 403, 'd:valid-sync-token'); return; }
     if (sync.kind === 'full' || sync.kind === 'delta') {
       const since = sync.kind === 'delta' ? sync.since : null;
-      const tasks = await prisma.task.findMany({ where: { userId, ...(since ? { updatedAt: { gt: since } } : {}) } });
-      for (const task of tasks) appendTask(task, renderVTodo(task));
-      const present = new Set(tasks.map((t) => t.id));
-      for (const id of since ? await davTombstonesSince(davTaskCollection(userId), since, true) : []) {
-        if (present.has(id)) continue;
-        const r = doc.ele('d:response');
-        r.ele('d:href').txt(taskHref(userId, id));
-        r.ele('d:status').txt('HTTP/1.1 404 Not Found');
+      // a delta reads every changed task of the user: one that is in another list now left this one
+      const changed = await prisma.task.findMany({ where: since ? { userId, updatedAt: { gt: since } } : inList });
+      const here = changed.filter((t) => t.listId === list.id);
+      const uids = await parentUids(userId, here);
+      for (const task of here) appendTask(task, render(task, uids));
+      const reported = new Set(changed.map((t) => t.id));
+      for (const task of changed) if (task.listId !== list.id) appendNotFound(doc, taskHref(userId, list, task.id));
+      if (since) {
+        const gone = (await davTombstonesSince(davTaskCollection(userId), since, true)).filter((id) => !reported.has(id));
+        // a deleted id that names a task of this list again (a new task with the old resource name) stays
+        const back = gone.length === 0 ? new Set<string>()
+          : new Set((await prisma.task.findMany({ where: { ...inList, id: { in: gone } }, select: { id: true } })).map((t) => t.id));
+        for (const id of gone) if (!back.has(id)) appendNotFound(doc, taskHref(userId, list, id));
       }
     }
     doc.ele('d:sync-token').txt(current);
@@ -227,9 +312,10 @@ async function handleTaskListReport(req: Request, res: Response, userId: string)
     const tr = report.timeRange;
     const rangeStart = tr?.start ?? new Date(Date.UTC(1900, 0, 1));
     const rangeEnd = tr?.end ?? new Date(Date.UTC(9999, 11, 31));
-    for (const task of await prisma.task.findMany({ where: { userId } })) {
-      if (tr && !taskInRange(task, rangeStart, rangeEnd)) continue;
-      const data = renderVTodo(task);
+    const rows = (await prisma.task.findMany({ where: inList })).filter((t) => !tr || taskInRange(t, rangeStart, rangeEnd));
+    const uids = await parentUids(userId, rows);
+    for (const task of rows) {
+      const data = render(task, uids);
       const root = parseIcal(data);
       if (root && matchesFilter(root)) appendTask(task, data);
     }
@@ -242,34 +328,59 @@ async function handleTaskListReport(req: Request, res: Response, userId: string)
 
 // ─── Task resources ──────────────────────────────────────────────────────────
 
-const RESOURCE = `/calendars/:userId/${TASK_COLLECTION_ID}/:resource`;
+const RESOURCE = `${COLLECTION}/:resource`;
 
 const taskIdOf = (resource: string): string => resource.replace(/\.ics$/i, '');
 
-async function ownTask(userId: string, id: string): Promise<Task | null> {
-  return prisma.task.findFirst({ where: { id, userId } });
+/** Owner check, then the list of the URL and the task in it (null task when not in this list). */
+async function resourceContext(req: Request, res: Response): Promise<{ userId: string; list: TaskList; id: string } | null> {
+  if (!requireOwnPath(req, res)) return null;
+  const { userId, list: segment, resource } = req.params as { userId: string; list: string; resource: string };
+  const list = await resolveList(userId, segment);
+  if (!list) { res.status(404).send('Not Found'); return null; }
+  return { userId, list, id: taskIdOf(resource) };
+}
+
+function taskInList(userId: string, list: TaskList, id: string): Promise<Task | null> {
+  return prisma.task.findFirst({ where: { id, userId, listId: list.id } });
 }
 
 caldavTasksRouter.get(RESOURCE, asyncHandler(async (req: Request, res: Response) => {
-  if (!requireOwnPath(req, res)) return;
-  const { userId, resource } = req.params as { userId: string; resource: string };
-  const task = await ownTask(userId, taskIdOf(resource));
+  const ctx = await resourceContext(req, res);
+  if (!ctx) return;
+  const task = await taskInList(ctx.userId, ctx.list, ctx.id);
   if (!task) { res.status(404).send('Not Found'); return; }
   const etag = etagOf(task);
   const pre = checkPreconditions('GET', preconditionHeaders(req), etag);
   if (pre !== null) { res.set('ETag', etag).status(pre).send(); return; }
-  res.set({ 'Content-Type': 'text/calendar; charset=utf-8', ETag: etag }).send(renderVTodo(task));
+  res.set({ 'Content-Type': 'text/calendar; charset=utf-8', ETag: etag }).send(render(task, await parentUids(ctx.userId, [task])));
 }));
 
 /** Another task of the user already carries this UID (its own, or its id when it has none)? */
-async function uidOwner(userId: string, uid: string): Promise<{ id: string } | null> {
-  return prisma.task.findFirst({ where: { userId, OR: [{ uid }, { id: uid, uid: null }] }, select: { id: true } });
+async function uidOwner(userId: string, uid: string): Promise<{ id: string; parentId: string | null; listId: string | null } | null> {
+  return prisma.task.findFirst({
+    where: { userId, OR: [{ uid }, { id: uid, uid: null }] }, select: { id: true, parentId: true, listId: true },
+  });
+}
+
+/**
+ * The parent a VTODO names (RELATED-TO), as a task id. Null — the task stays top-level — when
+ * the UID is unknown (another user's tasks never match; a child uploaded before its parent
+ * stays top-level until it is saved again), names the task itself, names a subtask, or the
+ * task has subtasks of its own (CoreMail keeps one subtask level; deeper client trees are flattened).
+ */
+async function parentIdFor(userId: string, taskId: string, parentUid: string | null): Promise<string | null> {
+  if (!parentUid) return null;
+  const parent = await uidOwner(userId, parentUid);
+  if (!parent || parent.id === taskId || parent.parentId !== null) return null;
+  if (await prisma.task.findFirst({ where: { userId, parentId: taskId }, select: { id: true } })) return null;
+  return parent.id;
 }
 
 caldavTasksRouter.put(RESOURCE, asyncHandler(async (req: Request, res: Response) => {
-  if (!requireOwnPath(req, res)) return;
-  const { userId, resource } = req.params as { userId: string; resource: string };
-  const id = taskIdOf(resource);
+  const ctx = await resourceContext(req, res);
+  if (!ctx) return;
+  const { userId, list, id } = ctx;
   if (!id || id.length > MAX_RESOURCE_NAME) { res.status(400).send('Bad Request — invalid resource name'); return; }
   const body = typeof req.body === 'string' ? req.body : '';
   if (!body) { res.status(400).send('Bad Request'); return; }
@@ -280,22 +391,40 @@ caldavTasksRouter.put(RESOURCE, asyncHandler(async (req: Request, res: Response)
   const existing = await prisma.task.findUnique({ where: { id } });
   // Task ids are global keys: an id of another user's task gets a neutral 409 (no existence hint)
   if (existing && existing.userId !== userId) { res.status(409).send('Conflict — choose another resource name'); return; }
-  if (checkPreconditions('PUT', preconditionHeaders(req), existing ? etagOf(existing) : null) !== null) {
+  // 10.19: a task of another list does not exist in this collection — the PUT moves it here
+  const here = existing !== null && existing.listId === list.id;
+  if (checkPreconditions('PUT', preconditionHeaders(req), here ? etagOf(existing) : null) !== null) {
     res.status(412).send('Precondition Failed');
     return;
   }
 
   const uid = check.fields.uid ?? existing?.uid ?? null;
   const effectiveUid = uid ?? existing?.id ?? id;
+  // a move keeps its UID: another object under the resource name of a task in another list must
+  // not overwrite that task (the name is taken for this user)
+  if (existing && !here && (existing.uid ?? existing.id) !== effectiveUid) {
+    res.status(409).send('Conflict — choose another resource name');
+    return;
+  }
   if (!existing || (existing.uid ?? existing.id) !== effectiveUid) {
     const clash = await uidOwner(userId, effectiveUid);
-    if (clash && clash.id !== id) { sendUidConflict(res, taskHref(userId, clash.id)); return; }
+    if (clash && clash.id !== id) {
+      // UIDs are unique per user (not per list): the clash may sit in another list's collection
+      const ownerList = clash.listId && clash.listId !== list.id ? await findOwnTaskList(userId, clash.listId) : null;
+      sendUidConflict(res, taskHref(userId, ownerList ?? list, clash.id));
+      return;
+    }
   }
 
   const fields = { ...check.fields, uid };
   const patch = progressFromVTodo(fields, existing);
   // a completed task sent again with its RRULE keeps no rule (storage task-store.ts)
-  const columns = columnsFromVTodo(fields, existing, body);
+  const columns: TaskColumns & { subject: string } = {
+    ...columnsFromVTodo(fields, existing, body),
+    parentId: await parentIdFor(userId, id, fields.parentUid),
+    // only a change of list is written (the same list again would move the task to the end)
+    ...(here ? {} : { listId: list.id }),
+  };
   let saved: Task | null;
   let next: Task | null = null;
   try {
@@ -308,45 +437,50 @@ caldavTasksRouter.put(RESOURCE, asyncHandler(async (req: Request, res: Response)
     }
   } catch (err) {
     // Concurrent PUT with the same UID (or resource name) — answer the precondition, not 500
-    if (isUniqueViolation(err)) { sendUidConflict(res, taskHref(userId, id)); return; }
+    if (isUniqueViolation(err)) { sendUidConflict(res, taskHref(userId, list, id)); return; }
+    // 10.19: e.g. an RRULE on a subtask (subtasks never repeat), a subtask put into another
+    // list than its parent's
+    if (err instanceof TaskRuleError) { sendDavError(res, 403, 'c:valid-calendar-object-resource'); return; }
     throw err;
   }
   if (!saved) { res.status(404).send('Not Found'); return; }
 
   announceUserEvent(userId, { type: 'tasks', action: existing ? 'update' : 'create', ids: next ? [saved.id, next.id] : [saved.id] });
-  log.info({ userId, taskId: id, created: !existing, next: next?.id }, 'CalDAV task saved');
+  log.info({ userId, taskId: id, listId: list.id, created: !existing, moved: existing !== null && !here, next: next?.id }, 'CalDAV task saved');
   // RFC 4791 §5.3.4: an ETag only when the stored representation is what the client sent
-  if (normalizeCalendarText(body) === renderVTodo(saved)) res.set('ETag', etagOf(saved));
-  res.status(existing ? 204 : 201).send();
+  if (normalizeCalendarText(body) === render(saved, await parentUids(userId, [saved]))) res.set('ETag', etagOf(saved));
+  res.status(here ? 204 : 201).send();
 }));
 
 caldavTasksRouter.delete(RESOURCE, asyncHandler(async (req: Request, res: Response) => {
-  if (!requireOwnPath(req, res)) return;
-  const { userId, resource } = req.params as { userId: string; resource: string };
-  const task = await ownTask(userId, taskIdOf(resource));
+  const ctx = await resourceContext(req, res);
+  if (!ctx) return;
+  const task = await taskInList(ctx.userId, ctx.list, ctx.id);
   if (!task) { res.status(404).send('Not Found'); return; }
   if (checkPreconditions('DELETE', preconditionHeaders(req), etagOf(task)) !== null) {
     res.status(412).send('Precondition Failed');
     return;
   }
-  await deleteWithTombstones(davTaskCollection(userId), [task.id], false, (tx) => tx.task.delete({ where: { id: task.id } }));
-  announceUserEvent(userId, { type: 'tasks', action: 'delete', ids: [task.id] });
-  log.info({ userId, taskId: task.id }, 'CalDAV task deleted');
+  // 10.19: its subtasks go with it (each with a tombstone)
+  const deleted = await deleteTasks(ctx.userId, [task.id]);
+  announceUserEvent(ctx.userId, { type: 'tasks', action: 'delete', ids: deleted });
+  log.info({ userId: ctx.userId, taskId: task.id }, 'CalDAV task deleted');
   res.status(204).send();
 }));
 
 // PROPFIND / PROPPATCH on a task (RFC 4918 §9.1: every resource answers PROPFIND)
 caldavTasksRouter.all(RESOURCE, asyncHandler(async (req: Request, res: Response, next) => {
   if (req.method === 'OPTIONS') { next(); return; }
-  if (!requireOwnPath(req, res)) return;
-  const { userId, resource } = req.params as { userId: string; resource: string };
   if (req.method !== 'PROPFIND' && req.method !== 'PROPPATCH') {
+    if (!requireOwnPath(req, res)) return;
     res.set('Allow', 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH').status(405).send('Method Not Allowed');
     return;
   }
-  const task = await ownTask(userId, taskIdOf(resource));
+  const ctx = await resourceContext(req, res);
+  if (!ctx) return;
+  const task = await taskInList(ctx.userId, ctx.list, ctx.id);
   if (!task) { res.status(404).send('Not Found'); return; }
-  const href = taskHref(userId, task.id);
+  const href = taskHref(ctx.userId, ctx.list, task.id);
   if (req.method === 'PROPPATCH') { sendReadOnlyProppatch(req, res, href); return; }
   const doc = newMultistatus();
   appendTaskResponse(doc, req, href, etagOf(task));

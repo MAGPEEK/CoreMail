@@ -53,7 +53,7 @@ import {
   type XmlNode,
 } from '../dav-utils.js';
 import { compileCalendarFilter, UnsupportedFilterError } from '../dav-filter.js';
-import { appendTaskCollection, isTaskCollectionSegment } from './tasks.js';
+import { appendTaskCollections, isTaskCollectionSegment } from './tasks.js';
 
 const log = createLogger('caldav');
 
@@ -331,7 +331,7 @@ caldavRouter.all('/calendars/:userId', asyncHandler(async (req: Request, res: Re
       propstat.ele('d:status').txt('HTTP/1.1 200 OK');
     }
   }
-  if (req.get('Depth') !== '0' && modules.tasks) await appendTaskCollection(doc, req, userId);
+  if (req.get('Depth') !== '0' && modules.tasks) await appendTaskCollections(doc, req, userId);
 
   sendMultistatus(res, doc);
 }));

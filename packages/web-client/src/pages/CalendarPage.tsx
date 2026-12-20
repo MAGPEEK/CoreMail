@@ -67,7 +67,7 @@ type EventDialogState =
 export function CalendarPage() {
   const t = useT();
   const lang = useLanguageStore((s) => s.lang);
-  const { calendarShowWeekNumbers, hiddenCalendarIds } = useUiPrefs();
+  const { hiddenCalendarIds } = useUiPrefs();
   const [eventDialog, setEventDialog] = useState<EventDialogState>(null);
   // 9.4: Settings → Kalender (work week, week start, time grid)
   const calPrefs = usePreferences((s) => s.prefs.calendar);
@@ -499,9 +499,6 @@ export function CalendarPage() {
           timeZone={fcTimeZone}
           initialView={initialView === 'workWeek' ? 'timeGridWeek' : initialView}
           locale={fcLocale}
-          weekNumbers={calendarShowWeekNumbers}
-          weekNumberCalculation="ISO"
-          weekText={t('cw_short')}
           firstDay={calPrefs.weekStart}
           businessHours={fcBusinessHours}
           slotDuration={slotDuration(calPrefs.slotMinutes)}

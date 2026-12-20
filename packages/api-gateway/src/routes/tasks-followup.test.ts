@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
+import { memoryTable, TASK_LIST_DEFAULTS } from '../test-support/memory-table.js';
 
 setTestEnv();
 
@@ -25,6 +26,8 @@ let lastTaskWhere: Row = {};
 const pick = (row: Row, select?: Row): Row => (select ? Object.fromEntries(Object.keys(select).map((k) => [k, row[k]])) : { ...row });
 
 installFakePrisma({
+  // 10.19: the default task list every new task joins
+  taskList: memoryTable('l', TASK_LIST_DEFAULTS, ['defaultFor']) as never,
   task: {
     findFirst: (a) => tasks.find((t) => t['id'] === (a as { where: Row }).where['id'] && t['userId'] === 'alice') ?? null,
     findMany: (a) => { lastTaskWhere = (a as { where: Row }).where; return tasks.map((t) => ({ ...t })); },

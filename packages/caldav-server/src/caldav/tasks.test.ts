@@ -43,6 +43,7 @@ const TASK_DEFAULTS = (): Row => ({
   body: '', bodyHtml: '', status: 'NOT_STARTED', priority: 'NORMAL', percentComplete: 0, completedAt: null, dueDate: null,
   startDate: null, reminder: null, reminderByMail: false, isPrivate: false, rrule: null, totalWorkMinutes: null,
   actualWorkMinutes: null, mileage: '', billingInfo: '', companies: '', uid: null, icalData: null, createdAt: new Date(clock),
+  listId: null, parentId: null, sortOrder: 0, categories: [],
 });
 const taskModel = {
   findUnique: async (a: { where: Row }) => tasks.find((r) => matches(r, a.where)) ?? null,
@@ -70,6 +71,34 @@ const taskModel = {
     return { count: hit.length };
   },
   delete: async (a: { where: Row }) => tasks.splice(tasks.findIndex((r) => matches(r, a.where)), 1)[0],
+  // 10.19: task counts per list (calendar home listing)
+  groupBy: async (a: { where?: Row }) => {
+    const counts = new Map<unknown, number>();
+    for (const r of tasks.filter((t) => matches(t, a.where))) counts.set(r['listId'] ?? null, (counts.get(r['listId'] ?? null) ?? 0) + 1);
+    return [...counts].map(([listId, n]) => ({ listId, _count: { _all: n } }));
+  },
+  // 10.19: deletes go through storage deleteTasks (subtasks + tombstones)
+  deleteMany: async (a: { where: Row }) => {
+    const hit = tasks.filter((r) => matches(r, a.where));
+    for (const row of hit) tasks.splice(tasks.indexOf(row), 1);
+    return { count: hit.length };
+  },
+};
+
+// 10.19: the default task list every new task joins (storage task-lists.ts)
+const taskLists: Row[] = [];
+const taskListModel = {
+  findUnique: async (a: { where: Row }) => taskLists.find((r) => matches(r, a.where)) ?? null,
+  findFirst: async (a: { where: Row }) => taskLists.find((r) => matches(r, a.where)) ?? null,
+  create: async (a: { data: Row }) => {
+    const row = { id: `l${++seq}`, color: '#0078D4', sortOrder: 0, isDefault: false, ...a.data };
+    taskLists.push(row);
+    return { ...row };
+  },
+  // 10.19: one collection per list (default first), DELETE of a list collection
+  findMany: async (a: { where?: Row } = {}) => taskLists.filter((r) => matches(r, a.where))
+    .sort((x, y) => Number(y['isDefault']) - Number(x['isDefault']) || (x['sortOrder'] as number) - (y['sortOrder'] as number)),
+  delete: async (a: { where: Row }) => taskLists.splice(taskLists.findIndex((r) => matches(r, a.where)), 1)[0],
 };
 
 // 10.10.7: DAV tombstones (storage dav-tombstones.ts)
@@ -96,6 +125,7 @@ const db: Row = {
   $on: () => undefined,
   $transaction: async (fn: (tx: unknown) => unknown) => fn(db),
   task: taskModel,
+  taskList: taskListModel,
   davTombstone,
   calendar: empty,
   calendarShare: empty,
@@ -338,4 +368,115 @@ test('REPORT: calendar-query (VTODO, time-range, prop-filter), multiget, sync-co
   const old = await sync(token.replace('/v2-', '/'));
   assert.equal(old.status, 403, 'a pre-10.10.7 token still means: resync in full');
   assert.match(old.text, /valid-sync-token/);
+});
+
+test('10.19: deleting a parent removes its subtasks with tombstones; an RRULE on a subtask is refused (403)', async () => {
+  await taskModel.create({ data: { id: 'parent', userId: 'alice', subject: 'Parent' } });
+  await taskModel.create({ data: { id: 'child', userId: 'alice', subject: 'Child', parentId: 'parent' } });
+  const repeat = await dav('PUT', `${LIST}child.ics`, { body: vtodo('child', 'SUMMARY:Child', 'RELATED-TO:parent', 'RRULE:FREQ=WEEKLY') });
+  assert.equal(repeat.status, 403);
+  assert.match(repeat.text, /valid-calendar-object-resource/);
+  assert.equal((await dav('PUT', `${LIST}child.ics`, { body: vtodo('child', 'SUMMARY:Child renamed', 'RELATED-TO:parent') })).status, 204, 'without the rule it saves');
+
+  assert.equal(tasks.find((t) => t['id'] === 'child')?.['parentId'], 'parent', 'still a subtask');
+  assert.equal((await dav('DELETE', `${LIST}parent.ics`)).status, 204);
+  assert.deepEqual(tasks.map((t) => t['id']), []);
+  assert.deepEqual(tombstoneRows.filter((t) => t['collection'] === 'tasks:alice').map((t) => t['resourceId']).slice(-2).sort(), ['child', 'parent']);
+  assert.deepEqual(published.at(-1)?.event['ids'], ['parent', 'child']);
+});
+
+// ─── 10.19: one collection per task list ─────────────────────────────────────
+
+const addList = (id: string, name: string, color: string, sortOrder: number): void => {
+  const i = taskLists.findIndex((l) => l['id'] === id);
+  if (i >= 0) taskLists.splice(i, 1);
+  taskLists.push({ id, userId: 'alice', name, color, sortOrder, isDefault: false, defaultFor: null });
+};
+const syncReport = (path: string, token: string) => dav('REPORT', path, { headers: { Depth: '1' }, ...xml(
+  `<d:sync-collection xmlns:d="DAV:"><d:sync-token>${token}</d:sync-token><d:prop><d:getetag/></d:prop></d:sync-collection>`) });
+const tokenOf = (text: string): string => /<d:sync-token>([^<]+)<\/d:sync-token>/.exec(text)![1]!;
+const defaultListId = (): string => taskLists.find((l) => l['defaultFor'] === 'alice')!['id'] as string;
+
+test('10.19: the home lists every task list (name, colour, VTODO); the default list stays at /tasks/', async () => {
+  addList('work', 'Arbeit', '#D13438', 2000);
+  const home = await dav('PROPFIND', '/dav/calendars/alice', { headers: { Depth: '1' } });
+  assert.equal(home.status, 207);
+  assert.match(home.text, /<d:href>\/dav\/calendars\/alice\/tasks\/<\/d:href>[\s\S]*?<d:displayname>Aufgaben<\/d:displayname>/);
+  assert.match(home.text, /<d:href>\/dav\/calendars\/alice\/tasks-work\/<\/d:href>[\s\S]*?<d:displayname>Arbeit<\/d:displayname><ic:calendar-color>#D13438<\/ic:calendar-color>/);
+  assert.equal((home.text.match(/<c:comp name="VTODO"\/>/g) ?? []).length, 2);
+  assert.equal((await dav('PROPFIND', `/dav/calendars/alice/tasks-${defaultListId()}/`, { headers: { Depth: '0' } })).status, 404, 'the default list only at /tasks/');
+  assert.equal((await dav('PROPFIND', '/dav/calendars/alice/tasks-nope/', { headers: { Depth: '0' } })).status, 404);
+  assert.equal((await dav('PROPFIND', '/dav/calendars/bob/tasks-work/', { user: 'bob', headers: { Depth: '0' } })).status, 404, 'another user\'s list');
+  assert.equal((await dav('MKCALENDAR', '/dav/calendars/alice/tasks-new/')).status, 403, 'no new list over MKCALENDAR');
+  const off = await dav('PROPFIND', '/dav/calendars/alice', { headers: { Depth: '1', 'X-Test-No-Tasks': '1' } });
+  assert.doesNotMatch(off.text, /tasks-work/);
+});
+
+test('10.19: PUT into a list collection; a PUT into another collection moves the task (old collection reports it gone)', async () => {
+  addList('work', 'Arbeit', '#D13438', 2000);
+  const WORK = '/dav/calendars/alice/tasks-work/';
+  assert.equal((await dav('PUT', `${WORK}w1.ics`, { headers: { 'If-None-Match': '*' }, body: vtodo('w1', 'SUMMARY:Im Büro') })).status, 201);
+  assert.equal(tasks.find((t) => t['id'] === 'w1')?.['listId'], 'work');
+  assert.equal((await dav('PUT', `${LIST}d1.ics`, { body: vtodo('d1', 'SUMMARY:Daheim') })).status, 201);
+  assert.equal(tasks.find((t) => t['id'] === 'd1')?.['listId'], defaultListId());
+  assert.equal((await dav('GET', `${LIST}w1.ics`)).status, 404, 'only in its own collection');
+  assert.equal((await dav('GET', `${WORK}w1.ics`)).status, 200);
+  const listing = await dav('PROPFIND', WORK, { headers: { Depth: '1' } });
+  assert.match(listing.text, /tasks-work\/w1\.ics/);
+  assert.doesNotMatch(listing.text, /d1\.ics/);
+
+  const defToken = tokenOf((await syncReport(LIST, '')).text);
+  const workToken = tokenOf((await syncReport(WORK, '')).text);
+  // a client moves d1 into "Arbeit": PUT of the same resource name there (If-None-Match: * — new in this collection)
+  const moved = await dav('PUT', `${WORK}d1.ics`, { headers: { 'If-None-Match': '*' }, body: vtodo('d1', 'SUMMARY:Daheim') });
+  assert.equal(moved.status, 201);
+  assert.equal(tasks.find((t) => t['id'] === 'd1')?.['listId'], 'work');
+  const defDelta = await syncReport(LIST, defToken);
+  assert.match(defDelta.text, /tasks\/d1\.ics<\/d:href><d:status>HTTP\/1\.1 404 Not Found/, 'gone from the default list');
+  assert.notEqual(tokenOf(defDelta.text), defToken);
+  const workDelta = await syncReport(WORK, workToken);
+  assert.match(workDelta.text, /tasks-work\/d1\.ics<\/d:href><d:propstat>/);
+  // the client's DELETE of the old resource finds nothing there — the task survives
+  assert.equal((await dav('DELETE', `${LIST}d1.ics`)).status, 404);
+  assert.ok(tasks.some((t) => t['id'] === 'd1'));
+  // another object (other UID) under the name of a task of another list does not overwrite that task
+  const other = await dav('PUT', `${LIST}d1.ics`, { headers: { 'If-None-Match': '*' }, body: vtodo('stranger', 'SUMMARY:Fremd') });
+  assert.equal(other.status, 409);
+  assert.deepEqual([tasks.find((t) => t['id'] === 'd1')?.['subject'], tasks.find((t) => t['id'] === 'd1')?.['listId']], ['Daheim', 'work']);
+});
+
+test('10.19: RELATED-TO maps to the parent; unknown parents leave the task top-level; a parent moves with its subtasks', async () => {
+  addList('work', 'Arbeit', '#D13438', 2000);
+  await dav('PUT', `${LIST}p.ics`, { body: vtodo('parent@client', 'SUMMARY:Umzug') });
+  assert.equal((await dav('PUT', `${LIST}k.ics`, { body: vtodo('kid@client', 'SUMMARY:Kartons', 'RELATED-TO;RELTYPE=PARENT:parent@client', 'CATEGORIES:Privat,Haus') })).status, 201);
+  const kid = tasks.find((t) => t['id'] === 'k')!;
+  assert.equal(kid['parentId'], 'p');
+  assert.deepEqual(kid['categories'], ['Privat', 'Haus']);
+  const text = unfold((await dav('GET', `${LIST}k.ics`)).text);
+  assert.match(text, /\r\nRELATED-TO;RELTYPE=PARENT:parent@client\r\n/);
+  assert.match(text, /\r\nCATEGORIES:Privat,Haus\r\n/);
+  // a webmail subtask (no stored VTODO) gets the relation from the column
+  await taskModel.create({ data: { id: 'web', userId: 'alice', subject: 'Web', parentId: 'p', listId: defaultListId() } });
+  assert.match(unfold((await dav('GET', `${LIST}web.ics`)).text), /\r\nRELATED-TO;RELTYPE=PARENT:parent@client\r\n/);
+
+  assert.equal((await dav('PUT', `${LIST}o.ics`, { body: vtodo('o', 'SUMMARY:Waise', 'RELATED-TO:unknown@client') })).status, 201);
+  assert.equal(tasks.find((t) => t['id'] === 'o')?.['parentId'], null, 'unknown parent → top-level');
+  // a subtask cannot leave its parent's list on its own (task rule → 403)
+  const alone = await dav('PUT', '/dav/calendars/alice/tasks-work/k.ics', { body: vtodo('kid@client', 'SUMMARY:Kartons', 'RELATED-TO:parent@client') });
+  assert.equal(alone.status, 403);
+  // the parent moves, its subtasks follow
+  assert.equal((await dav('PUT', '/dav/calendars/alice/tasks-work/p.ics', { body: vtodo('parent@client', 'SUMMARY:Umzug') })).status, 201);
+  assert.deepEqual(tasks.filter((t) => ['p', 'k', 'web'].includes(t['id'] as string)).map((t) => t['listId']), ['work', 'work', 'work']);
+});
+
+test('10.19: DELETE of a list collection deletes the list and its tasks; the default list is refused', async () => {
+  addList('old', 'Alt', '#000000', 3000);
+  await dav('PUT', '/dav/calendars/alice/tasks-old/x.ics', { body: vtodo('x', 'SUMMARY:x') });
+  assert.equal((await dav('DELETE', LIST)).status, 403);
+  published.length = 0;
+  assert.equal((await dav('DELETE', '/dav/calendars/alice/tasks-old/')).status, 204);
+  assert.equal(taskLists.some((l) => l['id'] === 'old'), false);
+  assert.equal(tasks.some((t) => t['id'] === 'x'), false);
+  assert.deepEqual(published.at(-1)?.event['ids'], ['x']);
+  assert.equal((await dav('PROPFIND', '/dav/calendars/alice/tasks-old/', { headers: { Depth: '0' } })).status, 404);
 });

@@ -78,6 +78,7 @@ export * from './sensitivity.js';
 export * from './follow-up.js';
 export * from './task-rules.js';
 export * from './task-store.js';
+export * from './task-lists.js';
 export * from './folder-permissions.js';
 export * from './flag-permissions.js';
 export * from './system-folders.js';

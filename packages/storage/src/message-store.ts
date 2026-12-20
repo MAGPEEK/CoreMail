@@ -424,13 +424,32 @@ export async function setFollowUp(
         completedAt: state.completedAt !== undefined ? state.completedAt : row.flagCompletedAt,
       }, now));
       const flags = flagsForFollowUp(row.flags, columns.flagStatus);
-      await tx.message.update({ where: { id: row.id }, data: { flags, ...columns, modSeq, changeKey: modSeq.toString() } });
+      // 10.19: a new reminder time fires again (the same time sent again keeps the marker)
+      const refire = (columns.flagReminderAt?.getTime() ?? null) !== (row.flagReminderAt?.getTime() ?? null);
+      await tx.message.update({
+        where: { id: row.id },
+        data: { flags, ...columns, ...(refire ? { flagReminderFiredAt: null } : {}), modSeq, changeKey: modSeq.toString() },
+      });
       out.push({ id: row.id, flags, modSeq });
     }
     // the follow-up flag never touches \Seen
     if (rows.length > 0) noteChange(mailboxId, 'flags', modSeq, rows.map((r) => r.folderId), false);
   }
   return out;
+}
+
+/**
+ * 10.19 reminder worker: claim the due follow-up reminder of a message — true for exactly one
+ * caller, only while the message is still flagged, not deleted and the reminder due and
+ * unfired. The fired marker is server-only bookkeeping that no protocol shows, so it
+ * deliberately allocates no modSeq and publishes no change.
+ */
+export async function claimFlagReminder(tx: MessageStoreTx, id: string, now: Date): Promise<boolean> {
+  const { count } = await tx.message.updateMany({
+    where: { id, flagStatus: 'flagged', deletedAt: null, flagReminderFiredAt: null, flagReminderAt: { lte: now } },
+    data: { flagReminderFiredAt: now },
+  });
+  return count === 1;
 }
 
 /** Soft-delete (expunge) messages; the change is visible as a modSeq bump. */

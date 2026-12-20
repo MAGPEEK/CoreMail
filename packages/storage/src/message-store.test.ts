@@ -371,6 +371,30 @@ test('9.4 follow-up: setFollowUp writes the flag + \\Flagged with one modSeq; IM
   assert.equal(byId('a')['modSeq'], 7n);
 });
 
+test('10.19 follow-up reminder: claimed once without a modSeq; a new reminder time fires again, the same time does not', async () => {
+  const at = new Date('2026-03-05T08:00:00Z');
+  const now = new Date('2026-03-05T09:00:00Z');
+  await prisma.$transaction((tx) => store.setFollowUp(tx, ['a'], { status: 'flagged', reminderAt: at }, { mailboxId: 'mb1' }));
+  assert.equal(byId('a')['flagReminderFiredAt'], null);
+  const modSeq = byId('a')['modSeq'];
+  assert.equal(await store.claimFlagReminder(prisma, 'a', new Date('2026-03-05T07:59:00Z')), false, 'not due yet');
+  assert.equal(await store.claimFlagReminder(prisma, 'a', now), true);
+  assert.equal(await store.claimFlagReminder(prisma, 'a', now), false, 'a second worker loses');
+  assert.equal(byId('a')['flagReminderFiredAt'], now);
+  assert.equal(byId('a')['modSeq'], modSeq, 'server-only marker: no modSeq');
+
+  // the same reminder sent again (a client resending the flag) keeps the marker
+  await prisma.$transaction((tx) => store.setFollowUp(tx, ['a'], { status: 'flagged', reminderAt: new Date(at.getTime()) }, { mailboxId: 'mb1' }));
+  assert.equal(byId('a')['flagReminderFiredAt'], now);
+  // a new time clears it
+  await prisma.$transaction((tx) => store.setFollowUp(tx, ['a'], { status: 'flagged', reminderAt: new Date('2026-03-06T08:00:00Z') }, { mailboxId: 'mb1' }));
+  assert.equal(byId('a')['flagReminderFiredAt'], null);
+  // a completed flag is never claimed
+  await prisma.$transaction((tx) => store.setFollowUp(tx, ['a'], { status: 'complete' }, { mailboxId: 'mb1' }));
+  assert.equal(await store.claimFlagReminder(prisma, 'a', new Date('2026-03-07T00:00:00Z')), false);
+  await prisma.$transaction((tx) => store.setFollowUp(tx, ['a'], { status: 'none' }, { mailboxId: 'mb1' }));
+});
+
 test('9.4 follow-up: a message created with \\Flagged (mail rule) is flagged; copies with new keywords follow them', async () => {
   const [created] = await prisma.$transaction((tx) => store.createMessages(tx, 'mb1', 'inbox', [
     { subject: 'r', date: new Date(), flags: ['\\Flagged'] },

@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, createLogger } from '@coremail/core';
 import { prisma, verifyMailCredentials, clientIpInfoFromRequest, isProtocolAllowed, isWebmailFeatureEnabled } from '@coremail/storage';
 import { isAccessTokenRevokedShared, mfaEnrolmentRefusal } from '@coremail/storage/auth';
-import { TASK_COLLECTION_ID } from './caldav/tasks.js';
+import { isTaskCollectionSegment } from './caldav/tasks.js';
 
 const log = createLogger('caldav:auth');
 
@@ -122,8 +122,8 @@ export async function davAuthMiddleware(
 export function davFeatureOf(rawPath: string): DavFeature | null {
   const path = rawPath.toLowerCase();
   if (path === '/calendars' || path.startsWith('/calendars/')) {
-    // 9.5: /calendars/<user>/tasks… is the task list (module "tasks")
-    return path.split('/')[3] === TASK_COLLECTION_ID ? 'tasks' : 'calendar';
+    // 9.5: /calendars/<user>/tasks… (10.19: also tasks-<listId>…) is a task list (module "tasks")
+    return isTaskCollectionSegment(path.split('/')[3] ?? '') ? 'tasks' : 'calendar';
   }
   if (path === '/addressbooks' || path.startsWith('/addressbooks/')) return 'contacts';
   return null;

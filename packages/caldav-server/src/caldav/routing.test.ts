@@ -61,6 +61,11 @@ function table(rows: Row[], defaults: () => Row) {
       Object.assign(row, a.data, { updatedAt: tick() });
       return row;
     },
+    updateMany: async (a: { where: Row; data: Row }) => { // 10.19: ensureDefaultTaskList backfill
+      const hit = rows.filter((r) => matches(r, a.where));
+      for (const r of hit) Object.assign(r, a.data, { updatedAt: tick() });
+      return { count: hit.length };
+    },
     delete: async (a: { where: Row }) => {
       const i = rows.findIndex((r) => matches(r, a.where));
       return rows.splice(i, 1)[0];
@@ -119,6 +124,7 @@ const db = {
   user: table([{ id: 'alice', email: 'alice@example.com', displayName: 'Alice' }], () => ({})),
   emailAlias: table([{ targetUserId: 'alice', active: true, address: 'team@example.com' }], () => ({})),
   task: table([], () => ({})), // 9.5: the calendar home lists the task list
+  taskList: table([], () => ({ color: '#0078D4', sortOrder: 0, isDefault: false })), // 10.19: one collection per list
 };
 
 (globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined, $transaction: async (fn: (tx: unknown) => unknown) => fn(db), ...db };

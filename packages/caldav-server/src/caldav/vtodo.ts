@@ -11,6 +11,9 @@
  *   CLASS PRIVATE / CONFIDENTIAL ↔ isPrivate
  *   RRULE ↔ rrule (a task repeats at most daily)
  *   first VALARM (absolute, or relative to DTSTART / DUE) ↔ reminder
+ *   CATEGORIES (every property, comma lists) ↔ categories (10.19; trimmed, unique, capped like REST)
+ *   RELATED-TO;RELTYPE=PARENT (or without RELTYPE) ↔ parentId (10.19; the parent's UID; CHILD /
+ *     SIBLING relations round-trip unchanged)
  *
  * The VTODO a client stored is kept (Task.icalData) and is the base of every read:
  * the task columns replace what they map, everything else — CATEGORIES, URL, X-
@@ -63,6 +66,10 @@ export interface TaskRow {
   priority: string;
   isPrivate: boolean;
   rrule: string | null;
+  /** 10.19 */
+  categories: string[];
+  /** 10.19: UID of the parent task (its `uid ?? id`); null / absent = top-level. */
+  parentUid?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -86,6 +93,10 @@ export interface VTodoFields {
   reminder: Date | null;
   /** An occurrence override (RECURRENCE-ID) is marked COMPLETED. */
   occurrenceCompleted: boolean;
+  /** 10.19: CATEGORIES, normalised. */
+  categories: string[];
+  /** 10.19: UID of the parent (RELATED-TO with RELTYPE PARENT or none), null when absent. */
+  parentUid: string | null;
 }
 
 // ─── Small helpers ───────────────────────────────────────────────────────────
@@ -103,6 +114,35 @@ function dateOf(c: IcalComponent, name: string, root: IcalComponent): Date | nul
   const p = getProperty(c, name);
   const v = p ? parseDateProperty(p, root) : null;
   return v && !isNaN(v.date.getTime()) ? v.date : null;
+}
+
+/** Caps of the REST task route (api-gateway routes/tasks.ts): 20 names of at most 50 characters. */
+const MAX_CATEGORIES = 20;
+const MAX_CATEGORY_LENGTH = 50;
+
+/** RFC 5545 §3.2.15: RELATED-TO without RELTYPE means PARENT. */
+const isParentRelation = (p: IcalProperty): boolean => (p.params['RELTYPE'] ?? 'PARENT').toUpperCase() === 'PARENT';
+
+/** The UID of the parent a VTODO names (first parent relation), null when none. */
+function parentUidOf(todo: IcalComponent): string | null {
+  const rel = getProperties(todo, 'RELATED-TO').find(isParentRelation);
+  return rel ? unescapeText(rel.value).trim() || null : null;
+}
+
+/** Category names as the REST API stores them: trimmed, non-empty, unique, capped. */
+export function normalizeTaskCategories(names: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of names) {
+    const name = raw.trim().slice(0, MAX_CATEGORY_LENGTH);
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out.slice(0, MAX_CATEGORIES);
+}
+
+/** CATEGORIES of a VTODO: every property, each a comma list of escaped texts (RFC 5545 §3.8.1.2). */
+function categoriesOf(todo: IcalComponent): string[] {
+  return normalizeTaskCategories(getProperties(todo, 'CATEGORIES')
+    .flatMap((p) => p.value.split(/(?<!\\),/).map(unescapeText)));
 }
 
 function masterTodo(root: IcalComponent): IcalComponent | undefined {
@@ -217,6 +257,8 @@ export function parseVTodoObject(icalText: string): VTodoValidation {
       rrule: rruleValue ? normTaskRrule(rruleValue) : null,
       reminder: alarm ? alarmInstant(alarm, start, due) : null,
       occurrenceCompleted: todos.some((t) => t !== todo && (getProperty(t, 'STATUS')?.value ?? '').trim().toUpperCase() === 'COMPLETED'),
+      categories: categoriesOf(todo),
+      parentUid: parentUidOf(todo),
     },
   };
 }
@@ -266,6 +308,7 @@ export function columnsFromVTodo(f: VTodoFields, current: TaskRow | null, icalDa
     rrule: f.rrule,
     uid: f.uid,
     icalData,
+    categories: f.categories,
   };
 }
 
@@ -320,6 +363,27 @@ function reminderAlarms(todo: IcalComponent, root: IcalComponent, reminder: Date
   return true;
 }
 
+const sameList = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** CATEGORIES: the stored properties while they name the same list, else one property (none when empty). */
+function applyCategories(todo: IcalComponent, categories: string[]): boolean {
+  if (sameList(categoriesOf(todo), categories)) return false;
+  return putProp(todo, 'CATEGORIES', categories.length > 0 ? prop('CATEGORIES', categories.map(escapeText).join(',')) : null);
+}
+
+/** Parent relations: the stored one while it names the parent, else one RELTYPE=PARENT (CHILD / SIBLING stay). */
+function applyParent(todo: IcalComponent, parentUid: string | null): boolean {
+  const isParent = (p: IcalProperty): boolean => p.name === 'RELATED-TO' && isParentRelation(p);
+  const parents = todo.properties.filter(isParent);
+  if (parentUid ? parents.length === 1 && unescapeText(parents[0]!.value).trim() === parentUid : parents.length === 0) return false;
+  const at = todo.properties.findIndex(isParent);
+  todo.properties = todo.properties.filter((p) => !isParent(p));
+  if (parentUid) {
+    todo.properties.splice(at >= 0 ? at : todo.properties.length, 0, prop('RELATED-TO', escapeText(parentUid), { RELTYPE: 'PARENT' }));
+  }
+  return true;
+}
+
 /** Apply the task columns to the VTODO; true when something changed. */
 function applyTask(todo: IcalComponent, root: IcalComponent, task: TaskRow): boolean {
   const status = normTaskStatus(task.status);
@@ -351,6 +415,8 @@ function applyTask(todo: IcalComponent, root: IcalComponent, task: TaskRow): boo
       : storedRrule && normTaskRrule(storedRrule.value.trim()) === task.rrule ? storedRrule : prop('RRULE', task.rrule)),
     ...(task.rrule ? [] : [putProp(todo, 'RDATE', null), putProp(todo, 'EXDATE', null)]),
     reminderAlarms(todo, root, task.reminder, task.subject),
+    applyCategories(todo, task.categories),
+    applyParent(todo, task.parentUid ?? null),
   ];
   return changes.some(Boolean);
 }

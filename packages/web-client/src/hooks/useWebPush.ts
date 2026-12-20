@@ -86,10 +86,27 @@ async function vapidKey(): Promise<string> {
   return publicKey;
 }
 
-async function register(sub: PushSubscription, showPreview: boolean): Promise<void> {
-  const body = subscribeBody(sub.toJSON(), showPreview);
+async function register(sub: PushSubscription, showPreview: boolean, keep: string[] = []): Promise<void> {
+  const body = subscribeBody(sub.toJSON(), showPreview, keep);
   if (!body) throw new Error('Das Abonnement des Browsers ist unvollständig.');
   await api.post('/push/subscribe', body);
+}
+
+/**
+ * 10.19.0: subscriptions made before server reminders listen to `mail.new` only;
+ * re-register them once per page load so they also get `calendar.reminder`
+ * (same device opt-in, preview choice kept). Best effort, silent.
+ */
+let topicsChecked = false;
+export async function upgradePushTopics(): Promise<void> {
+  if (topicsChecked || !hasServiceWorker() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  topicsChecked = true;
+  const reg = await navigator.serviceWorker.getRegistration(SW_URL);
+  const sub = await reg?.pushManager.getSubscription();
+  if (!sub) return;
+  const rows = await api.get<Array<{ endpoint: string; topics?: string[]; showPreview?: boolean }>>('/push/subscriptions');
+  const row = rows.find((r) => r.endpoint === sub.endpoint);
+  if (row && !row.topics?.includes('calendar.reminder')) await register(sub, !!row.showPreview, row.topics);
 }
 
 export interface WebPushState {

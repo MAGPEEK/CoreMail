@@ -54,10 +54,12 @@ export interface SubscriptionJson {
 }
 
 /** Body of POST /api/v1/push/subscribe for a browser subscription (null when incomplete). */
-export function subscribeBody(sub: SubscriptionJson, showPreview: boolean): Record<string, unknown> | null {
+/** `keep`: topics the server already has for this device; they stay subscribed. */
+export function subscribeBody(sub: SubscriptionJson, showPreview: boolean, keep: string[] = []): Record<string, unknown> | null {
   const { endpoint, keys } = sub;
   if (!endpoint || !keys?.p256dh || !keys.auth) return null;
-  return { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, topics: ['mail.new'], showPreview };
+  const topics = [...new Set(['mail.new', 'calendar.reminder', ...keep])];
+  return { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, topics, showPreview };
 }
 
 /**

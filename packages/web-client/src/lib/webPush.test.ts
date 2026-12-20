@@ -24,10 +24,13 @@ test('urlBase64ToUint8Array decodes unpadded base64url', () => {
 
 test('subscribeBody: complete subscriptions only, mail.new topic, preview flag', () => {
   assert.deepEqual(subscribeBody({ endpoint: 'https://push.example/x', keys: { p256dh: 'p', auth: 'a' } }, true), {
-    endpoint: 'https://push.example/x', keys: { p256dh: 'p', auth: 'a' }, topics: ['mail.new'], showPreview: true,
+    endpoint: 'https://push.example/x', keys: { p256dh: 'p', auth: 'a' }, topics: ['mail.new', 'calendar.reminder'], showPreview: true,
   });
   assert.equal(subscribeBody({ endpoint: 'https://push.example/x', keys: { p256dh: 'p' } }, false), null);
   assert.equal(subscribeBody({}, false), null);
+  // 10.19.0 topic upgrade keeps what the device already had
+  assert.deepEqual(subscribeBody({ endpoint: 'e', keys: { p256dh: 'p', auth: 'a' } }, false, ['mail.new', 'system.alert'])?.['topics'],
+    ['mail.new', 'calendar.reminder', 'system.alert']);
 });
 
 test('openMessageTarget: only the worker message type and webmail /mail paths', () => {

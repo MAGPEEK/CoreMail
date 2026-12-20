@@ -5,15 +5,23 @@
  * next task of a completed recurring task exactly once and never revive the rule of a
  * completed occurrence.
  *
+ * 10.19 (docs/tasks.md): lists, one subtask level and manual order — a new task joins the
+ * user's default list (or its parent's list) at the end; a subtask's parent is a top-level
+ * task of the same user and list, a subtask never repeats; moving a parent to another list
+ * moves its subtasks; deleting a task deletes its subtasks, deleting a list its tasks — always
+ * with DAV tombstones. The reminder worker's fired marker is written here too.
+ *
  * Realtime announcements stay with the callers (REST: announceOnWrite, CalDAV and
  * ActiveSync: announceUserEvent with the saved and the next task) — they know the acting
  * user and the protocol.
  */
-import type { Task } from '@prisma/client';
+import type { Prisma, Task } from '@prisma/client';
 import { prisma } from './prisma/index.js';
 import {
   applyTaskProgress, nextTaskOccurrence, normTaskStatus, type TaskProgress, type TaskProgressPatch,
 } from './task-rules.js';
+import { davTaskCollection, deleteWithTombstones } from './dav-tombstones.js';
+import { ensureDefaultTaskList, findOwnTaskList, TASK_SORT_STEP, TaskRuleError } from './task-lists.js';
 
 /** A task row (Prisma model Task). */
 export type StoredTask = Task;
@@ -38,9 +46,69 @@ export interface TaskColumns {
   /** 9.5 CalDAV: iCal UID (null = the task id) and the VTODO the client stored. */
   uid?: string | null;
   icalData?: string | null;
+  /** 10.19: one of the user's lists (absent on create = the default list / the parent's list). */
+  listId?: string;
+  /** 10.19: parent task (null = top-level). */
+  parentId?: string | null;
+  /** 10.19: position among its siblings (absent on create / list change = at the end). */
+  sortOrder?: number;
+  categories?: string[];
 }
 
 const NEW_TASK: TaskProgress = { status: 'NOT_STARTED', percentComplete: 0, completedAt: null };
+
+const sameTime = (a: Date | null, b: Date | null): boolean => (a?.getTime() ?? null) === (b?.getTime() ?? null);
+
+/** Sort position after the last sibling (same list and parent). */
+async function endOfList(userId: string, listId: string, parentId: string | null): Promise<number> {
+  const last = await prisma.task.aggregate({ where: { userId, listId, parentId }, _max: { sortOrder: true } });
+  return (last._max?.sortOrder ?? 0) + TASK_SORT_STEP;
+}
+
+interface Placement { listId?: string; parentId?: string | null; sortOrder?: number }
+
+/**
+ * List / parent / position of a new task (`task` null) or of an update, after the 10.19
+ * rules; throws {@link TaskRuleError}. Only the fields to write are returned.
+ */
+async function placement(userId: string, task: Task | null, columns: TaskColumns, rrule: string | null): Promise<Placement> {
+  const parentId = columns.parentId !== undefined ? columns.parentId : task?.parentId ?? null;
+  const parentChanged = columns.parentId !== undefined && columns.parentId !== (task?.parentId ?? null);
+  // an update that touches neither list, parent nor (on a subtask) the rule needs no lookup
+  if (task && !parentChanged && columns.listId === undefined && !(parentId && rrule)) return {};
+
+  let listId = columns.listId;
+  if (parentId) {
+    if (rrule) throw new TaskRuleError('SUBTASK_RRULE', 'A subtask cannot repeat');
+    const parent = await prisma.task.findFirst({ where: { id: parentId, userId }, select: { id: true, parentId: true, listId: true } });
+    if (!parent || parent.id === task?.id) throw new TaskRuleError('PARENT_NOT_FOUND', 'Unknown parent task');
+    if (parent.parentId) throw new TaskRuleError('NESTED_SUBTASK', 'A subtask cannot have subtasks');
+    if (task && parentChanged && await prisma.task.count({ where: { parentId: task.id } }) > 0) {
+      throw new TaskRuleError('NESTED_SUBTASK', 'A task with subtasks cannot become a subtask');
+    }
+    const parentList = parent.listId ?? (await ensureDefaultTaskList(userId)).id;
+    if (listId !== undefined && listId !== parentList) {
+      throw new TaskRuleError(task && !parentChanged ? 'SUBTASK_MOVE' : 'PARENT_OTHER_LIST', 'A subtask stays in the list of its parent');
+    }
+    listId = parentList;
+  } else if (listId !== undefined) {
+    if (!(await findOwnTaskList(userId, listId))) throw new TaskRuleError('LIST_NOT_FOUND', 'Unknown task list');
+  } else if (!task) {
+    listId = (await ensureDefaultTaskList(userId)).id;
+  }
+
+  const moved = listId !== undefined && listId !== (task?.listId ?? null);
+  const out: Placement = {
+    ...(moved ? { listId } : {}),
+    ...(columns.parentId !== undefined ? { parentId: columns.parentId } : {}),
+  };
+  // a new task, or one that changed list or parent, goes to the end unless a position was given
+  const target = listId ?? task?.listId;
+  if (columns.sortOrder === undefined && target && (!task || moved || parentChanged)) {
+    out.sortOrder = await endOfList(userId, target, parentId);
+  }
+  return out;
+}
 
 /** Create a task; `id` is the CalDAV resource name (absent = generated). */
 export async function createTaskWithRules(
@@ -52,8 +120,9 @@ export async function createTaskWithRules(
   id?: string,
 ): Promise<Task> {
   const progress = applyTaskProgress(NEW_TASK, patch, now);
+  const placed = await placement(userId, null, columns, columns.rrule ?? null);
   return prisma.task.create({
-    data: { ...columns, ...(id !== undefined ? { id } : {}), userId, subject, ...progress },
+    data: { ...columns, ...placed, ...(id !== undefined ? { id } : {}), userId, subject, ...progress },
   });
 }
 
@@ -83,6 +152,9 @@ function withKeptRule(task: Task, columns: TaskColumns, status: TaskProgress['st
  * status rules. Completing a recurring occurrence removes its rule and creates the next
  * task — as a conditional update (only while the task is still open) in one transaction
  * with the creation, so a concurrent or repeated completion creates nothing.
+ * 10.19: list / parent rules ({@link TaskRuleError}); a parent that changes list takes its
+ * subtasks along; a new reminder time clears the fired marker (the same time sent again —
+ * every CalDAV PUT / EAS Sync does — keeps it).
  */
 export async function updateTaskWithRules(
   task: Task,
@@ -95,6 +167,7 @@ export async function updateTaskWithRules(
   const progress = progressTouched ? applyTaskProgress(current, patch, now) : current;
   const written = withKeptRule(task, columns, progress.status);
   const rrule = written.rrule !== undefined ? written.rrule : task.rrule;
+  const placed = await placement(task.userId, task, written, rrule);
   const justCompleted = progress.status === 'COMPLETED' && current.status !== 'COMPLETED';
   const next = justCompleted && rrule
     ? nextTaskOccurrence({
@@ -106,12 +179,32 @@ export async function updateTaskWithRules(
     : null;
 
   // only the fields that were sent (a one-field update must not rewrite the others)
-  const data = { ...written, ...(progressTouched ? progress : {}), ...(justCompleted && rrule ? { rrule: null } : {}) };
-  if (!next) return { updated: await prisma.task.update({ where: { id: task.id }, data }), created: null };
+  const data = {
+    ...written,
+    ...placed,
+    ...(progressTouched ? progress : {}),
+    ...(justCompleted && rrule ? { rrule: null } : {}),
+    ...(written.reminder !== undefined && !sameTime(written.reminder, task.reminder) ? { reminderFiredAt: null } : {}),
+  };
+  // a top-level task that changed list takes its subtasks along (same transaction)
+  const parentAfter = placed.parentId !== undefined ? placed.parentId : task.parentId;
+  const childList = placed.listId !== undefined && !parentAfter ? placed.listId : null;
+  const moveChildren = (tx: Prisma.TransactionClient) =>
+    (childList ? tx.task.updateMany({ where: { parentId: task.id, userId: task.userId }, data: { listId: childList } }) : Promise.resolve());
+
+  if (!next) {
+    if (!childList) return { updated: await prisma.task.update({ where: { id: task.id }, data }), created: null };
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.task.update({ where: { id: task.id }, data });
+      await moveChildren(tx);
+      return { updated, created: null };
+    });
+  }
   return prisma.$transaction(async (tx) => {
     const won = await tx.task.updateMany({ where: { id: task.id, userId: task.userId, status: { not: 'COMPLETED' } }, data });
     const row = await tx.task.findFirst({ where: { id: task.id, userId: task.userId } });
     if (won.count === 0 || !row) return { updated: row, created: null };
+    await moveChildren(tx);
     const created = await tx.task.create({
       data: {
         userId: task.userId, subject: row.subject, body: row.body, bodyHtml: row.bodyHtml,
@@ -119,6 +212,9 @@ export async function updateTaskWithRules(
         totalWorkMinutes: row.totalWorkMinutes, mileage: row.mileage, billingInfo: row.billingInfo,
         companies: row.companies, status: 'NOT_STARTED', percentComplete: 0,
         rrule: next.rrule, dueDate: next.dueDate, startDate: next.startDate, reminder: next.reminder,
+        // 10.19: the next task stays in the list, at the place of this one, with its categories
+        ...(row.listId !== null ? { listId: row.listId } : {}),
+        sortOrder: row.sortOrder, categories: row.categories,
         // the next task is a new CalDAV resource (own UID = its id); the client's other
         // properties (CATEGORIES …) carry over through the stored VTODO
         ...(row.icalData !== null ? { icalData: row.icalData } : {}),
@@ -126,4 +222,82 @@ export async function updateTaskWithRules(
     });
     return { updated: row, created };
   });
+}
+
+/**
+ * 10.19: delete tasks of the user together with their subtasks, with one DAV tombstone each
+ * (CalDAV sync-collection), in one transaction; `then` runs inside it (the list delete).
+ * Returns the deleted ids (requested + subtasks); ids of other users are ignored.
+ */
+export async function deleteTasks(
+  userId: string,
+  ids: string[],
+  then?: (tx: Prisma.TransactionClient) => Promise<unknown>,
+): Promise<string[]> {
+  const rows = ids.length === 0 ? [] : await prisma.task.findMany({
+    where: { userId, OR: [{ id: { in: ids } }, { parentId: { in: ids } }] },
+    select: { id: true },
+  });
+  const all = rows.map((r) => r.id);
+  if (all.length === 0 && !then) return [];
+  await deleteWithTombstones(davTaskCollection(userId), all, false, async (tx) => {
+    if (all.length > 0) await tx.task.deleteMany({ where: { userId, id: { in: all } } });
+    if (then) await then(tx);
+  });
+  return all;
+}
+
+/**
+ * 10.19: delete a list with all its tasks (tombstones through {@link deleteTasks}). The
+ * default list cannot be deleted. Returns the deleted task ids, null when the list is unknown.
+ */
+export async function deleteTaskList(userId: string, listId: string): Promise<string[] | null> {
+  const list = await findOwnTaskList(userId, listId);
+  if (!list) return null;
+  if (list.isDefault) throw new TaskRuleError('DEFAULT_LIST', 'The default list cannot be deleted');
+  const ids = (await prisma.task.findMany({ where: { userId, listId }, select: { id: true } })).map((r) => r.id);
+  return deleteTasks(userId, ids, (tx) => tx.taskList.delete({ where: { id: listId } }));
+}
+
+/**
+ * 10.19: move a task to a list (its subtasks follow), at `sortOrder` or the end. A subtask
+ * moves only with its parent ({@link TaskRuleError} SUBTASK_MOVE). Null when unknown.
+ */
+export async function moveTask(userId: string, taskId: string, listId: string, sortOrder?: number): Promise<Task | null> {
+  const task = await prisma.task.findFirst({ where: { id: taskId, userId } });
+  if (!task) return null;
+  const { updated } = await updateTaskWithRules(task, { listId, ...(sortOrder !== undefined ? { sortOrder } : {}) }, {});
+  return updated;
+}
+
+/**
+ * 10.19: new order of tasks of one list (first = top): positions 1000, 2000, … in the given
+ * order; tasks left out keep theirs. Every id must be a task of the user in that list.
+ */
+export async function reorderTasks(userId: string, listId: string, ids: string[]): Promise<void> {
+  const list = await findOwnTaskList(userId, listId);
+  if (!list) throw new TaskRuleError('LIST_NOT_FOUND', 'Unknown task list');
+  if (list.isDefault) await ensureDefaultTaskList(userId); // old tasks join the default list first
+  const unique = [...new Set(ids)];
+  const inList = await prisma.task.count({ where: { userId, listId, id: { in: unique } } });
+  if (inList !== unique.length) throw new TaskRuleError('TASK_NOT_IN_LIST', 'Every task must belong to the list');
+  await prisma.$transaction(async (tx) => {
+    for (const [i, id] of unique.entries()) {
+      await tx.task.updateMany({ where: { id, userId }, data: { sortOrder: (i + 1) * TASK_SORT_STEP } });
+    }
+  });
+}
+
+/**
+ * 10.19 reminder worker: claim a due reminder — true for exactly one caller. Only while it is
+ * still due, unfired, open and unchanged since `task` was read (a concurrent edit is picked up
+ * by the next run). The marker is server bookkeeping: `updatedAt` (CalDAV ETag, EAS version)
+ * is written back unchanged, so firing never makes clients re-sync the task.
+ */
+export async function claimTaskReminder(task: Pick<Task, 'id' | 'updatedAt'>, now: Date): Promise<boolean> {
+  const { count } = await prisma.task.updateMany({
+    where: { id: task.id, updatedAt: task.updatedAt, reminderFiredAt: null, reminder: { lte: now }, status: { not: 'COMPLETED' } },
+    data: { reminderFiredAt: now, updatedAt: task.updatedAt },
+  });
+  return count === 1;
 }

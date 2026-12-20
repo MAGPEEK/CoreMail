@@ -59,7 +59,7 @@ const inputCls = 'w-full border border-line-strong rounded px-2 py-1.5 text-sm b
 const labelCls = 'block text-xs font-medium text-fg-muted mb-1';
 
 /** Escapes plain text of a pre-9.4 task for the rich-text note. */
-function textToHtml(text: string): string {
+export function textToHtml(text: string): string {
   return text ? `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>` : '';
 }
 

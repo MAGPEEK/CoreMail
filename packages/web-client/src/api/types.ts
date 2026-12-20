@@ -297,6 +297,25 @@ export interface Task {
   billingInfo?: string;
   companies?: string;
   bodyHtml?: string;
+  // 10.19: lists, subtasks, order, categories, server reminder marker
+  listId?: string | null;
+  parentId?: string | null;
+  sortOrder?: number;
+  categories?: string[];
+  reminderFiredAt?: string | null;
+}
+
+/** 10.19: a task list of the user (GET /task-lists). */
+export interface TaskList {
+  id: string;
+  name: string;
+  color: string;
+  icon: string | null;
+  sortOrder: number;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+  openCount: number;
 }
 
 export interface Note {

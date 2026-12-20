@@ -6,6 +6,8 @@
  * Events:
  *   mailbox    { mailbox: "own"|"shared:<id>"|"delegated:<id>", kinds, folderIds?, sharedMailboxId? }
  *   calendar | tasks | contacts | notes | settings | quota   typed user events
+ *   reminder   { type: 'reminder', reminder: { kind: 'task'|'mail', id, title, remindAt, dueAt } } — fired by the
+ *              server reminder worker (10.19: the browser no longer fires task and flag reminders itself)
  *   mail:new   new mail (hint only — the `mailbox` event refreshes the lists)
  *   branding   the branding changed (refetched by the branding store)
  */
@@ -16,6 +18,9 @@ import { PHOTO_LOOKUP_KEY } from './photoDirectory.ts';
 
 export type QueryKey = readonly unknown[];
 
+/** 10.19: a reminder the server fired (toast + bell entry; key = once per task / mail and time). */
+export interface ServerReminder { kind: 'task' | 'mail'; id: string; title: string; key: string }
+
 export interface RealtimePlan {
   /** Query key prefixes to invalidate. */
   invalidate: QueryKey[];
@@ -23,6 +28,8 @@ export interface RealtimePlan {
   hint?: string;
   /** Translation key of the hint (the hook translates it); used instead of `hint`. */
   hintKey?: 'realtime_calendar_shared' | 'realtime_calendar_unshared';
+  /** A reminder fired by the server. */
+  serverReminder?: ServerReminder;
   /** Re-read the public branding. */
   refreshBranding?: boolean;
   /** Re-read the roaming preferences (hooks/usePreferencesSync.ts — not a query). */
@@ -37,7 +44,7 @@ export const SAFETY_REFETCH_MS = 15 * 60_000;
 
 /** SSE event names the webmail listens to. */
 export const REALTIME_EVENTS = [
-  'mailbox', 'mail:new', 'calendar', 'tasks', 'contacts', 'notes', 'settings', 'quota', 'branding',
+  'mailbox', 'mail:new', 'calendar', 'tasks', 'contacts', 'notes', 'settings', 'quota', 'branding', 'reminder',
 ] as const;
 export type RealtimeEventName = typeof REALTIME_EVENTS[number];
 
@@ -118,6 +125,17 @@ function newMailHint(d: Obj): string {
   return `${from}: ${subject}`;
 }
 
+function reminderPlan(d: Obj): RealtimePlan {
+  // the fired marker of the task / mail changed, so lists re-read it
+  const invalidate: QueryKey[] = [['tasks'], ['follow-up']];
+  const r = d['reminder'];
+  if (!r || typeof r !== 'object') return { invalidate };
+  const { kind, id, title, remindAt } = r as Obj;
+  if ((kind !== 'task' && kind !== 'mail') || typeof id !== 'string' || !id || typeof title !== 'string') return { invalidate };
+  const at = typeof remindAt === 'string' ? new Date(remindAt).getTime() : NaN;
+  return { invalidate, serverReminder: { kind, id, title: title.trim() || '(Kein Betreff)', key: `${kind}:${id}:${Number.isNaN(at) ? '' : at}` } };
+}
+
 /** The plan for one event; unknown events and malformed data change nothing. */
 export function realtimePlan(name: string, data: unknown): RealtimePlan {
   const d: Obj = data && typeof data === 'object' && !Array.isArray(data) ? data as Obj : {};
@@ -126,11 +144,12 @@ export function realtimePlan(name: string, data: unknown): RealtimePlan {
     case 'mail:new': return { invalidate: [], hint: newMailHint(d) };
     case 'calendar': return calendarPlan(d);
     // tasks with a due date show in the calendar as well
-    case 'tasks': return { invalidate: [['tasks'], ['calendar-events']] };
+    case 'tasks': return { invalidate: [['tasks'], ['task-lists'], ['calendar-events']] };
     case 'contacts': return { invalidate: [['contacts']] };
     case 'notes': return { invalidate: [['notes'], ['note-detail']] };
     case 'settings': return settingsPlan(d);
     case 'quota': return { invalidate: [['user-quota'], ['user-storage'], ['shared-mailbox-quota']] };
+    case 'reminder': return reminderPlan(d);
     case 'branding': return { invalidate: [], refreshBranding: true };
     default: return { invalidate: [] };
   }

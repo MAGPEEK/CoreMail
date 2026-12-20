@@ -33,8 +33,16 @@ const taskModel = {
     return { count: rows.length };
   },
   findFirst: async (a: { where: Row }) => { const r = tasks.find((t) => matches(t, a.where)); return r ? { ...r } : null; },
+  findMany: async (a: { where: Row }) => tasks.filter((t) => matches(t, a.where)).map((t) => ({ ...t })),
+  aggregate: async () => ({ _max: { sortOrder: null } }),
 };
-const db = { $on: () => undefined, task: taskModel, $transaction: async (fn: (tx: unknown) => unknown) => fn(db) };
+// 10.19: the default task list every new task joins (storage task-lists.ts; full rules in task-lists.test.ts)
+const lists: Row[] = [];
+const taskListModel = {
+  findUnique: async (a: { where: Row }) => lists.find((l) => matches(l, a.where)) ?? null,
+  create: async (a: { data: Row }) => { const row = { id: `l${++seq}`, ...a.data }; lists.push(row); return row; },
+};
+const db = { $on: () => undefined, task: taskModel, taskList: taskListModel, $transaction: async (fn: (tx: unknown) => unknown) => fn(db) };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 
 const { createTaskWithRules, updateTaskWithRules } = await import('./task-store.js');

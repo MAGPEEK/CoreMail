@@ -106,7 +106,6 @@ export function ComposeFields(p: Props) {
         <input
           id={ids.subject}
           value={p.subject}
-          placeholder={t('compose_subject_placeholder')}
           onChange={(e) => p.onSubject(e.target.value)}
           className="flex-1 min-w-0 text-[1.0714rem] font-medium bg-transparent text-fg placeholder:text-fg-subtle outline-none py-1 rounded-sm focus-visible:ring-2 focus-visible:ring-accent-fg"
         />

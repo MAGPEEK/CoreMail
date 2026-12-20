@@ -49,7 +49,9 @@ const db = installFakeDb({
     event('evX', 'calX', 'Fremd', '2026-11-20T08:00:00Z'),
   ],
   task: [{ id: 't1', userId: 'u1', subject: 'Steuer', body: '', bodyHtml: '', status: 'NOT_STARTED', priority: 'NORMAL', percentComplete: 0,
-    startDate: null, dueDate: new Date('2026-11-30T16:00:00Z'), completedAt: null, reminder: null, isPrivate: false, rrule: null, updatedAt: new Date('2026-11-01T00:00:00Z') }],
+    startDate: null, dueDate: new Date('2026-11-30T16:00:00Z'), completedAt: null, reminder: null, isPrivate: false, rrule: null, categories: [],
+    listId: null, parentId: null, sortOrder: 0, updatedAt: new Date('2026-11-01T00:00:00Z') }],
+  taskList: [],
   note: [{ id: 'n1', userId: 'u1', subject: 'Idee', body: 'Text', color: 'YELLOW', categories: ['Privat'], updatedAt: new Date('2026-11-01T00:00:00Z') }],
   activeSyncDevice: [
     { id: 'd1', userId: 'u1', deviceId: 'dev1', status: 'OK', policyKey: '42', protocolVersion: '14.1', syncKeys: {} },
@@ -104,6 +106,7 @@ async function folderSync(key: string, dev = 'dev1', version: V = '14.1') {
     status: kid(t, 'Status')!.text, key: kid(t, 'SyncKey')?.text ?? '',
     add: kids(ch, 'Add').map((a) => `${kid(a, 'ServerId')!.text}=${kid(a, 'DisplayName')!.text}/${kid(a, 'Type')!.text}`),
     del: kids(ch, 'Delete').map((a) => kid(a, 'ServerId')!.text),
+    upd: kids(ch, 'Update').map((a) => `${kid(a, 'ServerId')!.text}=${kid(a, 'DisplayName')!.text}/${kid(a, 'Type')!.text}`),
   };
 }
 async function setPolicy(feature: string | null) {
@@ -349,4 +352,67 @@ test('MeetingResponse: the accepted meeting is in the default calendar and reach
   const r = await sync('cal:calA', calKey);
   assert.ok(r.adds.includes(calendarId), `${calendarId} in ${r.adds}`);
   assert.deepEqual(['MeetingStatus', 'ResponseType', 'OrganizerEmail'].map((n) => kid(r.data(calendarId), n)?.text), ['3', '3', 'olga@ext.test']);
+});
+
+test('10.19: one task folder per list (default 7, others 15) with FolderSync deltas; Sync per list; MoveItems between task folders', async () => {
+  const dev = 'dev3';
+  rows('activeSyncDevice').push({ id: 'd3', userId: 'u1', deviceId: dev, status: 'OK', policyKey: '42', protocolVersion: '14.1', syncKeys: {} });
+  rows('taskList').push(
+    { id: 'work', userId: 'u1', name: 'Arbeit', color: '#D13438', isDefault: false, defaultFor: null, sortOrder: 2000, createdAt: new Date(5) },
+    { id: 'carols', userId: 'u2', name: 'Fremd', color: '#000000', isDefault: false, defaultFor: null, sortOrder: 1000, createdAt: new Date(6) },
+  );
+  const task = (id: string, listId: string, parentId: string | null = null) => ({
+    id, userId: 'u1', subject: id, body: '', bodyHtml: '', status: 'NOT_STARTED', priority: 'NORMAL', percentComplete: 0, startDate: null,
+    dueDate: null, completedAt: null, reminder: null, isPrivate: false, rrule: null, categories: ['Büro'], listId, parentId, sortOrder: 0,
+    updatedAt: new Date('2026-11-01T00:00:00Z'),
+  });
+  rows('task').push(task('w1', 'work'), task('w2', 'work', 'w1'));
+
+  const fs0 = await folderSync('0', dev);
+  assert.deepEqual(fs0.add.filter((a) => a.startsWith('tasks:')), ['tasks:default=Aufgaben/7', 'tasks:work=Arbeit/15'], 'own lists only');
+  const defaultId = rows('taskList').find((l) => l['defaultFor'] === 'u1')!['id'] as string;
+  assert.equal((await sync(`tasks:${defaultId}`, '0', { dev })).status, '8', 'the default list only as tasks:default');
+  assert.equal((await sync('tasks:carols', '0', { dev })).status, '8', 'another user\'s list');
+
+  // Sync per list: a subtask is a plain task with its categories
+  const work = await sync('tasks:work', (await sync('tasks:work', '0', { dev })).key, { dev });
+  assert.deepEqual([work.cls, work.adds.sort()], ['Tasks', ['w1', 'w2']]);
+  assert.deepEqual(kids(kid(work.data('w2'), 'Categories'), 'Category').map((c) => c.text), ['Büro']);
+  const def = await sync('tasks:default', (await sync('tasks:default', '0', { dev })).key, { dev });
+  assert.ok(def.adds.includes('t1') && !def.adds.includes('w1'), `${def.adds}`);
+
+  // a device Add in the "Arbeit" folder creates the task in that list; a device Change keeps the parent
+  const added = await sync('tasks:work', work.key, { dev, commands: [A(0x07, [A(0x0c, 'c-w'), A(0x1d, [T(0x20, 'Neu im Büro')])])] });
+  const newId = kid(added.responses[0], 'ServerId')!.text!;
+  assert.equal(row('task', newId)['listId'], 'work');
+  const changed = await sync('tasks:work', added.key, { dev, commands: [A(0x08, [A(0x0d, 'w2'), A(0x1d, [T(0x20, 'w2 neu')])])] });
+  assert.deepEqual([row('task', 'w2')['subject'], row('task', 'w2')['parentId'], row('task', 'w2')['listId']], ['w2 neu', 'w1', 'work']);
+  let workKey = (await sync('tasks:work', changed.key, { dev })).key;
+  let defKey = def.key;
+
+  // MoveItems: a subtask alone cannot leave its parent's list; the parent moves and takes it along
+  const move = async (id: string, src: string, dst: string) => {
+    const req = [5, 0x05, [[5, 0x06, [[5, 0x07, id], [5, 0x08, src], [5, 0x09, dst]]]]] as WNode;
+    const r = kid(decodeWbxml(await handleMoveItems(decodeWbxml(clientWbxml(req)), 'u1', dev, '14.1')), 'Response')!;
+    return `${kid(r, 'Status')?.text}:${kid(r, 'DstMsgId')?.text ?? ''}`;
+  };
+  assert.equal(await move('w2', 'tasks:work', 'tasks:default'), '1:', 'subtask alone');
+  assert.equal(await move('w1', 'tasks:work', 'tasks:carols'), '2:', 'not an own list');
+  assert.equal(await move('w1', 'tasks:work', 'tasks:default'), '3:w1');
+  assert.deepEqual([row('task', 'w1')['listId'], row('task', 'w2')['listId']], [defaultId, defaultId]);
+  const src = await sync('tasks:work', workKey, { dev });
+  assert.deepEqual(src.deletes, ['w2'], 'the subtask that followed leaves the source folder; the moved one the device moved itself');
+  workKey = src.key;
+  const dst = await sync('tasks:default', defKey, { dev });
+  assert.deepEqual(dst.adds, ['w2'], 'and arrives in the destination');
+  defKey = dst.key;
+
+  // FolderSync deltas: a renamed list → Update, a deleted list → Delete, a new one → Add
+  row('taskList', 'work')['name'] = 'Job';
+  rows('taskList').push({ id: 'home', userId: 'u1', name: 'Haus', color: '#00AA00', isDefault: false, defaultFor: null, sortOrder: 3000, createdAt: new Date(7) });
+  const fs1 = await folderSync(fs0.key, dev);
+  assert.deepEqual([fs1.add, fs1.upd, fs1.del], [['tasks:home=Haus/15'], ['tasks:work=Job/15'], []]);
+  rows('taskList').splice(rows('taskList').findIndex((l) => l['id'] === 'home'), 1);
+  const fs2 = await folderSync(fs1.key, dev);
+  assert.deepEqual([fs2.add, fs2.upd, fs2.del], [[], [], ['tasks:home']]);
 });

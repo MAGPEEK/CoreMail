@@ -84,6 +84,8 @@ test('path → module: every switchable area, nothing for mail, admin and events
     ['GET', '/api/v1/contacts', ['contacts']],
     ['GET', '/api/v1/contacts/gal', ['contacts']],
     ['POST', '/api/v1/tasks', ['tasks']],
+    ['GET', '/api/v1/task-lists', ['tasks']], // 10.19
+    ['DELETE', '/api/v1/task-lists/l1', ['tasks']],
     ['GET', '/api/v1/notes/abc', ['notes']],
     ['PUT', '/api/v1/user/rules/r1', ['rules']],
     ['GET', '/api/v1/user/signatures', ['signatures']],

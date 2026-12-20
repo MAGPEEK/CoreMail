@@ -95,7 +95,9 @@ test('card layout: header row on top, fields, the formatting bar above the body;
     assert.match(code, /<CommandBar\b/, `${f} uses the shared command bar (roving focus, overflow)`);
     assert.doesNotMatch(code, /role="tab(list|panel)?"/, f);
   }
-  assert.match(read('components/compose/ComposeFields.tsx'), /placeholder=\{t\('compose_subject_placeholder'\)\}/);
+  // 10.19.0: recipient and subject fields carry their row label only, no placeholder text
+  assert.doesNotMatch(read('components/compose/ComposeFields.tsx'), /placeholder=/);
+  assert.doesNotMatch(read('components/compose/RecipientField.tsx'), /compose_add_recipient/);
   const header = read('components/compose/ComposeCommandRow.tsx');
   assert.match(header, /tone: 'primary'/, 'Senden is the accent-filled control');
   assert.equal((header.match(/tone: 'primary'/g) ?? []).length, 1, 'and the only one');

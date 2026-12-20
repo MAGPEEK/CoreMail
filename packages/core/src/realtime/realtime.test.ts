@@ -55,6 +55,19 @@ test('parseUserEvent: typed fields only', () => {
   assert.equal(ev.parseUserEvent('nope'), null);
 });
 
+test('10.19 parseUserEvent: reminder events carry a validated, clipped payload', () => {
+  const reminder = { kind: 'task', id: 't1', title: 'Bericht', remindAt: '2026-12-20T09:00:00.000Z', dueAt: null };
+  assert.deepEqual(ev.parseUserEvent(JSON.stringify({ type: 'reminder', reminder, extra: 1 })), { type: 'reminder', reminder });
+  const long = ev.parseUserEvent(JSON.stringify({ type: 'reminder', reminder: { ...reminder, kind: 'mail', title: 'x'.repeat(900), dueAt: '2026-12-21T00:00:00.000Z' } }));
+  assert.equal(long?.reminder?.title.length, ev.MAX_REMINDER_TITLE);
+  assert.equal(long?.reminder?.dueAt, '2026-12-21T00:00:00.000Z');
+  for (const bad of [undefined, { ...reminder, kind: 'event' }, { ...reminder, id: 'a:b' }, { ...reminder, remindAt: 'soon' }, { ...reminder, dueAt: 'x' }, { ...reminder, title: 1 }]) {
+    assert.equal(ev.parseUserEvent(JSON.stringify({ type: 'reminder', reminder: bad })), null, JSON.stringify(bad));
+  }
+  // other types never carry the field
+  assert.deepEqual(ev.parseUserEvent(JSON.stringify({ type: 'tasks', reminder })), { type: 'tasks' });
+});
+
 function capture() {
   const sent: Array<{ channel: string; message: string }> = [];
   globalThis.__realtimeRedis = { publish: async (channel, message) => { sent.push({ channel, message }); return 1; } };
