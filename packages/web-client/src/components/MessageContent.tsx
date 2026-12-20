@@ -16,12 +16,21 @@ import { textToQuotedHtml } from '../lib/mailHtml.js';
 import { attachmentAccess, parseImageDecision } from '../lib/webmailFeatures.js';
 import { toastError } from '../lib/errors.js';
 import { useUiStore } from '../store/ui.js';
+import type { MailboxRef } from '../lib/mailboxContext.js';
 import { MailBody } from './MailBody.js';
+
+/** Opens the compose for a reply / reply all / forward with the quoted original (also used for a hand-off from a message window). */
+export function openReply(msg: Message, mode: 'reply' | 'replyAll' | 'forward', mailbox: MailboxRef, imagesShown: boolean): void {
+  useUiStore.getState().openCompose({
+    mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: msg.bodyHtml || textToQuotedHtml(msg.bodyText ?? ''),
+    mailbox, showExternalImages: imagesShown,
+    ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
+  });
+}
 
 /** Reply / reply all / forward with the quoted original; sets \Answered on a reply. */
 export function useReplyTo(msg: Message | undefined, imagesShown: boolean): (mode: 'reply' | 'replyAll' | 'forward') => boolean {
   const qc = useQueryClient();
-  const openCompose = useUiStore((s) => s.openCompose);
   const mailbox = useActiveMailbox();
   const { base, readOnly } = mailbox;
   const patch = useMutation({
@@ -34,16 +43,11 @@ export function useReplyTo(msg: Message | undefined, imagesShown: boolean): (mod
   });
   return (mode) => {
     if (!msg) return false;
-    const quoted = msg.bodyHtml || textToQuotedHtml(msg.bodyText ?? '');
     if (mode !== 'forward' && !readOnly && !msg.flags.includes('\\Answered')) {
       // Set \Answered flag when Reply/Reply all is used
       patch.mutate({ flags: [...msg.flags, '\\Answered'] });
     }
-    openCompose({
-      mode, id: msg.id, subject: msg.subject, fromAddr: msg.fromAddr, bodyHtml: quoted, mailbox: mailbox.ref,
-      showExternalImages: imagesShown,
-      ...(mode === 'replyAll' ? { toAddrs: msg.toAddrs, ccAddrs: msg.ccAddrs } : {}),
-    });
+    openReply(msg, mode, mailbox.ref, imagesShown);
     return true;
   };
 }

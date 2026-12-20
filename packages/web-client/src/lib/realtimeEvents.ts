@@ -146,7 +146,7 @@ export function realtimePlan(name: string, data: unknown): RealtimePlan {
     // tasks with a due date show in the calendar as well
     case 'tasks': return { invalidate: [['tasks'], ['task-lists'], ['calendar-events']] };
     case 'contacts': return { invalidate: [['contacts']] };
-    case 'notes': return { invalidate: [['notes'], ['note-detail']] };
+    case 'notes': return { invalidate: [['notes'], ['notebooks'], ['note-detail']] };
     case 'settings': return settingsPlan(d);
     case 'quota': return { invalidate: [['user-quota'], ['user-storage'], ['shared-mailbox-quota']] };
     case 'reminder': return reminderPlan(d);

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { COMMAND_GROUPS, LEGACY_COMMANDS, RETIRED_CHROME, missingPlacements, type Place } from './commandPlacement.ts';
+import { ADDED_COMMANDS, COMMAND_GROUPS, LEGACY_COMMANDS, RETIRED_CHROME, missingPlacements, type Place } from './commandPlacement.ts';
 
 const src = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p: string) => readFileSync(join(src, p), 'utf8');
@@ -40,6 +40,14 @@ test('the inventory covers every removed surface', () => {
     'time-scale', 'today', 'view-dayGridMonth', 'view-timeGridDay', 'view-timeGridWeek', 'view-workWeek']);
   assert.deepEqual(ids('contactsRibbon').sort(), ['about', 'call', 'categorize', 'delete', 'edit', 'mail', 'new', 'new:contact', 'new:group',
     'shortcuts', 'sort-family', 'sort-given']);
+});
+
+test('commands added later keep a place too (10.20: In neuem Fenster öffnen in the reader "…" menu)', () => {
+  for (const c of ADDED_COMMANDS) {
+    assert.ok(c.places.length > 0, c.id);
+    for (const p of c.places) assert.ok(COMMAND_GROUPS[p].includes(c.id), `${c.id} in ${p}`);
+  }
+  assert.ok(ADDED_COMMANDS.some((c) => c.id === 'openWindow'));
 });
 
 test('only ribbon chrome is retired (collapse, tab row) — no command', () => {

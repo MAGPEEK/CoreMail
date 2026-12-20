@@ -278,6 +278,42 @@ test('notes: 14.1 Sync Add / device Add; 12.1 has no Notes class (Status 12, hie
   assert.equal((await sync('notes:default', '0', { dev: 'dev12', version: '12.1' })).status, '12');
 });
 
+test('10.20 notes: device Adds go to the default notebook; trashed notes are not listed (Delete at once); a device Delete trashes; unchanged text keeps the rich text', async () => {
+  const { deleteNote, restoreNote } = await import('@coremail/storage');
+  rows('note').push(
+    { id: 'nR', userId: 'u1', subject: 'Reich', body: 'Brot', bodyHtml: '<p>Brot</p>', categories: [], deletedAt: null, updatedAt: new Date('2026-11-02T00:00:00Z') },
+    { id: 'nT', userId: 'u1', subject: 'Weg', body: '', bodyHtml: null, categories: [], deletedAt: new Date('2026-11-03T00:00:00Z'), updatedAt: new Date('2026-11-03T00:00:00Z') },
+  );
+  const p = await sync('notes:default', '0');
+  const first = await sync('notes:default', p.key);
+  assert.ok(first.adds.includes('nR') && !first.adds.includes('nT'), 'a note in the trash is not sent');
+  const added = rows('note').find((n) => n['subject'] === 'Einkauf')!;
+  const def = rows('notebook').find((b) => b['isDefault'])!;
+  assert.equal(added['notebookId'], def['id'], 'a device Add lands in the default notebook');
+
+  // the webmail moves a note to the trash: the device gets a Delete, the row stays
+  await deleteNote('u1', 'n1');
+  const second = await sync('notes:default', first.key);
+  assert.deepEqual(second.deletes, ['n1']);
+  assert.ok(row('note', 'n1')['deletedAt']);
+
+  // the device deletes: the note goes to the trash, not away
+  const del = await sync('notes:default', second.key, { commands: [A(0x09, [A(0x0d, 'nR')])] });
+  assert.equal(del.status, '1');
+  assert.ok(row('note', 'nR')['deletedAt'], 'a device Delete moves the note to the trash');
+  // a Change of a trashed note is refused as unknown
+  const ch = await sync('notes:default', del.key, { commands: [A(0x08, [A(0x0d, 'nR'), A(0x1d, [[23, 0x05, 'x']])])] });
+  assert.equal(kid(ch.responses[0], 'Status')?.text, '8');
+
+  // restored in the webmail: the device gets it back; a Change with the same text keeps the HTML
+  await restoreNote('u1', 'nR');
+  const back = await sync('notes:default', ch.key);
+  assert.deepEqual(back.adds, ['nR']);
+  const same = await sync('notes:default', back.key, { commands: [A(0x08, [A(0x0d, 'nR'), A(0x1d, [[23, 0x05, 'Reich 2'], B(0x0a, [B(0x06, '1'), B(0x0b, 'Brot')])])])] });
+  assert.equal(same.status, '1');
+  assert.deepEqual([row('note', 'nR')['subject'], row('note', 'nR')['bodyHtml']], ['Reich 2', '<p>Brot</p>']);
+});
+
 test('12.1 device: calendar and tasks Sync with 12.1 tags only (no ResponseType, no FirstDayOfWeek)', async () => {
   for (const col of ['cal:calA', 'tasks:default']) {
     const p = await sync(col, '0', { dev: 'dev12', version: '12.1' });

@@ -9,7 +9,7 @@ import { httpHardening, httpServerOptions, hardenHttpServer, guardedRequestHandl
 import {
   connectDatabase, prisma, migrateMailboxCounters, repairFolderCounters, EXPIRY_RULES,
   getObjectStore, getStorageHealth, peekStorageHealth, startObjectStorageCleaner, type CleanerRedis,
-  startDeletedItemsPurger, type PurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis, startLogRetentionPurger, type LogPurgeRedis,
+  startDeletedItemsPurger, type PurgeRedis, startNoteTrashPurger, type NotePurgeRedis, startMailboxAccessAuditPurger, type AccessPurgeRedis, startLogRetentionPurger, type LogPurgeRedis,
   startReferencesBackfill, type BackfillRedis, startContactBackfill, type ContactBackfillRedis, startThreadBackfill, type ThreadBackfillRedis,
   migratePrivateKeysAtRestLocked, type PrivateKeyMigrationRedis,
   startWebmailPolicySubscriber,
@@ -46,6 +46,7 @@ import { contactsRouter } from './routes/contacts.js';
 import { tasksRouter } from './routes/tasks.js';
 import { taskListsRouter } from './routes/task-lists.js';
 import { notesRouter } from './routes/notes.js';
+import { notebooksRouter } from './routes/notebooks.js';
 import { userRouter } from './routes/user.js';
 import { userSettingsRouter } from './routes/user-settings.js';
 import { mfaEnforcementRouter } from './routes/mfa-enforcement.js';
@@ -480,6 +481,7 @@ app.use('/api/v1/contacts',       contactsRouter);
 app.use('/api/v1/tasks',          tasksRouter);
 app.use('/api/v1/task-lists',     taskListsRouter); // 10.19: task lists (same tasks module switch)
 app.use('/api/v1/notes',          notesRouter);
+app.use('/api/v1/notebooks',      notebooksRouter); // 10.20: notebooks (same notes module switch)
 app.use('/api/v1/user/photo',     ownPhotoRouter);     // 9.5: own profile photo (PUT/DELETE)
 app.use('/api/v1/user/background', userBackgroundRouter); // 10.1: own webmail background (GET/PUT/DELETE, own only)
 app.use('/api/v1/users',          usersPhotoRouter);   // 9.5: photos of the organisation (lookup, GET /:id/photo)
@@ -738,6 +740,8 @@ async function start() {
   // v8.1: Recover deleted items — hourly purge of expunge tombstones older than
   // DELETED_ITEM_RETENTION_DAYS (default 30; 0 = never). Redis-locked.
   startDeletedItemsPurger(getRedisClient() as unknown as PurgeRedis);
+  // 10.20: notes in the trash are deleted after 30 days — hourly, Redis-locked (storage note-store.ts).
+  startNoteTrashPurger(getRedisClient() as unknown as NotePurgeRedis);
 
   // 9.4: mailbox access audit retention (ServerSettings.mailboxAccessAuditRetentionDays,
   // 0 = keep) — hourly purge of mailbox.foreign.* audit entries. Redis-locked.

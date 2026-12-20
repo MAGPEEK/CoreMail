@@ -105,10 +105,18 @@ test('10.7 reading pane: Antworten / Allen antworten / Weiterleiten, icons, then
   assert.deepEqual([...READER_PRIMARY], ['reply', 'replyAll', 'forward']);
   assert.deepEqual([...READER_ICONS], ['archive', 'move', 'categorize', 'flag', 'delete']);
   const items = readerOverflowActions({ readOnly: false, foreign: false, isJunkFolder: false, isRead: true, isFlagged: false, isPinned: false }, t);
-  assert.deepEqual(items.map((i) => i.id), ['read', 'pin', 'snooze', 'junk', 'print', 'source', 'eml', 'rule', 'undo']);
+  assert.deepEqual(items.map((i) => i.id), ['read', 'pin', 'snooze', 'junk', 'print', 'source', 'eml', 'rule', 'openWindow', 'undo']);
   assert.ok(items.every((i) => i.enabled));
   assert.equal(items.find((i) => i.id === 'read')!.label, 'Als ungelesen markieren');
   assert.deepEqual(items.filter((i) => i.groupStart).map((i) => i.id), ['print', 'undo']);
+  assert.equal(items.find((i) => i.id === 'openWindow')!.label, 'In neuem Fenster öffnen');
+});
+
+test('10.20 reading pane "…" menu: no separate window on phones (noWindow), still offered in a read-only mailbox', () => {
+  const base = { readOnly: false, foreign: false, isJunkFolder: false, isRead: true, isFlagged: false, isPinned: false };
+  assert.ok(!readerOverflowActions({ ...base, noWindow: true }, t).some((i) => i.id === 'openWindow'));
+  const ro = readerOverflowActions({ ...base, readOnly: true, foreign: true }, t).find((i) => i.id === 'openWindow')!;
+  assert.equal(ro.enabled, true);
 });
 
 test('reading pane "…" menu and icons: read-only foreign mailbox', () => {

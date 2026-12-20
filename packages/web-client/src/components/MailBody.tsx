@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Image as ImageIcon, ImageOff } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
+import { useAuthStore } from '../store/auth.js';
 import { toastError } from '../lib/errors.js';
 import { renderMailHtml } from '../lib/mailHtml.js';
 import { useInlineImages } from '../hooks/useInlineImages.js';
@@ -47,14 +48,20 @@ const MAIL_PAPER_STYLE: CSSProperties = { ...MAIL_BODY_STYLE, colorScheme: 'ligh
  * 9.4 webmail policy: `decision` (from the server, per mail) loads the external
  * images at once or never; "save only" attachment types are not shown inline.
  */
+/** Mails whose external images were loaded on request in this tab, so switching away and back keeps them shown. */
+const imagesAllowed = new Set<string>();
+// another account in the same tab starts with nothing allowed
+useAuthStore.subscribe((s, prev) => { if (s.userId !== prev.userId) imagesAllowed.clear(); });
+
 export function useMailHtml(
   html: string | undefined,
   attachments: MailAttachment[] | undefined,
   resetKey: string,
   decision: ExternalImageDecision = 'ask',
 ) {
-  const [clicked, setShowExternal] = useState(false);
-  useEffect(() => { setShowExternal(false); }, [resetKey]);
+  const [clicked, setClicked] = useState(() => imagesAllowed.has(resetKey));
+  useEffect(() => { setClicked(imagesAllowed.has(resetKey)); }, [resetKey]);
+  const setShowExternal = (on: boolean) => { if (on) imagesAllowed.add(resetKey); else imagesAllowed.delete(resetKey); setClicked(on); };
   const showExternal = showExternalImages(decision, clicked);
   const { content } = useWebmailFeatures();
   const previewable = useMemo(

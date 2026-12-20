@@ -23,7 +23,7 @@ test('mailbox: shared / delegated keys; a folder-list change only refreshes that
 
 test('typed user events map to their caches', () => {
   assert.deepEqual(realtimePlan('contacts', { type: 'contacts' }).invalidate, [['contacts']]);
-  assert.deepEqual(realtimePlan('notes', {}).invalidate, [['notes'], ['note-detail']]);
+  assert.deepEqual(realtimePlan('notes', {}).invalidate, [['notes'], ['notebooks'], ['note-detail']]);
   assert.deepEqual(realtimePlan('tasks', {}).invalidate, [['tasks'], ['task-lists'], ['calendar-events']]);
   assert.deepEqual(realtimePlan('settings', { section: 'signature' }).invalidate, [['user-signature'], ['user', 'signature'], ['user', 'signatures']]);
   assert.equal(realtimePlan('settings', { section: 'signature' }).refreshPreferences, undefined);

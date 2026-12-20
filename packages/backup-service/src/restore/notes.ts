@@ -1,0 +1,145 @@
+/**
+ * Notes restore (10.20): the notebooks and notes of a ZIP mailbox backup
+ * (`notes/notebooks.json`, `notes/<id>.json`, written by export/zip.ts) go back to the
+ * target user through the storage note-store (the single writer: the HTML is sanitized
+ * again, the per-user limits apply).
+ *
+ *  - Notebooks are matched by name and parent: an existing one is reused, the archive's
+ *    default notebook is the target's default notebook; ids are always fresh.
+ *  - Notes keep subject, text / rich text, colour, categories, pin, trash state and their
+ *    creation time. A note whose notebook is missing lands in the default notebook.
+ *  - Idempotent: a note with the same subject and creation time is a duplicate.
+ */
+import {
+  prisma, announceUserEvent, createNote, createNotebook, ensureDefaultNotebook, normalizeCategories,
+  MAX_NOTE_HTML_BYTES,
+} from '@coremail/storage';
+import { createLogger } from '@coremail/core';
+import { openZip, type ZipFile } from './zip-reader.js';
+
+const log = createLogger('backup:restore-notes');
+
+export const NOTEBOOKS_ENTRY = 'notes/notebooks.json';
+/** Max. size of one note entry (rich text plus the JSON around it). */
+export const MAX_NOTE_ENTRY_BYTES = MAX_NOTE_HTML_BYTES + 512 * 1024;
+const MAX_NOTEBOOKS_ENTRY_BYTES = 1024 * 1024;
+
+export interface NotesCounts {
+  notesImported: number;
+  notesDuplicates: number;
+  /** Unreadable / invalid note or notebook entries, notes over the limit. */
+  notesFailed: number;
+}
+
+export function emptyNotesCounts(): NotesCounts {
+  return { notesImported: 0, notesDuplicates: 0, notesFailed: 0 };
+}
+
+/** True for a notes entry of a CoreMail ZIP backup. */
+export function isNotesEntry(name: string): boolean {
+  return name.startsWith('notes/') && name.toLowerCase().endsWith('.json');
+}
+
+type Json = Record<string, unknown>;
+const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.length <= max ? v : null);
+const date = (v: unknown): Date | null => {
+  const d = typeof v === 'string' ? new Date(v) : null;
+  return d && !Number.isNaN(d.getTime()) ? d : null;
+};
+
+async function readJson(zip: ZipFile, name: string, max: number): Promise<unknown> {
+  const entry = zip.entries.find((e) => e.name === name);
+  return entry ? JSON.parse((await zip.read(entry, max)).toString('utf8')) : null;
+}
+
+/** Archive notebook id → target notebook id (parents before children). */
+async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCounts): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  let books: Json[] = [];
+  try {
+    const raw = await readJson(zip, NOTEBOOKS_ENTRY, MAX_NOTEBOOKS_ENTRY_BYTES);
+    if (Array.isArray(raw)) books = raw.filter((b): b is Json => !!b && typeof b === 'object');
+  } catch (err) {
+    counts.notesFailed++;
+    log.warn({ err }, 'Restore: notebooks entry unreadable — notes go to the default notebook');
+    return map;
+  }
+  const def = await ensureDefaultNotebook(userId);
+  for (const top of [true, false]) {
+    for (const b of books) {
+      const id = str(b['id'], 64);
+      const name = str(b['name'], 100)?.trim();
+      const parentArchiveId = str(b['parentId'], 64);
+      if (!id || (parentArchiveId === null) !== top) continue;
+      if (b['isDefault'] === true) { map.set(id, def.id); continue; }
+      if (!name) { counts.notesFailed++; continue; }
+      const parentId = parentArchiveId ? map.get(parentArchiveId) ?? null : null;
+      if (parentArchiveId && !parentId) { counts.notesFailed++; continue; }
+      try {
+        const same = await prisma.notebook.findFirst({ where: { userId, name, parentId }, select: { id: true } });
+        const color = str(b['color'], 7);
+        const target = same ?? await createNotebook(userId, {
+          name, ...(parentId ? { parentId } : {}), ...(color && /^#[0-9A-Fa-f]{6}$/.test(color) ? { color } : {}),
+        });
+        map.set(id, target.id);
+      } catch (err) {
+        counts.notesFailed++;
+        log.warn({ err, notebook: id }, 'Restore: notebook could not be restored');
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * Restores the notebooks and notes of the ZIP at `path` for `userId`. Never throws for a
+ * single bad entry (counted as failed).
+ */
+export async function restoreNotes(
+  path: string,
+  userId: string,
+  counts: NotesCounts,
+  isAborted: () => boolean = () => false,
+): Promise<void> {
+  const zip = await openZip(path);
+  const created: string[] = [];
+  try {
+    const entries = zip.entries.filter((e) => isNotesEntry(e.name) && e.name !== NOTEBOOKS_ENTRY);
+    if (!entries.length && !zip.entries.some((e) => e.name === NOTEBOOKS_ENTRY)) return;
+    const books = await restoreNotebooks(zip, userId, counts);
+    for (const entry of entries) {
+      if (isAborted()) return;
+      try {
+        const n = JSON.parse((await zip.read(entry, MAX_NOTE_ENTRY_BYTES)).toString('utf8')) as Json;
+        const subject = str(n['subject'], 1000)?.trim() || 'Notiz';
+        const bodyHtml = str(n['bodyHtml'], MAX_NOTE_HTML_BYTES);
+        const body = str(n['body'], MAX_NOTE_HTML_BYTES) ?? '';
+        const createdAt = date(n['createdAt']);
+        const categories = Array.isArray(n['categories']) ? n['categories'].filter((c): c is string => typeof c === 'string' && c.length <= 50).slice(0, 20) : [];
+        const color = str(n['color'], 40);
+        const notebookId = books.get(str(n['notebookId'], 64) ?? '');
+        if (createdAt && await prisma.note.findFirst({ where: { userId, subject, createdAt }, select: { id: true } })) {
+          counts.notesDuplicates++;
+          continue;
+        }
+        // a trashed note restarts its 30-day trash time, or the hourly purger would delete it right away
+        const deletedAt = date(n['deletedAt']) ? new Date() : undefined;
+        const pinnedAt = date(n['pinnedAt']);
+        const note = await createNote(userId, {
+          subject, categories: normalizeCategories(categories),
+          ...(bodyHtml ? { bodyHtml } : { body }),
+          ...(color ? { color } : {}),
+          ...(notebookId ? { notebookId } : {}),
+        }, { ...(createdAt ? { createdAt } : {}), ...(deletedAt ? { deletedAt } : {}), ...(pinnedAt ? { pinnedAt } : {}) });
+        counts.notesImported++;
+        created.push(note.id);
+      } catch (err) {
+        counts.notesFailed++;
+        log.warn({ err, ref: entry.name }, 'Restore: note entry could not be restored');
+      }
+    }
+  } finally {
+    await zip.close();
+    if (created.length) announceUserEvent(userId, { type: 'notes', action: 'create', ids: created });
+  }
+}

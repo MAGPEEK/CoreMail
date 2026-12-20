@@ -254,6 +254,15 @@ export const RETIRED_CHROME: readonly { source: string; id: string; reason: stri
   { source: 'Ribbon', id: 'tabs', reason: 'Tab row of the ribbon; its commands are listed above with their new places.' },
 ];
 
+/**
+ * Commands added after the redesign (no legacy counterpart), with their places.
+ * 10.20 `openWindow` ("In neuem Fenster öffnen"): the reading pane's "…" menu;
+ * besides, a double-click on a list row does the same (a gesture, not a command).
+ */
+export const ADDED_COMMANDS: readonly { since: string; id: string; places: readonly Place[] }[] = [
+  { since: '10.20.0', id: 'openWindow', places: ['mail.readerMore'] },
+];
+
 /** Legacy commands whose places do not list them (empty = every former command has a place). */
 export function missingPlacements(legacy: readonly LegacyCommand[] = LEGACY_COMMANDS): string[] {
   return legacy.flatMap((c) => c.places

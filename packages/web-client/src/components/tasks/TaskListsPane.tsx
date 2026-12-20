@@ -178,33 +178,33 @@ export function TaskListsPane({ className, lists, smartCounts, listCounts, selec
               ))}
             </ul>
           </SortableContext>
+          <div className="mt-0.5">
+            {adding ? (
+              <div className={`${ROW} bg-surface-2`}>
+                <Plus size={16} strokeWidth={1.5} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+                <input
+                  ref={addRef}
+                  aria-label={t('tk_list_name')}
+                  placeholder={t('tk_list_name')}
+                  maxLength={100}
+                  onBlur={(e) => { const name = e.currentTarget.value.trim(); setAdding(false); if (name) onCreate(name); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                    if (e.key === 'Escape') { e.currentTarget.value = ''; e.currentTarget.blur(); }
+                  }}
+                  className="flex-1 min-w-0 bg-transparent text-fg placeholder-fg-subtle focus:outline-none"
+                />
+              </div>
+            ) : (
+              <button type="button" onClick={() => setAdding(true)}
+                className={`${ROW} w-full text-fg-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg`}>
+                <Plus size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
+                {t('tk_list_new')}
+              </button>
+            )}
+          </div>
         </div>
       </nav>
-      <div className="shrink-0 border-t border-line p-2">
-        {adding ? (
-          <div className={`${ROW} bg-surface-2`}>
-            <Plus size={16} strokeWidth={1.5} className="shrink-0 text-fg-subtle" aria-hidden="true" />
-            <input
-              ref={addRef}
-              aria-label={t('tk_list_name')}
-              placeholder={t('tk_list_name')}
-              maxLength={100}
-              onBlur={(e) => { const name = e.currentTarget.value.trim(); setAdding(false); if (name) onCreate(name); }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.currentTarget.blur();
-                if (e.key === 'Escape') { e.currentTarget.value = ''; e.currentTarget.blur(); }
-              }}
-              className="flex-1 min-w-0 bg-transparent text-fg placeholder-fg-subtle focus:outline-none"
-            />
-          </div>
-        ) : (
-          <button type="button" onClick={() => setAdding(true)}
-            className={`${ROW} w-full text-fg-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg`}>
-            <Plus size={16} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
-            {t('tk_list_new')}
-          </button>
-        )}
-      </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.list)} onClose={() => setMenu(null)} autoFocus />}
     </PaneCard>
   );

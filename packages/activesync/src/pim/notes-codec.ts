@@ -1,6 +1,7 @@
 /**
  * Notes class codec ([MS-ASNOTE], EAS 14.0+) — pure. A note is a subject, a plain-text body
- * (the webmail edits notes as text; an HTML body from a device is converted) and its
+ * (10.20: the plain-text copy of the webmail rich text; an unchanged text from the device keeps
+ * the rich text, an HTML body from a device is converted) and its
  * categories (9.5, notes:Categories — the same names the webmail sets, normalised and capped
  * like the REST API does). The note colour stays untouched by device changes.
  */

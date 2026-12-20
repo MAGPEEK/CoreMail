@@ -6,7 +6,7 @@
  */
 type Row = Record<string, unknown>;
 
-const OPS = ['in', 'not', 'lt', 'lte', 'gt', 'gte'];
+const OPS = ['in', 'not', 'lt', 'lte', 'gt', 'gte', 'has', 'contains'];
 const num = (v: unknown): number | null => (v instanceof Date ? v.getTime() : typeof v === 'number' ? v : null);
 
 function field(v: unknown, c: unknown): boolean {
@@ -16,6 +16,9 @@ function field(v: unknown, c: unknown): boolean {
     if (!Object.keys(o).some((k) => OPS.includes(k))) return v !== null && typeof v === 'object' && matches(v as Row, o);
     if ('in' in o && !(o['in'] as unknown[]).includes(v ?? null)) return false;
     if ('not' in o && (v ?? null) === o['not']) return false;
+    if ('has' in o && !(Array.isArray(v) && v.includes(o['has']))) return false;
+    // `mode: 'insensitive'` is the only mode the routes use
+    if ('contains' in o && !(typeof v === 'string' && v.toLowerCase().includes(String(o['contains']).toLowerCase()))) return false;
     const n = num(v);
     if ('lt' in o && !(n !== null && n < num(o['lt'])!)) return false;
     if ('lte' in o && !(n !== null && n <= num(o['lte'])!)) return false;
@@ -47,7 +50,9 @@ export function memoryTable(prefix: string, defaults: () => Row = () => ({}), un
       for (const o of [...orders].reverse()) {
         const [k, dir] = Object.entries(o)[0] as [string, unknown];
         const sign = dir === 'desc' ? -1 : 1;
-        out.sort((x, y) => ((num(x[k]) ?? Infinity) - (num(y[k]) ?? Infinity)) * sign);
+        out.sort((x, y) => (typeof x[k] === 'string' && typeof y[k] === 'string'
+          ? (x[k] as string).localeCompare(y[k] as string)
+          : (num(x[k]) ?? Infinity) - (num(y[k]) ?? Infinity)) * sign);
       }
       return a.take !== undefined ? out.slice(0, a.take) : out;
     },
@@ -98,6 +103,15 @@ export const TASK_DEFAULTS = (): Row => ({
   totalWorkMinutes: null, actualWorkMinutes: null, mileage: '', billingInfo: '', companies: '', uid: null, icalData: null,
   listId: null, parentId: null, sortOrder: 0, categories: [],
 });
+
+/** Column defaults of a Note row (10.20). */
+export const NOTE_DEFAULTS = (): Row => ({
+  subject: 'Notiz', body: '', color: 'YELLOW', categories: [], changeKey: '', notebookId: null, bodyHtml: null,
+  pinnedAt: null, deletedAt: null, sortOrder: 0, snippet: null, checklistDone: null, checklistTotal: null, hasImage: null,
+});
+
+/** Column defaults of a Notebook row (10.20). */
+export const NOTEBOOK_DEFAULTS = (): Row => ({ color: null, parentId: null, sortOrder: 0, isDefault: false, defaultFor: null });
 
 /** Column defaults of a TaskList row. */
 export const TASK_LIST_DEFAULTS = (): Row => ({ color: '#0078D4', icon: null, sortOrder: 0, isDefault: false, defaultFor: null });

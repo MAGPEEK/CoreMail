@@ -4,12 +4,15 @@ import { exportEmlStream } from './mbox.js';
 import { ManifestBuilder, MANIFEST_NAME, MANIFEST_HASH_NAME, manifestHashLine, sha256Hex } from './manifest.js';
 import { prisma, membersFromJson } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
+import { NOTEBOOKS_ENTRY } from '../restore/notes.js';
 
 const log = createLogger('backup:zip');
+const NOTE_PAGE = 200;
 
 /**
  * Creates a ZIP archive containing all messages as .eml files (original raw
- * octets), plus contacts and (9.5) contact groups as .vcf and calendars as .ics.
+ * octets), plus contacts and (9.5) contact groups as .vcf, calendars as .ics and (10.20)
+ * notebooks + notes as JSON (notes/notebooks.json, notes/<id>.json).
  * 9.3: the archive also holds `coremail-manifest.json` (exact folder names +
  * flags + 9.5 internal dates of every message, 9.5 member names of the groups),
  * which the restore uses to put everything back as it was.
@@ -72,6 +75,35 @@ export async function exportZip(
         manifest.addFile(name, g.vcardData);
         manifest.addContactGroup(name, membersFromJson(g.members));
         fileCount++;
+      }
+
+      // 10.20: notebooks (notes/notebooks.json) and notes (notes/<id>.json, trash included),
+      // read in pages so large rich-text bodies are not all held at once (restore/notes.ts)
+      if (userId) {
+        const books = await prisma.notebook.findMany({
+          where: { userId }, select: { id: true, name: true, color: true, parentId: true, sortOrder: true, isDefault: true },
+        });
+        const booksJson = JSON.stringify(books);
+        archive.append(booksJson, { name: NOTEBOOKS_ENTRY });
+        manifest.addFile(NOTEBOOKS_ENTRY, booksJson);
+        fileCount++;
+        for (let after = ''; ;) {
+          const page = await prisma.note.findMany({
+            where: { userId, ...(after ? { id: { gt: after } } : {}) }, orderBy: { id: 'asc' }, take: NOTE_PAGE,
+            select: {
+              id: true, subject: true, body: true, bodyHtml: true, color: true, categories: true, notebookId: true,
+              pinnedAt: true, deletedAt: true, createdAt: true, updatedAt: true,
+            },
+          });
+          for (const n of page) {
+            const json = JSON.stringify(n);
+            archive.append(json, { name: `notes/${n.id}.json` });
+            manifest.addFile(`notes/${n.id}.json`, json);
+            fileCount++;
+          }
+          if (page.length < NOTE_PAGE) break;
+          after = page[page.length - 1]!.id;
+        }
       }
 
       // Add calendar events as iCal

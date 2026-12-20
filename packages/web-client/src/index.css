@@ -346,3 +346,48 @@
 .ProseMirror ::selection { background: rgb(var(--color-accent) / 0.25); }
 /* links stay recognisable in the editor (preflight resets them to plain text) */
 .ProseMirror a { color: rgb(var(--color-accent-fg)); text-decoration: underline; }
+
+/* 10.20 notes editor: the Tiptap content of a note (preflight resets lists, headings, tables) */
+.note-editor .ProseMirror { outline: none; min-height: 12rem; font-size: 1rem; line-height: 1.75rem; }
+.note-editor .ProseMirror > * + * { margin-top: 0.5rem; }
+.note-editor .ProseMirror h1 { font-size: 1.75rem; line-height: 2.25rem; font-weight: 600; margin-top: 1.5rem; }
+.note-editor .ProseMirror h2 { font-size: 1.375rem; line-height: 2rem; font-weight: 600; margin-top: 1.25rem; }
+.note-editor .ProseMirror h3 { font-size: 1.125rem; line-height: 1.75rem; font-weight: 600; margin-top: 1rem; }
+.note-editor .ProseMirror ul { list-style: disc; padding-left: 1.5rem; }
+.note-editor .ProseMirror ol { list-style: decimal; padding-left: 1.5rem; }
+.note-editor .ProseMirror li > p { margin: 0; }
+.note-editor .ProseMirror blockquote { border-left: 4px solid rgb(var(--line-strong)); padding-left: 1rem; color: rgb(var(--fg-muted)); }
+.note-editor .ProseMirror pre { background: rgb(var(--surface-2)); border-radius: 0.5rem; padding: 0.75rem 1rem; overflow-x: auto; font-size: 0.875rem; line-height: 1.5rem; }
+.note-editor .ProseMirror code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.875em; }
+.note-editor .ProseMirror :not(pre) > code { background: rgb(var(--surface-2)); border-radius: 0.25rem; padding: 0.125rem 0.25rem; }
+.note-editor .ProseMirror hr { border: 0; border-top: 1px solid rgb(var(--line-strong)); margin: 1rem 0; }
+.note-editor .ProseMirror img { max-width: 100%; height: auto; border-radius: 0.5rem; }
+.note-editor .ProseMirror img.ProseMirror-selectednode { outline: 2px solid rgb(var(--color-accent-fg)); }
+.note-editor .ProseMirror table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.note-editor .ProseMirror th, .note-editor .ProseMirror td { border: 1px solid rgb(var(--line-strong)); padding: 0.5rem 0.75rem; vertical-align: top; position: relative; }
+.note-editor .ProseMirror th { background: rgb(var(--surface-2)); font-weight: 600; text-align: left; }
+.note-editor .ProseMirror .selectedCell::after { content: ''; position: absolute; inset: 0; background: rgb(var(--color-accent) / 0.15); pointer-events: none; }
+.note-editor .ProseMirror ul[data-type="taskList"] { list-style: none; padding-left: 0; margin-left: 0; }
+.note-editor .ProseMirror ul[data-type="taskList"] ul[data-type="taskList"] { padding-left: 1.75rem; }
+.note-editor .ProseMirror ul[data-type="taskList"] > li { display: flex; flex-direction: row; align-items: flex-start; gap: 0.5rem; list-style: none; }
+.note-editor .ProseMirror ul[data-type="taskList"] > li::marker { content: none; }
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label { flex: 0 0 auto; display: flex; align-items: center; height: 1.75rem; margin: 0; user-select: none; }
+.note-editor .ProseMirror ul[data-type="taskList"] > li > div { flex: 1 1 auto; min-width: 0; }
+/* the checkbox looks like TaskRow's round check: 20 px, border-2, accent fill and a white check */
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label > input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; display: grid; place-content: center; flex: none; margin: 0; padding: 0; cursor: pointer;
+  width: 1.25rem; height: 1.25rem; border-radius: 9999px; border: 2px solid rgb(var(--color-accent)); background: transparent; box-shadow: none;
+  transition: background-color 150ms, border-color 150ms;
+}
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label > input[type="checkbox"]:hover { background: rgb(var(--surface-3)); }
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label > input[type="checkbox"]:checked { background: rgb(var(--color-accent)); border-color: rgb(var(--color-accent)); }
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label > input[type="checkbox"]:checked::after {
+  content: ''; width: 0.3125rem; height: 0.625rem; border: solid #fff; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
+}
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label > input[type="checkbox"]:disabled { cursor: default; }
+.note-editor .ProseMirror ul[data-type="taskList"] > li > label > input[type="checkbox"]:focus-visible { outline: 2px solid rgb(var(--color-accent-fg)); outline-offset: 2px; }
+.note-editor .ProseMirror ul[data-type="taskList"] > li[data-checked="true"] > div { text-decoration: line-through; color: rgb(var(--fg-subtle)); }
+@media (max-width: 767px) {
+  /* tap target of 44 px without growing the row */
+  .note-editor .ProseMirror ul[data-type="taskList"] > li > label { padding: 0 0.75rem; margin: 0 -0.5rem 0 -0.75rem; min-height: 2.75rem; height: 2.75rem; margin-top: -0.625rem; margin-bottom: -0.625rem; }
+}

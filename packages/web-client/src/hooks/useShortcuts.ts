@@ -56,6 +56,7 @@ function contextFor(pathname: string): ShortcutContext {
   if (pathname.startsWith('/mail')) return 'mail';
   if (pathname.startsWith('/calendar')) return 'calendar';
   if (pathname.startsWith('/tasks')) return 'tasks';
+  if (pathname.startsWith('/notes')) return 'notes';
   return 'other';
 }
 

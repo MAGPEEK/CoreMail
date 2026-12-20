@@ -38,6 +38,8 @@ import type { MessageLocation } from '../lib/undo-stack.js';
 import { useActiveMailbox } from '../hooks/useActiveMailbox.js';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { READ_ONLY_HINT } from '../lib/mailboxContext.js';
+import { canOpenMessageWindow } from '../lib/messageWindow.js';
+import { openMessageWindow } from '../hooks/useMessageWindow.js';
 
 import { fmt, useT } from '../i18n/useT.js';
 import { DATE_GROUP_LABELS, dateGroupsApply, groupByDate, type DateGroupId } from '../lib/dateGroups.js';
@@ -100,6 +102,7 @@ function MessageRow({
   selected,
   checked,
   onClick,
+  onDoubleClick,
   onToggleCheck,
   onContextMenu,
   onQuickAction,
@@ -125,6 +128,8 @@ function MessageRow({
   selected: boolean;
   checked: boolean;
   onClick: (e: React.MouseEvent) => void;
+  /** 10.20: double-click opens the mail in its own window */
+  onDoubleClick: (e: React.MouseEvent) => void;
   onToggleCheck: (e: React.MouseEvent) => void;
   onContextMenu: (e: React.MouseEvent) => void;
   onQuickAction: (action: 'archive' | 'delete' | 'read' | 'flag') => void;
@@ -180,6 +185,7 @@ function MessageRow({
       {...listeners}
       id={`msg-row-${msg.id}`}
       onClick={onClick}
+      onDoubleClick={onDoubleClick}
       onKeyDown={(e) => {
         // Enter opens the row like a click (shortcut manager leaves it alone)
         if (e.key === 'Enter' && e.target === e.currentTarget) {
@@ -1098,6 +1104,12 @@ export function MessageList({ folderId, leading }: Props) {
     openRow(msg.id);
   };
 
+  /** 10.20: double-click → own window (not on phones, not on the row's buttons / checkbox) */
+  const handleRowDoubleClick = (msg: MessageSummary) => (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button,input,a') || !canOpenMessageWindow(window.innerWidth)) return;
+    openMessageWindow(mailbox.ref, msg.id);
+  };
+
   const handleContextMenu = (msg: MessageSummary) => (e: React.MouseEvent) => {
     e.preventDefault();
     setMenu({ x: e.clientX, y: e.clientY, items: buildMessageMenu(msg) });
@@ -1279,6 +1291,7 @@ export function MessageList({ folderId, leading }: Props) {
                 selected={msg.id === selectedMessageId && selectedIds.size === 0}
                 checked={selectedIds.has(msg.id)}
                 onClick={handleRowClick(msg)}
+                onDoubleClick={handleRowDoubleClick(msg)}
                 onToggleCheck={(e) => { e.stopPropagation(); toggleSelection(msg.id); }}
                 onContextMenu={handleContextMenu(msg)}
                 onQuickAction={(a) => quickAction(msg, a)}

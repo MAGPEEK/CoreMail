@@ -1,257 +1,199 @@
-import { useState, useEffect } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2, X, Search } from 'lucide-react';
-import { api } from '../api/client.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Modal } from '../components/Modal.js';
+import { api } from '../api/client.js';
+import type { NoteItem, Notebook } from '../api/types.js';
 import { PageShell } from '../components/PageShell.js';
-import { PAGE_CONTENT_PAD } from '../lib/pageShell.js';
-import { CategoryChips, CategoryPicker } from '../components/CategoryPicker.js';
-import { QueryState } from '../components/QueryState.js';
+import { NotebooksPane } from '../components/notes/NotebooksPane.js';
+import { NoteListPane, type EmptyKind } from '../components/notes/NoteListPane.js';
+import { NoteEditorPane } from '../components/notes/NoteEditorPane.js';
+import { NOTEBOOKS_KEY, TRASH_KEY, notesKey, useNoteOps } from '../hooks/useNoteOps.js';
+import { useShortcutHandlers } from '../hooks/useShortcuts.js';
+import { useRegional } from '../store/preferences.js';
+import { notebookTotal, notesForSelection, notesLayout, subjectToSave, tagCounts, viewCounts, type NoteSelection, type NoteSort } from '../lib/noteItems.js';
+import { formatDate } from '../lib/regionalFormat.js';
+import { MAIL_VIEW_COLUMN_CLASS, MAIL_VIEW_ROOT_CLASS } from '../lib/mailLayout.js';
+import { queryView } from '../lib/queryView.js';
+import { confirmDialog } from '../lib/confirm.js';
 import { fmt, useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
-import { confirmDialog } from '../lib/confirm.js';
-import { queryView } from '../lib/queryView.js';
-import { formatDate } from '../lib/regionalFormat.js';
-import { useRegional } from '../store/preferences.js';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
+/**
+ * Notes (10.20) — three columns like the tasks page: notebooks, views and tags;
+ * the notes of the choice; the open note in a rich-text editor (no modal). The
+ * editor saves as you type. Below 768 px one pane shows at a time.
+ */
 
-type NoteColor = 'YELLOW' | 'BLUE' | 'GREEN' | 'PINK' | 'PURPLE';
-
-interface NoteListItem {
-  id: string;
-  subject: string;
-  color: NoteColor;
-  /** 9.5: category names */
-  categories?: string[];
-  updatedAt: string;
-}
-
-interface NoteDetail extends NoteListItem {
-  body: string;
-}
-
-// ─── Color config ─────────────────────────────────────────────────────────────
-// The note colour is user data. Cards are an opaque surface with a 15 % tint of the
-// hue on top (gradient layer), so fg / fg-subtle keep >= 4.5:1 in both themes.
-
-const COLOR_BG: Record<NoteColor, string> = {
-  YELLOW: 'bg-surface bg-gradient-to-b from-yellow-400/15 to-yellow-400/15 border-line',
-  BLUE:   'bg-surface bg-gradient-to-b from-blue-500/15 to-blue-500/15 border-line',
-  GREEN:  'bg-surface bg-gradient-to-b from-green-500/15 to-green-500/15 border-line',
-  PINK:   'bg-surface bg-gradient-to-b from-pink-500/15 to-pink-500/15 border-line',
-  PURPLE: 'bg-surface bg-gradient-to-b from-purple-500/15 to-purple-500/15 border-line',
+const VIEW_TITLE: Record<'all' | 'pinned' | 'recent' | 'trash', TranslationKey> = {
+  all: 'nt_view_all', pinned: 'nt_view_pinned', recent: 'nt_view_recent', trash: 'nt_view_trash',
 };
 
-const COLOR_HEADER: Record<NoteColor, string> = {
-  YELLOW: 'bg-yellow-400/10',
-  BLUE:   'bg-blue-500/10',
-  GREEN:  'bg-green-500/10',
-  PINK:   'bg-pink-500/10',
-  PURPLE: 'bg-purple-500/10',
-};
-
-const COLOR_DOT: Record<NoteColor, string> = {
-  YELLOW: 'bg-yellow-400',
-  BLUE:   'bg-blue-400',
-  GREEN:  'bg-green-500',
-  PINK:   'bg-pink-400',
-  PURPLE: 'bg-purple-500',
-};
-
-const COLORS: NoteColor[] = ['YELLOW', 'BLUE', 'GREEN', 'PINK', 'PURPLE'];
-
-const COLOR_LABEL: Record<NoteColor, TranslationKey> = {
-  YELLOW: 'pim_color_yellow',
-  BLUE:   'pim_color_blue',
-  GREEN:  'pim_color_green',
-  PINK:   'pim_color_pink',
-  PURPLE: 'pim_color_purple',
-};
-
-// ─── Note Editor Modal ────────────────────────────────────────────────────────
-
-function NoteEditor({ noteId, onClose }: { noteId: string | null; onClose: () => void }) {
-  const t = useT();
-  const qc = useQueryClient();
-  const isNew = noteId === null;
-
-  const [form, setForm] = useState<{ subject: string; body: string; color: NoteColor; categories: string[] }>({
-    subject: '',
-    body: '',
-    color: 'YELLOW',
-    categories: [],
-  });
-
-  // Load existing note
-  const { data: noteData, isLoading } = useQuery<NoteDetail>({
-    queryKey: ['note-detail', noteId],
-    queryFn: () => api.get<NoteDetail>(`/notes/${noteId!}`),
-    enabled: !isNew,
-  });
-
-  useEffect(() => {
-    if (noteData) setForm({ subject: noteData.subject, body: noteData.body, color: noteData.color, categories: noteData.categories ?? [] });
-  }, [noteData]);
-
-  const save = useMutation({
-    mutationFn: () =>
-      isNew
-        ? api.post('/notes', form)
-        : api.put(`/notes/${noteId}`, form),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['notes'] });
-      if (!isNew) void qc.invalidateQueries({ queryKey: ['note-detail', noteId] });
-      onClose();
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
-
-  const loading = !isNew && isLoading;
-
-  return (
-    <Modal
-      onClose={onClose}
-      label={isNew ? t('pim_note_new') : t('pim_note_edit')}
-      overlayClassName="fixed inset-0 bg-scrim/40 z-50 flex items-center justify-center p-4"
-      className={loading
-        ? 'bg-surface rounded-lg p-8 text-fg-subtle text-sm'
-        : `rounded-lg shadow-xl w-full max-w-lg border ${COLOR_BG[form.color]}`}
-    >
-      {loading ? (
-        <span role="status">{t('state_loading')}</span>
-      ) : (
-      <>
-        {/* Header bar */}
-        <div className={`flex items-center justify-between px-4 py-2.5 rounded-t-lg ${COLOR_HEADER[form.color]}`}>
-          <div className="flex items-center gap-2" role="radiogroup" aria-label={t('pim_color')}>
-            {/* Color picker */}
-            {COLORS.map(c => (
-              <button key={c} type="button" onClick={() => setForm(f => ({ ...f, color: c }))}
-                role="radio" aria-checked={form.color === c} aria-label={t(COLOR_LABEL[c])} title={t(COLOR_LABEL[c])}
-                className={`w-4 h-4 rounded-full border-2 transition-all ${COLOR_DOT[c]} ${
-                  form.color === c ? 'border-fg scale-125' : 'border-transparent hover:border-line-strong'
-                }`} />
-            ))}
-          </div>
-          <div className="flex items-center gap-1">
-            <button type="button" onClick={() => save.mutate()} disabled={save.isPending || !form.subject}
-              className="text-xs px-3 py-1 bg-surface/70 hover:bg-surface rounded text-fg-muted font-medium disabled:opacity-50 transition-colors">
-              {save.isPending ? t('pim_saving') : t('save')}
-            </button>
-            <button type="button" onClick={onClose} aria-label={t('close')} className="ml-1 text-fg-subtle hover:text-fg-muted">
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        {/* Content */}
-        <div className="p-4 space-y-3">
-          <input value={form.subject} onChange={e => setForm(f => ({ ...f, subject: e.target.value }))}
-            aria-label={t('pim_subject')} autoFocus
-            className="w-full bg-transparent border-b border-line-strong pb-1 text-base font-semibold text-fg placeholder-fg-subtle focus:outline-none focus:border-accent-fg"
-            placeholder={t('pim_subject')} />
-          <textarea value={form.body} onChange={e => setForm(f => ({ ...f, body: e.target.value }))}
-            aria-label={t('pim_note')}
-            rows={10} className="w-full bg-transparent text-sm text-fg-muted placeholder-fg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded-sm resize-none"
-            placeholder={t('pim_note_placeholder')} />
-          <CategoryPicker value={form.categories} onChange={(categories) => setForm(f => ({ ...f, categories }))} />
-        </div>
-      </>
-      )}
-    </Modal>
-  );
-}
-
-// ─── Main Page ────────────────────────────────────────────────────────────────
+type Pane = 'lists' | 'list' | 'editor';
 
 export function NotesPage() {
   const t = useT();
   const regional = useRegional();
-  const qc = useQueryClient();
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const on = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  const mode = notesLayout(width);
+  const ops = useNoteOps();
+  const [selection, setSelection] = useState<NoteSelection>({ kind: 'view', id: 'all' });
+  const [sort, setSort] = useState<NoteSort>('updated');
   const [search, setSearch] = useState('');
-  const [editId, setEditId] = useState<string | null | undefined>(undefined); // undefined = closed, null = new, string = edit
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [pane, setPane] = useState<Pane>('list');
+  const [newId, setNewId] = useState<string | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
 
-  const notesQuery = useQuery<NoteListItem[]>({
-    queryKey: ['notes', search],
-    queryFn: () => api.get<NoteListItem[]>(`/notes${search ? `?q=${encodeURIComponent(search)}` : ''}`),
+  const inTrash = selection.kind === 'view' && selection.id === 'trash';
+  const q = search.trim().length >= 2 ? search.trim() : '';
+
+  const allQuery = useQuery({ queryKey: notesKey(sort), queryFn: () => api.get<NoteItem[]>(`/notes?view=all&sort=${sort}`) });
+  const trashQuery = useQuery({ queryKey: TRASH_KEY, queryFn: () => api.get<NoteItem[]>('/notes?view=trash') });
+  const notebooksQuery = useQuery({ queryKey: NOTEBOOKS_KEY, queryFn: () => api.get<Notebook[]>('/notebooks') });
+  // the server searches title, text and tags; the left-pane choice narrows the hits
+  const searchQuery = useQuery({
+    queryKey: ['notes', 'search', inTrash ? 'trash' : 'all', q, sort],
+    queryFn: () => api.get<NoteItem[]>(`/notes?view=${inTrash ? 'trash' : 'all'}&sort=${sort}&q=${encodeURIComponent(q)}`),
+    enabled: !!q,
   });
-  const notes = notesQuery.data ?? [];
-  const view = queryView(notesQuery, notes.length);
-  const askDelete = async (note: NoteListItem) => {
-    if (await confirmDialog({ title: t('confirm_note_delete_title'), message: t('confirm_note_delete_body'), confirmLabel: t('confirm_delete') })) del.mutate(note.id);
+  const all = useMemo(() => allQuery.data ?? [], [allQuery.data]);
+  const trash = useMemo(() => trashQuery.data ?? [], [trashQuery.data]);
+  const notebooks = useMemo(() => notebooksQuery.data ?? [], [notebooksQuery.data]);
+
+  const counts = useMemo(() => viewCounts(all, trash, new Date()), [all, trash]);
+  const tags = useMemo(() => tagCounts(all), [all]);
+  const shown = useMemo((): NoteItem[] => {
+    const hits = searchQuery.data ?? [];
+    return q ? notesForSelection(inTrash ? [] : hits, inTrash ? hits : [], selection, notebooks, new Date()) : notesForSelection(all, trash, selection, notebooks, new Date());
+  }, [q, searchQuery.data, all, trash, selection, notebooks, inTrash]);
+  const listQuery = q ? searchQuery : inTrash ? trashQuery : allQuery;
+  const view = queryView(listQuery, shown.length);
+  const selectedItem = [...all, ...trash].find((n) => n.id === selectedId);
+
+  const title = selection.kind === 'view'
+    ? t(VIEW_TITLE[selection.id])
+    : selection.kind === 'notebook' ? (notebooks.find((n) => n.id === selection.id)?.name ?? '') : selection.name;
+  const emptyKind: EmptyKind = q ? 'search' : selection.kind === 'view' ? selection.id : selection.kind;
+
+  // a note that is gone (deleted elsewhere) closes
+  useEffect(() => {
+    if (selectedId && allQuery.isSuccess && trashQuery.isSuccess && !allQuery.isFetching && !trashQuery.isFetching && !selectedItem) { setSelectedId(null); setPane('list'); }
+  }, [selectedId, selectedItem, allQuery.isSuccess, trashQuery.isSuccess, allQuery.isFetching, trashQuery.isFetching]);
+
+  const pick = (s: NoteSelection) => { setSelection(s); setSelectedId(null); setSearch(''); setPane('list'); };
+  const open = (id: string) => { setSelectedId(id); setPane('editor'); setNewId((n) => (n === id ? n : null)); };
+  const close = () => { setSelectedId(null); setPane('list'); };
+
+  const newNote = useCallback(async () => {
+    const notebookId = selection.kind === 'notebook' ? selection.id : undefined;
+    const note = await ops.create({
+      subject: subjectToSave(''),
+      ...(notebookId ? { notebookId } : {}),
+      ...(selection.kind === 'tag' ? { categories: [selection.name] } : {}),
+    });
+    if (!note) return;
+    if (inTrash) setSelection({ kind: 'view', id: 'all' });
+    setSearch('');
+    setNewId(note.id);
+    open(note.id);
+  }, [ops, selection, inTrash]);
+
+  useShortcutHandlers({ 'notes.add': () => { void newNote(); return true; } });
+
+  const trashNote = (n: NoteItem) => { close(); void ops.trash(n.id).then(() => toast.success(t('nt_deleted'))); };
+  const restoreNote = (n: NoteItem) => { close(); void ops.restore(n.id); };
+  const purgeNote = async (n: NoteItem) => {
+    const ok = await confirmDialog({ title: fmt(t('nt_delete_forever_title'), { name: n.subject || t('nt_untitled') }), message: t('confirm_irreversible'), confirmLabel: t('nt_delete_forever') });
+    if (!ok) return;
+    close();
+    void ops.purge(n.id);
+  };
+  const emptyTrash = async () => {
+    const ok = await confirmDialog({ title: t('nt_trash_empty_title'), message: fmt(t('nt_trash_empty_body'), { n: trash.length }), confirmLabel: t('nt_trash_empty_confirm') });
+    if (!ok) return;
+    close();
+    void ops.emptyTrash();
+  };
+  const deleteNotebook = async (nb: Notebook) => {
+    const ok = await confirmDialog({ title: fmt(t('nt_notebook_delete_title'), { name: nb.name }), message: fmt(t('nt_notebook_delete_body'), { n: notebookTotal(notebooks, nb.id) }), confirmLabel: t('nt_notebook_delete') });
+    if (!ok) return;
+    if ((selection.kind === 'notebook' && (selection.id === nb.id || notebooks.find((x) => x.id === selection.id)?.parentId === nb.id))) pick({ kind: 'view', id: 'all' });
+    void ops.deleteNotebook(nb.id);
   };
 
-  const del = useMutation({
-    mutationFn: (id: string) => api.delete(`/notes/${id}`),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['notes'] }); toast.success(t('pim_note_deleted')); },
-    onError: (e: Error) => toast.error(e.message),
-  });
+  const single = mode === 'single';
+  // three: all panes. two: list + editor, the notebooks replace the editor behind the list's back button. single: one pane.
+  const showLists = mode === 'three' || pane === 'lists';
+  const showList = mode !== 'single' || pane === 'list' || (pane === 'editor' && !selectedId);
+  const showEditor = !!selectedId && (mode === 'three' || (mode === 'two' ? pane !== 'lists' : pane === 'editor'));
+  const showEmptyEditor = mode !== 'single' && !selectedId && (mode === 'three' || pane !== 'lists');
+  const listsClass = single ? 'flex-1 min-w-0' : 'w-[264px] shrink-0';
+  const listClass = mode === 'single' || (mode === 'two' && pane === 'lists') ? 'flex-1 min-w-0' : 'w-[320px] shrink-0';
 
   return (
-    <PageShell
-      title={t('rail_notes')}
-      bodyClassName="bg-surface-2"
-      actions={
-        <>
-          <div className="flex items-center gap-1.5 bg-surface-2 rounded px-2.5 py-1.5 flex-1 max-w-xs">
-            <Search size={13} className="text-fg-subtle shrink-0" aria-hidden="true" />
-            <input value={search} onChange={e => setSearch(e.target.value)}
-              aria-label={t('pim_notes_search')}
-              className="bg-transparent text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg rounded-sm text-fg-muted placeholder-fg-subtle w-full"
-              placeholder={t('pim_notes_search_ph')} />
-          </div>
-
-          <button onClick={() => setEditId(null)}
-            className="btn-primary shrink-0">
-            <Plus size={14} /> {t('pim_note_new')}
-          </button>
-        </>
-      }
-    >
-      {/* Grid */}
-      <div className={`flex-1 overflow-y-auto ${PAGE_CONTENT_PAD}`}>
-        {view !== 'data' ? (
-          <QueryState view={view} onRetry={() => { void notesQuery.refetch(); }}
-            emptyText={search ? t('pim_notes_none_found') : t('pim_notes_empty')}
-            emptyAction={search ? undefined : { label: t('pim_note_new'), icon: <Plus size={14} />, onClick: () => setEditId(null) }} />
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {notes.map(note => (
-              // the card opens through its own button; the delete button sits beside it (no nested buttons)
-              <div key={note.id}
-                className={`relative rounded-lg border shadow-sm hover:shadow-md transition-shadow group ${COLOR_BG[note.color]}`}>
-                <button type="button" onClick={() => setEditId(note.id)}
-                  className="block w-full text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg">
-                  {/* Note header */}
-                  <div className={`rounded-t-lg px-3 py-1.5 flex items-center ${COLOR_HEADER[note.color]}`}>
-                    <div className={`w-2.5 h-2.5 rounded-full ${COLOR_DOT[note.color]}`} aria-hidden="true" />
-                  </div>
-
-                  {/* Note body */}
-                  <div className="px-3 py-2.5 min-h-[7.1429rem]">
-                    <p className="text-sm font-medium text-fg line-clamp-2 leading-snug">{note.subject || t('compose_no_subject')}</p>
-                    {note.categories && note.categories.length > 0 && <div className="mt-2"><CategoryChips names={note.categories} /></div>}
-                    <p className="text-xs text-fg-subtle mt-2">{formatDate(new Date(note.updatedAt), regional)}</p>
-                  </div>
-                </button>
-                <button type="button" aria-label={fmt(t('pim_note_delete'), { name: note.subject || t('compose_no_subject') })}
-                  title={t('delete')}
-                  onClick={() => { void askDelete(note); }}
-                  className="absolute top-1 right-2 p-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-100 text-fg-subtle hover:text-danger-fg transition-all">
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+    <PageShell title={t('rail_notes')} header={false} bodyCard={false}>
+      <div className={MAIL_VIEW_COLUMN_CLASS}>
+        <div className={`${MAIL_VIEW_ROOT_CLASS} md:gap-2`}>
+          {showLists && (
+            <NotebooksPane
+              className={listsClass}
+              notebooks={notebooks}
+              counts={counts}
+              tags={tags}
+              selection={selection}
+              onSelect={pick}
+              onNewNote={() => { void newNote(); }}
+              onCreateNotebook={(name, parentId) => {
+                void ops.createNotebook(name, parentId).then((nb) => { if (nb) pick({ kind: 'notebook', id: nb.id }); });
+              }}
+              onRename={(id, name) => { void ops.patchNotebook(id, { name }); }}
+              onDelete={(nb) => { void deleteNotebook(nb); }}
+            />
+          )}
+          {showList && (
+            <NoteListPane
+              className={listClass}
+              title={title}
+              notes={shown}
+              queryView={view}
+              emptyKind={emptyKind}
+              selectedId={selectedId}
+              sort={sort}
+              onSort={setSort}
+              search={search}
+              onSearch={setSearch}
+              isTrash={inTrash}
+              dateOf={(n) => formatDate(new Date(sort === 'created' ? n.createdAt : n.updatedAt), regional)}
+              onOpen={open}
+              onNew={() => { void newNote(); }}
+              onEmptyTrash={() => { void emptyTrash(); }}
+              onRetry={() => { void listQuery.refetch(); }}
+              onBack={mode === 'three' ? undefined : () => setPane('lists')}
+            />
+          )}
+          {(showEditor || showEmptyEditor) && (
+            <NoteEditorPane
+              className="flex-1 min-w-0"
+              noteId={showEditor ? selectedId : null}
+              item={selectedItem}
+              notebooks={notebooks}
+              ops={ops}
+              titleRef={titleRef}
+              onBack={single ? () => setPane('list') : undefined}
+              focusTitle={!!selectedId && selectedId === newId}
+              onTrash={trashNote}
+              onPurge={(n) => { void purgeNote(n); }}
+              onRestore={restoreNote}
+              showEmpty={showEmptyEditor}
+            />
+          )}
+        </div>
       </div>
-
-      {/* Editor modal */}
-      {editId !== undefined && (
-        <NoteEditor noteId={editId} onClose={() => setEditId(undefined)} />
-      )}
     </PageShell>
   );
 }

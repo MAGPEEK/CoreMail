@@ -1,10 +1,12 @@
 /**
  * Notes class module ([MS-ASNOTE], EAS 14.0+): the user's notes as one folder (FolderSync
- * type 10). Notes have no shared writer beyond the REST routes' plain row writes, so the
- * module writes the rows itself and announces them like the REST routes (realtime `notes`).
+ * type 10). 10.20: writes go through storage note-store.ts (the single writer); notes in
+ * the trash are not listed (a webmail delete reaches the device as a Delete at once) and a
+ * device Delete moves the note to the trash. Writes are announced like the REST routes
+ * (realtime `notes`).
  */
 import { prisma } from '@coremail/storage/prisma';
-import { announceUserEvent } from '@coremail/storage';
+import { announceUserEvent, createNote, deleteNote, updateNote, NoteRuleError } from '@coremail/storage';
 import type { UserEventAction } from '@coremail/core';
 import { noteChange, renderNote, type NoteRow } from './notes-codec.js';
 import { PIM_STATUS, versionOf, type PimClassModule, type PimCollection } from './types.js';
@@ -17,8 +19,9 @@ function announce(userId: string, action: UserEventAction, ids: string[]): void 
   announceUserEvent(userId, { type: 'notes', action, ids });
 }
 
+/** A note of the collection outside the trash, or null. */
 async function findNote(col: PimCollection, id: string): Promise<NoteRow | null> {
-  return prisma.note.findFirst({ where: { id, userId: col.key }, select: NOTE_SELECT });
+  return prisma.note.findFirst({ where: { id, userId: col.key, deletedAt: null }, select: NOTE_SELECT });
 }
 
 export const notesModule: PimClassModule<NoteRow> = {
@@ -36,13 +39,13 @@ export const notesModule: PimClassModule<NoteRow> = {
   },
 
   async states(col) {
-    const rows = await prisma.note.findMany({ where: { userId: col.key }, select: { id: true, updatedAt: true } });
+    const rows = await prisma.note.findMany({ where: { userId: col.key, deletedAt: null }, select: { id: true, updatedAt: true } });
     return rows.map((r) => ({ serverId: r.id, version: versionOf(r.updatedAt), inFilter: true }));
   },
 
   async load(col, ids) {
     if (ids.length === 0) return [];
-    return prisma.note.findMany({ where: { userId: col.key, id: { in: ids } }, select: NOTE_SELECT });
+    return prisma.note.findMany({ where: { userId: col.key, id: { in: ids }, deletedAt: null }, select: NOTE_SELECT });
   },
 
   rowId: (row) => row.id,
@@ -50,16 +53,21 @@ export const notesModule: PimClassModule<NoteRow> = {
   render: (row, ctx) => renderNote(row, ctx),
 
   async create(col, data, ctx) {
-    const columns = noteChange(data, null, ctx);
-    const note = await prisma.note.create({ data: { userId: col.key, ...columns }, select: { id: true, updatedAt: true } });
-    announce(col.key, 'create', [note.id]);
-    return { ok: true, serverId: note.id, version: versionOf(note.updatedAt) };
+    try {
+      const note = await createNote(col.key, noteChange(data, null, ctx));
+      announce(col.key, 'create', [note.id]);
+      return { ok: true, serverId: note.id, version: versionOf(note.updatedAt) };
+    } catch (err) {
+      if (err instanceof NoteRuleError) return { ok: false, status: PIM_STATUS.CONVERSION_ERROR }; // note limit
+      throw err;
+    }
   },
 
   async update(col, serverId, data, ctx) {
     const note = await findNote(col, serverId);
     if (!note) return { ok: false, status: PIM_STATUS.OBJECT_NOT_FOUND };
-    const saved = await prisma.note.update({ where: { id: note.id }, data: noteChange(data, note, ctx), select: { id: true, updatedAt: true } });
+    const saved = await updateNote(col.key, note.id, noteChange(data, note, ctx));
+    if (!saved) return { ok: false, status: PIM_STATUS.OBJECT_NOT_FOUND };
     announce(col.key, 'update', [saved.id]);
     return { ok: true, serverId: saved.id, version: versionOf(saved.updatedAt) };
   },
@@ -67,15 +75,16 @@ export const notesModule: PimClassModule<NoteRow> = {
   async remove(col, serverId) {
     const note = await findNote(col, serverId);
     if (!note) return false;
-    await prisma.note.delete({ where: { id: note.id } });
+    await deleteNote(col.key, note.id);
     announce(col.key, 'delete', [note.id]);
     return true;
   },
 
   async fingerprint(col) {
+    const where = { userId: col.key, deletedAt: null };
     const [count, newest] = await Promise.all([
-      prisma.note.count({ where: { userId: col.key } }),
-      prisma.note.aggregate({ where: { userId: col.key }, _max: { updatedAt: true } }),
+      prisma.note.count({ where }),
+      prisma.note.aggregate({ where, _max: { updatedAt: true } }),
     ]);
     return `${count}:${newest._max.updatedAt?.getTime() ?? 0}`;
   },

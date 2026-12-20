@@ -189,7 +189,7 @@ export function nextCategoryIds(current: readonly string[], categoryId: string, 
 
 // ── Reading pane "…" menu ───────────────────────────────────────────────────
 export type ReaderActionId =
-  | 'print' | 'source' | 'eml' | 'rule' | 'read' | 'pin' | 'snooze' | 'junk' | 'undo';
+  | 'print' | 'source' | 'eml' | 'rule' | 'openWindow' | 'read' | 'pin' | 'snooze' | 'junk' | 'undo';
 
 export interface ReaderActionContext {
   readOnly: boolean;
@@ -198,6 +198,8 @@ export interface ReaderActionContext {
   isRead: boolean;
   isFlagged: boolean;
   isPinned: boolean;
+  /** 10.20: phones (single-pane layout) open no separate window — the entry is left out. */
+  noWindow?: boolean;
 }
 
 export interface ReaderAction {
@@ -213,7 +215,7 @@ export interface ReaderAction {
 /**
  * Entries of the reading-pane "…" menu (10.7): Gelesen / Ungelesen, Anheften,
  * Zurückstellen, Junk / Kein Junk — Drucken, Quelltext, Als EML herunterladen,
- * Regel erstellen — Rückgängig. Antworten / Allen antworten / Weiterleiten and
+ * Regel erstellen, In neuem Fenster öffnen — Rückgängig. Antworten / Allen antworten / Weiterleiten and
  * the icons Archivieren, Verschieben, Kategorisieren, Markieren, Löschen are
  * buttons of the action row (READER_PRIMARY, READER_ICONS). Own-only entries
  * (rules, snooze) are left out in foreign mailboxes, write entries are disabled
@@ -231,6 +233,7 @@ export function readerOverflowActions(ctx: ReaderActionContext, t: Translate): R
     { id: 'source', label: t('reader_source'), enabled: true },
     { id: 'eml', label: t('reader_eml'), enabled: true },
     ...own({ id: 'rule', label: t('reader_rule'), enabled: true }),
+    ...(ctx.noWindow ? [] : [{ id: 'openWindow' as const, label: t('reader_open_window'), enabled: true }]),
     { id: 'undo', label: t('mail_cmd_undo'), enabled: true, groupStart: true },
   ];
 }

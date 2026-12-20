@@ -6,7 +6,8 @@
  * calendarEvent.calendar), select/include of those
  * relations, compound unique keys (findUnique / upsert), increment updates,
  * count/aggregate and `$transaction(fn)`; `updatedAt` of calendar events, tasks, notes,
- * contacts and contact groups is set on every write. Every call is logged in `calls`.
+ * contacts and contact groups is set on every write that does not set it itself (as Prisma
+ * @updatedAt does). Every call is logged in `calls`.
  * Test-only module.
  */
 type Row = Record<string, unknown>;
@@ -168,7 +169,7 @@ export function createFakeDb(tables: Tables) {
         const r = t(name).find((x) => match(name, x, args['where'] as Row));
         if (!r) throw new Error(`fake ${name}.update: not found ${JSON.stringify(args['where'])}`);
         applyData(r, args['data'] as Row);
-        stamp(name, r);
+        if (!('updatedAt' in (args['data'] as Row))) stamp(name, r);
         return shape(name, r, args);
       },
       createMany: async (args: Row) => {
@@ -187,7 +188,7 @@ export function createFakeDb(tables: Tables) {
       updateMany: async (args: Row) => {
         log('updateMany', args);
         const rows = t(name).filter((x) => match(name, x, args['where'] as Row));
-        for (const r of rows) { applyData(r, args['data'] as Row); stamp(name, r); }
+        for (const r of rows) { applyData(r, args['data'] as Row); if (!('updatedAt' in (args['data'] as Row))) stamp(name, r); }
         return { count: rows.length };
       },
       upsert: async (args: Row) => {
@@ -217,7 +218,7 @@ export function createFakeDb(tables: Tables) {
   }
 
   const db: Row = { $on: () => undefined, calls, tables };
-  for (const name of ['user', 'emailAlias', 'userSettings', 'activeSyncDevice', 'activeSyncItem', 'mailbox', 'folder', 'message', 'attachment', 'sharedMailbox', 'sharedMailboxPerm', 'mailFlowPolicy', 'contact', 'contactGroup', 'calendar', 'calendarShare', 'calendarEvent', 'task', 'taskList', 'note', 'systemLog', 'webmailPolicy', 'davTombstone']) {
+  for (const name of ['user', 'emailAlias', 'userSettings', 'activeSyncDevice', 'activeSyncItem', 'mailbox', 'folder', 'message', 'attachment', 'sharedMailbox', 'sharedMailboxPerm', 'mailFlowPolicy', 'contact', 'contactGroup', 'calendar', 'calendarShare', 'calendarEvent', 'task', 'taskList', 'note', 'notebook', 'systemLog', 'webmailPolicy', 'davTombstone']) {
     db[name] = model(name);
   }
   db['$transaction'] = async (fn: (tx: unknown) => Promise<unknown>) => fn(db);

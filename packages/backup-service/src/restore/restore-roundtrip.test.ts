@@ -64,6 +64,18 @@ const addressTable = (rows: Row[], prefix: string) => ({
 fake['contact'] = addressTable(contactRows, 'ct');
 fake['contactGroup'] = addressTable(groupRows, 'cg');
 fake['calendar'] = { findMany: async () => [] };
+// 10.20: notebooks + notes (storage note-store through the in-memory table of the gateway tests)
+// (a variable specifier: the file lies outside this project, its types are not needed here)
+const memoryTablePath = '../../../api-gateway/src/test-support/memory-table.js';
+const { memoryTable, NOTE_DEFAULTS, NOTEBOOK_DEFAULTS } = await import(memoryTablePath) as {
+  memoryTable: (prefix: string, defaults: () => Row, unique?: string[]) => { rows: Row[] };
+  NOTE_DEFAULTS: () => Row;
+  NOTEBOOK_DEFAULTS: () => Row;
+};
+const noteTable = memoryTable('note', NOTE_DEFAULTS);
+const notebookTable = memoryTable('nb', NOTEBOOK_DEFAULTS, ['defaultFor']);
+fake['note'] = noteTable;
+fake['notebook'] = notebookTable;
 fake['backupJob'] = {
   create: async ({ data }: { data: Record<string, unknown> }) => { const row = { id: `job${jobs.length + 1}`, createdAt: new Date(), ...data }; jobs.push(row); return row; },
   update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
@@ -159,6 +171,19 @@ groupRows.push({
   id: 'src-group-1', userId: 'alice', vcardData: GROUP, uid: 'group-1', name: 'Team',
   members: [{ kind: 'card', uid: 'card-a' }, { kind: 'card', uid: 'card-b' }, { kind: 'address', address: 'info@lieferant.test', name: 'Info Lieferant' }],
 });
+// alice's notes: default notebook, "Arbeit" with "Projekt" inside; rich text, plain text, trashed + pinned
+const NOTE_T = (d: string) => new Date(`2026-10-${d}T08:00:00Z`);
+notebookTable.rows.push(
+  { ...NOTEBOOK_DEFAULTS(), id: 'nb-def', userId: 'alice', name: 'Notizen', isDefault: true, defaultFor: 'alice', createdAt: NOTE_T('01') },
+  { ...NOTEBOOK_DEFAULTS(), id: 'nb-work', userId: 'alice', name: 'Arbeit', color: '#006d77', sortOrder: 1000, createdAt: NOTE_T('02') },
+  { ...NOTEBOOK_DEFAULTS(), id: 'nb-proj', userId: 'alice', name: 'Projekt', parentId: 'nb-work', sortOrder: 2000, createdAt: NOTE_T('03') },
+);
+noteTable.rows.push(
+  { ...NOTE_DEFAULTS(), id: 'note-rich', userId: 'alice', subject: 'Plan', notebookId: 'nb-proj', categories: ['Arbeit'],
+    bodyHtml: '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>Start</p></li></ul>', body: 'Start', createdAt: NOTE_T('04'), updatedAt: NOTE_T('05') },
+  { ...NOTE_DEFAULTS(), id: 'note-plain', userId: 'alice', subject: 'Einkauf', body: 'Brot', color: 'GREEN', notebookId: 'nb-def', createdAt: NOTE_T('06'), updatedAt: NOTE_T('06') },
+  { ...NOTE_DEFAULTS(), id: 'note-bin', userId: 'alice', subject: 'Alt', body: 'weg', notebookId: null, pinnedAt: NOTE_T('07'), deletedAt: NOTE_T('08'), createdAt: NOTE_T('07'), updatedAt: NOTE_T('08') },
+);
 db.mailboxes[0]!['uidNext'] = uid + 1;
 db.mailboxes[0]!['highestModSeq'] = BigInt(uid);
 
@@ -194,6 +219,7 @@ test('ZIP: export → encrypt → restore into an empty mailbox (original folder
   assert.deepEqual(counts, {
     total: 4, imported: 4, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 2,
     contactsImported: 3, contactsDuplicates: 0, contactGroupsImported: 1, contactGroupsDuplicates: 0, addressBookFailed: 0,
+    notesImported: 3, notesDuplicates: 0, notesFailed: 0,
   });
 
   // folders: hierarchy with parentId + displayName of the last segment
@@ -256,11 +282,27 @@ test('ZIP: export → encrypt → restore into an empty mailbox (original folder
   const memberUids = (bobGroups[0]!['members'] as Array<{ uid?: string }>).flatMap((m) => (m.uid ? [m.uid] : []));
   assert.ok(memberUids.every((u) => bobContacts.some((c) => c['uid'] === u)), 'every card member resolves to a restored contact');
 
+  // 10.20: notebooks by name and parent (fresh ids), notes with their state; the HTML sanitized again
+  const bobBooks = notebookTable.rows.filter((b) => b['userId'] === 'bob');
+  assert.deepEqual(bobBooks.map((b) => [b['name'], b['isDefault'], b['parentId'] ? 'child' : 'top']).sort(), [['Arbeit', false, 'top'], ['Notizen', true, 'top'], ['Projekt', false, 'child']]);
+  assert.ok(bobBooks.every((b) => !String(b['id']).startsWith('nb-')), 'fresh notebook ids');
+  const bobNotes = noteTable.rows.filter((n) => n['userId'] === 'bob');
+  const byName = (s: string) => bobNotes.find((n) => n['subject'] === s)!;
+  const proj = bobBooks.find((b) => b['name'] === 'Projekt')!;
+  assert.deepEqual([byName('Plan')['notebookId'], byName('Plan')['body'], byName('Plan')['categories']], [proj['id'], 'Start', ['Arbeit']]);
+  assert.ok(String(byName('Plan')['bodyHtml']).includes('data-checked="true"'));
+  assert.equal((byName('Plan')['createdAt'] as Date).toISOString(), '2026-10-04T08:00:00.000Z');
+  assert.deepEqual([byName('Einkauf')['color'], byName('Einkauf')['bodyHtml'], byName('Einkauf')['notebookId']], ['GREEN', null, bobBooks.find((b) => b['isDefault'])!['id']]);
+  // a trashed note comes back in the trash with a fresh trash date, so the purger keeps it 30 more days
+  assert.ok(Date.now() - (byName('Alt')['deletedAt'] as Date).getTime() < 60_000);
+  assert.equal((byName('Alt')['pinnedAt'] as Date).toISOString(), '2026-10-07T08:00:00.000Z');
+
   // idempotent: the same archive again restores nothing
   const again = await restorePrepared({ path: plain.path, format: 'zip', mailboxId: dst.id, mode: 'original', folderId: null, rootName: ROOT }, cfg);
   assert.deepEqual(again, {
     total: 4, imported: 0, duplicates: 4, failed: 0, otherEntries: 0, foldersCreated: 0,
     contactsImported: 0, contactsDuplicates: 3, contactGroupsImported: 0, contactGroupsDuplicates: 1, addressBookFailed: 0,
+    notesImported: 0, notesDuplicates: 3, notesFailed: 0,
   });
   assert.equal(messagesOf(dst.id).length, 4);
   assert.equal(contactRows.filter((c) => c['userId'] === 'bob').length, 3);
@@ -313,6 +355,7 @@ test('MBOX: export → restore (restore folder, \\Seen) byte-exact; second run d
   assert.deepEqual({ ...counts, foldersCreated: 0 }, {
     total: 4, imported: 4, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 0,
     contactsImported: 0, contactsDuplicates: 0, contactGroupsImported: 0, contactGroupsDuplicates: 0, addressBookFailed: 0,
+    notesImported: 0, notesDuplicates: 0, notesFailed: 0,
   });
   const restored = messagesOf(dst.id);
   assert.ok(restored.every((m) => folderName(m['folderId']) === ROOT), 'MBOX has no folders: everything in the restore folder');

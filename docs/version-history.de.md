@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.20.0** — Notizen mit Notizbüchern, Editor mit Formatierung, Checklisten, Anheften, Papierkorb und Sicherung ([Release Notes](releases/v10.20.0.md)).
 - **v10.19.0** — Aufgabenlisten mit Schritten, intelligenten Listen und Schnelleingabe, Erinnerungen vom Server, Listen über CalDAV und ActiveSync ([Release Notes](releases/v10.19.0.md)).
 - **v10.18.0** — Größere Schrift im Webmail, Kalenderfarben, Formatierungsleiste oben, Tastenkürzel für neue Mail, Fixes für Ordner-Löschen und MAPI-Sync ([Release Notes](releases/v10.18.0.md)).
 - **v10.17.1** — MAPI: Desktop-Clients können selbst angelegte Kalender löschen ([Release Notes](releases/v10.17.1.md)).

@@ -1363,9 +1363,48 @@ model Note {
   changeKey String   @default("")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  // 10.20: notebook (null = written before 10.20; storage note-store ensureDefaultNotebook
+  // moves it into the default notebook), sanitized rich text (`body` stays the plain-text
+  // copy for search and ActiveSync), pin, trash (purged after 30 days), manual order
+  notebookId String?
+  notebook   Notebook? @relation(fields: [notebookId], references: [id], onDelete: Restrict)
+  bodyHtml   String?
+  pinnedAt   DateTime?
+  deletedAt  DateTime?
+  sortOrder  Int       @default(0)
+  // 10.20: list columns derived from body / bodyHtml by note-store on every body write, so
+  // the note list never reads the bodies; null = written before them (computed on read)
+  snippet        String?
+  checklistDone  Int?
+  checklistTotal Int?
+  hasImage       Boolean?
 
   @@index([userId])
+  @@index([userId, deletedAt])
+  @@index([notebookId])
   @@map("notes")
+}
+
+// 10.20: a user's notebooks (storage note-store.ts). One nesting level: a notebook may have
+// a parent, the parent may not have one. Exactly one default notebook per user ("Notizen"),
+// guarded by the unique `defaultFor` (= userId of the default notebook), like TaskList.
+model Notebook {
+  id         String     @id @default(cuid())
+  userId     String
+  name       String
+  color      String?
+  parentId   String?
+  parent     Notebook?  @relation("NotebookTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children   Notebook[] @relation("NotebookTree")
+  sortOrder  Int        @default(0)
+  isDefault  Boolean    @default(false)
+  defaultFor String?    @unique
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  notes      Note[]
+
+  @@index([userId])
+  @@map("notebooks")
 }
 
 // ─────────────────────────────────────────────

@@ -14,7 +14,7 @@
  */
 
 export type ShortcutSetId = 'coremail' | 'gmail';
-export type ShortcutContext = 'mail' | 'calendar' | 'tasks' | 'other';
+export type ShortcutContext = 'mail' | 'calendar' | 'tasks' | 'notes' | 'other';
 
 export type ShortcutAction =
   | 'compose.new' | 'compose.send'
@@ -27,7 +27,8 @@ export type ShortcutAction =
   | 'go.inbox' | 'go.flagged' | 'go.sent' | 'go.drafts' | 'go.all' | 'go.contacts' | 'go.calendar'
   | 'search' | 'help'
   | 'calendar.new' | 'calendar.today' | 'calendar.day' | 'calendar.week' | 'calendar.month'
-  | 'tasks.add' | 'tasks.next' | 'tasks.prev' | 'tasks.open' | 'tasks.toggle' | 'tasks.delete' | 'tasks.close';
+  | 'tasks.add' | 'tasks.next' | 'tasks.prev' | 'tasks.open' | 'tasks.toggle' | 'tasks.delete' | 'tasks.close'
+  | 'notes.add';
 
 export interface Binding {
   keys: string;
@@ -48,7 +49,7 @@ export interface Binding {
   unlisted?: boolean;
 }
 
-export type ShortcutGroup = 'compose' | 'actions' | 'navigation' | 'goto' | 'calendar' | 'tasks' | 'general';
+export type ShortcutGroup = 'compose' | 'actions' | 'navigation' | 'goto' | 'calendar' | 'tasks' | 'notes' | 'general';
 
 export const ACTION_GROUP: Record<ShortcutAction, ShortcutGroup> = {
   'compose.new': 'compose', 'compose.send': 'compose',
@@ -66,11 +67,13 @@ export const ACTION_GROUP: Record<ShortcutAction, ShortcutGroup> = {
   'calendar.week': 'calendar', 'calendar.month': 'calendar',
   'tasks.add': 'tasks', 'tasks.next': 'tasks', 'tasks.prev': 'tasks', 'tasks.open': 'tasks',
   'tasks.toggle': 'tasks', 'tasks.delete': 'tasks', 'tasks.close': 'tasks',
+  'notes.add': 'notes',
 };
 
 const MAIL: ShortcutContext[] = ['mail'];
 const CAL: ShortcutContext[] = ['calendar'];
 const TASKS: ShortcutContext[] = ['tasks'];
+const NOTES: ShortcutContext[] = ['notes'];
 
 const GMAIL_BINDINGS: Binding[] = [
   { keys: 'c', action: 'compose.new' },
@@ -118,6 +121,8 @@ const GMAIL_BINDINGS: Binding[] = [
   { keys: 'ctrl+enter', action: 'tasks.toggle', contexts: TASKS, allowInEditable: true },
   { keys: 'delete', action: 'tasks.delete', contexts: TASKS },
   { keys: 'escape', action: 'tasks.close', contexts: TASKS },
+  // 10.20 notes page: N = new note (Alt+N in the CoreMail set, also while typing)
+  { keys: 'n', action: 'notes.add', contexts: NOTES },
   { keys: 'm', action: 'calendar.month', contexts: CAL },
 ];
 
@@ -132,6 +137,7 @@ const GMAIL_BINDINGS: Binding[] = [
 const COREMAIL_EXTRAS: Binding[] = [
   // 10.18.0: N / Alt+N = new mail; "next in conversation" moves to Shift+N (the alternative set keeps n)
   { keys: 'n', action: 'compose.new' },
+  { keys: 'alt+n', action: 'notes.add', contexts: NOTES, allowInEditable: 'notMac' },
   { keys: 'alt+n', action: 'compose.new', allowInEditable: 'notMac' },
   { keys: 'shift+n', action: 'mail.nextInConversation', contexts: MAIL },
   // Browsers keep Ctrl+N (new window) in a normal tab; it reaches the page only in an installed app window

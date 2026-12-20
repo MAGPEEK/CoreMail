@@ -4,7 +4,7 @@ CoreMail has two layers of backup. Use both:
 
 | Layer | What | Where | Restore |
 |---|---|---|---|
-| **Built-in backups** (backup-service, BCP → Backup & Restore) | Mailboxes (original messages with attachments, folders, flags, received times; contacts, contact groups, calendar files) and the database (`pg_dump`) | Bucket `coremail-backups` (bundled MinIO or `S3_*`), AES-256-GCM encrypted | Mailboxes: BCP → Wiederherstellen. Database: `pg_restore` (below) |
+| **Built-in backups** (backup-service, BCP → Backup & Restore) | Mailboxes (original messages with attachments, folders, flags, received times; contacts, contact groups, calendar files; 10.20 notebooks and notes) and the database (`pg_dump`) | Bucket `coremail-backups` (bundled MinIO or `S3_*`), AES-256-GCM encrypted | Mailboxes: BCP → Wiederherstellen. Database: `pg_restore` (below) |
 | **Volume / infrastructure backup** (you) | The mail object store (`coremail-data` volume or S3 bucket), the `.env` file with all secrets, optionally an off-site copy of the backup bucket | wherever your backup tool writes | [docker-compose.md → Backup and restore](docker-compose.md#backup-and-restore), [storage.md](storage.md#backup-and-restore) |
 
 Nothing in the first layer copies the `.env` secrets. Keep `BACKUP_ENCRYPTION_KEY` (and
@@ -119,6 +119,13 @@ Rules:
   contact is never overwritten. Job result: `contactsImported`, `contactsDuplicates`,
   `contactGroupsImported`, `contactGroupsDuplicates`, `addressBookFailed`; the BCP job list shows
   „Kontakte wiederhergestellt: n, Kontaktlisten: m, übersprungen (bereits vorhanden): k".
+- **Notes (10.20)**: `notes/notebooks.json` (the notebooks) and `notes/<id>.json` (one per note,
+  the trash included: subject, text, rich text, colour, categories, notebook, pin, trash and creation
+  time) go back to the mailbox owner through storage `note-store.ts` — the rich text is sanitized
+  again, the per-user limits apply. Notebooks are matched by name and parent (the archive's default
+  notebook is the target's default notebook), ids are always fresh; a note whose notebook is missing
+  lands in the default notebook. **Idempotent:** a note with the same subject and creation time is a
+  duplicate. Job result: `notesImported`, `notesDuplicates`, `notesFailed`.
 - Calendar files of ZIP backups are **not** restored (counted as `otherEntries`) — import them in
   a client.
 - **Received time (9.5):** a restored message keeps its original internal date (IMAP

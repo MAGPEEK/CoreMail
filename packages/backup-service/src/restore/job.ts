@@ -27,6 +27,7 @@ import {
   type RestoreCounts, type RestorePlan,
 } from './engine.js';
 import { restoreAddressBook } from './address-book.js';
+import { restoreNotes } from './notes.js';
 import { archiveKeyInfo, restoreFolderName, type ArchiveFormat, type RestoreMode } from './source.js';
 import { JobHeartbeat } from '../scheduler/job-progress.js';
 
@@ -319,6 +320,8 @@ export async function restorePrepared(
     // (a shared mailbox has no address book).
     const owner = await prisma.mailbox.findUnique({ where: { id: p.mailboxId }, select: { userId: true } });
     if (owner?.userId) await restoreAddressBook(p.path, owner.userId, counts, () => signal?.aborted === true);
+    // 10.20: notebooks and notes of the mailbox owner
+    if (owner?.userId) await restoreNotes(p.path, owner.userId, counts, () => signal?.aborted === true);
     if (signal?.aborted) throw new RestoreAbortedError();
   }
   return counts;
@@ -346,6 +349,7 @@ export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILE
   if (c.manifestUnreadable) notes.push('Ordner und Markierungen der Sicherung waren nicht lesbar: Nachrichten nach Pfad einsortiert und als gelesen markiert');
   if (c.attachmentsFailed) notes.push(`${c.attachmentsFailed} Anhänge konnten nicht gespeichert werden (Nachrichten ohne diese Anhänge wiederhergestellt)`);
   if (c.addressBookFailed > 0) notes.push(`${c.addressBookFailed} Kontakte/Kontaktlisten konnten nicht wiederhergestellt werden`);
+  if (c.notesFailed > 0) notes.push(`${c.notesFailed} Notizen/Notizbücher konnten nicht wiederhergestellt werden`);
   return { status: 'COMPLETED', errorMsg: notes.length ? notes.join('; ') : null };
 }
 

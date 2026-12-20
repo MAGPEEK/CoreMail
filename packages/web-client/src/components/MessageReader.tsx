@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Reply, ReplyAll, Forward, Trash2, Archive, Download, Printer, ListFilter, Mail,
   AlertOctagon, ShieldOff, Code, Pin, Flag, FlagOff, FolderInput, Clock, X, Tag, Undo2,
-  AlertCircle, RefreshCw, ArrowDown, Lock,
+  AlertCircle, RefreshCw, ArrowDown, Lock, AppWindow,
 } from 'lucide-react';
 import { useWebmailFeatures } from '../hooks/useWebmailFeatures.js';
 import { useRef, useState, type ReactNode } from 'react';
@@ -31,6 +31,8 @@ import {
   READER_ICONS, READER_PRIMARY, readerIconStates, readerOverflowActions,
   type ReaderAction, type ReaderActionId, type ReaderIconId,
 } from '../lib/mailCommands.js';
+import { useLayoutMode } from '../hooks/useLayoutMode.js';
+import { openMessageWindow } from '../hooks/useMessageWindow.js';
 import { useAutoMarkRead } from '../hooks/useReadBehaviour.js';
 import { useRegional } from '../store/preferences.js';
 import { formatLongDateTime } from '../lib/regionalFormat.js';
@@ -46,6 +48,7 @@ const OVERFLOW_ICONS: Record<ReaderActionId, ReactNode> = {
   source: <Code size={16} />,
   eml: <Download size={16} />,
   rule: <ListFilter size={16} />,
+  openWindow: <AppWindow size={16} />,
   read: <Mail size={16} />,
   pin: <Pin size={16} />,
   snooze: <Clock size={16} />,
@@ -118,6 +121,7 @@ export function MessageReader({ messageId }: Props) {
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const webmail = useWebmailFeatures();
+  const noWindow = useLayoutMode() === 'single'; // 10.20: phones read in the normal view
   const policyFeatures = webmail.features; // 9.4: module switches (categories)
   const { data: msg, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['message', messageId],
@@ -232,12 +236,13 @@ export function MessageReader({ messageId }: Props) {
   // 10.7 action row: Antworten (outlined primary), Allen antworten, Weiterleiten; right the icons
   // Archivieren, Verschieben, Kategorisieren, Markieren, Löschen; everything else under "…"
   const isRead = msg.flags.includes('\\Seen');
-  const readerCtx = { readOnly, foreign, isJunkFolder, isRead, isFlagged, isPinned };
+  const readerCtx = { readOnly, foreign, isJunkFolder, isRead, isFlagged, isPinned, noWindow };
   const handlers: Record<ReaderActionId, Pick<CommandItem, 'onClick' | 'menu'>> = {
     print: { onClick: () => window.print() },
     source: { onClick: showSource },
     eml: { onClick: () => { downloadFile(`${base}/messages/${msg.id}/raw`, `${msg.subject || 'message'}.eml`).catch(toastError); } },
     rule: { onClick: () => setRuleOpen(true) },
+    openWindow: { onClick: () => openMessageWindow(mailbox.ref, msg.id) },
     read: { onClick: () => patchMutation.mutate({ read: !isRead }) },
     pin: { onClick: () => bulkMutation.mutate({ ids: [msg.id], action: isPinned ? 'unpin' : 'pin' }) },
     snooze: { menu: () => snoozeMenu(t, snoozeUntil) },

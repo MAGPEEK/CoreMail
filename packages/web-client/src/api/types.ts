@@ -327,6 +327,41 @@ export interface Note {
   updatedAt: string;
 }
 
+/** 10.20: a notebook (GET /notebooks); one nesting level. */
+export interface Notebook {
+  id: string;
+  name: string;
+  color: string | null;
+  parentId: string | null;
+  sortOrder: number;
+  isDefault: boolean;
+  /** Notes in it, trashed ones excluded. */
+  noteCount: number;
+}
+
+/** 10.20: a row of GET /notes. */
+export interface NoteItem {
+  id: string;
+  subject: string;
+  color: string;
+  categories: string[];
+  notebookId: string | null;
+  pinnedAt: string | null;
+  deletedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** First ~160 characters of the text. */
+  snippet: string;
+  checklist: { done: number; total: number } | null;
+  hasImage: boolean;
+}
+
+/** 10.20: GET /notes/:id (also for a trashed note). */
+export interface NoteDetail extends NoteItem {
+  body: string;
+  bodyHtml: string | null;
+}
+
 export interface UserProfile {
   id: string;
   email: string;

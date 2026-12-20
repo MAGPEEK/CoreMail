@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'reac
 import { AppRail } from './components/AppRail.js';
 import { LoginPage } from './pages/LoginPage.js';
 import { ComposePopoutPage } from './pages/ComposePopoutPage.js';
+import { MessageWindowPage } from './pages/MessageWindowPage.js';
 import { SsoCallbackPage } from './pages/SsoCallbackPage.js';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage.js';
 import { RegisterPage } from './pages/RegisterPage.js';
@@ -41,6 +42,8 @@ import { usePopoutBridge } from './hooks/usePopoutBridge.js';
 import { useWebmailFeatures } from './hooks/useWebmailFeatures.js';
 import { featureForPath } from './lib/webmailFeatures.js';
 import { POPOUT_ROUTE } from './lib/composePopout.js';
+import { MESSAGE_WINDOW_ROUTE } from './lib/messageWindow.js';
+import { useMessageWindowBridge } from './hooks/useMessageWindow.js';
 import { brandCssVars, headerHex, resolveAccentChannels } from './lib/branding.js';
 import { useBranding, useBrandingSync } from './hooks/useBranding.js';
 import { mailPageUrl, parseMailboxKey } from './lib/mailboxContext.js';
@@ -143,6 +146,7 @@ function Layout({ children }: { children: React.ReactNode }) {
   // 9.4: compose opens inline in the mail view; drafts in their own windows talk back here
   useComposeRouting();
   usePopoutBridge();
+  useMessageWindowBridge();
   const { features } = useWebmailFeatures();
   const pageFeature = featureForPath(location.pathname);
   const background = useAppBackground();
@@ -251,6 +255,8 @@ export function App() {
         {/* OAuth2 consent route removed in v5.6.0 (OAuth2 dropped entirely) */}
         {/* 9.4: a draft in its own window (no app frame) */}
         <Route path={POPOUT_ROUTE} element={<AuthGuard><ComposePopoutPage /></AuthGuard>} />
+        {/* 10.20: one mail in its own window (no app frame) */}
+        <Route path={MESSAGE_WINDOW_ROUTE} element={<AuthGuard><MessageWindowPage /></AuthGuard>} />
         {/* 10.5: mandatory enrolment page of "MFA für alle Benutzer erzwingen" (no app frame) */}
         <Route path={MFA_ENROLMENT_ROUTE} element={<AuthGuard><MfaEnrolmentPage /></AuthGuard>} />
         <Route path="/*" element={

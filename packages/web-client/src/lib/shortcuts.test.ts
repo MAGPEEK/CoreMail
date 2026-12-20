@@ -288,3 +288,14 @@ test('arrow keys have a display form and an aria name', () => {
   assert.deepEqual(displayKeys('arrowdown'), [['↓']]);
   assert.equal(ariaKeyShortcuts('coremail', 'tasks.prev'), 'ArrowUp');
 });
+
+test('notes page (10.20): N and Alt+N add a note (Alt+N also while typing), the mail keys stay elsewhere', () => {
+  for (const set of ['coremail', 'gmail'] as const) {
+    const o = { set, context: 'notes' as const };
+    assert.equal(action(createShortcutMatcher().match({ key: 'n', target: div }, o)), 'notes.add', `${set}: N`);
+    assert.equal(createShortcutMatcher().match({ key: 'n', target: input }, o), null, 'typing is not a shortcut');
+  }
+  const o = { set: 'coremail' as const, context: 'notes' as const };
+  assert.equal(action(createShortcutMatcher().match({ key: 'n', altKey: true, target: input }, o)), 'notes.add', 'Alt+N in the editor');
+  assert.equal(action(createShortcutMatcher().match({ key: 'n', altKey: true, target: input }, { ...o, context: 'mail' })), 'compose.new');
+});
