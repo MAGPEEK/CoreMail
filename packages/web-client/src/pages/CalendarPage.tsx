@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { PanelLeft, X } from 'lucide-react';
+import { PanelLeft, Pencil, Repeat, Trash2, X } from 'lucide-react';
+import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu.js';
+import { confirmDialog } from '../lib/confirm.js';
+import { deleteAlreadyDone } from '../lib/calendarDelete.js';
+import { deletePath, eventMenuEntries, type EventMenuAction } from '../lib/calendarEventMenu.js';
 import { Modal } from '../components/Modal.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useLayoutMode } from '../hooks/useLayoutMode.js';
@@ -19,7 +23,7 @@ import { api } from '../api/client.js';
 import type { Calendar, CalendarEvent, Task } from '../api/types.js';
 import { useUiPrefs } from '../store/ui.js';
 import { useLanguageStore } from '../store/language.js';
-import { useT } from '../i18n/useT.js';
+import { fmt, useT } from '../i18n/useT.js';
 import { CalendarSidebar } from '../components/CalendarSidebar.js';
 import { CalendarNavBar } from '../components/calendar/CalendarNavBar.js';
 import { PaneCard } from '../components/PaneCard.js';
@@ -84,6 +88,7 @@ export function CalendarPage() {
   // 9.4: a click on an occurrence asks "only this one / the whole series"
   const [occurrenceChoice, setOccurrenceChoice] = useState<{ eventId: string; occurrence: string; summary: string } | null>(null);
   const [agendaOpen, setAgendaOpen] = useState(false);
+  const [eventMenu, setEventMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
   // 9.5: a phone starts in the day view (the month grid does not fit 320 px)
   const compactScreen = useLayoutMode() === 'single';
@@ -186,6 +191,10 @@ export function CalendarPage() {
     });
   };
 
+  // the server event id of a calendar entry (its FullCalendar id is unique per occurrence)
+  const eventIdOf = (e: { id: string; extendedProps: Record<string, unknown> }): string =>
+    (e.extendedProps['eventId'] as string | undefined) ?? e.id;
+
   // v3.18.27: Click on existing event → edit dialog (NO LONGER delete confirm).
   // The permission check is done by EventEditDialog itself via the canWrite flag in the GET response.
   const handleEventClick = (info: EventClickArg) => {
@@ -195,7 +204,7 @@ export function CalendarPage() {
       return;
     }
     const recurrenceId = info.event.extendedProps['recurrenceId'] as string | null | undefined;
-    openEvent(info.event.id, recurrenceId ?? null, info.event.title);
+    openEvent(eventIdOf(info.event), recurrenceId ?? null, info.event.title);
   };
 
   // Drag / resize saves the new time (an instance of a series: only that occurrence); a failure snaps it back
@@ -204,10 +213,63 @@ export function CalendarPage() {
     const recurrenceId = ev.extendedProps['recurrenceId'] as string | null | undefined;
     const body = droppedEventBody(ev, calPrefs.defaultEventMinutes);
     const query = recurrenceId ? `?occurrence=${encodeURIComponent(recurrenceId)}` : '';
-    api.put(`/calendar/events/${ev.id}${query}`, body)
+    api.put(`/calendar/events/${eventIdOf(ev)}${query}`, body)
       .then(() => queryClient.invalidateQueries({ queryKey: ['calendar-events'] }))
       .catch((e: Error) => { info.revert(); toast.error(e.message || t('dlg_ev_move_failed')); });
   };
+
+  // 10.17.0: right-click on an event: open or delete it (an occurrence: this one or the whole series)
+  type MenuEvent = { id: string; title: string; recurrenceId: string | null; readOnly: boolean; hasAttendees: boolean };
+  const runEventAction = async (ev: MenuEvent, action: EventMenuAction) => {
+    if (action.kind === 'open') {
+      if (action.scope === 'occurrence' && ev.recurrenceId) navigate(calendarOccurrencePath(ev.id, ev.recurrenceId));
+      else navigate(calendarEventPath(ev.id));
+      return;
+    }
+    const ok = await confirmDialog(action.scope === 'occurrence'
+      ? { title: t('confirm_occurrence_delete_title'), message: t('confirm_occurrence_delete_body'), confirmLabel: t('confirm_delete') }
+      : {
+          title: fmt(t('confirm_event_delete_title'), { name: ev.title }),
+          message: ev.hasAttendees ? t('confirm_event_delete_attendees')
+            : t(action.scope === 'series' ? 'cal_series_delete_body' : 'confirm_event_delete_body'),
+          confirmLabel: t('confirm_delete'),
+        });
+    if (!ok) return;
+    try {
+      await api.delete(deletePath(ev.id, action.scope, ev.recurrenceId))
+        .catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; });
+      toast.success(t(action.scope === 'occurrence' ? 'dlg_ev_occ_deleted' : 'dlg_ev_deleted'));
+      queryClient.removeQueries({ queryKey: ['event', ev.id] });
+      void queryClient.invalidateQueries({ queryKey: ['calendar-events'] });
+    } catch (e) {
+      toastError(e);
+    }
+  };
+  const openEventMenu = (ev: MenuEvent, x: number, y: number) => {
+    const entries = eventMenuEntries(ev);
+    if (!entries) return;
+    const label = (a: EventMenuAction): string => a.kind === 'open'
+      ? t(a.scope === 'occurrence' ? 'cal_menu_open_occ' : a.scope === 'series' ? 'cal_menu_open_series' : 'cal_menu_open')
+      : t(a.scope === 'occurrence' ? 'dlg_ev_delete_occ' : a.scope === 'series' ? 'cal_menu_delete_series' : 'delete');
+    setEventMenu({
+      x, y,
+      items: entries.map((e) => ({
+        label: label(e.action),
+        icon: e.action.kind === 'delete' ? <Trash2 size={16} aria-hidden="true" />
+          : e.action.scope === 'series' ? <Repeat size={16} aria-hidden="true" /> : <Pencil size={16} aria-hidden="true" />,
+        danger: e.action.kind === 'delete',
+        disabled: e.disabled,
+        ...(e.disabled ? { title: t('cal_menu_read_only') } : {}),
+        ...(e.separatorBefore ? { separator: 'before' as const } : {}),
+        onClick: () => { void runEventAction(ev, e.action); },
+      })),
+    });
+  };
+
+  // FullCalendar keeps an event's element across refreshes (eventDidMount runs once): the listener
+  // reaches the current menu builder through this ref
+  const openEventMenuRef = useRef(openEventMenu);
+  openEventMenuRef.current = openEventMenu;
 
   const openEvent = (eventId: string, recurrenceId: string | null, summary: string) => {
     if (recurrenceId) setOccurrenceChoice({ eventId, occurrence: recurrenceId, summary });
@@ -248,7 +310,9 @@ export function CalendarPage() {
         const allDay = ev.allDay === true;
         const look = showAsLook(ev.showAs, cal?.color);
         return {
-          id: ev.id,
+          // one id per occurrence: FullCalendar matches events by id when the list refreshes, and
+          // shared ids made it drop occurrences of a series; the event id itself is in extendedProps
+          id: ev.instanceId ?? ev.id,
           // no shared groupId for series instances: FullCalendar would drag the whole group along,
           // while a drop saves only this occurrence (the click handler uses recurrenceId)
           title: ev.summary,
@@ -265,7 +329,7 @@ export function CalendarPage() {
           editable: !isReadOnly,
           startEditable: !isReadOnly,
           durationEditable: !isReadOnly,
-          extendedProps: { calendarId: ev.calendarId, isReadOnly, recurrenceId: ev.recurrenceId ?? null, showAsVars: look.cssVars },
+          extendedProps: { calendarId: ev.calendarId, isReadOnly, recurrenceId: ev.recurrenceId ?? null, showAsVars: look.cssVars, eventId: ev.id, hasAttendees: (ev.attendees?.length ?? 0) > 0 },
         };
       }),
     ...taskEvents,
@@ -452,7 +516,21 @@ export function CalendarPage() {
           eventClick={handleEventClick}
           eventDrop={moveEvent}
           eventResize={moveEvent}
-          eventDidMount={(info) => applyShowAsVars(info.el, info.event.extendedProps['showAsVars'])}
+          eventDidMount={(info) => {
+            applyShowAsVars(info.el, info.event.extendedProps['showAsVars']);
+            info.el.addEventListener('contextmenu', (e) => {
+              if (info.event.id.startsWith('task-')) return; // tasks keep the browser menu
+              e.preventDefault();
+              // the current data of this entry, not the one from when its element was first rendered
+              const cur = calendarRef.current?.getApi().getEventById(info.event.id) ?? info.event;
+              const p = cur.extendedProps;
+              openEventMenuRef.current({
+                id: eventIdOf(cur), title: cur.title,
+                recurrenceId: (p['recurrenceId'] as string | null | undefined) ?? null,
+                readOnly: p['isReadOnly'] === true, hasAttendees: p['hasAttendees'] === true,
+              }, e.clientX, e.clientY);
+            });
+          }}
           height="100%"
         />
         </div>
@@ -496,6 +574,8 @@ export function CalendarPage() {
           onClose={() => setAgendaOpen(false)}
         />
       )}
+
+      {eventMenu && <ContextMenu x={eventMenu.x} y={eventMenu.y} items={eventMenu.items} onClose={() => setEventMenu(null)} />}
 
       {occurrenceChoice && (
         <OccurrenceChoice

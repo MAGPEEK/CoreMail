@@ -1,6 +1,6 @@
 {
   "name": "@coremail/storage",
-  "version": "10.16.5",
+  "version": "10.17.0",
   "private": true,
   "type": "module",
   "exports": {

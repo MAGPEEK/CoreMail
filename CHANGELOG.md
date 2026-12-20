@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.17.0] — 2026-12-20 — Calendar right-click menu
+
+### Added
+
+- **Calendar: right-click menu on events.** Right-clicking an event in the calendar view opens a menu to open or delete it; an occurrence of a series offers this occurrence or the whole series for both. Deleting asks first (for a single event or a whole series it says when attendees get a cancellation); in a read-only shared calendar the delete entries are disabled. Tasks shown in the calendar keep the browser menu.
+
+### Fixed
+
+- **Calendar: occurrences of a series vanished after a change.** Deleting or changing one occurrence could hide other occurrences of the same series until the page was reloaded (they all shared one id in the calendar view). Every occurrence now has its own id.
+
+---
+
 ## [10.16.5] — 2026-12-20 — Interface polish for webmail, admin panel and login
 
 ### Fixed
