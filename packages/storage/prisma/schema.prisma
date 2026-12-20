@@ -1304,6 +1304,11 @@ model Task {
   // 10.19: when the server reminder worker fired `reminder` (null = not yet; a new reminder
   // time clears it — task-store.ts)
   reminderFiredAt DateTime?
+  // 10.21: "Mein Tag" — the user's local date ("YYYY-MM-DD") the task was added on; null = not
+  // in My Day. Server-local (not mapped to CalDAV / ActiveSync); completing keeps it.
+  myDayDate      String?
+  // 10.21: files of the task (storage task-attachments.ts is the only writer)
+  attachments    TaskAttachment[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -1313,6 +1318,26 @@ model Task {
   @@index([parentId])
   @@index([reminder]) // reminder worker: due reminders (api-gateway lib/reminder-worker.ts)
   @@map("tasks")
+}
+
+// 10.21: a file attached to a task. The bytes live in the object store under the
+// content-addressed key `task-attachments/<aa>/<sha256>` (never the file name); rows with the
+// same bytes share one object, deleted with the last row using it (storage task-attachments.ts).
+model TaskAttachment {
+  id         String   @id @default(cuid())
+  taskId     String
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId     String
+  filename   String
+  mimeType   String
+  size       Int
+  sha256     String
+  storageKey String
+  createdAt  DateTime @default(now())
+
+  @@index([taskId])
+  @@index([storageKey])
+  @@map("task_attachments")
 }
 
 // 10.19: a user's task list. Exactly one default list per user: `defaultFor` = the user id on

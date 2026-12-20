@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Bell, Repeat } from 'lucide-react';
+import { Bell, CalendarDays, Flag, Mail, Repeat, Sun } from 'lucide-react';
 import {
   closestCenter, DndContext, DragOverlay, MouseSensor, pointerWithin, TouchSensor, useSensor, useSensors,
   type CollisionDetection, type DragEndEvent, type DragStartEvent,
@@ -20,8 +20,8 @@ import { useLayoutMode } from '../hooks/useLayoutMode.js';
 import { useShortcutHandlers } from '../hooks/useShortcuts.js';
 import { useRegional } from '../store/preferences.js';
 import {
-  combineItems, groupByDay, listTasks, openCounts, relativeDay, reorderIds, smartCounts, smartListTasks, subtaskProgress,
-  type CombinedItem, type SmartListId,
+  combineItems, groupByDay, listTasks, openCounts, parseTaskSort, parseTaskView, relativeDay, reorderIds, smartCounts, smartListSplit, sortTasks, subtaskProgress,
+  type CombinedItem, type SmartListId, type TaskSortKey, type TaskViewMode,
 } from '../lib/taskItems.js';
 import type { QuickAddResult } from '../lib/taskQuickAdd.js';
 import { instantToWallClock } from '../lib/zonedTime.js';
@@ -42,12 +42,24 @@ import type { TranslationKey } from '../i18n/translations.js';
  */
 
 const SMART_TITLE: Record<SmartListId, TranslationKey> = {
-  today: 'tk_smart_today', planned: 'tk_smart_planned', important: 'tk_smart_important', flagged: 'tk_smart_flagged', completed: 'tk_smart_completed',
+  myday: 'tk_smart_myday', planned: 'tk_smart_planned', important: 'tk_smart_important', flagged: 'tk_smart_flagged',
+};
+const SMART_ICON: Record<SmartListId, ReactNode> = {
+  myday: <Sun size={20} strokeWidth={1.5} />, planned: <CalendarDays size={20} strokeWidth={1.5} />,
+  important: <Flag size={20} strokeWidth={1.5} />, flagged: <Mail size={20} strokeWidth={1.5} />,
 };
 const MAIL_COLOR = '#7A8590';
 const DEFAULT_COLOR = '#0078D4';
 
 type Pane = 'lists' | 'tasks' | 'detail';
+
+/** A setting kept in this browser (localStorage); the value is checked by `parse` on read. */
+function useStored<T>(key: string, parse: (raw: unknown) => T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => { try { return parse(localStorage.getItem(key)); } catch { return parse(null); } });
+  const set = useCallback((v: T) => { setValue(v); try { localStorage.setItem(key, String(v)); } catch { /* private mode: the choice lasts until reload */ } }, [key]);
+  return [value, set];
+}
+const KEY = 'coremail:tasks:';
 
 /** Pointer inside a row wins (drop onto a list); otherwise the nearest one. */
 const collision: CollisionDetection = (args) => {
@@ -62,11 +74,14 @@ export function TasksPage() {
   const mode = useLayoutMode();
   const ops = useTaskOps();
   const timeZone = regional.timeZone;
-  const [selection, setSelection] = useState<Selection>({ kind: 'smart', id: 'today' });
+  const [selection, setSelection] = useState<Selection>({ kind: 'smart', id: 'myday' });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [pane, setPane] = useState<Pane>('tasks');
   const [form, setForm] = useState<Task | null>(null);
   const [dragTitle, setDragTitle] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useStored<TaskViewMode>(`${KEY}view`, parseTaskView);
+  const [sort, setSort] = useStored<TaskSortKey>(`${KEY}sort`, parseTaskSort);
+  const [detailPref, setDetailPref] = useStored<boolean>(`${KEY}detail`, (v) => v !== 'false');
   const quickAddRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
 
@@ -103,6 +118,11 @@ export function TasksPage() {
     const overdue = !done && !!day && day < today;
     const listName = showList ? lists.find((l) => l.id === task.listId) : undefined;
     const parts: ReactNode[] = [];
+    const extra: ReactNode[] = [];
+    if (listName) extra.push(<span key="list" className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ backgroundColor: listName.color }} aria-hidden="true" />{listName.name}</span>);
+    if (task.reminder) extra.push(<Bell key="bell" size={16} strokeWidth={1.5} aria-label={t('tk_reminder_set')} />);
+    if (task.rrule) extra.push(<Repeat key="repeat" size={16} strokeWidth={1.5} aria-label={t('tk_chip_repeat')} />);
+    if (task.categories?.length) extra.push(<span key="cat">{task.categories.join(', ')}</span>);
     if (listName) parts.push(<span key="list" className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full" style={{ backgroundColor: listName.color }} aria-hidden="true" />{listName.name}</span>);
     if (day) parts.push(<span key="due" className={overdue ? 'text-danger-fg' : ''}>{overdue ? `${t('tk_overdue')} · ` : ''}{formatDay(day)}</span>);
     if (progress) parts.push(<span key="steps" className="tabular-nums" title={fmt(t('tk_steps_progress'), progress)}>{progress.done}/{progress.total}</span>);
@@ -116,6 +136,12 @@ export function TasksPage() {
       done,
       color: colorOf(task.listId),
       toggleLabel: t(done ? 'pim_mark_not_done' : 'pim_mark_done'),
+      due: { text: day ? formatDay(day) : '', overdue },
+      steps: progress ? fmt(t('tk_steps_count'), progress) : undefined,
+      extra: extra.length ? extra : undefined,
+      important: task.priority === 'HIGH',
+      importantLabel: t('tk_important'),
+      onToggleImportant: () => { void ops.patch(task.id, { priority: task.priority === 'HIGH' ? 'NORMAL' : 'HIGH' }); },
       meta: parts.length ? <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm text-fg-subtle">{parts}</span> : null,
       onOpen: () => { setSelectedKey(`task:${task.id}`); setPane('detail'); },
       onToggleDone: () => { void ops.complete(task, !done); },
@@ -146,27 +172,40 @@ export function TasksPage() {
     if (selection.kind === 'list') {
       const list = lists.find((l) => l.id === selection.id);
       const { open, done } = listTasks(tasks, selection.id);
-      return { title: list?.name ?? '', sections: [{ key: 'open', rows: open.map((x) => taskRow(x, false)) }], done: done.map((x) => taskRow(x, false)), openCount: open.length };
+      return { title: list?.name ?? '', sections: [{ key: 'open', rows: sortTasks(open, sort).map((x) => taskRow(x, false)) }], done: done.map((x) => taskRow(x, false)), openCount: open.length };
     }
     const title = t(SMART_TITLE[selection.id]);
     if (selection.id === 'flagged') {
       return { title, sections: [{ key: 'mails', rows: activeMails.map(mailRow) }], done: doneMails.map(mailRow), openCount: activeMails.length };
     }
-    const found = smartListTasks(tasks, selection.id, new Date(), timeZone);
-    if (selection.id === 'planned') {
+    const split = smartListSplit(tasks, selection.id, new Date(), timeZone);
+    const found = sortTasks(split.open, sort);
+    const doneRows = split.done.map((x) => taskRow(x, true));
+    if (selection.id === 'planned' && (sort === 'manual' || sort === 'due')) {
       const sections = groupByDay(found).map((g) => ({
         key: g.day ?? 'none', heading: g.day ? formatDay(g.day) : t('tk_no_date'), rows: g.tasks.map((x) => taskRow(x, true)),
       }));
-      return { title, sections, done: [], openCount: found.length };
+      return { title, sections, done: doneRows, openCount: found.length };
     }
-    return { title, sections: [{ key: 'found', rows: found.map((x) => taskRow(x, true)) }], done: [], openCount: selection.id === 'completed' ? 0 : found.length };
-  }, [selection, lists, tasks, activeMails, doneMails, taskRow, mailRow, t, timeZone, formatDay]);
+    return { title, sections: [{ key: 'found', rows: found.map((x) => taskRow(x, true)) }], done: doneRows, openCount: found.length };
+  }, [selection, lists, tasks, activeMails, doneMails, taskRow, mailRow, t, timeZone, formatDay, sort]);
 
   // ── selection ──────────────────────────────────────────────────────────────
   const selectedTask = selectedKey?.startsWith('task:') ? tasks.find((x) => x.id === selectedKey.slice(5)) : undefined;
   useEffect(() => {
     if (selectedKey?.startsWith('task:') && tasksQuery.isSuccess && !selectedTask) { setSelectedKey(null); setPane('tasks'); }
   }, [selectedKey, selectedTask, tasksQuery.isSuccess]);
+
+  // /tasks?task=<id> (a task opened from the calendar): show its list with the task selected, once
+  const [searchParams, setSearchParams] = useSearchParams();
+  const wantedTask = searchParams.get('task');
+  useEffect(() => {
+    if (!wantedTask || !tasksQuery.isSuccess || !listsQuery.isSuccess) return;
+    const task = tasks.find((x) => x.id === wantedTask);
+    const listId = task?.listId ?? lists.find((l) => l.isDefault)?.id;
+    if (task && listId) { setSelection({ kind: 'list', id: listId }); setSelectedKey(`task:${task.id}`); setPane('detail'); }
+    setSearchParams((p) => { p.delete('task'); return p; }, { replace: true });
+  }, [wantedTask, tasksQuery.isSuccess, listsQuery.isSuccess, tasks, lists, setSearchParams]);
 
   const pick = (s: Selection) => { setSelection(s); setSelectedKey(null); setPane('tasks'); };
   const visibleKeys = useMemo(() => view.sections.flatMap((s) => s.rows.map((r) => r.rowKey)), [view]);
@@ -193,7 +232,7 @@ export function TasksPage() {
     const n = tasks.filter((x) => x.listId === list.id).length;
     const ok = await confirmDialog({ title: fmt(t('tk_list_delete_title'), { name: list.name }), message: fmt(t('tk_list_delete_body'), { n }), confirmLabel: t('confirm_delete') });
     if (!ok) return;
-    if (selection.kind === 'list' && selection.id === list.id) pick({ kind: 'smart', id: 'today' });
+    if (selection.kind === 'list' && selection.id === list.id) pick({ kind: 'smart', id: 'myday' });
     void ops.removeList(list.id);
   };
 
@@ -226,12 +265,13 @@ export function TasksPage() {
   const addTask = async (parsed: QuickAddResult) => {
     const named = parsed.listName ? lists.find((l) => l.name.toLowerCase() === parsed.listName!.toLowerCase()) : undefined;
     const listId = named?.id ?? (selection.kind === 'list' ? selection.id : defaultList?.id);
-    const dueDate = parsed.dueDate ?? (selection.kind === 'smart' && selection.id === 'today' ? `${today}T00:00:00.000Z` : undefined);
+    const myDay = selection.kind === 'smart' && selection.id === 'myday';
     const priority = parsed.priority ?? (selection.kind === 'smart' && selection.id === 'important' ? 'HIGH' : undefined);
     await ops.create({
       subject: parsed.subject,
       ...(listId ? { listId } : {}),
-      ...(dueDate ? { dueDate } : {}),
+      ...(parsed.dueDate ? { dueDate: parsed.dueDate } : {}),
+      ...(myDay ? { myDayDate: today } : {}),
       ...(parsed.reminder ? { reminder: parsed.reminder } : {}),
       ...(parsed.rrule ? { rrule: parsed.rrule } : {}),
       ...(priority ? { priority } : {}),
@@ -259,7 +299,7 @@ export function TasksPage() {
     } else if (a.startsWith('task:') && o.startsWith('list:')) {
       const task = tasks.find((x) => x.id === a.slice(5));
       if (task && task.listId !== o.slice(5)) void ops.move(task.id, o.slice(5));
-    } else if (a.startsWith('task:') && o.startsWith('task:') && selection.kind === 'list') {
+    } else if (a.startsWith('task:') && o.startsWith('task:') && selection.kind === 'list' && sort === 'manual') {
       const { open, done } = listTasks(tasks, selection.id);
       const ids = open.map((x) => x.id);
       const next = reorderIds(ids, a.slice(5), o.slice(5));
@@ -284,12 +324,14 @@ export function TasksPage() {
   const detailOn = !!selectedTask && pane === 'detail';
   const showLists = !single || pane === 'lists';
   const showTasks = mode === 'three' || (mode === 'two' ? !detailOn : pane === 'tasks' || (pane === 'detail' && !selectedTask));
-  const showDetail = !!selectedTask && (mode === 'three' || pane === 'detail');
-  const detailFallback = mode === 'three' && !selectedTask;
+  const threeCols = mode === 'three';
+  const showDetail = !!selectedTask && (threeCols ? detailPref : pane === 'detail');
+  const detailFallback = threeCols && detailPref && !selectedTask;
   const listsClass = single ? 'flex-1 min-w-0' : 'w-[264px] shrink-0';
   const tasksClass = 'flex-1 min-w-0';
   const detailClass = mode === 'three' ? 'w-[380px] shrink-0' : 'flex-1 min-w-0';
   const listNames = lists.map((l) => l.name);
+  const selectedList = selection.kind === 'list' ? lists.find((l) => l.id === selection.id) : undefined;
 
   return (
     <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragTitle(null)}>
@@ -316,11 +358,22 @@ export function TasksPage() {
               <TaskListPane
                 className={tasksClass}
                 title={view.title}
-                subtitle={selection.kind === 'smart' && selection.id === 'completed' ? '' : fmt(t('tk_open_count'), { n: view.openCount })}
+                icon={selection.kind === 'smart' ? SMART_ICON[selection.id] : null}
+                list={selectedList}
+                onRenameList={(name) => { if (selectedList) void ops.patchList(selectedList.id, { name }); }}
+                onColorList={(color) => { if (selectedList) void ops.patchList(selectedList.id, { color }); }}
+                onDeleteList={() => { if (selectedList) void askDeleteList(selectedList); }}
+                view={viewMode}
+                onView={setViewMode}
+                sort={sort}
+                canSort={!(selection.kind === 'smart' && selection.id === 'flagged')}
+                onSort={setSort}
+                detailOn={threeCols ? detailPref : undefined}
+                onToggleDetail={threeCols ? () => setDetailPref(!detailPref) : undefined}
                 sections={view.sections}
                 done={view.done}
                 selectedKey={selectedKey}
-                canReorder={selection.kind === 'list'}
+                canReorder={selection.kind === 'list' && sort === 'manual'}
                 quickAddRef={quickAddRef}
                 listNames={listNames}
                 now={now}

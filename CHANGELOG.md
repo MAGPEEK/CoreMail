@@ -13,6 +13,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.21.0] — 2026-12-20 — Tasks rework
+
+### Added
+
+- **Webmail: reworked tasks view.** Each list opens with its name large in the list colour, a separate "Aufgabe hinzufügen" card and a table with the columns Titel, Fälligkeit and Wichtig (switchable to a simple list), sorting (manual, due date, title, importance) and a switch for the detail pane. Done tasks collect in a collapsed "Erledigt" section at the end of each list, struck through.
+- **"Mein Tag".** A task can be added to "Mein Tag" for today; the smart list shows these tasks and the ones due today. It replaces the smart list "Heute".
+- **Files on tasks.** "Datei hinzufügen" in the task details attaches up to 20 files per task (same size limit and blocked file types as mail). New REST routes `/api/v1/tasks/:id/attachments`; task field `myDayDate`. Files stay on the server only (not synced over CalDAV or ActiveSync).
+- **Task details as cards:** steps, "Mein Tag", reminder, due date and repeat, categories, files and note each in their own card.
+- **Calendar: tasks open from the calendar.** A click on a task opens it in the tasks view; right-click offers "Aufgabe öffnen" and "Aufgabe löschen".
+
+### Changed
+
+- **The calendar no longer shows completed tasks.**
+- **The smart list "Erledigt" is gone**; done tasks are in each list's "Erledigt" section.
+- **Deleting an account also removes the files attached to its tasks.**
+
+---
+
 ## [10.20.0] — 2026-12-20 — Notes with notebooks
 
 ### Added

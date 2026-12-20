@@ -58,6 +58,9 @@
 }
 
 @layer components {
+  /* 10.21: task list heading in its list colour (--tk-light / --tk-dark from listTitleColors) */
+  .tk-list-title { color: var(--tk-light); }
+  .dark .tk-list-title { color: var(--tk-dark); }
   .btn {
     @apply inline-flex items-center gap-1.5 px-3 py-2 rounded text-sm font-medium cursor-pointer
            transition-colors duration-150 ease-out

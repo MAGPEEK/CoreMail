@@ -1,6 +1,6 @@
 /**
  * 10.19: task lists, subtasks, manual order and the reminder claim (task-lists.ts /
- * task-store.ts) on an in-memory Prisma fake that interleaves calls (every call yields once)
+ * task-store.ts), 10.21: task attachments (task-attachments.ts) on an in-memory Prisma fake that interleaves calls (every call yields once)
  * and enforces the unique default list like PostgreSQL.
  * Run: node --import tsx --import ./src/test-support/realtime-off.ts --test src/task-lists.test.ts
  */
@@ -100,15 +100,25 @@ const task = table('t', () => ({
 }));
 const taskList = table('l', () => ({ color: '#0078D4', icon: null, sortOrder: 0, isDefault: false, defaultFor: null }), ['defaultFor']);
 const davTombstone = table('d', () => ({}));
-const db: Row = { $on: () => undefined, task, taskList, davTombstone };
+const taskAttachment = table('a', () => ({}));
+const db: Row = { $on: () => undefined, task, taskList, davTombstone, taskAttachment };
+const objects = new Map<string, Buffer>();
+const objectStore = {
+  driver: 'filesystem', location: 'memory',
+  async put(k: string, d: Buffer) { objects.set(k, Buffer.from(d)); },
+  async get(k: string) { const v = objects.get(k); if (!v) throw Object.assign(new Error('NoSuchKey'), { code: 'NoSuchKey' }); return v; },
+  async delete(k: string) { objects.delete(k); },
+};
+(globalThis as Record<string, unknown>)['__objectStore'] = objectStore;
 db['$transaction'] = async (fn: (tx: unknown) => unknown) => fn(db);
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 
 const lists = await import('./task-lists.js');
 const store = await import('./task-store.js');
+const attachments = await import('./task-attachments.js');
 const { TaskRuleError } = lists;
 
-beforeEach(() => { task.rows.length = 0; taskList.rows.length = 0; davTombstone.rows.length = 0; });
+beforeEach(() => { task.rows.length = 0; taskList.rows.length = 0; davTombstone.rows.length = 0; taskAttachment.rows.length = 0; objects.clear(); });
 
 const rule = (code: string) => (err: unknown) => err instanceof TaskRuleError && err.code === code;
 const row = (id: string): Row => task.rows.find((t) => t['id'] === id)!;
@@ -315,4 +325,41 @@ test('reminder: claimed once while due and open; the same time resent keeps the 
   // completed tasks never fire
   await store.updateTaskWithRules(row(t.id) as never, {}, { status: 'COMPLETED' });
   assert.equal(await store.claimTaskReminder(row(t.id) as never, new Date('2026-12-21T09:01:00Z')), false);
+});
+
+test('attachments: own tasks only, content-addressed shared objects, cap of 20, release puts back a raced reference', async () => {
+  const a = await newTask('A');
+  const b = await newTask('B');
+  const file = { filename: 'x.txt', mimeType: 'text/plain', data: Buffer.from('same') };
+  assert.equal(await attachments.addTaskAttachment('u2', a.id, file), null, 'another user\'s task');
+  const ra = (await attachments.addTaskAttachment('u1', a.id, file))!;
+  const rb = (await attachments.addTaskAttachment('u1', b.id, file))!;
+  assert.equal(ra.storageKey, rb.storageKey);
+  assert.ok(attachments.isTaskAttachmentKey(ra.storageKey) && ra.storageKey.endsWith(ra.sha256));
+  assert.equal(objects.size, 1);
+  assert.deepEqual([...(await attachments.taskAttachmentsByTask('u1', [a.id, b.id])).keys()].sort(), [a.id, b.id].sort());
+  assert.equal((await attachments.taskAttachmentsByTask('u2', [a.id])).size, 0);
+
+  assert.equal(await attachments.deleteTaskAttachment('u1', b.id, ra.id), false, 'wrong task');
+  assert.equal(await attachments.deleteTaskAttachment('u1', a.id, ra.id), true);
+  assert.ok(objects.has(ra.storageKey), 'b still uses it');
+
+  // a reference that shows up while the object is being deleted gets its bytes back
+  const del = objectStore.delete;
+  objectStore.delete = async (k: string) => { await del(k); taskAttachment.rows.push({ id: 'raced', taskId: a.id, userId: 'u1', storageKey: k }); };
+  taskAttachment.rows.splice(taskAttachment.rows.findIndex((r) => r['id'] === rb.id), 1);
+  await attachments.releaseTaskAttachmentObject(rb.storageKey);
+  objectStore.delete = del;
+  assert.deepEqual(objects.get(rb.storageKey), Buffer.from('same'));
+
+  // deleting the task releases the object of its last row
+  await store.deleteTasks('u1', [a.id]);
+  assert.equal(taskAttachment.rows.length, 0);
+  assert.equal(objects.size, 0);
+
+  const c = await newTask('C');
+  for (let i = 0; i < attachments.MAX_TASK_ATTACHMENTS; i++) {
+    await attachments.addTaskAttachment('u1', c.id, { ...file, data: Buffer.from(String(i)) });
+  }
+  await assert.rejects(attachments.addTaskAttachment('u1', c.id, file), rule('TASK_ATTACHMENT_LIMIT'));
 });

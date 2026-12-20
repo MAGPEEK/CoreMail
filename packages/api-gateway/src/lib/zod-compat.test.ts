@@ -33,6 +33,7 @@ const model = (name: string) => ({
 });
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined, ...noProtocolPolicies(), task: model('task'), note: model('note'),
+  taskAttachment: { findMany: async () => [] }, // 10.21: task answers carry their attachments
 };
 
 const { z } = await import('zod');

@@ -21,6 +21,9 @@
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { getObjectStore } from './object-store/index.js';
+import { releaseTaskAttachmentObjects } from './task-attachments.js';
+
+const TASK_ATTACHMENT_PREFIX = 'task-attachments/';
 
 const log = createLogger('storage:purge-objects');
 
@@ -103,7 +106,7 @@ export async function deleteUnreferencedObjects(
 
 /**
  * Raw/attachment object keys of every message (tombstones included) in the
- * mailbox of `userId`. Collect them BEFORE deleting the account: the cascade
+ * mailbox of `userId`, plus the files attached to the user's tasks (10.21). Collect them BEFORE deleting the account: the cascade
  * removes the rows, never the objects.
  */
 export async function userMessageObjectKeys(userId: string): Promise<string[]> {
@@ -111,7 +114,8 @@ export async function userMessageObjectKeys(userId: string): Promise<string[]> {
     where: { folder: { mailbox: { userId } } },
     select: { storagePath: true, attachments: { select: { storagePath: true } } },
   });
-  return purgeCandidateKeys(rows);
+  const files = await prisma.taskAttachment.findMany({ where: { userId }, select: { storageKey: true } });
+  return [...purgeCandidateKeys(rows), ...files.map((f) => f.storageKey)];
 }
 
 /**
@@ -120,7 +124,9 @@ export async function userMessageObjectKeys(userId: string): Promise<string[]> {
  * A failure is logged, never thrown.
  */
 export function releaseMessageObjectsQuietly(keys: readonly string[]): Promise<void> {
-  return deleteUnreferencedObjects(keys).then(() => undefined, (err: unknown) => {
+  const taskFiles = keys.filter((k) => k.startsWith(TASK_ATTACHMENT_PREFIX));
+  const mailKeys = keys.filter((k) => !k.startsWith(TASK_ATTACHMENT_PREFIX));
+  return Promise.all([deleteUnreferencedObjects(mailKeys), releaseTaskAttachmentObjects(taskFiles)]).then(() => undefined, (err: unknown) => {
     log.warn({ err, keys: keys.length }, 'Objects of a deleted account not released');
   });
 }

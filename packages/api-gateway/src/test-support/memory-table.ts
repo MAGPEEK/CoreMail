@@ -101,7 +101,7 @@ export const TASK_DEFAULTS = (): Row => ({
   body: '', bodyHtml: '', status: 'NOT_STARTED', priority: 'NORMAL', percentComplete: 0, completedAt: null, dueDate: null,
   startDate: null, reminder: null, reminderByMail: false, reminderFiredAt: null, isPrivate: false, rrule: null,
   totalWorkMinutes: null, actualWorkMinutes: null, mileage: '', billingInfo: '', companies: '', uid: null, icalData: null,
-  listId: null, parentId: null, sortOrder: 0, categories: [],
+  listId: null, parentId: null, sortOrder: 0, categories: [], myDayDate: null,
 });
 
 /** Column defaults of a Note row (10.20). */

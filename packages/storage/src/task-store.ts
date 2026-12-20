@@ -10,6 +10,8 @@
  * task of the same user and list, a subtask never repeats; moving a parent to another list
  * moves its subtasks; deleting a task deletes its subtasks, deleting a list its tasks — always
  * with DAV tombstones. The reminder worker's fired marker is written here too.
+ * 10.21: `myDayDate` is an ordinary column (REST only); deleting tasks releases their
+ * attachment objects (task-attachments.ts).
  *
  * Realtime announcements stay with the callers (REST: announceOnWrite, CalDAV and
  * ActiveSync: announceUserEvent with the saved and the next task) — they know the acting
@@ -22,6 +24,7 @@ import {
 } from './task-rules.js';
 import { davTaskCollection, deleteWithTombstones } from './dav-tombstones.js';
 import { ensureDefaultTaskList, findOwnTaskList, TASK_SORT_STEP, TaskRuleError } from './task-lists.js';
+import { releaseTaskAttachmentObjects } from './task-attachments.js';
 
 /** A task row (Prisma model Task). */
 export type StoredTask = Task;
@@ -53,6 +56,8 @@ export interface TaskColumns {
   /** 10.19: position among its siblings (absent on create / list change = at the end). */
   sortOrder?: number;
   categories?: string[];
+  /** 10.21: "Mein Tag" date (YYYY-MM-DD, null = not in My Day); REST only. */
+  myDayDate?: string | null;
 }
 
 const NEW_TASK: TaskProgress = { status: 'NOT_STARTED', percentComplete: 0, completedAt: null };
@@ -240,10 +245,18 @@ export async function deleteTasks(
   });
   const all = rows.map((r) => r.id);
   if (all.length === 0 && !then) return [];
+  // 10.21: their attachment objects go after the commit, unless other rows share them
+  const keys = all.length === 0 ? [] : (await prisma.taskAttachment.findMany({
+    where: { taskId: { in: all } }, select: { storageKey: true },
+  })).map((a) => a.storageKey);
   await deleteWithTombstones(davTaskCollection(userId), all, false, async (tx) => {
-    if (all.length > 0) await tx.task.deleteMany({ where: { userId, id: { in: all } } });
+    if (all.length > 0) {
+      await tx.taskAttachment.deleteMany({ where: { taskId: { in: all } } }); // the FK cascades too; explicit for clarity
+      await tx.task.deleteMany({ where: { userId, id: { in: all } } });
+    }
     if (then) await then(tx);
   });
+  if (keys.length > 0) await releaseTaskAttachmentObjects(keys);
   return all;
 }
 

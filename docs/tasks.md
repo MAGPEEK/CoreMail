@@ -186,7 +186,7 @@ REST (webmail module `tasks`; every write publishes a `tasks` user event):
 | `PATCH /api/v1/task-lists/:id` `{ name?, color?, icon? (null clears) }` | the list; 404 when unknown |
 | `DELETE /api/v1/task-lists/:id` | `{ ok: true, deleted: [taskIds] }`; 404; 400 `DEFAULT_LIST` |
 | `POST /api/v1/task-lists/reorder` `{ ids }` | `{ ok: true }` |
-| `GET /api/v1/tasks?listId=&parentId=` | tasks with `listId, parentId, sortOrder, categories, reminderFiredAt` |
+| `GET /api/v1/tasks?listId=&parentId=` | tasks with `listId, parentId, sortOrder, categories, reminderFiredAt` (10.21: `myDayDate, attachments`) |
 | `POST /api/v1/tasks`, `PUT /api/v1/tasks/:id` | also take `listId, parentId (null detaches), sortOrder, categories` |
 | `POST /api/v1/tasks/:id/move` `{ listId, sortOrder? }` | the task (subtasks follow); 404 when unknown |
 | `POST /api/v1/tasks/reorder` `{ listId, ids }` | `{ ok: true }` |
@@ -203,6 +203,40 @@ between task folders moves the task to the other list
 ([activesync.md](activesync.md#calendar-tasks-and-notes-w3)). The manual order is not mapped on
 either protocol. A recurrence rule sent for a subtask is refused (CalDAV 403
 `valid-calendar-object-resource`, ActiveSync Status 6).
+
+### My Day and attachments (10.21)
+
+**Mein Tag.** `Task.myDayDate` is the user's local date (`YYYY-MM-DD`) on which the task was added
+to *Mein Tag*; `null` = not in My Day. `POST /api/v1/tasks` and `PUT` / `PATCH /api/v1/tasks/:id`
+(PATCH is the same partial update as PUT) take `myDayDate: "YYYY-MM-DD" | null` — a real calendar
+date, anything else is 400. Every task answer returns it. Completing a task keeps the value; the next
+task of a recurring one starts without it. It is server-local: not mapped to CalDAV or ActiveSync, and
+a CalDAV or device write never changes it.
+
+**Attachments.** Files of a task (`TaskAttachment`: id, task, owner, file name, type, size, sha256,
+storage key, creation time; the rows go with the task — foreign key cascade). Storage
+`task-attachments.ts` is the only writer. The bytes live in the object store under the
+content-addressed key `task-attachments/<aa>/<sha256>` (never the file name); rows with the same
+bytes share one object, which is deleted with the last row that uses it — after an attachment delete
+and after every task or list delete (`deleteTasks()`: REST, CalDAV and ActiveSync).
+
+| Request | Response |
+|---------|----------|
+| `POST /api/v1/tasks/:id/attachments` (multipart, one field `file`) | 201 `{ id, filename, mimeType, size, createdAt }`; 404 unknown / another user's task; 400 `NO_FILE`; 413 (request over the max. message size, or file over the webmail policy's max. upload: `ATTACHMENT_TOO_LARGE`); 403 `ATTACHMENT_BLOCKED` (type on the webmail policy's block list — by name, declared type and content); 409 `TASK_ATTACHMENT_LIMIT` (more than 20 per task) |
+| `GET /api/v1/tasks/:id/attachments/:attId` | the file, always `Content-Disposition: attachment` with an RFC 5987 `filename*`, `X-Content-Type-Options: nosniff`, sandbox CSP, `no-store` (never inline, `?inline=1` is ignored); 404; 403 `ATTACHMENT_BLOCKED` when the policy blocks the type now |
+| `DELETE /api/v1/tasks/:id/attachments/:attId` | `{ ok: true }`; 404 |
+
+Every task answer (list, detail, create, update, move) carries `attachments: [{ id, filename,
+mimeType, size, createdAt }]` (oldest first; never the key or hash). Attachment writes announce the
+`tasks` user event like every task write. Limits are those of compose uploads (lib/send-limits.ts +
+lib/upload-policy.ts); the cap of 20 is checked before the insert, so parallel uploads can pass it by
+a few. Attachments are not mapped to CalDAV or ActiveSync and do not carry over to the next task of a
+recurring one.
+
+**Backup.** The mailbox backup and restore of backup-service cover mail, contacts, calendars and
+notes, not tasks — so task attachments are not in it either (a known gap of the task backup as a
+whole). The system backup's database dump contains the rows, its object manifest lists the
+`task-attachments/` objects (the object store itself is backed up outside CoreMail, as for mail).
 
 ### Server reminders (10.19)
 
@@ -238,7 +272,7 @@ tasks of the CalDAV task list or the ActiveSync Tasks folder.
 
 Tests: `storage/src/follow-up.test.ts`, `task-rules.test.ts`, `message-store.test.ts`,
 `activesync/src/commands/flag.test.ts`, `api-gateway/src/routes/tasks-followup.test.ts`,
-`storage/src/task-lists.test.ts`, `api-gateway/src/routes/task-lists.test.ts`, `api-gateway/src/lib/reminder-worker.test.ts`,
+`storage/src/task-lists.test.ts` (10.21: attachments too), `api-gateway/src/routes/task-lists.test.ts`, `api-gateway/src/routes/task-attachments.test.ts`, `api-gateway/src/lib/reminder-worker.test.ts`,
 `web-client/src/lib/followUp.test.ts`, `caldav-server/src/caldav/vtodo.test.ts`, `tasks.test.ts`;
 e2e `scripts/e2e/steps/imap.mjs` (IMAP flag visible in REST), `eas.mjs` (EAS flag both
 directions), `rest.mjs`, `dav-tasks.mjs`.

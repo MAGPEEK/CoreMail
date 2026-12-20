@@ -79,6 +79,7 @@ export * from './follow-up.js';
 export * from './task-rules.js';
 export * from './task-store.js';
 export * from './task-lists.js';
+export * from './task-attachments.js';
 export * from './note-store.js';
 export * from './note-html.js';
 export * from './folder-permissions.js';

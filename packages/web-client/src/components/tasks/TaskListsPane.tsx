@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { CalendarDays, CheckCircle2, Flag, Mail, MoreHorizontal, Plus, Sun } from 'lucide-react';
+import { CalendarDays, Flag, List, Mail, MoreHorizontal, Plus, Sun } from 'lucide-react';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { TaskList } from '../../api/types.js';
@@ -12,14 +12,13 @@ import type { TranslationKey } from '../../i18n/translations.js';
 export type Selection = { kind: 'smart'; id: SmartListId } | { kind: 'list'; id: string };
 
 const SMART: Array<{ id: SmartListId; label: TranslationKey; icon: typeof Sun }> = [
-  { id: 'today', label: 'tk_smart_today', icon: Sun },
+  { id: 'myday', label: 'tk_smart_myday', icon: Sun },
   { id: 'planned', label: 'tk_smart_planned', icon: CalendarDays },
   { id: 'important', label: 'tk_smart_important', icon: Flag },
   { id: 'flagged', label: 'tk_smart_flagged', icon: Mail },
-  { id: 'completed', label: 'tk_smart_completed', icon: CheckCircle2 },
 ];
 
-const ROW = 'group flex items-center gap-3 h-9 px-3 rounded-lg text-base transition-colors focus-within:ring-2 focus-within:ring-accent-fg';
+const ROW = 'group flex items-center gap-3 h-9 max-md:h-11 px-3 rounded-lg text-base transition-colors focus-within:ring-2 focus-within:ring-accent-fg';
 const rowTone = (active: boolean) => (active ? 'bg-accent/10 text-fg font-medium' : 'text-fg-muted hover:bg-surface-2');
 
 interface Props {
@@ -73,9 +72,7 @@ function SortableList({ list, active, count, renaming, onSelect, onRenameDone, o
         className={`${ROW} ${dropTarget ? 'bg-accent/10 ring-2 ring-accent-fg' : rowTone(active)}`}
         onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }}
       >
-        <span className="w-4 h-4 flex items-center justify-center shrink-0" aria-hidden="true">
-          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: list.color }} />
-        </span>
+        <List size={16} strokeWidth={1.5} className="shrink-0" style={{ color: list.color }} aria-hidden="true" />
         {renaming ? (
           <input
             autoFocus

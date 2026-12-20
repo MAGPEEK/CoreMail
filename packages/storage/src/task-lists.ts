@@ -21,7 +21,9 @@ export const TASK_SORT_STEP = 1000;
 
 export type TaskRuleCode =
   | 'LIST_NOT_FOUND' | 'PARENT_NOT_FOUND' | 'NESTED_SUBTASK' | 'PARENT_OTHER_LIST' | 'SUBTASK_RRULE'
-  | 'SUBTASK_MOVE' | 'DEFAULT_LIST' | 'TOO_MANY_LISTS' | 'TASK_NOT_IN_LIST';
+  | 'SUBTASK_MOVE' | 'DEFAULT_LIST' | 'TOO_MANY_LISTS' | 'TASK_NOT_IN_LIST'
+  // 10.21 (task-attachments.ts; REST 409)
+  | 'TASK_ATTACHMENT_LIMIT';
 
 /** A request that breaks a list or subtask rule (REST: 400 `{ error, code }`). */
 export class TaskRuleError extends Error {

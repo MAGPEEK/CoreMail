@@ -43,6 +43,7 @@ import { isIcsFile, sumIcsImports } from '../lib/icsImport.js';
 import { importIcsFile, showIcsImport } from '../api/calendarImport.js';
 import { toastError } from '../lib/errors.js';
 import { readableTextOn } from '../lib/readableText.js';
+
 import { applyShowAsVars, showAsLook } from '../lib/calendarShowAs.js';
 import { PageShell } from '../components/PageShell.js';
 import { usePreferences, useRegional } from '../store/preferences.js';
@@ -52,6 +53,9 @@ import { calendarEventPath, calendarOccurrencePath, itemIdFromPath, occurrenceFr
 import { DayAgenda } from '../components/calendar/DayAgenda.js';
 import { OccurrenceChoice } from '../components/calendar/OccurrenceChoice.js';
 import { SAFETY_REFETCH_MS } from '../lib/realtimeEvents.js';
+
+/** A task opened from the calendar: the tasks view selects it (TasksPage reads ?task=). */
+const taskPath = (id: string): string => `/tasks?task=${encodeURIComponent(id)}`;
 
 const LOCALE_MAP = { de: deLocale, en: enLocale, es: esLocale, it: itLocale };
 
@@ -199,8 +203,7 @@ export function CalendarPage() {
   // The permission check is done by EventEditDialog itself via the canWrite flag in the GET response.
   const handleEventClick = (info: EventClickArg) => {
     if (info.event.id.startsWith('task-')) {
-      // older titles carry a "✓ " / "📋 " prefix; new ones have none
-      toast(`Aufgabe: ${info.event.title.replace(/^(?:✓|📋) /, '')}`);
+      navigate(taskPath(info.event.id.slice(5)));
       return;
     }
     const recurrenceId = info.event.extendedProps['recurrenceId'] as string | null | undefined;
@@ -245,6 +248,29 @@ export function CalendarPage() {
       toastError(e);
     }
   };
+  const openTaskMenu = (taskId: string, title: string, x: number, y: number) => {
+    setEventMenu({
+      x, y,
+      items: [
+        { label: t('cal_task_open'), icon: <Pencil size={16} aria-hidden="true" />, onClick: () => navigate(taskPath(taskId)) },
+        {
+          label: t('cal_task_delete'), icon: <Trash2 size={16} aria-hidden="true" />, danger: true, separator: 'before' as const,
+          onClick: () => { void (async () => {
+            const ok = await confirmDialog({ title: fmt(t('cal_task_delete_title'), { name: title }), message: t('cal_task_delete_body'), confirmLabel: t('confirm_delete') });
+            if (!ok) return;
+            try {
+              await api.delete(`/tasks/${taskId}`);
+              toast.success(t('cal_task_deleted'));
+              void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+            } catch (e) { toastError(e); }
+          })(); },
+        },
+      ],
+    });
+  };
+  const openTaskMenuRef = useRef(openTaskMenu);
+  openTaskMenuRef.current = openTaskMenu;
+
   const openEventMenu = (ev: MenuEvent, x: number, y: number) => {
     const entries = eventMenuEntries(ev);
     if (!entries) return;
@@ -278,16 +304,16 @@ export function CalendarPage() {
 
   // v3.18.21: Tasks only when the "Aufgaben" (tasks) filter is active
   const taskEvents = !filters['Aufgaben'] ? [] : (tasks ?? [])
-    .filter((t) => !!t.dueDate)
+    // done tasks stay in the tasks view; the calendar shows what is still due
+    .filter((t) => !!t.dueDate && t.status !== 'COMPLETED')
     .map((t) => ({
       id: `task-${t.id}`,
-      title: (t.status === 'COMPLETED' ? '✓ ' : '') + t.subject,
+      title: t.subject,
       start: t.dueDate as string,
       allDay: true,
-      backgroundColor: t.status === 'COMPLETED' ? '#9ca3af' : '#f59e0b',
+      backgroundColor: '#f59e0b',
       borderColor: 'transparent',
-      textColor: readableTextOn(t.status === 'COMPLETED' ? '#9ca3af' : '#f59e0b'),
-      classNames: t.status === 'COMPLETED' ? ['opacity-60'] : [],
+      textColor: readableTextOn('#f59e0b'),
     }));
 
   const fcEvents = [
@@ -518,8 +544,8 @@ export function CalendarPage() {
           eventDidMount={(info) => {
             applyShowAsVars(info.el, info.event.extendedProps['showAsVars']);
             info.el.addEventListener('contextmenu', (e) => {
-              if (info.event.id.startsWith('task-')) return; // tasks keep the browser menu
               e.preventDefault();
+              if (info.event.id.startsWith('task-')) { openTaskMenuRef.current(info.event.id.slice(5), info.event.title, e.clientX, e.clientY); return; }
               // the current data of this entry, not the one from when its element was first rendered
               const cur = calendarRef.current?.getApi().getEventById(info.event.id) ?? info.event;
               const p = cur.extendedProps;

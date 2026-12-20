@@ -127,6 +127,8 @@ const db: Row = {
   task: taskModel,
   taskList: taskListModel,
   davTombstone,
+  // 10.21: task deletes release attachment objects (none here)
+  taskAttachment: { findMany: async () => [], deleteMany: async () => ({ count: 0 }) },
   calendar: empty,
   calendarShare: empty,
   calendarEvent: empty,

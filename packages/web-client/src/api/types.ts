@@ -275,6 +275,15 @@ export interface Contact {
 
 export type TaskStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' | 'WAITING' | 'DEFERRED';
 
+/** 10.21: a file of a task (GET/POST /tasks/:id/attachments). */
+export interface TaskAttachment {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  createdAt: string;
+}
+
 export interface Task {
   id: string;
   subject: string;
@@ -303,6 +312,9 @@ export interface Task {
   sortOrder?: number;
   categories?: string[];
   reminderFiredAt?: string | null;
+  // 10.21: "Mein Tag" (the user's local day it was added) and files
+  myDayDate?: string | null;
+  attachments?: TaskAttachment[];
 }
 
 /** 10.19: a task list of the user (GET /task-lists). */

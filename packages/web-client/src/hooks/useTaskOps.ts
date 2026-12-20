@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../api/client.js';
-import type { Task, TaskList } from '../api/types.js';
+import type { Task, TaskAttachment, TaskList } from '../api/types.js';
 
 export const TASKS_KEY = ['tasks', 'all'] as const;
 export const LISTS_KEY = ['task-lists'] as const;
@@ -48,6 +48,24 @@ export function useTaskOps() {
       /** PUT a partial task; the cache shows the patch (plus `local` extras) meanwhile. */
       patch: (id: string, patch: Record<string, unknown>, local: Partial<Task> = {}) =>
         apply({ tasks: (all) => all.map((t) => (t.id === id ? { ...t, ...(patch as Partial<Task>), ...local } : t)) }, () => api.put(`/tasks/${id}`, patch)),
+
+      /** 10.21: "Mein Tag": `day` = the user's local day, null removes the task from it. */
+      setMyDay: (id: string, day: string | null) => apply(
+        { tasks: (all) => all.map((t) => (t.id === id ? { ...t, myDayDate: day } : t)) },
+        () => api.put(`/tasks/${id}`, { myDayDate: day }),
+      ),
+
+      /** 10.21: attach a file (multipart field "file"); the server's refusal (type, size, limit) shows as a toast. */
+      addFile: (id: string, file: File) => {
+        const form = new FormData();
+        form.append('file', file);
+        return apply({}, () => api.postForm<TaskAttachment>(`/tasks/${id}/attachments`, form));
+      },
+
+      removeFile: (id: string, attId: string) => apply(
+        { tasks: (all) => all.map((t) => (t.id === id ? { ...t, attachments: (t.attachments ?? []).filter((a) => a.id !== attId) } : t)) },
+        () => api.delete(`/tasks/${id}/attachments/${attId}`),
+      ),
 
       complete: (task: Task, done: boolean) => {
         const status = done ? 'COMPLETED' : 'NOT_STARTED';

@@ -1,6 +1,6 @@
 {
   "name": "@coremail/auth-service",
-  "version": "10.20.0",
+  "version": "10.21.0",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",

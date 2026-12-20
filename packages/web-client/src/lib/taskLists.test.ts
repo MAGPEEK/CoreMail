@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  smartListTasks, listTasks, openCounts, smartCounts, subtaskProgress, subtasksOf, groupByDay, reorderIds, type ListedTask,
+  smartListTasks, smartListSplit, sortTasks, parseTaskView, parseTaskSort, listTasks, openCounts, smartCounts, subtaskProgress, subtasksOf, groupByDay, reorderIds, type ListedTask,
 } from './taskItems.ts';
 
 // Sunday 2026-12-20 in Berlin; a task due 2026-12-20 is "today", 2026-12-19 overdue
@@ -24,20 +24,28 @@ const tasks: ListedTask[] = [
 ];
 const ids = (xs: ListedTask[]) => xs.map((x) => x.id);
 
-test('Heute: open tasks due today or overdue, oldest first, no steps', () => {
-  assert.deepEqual(ids(smartListTasks(tasks, 'today', now, tz)), ['overdue', 'today']);
+test('Mein Tag: open tasks due today or added today (not overdue), no steps', () => {
+  assert.deepEqual(ids(smartListTasks(tasks, 'myday', now, tz)), ['today']);
+  const added = [...tasks, t('picked', { myDayDate: '2026-12-20' }), t('stale', { myDayDate: '2026-12-19' })];
+  assert.deepEqual(ids(smartListTasks(added, 'myday', now, tz)), ['today', 'picked']);
 });
 
-test('Heute follows the user zone: 23:30 UTC on the 20th is already the 21st in Berlin', () => {
+test('Mein Tag follows the user zone: 23:30 UTC on the 20th is already the 21st in Berlin', () => {
   const late = new Date('2026-12-20T23:30:00Z');
-  assert.deepEqual(ids(smartListTasks([t('x', { dueDate: d('2026-12-21') })], 'today', late, tz)), ['x']);
-  assert.deepEqual(ids(smartListTasks([t('x', { dueDate: d('2026-12-21') })], 'today', now, tz)), []);
+  const one = [t('x', { dueDate: d('2026-12-21') }), t('y', { myDayDate: '2026-12-21' }), t('z', { myDayDate: '2026-12-20' })];
+  assert.deepEqual(ids(smartListTasks(one, 'myday', late, tz)), ['x', 'y']);
+  assert.deepEqual(ids(smartListTasks(one, 'myday', now, tz)), ['z']);
 });
 
-test('Geplant: open with a due date; Wichtig: open high priority; Erledigt: newest first', () => {
+test('smart lists split open and completed; completed newest first; completing keeps the Mein Tag day', () => {
+  const split = smartListSplit([...tasks, t('doneMyDay', { status: 'COMPLETED', myDayDate: '2026-12-20', completedAt: '2026-12-20T09:00:00Z' })], 'myday', now, tz);
+  assert.deepEqual(ids(split.open), ['today']);
+  assert.deepEqual(ids(split.done), ['doneMyDay', 'done']);
+});
+
+test('Geplant: open with a due date; Wichtig: open high priority', () => {
   assert.deepEqual(ids(smartListTasks(tasks, 'planned', now, tz)), ['overdue', 'today', 'later']);
   assert.deepEqual(ids(smartListTasks(tasks, 'important', now, tz)), ['later']);
-  assert.deepEqual(ids(smartListTasks(tasks, 'completed', now, tz)), ['done', 'doneOld']);
 });
 
 test('a list: open tasks in list order, completed apart', () => {
@@ -48,7 +56,7 @@ test('a list: open tasks in list order, completed apart', () => {
 
 test('counts: open top-level tasks per list and per smart list', () => {
   assert.deepEqual([...openCounts(tasks)], [['L1', 3], ['L2', 1]]);
-  assert.deepEqual(smartCounts(tasks, now, tz), { today: 2, planned: 3, important: 1, completed: 2 });
+  assert.deepEqual(smartCounts(tasks, now, tz), { myday: 1, planned: 3, important: 1 });
 });
 
 test('steps: progress and order', () => {
@@ -78,4 +86,28 @@ test('relativeDay names yesterday, today and tomorrow only', () => {
   assert.equal(relativeDay('2026-12-19', '2026-12-20'), 'yesterday');
   assert.equal(relativeDay('2026-12-22', '2026-12-20'), null);
   assert.equal(relativeDay('2027-01-01', '2026-12-31'), 'tomorrow');
+});
+
+test('view toggle and sort keys fall back to table / manual', () => {
+  assert.equal(parseTaskView('list'), 'list');
+  assert.equal(parseTaskView('table'), 'table');
+  assert.equal(parseTaskView(undefined), 'table');
+  assert.equal(parseTaskSort('due'), 'due');
+  assert.equal(parseTaskSort('nonsense'), 'manual');
+});
+
+test('sortTasks: manual keeps the order; due, title and important sort a copy', () => {
+  const xs = [t('b', { dueDate: d('2026-12-22') }), t('a'), t('c', { dueDate: d('2026-12-21'), priority: 'HIGH' })];
+  assert.deepEqual(ids(sortTasks(xs, 'manual')), ['b', 'a', 'c']);
+  assert.deepEqual(ids(sortTasks(xs, 'due')), ['c', 'b', 'a']);
+  assert.deepEqual(ids(sortTasks(xs, 'title')), ['a', 'b', 'c']);
+  assert.deepEqual(ids(sortTasks(xs, 'important')), ['c', 'b', 'a']);
+  assert.deepEqual(ids(xs), ['b', 'a', 'c']);
+});
+
+import { listTitleColors } from './taskItems.ts';
+test('listTitleColors darkens for the light theme and lightens for the dark theme', () => {
+  assert.deepEqual(listTitleColors('#ffffff'), { light: '#999999', dark: '#ffffff' });
+  assert.deepEqual(listTitleColors('#000000'), { light: '#000000', dark: '#595959' });
+  assert.deepEqual(listTitleColors('red'), { light: 'red', dark: 'red' });
 });
