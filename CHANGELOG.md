@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.17.1] — 2026-12-20 — Deleting calendars from desktop clients
+
+### Fixed
+
+- **MAPI: deleting a calendar in a desktop client failed.** Deleting a calendar the user had created made the client report missing permissions (0x80070005), and the calendar stayed in webmail. The client deletes a folder by moving it into Deleted Items, which the server refused for calendars. Moving an own calendar into Deleted Items now deletes it with its events, the same as deleting it in webmail, in cached and online mode. The default calendar and shared calendars still cannot be deleted this way.
+
+---
+
 ## [10.17.0] — 2026-12-20 — Calendar right-click menu
 
 ### Added

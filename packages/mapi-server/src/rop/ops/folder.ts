@@ -415,7 +415,13 @@ export const ropMoveFolder = defineRop<MoveFolderReq>({
     if (node.parentCounter !== source.counter) throw new RopError(Ec.NotFound, 'folder is not in the source folder');
     const parent = folderNode(logon, dest.counter);
     if (node.calendar) {
-      // calendars stay under Calendar: a move there is a rename; Deleted Items has no calendars
+      // 10.17.1: an own calendar moved into Deleted Items is deleted with its events
+      if (parent.role === 'trash' && calendarSubfolder(node)) {
+        await deleteCalendarFolder(ctx.store, logon, node, true);
+        await refreshView(ctx.store, logon);
+        return okResponse(RopId.MoveFolder, req.sourceIndex).u8(0).toBuffer();
+      }
+      // otherwise calendars stay under Calendar: a move there is a rename
       if (parent.counter !== node.parentCounter || !calendarSubfolder(node)) throw new RopError(Ec.AccessDenied, 'calendar folders stay under Calendar');
       await renameCalendarFolder(ctx.store, logon, node, req.name.trim() || node.displayName);
       await refreshView(ctx.store, logon);

@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.17.1** — MAPI: Desktop-Clients können selbst angelegte Kalender löschen ([Release Notes](releases/v10.17.1.md)).
 - **v10.17.0** — Kalender: Kontextmenü per Rechtsklick zum Öffnen und Löschen von Terminen und Serien ([Release Notes](releases/v10.17.0.md)).
 - **v10.16.5** — Oberfläche überarbeitet: Ziehen mit Touch und Stift, Systemeinstellungen für Transparenz und Kontrast, ruhigere Bewegung, einheitliche Anmeldeseiten und Texte ([Release Notes](releases/v10.16.5.md)).
 - **v10.16.4** — Desktop-Clients im Cache-Modus sehen Änderungen aus Webmail, IMAP und ActiveSync (Ordner, verschobene Mails, Termine) ohne Neustart ([Release Notes](releases/v10.16.4.md)).

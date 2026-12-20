@@ -405,6 +405,7 @@ export const ropImportHierarchyChange = defineRop<ImportHierarchyReq>({
 /**
  * 10.11: a calendar folder change: a folder under Calendar is a calendar (created under the
  * client's ID when it may keep it, renamed); the Calendar folder itself stays as it is.
+ * 10.17.1: an own calendar moved into Deleted Items (how a client deletes a folder) is deleted.
  */
 async function importCalendarFolder(
   ctx: RopContext, logon: LogonState, sync: SyncUpload, existing: FolderNode | undefined, parent: FolderNode, name: string, gc: bigint | null,
@@ -413,6 +414,12 @@ async function importCalendarFolder(
   let calendarId: string | null = null; // the calendar whose new state the client has
   if (existing) {
     const unchanged = existing.displayName === name && existing.parentCounter === parent.counter;
+    if (!unchanged && parent.role === 'trash' && calendarSubfolder(existing)) {
+      // deleted with its events; no change is recorded, so the next download reports the folder deleted
+      await deleteCalendarFolder(ctx.store, logon, existing, true);
+      await refreshView(ctx.store, logon);
+      return;
+    }
     if (!unchanged) {
       if (parent.special !== 'calendar' || !existing.calendar) throw new RopError(Ec.AccessDenied, 'calendar folders stay under Calendar');
       await renameCalendarFolder(ctx.store, logon, existing, name);

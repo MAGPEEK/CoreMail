@@ -161,6 +161,8 @@ test('10.12 a READ share is read-only: create, change, delete, move away, rename
   ok(r, RopId.OpenFolder); r.u8(); r.u8();
   refused(r, Ec.AccessDenied, 'a shared calendar is never deleted'); r.u8();
   refused(r, Ec.AccessDenied, 'a shared calendar is never renamed');
+  r = await h.run(new Writer().u8(RopId.MoveFolder).u8(0).u8(5).u8(4).u8(0).u8(1).u64(h.shared).utf16Z('[Geteilt] Calendar').toBuffer());
+  refused(r, Ec.AccessDenied, '10.17.1: a shared calendar moved into Deleted Items is not deleted'); r.u8();
   assert.deepEqual(h.uidsIn(h.boss), ['board', 'doctor', 'hidden', 'secret']);
   assert.equal(h.store.eventWrites.length, 0);
   assert.deepEqual(h.store.calendars.map((c) => c.name), ['Calendar', 'Calendar', 'Other'], 'never renamed');

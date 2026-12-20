@@ -316,6 +316,26 @@ test('10.11 upload: a calendar folder created offline under Calendar keeps its c
   assert.equal(h.store.calendars.some((c) => c.id === created.id), false, 'deleted');
 });
 
+test('10.17.1 upload: a calendar moved into Deleted Items through the hierarchy collector is deleted with its events and downloaded as deleted; the Calendar folder itself stays', async () => {
+  const h = new Harness();
+  await h.logon();
+  const trash = sourceKey(folderCounterForRow(h.store.folderByName('mb1', 'Trash').id));
+  const first = await download(h, h.ipmSubtree, ICS.SyncHierarchy, undefined, ICS.FlagUnicode);
+  const team = decodeHierarchyStream(first.stream).find((f) => f.get(TAG.DisplayName) === 'Team')!.get(ICS.SourceKey) as Buffer;
+  h.store.addEvent(h.team, STANDUP);
+  let r = await h.run(rop.openFolder(0, 1, h.ipmSubtree), rop.openCollector(1, 4, false),
+    rop.importHierarchyChange(4, trash, team, 'Team'), rop.importHierarchyChange(4, trash, sourceKey(CALENDAR), 'Calendar'));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.SynchronizationOpenCollector);
+  ok(r, RopId.SynchronizationImportHierarchyChange); r.u64();
+  assert.equal(responseHead(r).returnValue, 0x80070005, 'the Calendar folder cannot be moved');
+  assert.equal(h.store.calendars.some((c) => c.id === h.team), false, 'calendar deleted');
+  assert.equal(h.store.events.some((e) => e.calendarId === h.team), false, 'its events deleted');
+  const next = await download(h, h.ipmSubtree, ICS.SyncHierarchy, mergeStates(first.state, await collectorState(h, 4), []), ICS.FlagUnicode);
+  assert.deepEqual(next.deleted, [globcnt(team)], 'reported deleted');
+  assert.ok(h.store.calendars.some((c) => c.name === 'Calendar'), 'the default calendar stays');
+});
+
 test('10.11 upload: an appointment created offline and moved to another calendar takes the destination ID; the source reports the old ID deleted, which stays known', async () => {
   const h = new Harness();
   await h.logon();

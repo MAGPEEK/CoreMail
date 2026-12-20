@@ -587,6 +587,26 @@ test('10.11 write: calendar folders — create, open existing, rename, delete; t
   assert.ok(!h.store.calendars.includes(cal));
 });
 
+test('10.17.1 write: RopMoveFolder of a calendar into Deleted Items deletes it with its events; the Calendar folder itself is refused', async () => {
+  const h = new Harness();
+  const { folderIds } = decodeLogon(await h.run(rop.logon(0)));
+  const trash = folderIds[7]!;
+  const move = (src: number, dest: number, fid: bigint, name: string): Buffer =>
+    new Writer().u8(RopId.MoveFolder).u8(0).u8(src).u8(dest).u8(0).u8(1).u64(fid).utf16Z(name).toBuffer();
+  let r = await h.run(rop.openFolder(0, 1, CALENDAR), rop.openFolder(0, 2, trash), move(1, 2, makeId(calendarFolderCounter(h.team)), 'Team'));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.MoveFolder);
+  assert.equal(r.u8(), 0, 'PartialCompletion');
+  assert.equal(h.store.calendars.some((c) => c.id === h.team), false, 'calendar deleted');
+  assert.equal(h.store.events.some((e) => e.calendarId === h.team), false, 'its events deleted');
+
+  r = await h.run(rop.openFolder(0, 3, folderIds[3]!), move(3, 2, CALENDAR, 'Calendar'));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  assert.equal(responseHead(r).returnValue, Ec.AccessDenied, 'the Calendar folder stays');
+  assert.equal(h.store.calendars.length, 1);
+});
+
 test('10.11 write: refusals — delegated logons, a meeting request without PidLidGlobalObjectId and appointments are never sent', async () => {
   const h = new Harness();
   decodeLogon(await h.run(rop.logon(0)));
