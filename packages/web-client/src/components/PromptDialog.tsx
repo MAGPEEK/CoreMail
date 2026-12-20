@@ -68,7 +68,7 @@ export function PromptDialog({
       onClose={onCancel}
       labelledBy="prompt-dialog-title"
       overlayClassName="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/40"
-      className="bg-surface rounded-lg shadow-xl w-[420px] max-w-[90vw]"
+      className="bg-surface rounded-lg shadow-xl w-[30rem] max-w-[90vw]"
     >
         <div className="flex items-center justify-between px-5 py-3 border-b border-line">
           <h3 id="prompt-dialog-title" className="text-base font-semibold text-fg">{title}</h3>

@@ -98,7 +98,7 @@ function ConditionRow({ value, onChange, onRemove }: {
           const newField = e.target.value as RuleField;
           onChange({ field: newField, operator: defaultOperator(newField), value: BOOL_FIELDS.includes(newField) ? true : '' });
         }}
-        className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[140px]"
+        className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[10rem]"
       >
         {Object.entries(FIELD_LABEL).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}
       </select>
@@ -106,7 +106,7 @@ function ConditionRow({ value, onChange, onRemove }: {
       <select
         value={value.operator}
         onChange={(e) => onChange({ ...value, operator: e.target.value as RuleOperator })}
-        className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[120px]"
+        className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[8.5714rem]"
       >
         {ops.map((op) => <option key={op} value={op}>{t(OP_LABEL[op])}</option>)}
       </select>
@@ -177,7 +177,7 @@ function ActionRow({ value, onChange, onRemove, folders, categories }: {
       <select
         value={value.type}
         onChange={(e) => changeType(e.target.value as RuleAction['type'])}
-        className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[200px]"
+        className="text-sm border border-line-strong rounded px-2 py-1.5 min-w-[14.2857rem]"
       >
         {Object.entries(ACTION_LABEL).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}
       </select>

@@ -35,7 +35,7 @@ export function showUndoToast({ message, onUndo, duration = UNDO_TTL_MS }: UndoO
       className={`flex items-center gap-3 px-4 py-2.5 bg-surface text-fg border border-line rounded-md shadow-lg text-sm ${
         t.visible ? 'animate-fly-in' : 'opacity-0'
       }`}
-      style={{ minWidth: 280 }}
+      style={{ minWidth: `${280 / 14}rem` }}
     >
       <span className="flex-1">{message}</span>
       <button

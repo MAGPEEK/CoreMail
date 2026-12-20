@@ -27,6 +27,7 @@ import {
   ComposeImageExt, FontSizeExt, QuoteMarkerExt, SignatureBlockExt, SubscriptExt, SuperscriptExt, TextDirectionExt,
 } from '../components/editorExtensions.js';
 import { TableEnterExt } from '../components/compose/tableGrow.js';
+import { isSendCombo } from '../lib/shortcuts.js';
 
 /** Editor area classes (24 px sides, 15 px / 1.6, lines at most 72ch, see attributes below): headings, quotes (the quoted original without italics), lists, code, links. */
 export const COMPOSE_EDITOR_CLASS = [
@@ -90,12 +91,14 @@ export function useComposeEditor(o: {
     content: '',
     editorProps: {
       attributes: {
-        class: 'outline-none min-h-[160px] max-w-[72ch] text-[15px] leading-[1.6]',
+        class: 'outline-none min-h-[160px] max-w-[72ch] text-base leading-[1.6]',
         role: 'textbox',
         'aria-multiline': 'true',
         'aria-label': o.label,
         'aria-placeholder': o.placeholder,
       },
+      // Ctrl/⌘+Enter sends (ComposePane): skip StarterKit's HardBreak Mod-Enter, which put a line break into the mail first
+      handleKeyDown: (_view, event) => isSendCombo(event),
       handlePaste: (_view, event) => {
         const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
         if (files.length === 0) return false;

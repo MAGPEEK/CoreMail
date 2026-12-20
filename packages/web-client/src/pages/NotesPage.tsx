@@ -230,7 +230,7 @@ export function NotesPage() {
                   </div>
 
                   {/* Note body */}
-                  <div className="px-3 py-2.5 min-h-[100px]">
+                  <div className="px-3 py-2.5 min-h-[7.1429rem]">
                     <p className="text-sm font-medium text-fg line-clamp-2 leading-snug">{note.subject || t('compose_no_subject')}</p>
                     {note.categories && note.categories.length > 0 && <div className="mt-2"><CategoryChips names={note.categories} /></div>}
                     <p className="text-xs text-fg-subtle mt-2">{formatDate(new Date(note.updatedAt), regional)}</p>

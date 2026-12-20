@@ -52,6 +52,7 @@ import {
   inlineImageProblem, MAX_ATTACHMENTS,
 } from '../../lib/composeRules.js';
 import { formatBarVisible } from '../../lib/composeToolbar.js';
+import { isSendCombo } from '../../lib/shortcuts.js';
 import { checkAccessibility, collectA11yItems, jumpTarget, type A11yIssue } from '../../lib/composeA11y.js';
 import {
   MAX_NAME_CHECKS, applyNameCheck, mergeNameCheck, nameCheckQuery, nameCheckReplacements, needsNameCheck, resolveRecipient,
@@ -725,7 +726,7 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
   const onKeyDown = (e: React.KeyboardEvent) => {
     // keys typed in the link dialog (a portal) bubble here too
     if (isModalOpen()) return;
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); return; }
+    if (isSendCombo(e.nativeEvent)) { e.preventDefault(); void send(); return; }
     if (e.key === 'Escape' && !e.defaultPrevented && !popover) { e.preventDefault(); void close(); }
   };
 
@@ -799,9 +800,20 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
               <AttachmentChips attachments={attachments} onRemove={(i) => { setAttachments((prev) => prev.filter((_, idx) => idx !== i)); touch(); }} />
             </div>
           )}
+          {/* 10.18.0: formatting sits on top of the body and stays in view while scrolling */}
+          <div className={formatBarShown ? "sticky top-0 z-10 bg-surface pt-3" : undefined}>
+          {formatBarShown && (
+            <ComposeFormatBar
+              editor={editor}
+              defaultSize={composeTextDefaults(composePrefs).fontSize}
+              emojiOpen={popover?.kind === 'emoji'}
+              actions={{ openLink, insertImage: commandActions.insertImage, openEmoji: commandActions.openEmoji }}
+            />
+          )}
+          </div>
           <div className="relative">
             {editor?.isEmpty && (
-              <p aria-hidden="true" className="absolute left-6 top-4 text-[15px] leading-[1.6] text-fg-subtle pointer-events-none select-none">
+              <p aria-hidden="true" className="absolute left-6 top-4 text-base leading-[1.6] text-fg-subtle pointer-events-none select-none">
                 {t('compose_body_placeholder')}
               </p>
             )}
@@ -822,14 +834,6 @@ function ComposeForm({ tab, variant, onDone, tabStrip }: { tab: ComposeTabEntry;
             </div>
           )}
         </div>
-        {formatBarShown && (
-          <ComposeFormatBar
-            editor={editor}
-            defaultSize={composeTextDefaults(composePrefs).fontSize}
-            emojiOpen={popover?.kind === 'emoji'}
-            actions={{ openLink, insertImage: commandActions.insertImage, openEmoji: commandActions.openEmoji }}
-          />
-        )}
 
         {dragging && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-surface/90 border-2 border-dashed border-accent-fg pointer-events-none">

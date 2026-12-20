@@ -1357,7 +1357,7 @@ export function SecuritySection({ enrolmentOnly = false }: { enrolmentOnly?: boo
               value={keyName}
               onChange={(e) => setKeyName(e.target.value.slice(0, 60))}
               aria-label={t('spg_key_name_label')}
-              className="input text-xs flex-1 min-w-[160px]"
+              className="input text-xs flex-1 min-w-[11.4286rem]"
               placeholder={t('spg_key_name_placeholder')}
             />
             <button

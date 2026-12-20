@@ -48,6 +48,12 @@ Gmail-compatible keys: `c` new, `r` reply, `a` reply all, `f` forward, `e` archi
 `z` undo, `/` search (the search field of the list card; on another page `/` opens the mail view
 and focuses it), `g i` inbox, `g s` flagged, `g t` sent, `g d` drafts, `?` help.
 
+CoreMail set (default) additions: `n` or Alt+N (⌥N) new mail; "next message in conversation" is
+Shift+N there (the Gmail set keeps `n`), `p` stays previous. Alt+N also works while typing in a
+field and inside the compose area, except on a Mac, where ⌥N types characters (ñ). Ctrl+N belongs
+to the browser (new window) and never reaches a page in a normal tab; it is handled only where the
+browser passes it on (the installed app window) and is therefore not listed in the help.
+
 ## Responsive layout
 
 | Width | Mail view | Navigation |

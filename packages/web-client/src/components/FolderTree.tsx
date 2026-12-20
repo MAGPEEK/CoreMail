@@ -18,8 +18,9 @@ import {
   FolderItem, SectionHeader, SYSTEM_SET, SYSTEM_LABEL_KEY, HIDDEN_FOLDER_NAMES, buildFolderChildren, systemFoldersOf,
 } from './FolderItem.js';
 import { SharedMailboxTree } from './SharedMailboxTree.js';
-import { confirmFolderDelete } from './folderDeleteConfirm.js';
-import { isStaleSubfolderRefusal } from '../lib/folderDelete.js';
+import { confirmFolderDelete, leaveFolderSubtree, forgetFolderSubtree } from './folderDeleteConfirm.js';
+import { isStaleSubfolderRefusal, folderSubtreeIds } from '../lib/folderDelete.js';
+import { deleteAlreadyDone } from '../lib/calendarDelete.js';
 import { useT } from '../i18n/useT.js';
 import { useLanguageStore } from '../store/language.js';
 import { SAFETY_REFETCH_MS } from '../lib/realtimeEvents.js';
@@ -103,8 +104,11 @@ export function FolderTree({ top }: { /** 10.7: content at the top of the folder
   });
 
   const deleteFolder = useMutation({
-    mutationFn: ({ id, query }: { id: string; query: string }) => api.delete(`/mail/folders/${id}${query}`),
-    onSuccess: () => {
+    // 10.18.0: a 404 for the folder we delete means it is already gone (e.g. a second click)
+    mutationFn: ({ id, query }: { id: string; query: string; ids: string[] }) =>
+      api.delete(`/mail/folders/${id}${query}`).catch((e: unknown) => { if (!deleteAlreadyDone(e)) throw e; }),
+    onSuccess: (_data, vars) => {
+      forgetFolderSubtree(qc, vars.ids);
       qc.invalidateQueries({ queryKey: ['folders'] });
       qc.invalidateQueries({ queryKey: ['messages'] });
       toast.success(t('folder_deleted'));
@@ -285,7 +289,10 @@ export function FolderTree({ top }: { /** 10.7: content at the top of the folder
         danger: true,
         onClick: async () => {
           const query = await confirmFolderDelete(t, folderLabel(folder), folder.id, folders ?? []);
-          if (query !== null) deleteFolder.mutate({ id: folder.id, query });
+          if (query === null) return;
+          const ids = folderSubtreeIds(folder.id, folders ?? []);
+          leaveFolderSubtree(ids, folder.parentId);
+          deleteFolder.mutate({ id: folder.id, query, ids });
         },
       });
     }

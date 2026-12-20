@@ -63,16 +63,30 @@ export function failureResponse(def: RopDef, req: object, code: number): Buffer 
   return w.toBuffer();
 }
 
-export function objectAt(ctx: RopContext, index: number): ServerObject {
+function rawObjectAt(ctx: RopContext, index: number): ServerObject {
   const handle = ctx.handles[index];
   if (handle === undefined || handle === HANDLE_UNUSED) throw new RopError(Ec.NullObject);
   return ctx.session.objects.get(handle);
 }
 
+/** 10.18.0: a deleted-folder placeholder answers like the folder it stands for (gone) to every ROP that does not ask for it. */
+function refuseDeleted(): never {
+  throw new RopError(Ec.NotFound, 'folder was deleted');
+}
+
+/** The object at `index`; a deleted-folder placeholder is refused. */
+export function objectAt(ctx: RopContext, index: number): Exclude<ServerObject, { kind: 'deletedFolder' }> {
+  const o = rawObjectAt(ctx, index);
+  return o.kind === 'deletedFolder' ? refuseDeleted() : o;
+}
+
 /** The object at `index`, which must be of one of the given kinds. */
 export function objectOf<K extends ObjectKind>(ctx: RopContext, index: number, ...kinds: K[]): Extract<ServerObject, { kind: K }> {
-  const o = objectAt(ctx, index);
-  if (!(kinds as ObjectKind[]).includes(o.kind)) throw new RopError(Ec.NotSupported, `${o.kind} object cannot do this`);
+  const o = rawObjectAt(ctx, index);
+  if (!(kinds as ObjectKind[]).includes(o.kind)) {
+    if (o.kind === 'deletedFolder') refuseDeleted();
+    throw new RopError(Ec.NotSupported, `${o.kind} object cannot do this`);
+  }
   return o as Extract<ServerObject, { kind: K }>;
 }
 

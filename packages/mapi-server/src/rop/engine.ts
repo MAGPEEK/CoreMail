@@ -50,7 +50,7 @@ const LOAD_METHODS = new Set<PropertyKey>(['listFolders', 'listMessages', 'listS
  */
 const READ_METHODS = new Set<PropertyKey>([
   ...LOAD_METHODS, 'listDirectory', 'resolveLogon', 'resolveLegacyDn', 'messagesByRowIds', 'findMessage', 'loadContent',
-  'loadAttachment', 'submissionLimits', 'highestModSeq', 'messagesCreatedSince', 'replacedLocalIds', 'folderPointers',
+  'loadAttachment', 'submissionLimits', 'highestModSeq', 'messagesCreatedSince', 'replacedLocalIds', 'isDeletedFolder', 'folderPointers',
   'localIdsHandedOutBelow', 'findMessagesByCounters', 'messageByRowId', 'clientIdOwner', 'assignedClientIds', 'foreignAccess',
   'listCalendars', 'calendarEventKeys', 'calendarEvents', 'calendarChangeNumbers', 'findCalendarEventByUid',
   'contactBook', 'contactKeys', 'contacts', 'contactChangeNumbers',

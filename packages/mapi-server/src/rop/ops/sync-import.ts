@@ -416,6 +416,7 @@ async function importCalendarFolder(
     const unchanged = existing.displayName === name && existing.parentCounter === parent.counter;
     if (!unchanged && parent.role === 'trash' && calendarSubfolder(existing)) {
       // deleted with its events; no change is recorded, so the next download reports the folder deleted
+      await ctx.store.addDeletedFolderIds(mailboxId, [existing.counter]).catch(() => undefined); // 10.18.0: RopOpenFolder placeholder, best effort
       await deleteCalendarFolder(ctx.store, logon, existing, true);
       await refreshView(ctx.store, logon);
       return;
@@ -426,7 +427,7 @@ async function importCalendarFolder(
     }
     calendarId = existing.calendar?.id ?? null;
   } else if (logon.view.children(parent.counter).some((c) => c.displayName.toLowerCase() === name.toLowerCase())) {
-    if (gc !== null && isLocalReplicaId(gc)) await ctx.store.addReplacedLocalIds(mailboxId, [gc]);
+    if (gc !== null && isLocalReplicaId(gc)) await replaceFolderId(ctx.store, mailboxId, gc);
   } else {
     const id = await createCalendarFolder(ctx.store, logon, name);
     if (await adoptOrReplace(ctx.store, mailboxId, { calendarId: id }, gc)) calendarId = id;
@@ -443,13 +444,19 @@ async function importCalendarFolder(
 async function createFolder(store: MailStore, logon: LogonState, siblings: FolderNode[], parent: FolderNode, name: string, gc: bigint | null): Promise<string | null> {
   const mailboxId = logon.mailbox.mailboxId;
   if (siblings.some((c) => c.displayName.toLowerCase() === name.toLowerCase())) {
-    if (gc !== null && isLocalReplicaId(gc)) await store.addReplacedLocalIds(mailboxId, [gc]);
+    if (gc !== null && isLocalReplicaId(gc)) await replaceFolderId(store, mailboxId, gc);
     return null;
   }
   const result = await store.createFolder(logon.mailbox, parent.record, name);
   if (result === 'invalid-name') throw new RopError(Ec.InvalidParameter, 'reserved folder name');
   if (result === 'exists') throw new RopError(Ec.CollidingNames, 'a folder with this name exists');
   return (await adoptOrReplace(store, mailboxId, { folderId: result.id }, gc)) ? result.id : null;
+}
+
+/** A new folder's client ID the server did not keep (a folder of that name exists); 10.18.0: RopOpenFolder opens it as a deleted placeholder. */
+async function replaceFolderId(store: MailStore, mailboxId: string, gc: bigint): Promise<void> {
+  await store.addReplacedLocalIds(mailboxId, [gc]);
+  await store.addDeletedFolderIds(mailboxId, [gc]);
 }
 
 /** Rename / move of a stored folder; special and default folders keep their place and name. */

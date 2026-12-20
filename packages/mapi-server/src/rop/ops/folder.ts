@@ -47,7 +47,14 @@ export const ropOpenFolder = defineRop<OpenReq>({
   async execute(ctx, req) {
     const { logon } = objectOf(ctx, req.inputIndex, 'logon', 'folder');
     await refreshView(ctx.store, logon);
-    const node = folderNode(logon, counterOf(req.folderId));
+    const counter = counterOf(req.folderId);
+    if (!logon.view.get(counter) && (await ctx.store.isDeletedFolder(logon.mailbox.mailboxId, counter).catch(() => false))) {
+      // 10.18.0: a folder this server deleted for a client upload: the client may sync its contents before
+      // it learns from a hierarchy download that it is gone — an empty placeholder (only a contents download works)
+      putObject(ctx, req.outputIndex, { kind: 'deletedFolder', logon, counter });
+      return okResponse(RopId.OpenFolder, req.outputIndex).u8(0).u8(0).toBuffer();
+    }
+    const node = folderNode(logon, counter);
     putObject(ctx, req.outputIndex, { kind: 'folder', logon, counter: node.counter });
     return okResponse(RopId.OpenFolder, req.outputIndex).u8(0).u8(0).toBuffer();
   },
@@ -417,6 +424,8 @@ export const ropMoveFolder = defineRop<MoveFolderReq>({
     if (node.calendar) {
       // 10.17.1: an own calendar moved into Deleted Items is deleted with its events
       if (parent.role === 'trash' && calendarSubfolder(node)) {
+        // 10.18.0: first, so a failed delete leaves only a harmless entry; best effort (Redis down: plain ecNotFound later)
+        await ctx.store.addDeletedFolderIds(logon.mailbox.mailboxId, [node.counter]).catch(() => undefined);
         await deleteCalendarFolder(ctx.store, logon, node, true);
         await refreshView(ctx.store, logon);
         return okResponse(RopId.MoveFolder, req.sourceIndex).u8(0).toBuffer();

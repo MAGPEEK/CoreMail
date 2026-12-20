@@ -509,6 +509,8 @@ export function CalendarPage() {
           scrollTime={`${calPrefs.workStart}:00`}
           hiddenDays={hiddenDays}
           headerToolbar={false}
+          // timed events as coloured bars in the month view too (a dot entry showed no calendar colour)
+          eventDisplay="block"
           events={fcEvents}
           selectable
           select={handleDateSelect}

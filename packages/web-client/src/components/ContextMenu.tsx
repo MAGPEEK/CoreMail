@@ -128,7 +128,7 @@ export function ContextMenu({ x, y, items, onClose, autoFocus = false, onBack }:
       role="menu"
       data-coremail-contextmenu
       // long menus (e.g. the compose font list) scroll inside the viewport
-      className="fixed z-[100] min-w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-surface border border-line rounded-md shadow-lg py-1 text-sm select-none animate-fly-in"
+      className="fixed z-[100] min-w-[15.7143rem] max-h-[calc(100vh-16px)] overflow-y-auto bg-surface border border-line rounded-md shadow-lg py-1 text-sm select-none animate-fly-in"
       style={{ left: pos.x, top: pos.y, transformOrigin: `${x - pos.x}px ${y - pos.y}px` }}
       onContextMenu={(e) => e.preventDefault()}
       onKeyDown={onMenuKeyDown}

@@ -38,7 +38,7 @@ export function MessageOptionsDialog({ initial, receiptVisible, onApply, onCance
       onClose={onCancel}
       labelledBy={`${id}-title`}
       overlayClassName="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/40 p-4"
-      className="bg-surface rounded-lg shadow-xl w-[420px] max-w-full"
+      className="bg-surface rounded-lg shadow-xl w-[30rem] max-w-full"
     >
       <form onSubmit={(e) => { e.preventDefault(); onApply(options); }}>
         <div className="flex items-center justify-between px-5 py-3 border-b border-line">

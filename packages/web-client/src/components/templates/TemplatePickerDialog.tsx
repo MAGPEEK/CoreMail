@@ -95,7 +95,7 @@ export function TemplatePickerDialog({ mode, onUse, onManage, onClose }: Props) 
       onClose={onClose}
       labelledBy={`${id}-title`}
       overlayClassName="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/40 sm:p-4"
-      className="bg-surface shadow-xl flex flex-col w-full h-full sm:h-auto sm:max-h-[85vh] sm:w-[760px] sm:max-w-full sm:rounded-lg"
+      className="bg-surface shadow-xl flex flex-col w-full h-full sm:h-auto sm:max-h-[85vh] sm:w-[54.2857rem] sm:max-w-full sm:rounded-lg"
     >
       <div className="flex items-center justify-between gap-2 px-5 py-3 border-b border-line shrink-0">
         <h2 id={`${id}-title`} className="text-base font-semibold text-fg">
@@ -114,7 +114,7 @@ export function TemplatePickerDialog({ mode, onUse, onManage, onClose }: Props) 
         </div>
       ) : (
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row sm:flex-[0_1_440px]">
-          <div className="flex flex-col min-h-0 max-sm:max-h-[40%] sm:w-[280px] shrink-0 border-b sm:border-b-0 sm:border-r border-line p-3 gap-2">
+          <div className="flex flex-col min-h-0 max-sm:max-h-[40%] sm:w-[20rem] shrink-0 border-b sm:border-b-0 sm:border-r border-line p-3 gap-2">
             <label className="relative block shrink-0">
               <span className="sr-only">{t('tpl_search')}</span>
               <Search size={14} aria-hidden="true" className="absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle" />

@@ -5,7 +5,7 @@ import { useUiPrefs, useUiStore } from '../store/ui.js';
 import { useT, fmt } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
 import {
-  SHORTCUT_SETS, ACTION_GROUP, COMPOSE_AREA_KEYS, displayKeys,
+  SHORTCUT_SETS, ACTION_GROUP, COMPOSE_AREA_KEYS, displayKeys, isMacPlatform,
   type Binding, type ShortcutAction, type ShortcutGroup,
 } from '../lib/shortcuts.js';
 
@@ -15,7 +15,7 @@ export function actionLabelKey(action: ShortcutAction): TranslationKey {
   return `sc_${action.replace('.', '_')}` as TranslationKey;
 }
 
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const isMac = isMacPlatform(typeof navigator === 'undefined' ? undefined : navigator);
 
 function Keys({ keys, then, noMeta }: { keys: string; then: string; noMeta?: boolean | undefined }) {
   const steps = displayKeys(keys, isMac, !!noMeta);
@@ -41,7 +41,7 @@ export function ShortcutHelpDialog() {
 
   const groups = useMemo(() => {
     const byAction = new Map<ShortcutAction, Binding[]>();
-    for (const b of SHORTCUT_SETS[shortcutSet]) {
+    for (const b of SHORTCUT_SETS[shortcutSet].filter((x) => !x.unlisted)) {
       byAction.set(b.action, [...(byAction.get(b.action) ?? []), b]);
     }
     return GROUP_ORDER.map((g) => ({

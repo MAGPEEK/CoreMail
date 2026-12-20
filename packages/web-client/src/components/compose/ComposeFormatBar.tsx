@@ -1,5 +1,5 @@
 /**
- * Formatting toolbar at the bottom of the compose card (an inset rounded strip on
+ * Formatting toolbar on top of the compose body (sticky) (an inset rounded strip on
  * the subtle surface): Schrift größer / kleiner, Fett, Kursiv, Unterstrichen,
  * Hervorhebung, Schriftfarbe, Aufzählung, Nummerierung, Einzug, Link, Emoji and a chevron flyout with everything else
  * (lib/composeToolbar.ts formatFlyout). Shared command bar: one tab stop,
@@ -230,9 +230,9 @@ function barItems(e: Editor | null, t: T, p: Props): Record<FormatBarId, Command
   return {
     grow: base('grow', 'compose_grow', <AArrowUp size={ICON} />, sizeStep(1)),
     shrink: base('shrink', 'compose_shrink', <AArrowDown size={ICON} />, sizeStep(-1)),
-    bold: base('bold', 'compose_bold', <Bold size={ICON} />, { onClick: run((ed) => ed.chain().focus().toggleBold().run()), pressed: on('bold'), keyshortcuts: 'Control+B' }),
-    italic: base('italic', 'compose_italic', <Italic size={ICON} />, { onClick: run((ed) => ed.chain().focus().toggleItalic().run()), pressed: on('italic'), keyshortcuts: 'Control+I' }),
-    underline: base('underline', 'compose_underline', <Underline size={ICON} />, { onClick: run((ed) => ed.chain().focus().toggleUnderline().run()), pressed: on('underline'), keyshortcuts: 'Control+U' }),
+    bold: base('bold', 'compose_bold', <Bold size={ICON} />, { onClick: run((ed) => ed.chain().focus().toggleBold().run()), pressed: on('bold'), keyshortcuts: 'Control+B Meta+B' }),
+    italic: base('italic', 'compose_italic', <Italic size={ICON} />, { onClick: run((ed) => ed.chain().focus().toggleItalic().run()), pressed: on('italic'), keyshortcuts: 'Control+I Meta+I' }),
+    underline: base('underline', 'compose_underline', <Underline size={ICON} />, { onClick: run((ed) => ed.chain().focus().toggleUnderline().run()), pressed: on('underline'), keyshortcuts: 'Control+U Meta+U' }),
     highlight: base('highlight', 'compose_highlight', <Highlighter size={ICON} />, {
       menu: () => colorMenu(HIGHLIGHT_COLORS, highlight, 'compose_hl_', t, (hex) => {
         if (!e) return;
@@ -262,7 +262,7 @@ export function ComposeFormatBar(p: Props) {
     menu: () => flyoutMenu(p.editor, t, p),
   };
   return (
-    <div className="shrink-0 m-3 mt-0 px-2 py-1 rounded-lg bg-surface-2 text-[0.9286rem] [&_[data-roving-stop]:hover]:bg-surface-3">
+    <div className="shrink-0 mx-3 mb-1 px-2 py-1 rounded-lg bg-surface-2 text-[0.9286rem] [&_[data-roving-stop]:hover]:bg-surface-3">
       <CommandBar
         label={t('compose_format_label')}
         groups={[{ id: 'format', items: [...FORMAT_BAR.map((id) => items[id]), flyout] }]}

@@ -158,7 +158,7 @@ export function FolderItem({
         }}
         onContextMenu={onContextMenu}
         style={{ paddingLeft: 8 + indent * 16 }}
-        className={`group w-full flex items-center gap-1.5 pr-3 py-2 text-sm rounded-sm transition-colors duration-150 ${
+        className={`group w-full flex items-center gap-1.5 pr-3 py-2 text-base rounded-sm transition-colors duration-150 ${
           noSelect ? 'cursor-default' : dragDisabled ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
         } ${
           noSelect ? 'text-fg-subtle italic'
@@ -186,12 +186,12 @@ export function FolderItem({
             onPointerDown={(e) => e.stopPropagation()}
             className="w-6 h-6 -my-1 -ml-1 flex items-center justify-center text-fg-subtle hover:text-fg-muted shrink-0"
           >
-            {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </span>
         ) : (
           <span className="w-4 h-4 shrink-0" aria-hidden="true" />
         )}
-        <Icon size={15} className="shrink-0 transition-transform duration-150" style={folder.color ? { color: folder.color } : undefined} />
+        <Icon size={17} className="shrink-0 transition-transform duration-150" style={folder.color ? { color: folder.color } : undefined} />
         {folder.color && (
           <span
             className="shrink-0 w-1.5 h-1.5 rounded-full"
@@ -204,14 +204,14 @@ export function FolderItem({
         {folder.retentionTag && (
           <span
             title={`${folder.retentionTag.name} (${folder.retentionTag.retentionDays}d)`}
-            className="shrink-0 inline-flex items-center text-xs text-fg-subtle"
+            className="shrink-0 inline-flex items-center text-sm text-fg-subtle"
           >
-            <Clock size={11} />
+            <Clock size={13} />
           </span>
         )}
         {!noSelect && folder.unreadCount > 0 && (
           <span className="ml-auto pl-1 shrink-0 tabular-nums group-hover/row:invisible group-focus-within/row:invisible" title={fmt(translate('folder_unread_title'), { n: folder.unreadCount })}>
-            <AnimatedCounter value={folder.unreadCount} className="text-xs font-medium text-accent-fg" />
+            <AnimatedCounter value={folder.unreadCount} className="text-sm font-medium text-accent-fg" />
           </span>
         )}
       </div>
@@ -226,7 +226,7 @@ export function FolderItem({
         onPointerDown={(e) => e.stopPropagation()}
         className="absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 inline-flex items-center justify-center rounded text-fg-muted bg-surface-2 hover:bg-surface-3 hover:text-fg opacity-0 pointer-events-none group-hover/row:opacity-100 group-hover/row:pointer-events-auto group-focus-within/row:opacity-100 group-focus-within/row:pointer-events-auto transition-opacity"
       >
-        <MoreHorizontal size={14} aria-hidden="true" />
+        <MoreHorizontal size={16} aria-hidden="true" />
       </button>
     </div>
   );
@@ -241,7 +241,7 @@ export function SectionHeader({ label, collapsed, onToggle, action, plain = fals
   return (
     <div className="flex items-center gap-1 mt-3 mb-1 px-2 text-sm font-semibold text-fg">
       <button onClick={onToggle} aria-expanded={!collapsed} className="flex items-center gap-1.5 py-1 hover:text-fg-muted flex-1 min-w-0 text-left">
-        {collapsed ? <ChevronRight size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />}
+        {collapsed ? <ChevronRight size={16} className="shrink-0" /> : <ChevronDown size={16} className="shrink-0" />}
         <span className="truncate" title={plain ? label : undefined}>{label}</span>
       </button>
       {action}

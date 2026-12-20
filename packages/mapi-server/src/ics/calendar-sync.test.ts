@@ -336,6 +336,74 @@ test('10.17.1 upload: a calendar moved into Deleted Items through the hierarchy 
   assert.ok(h.store.calendars.some((c) => c.name === 'Calendar'), 'the default calendar stays');
 });
 
+test('10.18.0 a calendar deleted for a client upload: a new session opens it as an empty deleted placeholder (contents download only); unknown and other mailboxes\' IDs stay ecNotFound', async () => {
+  const NOT_FOUND = 0x8004010f;
+  const h = new Harness();
+  await h.logon();
+  const trash = sourceKey(folderCounterForRow(h.store.folderByName('mb1', 'Trash').id));
+  let r = await h.run(rop.getLocalReplicaIds(0, 4));
+  ok(r, RopId.GetLocalReplicaIds); r.bytes(16);
+  const localId = BigInt(r.bytes(6).readUIntBE(0, 6));
+  r = await h.run(rop.openFolder(0, 1, h.ipmSubtree), rop.openCollector(1, 4, false),
+    rop.importHierarchyChange(4, sourceKey(CALENDAR), sourceKey(localId), 'Offline Cal'));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.SynchronizationOpenCollector);
+  ok(r, RopId.SynchronizationImportHierarchyChange);
+  const first = await download(h, h.ipmSubtree, ICS.SyncHierarchy, undefined, ICS.FlagUnicode);
+  const team = globcnt(decodeHierarchyStream(first.stream).find((f) => f.get(TAG.DisplayName) === 'Team')!.get(ICS.SourceKey));
+  h.store.addEvent(h.team, STANDUP);
+  // a view FAI message left under the client-ID calendar's counter must not come back
+  const fai = await h.store.saveAssociated(OWN, localId, null, Buffer.from('[]'));
+  if (fai === 'folder-full') throw new Error('folder-full');
+
+  // 1. both calendars (client ID and server ID) moved into Deleted Items: deleted, IDs reported deleted
+  r = await h.run(rop.openFolder(0, 1, h.ipmSubtree), rop.openCollector(1, 4, false),
+    rop.importHierarchyChange(4, trash, sourceKey(localId), 'Offline Cal'), rop.importHierarchyChange(4, trash, sourceKey(team), 'Team'));
+  ok(r, RopId.OpenFolder); r.u8(); r.u8();
+  ok(r, RopId.SynchronizationOpenCollector);
+  ok(r, RopId.SynchronizationImportHierarchyChange); r.u64();
+  ok(r, RopId.SynchronizationImportHierarchyChange);
+  assert.deepEqual(h.store.calendars.map((c) => c.name), ['Calendar'], 'both deleted');
+  assert.equal((await h.store.clientIdOwner('mb1', localId))?.kind, 'retired');
+  const next = await download(h, h.ipmSubtree, ICS.SyncHierarchy, mergeStates(first.state, await collectorState(h, 4), [localId]), ICS.FlagUnicode);
+  assert.deepEqual([...next.deleted].sort(), [localId, team].sort(), 'reported deleted');
+
+  // 2. a new session syncs the folders' contents before any hierarchy download: an empty contents stream
+  const s = new Harness();
+  s.store = h.store;
+  await s.logon();
+  for (const id of [localId, team]) {
+    const res = await download(s, makeId(id), ICS.SyncContents);
+    assert.deepEqual([res.messages.length, res.deleted, res.ended], [0, [], true], `empty download of ${id}`);
+    assert.ok(res.state.has(ICS.IdsetGiven), 'with a final state');
+  }
+
+  // 3. every other ROP on the placeholder fails; unknown IDs and another mailbox's deleted IDs stay ecNotFound
+  const refused: Array<[number, Buffer]> = [
+    [RopId.SynchronizationConfigure, rop.syncConfigure(1, 2, ICS.SyncHierarchy, ICS.FlagUnicode)],
+    [RopId.SynchronizationOpenCollector, rop.openCollector(1, 2, true)],
+    [RopId.GetContentsTable, rop.getContentsTable(1, 2)],
+    [RopId.GetHierarchyTable, rop.getHierarchyTable(1, 2)],
+    [RopId.CreateMessage, rop.createMessage(1, 2, makeId(localId))],
+    [RopId.CreateFolder, rop.createFolder(1, 2, 'Child')],
+    [RopId.GetPropertiesSpecific, rop.getPropertiesSpecific(1, [TAG.DisplayName])],
+  ];
+  for (const [id, req] of refused) {
+    r = await s.run(rop.openFolder(0, 1, makeId(localId)), req);
+    ok(r, RopId.OpenFolder); r.u8(); r.u8();
+    const head = responseHead(r);
+    assert.deepEqual([head.ropId, head.returnValue], [id, NOT_FOUND], `ROP 0x${id.toString(16)} refused`);
+  }
+  assert.deepEqual(h.store.calendars.map((c) => c.name), ['Calendar'], 'nothing resurrected');
+  assert.equal((await h.store.listAssociated('mb1', localId)).length, 1, 'no FAI written under the placeholder');
+
+  await h.store.addDeletedFolderIds('mb2', [localId + 2n]); // deleted in another mailbox
+  for (const id of [localId + 3n, 0x7123n, localId + 2n]) {
+    const head = responseHead(await s.run(rop.openFolder(0, 1, makeId(id))));
+    assert.deepEqual([head.ropId, head.returnValue], [RopId.OpenFolder, NOT_FOUND], `ID ${id} not openable`);
+  }
+});
+
 test('10.11 upload: an appointment created offline and moved to another calendar takes the destination ID; the source reports the old ID deleted, which stays known', async () => {
   const h = new Harness();
   await h.logon();

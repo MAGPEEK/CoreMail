@@ -600,6 +600,9 @@ test('10.17.1 write: RopMoveFolder of a calendar into Deleted Items deletes it w
   assert.equal(r.u8(), 0, 'PartialCompletion');
   assert.equal(h.store.calendars.some((c) => c.id === h.team), false, 'calendar deleted');
   assert.equal(h.store.events.some((e) => e.calendarId === h.team), false, 'its events deleted');
+  // 10.18.0: opened later as an empty deleted placeholder (rop/ops/folder.ts), not ecNotFound
+  r = await h.run(rop.openFolder(0, 4, makeId(calendarFolderCounter(h.team))));
+  ok(r, RopId.OpenFolder);
 
   r = await h.run(rop.openFolder(0, 3, folderIds[3]!), move(3, 2, CALENDAR, 'Calendar'));
   ok(r, RopId.OpenFolder); r.u8(); r.u8();

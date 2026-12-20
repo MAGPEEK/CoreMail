@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeKey, isEditableTarget, createShortcutMatcher, keysFor, ariaKeyShortcuts,
-  displayKeys, SHORTCUT_SETS, ACTION_GROUP, RESERVED_BROWSER_KEYS, type KeyLike, type MatchResult,
+  displayKeys, SHORTCUT_SETS, ACTION_GROUP, RESERVED_BROWSER_KEYS, isSendCombo, isMacPlatform, type KeyLike, type MatchResult,
 } from './shortcuts.ts';
 
 const action = (r: MatchResult) => (r && r.kind === 'action' ? r.action : r?.kind ?? null);
@@ -92,7 +92,7 @@ test('sets: Gmail keys in both; Ctrl extras only in the CoreMail default', () =>
 
   for (const [k, a] of [['c', 'compose.new'], ['e', 'mail.archive'], ['#', 'mail.delete'], ['!', 'mail.spam'],
     ['s', 'mail.flag'], ['v', 'mail.move'], ['z', 'undo'], ['j', 'mail.next'], ['k', 'mail.prev'],
-    ['o', 'mail.open'], ['u', 'mail.back'], ['x', 'mail.select'], ['n', 'mail.nextInConversation'],
+    ['o', 'mail.open'], ['u', 'mail.back'], ['x', 'mail.select'],
     ['p', 'mail.prevInConversation'], ['/', 'search'], ['?', 'help'], ['Delete', 'mail.delete']] as const) {
     assert.equal(action(gm.match(ev(k), mail('gmail'))), a, `gmail ${k}`);
     assert.equal(action(cm.match(ev(k), mail('coremail'))), a, `coremail ${k}`);
@@ -153,6 +153,91 @@ test('Enter on a focused button keeps its native meaning', () => {
   assert.equal(m.match({ key: 'Enter', target: { tagName: 'BUTTON' } }, o), null);
   assert.equal(m.match({ key: 'Enter', target: { tagName: 'DIV', getAttribute: (n: string) => (n === 'role' ? 'button' : null) } }, o), null);
   assert.equal(action(m.match({ key: 'Enter', target: div }, o)), 'mail.open');
+});
+
+test('10.18.0: new mail is N / Alt+N in the CoreMail set (Ctrl+N works but is not advertised); the alternative set keeps n', () => {
+  const ev = (key: string, extra: Partial<KeyLike> = {}): KeyLike => ({ key, target: div, ...extra });
+  for (const context of ['mail', 'calendar', 'other'] as const) {
+    const m = createShortcutMatcher();
+    const o = { set: 'coremail' as const, context };
+    assert.equal(action(m.match(ev('n'), o)), 'compose.new', `n in ${context}`);
+    assert.notEqual(action(m.match(ev('N', { shiftKey: true }), o)), 'compose.new', 'Shift+N is not new mail');
+    assert.equal(action(m.match(ev('n', { altKey: true, code: 'KeyN' }), o)), 'compose.new', `Alt+N in ${context}`);
+    // macOS: Option+N produces a dead key, the physical key still counts
+    assert.equal(action(m.match(ev('Dead', { altKey: true, code: 'KeyN' }), o)), 'compose.new', `⌥N in ${context}`);
+    assert.equal(action(m.match(ev('n', { ctrlKey: true }), o)), 'compose.new', 'Ctrl+N when the browser passes it on');
+    assert.equal(action(m.match(ev('n', { metaKey: true }), o)), 'compose.new');
+    assert.equal(m.match(ev('n', { target: input }), o), null, 'typing n in a field');
+  }
+  assert.deepEqual(keysFor('coremail', 'compose.new'), ['c', 'n', 'alt+n'], 'help + aria list no Ctrl+N');
+  assert.equal(ariaKeyShortcuts('coremail', 'compose.new'), 'C N Alt+N');
+  assert.ok(SHORTCUT_SETS.coremail.some((b) => b.keys === 'ctrl+n' && b.unlisted));
+  // "next in conversation" moves to Shift+N in the CoreMail set (mail view only), p stays previous
+  const cm = createShortcutMatcher();
+  assert.equal(action(cm.match(ev('N', { shiftKey: true }), { set: 'coremail', context: 'mail' })), 'mail.nextInConversation');
+  assert.equal(action(cm.match(ev('p'), { set: 'coremail', context: 'mail' })), 'mail.prevInConversation');
+  assert.equal(cm.match(ev('N', { shiftKey: true }), { set: 'coremail', context: 'calendar' }), null);
+  assert.deepEqual(keysFor('coremail', 'mail.nextInConversation'), ['shift+n']);
+  const gm = createShortcutMatcher();
+  assert.equal(action(gm.match(ev('n'), { set: 'gmail', context: 'mail' })), 'mail.nextInConversation');
+  assert.deepEqual(keysFor('gmail', 'compose.new'), ['c']);
+});
+
+test('10.18.0: Alt+N also while typing and inside compose, but not on a Mac (⌥N types ñ)', () => {
+  const ev = (key: string, extra: Partial<KeyLike> = {}): KeyLike => ({ key, target: div, ...extra });
+  const altN = (target: unknown) => ev('n', { altKey: true, code: 'KeyN', target });
+  const editor = { tagName: 'DIV', isContentEditable: true };
+  for (const set of ['coremail'] as const) {
+    const m = createShortcutMatcher();
+    for (const target of [input, editor]) {
+      assert.equal(action(m.match(altN(target), { set, context: 'mail' })), 'compose.new', 'Windows/Linux: Alt+N in a field');
+      assert.equal(m.match(altN(target), { set, context: 'mail', mac: true }), null, 'Mac: ⌥N stays typing');
+    }
+    // the compose area counts as typing, even on a compose button
+    const compose = { set, context: 'mail' as const, inCompose: true };
+    assert.equal(action(m.match(altN(div), compose)), 'compose.new');
+    assert.equal(m.match(altN(div), { ...compose, mac: true }), null);
+    assert.equal(m.match(ev('n', { target: div }), compose), null, 'plain N never fires inside compose');
+    assert.equal(m.match(ev('r', { target: div }), compose), null);
+    assert.equal(m.match(ev('g', { target: div }), compose), null);
+    assert.equal(action(m.match(ev('Enter', { ctrlKey: true, target: editor }), compose)), 'compose.send');
+    // outside fields ⌥N still works on a Mac (physical key)
+    assert.equal(action(m.match(ev('Dead', { altKey: true, code: 'KeyN' }), { set, context: 'mail', mac: true })), 'compose.new');
+  }
+  assert.equal(createShortcutMatcher().match(altN(input), { set: 'gmail', context: 'mail' }), null, 'Gmail set has no Alt+N');
+});
+
+test('isMacPlatform: client hint, platform, user agent', () => {
+  assert.equal(isMacPlatform({ userAgentData: { platform: 'macOS' } }), true);
+  assert.equal(isMacPlatform({ userAgentData: { platform: 'Windows' }, platform: 'MacIntel' }), false, 'client hint wins');
+  assert.equal(isMacPlatform({ platform: 'MacIntel' }), true);
+  assert.equal(isMacPlatform({ platform: 'iPad' }), true);
+  assert.equal(isMacPlatform({ platform: 'Win32' }), false);
+  assert.equal(isMacPlatform({ platform: 'Linux x86_64' }), false);
+  assert.equal(isMacPlatform({ platform: '', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' }), true);
+  assert.equal(isMacPlatform({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), false);
+  assert.equal(isMacPlatform(undefined), false);
+});
+
+test('normalizeKey: Alt+letter falls back to the physical key only when no letter is produced', () => {
+  assert.equal(normalizeKey({ key: 'n', altKey: true, code: 'KeyN' }), 'alt+n');
+  assert.equal(normalizeKey({ key: 'Dead', altKey: true, code: 'KeyN' }), 'alt+n');
+  assert.equal(normalizeKey({ key: 'ø', altKey: true, code: 'KeyO' }), 'alt+o');
+  // a letter on another layout (Dvorak: physical L types n) keeps the letter
+  assert.equal(normalizeKey({ key: 'n', altKey: true, code: 'KeyL' }), 'alt+n');
+  assert.equal(normalizeKey({ key: 'Dead' }), null, 'a dead key without Alt stays ignored');
+  assert.equal(normalizeKey({ key: 'Alt', altKey: true, code: 'AltLeft' }), null);
+});
+
+test('isSendCombo: Ctrl+Enter and ⌘+Enter, nothing else', () => {
+  assert.equal(isSendCombo({ key: 'Enter', ctrlKey: true }), true);
+  assert.equal(isSendCombo({ key: 'Enter', metaKey: true }), true);
+  assert.equal(isSendCombo({ key: 'Enter', ctrlKey: true, shiftKey: true }), true);
+  assert.equal(isSendCombo({ key: 'Enter' }), false);
+  assert.equal(isSendCombo({ key: 'Enter', shiftKey: true }), false);
+  assert.equal(isSendCombo({ key: 'Enter', ctrlKey: true, altKey: true }), false, 'AltGr / Ctrl+Alt');
+  assert.equal(isSendCombo({ key: 'Enter', ctrlKey: true, isComposing: true }), false, 'IME composition');
+  assert.equal(isSendCombo({ key: 'm', ctrlKey: true }), false);
 });
 
 test('help/aria helpers', () => {

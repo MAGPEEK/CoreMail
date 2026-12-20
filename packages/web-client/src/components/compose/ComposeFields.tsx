@@ -1,7 +1,8 @@
 /**
  * Address block: Von (with a choice of senders, or after "…" → Absender anzeigen:
  * then the own address, read-only) / An with the Cc and Bcc buttons / Cc / Bcc /
- * Betreff. Rows are 36 px (subject 40 px; 4 px less in compact density) between
+ * Betreff. Rows are 36 px (subject 40 px; 4 px less in compact density; px/14 rem, so
+ * they grow with the base font) between
  * token hairlines, the labels a 13 px muted column of 52 px. Entries "Namen
  * prüfen" could not resolve are marked in their field.
  */
@@ -17,8 +18,8 @@ import { useT } from '../../i18n/useT.js';
 
 function FieldRow({ label, htmlFor, minHeight, children }: { label: string; htmlFor: string; minHeight: number; children: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 border-b border-line" style={{ minHeight }}>
-      <label htmlFor={htmlFor} className="text-[0.9286rem] text-fg-muted w-[52px] shrink-0">{label}</label>
+    <div className="flex items-center gap-2 border-b border-line" style={{ minHeight: `${minHeight / 14}rem` }}>
+      <label htmlFor={htmlFor} className="text-[0.9286rem] text-fg-muted w-[3.7143rem] shrink-0">{label}</label>
       {children}
     </div>
   );
@@ -107,7 +108,7 @@ export function ComposeFields(p: Props) {
           value={p.subject}
           placeholder={t('compose_subject_placeholder')}
           onChange={(e) => p.onSubject(e.target.value)}
-          className="flex-1 min-w-0 text-[15px] font-medium bg-transparent text-fg placeholder:text-fg-subtle outline-none py-1 rounded-sm focus-visible:ring-2 focus-visible:ring-accent-fg"
+          className="flex-1 min-w-0 text-[1.0714rem] font-medium bg-transparent text-fg placeholder:text-fg-subtle outline-none py-1 rounded-sm focus-visible:ring-2 focus-visible:ring-accent-fg"
         />
       </FieldRow>
     </div>

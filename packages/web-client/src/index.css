@@ -20,8 +20,10 @@
     background: rgb(var(--canvas));
   }
 
-  /* 87.5% = 14 px by default, but follows the browser's font-size setting */
-  html { font-size: 87.5%; }
+  /* 100% = 16 px by default (comfortable reading size), but follows the browser's
+     font-size setting. Sizes once designed in px for the former 14 px base are
+     written as px/14 rem so they grow with it. */
+  html { font-size: 100%; }
 
   /* SC 2.4.7 / 2.4.11: a visible focus indicator on every focusable element */
   :focus-visible {
@@ -304,6 +306,9 @@
 .fc .fc-daygrid-dot-event .fc-event-title,
 .fc .fc-daygrid-dot-event .fc-event-time { color: rgb(var(--fg)); }
 .fc .fc-daygrid-dot-event:hover { background: rgb(var(--surface-2)); }
+/* month bars: the time stays whole, the title shortens */
+.fc .fc-daygrid-block-event .fc-event-time { flex-shrink: 0; }
+.fc .fc-daygrid-block-event .fc-event-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fc .fc-popover { background: rgb(var(--surface)); border-color: rgb(var(--line)); color: rgb(var(--fg)); }
 .fc .fc-popover-header { background: rgb(var(--surface-2)); color: rgb(var(--fg)); }
 .fc .fc-popover-close { color: rgb(var(--fg-subtle)); opacity: 1; }
@@ -312,8 +317,8 @@
 .fc .fc-list-empty { background: rgb(var(--surface-2)); color: rgb(var(--fg-subtle)); }
 
 /* "Anzeigen als" (show-as) looks of block events — lib/calendarShowAs.ts sets the
-   colours inline and --cm-cal (calendar colour) on the element. Dot events (month
-   view) keep their dot in the event's border colour. */
+   colours inline and --cm-cal (calendar colour) on the element. In the month view timed
+   events are bars too (eventDisplay block). */
 :root { --cm-oof-edge: #3d1554; }
 :root.dark { --cm-oof-edge: #d9bdeb; }
 .fc .fc-v-event.cm-show-tentative,

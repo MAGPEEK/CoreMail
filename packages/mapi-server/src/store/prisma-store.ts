@@ -673,6 +673,8 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
     folderPointers: (mailboxId) => (deps.pointers ?? defaultStoreDeps.pointers!).get(mailboxId),
     setFolderPointers: (mailboxId, values) => (deps.pointers ?? defaultStoreDeps.pointers!).set(mailboxId, values),
     addReplacedLocalIds: (mailboxId, ids) => deps.localIds.addReplaced(mailboxId, ids),
+    isDeletedFolder: (mailboxId, id) => deps.localIds.isDeletedFolder(mailboxId, id),
+    addDeletedFolderIds: (mailboxId, ids) => deps.localIds.addDeletedFolders(mailboxId, ids),
     localIdsHandedOutBelow: (mailboxId) => deps.localIds.handedOutBelow(mailboxId),
 
     async findMessagesByCounters(folderId, counters) {

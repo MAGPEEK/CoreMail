@@ -168,7 +168,7 @@ export function statusLayoutClass(inWindow: boolean, failed: boolean): string {
   return failed ? 'justify-end' : 'max-[1179px]:sr-only min-[1180px]:min-w-[10rem] min-[1180px]:justify-end';
 }
 
-/** Row heights in px of the address block; compact density takes 4 px off. */
+/** Row heights in px (at the 14 px design base; ComposeFields applies them as px/14 rem) of the address block; compact density takes 4 px off. */
 export function fieldRowHeights(density: 'compact' | 'normal' | 'comfortable'): { row: number; subject: number } {
   const cut = density === 'compact' ? 4 : 0;
   return { row: 36 - cut, subject: 40 - cut };

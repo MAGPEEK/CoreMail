@@ -54,6 +54,11 @@ export class MemoryRedis implements SessionRedis, LocalIdRedis {
     return 1;
   }
 
+  async zscore(key: string, member: string): Promise<string | null> {
+    const score = this.zsets.get(key)?.get(member);
+    return score === undefined ? null : String(score);
+  }
+
   async zrem(key: string, member: string): Promise<unknown> {
     return this.zsets.get(key)?.delete(member) ? 1 : 0;
   }

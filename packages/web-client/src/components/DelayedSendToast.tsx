@@ -51,7 +51,7 @@ function CountdownToast({ visible, seconds, onUndo }: {
       role="status"
       aria-live="polite"
       className={`flex items-center gap-3 px-4 py-2.5 bg-surface text-fg border border-line rounded-md shadow-lg text-sm ${visible ? '' : 'opacity-0'}`}
-      style={{ minWidth: 300, maxWidth: 420 }}
+      style={{ minWidth: `${300 / 14}rem`, maxWidth: `${420 / 14}rem` }}
     >
       <Send size={14} className="text-accent-fg shrink-0" aria-hidden="true" />
       <span className="flex-1">

@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.18.0** — Larger webmail text, calendar colours, formatting bar on top, new-mail shortcuts, folder delete and MAPI sync fixes ([release notes](releases/v10.18.0.md)).
 - **v10.17.1** — MAPI: desktop clients can delete calendars they created ([release notes](releases/v10.17.1.md)).
 - **v10.17.0** — Calendar: right-click menu to open or delete events and series ([release notes](releases/v10.17.0.md)).
 - **v10.16.5** — Interface polish: dragging with touch and pen, system transparency and contrast settings, calmer motion, consistent login screens and texts ([release notes](releases/v10.16.5.md)).

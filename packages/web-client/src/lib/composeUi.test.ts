@@ -74,13 +74,13 @@ test('i18n: compose texts in German and English; Spanish/Italian fall back to En
   assert.equal(translations.de.draft_saved_at, 'Entwurf gespeichert {time}');
 });
 
-test('card layout: header row on top, fields, body, the formatting bar at the bottom; no ribbon tabs, no action bar', () => {
+test('card layout: header row on top, fields, the formatting bar above the body; no ribbon tabs, no action bar', () => {
   assert.equal(existsSync(join(src, 'components/compose/ComposeRibbon.tsx')), false, 'the ribbon is gone');
   assert.equal(existsSync(join(src, 'components/compose/ComposeActionBar.tsx')), false, 'the bottom action bar is gone');
   const pane = read('components/compose/ComposePane.tsx');
-  const order = ['<ComposeCommandRow', '<ComposeFields', '<EditorContent', '<ComposeFormatBar'].map((s) => pane.indexOf(s));
+  const order = ['<ComposeCommandRow', '<ComposeFields', '<ComposeFormatBar', '<EditorContent'].map((s) => pane.indexOf(s));
   assert.ok(order.every((i) => i > 0), 'all bars are rendered');
-  assert.deepEqual([...order].sort((a, b) => a - b), order, 'header → fields → body → formatting');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'header → fields → formatting → body');
   assert.doesNotMatch(pane, /ComposeActionBar/);
   assert.match(pane, /\{formatBarShown && \(\s*<ComposeFormatBar/, 'no formatting toolbar in plain text or when switched off');
   assert.match(pane, /formatBarVisible\(plainText, composePrefs\.composeFormatBar\)/, 'the roaming preference decides');
@@ -101,7 +101,7 @@ test('card layout: header row on top, fields, body, the formatting bar at the bo
   assert.equal((header.match(/tone: 'primary'/g) ?? []).length, 1, 'and the only one');
   assert.match(header, /Alt\+ArrowDown/, 'the keyboard shortcut of the Senden menu is announced');
   assert.match(read('components/CommandBar.tsx'), /e\.altKey && e\.key === 'ArrowDown'/, 'Alt+↓ opens a split button menu');
-  assert.match(read('hooks/useComposeEditor.ts'), /max-w-\[72ch\] text-\[15px\] leading-\[1\.6\]/, 'the editor line length and type size');
+  assert.match(read('hooks/useComposeEditor.ts'), /max-w-\[72ch\] text-base leading-\[1\.6\]/, 'the editor line length and type size');
   assert.match(read('hooks/useComposeEditor.ts'), /'aria-placeholder': o\.placeholder/);
   for (const f of ['MessageOptionsDialog', 'AccessibilityDialog']) assert.match(read(`components/compose/${f}.tsx`), /<Modal\b/, `${f} is an accessible modal`);
   assert.match(read('components/MessageReader.tsx'), /<SensitivityBadge value=\{msg\.sensitivity\} \/>/);
@@ -124,7 +124,9 @@ test('ARIA: recipient combobox + pills, live status, labelled region, drafts str
   assert.match(pane, /role="status" aria-live="polite"/);
   assert.match(pane, /if \(isModalOpen\(\)\) return;/, 'keys of the link dialog never send or close');
   assert.match(pane, /e\.key === 'Escape' && !e\.defaultPrevented && !popover/);
-  assert.match(pane, /e\.key === 'Enter' && \(e\.metaKey \|\| e\.ctrlKey\)/);
+  assert.match(pane, /if \(isSendCombo\(e\.nativeEvent\)\) \{ e\.preventDefault\(\); void send\(\); return; \}/);
+  assert.match(read('hooks/useComposeEditor.ts'), /handleKeyDown: \(_view, event\) => isSendCombo\(event\)/,
+    'Ctrl+Enter never reaches the HardBreak keymap (no stray line break before sending)');
   assert.match(pane, /max-md:fixed max-md:inset-0/, 'full screen below 768 px');
   assert.match(read('components/compose/ComposeCommandRow.tsx'), /<CommandBar\b/);
   assert.match(

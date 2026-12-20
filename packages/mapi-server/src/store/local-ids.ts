@@ -15,6 +15,14 @@
  *    the server's (sorted set, scored by time, entries older than
  *    REPLACED_TTL_MS dropped, at most MAX_REPLACED_IDS — the oldest go first, so
  *    a client cannot grow it without limit).
+ *  - 10.18.0 `mapi:deleted-folders:<mailboxId>`: folder IDs (server or client
+ *    assigned) the server deleted or replaced on behalf of a client upload (an
+ *    own calendar moved into Deleted Items, a new folder whose name exists). The
+ *    client believes the folder exists until its next hierarchy download and
+ *    may sync its contents first, in a new session: RopOpenFolder opens such an
+ *    ID as an empty deleted placeholder (rop/ops/folder.ts). Same bounds as the
+ *    replaced IDs. Redis, not MapiObject: a retired MapiObject row knows only
+ *    client IDs, and not whether one named a folder.
  */
 import { LOCAL_ID_BASE } from '../ics/keys.js';
 import { DRAFT_COUNTER_BASE } from '../ids.js';
@@ -26,6 +34,9 @@ export interface LocalIdStore {
   handedOutBelow(mailboxId: string): Promise<bigint | null>;
   replaced(mailboxId: string): Promise<Set<bigint>>;
   addReplaced(mailboxId: string, ids: readonly bigint[]): Promise<void>;
+  /** One membership check (ZSCORE), never the whole set: OpenFolder runs it per unknown ID. */
+  isDeletedFolder(mailboxId: string, id: bigint): Promise<boolean>;
+  addDeletedFolders(mailboxId: string, ids: readonly bigint[]): Promise<void>;
 }
 
 /** Minimal Redis surface (ioredis compatible). */
@@ -38,6 +49,7 @@ export interface LocalIdRedis {
   /** Removes members by rank (ascending score; negative ranks count from the end). */
   zremrangebyrank(key: string, start: number, stop: number): Promise<unknown>;
   zrange(key: string, start: number, stop: number): Promise<string[]>;
+  zscore(key: string, member: string): Promise<string | null>;
   pexpire(key: string, ttlMs: number): Promise<number>;
 }
 
@@ -74,17 +86,24 @@ export function createRedisLocalIdStore(redis: () => LocalIdRedis, now: () => nu
       const v = await redis().get(counterKey(mailboxId));
       return v === null ? null : BigInt(v);
     },
-    async replaced(mailboxId) {
-      const key = `mapi:replaced-ids:${mailboxId}`;
-      await redis().zremrangebyscore(key, '-inf', now() - REPLACED_TTL_MS);
-      return new Set((await redis().zrange(key, 0, -1)).map((v) => BigInt(v)));
+    replaced: (mailboxId) => readIds(`mapi:replaced-ids:${mailboxId}`),
+    addReplaced: (mailboxId, ids) => addIds(`mapi:replaced-ids:${mailboxId}`, ids),
+    async isDeletedFolder(mailboxId, id) {
+      const score = await redis().zscore(`mapi:deleted-folders:${mailboxId}`, id.toString());
+      return score !== null && Number(score) > now() - REPLACED_TTL_MS;
     },
-    async addReplaced(mailboxId, ids) {
-      if (ids.length === 0) return;
-      const key = `mapi:replaced-ids:${mailboxId}`;
-      for (const id of ids) await redis().zadd(key, now(), id.toString());
-      await redis().zremrangebyrank(key, 0, -(MAX_REPLACED_IDS + 1));
-      await redis().pexpire(key, REPLACED_TTL_MS);
-    },
+    addDeletedFolders: (mailboxId, ids) => addIds(`mapi:deleted-folders:${mailboxId}`, ids),
   };
+
+  async function readIds(key: string): Promise<Set<bigint>> {
+    await redis().zremrangebyscore(key, '-inf', now() - REPLACED_TTL_MS);
+    return new Set((await redis().zrange(key, 0, -1)).map((v) => BigInt(v)));
+  }
+
+  async function addIds(key: string, ids: readonly bigint[]): Promise<void> {
+    if (ids.length === 0) return;
+    for (const id of ids) await redis().zadd(key, now(), id.toString());
+    await redis().zremrangebyrank(key, 0, -(MAX_REPLACED_IDS + 1));
+    await redis().pexpire(key, REPLACED_TTL_MS);
+  }
 }

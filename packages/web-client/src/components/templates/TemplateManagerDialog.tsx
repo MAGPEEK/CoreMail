@@ -213,7 +213,7 @@ export function TemplateManagerDialog({ onClose }: Props) {
       labelledBy={`${id}-title`}
       closeOnBackdrop={false}
       overlayClassName="fixed inset-0 z-[210] flex items-center justify-center bg-scrim/40 sm:p-4"
-      className="bg-surface shadow-xl flex flex-col w-full h-full sm:h-[85vh] sm:max-h-[720px] sm:w-[980px] sm:max-w-full sm:rounded-lg"
+      className="bg-surface shadow-xl flex flex-col w-full h-full sm:h-[85vh] sm:max-h-[51.4286rem] sm:w-[70rem] sm:max-w-full sm:rounded-lg"
     >
       <div className="flex items-center justify-between gap-2 px-5 py-3 border-b border-line shrink-0">
         <h2 id={`${id}-title`} className="text-base font-semibold text-fg">{t('tpl_manager_title')}</h2>
@@ -223,7 +223,7 @@ export function TemplateManagerDialog({ onClose }: Props) {
       </div>
 
       <div className="flex-1 min-h-0 flex">
-        <div className={`flex flex-col min-h-0 w-full sm:w-[280px] shrink-0 sm:border-r border-line p-3 gap-2 ${mobileView === 'edit' ? 'max-sm:hidden' : ''}`}>
+        <div className={`flex flex-col min-h-0 w-full sm:w-[20rem] shrink-0 sm:border-r border-line p-3 gap-2 ${mobileView === 'edit' ? 'max-sm:hidden' : ''}`}>
           <button ref={newRef} type="button" onClick={startNew} disabled={atLimit} className="btn-secondary justify-center shrink-0">
             <Plus size={15} aria-hidden="true" /> {t('tpl_new')}
           </button>

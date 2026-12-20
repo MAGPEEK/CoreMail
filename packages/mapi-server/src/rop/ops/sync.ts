@@ -61,16 +61,21 @@ export const ropSynchronizationConfigure = defineRop<ConfigureReq>({
   },
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
-    const { logon, counter } = objectOf(ctx, req.inputIndex, 'folder');
+    const obj = objectOf(ctx, req.inputIndex, 'folder', 'deletedFolder');
+    const { logon, counter } = obj;
     if (req.syncType !== SyncType.Contents && req.syncType !== SyncType.Hierarchy) {
       throw new RopError(Ec.InvalidParameter, 'unknown SynchronizationType');
     }
+    // 10.18.0: a deleted folder (RopOpenFolder placeholder) has an empty contents download and no hierarchy
+    if (obj.kind === 'deletedFolder' && req.syncType !== SyncType.Contents) throw new RopError(Ec.NotFound, 'folder was deleted');
     if (has(req.flags, SyncFlag.Reserved)) throw new RopError(Ec.InvalidParameter, 'Reserved flag set');
     if (req.restriction && restrictionNodeCount(req.restriction) > MAX_RESTRICTION_NODES) {
       throw new RopError(Ec.TooComplex, 'restriction has too many nodes');
     }
-    await refreshView(ctx.store, logon);
-    folderNode(logon, counter);
+    if (obj.kind === 'folder') {
+      await refreshView(ctx.store, logon);
+      folderNode(logon, counter);
+    }
     const config: SyncConfig = {
       kind: req.syncType === SyncType.Contents ? 'contents' : 'hierarchy',
       folderCounter: counter, flags: req.flags, extraFlags: req.extraFlags,

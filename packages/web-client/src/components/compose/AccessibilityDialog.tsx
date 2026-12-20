@@ -72,7 +72,7 @@ export function AccessibilityDialog({ issues, onShow, onApplyAlt, onClose }: Pro
       onClose={onClose}
       labelledBy={`${id}-title`}
       overlayClassName="fixed inset-0 z-[200] flex items-center justify-center bg-scrim/40 p-4"
-      className="bg-surface rounded-lg shadow-xl w-[480px] max-w-full max-h-[80vh] flex flex-col"
+      className="bg-surface rounded-lg shadow-xl w-[34.2857rem] max-w-full max-h-[80vh] flex flex-col"
     >
       <div className="flex items-center justify-between px-5 py-3 border-b border-line shrink-0">
         <h3 id={`${id}-title`} className="text-base font-semibold text-fg">{t('compose_a11y_title')}</h3>

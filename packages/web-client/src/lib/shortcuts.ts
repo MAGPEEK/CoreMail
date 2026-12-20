@@ -3,8 +3,9 @@
  *
  * Two switchable shortcut sets:
  *  - "gmail"    — the Gmail single-key set (c/r/a/f, e, #, !, s, v, z, j/k, g-sequences …)
- *  - "coremail" — the default: the Gmail set plus desktop-style Ctrl combinations
- *                 (Ctrl+N/R/Shift+R/F, Ctrl+Q/U, Insert, Ctrl+Z) and Delete.
+ *  - "coremail" — the default: the Gmail set plus N / Alt+N (new mail), a few
+ *                 desktop-style Ctrl combinations (Ctrl+Shift+F/V, Ctrl+Q, Insert,
+ *                 Ctrl+Z) and Delete.
  *
  * Keys are written as normalised combos: "c", "shift+i", "ctrl+shift+r",
  * "delete", "#", "?" and sequences as "g i" (g, then i within the timeout).
@@ -32,13 +33,18 @@ export interface Binding {
   action: ShortcutAction;
   /** Only active in these contexts (default: everywhere). Context bindings win. */
   contexts?: ShortcutContext[];
-  /** Also fires while typing in an input/editor (only Ctrl+Enter in compose). */
-  allowInEditable?: boolean;
+  /**
+   * Also fires while typing in an input/editor or inside the compose area.
+   * 'notMac': not on a Mac, where ⌥+letter types characters (⌥N = ñ).
+   */
+  allowInEditable?: boolean | 'notMac';
   /**
    * The physical Ctrl key only — ⌘ (Meta, which otherwise counts as Ctrl) does
    * not trigger it, so macOS browser/system shortcuts (⌘⇧F, ⌘Q, ⌘⇧V) stay intact.
    */
   noMeta?: boolean;
+  /** Works but is not advertised (help, aria-keyshortcuts): the browser usually keeps the key. */
+  unlisted?: boolean;
 }
 
 export type ShortcutGroup = 'compose' | 'actions' | 'navigation' | 'goto' | 'calendar' | 'general';
@@ -112,7 +118,12 @@ const GMAIL_BINDINGS: Binding[] = [
  * variant is a macOS browser/system shortcut.
  */
 const COREMAIL_EXTRAS: Binding[] = [
-  { keys: 'ctrl+n', action: 'compose.new' },
+  // 10.18.0: N / Alt+N = new mail; "next in conversation" moves to Shift+N (the alternative set keeps n)
+  { keys: 'n', action: 'compose.new' },
+  { keys: 'alt+n', action: 'compose.new', allowInEditable: 'notMac' },
+  { keys: 'shift+n', action: 'mail.nextInConversation', contexts: MAIL },
+  // Browsers keep Ctrl+N (new window) in a normal tab; it reaches the page only in an installed app window
+  { keys: 'ctrl+n', action: 'compose.new', unlisted: true },
   { keys: 'ctrl+shift+f', action: 'mail.forward', contexts: MAIL, noMeta: true },
   { keys: 'ctrl+q', action: 'mail.markRead', contexts: MAIL, noMeta: true },
   { keys: 'insert', action: 'mail.flag', contexts: MAIL },
@@ -136,7 +147,7 @@ export const RESERVED_BROWSER_KEYS: readonly string[] = ['ctrl+f', 'ctrl+r', 'ct
 
 export const SHORTCUT_SETS: Record<ShortcutSetId, Binding[]> = {
   gmail: GMAIL_BINDINGS,
-  coremail: [...GMAIL_BINDINGS, ...COREMAIL_EXTRAS],
+  coremail: [...GMAIL_BINDINGS.filter((b) => b.keys !== 'n'), ...COREMAIL_EXTRAS],
 };
 
 export const SEQUENCE_TIMEOUT_MS = 1500;
@@ -144,6 +155,8 @@ export const SEQUENCE_TIMEOUT_MS = 1500;
 /** Minimal shape of a KeyboardEvent (testable without a DOM). */
 export interface KeyLike {
   key: string;
+  /** Physical key (KeyboardEvent.code), used for Alt+letter when the key produces no letter. */
+  code?: string;
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
@@ -165,6 +178,10 @@ const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'C
  * named keys — symbols are matched by the character they produce.
  */
 export function normalizeKey(e: KeyLike): string | null {
+  // macOS: Option+letter types a dead key or a symbol (Option+N = "Dead") — use the physical letter
+  if (e.altKey && !/^[a-z]$/i.test(e.key) && /^Key[A-Z]$/.test(e.code ?? '')) {
+    return normalizeKey({ ...e, key: e.code!.slice(3).toLowerCase(), code: '' });
+  }
   if (!e.key || MODIFIER_KEYS.has(e.key)) return null;
   let key: string;
   let shiftRelevant: boolean;
@@ -216,6 +233,11 @@ export function isInteractiveTarget(target: unknown): boolean {
   return INTERACTIVE_ROLES.has(el.getAttribute?.('role') ?? '');
 }
 
+/** Ctrl+Enter (⌘+Enter on a Mac): send in the compose area. */
+export function isSendCombo(e: KeyLike): boolean {
+  return e.key === 'Enter' && !!(e.ctrlKey || e.metaKey) && !e.altKey && !e.isComposing;
+}
+
 export type MatchResult =
   | { kind: 'action'; action: ShortcutAction; binding: Binding }
   | { kind: 'pending'; prefix: string }
@@ -224,6 +246,18 @@ export type MatchResult =
 export interface MatchOptions {
   set: ShortcutSetId;
   context: ShortcutContext;
+  /** The key went to the compose area (counts as typing, like an editor). */
+  inCompose?: boolean;
+  /** Running on a Mac (isMacPlatform). */
+  mac?: boolean;
+}
+
+interface NavigatorLike { platform?: string; userAgent?: string; userAgentData?: { platform?: string } }
+
+/** macOS / iOS / iPadOS from the user-agent client hint, `navigator.platform` or the user agent. */
+export function isMacPlatform(nav: NavigatorLike | undefined): boolean {
+  if (!nav) return false;
+  return /mac|iphone|ipad|ipod/i.test(nav.userAgentData?.platform || nav.platform || nav.userAgent || '');
 }
 
 function activeBindings(set: ShortcutSetId, context: ShortcutContext): Binding[] {
@@ -251,14 +285,15 @@ export function createShortcutMatcher(opts: { timeoutMs?: number; now?: () => nu
       if (e.isComposing) return null;
       const combo = normalizeKey(e);
       if (!combo) return null;
-      const editable = isEditableTarget(e.target);
+      const editable = !!o.inCompose || isEditableTarget(e.target);
       const bindings = activeBindings(o.set, o.context).filter((b) => !(e.metaKey && b.noMeta));
       // Enter/Space on a focused button or link keeps its native meaning
       if ((combo === 'enter' || combo === 'space') && isInteractiveTarget(e.target)) return null;
 
       if (editable) {
         pending = null;
-        const b = bindings.find((x) => x.allowInEditable && x.keys === combo);
+        const b = bindings.find((x) => x.keys === combo
+          && (x.allowInEditable === true || (x.allowInEditable === 'notMac' && !o.mac)));
         return b ? { kind: 'action', action: b.action, binding: b } : null;
       }
 
@@ -286,7 +321,7 @@ export type ShortcutMatcher = ReturnType<typeof createShortcutMatcher>;
 
 /** All key combos bound to an action in a set (for help texts and aria-keyshortcuts). */
 export function keysFor(set: ShortcutSetId, action: ShortcutAction): string[] {
-  return SHORTCUT_SETS[set].filter((b) => b.action === action).map((b) => b.keys);
+  return SHORTCUT_SETS[set].filter((b) => b.action === action && !b.unlisted).map((b) => b.keys);
 }
 
 const ARIA_NAMES: Record<string, string> = {

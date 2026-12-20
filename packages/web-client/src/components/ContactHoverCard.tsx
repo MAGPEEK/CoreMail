@@ -62,7 +62,7 @@ export function ContactHoverCard({ email, name, anchorRef, onClose }: ContactHov
   return createPortal(
     <div
       ref={cardRef}
-      className="fixed z-[150] w-[260px] bg-surface border border-line rounded-lg shadow-xl p-4 animate-fly-in origin-top-left"
+      className="fixed z-[150] w-[18.5714rem] bg-surface border border-line rounded-lg shadow-xl p-4 animate-fly-in origin-top-left"
       style={{ left: pos.x, top: pos.y }}
       onMouseEnter={handleEnter}
       onMouseLeave={handleLeave}

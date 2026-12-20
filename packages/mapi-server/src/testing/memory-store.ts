@@ -397,6 +397,18 @@ export class MemoryStore implements MailStore {
     this.replaced.set(mailboxId, set);
   }
 
+  readonly deletedFolders = new Map<string, Set<bigint>>();
+
+  async isDeletedFolder(mailboxId: string, id: bigint): Promise<boolean> {
+    return this.deletedFolders.get(mailboxId)?.has(id) ?? false;
+  }
+
+  async addDeletedFolderIds(mailboxId: string, ids: readonly bigint[]): Promise<void> {
+    const set = this.deletedFolders.get(mailboxId) ?? new Set<bigint>();
+    for (const id of ids) set.add(id);
+    this.deletedFolders.set(mailboxId, set);
+  }
+
   async foreignAccess(user: MapiUser, mailbox: MailboxRef): Promise<MailboxRef | null> {
     return (this.access.get(user.userId) ?? []).find((m) => m.mailboxId === mailbox.mailboxId) ?? null;
   }

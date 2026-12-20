@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeFolderSubtree, folderDeleteQuery, folderDeleteConfirmKey, isStaleSubfolderRefusal } from './folderDelete.ts';
+import { summarizeFolderSubtree, folderDeleteQuery, folderDeleteConfirmKey, isStaleSubfolderRefusal, folderSubtreeIds, selectionAfterFolderDelete } from './folderDelete.ts';
 
 const tree = [
   { id: 'inbox', parentId: null, totalCount: 9 },
@@ -39,4 +39,18 @@ test('isStaleSubfolderRefusal', () => {
   assert.equal(isStaleSubfolderRefusal({ code: 'FOLDER_HAS_SUBFOLDERS' }), true);
   assert.equal(isStaleSubfolderRefusal({ code: 'FOLDER_NOT_EMPTY' }), false);
   assert.equal(isStaleSubfolderRefusal(null), false);
+});
+
+test('folderSubtreeIds: the folder and all descendants, nothing else', () => {
+  assert.deepEqual(folderSubtreeIds('root', tree).sort(), ['a', 'a2', 'b', 'c', 'root']);
+  assert.deepEqual(folderSubtreeIds('c', tree), ['c']);
+});
+
+test('selectionAfterFolderDelete: leaves a deleted (sub)folder for the parent', () => {
+  const ids = folderSubtreeIds('a', tree);
+  assert.equal(selectionAfterFolderDelete('a', ids, 'root'), 'root');
+  assert.equal(selectionAfterFolderDelete('c', ids, 'root'), 'root');
+  assert.equal(selectionAfterFolderDelete('a', ids, null), null);
+  assert.equal(selectionAfterFolderDelete('inbox', ids, 'root'), undefined);
+  assert.equal(selectionAfterFolderDelete(null, ids, 'root'), undefined);
 });

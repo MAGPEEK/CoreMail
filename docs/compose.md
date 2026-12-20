@@ -18,7 +18,7 @@ now.
 |---|--------------------|-----|
 | 1 | Floating window bottom right with a title bar (subject or "Neue Nachricht"), **Minimieren** (288 px bar, saves the draft) and **Schließen** (saves the draft, toast "Entwurf gespeichert") | Inline in the reading pane; **Schließen** (✕, Esc) saves and closes, minimising = switching to another draft or opening a mail (tab strip) |
 | 2 | Only one compose at a time; a mail reopened after "undo send" waited until the open window was closed ("send_compose_busy") | Several drafts open; a reopened mail opens as a new draft tab (in the background when another draft is being written) |
-| 3 | `role="dialog"` named after the subject, `data-shortcut-scope="compose"` (global shortcuts off inside) | `role="region"` named "Nachricht verfassen: <subject>", same shortcut scope |
+| 3 | `role="dialog"` named after the subject, `data-shortcut-scope="compose"` (global shortcuts off inside, except Alt+N and Ctrl+Enter) | `role="region"` named "Nachricht verfassen: <subject>", same shortcut scope |
 | 4 | **Von** select, only when there is a choice: shared mailbox with SEND_AS / FULL_ACCESS (send as) or SEND_ON_BEHALF (on behalf), default the shared identity; a reopened draft's sender is added to the options | Unchanged (`lib/mailboxContext.ts senderOptions`), field visibility rule `composeFieldVisibility` |
 | 5 | **An** with autocomplete: comma-separated text, `/contacts?q=` from 1 character (220 ms debounce), max. 8 suggestions (initial, name, address, company), ↑/↓, Enter/Tab picks, Esc closes, outside click closes | Recipient pills (`RecipientField`): typed text becomes a pill on `,` `;` Enter Tab or blur, pasted lists are split, duplicates dropped, invalid addresses marked; same suggestions as an ARIA combobox |
 | 6 | **CC** / **BCC** text buttons right of the An row; Cc shown for reply all with Cc, Bcc hidden by default; the revealed field gets focus | "Cc" / "Bcc" buttons right of the An row, same rules, field gets focus |
@@ -58,7 +58,7 @@ sign/encrypt (S/MIME is applied by the server from Settings → S/MIME).
 - **Inline**: new mail, reply, reply all, forward and "Entwurf bearbeiten" open in the reading pane
   (reading pane off: in place of the message list). Opening a mail in the list, or another draft,
   minimises the current draft into the **tab strip** (10.7: a tab row at the top of the content card — above the reading pane or the shown draft; with the reading pane off above the message list). Opened from
-  another page (keyboard `n`/Ctrl+N outside the mail view, undo send), the webmail switches to Mail.
+  another page (keyboard `c`, or `n` / Alt+N in the CoreMail set, outside the mail view, undo send), the webmail switches to Mail.
 - **Tab strip**: one tab per open draft (subject or "(Kein Betreff)"); a click shows it, ✕ saves
   and closes it. Each draft keeps its fields, attachments and its autosave across switches.
 - **Own window**: "…" → **In neuem Fenster öffnen** saves the draft and opens `/compose/<draftId>`
@@ -215,12 +215,13 @@ state (`aria-pressed`, checkable menu entries).
 
 | Keys | Action |
 |------|--------|
-| Ctrl/⌘+Enter | Send |
+| Ctrl/⌘+Enter | Send (the editor's own Ctrl+Enter line break is suppressed, `isSendCombo` in `lib/shortcuts.ts`) |
 | Esc | Save the draft and close (asks only when the draft cannot be saved) |
+| Alt+N (CoreMail set, not on a Mac) | Another new mail; this one goes into the tab strip |
 | ←/→, Home/End | Move inside the command row, the formatting toolbar and the action bar |
 | ↑/↓, Enter/Tab, Esc | Recipient suggestions |
 | Backspace (empty recipient field) | Remove the last recipient |
-| Ctrl+B / I / U, Ctrl+Z / Y | Editor formatting / undo (Tiptap) |
+| Ctrl/⌘+B / I / U, Ctrl/⌘+Z / Y | Editor formatting / undo (Tiptap) |
 | Tab / Shift+Tab (in a table) | Next / previous cell; Tab in the last cell adds a row |
 | Enter (empty last paragraph of a table's last cell) | Adds a row, cursor in its first cell |
 

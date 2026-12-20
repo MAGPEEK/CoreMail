@@ -1,6 +1,6 @@
 /**
  * 9.4: compose lives in the mail view. A draft shown while another page is open
- * (Ctrl+N in the calendar, a mail reopened after undo send) switches to Mail;
+ * (N / Alt+N in the calendar, a mail reopened after undo send) switches to Mail;
  * leaving the mail view afterwards is fine — the draft is kept and shown again.
  */
 import { useEffect, useRef } from 'react';

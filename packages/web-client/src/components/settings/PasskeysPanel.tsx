@@ -296,7 +296,7 @@ export function PasskeysPanel({ enrolmentOnly = false }: { enrolmentOnly?: boole
             onChange={(e) => setName(e.target.value.slice(0, 100))}
             aria-label={t('pk_name_label')}
             placeholder={t('pk_name_placeholder')}
-            className="input text-xs flex-1 min-w-[160px]"
+            className="input text-xs flex-1 min-w-[11.4286rem]"
           />
           <button type="button" onClick={add} disabled={busy} className="btn-primary text-xs inline-flex items-center gap-1.5 disabled:opacity-50">
             {busy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Fingerprint size={12} aria-hidden="true" />}

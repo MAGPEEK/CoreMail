@@ -219,7 +219,7 @@ function MessageRow({
               title={t(expanded ? 'conv_collapse' : 'conv_expand')}
               className="w-6 h-6 flex items-center justify-center rounded text-fg-subtle hover:text-fg hover:bg-surface-2"
             >
-              <ChevronRight size={14} aria-hidden="true" className={`transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
+              <ChevronRight size={16} aria-hidden="true" className={`transition-transform duration-150 ${expanded ? 'rotate-90' : ''}`} />
             </button>
             <span className={`text-xs ${isUnread ? 'font-semibold text-fg' : 'text-fg-subtle'}`} title={fmt(t('conv_count'), { count: conversation.totalCount })}>
               ({conversation.totalCount})
@@ -256,10 +256,10 @@ function MessageRow({
           aria-label={flagTitle}
         >
           {followUp === 'complete'
-            ? <CheckCircle2 size={14} className="text-success-fg" />
+            ? <CheckCircle2 size={16} className="text-success-fg" />
             : isFlagged
-              ? <Flag size={14} className="fill-danger-fg text-danger-fg" />
-              : <Flag size={14} className="text-fg-subtle hover:text-danger-fg transition-colors" />}
+              ? <Flag size={16} className="fill-danger-fg text-danger-fg" />
+              : <Flag size={16} className="text-fg-subtle hover:text-danger-fg transition-colors" />}
         </button>
 
         {/* Avatar with hash-based color */}
@@ -278,35 +278,35 @@ function MessageRow({
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between gap-2">
-            <span className={`text-sm truncate flex items-center gap-1 ${isUnread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
+            <span className={`text-base truncate flex items-center gap-1 ${isUnread ? 'font-semibold text-fg' : 'text-fg-muted'}`}>
               {isUnread && <span className="sr-only">{t('mail_cmd_unread')}: </span>}
-              {isPinned && <span role="img" aria-label={t('mlx_pinned')} title={t('mlx_pinned')} className="shrink-0"><Pin size={11} className="text-accent-fg" /></span>}
+              {isPinned && <span role="img" aria-label={t('mlx_pinned')} title={t('mlx_pinned')} className="shrink-0"><Pin size={13} className="text-accent-fg" /></span>}
               <span className="truncate" title={senderLabel ?? msg.fromAddr}>{senderLabel ?? msg.fromAddr}</span>
             </span>
             <div className="flex items-center gap-1 shrink-0">
-              {isReplied && <span role="img" aria-label={t('mlx_replied')} title={t('mlx_replied')}><Reply size={12} className="text-info-fg" /></span>}
+              {isReplied && <span role="img" aria-label={t('mlx_replied')} title={t('mlx_replied')}><Reply size={14} className="text-info-fg" /></span>}
               {isSpam && (
                 <span role="img" aria-label={fmt(t('mlx_spam_detected'), { score: spamScore?.toFixed(2) ?? '' })} title={fmt(t('mlx_spam_detected'), { score: spamScore?.toFixed(2) ?? '' })}>
-                  <ShieldAlert size={12} className={isHighRiskSpam ? 'text-danger-fg' : 'text-warning-fg'} />
+                  <ShieldAlert size={14} className={isHighRiskSpam ? 'text-danger-fg' : 'text-warning-fg'} />
                 </span>
               )}
               {isScheduledPending && (
                 <span role="img" aria-label={fmt(t('mlx_scheduled_at'), { date: msg.scheduledAt ? formatDateTime(new Date(msg.scheduledAt), regional) : '' })} title={fmt(t('mlx_scheduled_at'), { date: msg.scheduledAt ? formatDateTime(new Date(msg.scheduledAt), regional) : '' })}>
-                  <CalendarClock size={12} className="text-info-fg" />
+                  <CalendarClock size={14} className="text-info-fg" />
                 </span>
               )}
-              {hasAttachments && <span role="img" aria-label={t('mlx_has_attachment')} title={t('mlx_has_attachment')}><Paperclip size={12} className="text-fg-subtle" /></span>}
-              {isSnoozed && <span role="img" aria-label={t('mlx_snoozed')} title={t('mlx_snoozed')}><Clock size={12} className="text-warning-fg" /></span>}
-              <span className={`text-xs transition-opacity duration-150 group-hover:opacity-0 ${isUnread ? 'text-accent-fg font-medium' : 'text-fg-subtle'}`}><ListDate iso={msg.date} /></span>
+              {hasAttachments && <span role="img" aria-label={t('mlx_has_attachment')} title={t('mlx_has_attachment')}><Paperclip size={14} className="text-fg-subtle" /></span>}
+              {isSnoozed && <span role="img" aria-label={t('mlx_snoozed')} title={t('mlx_snoozed')}><Clock size={14} className="text-warning-fg" /></span>}
+              <span className={`text-sm transition-opacity duration-150 group-hover:opacity-0 ${isUnread ? 'text-accent-fg font-medium' : 'text-fg-subtle'}`}><ListDate iso={msg.date} /></span>
             </div>
           </div>
-          <p className={`text-sm truncate mt-0.5 transition-colors duration-150 ${
+          <p className={`text-[0.9375rem] truncate mt-0.5 transition-colors duration-150 ${
             isUnread ? 'font-medium text-accent-fg' : 'text-fg-muted'
           } group-hover:text-accent-fg group-hover:underline group-hover:underline-offset-2`} title={msg.subject || t('conv_no_subject')}>
             {msg.subject || t('conv_no_subject')}
           </p>
           {/* 10.7: third line — a one-line preview when the list API delivers one */}
-          {msg.preview && <p className="text-xs text-fg-subtle truncate mt-0.5" title={msg.preview}>{msg.preview}</p>}
+          {msg.preview && <p className="text-sm text-fg-subtle truncate mt-0.5" title={msg.preview}>{msg.preview}</p>}
           {msg.categories && msg.categories.length > 0 && (
             <div className="flex flex-wrap gap-1 mt-1">
               {msg.categories.map((c) => (
@@ -333,7 +333,7 @@ function MessageRow({
             className="p-1.5 hover:bg-surface-2 text-fg-muted transition-colors active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed"
             title={roTitle(t('mail_cmd_archive'))}
           >
-            <Archive size={13} />
+            <Archive size={15} />
           </button>
           <button aria-label={t('mail_cmd_delete')}
             tabIndex={tabStop ? 0 : -1}
@@ -343,7 +343,7 @@ function MessageRow({
             className="p-1.5 hover:bg-danger-bg text-fg-muted hover:text-danger-fg transition-colors active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed"
             title={roTitle(t('mail_cmd_delete'))}
           >
-            <Trash2 size={13} />
+            <Trash2 size={15} />
           </button>
           <button aria-label={isUnread ? t('mail_cmd_mark_read') : t('mail_cmd_mark_unread')}
             tabIndex={tabStop ? 0 : -1}
@@ -352,7 +352,7 @@ function MessageRow({
             className="p-1.5 hover:bg-surface-2 text-fg-muted transition-colors active:scale-90 disabled:opacity-50 disabled:cursor-not-allowed"
             title={roTitle(isUnread ? t('mail_cmd_mark_read') : t('mail_cmd_mark_unread'))}
           >
-            {isUnread ? <MailOpen size={13} /> : <Mail size={13} />}
+            {isUnread ? <MailOpen size={15} /> : <Mail size={15} />}
           </button>
         </div>
       </div>

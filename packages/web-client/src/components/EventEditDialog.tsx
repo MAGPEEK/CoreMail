@@ -97,7 +97,7 @@ function AttendeeChip({ attendee, onRemove }: { attendee: EventAttendee; onRemov
   return (
     <div className="inline-flex items-center gap-1.5 pl-1 pr-1 py-1 bg-surface-2 rounded text-xs">
       <Avatar seed={attendee.email} name={attendee.cn !== attendee.email ? attendee.cn : null} photoUrl={photoUrl} size="xs" />
-      <span className="font-medium text-fg truncate max-w-[160px]">
+      <span className="font-medium text-fg truncate max-w-[11.4286rem]">
         {attendee.cn && attendee.cn !== attendee.email ? `${attendee.cn}` : attendee.email}
       </span>
       <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${badge.color}`} title={t(badge.label)}>
@@ -554,7 +554,7 @@ export function EventEditDialog({
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
                   disabled={readOnly}
-                  className={`${inputCls} w-[110px]`}
+                  className={`${inputCls} w-[7.8571rem]`}
                 />
               )}
               {allDay && <span className="text-xs text-fg-subtle px-2">{t('dlg_ev_all_day_short')}</span>}
@@ -575,7 +575,7 @@ export function EventEditDialog({
                   value={endTime}
                   onChange={(e) => setEndTime(e.target.value)}
                   disabled={readOnly}
-                  className={`${inputCls} w-[110px]`}
+                  className={`${inputCls} w-[7.8571rem]`}
                 />
               )}
               {/* Datalist with 15-min suggestions — the browser shows them as a dropdown

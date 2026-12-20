@@ -41,7 +41,7 @@ function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresol
   const photoUrl = usePhotoForAddress(r.address);
   const tone = problem ? 'bg-danger-bg border-danger-line text-danger-fg' : 'bg-surface-3 border-transparent text-fg';
   return (
-    <li className={`group inline-flex items-center max-w-full h-[24px] rounded-full border text-[0.9286rem] ${tone}`}>
+    <li className={`group inline-flex items-center max-w-full h-[1.7143rem] rounded-full border text-[0.9286rem] ${tone}`}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -60,7 +60,7 @@ function RecipientPill({ entry, unresolved, onRemove }: { entry: string; unresol
         onClick={onRemove}
         aria-label={fmt(t('compose_remove_recipient'), { name: label })}
         title={fmt(t('compose_remove_recipient'), { name: label })}
-        className="w-[24px] h-full shrink-0 inline-flex items-center justify-center rounded-r-full opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 hover:text-danger-fg"
+        className="w-[1.7143rem] h-full shrink-0 inline-flex items-center justify-center rounded-r-full opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 hover:text-danger-fg"
       >
         <X size={12} aria-hidden="true" />
       </button>
@@ -214,7 +214,7 @@ export function RecipientField({ id, label, value, onChange, onAnnounce, unresol
 
   return (
     <div className="relative flex-1 min-w-0">
-      <div className="flex flex-wrap items-center gap-1 min-h-[28px] cursor-text" onClick={() => inputRef.current?.focus()}>
+      <div className="flex flex-wrap items-center gap-1 min-h-[2rem] cursor-text" onClick={() => inputRef.current?.focus()}>
         {value.entries.length > 0 && (
           <ul aria-label={fmt(t('compose_recipients_of'), { field: label })} className="flex flex-wrap gap-1 max-w-full">
             {value.entries.map((entry, i) => (

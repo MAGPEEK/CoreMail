@@ -27,7 +27,7 @@ export function ConfirmHost() {
       onClose={cancel}
       labelledBy="confirm-dialog-title"
       overlayClassName="fixed inset-0 z-[300] flex items-center justify-center bg-scrim/40 p-4"
-      className="bg-surface rounded-lg shadow-xl w-[420px] max-w-[90vw]"
+      className="bg-surface rounded-lg shadow-xl w-[30rem] max-w-[90vw]"
     >
       <div className="flex items-start justify-between gap-3 px-5 pt-4">
         <h2 id="confirm-dialog-title" className="text-base font-semibold text-fg">{req.title}</h2>

@@ -59,7 +59,7 @@ export function TemplateListbox({ id, label, templates, selectedId, onSelect, on
             aria-selected={selected}
             onClick={() => { onSelect(tpl.id); listRef.current?.focus(); }}
             onDoubleClick={() => onActivate?.(tpl.id)}
-            className={`flex items-start gap-2.5 px-3 py-2 min-h-[44px] cursor-pointer border-l-2 ${
+            className={`flex items-start gap-2.5 px-3 py-2 min-h-[3.1429rem] cursor-pointer border-l-2 ${
               selected ? 'bg-accent/10 border-accent' : 'border-transparent hover:bg-surface-2'
             }`}
           >

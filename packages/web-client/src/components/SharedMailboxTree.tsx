@@ -30,8 +30,9 @@ import {
 } from './FolderItem.js';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu.js';
 import { PromptDialog } from './PromptDialog.js';
-import { confirmFolderDelete } from './folderDeleteConfirm.js';
-import { isStaleSubfolderRefusal } from '../lib/folderDelete.js';
+import { confirmFolderDelete, leaveFolderSubtree, forgetFolderSubtree } from './folderDeleteConfirm.js';
+import { isStaleSubfolderRefusal, folderSubtreeIds } from '../lib/folderDelete.js';
+import { deleteAlreadyDone } from '../lib/calendarDelete.js';
 import { RecoverDeletedItemsDialog } from './RecoverDeletedItems.js';
 import { OpenSharedMailboxModal } from './OpenSharedMailboxModal.js';
 import { SAFETY_REFETCH_MS } from '../lib/realtimeEvents.js';
@@ -211,9 +212,12 @@ function ForeignMailboxNode({ entry, expanded, onToggle, onHide }: {
           onClick: async () => {
             const query = await confirmFolderDelete(t, `${label(f)} (${title})`, f.id, folders ?? []);
             if (query === null) return;
+            const ids = folderSubtreeIds(f.id, folders ?? []);
+            leaveFolderSubtree(ids, f.parentId);
             const del = api.delete(`${base}/folders/${f.id}${query}`).catch((err: unknown) => {
+              if (deleteAlreadyDone(err)) return; // already gone
               throw isStaleSubfolderRefusal(err) ? new Error(t('folder_delete_changed')) : err;
-            });
+            }).then(() => forgetFolderSubtree(qc, ids));
             void run(del, t('folder_deleted'));
           },
         }),

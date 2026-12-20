@@ -4,15 +4,16 @@
  * - `useShortcutManager()` (once, in the app layout) listens to keydown on the
  *   document, matches the active set (Settings → View) with lib/shortcuts.ts and
  *   dispatches to the registered handlers. Keys typed into inputs/editors are
- *   ignored (except Ctrl+Enter), as are keys while a Modal is open or inside the
- *   compose window (`data-shortcut-scope="compose"`).
+ *   ignored (except Ctrl+Enter and, not on a Mac, Alt+N), as are keys while a
+ *   Modal is open; the compose window (`data-shortcut-scope="compose"`) counts as
+ *   typing.
  * - `useShortcutHandlers({...})` registers handlers for actions while the
  *   component is mounted. The most recently mounted handler wins; a handler that
  *   returns `false` passes the key on to the next one.
  */
 import { useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { createShortcutMatcher, ariaKeyShortcuts, type ShortcutAction, type ShortcutContext } from '../lib/shortcuts.js';
+import { createShortcutMatcher, ariaKeyShortcuts, isMacPlatform, type ShortcutAction, type ShortcutContext } from '../lib/shortcuts.js';
 import { useUiPrefs } from '../store/ui.js';
 import { isModalOpen } from '../components/Modal.js';
 
@@ -64,14 +65,16 @@ export function useShortcutManager(): void {
 
   useEffect(() => {
     const matcher = createShortcutMatcher();
+    const mac = isMacPlatform(navigator as Navigator & { userAgentData?: { platform?: string } });
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const { shortcutsEnabled, shortcutSet } = useUiPrefs.getState();
       if (!shortcutsEnabled) return;
       if (isModalOpen()) { matcher.reset(); return; }
       const target = e.target as Element | null;
-      if (target && typeof target.closest === 'function' && target.closest('[data-shortcut-scope="compose"]')) return;
-      const res = matcher.match(e, { set: shortcutSet, context: contextRef.current });
+      // inside compose only keys allowed while typing fire (Alt+N; Ctrl+Enter is handled by the compose itself)
+      const inCompose = !!(target && typeof target.closest === 'function' && target.closest('[data-shortcut-scope="compose"]'));
+      const res = matcher.match(e, { set: shortcutSet, context: contextRef.current, inCompose, mac });
       if (!res) return;
       if (res.kind === 'pending') { e.preventDefault(); return; }
       if (dispatchShortcut(res.action)) {

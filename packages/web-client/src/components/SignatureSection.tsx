@@ -115,7 +115,7 @@ function ColorPickerPopover({
     return () => document.removeEventListener('mousedown', handler);
   }, [onClose]);
   return (
-    <div ref={ref} className="absolute top-full left-0 mt-1 bg-surface border border-line rounded-lg shadow-xl p-2.5 z-50 min-w-[180px]">
+    <div ref={ref} className="absolute top-full left-0 mt-1 bg-surface border border-line rounded-lg shadow-xl p-2.5 z-50 min-w-[12.8571rem]">
       <p className="text-xs font-medium text-fg-subtle mb-1.5">{title}</p>
       <div className="grid grid-cols-6 gap-1">
         {colors.map((c) => (
@@ -233,7 +233,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
     ],
     content: '',
     editorProps: {
-      attributes: { class: 'outline-none min-h-[200px] text-sm text-fg prose prose-sm max-w-none' },
+      attributes: { class: 'outline-none min-h-[14.2857rem] text-sm text-fg prose prose-sm max-w-none' },
     },
   });
 
@@ -553,7 +553,7 @@ export function SignatureEditor({ signature, onSaved }: { signature: SignatureDr
               <EditorContent
                 editor={editor}
                 className={[
-                  '[&_.ProseMirror]:min-h-[200px] [&_.ProseMirror]:outline-none',
+                  '[&_.ProseMirror]:min-h-[14.2857rem] [&_.ProseMirror]:outline-none',
                   '[&_.ProseMirror_a]:text-accent-fg [&_.ProseMirror_a]:underline [&_.ProseMirror_a]:cursor-pointer',
                   '[&_.ProseMirror_img]:max-w-full [&_.ProseMirror_img]:h-auto [&_.ProseMirror_img]:rounded [&_.ProseMirror_img]:inline-block',
                   '[&_.ProseMirror_blockquote]:border-l-4 [&_.ProseMirror_blockquote]:border-line-strong [&_.ProseMirror_blockquote]:pl-3 [&_.ProseMirror_blockquote]:text-fg-muted [&_.ProseMirror_blockquote]:italic',

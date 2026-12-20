@@ -204,6 +204,8 @@ export type ServerObject =
   // 10.11.1: a FastTransfer upload (RopFastTransferDestinationConfigure)
   | { kind: 'fastTransferUpload'; logon: LogonState; upload: FxUpload }
   | { kind: 'folder'; logon: LogonState; counter: bigint }
+  // 10.18.0: a folder the server deleted on behalf of a client upload (RopOpenFolder); only a contents download of it works
+  | { kind: 'deletedFolder'; logon: LogonState; counter: bigint }
   | { kind: 'table'; logon: LogonState; table: TableState }
   | { kind: 'message'; logon: LogonState; message: MessageState }
   | { kind: 'attachment'; logon: LogonState; message: MessageState; attachment: AttachmentState }

@@ -39,12 +39,13 @@ import { useT } from '../i18n/useT.js';
 
 // ── Persistent panel widths ───────────────────────────────────────────────────
 const PANEL_STORAGE_KEY = 'coremail:panel-widths';
-const DEFAULT_FOLDER_W  = 208; // w-52
-const DEFAULT_LIST_W    = 320; // w-80
-const MIN_FOLDER_W      = 140;
-const MAX_FOLDER_W      = 360;
-const MIN_LIST_W        = 220;
-const MAX_LIST_W        = 520;
+// px; sized for the 16 px base font (14 px-era values × 16/14). Saved widths stay as dragged.
+const DEFAULT_FOLDER_W  = 264;
+const DEFAULT_LIST_W    = 366;
+const MIN_FOLDER_W      = 160;
+const MAX_FOLDER_W      = 412;
+const MIN_LIST_W        = 251;
+const MAX_LIST_W        = 594;
 
 function loadPanelWidths(): { folderW: number; listW: number } {
   try {
@@ -412,7 +413,7 @@ export function MailPage() {
       {pane === 'compose' && mode === 'single' && composePanel}
       {mode === 'two' && selectedFolderId && (
         <>
-          {listCard(selectedFolderId, 'h-full shrink-0', { width: Math.min(listW, 320) }, drawerButton)}
+          {listCard(selectedFolderId, 'h-full shrink-0', { width: Math.min(listW, DEFAULT_LIST_W) }, drawerButton)}
           {(panes.includes('reader') || panes.includes('compose')) && <div className="w-2 shrink-0" aria-hidden="true" />}
           {panes.includes('reader') && readerPanel}
           {panes.includes('compose') && composePanel}

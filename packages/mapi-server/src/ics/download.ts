@@ -107,7 +107,8 @@ async function contentsDownload(store: MailStore, logon: LogonState, config: Syn
   const calendar = node?.calendar ?? null;
   const book = node?.contacts ?? null;
   const restriction = config.restriction;
-  const fai = new Map((await store.listAssociated(mailboxId, config.folderCounter)).map((r) => [`fai:${r.counter}`, r]));
+  // 10.18.0: a folder gone from the view (a deleted placeholder) sends nothing, not even FAI messages left under its counter
+  const fai = new Map(node ? (await store.listAssociated(mailboxId, config.folderCounter)).map((r) => [`fai:${r.counter}`, r]) : []);
   const faiRows = [...fai.values()].map((r) => objectRow(`fai:${r.counter}`, r.counter, r.changeNumber, r.createdAt));
   // 10.14.0: Freebusy Data's normal messages (the Delegate Information object) are property bags like FAI messages
   const bags = new Map<string, AssociatedRecord>(node?.special === 'freebusy'

@@ -331,6 +331,9 @@ export interface MailStore {
   folderPointers(mailboxId: string): Promise<Map<number, FolderPointerValue>>;
   setFolderPointers(mailboxId: string, values: ReadonlyMap<number, FolderPointerValue>): Promise<void>;
   addReplacedLocalIds(mailboxId: string, ids: readonly bigint[]): Promise<void>;
+  /** 10.18.0: folder IDs the server deleted or replaced on behalf of a client upload (store/local-ids.ts). */
+  isDeletedFolder(mailboxId: string, id: bigint): Promise<boolean>;
+  addDeletedFolderIds(mailboxId: string, ids: readonly bigint[]): Promise<void>;
   /** The first GLOBCNT RopGetLocalReplicaIds has not handed out yet (null: the counter is unknown). */
   localIdsHandedOutBelow(mailboxId: string): Promise<bigint | null>;
   /**

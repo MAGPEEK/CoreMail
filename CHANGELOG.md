@@ -13,6 +13,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.18.0] — 2026-12-20 — Readable webmail, calendar colours, shortcuts
+
+### Added
+
+- **Webmail keyboard shortcuts for a new mail.** N and Alt+N open a new mail (Ctrl+N belongs to the browser and is no longer advertised). Alt+N also works while writing a mail, except on a Mac, where Option types characters.
+
+### Changed
+
+- **Webmail: larger, easier to read text.** The base text size is 16 px instead of 14 px and still follows the browser setting. Folder names and senders are 16 px, subjects 15 px, previews and dates 14 px, the compose body 16 px; the folder pane and the message list are a little wider, row icons a little larger. Saved pane widths are kept.
+- **Webmail compose: the formatting bar sits above the body.** It used to sit at the bottom of the compose card; it now sits under the subject and stays in view while scrolling.
+- **Webmail shortcut: next message in a conversation is Shift+N** (N now opens a new mail); P stays previous.
+- **Calendar: events show their calendar's colour.** In the month view timed events were small dots, so every event looked the same. Timed events are now coloured bars in all views; the time stays whole and a long title is shortened.
+
+### Fixed
+
+- **Webmail: Ctrl+Enter inserted a line break before sending.** The editor's own key ran first; it now only sends.
+- **Webmail: deleting a folder in Deleted Items showed an error.** The delete worked, but the deleted folder stayed selected and its message list was loaded again, which answered "folder not found". The selection now moves to the parent folder and the cached list is dropped, also in shared mailboxes.
+- **MAPI: sync error after deleting an own calendar.** After a desktop client deleted a calendar it had created (moved to Deleted Items, deleted by the server since 10.17.1), its next session could log "Failed while syncing item" for that folder. The server now answers such a folder with an empty contents download until the client's folder list has caught up.
+
+---
+
 ## [10.17.1] — 2026-12-20 — Deleting calendars from desktop clients
 
 ### Fixed

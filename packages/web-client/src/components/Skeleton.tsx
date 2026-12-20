@@ -7,7 +7,7 @@ export function SkeletonBar({ width = '100%', height = 12, className = '' }: { w
   return (
     <span
       className={`block rounded bg-gradient-to-r from-surface-3 via-surface-2 to-surface-3 bg-[length:200%_100%] animate-shimmer ${className}`}
-      style={{ width: typeof width === 'number' ? `${width}px` : width, height }}
+      style={{ width: typeof width === 'number' ? `${width / 14}rem` : width, height: `${height / 14}rem` }}
     />
   );
 }
