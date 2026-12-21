@@ -1371,7 +1371,7 @@ test('dot mode: default folders of a foreign mailbox go out under their webmail 
   assert.equal(dotFolderName('Sent'), 'Gesendete Elemente');
   assert.equal(dotFolderName('Archive'), 'Archiv');
   assert.equal(dotFolderName('Rechnungen'), 'Rechnungen');
-  assert.equal(dotFolderName('SENT'), 'Gesendete Elemente');
+  assert.equal(dotFolderName('sent'), 'sent'); // folders are looked up case-sensitively: only exact stored names map
   assert.equal(dotFolderName('Archiv'), null); // a real folder with a shown name would shadow Archive
   setForeignDotDelimiter(true);
   try {
@@ -1379,6 +1379,7 @@ test('dot mode: default folders of a foreign mailbox go out under their webmail 
     assert.deepEqual(parseForeignName('Shared.Team.Gesendete Elemente'), { kind: 'shared', email: 'team', path: 'Sent' });
     assert.equal(parseForeignName('Shared.Team.Sent')?.path, undefined);
     assert.equal(parseForeignName('Shared.Team.INBOX')?.path, undefined);
+    assert.equal(parseForeignName('Shared.Team.sent')?.path, 'sent');
   } finally {
     setForeignDotDelimiter(false);
   }

@@ -276,7 +276,7 @@ export function parseForeignName(name: string): ForeignName | null {
       const stored = DOT_DEFAULT_STORED.get(dotKey(segments[0]!));
       if (stored) segments[0] = stored;
       // the stored default names themselves are not the client's names in dot mode
-      else if (DOT_DEFAULT_SHOWN.has(dotKey(segments[0]!))) return { kind, email, path: undefined };
+      else if (DOT_DEFAULT_NAMES.has(canonicalInbox(segments[0]!))) return { kind, email, path: undefined };
     }
     return { kind, email, path: canonicalInbox(segments.join(PERSONAL_DELIMITER)) };
   }
@@ -286,25 +286,31 @@ export function parseForeignName(name: string): ForeignName | null {
 /**
  * 10.24.2 dot mode: the default folders of a foreign mailbox go out under the names the webmail
  * shows. A single-delimiter client (Outlook via its cloud sync) drops a foreign folder named
- * like one of its own default folders (INBOX, Sent, …). Top level only; matched in any case.
+ * like one of its own default folders (INBOX, Sent, …). Top level only; stored names match exactly, shown names in any case.
  */
 const DOT_DEFAULT_NAMES = new Map<string, string>([
   ['INBOX', 'Posteingang'], ['Drafts', 'Entwürfe'], ['Sent', 'Gesendete Elemente'],
   ['Trash', 'Gelöschte Elemente'], ['Junk', 'Junk-E-Mail'], ['Archive', 'Archiv'],
 ]);
 const DOT_DEFAULT_STORED = new Map([...DOT_DEFAULT_NAMES].map(([stored, shown]) => [shown.toLowerCase(), stored]));
-const DOT_DEFAULT_SHOWN = new Map([...DOT_DEFAULT_NAMES].map(([stored, shown]) => [stored.toLowerCase(), shown]));
 // names keep in step with the webmail's default folder names (web-client lib/folderPermissions.ts)
 const dotKey = (name: string): string => name.normalize('NFC').toLowerCase();
+/** Folder names already warned about (a LIST runs every few seconds); cleared at 1000 entries. */
+const warnedHidden = new Set<string>();
 
 /** Pure: the dot-mode client form of a foreign folder name ("." hierarchy); null when it collides with a default folder's name. */
 export function dotFolderName(displayName: string): string | null {
   const [top, ...rest] = displayName.split(PERSONAL_DELIMITER);
-  const shown = DOT_DEFAULT_SHOWN.get(dotKey(top!));
+  // stored names match exactly (folders are looked up case-sensitively): "sent" stays "sent"
+  const shown = DOT_DEFAULT_NAMES.get(canonicalInbox(top!));
   if (shown) return [shown, ...rest].join(PERSONAL_DELIMITER);
   // a real folder named like a default folder's shown name ("Archiv") would shadow it: not listed
   if (!DOT_DEFAULT_STORED.has(dotKey(top!))) return displayName;
-  log.warn({ folder: top }, 'IMAP dot mode: foreign folder hidden, its name is a default folder\'s shown name (rename it in the webmail)');
+  if (!warnedHidden.has(top!)) {
+    if (warnedHidden.size >= 1000) warnedHidden.clear();
+    warnedHidden.add(top!);
+    log.warn({ folder: top }, 'IMAP dot mode: foreign folder hidden, its name is a default folder\'s shown name (rename it in the webmail)');
+  }
   return null;
 }
 

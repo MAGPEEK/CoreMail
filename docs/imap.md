@@ -275,7 +275,7 @@ both foreign namespaces use `.` like the personal one:
 - Default folders of a shared or delegated mailbox go out under the names the
   webmail shows (10.24.2): `INBOX` → `Posteingang`, `Drafts` → `Entwürfe`,
   `Sent` → `Gesendete Elemente`, `Trash` → `Gelöschte Elemente`, `Junk` →
-  `Junk-E-Mail`, `Archive` → `Archiv` (top level; their subfolders follow). A
+  `Junk-E-Mail`, `Archive` → `Archiv` (top level, exact stored name, INBOX in any case; their subfolders follow). A
   client that knows one delimiter (Outlook through its cloud sync) drops foreign
   folders named like its own default folders. The stored names do not resolve
   in this mode, and a real folder named like one of the shown names is not

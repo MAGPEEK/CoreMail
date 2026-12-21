@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.3] — 2026-12-21 — Shared folders with a lower-case default name open again over IMAP
+
+### Fixed
+
+- **IMAP dot mode:** only the exact stored default names (INBOX in any case) get the webmail names; a folder like `sent` or `archive` goes out unchanged and opens again (10.24.2 mapped it but looked it up as `Sent`).
+- **IMAP dot mode:** the warning about a hidden shared folder is logged once per folder name, not on every listing.
+
+---
+
 ## [10.24.2] — 2026-12-21 — Default folders of shared mailboxes visible in Outlook over IMAP
 
 ### Fixed
