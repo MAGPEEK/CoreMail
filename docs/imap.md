@@ -242,8 +242,46 @@ reserved prefix is always allowed — and they reappear in IMAP clients.
   Prefix" empty. Apple Mail may show the address level as a plain folder. If a
   client handles only one hierarchy delimiter, it shows the full name
   (`Shared/team@example.com/INBOX`) as one folder — still usable.
+- **Outlook** (IMAP account) knows one delimiter per account and splits
+  `Shared/team@example.com/INBOX` at the dots of the address. Turn on the dot
+  mode (below).
 - Other clients that ignore other namespaces: use the web client, JMAP or
   ActiveSync for shared mailboxes.
+
+### Dot mode (10.24)
+
+BCP → Protokolle & Clients → IMAP → "Geteilte Postfächer mit Punkt trennen"
+(`ServerSettings.imapSharedDotDelimiter`, API
+`GET/PUT /api/v1/admin/services/imap-namespaces` `{ sharedDotDelimiter }`,
+audited as `settings.imap-shared-delimiter.update`; default off). With it on,
+both foreign namespaces use `.` like the personal one:
+
+```
+* NAMESPACE (("" ".")) (("Other Users." ".")) (("Shared." "."))
+```
+
+- The address level is a dot-free label: the mailbox's display name with
+  `. / % * " \` and control characters replaced by spaces
+  (`Shared.HEYBUDDY-Support.INBOX`); without a display name the address with `_`
+  for `.` (`Other Users.alice@example_com.INBOX`). Control, format (zero-width,
+  bidi) and unassigned characters are removed, the label is NFC-normalised and
+  at most 64 characters. Two mailboxes of one namespace with the same label (any
+  case) both get the address added (`Shared.Team (a@x_de)`); labels that still
+  collide get a token of the mailbox id. A name that matches more than one
+  mailbox never resolves. The label is matched case-insensitively.
+- The label follows the display name: when the owner of a delegated mailbox or
+  an admin renames it, or a mailbox with the same name is shared with the user,
+  the client sees the folders under a new name.
+- Folders of the target mailbox keep their `.` hierarchy as is; folders with `/`
+  in the name are listed as well.
+- The `/` names no longer resolve while the mode is on. A switch changes every
+  client's names: connected clients see the shared folders as new folders and
+  download them again; sessions pick the change up with their next command.
+- A personal folder named `Shared.…` / `Other Users.…` is hidden in this mode
+  (the name belongs to the namespace) — rename it in the webmail. The 9.1
+  spelling `Shared/…` stays reserved as well, so no personal folder is created
+  under it that would vanish after switching back.
+- Thunderbird and Apple Mail work in both modes.
 
 These client notes follow RFC 2342 / RFC 5258; they were not verified against
 live client builds in this release.

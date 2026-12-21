@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.0] — 2026-12-21 — Shared mailboxes in Outlook over IMAP
+
+### Added
+
+- **Shared mailboxes with "." as delimiter over IMAP.** New switch BCP → Protokolle & Clients → IMAP → "Geteilte Postfächer mit Punkt trennen" (`ServerSettings.imapSharedDotDelimiter`, default off; API `GET/PUT /api/v1/admin/services/imap-namespaces`, audited). With it on, the shared and delegated namespaces use "." like the own folders and the address level is the mailbox display name (`Shared.HEYBUDDY-Support.INBOX`), so clients that know one delimiter per account (Outlook) can show them. Switching renames these folders for every IMAP client.
+
+---
+
 ## [10.23.3] — 2026-12-21 — Audit fixes
 
 ### Fixed

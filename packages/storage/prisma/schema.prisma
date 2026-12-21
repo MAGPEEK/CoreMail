@@ -2574,6 +2574,10 @@ model ServerSettings {
   imapHost        String   @default("mail.local")
   imapPort        Int      @default(993)
   imapSsl         Boolean  @default(true)
+  // 10.24: IMAP names shared / delegated mailboxes with "." as delimiter
+  // ("Shared.<label>.INBOX") instead of "/" — for clients that know one
+  // delimiter per account. Default off (names unchanged).
+  imapSharedDotDelimiter Boolean @default(false)
   // POP3
   pop3Host        String   @default("mail.local")
   pop3Port        Int      @default(995)

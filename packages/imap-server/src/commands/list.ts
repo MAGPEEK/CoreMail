@@ -13,8 +13,8 @@ import { folderUidNext } from './qresync.js';
 import { type ImapSession, sendOk, sendNo, sendBad, sendUntagged } from '../session/state.js';
 import { displayName, displayNames, formatName, fromClient, toClient } from './mailbox-name.js';
 import {
-  FOREIGN_DELIMITER, NOPERM, clientNameOf, decodeClientName, findTargetFolder, foreignClientName, listedForeignMailboxes,
-  mailboxFolderAccess, parseForeignName, prefixOf,
+  foreignDelimiter, NOPERM, clientNameOf, decodeClientName, findTargetFolder, foreignClientName, listedForeignMailboxes,
+  mailboxFolderAccess, parseForeignName, prefixOf, isReservedName,
 } from './namespaces.js';
 
 const DELIMITER = '.';
@@ -107,7 +107,7 @@ function warnHiddenOnce(userKey: string, count: number): void {
   if (warnedHidden.has(userKey)) return;
   if (warnedHidden.size >= 10_000) warnedHidden.clear();
   warnedHidden.add(userKey);
-  log.warn({ userId: userKey, count }, 'IMAP LIST: personal folders under a reserved namespace prefix (Shared/, Other Users/) are hidden — rename them in the webmail');
+  log.warn({ userId: userKey, count }, 'IMAP LIST: personal folders under a reserved namespace prefix (Shared, Other Users) are hidden — rename them in the webmail');
 }
 
 /** One listable name: an existing folder (folderId) or a non-existent parent. */
@@ -140,7 +140,7 @@ export async function listEntries(session: ImapSession, withForeign = true): Pro
     // v9.1: a personal folder named "Shared/…" or "Other Users/…" (any case) could
     // never be selected (the name resolves into the namespace) and would shadow the
     // real shared entries — it is not listed. Rename it in the webmail.
-    if (parseForeignName(name) !== null) { hidden++; continue; }
+    if (isReservedName(name)) { hidden++; continue; }
     entries.set(name, { name, delimiter: DELIMITER, folderId: f.id, special: specialUseFlag(name) });
   }
   if (hidden > 0) warnHiddenOnce(session.userId ?? session.mailboxId ?? '', hidden);
@@ -173,7 +173,7 @@ export async function listEntries(session: ImapSession, withForeign = true): Pro
         if (!listable.has(f.id)) continue;
         const name = foreignClientName(access, shown.get(f.name) ?? f.name);
         if (name === null || entries.has(name)) continue;
-        entries.set(name, { name, delimiter: FOREIGN_DELIMITER, folderId: listable.get(f.id) ? null : f.id, special: null });
+        entries.set(name, { name, delimiter: foreignDelimiter(), folderId: listable.get(f.id) ? null : f.id, special: null });
       }
     }
   }
@@ -285,7 +285,7 @@ export async function handleList(session: ImapSession, tag: string, tokens: Toke
   if (patterns.length === 1 && patterns[0] === '') {
     const foreign = parseForeignName(decodeClientName(session, reference));
     const root = foreign ? (prefixOf(foreign.kind) ?? '') : '';
-    sendUntagged(session, `LIST (\\Noselect) "${foreign ? FOREIGN_DELIMITER : DELIMITER}" ${root ? formatName(session, root) : '""'}`);
+    sendUntagged(session, `LIST (\\Noselect) "${foreign ? foreignDelimiter() : DELIMITER}" ${root ? formatName(session, root) : '""'}`);
     sendOk(session, tag, 'LIST completed');
     return;
   }

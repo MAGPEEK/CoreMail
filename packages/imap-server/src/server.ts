@@ -6,7 +6,7 @@ import {
   generateSelfSignedCert, tlsPemToBuffers, MailSni, applyTlsToListeners, tlsMaterialEquals, refreshTlsPeriodically, installProcessGuards,
   startAuthInvalidationSubscriber, onAuthInvalidation, resolveBindAddress, listenWithRecovery,
 } from '@coremail/core';
-import { namespaceConfig } from './commands/namespaces.js';
+import { namespaceConfig, setForeignDotDelimiter } from './commands/namespaces.js';
 import { connectDatabase, waitForObjectStorage, prisma, loadProtocolTls, refreshSniCandidates, selfSignedReplacement, selfSignedFallbackHostname, encryptPrivateKey, startWebmailPolicySubscriber, startAttackProtection } from '@coremail/storage';
 import { startLogForwarding } from '@coremail/storage';
 import { applyAuthInvalidation, createImapServer, setImapHostname, setImapMaxMessageSize, type ImapTlsConfig } from './server/index.js';
@@ -39,6 +39,8 @@ async function refreshHostname(): Promise<void> {
   try {
     const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' } });
     if (settings?.maxMessageSizeMb) setImapMaxMessageSize(settings.maxMessageSizeMb * 1024 * 1024);
+    // 10.24: shared / delegated mailboxes with "." as delimiter (single-delimiter clients)
+    if (settings) setForeignDotDelimiter(settings.imapSharedDotDelimiter);
     if (settings?.publicHostname) {
       setImapHostname(settings.publicHostname);
       log.debug({ hostname: settings.publicHostname }, 'IMAP hostname refreshed from DB');

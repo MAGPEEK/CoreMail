@@ -151,6 +151,7 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   // Old clients: TLS 1.0/1.1 per listener / HTTPS, device relay
   'settings.legacy-tls.enabled':  { label: 'TLS 1.0/1.1 für ältere Clients ERLAUBT', tone: 'critical' },
   'settings.legacy-tls.disabled': { label: 'TLS 1.0/1.1 für ältere Clients gesperrt', tone: 'update' },
+  'settings.imap-shared-delimiter.update': { label: 'IMAP: Trennzeichen geteilter Postfächer geändert', tone: 'update' },
   'settings.device-relay.updated': { label: 'Geräte-Relay geändert',         tone: 'critical' },
   // Mailboxes
   'mailboxes.post':               { label: 'Postfach angelegt',              tone: 'create' },

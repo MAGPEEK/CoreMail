@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.24.0** — Shared mailboxes in Outlook over IMAP: optional "." delimiter for shared and delegated namespaces ([release notes](releases/v10.24.0.md)).
 - **v10.23.3** — Audit fixes: no bounce loop through rule forwards, passkeys removed on password change, safer retention, scheduled-send cancel, private tasks hidden in shared lists ([release notes](releases/v10.23.3.md)).
 - **v10.23.2** — DKIM record shown in the standard key format ([release notes](releases/v10.23.2.md)).
 - **v10.23.1** — A rejected mail is no longer shown as scheduled ([release notes](releases/v10.23.1.md)).

@@ -51,6 +51,12 @@ export interface NamespaceConfig {
   shared: string | null;
   /** Lifetime of the per-session access cache in ms (0–30000). */
   cacheMs: number;
+  /**
+   * 10.24: the foreign namespaces use "." like the personal one
+   * (ServerSettings.imapSharedDotDelimiter) — for clients that know a single
+   * delimiter per account. The address level is then a dot-free label (levelOf).
+   */
+  dotDelimiter: boolean;
 }
 
 const DISABLED = new Set(['', 'off', 'none', 'false', 'disabled']);
@@ -84,7 +90,7 @@ export function loadNamespaceConfig(env: NodeJS.ProcessEnv = process.env): Names
   }
   const raw = Number(env['IMAP_SHARED_ACCESS_CACHE_MS'] ?? MAX_ACCESS_CACHE_MS);
   const cacheMs = Number.isFinite(raw) ? Math.min(Math.max(Math.trunc(raw), 0), MAX_ACCESS_CACHE_MS) : MAX_ACCESS_CACHE_MS;
-  return { otherUsers, shared, cacheMs };
+  return { otherUsers, shared, cacheMs, dotDelimiter: false };
 }
 
 let config: NamespaceConfig = loadNamespaceConfig();
@@ -99,13 +105,76 @@ export function setNamespaceConfig(next: NamespaceConfig): void {
   invalidateAccessCaches();
 }
 
+/** Hierarchy delimiter of the foreign namespaces: "/" by default, "." in the 10.24 dot mode. */
+export function foreignDelimiter(): string {
+  return config.dotDelimiter ? PERSONAL_DELIMITER : FOREIGN_DELIMITER;
+}
+
+/** 10.24: turns the dot mode on or off (ServerSettings reload); client names change, caches drop. */
+export function setForeignDotDelimiter(on: boolean): void {
+  if (config.dotDelimiter !== on) setNamespaceConfig({ ...config, dotDelimiter: on });
+}
+
+// Dot mode: the address level of each foreign mailbox, assigned when a session's list is loaded.
+const dotLevels = new WeakMap<object, string>();
+
+/** Pure: a dot-free label — the display name without . / % * " \ and control characters, else the address with "_" for ".". */
+export function dotLabel(a: Pick<AccessibleMailbox, 'email' | 'displayName'>): string {
+  // listVisibleForeignMailboxes falls back to the address as display name
+  const shown = a.displayName && a.displayName.toLowerCase() !== a.email.toLowerCase() ? a.displayName : '';
+  // control, format (zero-width, bidi) and unassigned characters go too, so look-alikes cannot hide
+  const name = [...shown.normalize('NFC').replace(/[./%*"\\\p{C}]/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, 64).join('').trim();
+  return name || a.email.replace(/\./g, '_');
+}
+
+/**
+ * Pure: dot-mode labels for one list, unique per namespace (any case). Equal
+ * labels get the address added; labels that still collide (display names are
+ * user-chosen) get a token of the mailbox id, at last the whole id.
+ */
+export function assignDotLevels(list: readonly AccessibleMailbox[]): Map<AccessibleMailbox, string> {
+  const labels = new Map(list.map((a) => [a, dotLabel(a)] as const));
+  const steps: Array<(a: AccessibleMailbox, l: string) => string> = [
+    (a, l) => `${l} (${a.email.replace(/\./g, '_')})`,
+    (a, l) => `${l} [${a.mailboxId.slice(-8)}]`,
+    (a) => `${dotLabel(a)} [${a.mailboxId}]`,
+  ];
+  for (const step of steps) {
+    const count = new Map<string, number>();
+    const key = (a: AccessibleMailbox): string => `${a.kind}:${labels.get(a)!.toLowerCase()}`;
+    for (const a of list) count.set(key(a), (count.get(key(a)) ?? 0) + 1);
+    const dup = list.filter((a) => (count.get(key(a)) ?? 0) > 1);
+    if (dup.length === 0) break;
+    for (const a of dup) labels.set(a, step(a, labels.get(a)!));
+  }
+  return labels;
+}
+
+/**
+ * A name reserved for the foreign namespaces: one parseForeignName takes, or in
+ * dot mode also the "/" spelling of 9.1 — a personal folder created under it
+ * would vanish (hidden) once the mode is switched back.
+ */
+export function isReservedName(name: string): boolean {
+  if (parseForeignName(name) !== null) return true;
+  if (!config.dotDelimiter) return false;
+  const lower = name.toLowerCase();
+  return [config.shared, config.otherUsers].some((p) => p !== null && lower.startsWith(`${p.toLowerCase()}${FOREIGN_DELIMITER}`));
+}
+
+/** The address level of a foreign mailbox in client names: its address, or in dot mode its label. */
+export function levelOf(a: Pick<AccessibleMailbox, 'email' | 'displayName'>): string {
+  return config.dotDelimiter ? (dotLevels.get(a) ?? dotLabel(a)) : a.email;
+}
+
 export function prefixOf(kind: ForeignMailboxKind): string | null {
   return kind === 'shared' ? config.shared : config.otherUsers;
 }
 
 /** The untagged NAMESPACE response (RFC 2342 §5). */
 export function namespaceResponse(): string {
-  const ns = (prefix: string | null): string => (prefix === null ? 'NIL' : `(("${prefix}${FOREIGN_DELIMITER}" "${FOREIGN_DELIMITER}"))`);
+  const d = foreignDelimiter();
+  const ns = (prefix: string | null): string => (prefix === null ? 'NIL' : `(("${prefix}${d}" "${d}"))`);
   return `NAMESPACE (("" "${PERSONAL_DELIMITER}")) ${ns(config.otherUsers)} ${ns(config.shared)}`;
 }
 
@@ -132,6 +201,7 @@ export async function foreignMailboxes(session: ImapSession, fresh = false): Pro
   const gen = generation;
   const all = await listVisibleForeignMailboxes(prisma as unknown as FolderAccessDb, session.userId);
   const list = all.filter((a) => prefixOf(a.kind) !== null && !a.email.includes(FOREIGN_DELIMITER));
+  if (config.dotDelimiter) for (const [a, l] of assignDotLevels(list)) dotLevels.set(a, l);
   session.foreignAccess = { userId: session.userId, at: now, gen, list };
   session.folderAccess = new Map();
   return list;
@@ -190,16 +260,17 @@ export interface ForeignName {
 
 /** Parses a decoded (UTF-8) name; null when it belongs to the personal namespace. */
 export function parseForeignName(name: string): ForeignName | null {
+  const d = foreignDelimiter();
   for (const kind of ['delegated', 'shared'] as const) {
     const prefix = prefixOf(kind);
     if (prefix === null) continue;
-    if (name.length < prefix.length + 1 || name.slice(0, prefix.length + 1).toLowerCase() !== `${prefix.toLowerCase()}${FOREIGN_DELIMITER}`) continue;
+    if (name.length < prefix.length + 1 || name.slice(0, prefix.length + 1).toLowerCase() !== `${prefix.toLowerCase()}${d}`) continue;
     const rest = name.slice(prefix.length + 1);
     if (rest === '') return { kind, email: '', path: null };
-    const slash = rest.indexOf(FOREIGN_DELIMITER);
+    const slash = rest.indexOf(d);
     const email = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase();
     if (slash === -1 || slash === rest.length - 1) return { kind, email, path: null };
-    const segments = rest.slice(slash + 1).split(FOREIGN_DELIMITER);
+    const segments = rest.slice(slash + 1).split(d);
     if (segments.some((s) => s === '' || s.includes(PERSONAL_DELIMITER))) return { kind, email, path: undefined };
     return { kind, email, path: canonicalInbox(segments.join(PERSONAL_DELIMITER)) };
   }
@@ -210,9 +281,11 @@ export function parseForeignName(name: string): ForeignName | null {
  * Client name of a folder of a foreign mailbox (decoded form); null when the
  * folder name cannot be expressed (contains "/").
  */
-export function foreignClientName(access: Pick<AccessibleMailbox, 'kind' | 'email'>, displayName: string): string | null {
+export function foreignClientName(access: Pick<AccessibleMailbox, 'kind' | 'email' | 'displayName'>, displayName: string): string | null {
   const prefix = prefixOf(access.kind);
-  if (prefix === null || displayName.includes(FOREIGN_DELIMITER)) return null;
+  if (prefix === null) return null;
+  if (config.dotDelimiter) return `${prefix}${PERSONAL_DELIMITER}${levelOf(access)}${PERSONAL_DELIMITER}${displayName}`;
+  if (displayName.includes(FOREIGN_DELIMITER)) return null;
   return `${prefix}${FOREIGN_DELIMITER}${access.email}${FOREIGN_DELIMITER}${displayName.split(PERSONAL_DELIMITER).join(FOREIGN_DELIMITER)}`;
 }
 
@@ -271,7 +344,7 @@ export async function resolveMailbox(session: ImapSession, raw: string, fresh = 
   const decoded = decodeClientName(session, raw);
   const foreign = parseForeignName(decoded);
   if (!foreign) {
-    if (!session.mailboxId) return { ok: false, reason: 'nonexistent' };
+    if (!session.mailboxId || isReservedName(decoded)) return { ok: false, reason: 'nonexistent' };
     const folderName = canonicalInbox(decoded);
     return {
       ok: true,
@@ -282,14 +355,16 @@ export async function resolveMailbox(session: ImapSession, raw: string, fresh = 
     };
   }
   if (foreign.path === undefined) return { ok: false, reason: 'nonexistent' };
-  const access = (await foreignMailboxes(session, fresh)).find((a) => a.kind === foreign.kind && a.email === foreign.email);
+  const matches = (await foreignMailboxes(session, fresh)).filter((a) => a.kind === foreign.kind && levelOf(a).toLowerCase() === foreign.email);
+  // never guess between two mailboxes (labels are unique, this is the safety net)
+  const access = matches.length === 1 ? matches[0] : undefined;
   if (!access) return { ok: false, reason: 'nonexistent' };
   if (foreign.path === null) return { ok: false, reason: 'noselect' };
   return {
     ok: true,
     target: {
       mailboxId: access.mailboxId, folderName: foreign.path, storedName: await storedNameIn(access.mailboxId, foreign.path),
-      foreign: access, delimiter: FOREIGN_DELIMITER, folders: await mailboxFolderAccess(session, access, fresh),
+      foreign: access, delimiter: foreignDelimiter(), folders: await mailboxFolderAccess(session, access, fresh),
     },
   };
 }
@@ -385,5 +460,5 @@ export function reservedNamePerm(session: ImapSession, raw: string): string {
   const prefix = parsed ? prefixOf(parsed.kind) : null;
   return prefix === null
     ? NOPERM
-    : `[NOPERM] Permission denied: names under "${prefix}${FOREIGN_DELIMITER}" are reserved for shared and delegated mailboxes`;
+    : `[NOPERM] Permission denied: names under "${prefix}${foreignDelimiter()}" are reserved for shared and delegated mailboxes`;
 }

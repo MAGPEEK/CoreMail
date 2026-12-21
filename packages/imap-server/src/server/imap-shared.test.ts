@@ -28,7 +28,7 @@ import { applyAuthInvalidation, createImapServer } from './index.js';
 import { setIdlePollInterval } from '../commands/index.js';
 import {
   invalidateAccessCaches, loadNamespaceConfig, parseForeignName, parseNamespacePrefix, setNamespaceConfig,
-  namespaceResponse, namespaceConfig,
+  namespaceResponse, namespaceConfig, setForeignDotDelimiter, dotLabel, assignDotLevels,
 } from '../commands/namespaces.js';
 import { selfSignedTestCert } from '../test-cert.js';
 import { fakeFolderPermissionModels, grant, type FakeFolderPermission } from './fake-folder-permissions.js';
@@ -437,15 +437,17 @@ describe('namespace configuration and names', () => {
     assert.equal(parseNamespacePrefix('', 'Shared'), null);
     for (const bad of ['a.b', 'a*', '%', 'x"y', 'inbox', 'a\\b', 'ü']) assert.equal(parseNamespacePrefix(bad, 'Shared'), 'Shared', bad);
     const cfg = loadNamespaceConfig({ IMAP_NAMESPACE_OTHER_USERS: 'Users', IMAP_NAMESPACE_SHARED: 'users', IMAP_SHARED_ACCESS_CACHE_MS: '999999' });
-    assert.deepEqual(cfg, { otherUsers: 'Users', shared: null, cacheMs: 30_000 });
+    assert.deepEqual(cfg, { otherUsers: 'Users', shared: null, cacheMs: 30_000, dotDelimiter: false });
     assert.equal(loadNamespaceConfig({ IMAP_SHARED_ACCESS_CACHE_MS: '-5' }).cacheMs, 0);
   });
 
   test('NAMESPACE follows the configuration', () => {
     const saved = namespaceConfig();
     try {
-      setNamespaceConfig({ otherUsers: null, shared: 'Public', cacheMs: 0 });
+      setNamespaceConfig({ otherUsers: null, shared: 'Public', cacheMs: 0, dotDelimiter: false });
       assert.equal(namespaceResponse(), 'NAMESPACE (("" ".")) NIL (("Public/" "/"))');
+      setNamespaceConfig({ otherUsers: null, shared: 'Public', cacheMs: 0, dotDelimiter: true });
+      assert.equal(namespaceResponse(), 'NAMESPACE (("" ".")) NIL (("Public." "."))');
     } finally {
       setNamespaceConfig(saved);
     }
@@ -517,6 +519,57 @@ describe('LIST, LSUB and STATUS show shared and delegated folders', () => {
     assert.deepEqual(s.lines, ['* STATUS "Shared/team@example.test/INBOX" (MESSAGES 2 UNSEEN 1 UIDNEXT 3 UIDVALIDITY 555 HIGHESTMODSEQ 10)']);
     const l = await client.cmd('LIST "" "Other Users/alice@example.test/INBOX" RETURN (STATUS (MESSAGES))');
     assert.deepEqual(untagged(l, /^\* STATUS/), ['* STATUS "Other Users/alice@example.test/INBOX" (MESSAGES 1)']);
+  });
+
+  test('10.24 dot mode: foreign folders use "." and a dot-free label; the "/" names no longer resolve', async (t) => {
+    setForeignDotDelimiter(true);
+    t.after(() => setForeignDotDelimiter(false));
+    const { client } = await login(t);
+    const ns = await client.cmd('NAMESPACE');
+    assert.deepEqual(ns.lines, ['* NAMESPACE (("" ".")) (("Other Users." ".")) (("Shared." "."))']);
+    const r = await client.cmd('LIST "" "*"');
+    const names = r.lines.map((l) => /"([^"]*)"$/.exec(l)?.[1]);
+    for (const n of ['Shared.Team.INBOX', 'Shared.Team.Projects.2026', 'Shared.RO.INBOX', 'Other Users.alice@example_test.INBOX']) {
+      assert.ok(names.includes(n), `${n} missing in ${r.raw}`);
+    }
+    assert.deepEqual(untagged(r, /"Shared\.Team\.Sent"$/), ['* LIST (\\HasNoChildren) "." "Shared.Team.Sent"']);
+    const levels = await client.cmd('LIST "" "Shared.%"');
+    assert.deepEqual(levels.lines, ['* LIST (\\Noselect \\HasChildren) "." "Shared.RO"', '* LIST (\\Noselect \\HasChildren) "." "Shared.Team"']);
+    assert.equal(untagged(r, /"\//).length, 0, r.raw);
+    const s = await client.cmd('STATUS "shared.team.inbox" (MESSAGES)');
+    assert.deepEqual(s.lines, ['* STATUS "shared.team.inbox" (MESSAGES 2)']);
+    const sel = await client.cmd('SELECT "Shared.Team.Projects.2026"');
+    assert.equal(sel.status, 'OK', sel.tagged);
+    const old = await client.cmd(`STATUS ${TEAM} (MESSAGES)`);
+    assert.equal(old.status, 'NO', old.tagged);
+  });
+
+  test('10.24 dot mode labels: display name without dots, else the address; equal labels get the address', () => {
+    const a = (email: string, displayName: string, kind: 'shared' | 'delegated' = 'shared') => ({ email, displayName, kind }) as never;
+    assert.equal(dotLabel(a('support@heybuddy.fit', 'HEYBUDDY-Support')), 'HEYBUDDY-Support');
+    assert.equal(dotLabel(a('x@y.de', 'Team v1.2 / Nord')), 'Team v1 2 Nord');
+    assert.equal(dotLabel(a('x@y.de', 'x@y.de')), 'x@y_de');
+    assert.equal(dotLabel(a('x@y.de', 'Ali\u200Bce\u202E Smith')), 'Ali ce Smith');
+    const m = (email: string, displayName: string, mailboxId: string, kind: 'shared' | 'delegated' = 'shared') => ({ email, displayName, kind, mailboxId }) as never;
+    const one = m('a@x.de', 'Team', 'mb-a'), two = m('b@x.de', 'team', 'mb-b'), other = m('c@x.de', 'Team', 'mb-c', 'delegated');
+    const levels = assignDotLevels([one, two, other]);
+    assert.deepEqual([levels.get(one), levels.get(two), levels.get(other)], ['Team (a@x_de)', 'team (b@x_de)', 'Team']);
+    // a.b@ and a_b@ without display names, and a display name copying a suffixed label: still unique
+    const p = m('a.b@x.de', 'a.b@x.de', 'mb-00000001'), q = m('a_b@x.de', 'a_b@x.de', 'mb-00000002');
+    const r1 = m('alice@x.de', 'Alice', 'mb-r1'), r2 = m('al@x.de', 'Alice', 'mb-r2'), fake = m('aaron@x.de', 'Alice (alice@x_de)', 'mb-r3');
+    const all = [p, q, r1, r2, fake];
+    const labels = assignDotLevels(all);
+    const shown = all.map((x) => labels.get(x)!.toLowerCase());
+    assert.equal(new Set(shown).size, all.length, shown.join(' | '));
+    assert.notEqual(labels.get(fake), labels.get(r1));
+  });
+
+  test('10.24 dot mode: the "/" spelling stays reserved (no personal folder that would vanish after a switch back)', async (t) => {
+    setForeignDotDelimiter(true);
+    t.after(() => setForeignDotDelimiter(false));
+    const { client } = await login(t);
+    const r = await client.cmd('CREATE "Shared/team@example.test/INBOX"');
+    assert.equal(r.status, 'NO', r.tagged);
   });
 
   test('the prefix, the address and INBOX are case-insensitive', async (t) => {

@@ -338,6 +338,7 @@ function ProtocolCard({ row, https }: { row: ProtocolOverviewRow; https: HttpsSt
         <OverrideList level="domains" group={row.overrides.domains} />
         <OverrideList level="users" group={row.overrides.users} />
       </div>
+      {row.protocol === 'imap' && <ImapSharedDelimiterSetting />}
       {row.warnings.map((w) => <WarningLine key={w.code} warning={w} https={https} />)}
       {row.notices.map((n) => <NoticeLine key={n.code} notice={n} />)}
       {row.listenerService
@@ -348,6 +349,36 @@ function ProtocolCard({ row, https }: { row: ProtocolOverviewRow; https: HttpsSt
           </p>
         )}
     </section>
+  );
+}
+
+// ── IMAP: shared mailboxes with "." as delimiter (10.24) ─────────────────────
+function ImapSharedDelimiterSetting() {
+  const qc = useQueryClient();
+  const { data } = useQuery<{ sharedDotDelimiter: boolean }>({
+    queryKey: ['services-imap-namespaces'],
+    queryFn:  () => api.get<{ sharedDotDelimiter: boolean }>('/admin/services/imap-namespaces'),
+  });
+  const mut = useMutation({
+    mutationFn: (sharedDotDelimiter: boolean) => api.put('/admin/services/imap-namespaces', { sharedDotDelimiter }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['services-imap-namespaces'] }); toast.success('IMAP: gespeichert'); },
+    onError:   (e) => toast.error(`IMAP: Fehler beim Speichern: ${errorMessage(e)}`),
+  });
+  const on = data?.sharedDotDelimiter === true;
+  return (
+    <div className="mt-3 flex items-start gap-3 rounded-lg border border-line px-3 py-2">
+      <div className="flex-1 min-w-0">
+        <p className="text-xs font-medium text-fg">Geteilte Postfächer mit Punkt trennen</p>
+        <p className="text-xs text-fg-subtle mt-0.5">
+          Für Mail-Programme, die nur ein Trennzeichen je Konto kennen (z. B. Outlook). Geteilte und delegierte Postfächer
+          heißen dann „Shared.Anzeigename.INBOX“ statt „Shared/adresse/INBOX“. Verbundene Programme laden diese Ordner einmal neu.
+        </p>
+      </div>
+      <Can area="servers" access="write">
+        <Toggle active={on} label="IMAP: geteilte Postfächer mit Punkt trennen" disabled={!data || mut.isPending}
+          onToggle={() => mut.mutate(!on)} />
+      </Can>
+    </div>
   );
 }
 

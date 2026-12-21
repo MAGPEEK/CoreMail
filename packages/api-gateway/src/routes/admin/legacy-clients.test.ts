@@ -150,6 +150,18 @@ test('HTTPS proxy: GET/PUT the legacy switch; audited; read-only role refused', 
   assert.equal((await call('PUT', '/api/v1/admin/services/https-tls', 'SERVER_MANAGEMENT', {})).status, 400);
 });
 
+test('10.24 IMAP: GET/PUT the shared-namespace dot switch; audited; read-only role refused', async () => {
+  assert.deepEqual((await call('GET', '/api/v1/admin/services/imap-namespaces', 'SERVER_MANAGEMENT')).json, { sharedDotDelimiter: false });
+  const on = await call('PUT', '/api/v1/admin/services/imap-namespaces', 'SERVER_MANAGEMENT', { sharedDotDelimiter: true });
+  assert.equal(on.status, 200);
+  assert.equal(settings['imapSharedDotDelimiter'], true);
+  await flush();
+  assert.deepEqual(lastAudit('settings.imap-shared-delimiter.update')?.['changes'], { sharedDotDelimiter: { from: false, to: true } });
+  assert.deepEqual((await call('GET', '/api/v1/admin/services/imap-namespaces', 'SERVER_MANAGEMENT')).json, { sharedDotDelimiter: true });
+  assert.equal((await call('PUT', '/api/v1/admin/services/imap-namespaces', 'VIEW_ONLY_ORG', { sharedDotDelimiter: false })).status, 403);
+  assert.equal((await call('PUT', '/api/v1/admin/services/imap-namespaces', 'SERVER_MANAGEMENT', { sharedDotDelimiter: 'yes' })).status, 400);
+});
+
 // ── Device relay ──────────────────────────────────────────────────────────────
 
 const relay = (over: Partial<Parameters<typeof validateDeviceRelay>[0]> = {}) => ({

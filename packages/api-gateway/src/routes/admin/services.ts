@@ -10,6 +10,8 @@
  * POST   /api/v1/admin/services/listeners/:service/restore-defaults — restore default ports
  * GET    /api/v1/admin/services/https-tls                         — HTTPS proxy TLS policy
  * PUT    /api/v1/admin/services/https-tls                         — allow TLS 1.0/1.1 on HTTPS
+ * GET    /api/v1/admin/services/imap-namespaces                   — 10.24: IMAP shared-namespace delimiter
+ * PUT    /api/v1/admin/services/imap-namespaces                   — "." instead of "/" for shared mailboxes
  *
  * `allowLegacyTls` (listener) / `allowLegacyTls` (HTTPS) accept TLS 1.0/1.1 for
  * old clients; every change of it is audited with before/after.
@@ -21,7 +23,7 @@ import { prisma } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { invalidInputMessage } from '../../lib/zod-message.js';
 import { audit, auditContext } from '../../lib/audit.js';
-import { createLogger, getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD } from '@coremail/core';
+import { createLogger, getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
 
 const log = createLogger('admin:services');
 export const adminServicesRouter: RouterType = Router();
@@ -315,6 +317,42 @@ adminServicesRouter.put('/https-tls', async (req: Request, res: Response) => {
     log.warn({ err }, 'Failed to publish TLS proxy reload — applies on the next certificate reload');
   }
   res.json({ allowLegacyTls: after });
+});
+
+// ── IMAP: delimiter of the shared / delegated namespaces (10.24) ─────────────
+adminServicesRouter.get('/imap-namespaces', async (_req: Request, res: Response) => {
+  const s = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { imapSharedDotDelimiter: true } });
+  res.json({ sharedDotDelimiter: s?.imapSharedDotDelimiter === true });
+});
+
+const ImapNamespacesSchema = z.object({ sharedDotDelimiter: z.boolean() });
+
+adminServicesRouter.put('/imap-namespaces', async (req: Request, res: Response) => {
+  const parsed = ImapNamespacesSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: invalidInputMessage(parsed.error), details: parsed.error.issues });
+    return;
+  }
+  const before = (await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { imapSharedDotDelimiter: true } }))?.imapSharedDotDelimiter === true;
+  const after = parsed.data.sharedDotDelimiter;
+  await prisma.serverSettings.upsert({
+    where:  { id: 'singleton' },
+    update: { imapSharedDotDelimiter: after },
+    create: { id: 'singleton', imapSharedDotDelimiter: after },
+  });
+  if (before !== after) {
+    audit({
+      ...(req.apiUser ? { actorId: req.apiUser.userId, actorEmail: req.apiUser.email } : {}),
+      action: 'settings.imap-shared-delimiter.update', targetType: 'ServerSettings', targetId: 'singleton', targetName: 'IMAP',
+      changes: { sharedDotDelimiter: { from: before, to: after } }, ...auditContext(req),
+    });
+  }
+  try {
+    await getRedisClient().publish(CHANNEL_SETTINGS_RELOAD, JSON.stringify({ type: 'imap-namespaces' }));
+  } catch (err) {
+    log.warn({ err }, 'Failed to publish settings reload — IMAP applies the change at its next settings reload');
+  }
+  res.json({ sharedDotDelimiter: after });
 });
 
 // ── Re-export Zod schema for type inference ───────────────────────────────────
