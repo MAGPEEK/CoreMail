@@ -1,6 +1,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import {
-  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, deleteWithTombstones, eventHiddenFromGrantees, StaleWriteError,
+  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, eventHiddenFromGrantees,
+  insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, canAccessCalendar, listAccessibleCalendars,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import {
@@ -45,7 +46,6 @@ import {
   sendMultistatus,
   sendReadOnlyProppatch,
   sendUidConflict,
-  isUniqueViolation,
   newest,
   syncRequest,
   syncTokenFor,
@@ -75,37 +75,6 @@ function caldavBase(userId: string): string {
 
 function eventHref(userId: string, calendarId: string, eventId: string): string {
   return `${caldavBase(userId)}/${calendarId}/${eventId}.ics`;
-}
-
-/**
- * v3.18.14 Calendar Sharing — CalDAV helpers.
- * v3.18.15: WRITE sharing enabled.
- *
- * Returns the permission of `viewerUserId` on `calendarId`:
- *  - 'OWNER' if `viewerUserId === calendar.userId`
- *  - 'WRITE' / 'READ' if a CalendarShare exists
- *  - null if there is no access
- */
-async function getDavAccess(
-  viewerUserId: string,
-  calendarId: string,
-): Promise<{ permission: Permission; ownerId: string } | null> {
-  const cal = await prisma.calendar.findUnique({
-    where: { id: calendarId },
-    select: { userId: true },
-  });
-  if (!cal) return null;
-  if (cal.userId === viewerUserId) return { permission: 'OWNER', ownerId: cal.userId };
-
-  const share = await prisma.calendarShare.findUnique({
-    where: { calendarId_granteeId: { calendarId, granteeId: viewerUserId } },
-    select: { permission: true },
-  });
-  if (!share) return null;
-  return {
-    permission: share.permission === 'WRITE' ? 'WRITE' : 'READ',
-    ownerId: cal.userId,
-  };
 }
 
 /** 10.10.7: a grantee never sees CONFIDENTIAL events — not even in a count, CTag or sync token. */
@@ -300,24 +269,10 @@ caldavRouter.all('/calendars/:userId', asyncHandler(async (req: Request, res: Re
   // 9.5: calendars and the task list, each only while its webmail module is on
   const modules = req.davModules ?? { calendar: true, tasks: true };
   if (req.get('Depth') !== '0' && modules.calendar) {
-    const [owned, shares] = await Promise.all([
-      prisma.calendar.findMany({ where: { userId } }),
-      prisma.calendarShare.findMany({
-        where: { granteeId: userId },
-        select: {
-          permission: true,
-          calendar: { select: { id: true, name: true, userId: true, color: true, sortOrder: true } },
-        },
-      }),
-    ]);
-    const tags = await calendarTags([
-      ...owned.map((c) => ({ id: c.id, isOwner: true })),
-      ...shares.map((s) => ({ id: s.calendar.id, isOwner: false })),
-    ]);
-    const entries: Array<{ cal: CalendarRow; permission: Permission }> = [
-      ...owned.map((cal) => ({ cal, permission: 'OWNER' as const })),
-      ...shares.map((s) => ({ cal: s.calendar, permission: (s.permission === 'WRITE' ? 'WRITE' : 'READ') as Permission })),
-    ].filter(({ cal }) => {
+    // CalDAV shows the owner's colour and order, not the grantee-local ones of the webmail
+    const accessible = await listAccessibleCalendars(userId);
+    const tags = await calendarTags(accessible.map((a) => ({ id: a.calendar.id, isOwner: a.permission === 'OWNER' })));
+    const entries: Array<{ cal: CalendarRow; permission: Permission }> = accessible.map((a) => ({ cal: a.calendar, permission: a.permission })).filter(({ cal }) => {
       // A calendar created over CalDAV before 9.5 under the reserved name sits behind the
       // task list (its path is answered by caldav/tasks.ts): never list a second
       // collection with the same href — it stays usable in the webmail
@@ -356,7 +311,7 @@ caldavRouter.all('/calendars/:userId/:calendarId', asyncHandler(async (req: Requ
 }));
 
 async function handleCalendarPropfind(req: Request, res: Response, userId: string, calendarId: string): Promise<void> {
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Not Found'); return; }
 
   const calendar = await prisma.calendar.findUnique({ where: { id: calendarId } });
@@ -445,7 +400,7 @@ function applyCollectionProp(op: 'set' | 'remove', prop: XmlEl, data: CalendarPa
 }
 
 async function handleCalendarProppatch(req: Request, res: Response, userId: string, calendarId: string): Promise<void> {
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Not Found'); return; }
   const ops = parseProppatch(req.body);
   if (!ops) { res.status(400).send('Bad Request — DAV:propertyupdate expected'); return; }
@@ -570,7 +525,7 @@ async function handleCalendarReport(req: Request, res: Response, userId: string,
 }
 
 async function calendarReport(req: Request, res: Response, userId: string, calendarId: string): Promise<void> {
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Not Found'); return; }
   const isOwner = access.permission === 'OWNER';
 
@@ -692,7 +647,7 @@ caldavRouter.get('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
   if (!requireOwnPath(req, res)) return;
   const { userId, calendarId, eventId } = req.params as { userId: string; calendarId: string; eventId: string };
 
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Not Found'); return; }
 
   const id = eventId.replace(/\.ics$/, '');
@@ -753,7 +708,7 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
   const id = eventId.replace(/\.ics$/, '');
   const href = eventHref(userId, calendarId, id);
 
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Calendar Not Found'); return; }
   if (access.permission === 'READ') { sendNeedPrivileges(res, href, 'bind'); return; }
 
@@ -789,25 +744,9 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
   const pre = checkPreconditions('PUT', preconditionHeaders(req), existing ? etagFor(existing.id, existing.updatedAt) : null);
   if (pre !== null) { res.status(412).send('Precondition Failed'); return; }
 
+  // the row columns come from the object (calendar event store: summary, times, TRANSP /
+  // X-MICROSOFT-CDO-BUSYSTATUS of the master as show-as, attendees, …)
   const uid = ev.uid ?? existing?.uid ?? id;
-  const fields = {
-    icalData,
-    uid,
-    summary: ev.summary,
-    description: ev.description,
-    location: ev.location,
-    dtStart: ev.start,
-    dtEnd: ev.end,
-    allDay: ev.allDay,
-    rrule: ev.rrule,
-    recurring: ev.rrule !== null || ev.rdates.length > 0,
-    classification: ev.classification,
-    showAs: ev.showAs, // 9.4: TRANSP / X-MICROSOFT-CDO-BUSYSTATUS of the master
-    status: ev.status ?? 'CONFIRMED',
-    organizer: ev.organizer,
-    attendees: ev.attendees.map((a) => ({ ...a })),
-    ...(ev.sequence !== null ? { sequence: ev.sequence } : {}),
-  };
 
   // RFC 4791 §5.3.2.1 no-uid-conflict: a UID is unique within one calendar collection
   // (v7.1.0: no longer server-wide — invitees keep their own copy). Checked on create
@@ -824,30 +763,20 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
     }
   }
 
-  try {
-    if (existing) {
-      // 10.24.8: only the version the checks above (If-Match, calendar, masking) were made
-      // on — a concurrent change or move in between answers 412 instead of being overwritten.
-      // The row read back inside the transaction is the written version (the row lock holds).
-      const saved = await prisma.$transaction(async (tx) => {
-        const { count } = await tx.calendarEvent.updateMany({ where: { id, calendarId, updatedAt: existing.updatedAt }, data: fields });
-        return count === 0 ? null : tx.calendarEvent.findFirst({ where: { id, calendarId }, select: { id: true, updatedAt: true } });
-      });
-      if (!saved) { res.status(412).send('Precondition Failed'); return; }
-      log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event updated');
-      announceCalendarChange([calendarId], { action: 'update', ids: [id] });
-      res.set('ETag', etagFor(saved.id, saved.updatedAt)).status(204).send();
-    } else {
-      const saved = await prisma.calendarEvent.create({ data: { id, calendarId, ...fields }, select: { id: true, updatedAt: true } });
-      log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event created');
-      announceCalendarChange([calendarId], { action: 'create', ids: [id] });
-      res.set('ETag', etagFor(saved.id, saved.updatedAt)).status(201).send();
-    }
-  } catch (err) {
+  // 10.24.8: an update writes only the version the checks above (If-Match, calendar, masking)
+  // were made on — a concurrent change or move in between answers 412 instead of being overwritten
+  const saved = existing
+    ? await saveCalendarEvent({ event: existing, icalData, uid, ifUpdatedAt: existing.updatedAt })
+    : await insertCalendarEvent({ id, calendarId, uid, icalData });
+  if (!saved.ok) {
     // Concurrent PUT with the same UID (or resource name) — answer the precondition, not 500
-    if (isUniqueViolation(err)) { sendUidConflict(res, href); return; }
-    throw err;
+    if (saved.reason === 'uid-clash') sendUidConflict(res, href);
+    else if (saved.reason === 'conflict') res.status(412).send('Precondition Failed');
+    else res.status(400).send('Bad Request');
+    return;
   }
+  log.info({ userId, eventId: id, perm: access.permission }, existing ? 'CalDAV event updated' : 'CalDAV event created');
+  res.set('ETag', etagFor(saved.event.id, saved.event.updatedAt)).status(existing ? 204 : 201).send();
 }));
 
 // DELETE /calendars/:userId/:calendarId/:eventId.ics — OWNER + WRITE grantees
@@ -857,7 +786,7 @@ caldavRouter.delete('/calendars/:userId/:calendarId/:eventId', asyncHandler(asyn
   const id = eventId.replace(/\.ics$/, '');
   const href = eventHref(userId, calendarId, id);
 
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Not Found'); return; }
   if (access.permission === 'READ') { sendNeedPrivileges(res, href, 'unbind'); return; }
 
@@ -880,17 +809,11 @@ caldavRouter.delete('/calendars/:userId/:calendarId/:eventId', asyncHandler(asyn
   }
 
   // 10.24.8: only the version checked above; the tombstone rolls back with a stale delete
-  try {
-    await deleteWithTombstones(davCalendarCollection(calendarId), [id], eventHiddenFromGrantees(event.icalData, event.classification), async (tx) => {
-      const { count } = await tx.calendarEvent.deleteMany({ where: { id, calendarId, updatedAt: event.updatedAt } });
-      if (count === 0) throw new StaleWriteError();
-    });
-  } catch (err) {
-    if (err instanceof StaleWriteError) { res.status(412).send('Precondition Failed'); return; }
-    throw err;
+  if (!(await removeCalendarEvent({ ...event, calendarId }, { ifUpdatedAt: event.updatedAt }))) {
+    res.status(412).send('Precondition Failed');
+    return;
   }
   log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event deleted');
-  announceCalendarChange([calendarId], { action: 'delete', ids: [id] });
   res.status(204).send();
 }));
 
@@ -905,7 +828,7 @@ caldavRouter.all('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
     res.set('Allow', 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH').status(405).send('Method Not Allowed');
     return;
   }
-  const access = await getDavAccess(userId, calendarId);
+  const access = await canAccessCalendar(userId, calendarId, 'READ');
   if (!access) { res.status(404).send('Not Found'); return; }
   const event = await prisma.calendarEvent.findFirst({
     where: { id, calendarId },

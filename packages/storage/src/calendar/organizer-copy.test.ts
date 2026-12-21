@@ -1,15 +1,17 @@
 /**
  * 9.5: whose copy of a meeting is written — the organizer's own copy (it sends
  * invitations / cancellations) or an attendee's copy (changes only itself).
- * Run: node --import tsx --test src/lib/organizer-copy.test.ts  (in packages/api-gateway)
+ * Run: node --import tsx --import ./src/test-support/realtime-off.ts --test src/calendar/organizer-copy.test.ts
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFakePrisma, setTestEnv } from '../test-support/fake-prisma.js';
 
-setTestEnv();
+process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
+process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
+process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 
-installFakePrisma({
+(globalThis as Record<string, unknown>)['__prisma'] = {
+  $on: () => undefined,
   user: { findUnique: async (a: unknown) => ((a as { where: { id: string } }).where.id === 'bob' ? { email: 'Bob@Example.com' } : null) },
   emailAlias: {
     findFirst: async (a: unknown) => {
@@ -17,7 +19,7 @@ installFakePrisma({
       return where.targetUserId.in.includes('alice') && where.address.equals === 'sales@example.com' ? { id: 'al1' } : null;
     },
   },
-});
+};
 
 const { isOrganizerCopy } = await import('./organizer-copy.js');
 

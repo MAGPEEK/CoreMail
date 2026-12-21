@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
 import {
   attendeesWithResponse, buildITipReplyIcs, buildITipReplyMime, calendarObjectForInvitee,
-  announceCalendarChange, deleteCalendarEventRow, expunge, findITipRequest, findOwnAttendee, isWebmailFeatureEnabled, loadRawMessage, moveMessages,
+  expunge, insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, findITipRequest, findOwnAttendee, isWebmailFeatureEnabled, loadRawMessage, moveMessages,
   consumeSendRate, type ITipPartstat, type RawSourceMessage, type SendRateDecision,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -101,7 +101,7 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
   }
   const existing = await prisma.calendarEvent.findFirst({
     where: { uid: { equals: ev.uid, mode: 'insensitive' }, calendar: { userId } },
-    select: { id: true, calendarId: true, sequence: true, organizer: true, classification: true, icalData: true },
+    select: { id: true, calendarId: true, sequence: true, organizer: true, classification: true, icalData: true, updatedAt: true },
   });
   // An existing event with this UID is only updated or deleted when the request comes
   // from the same organizer. Otherwise anybody who learnt a UID (e.g. from an invite the
@@ -113,8 +113,7 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
   let calendarId: string | undefined;
   if (partstat === 'DECLINED') {
     if (existing) {
-      await deleteCalendarEventRow(existing);
-      announceCalendarChange([existing.calendarId], { action: 'delete', ids: [existing.id] });
+      await removeCalendarEvent(existing);
     }
   } else {
     // Audit F1: an invite whose rule every expansion would spend seconds of CPU on is not stored
@@ -127,29 +126,23 @@ async function respond(req: WbxmlElement, userId: string, deps: MeetingResponseD
       ? { id: existing.calendarId }
       : await prisma.calendar.findFirst({ where: { userId }, orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }, { createdAt: 'asc' }], select: { id: true } });
     if (!calendar) return result(MEETING_STATUS.MAILBOX_ERROR);
-    const data = {
-      icalData: calendarObjectForInvitee(request, responder, partstat),
+    const icalData = calendarObjectForInvitee(request, responder, partstat);
+    // the columns come from the stored object; these are kept as the response wrote them before
+    // the event store (the caller's answer as status / show-as, a subject fallback, the change key)
+    const overrides = {
       summary: ev.summary || '(no subject)',
-      description: ev.description,
-      location: ev.location,
-      dtStart: ev.start,
-      dtEnd: ev.end,
-      allDay: ev.allDay,
       recurring: ev.rrule !== null,
-      rrule: ev.rrule,
-      organizer: ev.organizer,
-      attendees: attendeesWithResponse(ev, responder, partstat),
+      attendees: attendeesWithResponse(ev, responder, partstat) as object[],
       status: partstat === 'TENTATIVE' ? 'TENTATIVE' : 'CONFIRMED',
-      classification: ev.classification,
       showAs: partstat === 'TENTATIVE' ? 'TENTATIVE' : ev.showAs,
       sequence: ev.sequence ?? 0,
       changeKey: Date.now().toString(36),
     };
     const saved = existing
-      ? await prisma.calendarEvent.update({ where: { id: existing.id }, data, select: { id: true } })
-      : await prisma.calendarEvent.create({ data: { ...data, calendarId: calendar.id, uid: ev.uid }, select: { id: true } });
-    calendarId = saved.id;
-    announceCalendarChange([calendar.id], { action: existing ? 'update' : 'create', ids: [saved.id] });
+      ? await saveCalendarEvent({ event: existing, icalData, overrides })
+      : await insertCalendarEvent({ calendarId: calendar.id, uid: ev.uid, icalData, overrides });
+    if (!saved.ok) return result(saved.reason === 'invalid' ? MEETING_STATUS.INVALID_REQUEST : MEETING_STATUS.SERVER_ERROR);
+    calendarId = saved.event.id;
   }
 
   // 2. iTIP REPLY to the organizer (not to ourselves) — only when the server is asked to

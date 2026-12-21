@@ -3,19 +3,19 @@
  * ActiveSync) — the default one as FolderSync type 8, the others as type 13.
  *
  * Writes follow the device-protocol writer of CalDAV: the calendar object is built / patched
- * (pim/calendar-ical.ts), the row columns are derived from the object, and owner + grantees
- * hear about it through announceCalendarChange
- * (realtime). Meeting invitations to people are not sent by the server: an ActiveSync device
+ * (pim/calendar-ical.ts) and stored through the calendar event store (@coremail/storage
+ * calendar/event-store.ts), which derives the row columns from the object and announces the
+ * change to owner + grantees (realtime). Meeting invitations to people are not sent by the server: an ActiveSync device
  * sends them itself (SendMail with text/calendar), as for MeetingResponse before 16.0.
  */
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@coremail/storage/prisma';
-import { announceCalendarChange, deleteCalendarEventRow, recordEventTombstone } from '@coremail/storage';
+import { insertCalendarEvent, moveCalendarEvent, removeCalendarEvent, saveCalendarEvent } from '@coremail/storage';
 import { parseCalendarObject } from '@coremail/core/calendar';
 import type { WbxmlElement } from '../wbxml.js';
 import { filterCutoff } from '../commands/body.js';
 import { parseCalendar, renderCalendar, type CalendarInput } from './calendar-codec.js';
-import { changedEventIcal, columnsOf, newEventIcal, parsedEvent, type CalendarRow } from './calendar-ical.js';
+import { changedEventIcal, newEventIcal, parsedEvent, type CalendarRow } from './calendar-ical.js';
 import { PIM_STATUS, versionOf, type PimClassModule, type PimCollection, type WriteContext, type WriteResult } from './types.js';
 
 const PREFIX = 'cal:';
@@ -32,12 +32,10 @@ async function findEvent(col: PimCollection, id: string): Promise<CalendarRow | 
   return prisma.calendarEvent.findFirst({ where: { id, calendarId: col.key }, select: EVENT_SELECT }) as Promise<CalendarRow | null>;
 }
 
-async function saveChange(row: CalendarRow, icalData: string, calendarIds: string[], extra: { calendarId?: string } = {}): Promise<WriteResult> {
-  const columns = columnsOf(icalData);
-  if (!columns) return { ok: false, status: PIM_STATUS.CONVERSION_ERROR };
-  const saved = await prisma.calendarEvent.update({ where: { id: row.id }, data: { ...columns, ...extra }, select: { id: true, updatedAt: true } });
-  announceCalendarChange(calendarIds, { action: 'update', ids: [row.id] });
-  return { ok: true, serverId: saved.id, version: versionOf(saved.updatedAt) };
+async function saveChange(row: CalendarRow, icalData: string): Promise<WriteResult> {
+  const saved = await saveCalendarEvent({ event: row, icalData });
+  if (!saved.ok) return { ok: false, status: PIM_STATUS.CONVERSION_ERROR };
+  return { ok: true, serverId: saved.event.id, version: versionOf(saved.event.updatedAt) };
 }
 
 /**
@@ -54,7 +52,7 @@ function differsFromDevice(stored: string, input: CalendarInput, before: Calenda
 /** A device Change of a stored event (also an Add whose UID the calendar already has). */
 async function changeEvent(col: PimCollection, row: CalendarRow, input: CalendarInput, ctx: WriteContext): Promise<WriteResult> {
   const stored = changedEventIcal(row, input, ctx);
-  const result = await saveChange(row, stored, [col.key]);
+  const result = await saveChange(row, stored);
   return result.ok && differsFromDevice(stored, input, row) ? { ...result, normalized: true } : result;
 }
 
@@ -117,11 +115,12 @@ export const calendarModule: PimClassModule<CalendarRow> = {
     }
     const uid = input.uid ?? randomUUID();
     const icalData = newEventIcal(input, ctx, uid);
-    const columns = icalData ? columnsOf(icalData) : null;
-    if (!icalData || !columns) return { ok: false, status: PIM_STATUS.CONVERSION_ERROR };
-    const saved = await prisma.calendarEvent.create({ data: { calendarId: col.key, uid, ...columns }, select: { id: true, updatedAt: true } });
-    announceCalendarChange([col.key], { action: 'create', ids: [saved.id] });
-    return { ok: true, serverId: saved.id, version: versionOf(saved.updatedAt), ...(differsFromDevice(icalData, input, null) ? { normalized: true } : {}) };
+    if (!icalData) return { ok: false, status: PIM_STATUS.CONVERSION_ERROR };
+    const saved = await insertCalendarEvent({ calendarId: col.key, uid, icalData });
+    // a UID created concurrently: the device retries, and the retry merges into that event
+    if (!saved.ok) return { ok: false, status: saved.reason === 'uid-clash' ? PIM_STATUS.RETRY : PIM_STATUS.CONVERSION_ERROR };
+    const { event } = saved;
+    return { ok: true, serverId: event.id, version: versionOf(event.updatedAt), ...(differsFromDevice(icalData, input, null) ? { normalized: true } : {}) };
   },
 
   async update(col, serverId, data, ctx) {
@@ -133,8 +132,7 @@ export const calendarModule: PimClassModule<CalendarRow> = {
   async remove(col, serverId) {
     const row = await findEvent(col, serverId);
     if (!row) return false;
-    await deleteCalendarEventRow(row);
-    announceCalendarChange([col.key], { action: 'delete', ids: [row.id] });
+    await removeCalendarEvent(row);
     return true;
   },
 
@@ -149,12 +147,10 @@ export const calendarModule: PimClassModule<CalendarRow> = {
   async move(src, dst, serverId) {
     const row = await findEvent(src, serverId);
     if (!row) return { ok: false, status: PIM_STATUS.OBJECT_NOT_FOUND };
-    // a UID is unique per calendar: the destination must not have this event already
-    const clash = await prisma.calendarEvent.findFirst({ where: { calendarId: dst.key, uid: row.uid }, select: { id: true } });
-    if (clash) return { ok: false, status: PIM_STATUS.OBJECT_NOT_FOUND };
-    const moved = await saveChange(row, row.icalData, [src.key, dst.key], { calendarId: dst.key });
-    // gone from the source calendar for its CalDAV clients
-    if (moved.ok) await recordEventTombstone({ id: row.id, calendarId: src.key, classification: row.classification, icalData: row.icalData });
-    return moved;
+    // a UID is unique per calendar: a destination that has this event already is refused (uid-clash);
+    // the store leaves the tombstone in the source calendar for its CalDAV clients
+    const moved = await moveCalendarEvent({ ownerId: src.userId, eventId: row.id, toCalendarId: dst.key, copy: false });
+    if (!moved.ok) return { ok: false, status: PIM_STATUS.OBJECT_NOT_FOUND };
+    return { ok: true, serverId: moved.id, version: versionOf(moved.updatedAt) };
   },
 };

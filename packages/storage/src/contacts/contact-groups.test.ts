@@ -11,10 +11,11 @@ process.env['JWT_SECRET'] ??= 'test-jwt-secret-0123456789abcdef0123456789';
 process.env['PEPPER'] ??= 'test-pepper-0123456789abcdef0123456789abcd';
 
 type Row = Record<string, unknown>;
-const db = { contact: [] as Row[], contactGroup: [] as Row[] };
+const db = { contact: [] as Row[], contactGroup: [] as Row[], davTombstone: [] as Row[] };
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([k, c]) => {
     if (k === 'OR') return (c as Row[]).some((w) => matches(row, w));
+    if (c instanceof Date) return row[k] instanceof Date && (row[k] as Date).getTime() === c.getTime();
     if (c && typeof c === 'object' && 'in' in (c as Row)) return ((c as Row)['in'] as unknown[]).includes(row[k]);
     if (c && typeof c === 'object' && 'contains' in (c as Row)) return String(row[k]).includes(String((c as Row)['contains']));
     return row[k] === c;
@@ -28,17 +29,55 @@ const fakeTable = (rows: Row[]) => ({
     loaded.push(...hit);
     return hit;
   },
-  update: async (a: { where: Row; data: Row }) => Object.assign(rows.find((r) => matches(r, a.where))!, a.data),
+  update: async (a: { where: Row; data: Row }) => {
+    const row = rows.find((r) => matches(r, a.where));
+    if (!row) throw new Error('Record to update not found');
+    return Object.assign(row, a.data, { updatedAt: new Date(Date.now() + rows.length) });
+  },
+  findFirst: async (a: { where: Row }) => rows.find((r) => matches(r, a.where)) ?? null,
+  create: async (a: { data: Row }) => {
+    const row = { id: `gen-${rows.length + 1}`, updatedAt: new Date(), ...a.data };
+    rows.push(row);
+    return row;
+  },
+  updateMany: async (a: { where: Row; data: Row }) => {
+    const hit = rows.filter((r) => matches(r, a.where));
+    for (const r of hit) Object.assign(r, a.data, { updatedAt: new Date(Date.now() + 1) });
+    return { count: hit.length };
+  },
+  delete: async (a: { where: Row }) => {
+    const i = rows.findIndex((r) => matches(r, a.where));
+    if (i < 0) throw new Error('Record to delete does not exist');
+    return rows.splice(i, 1)[0];
+  },
+  deleteMany: async (a: { where: Row }) => {
+    const hit = rows.filter((r) => matches(r, a.where));
+    for (const r of hit) rows.splice(rows.indexOf(r), 1);
+    return { count: hit.length };
+  },
+  createMany: async (a: { data: Row[] }) => { rows.push(...a.data); return { count: a.data.length }; },
 });
-(globalThis as unknown as { __prisma: unknown }).__prisma = {
+const fakeClient: Record<string, unknown> = {
   $on: () => undefined, contact: fakeTable(db.contact), contactGroup: fakeTable(db.contactGroup),
+  davTombstone: { ...fakeTable(db.davTombstone), deleteMany: async () => ({ count: 0 }) }, // prune: nothing expires here
 };
+// shortcut: no rollback — a throwing callback leaves earlier writes in place (enough for these tests)
+fakeClient['$transaction'] = async (fn: (tx: unknown) => Promise<unknown>) => fn(fakeClient);
+(globalThis as unknown as { __prisma: unknown }).__prisma = fakeClient;
+
+/** Realtime events the store published ({ user, event }). */
+const published: Array<{ channel: string; event: Row }> = [];
+(globalThis as unknown as { __realtimeRedis: unknown }).__realtimeRedis = {
+  publish: async (channel: string, message: string) => { published.push({ channel, event: JSON.parse(message) as Row }); return 1; },
+};
+const settled = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 const {
   applyContactGroup, contactGroupFromVcard, expandGroupMembers, isGroupVcard, memberFromUri, membersFromJson,
-  detachCardFromGroups, ensureContactUid, expandContactGroup, contactGroupColumns, contactGroupColumnsFromVcard, resolveCards, findContactUidOwner,
+  detachCardFromGroups, ensureContactUid, createContactGroupRow, updateContactGroupRow, deleteContactGroupRow, expandContactGroup, contactGroupColumns, contactGroupColumnsFromVcard, resolveCards, findContactUidOwner,
   buildContactVcard, finalizeContactCard, emptyContactCard, vcardUidKey,
 } = await import('./index.js');
+const { StaleWriteError } = await import('../task-store.js');
 
 const lines = (v: string): string[] => v.replace(/\r\n[ \t]/g, '').split('\r\n').filter(Boolean);
 
@@ -203,4 +242,57 @@ test('membersFromJson drops stored members with control characters', () => {
     { kind: 'card', uid: 'u\n1' },
     { kind: 'address', address: 'b@example.com', name: 'B\r\nX' },
   ]), [{ kind: 'address', address: 'b@example.com', name: '' }]);
+});
+
+test('group writer: create, replace the member set, stale write refused, announce once per write', async () => {
+  published.length = 0;
+  const created = await createContactGroupRow('w1', contactGroupColumns('', 'Team', [{ kind: 'address', address: 'a@x.example', name: 'A' }]), { id: 'wg1' });
+  assert.equal(created.id, 'wg1');
+  assert.deepEqual(created.members, [{ kind: 'address', address: 'a@x.example', name: 'A' }]);
+  await settled();
+  assert.deepEqual(published.map((p) => p.event), [{ type: 'contacts', action: 'create', ids: ['wg1'] }]);
+
+  const before = created.updatedAt as Date;
+  const members = [{ kind: 'card' as const, uid: 'M-1' }, { kind: 'address' as const, address: 'b@x.example', name: '' }];
+  const updated = await updateContactGroupRow('w1', 'wg1', contactGroupColumns(String(created.vcardData), 'Team 2', members), { expectedUpdatedAt: before });
+  assert.equal(updated.name, 'Team 2');
+  assert.deepEqual(updated.members, members, 'the member list is replaced, not merged');
+  assert.ok(!String(updated.vcardData).includes('a@x.example'), 'the vCard follows the members');
+  assert.ok((updated.updatedAt as Date).getTime() > before.getTime(), 'new version');
+
+  await assert.rejects(
+    updateContactGroupRow('w1', 'wg1', contactGroupColumns('', 'Old', []), { expectedUpdatedAt: before }),
+    StaleWriteError, 'a write on the old version is refused',
+  );
+  assert.equal(db.contactGroup.find((r) => r['id'] === 'wg1')!['name'], 'Team 2', 'nothing written');
+
+  published.length = 0;
+  await updateContactGroupRow('w1', 'wg1', contactGroupColumns('', 'Quiet', []), { announce: false });
+  await settled();
+  assert.deepEqual(published, [], 'announce: false leaves the announcement to the caller');
+});
+
+test('group writer: delete records a tombstone, leaves its parent groups and announces both', async () => {
+  const child = await createContactGroupRow('w2', contactGroupColumns('', 'Child', []), { id: 'wc', announce: false });
+  await createContactGroupRow('w2', contactGroupColumns('', 'Parent', [{ kind: 'card', uid: String(child.uid) }]), { id: 'wp', announce: false });
+  db.davTombstone.length = 0;
+  published.length = 0;
+
+  await assert.rejects(
+    deleteContactGroupRow('w2', child, { expectedUpdatedAt: new Date(0) }), StaleWriteError, 'only the checked version is deleted',
+  );
+  assert.ok(db.contactGroup.some((r) => r['id'] === 'wc'));
+
+  assert.deepEqual(await deleteContactGroupRow('w2', { id: 'wc', vcardData: String(child.vcardData) }, { expectedUpdatedAt: child.updatedAt as Date }), ['wp']);
+  assert.ok(!db.contactGroup.some((r) => r['id'] === 'wc'));
+  assert.deepEqual(db.davTombstone.map((t) => [t['collection'], t['resourceId'], t['hidden']]), [['contacts:w2', 'wc', false]]);
+  assert.deepEqual(db.contactGroup.find((r) => r['id'] === 'wp')!['members'], [], 'the parent lost its member');
+  await settled();
+  assert.deepEqual(published.map((p) => p.event), [
+    { type: 'contacts', action: 'delete', ids: ['wc'] },
+    { type: 'contacts', action: 'update', ids: ['wp'] },
+  ]);
+
+  await deleteContactGroupRow('w2', { id: 'wp', uid: '', vcardData: '' }, { announce: false });
+  assert.ok(!db.contactGroup.some((r) => r['id'] === 'wp'));
 });

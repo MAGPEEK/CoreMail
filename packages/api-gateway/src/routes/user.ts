@@ -12,7 +12,7 @@ import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, removeCredentials
 import { audit, auditContext } from '../lib/audit.js';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
-import { announceFolderListChange, renewFolders } from '@coremail/storage';
+import { announceFolderListChange, insertCalendarEvent, renewFolders, saveCalendarEvent } from '@coremail/storage';
 import { allowedAreas, isAdminRole } from '../lib/rbac.js';
 import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxes, foreignMailboxRef, type SharedMailboxAccess } from '../lib/mailbox-access.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
@@ -283,17 +283,10 @@ userRouter.put('/oof', async (req: Request, res: Response) => {
           'END:VCALENDAR',
         ].join('\r\n');
 
-        const existing = await prisma.calendarEvent.findFirst({ where: { calendarId: calendar.id, uid } });
-        if (existing) {
-          await prisma.calendarEvent.update({
-            where: { id: existing.id },
-            data: { icalData: ical, summary: 'Abwesenheit', dtStart: oofStart, dtEnd: oofEnd, showAs: 'FREE' },
-          });
-        } else {
-          await prisma.calendarEvent.create({
-            data: { calendarId: calendar.id, uid, icalData: ical, summary: 'Abwesenheit', dtStart: oofStart, dtEnd: oofEnd, showAs: 'FREE' },
-          });
-        }
+        // the columns (summary, period, TRANSP:TRANSPARENT as show-as free) come from the object
+        const existing = await prisma.calendarEvent.findFirst({ where: { calendarId: calendar.id, uid }, select: { id: true, calendarId: true } });
+        if (existing) await saveCalendarEvent({ event: existing, icalData: ical });
+        else await insertCalendarEvent({ calendarId: calendar.id, uid, icalData: ical });
       }
     }
   }

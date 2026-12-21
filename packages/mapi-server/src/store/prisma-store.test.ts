@@ -532,7 +532,11 @@ test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL h
     icalData: `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:${id}\r\nDTSTART:20260310T090000Z\r\nSUMMARY:${id}\r\n${extra}END:VEVENT\r\nEND:VCALENDAR\r\n`,
   });
   const rows = [ev('e1', 'c2', 'PUBLIC'), ev('e2', 'c2', 'PUBLIC', 'CLASS:CONFIDENTIAL\r\n'), ev('e3', 'c2', 'CONFIDENTIAL'), ev('e4', 'c2', 'PRIVATE', 'CLASS:PRIVATE\r\n'), ev('e5', 'c3', 'PUBLIC')];
-  const shares = [{ calendarId: 'c2', granteeId: 'u1', permission: 'READ', calendar: { userId: 'u2' } }];
+  // storage listAccessibleCalendars reads the share with its calendar and owner (u1 also holds a self-share of c1: never a second entry)
+  const shares = [
+    { id: 's1', calendarId: 'c2', granteeId: 'u1', permission: 'READ', localColor: null, sortOrder: 0, calendar: { ...calendars[1]!, user: { displayName: 'u2', email: 'u2@example.test' } } },
+    { id: 's0', calendarId: 'c1', granteeId: 'u1', permission: 'WRITE', localColor: null, sortOrder: 0, calendar: { ...calendars[0]!, user: { displayName: 'u1', email: 'u1@example.test' } } },
+  ];
   type Where = Record<string, any>;
   const match = (e: Record<string, any>, w: Where): boolean => Object.entries(w).every(([k, v]) => {
     if (k === 'OR') return (v as Where[]).some((x) => match(e, x));
@@ -576,6 +580,7 @@ test('10.12 calendar grants: own calendars, a READ share (masked, CONFIDENTIAL h
     assert.deepEqual(await store.renameCalendar(OWN, 'c2', 'Mine'), { ok: false, reason: 'not-found' }, 'only the mailbox\'s own calendars');
 
     shares[0]!.permission = 'WRITE';
+    assert.deepEqual((await store.listCalendars(OWN)).map((c) => [c.id, c.access]), [['c1', 'owner'], ['c2', 'write']], 'storage calendar-access: a WRITE share writes, a self-share stays owner');
     assert.deepEqual(await store.updateCalendarEvent(OWN, 'e4', null, null), { ok: false, reason: 'not-found' }, 'a masked (PRIVATE) event is never written');
     assert.deepEqual(await store.updateCalendarEvent(OWN, 'e5', null, null), { ok: false, reason: 'not-found' }, 'an unshared calendar of the owner');
     assert.deepEqual(await store.moveCalendarEvent(OWN, 'e1', 'c1', false), { ok: false, reason: 'not-found' }, 'never out of the shared calendar');

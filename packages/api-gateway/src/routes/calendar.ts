@@ -2,14 +2,12 @@ import express, { Router, type Router as RouterType, type Request, type Response
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
-import { prisma, getProductName, announceCalendarChange, deleteCalendarEventRow, announceUserEvent, consumeSendRate, GAL_VISIBLE_WHERE, downloadBuffer } from '@coremail/storage';
-import { requireAuth } from '../middleware/auth.js';
 import {
-  canAccessCalendar,
-  listAccessibleCalendars,
-  stripGalPrefix,
-  maskEventForViewer,
-} from '../lib/calendar-access.js';
+  prisma, getProductName, announceCalendarChange, insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, type EventColumnOverrides, announceUserEvent, GAL_VISIBLE_WHERE, downloadBuffer,
+  canAccessCalendar, listAccessibleCalendars,
+  enqueueInvitation, buildEventUid, consumeInvitationRate, isOrganizerCopy, type EventData, type AttendeeData,
+} from '@coremail/storage';
+import { requireAuth } from '../middleware/auth.js';
 import { audit, auditContext } from '../lib/audit.js';
 import { notifyUserInbox } from '../lib/internal-notify.js';
 import { loadPreferences } from '../lib/preferences-store.js';
@@ -17,20 +15,13 @@ import { createBullMqConnection, createLogger, type UserEventAction } from '@cor
 import { announceOnWrite } from '../lib/realtime.js';
 import { Queue } from 'bullmq';
 import {
-  enqueueInvitation,
-  buildEventUid,
-  type EventData,
-  type AttendeeData,
-} from '../lib/imip.js';
-import {
   buildVCalendar, patchVEvent, normalizeAllDayRange, parseIcal, findMainVEvent, getProperty, granteeMayWrite, parseCalendarObject, SHOW_AS_VALUES,
-  stricterClassification,
+  stricterClassification, granteeView, MASKED_SUMMARY,
   type AlarmSpec, type ShowAs, type VEventFields, type VEventPatch,
 } from '@coremail/core/calendar';
 import { excludeOccurrence, isSeriesOccurrence, upsertOccurrence } from '@coremail/core/calendar-exceptions';
 import { expandStoredEvent, recurrenceRuleProblem } from '../lib/recurrence.js';
 import { busyForUser, freeBusyDirectory, MAX_BUSY_BLOCKS } from '../lib/calendar-busy.js';
-import { isOrganizerCopy } from '../lib/organizer-copy.js';
 import { calendarSchedulingRouter } from './calendar-scheduling.js';
 import { findReadableAttachment } from '../lib/mailbox-access.js';
 import { splitIcsObjects } from '../lib/ics-import.js';
@@ -42,6 +33,47 @@ import { splitIcsObjects } from '../lib/ics-import.js';
  */
 function isProtectedForGrantee(event: { classification: string | null; icalData?: string | null }): boolean {
   return !granteeMayWrite(event.icalData, event.classification);
+}
+
+/**
+ * What a grantee sees of one event or occurrence (`classification` = its effective class):
+ * `granteeView` decides; its `masked` covers the whole object, so a PUBLIC occurrence (or the
+ * master) of a series with a PRIVATE override stays readable — masked only when the occurrence's
+ * own class (stricter of column, override and the master's CLASS) is not PUBLIC.
+ */
+function granteeSees(icalData: string, classification: string | null): 'hidden' | 'masked' | 'clear' {
+  const view = granteeView(icalData, classification, false);
+  if (!view) return 'hidden';
+  if (!view.masked) return 'clear';
+  const root = parseIcal(icalData);
+  const master = root ? findMainVEvent(root) : null;
+  return stricterClassification(classification, master ? getProperty(master, 'CLASS')?.value : null) === 'PUBLIC' ? 'clear' : 'masked';
+}
+
+/** JSON fields of an event a grantee sees masked (PRIVATE: busy, no details). */
+const MASKED_EVENT_FIELDS = { summary: MASKED_SUMMARY, description: '', location: '', organizer: null, attendees: [] as unknown[] };
+
+/** Accepts IDs with a `gal-` prefix (as delivered by the frontend autocomplete) and strips it; other known prefixes too. */
+function stripGalPrefix(id: string): string {
+  return id.replace(/^(gal|ext|grp|user)-/, '');
+}
+
+/** The webmail's calendar list: own + shared, a shared one with the grantee-local colour and order. */
+async function calendarList(userId: string) {
+  return (await listAccessibleCalendars(userId)).map(({ calendar: c, permission, share }) => ({
+    id: c.id,
+    name: c.name,
+    color: share?.localColor ?? c.color,
+    icon: c.icon,
+    sortOrder: share ? share.sortOrder : c.sortOrder,
+    isDefault: share ? false : c.isDefault,
+    shared: share !== null,
+    ownerId: c.userId,
+    ownerDisplayName: share?.ownerDisplayName ?? null,
+    ownerEmail: share?.ownerEmail ?? null,
+    permission,
+    ...(share ? { shareId: share.id } : {}),
+  }));
 }
 
 /**
@@ -173,30 +205,23 @@ function getOutboundQueue(): Queue {
   if (!_outboundQueue) {
     _outboundQueue = new Queue('smtp-outbound', {
       connection: createBullMqConnection(),
-      // retry/retention per job from QueueSettings (lib/imip.ts → getOutboundJobOptions)
+      // retry/retention per job from QueueSettings (storage calendar/imip.ts → getOutboundJobOptions)
     });
   }
   return _outboundQueue;
 }
 
-/** 10.5 review: the addresses an invitation / update / cancellation is mailed to (as sendInvitations). */
-export function invitationRecipientCount(attendees: unknown): number {
-  return attendeeEntries(attendees).filter((a) => typeof a['email'] === 'string' && a['email'].includes('@')).length;
-}
-
 /**
  * 10.5 review: invitations, updates and cancellations are mail the acting
  * user's account sends — every attendee counts against the user's hourly send
- * rate (storage submission-rate.ts, shared with /mail/send, SMTP, ActiveSync,
- * JMAP, MAPI; protocol `calendar`). Called BEFORE the change is stored: over
+ * rate (storage consumeInvitationRate → submission-rate.ts, shared with /mail/send,
+ * SMTP, ActiveSync, JMAP, MAPI; protocol `calendar`). Called BEFORE the change is stored: over
  * the limit the request is answered 429 (Retry-After, code SEND_RATE_LIMITED,
  * like /mail/send) and nothing changes. true = go ahead (also without attendees).
  */
 async function invitationRateAllowed(req: Request, res: Response, attendees: unknown): Promise<boolean> {
-  const recipients = invitationRecipientCount(attendees);
-  if (recipients === 0) return true;
-  const rate = await consumeSendRate({
-    userId: req.apiUser!.userId, recipients, protocol: 'calendar', ...(req.ip ? { ipAddress: req.ip } : {}),
+  const rate = await consumeInvitationRate({
+    userId: req.apiUser!.userId, attendees, ...(req.ip ? { ipAddress: req.ip } : {}),
   });
   if (rate.allowed) return true;
   res.setHeader('Retry-After', String(rate.retryAfterSec));
@@ -292,14 +317,14 @@ async function sendInvitations(opts: {
 calendarRouter.get('/', async (req: Request, res: Response) => {
   const userId = req.apiUser!.userId;
 
-  let calendars = await listAccessibleCalendars(userId);
+  let calendars = await calendarList(userId);
 
   // Lazy provisioning: only if the user has NO own calendar at all yet.
   if (!calendars.some((c) => !c.shared)) {
     await prisma.calendar.create({
       data: { userId, name: 'Kalender', color: '#0078D4', isDefault: true, sortOrder: 0 },
     });
-    calendars = await listAccessibleCalendars(userId);
+    calendars = await calendarList(userId);
   }
 
   res.json(calendars);
@@ -880,29 +905,24 @@ calendarRouter.get('/events', async (req: Request, res: Response) => {
     ownerByCalendar.set(calendarIdParam, access.isOwner);
   } else {
     const accessible = await listAccessibleCalendars(userId);
-    calIds = accessible.map((c) => c.id);
-    for (const c of accessible) ownerByCalendar.set(c.id, c.permission === 'OWNER');
+    calIds = accessible.map((c) => c.calendar.id);
+    for (const c of accessible) ownerByCalendar.set(c.calendar.id, c.permission === 'OWNER');
   }
 
   if (calIds.length === 0) { res.json([]); return; }
 
   // Overlap semantics (dtStart < end AND dtEnd > start); recurring series are
   // loaded whenever they started before the window end and expanded server-side.
-  const rows = await prisma.calendarEvent.findMany({
+  const events = await prisma.calendarEvent.findMany({
     where: {
       calendarId: { in: calIds },
       dtStart: { lt: end },
       OR: [{ dtEnd: { gt: start } }, { recurring: true }, { rrule: { not: null } }],
     },
-    select: EVENT_LIST_COLUMNS,
+    // the raw iCal of every row: series expansion, the owner's reminder + response, a grantee's view (granteeView)
+    select: { ...EVENT_LIST_COLUMNS, icalData: true },
     orderBy: { dtStart: 'asc' },
   });
-  // The raw iCal only where it is used: series expansion and the owner's reminder + response
-  const needIcal = rows.filter((ev) => ev.recurring || ev.rrule !== null || ownerByCalendar.get(ev.calendarId) === true).map((ev) => ev.id);
-  const icalById = new Map(needIcal.length === 0 ? [] : (await prisma.calendarEvent.findMany({
-    where: { id: { in: needIcal } }, select: { id: true, icalData: true },
-  })).map((r) => [r.id, r.icalData] as const));
-  const events = rows.map((ev) => ({ ...ev, icalData: icalById.get(ev.id) ?? '' }));
 
   // One entry per occurrence. Non-recurring events keep their shape; instances of a
   // series carry `recurrenceId` (original start) and `instanceId` = "<id>:<recurrenceId>".
@@ -927,17 +947,20 @@ calendarRouter.get('/events', async (req: Request, res: Response) => {
     .filter((ev) => ownerByCalendar.get(ev.calendarId) === true)
     .map((ev) => [ev.id, eventReminder(ev.icalData)] as const));
 
-  // Masking: PRIVATE → details replaced by "Beschäftigt"; CONFIDENTIAL → hidden
+  // Grantees (granteeView): PRIVATE → details replaced by "Beschäftigt"; CONFIDENTIAL → hidden.
   // The raw iCal is only returned to the owner (it would leak masked PRIVATE details).
-  const masked = instances
-    .map((ev) => {
-      const isOwner = ownerByCalendar.get(ev.calendarId) === true;
-      const { icalData, ...rest } = ev;
-      return maskEventForViewer(isOwner ? { ...rest, icalData, reminder: reminders.get(ev.id) ?? null } : rest, isOwner);
-    })
-    .filter((ev): ev is NonNullable<typeof ev> => ev !== null);
+  const seen = new Map<string, ReturnType<typeof granteeSees>>(); // one decision per event and occurrence class
+  const visible = instances.flatMap((ev) => {
+    const { icalData, ...rest } = ev;
+    if (ownerByCalendar.get(ev.calendarId) === true) return [{ ...rest, icalData, reminder: reminders.get(ev.id) ?? null }];
+    const key = `${ev.id}\n${ev.classification}`;
+    const sees = seen.get(key) ?? granteeSees(icalData, ev.classification);
+    seen.set(key, sees);
+    if (sees === 'hidden') return [];
+    return [sees === 'masked' ? { ...rest, ...MASKED_EVENT_FIELDS } : rest];
+  });
 
-  res.json(masked);
+  res.json(visible);
 });
 
 // v3.18.27 — GET /api/v1/calendar/events/:id (detail load for the edit dialog)
@@ -980,16 +1003,15 @@ calendarRouter.get('/events/:id', async (req: Request, res: Response) => {
 
   // Masking for PRIVATE/CONFIDENTIAL for grantees (incl. a private override of a public series)
   if (!access.isOwner) {
-    const cls = (event.classification ?? 'PUBLIC').toUpperCase();
-    if (cls === 'CONFIDENTIAL') {
+    const sees = granteeSees(icalData, event.classification);
+    if (sees === 'hidden') {
       res.status(404).json({ error: 'Event not found' });
       return;
     }
-    if (cls === 'PRIVATE' || (occurrence && isProtectedForGrantee(stored))) {
+    if (sees === 'masked' || (occurrence && isProtectedForGrantee(stored))) {
       res.json({
         ...event,
-        summary: 'Beschäftigt', description: '', location: '',
-        attendees: [], organizer: null,
+        ...MASKED_EVENT_FIELDS,
         ...extras,
         readOnly: true, canWrite: false,
       });
@@ -1095,26 +1117,10 @@ calendarRouter.post('/events', async (req: Request, res: Response) => {
     alarm: alarmFrom(reminderMinutes, parsed.data.reminderByMail === true, organizer.email),
   });
 
-  const event = await prisma.calendarEvent.create({
-    data: {
-      calendarId,
-      uid,
-      summary,
-      description,
-      location,
-      dtStart: range.start,
-      dtEnd: range.end,
-      allDay,
-      recurring: recurring || rruleValue !== null,
-      rrule: rruleValue,
-      icalData,
-      classification,
-      showAs,
-      organizer: organizer.email,
-      attendees: attendeesJson as object[],
-      sequence: 0,
-    },
-  });
+  // the columns come from the object; the client's recurring flag counts even without a rule
+  const created = await insertCalendarEvent({ calendarId, uid, icalData, overrides: { recurring: recurring || rruleValue !== null } });
+  if (!created.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+  const event = created.event;
 
   // v3.18.25 A5: send iMIP REQUEST to all attendees (fire-and-forget)
   if (attendees.length > 0) {
@@ -1126,7 +1132,6 @@ calendarRouter.post('/events', async (req: Request, res: Response) => {
     });
   }
 
-  announceCalendarChange([event.calendarId], { action: 'create', ids: [event.id] });
   res.status(201).json(event);
 });
 
@@ -1189,33 +1194,12 @@ calendarRouter.post('/import', express.text({ type: ['text/calendar', 'applicati
       skipped++;
       continue;
     }
-    try {
-      const saved = await prisma.calendarEvent.create({
-        data: {
-          calendarId, uid, icalData,
-          summary: ev.summary,
-          description: ev.description,
-          location: ev.location,
-          dtStart: ev.start,
-          dtEnd: ev.end,
-          allDay: ev.allDay,
-          rrule: ev.rrule,
-          recurring: ev.rrule !== null || ev.rdates.length > 0,
-          classification: ev.classification,
-          showAs: ev.showAs,
-          status: ev.status ?? 'CONFIRMED',
-          organizer: ev.organizer,
-          attendees: ev.attendees.map((a) => ({ ...a })),
-          ...(ev.sequence !== null ? { sequence: ev.sequence } : {}),
-        },
-        select: { id: true },
-      });
-      ids.push(saved.id);
-    } catch (err) {
-      // the same UID created concurrently: counts as already there
-      if ((err as { code?: unknown }).code === 'P2002') { skipped++; continue; }
-      throw err;
-    }
+    // one announcement for the whole import (below)
+    const saved = await insertCalendarEvent({ calendarId, uid, icalData, announce: false });
+    if (saved.ok) ids.push(saved.event.id);
+    // the same UID created concurrently: counts as already there
+    else if (saved.reason === 'uid-clash') skipped++;
+    else errors.push(`${label}: kein gültiger Termin`);
   }
   if (ids.length > 0) announceCalendarChange([calendarId], { action: 'create', ids });
   res.json({ imported: ids.length, skipped, errors });
@@ -1376,30 +1360,31 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     ...(alarm ? { alarm } : {}),
   });
 
-  const updated = await prisma.calendarEvent.update({
-    where: { id },
-    data: {
+  // the columns come from the patched object; kept as the API wrote them: the classification (a
+  // legacy row's column may be stricter than its object), the recurring flag of an event without a
+  // rule, and the attendees as the API built them (stored ones keep their iTIP reply bookkeeping)
+  const saved = await saveCalendarEvent({
+    event, icalData,
+    overrides: {
+      classification: effectiveClass,
+      recurring: effectiveRrule !== null || (rrule === undefined && event.recurring),
+      attendees: (attendeesChanged ? newAttendees : event.attendees) as object[],
+      sequence: newSequence,
+      // as before 10.25: the texts the client did not send, show-as unless sent, and the status stay
       summary: summary ?? event.summary,
       description: description ?? event.description,
       location: location ?? event.location,
-      dtStart: range.start,
-      dtEnd: range.end,
-      allDay: effectiveAllDay,
-      rrule: effectiveRrule,
-      recurring: effectiveRrule !== null || (rrule === undefined && event.recurring),
-      icalData,
-      classification: effectiveClass,
-      ...(parsed.data.showAs !== undefined ? { showAs: parsed.data.showAs } : {}),
-      ...(attendeesChanged ? { attendees: newAttendees as object[] } : {}),
-      sequence: newSequence,
+      showAs: parsed.data.showAs ?? event.showAs,
+      status: event.status,
     },
   });
+  if (!saved.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+  const updated = saved.event;
 
   // v3.18.25 A5: send REQUEST update to the attendees (with incremented SEQUENCE);
   // never from an attendee's copy
   if (willSendUpdate && organizerCopy) void notifyAttendees(updated, 'REQUEST');
 
-  announceCalendarChange([event.calendarId], { action: 'update', ids: [id] });
   res.json(updated);
 });
 
@@ -1432,8 +1417,9 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
     if (!view || !icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
     // 10.5 review: the cancellations count against the send rate — refused before anything changes
     if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-    const updated = await prisma.calendarEvent.update({ where: { id }, data: { icalData, sequence: event.sequence + 1 } });
-    announceCalendarChange([event.calendarId], { action: 'update', ids: [id] });
+    const saved = await saveCalendarEvent({ event, icalData, overrides: seriesKept(event, event.sequence + 1) });
+    if (!saved.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+    const updated = saved.event;
     if (organizerCopy) void notifyAttendees(updated, 'CANCEL', { ...occurrenceFields(view, event), recurrenceId: occurrence });
     res.json({ ok: true });
     return;
@@ -1441,8 +1427,7 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
 
   // 10.5 review: the cancellations count against the send rate — refused before anything changes
   if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-  await deleteCalendarEventRow(event);
-  announceCalendarChange([event.calendarId], { action: 'delete', ids: [id] });
+  await removeCalendarEvent(event);
   // v3.18.25 A5: CANCEL mails to all attendees (with sequence+1)
   if (organizerCopy) void notifyAttendees({ ...event, sequence: event.sequence + 1 }, 'CANCEL');
 
@@ -1452,14 +1437,26 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
 const EVENT_WRITE_SELECT = {
   id: true, calendarId: true, summary: true, description: true, location: true,
   uid: true, dtStart: true, dtEnd: true, allDay: true, recurring: true, rrule: true,
-  classification: true, sequence: true, organizer: true, attendees: true, icalData: true, showAs: true,
+  classification: true, sequence: true, organizer: true, attendees: true, icalData: true, showAs: true, status: true,
 } as const;
 
 type StoredEvent = {
   id: string; calendarId: string; summary: string; description: string; location: string; uid: string;
   dtStart: Date; dtEnd: Date; allDay: boolean; recurring: boolean; rrule: string | null; classification: string;
-  sequence: number; organizer: string | null; attendees: unknown; icalData: string; showAs: string;
+  sequence: number; organizer: string | null; attendees: unknown; icalData: string; showAs: string; status: string;
 };
+
+/**
+ * Row values an occurrence change keeps: the series SEQUENCE the invitations count on (raised on the
+ * row), the attendees with their iTIP reply bookkeeping, and the series' own columns (an occurrence
+ * change writes only the object and the sequence).
+ */
+function seriesKept(event: StoredEvent, sequence: number): EventColumnOverrides {
+  return {
+    sequence, attendees: event.attendees as object[], classification: event.classification, showAs: event.showAs,
+    status: event.status, recurring: event.recurring, summary: event.summary,
+  };
+}
 
 /** iMIP to the attendees of a meeting; no-op without attendees. */
 async function notifyAttendees(
@@ -1528,9 +1525,10 @@ async function updateOccurrence(
   if (!icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
   // 10.5 review: the update mails count against the send rate — refused before anything is stored
   if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-  const updated = await prisma.calendarEvent.update({ where: { id: event.id }, data: { icalData, sequence } });
+  const saved = await saveCalendarEvent({ event, icalData, overrides: seriesKept(event, sequence) });
+  if (!saved.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+  const updated = saved.event;
   const changed = occurrenceView(updated, occurrence) ?? view;
-  announceCalendarChange([event.calendarId], { action: 'update', ids: [event.id] });
   if (organizerCopy) void notifyAttendees(updated, 'REQUEST', { ...occurrenceFields(changed, updated), recurrenceId: occurrence });
   res.json({ ...updated, recurrenceId: occurrence.toISOString(), dtStart: changed.dtStart, dtEnd: changed.dtEnd });
 }

@@ -24,13 +24,15 @@
  * the event, so a write that keeps the version key (a bag-only save) still reaches the others.
  */
 import { randomUUID } from 'node:crypto';
+import type { CalendarEvent } from '@prisma/client';
 import { createLogger } from '@coremail/core';
 import { prisma } from '../prisma/index.js';
 import { announceCalendarChange, announceUserEvent } from '../realtime/announce.js';
-import { deleteCalendarEventRow, recordEventTombstone } from '../dav-tombstones.js';
+import { davCalendarCollection, deleteWithTombstones, eventHiddenFromGrantees, recordEventTombstone } from '../dav-tombstones.js';
 import { allocateModSeqs } from '../message-store.js';
+import { StaleWriteError } from '../task-store.js';
 import { granteeView, parseCalendarObject } from '@coremail/core/calendar';
-import { columnsOf, withUid } from './event-ical.js';
+import { columnsOf, withUid, type EventColumns } from './event-ical.js';
 
 const log = createLogger('calendar-event-store');
 
@@ -178,24 +180,138 @@ async function ownEvent(ownerId: string, eventId: string) {
 
 const uidOf = (icalData: string): string | null => parseCalendarObject(icalData)?.main.uid || null;
 
+/**
+ * 10.25: the only writer of CalendarEvent rows — REST, CalDAV, ActiveSync, MAPI, iTIP, OOF. The
+ * columns come from the calendar object (columnsOf); `overrides` are column values a writer keeps
+ * beside it (iTIP reply DTSTAMPs in `attendees`, a SEQUENCE the REST API counts on the row, the
+ * MeetingResponse status mapping). The functions below take a calendar / event the caller has
+ * already authorized; the MAPI functions further down check the owner themselves.
+ */
+export type EventColumnOverrides = Partial<Omit<EventColumns, 'icalData'>> & { changeKey?: string };
+
+export type EventSaveResult =
+  | { ok: true; event: CalendarEvent }
+  | { ok: false; reason: 'invalid' | 'uid-clash' | 'conflict' };
+
+/** The row an event delete / tombstone needs. */
+export type EventRef = { id: string; calendarId: string; classification: string | null; icalData: string };
+
+const isUniqueViolation = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === 'P2002';
+
+function rowData(icalData: string, overrides: EventColumnOverrides | undefined): EventColumns | null {
+  const columns = columnsOf(icalData);
+  return columns ? { ...columns, ...overrides } : null;
+}
+
+/**
+ * A new event. `uid` defaults to the object's UID; `id`: the CalDAV resource name. A UID (or id)
+ * the calendar already has is 'uid-clash' (also when created concurrently). `announce: false`:
+ * the caller announces a batch once (ics import).
+ */
+export async function insertCalendarEvent(input: {
+  calendarId: string; icalData: string; uid?: string; id?: string; overrides?: EventColumnOverrides;
+  announce?: boolean; props?: Buffer | null; mapi?: MapiWriteInfo;
+}): Promise<EventSaveResult> {
+  const columns = rowData(input.icalData, input.overrides);
+  const uid = input.uid ?? uidOf(input.icalData);
+  if (!columns || !uid) return { ok: false, reason: 'invalid' };
+  const data = { ...(input.id ? { id: input.id } : {}), calendarId: input.calendarId, uid, ...columns };
+  let event: CalendarEvent;
+  try {
+    event = input.props !== undefined || input.mapi
+      ? await prisma.$transaction(async (tx) => {
+        const row = await tx.calendarEvent.create({ data });
+        if (input.props !== undefined) await writeBag(tx, row.id, input.props, row.updatedAt);
+        if (input.mapi) await writeChangeNumber(tx, row.id, eventVersionKey(row.calendarId, row.updatedAt), input.mapi);
+        return row;
+      })
+      : await prisma.calendarEvent.create({ data });
+  } catch (err) {
+    if (isUniqueViolation(err)) return { ok: false, reason: 'uid-clash' };
+    throw err;
+  }
+  if (input.announce !== false) announceCalendarChange([event.calendarId], { action: 'create', ids: [event.id] });
+  return { ok: true, event };
+}
+
+/**
+ * A changed event. `icalData` null = the calendar object stays: only `overrides` are written (none:
+ * the row is not written and keeps its version — a MAPI bag-only save). `uid`: a new UID (CalDAV).
+ * `ifUpdatedAt`: only that version of the row in its calendar (the one the caller checked) is
+ * overwritten, else 'conflict' (CalDAV If-Match, iTIP optimistic concurrency).
+ */
+export async function saveCalendarEvent(input: {
+  event: { id: string; calendarId: string }; icalData: string | null; uid?: string;
+  overrides?: EventColumnOverrides; ifUpdatedAt?: Date; props?: Buffer | null; mapi?: MapiWriteInfo;
+}): Promise<EventSaveResult> {
+  const { event } = input;
+  const columns = input.icalData !== null ? rowData(input.icalData, input.overrides) : null;
+  if (input.icalData !== null && !columns) return { ok: false, reason: 'invalid' };
+  const data = { ...(columns ?? input.overrides), ...(input.uid !== undefined ? { uid: input.uid } : {}) };
+  const write = Object.keys(data).length > 0;
+  const bagWork = input.props !== undefined || !!input.mapi;
+  let saved: CalendarEvent | null;
+  try {
+    saved = !input.ifUpdatedAt && !bagWork && write
+      ? await prisma.calendarEvent.update({ where: { id: event.id }, data })
+      : await prisma.$transaction(async (tx) => {
+        let row: CalendarEvent | null;
+        if (write && input.ifUpdatedAt) {
+          const { count } = await tx.calendarEvent.updateMany({ where: { id: event.id, calendarId: event.calendarId, updatedAt: input.ifUpdatedAt }, data });
+          // the row read back inside the transaction is the written version (the row lock holds)
+          row = count === 0 ? null : await tx.calendarEvent.findFirst({ where: { id: event.id, calendarId: event.calendarId } });
+        } else {
+          row = write
+            ? await tx.calendarEvent.update({ where: { id: event.id }, data })
+            : await tx.calendarEvent.findFirst({ where: { id: event.id } });
+        }
+        if (!row) return null;
+        if (input.props !== undefined) await writeBag(tx, row.id, input.props, row.updatedAt);
+        if (input.mapi) await writeChangeNumber(tx, row.id, eventVersionKey(row.calendarId, row.updatedAt), input.mapi);
+        return row;
+      });
+  } catch (err) {
+    if (isUniqueViolation(err)) return { ok: false, reason: 'uid-clash' };
+    throw err;
+  }
+  if (!saved) return { ok: false, reason: 'conflict' };
+  // a bag-only change is news for the owner's other MAPI clients
+  if (write || (input.mapi && input.props !== undefined)) announceCalendarChange([saved.calendarId], { action: 'update', ids: [saved.id] });
+  return { ok: true, event: saved };
+}
+
+/**
+ * Delete an event with its DAV tombstone (one transaction). `ifUpdatedAt`: only that version of
+ * the row in its calendar — false (nothing deleted, no tombstone) when it changed meanwhile.
+ */
+export async function removeCalendarEvent(event: EventRef, opts: { ifUpdatedAt?: Date; announce?: boolean } = {}): Promise<boolean> {
+  try {
+    await deleteWithTombstones(davCalendarCollection(event.calendarId), [event.id], eventHiddenFromGrantees(event.icalData, event.classification), async (tx) => {
+      if (!opts.ifUpdatedAt) return tx.calendarEvent.delete({ where: { id: event.id } });
+      const { count } = await tx.calendarEvent.deleteMany({ where: { id: event.id, calendarId: event.calendarId, updatedAt: opts.ifUpdatedAt } });
+      if (count === 0) throw new StaleWriteError();
+      return null;
+    });
+  } catch (err) {
+    if (err instanceof StaleWriteError) return false;
+    throw err;
+  }
+  if (opts.announce !== false) announceCalendarChange([event.calendarId], { action: 'delete', ids: [event.id] });
+  return true;
+}
+
 /** A new event in an own calendar; `props` = its property bag (null: none); `mapi`: give it its change number. */
 export async function createCalendarEvent(input: {
   ownerId: string; calendarId: string; icalData: string; props: Buffer | null; mapi?: MapiWriteInfo;
 }): Promise<EventWriteResult> {
   const cal = await ownCalendar(input.ownerId, input.calendarId);
   if (!cal) return { ok: false, reason: 'not-found' };
-  const columns = columnsOf(input.icalData);
   const uid = uidOf(input.icalData);
-  if (!columns || !uid) return { ok: false, reason: 'invalid' };
+  if (!columnsOf(input.icalData) || !uid) return { ok: false, reason: 'invalid' };
   if (await prisma.calendarEvent.findFirst({ where: { calendarId: cal.id, uid }, select: { id: true } })) return { ok: false, reason: 'uid-clash' };
-  const saved = await prisma.$transaction(async (tx) => {
-    const row = await tx.calendarEvent.create({ data: { calendarId: cal.id, uid, ...columns }, select: { id: true, updatedAt: true } });
-    await writeBag(tx, row.id, input.props, row.updatedAt);
-    if (input.mapi) await writeChangeNumber(tx, row.id, eventVersionKey(cal.id, row.updatedAt), input.mapi);
-    return row;
-  });
-  announceCalendarChange([cal.id], { action: 'create', ids: [saved.id] });
-  return { ok: true, id: saved.id, calendarId: cal.id, uid, updatedAt: saved.updatedAt };
+  const saved = await insertCalendarEvent({ calendarId: cal.id, icalData: input.icalData, uid, props: input.props, ...(input.mapi ? { mapi: input.mapi } : {}) });
+  if (!saved.ok) return { ok: false, reason: saved.reason === 'conflict' ? 'invalid' : saved.reason };
+  return { ok: true, id: saved.event.id, calendarId: cal.id, uid, updatedAt: saved.event.updatedAt };
 }
 
 /**
@@ -210,20 +326,13 @@ export async function updateCalendarEvent(input: {
   const row = await ownEvent(input.ownerId, input.eventId);
   if (!row) return { ok: false, reason: 'not-found' };
   const changed = input.icalData !== null && input.icalData !== row.icalData;
-  const columns = changed ? columnsOf(input.icalData!) : null;
-  if (changed && !columns) return { ok: false, reason: 'invalid' };
   if (changed && uidOf(input.icalData!) !== row.uid) return { ok: false, reason: 'invalid' };
-  const saved = await prisma.$transaction(async (tx) => {
-    const next = columns
-      ? await tx.calendarEvent.update({ where: { id: row.id }, data: columns, select: { updatedAt: true } })
-      : { updatedAt: row.updatedAt };
-    if (input.props !== undefined) await writeBag(tx, row.id, input.props, next.updatedAt);
-    if (input.mapi) await writeChangeNumber(tx, row.id, eventVersionKey(row.calendarId, next.updatedAt), input.mapi);
-    return next;
+  const saved = await saveCalendarEvent({
+    event: row, icalData: changed ? input.icalData : null,
+    ...(input.props !== undefined ? { props: input.props } : {}), ...(input.mapi ? { mapi: input.mapi } : {}),
   });
-  // a bag-only change is news for the owner's other MAPI clients
-  if (columns || (input.mapi && input.props !== undefined)) announceCalendarChange([row.calendarId], { action: 'update', ids: [row.id] });
-  return { ok: true, id: row.id, calendarId: row.calendarId, uid: row.uid, updatedAt: saved.updatedAt };
+  if (!saved.ok) return { ok: false, reason: saved.reason === 'conflict' ? 'not-found' : saved.reason };
+  return { ok: true, id: row.id, calendarId: row.calendarId, uid: row.uid, updatedAt: saved.event.updatedAt };
 }
 
 /** Delete events of the owner (with their DAV tombstones); the number deleted. */
@@ -233,7 +342,7 @@ export async function deleteCalendarEvents(ownerId: string, eventIds: readonly s
   for (const id of eventIds) {
     const row = await ownEvent(ownerId, id);
     if (!row) continue;
-    await deleteCalendarEventRow(row);
+    await removeCalendarEvent(row, { announce: false });
     calendars.add(row.calendarId);
     deleted++;
   }

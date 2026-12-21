@@ -43,13 +43,7 @@ export async function deleteWithTombstones<T>(
 
 type EventRef = { id: string; calendarId: string; classification: string | null; icalData: string };
 
-/** Delete a calendar event row together with its tombstone. */
-export function deleteCalendarEventRow(ev: EventRef): Promise<unknown> {
-  return deleteWithTombstones(davCalendarCollection(ev.calendarId), [ev.id], eventHiddenFromGrantees(ev.icalData, ev.classification),
-    (tx) => tx.calendarEvent.delete({ where: { id: ev.id } }));
-}
-
-/** Tombstone of an event that left a calendar without being deleted (ActiveSync MoveItems). */
+/** Tombstone of an event that left a calendar without being deleted (a move, calendar/event-store.ts). */
 export async function recordEventTombstone(ev: EventRef): Promise<void> {
   const hidden = eventHiddenFromGrantees(ev.icalData, ev.classification);
   await prisma.davTombstone.createMany({ data: [{ collection: davCalendarCollection(ev.calendarId), resourceId: ev.id, hidden }] });

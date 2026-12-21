@@ -16,7 +16,7 @@
  */
 import { countVcards, parseVcard } from '@coremail/core/vcard';
 import {
-  prisma, announceUserEvent, contactGroupColumnsFromVcard, contactGroupData, createContactRow,
+  prisma, announceUserEvent, contactGroupColumnsFromVcard, createContactGroupRow, createContactRow,
   findContactUidOwner, isGroupVcard, vcardUidKey, type ContactGroupMember,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -133,7 +133,8 @@ async function restoreGroup(userId: string, vcard: string, named: ContactGroupMe
   if (await alreadyStored(userId, vcard, 'group')) { counts.contactGroupsDuplicates++; return null; }
   const columns = contactGroupColumnsFromVcard(vcard, named);
   if (!columns) throw new Error('not a contact group vCard');
-  const row = await prisma.contactGroup.create({ data: { userId, ...contactGroupData(columns) }, select: { id: true } });
+  // announce: false — the whole restore is announced once (finally above)
+  const row = await createContactGroupRow(userId, columns, { announce: false });
   counts.contactGroupsImported++;
   return row.id;
 }

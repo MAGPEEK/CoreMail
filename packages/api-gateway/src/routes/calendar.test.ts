@@ -680,35 +680,92 @@ test('review: a UTC series moves to the owner\'s zone only when its time changes
   }
 });
 
-test('GET /events: window capped at one year (400 RANGE_TOO_LARGE); raw iCal loaded and returned only where used', async () => {
+test('GET /events: window capped at one year (400 RANGE_TOO_LARGE); a grantee sees what granteeView shows, never the raw iCal', async () => {
   const tooLong = await call('GET', '/events?start=2026-01-01T00:00:00.000Z&end=2027-01-04T00:00:00.000Z');
   assert.deepEqual([tooLong.status, tooLong.json.code], [400, 'RANGE_TOO_LARGE']);
   assert.equal((await call('GET', '/events?start=2026-01-01T00:00:00.000Z&end=2027-01-01T00:00:00.000Z')).status, 200, 'one year passes');
 
   const table = (globalThis as any).__prisma.calendarEvent;
   const realFindMany = table.findMany;
-  const icalLoads: string[][] = [];
+  let icalQueries = 0;
   table.findMany = async (a: { where: Row; select?: Row }) => {
-    if (a.select?.['icalData']) icalLoads.push(((a.where['id'] as { in: string[] }).in).slice().sort());
-    assert.equal(a.select?.['icalData'] === undefined || a.select['id'] === true, true);
+    if (a.select?.['icalData']) icalQueries++;
     return realFindMany(a);
   };
+  // the iCal CLASS wins over the column for a grantee (granteeView): column PUBLIC, object PRIVATE / CONFIDENTIAL
+  const icalOnly = (id: string, cls: string) => ({
+    ...events.find((e) => e['id'] === 'bobPub')!, id, uid: id, summary: `Hidden ${cls}`,
+    icalData: buildVCalendar({ uid: id, summary: `Hidden ${cls}`, description: 'secret', start: new Date('2026-07-01T10:00:00Z'), end: new Date('2026-07-01T11:00:00Z'), classification: cls }),
+  });
+  events.push(icalOnly('bobIcalPriv', 'PRIVATE'), icalOnly('bobIcalConf', 'CONFIDENTIAL'));
   try {
-    // grantee view of bob's calendar: only its series need the iCal (expansion)
+    // grantee view of bob's calendar: one query (the iCal for granteeView), never returned
     const shared = await call('GET', '/events?calendarId=calBob&start=2026-07-01T00:00:00.000Z&end=2026-07-02T00:00:00.000Z');
     assert.equal(shared.status, 200);
-    assert.equal(icalLoads.flat().some((id) => ['bobPriv', 'bobConf', 'bobPub'].includes(id)), false, 'no iCal for a grantee\'s single events (series only)');
-    const priv = (shared.json as any[]).find((e) => e.id === 'bobPriv');
-    assert.deepEqual([priv.summary, priv.icalData, priv.description], ['Beschäftigt', undefined, '']);
-    assert.equal((shared.json as any[]).some((e) => e.id === 'bobConf'), false);
+    assert.equal(icalQueries, 1);
+    const byId = new Map((shared.json as any[]).map((e) => [e.id, e]));
+    for (const id of ['bobPriv', 'bobIcalPriv']) {
+      assert.deepEqual([byId.get(id)?.summary, byId.get(id)?.icalData, byId.get(id)?.description], ['Beschäftigt', undefined, ''], id);
+    }
+    assert.equal(byId.has('bobConf') || byId.has('bobIcalConf'), false, 'CONFIDENTIAL hidden by column and by object');
+    assert.equal(byId.get('bobPub')?.summary, 'Standup moved', 'PUBLIC in column and object: in clear');
+    assert.equal(byId.get('bobSeries')?.summary, 'Weekly sync', 'a PUBLIC occurrence of a series with a PRIVATE override stays readable');
+    assert.ok((shared.json as any[]).every((e) => e.icalData === undefined));
 
-    // owner view: iCal loaded for the own events and still part of the response
+    // owner view: iCal still part of the response
     const own = await call('GET', '/events?start=2026-01-01T00:00:00.000Z&end=2026-01-27T00:00:00.000Z');
     assert.equal(own.status, 200);
     assert.ok((own.json as any[]).length > 0);
     for (const ev of own.json as any[]) assert.match(String(ev.icalData), /BEGIN:VCALENDAR/);
-    assert.equal(icalLoads.length, 2);
+    assert.equal(icalQueries, 2);
   } finally {
     table.findMany = realFindMany;
+    events.splice(events.findIndex((e) => e['id'] === 'bobIcalPriv'), 2);
   }
+});
+
+test('calendar access: the REST answer is the storage decision for owner / WRITE / READ / no share', async () => {
+  const { canAccessCalendar } = await import('@coremail/storage');
+  const shares = (globalThis as any).__prisma.calendarShare;
+  const realFindUnique = shares.findUnique;
+  const range = 'start=2026-07-01T00:00:00.000Z&end=2026-07-02T00:00:00.000Z';
+  const restAnswer = async (calendarId: string) => {
+    if ((await call('GET', `/events?calendarId=${calendarId}&${range}`)).status === 403) return null;
+    const created = await call('POST', '/events', { calendarId, summary: 'Probe', dtStart: '2026-07-01T08:00:00.000Z', dtEnd: '2026-07-01T08:30:00.000Z' });
+    if (created.status === 201) events.splice(events.findIndex((e) => e['id'] === created.json.id), 1);
+    return created.status === 403 ? 'READ' : calendarId === 'cal1' ? 'OWNER' : 'WRITE';
+  };
+  try {
+    for (const [calendarId, expected, share] of [['cal1', 'OWNER', null], ['calBob', 'WRITE', 'WRITE'], ['calBob', 'READ', 'READ'], ['calBob', null, null]] as const) {
+      shares.findUnique = async () => (share ? { permission: share } : null);
+      assert.equal(await restAnswer(calendarId), expected, `${calendarId} ${share}`);
+      assert.equal((await canAccessCalendar('alice', calendarId, 'READ'))?.permission ?? null, expected, `${calendarId} ${share}: storage`);
+    }
+  } finally {
+    shares.findUnique = realFindUnique;
+  }
+});
+
+test('10.25: an update without showAs and an occurrence delete keep the row show-as, status and title the object does not carry', async () => {
+  const s = new Date('2026-03-02T08:00:00Z'), e = new Date('2026-03-02T09:00:00Z');
+  const icalData = buildVCalendar({ uid: 'kept-cols@test', summary: 'Object title', start: s, end: e, rrule: 'FREQ=WEEKLY' });
+  const row: Row = { id: 'kept-cols', calendarId: 'cal1', uid: 'kept-cols@test', summary: 'Row title', description: '', location: '',
+    dtStart: s, dtEnd: e, allDay: false, recurring: true, rrule: 'FREQ=WEEKLY', classification: 'PUBLIC', showAs: 'TENTATIVE',
+    status: 'TENTATIVE', sequence: 0, organizer: null, attendees: [], icalData, createdAt: new Date(), updatedAt: new Date() };
+  events.push(row);
+  assert.equal((await call('PUT', '/events/kept-cols', { description: 'nur Text' })).status, 200);
+  assert.equal(row['showAs'], 'TENTATIVE');
+  assert.equal(row['status'], 'TENTATIVE');
+  assert.equal(row['summary'], 'Row title', 'no title sent: the row title stays');
+  assert.equal(row['description'], 'nur Text');
+
+  assert.equal((await call('DELETE', '/events/kept-cols?occurrence=2026-03-09T08:00:00.000Z')).status, 200);
+  assert.match(String(row['icalData']), /EXDATE/);
+  assert.equal(row['showAs'], 'TENTATIVE');
+  assert.equal(row['status'], 'TENTATIVE');
+  assert.equal(row['summary'], 'Row title');
+  assert.equal(row['sequence'], 1, 'the occurrence delete raises the row sequence');
+
+  assert.equal((await call('PUT', '/events/kept-cols', { summary: 'Neu' })).status, 200);
+  assert.equal(row['summary'], 'Neu', 'a sent title wins');
 });

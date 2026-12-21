@@ -49,7 +49,7 @@ import { expandOccurrences } from '@coremail/core/recurrence';
 import { isAlignedWithAny } from '@coremail/core/domain-alignment';
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { announceCalendarChange } from './realtime/announce.js';
+import { saveCalendarEvent } from './calendar/event-store.js';
 
 export interface ParsedReply {
   uid: string;
@@ -359,7 +359,10 @@ const REPLY_WRITE_ATTEMPTS = 5;
 async function applyReplyOnce(reply: ParsedReply, recipientUserId: string): Promise<boolean | 'conflict'> {
   const event = await prisma.calendarEvent.findFirst({
     where: { uid: reply.uid, calendar: { userId: recipientUserId } },
-    select: { id: true, calendarId: true, sequence: true, attendees: true, icalData: true, organizer: true, updatedAt: true },
+    select: {
+      id: true, calendarId: true, sequence: true, attendees: true, icalData: true, organizer: true, updatedAt: true,
+      classification: true, showAs: true, status: true, recurring: true, summary: true,
+    },
   });
   if (!event) return false;
 
@@ -404,12 +407,16 @@ async function applyReplyOnce(reply: ParsedReply, recipientUserId: string): Prom
     : null;
   if (ridKey && !icalData) return false; // instance reply that could not be applied
 
-  const { count } = await prisma.calendarEvent.updateMany({
-    where: { id: event.id, updatedAt: event.updatedAt },
-    data: { attendees: attendees as object, ...(icalData ? { icalData } : {}) },
+  // the attendees column keeps the replyStamps bookkeeping beside the calendar object; a REPLY
+  // changes only attendees, so the row's own columns (a SEQUENCE the webmail raised, show-as,
+  // status) stay. The store announces the change (9.4: the organizer's webmail updates right away)
+  const saved = await saveCalendarEvent({
+    event, icalData, ifUpdatedAt: event.updatedAt,
+    overrides: {
+      attendees: attendees as object[], sequence: event.sequence, classification: event.classification,
+      showAs: event.showAs, status: event.status, recurring: event.recurring, summary: event.summary,
+    },
   });
-  if (count === 0) return 'conflict';
-  // 9.4: the organizer's open webmail shows the new attendee status right away
-  announceCalendarChange([event.calendarId], { action: 'update', ids: [event.id] });
+  if (!saved.ok) return saved.reason === 'conflict' ? 'conflict' : false;
   return true;
 }

@@ -3,6 +3,8 @@
  * writes, the property bag versioned by the event's updatedAt (stale after another
  * writer's change), tombstones on delete / move, announcements, calendar create / rename /
  * delete with the default calendar protected; MAPI change numbers from the mailbox modSeq counter.
+ * 10.25: the writer every other client uses too (insert / save / remove): columns from the object
+ * with the caller's overrides, the uid clash, the version guard, tombstones and announcements.
  * Run: node --import tsx --import ./src/test-support/realtime-off.ts --test src/calendar/event-store.test.ts
  */
 import { test, beforeEach } from 'node:test';
@@ -32,6 +34,7 @@ function matches(row: Row, where: Row = {}): boolean {
     if (v && typeof v === 'object' && 'not' in (v as Row)) return row[k] !== (v as Row)['not'];
     if (k.includes('_') && v && typeof v === 'object') return matches(row, v as Row); // a compound unique key
     if (v && typeof v === 'object' && 'lt' in (v as Row)) return false; // nothing expires in a test
+    if (v instanceof Date) return row[k] instanceof Date && (row[k] as Date).getTime() === v.getTime();
     return row[k] === v;
   });
 }
@@ -79,7 +82,7 @@ function model(rows: () => Row[], key = 'id', stamp = false) {
     },
     updateMany: async (a: { where: Row; data: Row }) => {
       const hit = rows().filter((x) => matches(x, a.where));
-      for (const r of hit) Object.assign(r, a.data);
+      for (const r of hit) Object.assign(r, a.data, stamp ? { updatedAt: tick() } : {});
       return { count: hit.length };
     },
     deleteMany: async (a: { where: Row }) => {
@@ -265,4 +268,75 @@ test('calendars: create sorts after the others, rename validates, the default ca
   assert.deepEqual(await store.deleteOwnCalendar('u2', c.id), { ok: false, reason: 'not-found' });
   assert.ok((await store.deleteOwnCalendar('u1', c.id)).ok);
   assert.equal(db.calendars.some((x) => x['id'] === c.id), false);
+});
+
+// ── 10.25: the single writer of every client ────────────────────────────────────
+
+test('10.25 insertCalendarEvent: columns from the object, overrides win, one announcement; a UID clash (unique violation) is reported, not thrown', async () => {
+  const r = await store.insertCalendarEvent({ calendarId: 'cal-a', icalData: ICAL('i-1', 'Planning'), overrides: { recurring: true, sequence: 4 } });
+  assert.ok(r.ok);
+  assert.equal(r.event.uid, 'i-1');
+  assert.equal(r.event.summary, 'Planning');
+  assert.equal(r.event.dtStart.toISOString(), '2026-03-10T09:00:00.000Z');
+  assert.equal(r.event.status, 'CONFIRMED');
+  assert.equal(r.event.recurring, true, 'override');
+  assert.equal(r.event.sequence, 4, 'override');
+  assert.deepEqual(announced, [['cal-a']]);
+  const explicit = await store.insertCalendarEvent({ id: 'res-name', calendarId: 'cal-b', uid: 'other-uid', icalData: ICAL('i-2', 'B'), announce: false });
+  assert.ok(explicit.ok);
+  assert.equal(explicit.event.id, 'res-name');
+  assert.equal(explicit.event.uid, 'other-uid');
+  assert.deepEqual(announced, [['cal-a']], 'announce: false leaves it to the caller');
+  assert.deepEqual(await store.insertCalendarEvent({ calendarId: 'cal-a', icalData: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' }), { ok: false, reason: 'invalid' });
+  const events = fake['calendarEvent'] as { create: (a: unknown) => Promise<unknown> };
+  const create = events.create;
+  events.create = async () => { throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }); };
+  try {
+    assert.deepEqual(await store.insertCalendarEvent({ calendarId: 'cal-a', icalData: ICAL('i-1', 'Again') }), { ok: false, reason: 'uid-clash' });
+  } finally {
+    events.create = create;
+  }
+  assert.deepEqual(announced, [['cal-a']]);
+});
+
+test('10.25 saveCalendarEvent: columns re-derived; ifUpdatedAt writes only the checked version (else conflict, nothing written or announced); null icalData writes only the overrides', async () => {
+  const r = await store.insertCalendarEvent({ calendarId: 'cal-a', icalData: ICAL('s-1', 'Old') });
+  assert.ok(r.ok);
+  const checked = r.event.updatedAt;
+  const saved = await store.saveCalendarEvent({ event: r.event, icalData: ICAL('s-1', 'New'), ifUpdatedAt: checked });
+  assert.ok(saved.ok);
+  assert.equal(saved.event.summary, 'New');
+  assert.ok(saved.event.updatedAt.getTime() > checked.getTime(), 'the written version, read back');
+  announced.length = 0;
+  assert.deepEqual(await store.saveCalendarEvent({ event: r.event, icalData: ICAL('s-1', 'Lost'), ifUpdatedAt: checked }), { ok: false, reason: 'conflict' });
+  assert.equal(db.events[0]!['summary'], 'New', 'a stale write changes nothing');
+  assert.deepEqual(announced, []);
+  const moved = { ...r.event, calendarId: 'cal-b' };
+  assert.deepEqual(await store.saveCalendarEvent({ event: moved, icalData: ICAL('s-1', 'Lost'), ifUpdatedAt: saved.event.updatedAt }), { ok: false, reason: 'conflict' }, 'the guard covers the calendar too');
+  const stamps = [{ email: 'a@example.com', partstat: 'ACCEPTED', replyStamps: { master: '2026-03-01T00:00:00.000Z' } }];
+  const only = await store.saveCalendarEvent({ event: r.event, icalData: null, overrides: { attendees: stamps } });
+  assert.ok(only.ok);
+  assert.deepEqual(only.event.attendees, stamps);
+  assert.equal(only.event.icalData, ICAL('s-1', 'New'), 'the object stays');
+  const uid = await store.saveCalendarEvent({ event: r.event, icalData: ICAL('s-2', 'Renamed'), uid: 's-2' });
+  assert.ok(uid.ok);
+  assert.equal(uid.event.uid, 's-2');
+  assert.deepEqual(announced, [['cal-a'], ['cal-a']]);
+  assert.deepEqual(await store.saveCalendarEvent({ event: r.event, icalData: 'garbage' }), { ok: false, reason: 'invalid' });
+});
+
+test('10.25 removeCalendarEvent: the row goes with its tombstone (hidden for CONFIDENTIAL) and one announcement; a stale ifUpdatedAt deletes nothing and leaves no tombstone', async () => {
+  const r = await store.insertCalendarEvent({ calendarId: 'cal-a', icalData: ICAL('d-1', 'Gone') });
+  const secret = await store.insertCalendarEvent({ calendarId: 'cal-a', icalData: ICAL('d-2', 'Secret').replace('X-CUSTOM:kept', 'CLASS:CONFIDENTIAL') });
+  assert.ok(r.ok && secret.ok);
+  announced.length = 0;
+  assert.equal(await store.removeCalendarEvent(r.event, { ifUpdatedAt: new Date(0) }), false);
+  assert.equal(db.events.length, 2);
+  assert.deepEqual(db.tombstones, []);
+  assert.deepEqual(announced, []);
+  assert.equal(await store.removeCalendarEvent(r.event, { ifUpdatedAt: r.event.updatedAt }), true);
+  assert.equal(await store.removeCalendarEvent(secret.event), true);
+  assert.deepEqual(db.events, []);
+  assert.deepEqual(db.tombstones.map((t) => [t['collection'], t['resourceId'], t['hidden']]), [['cal:cal-a', r.event.id, false], ['cal:cal-a', secret.event.id, true]]);
+  assert.deepEqual(announced, [['cal-a'], ['cal-a']]);
 });

@@ -52,10 +52,16 @@ let attendeePartstat = 'NEEDS-ACTION';
   blacklist: { findFirst: none },
   // finding 14: the organizer's event an attendee REPLY would update
   calendarEvent: {
-    findFirst: async () => { itipReads++; return { id: 'e1', calendarId: 'c1', sequence: 0, organizer: 'mailto:bob@corp.test', icalData: null, updatedAt: new Date(0), attendees: [{ email: 'carol@ext.test', partstat: attendeePartstat }] }; },
+    // counts the REPLY's event lookups (by UID), not the store's read-back of the written row
+    findFirst: async ({ where }: { where: W }) => { if (where['uid'] !== undefined) itipReads++; return { id: 'e1', calendarId: 'c1', sequence: 0, organizer: 'mailto:bob@corp.test', icalData: null, updatedAt: new Date(0), attendees: [{ email: 'carol@ext.test', partstat: attendeePartstat }] }; },
     updateMany: async ({ data }: { data: { attendees: Array<{ partstat: string }> } }) => { attendeePartstat = data.attendees[0]!.partstat; return { count: 1 }; },
   },
 };
+
+{
+  const db = (globalThis as unknown as { __prisma: W }).__prisma;
+  db['$transaction'] = async (fn: (tx: unknown) => unknown) => fn(db);
+}
 
 const storage = await import('@coremail/storage');
 const { inboundHandlers, refusalForAllRecipients } = await import('../inbound/handler.js');

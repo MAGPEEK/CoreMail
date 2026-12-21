@@ -25,6 +25,7 @@ let clock = 0;
 const tick = () => new Promise((r) => setImmediate(r));
 (globalThis as unknown as { __prisma: unknown }).__prisma = {
   $on: () => undefined,
+  $transaction: async (fn: (tx: unknown) => unknown) => fn((globalThis as unknown as { __prisma: unknown }).__prisma),
   user: { findUnique: async () => ({ email: 'bob@example.com' }) },
   emailAlias: { findMany: async () => [] },
   calendar: { findMany: async () => [] },
@@ -44,11 +45,11 @@ const tick = () => new Promise((r) => setImmediate(r));
 
 const { processITipInbound } = await import('./itip-inbound.js');
 
-function reply(attendee: string, partstat: string): Buffer {
+function reply(attendee: string, partstat: string, sequence = 0): Buffer {
   return Buffer.from([
     `From: ${attendee}`, 'To: bob@example.com', 'Subject: Reply', 'MIME-Version: 1.0',
     'Content-Type: text/calendar; method=REPLY; charset=utf-8', '',
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:REPLY', 'BEGIN:VEVENT', 'UID:ev1', 'SEQUENCE:0',
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:REPLY', 'BEGIN:VEVENT', 'UID:ev1', `SEQUENCE:${sequence}`,
     'DTSTAMP:20261202T100000Z', 'ORGANIZER:mailto:bob@example.com',
     `ATTENDEE;PARTSTAT=${partstat}:mailto:${attendee}`, 'END:VEVENT', 'END:VCALENDAR', '',
   ].join('\r\n'));
@@ -70,4 +71,19 @@ test('10.15.1: two attendee REPLYs processed concurrently both keep their PARTST
   assert.deepEqual(partstats, ['ACCEPTED', 'DECLINED']);
   assert.match(event['icalData'] as string, /PARTSTAT=ACCEPTED:mailto:carol@ext\.example/);
   assert.match(event['icalData'] as string, /PARTSTAT=DECLINED:mailto:dave@ext\.example/);
+});
+
+test('10.25: a REPLY keeps the row SEQUENCE the webmail raised above the object, and the row show-as/status', async () => {
+  clock = 0;
+  event = {
+    id: 'e1', calendarId: 'c1', sequence: 2, organizer: 'mailto:bob@example.com', icalData: ICAL, updatedAt: new Date(0),
+    attendees: [{ email: 'carol@ext.example', partstat: 'NEEDS-ACTION' }, { email: 'dave@ext.example', partstat: 'NEEDS-ACTION' }],
+    showAs: 'TENTATIVE', status: 'TENTATIVE', classification: 'PRIVATE', recurring: false, summary: 'Meeting',
+  };
+  assert.equal(await processITipInbound(reply('carol@ext.example', 'ACCEPTED', 2), ctx('carol@ext.example')), true);
+  assert.equal(event['sequence'], 2);
+  assert.equal(event['showAs'], 'TENTATIVE');
+  assert.equal(event['status'], 'TENTATIVE');
+  assert.equal(event['classification'], 'PRIVATE');
+  assert.match(event['icalData'] as string, /PARTSTAT=ACCEPTED:mailto:carol@ext\.example/);
 });

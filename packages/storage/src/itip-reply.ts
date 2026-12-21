@@ -3,7 +3,7 @@
  *
  * Used by protocols where the server answers an invitation on behalf of the
  * user (ActiveSync MeetingResponse). Dependency-free counterpart of the
- * organizer-side helper in api-gateway `lib/imip.ts`:
+ * organizer-side helper `calendar/imip.ts`:
  *  - `findITipRequest()`        — the METHOD:REQUEST VCALENDAR of a raw mail
  *  - `calendarObjectForInvitee()` — the stored calendar object (no METHOD, own PARTSTAT)
  *  - `buildITipReplyIcs()`      — METHOD:REPLY with exactly the responding ATTENDEE
@@ -128,7 +128,7 @@ function base64Lines(data: string): string {
 /**
  * Pure: RFC 5322 REPLY mail — multipart/mixed { multipart/alternative { text/plain,
  * text/calendar;method=REPLY }, invite.ics } — the layout of the organizer-side
- * invitations in api-gateway lib/imip.ts (web clients read the inline part, Win32 desktop clients the .ics).
+ * invitations in calendar/imip.ts (web clients read the inline part, Win32 desktop clients the .ics).
  */
 export function buildITipReplyMime(args: {
   ics: string;

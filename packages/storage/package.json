@@ -1,6 +1,6 @@
 {
   "name": "@coremail/storage",
-  "version": "10.24.9",
+  "version": "10.24.10",
   "private": true,
   "type": "module",
   "exports": {
@@ -34,6 +34,7 @@
     "@coremail/core": "workspace:*",
     "@prisma/client": "^5.20.0",
     "@simplewebauthn/server": "14.1.0",
+    "ical-generator": "^10.2.0",
     "mailparser": "^3.14.3",
     "minio": "^8.0.2",
     "mmdb-lib": "2.2.1",

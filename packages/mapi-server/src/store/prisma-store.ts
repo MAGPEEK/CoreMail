@@ -27,7 +27,7 @@ import {
   freshMapiProps, createCalendarEvent, updateCalendarEvent, deleteCalendarEvents, moveCalendarEvent, createOwnCalendar, renameOwnCalendar,
   deleteOwnCalendar, eventChangeNumbers, allocateModSeqs, highestChangeNumberOf, extractCalendarParts, findVCalendar, eventForViewer,
   eventHiddenFromGrantees, davCalendarCollection, davContactCollection, recordMailFlow, newTraceId, rawHeaderFacts, createContactRow, updateContactRow, deleteContactRow,
-  contactChangeNumbers, announceUserEvent, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
+  contactChangeNumbers, announceUserEvent, listAccessibleCalendars, type EventVersion, type EventChange, type RawSourceMessage, type MailboxAccessEvent, type MailboxAccessAction, type SendRateDecision,
 } from '@coremail/storage';
 import { enqueueRawOutbound, type RawOutboundJob } from './outbound.js';
 import { createRedisLocalIdStore, type LocalIdRedis, type LocalIdStore } from './local-ids.js';
@@ -235,17 +235,11 @@ async function calendarGrants(mailbox: MailboxRef): Promise<Map<string, Calendar
   // Same rule as the ActiveSync calendar class: while the webmail module of the mailbox's user is on.
   if (mailbox.kind === 'shared' || !(await isWebmailFeatureEnabled(owner, 'calendar'))) return out;
   const own = mailbox.kind === 'own';
-  const access: CalendarAccess = own ? 'owner' : mailbox.readOnly ? 'read' : 'write';
-  for (const c of await prisma.calendar.findMany({ where: { userId: owner }, select: { id: true } })) {
-    out.set(c.id, { id: c.id, ownerUserId: owner, access, masked: !own, viewer: false });
-  }
-  if (!own) return out;
-  const shares = await prisma.calendarShare.findMany({
-    where: { granteeId: owner }, select: { calendarId: true, permission: true, calendar: { select: { userId: true } } },
-  });
-  for (const s of shares) {
-    if (s.calendar.userId === owner || out.has(s.calendarId)) continue;
-    out.set(s.calendarId, { id: s.calendarId, ownerUserId: s.calendar.userId, access: s.permission === 'WRITE' ? 'write' : 'read', masked: true, viewer: true });
+  // owner / share decisions: storage calendar-access (the REST and CalDAV rule); below only the delegation rule
+  for (const { calendar, permission, share } of await listAccessibleCalendars(owner)) {
+    if (!own && share) continue; // a delegated logon shows the delegator's own calendars only
+    const access: CalendarAccess = !own ? (mailbox.readOnly ? 'read' : 'write') : permission === 'OWNER' ? 'owner' : permission === 'WRITE' ? 'write' : 'read';
+    out.set(calendar.id, { id: calendar.id, ownerUserId: calendar.userId, access, masked: !own || share !== null, viewer: share !== null });
   }
   return out;
 }

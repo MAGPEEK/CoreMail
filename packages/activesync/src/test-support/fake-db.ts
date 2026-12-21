@@ -218,7 +218,7 @@ export function createFakeDb(tables: Tables) {
   }
 
   const db: Row = { $on: () => undefined, calls, tables };
-  for (const name of ['user', 'emailAlias', 'userSettings', 'activeSyncDevice', 'activeSyncItem', 'mailbox', 'folder', 'message', 'attachment', 'sharedMailbox', 'sharedMailboxPerm', 'mailFlowPolicy', 'contact', 'contactGroup', 'calendar', 'calendarShare', 'calendarEvent', 'task', 'taskList', 'note', 'notebook', 'systemLog', 'webmailPolicy', 'davTombstone']) {
+  for (const name of ['user', 'emailAlias', 'userSettings', 'activeSyncDevice', 'activeSyncItem', 'mailbox', 'folder', 'message', 'attachment', 'sharedMailbox', 'sharedMailboxPerm', 'mailFlowPolicy', 'contact', 'contactGroup', 'calendar', 'calendarShare', 'calendarEvent', 'task', 'taskList', 'note', 'notebook', 'systemLog', 'webmailPolicy', 'davTombstone', 'mapiCalendarProps']) {
     db[name] = model(name);
   }
   db['$transaction'] = async (fn: (tx: unknown) => Promise<unknown>) => fn(db);

@@ -7,7 +7,7 @@
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import {
-  prisma, contactGroupColumns, contactGroupData, davContactCollection, deleteWithTombstones, detachCardFromGroups, ensureContactUid, expandContactGroup,
+  prisma, contactGroupColumns, createContactGroupRow, deleteContactGroupRow, ensureContactUid, expandContactGroup, updateContactGroupRow,
   membersFromJson, resolveCards, uidKey,
   type ContactGroupMember,
 } from '@coremail/storage';
@@ -118,9 +118,8 @@ contactGroupsRouter.post('/', async (req: Request, res: Response) => {
   const userId = req.apiUser!.userId;
   try {
     const members = await membersFromInput(userId, parsed.data.members ?? [], null);
-    const created = await prisma.contactGroup.create({
-      data: { userId, ...contactGroupData(contactGroupColumns('', parsed.data.name, members)) },
-    });
+    // announce: false — contactsRouter's announceOnWrite announces REST writes
+    const created = await createContactGroupRow(userId, contactGroupColumns('', parsed.data.name, members), { announce: false });
     res.status(201).json(await groupView(userId, created));
   } catch (err) {
     if (!sendMemberError(res, err)) throw err;
@@ -136,10 +135,7 @@ contactGroupsRouter.put('/:id', async (req: Request, res: Response) => {
   if (!g) { res.status(404).json({ error: 'Contact group not found' }); return; }
   try {
     const members = parsed.data.members ? await membersFromInput(userId, parsed.data.members, g.id) : membersFromJson(g.members);
-    const updated = await prisma.contactGroup.update({
-      where: { id: g.id },
-      data: contactGroupData(contactGroupColumns(g.vcardData, parsed.data.name ?? g.name, members)),
-    });
+    const updated = await updateContactGroupRow(userId, g.id, contactGroupColumns(g.vcardData, parsed.data.name ?? g.name, members), { announce: false });
     res.json(await groupView(userId, updated));
   } catch (err) {
     if (!sendMemberError(res, err)) throw err;
@@ -151,7 +147,6 @@ contactGroupsRouter.delete('/:id', async (req: Request, res: Response) => {
   const userId = req.apiUser!.userId;
   const g = await findOwn(userId, String(req.params['id']));
   if (!g) { res.status(404).json({ error: 'Contact group not found' }); return; }
-  await deleteWithTombstones(davContactCollection(userId), [g.id], false, (tx) => tx.contactGroup.delete({ where: { id: g.id } }));
-  await detachCardFromGroups(userId, g.uid);
+  await deleteContactGroupRow(userId, g, { announce: false });
   res.json({ ok: true });
 });

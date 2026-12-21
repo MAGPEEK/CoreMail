@@ -69,6 +69,11 @@ export * from './thread.js';
 export * from './dav-tombstones.js';
 // 10.11: MAPI calendar writer (desktop clients); the shared pure logic is @coremail/storage/calendar
 export * from './calendar/event-store.js';
+// calendar access decisions (owner / share) for REST, CalDAV and MAPI
+export * from './calendar/calendar-access.js';
+// iMIP invitations / updates / cancellations (RFC 6047 / 5546) + whose copy of a meeting sends them
+export * from './calendar/imip.js';
+export * from './calendar/organizer-copy.js';
 export * from './submission-limits.js';
 export * from './submission-rate.js';
 export * from './importance.js';

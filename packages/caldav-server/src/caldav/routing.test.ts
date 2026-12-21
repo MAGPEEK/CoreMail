@@ -755,3 +755,18 @@ test('10.24.8: an event changed between the If-Match check and the write is neit
   assert.equal(ok.etag, (await dav('GET', href)).etag);
   assert.equal((await dav('DELETE', href, { headers: { 'If-Match': ok.etag! } })).status, 204);
 });
+
+test('calendar access: the CalDAV answer is the storage decision for owner / WRITE / READ / no share', async () => {
+  const { canAccessCalendar } = await import('@coremail/storage');
+  db.calendarShare.rows.push({ calendarId: 'calw', granteeId: 'erin', permission: 'READ' });
+  try {
+    for (const [user, expected] of [['alice', 'OWNER'], ['carol', 'WRITE'], ['erin', 'READ'], ['dave', null]] as const) {
+      const res = await dav('PROPFIND', `/dav/calendars/${user}/calw`, { user, headers: { Depth: '0' } });
+      const dav_ = res.status === 404 ? null : /<d:all\/>/.test(res.text) ? 'OWNER' : /<d:bind\/>/.test(res.text) ? 'WRITE' : 'READ';
+      assert.equal(dav_, expected, user);
+      assert.equal((await canAccessCalendar(user, 'calw', 'READ'))?.permission ?? null, expected, `${user}: storage`);
+    }
+  } finally {
+    db.calendarShare.rows.splice(db.calendarShare.rows.findIndex((r) => r['granteeId'] === 'erin'), 1);
+  }
+});

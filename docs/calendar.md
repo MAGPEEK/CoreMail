@@ -94,7 +94,7 @@ free/busy access.
 
 Only the organizer's copy of a meeting sends invitation updates / cancellations — saved by the
 organizer or by a delegate with write access to the organizer's calendar (`isOrganizerCopy`,
-`api-gateway/src/lib/organizer-copy.ts`; own addresses and active aliases count). An attendee who
+`storage/src/calendar/organizer-copy.ts`; own addresses and active aliases count). An attendee who
 moves or deletes their copy of someone else's meeting changes only that copy and notifies nobody.
 
 ### Rooms and resources (removed in 10.0.0)
@@ -143,7 +143,7 @@ these events come out black on white (Abwesend keeps the dashed border).
 | `POST /calendar/schedule-suggestions` | meeting-time suggestions |
 
 Tests: `core/src/calendar/exceptions.test.ts`, `free-busy.test.ts`,
-`api-gateway/src/routes/calendar.test.ts`, `lib/organizer-copy.test.ts`,
+`api-gateway/src/routes/calendar.test.ts`, storage `calendar/organizer-copy.test.ts`,
 `web-client/src/lib/recurrence.test.ts`; e2e `scripts/e2e/steps/dav.mjs`
 (series exception via CalDAV ⇄ REST), `rest.mjs` (meeting-time suggestions; `/calendar/rooms` is gone)
 and `smtp.mjs` (a room address is an unknown recipient).

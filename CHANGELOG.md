@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.10] — 2026-12-22 — One writer for calendar events and contact groups
+
+### Changed
+
+- Calendar events are written in one place in storage (create, update, delete, move) for the webmail, CalDAV, ActiveSync, MAPI and incoming calendar replies: the columns always follow the iCalendar data, deletions leave the same sync records and every write announces the change once.
+- Contact groups are written in one place in storage for the webmail, CardDAV and restore.
+- Calendar access rules (owner, read and write shares) live in one storage module used by the webmail, CalDAV and MAPI. A calendar shared with its own owner no longer appears twice.
+- Sending calendar invitations, updates and cancellations moved into storage, so other protocols can use it later; the messages are unchanged.
+
+### Fixed
+
+- A shared calendar's viewers saw a private or confidential appointment in clear when only the event's own classification (iCalendar CLASS) marked it so. It now shows as busy (private) or stays hidden (confidential), as the webmail already did for the stored classification.
+- An out-of-office appointment now refreshes open webmail windows right away.
+
+---
+
 ## [10.24.9] — 2026-12-21 — JMAP principals limited to the own domain
 
 ### Security

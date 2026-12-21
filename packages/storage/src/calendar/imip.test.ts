@@ -1,17 +1,22 @@
 /**
  * 9.4 review: iMIP for one occurrence of a series — RECURRENCE-ID in the form of
- * DTSTART (DATE for all-day series, UTC date-time otherwise), EXDATE lines.
- * Run: node --import tsx --test src/lib/imip-occurrence.test.ts  (in packages/api-gateway)
+ * DTSTART (DATE for all-day series, UTC date-time otherwise), EXDATE lines; invitation
+ * times in the mail text; recipients counted against the send rate.
+ * Run: node --import tsx --import ./src/test-support/realtime-off.ts --test src/calendar/imip.test.ts
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/test';
 process.env['JWT_SECRET'] ??= 'test-secret-test-secret-test-secret-1234';
 process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
+// imip.js imports the send-rate module (Prisma): a fake client, never a real connection
+(globalThis as Record<string, unknown>)['__prisma'] = { $on: () => undefined };
 
 import type { EventData } from './imip.js';
 // imip.js pulls in @coremail/core, which validates the env at import time
-const { buildCancelIcs, buildRequestIcs, recurrenceLines } = await import('./imip.js');
+const {
+  buildCancelIcs, buildRequestIcs, recurrenceLines, formatInvitationTime, formatInvitationRange, invitationRecipientCount,
+} = await import('./imip.js');
 
 const unfold = (ics: string): string => ics.replace(/\r?\n[ \t]/g, '');
 
@@ -48,4 +53,29 @@ test('recurrenceLines: EXDATE as dates for all-day series, UTC otherwise', () =>
   const ex = [new Date('2026-11-27T00:00:00Z')];
   assert.equal(recurrenceLines({ rrule: 'FREQ=WEEKLY', exdates: ex, allDay: true }), 'RRULE:FREQ=WEEKLY\nEXDATE;VALUE=DATE:20261127');
   assert.equal(recurrenceLines({ rrule: 'RRULE:FREQ=WEEKLY', exdates: ex }), 'RRULE:FREQ=WEEKLY\nEXDATE:20261127T000000Z');
+});
+
+test('formatInvitationTime: organizer zone for timed events, date only for all-day', () => {
+  const d = new Date('2026-03-10T08:00:00Z');
+  assert.match(formatInvitationTime(d, false, 'Europe/Berlin'), /09:00/);
+  assert.match(formatInvitationTime(d, false, 'America/New_York'), /04:00/);
+  const allDay = formatInvitationTime(new Date('2026-03-10T00:00:00Z'), true, 'America/New_York');
+  assert.match(allDay, /10\. März 2026/);
+  assert.doesNotMatch(allDay, /:/);
+});
+
+test('formatInvitationRange: all-day end is exclusive (one day shown once)', () => {
+  const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
+  const one = formatInvitationRange({ dtStart: day('2026-03-10'), dtEnd: day('2026-03-11'), allDay: true });
+  assert.match(one, /10\. März 2026/);
+  assert.doesNotMatch(one, /–|11\. März/);
+  const three = formatInvitationRange({ dtStart: day('2026-03-10'), dtEnd: day('2026-03-13'), allDay: true });
+  assert.match(three, /10\. März 2026 – .*12\. März 2026/);
+  const timed = formatInvitationRange({ dtStart: new Date('2026-03-10T08:00:00Z'), dtEnd: new Date('2026-03-10T09:00:00Z'), allDay: false, timeZone: 'Europe/Berlin' });
+  assert.match(timed, /09:00.*– .*10:00/);
+});
+
+test('invitationRecipientCount: only attendee entries with an address count', () => {
+  assert.equal(invitationRecipientCount([{ email: 'a@x.test' }, { email: 'no-at' }, { cn: 'x' }, null, 'b@x.test', { email: 'c@x.test' }]), 2);
+  assert.equal(invitationRecipientCount(null), 0);
 });

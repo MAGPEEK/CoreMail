@@ -8,9 +8,9 @@ type: application
 # Version of the chart itself (SemVer, independent of the app version).
 # 1.0.0: complete rewrite for the single coremail-app image (CoreMail 7.x).
 # 3.9.0: ingress.mode — ingress | passthrough (Traefik TLS passthrough) | none.
-version: 3.24.9
+version: 3.24.10
 # Default image tag of magpeek/coremail-app.
-appVersion: "10.24.9"
+appVersion: "10.24.10"
 kubeVersion: ">=1.25.0-0"
 keywords:
   - mail

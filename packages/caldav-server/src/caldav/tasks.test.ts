@@ -299,7 +299,7 @@ test('review: the reserved name — no second "tasks" collection in the home, MK
   const legacy = { id: 'tasks', name: 'Alt', userId: 'alice', color: '#0078D4', sortOrder: 0 };
   const shared = { id: 'Tasks', name: 'Geteilt', userId: 'bob', color: '#0078D4', sortOrder: 0 };
   db['calendar'] = { ...empty, findMany: async () => [legacy, { ...legacy, id: 'work', name: 'Arbeit' }] };
-  db['calendarShare'] = { ...empty, findMany: async () => [{ permission: 'READ', calendar: shared }] };
+  db['calendarShare'] = { ...empty, findMany: async () => [{ id: 'sh1', permission: 'READ', localColor: null, sortOrder: 0, calendar: { ...shared, user: { displayName: 'Bob', email: 'bob@example.com' } } }] };
   try {
     const home = await dav('PROPFIND', '/dav/calendars/alice', { headers: { Depth: '1' } });
     assert.equal(home.status, 207);

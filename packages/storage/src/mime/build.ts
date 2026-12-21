@@ -31,7 +31,7 @@ export interface FallbackFields {
   /**
    * 10.11: an iMIP calendar object (RFC 6047), sent as an inline
    * `text/calendar; method=…` alternative and as `invite.ics` (the layout of the
-   * other iMIP builders: api-gateway lib/imip.ts, itip-reply.ts).
+   * other iMIP builders: calendar/imip.ts, itip-reply.ts).
    */
   calendar?: { method: 'REQUEST' | 'CANCEL' | 'REPLY'; ics: string };
 }

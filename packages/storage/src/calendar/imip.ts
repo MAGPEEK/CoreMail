@@ -8,6 +8,9 @@
  *
  * Research: research_imip report v3.18.24 — sources RFC 6047, RFC 5546,
  * MS-OXCICAL, Apple Calendar Server CalDAV scheduling examples.
+ *
+ * 10.25: moved from api-gateway into storage so every protocol sends invitations
+ * the way the webmail does (still through BullMQ `smtp-outbound`).
  */
 import ical, {
   ICalCalendarMethod,
@@ -20,7 +23,8 @@ import ical, {
 } from 'ical-generator';
 import nodemailer from 'nodemailer';
 import type { Readable } from 'node:stream';
-import { CRLF_STREAM_TRANSPORT } from '@coremail/storage';
+import { CRLF_STREAM_TRANSPORT } from '../mime/crlf.js';
+import { consumeSendRate, type SendRateDecision } from '../submission-rate.js';
 
 export type AttendeeStatus = 'NEEDS-ACTION' | 'ACCEPTED' | 'DECLINED' | 'TENTATIVE';
 
@@ -291,13 +295,35 @@ export async function enqueueInvitation(opts: QueueInvitationOpts): Promise<void
     htmlBody,
   });
 
-  const { getOutboundJobOptions } = await import('@coremail/storage/queue-options');
+  const { getOutboundJobOptions } = await import('../queue-options.js');
   await opts.queue.add('send', {
     messageId: opts.trackingId,
     from: opts.ev.organizer.email,
     to: opts.ev.attendees.map((a) => a.email),
     rawMessage: raw.toString('base64'),
   }, await getOutboundJobOptions());
+}
+
+/** 10.5 review: the addresses an invitation / update / cancellation is mailed to (stored attendee JSON). */
+export function invitationRecipientCount(attendees: unknown): number {
+  return (Array.isArray(attendees) ? attendees : [])
+    .filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null)
+    .filter((a) => typeof a['email'] === 'string' && a['email'].includes('@')).length;
+}
+
+/**
+ * 10.5 review: invitations, updates and cancellations are mail the acting user's
+ * account sends — every attendee counts against the user's hourly send rate
+ * (submission-rate.ts, protocol `calendar`). Call BEFORE the change is stored;
+ * `allowed: false` = refuse the change (REST answers 429 SEND_RATE_LIMITED).
+ * Without attendees nothing is counted.
+ */
+export async function consumeInvitationRate(opts: { userId: string; attendees: unknown; ipAddress?: string }): Promise<SendRateDecision> {
+  const recipients = invitationRecipientCount(opts.attendees);
+  if (recipients === 0) return { allowed: true };
+  return consumeSendRate({
+    userId: opts.userId, recipients, protocol: 'calendar', ...(opts.ipAddress ? { ipAddress: opts.ipAddress } : {}),
+  });
 }
 
 /**

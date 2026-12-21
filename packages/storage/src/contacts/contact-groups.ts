@@ -1,10 +1,15 @@
 /**
- * 9.5: contact group storage. Every write of a group (REST, CardDAV) and every
- * change that affects group membership (a deleted contact) goes through here,
- * so `contact_groups.members` and the group's vcardData never disagree.
+ * 9.5: contact group storage — the only writer of `contact_groups` rows. Every
+ * write of a group (REST, CardDAV, restore: createContactGroupRow /
+ * updateContactGroupRow / deleteContactGroupRow) and every change that affects
+ * group membership (a deleted contact or group) goes through here, so
+ * `contact_groups.members` and the group's vcardData never disagree.
  */
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../prisma/index.js';
+import { davContactCollection, deleteWithTombstones } from '../dav-tombstones.js';
+import { announceUserEvent } from '../realtime/announce.js';
+import { StaleWriteError } from '../task-store.js';
 import {
   contactColumnsFromVcard, uidKey, vcardUidKey,
 } from './contact-vcard.js';
@@ -41,6 +46,66 @@ const asJson = (members: ContactGroupMember[]): Prisma.InputJsonValue => members
 /** Prisma data for a group row. */
 export function contactGroupData(c: ContactGroupColumns): { uid: string; name: string; vcardData: string; members: Prisma.InputJsonValue } {
   return { uid: c.uid, name: c.name, vcardData: c.vcardData, members: asJson(c.members) };
+}
+
+/**
+ * `announce: false` — the caller announces itself (the REST router middleware, a restore that
+ * announces its whole batch once); default: the write announces a `contacts` event.
+ */
+export type ContactGroupWriteOptions = { announce?: boolean };
+
+/** Create a group of `userId` (`id`: a client-chosen resource id, CardDAV). */
+export async function createContactGroupRow(userId: string, columns: ContactGroupColumns, opts: ContactGroupWriteOptions & { id?: string } = {}) {
+  const row = await prisma.contactGroup.create({ data: { ...(opts.id ? { id: opts.id } : {}), userId, ...contactGroupData(columns) } });
+  if (opts.announce !== false) announceUserEvent(userId, { type: 'contacts', action: 'create', ids: [row.id] });
+  return row;
+}
+
+/**
+ * Replace group `id` of `userId` (name, vCard and the whole member list; updatedAt follows).
+ * `expectedUpdatedAt` (CardDAV If-Match) writes only while the row still carries that version —
+ * StaleWriteError otherwise, nothing written.
+ */
+export async function updateContactGroupRow(
+  userId: string, id: string, columns: ContactGroupColumns, opts: ContactGroupWriteOptions & { expectedUpdatedAt?: Date } = {},
+) {
+  const data = contactGroupData(columns);
+  const expected = opts.expectedUpdatedAt;
+  const row = expected
+    // one transaction: the version returned is the one this write produced
+    ? await prisma.$transaction(async (tx) => {
+      const won = await tx.contactGroup.updateMany({ where: { id, userId, updatedAt: expected }, data });
+      const r = won.count === 0 ? null : await tx.contactGroup.findFirst({ where: { id } });
+      if (!r) throw new StaleWriteError();
+      return r;
+    })
+    : await prisma.contactGroup.update({ where: { id }, data });
+  if (opts.announce !== false) announceUserEvent(userId, { type: 'contacts', action: 'update', ids: [id] });
+  return row;
+}
+
+/**
+ * Delete group `group.id` of `userId` with its DAV tombstone; the group also leaves every
+ * group it was a member of. Returns the ids of the groups that changed.
+ * `expectedUpdatedAt` (CardDAV) deletes only that version — StaleWriteError otherwise.
+ */
+export async function deleteContactGroupRow(
+  userId: string, group: { id: string; uid?: string; vcardData: string },
+  opts: ContactGroupWriteOptions & { expectedUpdatedAt?: Date } = {},
+): Promise<string[]> {
+  const expected = opts.expectedUpdatedAt;
+  await deleteWithTombstones(davContactCollection(userId), [group.id], false, async (tx) => {
+    if (!expected) return tx.contactGroup.delete({ where: { id: group.id } });
+    const gone = await tx.contactGroup.deleteMany({ where: { id: group.id, userId, updatedAt: expected } });
+    if (gone.count === 0) throw new StaleWriteError(); // rolls the tombstone back
+    return gone;
+  });
+  const changed = await detachCardFromGroups(userId, group.uid || vcardUidKey(group.vcardData));
+  if (opts.announce !== false) {
+    announceUserEvent(userId, { type: 'contacts', action: 'delete', ids: [group.id] });
+    if (changed.length) announceUserEvent(userId, { type: 'contacts', action: 'update', ids: changed });
+  }
+  return changed;
 }
 
 /**

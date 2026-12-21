@@ -3,7 +3,7 @@
  * invitations / cancellations; an attendee's copy of someone else's meeting changes
  * (or deletes) only itself.
  */
-import { prisma } from '@coremail/storage';
+import { prisma } from '../prisma/index.js';
 
 export interface MeetingWriter {
   /** The acting user (id + login address). */

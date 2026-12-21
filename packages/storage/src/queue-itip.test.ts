@@ -7,6 +7,7 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 process.env['NODE_ENV'] = 'test';
 const fakePrisma: Record<string, unknown> = { $on: () => undefined };
+fakePrisma['$transaction'] = async (fn: (tx: unknown) => unknown) => fn(fakePrisma);
 (globalThis as unknown as { __prisma: unknown }).__prisma = fakePrisma;
 
 const {
@@ -164,7 +165,7 @@ test('processITipInbound scopes the event lookup to the recipient and rejects fo
   const queries: unknown[] = [];
   const updates: unknown[] = [];
   fakePrisma['calendarEvent'] = {
-    findFirst: async (q: unknown) => { queries.push(q); return { id: 'e1', sequence: 1, attendees: [{ email: 'Bob@partner.example', partstat: 'NEEDS-ACTION' }] }; },
+    findFirst: async (q: unknown) => { queries.push(q); return { id: 'e1', sequence: 1, updatedAt: new Date(0), attendees: [{ email: 'Bob@partner.example', partstat: 'NEEDS-ACTION' }] }; },
     updateMany: async (u: unknown) => { updates.push(u); return { count: 1 }; },
   };
   const m = mail('Bob <bob@partner.example>', b64Part);
@@ -200,7 +201,7 @@ function replyMail(extra: string[], partstat = 'ACCEPTED', attendeeParams = ''):
 
 function fakeEvent(over: Record<string, unknown> = {}) {
   const row: Record<string, unknown> = {
-    id: 'e1', sequence: 2, organizer: 'alice@local.example', icalData: STORED,
+    id: 'e1', sequence: 2, updatedAt: new Date(0), organizer: 'alice@local.example', icalData: STORED,
     attendees: [{ email: 'bob@partner.example', partstat: 'NEEDS-ACTION' }], ...over,
   };
   const updates: Array<Record<string, unknown>> = [];
