@@ -832,7 +832,8 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
   
   const msg = await prisma.message.findFirst({
     where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
-    include: { attachments: true },
+    // contentId + inline: the reader resolves cid: images; no internal storage keys
+    include: { attachments: { select: { id: true, filename: true, mimeType: true, size: true, contentId: true, inline: true } } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 

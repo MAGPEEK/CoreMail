@@ -111,13 +111,18 @@ test('10.5: the per-user send rate refuses with 451 4.7.1 at DATA end and, once 
   try {
     const own = 'From: Bob <bob@corp.test>';
     assert.equal(await submissionHandlers.onMailFrom('bob@corp.test', '192.0.2.1', user), null);
-    await assert.rejects(submit(own), (e) => e === PASSED);
+    // Audit finding 20: a delivery that fails (here: the PASSED throw, like a 451) is not
+    // counted — the client's retries do not use up the hourly rate.
+    for (let i = 0; i < 3; i++) await assert.rejects(submit(own), (e) => e === PASSED, `failed attempt ${i + 1} not counted`);
+    // one accepted message with one recipient (counted at the end of an accepted submission)
+    await storage.consumeSendRate({ userId: 'u1', recipients: 1, protocol: 'smtp' });
     // three more recipients than the hourly limit leaves room for (1 + 3 > 3): refused, not counted
     await assert.rejects(
       submissionHandlers.onMessage(raw(own), 'bob@corp.test', ['a@ext.test', 'b@ext.test', 'c@ext.test'], user, '192.0.2.1'),
       /^Error: 451 4\.7\.1 Sending rate limit exceeded \(max 3 recipients per hour\)/,
     );
     await assert.rejects(submit(own), (e) => e === PASSED, 'the refused message was not counted');
+    await storage.consumeSendRate({ userId: 'u1', recipients: 1, protocol: 'smtp' });
     await assert.rejects(submit(own), /^Error: 451 4\.7\.1 Sending rate limit exceeded \(max 2 messages per hour\)/);
     assert.match(String(await submissionHandlers.onMailFrom('bob@corp.test', '192.0.2.1', user)), /^451 4\.7\.1 /, 'refused before the data transfer');
     assert.equal(hits.length, 1, 'one report per user and hour');

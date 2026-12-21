@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.5] — 2026-12-21 — Audit fixes: mail flow, backups, IMAP rights
+
+### Fixed
+
+- Transport rules keep 8-bit header bytes unchanged and encode new non-ASCII values (RFC 2047); the disclaimer goes into the decoded first text/plain and text/html part (signed or encrypted mail stays untouched). An empty Subject no longer swallows the next header.
+- Calendar replies (iMIP REPLY) change the attendee status only after the transport rules let the mail through.
+- Inbound SMTP has a process-wide memory budget (default 512 MiB, `SMTP_INBOUND_MEMORY_BUDGET_BYTES`); above it the server answers `452 4.3.1`.
+- Rule forwards stop when the mail already passed this server more than three times (loops through outside servers).
+- The send limit counts only accepted submissions, not retries after a temporary failure.
+- Mailbox backups include task lists, tasks and task attachments; the restore brings them back without duplicates.
+- Restore adds archived shares only to task lists and notebooks it creates (not to the target's default or same-named ones).
+
+### Security
+
+- IMAP APPEND drops flags the client could not set with STORE (insert-only right).
+- Line breaks in transport-rule header values and subject affixes become a space (no header injection).
+- The webmail message view no longer sends internal storage keys of attachments.
+
+---
+
 ## [10.24.4] — 2026-12-21 — Audit fixes: service crashes, admin rights, shared mailboxes
 
 ### Security

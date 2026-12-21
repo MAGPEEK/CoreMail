@@ -28,6 +28,7 @@ import {
 } from './engine.js';
 import { restoreAddressBook } from './address-book.js';
 import { restoreNotes } from './notes.js';
+import { restoreTasks } from './tasks.js';
 import { archiveKeyInfo, restoreFolderName, type ArchiveFormat, type RestoreMode } from './source.js';
 import { JobHeartbeat } from '../scheduler/job-progress.js';
 
@@ -322,6 +323,8 @@ export async function restorePrepared(
     if (owner?.userId) await restoreAddressBook(p.path, owner.userId, counts, () => signal?.aborted === true);
     // 10.20: notebooks and notes of the mailbox owner
     if (owner?.userId) await restoreNotes(p.path, owner.userId, counts, () => signal?.aborted === true);
+    // task lists, tasks and their attachments of the mailbox owner
+    if (owner?.userId) await restoreTasks(p.path, owner.userId, counts, cfg.maxMessageBytes, () => signal?.aborted === true);
     if (signal?.aborted) throw new RestoreAbortedError();
   }
   return counts;
@@ -350,6 +353,7 @@ export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILE
   if (c.attachmentsFailed) notes.push(`${c.attachmentsFailed} Anhänge konnten nicht gespeichert werden (Nachrichten ohne diese Anhänge wiederhergestellt)`);
   if (c.addressBookFailed > 0) notes.push(`${c.addressBookFailed} Kontakte/Kontaktlisten konnten nicht wiederhergestellt werden`);
   if (c.notesFailed > 0) notes.push(`${c.notesFailed} Notizen/Notizbücher konnten nicht wiederhergestellt werden`);
+  if (c.tasksFailed > 0) notes.push(`${c.tasksFailed} Aufgaben/Aufgabenlisten/Anhänge konnten nicht wiederhergestellt werden`);
   return { status: 'COMPLETED', errorMsg: notes.length ? notes.join('; ') : null };
 }
 

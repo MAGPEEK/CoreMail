@@ -2,9 +2,10 @@ import archiver from 'archiver';
 import { createWriteStream } from 'node:fs';
 import { exportEmlStream } from './mbox.js';
 import { ManifestBuilder, MANIFEST_NAME, MANIFEST_HASH_NAME, manifestHashLine, sha256Hex } from './manifest.js';
-import { prisma, membersFromJson } from '@coremail/storage';
+import { prisma, membersFromJson, getObjectStore } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { NOTEBOOKS_ENTRY } from '../restore/notes.js';
+import { TASK_LISTS_ENTRY, TASK_FILES_PREFIX } from '../restore/tasks.js';
 
 const log = createLogger('backup:zip');
 const NOTE_PAGE = 200;
@@ -12,7 +13,8 @@ const NOTE_PAGE = 200;
 /**
  * Creates a ZIP archive containing all messages as .eml files (original raw
  * octets), plus contacts and (9.5) contact groups as .vcf, calendars as .ics and (10.20)
- * notebooks + notes as JSON (notes/notebooks.json, notes/<id>.json).
+ * notebooks + notes as JSON (notes/notebooks.json, notes/<id>.json), task lists + tasks as
+ * JSON (tasks/lists.json, tasks/<id>.json) with their attachment bytes (tasks/files/<sha256>).
  * 9.3: the archive also holds `coremail-manifest.json` (exact folder names +
  * flags + 9.5 internal dates of every message, 9.5 member names of the groups),
  * which the restore uses to put everything back as it was.
@@ -112,6 +114,70 @@ export async function exportZip(
             archive.append(json, { name: `notes/${n.id}.json` });
             manifest.addFile(`notes/${n.id}.json`, json);
             fileCount++;
+          }
+          if (page.length < NOTE_PAGE) break;
+          after = page[page.length - 1]!.id;
+        }
+
+        // task lists the user owns (tasks/lists.json, shares as addresses like notebooks), the
+        // user's tasks (tasks/<id>.json, paged, attachment metadata inside) and the attachment
+        // bytes once per content hash (tasks/files/<sha256>) — restore/tasks.ts
+        const lists = await prisma.taskList.findMany({
+          where: { userId },
+          select: { id: true, name: true, color: true, icon: true, sortOrder: true, isDefault: true },
+        });
+        const listShares = lists.length ? await prisma.taskListShare.findMany({
+          where: { listId: { in: lists.map((l) => l.id) } }, select: { listId: true, granteeId: true, permission: true },
+        }) : [];
+        const listEmails = new Map((listShares.length ? await prisma.user.findMany({
+          where: { id: { in: [...new Set(listShares.map((sh) => sh.granteeId))] } }, select: { id: true, email: true },
+        }) : []).map((u) => [u.id, u.email]));
+        const listsJson = JSON.stringify(lists.map((l) => ({
+          ...l,
+          shares: listShares.filter((sh) => sh.listId === l.id && listEmails.has(sh.granteeId))
+            .map((sh) => ({ email: listEmails.get(sh.granteeId)!, permission: sh.permission })),
+        })));
+        archive.append(listsJson, { name: TASK_LISTS_ENTRY });
+        manifest.addFile(TASK_LISTS_ENTRY, listsJson);
+        fileCount++;
+        const filesDone = new Set<string>();
+        for (let after = ''; ;) {
+          const page = await prisma.task.findMany({
+            where: { userId, ...(after ? { id: { gt: after } } : {}) }, orderBy: { id: 'asc' }, take: NOTE_PAGE,
+            select: {
+              id: true, uid: true, subject: true, body: true, bodyHtml: true, status: true, priority: true, dueDate: true,
+              completedAt: true, reminder: true, reminderByMail: true, startDate: true, percentComplete: true, isPrivate: true,
+              rrule: true, totalWorkMinutes: true, actualWorkMinutes: true, mileage: true, billingInfo: true, companies: true,
+              listId: true, parentId: true, sortOrder: true, categories: true, myDayDate: true, createdAt: true, updatedAt: true,
+            },
+          });
+          const files = page.length ? await prisma.taskAttachment.findMany({
+            where: { userId, taskId: { in: page.map((t) => t.id) } }, orderBy: { createdAt: 'asc' },
+            select: { taskId: true, filename: true, mimeType: true, size: true, sha256: true, storageKey: true },
+          }) : [];
+          for (const t of page) {
+            const attachments = files.filter((a) => a.taskId === t.id);
+            const json = JSON.stringify({
+              ...t, attachments: attachments.map((a) => ({ filename: a.filename, mimeType: a.mimeType, size: a.size, sha256: a.sha256 })),
+            });
+            archive.append(json, { name: `tasks/${t.id}.json` });
+            manifest.addFile(`tasks/${t.id}.json`, json);
+            fileCount++;
+            for (const a of attachments) {
+              if (filesDone.has(a.sha256) || !/^[0-9a-f]{64}$/.test(a.sha256)) continue;
+              filesDone.add(a.sha256);
+              let bytes: Buffer;
+              try {
+                bytes = await getObjectStore().get(a.storageKey);
+              } catch (err) {
+                log.warn({ err, taskId: t.id }, 'Task attachment object missing — left out of the backup');
+                continue;
+              }
+              const name = `${TASK_FILES_PREFIX}${a.sha256}`;
+              archive.append(bytes, { name });
+              manifest.addFile(name, bytes);
+              fileCount++;
+            }
           }
           if (page.length < NOTE_PAGE) break;
           after = page[page.length - 1]!.id;

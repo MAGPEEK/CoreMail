@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { applyOutcomeToBuffer, consumeSendRate, RULE_FORWARDED_HEADER, type SendRateDecision, type TransportOutcome } from '@coremail/storage';
+import { prisma, applyOutcomeToBuffer, consumeSendRate, RULE_FORWARDED_HEADER, type SendRateDecision, type TransportOutcome } from '@coremail/storage';
 import { enqueueOutbound, type OutboundJob } from '../outbound/queue.js';
 import { PARTIAL_DELIVERY_TTL_SEC } from './delivery.js';
 import { formatRfc5322Date, headerBounds } from './trace.js';
@@ -31,11 +31,40 @@ export function isRuleForwardedAlready(rawBuffer: Buffer): boolean {
  */
 export function loopSafeRuleForwards<T extends { mode: 'forward' | 'redirect' }>(
   forwards: readonly T[],
-  ctx: { envelopeFrom: string; rawBuffer: Buffer },
+  ctx: { envelopeFrom: string; rawBuffer: Buffer; ownHopLoop?: boolean },
 ): { forwards: T[]; dropped: number } {
+  // A message that keeps coming back through another server: no forward and no redirect.
+  if (ctx.ownHopLoop) return { forwards: [], dropped: forwards.length };
   if (ctx.envelopeFrom && !isAutoSubmitted(ctx.rawBuffer)) return { forwards: [...forwards], dropped: 0 };
   const kept = forwards.filter((f) => f.mode === 'redirect');
   return { forwards: kept, dropped: forwards.length - kept.length };
+}
+
+/**
+ * Forwards stop once a message carries more Received fields of this server than
+ * this: the loop header is stripped on receipt, so a forward to another server
+ * that forwards back would otherwise run until the hop limit.
+ */
+export const MAX_OWN_HOPS_FOR_FORWARD = 3;
+
+/** Pure: the top-level Received fields stamped `by <host>` with one of `hostnames` (case-insensitive). */
+export function ownReceivedCount(rawBuffer: Buffer, hostnames: readonly string[]): number {
+  const names = new Set(hostnames.map((h) => h.trim().toLowerCase()).filter(Boolean));
+  if (names.size === 0) return 0;
+  const { end } = headerBounds(rawBuffer);
+  const header = rawBuffer.subarray(0, Math.min(end, 256 * 1024)).toString('latin1').replace(/\r?\n[ \t]+/g, ' ');
+  let count = 0;
+  for (const m of header.matchAll(/^received:[^\r\n]*?\bby[ \t]+([^\s;()]+)/gim)) {
+    if (names.has(m[1]!.toLowerCase())) count++;
+  }
+  return count;
+}
+
+/** True when the message passed this server more than MAX_OWN_HOPS_FOR_FORWARD times (DB host name or the env fallback of server.ts). */
+export async function forwardLoopsThroughUs(rawBuffer: Buffer): Promise<boolean> {
+  const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } }).catch(() => null);
+  const names = [settings?.publicHostname ?? '', process.env['SMTP_HOSTNAME'] ?? '', process.env['MAIL_HOSTNAME'] ?? ''];
+  return ownReceivedCount(rawBuffer, names) > MAX_OWN_HOPS_FOR_FORWARD;
 }
 
 /** True when the top-level header carries `Auto-Submitted` with a value other than `no`. */

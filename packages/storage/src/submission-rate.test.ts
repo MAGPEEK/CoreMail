@@ -48,7 +48,7 @@ g.__sendRateRedis = null; // in-process counter unless a test installs a fake Re
 
 const rate = await import('./submission-rate.js');
 const {
-  consumeSendRate, peekSendRate, slidingVerdict, sendRateSettingsFrom, effectiveSendRate, sendRateNotice,
+  consumeSendRate, peekSendRate, countAcceptedSendRate, slidingVerdict, sendRateSettingsFrom, effectiveSendRate, sendRateNotice,
   resetSendRateState, clearSendRateSettingsCache, setSendRateHooks, reportSendRateHit, SEND_RATE_DEFAULTS,
 } = rate;
 
@@ -107,6 +107,18 @@ test('peek does not count; recipients 0 checks the message count only', async ()
   for (let i = 0; i < 5; i++) assert.deepEqual(await peekSendRate({ userId: 'u1', recipients: 0, protocol: 'smtp' }, T0 + i), { allowed: true });
   for (let i = 0; i < 3; i++) await send(1, T0 + 10 + i);
   assert.equal((await peekSendRate({ userId: 'u1', recipients: 0, protocol: 'smtp' }, T0 + 20)).allowed, false);
+});
+
+test('an accepted submission is always counted: no refusal, no block, no limit report', async () => {
+  settings = { ...settings, sendRateBlockOnExceed: true };
+  for (let i = 0; i < 3; i++) await send(1, T0 + i);
+  // a concurrent submission used the room after this one was checked: it still counts
+  await countAcceptedSendRate({ userId: 'u1', recipients: 1, protocol: 'smtp' }, T0 + 10);
+  assert.equal(hits.length, 0, 'not reported as a refusal');
+  const next = await peekSendRate({ userId: 'u1', recipients: 0, protocol: 'smtp' }, T0 + 20);
+  assert.equal(!next.allowed && next.reason, 'messages', 'not blocked by the accepted one — refused by its count');
+  // 4 counted (not 3): 20 min into the next hour 4 × 2/3 + 1 > 3 (with 3 it would pass)
+  assert.equal((await send(1, T0 + HOUR + 20 * 60_000)).allowed, false);
 });
 
 test('per-mailbox override (MailFlowPolicy) replaces the global numbers; switch off = unlimited', async () => {

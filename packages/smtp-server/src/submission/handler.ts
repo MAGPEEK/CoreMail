@@ -11,7 +11,7 @@ import { createLogger } from '@coremail/core';
 import {
   prisma, checkHeaderSenderIdentity, isSenderAddressAllowed, listAllowedSenderAddresses, checkSendQuota,
   stripHeaders, INTERNAL_MAIL_HEADERS, checkUserSendLimits, afterForeignSend, createTraceRecorder, type SendLimitVerdict,
-  consumeSendRate, peekSendRate, type SendRateDecision, recordMailFlow, newTraceId, headerFromAddress,
+  countAcceptedSendRate, peekSendRate, type SendRateDecision, recordMailFlow, newTraceId, headerFromAddress,
 } from '@coremail/storage';
 import { sessionStages, aliasStage } from '../handlers/trace-stages.js';
 import { storeInboundMessage, toLocalOutcome } from '../handlers/message.js';
@@ -174,8 +174,11 @@ async function onMessage(
     throw new Error(limitReply);
   }
   // 10.5: per-user send rate (messages + recipients per hour, shared with every
-  // submission path) — counted here, after every other check; refused → 451 4.7.1.
-  const rateReply = sendRateReply(await consumeSendRate({ userId: authUser.id, recipients: to.length, protocol: 'smtp', ipAddress: ip }));
+  // submission path) — checked here, after every other check; refused → 451 4.7.1.
+  // Counted only once the message is accepted (end of this handler): a submission
+  // that fails with 4yz/5yz and is retried by the client is counted once.
+  const rateRequest = { userId: authUser.id, recipients: to.length, protocol: 'smtp' as const, ipAddress: ip };
+  const rateReply = sendRateReply(await peekSendRate(rateRequest));
   if (rateReply) {
     log.info({ authed: authUser.email, reply: rateReply }, 'SMTP submission refused: send rate limit');
     throw new Error(rateReply);
@@ -281,6 +284,11 @@ async function onMessage(
 
   // 9.4: sent as / on behalf of a Shared Mailbox → audit + its Sent copy.
   await afterForeignSend({ userId: authUser.id, raw: submittedRaw, source: 'smtp', ipAddress: ip });
+
+  // Accepted: now it counts against the send rate (checked above) — always, never as a refusal.
+  // shortcut: check and count are two steps — parallel submissions near the limit can all pass
+  // (they are all counted); an atomic consume-then-refund in submission-rate.ts would close that.
+  await countAcceptedSendRate(rateRequest);
 
   // MAIL_FLOW — message flow tracing (outbound ACCEPTED)
   const headers = extractRawHeaders(raw);

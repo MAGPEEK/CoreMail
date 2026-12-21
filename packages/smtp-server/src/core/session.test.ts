@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import tls from 'node:tls';
 import { SmtpSession, isTarpitError } from './session.js';
+import { inboundMemoryUsed, inboundMemoryBudget, MemoryLease } from './memory-budget.js';
 import { selfSignedTestCert } from '../test-cert.js';
 import type { AuthUser, EsmtpExtensions, MessageMeta, SmtpRejectInfo, SmtpSessionConfig } from './types.js';
 
@@ -1865,5 +1866,132 @@ describe('BDAT memory bounds and flow control (review fix)', () => {
     for (let i = 0; i < 502; i++) assert.equal((await client.reply()).code, 250);
     assert.ok(session!.flowStats().peakQueued <= 100, `peak queue ${session!.flowStats().peakQueued}`);
     assert.equal(session!.flowStats().queued, 0);
+  });
+});
+
+// Audit finding 15: one process-wide byte budget for buffered messages.
+describe('process memory budget (452 4.3.1)', () => {
+  const until = async (cond: () => boolean, ms = 2000): Promise<boolean> => {
+    const end = Date.now() + ms;
+    while (!cond() && Date.now() < end) await delay(10);
+    return cond();
+  };
+  // The budget is never below twice the message size (one session alone cannot exceed it):
+  // another holder takes all but `free` octets. Returns what the sessions hold.
+  const leaving = async (t: TestContext, free: number): Promise<() => number> => {
+    assert.ok(await until(() => inboundMemoryUsed() === 0), 'earlier sessions released everything');
+    const other = new MemoryLease();
+    assert.ok(other.take(inboundMemoryBudget() - free));
+    t.after(() => other.release());
+    return () => inboundMemoryUsed() - other.bytes;
+  };
+
+  test('DATA over the budget: read to the end, 452 4.3.1, nothing delivered, released; the next message passes', async (t) => {
+    const held = await leaving(t, 200);
+    const { client, recorded } = await connectWithRecipient(t); // maxSize 1024
+    assert.equal((await client.cmd('DATA')).code, 354);
+    client.write(`${'x'.repeat(60)}\r\n`.repeat(5) + 'MAIL FROM:<not-a-command@example.test>\r\n.\r\n');
+    assert.equal((await client.reply()).text, '452 4.3.1 Insufficient system resources');
+    assert.equal(recorded.messages.length, 0);
+    assert.equal(held(), 0);
+    await client.cmd('MAIL FROM:<alice@example.test>');
+    await client.cmd('RCPT TO:<bob@example.test>');
+    await client.cmd('DATA');
+    assert.equal((await client.cmd('Subject: small\r\n\r\nhi\r\n.')).code, 250);
+    assert.equal(recorded.messages.length, 1);
+    assert.equal(held(), 0, 'released after the handler');
+  });
+
+  test('BDAT over the budget: the chunk is read and dropped, 452 4.3.1, released; the session stays usable', async (t) => {
+    const held = await leaving(t, 200);
+    const { client, recorded } = await connectWithRecipient(t);
+    client.write('BDAT 300 LAST\r\n' + 'y'.repeat(150));
+    await delay(30);
+    client.write('y'.repeat(150));
+    assert.equal((await client.reply()).text, '452 4.3.1 Insufficient system resources');
+    assert.equal(recorded.messages.length, 0);
+    assert.equal(held(), 0);
+    await client.cmd('MAIL FROM:<alice@example.test>');
+    await client.cmd('RCPT TO:<bob@example.test>');
+    client.write('BDAT 5 LAST\r\nhello');
+    assert.equal((await client.reply()).code, 250);
+    assert.equal(held(), 0);
+  });
+
+  test('a BDAT announcement reserves nothing: only the octets that arrived', async (t) => {
+    const held = await leaving(t, 10_000);
+    const { client } = await connectWithRecipient(t, { config: { maxSize: 1_000_000 } });
+    client.write('BDAT 500000 LAST\r\n');
+    await delay(30);
+    assert.equal(held(), 0, 'announced, nothing sent');
+    client.write('0123456789');
+    assert.ok(await until(() => held() === 10), 'received octets only');
+    client.destroy();
+    assert.ok(await until(() => held() === 0), 'released on close');
+  });
+
+  test('a chunk pipelined behind a still-queued RCPT is reserved; once the RCPT is rejected it is dropped → 503', async (t) => {
+    const held = await leaving(t, 10_000);
+    const { client } = await connectReady(t, { handlerDelayMs: 150, onRcptTo: async () => '550 5.1.1 No such user' });
+    await client.cmd('MAIL FROM:<alice@example.test>');
+    client.write('RCPT TO:<nobody@example.test>\r\nBDAT 30 LAST\r\n' + 'q'.repeat(30));
+    assert.ok(await until(() => held() === 30), 'counted while the RCPT is open');
+    assert.equal((await client.reply()).code, 550);
+    assert.equal((await client.reply()).code, 503);
+    assert.equal(held(), 0);
+  });
+
+  // Review R1: an unfinished chunk behind a rejected RCPT stayed buffered outside the budget.
+  test('probe: rejected RCPT + BDAT 900000 LAST with one octet missing — nothing stays buffered or reserved', async (t) => {
+    const held = await leaving(t, 10_000_000);
+    let session!: SmtpSession;
+    const { client } = await connectReady(t, {
+      config: { maxSize: 1_000_000 }, handlerDelayMs: 100,
+      onRcptTo: async () => '550 5.1.1 No such user', onSession: (s) => { session = s; },
+    });
+    await client.cmd('MAIL FROM:<alice@example.test>');
+    client.write('RCPT TO:<nobody@example.test>\r\nBDAT 900000 LAST\r\n' + 'p'.repeat(899_999));
+    assert.equal((await client.reply()).code, 550);
+    assert.ok(await until(() => session.flowStats().bdatBuffered === 0 && held() === 0),
+      `buffered ${session.flowStats().bdatBuffered}, reserved ${held()}`);
+    await delay(50);
+    assert.equal(session.flowStats().bdatBuffered, 0, 'octets arriving after the rejection are not buffered');
+    assert.equal(held(), 0);
+    assert.equal(client.closed, false);
+    client.write('p');
+    assert.equal((await client.reply()).code, 503);
+    assert.equal(held(), 0);
+  });
+
+  test('the reservation is held while the handler runs and released after it, also when it fails', async (t) => {
+    const held = await leaving(t, 10_000);
+    let finish!: () => void;
+    const { client } = await connectWithRecipient(t, {
+      onMessage: () => new Promise<void>((_resolve, reject) => { finish = () => reject(new Error('451 4.3.0 try later')); }),
+    });
+    client.write('BDAT 50 LAST\r\n' + 'z'.repeat(50));
+    assert.ok(await until(() => finish !== undefined), 'handler started');
+    assert.equal(held(), 50);
+    finish();
+    assert.equal((await client.reply()).code, 451);
+    assert.equal(held(), 0);
+  });
+
+  test('RSET after a BDAT chunk and a connection closed mid-DATA release the reservation', async (t) => {
+    const held = await leaving(t, 10_000);
+    const { client } = await connectWithRecipient(t);
+    client.write('BDAT 40\r\n' + 'a'.repeat(40));
+    assert.equal((await client.reply()).code, 250);
+    assert.equal(held(), 40);
+    assert.equal((await client.cmd('RSET')).code, 250);
+    assert.equal(held(), 0, 'RSET');
+
+    await client.cmd('MAIL FROM:<alice@example.test>');
+    await client.cmd('RCPT TO:<bob@example.test>');
+    await client.cmd('DATA');
+    client.write('line one\r\nline two\r\n');
+    assert.ok(await until(() => held() === 20), 'DATA lines reserved as they arrive');
+    client.destroy();
+    assert.ok(await until(() => held() === 0), 'released on close');
   });
 });

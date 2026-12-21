@@ -14,6 +14,7 @@ import { Readable } from 'node:stream';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import archiver from 'archiver';
 import { createWriteStream } from 'node:fs';
 
@@ -79,6 +80,16 @@ fake['notebook'] = notebookTable;
 // 10.23: notebook shares travel as addresses; restored only for users of the owner's domain
 const notebookShareTable = memoryTable('ns', () => ({}));
 fake['notebookShare'] = notebookShareTable;
+// task lists, tasks, task attachments, list shares (storage task-store / task-lists / task-attachments)
+const { TASK_DEFAULTS, TASK_LIST_DEFAULTS } = await import(memoryTablePath) as { TASK_DEFAULTS: () => Row; TASK_LIST_DEFAULTS: () => Row };
+const taskTable = memoryTable('task', TASK_DEFAULTS);
+const taskListTable = memoryTable('tl', TASK_LIST_DEFAULTS, ['defaultFor']);
+const taskAttachmentTable = memoryTable('ta', () => ({}));
+const taskListShareTable = memoryTable('ts', () => ({}));
+fake['task'] = taskTable;
+fake['taskList'] = taskListTable;
+fake['taskAttachment'] = taskAttachmentTable;
+fake['taskListShare'] = taskListShareTable;
 db.users.push(
   { id: 'alice', email: 'alice@x.test', domainId: 'd1', active: true }, { id: 'bob', email: 'bob@x.test', domainId: 'd1', active: true },
   { id: 'carol', email: 'carol@x.test', domainId: 'd1', active: true }, { id: 'eve', email: 'eve@other.test', domainId: 'd2', active: true },
@@ -211,6 +222,40 @@ noteTable.rows.push(
   { ...NOTE_DEFAULTS(), id: 'note-plain', userId: 'alice', subject: 'Einkauf', body: 'Brot', color: 'GREEN', notebookId: 'nb-def', createdAt: NOTE_T('06'), updatedAt: NOTE_T('06') },
   { ...NOTE_DEFAULTS(), id: 'note-bin', userId: 'alice', subject: 'Alt', body: 'weg', notebookId: null, pinnedAt: NOTE_T('07'), deletedAt: NOTE_T('08'), createdAt: NOTE_T('07'), updatedAt: NOTE_T('08') },
 );
+// alice's tasks: default list + "Projekt" (shared with carol); a recurring parent with an
+// attachment (every byte value), a completed subtask, a task without UID; carol's list shared
+// with alice must stay out of alice's backup
+const TASK_T = (d: string) => new Date(`2026-11-${d}T09:00:00Z`);
+const taskFile = Buffer.from(Array.from({ length: 512 }, (_, i) => i % 256));
+const taskFileSha = createHash('sha256').update(taskFile).digest('hex');
+const taskFileKey = `task-attachments/${taskFileSha.slice(0, 2)}/${taskFileSha}`;
+objects.set(taskFileKey, taskFile);
+taskListTable.rows.push(
+  { ...TASK_LIST_DEFAULTS(), id: 'tl-def', userId: 'alice', name: 'Aufgaben', isDefault: true, defaultFor: 'alice', createdAt: TASK_T('01') },
+  { ...TASK_LIST_DEFAULTS(), id: 'tl-proj', userId: 'alice', name: 'Projekt', color: '#006d77', icon: 'star', sortOrder: 1000, createdAt: TASK_T('01') },
+  { ...TASK_LIST_DEFAULTS(), id: 'tl-carol', userId: 'carol', name: 'Carols Liste', createdAt: TASK_T('01') },
+);
+taskListShareTable.rows.push(
+  { id: 'tls1', listId: 'tl-proj', ownerId: 'alice', granteeId: 'carol', permission: 'WRITE', createdAt: new Date() },
+  { id: 'tls2', listId: 'tl-proj', ownerId: 'alice', granteeId: 'eve', permission: 'READ', createdAt: new Date() },
+  { id: 'tls4', listId: 'tl-def', ownerId: 'alice', granteeId: 'carol', permission: 'WRITE', createdAt: new Date() },
+  { id: 'tls3', listId: 'tl-carol', ownerId: 'carol', granteeId: 'alice', permission: 'WRITE', createdAt: new Date() },
+);
+taskTable.rows.push(
+  { ...TASK_DEFAULTS(), id: 'tk-parent', userId: 'alice', uid: 'release-uid', subject: 'Release', body: 'Plan', bodyHtml: '<p>Plan</p>',
+    priority: 'HIGH', status: 'IN_PROGRESS', percentComplete: 40, dueDate: TASK_T('20'), startDate: TASK_T('10'), reminder: TASK_T('19'),
+    reminderByMail: true, rrule: 'FREQ=WEEKLY;BYDAY=MO', listId: 'tl-proj', sortOrder: 2000, categories: ['Arbeit'], myDayDate: '2026-11-15',
+    createdAt: TASK_T('02'), updatedAt: TASK_T('03') },
+  { ...TASK_DEFAULTS(), id: 'tk-sub', userId: 'alice', subject: 'Notes schreiben', status: 'COMPLETED', percentComplete: 100,
+    completedAt: TASK_T('05'), listId: 'tl-proj', parentId: 'tk-parent', sortOrder: 1000, createdAt: TASK_T('03'), updatedAt: TASK_T('05') },
+  { ...TASK_DEFAULTS(), id: 'tk-plain', userId: 'alice', subject: 'Einkaufen', isPrivate: true, totalWorkMinutes: 30, actualWorkMinutes: 20,
+    mileage: '12 km', billingInfo: 'intern', companies: 'ACME', listId: 'tl-def', sortOrder: 1000, createdAt: TASK_T('04'), updatedAt: TASK_T('04') },
+  { ...TASK_DEFAULTS(), id: 'tk-carol', userId: 'carol', subject: 'Carols Aufgabe', listId: 'tl-carol', createdAt: TASK_T('04'), updatedAt: TASK_T('04') },
+);
+taskAttachmentTable.rows.push({
+  id: 'ta-src', taskId: 'tk-parent', userId: 'alice', filename: 'plan.bin', mimeType: 'application/octet-stream',
+  size: taskFile.length, sha256: taskFileSha, storageKey: taskFileKey, createdAt: TASK_T('02'),
+});
 db.mailboxes[0]!['uidNext'] = uid + 1;
 db.mailboxes[0]!['highestModSeq'] = BigInt(uid);
 
@@ -247,6 +292,7 @@ test('ZIP: export → encrypt → restore into an empty mailbox (original folder
     total: 4, imported: 4, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 2,
     contactsImported: 3, contactsDuplicates: 0, contactGroupsImported: 1, contactGroupsDuplicates: 0, addressBookFailed: 0,
     notesImported: 3, notesDuplicates: 0, notesFailed: 0,
+    tasksImported: 3, tasksDuplicates: 0, tasksFailed: 0,
   });
 
   // folders: hierarchy with parentId + displayName of the last segment
@@ -317,7 +363,7 @@ test('ZIP: export → encrypt → restore into an empty mailbox (original folder
   const projShares = notebookShareTable.rows.filter((r) => r['notebookId'] === bobBooks.find((b) => b['name'] === 'Projekt')!['id']);
   assert.deepEqual(projShares.map((r) => [r['ownerId'], r['granteeId'], r['permission']]), [['bob', 'carol', 'WRITE']]);
   const defShares = notebookShareTable.rows.filter((r) => r['notebookId'] === bobBooks.find((b) => b['isDefault'])!['id']);
-  assert.deepEqual(defShares.map((r) => [r['ownerId'], r['granteeId'], r['permission']]), [['bob', 'carol', 'READ']], 'the default notebook too');
+  assert.deepEqual(defShares, [], "alice's default-notebook share never lands on bob's own default notebook");
   const bobNotes = noteTable.rows.filter((n) => n['userId'] === 'bob');
   const byName = (s: string) => bobNotes.find((n) => n['subject'] === s)!;
   const proj = bobBooks.find((b) => b['name'] === 'Projekt')!;
@@ -329,16 +375,69 @@ test('ZIP: export → encrypt → restore into an empty mailbox (original folder
   assert.ok(Date.now() - (byName('Alt')['deletedAt'] as Date).getTime() < 60_000);
   assert.equal((byName('Alt')['pinnedAt'] as Date).toISOString(), '2026-10-07T08:00:00.000Z');
 
+  // task lists by name (fresh ids, the default list is bob's default list), carol's share back, eve's not;
+  // carol's own list (shared with alice) is not part of alice's backup
+  const bobLists = taskListTable.rows.filter((l) => l['userId'] === 'bob');
+  assert.deepEqual(bobLists.map((l) => [l['name'], l['isDefault']]).sort(), [['Aufgaben', true], ['Projekt', false]]);
+  assert.ok(bobLists.every((l) => !String(l['id']).startsWith('tl-')), 'fresh list ids');
+  const bobProj = bobLists.find((l) => l['name'] === 'Projekt')!;
+  const bobDef = bobLists.find((l) => l['isDefault'])!;
+  assert.deepEqual([bobProj['color'], bobProj['icon']], ['#006d77', 'star']);
+  assert.deepEqual(taskListShareTable.rows.filter((r) => r['listId'] === bobProj['id']).map((r) => [r['ownerId'], r['granteeId'], r['permission']]), [['bob', 'carol', 'WRITE']]);
+  assert.deepEqual(taskListShareTable.rows.filter((r) => r['listId'] === bobDef['id']), [], "alice's default-list share never lands on bob's own default list");
+  const bobTasks = taskTable.rows.filter((t) => t['userId'] === 'bob');
+  assert.deepEqual(bobTasks.map((t) => t['subject']).sort(), ['Einkaufen', 'Notes schreiben', 'Release']);
+  const task = (s: string) => bobTasks.find((t) => t['subject'] === s)!;
+  const iso = (v: unknown) => (v as Date | null)?.toISOString() ?? null;
+  const rel = task('Release');
+  assert.deepEqual(
+    [rel['listId'], rel['uid'], rel['body'], rel['bodyHtml'], rel['priority'], rel['status'], rel['percentComplete'], iso(rel['dueDate']), iso(rel['startDate']),
+      iso(rel['reminder']), rel['reminderByMail'], rel['rrule'], rel['sortOrder'], rel['categories'], rel['myDayDate'], rel['parentId']],
+    [bobProj['id'], 'release-uid', 'Plan', '<p>Plan</p>', 'HIGH', 'IN_PROGRESS', 40, '2026-11-20T09:00:00.000Z', '2026-11-10T09:00:00.000Z',
+      '2026-11-19T09:00:00.000Z', true, 'FREQ=WEEKLY;BYDAY=MO', 2000, ['Arbeit'], '2026-11-15', null],
+  );
+  const subTask = task('Notes schreiben');
+  assert.deepEqual([subTask['parentId'], subTask['listId'], subTask['status'], subTask['percentComplete'], iso(subTask['completedAt']), subTask['uid'], subTask['sortOrder']],
+    [rel['id'], bobProj['id'], 'COMPLETED', 100, '2026-11-05T09:00:00.000Z', 'tk-sub', 1000]);
+  const plainTask = task('Einkaufen');
+  assert.deepEqual([plainTask['listId'], plainTask['isPrivate'], plainTask['totalWorkMinutes'], plainTask['actualWorkMinutes'], plainTask['mileage'], plainTask['billingInfo'], plainTask['companies']],
+    [bobDef['id'], true, 30, 20, '12 km', 'intern', 'ACME']);
+  const bobFiles = taskAttachmentTable.rows.filter((a) => a['userId'] === 'bob');
+  assert.deepEqual(bobFiles.map((a) => [a['taskId'], a['filename'], a['mimeType'], a['size'], a['sha256']]), [[rel['id'], 'plan.bin', 'application/octet-stream', 512, taskFileSha]]);
+  assert.ok(objects.get(bobFiles[0]!['storageKey'] as string)!.equals(taskFile), 'task attachment bytes exact');
+
   // idempotent: the same archive again restores nothing
   const again = await restorePrepared({ path: plain.path, format: 'zip', mailboxId: dst.id, mode: 'original', folderId: null, rootName: ROOT }, cfg);
   assert.deepEqual(again, {
     total: 4, imported: 0, duplicates: 4, failed: 0, otherEntries: 0, foldersCreated: 0,
     contactsImported: 0, contactsDuplicates: 3, contactGroupsImported: 0, contactGroupsDuplicates: 1, addressBookFailed: 0,
     notesImported: 0, notesDuplicates: 3, notesFailed: 0,
+    tasksImported: 0, tasksDuplicates: 3, tasksFailed: 0,
   });
+  assert.equal(taskTable.rows.filter((t) => t['userId'] === 'bob').length, 3, 'no task twice');
+  assert.equal(taskAttachmentTable.rows.filter((a) => a['userId'] === 'bob').length, 1, 'no attachment twice');
+  assert.equal(taskListTable.rows.filter((l) => l['userId'] === 'bob').length, 2, 'no list twice');
   assert.equal(messagesOf(dst.id).length, 4);
   assert.equal(contactRows.filter((c) => c['userId'] === 'bob').length, 3);
   assert.equal(groupRows.filter((g) => g['userId'] === 'bob').length, 1);
+});
+
+test('ZIP restore into existing lists / notebooks of the same name adds no share to them', async () => {
+  const zipPath = join(dir, 'alice-existing.zip');
+  await exportZip('alice', null, zipPath);
+  const dst = addMailbox('nadia', [{ name: 'INBOX' }]);
+  taskListTable.rows.push({ ...TASK_LIST_DEFAULTS(), id: 'nadia-proj', userId: 'nadia', name: 'Projekt', createdAt: new Date() });
+  notebookTable.rows.push(
+    { ...NOTEBOOK_DEFAULTS(), id: 'nadia-work', userId: 'nadia', name: 'Arbeit', createdAt: new Date() },
+    { ...NOTEBOOK_DEFAULTS(), id: 'nadia-nb-proj', userId: 'nadia', name: 'Projekt', parentId: 'nadia-work', createdAt: new Date() },
+  );
+  const counts = await restorePrepared({ path: zipPath, format: 'zip', mailboxId: dst.id, mode: 'subfolder', folderId: null, rootName: ROOT }, cfg);
+  assert.equal(counts.tasksImported, 3);
+  assert.equal(counts.notesImported, 3);
+  assert.deepEqual(taskListShareTable.rows.filter((r) => r['ownerId'] === 'nadia'), [], 'no task-list share for nadia');
+  assert.deepEqual(notebookShareTable.rows.filter((r) => r['ownerId'] === 'nadia'), [], 'no notebook share for nadia');
+  assert.equal(taskTable.rows.find((t) => t['userId'] === 'nadia' && t['subject'] === 'Release')!['listId'], 'nadia-proj', 'tasks land in the existing list');
+  assert.equal(taskListTable.rows.filter((l) => l['userId'] === 'nadia').length, 2, 'existing list reused + default list');
 });
 
 test('ZIP restore into a restore folder keeps the structure below "Wiederhergestellt <date>"', async () => {
@@ -388,6 +487,7 @@ test('MBOX: export → restore (restore folder, \\Seen) byte-exact; second run d
     total: 4, imported: 4, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 0,
     contactsImported: 0, contactsDuplicates: 0, contactGroupsImported: 0, contactGroupsDuplicates: 0, addressBookFailed: 0,
     notesImported: 0, notesDuplicates: 0, notesFailed: 0,
+    tasksImported: 0, tasksDuplicates: 0, tasksFailed: 0,
   });
   const restored = messagesOf(dst.id);
   assert.ok(restored.every((m) => folderName(m['folderId']) === ROOT), 'MBOX has no folders: everything in the restore folder');

@@ -23,6 +23,8 @@ const mailbox = { id: 'mb1', folders: [{ id: 'f-in', name: 'INBOX' }, { id: 'f-j
 let policyRow: W | null = null;
 let created = 0;
 let transportRules: W[] = [];
+let itipReads = 0;
+let attendeePartstat = 'NEEDS-ACTION';
 
 (globalThis as unknown as { __prisma: unknown }).__prisma = {
   $on: () => undefined,
@@ -48,13 +50,18 @@ let transportRules: W[] = [];
   transportRule: { findMany: async () => transportRules },
   smimeSettings: { findUnique: none },
   blacklist: { findFirst: none },
+  // finding 14: the organizer's event an attendee REPLY would update
+  calendarEvent: {
+    findFirst: async () => { itipReads++; return { id: 'e1', calendarId: 'c1', sequence: 0, organizer: 'mailto:bob@corp.test', icalData: null, updatedAt: new Date(0), attendees: [{ email: 'carol@ext.test', partstat: attendeePartstat }] }; },
+    updateMany: async ({ data }: { data: { attendees: Array<{ partstat: string }> } }) => { attendeePartstat = data.attendees[0]!.partstat; return { count: 1 }; },
+  },
 };
 
 const storage = await import('@coremail/storage');
 const { inboundHandlers, refusalForAllRecipients } = await import('../inbound/handler.js');
 const { submissionLimitReply } = await import('../submission/handler.js');
 const { storeInboundMessage, toLocalOutcome } = await import('./message.js');
-const { planAdminForward, forwardSource, inboxRuleForwardOpts, enqueueRuleForward, loopSafeRuleForwards } = await import('./rule-forward.js');
+const { planAdminForward, forwardSource, inboxRuleForwardOpts, enqueueRuleForward, loopSafeRuleForwards, ownReceivedCount, forwardLoopsThroughUs, MAX_OWN_HOPS_FOR_FORWARD } = await import('./rule-forward.js');
 const { outcomesByOriginal, ledgerEntry, ledgerOutcome } = await import('./delivery.js');
 const { notifyLocalOutcomes } = await import('./local-notify.js');
 const { deliverOutboundJob, runForeignSendOnce } = await import('../outbound/queue.js');
@@ -135,6 +142,44 @@ test('a transport-rule reject is not delivered: no success DSN and no NDR', asyn
   assert.deepEqual(j.data.bouncedRcpts, ['bob@corp.test'], 'bob is done (no retry, no give-up NDR)');
 });
 
+// Audit finding 14: the iTIP REPLY updated the attendee before the transport rules
+// could reject (or quarantine) the message.
+test('a calendar REPLY rejected by a transport rule does not change the attendee status', async () => {
+  const db = (globalThis as unknown as { __prisma: Record<string, W> }).__prisma;
+  const domainLookup = db['domain']!['findFirst'];
+  db['domain']!['findFirst'] = none; // external sender: the reject sends no DSN (backscatter guard)
+  const objects = new Map<string, Buffer>();
+  (globalThis as unknown as { __objectStore: unknown }).__objectStore = {
+    driver: 'memory', location: 'memory', exists: async (k: string) => objects.has(k),
+    get: async (k: string) => objects.get(k) ?? Buffer.alloc(0), put: async (k: string, b: Buffer) => { objects.set(k, b); },
+  };
+  const reply = Buffer.from([
+    'From: carol@ext.test', 'To: bob@corp.test', 'Subject: Accepted', 'MIME-Version: 1.0',
+    'Content-Type: text/calendar; method=REPLY; charset=utf-8', '',
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'METHOD:REPLY', 'BEGIN:VEVENT', 'UID:ev1', 'SEQUENCE:0',
+    'DTSTAMP:20261202T100000Z', 'ORGANIZER:mailto:bob@corp.test',
+    'ATTENDEE;PARTSTAT=ACCEPTED:mailto:carol@ext.test', 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n'));
+  const opts = { fromAddr: 'carol@ext.test', rcptTo: 'bob@corp.test', toJunk: false, senderAuth: { verifiedDomains: ['ext.test'] } };
+  itipReads = 0;
+  attendeePartstat = 'NEEDS-ACTION';
+  try {
+    transportRules = [{ id: 'r1', name: 'block', conditions: [], actions: [{ type: 'reject', value: '' }], priority: 0, enabled: true }];
+    assert.equal(await storeInboundMessage(reply, opts), 'withheld');
+    assert.equal(itipReads, 0, 'the event is not even read');
+    assert.equal(attendeePartstat, 'NEEDS-ACTION');
+
+    // control: the same REPLY without the rule updates the attendee (the store after it is not faked here)
+    transportRules = [];
+    await storeInboundMessage(reply, opts).catch(() => undefined);
+    assert.equal(itipReads, 1);
+    assert.equal(attendeePartstat, 'ACCEPTED');
+  } finally {
+    db['domain']!['findFirst'] = domainLookup;
+    delete (globalThis as unknown as { __objectStore?: unknown }).__objectStore;
+  }
+});
+
 test('DATA: refused only when EVERY local recipient refuses and there is no external one', async () => {
   const facts = { envelopeFrom: 'x@ext.test', headerFrom: 'x@ext.test', sizeBytes: 10 };
   const refusing = { policy: storage.mailFlowFromRow({ rejectFrom: ['ext.test'] }) };
@@ -204,6 +249,25 @@ test('inbox-rule forwards: bounces and automatic mail keep only redirects (no fo
   assert.equal(loopSafeRuleForwards(rules, { envelopeFrom: 'x@y.test', rawBuffer: autoNo }).dropped, 0);
   const bodyOnly = Buffer.from('From: x@y.test\r\n\r\nAuto-Submitted: auto-replied');
   assert.equal(loopSafeRuleForwards(rules, { envelopeFrom: 'x@y.test', rawBuffer: bodyOnly }).dropped, 0, 'only the top-level header counts');
+});
+
+// Audit finding 17: the loop header is stripped on receipt, so a forward to a foreign
+// server that forwards back ping-ponged until the hop limit.
+test('forwards stop after more than 3 Received fields of this server (loop through a foreign server)', async () => {
+  const ours = (n: number) => `Received: from ext.test ([192.0.2.${n}])\r\n\tby MAIL.corp.test (CoreMail) with ESMTPS id A${n}; Mon, 1 Dec 2026 10:00:00 +0000\r\n`;
+  const theirs = 'Received: from mail.corp.test by mx.ext.test with ESMTP; Mon, 1 Dec 2026 10:00:00 +0000\r\n';
+  const msg = (n: number) => Buffer.from(Array.from({ length: n }, (_, i) => ours(i) + theirs).join('') + 'From: x@ext.test\r\nSubject: s\r\n\r\nReceived: by mail.corp.test in the body\r\n');
+  assert.equal(ownReceivedCount(msg(4), ['mail.corp.test']), 4, 'folded "by" clause, host case-insensitive, foreign stamps and body ignored');
+  assert.equal(ownReceivedCount(msg(4), ['corp.test']), 0, 'exact host name only');
+  assert.equal(ownReceivedCount(msg(4), []), 0);
+  assert.equal(MAX_OWN_HOPS_FOR_FORWARD, 3);
+  // publicHostname of the ServerSettings fake = mail.corp.test
+  assert.equal(await forwardLoopsThroughUs(msg(3)), false, 'three passes: still forwarded');
+  assert.equal(await forwardLoopsThroughUs(msg(4)), true);
+  const rules = [{ address: 'a@ext.test', mode: 'forward' as const }, { address: 'b@ext.test', mode: 'redirect' as const }];
+  assert.deepEqual(loopSafeRuleForwards(rules, { envelopeFrom: 'x@ext.test', rawBuffer: msg(4), ownHopLoop: true }), { forwards: [], dropped: 2 },
+    'redirects stop too; dropped > 0 keeps the local copy');
+  assert.equal(planAdminForward({ forwardTo: 'b@y.test', forwardKeepCopy: false }, { envelopeFrom: 'x@ext.test', alreadyForwarded: await forwardLoopsThroughUs(msg(4)) }), 'skipped-loop', 'admin forwarding: kept locally');
 });
 
 test('submission send limits: size → 552 5.3.4, recipients → 550 5.5.3, within limits → null', () => {

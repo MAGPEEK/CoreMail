@@ -15,7 +15,7 @@
  *     - `additionalRcpts`  → additional recipients (BCC-like)
  *     - `headerChanges`    → headers added to the RFC 822 buffer
  *     - `subjectPrefix/Suffix` → prepended/appended to `parsed.subject`
- *     - `disclaimer`       → HTML block appended to bodyHtml
+ *     - `disclaimer`       → appended to the text/plain and text/html body parts (decoded, re-encoded)
  */
 
 import { prisma } from './prisma/index.js';
@@ -24,6 +24,10 @@ import { createLogger } from '@coremail/core';
 import {
   matchRulePattern, createRulePatternBudget, evaluateRulePattern, withRuleBudget, ruleMessageStepBudget, type RulePatternBudget,
 } from './rule-pattern.js';
+import { parseMimeTree, paramValue, type MimeNode } from './mime/tree.js';
+import { encodeWord, encodeWords } from 'nodemailer/lib/mime-funcs';
+import * as qp from 'nodemailer/lib/qp';
+import * as b64 from 'nodemailer/lib/base64';
 
 const log = createLogger('storage:transport-rules');
 
@@ -288,17 +292,25 @@ export function applyOutcomeToBuffer(buffer: Buffer, outcome: TransportOutcome):
     return buffer;
   }
 
+  if (buffer.indexOf('\r\n\r\n') < 0) return buffer; // No RFC 822 header/body separator found → do nothing
+
+  // Body first: a single-part message may get a new charset / CTE in the top-level header.
+  if (outcome.disclaimerHtml) buffer = insertDisclaimer(buffer, outcome.disclaimerHtml);
+
   const headerEnd = buffer.indexOf('\r\n\r\n');
-  if (headerEnd < 0) return buffer; // No RFC 822 header/body separator found → do nothing
+  // latin1 maps every octet to one code unit: 8-bit header bytes survive the round trip unchanged.
+  // Everything added below must therefore be ASCII (RFC 2047 encoded-words for non-ASCII text).
+  let headerText = buffer.subarray(0, headerEnd).toString('latin1');
+  const bodyBuf  = buffer.subarray(headerEnd + 4);
 
-  let headerText = buffer.subarray(0, headerEnd).toString('utf8');
-  let bodyBuf    = buffer.subarray(headerEnd + 4);
-
-  // Subject manipulation
+  // Subject manipulation ([ \t]*, not \s*: an empty Subject must not swallow the next field)
   if (outcome.subjectPrefix || outcome.subjectSuffix) {
+    const prefix = singleLine(outcome.subjectPrefix);
+    const suffix = singleLine(outcome.subjectSuffix);
     headerText = headerText.replace(
-      /^Subject:\s*(.*)$/im,
-      (_m, current: string) => `Subject: ${outcome.subjectPrefix}${current}${outcome.subjectSuffix}`,
+      /^Subject:[ \t]*(.*)$/im,
+      (_m, current: string) =>
+        `Subject: ${encodeAffix(prefix, 'prefix', current)}${current}${encodeAffix(suffix, 'suffix', current)}`,
     );
   }
 
@@ -311,21 +323,187 @@ export function applyOutcomeToBuffer(buffer: Buffer, outcome: TransportOutcome):
 
   // Header adds
   for (const h of outcome.headerAdds) {
-    headerText += `\r\n${h.name}: ${h.value}`;
+    if (!/^[!-9;-~]+$/.test(h.name)) { log.warn({ name: h.name }, 'Transport rule header name is not an RFC 5322 field name — skipped'); continue; }
+    const value = singleLine(h.value);
+    headerText += `\r\n${h.name}: ${NON_ASCII.test(value) ? encodeWords(value, 'Q', 52) : value}`;
   }
 
-  // Disclaimer (modify HTML body only — plain-text fallback skipped for MVP)
-  if (outcome.disclaimerHtml) {
-    // Non-ASCII as HTML character references: the body's charset and transfer
-    // encoding are unknown here, raw UTF-8 showed as "enthÃ¤lt" in a Latin-1 body.
-    const disclaimer = outcome.disclaimerHtml.replace(/[^\x00-\x7f]/gu, (c) => `&#${c.codePointAt(0)};`);
-    const bodyStr = bodyBuf.toString('latin1');   // byte-exact: the body bytes stay as they are
-    // Simple heuristic: insert before </body>, otherwise append at the end
-    const modified = bodyStr.includes('</body>')
-      ? bodyStr.replace('</body>', `${disclaimer}\n</body>`)
-      : bodyStr + disclaimer;
-    bodyBuf = Buffer.from(modified, 'latin1');
+  return Buffer.concat([Buffer.from(headerText + '\r\n\r\n', 'latin1'), bodyBuf]);
+}
+
+const NON_ASCII = /[^\x00-\x7f]/;
+
+/** CR/LF in rule text become one space, so a rule value can never start a new header field. */
+const singleLine = (s: string): string => s.replace(/[\r\n]+/g, ' ');
+
+/**
+ * A subject prefix/suffix as header text: ASCII unchanged, otherwise an RFC 2047
+ * encoded-word. An encoded-word needs whitespace next to plain text, and decoders
+ * drop whitespace between two encoded-words (RFC 2047 §5/§6.2), so the affix's
+ * own outer whitespace stays outside the word when the neighbour is plain text.
+ */
+function encodeAffix(affix: string, side: 'prefix' | 'suffix', current: string): string {
+  if (!NON_ASCII.test(affix)) return affix;
+  const neighbourIsWord = side === 'prefix' ? /^=\?/.test(current) : /\?=[ \t]*$/.test(current);
+  if (neighbourIsWord) return side === 'prefix' ? `${encodeWord(affix, 'Q', 52)} ` : ` ${encodeWord(affix, 'Q', 52)}`;
+  if (side === 'prefix') {
+    const [, core = '', ws = ''] = /^(.*?)([ \t]*)$/s.exec(affix) ?? [];
+    return `${encodeWord(core, 'Q', 52)}${ws || ' '}`;
+  }
+  const [, ws = '', core = ''] = /^([ \t]*)(.*)$/s.exec(affix) ?? [];
+  return `${ws || ' '}${encodeWord(core, 'Q', 52)}`;
+}
+
+// ── Disclaimer: only into a decoded text/plain and/or text/html body part ─────
+
+interface ByteEdit { start: number; end: number; bytes: Buffer }
+
+/** Plain-text form of the disclaimer HTML (tags stripped, entities decoded). Exported for tests. */
+export function disclaimerPlainText(html: string): string {
+  // shortcut: a few common named entities only (others stay literal); numeric references always decode.
+  const named: Record<string, string> = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', auml: '\u00e4', ouml: '\u00f6', uuml: '\u00fc',
+    Auml: '\u00c4', Ouml: '\u00d6', Uuml: '\u00dc', szlig: '\u00df', euro: '\u20ac', copy: '\u00a9', ndash: '\u2013', mdash: '\u2014',
+  };
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])\s*>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+      if (e[0] !== '#') return named[e] ?? named[e.toLowerCase()] ?? m;
+      const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .split('\n').map((l) => l.trim()).filter(Boolean).join('\r\n');
+}
+
+/**
+ * The body parts a disclaimer goes into: the first text/plain and the first text/html
+ * of the message body (single part, or the first part of multipart/mixed / related,
+ * any part of multipart/alternative). Signed, encrypted and other multiparts are
+ * never entered — a disclaimer must not break a signature.
+ */
+function disclaimerTargets(root: MimeNode): MimeNode[] {
+  const found = new Map<string, MimeNode>();
+  const visit = (n: MimeNode): void => {
+    if (n.type === 'multipart') {
+      if (n.subtype === 'alternative') n.children.forEach(visit);
+      else if ((n.subtype === 'mixed' || n.subtype === 'related') && n.children[0]) visit(n.children[0]);
+      return;
+    }
+    const t = `${n.type}/${n.subtype}`;
+    if ((t !== 'text/plain' && t !== 'text/html') || found.has(t)) return;
+    if (n.disposition?.value === 'attachment' || paramValue(n.disposition?.params ?? [], 'filename') || paramValue(n.params, 'name')) return;
+    found.set(t, n);
+  };
+  visit(root);
+  return [...found.values()];
+}
+
+function decodeTransfer(encoding: string, body: Buffer): Buffer | null {
+  switch (encoding) {
+    case '7BIT': case '8BIT': case 'BINARY': return body;
+    case 'BASE64': return Buffer.from(body.toString('latin1'), 'base64');
+    case 'QUOTED-PRINTABLE':
+      return Buffer.from(body.toString('latin1').replace(/=\r?\n/g, '')
+        .replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16))), 'latin1');
+    default: return null;
+  }
+}
+
+function encodeTransfer(encoding: string, data: Buffer): Buffer {
+  if (encoding === 'BASE64') return Buffer.from(b64.wrap(b64.encode(data), 76), 'latin1');
+  if (encoding === 'QUOTED-PRINTABLE') return Buffer.from(qp.wrap(qp.encode(data), 76), 'latin1');
+  return data;
+}
+
+/** Text of a body in its charset; null when the charset is unknown or the bytes do not fit it. */
+function decodeCharset(buf: Buffer, charset: string): string | null {
+  const bytes = buf.toString('latin1');
+  if (charset === 'us-ascii' || charset === 'ascii') {
+    if (!/[\x80-\xff]/.test(bytes)) return bytes;
+    // 8-bit bytes under an ASCII label: accept them only as strict UTF-8 (the part is relabelled utf-8), else skip.
+    charset = 'utf-8';
+  }
+  // TextDecoder maps iso-8859-1 to windows-1252; latin1 keeps every byte as it is.
+  if (['iso-8859-1', 'iso_8859-1', 'latin1'].includes(charset)) return bytes;
+  try { return new TextDecoder(charset, { fatal: true }).decode(buf); } catch { return null; }
+}
+
+/** Edits that put the disclaimer into one body part; null when the part cannot be changed safely. */
+function disclaimerEdits(raw: Buffer, node: MimeNode, html: string, text: string): ByteEdit[] | null {
+  const charset = (paramValue(node.params, 'charset') ?? 'us-ascii').toLowerCase();
+  if (/^(?:utf-?16|utf-?32|utf-?7|ucs-?2)/.test(charset)) return null;   // not ASCII-compatible
+  const encoded = raw.subarray(node.bodyStart, node.end);
+  const decoded = decodeTransfer(node.encoding, encoded);
+  if (!decoded) return null;
+
+  let body: Buffer;
+  let toUtf8 = false;
+  let added8bit = false;
+  if (node.subtype === 'html') {
+    // `html` is ASCII (character references): valid in every ASCII-compatible charset, so no charset decoding.
+    const view = decoded.toString('latin1');
+    const at = view.toLowerCase().lastIndexOf('</body>');
+    // The part's own line ending (CRLF, the MIME canonical form, when it has none).
+    const eol = !view.includes('\r\n') && view.includes('\n') ? '\n' : '\r\n';
+    const block = html.replace(/\r?\n/g, eol);
+    body = at >= 0
+      ? Buffer.concat([decoded.subarray(0, at), Buffer.from(`${block}${eol}`, 'latin1'), decoded.subarray(at)])
+      : Buffer.concat([decoded, Buffer.from(block, 'latin1')]);
+  } else {
+    if (!text) return null;
+    const add = `${decoded.toString('latin1').endsWith('\n') ? '\r\n' : '\r\n\r\n'}${text}\r\n`;
+    added8bit = NON_ASCII.test(add);
+    if (!added8bit) body = Buffer.concat([decoded, Buffer.from(add, 'latin1')]);
+    else if (charset === 'utf-8' || charset === 'utf8') body = Buffer.concat([decoded, Buffer.from(add, 'utf8')]);
+    else {
+      const current = decodeCharset(decoded, charset);
+      if (current === null) return null;
+      body = Buffer.from(current + add, 'utf8');
+      toUtf8 = true;
+    }
   }
 
-  return Buffer.concat([Buffer.from(headerText + '\r\n\r\n', 'utf8'), bodyBuf]);
+  const encoding = node.encoding === '7BIT' && added8bit ? 'QUOTED-PRINTABLE' : node.encoding;
+  let out = encodeTransfer(encoding, body);
+  if (encoded.toString('latin1').endsWith('\n') && !out.toString('latin1').endsWith('\n')) out = Buffer.concat([out, Buffer.from('\r\n')]);
+
+  const edits: ByteEdit[] = [{ start: node.bodyStart, end: node.end, bytes: out }];
+  const insertAt = node.headers.length > 0 ? node.headers[node.headers.length - 1]!.end : node.start;
+  const field = (name: string) => node.headers.find((f) => f.name.toLowerCase() === name);
+  if (encoding !== node.encoding) {
+    const cte = field('content-transfer-encoding');
+    const line = Buffer.from('Content-Transfer-Encoding: quoted-printable\r\n', 'latin1');
+    edits.push(cte ? { start: cte.start, end: cte.end, bytes: line } : { start: insertAt, end: insertAt, bytes: line });
+  }
+  if (toUtf8) {
+    const ct = field('content-type');
+    if (ct) {
+      const f = raw.subarray(ct.start, ct.end).toString('latin1');
+      const next = /;\s*charset\s*=/i.test(f)
+        ? f.replace(/(;\s*charset\s*=\s*)(?:"[^"]*"|[^;\s]*)/i, '$1utf-8')
+        : f.replace(/(\r?\n)?$/, '; charset=utf-8\r\n');
+      edits.push({ start: ct.start, end: ct.end, bytes: Buffer.from(next, 'latin1') });
+    } else {
+      edits.push({ start: insertAt, end: insertAt, bytes: Buffer.from('Content-Type: text/plain; charset=utf-8\r\n', 'latin1') });
+    }
+  }
+  return edits;
+}
+
+function insertDisclaimer(buffer: Buffer, disclaimerHtml: string): Buffer {
+  // Non-ASCII as HTML character references: valid whatever the part's charset is.
+  const html = disclaimerHtml.replace(/[^\x00-\x7f]/gu, (c) => `&#${c.codePointAt(0)};`);
+  const text = disclaimerPlainText(disclaimerHtml);
+  const edits = disclaimerTargets(parseMimeTree(buffer)).flatMap((n) => disclaimerEdits(buffer, n, html, text) ?? []);
+  if (edits.length === 0) {
+    log.info('Disclaimer not added: no decodable text/plain or text/html body part (signed, encrypted or attachments only)');
+    return buffer;
+  }
+  // Highest offset first, so the offsets of the remaining edits stay valid; everything else stays byte-identical.
+  edits.sort((a, b) => b.start - a.start);
+  let out = buffer;
+  for (const e of edits) out = Buffer.concat([out.subarray(0, e.start), e.bytes, out.subarray(e.end)]);
+  return out;
 }

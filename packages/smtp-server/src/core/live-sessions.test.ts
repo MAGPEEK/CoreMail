@@ -23,6 +23,7 @@ process.env['LOG_LEVEL'] ??= 'error';
 const core = await import('@coremail/core');
 const { SmtpSession } = await import('./session.js');
 const { smtpLiveSessions } = await import('./live-sessions.js');
+const { inboundMemoryUsed } = await import('./memory-budget.js');
 const { selfSignedTestCert } = await import('../test-cert.js');
 type Config = import('./types.js').SmtpSessionConfig;
 
@@ -174,6 +175,25 @@ describe('SMTP submission sessions after credential changes', () => {
     bob.write('QUIT is body text here\r\n.\r\nMAIL FROM:<bob@example.test>\r\n');
     await expectClosed(bob);
     assert.ok(!delivered.some((m) => m.includes('during-data')), 'message must not be accepted');
+  });
+
+  // Audit finding 15: the reservation of a chunk being read when the session ends is released.
+  test('during a BDAT chunk: the chunk is read to its end, 421, nothing delivered, memory released', async (t) => {
+    const bob = await login(t, 'bob@example.test', 'secret');
+    assert.match(await bob.cmd('MAIL FROM:<bob@example.test>'), /^250 /);
+    assert.match(await bob.cmd('RCPT TO:<x@example.org>'), /^250 /);
+    const body = 'Subject: during-bdat\r\n\r\n' + 'b'.repeat(100);
+    bob.write(`BDAT ${body.length} LAST\r\n${body.slice(0, 20)}`);
+    await new Promise((r) => setTimeout(r, 30));
+    await publish({ userId: 'u1', reason: 'mfa-change' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(bob.closed, false, 'never closed in the middle of the chunk');
+    bob.write(body.slice(20));
+    await expectClosed(bob);
+    assert.ok(!delivered.some((m) => m.includes('during-bdat')), 'message must not be accepted');
+    const end = Date.now() + 2000;
+    while (inboundMemoryUsed() !== 0 && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(inboundMemoryUsed(), 0);
   });
 
   test('a delivery in progress completes (250) before the 421', async (t) => {

@@ -5,6 +5,7 @@ import type { TraceStage } from '@coremail/storage';
 import type { MailSni } from '@coremail/core';
 import type { BodyType } from './envelope.js';
 import type { EnvelopeDsn } from './dsn-params.js';
+import type { MemoryLease } from './memory-budget.js';
 
 /** 10.2: receives a check verdict (connection filter, greylisting) for the message trace. */
 export type TraceNoteSink = (stage: TraceStage) => void;
@@ -38,6 +39,8 @@ export interface Transaction {
   dsn: EnvelopeDsn;
   /** 10.2: RCPT-stage check verdicts of this transaction (message trace, capped). */
   notes?: TraceStage[];
+  /** Process memory budget reserved for the buffered message octets (memory-budget.ts). */
+  lease?: MemoryLease;
 }
 
 /** Envelope extension data of one transaction, handed to `onMessage` via `MessageMeta`. */

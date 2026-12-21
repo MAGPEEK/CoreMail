@@ -1,6 +1,6 @@
 {
   "name": "@coremail/smtp-server",
-  "version": "10.24.4",
+  "version": "10.24.5",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -9,7 +9,7 @@
     "dev": "node --watch dist/server.js",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --import ../storage/src/test-support/realtime-off.ts --test src/tls-fallback.test.ts src/outbound/dkim.test.ts src/outbound/inline-images.test.ts src/inbound/connection-filter.test.ts src/handlers/quarantine.test.ts src/core/session-auth-tls.test.ts src/core/ip-limiter.test.ts src/core/connection-limits.test.ts src/handlers/auto-reply.test.ts src/outbound/dead-letter.test.ts src/smime/verify.test.ts src/submission/handler.test.ts src/core/live-sessions.test.ts src/outbound/relay.test.ts src/outbound/queue-delivery.test.ts src/outbound/dsn.test.ts src/outbound/dsn-request.test.ts src/handlers/trace.test.ts src/inbound/handler.test.ts src/inbound/mail-auth.test.ts src/inbound/virus-scan-header.test.ts src/inbound/spam-header.test.ts src/handlers/local-delivery.test.ts src/handlers/quota-enforcement.test.ts src/handlers/delivery-reports.test.ts src/core/legacy-tls-handshake.test.ts src/inbound/device-relay.test.ts src/handlers/mail-flow-enforcement.test.ts src/outbound/send-time-sender.test.ts src/handlers/trace-stages.test.ts src/core/connect-guard.test.ts src/handlers/post-commit-best-effort.test.ts src/core/session-input.test.ts src/handlers/delivery-dedup.test.ts src/core/connection-order.test.ts src/handlers/transport-actions.test.ts && node --experimental-transform-types --import ./src/test-hooks.mjs --test src/core/session.test.ts src/handlers/expand.test.ts"
+    "test": "node --import tsx --import ../storage/src/test-support/realtime-off.ts --test src/tls-fallback.test.ts src/outbound/dkim.test.ts src/outbound/inline-images.test.ts src/inbound/connection-filter.test.ts src/handlers/quarantine.test.ts src/core/session-auth-tls.test.ts src/core/ip-limiter.test.ts src/core/connection-limits.test.ts src/handlers/auto-reply.test.ts src/outbound/dead-letter.test.ts src/smime/verify.test.ts src/submission/handler.test.ts src/core/live-sessions.test.ts src/outbound/relay.test.ts src/outbound/queue-delivery.test.ts src/outbound/dsn.test.ts src/outbound/dsn-request.test.ts src/handlers/trace.test.ts src/inbound/handler.test.ts src/inbound/mail-auth.test.ts src/inbound/virus-scan-header.test.ts src/inbound/spam-header.test.ts src/handlers/local-delivery.test.ts src/handlers/quota-enforcement.test.ts src/handlers/delivery-reports.test.ts src/core/legacy-tls-handshake.test.ts src/inbound/device-relay.test.ts src/handlers/mail-flow-enforcement.test.ts src/outbound/send-time-sender.test.ts src/handlers/trace-stages.test.ts src/core/connect-guard.test.ts src/handlers/post-commit-best-effort.test.ts src/core/session-input.test.ts src/handlers/delivery-dedup.test.ts src/core/connection-order.test.ts src/core/memory-budget.test.ts src/handlers/transport-actions.test.ts && node --experimental-transform-types --import ./src/test-hooks.mjs --test src/core/session.test.ts src/handlers/expand.test.ts"
   },
   "dependencies": {
     "@coremail/auth-ldap": "workspace:*",

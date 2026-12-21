@@ -4,7 +4,7 @@ CoreMail has two layers of backup. Use both:
 
 | Layer | What | Where | Restore |
 |---|---|---|---|
-| **Built-in backups** (backup-service, BCP → Backup & Restore) | Mailboxes (original messages with attachments, folders, flags, received times; contacts, contact groups, calendar files; 10.20 notebooks and notes) and the database (`pg_dump`) | Bucket `coremail-backups` (bundled MinIO or `S3_*`), AES-256-GCM encrypted | Mailboxes: BCP → Wiederherstellen. Database: `pg_restore` (below) |
+| **Built-in backups** (backup-service, BCP → Backup & Restore) | Mailboxes (original messages with attachments, folders, flags, received times; contacts, contact groups, calendar files; 10.20 notebooks and notes; task lists, tasks and task attachments) and the database (`pg_dump`) | Bucket `coremail-backups` (bundled MinIO or `S3_*`), AES-256-GCM encrypted | Mailboxes: BCP → Wiederherstellen. Database: `pg_restore` (below) |
 | **Volume / infrastructure backup** (you) | The mail object store (`coremail-data` volume or S3 bucket), the `.env` file with all secrets, optionally an off-site copy of the backup bucket | wherever your backup tool writes | [docker-compose.md → Backup and restore](docker-compose.md#backup-and-restore), [storage.md](storage.md#backup-and-restore) |
 
 Nothing in the first layer copies the `.env` secrets. Keep `BACKUP_ENCRYPTION_KEY` (and
@@ -56,6 +56,10 @@ without heartbeat for 15 minutes is marked `FAILED`. Jobs of the restarted host 
   `MEMBER:urn:uuid:<uid>` / `MEMBER:mailto:<address>` card, or the
   `X-ADDRESSBOOKSERVER-KIND:group` form when the group was created that way (see
   [contacts.md](contacts.md#groups)).
+- **Notes and tasks:** `notes/notebooks.json` + `notes/<id>.json`; `tasks/lists.json` (only the
+  task lists the mailbox owner owns, never lists shared with them, with their shares as addresses),
+  `tasks/<id>.json` (one per task of the owner, with its attachment metadata) and
+  `tasks/files/<sha256>` (the bytes of each task attachment, once per content).
 - **MBOX** (mboxrd, original messages of all folders; no folders, no flags). Since 9.5 the
   `From ` separator line carries the internal date (before: the Date header).
 - Object keys: `mailbox/<userId>/<epochMs>.zip|mbox.enc`, full backups
@@ -126,6 +130,18 @@ Rules:
   notebook is the target's default notebook), ids are always fresh; a note whose notebook is missing
   lands in the default notebook. **Idempotent:** a note with the same subject and creation time is a
   duplicate. Job result: `notesImported`, `notesDuplicates`, `notesFailed`.
+- **Tasks**: `tasks/lists.json`, `tasks/<id>.json` and `tasks/files/<sha256>` go back to the
+  mailbox owner through the storage task writers only (`task-lists.ts`, `task-store.ts`
+  `createTaskWithRules`, `task-attachments.ts`), so the list, subtask and status rules and the
+  limits apply. Lists are matched by name (the archive's default list is the target's default list),
+  ids are always fresh, shares come back like notebook shares. Every task column of the task form
+  comes back (status, % complete, completion date, dates, reminder, recurrence, categories, order,
+  My Day, effort and billing fields), subtasks under their restored parent; a task whose list is
+  missing lands in the default list. Attachment bytes are checked against their SHA-256.
+  **Idempotent:** a task whose iCal UID (its `uid`, or its id when it had none — the restored task
+  keeps it) the target already has is a duplicate, its attachments are skipped. Not restored:
+  comments, assignees, the creation time. Job result: `tasksImported`, `tasksDuplicates`,
+  `tasksFailed`.
 - Calendar files of ZIP backups are **not** restored (counted as `otherEntries`) — import them in
   a client.
 - **Received time (9.5):** a restored message keeps its original internal date (IMAP
@@ -213,7 +229,7 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 
 - `packages/backup-service`: `restore/restore-roundtrip.test.ts` (export → encrypt → restore into an
   empty mailbox, byte-exact, folders, flags, attachments, internal dates, contacts + groups,
-  second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator
+  notes, task lists + tasks + task attachment bytes, second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator
   date, manifest additions), `retention/expiry.test.ts` (restore grace period), `restore/readers.test.ts` (ZIP/ZIP64/CRC, mboxrd), `restore/source.test.ts`,
   `scheduler/automation.test.ts`, `upload/object-lock.test.ts` and `scheduler/retention-purge.test.ts`
   (10.13: lock settings, refusal of locked deletes), the 10.13 ZIP evidence test in

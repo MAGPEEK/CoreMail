@@ -61,6 +61,7 @@ let _bannerText: string = '';
 import { DEFAULT_ESMTP_EXTENSIONS, type EsmtpExtensions } from './core/types.js';
 import { esmtpEnvFlags } from './core/esmtp-env.js';
 import { smtpConnectionLimits, type SmtpConnectionLimits } from './core/connection-limits.js';
+import { ensureInboundMemoryBudgetFor } from './core/memory-budget.js';
 let _esmtp: EsmtpExtensions = { ...DEFAULT_ESMTP_EXTENSIONS };
 let _maxSize: number = 25 * 1024 * 1024; // 25 MB default (matches SmtpSettings.maxMessageSizeMb default)
 let _maxRcpt: number = 100;
@@ -100,6 +101,7 @@ async function refreshSmtpSettings(): Promise<void> {
     };
     _maxSize = maxMessageBytesFrom([s?.maxMessageSizeMb]); // port 25 + submission follow the SMTP setting
     _maxRcpt = Math.max(1, s?.maxRecipients ?? 100);
+    ensureInboundMemoryBudgetFor(_maxSize); // warns at start when the env budget is below the message size
     if (inboundMaxSize(_maxSize) < _maxSize) {
       log.warn({ configured: _maxSize, inbound: inboundMaxSize(_maxSize) },
         'maxMessageSizeMb exceeds what the content filter can scan — inbound (port 25) is limited to the filter size');

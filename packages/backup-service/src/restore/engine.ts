@@ -16,7 +16,7 @@
  *    carries `restoredAt` so retention policies do not act on it right away.
  *
  * Contacts and contact groups of a ZIP backup are restored by address-book.ts, (10.20)
- * notebooks and notes by notes.ts
+ * notebooks and notes by notes.ts, task lists, tasks and task attachments by tasks.ts
  * (job.ts restorePrepared); calendar files are counted but not restored.
  */
 import { createHash } from 'node:crypto';
@@ -32,6 +32,7 @@ import { folderSegments, sanitizeFlags, targetFolderName, validRestoreFolder, ty
 import { restoredInternalDate } from './internal-date.js';
 import { emptyAddressBookCounts, isAddressBookEntry, type AddressBookCounts } from './address-book.js';
 import { emptyNotesCounts, isNotesEntry, type NotesCounts } from './notes.js';
+import { emptyTasksCounts, isTasksEntry, type TasksCounts } from './tasks.js';
 
 const log = createLogger('backup:restore');
 
@@ -50,7 +51,7 @@ export interface RestoreItem {
   internalDate: Date | null;
 }
 
-export interface RestoreCounts extends AddressBookCounts, NotesCounts {
+export interface RestoreCounts extends AddressBookCounts, NotesCounts, TasksCounts {
   /** Messages read from the archive. */
   total: number;
   /** 10.10.6: the archive's manifest could not be read — folders from paths, flags \Seen. */
@@ -85,7 +86,7 @@ export const DEFAULT_MAX_MESSAGE_BYTES = 150 * 1024 * 1024;
 export { MAX_MANIFEST_BYTES, maxManifestBytes } from '../export/manifest.js';
 
 export function emptyCounts(): RestoreCounts {
-  return { total: 0, imported: 0, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 0, ...emptyAddressBookCounts(), ...emptyNotesCounts() };
+  return { total: 0, imported: 0, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 0, ...emptyAddressBookCounts(), ...emptyNotesCounts(), ...emptyTasksCounts() };
 }
 
 /** Archive entries → restore items (ZIP: manifest folders/flags, else path-derived folder + \Seen). */
@@ -103,7 +104,7 @@ export async function* zipItems(path: string, limits: RestoreLimits, counts: Res
       }
     }
     for (const entry of zip.entries) {
-      if (entry.name === MANIFEST_NAME || entry.name === MANIFEST_HASH_NAME || entry.name.endsWith('/') || isAddressBookEntry(entry.name) || isNotesEntry(entry.name)) continue;
+      if (entry.name === MANIFEST_NAME || entry.name === MANIFEST_HASH_NAME || entry.name.endsWith('/') || isAddressBookEntry(entry.name) || isNotesEntry(entry.name) || isTasksEntry(entry.name)) continue;
       if (!entry.name.startsWith('mail/') || !entry.name.toLowerCase().endsWith('.eml')) {
         counts.otherEntries++;
         continue;

@@ -195,13 +195,15 @@ export interface SendRateRedis {
 /**
  * KEYS: current window, previous window, block key.
  * ARGV: weight, message limit, recipient limit, recipients, window TTL (s),
- *       commit (1/0), block on refusal (1/0), block TTL (ms).
+ *       commit (1/0), block on refusal (1/0), block TTL (ms), force (1/0).
  * Returns {code, curM, curR, prevM, prevR, blockTtlMs}: code 1 = allowed (and
  * counted when commit), 0 = refused (block set when requested), 2 = blocked.
+ * force: counted without the limit and block checks (a message already accepted).
  */
 const SCRIPT = `
+local force = ARGV[9] == '1'
 local b = redis.call('PTTL', KEYS[3])
-if b > 0 then return {2, 0, 0, 0, 0, b} end
+if b > 0 and not force then return {2, 0, 0, 0, 0, b} end
 local cm = tonumber(redis.call('HGET', KEYS[1], 'm') or '0')
 local cr = tonumber(redis.call('HGET', KEYS[1], 'r') or '0')
 local pm = tonumber(redis.call('HGET', KEYS[2], 'm') or '0')
@@ -210,7 +212,7 @@ local w = tonumber(ARGV[1])
 local n = tonumber(ARGV[4])
 local overM = pm * w + cm + 1 > tonumber(ARGV[2])
 local overR = n > 0 and (pr * w + cr + n > tonumber(ARGV[3]))
-if overM or overR then
+if (overM or overR) and not force then
   if ARGV[7] == '1' then redis.call('SET', KEYS[3], '1', 'PX', ARGV[8]) end
   return {0, cm, cr, pm, pr, 0}
 end
@@ -276,6 +278,8 @@ interface EvalInput {
   recipients: number;
   commit: boolean;
   block: boolean;
+  /** Count without the limit and block checks (the message was already accepted). */
+  force?: boolean;
   now: number;
 }
 type EvalResult = { code: 0 | 1 | 2; counts: WindowCounts; blockTtlMs: number };
@@ -286,14 +290,14 @@ const blockKey = (userId: string) => `sendrate:block:${userId}`;
 function evalLocal(i: EvalInput, windowMs: number): EvalResult {
   prune(i.now);
   const blockedUntil = local.blocks.get(blockKey(i.userId)) ?? 0;
-  if (blockedUntil > i.now) return { code: 2, counts: { curM: 0, curR: 0, prevM: 0, prevR: 0 }, blockTtlMs: blockedUntil - i.now };
+  if (blockedUntil > i.now && !i.force) return { code: 2, counts: { curM: 0, curR: 0, prevM: 0, prevR: 0 }, blockTtlMs: blockedUntil - i.now };
   const w = Math.floor(i.now / windowMs);
   const read = (k: string) => { const v = local.windows.get(k); return v && v.expires > i.now ? v : { m: 0, r: 0, expires: 0 }; };
   const cur = read(windowKey(i.userId, w));
   const prev = read(windowKey(i.userId, w - 1));
   const counts = { curM: cur.m, curR: cur.r, prevM: prev.m, prevR: prev.r };
   const v = slidingVerdict(counts, i.limits, i.recipients, i.now - w * windowMs, windowMs);
-  if (!v.allowed) {
+  if (!v.allowed && !i.force) {
     if (i.block) local.blocks.set(blockKey(i.userId), i.now + SEND_RATE_BLOCK_SEC * 1000);
     return { code: 0, counts, blockTtlMs: 0 };
   }
@@ -314,6 +318,7 @@ async function evalShared(i: EvalInput): Promise<EvalResult> {
         SCRIPT, 3, windowKey(i.userId, w), windowKey(i.userId, w - 1), blockKey(i.userId),
         String(weight), i.limits.messagesPerHour, i.limits.recipientsPerHour, Math.max(0, i.recipients),
         SEND_RATE_WINDOW_SEC * 2 + 60, i.commit ? '1' : '0', i.block ? '1' : '0', SEND_RATE_BLOCK_SEC * 1000,
+        i.force ? '1' : '0',
       ), REDIS_TIMEOUT_MS) as unknown[];
       const n = Array.isArray(out) ? out.map((x) => Number(x)) : [];
       if (n.length < 6 || ![0, 1, 2].includes(n[0]!)) throw new Error('unexpected send-rate script reply');
@@ -523,7 +528,7 @@ export async function reportSendRateHit(hit: SendRateHit): Promise<void> {
 
 // ─── Entry points ────────────────────────────────────────────────────────────
 
-async function evaluate(req: SendRateRequest, commit: boolean, now: number): Promise<SendRateDecision> {
+async function evaluate(req: SendRateRequest, commit: boolean, now: number, force = false): Promise<SendRateDecision> {
   try {
     const global = await loadSendRateSettings(now);
     if (!global.enabled) return { allowed: true };
@@ -531,7 +536,9 @@ async function evaluate(req: SendRateRequest, commit: boolean, now: number): Pro
     const limits = effectiveSendRate(global, policy);
     const r = await evalShared({
       userId: req.userId, limits, recipients: Math.max(0, Math.floor(req.recipients)), commit, block: global.blockOnExceed, now,
+      ...(force ? { force: true } : {}),
     });
+    if (force) return { allowed: true };
     if (r.code === 1) return { allowed: true };
     if (r.code === 2) {
       return { allowed: false, reason: 'blocked', limit: limits.messagesPerHour, retryAfterSec: Math.max(1, Math.ceil(r.blockTtlMs / 1000)) };
@@ -567,6 +574,15 @@ async function evaluate(req: SendRateRequest, commit: boolean, now: number): Pro
  */
 export function consumeSendRate(req: SendRateRequest, now = Date.now()): Promise<SendRateDecision> {
   return evaluate(req, true, now);
+}
+
+/**
+ * Counts a submission that was already accepted (checked with peekSendRate
+ * before): always counted, never refused, no block and no limit report — a
+ * concurrent submission may have used the room in between.
+ */
+export async function countAcceptedSendRate(req: SendRateRequest, now = Date.now()): Promise<void> {
+  await evaluate(req, true, now, true);
 }
 
 /**

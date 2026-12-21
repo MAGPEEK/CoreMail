@@ -2,7 +2,7 @@ import { prisma, recordMailFlow, parseRawMessage, uploadBuffer, storeRawMessage,
 import type { LocalOutcome } from './delivery.js';
 import { getRedisClient, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { verifyIncomingSmime, decryptIncomingSmime } from '../smime/index.js';
-import { enqueueRuleForward, isRuleForwardedAlready, planAdminForward, forwardSource, inboxRuleForwardOpts, loopSafeRuleForwards } from './rule-forward.js';
+import { enqueueRuleForward, isRuleForwardedAlready, planAdminForward, forwardSource, inboxRuleForwardOpts, loopSafeRuleForwards, forwardLoopsThroughUs } from './rule-forward.js';
 import { handleTransportOutcome } from './transport-actions.js';
 import { sendAutoReplyIfNeeded } from './auto-reply.js';
 import { withReturnPath } from './trace.js';
@@ -230,22 +230,8 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     onExhausted: () => log.warn({ rcptTo: opts.rcptTo }, 'Regex step budget exhausted — remaining rule regex conditions do not match'),
   });
 
-  // ── iTIP REPLY handler (v3.18.25 A5) ────────────────────────────────────────
-  // If the incoming mail is a REPLY to a calendar invitation, we update the
-  // attendee status in the corresponding CalendarEvent. The mail is STILL
-  // delivered normally to the inbox (user awareness).
-  try {
-    const handled = await processITipInbound(effectiveBuffer, {
-      envelopeFrom: opts.fromAddr,
-      recipientUserId: ownerType === 'user' && user ? user.id : null,
-      senderAuth: opts.senderAuth ?? null,
-    });
-    if (handled) {
-      log.info({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'iTIP REPLY processed — CalendarEvent attendee updated');
-    }
-  } catch (err) {
-    log.warn({ err, rcptTo: opts.rcptTo }, 'iTIP processing failed — continuing normal delivery');
-  }
+  // The calendar part and From: as received — a transport-rule rewrite (disclaimer) must not change the iTIP REPLY.
+  const itipSource = effectiveBuffer;
 
   // ── Transport rules (server-wide, admin-configured, v3.18.9) ─────────────────
   // Evaluated BEFORE user mail rules — modifies header/subject/body and
@@ -297,15 +283,41 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     log.error({ err }, 'TransportRules evaluation failed — delivering mail unchanged');
   }
 
+  // ── iTIP REPLY handler (v3.18.25 A5) ────────────────────────────────────────
+  // If the incoming mail is a REPLY to a calendar invitation, we update the
+  // attendee status in the corresponding CalendarEvent. The mail is STILL
+  // delivered normally to the inbox (user awareness). Only after the transport
+  // rules let the message through: a rejected or quarantined REPLY changes nothing.
+  try {
+    const handled = await processITipInbound(itipSource, {
+      envelopeFrom: opts.fromAddr,
+      recipientUserId: ownerType === 'user' && user ? user.id : null,
+      senderAuth: opts.senderAuth ?? null,
+    });
+    if (handled) {
+      log.info({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'iTIP REPLY processed — CalendarEvent attendee updated');
+    }
+  } catch (err) {
+    log.warn({ err, rcptTo: opts.rcptTo }, 'iTIP processing failed — continuing normal delivery');
+  }
+
   // ── Admin forwarding (9.4, MailFlowPolicy.forwardTo) ─────────────────────────
   // Queued before the local copy is committed, like rule forwards (a failure
   // defers the transaction; the claim keyed by the transaction prevents a second
   // forward on the retry). When the mailbox keeps no copy, delivery ends here.
   // An S/MIME message decrypted for storage is forwarded still encrypted (also by inbox rules).
   const outgoingSource = forwardSource(effectiveBuffer, rawBuffer, smimeDecrypted, appliedTransport);
+  // Forward loop through another server (our Received stamps; counted on the received octets,
+  // a decrypted copy may lack them) — looked up once, only when a forward would run.
+  let hopLoop: Promise<boolean> | undefined;
+  const ownHopLoop = (): Promise<boolean> => (hopLoop ??= forwardLoopsThroughUs(rawBuffer).then((loop) => {
+    if (loop) log.info({ rcptTo: opts.rcptTo, from: opts.fromAddr }, 'Forwarding skipped: the message passed this server too often (forward loop through another server) — delivering locally');
+    return loop;
+  }));
   // 10.9.6: junk is never forwarded (it would leave signed with our DKIM key) — it stays in the Junk folder.
   const adminForward = forceJunk ? 'none' : planAdminForward(flow, {
-    envelopeFrom: opts.fromAddr, alreadyForwarded: isRuleForwardedAlready(outgoingSource),
+    envelopeFrom: opts.fromAddr,
+    alreadyForwarded: isRuleForwardedAlready(outgoingSource) || (!!flow.forwardTo && await ownHopLoop()),
   });
   if (adminForward === 'skipped-loop') {
     log.warn({ rcptTo: opts.rcptTo, to: flow.forwardTo }, 'Admin forwarding skipped (already forwarded / bounce) — delivering locally');
@@ -400,7 +412,10 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     ruleDiscard = false;
   } else if (user) {
     // 10.23.3: a bounce or automatic message is never forwarded (redirects only) — it would loop.
-    const safe = loopSafeRuleForwards(ruleForwards, { envelopeFrom: opts.fromAddr, rawBuffer: outgoingSource });
+    const safe = loopSafeRuleForwards(ruleForwards, {
+      envelopeFrom: opts.fromAddr, rawBuffer: outgoingSource,
+      ownHopLoop: ruleForwards.length > 0 && await ownHopLoop(),
+    });
     if (safe.dropped > 0) {
       trace.add('inbox-rules', 'warn', { forwardsSkippedLoop: safe.dropped, ...(ruleDiscard ? { keptLocally: true } : {}) });
       ruleDiscard = false;

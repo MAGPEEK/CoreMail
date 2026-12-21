@@ -21,6 +21,7 @@ import { createLogger, safeAccountLabel, tlsServerOptions, PROTOCOL_ACCESS_CHANG
 import { logTlsSocketError } from '@coremail/core/tls-errors';
 import type { SmtpState, AuthMechanism, AuthUser, Transaction, SmtpSessionConfig, MessageMeta, EsmtpExtensions, MessageConnection, SmtpRejectInfo } from './types.js';
 import { DEFAULT_ESMTP_EXTENSIONS } from './types.js';
+import { MemoryLease, INSUFFICIENT_RESOURCES_REPLY, ensureInboundMemoryBudgetFor } from './memory-budget.js';
 import type { TraceStage } from '@coremail/storage';
 
 /** 10.2: RCPT-stage trace notes kept per transaction (one per recipient, capped). */
@@ -214,11 +215,14 @@ interface BdatChunk {
   parts: string[];
   /**
    * Read and dropped without buffering: `size` = over the size limit,
-   * `sequence` = no transaction with an accepted (or still queued) recipient.
+   * `sequence` = no transaction with an accepted (or still queued) recipient,
+   * `memory` = over the process memory budget (memory-budget.ts).
    */
-  discard: false | 'size' | 'sequence';
+  discard: false | 'size' | 'sequence' | 'memory';
   /** Read-side transaction generation (MAIL/RSET/EHLO/HELO/STARTTLS bump it). */
   gen: number;
+  /** The declared chunk size, reserved before reading; moved to the transaction when appended. */
+  lease: MemoryLease;
 }
 
 /**
@@ -242,7 +246,15 @@ export class SmtpSession {
   private esmtpSession = false;
   private authUser: AuthUser | null = null;
   private authCtx: AuthCtx | null = null;
-  private transaction: Transaction | null = null;
+  private tx: Transaction | null = null;
+  /** Every replacement of the transaction (reset, new MAIL, abort) releases its memory reservation. */
+  private get transaction(): Transaction | null { return this.tx; }
+  private set transaction(value: Transaction | null) {
+    if (this.tx && this.tx !== value) this.tx.lease?.release();
+    this.tx = value;
+  }
+  /** The socket closed: queued commands that still run release what they reserve (see enqueueCommand). */
+  private socketClosed = false;
   private timer: NodeJS.Timeout | null = null;
   /** Unparsed input (see the lineBuffer accessor). */
   private inputBuffer: string = '';
@@ -272,7 +284,8 @@ export class SmtpSession {
   // DATA mode: the size limit was exceeded — keep consuming (and discarding)
   // body lines until the terminator, then answer with a single 552
   // (RFC 5321 §4.1.1.4, §4.5.3.1.10). Never switch back to command mode early.
-  private dataOverflow: boolean = false;
+  // `memory`: the process memory budget ran out instead — answered 452 4.3.1.
+  private dataOverflow: false | 'size' | 'memory' = false;
 
   // Set once the connection is being torn down (oversized line).
   private closing: boolean = false;
@@ -360,6 +373,7 @@ export class SmtpSession {
     this.id = crypto.randomUUID().slice(0, 8).toUpperCase();
     this.connectedAt = init.connectedAt ?? new Date();
     this.connectNotes = init.connectNotes ?? [];
+    ensureInboundMemoryBudgetFor(config.maxSize);
   }
 
   // ─── Public API ─────────────────────────────────────────────────────────────
@@ -376,6 +390,10 @@ export class SmtpSession {
       log.debug({ id: this.id, ip: this.ip, err }, 'Socket error');
     });
     this.socket.on('close', () => {
+      this.socketClosed = true;
+      // With commands still queued, the last one to finish releases (enqueueCommand):
+      // a queued delivery keeps its message in memory until it is done.
+      if (this.queuedCommands === 0) this.releaseMemory();
       this.clearTimer();
       if (this.greetingTimer) { clearTimeout(this.greetingTimer); this.greetingTimer = null; }
       this.greetingPending = false;
@@ -434,16 +452,20 @@ export class SmtpSession {
    * async handlers (onMailFrom, onRcptTo) suspend mid-execution and the next
    * pipelined command sees stale state.
    */
-  private enqueueCommand(fn: () => Promise<void> | void, opts: { noTarpit?: boolean; kind?: 'bdat' | 'rcpt' } = {}): void {
+  private enqueueCommand(fn: () => Promise<void> | void, opts: { noTarpit?: boolean; kind?: 'bdat' | 'rcpt'; onDone?: () => void } = {}): void {
     const epoch = this.epoch;
     this.queuedCommands++;
     this.peakQueued = Math.max(this.peakQueued, this.queuedCommands);
     if (opts.kind === 'bdat') this.queuedBdat++;
     if (opts.kind === 'rcpt') this.queuedRcpt++;
+    // Runs also when `fn` is skipped (QUIT, termination, STARTTLS epoch).
     const done = (): void => {
       this.queuedCommands--;
       if (opts.kind === 'bdat') this.queuedBdat--;
       if (opts.kind === 'rcpt') this.queuedRcpt--;
+      if (opts.kind === 'rcpt') this.dropBdatWithoutRecipient();
+      opts.onDone?.();
+      if (this.socketClosed) this.releaseMemory();
       this.updateFlow();
     };
     this.cmdQueue = this.cmdQueue.then(async () => {
@@ -464,6 +486,31 @@ export class SmtpSession {
       // Errors are handled inside each handler — they send their own error
       // responses and never propagate to the queue chain.
     }).finally(done);
+  }
+
+  /** Gives back the memory reservations of the open transaction and the chunk being read (idempotent). */
+  private releaseMemory(): void {
+    this.transaction?.lease?.release();
+    this.bdat?.lease.release();
+  }
+
+  /**
+   * Every pipelined RCPT is answered and none was accepted: the chunk being read
+   * can only end in 503 — drop what it holds and read the rest without buffering.
+   */
+  private dropBdatWithoutRecipient(): void {
+    const chunk = this.bdat;
+    if (!chunk || chunk.discard || this.queuedRcpt > 0 || (this.transaction?.rcptTo.length ?? 0) > 0) return;
+    this.bdatBuffered -= chunk.size - chunk.remaining;
+    chunk.parts = [];
+    chunk.lease.release();
+    chunk.discard = 'sequence';
+  }
+
+  /** Drops the BDAT chunk being read (its octets are not needed any more). */
+  private dropBdat(): void {
+    this.bdat?.lease.release();
+    this.bdat = null;
   }
 
   /** Flow-control counters (tests / diagnostics). */
@@ -621,6 +668,17 @@ export class SmtpSession {
     const chunk = this.bdat!;
     const take = Math.min(chunk.remaining, this.lineBuffer.length);
     if (take > 0) {
+      // Memory is reserved per received slice (never for the announced size), also
+      // while a pipelined RCPT is still queued; a rejected RCPT drops the chunk
+      // (dropBdatWithoutRecipient).
+      this.dropBdatWithoutRecipient();
+      if (!chunk.discard && !chunk.lease.take(take)) {
+        // Over the process budget: drop what the chunk holds, read the rest without buffering.
+        this.bdatBuffered -= chunk.size - chunk.remaining;
+        chunk.parts = [];
+        chunk.lease.release();
+        chunk.discard = 'memory';
+      }
       if (!chunk.discard) {
         chunk.parts.push(this.lineBuffer.slice(0, take));
         this.bdatBuffered += take;
@@ -633,15 +691,16 @@ export class SmtpSession {
     this.bdat = null;
     if (this.terminateAfterData) {
       // v7.1.0: credentials changed during the transfer — not accepted.
+      chunk.lease.release();
       this.closeForCredentialChange();
       return false;
     }
     const data = chunk.discard ? null : Buffer.from(chunk.parts.join(''), 'latin1');
     this.enqueueCommand(async () => {
       try { await this.handleBdatChunk(chunk, data); } finally {
-        if (!chunk.discard) this.bdatBuffered -= chunk.size;
+        if (data) this.bdatBuffered -= chunk.size; // handleBdatChunk may still mark it discarded
       }
-    }, { kind: 'bdat' });
+    }, { kind: 'bdat', onDone: () => chunk.lease.release() }); // nothing left once appended to the transaction
     this.resetTimer(this.commandTimeout());
     return true;
   }
@@ -670,7 +729,8 @@ export class SmtpSession {
       this.bdatAnnounced += parsed.size;
       if (this.bdatAnnounced > this.config.maxSize) discard = 'size';
     }
-    this.bdat = { size: parsed.size, last: parsed.last, remaining: parsed.size, parts: [], discard, gen: this.readGen };
+    // The announcement reserves nothing: the octets are reserved as they arrive (consumeBdatChunk).
+    this.bdat = { size: parsed.size, last: parsed.last, remaining: parsed.size, parts: [], discard, gen: this.readGen, lease: new MemoryLease() };
     // After LAST the transaction is over: further chunks are a bad sequence.
     if (parsed.last) this.readRcptInTx = false;
     this.resetTimer(T_DATA);
@@ -687,6 +747,14 @@ export class SmtpSession {
       return;
     }
     tx.size += chunk.size;
+    if (chunk.discard === 'memory') {
+      // Read and dropped: the process memory budget is used up — temporary, the client retries.
+      this.transaction = null;
+      this.state = 'READY';
+      this.send(INSUFFICIENT_RESOURCES_REPLY);
+      this.reportReject('data', INSUFFICIENT_RESOURCES_REPLY, { from: tx.from, recipients: [...tx.rcptTo] });
+      return;
+    }
     if (chunk.discard || data === null || tx.size > this.config.maxSize) {
       // The chunk was read completely; the transaction is aborted (RFC 1870 §6 / RFC 3030 §4.2).
       this.transaction = null;
@@ -696,6 +764,7 @@ export class SmtpSession {
       return;
     }
     appendData(tx, data);
+    if (tx.lease) chunk.lease.moveTo(tx.lease);
     if (!chunk.last) {
       this.state = 'BDAT';
       this.send(`250 2.0.0 ${chunk.size} octets received`);
@@ -715,7 +784,7 @@ export class SmtpSession {
   private closeForOversizedLine(): void {
     this.closing = true;
     this.lineBuffer = '';
-    this.bdat = null;
+    this.dropBdat();
     this.transaction = null;
     this.inData = false;
     this.dataOverflow = false;
@@ -740,14 +809,15 @@ export class SmtpSession {
       if (this.dataOverflow) {
         // Oversized message fully consumed — exactly one reply, then back to
         // command mode with the transaction discarded.
+        const reply = this.dataOverflow === 'memory' ? INSUFFICIENT_RESOURCES_REPLY : '552 5.3.4 Message exceeds size limit';
         this.dataOverflow = false;
         this.enqueueCommand(() => {
           const tx = this.transaction;
           this.transaction = null;
           this.state = 'READY';
           this.resetTimer(this.commandTimeout());
-          this.send('552 5.3.4 Message exceeds size limit');
-          this.reportReject('data', '552 5.3.4 Message exceeds size limit', tx ? { from: tx.from, recipients: [...tx.rcptTo] } : {});
+          this.send(reply);
+          this.reportReject('data', reply, tx ? { from: tx.from, recipients: [...tx.rcptTo] } : {});
         });
         return;
       }
@@ -771,14 +841,20 @@ export class SmtpSession {
     if (this.transaction) {
       this.transaction.size += raw.length;
 
-      if (this.transaction.size > this.config.maxSize) {
+      // shortcut: reserved per completed line and for the buffered octets only — an unterminated
+      // line in the input buffer and the Buffer.concat copy in finishData are not counted
+      // (peak per message up to ~2x); count the input buffer if the budget proves too loose.
+      const overflow = this.transaction.size > this.config.maxSize ? 'size'
+        : this.transaction.lease && !this.transaction.lease.take(raw.length) ? 'memory' : null;
+      if (overflow) {
         // Do NOT leave DATA mode here: the rest of the body would otherwise
         // be parsed as SMTP commands (command injection). Drop what was
         // buffered and discard further lines until "." arrives.
-        this.dataOverflow = true;
+        this.dataOverflow = overflow;
         this.transaction.data = [];
         this.transaction.tail = undefined;
         this.transaction.tailLen = 0;
+        this.transaction.lease?.release();
         this.resetTimer(T_DATA);
         return;
       }
@@ -806,6 +882,9 @@ export class SmtpSession {
     const authUser = this.authUser;
     const ip = this.ip;
     const meta = this.messageMeta(tx, chunking);
+    // The message stays in memory while the handler runs: its reservation is released after it.
+    const held = new MemoryLease();
+    tx.lease?.moveTo(held);
 
     // Reset transaction state before calling handler (handler may take time)
     this.transaction = null;
@@ -830,6 +909,8 @@ export class SmtpSession {
       this.send(reply);
       this.reportReject('data', reply, { from, recipients: to, ...(meta.traceId ? { traceId: meta.traceId } : {}) });
       log.error({ id: this.id, err }, 'onMessage handler error');
+    } finally {
+      held.release();
     }
   }
 
@@ -1219,7 +1300,7 @@ export class SmtpSession {
     this.lineBuffer = '';
     this.transaction = null;
     this.inData = false;
-    this.bdat = null;
+    this.dropBdat();
     this.dataOverflow = false;
     this.authUser = null;
     this.state = 'QUIT';
@@ -1271,7 +1352,7 @@ export class SmtpSession {
     this.epoch += 1;
     this.lineBuffer = '';
     // A BDAT chunk pipelined after STARTTLS must not swallow TLS records.
-    this.bdat = null;
+    this.dropBdat();
     this.bdatAnnounced = 0;
     this.readGen++;
     this.readRcptInTx = false;
@@ -1311,7 +1392,7 @@ export class SmtpSession {
       this.esmtpSession = false;
       this.transaction = null;
       this.lineBuffer = '';
-      this.bdat = null;
+      this.dropBdat();
       this.authUser = null;
       this.authCtx = null;
 
@@ -1384,7 +1465,7 @@ export class SmtpSession {
     }
 
     this.transaction = {
-      from: addr, rcptTo: [], data: [], size: 0,
+      from: addr, rcptTo: [], data: [], size: 0, lease: new MemoryLease(),
       smtputf8: parsed.smtputf8,
       body: parsed.body,
       dsn: {

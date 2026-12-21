@@ -487,6 +487,8 @@ export async function handleAppend(
   }
   if (!canCreateItems(folder.access)) { sendNo(session, tag, NOPERM); return; }
   if (isRecoverableItemsName(folder.name)) { sendNo(session, tag, `[CANNOT] ${RECOVERABLE_ITEMS_TARGET_ERROR}`); return; }
+  // flags the appender could not STORE on its own new message are dropped (insert right alone sets none)
+  flags = flags.filter((fl) => mayChangeFlags(folder.access, true, [], [fl]));
   // v8.1 hard quota (of the target mailbox) (ProhibitSendReceiveQuota): RFC 9208 §4.3 / RFC 5530 [OVERQUOTA].
   if (await isMailboxWriteBlocked(folder.mailboxId, raw.length)) {
     sendNo(session, tag, `[OVERQUOTA] ${OVER_QUOTA_MESSAGE}`);

@@ -13,7 +13,7 @@
 import {
   prisma, announceUserEvent, createNote, createNotebook, ensureDefaultNotebook, normalizeCategories,
   upsertShare, MAX_SHARES_PER_COLLECTION, resolvableGrantees, webmailGranteeDirectory, type GranteeDb,
-  MAX_NOTE_HTML_BYTES,
+  MAX_NOTE_HTML_BYTES, type ShareKind,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { openZip, type ZipFile } from './zip-reader.js';
@@ -57,8 +57,9 @@ async function readJson(zip: ZipFile, name: string, max: number): Promise<unknow
  * 10.23: the archive's shares of a notebook (`[{ email, permission }]`), restored only for a person
  * the owner could share with in the webmail (storage folder-grantees.ts: active, own domain,
  * shown in the address list — like api-gateway lib/sharing.ts); anything else is skipped silently.
+ * Shared with the task-list restore (tasks.ts, `kind` 'taskList').
  */
-async function restoreShares(userId: string, notebookId: string, raw: unknown): Promise<void> {
+export async function restoreShares(userId: string, notebookId: string, raw: unknown, kind: ShareKind = 'notebook'): Promise<void> {
   if (!Array.isArray(raw)) return;
   const wanted = new Map<string, 'READ' | 'WRITE'>();
   for (const sh of raw.slice(0, MAX_SHARES_PER_COLLECTION) as Json[]) {
@@ -73,9 +74,9 @@ async function restoreShares(userId: string, notebookId: string, raw: unknown): 
     const granteeId = found.byEmail.get(email);
     if (!granteeId || granteeId === userId) continue;
     try {
-      await upsertShare('notebook', userId, notebookId, granteeId, permission);
+      await upsertShare(kind, userId, notebookId, granteeId, permission);
     } catch (err) {
-      log.warn({ err, notebookId }, 'Restore: notebook share skipped');
+      log.warn({ err, notebookId, kind }, 'Restore: share skipped');
     }
   }
 }
@@ -99,14 +100,17 @@ async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCount
       const name = str(b['name'], 100)?.trim();
       const parentArchiveId = str(b['parentId'], 64);
       if (!id || (parentArchiveId === null) !== top) continue;
-      if (b['isDefault'] === true) { map.set(id, def.id); await restoreShares(userId, def.id, b['shares']); continue; }
+      // shares only onto notebooks this run creates: the target's default notebook and an existing
+      // one matched by name are the target user's own and never get the archive's grants
+      if (b['isDefault'] === true) { map.set(id, def.id); continue; }
       if (!name) { counts.notesFailed++; continue; }
       const parentId = parentArchiveId ? map.get(parentArchiveId) ?? null : null;
       if (parentArchiveId && !parentId) { counts.notesFailed++; continue; }
       try {
         const same = await prisma.notebook.findFirst({ where: { userId, name, parentId }, select: { id: true } });
         const color = str(b['color'], 7);
-        const target = same ?? await createNotebook(userId, {
+        if (same) { map.set(id, same.id); continue; }
+        const target = await createNotebook(userId, {
           name, ...(parentId ? { parentId } : {}), ...(color && /^#[0-9A-Fa-f]{6}$/.test(color) ? { color } : {}),
         });
         map.set(id, target.id);

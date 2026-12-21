@@ -1171,6 +1171,20 @@ describe('w3: folder permissions', () => {
     assert.match((await client.cmd(`UID MOVE ${daves.uid} INBOX`)).tagged, /NO \[NOPERM\]/, 'moving the owner\'s message out = deleting it');
   });
 
+  test('APPEND flags need the STORE rights: insert-only drops them, Author keeps them on its own item', async (t) => {
+    const { client, db } = await login(t);
+    daveFolders(db);
+    db.permissions.push(grant('f-dave-proj', 'mb-dave', 'user:u1', 0x402)); // visible + create only
+    invalidateAccessCaches();
+    assert.equal((await client.append(`${DAVE_PROJ} (\\Seen \\Deleted)`, 'Subject: dropped\r\n\r\nx')).status, 'OK');
+    assert.deepEqual(db.messages.find((m) => m.subject === 'dropped')!.flags, []);
+    db.permissions.length = 0;
+    db.permissions.push(grant('f-dave-proj', 'mb-dave', 'user:u1', ROLE.author));
+    invalidateAccessCaches();
+    assert.equal((await client.append(`${DAVE_PROJ} (\\Seen)`, 'Subject: kept\r\n\r\nx')).status, 'OK');
+    assert.deepEqual(db.messages.find((m) => m.subject === 'kept')!.flags, ['\\Seen']);
+  });
+
   test('Author: FETCH BODY[] sets \\Seen implicitly only on own items, never on the owner\'s', async (t) => {
     const { client, db } = await login(t);
     daveFolders(db);
