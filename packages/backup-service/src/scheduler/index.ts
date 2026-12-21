@@ -7,9 +7,9 @@ import { runRetentionPolicies, previewRetentionPolicy, type RetentionRunResult, 
 import { createLogger, getRedisClient } from '@coremail/core';
 import { exportZip } from '../export/zip.js';
 import { exportMbox } from '../export/mbox.js';
-import { uploadToS3, getSignedDownloadUrl, deleteObject } from '../upload/s3.js';
+import { uploadToS3, deleteObject } from '../upload/s3.js';
 import {
-  scheduleSignature, retentionCutoff, retentionWindow, newestArchivePerMailbox, fullBackupUserKey, fullBackupSharedKey, failureNotice,
+  scheduleSignature, retentionCutoff, retentionWindow, newestArchivePerMailbox, fullBackupMailboxKey, failureNotice,
   type ScheduleData,
 } from './schedule-input.js';
 import { claimSlot, withLock, LOCK_KEYS, type LockRedis, type LockResult } from './locks.js';
@@ -497,6 +497,7 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
       let failed = 0;
       let totalSize = 0n;
       let totalMessages = 0;
+      const usedKeys = new Set<string>();
 
       for (let i = 0; i < users.length; i++) {
         const user = users[i]!;
@@ -510,7 +511,7 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
         try {
           const outPath = join(tmpdir(), `coremail-backup-${user.mailboxId}-${Date.now()}.zip`);
           const { messageCount } = await exportZip(user.userId, null, outPath, user.mailboxId);
-          const s3Key = (user.userId ? fullBackupUserKey : fullBackupSharedKey)(startedAt, masterJob.id, user.email);
+          const s3Key = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
           const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
           // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
           const stored = await uploadToS3(outPath, s3Key, 'application/zip').finally(() => unlink(outPath).catch(() => undefined));
@@ -647,7 +648,6 @@ export async function runSingleMailboxBackup(opts: {
       await hb.update({ phase: 'upload' });
       // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
       const stored = await uploadToS3(outPath, s3Key, contentType).finally(() => unlink(outPath).catch(() => undefined));
-      const downloadUrl = await getSignedDownloadUrl(stored.key);
 
       const finishedAt = new Date();
       const meta = hb.stop();
@@ -656,7 +656,8 @@ export async function runSingleMailboxBackup(opts: {
         data: {
           status: 'COMPLETED',
           progress: 100,
-          downloadUrl,
+          // the stored key — downloads go through /backup/admin/download/:jobId (MinIO is internal only)
+          downloadUrl: stored.key,
           completedAt: finishedAt,
           durationMs: finishedAt.getTime() - startedAt.getTime(),
           sizeBytes: BigInt(fileSize),

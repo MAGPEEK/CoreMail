@@ -13,6 +13,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.8] — 2026-12-21 — Audit fixes: backups, DAV write conflicts, connection limits
+
+### Fixed
+
+- Full backups: two mailboxes whose addresses map to the same file name (for example `o'neil@` and `o_neil@`) no longer share one archive; the second gets the mailbox id appended (`~<id>`), so neither overwrites the other and a restore no longer brings in the other user's mail; a restore of such an archive takes its owner from that mailbox id.
+- The backup archive list reads every object before it sorts and cuts, so the newest archives and all single-mailbox and system backups show up again on large installs.
+- CalDAV and CardDAV writes (events, tasks, contacts, contact groups) only succeed when the item is unchanged since its permission and If-Match check; a concurrent change, a move to another calendar or a switch to private answers 412 instead of being overwritten.
+- IMAP GETQUOTA/GETQUOTAROOT let the database add up the mailbox size instead of loading every message row.
+
+### Security
+
+- SMTP connection limits apply to private source addresses too; only loopback and `MAIL_CONN_EXEMPT_CIDRS` are exempt, as for IMAP and POP3.
+- JMAP Email/get loads messages in chunks of 50 and answers `requestTooLarge` once the body values it returns pass 64 MiB.
+- Domain-scoped and lower admins can no longer manage a user who holds a share of an admin's (or another domain's) task list or notebook.
+
+### Removed
+
+- Unused backup-service helpers (`getSignedDownloadUrl`, `rootNameFor`, a second cron check, the path-less admin check).
+
+---
+
 ## [10.24.7] — 2026-12-21 — IMAP copy flags read in the transaction
 
 ### Fixed

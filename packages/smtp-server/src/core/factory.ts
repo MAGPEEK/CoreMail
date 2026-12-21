@@ -64,7 +64,7 @@ export function createSmtpServer(config: SmtpSessionConfig, implicitTls = false,
     }
 
     // ── IP-Level-Checks (synchron + async) ─────────────────────────────────
-    // Submission listeners (requireAuth: 587/465) and private/loopback clients are
+    // Submission listeners (requireAuth: 587/465) and loopback clients are
     // exempt from the global cap; the BCP per-IP cap is for port 25 only (connectionCaps).
     const caps = connectionCaps({
       submission: config.requireAuth,

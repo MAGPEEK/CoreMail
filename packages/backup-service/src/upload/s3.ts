@@ -214,11 +214,14 @@ export async function uploadToS3(
   return { key: storedKey, uri: s3Uri };
 }
 
-/** Max. objects listed (9.3: pages through ListObjectsV2 — one call returned at most 1000). */
-const LIST_MAX = 10_000;
+/**
+ * Max. objects returned. Every page of ListObjectsV2 is read first (one call returns
+ * at most 1000, in key order), then sorted and cut — cutting while paging dropped the
+ * newest archives and every `mailbox/` and `system/` key (they sort after `full-backup/`).
+ */
+export const LIST_MAX = 10_000;
 
-export async function listBackups(prefix: string): Promise<{ key: string; size: number; lastModified: Date }[]> {
-  const client = getClient();
+export async function listBackups(prefix: string, client: Pick<S3Client, 'send'> = getClient()): Promise<{ key: string; size: number; lastModified: Date }[]> {
   try {
     const out: { key: string; size: number; lastModified: Date }[] = [];
     let token: string | undefined;
@@ -228,9 +231,9 @@ export async function listBackups(prefix: string): Promise<{ key: string; size: 
         out.push({ key: obj.Key ?? '', size: obj.Size ?? 0, lastModified: obj.LastModified ?? new Date() });
       }
       token = result.IsTruncated ? result.NextContinuationToken : undefined;
-    } while (token && out.length < LIST_MAX);
+    } while (token);
     // newest first (the BCP shows the list as it comes)
-    return out.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
+    return out.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime()).slice(0, LIST_MAX);
   } catch (err) {
     // v3.18.26 bugfix: NoSuchBucket must not crash the service.
     // We try to create the bucket and then return an empty list.
@@ -243,14 +246,6 @@ export async function listBackups(prefix: string): Promise<{ key: string; size: 
     log.error({ err, bucket: BUCKET, prefix }, 'listBackups failed');
     return [];
   }
-}
-
-export async function getSignedDownloadUrl(s3Key: string): Promise<string> {
-  // v3.18.28: known issue — http://minio:9000 is only reachable internally.
-  // The frontend uses the download stream endpoint /backup/admin/download/:jobId instead.
-  // We return the S3 key here so the frontend can map it to the right
-  // stream endpoint.
-  return s3Key;
 }
 
 /**

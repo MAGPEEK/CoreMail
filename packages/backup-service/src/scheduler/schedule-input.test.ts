@@ -77,6 +77,24 @@ test('fullBackupUserKey: two full backups on the same day never share an object 
   assert.equal(fullBackupUserKey(d, '../x', 'a/b@c'), 'full-backup/2026-11-16/___x/a_b_at_c.zip');
 });
 
+test('fullBackupMailboxKey: o\'neil@ and o_neil@ in one run get different keys; the owner guess ignores the suffix', async () => {
+  const { fullBackupMailboxKey } = await import('./schedule-input.js');
+  const { archiveKeyInfo } = await import('../restore/source.js');
+  const d = new Date('2026-12-21T02:00:00Z');
+  const used = new Set<string>();
+  const a = fullBackupMailboxKey(used, d, 'run1', { mailboxId: 'mb-a', userId: 'u-a', email: "o'neil@firma.de" });
+  const b = fullBackupMailboxKey(used, d, 'run1', { mailboxId: 'mb-b', userId: 'u-b', email: 'o_neil@firma.de' });
+  assert.equal(a, 'full-backup/2026-12-21/run1/o_neil_at_firma.de.zip', 'first one keeps the plain name');
+  assert.equal(b, 'full-backup/2026-12-21/run1/o_neil_at_firma.de~mb-b.zip');
+  assert.equal(archiveKeyInfo(`${b}.enc`).ownerEmailGuess, 'o_neil@firma.de');
+  // shared mailboxes clash among themselves the same way; another run starts fresh
+  const s1 = fullBackupMailboxKey(used, d, 'run1', { mailboxId: 'mb-s1', userId: null, email: "te'am@ex.test" });
+  const s2 = fullBackupMailboxKey(used, d, 'run1', { mailboxId: 'mb-s2', userId: null, email: 'te_am@ex.test' });
+  assert.notEqual(s1, s2);
+  assert.equal(archiveKeyInfo(s2).shared, true);
+  assert.equal(fullBackupMailboxKey(new Set(), d, 'run2', { mailboxId: 'mb-b', userId: 'u-b', email: 'o_neil@firma.de' }), 'full-backup/2026-12-21/run2/o_neil_at_firma.de.zip');
+});
+
 test('10.9.3: a shared mailbox\'s full-backup key never collides with a user key; retention keeps its newest archive', async () => {
   const { fullBackupUserKey, fullBackupSharedKey } = await import('./schedule-input.js');
   const d = new Date('2026-12-13T02:00:00Z');

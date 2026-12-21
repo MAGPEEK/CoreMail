@@ -24,6 +24,7 @@ import type { AccountContext, EmailAddress, EmailHeader, JsonObject } from '../t
 import { auditForeignAccess, emailSetAccessEvents } from '../access-audit.js';
 
 const MSG_INCLUDE = { attachments: true } as const;
+const EMAIL_GET_CHUNK = 50;
 
 async function loadMessages(account: AccountContext, ids: string[]): Promise<MappableMessage[]> {
   return prisma.message.findMany({
@@ -42,14 +43,22 @@ registerMethod('Email/get', CAP_MAIL, async (args, ctx) => {
   if (bad.length) throw new MethodError('invalidArguments', `Unknown properties: ${bad.join(', ')}`);
   // threads first: persisting a derived threadId changes the state returned below
   await deriveMissingThreads(account.mailboxId, { ids });
-  const msgs = await loadMessages(account, ids);
-  const byId = new Map(msgs.map((m) => [m.id, m]));
   const list: JsonObject[] = [];
   const notFound: string[] = [];
-  for (const id of ids) {
-    const m = byId.get(id);
-    if (!m) { notFound.push(id); continue; }
-    list.push(await toJmapEmail(m, m.threadId ?? m.id, opts));
+  // loaded in chunks (bounds what is held at once) with a running budget over the body values sent back
+  let bodyBytes = 0;
+  for (let i = 0; i < ids.length; i += EMAIL_GET_CHUNK) {
+    const chunk = ids.slice(i, i + EMAIL_GET_CHUNK);
+    const msgs = await loadMessages(account, chunk);
+    const byId = new Map(msgs.map((m) => [m.id, m]));
+    for (const id of chunk) {
+      const m = byId.get(id);
+      if (!m) { notFound.push(id); continue; }
+      const email = await toJmapEmail(m, m.threadId ?? m.id, opts);
+      for (const v of Object.values((email as { bodyValues?: Record<string, { value: string }> }).bodyValues ?? {})) bodyBytes += Buffer.byteLength(v.value);
+      if (bodyBytes > MAX_BLOB_GET_BYTES) throw requestTooLarge();
+      list.push(email);
+    }
   }
   return { accountId: account.accountId, state: await emailState(account.mailboxId), list, notFound };
 });

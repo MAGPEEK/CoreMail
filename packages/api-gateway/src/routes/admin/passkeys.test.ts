@@ -28,6 +28,9 @@ const auditRows: Record<string, unknown>[] = [];
   create: async (a: { data: Record<string, unknown> }) => { auditRows.push(a.data); return a.data; },
 };
 (db as unknown as Record<string, unknown>)['ipAccessRule'] = { findMany: async () => [] };
+// the grant rule of rbac.ts refuseManageAccount reads task list / notebook shares (10.23, none here)
+(db as unknown as Record<string, unknown>)['taskListShare'] = { findMany: async () => [] };
+(db as unknown as Record<string, unknown>)['notebookShare'] = { findMany: async () => [] };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 (globalThis as Record<string, unknown>)['__realtimeRedis'] = null;

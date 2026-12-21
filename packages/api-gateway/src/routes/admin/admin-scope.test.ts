@@ -86,6 +86,8 @@ const db: Record<string, Row[]> = {
   sharedMailboxPerm: [],
   folderPermission: [],
   calendarShare: [],
+  taskListShare: [],
+  notebookShare: [],
 };
 const settings = { id: 'singleton', requireMfaForAdmins: false, auditLogEnabled: true };
 
@@ -242,12 +244,17 @@ test('mailboxes: a scoped admin cannot manage a user holding grants on another d
     sharedMailboxPerm: { id: 'spB', userId: 'ua1', sharedMailbox: { domainId: 'dB' } },
     mailboxDelegate: { id: 'mdB', granteeId: 'ua1', mailbox: { user: { domainId: 'dB', role: 'USER' }, sharedBox: null } },
     calendarShare: { id: 'csB', granteeId: 'ua1', calendar: { user: { domainId: 'dB', role: 'USER' } } },
+    // 10.23: list / notebook shares name their owner (a user row) instead of embedding it
+    taskListShare: { id: 'tlB', granteeId: 'ua1', ownerId: 'ub1' },
+    notebookShare: { id: 'nbB', granteeId: 'ua1', ownerId: 'ub1' },
   };
   const local = {
     folderPermission: { id: 'fpA', granteeId: 'ua1', mailbox: { user: null, sharedBox: { domainId: 'dA' } } },
     sharedMailboxPerm: { id: 'spA', userId: 'ua1', sharedMailbox: { domainId: 'dA' } },
     mailboxDelegate: { id: 'mdA', granteeId: 'ua1', mailbox: { user: { domainId: 'dA', role: 'USER' }, sharedBox: null } },
     calendarShare: { id: 'csA', granteeId: 'ua1', calendar: { user: { domainId: 'dA', role: 'USER' } } },
+    taskListShare: { id: 'tlA', granteeId: 'ua1', ownerId: 'ua1' },
+    notebookShare: { id: 'nbA', granteeId: 'ua1', ownerId: 'ua1' },
   };
   const remove = (id: string) => { for (const rows of Object.values(db)) { const i = rows.findIndex((r) => r['id'] === id); if (i >= 0) rows.splice(i, 1); } };
   try {

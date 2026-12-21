@@ -1,6 +1,6 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import {
-  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, deleteCalendarEventRow, eventHiddenFromGrantees,
+  prisma, announceCalendarChange, announceUserEvent, davCalendarCollection, davTombstoneMax, davTombstonesSince, deleteWithTombstones, eventHiddenFromGrantees, StaleWriteError,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import {
@@ -826,7 +826,14 @@ caldavRouter.put('/calendars/:userId/:calendarId/:eventId', asyncHandler(async (
 
   try {
     if (existing) {
-      const saved = await prisma.calendarEvent.update({ where: { id }, data: fields, select: { id: true, updatedAt: true } });
+      // 10.24.8: only the version the checks above (If-Match, calendar, masking) were made
+      // on — a concurrent change or move in between answers 412 instead of being overwritten.
+      // The row read back inside the transaction is the written version (the row lock holds).
+      const saved = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.calendarEvent.updateMany({ where: { id, calendarId, updatedAt: existing.updatedAt }, data: fields });
+        return count === 0 ? null : tx.calendarEvent.findFirst({ where: { id, calendarId }, select: { id: true, updatedAt: true } });
+      });
+      if (!saved) { res.status(412).send('Precondition Failed'); return; }
       log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event updated');
       announceCalendarChange([calendarId], { action: 'update', ids: [id] });
       res.set('ETag', etagFor(saved.id, saved.updatedAt)).status(204).send();
@@ -872,7 +879,16 @@ caldavRouter.delete('/calendars/:userId/:calendarId/:eventId', asyncHandler(asyn
     return;
   }
 
-  await deleteCalendarEventRow({ id, calendarId, classification: event.classification, icalData: event.icalData });
+  // 10.24.8: only the version checked above; the tombstone rolls back with a stale delete
+  try {
+    await deleteWithTombstones(davCalendarCollection(calendarId), [id], eventHiddenFromGrantees(event.icalData, event.classification), async (tx) => {
+      const { count } = await tx.calendarEvent.deleteMany({ where: { id, calendarId, updatedAt: event.updatedAt } });
+      if (count === 0) throw new StaleWriteError();
+    });
+  } catch (err) {
+    if (err instanceof StaleWriteError) { res.status(412).send('Precondition Failed'); return; }
+    throw err;
+  }
   log.info({ userId, eventId: id, perm: access.permission }, 'CalDAV event deleted');
   announceCalendarChange([calendarId], { action: 'delete', ids: [id] });
   res.status(204).send();

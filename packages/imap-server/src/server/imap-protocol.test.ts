@@ -279,8 +279,13 @@ function installFakes(): { db: FakeDb; redis: RedisFake } {
       },
       count: async ({ where }: { where: Row }) => { await tick(); return db.messages.filter((m) => matches(asRow(m), where)).length; },
       // message-store counter floor check: { where: { folder: { mailboxId } }, _max: { modSeq, uid } }
-      aggregate: async () => {
+      // QUOTA usage: { where: { folderId: { in }, deletedAt: null }, _sum: { rawSize } }
+      aggregate: async ({ where, _sum }: { where?: Row; _sum?: { rawSize?: boolean } }) => {
         await tick();
+        if (_sum?.rawSize) {
+          const sel = db.messages.filter((m) => matches(asRow(m), where));
+          return { _sum: { rawSize: sel.length ? sel.reduce((a, m) => a + Number(asRow(m)['rawSize'] ?? 0), 0) : null } };
+        }
         const rows = db.messages;
         return {
           _max: {

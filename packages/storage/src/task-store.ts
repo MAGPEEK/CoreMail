@@ -31,6 +31,17 @@ import type { TaskList } from '@prisma/client';
 /** A task row (Prisma model Task). */
 export type StoredTask = Task;
 
+/**
+ * 10.24.8: a conditional write (expected `updatedAt`, CalDAV / CardDAV If-Match) found the row
+ * changed or gone since it was read; nothing was written. DAV answers 412 (the client re-syncs).
+ */
+export class StaleWriteError extends Error {
+  constructor() {
+    super('The row was changed meanwhile');
+    this.name = 'StaleWriteError';
+  }
+}
+
 /** Task columns a writer may set (absent = keep). Progress columns go through {@link TaskProgressPatch}. */
 export interface TaskColumns {
   subject?: string;
@@ -164,12 +175,15 @@ function withKeptRule(task: Task, columns: TaskColumns, status: TaskProgress['st
  * 10.19: list / parent rules ({@link TaskRuleError}); a parent that changes list takes its
  * subtasks along; a new reminder time clears the fired marker (the same time sent again —
  * every CalDAV PUT / EAS Sync does — keeps it).
+ * 10.24.8: `expectedUpdatedAt` (CalDAV) writes only while the row still carries that version —
+ * {@link StaleWriteError} otherwise, nothing written.
  */
 export async function updateTaskWithRules(
   task: Task,
   columns: TaskColumns,
   patch: TaskProgressPatch,
   now = new Date(),
+  expectedUpdatedAt?: Date,
 ): Promise<TaskUpdateResult> {
   const current: TaskProgress = { status: normTaskStatus(task.status), percentComplete: task.percentComplete, completedAt: task.completedAt };
   const progressTouched = Object.keys(patch).length > 0;
@@ -210,16 +224,26 @@ export async function updateTaskWithRules(
     if (strays.length > 0) await tx.task.updateMany({ where: { id: { in: strays }, userId: task.userId }, data: { assigneeId: null } });
   };
 
+  const guard = expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {};
   if (!next) {
-    if (!childList) return { updated: await prisma.task.update({ where: { id: task.id }, data }), created: null };
+    if (!childList && !expectedUpdatedAt) return { updated: await prisma.task.update({ where: { id: task.id }, data }), created: null };
     return prisma.$transaction(async (tx) => {
-      const updated = await tx.task.update({ where: { id: task.id }, data });
+      let updated: Task;
+      if (expectedUpdatedAt) {
+        const won = await tx.task.updateMany({ where: { id: task.id, userId: task.userId, ...guard }, data });
+        const row = won.count === 0 ? null : await tx.task.findFirst({ where: { id: task.id, userId: task.userId } });
+        if (!row) throw new StaleWriteError();
+        updated = row;
+      } else {
+        updated = await tx.task.update({ where: { id: task.id }, data });
+      }
       await moveChildren(tx);
       return { updated, created: null };
     });
   }
   return prisma.$transaction(async (tx) => {
-    const won = await tx.task.updateMany({ where: { id: task.id, userId: task.userId, status: { not: 'COMPLETED' } }, data });
+    const won = await tx.task.updateMany({ where: { id: task.id, userId: task.userId, status: { not: 'COMPLETED' }, ...guard }, data });
+    if (won.count === 0 && expectedUpdatedAt) throw new StaleWriteError();
     const row = await tx.task.findFirst({ where: { id: task.id, userId: task.userId } });
     if (won.count === 0 || !row) return { updated: row, created: null };
     await moveChildren(tx);
@@ -246,23 +270,31 @@ export async function updateTaskWithRules(
  * 10.19: delete tasks of the user together with their subtasks, with one DAV tombstone each
  * (CalDAV sync-collection), in one transaction; `then` runs inside it (the list delete).
  * Returns the deleted ids (requested + subtasks); ids of other users are ignored.
+ * 10.24.8: `expectedUpdatedAt` (CalDAV) deletes only while every requested task still carries
+ * that version — {@link StaleWriteError} otherwise, nothing deleted.
  */
 export async function deleteTasks(
   userId: string,
   ids: string[],
   then?: (tx: Prisma.TransactionClient) => Promise<unknown>,
+  expectedUpdatedAt?: Date,
 ): Promise<string[]> {
   const rows = ids.length === 0 ? [] : await prisma.task.findMany({
     where: { userId, OR: [{ id: { in: ids } }, { parentId: { in: ids } }] },
     select: { id: true },
   });
   const all = rows.map((r) => r.id);
+  if (all.length === 0 && expectedUpdatedAt && ids.length > 0) throw new StaleWriteError();
   if (all.length === 0 && !then) return [];
   // 10.21: their attachment objects go after the commit, unless other rows share them
   const keys = all.length === 0 ? [] : (await prisma.taskAttachment.findMany({
     where: { taskId: { in: all } }, select: { storageKey: true },
   })).map((a) => a.storageKey);
   await deleteWithTombstones(davTaskCollection(userId), all, false, async (tx) => {
+    if (expectedUpdatedAt) {
+      const gone = await tx.task.deleteMany({ where: { userId, id: { in: ids }, updatedAt: expectedUpdatedAt } });
+      if (gone.count !== new Set(ids).size) throw new StaleWriteError(); // rolls the transaction back
+    }
     if (all.length > 0) {
       await tx.taskAttachment.deleteMany({ where: { taskId: { in: all } } }); // the FK cascades too; explicit for clarity
       await tx.task.deleteMany({ where: { userId, id: { in: all } } });

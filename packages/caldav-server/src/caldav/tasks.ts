@@ -32,7 +32,7 @@ import { compileCalendarFilter, UnsupportedFilterError } from '../dav-filter.js'
 import { parseIcal, type IcalComponent } from '@coremail/core/calendar';
 import {
   prisma, announceUserEvent, createTaskWithRules, davTaskCollection, davTombstoneMax, davTombstonesSince, deleteTaskList,
-  deleteTasks, ensureDefaultTaskList, findOwnTaskList, updateTaskWithRules,
+  deleteTasks, ensureDefaultTaskList, findOwnTaskList, StaleWriteError, updateTaskWithRules,
   TaskRuleError, type StoredTask as Task, type StoredTaskList as TaskList, type TaskColumns,
 } from '@coremail/storage';
 import {
@@ -433,7 +433,8 @@ caldavTasksRouter.put(RESOURCE, asyncHandler(async (req: Request, res: Response)
   let next: Task | null = null;
   try {
     if (existing) {
-      const result = await updateTaskWithRules(existing, columns, patch);
+      // 10.24.8: only the version the precondition was checked on (a concurrent change → 412)
+      const result = await updateTaskWithRules(existing, columns, patch, new Date(), existing.updatedAt);
       saved = result.updated;
       next = result.created;
     } else {
@@ -442,6 +443,7 @@ caldavTasksRouter.put(RESOURCE, asyncHandler(async (req: Request, res: Response)
   } catch (err) {
     // Concurrent PUT with the same UID (or resource name) — answer the precondition, not 500
     if (isUniqueViolation(err)) { sendUidConflict(res, taskHref(userId, list, id)); return; }
+    if (err instanceof StaleWriteError) { res.status(412).send('Precondition Failed'); return; }
     // 10.19: e.g. an RRULE on a subtask (subtasks never repeat), a subtask put into another
     // list than its parent's
     if (err instanceof TaskRuleError) { sendDavError(res, 403, 'c:valid-calendar-object-resource'); return; }
@@ -466,7 +468,13 @@ caldavTasksRouter.delete(RESOURCE, asyncHandler(async (req: Request, res: Respon
     return;
   }
   // 10.19: its subtasks go with it (each with a tombstone)
-  const deleted = await deleteTasks(ctx.userId, [task.id]);
+  let deleted: string[];
+  try {
+    deleted = await deleteTasks(ctx.userId, [task.id], undefined, task.updatedAt);
+  } catch (err) {
+    if (err instanceof StaleWriteError) { res.status(412).send('Precondition Failed'); return; }
+    throw err;
+  }
   announceUserEvent(ctx.userId, { type: 'tasks', action: 'delete', ids: deleted });
   log.info({ userId: ctx.userId, taskId: task.id }, 'CalDAV task deleted');
   res.status(204).send();

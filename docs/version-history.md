@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.24.8** — Audit fixes: unique full-backup archive names, complete archive list, CalDAV/CardDAV write conflicts answer 412, SMTP limits for private addresses, JMAP Email/get budget, admin guard for task list and notebook shares ([release notes](releases/v10.24.8.md)).
 - **v10.24.7** — IMAP COPY/MOVE read the flags inside the transaction, so a concurrent flag change is kept ([release notes](releases/v10.24.7.md)).
 - **v10.24.6** — Calendar replies released from quarantine update the event again; IMAP COPY/MOVE respect the flag rights ([release notes](releases/v10.24.6.md)).
 - **v10.24.5** — Audit fixes: transport rules keep mails intact, calendar replies after the rules, SMTP memory budget, forward loops, send limit, tasks in backups, IMAP APPEND rights ([release notes](releases/v10.24.5.md)).

@@ -20,13 +20,14 @@ test('parseLimit', () => {
 });
 
 test('isBackupAdmin follows the "servers" RBAC area', () => {
-  assert.equal(isBackupAdmin('ORGANIZATION_MANAGEMENT', 'DELETE'), true);
-  assert.equal(isBackupAdmin('SERVER_MANAGEMENT', 'POST'), true);
-  assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'GET'), true);
-  assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'POST'), false);
-  assert.equal(isBackupAdmin('ADMIN', 'GET'), false);
-  assert.equal(isBackupAdmin('USER', 'GET'), false);
-  assert.equal(isBackupAdmin(undefined, 'GET'), false);
+  const jobs = '/backup/admin/jobs';
+  assert.equal(isBackupAdmin('ORGANIZATION_MANAGEMENT', 'DELETE', '/backup/admin/jobs/j1'), true);
+  assert.equal(isBackupAdmin('SERVER_MANAGEMENT', 'POST', '/backup/admin/full'), true);
+  assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'GET', jobs), true);
+  assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'POST', '/backup/admin/full'), false);
+  assert.equal(isBackupAdmin('ADMIN', 'GET', jobs), false);
+  assert.equal(isBackupAdmin('USER', 'GET', jobs), false);
+  assert.equal(isBackupAdmin(undefined, 'GET', jobs), false);
 });
 
 test('/internal/* guard: remote peers rejected even with spoofed X-Forwarded-For', () => {

@@ -20,6 +20,7 @@ import { verifySmtpCredentials } from './auth/verifier.js';
 import { startOutboundWorker } from './outbound/queue.js';
 import { invalidateOutboundConfigCache } from './outbound/relay.js';
 import { inboundMaxSize } from './inbound/connection-filter.js';
+import { invalidExemptEntries } from './core/ip-limiter.js';
 // Journaling feature completely removed in v3.13.6
 
 const log = createLogger('smtp:server');
@@ -27,6 +28,7 @@ const log = createLogger('smtp:server');
 installProcessGuards(log);
 // v6.1: LDAP accounts can log in on the mail protocols (shared credential check)
 registerLdapMailVerifier();
+if (invalidExemptEntries.length) log.warn({ invalid: invalidExemptEntries }, 'ignoring invalid MAIL_CONN_EXEMPT_CIDRS entries');
 
 // ── Port-Defaults ─────────────────────────────────────────────────────────────
 const SMTP_PORT_25  = parseInt(process.env['SMTP_PORT_25']  ?? '25',  10);

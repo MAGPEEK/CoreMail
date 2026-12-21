@@ -1,5 +1,6 @@
 import { initRuntimeLogLevel } from '@coremail/core';
 import express from 'express';
+import { CronJob } from 'cron';
 import { z } from 'zod';
 import { connectDatabase } from '@coremail/storage';
 import { startLogForwarding } from '@coremail/storage';
@@ -135,9 +136,8 @@ app.post('/backup/admin/mailbox/:userId', requireAdmin, async (req, res) => {
 });
 
 /** Cron smoke test via the CronJob constructor (same parser the scheduler uses). */
-async function validCron(cron: string): Promise<boolean> {
+function validCron(cron: string): boolean {
   try {
-    const { CronJob } = await import('cron');
     new CronJob(cron, () => undefined, null, false, 'UTC');
     return true;
   } catch {
@@ -209,7 +209,7 @@ app.post('/backup/admin/schedules', requireAdmin, async (req, res) => {
   const parsed = parseScheduleInput(req.body);
   if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
   const body = parsed.data as ScheduleData;
-  if (!(await validCron(body.cron))) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
+  if (!validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
   if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
     res.status(404).json({ error: 'User not found' });
     return;
@@ -238,7 +238,7 @@ app.put('/backup/admin/schedules/:id', requireAdmin, async (req, res) => {
   const parsed = parseScheduleInput(req.body, current as unknown as ScheduleData);
   if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
   const body = parsed.data;
-  if (body.cron !== undefined && !(await validCron(body.cron))) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
+  if (body.cron !== undefined && !validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
   if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
     res.status(404).json({ error: 'User not found' });
     return;
@@ -278,12 +278,8 @@ app.post('/backup/admin/schedules/:id/run-now', requireAdmin, async (req, res) =
 // 9.3 — POST /backup/admin/schedules/recommended — "Empfohlene Sicherung einrichten":
 // creates the missing nightly system + full backup schedules (explicit admin action)
 app.post('/backup/admin/schedules/recommended', requireAdmin, async (req, res) => {
-  const { CronJob } = await import('cron');
-  const cronOk = (c: string): boolean => {
-    try { new CronJob(c, () => undefined, null, false, 'UTC'); return true; } catch { return false; }
-  };
   const existing = await prisma.backupSchedule.findMany({ select: { scope: true, enabled: true } });
-  const plan = recommendedSchedules(existing as Array<Pick<ScheduleData, 'scope' | 'enabled'>>, process.env, cronOk);
+  const plan = recommendedSchedules(existing as Array<Pick<ScheduleData, 'scope' | 'enabled'>>, process.env, validCron);
   const actorId = (req as AuthedRequest).userId;
   const created = [];
   for (const s of plan) {
@@ -411,6 +407,7 @@ app.get('/backup/admin/users', requireAdmin, async (_req, res) => {
 // GET /backup/admin/list — list all backups in S3
 app.get('/backup/admin/list', requireAdmin, async (req, res) => {
   const prefix = (req.query['prefix'] as string) ?? '';
+  // `?limit=` (the BCP sends 50) is ignored on purpose: the BCP builds its restore sources from this list
   const backups = await listBackups(prefix);
   res.json(backups);
 });

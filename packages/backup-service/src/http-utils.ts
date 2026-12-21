@@ -7,8 +7,6 @@ export function parseLimit(raw: unknown, fallback: number, max: number): number 
   return Math.min(n, max);
 }
 
-const WRITE_ROLES = new Set(['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT']);
-
 /** Routes that expose or write mailbox CONTENT (per-mailbox backup, downloads, import, 9.3 restore). */
 const MAILBOX_DATA_ROUTES: ReadonlyArray<RegExp> = [
   /^\/backup\/admin\/mailbox\/[^/]+\/?$/,
@@ -49,15 +47,11 @@ export function isMailboxDataRoute(path: string): boolean {
  *  - SERVER_MANAGEMENT: everything except mailbox content (per-mailbox backup, downloads, import)
  *  - COMPLIANCE_MANAGEMENT: mailbox content + the listings needed to use it
  *  - VIEW_ONLY_ORG: read-only listings, no downloads
- * `path` is the request path; without it only the role/method rule of 9.0 applies.
+ * `path` is the request path.
  */
-export function isBackupAdmin(role: string | undefined, method: string, path?: string): boolean {
+export function isBackupAdmin(role: string | undefined, method: string, path: string): boolean {
   if (!role) return false;
   const read = method === 'GET' || method === 'HEAD';
-  if (path === undefined) {
-    if (WRITE_ROLES.has(role)) return true;
-    return role === 'VIEW_ONLY_ORG' && read;
-  }
   const mailboxData = isMailboxDataRoute(path);
   if (role === 'ORGANIZATION_MANAGEMENT') return true;
   if (role === 'SERVER_MANAGEMENT') return !mailboxData;

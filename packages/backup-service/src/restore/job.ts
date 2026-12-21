@@ -219,8 +219,16 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
   if (!info.format) throw new RestoreHttpError(400, 'Kein wiederherstellbares Postfach-Backup (nur ZIP- oder MBOX-Archive von Postfächern)');
   if (!ownerUserId && info.ownerUserId) ownerUserId = info.ownerUserId;
   let ownerMailboxId: string | null = null;
+  // a clash-renamed key names its mailbox exactly: no lossy address guess
+  if (!ownerUserId && info.mailboxId) {
+    const m = await prisma.mailbox.findFirst({ where: { id: info.mailboxId }, select: { id: true, userId: true } });
+    if (m?.userId) ownerUserId = m.userId;
+    else if (m) ownerMailboxId = m.id;
+  }
   const ownerEmailGuess = !ownerUserId ? info.ownerEmailGuess : null;
-  if (!ownerUserId && info.ownerEmailGuess && info.shared) {
+  if (ownerMailboxId) {
+    // owner known from the key's mailbox id
+  } else if (!ownerUserId && info.ownerEmailGuess && info.shared) {
     const m = await prisma.mailbox.findFirst({ where: { sharedBox: { email: { equals: info.ownerEmailGuess, mode: 'insensitive' } } }, select: { id: true } });
     ownerMailboxId = m?.id ?? null;
   } else if (!ownerUserId && info.ownerEmailGuess) {
@@ -399,7 +407,8 @@ export async function executeRestoreJob(
       await hb.update({ phase: 'restore' });
     }
     if (p.rootDateFallback !== undefined && p.mode !== 'folder') {
-      p.rootName = rootNameFor(await restoreRootDate(p.path, p.format, p.rootDateFallback));
+      // re-running the same restore hits the same folder → no duplicates
+      p.rootName = restoreFolderName(await restoreRootDate(p.path, p.format, p.rootDateFallback));
       await hb.update({ targetFolder: p.rootName });
     }
     const counts = await restorePrepared(p, cfg, (c) => hb.update({ ...c }), signal);
@@ -500,11 +509,6 @@ export async function zipManifestHead(path: string): Promise<{ createdAt: Date |
 /** Temp directory for one restore. */
 export function restoreTempDir(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'coremail-restore-'));
-}
-
-/** Restore root name for a backup date (re-running the same restore hits the same folder → no duplicates). */
-export function rootNameFor(date: Date): string {
-  return restoreFolderName(date);
 }
 
 // ── Pre-9.3 upload contract (9.3 review, SemVer MINOR) ───────────────────────

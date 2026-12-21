@@ -23,6 +23,7 @@ function matches(row: Row, where: Row | undefined): boolean {
   return Object.entries(where).every(([k, cond]) => {
     if (k === 'OR') return (cond as Row[]).some((w) => matches(row, w));
     const v = row[k];
+    if (cond instanceof Date) return v instanceof Date && v.getTime() === cond.getTime();
     if (cond !== null && typeof cond === 'object' && !(cond instanceof Date)) {
       const c = cond as Row;
       if ('in' in c) return (c['in'] as unknown[]).includes(v);
@@ -64,6 +65,11 @@ function table(rows: Row[], defaults: () => Row) {
     updateMany: async (a: { where: Row; data: Row }) => { // 10.19: ensureDefaultTaskList backfill
       const hit = rows.filter((r) => matches(r, a.where));
       for (const r of hit) Object.assign(r, a.data, { updatedAt: tick() });
+      return { count: hit.length };
+    },
+    deleteMany: async (a: { where: Row }) => { // 10.24.8: conditional DAV deletes
+      const hit = rows.filter((r) => matches(r, a.where));
+      for (const r of hit) rows.splice(rows.indexOf(r), 1);
       return { count: hit.length };
     },
     delete: async (a: { where: Row }) => {
@@ -696,4 +702,56 @@ test('10.10.7 review: a grantee delta shows neither the edit nor the deletion of
   db.calendarEvent.rows.push({ id: 'ev-mixed', calendarId: 'cal1', uid: 'uid-mixed', classification: 'PUBLIC', recurring: false, rrule: null, allDay: true,
     icalData: ics('uid-mixed', 'CONFIDENTIAL'), dtStart: new Date(), dtEnd: new Date(), updatedAt: tick() });
   assert.equal(await ctag(), before);
+});
+
+/**
+ * 10.24.8: simulate a concurrent write between the precondition check and the write: the next
+ * read of row `id` through `method` returns the old version while the stored row changes.
+ */
+function changeAfterNextRead(model: Record<string, unknown>, method: string, id: string, change: Row): void {
+  const orig = model[method] as (a: { where?: Row }) => Promise<Row | null>;
+  model[method] = async (a: { where?: Row }) => {
+    const row = await orig(a);
+    if (!row || row['id'] !== id) return row;
+    model[method] = orig;
+    const before = { ...row };
+    Object.assign(db.calendarEvent.rows.find((r) => r['id'] === id)!, change, { updatedAt: tick() });
+    return before;
+  };
+}
+
+test('10.24.8: an event changed between the If-Match check and the write is neither overwritten nor deleted (412)', async () => {
+  const href = `${CAL}/ev-race.ics`;
+  const body = ICS_ALLDAY.replace('uid-day@test', 'uid-race@test').replace('CLASS:PRIVATE', 'CLASS:PUBLIC');
+  assert.equal((await dav('PUT', href, { body, type: 'text/calendar' })).status, 201);
+  const row = (): Row | undefined => db.calendarEvent.rows.find((r) => r['id'] === 'ev-race');
+
+  // two clients with the same If-Match: the other one's change lands after this one's check
+  const { etag } = await dav('GET', href);
+  changeAfterNextRead(db.calendarEvent, 'findFirst', 'ev-race', { summary: 'concurrent', classification: 'PRIVATE' });
+  const put = await dav('PUT', href, { body: body.replace('Holiday', 'Mine'), type: 'text/calendar', headers: { 'If-Match': etag! } });
+  assert.equal(put.status, 412);
+  assert.equal(row()?.['summary'], 'concurrent', 'the concurrent change is kept');
+  assert.equal(row()?.['classification'], 'PRIVATE');
+
+  // moved to another calendar meanwhile
+  const cur = await dav('GET', href);
+  changeAfterNextRead(db.calendarEvent, 'findFirst', 'ev-race', { calendarId: 'cal-other' });
+  assert.equal((await dav('PUT', href, { body, type: 'text/calendar', headers: { 'If-Match': cur.etag! } })).status, 412);
+  assert.equal(row()?.['calendarId'], 'cal-other');
+  row()!['calendarId'] = 'cal1';
+
+  // DELETE: nothing deleted, no tombstone
+  const now = await dav('GET', href);
+  changeAfterNextRead(db.calendarEvent, 'findFirst', 'ev-race', { summary: 'edited' });
+  assert.equal((await dav('DELETE', href, { headers: { 'If-Match': now.etag! } })).status, 412);
+  assert.ok(row(), 'still stored');
+  assert.ok(!tombstoneRows.some((t) => t['resourceId'] === 'ev-race'), 'no tombstone of a stale delete');
+
+  // unchanged in between: the write goes through and its ETag is the stored version's
+  const fresh = await dav('GET', href);
+  const ok = await dav('PUT', href, { body: body.replace('Holiday', 'Mine'), type: 'text/calendar', headers: { 'If-Match': fresh.etag! } });
+  assert.equal(ok.status, 204);
+  assert.equal(ok.etag, (await dav('GET', href)).etag);
+  assert.equal((await dav('DELETE', href, { headers: { 'If-Match': ok.etag! } })).status, 204);
 });

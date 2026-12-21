@@ -6,7 +6,7 @@
  */
 import {
   prisma, announceUserEvent, davContactCollection, davTombstoneMax, deleteWithTombstones, contactGroupColumnsFromVcard, contactGroupData, createContactRow, deleteContactRow, updateContactRow,
-  detachCardFromGroups, findContactUidOwner, isGroupVcard, membersFromJson, vcardUidKey,
+  detachCardFromGroups, findContactUidOwner, isGroupVcard, membersFromJson, StaleWriteError, vcardUidKey,
 } from '@coremail/storage';
 import { collectionTag, newest } from '../dav-utils.js';
 
@@ -65,9 +65,14 @@ export function findUidOwner(userId: string, uid: string, selfId: string): Promi
 
 export type PutOutcome =
   | { status: 'created' | 'updated'; id: string; updatedAt: Date }
-  | { status: 'kindChanged' };
+  | { status: 'kindChanged' }
+  /** 10.24.8: the object changed or vanished since `existing` was read (nothing written) */
+  | { status: 'stale' };
 
-/** Store a client vCard as contact or group (create or replace an object of the same user). */
+/**
+ * Store a client vCard as contact or group (create or replace an object of the same user).
+ * 10.24.8: a replace writes only the version of `existing` (the one the precondition was checked on).
+ */
 export async function putAddressObject(userId: string, id: string, vcardData: string, existing: AddressObjectRef | null): Promise<PutOutcome> {
   const kind = kindOfVcard(vcardData);
   // A resource keeps its kind: a contact never silently turns into a group (or back)
@@ -79,26 +84,54 @@ export async function putAddressObject(userId: string, id: string, vcardData: st
       ? membersFromJson((await prisma.contactGroup.findFirst({ where: { id }, select: { members: true } }))?.members)
       : [];
     const data = contactGroupData(contactGroupColumnsFromVcard(vcardData, previous)!);
-    saved = existing
-      ? await prisma.contactGroup.update({ where: { id }, data, select: { id: true, updatedAt: true } })
-      : await prisma.contactGroup.create({ data: { id, userId, ...data }, select: { id: true, updatedAt: true } });
+    if (existing) {
+      // one transaction: the ETag returned is the one this write produced
+      const row = await prisma.$transaction(async (tx) => {
+        const won = await tx.contactGroup.updateMany({ where: { id, userId, updatedAt: existing.updatedAt }, data });
+        return won.count === 0 ? null : tx.contactGroup.findFirst({ where: { id }, select: { id: true, updatedAt: true } });
+      });
+      if (!row) return { status: 'stale' };
+      saved = row;
+    } else {
+      saved = await prisma.contactGroup.create({ data: { id, userId, ...data }, select: { id: true, updatedAt: true } });
+    }
+  } else if (existing) {
+    try {
+      saved = await updateContactRow(id, vcardData, undefined, existing.updatedAt);
+    } catch (err) {
+      if (err instanceof StaleWriteError) return { status: 'stale' };
+      throw err;
+    }
   } else {
-    saved = existing ? await updateContactRow(id, vcardData) : await createContactRow(userId, vcardData, id);
+    saved = await createContactRow(userId, vcardData, id);
   }
   announceUserEvent(userId, { type: 'contacts', action: existing ? 'update' : 'create', ids: [id] });
   // (the contact writer returns the whole row: only its id and version leave this function)
   return { status: existing ? 'updated' : 'created', id: saved.id, updatedAt: saved.updatedAt };
 }
 
-/** Delete an address object; a deleted card also leaves every group it was a member of. */
-export async function deleteAddressObject(userId: string, obj: AddressObject): Promise<void> {
+/**
+ * Delete an address object; a deleted card also leaves every group it was a member of.
+ * 10.24.8: only the version of `obj` (the one the precondition was checked on) — false when it
+ * changed or vanished meanwhile (nothing deleted).
+ */
+export async function deleteAddressObject(userId: string, obj: AddressObject): Promise<boolean> {
   let changedGroups: string[];
-  if (obj.kind === 'group') {
-    await deleteWithTombstones(davContactCollection(userId), [obj.id], false, (tx) => tx.contactGroup.delete({ where: { id: obj.id } }));
-    changedGroups = await detachCardFromGroups(userId, vcardUidKey(obj.vcardData));
-  } else {
-    changedGroups = await deleteContactRow(userId, obj);
+  try {
+    if (obj.kind === 'group') {
+      await deleteWithTombstones(davContactCollection(userId), [obj.id], false, async (tx) => {
+        const gone = await tx.contactGroup.deleteMany({ where: { id: obj.id, userId, updatedAt: obj.updatedAt } });
+        if (gone.count === 0) throw new StaleWriteError(); // rolls the tombstone back
+      });
+      changedGroups = await detachCardFromGroups(userId, vcardUidKey(obj.vcardData));
+    } else {
+      changedGroups = await deleteContactRow(userId, obj, obj.updatedAt);
+    }
+  } catch (err) {
+    if (err instanceof StaleWriteError) return false;
+    throw err;
   }
   announceUserEvent(userId, { type: 'contacts', action: 'delete', ids: [obj.id] });
   if (changedGroups.length) announceUserEvent(userId, { type: 'contacts', action: 'update', ids: changedGroups });
+  return true;
 }

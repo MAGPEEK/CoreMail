@@ -27,6 +27,7 @@ function matches(row: Row, where: Row | undefined): boolean {
   return Object.entries(where).every(([k, cond]) => {
     if (k === 'OR') return (cond as Row[]).some((w) => matches(row, w));
     const v = row[k];
+    if (cond instanceof Date) return v instanceof Date && v.getTime() === cond.getTime();
     if (cond !== null && typeof cond === 'object' && !(cond instanceof Date)) {
       const c = cond as Row;
       if ('in' in c) return (c['in'] as unknown[]).includes(v);
@@ -482,4 +483,45 @@ test('10.19: DELETE of a list collection deletes the list and its tasks; the def
   assert.equal(tasks.some((t) => t['id'] === 'x'), false);
   assert.deepEqual(published.at(-1)?.event['ids'], ['x']);
   assert.equal((await dav('PROPFIND', '/dav/calendars/alice/tasks-old/', { headers: { Depth: '0' } })).status, 404);
+});
+
+/**
+ * 10.24.8: simulate a concurrent write between the precondition check and the write: the next
+ * read of row `id` through `method` returns the old version while the stored row changes.
+ */
+function changeAfterNextRead(model: Record<string, unknown>, method: string, id: string, change: Row): void {
+  const orig = model[method] as (a: { where?: Row }) => Promise<Row | null>;
+  model[method] = async (a: { where?: Row }) => {
+    const row = await orig(a);
+    if (!row || row['id'] !== id) return row;
+    model[method] = orig;
+    const before = { ...row };
+    Object.assign(tasks.find((r) => r['id'] === id)!, change, { updatedAt: tick() });
+    return before;
+  };
+}
+
+test('10.24.8: a task changed between the If-Match check and the write is neither overwritten nor deleted (412)', async () => {
+  const href = `${LIST}race.ics`;
+  assert.equal((await dav('PUT', href, { body: vtodo('race@client', 'SUMMARY:Erst') })).status, 201);
+  const row = (): Row | undefined => tasks.find((t) => t['id'] === 'race');
+
+  const { etag } = await dav('GET', href);
+  changeAfterNextRead(taskModel, 'findUnique', 'race', { subject: 'concurrent' });
+  const put = await dav('PUT', href, { body: vtodo('race@client', 'SUMMARY:Mine'), headers: { 'If-Match': etag! } });
+  assert.equal(put.status, 412);
+  assert.equal(row()?.['subject'], 'concurrent', 'the concurrent change is kept');
+
+  const cur = await dav('GET', href);
+  changeAfterNextRead(taskModel, 'findFirst', 'race', { subject: 'edited' });
+  assert.equal((await dav('DELETE', href, { headers: { 'If-Match': cur.etag! } })).status, 412);
+  assert.ok(row(), 'still stored');
+  assert.ok(!tombstoneRows.some((t) => t['resourceId'] === 'race'), 'no tombstone of a stale delete');
+
+  const fresh = await dav('GET', href);
+  assert.equal((await dav('PUT', href, { body: vtodo('race@client', 'SUMMARY:Mine'), headers: { 'If-Match': fresh.etag! } })).status, 204);
+  assert.equal(row()?.['subject'], 'Mine');
+  const last = await dav('GET', href);
+  assert.equal((await dav('DELETE', href, { headers: { 'If-Match': last.etag! } })).status, 204);
+  assert.equal(row(), undefined);
 });

@@ -67,9 +67,13 @@ test('global + BCP per-IP caps apply to inbound (port 25) from public IPs only',
   assert.deepEqual(connectionCaps({ submission: false, ip: '203.0.113.9', ...settings }), { global: 100, perIp: 3 });
   // submission (587/465): no global cap, pre-9.2 per-IP limit (SMTP_MAX_CONNS_PER_IP)
   assert.deepEqual(connectionCaps({ submission: true, ip: '203.0.113.9', ...settings }), { global: null, perIp: undefined });
-  // loopback / private sources are neither capped nor counted globally
-  for (const ip of ['127.0.0.1', '::1', '10.1.2.3', '192.168.1.5', '::ffff:172.16.0.1']) {
+  // loopback sources are neither capped nor counted globally
+  for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
     assert.equal(connectionCaps({ submission: false, ip, ...settings }).global, null, ip);
+  }
+  // private sources are capped: behind the Docker userland proxy every client is 172.x.0.1
+  for (const ip of ['10.1.2.3', '192.168.1.5', '::ffff:172.16.0.1']) {
+    assert.equal(connectionCaps({ submission: false, ip, ...settings }).global, 100, ip);
   }
   assert.equal(connectionCaps({ submission: false, ip: '203.0.113.9' }).global, null, 'no setting → no global cap');
 });
@@ -80,9 +84,9 @@ test('a full port-25 global cap does not block submission clients', () => {
   const mx = connectionCaps({ submission: false, ip: '198.51.100.1', maxConnections: max });
   assert.equal(acquireGlobalSlot(mx.global ?? undefined), true);
   assert.equal(acquireGlobalSlot(mx.global ?? undefined), false, 'second MX connection refused');
-  // submission and private clients do not go through the global slot at all
+  // submission and loopback clients do not go through the global slot at all
   assert.equal(connectionCaps({ submission: true, ip: '198.51.100.2', maxConnections: max }).global, null);
-  assert.equal(connectionCaps({ submission: false, ip: '10.0.0.7', maxConnections: max }).global, null);
+  assert.equal(connectionCaps({ submission: false, ip: '127.0.0.1', maxConnections: max }).global, null);
   // submission per-IP falls back to the env limit (default 10), not the BCP value
   const ip = '198.51.100.3';
   const t0 = 95_000_000;

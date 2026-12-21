@@ -64,7 +64,8 @@ export function archiveKeyInfo(key: string): KeyInfo {
     const ms = /^(\d{10,16})\./.exec(file)?.[1];
     if (ms) date = new Date(Number(ms)).toISOString();
   } else if (kind === 'full' && (parts.length === 3 || parts.length === 4 || shared)) {
-    const base = file.replace(/\.(zip|mbox)$/i, '');
+    // "~<mailboxId>" = name clash within the run (backup-service fullBackupMailboxKey); not part of the address
+    const base = file.replace(/\.(zip|mbox)$/i, '').replace(/~[A-Za-z0-9_-]+$/, '');
     ownerEmailGuess = base.includes('_at_') ? base.replace('_at_', '@') : null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? '')) date = `${parts[1]}T00:00:00.000Z`;
   }

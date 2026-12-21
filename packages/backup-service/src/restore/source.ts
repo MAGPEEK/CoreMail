@@ -7,7 +7,8 @@
  *   full-backup/<day>/<email*>.zip[.enc]                the same before 9.2
  *   full-backup/<day>/<runId>/shared/<email*>.zip[.enc] a shared mailbox's part (10.9.3+)
  *   system/<day>/<jobId>/…                              database dump — never restored here
- * (<email*> = address with "@" → "_at_" and unsafe characters → "_").
+ * (<email*> = address with "@" → "_at_" and unsafe characters → "_"; a clash within
+ * one run gets "~<mailboxId>" appended).
  */
 
 export type ArchiveFormat = 'zip' | 'mbox';
@@ -24,6 +25,8 @@ export interface ArchiveKeyInfo {
   ownerEmailGuess: string | null;
   /** 10.9.3: true = `ownerEmailGuess` is the address of a shared mailbox (`…/shared/<email*>`). */
   shared: boolean;
+  /** 10.24.8: mailbox id of a full-backup key renamed on a name clash (`…~<mailboxId>.zip`), the exact owner. */
+  mailboxId: string | null;
   /** Backup time encoded in the key (epoch-ms file name or the day folder). */
   date: Date | null;
 }
@@ -40,6 +43,7 @@ export function archiveKeyInfo(key: string): ArchiveKeyInfo {
   const format: ArchiveFormat | null = kind === 'system' ? null : ext === 'zip' || ext === 'mbox' ? ext : null;
   let ownerUserId: string | null = null;
   let ownerEmailGuess: string | null = null;
+  let mailboxId: string | null = null;
   let date: Date | null = null;
   const shared = kind === 'full' && parts.length === 5 && parts[3] === 'shared';
   if (kind === 'mailbox' && parts.length === 3) {
@@ -47,12 +51,15 @@ export function archiveKeyInfo(key: string): ArchiveKeyInfo {
     const ms = /^(\d{10,16})\./.exec(file)?.[1];
     if (ms) date = new Date(Number(ms));
   } else if (kind === 'full' && (parts.length === 3 || parts.length === 4 || shared)) {
-    const base = file.replace(/\.(zip|mbox)$/i, '');
+    // "~<mailboxId>" = name clash within the run (fullBackupMailboxKey); not part of the address
+    const stem = file.replace(/\.(zip|mbox)$/i, '');
+    mailboxId = /~([A-Za-z0-9_-]+)$/.exec(stem)?.[1] ?? null;
+    const base = stem.replace(/~[A-Za-z0-9_-]+$/, '');
     ownerEmailGuess = base.includes('_at_') ? base.replace('_at_', '@') : null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? '')) date = new Date(`${parts[1]}T00:00:00Z`);
   }
   if (date && Number.isNaN(date.getTime())) date = null;
-  return { format, encrypted, kind, ownerUserId, ownerEmailGuess, shared, date };
+  return { format, encrypted, kind, ownerUserId, ownerEmailGuess, shared, mailboxId, date };
 }
 
 /** Name of the restore folder: "Wiederhergestellt YYYY-MM-DD" (date of the backup, UTC). */

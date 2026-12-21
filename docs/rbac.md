@@ -95,6 +95,9 @@ user) and puts it on `req.apiUser.adminScope` — never from the token.
   owner (user or shared mailbox) is provably in the scope. Organisation-wide
   admins are not affected; grants on an admin's mailbox or calendar stay
   `ADMIN_ACCESS_HOLDER` (ORGANIZATION_MANAGEMENT only) for every other role.
+  Task list and notebook shares (10.23) count the same way, decided on the
+  share's owner: an owner with an admin role → `ADMIN_ACCESS_HOLDER`, an owner
+  outside a scoped actor's domains → `OUT_OF_SCOPE_ACCESS_HOLDER`.
 - Scoped admins create USER accounts only (`canAssignRole`).
 - Delegations and shared-mailbox permissions: the grantee must be inside the
   scope as well (`404 Grantee not found` / `User not found`), and an admin other

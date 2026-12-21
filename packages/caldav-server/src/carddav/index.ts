@@ -275,6 +275,7 @@ carddavRouter.put('/addressbooks/:userId/default/:contactId', asyncHandler(async
   }
 
   const outcome = await putAddressObject(userId, id, vcardData, existing);
+  if (outcome.status === 'stale') { res.status(412).send('Precondition Failed'); return; }
   if (outcome.status === 'kindChanged') {
     res.status(409).type('text/plain').send('Conflict: a contact cannot become a group (or back) — use a new resource');
     return;
@@ -297,7 +298,7 @@ carddavRouter.delete('/addressbooks/:userId/default/:contactId', asyncHandler(as
     return;
   }
 
-  await deleteAddressObject(userId, obj);
+  if (!(await deleteAddressObject(userId, obj))) { res.status(412).send('Precondition Failed'); return; }
   log.info({ userId, contactId: id, kind: obj.kind }, 'CardDAV address object deleted');
   res.status(204).send();
 }));

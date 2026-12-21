@@ -5,6 +5,10 @@
  *
  * 1. Per-IP connection limit (in-memory)
  *    — Maximum concurrent connections per IP: MAX_CONNS_PER_IP
+ *    — Counted per exact address (IPv6 too: large senders use many hosts of one /64)
+ *    — Exempt: loopback + MAIL_CONN_EXEMPT_CIDRS (as IMAP/POP3). Private
+ *      sources are counted: behind the Docker userland proxy every client
+ *      arrives from the bridge gateway (172.x.0.1).
  *    — Protects against SMTP mail bombing / resource exhaustion (MITRE T1499)
  *
  * 2. Brute-force lockout — v7: shared by all mail protocols
@@ -18,7 +22,10 @@
  */
 
 import { createLogger } from '@coremail/core';
-import { mailAuthIpLockedFor, isPrivateOrLoopbackIp, normalizeIp as normalizeIpShared, recordSecurityEvent } from '@coremail/storage';
+import {
+  mailAuthIpLockedFor, isPrivateOrLoopbackIp, isLoopbackIp, normalizeIp as normalizeIpShared, recordSecurityEvent,
+  createExemptIpMatcher,
+} from '@coremail/storage';
 
 const log = createLogger('smtp:ip-limiter');
 
@@ -31,6 +38,16 @@ const MAX_CONNS_PER_IP = parseInt(process.env['SMTP_MAX_CONNS_PER_IP'] ?? '10', 
 const NEW_CONN_PER_MIN = parseInt(process.env['SMTP_NEW_CONN_PER_MIN'] ?? '30', 10);
 
 const RATE_WINDOW_MS = 60_000;
+
+const exempt = createExemptIpMatcher(process.env['MAIL_CONN_EXEMPT_CIDRS']);
+/** MAIL_CONN_EXEMPT_CIDRS entries that could not be parsed (logged at start). */
+export const invalidExemptEntries = exempt.invalid;
+
+/** Key of the per-IP counters: the exact address (as IMAP/POP3 — large senders use many hosts of one /64); null when exempt. */
+function connKeyOf(rawIp: string): string | null {
+  const ip = normalizeIp(rawIp);
+  return exempt.isExempt(ip) ? null : ip;
+}
 
 // ── In-memory connection counters ─────────────────────────────────────────────
 
@@ -77,10 +94,8 @@ export function trackedConnRateIps(): number {
  * Returns true if OK, false if it should be rejected.
  */
 export function checkAndTrackConnection(rawIp: string, now = Date.now(), maxPerIp = MAX_CONNS_PER_IP): boolean {
-  const ip = normalizeIp(rawIp);
-
-  // Always allow private / loopback IPs
-  if (isPrivateIp(ip)) return true;
+  const ip = connKeyOf(rawIp);
+  if (ip === null) return true;
 
   if (now - lastPrune > RATE_WINDOW_MS) pruneConnTimestamps(now);
 
@@ -127,8 +142,8 @@ export interface SmtpConnectionCaps {
  *    lock users out of submission (587/465).
  *  - Submission keeps the pre-9.2 behaviour: per-IP limit SMTP_MAX_CONNS_PER_IP,
  *    no global cap.
- *  - Loopback/private sources are exempt from the global cap (and not counted);
- *    checkAndTrackConnection() exempts them from the per-IP cap as before.
+ *  - Loopback sources are exempt from the global cap (and not counted); the
+ *    per-IP cap exempts loopback + MAIL_CONN_EXEMPT_CIDRS (checkAndTrackConnection).
  */
 export function connectionCaps(opts: {
   submission: boolean;
@@ -137,11 +152,11 @@ export function connectionCaps(opts: {
   maxConnectionsPerIp?: number | undefined;
 }): SmtpConnectionCaps {
   if (opts.submission) return { global: null, perIp: undefined };
-  const global = isPrivateIp(normalizeIp(opts.ip)) || opts.maxConnections === undefined ? null : opts.maxConnections;
+  const global = isLoopbackIp(normalizeIp(opts.ip)) || opts.maxConnections === undefined ? null : opts.maxConnections;
   return { global, perIp: opts.maxConnectionsPerIp };
 }
 
-/** Open port-25 connections from public IPs (the ones the global limit counts). */
+/** Open port-25 connections from non-loopback IPs (the ones the global limit counts). */
 let totalActive = 0;
 
 /**
@@ -169,8 +184,8 @@ export function openConnectionCount(): number {
 
 /** Must be called when a connection is closed. */
 export function releaseConnection(rawIp: string): void {
-  const ip = normalizeIp(rawIp);
-  if (isPrivateIp(ip)) return;
+  const ip = connKeyOf(rawIp);
+  if (ip === null) return;
   const current = activeConns.get(ip) ?? 1;
   if (current <= 1) {
     activeConns.delete(ip);

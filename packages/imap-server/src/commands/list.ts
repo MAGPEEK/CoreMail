@@ -437,11 +437,12 @@ export async function runStatus(session: ImapSession, tag: string, args: string[
 async function quotaLine(session: ImapSession): Promise<string> {
   const user = await prisma.user.findFirst({ where: { id: session.userId ?? '' }, select: { quotaBytes: true } });
   const folders = await prisma.folder.findMany({ where: { mailboxId: session.mailboxId ?? '' }, select: { id: true } });
-  const rows = await prisma.message.findMany({
+  // Summed in the database: loading every message row made GETQUOTA cost O(mailbox size).
+  const agg = await prisma.message.aggregate({
     where: { folderId: { in: folders.map((f) => f.id) }, deletedAt: null },
-    select: { rawSize: true },
+    _sum: { rawSize: true },
   });
-  const used = rows.reduce((sum, m) => sum + m.rawSize, 0);
+  const used = agg._sum.rawSize ?? 0;
   const limit = user?.quotaBytes ? BigInt(user.quotaBytes) : 0n;
   const usedKb = Math.ceil(used / 1024);
   return limit <= 0n

@@ -20,6 +20,7 @@ let clock = Date.now(); // sync tokens older than 29 days are refused
 const tick = (): Date => new Date(++clock);
 
 function cond(v: unknown, c: unknown): boolean {
+  if (c instanceof Date) return v instanceof Date && v.getTime() === c.getTime();
   if (c && typeof c === 'object' && !(c instanceof Date)) {
     const o = c as Row;
     if ('in' in o) return (o['in'] as unknown[]).includes(v);
@@ -41,6 +42,17 @@ function table(defaults: Row) {
     create: async (a: { data: Row }) => { const row = { ...defaults, ...a.data, updatedAt: tick() }; rows.push(row); return row; },
     update: async (a: { where: Row; data: Row }) => Object.assign(rows.find((r) => matches(r, a.where))!, a.data, { updatedAt: tick() }),
     delete: async (a: { where: Row }) => rows.splice(rows.findIndex((r) => matches(r, a.where)), 1)[0],
+    // 10.24.8: conditional DAV writes (expected updatedAt)
+    updateMany: async (a: { where: Row; data: Row }) => {
+      const hit = rows.filter((r) => matches(r, a.where));
+      for (const r of hit) Object.assign(r, a.data, { updatedAt: tick() });
+      return { count: hit.length };
+    },
+    deleteMany: async (a: { where: Row }) => {
+      const hit = rows.filter((r) => matches(r, a.where));
+      for (const r of hit) rows.splice(rows.indexOf(r), 1);
+      return { count: hit.length };
+    },
     aggregate: async (a: { where?: Row }) => {
       const hit = rows.filter((r) => matches(r, a.where));
       const max = hit.reduce<Date | null>((m, r) => (!m || (r['updatedAt'] as Date) > m ? r['updatedAt'] as Date : m), null);
@@ -245,4 +257,51 @@ test('10.10.7: sync-collection answers an older token with the changed cards and
   assert.equal((delta.text.match(/<d:response>/g) ?? []).length, 2, delta.text);
   assert.match(delta.text, /amy\.vcf<\/d:href><d:propstat>/);
   assert.match(delta.text, /zed\.vcf<\/d:href><d:status>HTTP\/1\.1 404 Not Found/);
+});
+
+/**
+ * 10.24.8: simulate a concurrent write between the precondition check and the write: the next
+ * read of row `id` through `method` returns the old version while the stored row changes.
+ */
+function changeAfterNextRead(model: Record<string, unknown>, method: string, id: string, change: Row): void {
+  const orig = model[method] as (a: { where?: Row }) => Promise<Row | null>;
+  model[method] = async (a: { where?: Row }) => {
+    const row = await orig(a);
+    if (!row || row['id'] !== id) return row;
+    model[method] = orig;
+    const before = { ...row };
+    Object.assign((model as unknown as { rows: Row[] }).rows.find((r) => r['id'] === id)!, change, { updatedAt: tick() });
+    return before;
+  };
+}
+
+test('10.24.8: a contact or group changed between the If-Match check and the write is neither overwritten nor deleted (412)', async () => {
+  for (const [name, card, model] of [
+    ['race-c', vcf('VERSION:3.0', 'UID:race-c', 'FN:Erst'), db.contact],
+    ['race-g', vcf('VERSION:4.0', 'KIND:group', 'UID:race-g', 'FN:Erst'), db.contactGroup],
+  ] as const) {
+    const href = `${AB}/${name}.vcf`;
+    assert.equal((await dav('PUT', href, { body: card, type: 'text/vcard' })).status, 201, name);
+    const row = (): Row | undefined => model.rows.find((r) => r['id'] === name);
+
+    const { etag } = await dav('GET', href);
+    changeAfterNextRead(model, 'findFirst', name, { vcardData: 'concurrent' });
+    const put = await dav('PUT', href, { body: card.replace('FN:Erst', 'FN:Mine'), type: 'text/vcard', headers: { 'If-Match': etag! } });
+    assert.equal(put.status, 412, name);
+    assert.equal(row()?.['vcardData'], 'concurrent', `${name}: the concurrent change is kept`);
+    row()!['vcardData'] = card;
+
+    const cur = await dav('GET', href);
+    changeAfterNextRead(model, 'findFirst', name, {});
+    assert.equal((await dav('DELETE', href, { headers: { 'If-Match': cur.etag! } })).status, 412, name);
+    assert.ok(row(), `${name}: still stored`);
+    assert.ok(!tombstoneRows.some((t) => t['resourceId'] === name), `${name}: no tombstone of a stale delete`);
+
+    const fresh = await dav('GET', href);
+    const ok = await dav('PUT', href, { body: card.replace('FN:Erst', 'FN:Mine'), type: 'text/vcard', headers: { 'If-Match': fresh.etag! } });
+    assert.equal(ok.status, 204, name);
+    assert.equal(ok.etag, (await dav('GET', href)).etag, name);
+    assert.equal((await dav('DELETE', href, { headers: { 'If-Match': ok.etag! } })).status, 204, name);
+    assert.equal(row(), undefined, name);
+  }
 });

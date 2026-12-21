@@ -273,38 +273,50 @@ async function grantRefusal(
   if (actorRole === 'ORGANIZATION_MANAGEMENT') return null;
   const notUser = { role: { not: 'USER' as const } };
   const adminMailbox = { user: notUser };
-  const [delegation, folderGrant, calendarShare] = await Promise.all([
+  // task list / notebook shares carry the owner id without a relation: decided on the owners' user rows
+  const [taskListShares, notebookShares] = await Promise.all([
+    prisma.taskListShare.findMany({ where: { granteeId: targetId }, select: { ownerId: true } }),
+    prisma.notebookShare.findMany({ where: { granteeId: targetId }, select: { ownerId: true } }),
+  ]);
+  const shareOwners = [...new Set([...taskListShares, ...notebookShares].map((s) => s.ownerId))];
+  const shareOwner = (where: { role: { not: 'USER' } } | { domainId: { notIn: string[] } }) => (shareOwners.length
+    ? prisma.user.findFirst({ where: { id: { in: shareOwners }, ...where }, select: { id: true } })
+    : null);
+  const [delegation, folderGrant, calendarShare, adminShareOwner] = await Promise.all([
     prisma.mailboxDelegate.findFirst({ where: { granteeId: targetId, mailbox: adminMailbox }, select: { id: true } }),
     prisma.folderPermission.findFirst({ where: { granteeId: targetId, mailbox: adminMailbox }, select: { id: true } }),
     prisma.calendarShare.findFirst({ where: { granteeId: targetId, calendar: { user: notUser } }, select: { id: true } }),
+    shareOwner(notUser),
   ]);
-  if (delegation || folderGrant || calendarShare) return ADMIN_ACCESS_HOLDER;
+  if (delegation || folderGrant || calendarShare || adminShareOwner) return ADMIN_ACCESS_HOLDER;
   if (!isScoped(scope)) return null;
   const ids = scope.domains.map((d) => d.id);
   // matched positively (no NOT over the nullable userId / sharedBoxId: SQL NULL would drop the row);
   // a mailbox without a known owner counts as outside (fail closed)
   const outside = { domainId: { notIn: ids } };
   const foreignMailbox = { OR: [{ user: outside }, { sharedBox: outside }, { userId: null, sharedBoxId: null }] };
-  const [fDelegation, fFolderGrant, fSharedPerm, fCalendarShare] = await Promise.all([
+  const [fDelegation, fFolderGrant, fSharedPerm, fCalendarShare, fShareOwner] = await Promise.all([
     prisma.mailboxDelegate.findFirst({ where: { granteeId: targetId, mailbox: foreignMailbox }, select: { id: true } }),
     prisma.folderPermission.findFirst({ where: { granteeId: targetId, mailbox: foreignMailbox }, select: { id: true } }),
     prisma.sharedMailboxPerm.findFirst({ where: { userId: targetId, sharedMailbox: { domainId: { notIn: ids } } }, select: { id: true } }),
     prisma.calendarShare.findFirst({ where: { granteeId: targetId, calendar: { user: { domainId: { notIn: ids } } } }, select: { id: true } }),
+    shareOwner({ domainId: { notIn: ids } }),
   ]);
-  return fDelegation || fFolderGrant || fSharedPerm || fCalendarShare ? OUT_OF_SCOPE_ACCESS_HOLDER : null;
+  return fDelegation || fFolderGrant || fSharedPerm || fCalendarShare || fShareOwner ? OUT_OF_SCOPE_ACCESS_HOLDER : null;
 }
 
 /**
  * canManageAccount plus the delegate rule: an actor other than
  * ORGANIZATION_MANAGEMENT may not manage (password, sign-in, delete) a USER who
- * holds a delegation, a personal folder permission or a calendar share on an
- * admin's mailbox or calendar — taking over that user would reach the admin's
- * mail or calendar. Shared mailboxes have no owning user, so their rights never
+ * holds a delegation, a personal folder permission, a calendar share or a task
+ * list / notebook share on an admin's mailbox, calendar, list or notebook —
+ * taking over that user would reach the admin's data. Shared mailboxes have no owning user, so their rights never
  * reach an admin mailbox.
  *
  * Scope rule: a domain-scoped actor (`scope` from scopeOf(req)) may
  * not manage a USER who holds a delegation, folder permission, shared-mailbox
- * permission or calendar share on a mailbox / calendar outside its domains —
+ * permission, calendar share or task list / notebook share whose mailbox /
+ * calendar / owner lies outside its domains —
  * taking over that user would reach another domain's mail. Organisation-wide
  * actors are not affected.
  *

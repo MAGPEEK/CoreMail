@@ -13,7 +13,7 @@ import { canDownloadBackup, isBackupAdmin, isMailboxDataRoute } from '../http-ut
 test('archive keys: owner, format, encryption, date', () => {
   const m = archiveKeyInfo('mailbox/cuser123/1763251200000.zip.enc');
   assert.deepEqual({ ...m, date: m.date?.toISOString() }, {
-    format: 'zip', encrypted: true, kind: 'mailbox', ownerUserId: 'cuser123', ownerEmailGuess: null, shared: false, date: '2025-11-16T00:00:00.000Z',
+    format: 'zip', encrypted: true, kind: 'mailbox', ownerUserId: 'cuser123', ownerEmailGuess: null, shared: false, mailboxId: null, date: '2025-11-16T00:00:00.000Z',
   });
   const full = archiveKeyInfo(`${fullBackupUserKey(new Date('2026-11-16T02:00:00Z'), 'run1', 'Bob.Smith@ex.com')}.enc`);
   assert.equal(full.kind, 'full');
@@ -22,6 +22,10 @@ test('archive keys: owner, format, encryption, date', () => {
   assert.equal(full.date?.toISOString(), '2026-11-16T00:00:00.000Z');
   assert.equal(archiveKeyInfo('full-backup/2025-01-02/old_at_ex.com.zip').ownerEmailGuess, 'old@ex.com', 'pre-9.2 key');
   assert.equal(archiveKeyInfo('mailbox/u1/2.mbox').format, 'mbox');
+  const clash = archiveKeyInfo('full-backup/2026-12-21/run1/shared/te_am_at_ex.test~mb-s2.zip.enc');
+  assert.equal(clash.mailboxId, 'mb-s2', '10.24.8: clash suffix names the mailbox');
+  assert.equal(clash.ownerEmailGuess, 'te_am@ex.test');
+  assert.equal(archiveKeyInfo('full-backup/2025-01-02/old_at_ex.com.zip').mailboxId, null);
   assert.equal(archiveKeyInfo('system/2026-11-16/j1/coremail-db.dump.enc').format, null, 'system dumps are not restorable here');
   assert.equal(archiveKeyInfo('system/2026-11-16/j1/x.zip.enc').format, null);
   assert.equal(archiveKeyInfo('misc/notes.txt').format, null);

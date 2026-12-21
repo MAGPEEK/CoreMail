@@ -145,6 +145,18 @@ export function fullBackupSharedKey(date: Date, runId: string, email: string): s
 }
 
 /**
+ * Key of one mailbox's part of a full backup, unique within the run: `o'neil@x`
+ * and `o_neil@x` map to the same file name, so a clash appends `~<mailboxId>`
+ * ("~" never occurs in a file-safe name). `used` holds the run's keys so far.
+ */
+export function fullBackupMailboxKey(used: Set<string>, date: Date, runId: string, mb: { mailboxId: string; userId: string | null; email: string }): string {
+  let key = (mb.userId ? fullBackupUserKey : fullBackupSharedKey)(date, runId, mb.email);
+  if (used.has(key)) key = key.replace(/\.zip$/, `~${mb.mailboxId.replace(/[^A-Za-z0-9_-]/g, '_')}.zip`);
+  used.add(key);
+  return key;
+}
+
+/**
  * 9.3: "Empfohlene Sicherung einrichten" (BCP, explicit one click — never
  * created silently). Returns the schedules to create so that the installation
  * has (1) a nightly full backup of every mailbox and (2) a nightly system

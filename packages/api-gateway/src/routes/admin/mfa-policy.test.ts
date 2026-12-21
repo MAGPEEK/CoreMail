@@ -25,6 +25,9 @@ const auditRows: Record<string, unknown>[] = [];
 };
 // the scope rule of rbac.ts refuseManageAccount also reads shared-mailbox permissions (none here)
 (db as unknown as Record<string, unknown>)['sharedMailboxPerm'] = { findFirst: async () => null };
+// ... and task list / notebook shares (10.23, none here)
+(db as unknown as Record<string, unknown>)['taskListShare'] = { findMany: async () => [] };
+(db as unknown as Record<string, unknown>)['notebookShare'] = { findMany: async () => [] };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 

@@ -18,7 +18,15 @@ ports 993/995 — before the TLS handshake.
 | `IMAP_MAX_CONNS_PER_USER` | `20` | Concurrent authenticated IMAP sessions per user. A login above it is answered with `NO [LIMIT]`. |
 | `POP3_MAX_CONNS_PER_IP` | `50` | Concurrent POP3 connections per client IP (`-ERR [SYS/TEMP] too many connections`). |
 | `POP3_MAX_CONNS` | `1000` | Concurrent POP3 connections per process. |
-| `MAIL_CONN_EXEMPT_CIDRS` | *(empty)* | Comma-separated IPs/CIDRs without the per-IP cap (the global cap still applies). Loopback is always exempt. |
+| `MAIL_CONN_EXEMPT_CIDRS` | *(empty)* | Comma-separated IPs/CIDRs without the per-IP cap of IMAP, POP3 and SMTP (the global cap still applies). Loopback is always exempt. |
+
+SMTP (25/465/587) has its own per-IP caps (`SMTP_MAX_CONNS_PER_IP`, default 10 —
+on port 25 the BCP value; `SMTP_NEW_CONN_PER_MIN`, default 30 new connections per
+minute) and the BCP global cap on port 25. Private sources are counted like
+public ones there too (behind the Docker userland proxy IPv6
+clients arrive as the bridge gateway `172.x.0.1`): only loopback and
+`MAIL_CONN_EXEMPT_CIDRS` are exempt from the per-IP caps, only loopback from the
+global cap. Connections are counted per exact address, IPv6 too.
 
 POP3 allows one session per maildrop anyway (RFC 1939 §4 lock, `-ERR [IN-USE]`).
 

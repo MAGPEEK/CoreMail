@@ -38,7 +38,19 @@ const users: Record<string, Row> = {
     id: 'u3', email: 'cal@ex.com', displayName: 'Cal', role: 'USER', active: true,
     quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
   },
+  // 10.23: u4 holds a share of an admin's task list, u5 of an admin's notebook
+  u4: {
+    id: 'u4', email: 'tasks@ex.com', displayName: 'Tia', role: 'USER', active: true,
+    quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
+  },
+  u5: {
+    id: 'u5', email: 'notes@ex.com', displayName: 'Nia', role: 'USER', active: true,
+    quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB),
+  },
 };
+// share owners of task lists / notebooks per grantee: u1 only USER owners (allowed), u4 / u5 an admin among them
+const taskListShares: Record<string, Row[]> = { u1: [{ ownerId: 'u2' }], u4: [{ ownerId: 'u1' }, { ownerId: 'actor-SERVER_MANAGEMENT' }] };
+const notebookShares: Record<string, Row[]> = { u1: [{ ownerId: 'u3' }], u5: [{ ownerId: 'actor-HELP_DESK' }] };
 const delegateQueries: Row[] = [];
 const calendarShareQueries: Row[] = [];
 const shared: Row = { id: 'sm1', email: 'team@ex.com', quotaBytes: BigInt(100 * MB), quotaWarningBytes: null, quotaProhibitSendBytes: BigInt(50 * MB) };
@@ -54,6 +66,15 @@ installFakePrisma({
     },
     update: (a) => { const q = a as { where: Row; data: Row }; return { ...users[String(q.where['id'])], ...q.data }; },
     findMany: () => [],
+    // share owner lookup: { id: { in }, role: { not } } over users + actor-<ROLE> ids
+    findFirst: (a) => {
+      const q = a as { where: { id?: { in?: string[] }; role?: { not: string } } };
+      const hit = q.where.id?.in?.find((id) => {
+        const role = id.startsWith('actor-') ? id.slice(6) : users[id]?.['role'];
+        return role !== undefined && (!q.where.role || role !== q.where.role.not);
+      });
+      return hit ? { id: hit } : null;
+    },
   },
   serverSettings: {
     findUnique: () => ({ ...settings }),
@@ -69,6 +90,8 @@ installFakePrisma({
   webAuthnCredential: { findMany: () => [] },
   mailboxDelegate: { findFirst: (a) => { const q = a as { where: Row }; delegateQueries.push(q.where); return q.where['granteeId'] === 'u2' ? { id: 'd1' } : null; } },
   calendarShare: { findFirst: (a) => { const q = a as { where: Row }; calendarShareQueries.push(q.where); return q.where['granteeId'] === 'u3' ? { id: 'cs1' } : null; } },
+  taskListShare: { findMany: (a) => taskListShares[String((a as { where: Row }).where['granteeId'])] ?? [] },
+  notebookShare: { findMany: (a) => notebookShares[String((a as { where: Row }).where['granteeId'])] ?? [] },
 });
 
 const express = (await import('express')).default;
@@ -205,6 +228,17 @@ test('HELP_DESK may not manage a USER holding a share of an admin calendar; ORGA
   // an admin target keeps the role message
   const admin = await call('DELETE', '/api/v1/admin/mailboxes/actor-SERVER_MANAGEMENT', 'RECIPIENT_MANAGEMENT');
   assert.deepEqual([admin.status, admin.json['code'], admin.json['error']], [403, 'FORBIDDEN_ROLE', 'Only Organization Management may delete admin accounts']);
+});
+
+test('10.23: HELP_DESK may not manage a USER holding a share of an admin task list or notebook; ORGANIZATION_MANAGEMENT may', async () => {
+  for (const id of ['u4', 'u5']) {
+    const refused = await call('PUT', `/api/v1/admin/mailboxes/${id}`, 'HELP_DESK', { password: 'N3w-Passw0rd!long' });
+    assert.deepEqual([refused.status, refused.json['code']], [403, 'ADMIN_ACCESS_HOLDER'], id);
+    assert.equal((await call('DELETE', `/api/v1/admin/mailboxes/${id}`, 'RECIPIENT_MANAGEMENT')).json['code'], 'ADMIN_ACCESS_HOLDER', id);
+    assert.notEqual((await call('PUT', `/api/v1/admin/mailboxes/${id}`, 'ORGANIZATION_MANAGEMENT', { active: true })).status, 403, id);
+  }
+  // shares of USER-owned lists / notebooks do not refuse
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u1', 'HELP_DESK', { active: true })).status, 403);
 });
 
 test('the own password via PUT /mailboxes/:id needs re-authentication (as the self-service change)', async () => {
