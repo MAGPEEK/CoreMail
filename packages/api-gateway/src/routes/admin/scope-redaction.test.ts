@@ -111,7 +111,7 @@ const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { mountAdminRoutes } = await import('./index.js');
 const { redactAuditEntry, matchesAuditText } = await import('./audit-log.js');
-const { quarantineSearchWhere } = await import('./quarantine.js');
+const { quarantineSearchWhere, redactQuarantineItem } = await import('./quarantine.js');
 const { addressRedactor, scopeFromRows, NO_REDACTION } = await import('../../lib/admin-scope.js');
 
 const roleOf = (id: string): string => String(db['user']!.find((u) => u['id'] === id)?.['role']);
@@ -272,4 +272,13 @@ test('pure: redactAuditEntry, matchesAuditText, quarantineSearchWhere', () => {
   const excluded = ((((quarantineSearchWhere('x', idn)['OR'] as Row[])[0]!['AND'] as Row[])[1]!['NOT'] as Row)['OR'] as Row[])
     .map((c) => (c['fromAddr'] as Row)['endsWith']);
   assert.deepEqual(excluded.sort(), ['@bücher.example', '@bücher.example.', '@xn--bcher-kva.example', '@xn--bcher-kva.example.']);
+});
+
+test('10.24.6: a scoped admin never sees the recorded sender authentication of a quarantine item', () => {
+  const scoped = addressRedactor(scopeFromRows('COMPLIANCE_MANAGEMENT', [{ id: 'dA', name: 'a.example' }]), ['a.example', 'b.example']);
+  const item = { fromAddr: 'x@b.example', details: { source: 'transport-rule', senderAuth: { verifiedDomains: ['b.example'] } } };
+  const out = redactQuarantineItem(scoped, item);
+  assert.equal('senderAuth' in (out.details as Record<string, unknown>), false);
+  assert.equal((out.details as Record<string, unknown>)['source'], 'transport-rule');
+  assert.deepEqual(redactQuarantineItem(NO_REDACTION, item), item);
 });

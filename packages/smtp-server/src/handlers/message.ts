@@ -256,6 +256,7 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
       messageId: parsed.messageId ?? null,
       ...(opts.spamScore !== undefined ? { spamScore: opts.spamScore } : {}),
       ...(opts.quarantineRelease ? { quarantineRelease: true } : {}),
+      ...(opts.senderAuth ? { senderAuth: opts.senderAuth } : {}),
       trace:     trace.stages(),
       ...(opts.traceId ? { traceId: opts.traceId } : {}),
       ...(opts.deliveryKey ? { deliveryKey: opts.deliveryKey } : {}),

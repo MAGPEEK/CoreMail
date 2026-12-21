@@ -123,6 +123,25 @@ function creatorOf(session: ImapSession, target: Pick<MailboxTarget, 'foreign'>)
   return { createdBy: target.foreign && session.userId ? session.userId : null };
 }
 
+/**
+ * COPY / MOVE into `access`: the copies are the caller's own items there, so each keeps only the
+ * flags the caller could STORE on it (insert-only right: none) — as APPEND. Rows with the same
+ * kept flags form one group; when nothing is dropped, one group without a flag override.
+ */
+export function copyFlagGroups(rows: Array<{ id: string; flags: string[] }>, access: FolderAccess): Array<{ ids: string[]; flags?: string[] }> {
+  const groups = new Map<string, { ids: string[]; flags: string[] }>();
+  let dropped = false;
+  for (const r of rows) {
+    const kept = r.flags.filter((fl) => mayChangeFlags(access, true, [], [fl]));
+    if (kept.length !== r.flags.length) dropped = true;
+    const key = kept.join(' ');
+    const g = groups.get(key) ?? { ids: [], flags: kept };
+    g.ids.push(r.id);
+    groups.set(key, g);
+  }
+  return dropped ? [...groups.values()] : [{ ids: rows.map((r) => r.id) }];
+}
+
 // ─────────────────────────────────────────────
 // CAPABILITY
 // ─────────────────────────────────────────────
@@ -647,9 +666,15 @@ export async function handleCopy(
   // Fresh UIDs + one modSeq in the target, reserved atomically (never a stale uidNext).
   // RFC 9051 §6.4.7: a failed COPY leaves the target unchanged (a retry must not duplicate),
   // so one transaction — not batches — with a timeout scaled to the number of messages.
-  const { mapping } = await prisma.$transaction((tx) => copyMessages(
-    tx, sourceMsgs.map((m) => m.id), target.id, { targetMailboxId: target.mailboxId, data: creatorOf(session, target.target) },
-  ), { timeout: Math.min(120_000, 5_000 + sourceMsgs.length * 10), maxWait: 10_000 });
+  const mapping = await prisma.$transaction(async (tx) => {
+    const all: Array<{ oldUid: number; newUid: number }> = [];
+    for (const g of copyFlagGroups(sourceMsgs, target.access)) {
+      all.push(...(await copyMessages(tx, g.ids, target.id, {
+        targetMailboxId: target.mailboxId, data: { ...creatorOf(session, target.target), ...(g.flags ? { flags: g.flags } : {}) },
+      })).mapping);
+    }
+    return all.sort((a, b) => a.oldUid - b.oldUid);
+  }, { timeout: Math.min(120_000, 5_000 + sourceMsgs.length * 10), maxWait: 10_000 });
   if (mapping.length > 0) await refreshCounters([target.id]);
 
   const copyUid = `[COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}]`;
@@ -716,14 +741,19 @@ export async function handleMove(
   // One transaction per 1000 messages; a failing batch → NO, earlier batches stay moved (inBatches).
   const mapping: Array<{ oldUid: number; newUid: number }> = [];
   try {
+    const byId = new Map(matched.map((m) => [m.id, m]));
     await inBatches(matched.map((m) => m.id), async (ids) => {
-      const moved = (await prisma.$transaction((tx) => moveMessages(
-        tx, ids, target.id,
-        {
-          targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
-          ...(crossMailbox ? { data: creatorOf(session, target.target) } : {}),
-        },
-      ))).mapping;
+      const moved = await prisma.$transaction(async (tx) => {
+        const all: Array<{ oldUid: number; newUid: number }> = [];
+        for (const g of copyFlagGroups(ids.map((id) => byId.get(id)!), target.access)) {
+          const data = { ...(crossMailbox ? creatorOf(session, target.target) : {}), ...(g.flags ? { flags: g.flags } : {}) };
+          all.push(...(await moveMessages(tx, g.ids, target.id, {
+            targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
+            ...(Object.keys(data).length ? { data } : {}),
+          })).mapping);
+        }
+        return all.sort((a, b) => a.oldUid - b.oldUid);
+      });
       mapping.push(...moved);
       return moved;
     });

@@ -15,6 +15,7 @@ process.env['PEPPER'] ??= 'test-pepper-test-pepper-test-pepper-1234';
 process.env['LOG_LEVEL'] = 'error';
 
 const none = async () => null;
+const quarantineRows = new Map<string, { details: unknown }>();
 (globalThis as unknown as { __prisma: unknown }).__prisma = {
   $on: () => undefined,
   $transaction: async (fn: (tx: unknown) => unknown) => fn((globalThis as unknown as { __prisma: unknown }).__prisma),
@@ -25,13 +26,14 @@ const none = async () => null;
   sharedMailbox: { findFirst: none },
   emailAlias: { findFirst: none },
   systemLog: { create: async () => ({}) },
+  quarantine: { findUnique: async ({ where }: { where: { id: string } }) => quarantineRows.get(where.id) ?? null },
 };
 
 const { inboundHandlers, verifyRecipient } = await import('./handler.js');
 const { interpretContentFilterResponse } = await import('./connection-filter.js');
 const { stripOwnAuthResults, sanitizeAuthHeaders } = await import('../handlers/trace.js');
 const { resolveMxTarget, relayMessage } = await import('../outbound/relay.js');
-const { deliverOutboundJob, senderAuthForJob, delayDsnDue, delayDsnHours } = await import('../outbound/queue.js');
+const { deliverOutboundJob, senderAuthForJob, releasedSenderAuth, delayDsnDue, delayDsnHours } = await import('../outbound/queue.js');
 const { buildDsnMessage } = await import('../outbound/dsn.js');
 const { tarpitDelayMs, inboundTarpitMaxDelayMs, TARPIT_THRESHOLD } = await import('../core/session.js');
 
@@ -209,4 +211,14 @@ test('tarpit: increasing delay after 3 permanent errors, capped at the maximum',
   assert.equal(inboundTarpitMaxDelayMs({}), 5000);
   assert.equal(inboundTarpitMaxDelayMs({ SMTP_TARPIT_MAX_DELAY_MS: '0' }), 0);
   assert.equal(inboundTarpitMaxDelayMs({ SMTP_TARPIT_MAX_DELAY_MS: '999999' }), 30_000);
+});
+
+test('10.24.6: a quarantine release lends the sender authentication recorded at quarantine, checked for shape', async () => {
+  quarantineRows.set('q1', { details: { source: 'transport-rule', senderAuth: { verifiedDomains: ['ext.test'], authenticatedSender: 7 } } });
+  quarantineRows.set('q2', { details: { source: 'transport-rule' } });
+  quarantineRows.set('q3', { details: { senderAuth: { verifiedDomains: [1, 2] } } });
+  assert.deepEqual(await releasedSenderAuth('q1'), { senderAuth: { verifiedDomains: ['ext.test'] } });
+  assert.deepEqual(await releasedSenderAuth('q2'), {});
+  assert.deepEqual(await releasedSenderAuth('q3'), {});
+  assert.deepEqual(await releasedSenderAuth('missing'), {});
 });

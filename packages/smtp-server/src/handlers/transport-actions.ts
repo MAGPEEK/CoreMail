@@ -25,7 +25,7 @@
  */
 import crypto from 'crypto';
 import { createLogger, getRedisClient } from '@coremail/core';
-import { prisma, applyOutcomeToBuffer, type TransportOutcome, type TraceStage } from '@coremail/storage';
+import { prisma, applyOutcomeToBuffer, type SenderAuth, type TransportOutcome, type TraceStage } from '@coremail/storage';
 import type { StoreResult } from './message.js';
 import { PARTIAL_DELIVERY_TTL_SEC } from './delivery.js';
 
@@ -49,6 +49,8 @@ export interface TransportActionContext {
   deliveryKey?: string;
   /** The message is filed as Junk: no external extra deliveries. */
   forceJunk?: boolean;
+  /** Sender authentication at receipt — kept in a quarantine row so a release can still apply an iTIP REPLY. */
+  senderAuth?: SenderAuth | null;
 }
 
 export interface ExtraDeliveryOptions { skipTransportRules: true; traceId?: string; toJunk?: boolean }
@@ -172,7 +174,7 @@ export async function handleTransportOutcome(
       from:       ctx.fromAddr,
       recipients: [ctx.rcptTo],
       reason:     'POLICY',
-      details:    { source: 'transport-rule', ruleIds: outcome.appliedRuleIds },
+      details:    { source: 'transport-rule', ruleIds: outcome.appliedRuleIds, ...(ctx.senderAuth ? { senderAuth: ctx.senderAuth } : {}) },
       ...(ctx.spamScore !== undefined ? { spamScore: ctx.spamScore } : {}),
       ...(ctx.trace ? { trace: ctx.trace } : {}),
       ...(ctx.traceId ? { traceId: ctx.traceId } : {}),

@@ -640,6 +640,28 @@ export function senderAuthForJob(job: OutboundJob, raw: Buffer): { senderAuth: S
 }
 
 /**
+ * A quarantine release: the sender authentication recorded when the transport rule quarantined
+ * the message (handlers/transport-actions.ts), so an iTIP REPLY still updates the attendee.
+ * Only the server writes the details; the shape is checked anyway. Unreadable → none.
+ */
+export async function releasedSenderAuth(quarantineId: string): Promise<{ senderAuth: SenderAuth } | Record<string, never>> {
+  const row = await prisma.quarantine.findUnique({ where: { id: quarantineId }, select: { details: true } }).catch((err: unknown) => {
+    log.warn({ err, quarantineId }, 'Quarantine row not readable — released message delivered without sender authentication');
+    return null;
+  });
+  const details = row?.details as { source?: unknown; senderAuth?: unknown } | null | undefined;
+  if (details?.source !== 'transport-rule') return {};   // only the transport-rule quarantine records it
+  const raw = details.senderAuth;
+  if (!raw || typeof raw !== 'object') return {};
+  const { verifiedDomains, authenticatedSender } = raw as { verifiedDomains?: unknown; authenticatedSender?: unknown };
+  const auth: SenderAuth = {
+    ...(Array.isArray(verifiedDomains) && verifiedDomains.every((d) => typeof d === 'string') ? { verifiedDomains: verifiedDomains as string[] } : {}),
+    ...(typeof authenticatedSender === 'string' ? { authenticatedSender } : {}),
+  };
+  return auth.verifiedDomains || auth.authenticatedSender ? { senderAuth: auth } : {};
+}
+
+/**
  * Pure (9.4 review): a user's held message — scheduled send, undo-send hold or
  * JMAP FUTURERELEASE (a delayed job) — whose sender rights are checked again
  * when it is sent. Rule forwards and quarantine releases carry someone else's
@@ -719,6 +741,7 @@ const defaultOutboundDeps: OutboundDeps = {
     rcptTo:   rcpt,
     toJunk:   false,
     ...senderAuthForJob(job, raw),
+    ...(job.quarantineReleaseId ? await releasedSenderAuth(job.quarantineReleaseId) : {}),
     // Stable across the job's retries: rule forwards are not queued twice.
     deliveryKey: jobDeliveryKey(job.messageId),
     ...(job.quarantineReleaseId ? { quarantineRelease: true } : {}),

@@ -1185,6 +1185,22 @@ describe('w3: folder permissions', () => {
     assert.deepEqual(db.messages.find((m) => m.subject === 'kept')!.flags, ['\\Seen']);
   });
 
+  test('COPY / MOVE into an insert-only folder drop the flags the copier could not STORE (as APPEND)', async (t) => {
+    const { client, db } = await login(t);
+    daveFolders(db);
+    db.permissions.push(grant('f-dave-proj', 'mb-dave', 'user:u1', 0x402)); // visible + create only
+    invalidateAccessCaches();
+    await client.cmd('SELECT INBOX');
+    assert.equal((await client.cmd('STORE 1 +FLAGS (\\Seen \\Flagged)')).status, 'OK');
+    assert.equal((await client.cmd(`COPY 1 ${DAVE_PROJ}`)).status, 'OK');
+    const copy = db.messages.find((m) => m.folderId === 'f-dave-proj' && m.subject === 'Bob own mail')!;
+    assert.deepEqual(copy.flags, []);
+    assert.equal((await client.cmd(`MOVE 1 ${DAVE_PROJ}`)).status, 'OK');
+    const moved = db.messages.filter((m) => m.folderId === 'f-dave-proj' && m.subject === 'Bob own mail');
+    assert.equal(moved.length, 2);
+    assert.ok(moved.every((m) => m.flags.length === 0), 'the moved message too');
+  });
+
   test('Author: FETCH BODY[] sets \\Seen implicitly only on own items, never on the owner\'s', async (t) => {
     const { client, db } = await login(t);
     daveFolders(db);

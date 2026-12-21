@@ -1,6 +1,6 @@
 {
   "name": "@coremail/api-gateway",
-  "version": "10.24.5",
+  "version": "10.24.6",
   "private": true,
   "type": "module",
   "main": "./dist/server.js",

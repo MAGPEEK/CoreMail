@@ -78,7 +78,10 @@ const visibleWhere = (req: Request): Record<string, unknown> => addressWhere(sco
  * domain read "(andere Domain)". The first recipient (`toAddr`) is in the scope.
  */
 export function redactQuarantineItem<T extends { fromAddr: string; details: unknown }>(r: AddressRedactor, item: T): T {
-  return r.active ? { ...item, fromAddr: r.text(item.fromAddr), details: r.deep(item.details) } : item;
+  if (!r.active) return item;
+  // senderAuth (10.24.6) holds bare domain names the address redactor does not hide
+  const { senderAuth: _auth, ...details } = (item.details && typeof item.details === 'object' ? item.details : {}) as Record<string, unknown>;
+  return { ...item, fromAddr: r.text(item.fromAddr), details: item.details && typeof item.details === 'object' ? r.deep(details) : r.deep(item.details) };
 }
 
 /**

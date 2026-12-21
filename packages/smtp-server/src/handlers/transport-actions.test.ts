@@ -88,3 +88,14 @@ test('without a deliveryKey identical bytes are still de-duplicated (recipients 
   await handleTransportOutcome(o, { ...ctx('same'), rcptTo: 'bob@corp.test' }, f.deps);
   assert.deepEqual(f.stored, ['audit@corp.test']);
 });
+
+test('10.24.6: a transport-rule quarantine keeps the sender authentication for a later release (iTIP REPLY)', async () => {
+  const f = fakeDeps();
+  let details: Record<string, unknown> = {};
+  f.deps.quarantine = async (input) => { details = input.details; return 'q1'; };
+  const auth = { verifiedDomains: ['ext.test'] };
+  assert.equal(await handleTransportOutcome(outcome({ quarantined: true }), ctx('m', { senderAuth: auth }), f.deps), 'stop');
+  assert.deepEqual(details['senderAuth'], auth);
+  await handleTransportOutcome(outcome({ quarantined: true }), ctx('m'), f.deps);
+  assert.equal('senderAuth' in details, false, 'nothing recorded without authentication');
+});

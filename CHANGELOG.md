@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.6] — 2026-12-21 — Calendar replies from quarantine, IMAP copy rights
+
+### Fixed
+
+- A calendar reply (iMIP REPLY) quarantined by a transport rule updates the attendee status when an admin releases it: the sender authentication at receipt is kept with the quarantine record (10.24.5 dropped it).
+
+### Security
+
+- IMAP COPY and MOVE into a folder with only the right to add items drop the flags the client could not set with STORE (as APPEND since 10.24.5).
+
+---
+
 ## [10.24.5] — 2026-12-21 — Audit fixes: mail flow, backups, IMAP rights
 
 ### Fixed
