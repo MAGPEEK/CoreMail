@@ -22,7 +22,7 @@ import { scopeOf, scopeParam } from '../../middleware/admin-scope.js';
 import { domainRowWhere } from '../../lib/admin-scope.js';
 import { createLogger } from '@coremail/core';
 import { syncFromPrimaryDomain } from '../../lib/server-urls.js';
-import { dkimDnsRecord, type DkimDnsRecord, generateStoredDkimKey, needsDkimKey, rotationSelector } from '../../lib/dkim.js';
+import { dkimDnsRecord, type DkimDnsRecord, generateStoredDkimKey, needsDkimKey, rotationSelector, publishedDkimKey, sameDkimKey } from '../../lib/dkim.js';
 
 const log = createLogger('admin:domains');
 export const adminDomainsRouter: RouterType = Router();
@@ -313,7 +313,6 @@ async function publishedDkim(dns: Pick<DnsResolverLike, 'resolveTxt'>, name: str
   }
 }
 
-const sameDkimValue = (a: string, b: string) => a.replace(/\s/g, '') === b.replace(/\s/g, '');
 
 // ── POST /:id/regenerate-dkim ─────────────────────────────────────────────────
 // 10.10.7: the new key gets a NEW selector and stays pending — mail keeps being
@@ -354,11 +353,15 @@ adminDomainsRouter.post('/:id/activate-dkim', async (req: Request, res: Response
   // Activating before the record is published makes every signature fail (DMARC p=reject → bounces).
   if ((req.body as { force?: unknown } | undefined)?.force !== true) {
     const found = await publishedDkim(dnsResolver, pending.dnsName);
-    if (found === null || !sameDkimValue(found, pending.dnsValue)) {
+    // a record in the old PKCS#1 form is the same key but unreadable for common verifiers
+    const legacy = found !== null && publishedDkimKey(found)?.legacy === true;
+    if (found === null || legacy || !sameDkimKey(found, pending.dnsValue)) {
       res.status(409).json({
         error: found === null
           ? `No DKIM record found at ${pending.dnsName} — publish it first`
-          : `The DKIM record at ${pending.dnsName} does not match the new key — update it first`,
+          : legacy
+            ? `The DKIM record at ${pending.dnsName} uses an older key format many receivers cannot read — replace its value first`
+            : `The DKIM record at ${pending.dnsName} does not match the new key — update it first`,
         code: 'DKIM_DNS_NOT_PUBLISHED', dnsName: pending.dnsName, expected: pending.dnsValue, found,
       });
       return;
@@ -552,7 +555,7 @@ adminDomainsRouter.get('/:id/dns-check', async (req: Request, res: Response) => 
   let dkimExpected = '';
   try {
     const pubKey    = createPublicKey(decryptPrivateKey(domain.dkimPrivateKey));
-    const pubKeyDer = pubKey.export({ type: 'pkcs1', format: 'der' });
+    const pubKeyDer = pubKey.export({ type: 'spki', format: 'der' });
     const pubKeyB64 = (pubKeyDer as Buffer).toString('base64');
     dkimExpected = `v=DKIM1; k=rsa; p=${pubKeyB64}`;
   } catch { dkimExpected = ''; }
@@ -646,8 +649,12 @@ adminDomainsRouter.get('/:id/dns-check', async (req: Request, res: Response) => 
     : `v=spf1 a:${hostname} mx ~all`;
   const dmarcExpected = `v=DMARC1; p=quarantine; rua=mailto:dmarc@${domainName}; adkim=r; aspf=r`;
 
-  // DKIM: exact key comparison (whitespace-normalized, ignores DNS chunking)
-  const dkimKeyOk = dkimExpected !== '' && dkim.found !== null && sameDkimValue(dkim.found, dkimExpected);
+  // DKIM: same key; one published in the bare PKCS#1 form (BCP 3.17.46–10.23.1) is flagged,
+  // because common verifiers cannot read it
+  const dkimSameKey = dkimExpected !== '' && dkim.found !== null && sameDkimKey(dkim.found, dkimExpected);
+  const dkimLegacy  = dkimSameKey && publishedDkimKey(dkim.found ?? '')?.legacy === true;
+  const dkimKeyOk   = dkimSameKey && !dkimLegacy;
+  if (dkimLegacy) dkim.warning = 'The DKIM record uses an older key format many receivers cannot read. Replace its value with the one shown here.';
 
   // v5.2.5: relative DNS names as the provider expects them
   // (`_dmarc` instead of `_dmarc.example.com`, `@` for root, `mail` instead

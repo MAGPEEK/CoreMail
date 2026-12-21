@@ -51,14 +51,38 @@ export interface DkimDnsRecord {
 }
 
 /**
- * Build the DKIM TXT record for a private key. RFC 6376 expects the bare
- * PKCS#1 RSAPublicKey in `p=` (v3.17.46), not the SPKI wrapper.
+ * Build the DKIM TXT record for a private key. 10.23.2: `p=` carries the
+ * SubjectPublicKeyInfo DER, the form every common verifier reads (OpenDKIM and
+ * others reject the bare PKCS#1 RSAPublicKey that 3.17.46–10.23.1 published).
  */
 export function dkimDnsRecord(privateKey: string, selector: string, domain: string): DkimDnsRecord {
-  const der = createPublicKey(privateKey).export({ type: 'pkcs1', format: 'der' });
+  const der = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
   return {
     selector,
     dnsName:  `${selector}._domainkey.${domain}`,
     dnsValue: `v=DKIM1; k=rsa; p=${Buffer.from(der).toString('base64')}`,
   };
+}
+
+/**
+ * The RSA key in a DKIM TXT value's `p=` tag as SPKI DER; `legacy` when it was
+ * published as a bare PKCS#1 RSAPublicKey. Null when there is no readable key.
+ */
+export function publishedDkimKey(value: string): { spki: Buffer; legacy: boolean } | null {
+  const m = /(?:^|;)\s*p\s*=\s*([A-Za-z0-9+/=\s]+)/.exec(value);
+  const der = m ? Buffer.from(m[1]!.replace(/\s+/g, ''), 'base64') : null;
+  if (!der || der.length === 0) return null;
+  for (const type of ['spki', 'pkcs1'] as const) {
+    try {
+      const spki = createPublicKey({ key: der, format: 'der', type }).export({ type: 'spki', format: 'der' });
+      return { spki: Buffer.from(spki), legacy: type === 'pkcs1' };
+    } catch { /* try the other form */ }
+  }
+  return null;
+}
+
+/** True when both DKIM TXT values carry the same public key, in either encoding. */
+export function sameDkimKey(a: string, b: string): boolean {
+  const ka = publishedDkimKey(a); const kb = publishedDkimKey(b);
+  return !!ka && !!kb && ka.spki.equals(kb.spki);
 }

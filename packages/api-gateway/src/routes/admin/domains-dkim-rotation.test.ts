@@ -6,6 +6,7 @@
  */
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createPublicKey } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { installFakePrisma, setTestEnv } from '../../test-support/fake-prisma.js';
@@ -128,6 +129,13 @@ test('activate checks DNS: missing or stale record → 409 DKIM_DNS_NOT_PUBLISHE
   const stale = await call('POST', '/activate-dkim');
   assert.equal(stale.status, 409);
   assert.equal(stale.body.found, 'v=DKIM1; k=rsa; p=OLDKEY');
+  // the right key in the old PKCS#1 form is refused too (10.23.2)
+  const spki = Buffer.from(/p=([A-Za-z0-9+/=]+)/.exec(regen.body.pending!.dnsValue)![1]!, 'base64');
+  const pkcs1 = createPublicKey({ key: spki, format: 'der', type: 'spki' }).export({ type: 'pkcs1', format: 'der' }).toString('base64');
+  zone[dnsName] = [[`v=DKIM1; k=rsa; p=${pkcs1}`]];
+  const legacy = await call('POST', '/activate-dkim');
+  assert.equal(legacy.status, 409);
+  assert.match(String((legacy.body as { error?: string }).error), /older key format/);
   assert.equal(row.dkimSelector, 'coremail', 'nothing activated');
   const forced = await call('POST', '/activate-dkim', { force: true });
   assert.equal(forced.status, 200);

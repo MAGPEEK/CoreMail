@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.23.2] — 2026-12-21 — DKIM record in the standard key format
+
+### Fixed
+
+- **DKIM record in an old key format.** Since 3.17.46 the BCP showed the DKIM public key as a bare PKCS#1 RSAPublicKey (`p=MIIBCg…`). Common verifiers only read the SubjectPublicKeyInfo form (`p=MIIBIj…`), so signatures could not be checked and some receivers rejected mail. The BCP now shows the standard form, "DNS-Einrichtung prüfen" warns about a record in the old form and shows the value to publish instead, and activating a new key is refused while its record is still in the old form.
+
+---
+
 ## [10.23.1] — 2026-12-21 — Rejected mail no longer shown as scheduled
 
 ### Fixed

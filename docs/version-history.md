@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.23.2** — DKIM record shown in the standard key format ([release notes](releases/v10.23.2.md)).
 - **v10.23.1** — A rejected mail is no longer shown as scheduled ([release notes](releases/v10.23.1.md)).
 - **v10.23.0** — Share task lists and notebooks, assign and comment tasks; sync helper folders hidden while empty; pasted images sent inline; number fields fixed ([release notes](releases/v10.23.0.md)).
 - **v10.22.0** — Notes editor: focus mode, contents, callouts, toggles, code blocks, note links, templates; compose suggestions from sent mail ([release notes](releases/v10.22.0.md)).

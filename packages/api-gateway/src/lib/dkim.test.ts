@@ -8,7 +8,7 @@ import { createPrivateKey, createPublicKey, createSign, createVerify } from 'nod
 import { setTestEnv } from '../test-support/fake-prisma.js';
 
 setTestEnv(); // dkim.ts loads @coremail/storage (key encryption, 10.10.7)
-const { dkimDnsRecord, generateDkimPrivateKey, needsDkimKey } = await import('./dkim.js');
+const { dkimDnsRecord, generateDkimPrivateKey, needsDkimKey, publishedDkimKey, sameDkimKey } = await import('./dkim.js');
 
 test('generateDkimPrivateKey returns a usable RSA-2048 PKCS#8 PEM', () => {
   const pem = generateDkimPrivateKey();
@@ -29,16 +29,19 @@ test('needsDkimKey flags the empty keys written by setup/EMS before the fix', ()
   assert.equal(needsDkimKey(undefined), true);
 });
 
-test('dkimDnsRecord publishes the PKCS#1 public key (RFC 6376, v3.17.46)', () => {
+test('dkimDnsRecord publishes the SPKI public key; sameDkimKey matches either encoding (10.23.2)', () => {
   const pem = generateDkimPrivateKey();
   const rec = dkimDnsRecord(pem, 'coremail', 'firma.de');
-  assert.equal(rec.selector, 'coremail');
   assert.equal(rec.dnsName, 'coremail._domainkey.firma.de');
   const m = /^v=DKIM1; k=rsa; p=([A-Za-z0-9+/=]+)$/.exec(rec.dnsValue);
   assert.ok(m, rec.dnsValue);
-  const der = Buffer.from(m[1]!, 'base64');
-  const expected = createPublicKey(pem).export({ type: 'pkcs1', format: 'der' });
-  assert.deepEqual(der, expected);
-  // SPKI would start with the AlgorithmIdentifier SEQUENCE (rsaEncryption OID) — PKCS#1 must not
-  assert.equal(der.includes(Buffer.from('2a864886f70d010101', 'hex')), false);
+  assert.deepEqual(Buffer.from(m[1]!, 'base64'), createPublicKey(pem).export({ type: 'spki', format: 'der' }));
+  const legacy = 'v=DKIM1; k=rsa; p=' + createPublicKey(pem).export({ type: 'pkcs1', format: 'der' }).toString('base64');
+  // a chunked record joined with whitespace, and the old PKCS#1 form, are the same key
+  assert.equal(sameDkimKey(rec.dnsValue.slice(0, 60) + ' ' + rec.dnsValue.slice(60), rec.dnsValue), true);
+  assert.equal(sameDkimKey(legacy, rec.dnsValue), true);
+  assert.equal(publishedDkimKey(legacy)?.legacy, true);
+  assert.equal(publishedDkimKey(rec.dnsValue)?.legacy, false);
+  assert.equal(sameDkimKey(dkimDnsRecord(generateDkimPrivateKey(), 'x', 'y').dnsValue, rec.dnsValue), false);
+  assert.equal(publishedDkimKey('v=DKIM1; k=rsa; p='), null);
 });
