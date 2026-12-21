@@ -256,26 +256,6 @@ export function canManageAccount(actorRole: string | undefined, targetRole: stri
   return (targetRole ?? 'USER') === 'USER';
 }
 
-/**
- * canManageAccount plus the delegate rule: an actor other than
- * ORGANIZATION_MANAGEMENT may not manage (password, sign-in, delete) a USER who
- * holds a delegation, a personal folder permission or a calendar share on an
- * admin's mailbox or calendar — taking over that user would reach the admin's
- * mail or calendar. Shared mailboxes have no owning user, so their rights never
- * reach an admin mailbox.
- *
- * Scope rule: a domain-scoped actor (`scope` from scopeOf(req)) may
- * not manage a USER who holds a delegation, folder permission, shared-mailbox
- * permission or calendar share on a mailbox / calendar outside its domains —
- * taking over that user would reach another domain's mail. Organisation-wide
- * actors are not affected.
- */
-export async function mayManageAccount(
-  actorRole: string | undefined, target: { id: string; role: string | null | undefined }, scope: AdminScope,
-): Promise<boolean> {
-  return canManageAccount(actorRole, target.role ?? undefined) && (await grantRefusal(actorRole, target.id, scope)) === null;
-}
-
 export const ADMIN_ACCESS_HOLDER = {
   error: "This account has access to an administrator's mailbox or calendar – only Organization Management may change it.",
   code: 'ADMIN_ACCESS_HOLDER',
@@ -315,7 +295,20 @@ async function grantRefusal(
 }
 
 /**
- * mayManageAccount for routes: sends the 403 and returns true when refused —
+ * canManageAccount plus the delegate rule: an actor other than
+ * ORGANIZATION_MANAGEMENT may not manage (password, sign-in, delete) a USER who
+ * holds a delegation, a personal folder permission or a calendar share on an
+ * admin's mailbox or calendar — taking over that user would reach the admin's
+ * mail or calendar. Shared mailboxes have no owning user, so their rights never
+ * reach an admin mailbox.
+ *
+ * Scope rule: a domain-scoped actor (`scope` from scopeOf(req)) may
+ * not manage a USER who holds a delegation, folder permission, shared-mailbox
+ * permission or calendar share on a mailbox / calendar outside its domains —
+ * taking over that user would reach another domain's mail. Organisation-wide
+ * actors are not affected.
+ *
+ * Sends the 403 and returns true when refused —
  * FORBIDDEN_ROLE with `adminMessage` for an admin target, ADMIN_ACCESS_HOLDER
  * for a USER that only the delegate rule protects, OUT_OF_SCOPE_ACCESS_HOLDER
  * for a USER with grants outside a scoped actor's domains.

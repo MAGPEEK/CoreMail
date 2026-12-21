@@ -117,8 +117,9 @@ const FOLDER_READ_ANY = 0x1;
 /**
  * Can anybody other than the owner read the user's mailbox? Any delegate row
  * (whatever its permission — conservative), any folder grant with the read
- * right (a user or "Default"), any app password, or any ActiveSync device that
- * is not WIPED / BLOCKED (whoever holds one reads the reset link). A failed lookup counts as readable (fail closed:
+ * right (a user or "Default"), and for an account without a second factor any app
+ * password or any ActiveSync device that is not WIPED / BLOCKED (whoever holds one
+ * reads the reset link; with a factor the reset asks for it, so the link alone is not enough). A failed lookup counts as readable (fail closed:
  * the own-mailbox method is then skipped). No mailbox → false (nothing to deliver to).
  */
 export async function mailboxReadableByOthers(userId: string): Promise<boolean> {
@@ -127,9 +128,12 @@ export async function mailboxReadableByOthers(userId: string): Promise<boolean> 
     if (!mailbox) return false;
     const delegates = await prisma.mailboxDelegate.count({ where: { mailboxId: mailbox.id } });
     if (delegates > 0) return true;
-    // a leaked app password or a paired ActiveSync device reads the inbox too (app passwords have no expiry)
-    if (await prisma.appPassword.count({ where: { userId } }) > 0) return true;
-    if (await prisma.activeSyncDevice.count({ where: { userId, NOT: { status: { in: ['WIPED', 'BLOCKED'] } } } }) > 0) return true;
+    // a leaked app password or a paired ActiveSync device reads the inbox too (app passwords have no expiry);
+    // only without a second factor — with one the reset also needs that factor (planPasswordReset: mfaRequired)
+    if (!(await loadResetFactors(userId)).any) {
+      if (await prisma.appPassword.count({ where: { userId } }) > 0) return true;
+      if (await prisma.activeSyncDevice.count({ where: { userId, NOT: { status: { in: ['WIPED', 'BLOCKED'] } } } }) > 0) return true;
+    }
     const grants = await prisma.folderPermission.findMany({ where: { mailboxId: mailbox.id }, select: { rights: true } });
     return grants.some((g) => (g.rights & FOLDER_READ_ANY) !== 0);
   } catch {

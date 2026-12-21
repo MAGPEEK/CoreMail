@@ -21,7 +21,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - CalDAV/CardDAV multiget answers repeated hrefs once and caps object data at 16 MiB (403 `number-of-matches-within-limits`).
 - An admin's own password change in `PUT /admin/mailboxes/:id` and MCP token creation need re-authentication.
 - Domain-scoped admins cannot manage users holding grants on another domain's mailbox or calendar.
-- The self-service reset link is not sent to the own mailbox while app passwords or active ActiveSync devices exist.
+- The self-service reset link is not sent to the own mailbox while app passwords or active ActiveSync devices exist and the account has no second factor.
 
 ### Fixed
 

@@ -103,6 +103,12 @@ test('plan: own mailbox is skipped while an app password or a live ActiveSync de
   assert.equal(await auth.mailboxReadableByOthers(uid), false, 'wiped / blocked devices read nothing');
   await db.activeSyncDevice.create({ data: { userId: uid, deviceId: 'd3', status: 'OK' } });
   assert.equal(await auth.mailboxReadableByOthers(uid), true);
+
+  // with a second factor the reset asks for it: the device holder alone cannot take over, the channel stays
+  await db.userMfa.create({ data: { userId: uid, backupCodes: ['h1'] } });
+  assert.equal(await auth.mailboxReadableByOthers(uid), false);
+  const plan = await auth.planPasswordReset('alice@example.com', ON);
+  assert.ok(plan.ok && plan.mfaRequired && plan.channels.some((c) => c.kind === 'mailbox'));
 });
 
 test('plan: an unconfirmed recovery address is never used; the method switches apply', async () => {
