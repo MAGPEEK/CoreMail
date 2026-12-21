@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tokenize, tokenizePrefix, tokenToArg, literalMarker, ImapParseError, type Token } from './tokenizer.js';
+import { debugArgs, tokenize, tokenizePrefix, tokenToArg, literalMarker, ImapParseError, type Token } from './tokenizer.js';
 
 const atom = (value: string): Token => ({ type: 'atom', value });
 const quoted = (value: string): Token => ({ type: 'quoted', value });
@@ -65,4 +65,13 @@ test('literalMarker detects synchronizing and non-synchronizing literals', () =>
 
 test('tokenizePrefix ignores the trailing literal marker', () => {
   assert.deepEqual(tokenizePrefix(['A1 APPEND "Sent Items" (\\Seen) {10}']).map(tokenToArg), ['A1', 'APPEND', 'Sent Items', '(\\Seen)']);
+});
+
+test('debugArgs: mailbox names of LIST/SELECT/STATUS; nothing for LOGIN, AUTHENTICATE, APPEND', () => {
+  const args = (line: string): Token[] => tokenize([line]).slice(2);
+  assert.deepEqual(debugArgs('LIST', args('a LIST "" "Shared.%"')), ['', 'Shared.%']);
+  assert.deepEqual(debugArgs('STATUS', args('a STATUS "Shared.Team.INBOX" (MESSAGES UNSEEN)')), ['Shared.Team.INBOX', '(MESSAGES UNSEEN)']);
+  assert.equal(debugArgs('LOGIN', args('a LOGIN bob secret')), undefined);
+  assert.equal(debugArgs('AUTHENTICATE', args('a AUTHENTICATE PLAIN AGJvYgBzZWNyZXQ=')), undefined);
+  assert.equal(debugArgs('APPEND', args('a APPEND INBOX "x"')), undefined);
 });

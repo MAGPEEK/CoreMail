@@ -102,7 +102,7 @@ export const loadRawMessage = rawStore.loadRawMessage;
 export const storeRawMessage = rawStore.storeRawMessage;
 export const reconstructRawMessage = rawStore.reconstructRawMessage;
 const noop = () => {};
-const logger = { debug: noop, info: noop, warn: noop, error: noop, trace: noop, fatal: noop, child: () => logger };
+const logger = { debug: noop, info: noop, warn: noop, error: noop, trace: noop, fatal: noop, child: () => logger, isLevelEnabled: () => false };
 export const createLogger = () => logger;
 export const verifyPassword = (password, hash) =>
   (g.verifyPassword ?? (async (p, h) => h === 'hash:' + p))(password, hash);

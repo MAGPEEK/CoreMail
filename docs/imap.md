@@ -354,6 +354,18 @@ Unknown or inaccessible mailboxes → `NO [NONEXISTENT]`.
 Connection limits (`IMAP_MAX_CONNS*`, `MAIL_CONN_EXEMPT_CIDRS`) are documented
 in [mail-protocol-limits.md](mail-protocol-limits.md).
 
+### Debug log (10.24.1)
+
+With the IMAP log level at `debug` (BCP → Logs → per-service level), every
+command is logged as `IMAP command` with `cmd` and `tag`; the commands that take
+mailbox names (LIST, LSUB, SELECT, EXAMINE, STATUS, CREATE, DELETE, RENAME,
+SUBSCRIBE, UNSUBSCRIBE, GETACL, MYRIGHTS, LISTRIGHTS, GETQUOTAROOT, ENABLE) also
+log their arguments (`args`, at most 8 values of 200 characters). LOGIN,
+AUTHENTICATE, APPEND, FETCH, SEARCH and the rest log no arguments — no
+credentials, no message data. Every NO / BAD answer is logged as `IMAP reply`
+with the server's text. Mailbox names are personal data: switch the level back
+to `info` after the analysis.
+
 ## Tests
 
 - `src/commands/sort-thread.test.ts` — base subject, sort order, both thread

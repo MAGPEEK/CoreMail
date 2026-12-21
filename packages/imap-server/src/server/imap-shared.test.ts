@@ -536,6 +536,9 @@ describe('LIST, LSUB and STATUS show shared and delegated folders', () => {
     const levels = await client.cmd('LIST "" "Shared.%"');
     assert.deepEqual(levels.lines, ['* LIST (\\Noselect \\HasChildren) "." "Shared.RO"', '* LIST (\\Noselect \\HasChildren) "." "Shared.Team"']);
     assert.equal(untagged(r, /"\//).length, 0, r.raw);
+    // clients that walk the tree level by level ("%") reach the folders below the label
+    const below = await client.cmd('LIST "Shared.Team." "%"');
+    assert.ok(below.lines.includes('* LIST (\\HasNoChildren) "." "Shared.Team.INBOX"'), below.raw);
     const s = await client.cmd('STATUS "shared.team.inbox" (MESSAGES)');
     assert.deepEqual(s.lines, ['* STATUS "shared.team.inbox" (MESSAGES 2)']);
     const sel = await client.cmd('SELECT "Shared.Team.Projects.2026"');

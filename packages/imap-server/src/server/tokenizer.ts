@@ -160,3 +160,20 @@ export function tokenString(token: Token | undefined): string | null {
   if (token.type === 'list') return null;
   return token.type === 'literal' ? token.value.toString('utf8') : token.value;
 }
+
+/** 10.24.1: commands whose arguments are mailbox names and patterns — safe for the debug log. */
+const MAILBOX_ARG_COMMANDS = new Set([
+  'LIST', 'LSUB', 'SELECT', 'EXAMINE', 'STATUS', 'CREATE', 'DELETE', 'RENAME', 'SUBSCRIBE', 'UNSUBSCRIBE',
+  'GETACL', 'MYRIGHTS', 'LISTRIGHTS', 'GETQUOTAROOT', 'ENABLE',
+]);
+
+/**
+ * Pure: the arguments the debug log may show for a command — mailbox names, patterns and
+ * option lists of the commands above, at most 8 values of 200 characters each. Every other
+ * command (LOGIN, AUTHENTICATE, APPEND, FETCH, SEARCH …) logs none: no credentials, no message data.
+ */
+export function debugArgs(cmd: string, tokens: readonly Token[]): string[] | undefined {
+  if (!MAILBOX_ARG_COMMANDS.has(cmd)) return undefined;
+  const show = (t: Token): string => (t.type === 'list' ? `(${t.items.map(show).join(' ')})` : (tokenString(t) ?? ''));
+  return tokens.slice(0, 8).map((t) => show(t).slice(0, 200));
+}

@@ -1,6 +1,7 @@
 import { useState, useMemo, useRef, type ReactNode } from 'react';
 import { useRovingFocus } from '../hooks/useRovingFocus.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepsVisibleChild } from '../lib/syncIssues.js';
 import {
   Plus, Star, Pencil, FolderPlus, FolderMinus,
   CheckCheck, Eraser, Tag, PaintBucket, Clock, Check, RotateCcw, Shield,
@@ -149,8 +150,9 @@ export function FolderTree({ top }: { /** 10.7: content at the top of the folder
   });
 
   // Filter out Tasks/Notes — these are rendered as standalone pages,
-  // not as mail folders in the sidebar.
-  const all = (folders ?? []).filter((f) => !HIDDEN_FOLDER_NAMES.has(f.name));
+  // not as mail folders in the sidebar. 10.24.1: a desktop client's sync helper
+  // folders (Sync Issues …, clientHidden) never show here; the bell hint opens them.
+  const all = (folders ?? []).filter((f) => !HIDDEN_FOLDER_NAMES.has(f.name) && !(f.clientHidden && !keepsVisibleChild(folders ?? [], f.id)));
 
   // ── Build hierarchy ────────────────────────────────────────────────────────
   // Custom folders without parentId are virtually attached under INBOX, so that

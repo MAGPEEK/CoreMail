@@ -1,6 +1,6 @@
 # CoreMail Helm chart
 
-Deploys CoreMail (default: 10.24.0) on Kubernetes the same way as the reference
+Deploys CoreMail (default: 10.24.1) on Kubernetes the same way as the reference
 Docker Compose setup (`infra/docker/docker-compose.yml`): **one app pod**
 running `magpeek/coremail-app` (all services under supervisord), plus
 PostgreSQL, Redis (with authentication), MinIO (`pgsty/minio`, pinned by digest),
@@ -9,8 +9,8 @@ with a PVC) or an external endpoint.
 
 | | |
 |---|---|
-| Chart version | `3.24.0` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
-| App version | `10.24.0` → image `magpeek/coremail-app:10.24.0` |
+| Chart version | `3.24.1` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
+| App version | `10.24.1` → image `magpeek/coremail-app:10.24.1` |
 | Kubernetes | ≥ 1.25 |
 | Chart dependencies | none (installs without access to third-party chart repositories) |
 
@@ -666,7 +666,7 @@ existing database — alter it in PostgreSQL first.
 bash scripts/helm-check.sh
 ```
 
-Runs, via Docker only (pinned `alpine/helm:3.24.0` and
+Runs, via Docker only (pinned `alpine/helm:3.24.1` and
 `ghcr.io/yannh/kubeconform:v0.6.7`): `helm lint --strict` and `helm template`
 for every `ci/*-values.yaml` (bundled + Ingress/cert-manager; external datastores
 + existing Secret + LB HTTP/HTTPS + S3 with TLS/CA; filesystem storage + NodePort; the kind profile of `scripts/k8s-e2e.sh`;

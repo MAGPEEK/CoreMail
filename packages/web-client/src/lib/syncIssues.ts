@@ -22,3 +22,12 @@ export function syncIssueNotice(folders: readonly SyncIssueFolder[]): SyncIssueN
   }
   return top ? { count, folderId: top.id } : null;
 }
+
+/**
+ * 10.24.1: the folder pane leaves helper folders out — unless one holds a normal folder (made by
+ * another client), which would otherwise lose its parent and vanish from the tree.
+ */
+export function keepsVisibleChild(folders: readonly Pick<SyncIssueFolder, 'id' | 'parentId' | 'clientHidden'>[], id: string): boolean {
+  const children = folders.filter((f) => f.parentId === id);
+  return children.some((c) => !c.clientHidden || keepsVisibleChild(folders, c.id));
+}

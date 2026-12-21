@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.1] — 2026-12-21 — Sync helper folders hidden, IMAP debug log with folder names
+
+### Changed
+
+- **Desktop client sync helper folders never show in the webmail folder list** (Sync Issues and its subfolders), even when they hold mail; the bell hint still opens them.
+- **IMAP debug log names the folders:** at level `debug` the mailbox commands (LIST, LSUB, SELECT, EXAMINE, STATUS, CREATE, DELETE, RENAME, SUBSCRIBE …) log their arguments and every NO / BAD answer is logged; LOGIN, AUTHENTICATE, APPEND, FETCH and SEARCH log no arguments.
+
+---
+
 ## [10.24.0] — 2026-12-21 — Shared mailboxes in Outlook over IMAP
 
 ### Added

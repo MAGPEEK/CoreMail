@@ -1,4 +1,7 @@
 import type { AccessibleMailbox, FolderAccess, MailboxFolderAccess } from '@coremail/storage';
+import { createLogger } from '@coremail/core';
+
+const replyLog = createLogger('imap:reply');
 
 /**
  * The transport a session writes to: a plain TCP socket, a TLS socket, or the
@@ -248,6 +251,8 @@ export function sendUntagged(session: ImapSession, data: string): void {
 }
 
 export function sendTagged(session: ImapSession, tag: string, status: string, text: string): void {
+  // 10.24.1: refused commands in the debug log (server text, may echo a bad client token; never credentials)
+  if (status !== 'OK' && replyLog.isLevelEnabled('debug')) replyLog.debug({ id: session.id, tag, status, text: text.slice(0, 200) }, 'IMAP reply');
   send(session, `${tag} ${status} ${text}`);
 }
 

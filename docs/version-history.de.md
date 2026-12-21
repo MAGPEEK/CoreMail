@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.24.1** — Synchronisierungs-Hilfsordner in der Webmail immer ausgeblendet; IMAP-Debug-Log nennt die Ordner ([Release Notes](releases/v10.24.1.md)).
 - **v10.24.0** — Geteilte Postfächer in Outlook über IMAP: wahlweise "." als Trennzeichen für geteilte und delegierte Postfächer ([Release Notes](releases/v10.24.0.md)).
 - **v10.23.3** — Fixes aus dem Audit: keine Bounce-Schleife durch Weiterleitungsregeln, Passkeys werden beim Passwortwechsel entfernt, sicherere Aufbewahrung, Abbruch geplanter Sendungen, private Aufgaben in geteilten Listen verborgen ([Release Notes](releases/v10.23.3.md)).
 - **v10.23.2** — DKIM-Eintrag im Standard-Schlüsselformat ([Release Notes](releases/v10.23.2.md)).

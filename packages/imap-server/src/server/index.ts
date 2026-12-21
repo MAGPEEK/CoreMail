@@ -35,7 +35,7 @@ import { unregisterLiveSession } from '../session/live.js';
 import { invalidateAccessCaches, revalidateSelected } from '../commands/namespaces.js';
 import { CompressedSocket } from './compress.js';
 import {
-  tokenize, tokenizePrefix, tokenToArg, tokenString, ImapParseError,
+  tokenize, tokenizePrefix, tokenToArg, tokenString, debugArgs, ImapParseError,
   type Token, type CommandSegment,
 } from './tokenizer.js';
 
@@ -467,7 +467,7 @@ async function dispatchCommand(session: ImapSession, segments: CommandSegment[])
       argTokens = argTokens.slice(1);
     }
   }
-  log.debug({ id: session.id, cmd, tag }, 'IMAP command');
+  if (log.isLevelEnabled('debug')) log.debug({ id: session.id, cmd, tag, args: debugArgs(cmd, argTokens) }, 'IMAP command');
 
   try {
     const args = argTokens.map(tokenToArg);
