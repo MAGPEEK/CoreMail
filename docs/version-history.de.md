@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.24.7** — IMAP COPY/MOVE lesen die Markierungen im Datenbank-Vorgang, eine gleichzeitige Änderung bleibt erhalten ([Release Notes](releases/v10.24.7.md)).
 - **v10.24.6** — Aus der Quarantäne freigegebene Kalenderantworten ändern den Termin wieder; IMAP COPY/MOVE beachten die Rechte für Markierungen ([Release Notes](releases/v10.24.6.md)).
 - **v10.24.5** — Audit-Fixes: Transportregeln beschädigen keine Mails, Kalenderantworten erst nach den Regeln, Speichergrenze im SMTP, Weiterleitungsschleifen, Sendelimit, Aufgaben im Backup, Rechte bei IMAP APPEND ([Release Notes](releases/v10.24.5.md)).
 - **v10.24.4** — Audit-Fixes: Speichergrenzen in JMAP/CalDAV, erneute Anmeldung und Domain-Grenze für Admins, Markierungen in geteilten Postfächern, Lesebestätigung nur einmal ([Release Notes](releases/v10.24.4.md)).

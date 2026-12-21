@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.7] — 2026-12-21 — IMAP copy flags read in the transaction
+
+### Fixed
+
+- IMAP COPY and MOVE into a folder with only the right to add items read the flags inside their database transaction, so a flag another client sets just before is copied instead of overwritten; MOVE takes the source mailbox lock first, as STORE does.
+- IMAP COPY no longer copies a message that another client expunged or moved away just before (the reply named a copy nobody could see).
+
+---
+
 ## [10.24.6] — 2026-12-21 — Calendar replies from quarantine, IMAP copy rights
 
 ### Fixed

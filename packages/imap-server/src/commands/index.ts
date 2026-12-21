@@ -668,7 +668,13 @@ export async function handleCopy(
   // so one transaction — not batches — with a timeout scaled to the number of messages.
   const mapping = await prisma.$transaction(async (tx) => {
     const all: Array<{ oldUid: number; newUid: number }> = [];
-    for (const g of copyFlagGroups(sourceMsgs, target.access)) {
+    // flags re-read in the transaction: a STORE since loadMessages is copied, not overwritten;
+    // a row expunged or moved away since then is not copied
+    const rows = await tx.message.findMany({
+      where: { id: { in: sourceMsgs.map((m) => m.id) }, folderId: view.folderId, deletedAt: null },
+      select: { id: true, flags: true }, orderBy: { uid: 'asc' },
+    });
+    for (const g of copyFlagGroups(rows, target.access)) {
       all.push(...(await copyMessages(tx, g.ids, target.id, {
         targetMailboxId: target.mailboxId, data: { ...creatorOf(session, target.target), ...(g.flags ? { flags: g.flags } : {}) },
       })).mapping);
@@ -677,6 +683,7 @@ export async function handleCopy(
   }, { timeout: Math.min(120_000, 5_000 + sourceMsgs.length * 10), maxWait: 10_000 });
   if (mapping.length > 0) await refreshCounters([target.id]);
 
+  if (mapping.length === 0) { await completeWithUpdates(session, tag, 'COPY completed (no messages matched)'); return; }
   const copyUid = `[COPYUID ${target.mailbox.uidValidity} ${mapping.map((m) => m.oldUid).join(',')} ${mapping.map((m) => m.newUid).join(',')}]`;
   await completeWithUpdates(session, tag, `${copyUid} COPY completed`);
 }
@@ -741,11 +748,15 @@ export async function handleMove(
   // One transaction per 1000 messages; a failing batch → NO, earlier batches stay moved (inBatches).
   const mapping: Array<{ oldUid: number; newUid: number }> = [];
   try {
-    const byId = new Map(matched.map((m) => [m.id, m]));
     await inBatches(matched.map((m) => m.id), async (ids) => {
       const moved = await prisma.$transaction(async (tx) => {
         const all: Array<{ oldUid: number; newUid: number }> = [];
-        for (const g of copyFlagGroups(ids.map((id) => byId.get(id)!), target.access)) {
+        // the source mailbox lock first (as STORE takes it): no flag change lands between this read and the move
+        await tx.mailbox.update({ where: { id: sourceMailboxId }, data: { highestModSeq: { increment: 0 } }, select: { id: true } });
+        const rows = await tx.message.findMany({
+          where: { id: { in: ids }, folderId: view.folderId, deletedAt: null }, select: { id: true, flags: true }, orderBy: { uid: 'asc' },
+        });
+        for (const g of copyFlagGroups(rows, target.access)) {
           const data = { ...(crossMailbox ? creatorOf(session, target.target) : {}), ...(g.flags ? { flags: g.flags } : {}) };
           all.push(...(await moveMessages(tx, g.ids, target.id, {
             targetMailboxId: target.mailboxId, sourceMailboxId, where: { folderId: view.folderId, deletedAt: null },
