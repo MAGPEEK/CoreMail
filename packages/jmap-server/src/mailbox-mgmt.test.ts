@@ -45,6 +45,9 @@ test('principals: hidden mailboxes are listed only when the caller has an accoun
   assert.equal(principalListed(false, false), true);
   assert.equal(principalListed(true, false), false);
   assert.equal(principalListed(true, true), true);
+  // 10.24.9: another hosted domain is listed only where the caller has an account
+  assert.equal(principalListed(false, false, false), false);
+  assert.equal(principalListed(undefined, true, false), true);
 });
 
 test('per-mailbox send limits map to tooLarge (maxSize) / tooManyRecipients (maxRecipients)', () => {

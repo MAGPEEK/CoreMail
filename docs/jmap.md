@@ -90,7 +90,7 @@ immediately visible in IMAP clients and in the MWA, and vice versa.
 | EmailSubmission | Redis (7 days); sending via the BullMQ queue `smtp-outbound`; FUTURERELEASE (`HOLDFOR`/`HOLDUNTIL`, max. 30 days) → delayed, `undoStatus: canceled` cancels. 9.4: a message above the configured maximum message size (BCP → SMTP & Routing → Verbindung, shared with REST and ActiveSync) gets SetError `tooLarge` with `maxSize` (octets) — likewise `Email/import` and `Email/set` create |
 | VacationResponse | `UserSettings.oof*` (out of office) |
 | Quota | `quotaBytes` / `usedBytes` (user or Shared Mailbox), resource `octets` |
-| Principal | active users (`individual`), Shared Mailboxes (`group`) |
+| Principal | active users (`individual`), Shared Mailboxes (`group`) of the caller's own domain, plus every mailbox the caller has an account for (10.24.9) |
 | PushSubscription | table `jmap_push_subscriptions`, verification via `PushVerification` POST |
 
 ## State strings

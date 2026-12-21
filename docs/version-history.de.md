@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.24.9** — JMAP-Principals zeigen nur noch die eigene Domain ([Release Notes](releases/v10.24.9.md)).
 - **v10.24.8** — Audit-Fixes: eindeutige Archivnamen im Voll-Backup, vollständige Archivliste, CalDAV/CardDAV-Schreibkonflikte mit 412, SMTP-Limits für private Adressen, Grenze für JMAP Email/get, Admin-Schutz für geteilte Aufgabenlisten und Notizbücher ([Release Notes](releases/v10.24.8.md)).
 - **v10.24.7** — IMAP COPY/MOVE lesen die Markierungen im Datenbank-Vorgang, eine gleichzeitige Änderung bleibt erhalten ([Release Notes](releases/v10.24.7.md)).
 - **v10.24.6** — Aus der Quarantäne freigegebene Kalenderantworten ändern den Termin wieder; IMAP COPY/MOVE beachten die Rechte für Markierungen ([Release Notes](releases/v10.24.6.md)).

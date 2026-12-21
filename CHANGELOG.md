@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.9] — 2026-12-21 — JMAP principals limited to the own domain
+
+### Security
+
+- JMAP Principal/get and Principal/query list only the users and shared mailboxes of the caller's own domain, like the address list and the share dialogs; another hosted domain's mailboxes appear only where the caller has an account for them (shared or delegated access). Before, every hosted domain's users were listed.
+
+---
+
 ## [10.24.8] — 2026-12-21 — Audit fixes: backups, DAV write conflicts, connection limits
 
 ### Fixed
