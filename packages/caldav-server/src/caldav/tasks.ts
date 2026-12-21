@@ -46,7 +46,8 @@ import {
   preconditionHeaders,
   principalHref,
   requireOwnPath,
-  resourceIdFromHref,
+  multigetBudget,
+  uniqueMultigetHrefs,
   sendDavError, refuseOversizedMultiget,
   sendMultistatus,
   sendReadOnlyProppatch,
@@ -246,7 +247,8 @@ async function handleTaskListReport(req: Request, res: Response, userId: string,
   const report = parseReportRequest(req.body);
   const doc = newMultistatus();
   const inList = { userId, listId: list.id };
-  const appendTask = (task: Task, data: string): void => {
+  /** Returns the calendar data written ('' without calendar-data). */
+  const appendTask = (task: Task, data: string): string => {
     const r = doc.ele('d:response');
     r.ele('d:href').txt(taskHref(userId, list, task.id));
     const ps = r.ele('d:propstat');
@@ -254,19 +256,21 @@ async function handleTaskListReport(req: Request, res: Response, userId: string,
     prop.ele('d:getetag').txt(etagOf(task));
     if (report.wantsData) prop.ele('c:calendar-data').txt(data);
     ps.ele('d:status').txt('HTTP/1.1 200 OK');
+    return report.wantsData ? data : '';
   };
 
   if (report.kind === 'calendar-multiget') {
     if (refuseOversizedMultiget(res, report)) return;
-    const ids = report.hrefs.map((h) => resourceIdFromHref(h, '.ics'));
-    const rows = await prisma.task.findMany({ where: { ...inList, id: { in: ids } } });
+    const targets = uniqueMultigetHrefs(report.hrefs, '.ics');
+    const rows = await prisma.task.findMany({ where: { ...inList, id: { in: targets.map((t) => t.id) } } });
     const uids = await parentUids(userId, rows);
     const byId = new Map(rows.map((t) => [t.id, t]));
-    report.hrefs.forEach((href, i) => {
-      const task = byId.get(ids[i] ?? '');
-      if (task) appendTask(task, render(task, uids));
-      else appendNotFound(doc, href);
-    });
+    const spend = multigetBudget();
+    for (const { href, id } of targets) {
+      const task = byId.get(id);
+      if (!task) appendNotFound(doc, href);
+      else if (!spend(appendTask(task, render(task, uids)))) { sendDavError(res, 403, 'd:number-of-matches-within-limits'); return; }
+    }
     sendMultistatus(res, doc);
     return;
   }

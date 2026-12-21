@@ -22,13 +22,13 @@ while anybody else can read it.
 |---|---|---|
 | Selbstständige Passwort-Zurücksetzung (`selfServicePasswordReset`) | on | Master switch. Off: the sign-in page hides the link, requests do nothing, links already sent stop working. |
 | Wiederherstellungsadresse (`ssprRecoveryEmailEnabled`) | on | The link goes to the account's **confirmed** recovery address. |
-| Eigenes Postfach (`ssprOwnMailboxEnabled`) | on | The link is written into the account's INBOX (as before 10.6) — **skipped** while the mailbox has any delegate (`MailboxDelegate`, whatever its permission) or a folder permission with the read right for a user or "Default". |
+| Eigenes Postfach (`ssprOwnMailboxEnabled`) | on | The link is written into the account's INBOX (as before 10.6) — **skipped** while the mailbox has any delegate (`MailboxDelegate`, whatever its permission) or a folder permission with the read right for a user or "Default", and (10.24.4) while the account has an app password or an ActiveSync device that is not wiped or blocked — whoever holds that credential or device can read the inbox. |
 | Auch Konten mit Administratorrolle zulassen (`ssprAllowAdmins`) | off | Accounts with a role other than `USER` take part only when this is on. |
 
 A reset is **available** when the switch is on and at least one method is on. When both methods
 apply, the link goes to both (the own mailbox only while nobody else reads it).
 
-> **Note (10.6 review):** "nobody else reads it" covers delegates and folder permissions only. An
+> **Note (10.6 review):** "nobody else reads it" covers delegates, folder permissions, app passwords and ActiveSync devices. An
 > administrator with backup or restore access to the mailbox (system / mailbox backups, the backup
 > archive) can read a reset link delivered to the own mailbox. Where that matters, switch the
 > method **Eigenes Postfach** off and use confirmed recovery addresses only.

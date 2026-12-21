@@ -6,7 +6,9 @@ import {
 } from '@coremail/storage';
 import { getMailboxPhotoHandler, deleteMailboxPhotoHandler } from '../../lib/profile-photo/admin.js';
 import { hashPassword, createLogger } from '@coremail/core';
-import { checkPasswordPolicy, publishUserAuthChange, removeCredentialsOnPasswordChange, removeRecoveryEmail, revokeAllSessions } from '@coremail/storage/auth';
+import {
+  checkPasswordPolicy, publishUserAuthChange, reauthErrorBody, removeCredentialsOnPasswordChange, removeRecoveryEmail, revokeAllSessions, verifyReauth,
+} from '@coremail/storage/auth';
 import { requireArea } from '../../middleware/auth.js';
 import { canAssignRole, canManageAccount, refuseManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
 import { ensureMailboxProvisioned } from '../../lib/provision-mailbox.js';
@@ -306,6 +308,8 @@ const UpdateMailboxSchema = z.object({
   // the mail connections using them), e.g. when the account was compromised.
   // Default false: a plain reset keeps app passwords (pre-8.0 behaviour).
   revokeAppPasswords: z.boolean().optional(),
+  // the own password needs re-authentication with the current one (as routes/user.ts)
+  currentPassword: z.string().max(1024).optional(),
 }).strict();
 
 // Fields a role WITHOUT write on recipients may change come from its actions
@@ -327,18 +331,24 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
   const actor = req.apiUser!;
   const isSelf = actor.userId === id;
   const limitedFields = mailboxUpdateFields(actor.role);
-  if (limitedFields && Object.keys(parsed.data).some((k) => !limitedFields.has(k))) {
+  if (limitedFields && Object.keys(parsed.data).some((k) => k !== 'currentPassword' && !limitedFields.has(k))) {
     forbidden(res, 'Help Desk may only reset passwords or enable/disable accounts'); return;
   }
   if (!canAssignRole(actor.role, parsed.data.role, user.role)) {
     forbidden(res, 'Only Organization Management may change roles'); return;
   }
-  if (!isSelf && await refuseManageAccount(res, actor.role, { id, role: user.role }, 'Only Organization Management may modify admin accounts')) return;
+  if (!isSelf && await refuseManageAccount(res, actor.role, { id, role: user.role }, 'Only Organization Management may modify admin accounts', scopeOf(req))) return;
   // 10.12.1: an LDAP / OIDC account's password lives in the directory / IdP — a
   // local hash would be a second, unmanaged password (as the self-service reset)
   if (parsed.data.password && user.authSource !== 'LOCAL') {
     res.status(400).json({ error: 'The password of this account is managed by the external directory', code: 'external_directory' });
     return;
+  }
+  // the own password: re-authenticate with the current password, exactly like the
+  // self-service change (routes/user.ts) — a stolen admin session must not set it
+  if (isSelf && parsed.data.password) {
+    const re = await verifyReauth(actor.userId, { currentPassword: parsed.data.currentPassword });
+    if (re !== 'ok') { const e = reauthErrorBody(re); res.status(e.status).json(e.body); return; }
   }
 
   const { displayName, role, active, quotaBytes, quotaWarningBytes, quotaProhibitSendBytes, password, revokeAppPasswords } = parsed.data;
@@ -427,7 +437,7 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
 
   const user = await prisma.user.findUnique({ where: { id }, select: { id: true, role: true, active: true, photoKey: true, backgroundKey: true } });
   if (!user) { res.status(404).json({ error: 'Mailbox not found' }); return; }
-  if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may delete admin accounts')) return;
+  if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may delete admin accounts', scopeOf(req))) return;
   // e.g. a bulk delete with the own row selected
   if (req.apiUser?.userId === id) {
     res.status(409).json(SELF_DELETE); return;

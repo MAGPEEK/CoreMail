@@ -49,6 +49,7 @@
  */
 import type { Response } from 'express';
 import { prisma } from '@coremail/storage';
+import { isScoped, type AdminScope } from './admin-scope.js';
 
 export const USER_ROLES = [
   'USER', 'HELP_DESK', 'RECIPIENT_MANAGEMENT', 'COMPLIANCE_MANAGEMENT',
@@ -262,18 +263,17 @@ export function canManageAccount(actorRole: string | undefined, targetRole: stri
  * admin's mailbox or calendar — taking over that user would reach the admin's
  * mail or calendar. Shared mailboxes have no owning user, so their rights never
  * reach an admin mailbox.
+ *
+ * Scope rule: a domain-scoped actor (`scope` from scopeOf(req)) may
+ * not manage a USER who holds a delegation, folder permission, shared-mailbox
+ * permission or calendar share on a mailbox / calendar outside its domains —
+ * taking over that user would reach another domain's mail. Organisation-wide
+ * actors are not affected.
  */
-export async function mayManageAccount(actorRole: string | undefined, target: { id: string; role: string | null | undefined }): Promise<boolean> {
-  if (!canManageAccount(actorRole, target.role ?? undefined)) return false;
-  if (actorRole === 'ORGANIZATION_MANAGEMENT') return true;
-  const notUser = { role: { not: 'USER' as const } };
-  const adminMailbox = { user: notUser };
-  const [delegation, folderGrant, calendarShare] = await Promise.all([
-    prisma.mailboxDelegate.findFirst({ where: { granteeId: target.id, mailbox: adminMailbox }, select: { id: true } }),
-    prisma.folderPermission.findFirst({ where: { granteeId: target.id, mailbox: adminMailbox }, select: { id: true } }),
-    prisma.calendarShare.findFirst({ where: { granteeId: target.id, calendar: { user: notUser } }, select: { id: true } }),
-  ]);
-  return !delegation && !folderGrant && !calendarShare;
+export async function mayManageAccount(
+  actorRole: string | undefined, target: { id: string; role: string | null | undefined }, scope: AdminScope,
+): Promise<boolean> {
+  return canManageAccount(actorRole, target.role ?? undefined) && (await grantRefusal(actorRole, target.id, scope)) === null;
 }
 
 export const ADMIN_ACCESS_HOLDER = {
@@ -281,20 +281,56 @@ export const ADMIN_ACCESS_HOLDER = {
   code: 'ADMIN_ACCESS_HOLDER',
 } as const;
 
+export const OUT_OF_SCOPE_ACCESS_HOLDER = {
+  error: "This account has access to a mailbox or calendar outside your management scope – only an organisation-wide admin may change it.",
+  code: 'OUT_OF_SCOPE_ACCESS_HOLDER',
+} as const;
+
+/** Which grant rule refuses managing `targetId` (canManageAccount already passed); null = none. */
+async function grantRefusal(
+  actorRole: string | undefined, targetId: string, scope: AdminScope,
+): Promise<typeof ADMIN_ACCESS_HOLDER | typeof OUT_OF_SCOPE_ACCESS_HOLDER | null> {
+  if (actorRole === 'ORGANIZATION_MANAGEMENT') return null;
+  const notUser = { role: { not: 'USER' as const } };
+  const adminMailbox = { user: notUser };
+  const [delegation, folderGrant, calendarShare] = await Promise.all([
+    prisma.mailboxDelegate.findFirst({ where: { granteeId: targetId, mailbox: adminMailbox }, select: { id: true } }),
+    prisma.folderPermission.findFirst({ where: { granteeId: targetId, mailbox: adminMailbox }, select: { id: true } }),
+    prisma.calendarShare.findFirst({ where: { granteeId: targetId, calendar: { user: notUser } }, select: { id: true } }),
+  ]);
+  if (delegation || folderGrant || calendarShare) return ADMIN_ACCESS_HOLDER;
+  if (!isScoped(scope)) return null;
+  const ids = scope.domains.map((d) => d.id);
+  // matched positively (no NOT over the nullable userId / sharedBoxId: SQL NULL would drop the row);
+  // a mailbox without a known owner counts as outside (fail closed)
+  const outside = { domainId: { notIn: ids } };
+  const foreignMailbox = { OR: [{ user: outside }, { sharedBox: outside }, { userId: null, sharedBoxId: null }] };
+  const [fDelegation, fFolderGrant, fSharedPerm, fCalendarShare] = await Promise.all([
+    prisma.mailboxDelegate.findFirst({ where: { granteeId: targetId, mailbox: foreignMailbox }, select: { id: true } }),
+    prisma.folderPermission.findFirst({ where: { granteeId: targetId, mailbox: foreignMailbox }, select: { id: true } }),
+    prisma.sharedMailboxPerm.findFirst({ where: { userId: targetId, sharedMailbox: { domainId: { notIn: ids } } }, select: { id: true } }),
+    prisma.calendarShare.findFirst({ where: { granteeId: targetId, calendar: { user: { domainId: { notIn: ids } } } }, select: { id: true } }),
+  ]);
+  return fDelegation || fFolderGrant || fSharedPerm || fCalendarShare ? OUT_OF_SCOPE_ACCESS_HOLDER : null;
+}
+
 /**
  * mayManageAccount for routes: sends the 403 and returns true when refused —
  * FORBIDDEN_ROLE with `adminMessage` for an admin target, ADMIN_ACCESS_HOLDER
- * for a USER that only the delegate rule protects.
+ * for a USER that only the delegate rule protects, OUT_OF_SCOPE_ACCESS_HOLDER
+ * for a USER with grants outside a scoped actor's domains.
  */
 export async function refuseManageAccount(
   res: Response, actorRole: string | undefined, target: { id: string; role: string | null | undefined }, adminMessage: string,
+  scope: AdminScope,
 ): Promise<boolean> {
   if (!canManageAccount(actorRole, target.role ?? undefined)) {
     res.status(403).json({ error: adminMessage, code: 'FORBIDDEN_ROLE' });
     return true;
   }
-  if (!(await mayManageAccount(actorRole, target))) {
-    res.status(403).json(ADMIN_ACCESS_HOLDER);
+  const refusal = await grantRefusal(actorRole, target.id, scope);
+  if (refusal) {
+    res.status(403).json(refusal);
     return true;
   }
   return false;

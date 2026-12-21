@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.24.4** — Audit fixes: JMAP/CalDAV memory caps, admin re-authentication and domain boundary, shared-mailbox flag races, read receipts once ([release notes](releases/v10.24.4.md)).
 - **v10.24.3** — IMAP dot mode: shared folders with a lower-case default name open again; hidden-folder warning once ([release notes](releases/v10.24.3.md)).
 - **v10.24.2** — IMAP dot mode: default folders of shared mailboxes under their webmail names, visible in Outlook ([release notes](releases/v10.24.2.md)).
 - **v10.24.1** — Sync helper folders always hidden in the webmail; IMAP debug log names the folders ([release notes](releases/v10.24.1.md)).

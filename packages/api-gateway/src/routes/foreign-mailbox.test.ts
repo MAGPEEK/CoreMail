@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  folders, messages, settings, writes, summarySelects, auditRows, seed, addFolder, addMessage, addFolderPerm, msg, folderById,
+  folders, messages, settings, writes, summarySelects, auditRows, messageFindFirstArgs, seed, addFolder, addMessage, addFolderPerm, msg, folderById,
   tok, call, S, D, flush, type Row,
 } from '../test-support/foreign-mailbox-fixture.js';
 
@@ -315,4 +315,31 @@ test('10.15.1: a grantee with the edit right but not the delete right cannot set
   assert.equal((await call('PATCH', `${D('mb-erin')}/messages/m-p1`, t, { flags: ['\\FLAGGED', '\\deleted'] })).status, 403);
   assert.equal((await call('PATCH', `${D('mb-erin')}/messages/m-p1`, t, { flags: ['\\FLAGGED'] })).status, 200);
   assert.deepEqual(msg('m-p1')['flags'], ['\\Flagged']);
+});
+
+/** Lets the route read the message, then changes it "concurrently" before the write. */
+function afterNextMessageRead(change: () => void): void {
+  const push = messageFindFirstArgs.push.bind(messageFindFirstArgs);
+  messageFindFirstArgs.push = (...a: Row[]) => {
+    messageFindFirstArgs.push = push;
+    queueMicrotask(change); // runs once the fake findFirst has returned its copy
+    return push(...a);
+  };
+}
+
+test('PATCH a foreign message: flags recomputed under the lock — a flag set meanwhile by another client survives', async () => {
+  const t = tok('alice');
+  afterNextMessageRead(() => { msg('m-sm1')['flags'] = ['$Label1']; });
+  assert.equal((await call('PATCH', `${S('sm1')}/messages/m-sm1`, t, { flagged: true })).status, 200);
+  assert.deepEqual(msg('m-sm1')['flags'], ['$Label1', '\\Flagged']);
+
+  // flag + move in one request: the concurrent flag survives the move as well
+  afterNextMessageRead(() => { msg('m-sm1')['flags'] = ['$Label1', '\\Flagged', '$Label2']; });
+  assert.equal((await call('PATCH', `${S('sm1')}/messages/m-sm1`, t, { read: true, folderId: 'f-sm1-proj' })).status, 200);
+  assert.deepEqual([msg('m-sm1')['folderId'], msg('m-sm1')['flags']], ['f-sm1-proj', ['$Label1', '\\Flagged', '$Label2', '\\Seen']]);
+
+  // moved elsewhere by another client after the read: the move is left alone
+  afterNextMessageRead(() => { msg('m-sm1')['folderId'] = 'f-sm1-archive'; });
+  assert.equal((await call('PATCH', `${S('sm1')}/messages/m-sm1`, t, { folderId: 'f-sm1-inbox' })).status, 200);
+  assert.equal(msg('m-sm1')['folderId'], 'f-sm1-archive');
 });

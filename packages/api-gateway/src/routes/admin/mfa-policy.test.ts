@@ -23,6 +23,8 @@ const auditRows: Record<string, unknown>[] = [];
 (db as unknown as Record<string, unknown>)['auditLog'] = {
   create: async (a: { data: Record<string, unknown> }) => { auditRows.push(a.data); return a.data; },
 };
+// the scope rule of rbac.ts mayManageAccount also reads shared-mailbox permissions (none here)
+(db as unknown as Record<string, unknown>)['sharedMailboxPerm'] = { findFirst: async () => null };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 

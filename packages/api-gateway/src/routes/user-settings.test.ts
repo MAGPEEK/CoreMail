@@ -312,6 +312,47 @@ test('POST /mail/messages/:id/receipt: never for Junk; automatic only with "alwa
   assert.match(Buffer.from(String(queued[0]!['rawMessage']), 'base64').toString(), /Disposition: automatic-action\/MDN-sent-automatically; displayed/);
 });
 
+test('POST /mail/messages/:id/receipt send: claimed first — sent once when another request set $MDNSent meanwhile; other flags kept', async () => {
+  raw = 'From: a@ext.example\r\nTo: bob@ex.com\r\nDisposition-Notification-To: a@ext.example\r\nSubject: x\r\nMessage-ID: <c@ext.example>\r\n\r\nbody\r\n';
+  messages = [{ id: 'm7', folderId: 'f1', flags: [], subject: 'x', messageId: '<c@ext.example>', storagePath: 'raw/m7' }];
+  // two tabs: both pass the early check, only the first claim may send
+  const [a, b] = await Promise.all([
+    call('POST', '/api/v1/mail/messages/m7/receipt', { token: tok('u1'), body: { action: 'send' } }),
+    call('POST', '/api/v1/mail/messages/m7/receipt', { token: tok('u1'), body: { action: 'send' } }),
+  ]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.equal(queued.length, 1, 'one receipt queued');
+  assert.deepEqual(messages[0]!['flags'], ['$MDNSent']);
+
+  // the flag is already set in the DB (another client) although the route read it unset
+  messages = [{ id: 'm8', folderId: 'f1', flags: [], subject: 'x', messageId: '<c@ext.example>', storagePath: 'raw/m8' }];
+  queued.length = 0;
+  const objectStore = (globalThis as Record<string, unknown>)['__objectStore'] as { get: () => Promise<Buffer> };
+  const get = objectStore.get;
+  objectStore.get = async () => { messages[0]!['flags'] = ['\\Seen', '$MDNSent']; return get(); };
+  try {
+    const r = await call('POST', '/api/v1/mail/messages/m8/receipt', { token: tok('u1'), body: { action: 'send' } });
+    assert.deepEqual([r.status, r.json['code']], [409, 'RECEIPT_HANDLED']);
+  } finally { objectStore.get = get; }
+  assert.equal(queued.length, 0, 'not sent again');
+  assert.deepEqual(messages[0]!['flags'], ['\\Seen', '$MDNSent'], 'no flag overwritten');
+});
+
+test('POST /mail/messages/:id/receipt send: a failed queue removes the claim again, so a retry sends', async () => {
+  raw = 'From: a@ext.example\r\nTo: bob@ex.com\r\nDisposition-Notification-To: a@ext.example\r\nSubject: x\r\n\r\nbody\r\n';
+  messages = [{ id: 'm9', folderId: 'f1', flags: ['\\Seen'], subject: 'x', messageId: '<r@ext.example>', storagePath: 'raw/m9' }];
+  const g = globalThis as Record<string, unknown>;
+  const queue = g['__outboundQueue'];
+  g['__outboundQueue'] = { add: async () => { throw new Error('redis down'); } };
+  try {
+    assert.equal((await call('POST', '/api/v1/mail/messages/m9/receipt', { token: tok('u1'), body: { action: 'send' } })).status, 500);
+  } finally { g['__outboundQueue'] = queue; }
+  assert.deepEqual(messages[0]!['flags'], ['\\Seen']);
+  assert.equal((await call('POST', '/api/v1/mail/messages/m9/receipt', { token: tok('u1'), body: { action: 'send' } })).status, 200);
+  assert.equal(queued.length, 1);
+  assert.deepEqual(messages[0]!['flags'], ['\\Seen', '$MDNSent']);
+});
+
 // ── Empty Deleted Items on logout ────────────────────────────────────────────
 
 test('emptyTrashAfterLogout empties Trash only when the user enabled it', async () => {

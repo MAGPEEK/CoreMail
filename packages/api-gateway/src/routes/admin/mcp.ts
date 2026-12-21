@@ -7,7 +7,8 @@
  *   PUT    /settings     { enabled?, allowedIps? }                  (servers write, organisation-wide)
  *   GET    /tokens       own tokens; ?all=true every admin's tokens (ORGANIZATION_MANAGEMENT)
  *   POST   /tokens       { name, mode: read|write, expiresInDays }  (every admin role, own token;
- *                        the token is returned once)
+ *                        the token is returned once; needs re-authentication:
+ *                        currentPassword, mfaCode or a passkey assertion)
  *   DELETE /tokens/:id   revoke an own token (ORGANIZATION_MANAGEMENT: any token)
  *
  * Creating a token goes through the admin guard like every admin route: current
@@ -17,6 +18,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '@coremail/storage';
+import { reauthErrorBody, verifyReauth } from '@coremail/storage/auth';
 import { requireArea, adminMfaRefusal } from '../../middleware/auth.js';
 import { scopeOf } from '../../middleware/admin-scope.js';
 import { isScoped } from '../../lib/admin-scope.js';
@@ -54,6 +56,11 @@ const TokenCreate = z.object({
   name: z.string().max(200),
   mode: z.enum(MCP_TOKEN_MODES).default('read'),
   expiresInDays: z.number().int().default(MCP_TOKEN_DEFAULT_DAYS),
+  // re-authentication, as for app passwords (auth-service app-passwords.ts)
+  currentPassword: z.string().max(1024).optional(),
+  mfaCode: z.string().max(64).optional(),
+  webauthnFlowId: z.string().max(256).optional(),
+  webauthnResponse: z.unknown().optional(),
 }).strict();
 
 // ── settings ──────────────────────────────────────────────────────────────────
@@ -161,6 +168,12 @@ adminMcpRouter.post('/tokens', anyAdmin, async (req: Request, res: Response) => 
   // then could never be used (MCP tokens get no grace) — refuse with the usual code
   const mfa = await adminMfaRefusal(actor.userId, actor.mfaVerified, { allowGrace: false });
   if (mfa) { res.status(403).json(mfa); return; }
+  // a long-lived admin credential: confirm the identity first (a stolen session alone must not mint one)
+  const re = await verifyReauth(actor.userId, {
+    currentPassword: parsed.data.currentPassword, mfaCode: parsed.data.mfaCode,
+    webauthnFlowId: parsed.data.webauthnFlowId, webauthnResponse: parsed.data.webauthnResponse,
+  });
+  if (re !== 'ok') { const e = reauthErrorBody(re); res.status(e.status).json(e.body); return; }
   const created = await createMcpToken(actor.userId, input, actor.mfaVerified === true);
   if (!created) {
     res.status(409).json({ error: `At most ${MCP_TOKENS_PER_ADMIN} active tokens per admin — revoke one first`, code: 'TOKEN_LIMIT' });

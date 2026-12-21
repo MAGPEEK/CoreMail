@@ -88,6 +88,7 @@ installFakePrisma(models);
 const { createFakeRedis } = await import('@coremail/storage/auth/testing');
 const g = globalThis as Record<string, unknown>;
 g['__mailAuthRedis'] = createFakeRedis();
+g['__authRedis'] = createFakeRedis(); // re-authentication of POST /mcp/tokens
 const counters = new Map<string, number>();
 g['__rateLimitRedis'] = {
   async incr(k: string) { const n = (counters.get(k) ?? 0) + 1; counters.set(k, n); return n; },
@@ -102,6 +103,19 @@ const { mountAdminRoutes } = await import('./admin/index.js');
 const { createMcpRouter } = await import('../lib/mcp/handler.js');
 const { mcpLiveConnections, sessionCount } = await import('../lib/mcp/sessions.js');
 const { clearCurrentRoleCache } = await import('../middleware/auth.js');
+// creating a token needs re-authentication: every account gets a real hash of PW
+const PW = 'Test-Passw0rd!long';
+const PW_HASH = await core.hashPassword(PW);
+for (const u of db['user']!) u['passwordHash'] = PW_HASH;
+// the password check looks the account up by its lower-cased address (ids like rmA are mixed case)
+const userFindUnique = models['user']!['findUnique']!;
+models['user']!['findUnique'] = (a) => {
+  const q = a as { where: Row };
+  const email = q.where['email'];
+  if (typeof email !== 'string') return userFindUnique(a);
+  const u = db['user']!.find((x) => String(x['email']).toLowerCase() === email);
+  return u ? userFindUnique({ ...q, where: { id: u['id'] } }) : null;
+};
 const { invalidateMcpSettings } = await import('../lib/mcp/settings.js');
 
 const roleOf = (id: string): string => String(db['user']!.find((u) => u['id'] === id)?.['role']);
@@ -180,7 +194,7 @@ async function callTool(token: string, sid: string, name: string, args: Row = {}
 }
 
 async function newToken(actor: string, mode: 'read' | 'write', mfaVerified = true): Promise<{ token: string; id: string }> {
-  const r = await bcp(actor, 'POST', '/mcp/tokens', { name: `${actor}-${mode}-${Math.random().toString(36).slice(2, 6)}`, mode }, mfaVerified);
+  const r = await bcp(actor, 'POST', '/mcp/tokens', { name: `${actor}-${mode}-${Math.random().toString(36).slice(2, 6)}`, mode, currentPassword: PW }, mfaVerified);
   assert.equal(r.status, 201, JSON.stringify(r.json));
   return { token: String(r.json['token']), id: String(r.json['id']) };
 }
@@ -227,7 +241,7 @@ test('settings: switch + allowlist need servers write; the view depends on the r
 // ── tokens ────────────────────────────────────────────────────────────────────
 
 test('tokens: shown once, stored as sha256 only, listed without secrets; limits per role', async () => {
-  const created = await bcp('org', 'POST', '/mcp/tokens', { name: 'Laptop', mode: 'write', expiresInDays: 30 });
+  const created = await bcp('org', 'POST', '/mcp/tokens', { name: 'Laptop', mode: 'write', expiresInDays: 30, currentPassword: PW });
   assert.equal(created.status, 201);
   assert.equal(created.headers.get('cache-control'), 'no-store');
   const token = String(created.json['token']);
@@ -245,11 +259,11 @@ test('tokens: shown once, stored as sha256 only, listed without secrets; limits 
   assert.equal(listed['status'], 'active');
   assert.ok(!JSON.stringify(list.json).includes(token) && !JSON.stringify(list.json).includes('tokenHash'));
 
-  assert.equal((await bcp('voA', 'POST', '/mcp/tokens', { name: 'x', mode: 'write' })).status, 403, 'no write token for a read-only role');
-  assert.equal((await bcp('voA', 'POST', '/mcp/tokens', { name: 'x', mode: 'read' })).status, 201);
-  assert.equal((await bcp('org', 'POST', '/mcp/tokens', { name: 'x', mode: 'read', expiresInDays: 400 })).status, 400, 'max 365 days');
-  assert.equal((await bcp('org', 'POST', '/mcp/tokens', { name: '  ', mode: 'read' })).status, 400);
-  assert.equal((await bcp('ua1', 'POST', '/mcp/tokens', { name: 'x', mode: 'read' })).status, 403, 'USER has no admin role');
+  assert.equal((await bcp('voA', 'POST', '/mcp/tokens', { name: 'x', mode: 'write', currentPassword: PW })).status, 403, 'no write token for a read-only role');
+  assert.equal((await bcp('voA', 'POST', '/mcp/tokens', { name: 'x', mode: 'read', currentPassword: PW })).status, 201);
+  assert.equal((await bcp('org', 'POST', '/mcp/tokens', { name: 'x', mode: 'read', expiresInDays: 400, currentPassword: PW })).status, 400, 'max 365 days');
+  assert.equal((await bcp('org', 'POST', '/mcp/tokens', { name: '  ', mode: 'read', currentPassword: PW })).status, 400);
+  assert.equal((await bcp('ua1', 'POST', '/mcp/tokens', { name: 'x', mode: 'read', currentPassword: PW })).status, 403, 'USER has no admin role');
   assert.equal((await bcp('rmA', 'GET', '/mcp/tokens?all=true')).status, 403, 'only Organization Management sees all tokens');
   const all = await bcp('org', 'GET', '/mcp/tokens?all=true');
   assert.ok((all.json['tokens'] as Row[]).some((t) => t['owner'] === 'voA@a.example'));
@@ -257,6 +271,15 @@ test('tokens: shown once, stored as sha256 only, listed without secrets; limits 
   const audited = auditRows('mcp.token.create');
   assert.ok(audited.length >= 2);
   assert.ok(!JSON.stringify(audited).includes(token), 'the audit log never holds the token');
+});
+
+test('tokens: creating one needs re-authentication (as app passwords)', async () => {
+  const before = db['mcpToken']!.length;
+  const missing = await bcp('org', 'POST', '/mcp/tokens', { name: 'NoReauth', mode: 'read' });
+  assert.deepEqual([missing.status, missing.json['code']], [403, 'REAUTH_REQUIRED']);
+  const wrong = await bcp('org', 'POST', '/mcp/tokens', { name: 'WrongPw', mode: 'read', currentPassword: 'not-the-password' });
+  assert.deepEqual([wrong.status, wrong.json['code']], [403, 'REAUTH_FAILED']);
+  assert.equal(db['mcpToken']!.length, before, 'no token created');
 });
 
 // ── bearer auth ───────────────────────────────────────────────────────────────
@@ -381,7 +404,7 @@ test('domain-scoped admin: only its domains, other domains not found / redacted 
   assert.equal(list.isError, false, list.text);
   const emails = (list.data['items'] as Row[]).map((u) => String(u['email']));
   assert.ok(emails.length > 0 && emails.every((e) => e.endsWith('@a.example')), emails.join());
-  assert.ok(!list.text.includes('HASHED-PASSWORD'));
+  assert.ok(!list.text.includes(PW_HASH));
 
   const foreign = await callTool(token, sid, 'get_mailbox', { mailbox: 'ub1@b.example' });
   assert.equal(foreign.isError, true);

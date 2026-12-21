@@ -212,10 +212,11 @@ test('reset-password: MFA required, wrong code keeps the link, TOTP completes; n
   const uid = await addUser('alice@example.com');
   await db.userMfa.create({ data: { userId: uid, totpSecret: sauth.encryptMfaSecret(SECRET), totpEnabled: true } });
   await sauth.requestRecoveryEmail(uid, 'alice@private.example.net').then((r) => (r.ok ? sauth.confirmRecoveryEmail(r.token) : null));
-  await db.appPassword.create({ data: { userId: uid, name: 'phone', hash: 'h' } });
   await forgot('alice@example.com');
   assert.equal(mails.length, 1);
   assert.equal(notices.length, 1, 'recovery address AND own mailbox (nobody else reads it)');
+  // created after the request: an app password keeps the link out of the own mailbox (10.24.4)
+  await db.appPassword.create({ data: { userId: uid, name: 'phone', hash: 'h' } });
   const token = lastToken();
 
   const v = json((await call('/auth/reset-password/verify', { token })).text);

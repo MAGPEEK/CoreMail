@@ -51,6 +51,10 @@ export function McpPage() {
   const [name, setName] = useState('');
   const [mode, setMode] = useState<McpTokenMode>('read');
   const [days, setDays] = useState(90);
+  // re-authentication for a new token (server: verifyReauth), never kept after the request
+  const [password, setPassword] = useState('');
+  // admins without a password (passkey / SSO sign-in) answer with an authenticator code
+  const [mfaCode, setMfaCode] = useState('');
   const [created, setCreated] = useState<CreatedToken | null>(null);
 
   const { data: s, refetch: refetchSettings } = useQuery<McpSettingsView>({
@@ -75,13 +79,14 @@ export function McpPage() {
     onError: (e: Error) => toast.error(e.message),
   });
   const createToken = useMutation({
-    mutationFn: () => api.post<CreatedToken>('/admin/mcp/tokens', { name: name.trim(), mode, expiresInDays: days }),
+    mutationFn: () => api.post<CreatedToken>('/admin/mcp/tokens', { name: name.trim(), mode, expiresInDays: days, ...(password ? { currentPassword: password } : {}), ...(mfaCode ? { mfaCode } : {}) }),
     onSuccess: (r) => {
       setCreated({ token: r.token, id: r.id, name: r.name });
       setName('');
       void qc.invalidateQueries({ queryKey: ['admin-mcp-tokens'] });
     },
     onError: (e: Error) => toast.error(e.message),
+    onSettled: () => { setPassword(''); setMfaCode(''); },
   });
   const revokeToken = useMutation({
     mutationFn: (id: string) => api.delete(`/admin/mcp/tokens/${encodeURIComponent(id)}`),
@@ -186,7 +191,7 @@ export function McpPage() {
 
         <form
           className="flex flex-wrap items-end gap-3"
-          onSubmit={(e) => { e.preventDefault(); if (nameOk) createToken.mutate(); }}
+          onSubmit={(e) => { e.preventDefault(); if (nameOk && (password || mfaCode)) createToken.mutate(); }}
         >
           <label className="flex flex-col gap-1 text-xs text-fg-muted">
             {t('mcp_token_name')}
@@ -216,8 +221,24 @@ export function McpPage() {
               ))}
             </select>
           </label>
+          <label className="flex flex-col gap-1 text-xs text-fg-muted">
+            {t('mfa_setup_password')}
+            <input
+              type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)}
+              aria-label={t('mfa_setup_password')}
+              className="w-48 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-fg-muted">
+            {t('mcp_reauth_code')}
+            <input
+              inputMode="numeric" autoComplete="one-time-code" maxLength={9} value={mfaCode} onChange={(e) => setMfaCode(e.target.value.trim())}
+              aria-label={t('mcp_reauth_code')}
+              className="w-40 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg"
+            />
+          </label>
           <button
-            type="submit" disabled={!nameOk || createToken.isPending}
+            type="submit" disabled={!nameOk || !(password || mfaCode) || createToken.isPending}
             className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded text-sm font-medium hover:bg-accent/90 disabled:opacity-40"
           >
             <Plus size={14} /> {t('mcp_token_create')}

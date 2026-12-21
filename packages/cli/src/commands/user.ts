@@ -1,6 +1,6 @@
 /** `coremail user …` — user accounts (every user has exactly one mailbox). */
 import { Command } from 'commander';
-import { listUsers, resolveDomain, resolveUser, type CoreMailClient, type UserRow } from '../client.js';
+import { ApiError, listUsers, resolveDomain, resolveUser, type CoreMailClient, type UserRow } from '../client.js';
 import { confirm, fail, formatBytes, formatDate, parseBytes, printJson, printTable, promptHidden } from '../output.js';
 
 import { ROLES as ROLE_LIST } from './role.js';
@@ -96,7 +96,15 @@ export function registerUser(program: Command, api: () => CoreMailClient, json: 
         if (password !== await promptHidden('Repeat password: ')) fail('Passwords do not match');
       }
       if (password.length < 8) fail('Password must have at least 8 characters');
-      await api().put(`/api/v1/admin/mailboxes/${u.id}`, { password, ...(opts.revokeAppPasswords ? { revokeAppPasswords: true } : {}) });
+      const body = { password, ...(opts.revokeAppPasswords ? { revokeAppPasswords: true } : {}) };
+      try {
+        await api().put(`/api/v1/admin/mailboxes/${u.id}`, body);
+      } catch (err) {
+        // 10.24.4: the own password needs the current one
+        if (!(err instanceof ApiError && (err.body as { code?: string } | null)?.code === 'REAUTH_REQUIRED')) throw err;
+        const currentPassword = process.env['COREMAIL_CURRENT_PASSWORD'] ?? await promptHidden('Current password: ');
+        await api().put(`/api/v1/admin/mailboxes/${u.id}`, { ...body, currentPassword });
+      }
       process.stdout.write(`Password set for ${u.email}${opts.revokeAppPasswords ? ' (app passwords revoked)' : ''}\n`);
     });
 

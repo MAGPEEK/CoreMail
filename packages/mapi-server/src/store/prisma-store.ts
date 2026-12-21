@@ -499,27 +499,35 @@ export function createPrismaStore(deps: PrismaStoreDeps = defaultStoreDeps): Mai
       // 10.9.6: a copy or a move into another mailbox adds bytes there — the hard quota applies (as IMAP COPY/MOVE)
       const grows = copy || source.mailbox.mailboxId !== target.mailbox.mailboxId;
       if (grows && await deps.writeBlocked(target.mailbox.mailboxId, rows.reduce((n, r) => n + r.rawSize, 0))) throw new MailboxFullError();
-      const unread = rows.filter((r) => !r.flags.includes(SEEN)).length;
       const ids = rows.map((r) => r.id);
-      await prisma.$transaction(async (tx) => {
+      const done = await prisma.$transaction(async (tx) => {
+        let applied = rows;
         if (copy) {
           await copyMessages(tx, ids, target.folderId, { targetMailboxId: target.mailbox.mailboxId });
         } else {
-          await moveMessages(tx, ids, target.folderId, {
+          // a row another client moved or expunged since liveRows is skipped, never pulled into the target (as IMAP MOVE)
+          const { mapping } = await moveMessages(tx, ids, target.folderId, {
             targetMailboxId: target.mailbox.mailboxId, sourceMailboxId: source.mailbox.mailboxId,
+            where: { folderId: source.folderId, deletedAt: null },
           });
+          const moved = new Set(mapping.map((m) => m.id));
+          applied = rows.filter((r) => moved.has(r.id));
+          if (applied.length === 0) return applied;
+          const unreadMoved = applied.filter((r) => !r.flags.includes(SEEN)).length;
           await tx.folder.update({
             where: { id: source.folderId },
-            data: { totalCount: { decrement: rows.length }, ...(unread ? { unreadCount: { decrement: unread } } : {}) },
+            data: { totalCount: { decrement: applied.length }, ...(unreadMoved ? { unreadCount: { decrement: unreadMoved } } : {}) },
           });
         }
+        const unread = applied.filter((r) => !r.flags.includes(SEEN)).length;
         await tx.folder.update({
           where: { id: target.folderId },
-          data: { totalCount: { increment: rows.length }, ...(unread ? { unreadCount: { increment: unread } } : {}) },
+          data: { totalCount: { increment: applied.length }, ...(unread ? { unreadCount: { increment: unread } } : {}) },
         });
+        return applied;
       });
-      if (!copy) audit(source.mailbox, 'mailbox.foreign.message.move', { count: rows.length });
-      return rows.length;
+      if (!copy && done.length > 0) audit(source.mailbox, 'mailbox.foreign.message.move', { count: done.length });
+      return done.length;
     },
 
     async saveDraft(mailbox, folderId, message, replaces) {

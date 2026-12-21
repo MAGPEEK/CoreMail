@@ -17,7 +17,7 @@ import { prisma, releaseProfilePhotoQuietly, releaseUserBackgroundQuietly, userM
 import { hashPassword } from '@coremail/core';
 import { checkPasswordPolicy, publishUserAuthChange, revokeAllSessions } from '@coremail/storage/auth';
 import { requireArea, requireRole } from '../../middleware/auth.js';
-import { requireUnscoped } from '../../middleware/admin-scope.js';
+import { requireUnscoped, scopeOf } from '../../middleware/admin-scope.js';
 import { refuseManageAccount, type AdminArea } from '../../lib/rbac.js';
 import { generateStoredDkimKey } from '../../lib/dkim.js';
 import { invalidRegexConditionMessage } from '../../lib/rule-validation.js';
@@ -169,7 +169,7 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
 
   const user = await prisma.user.findFirst({ where: { OR: [{ email: identity }, { id: identity }] } });
   if (!user) { res.status(404).json({ error: `Mailbox '${identity}' not found.` }); return; }
-  if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may modify admin accounts')) return;
+  if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may modify admin accounts', scopeOf(req))) return;
 
   const { DisplayName, ProhibitSendQuota, IsEnabled } = parsed.data;
   if (await removesLastOrgAdmin(user, { active: IsEnabled })) { res.status(409).json(LAST_ORG_ADMIN); return; }
@@ -199,7 +199,7 @@ adminEmsRouter.delete('/mailboxes/:identity', async (req: Request, res: Response
   const { identity } = req.params as { identity: string };
   const user = await prisma.user.findFirst({ where: { OR: [{ email: identity }, { id: identity }] } });
   if (!user) { res.status(404).json({ error: `Mailbox '${identity}' not found.` }); return; }
-  if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may delete admin accounts')) return;
+  if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may delete admin accounts', scopeOf(req))) return;
   if (req.apiUser?.userId === user.id) { res.status(409).json(SELF_DELETE); return; }
   if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   const objectKeys = await userMessageObjectKeys(user.id);

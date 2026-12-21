@@ -171,7 +171,7 @@ adminUserMfaRouter.put('/:id', async (req: Request, res: Response) => {
   }
   const u = await prisma.user.findUnique({ where: { id }, select: { id: true, email: true, role: true, mfaPolicy: true } });
   if (!u) { res.status(404).json({ error: 'Not found' }); return; }
-  if (await refuseManageAccount(res, actor.role, u, 'Only Organization Management may modify admin accounts')) return;
+  if (await refuseManageAccount(res, actor.role, u, 'Only Organization Management may modify admin accounts', scopeOf(req))) return;
   const settings = await loadMfaPolicySettings();
   const next = parsed.data.mfaPolicy === 'inherit' ? null : parsed.data.mfaPolicy;
   const before = resolveMfaPolicy(settings, { role: String(u.role), mfaPolicy: u.mfaPolicy ?? null });
@@ -214,7 +214,7 @@ adminUserMfaRouter.delete('/:id/trusted-devices', async (req: Request, res: Resp
   const actor = req.apiUser!;
   const u = await prisma.user.findUnique({ where: { id }, select: { id: true, email: true, role: true } });
   if (!u) { res.status(404).json({ error: 'Not found' }); return; }
-  if (actor.userId !== id && await refuseManageAccount(res, actor.role, u, 'Only Organization Management may modify admin accounts')) return;
+  if (actor.userId !== id && await refuseManageAccount(res, actor.role, u, 'Only Organization Management may modify admin accounts', scopeOf(req))) return;
   const revoked = await revokeTrustedDevicesOfUser(id, 'admin-revoke');
   audit({
     actorId: actor.userId, actorEmail: actor.email,

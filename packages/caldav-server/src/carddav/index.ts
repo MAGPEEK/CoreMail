@@ -15,7 +15,8 @@ import {
   preconditionHeaders,
   principalHref,
   requireOwnPath,
-  resourceIdFromHref,
+  multigetBudget,
+  uniqueMultigetHrefs,
   sendDavError, refuseOversizedMultiget,
   sendMultistatus,
   syncRequest,
@@ -147,7 +148,8 @@ carddavRouter.all('/addressbooks/:userId/default', asyncHandler(async (req: Requ
   if (req.method === 'REPORT') {
     const report = parseReportRequest(req.body);
     const doc = newMultistatus();
-    const append = (c: AddressObject): void => {
+    /** Returns the address data written ('' without address-data). */
+    const append = (c: AddressObject): string => {
       const r = doc.ele('d:response');
       r.ele('d:href').txt(contactHref(userId, c.id));
       const ps = r.ele('d:propstat');
@@ -155,20 +157,25 @@ carddavRouter.all('/addressbooks/:userId/default', asyncHandler(async (req: Requ
       prop.ele('d:getetag').txt(etagFor(c.id, c.updatedAt));
       if (report.wantsData) prop.ele('ab:address-data').txt(c.vcardData);
       ps.ele('d:status').txt('HTTP/1.1 200 OK');
+      return report.wantsData ? c.vcardData : '';
     };
 
     if (report.kind === 'addressbook-multiget') {
       if (refuseOversizedMultiget(res, report)) return;
-      const ids = report.hrefs.map((h) => resourceIdFromHref(h, '.vcf'));
-      const rows = await listAddressObjects(userId, ids);
+      const targets = uniqueMultigetHrefs(report.hrefs, '.vcf');
+      const rows = await listAddressObjects(userId, targets.map((t) => t.id));
       const byId = new Map(rows.map((c) => [c.id, c]));
-      report.hrefs.forEach((href, i) => {
-        const row = byId.get(ids[i] ?? '');
-        if (row) { append(row); return; }
+      const spend = multigetBudget();
+      for (const { href, id } of targets) {
+        const row = byId.get(id);
+        if (row) {
+          if (!spend(append(row))) { sendDavError(res, 403, 'd:number-of-matches-within-limits'); return; }
+          continue;
+        }
         const r = doc.ele('d:response');
         r.ele('d:href').txt(href);
         r.ele('d:status').txt('HTTP/1.1 404 Not Found');
-      });
+      }
     } else if (report.kind === 'sync-collection') {
       const current = syncTokenFor(await addressbookTag(userId));
       const sync = syncRequest(report.syncToken, current);

@@ -53,6 +53,22 @@ test('compat reads: folder array, {total, messages}, message with folder, no mar
   assert.deepEqual([denied.status, denied.json['error'], denied.json['code']], [403, 'Kein Lese-Zugriff auf diese Mailbox', undefined]);
 });
 
+test('compat reads are audited as mailbox.foreign.open like the 9.3 routes; a refused read is not', async () => {
+  const { resetLocalAccessClaims } = await import('@coremail/storage');
+  for (const path of [`${OLD('sm1')}/folders`, `${OLD('sm1')}/folders/f-sm1-inbox/messages`, `${OLD('sm1')}/messages/m-sm1`]) {
+    resetLocalAccessClaims();
+    auditRows.length = 0;
+    assert.equal((await call('GET', path, tok('alice'))).status, 200, path);
+    await flush();
+    assert.deepEqual(auditRows.map((a) => [a['action'], a['targetType'], a['targetId']]), [['mailbox.foreign.open', 'sharedMailbox', 'sm1']], path);
+  }
+  resetLocalAccessClaims();
+  auditRows.length = 0;
+  assert.equal((await call('GET', `${OLD('sm1')}/folders`, tok('bob'))).status, 403);
+  await flush();
+  assert.deepEqual(auditRows, []);
+});
+
 test('compat folder writes: 9.2 codes and shapes', async () => {
   const t = tok('alice');
   const created = await call('POST', `${OLD('sm1')}/folders`, t, { displayName: 'A/B' });

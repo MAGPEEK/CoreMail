@@ -7,6 +7,7 @@ import {
   UserCheck, UserX, Mail, Shield, HardDrive, Loader2, RefreshCw, Users, LogOut,
 } from 'lucide-react';
 import { api } from '../api/client.js';
+import { ApiError } from '../lib/errors.js';
 import toast from 'react-hot-toast';
 import { MailboxAliasesSection } from '../components/MailboxAliasesSection.js';
 import { MailboxPhotoSection, type MailboxPhoto } from '../components/MailboxPhotoSection.js';
@@ -136,6 +137,8 @@ export function MailboxesPage() {
   const [editUserId, setEditUserId]     = useState<string | null>(null);
   const [showResetPw, setShowResetPw]   = useState<User | null>(null);
   const [newPassword, setNewPassword]   = useState('');
+  // 10.24.4: the own password needs the current one (REAUTH_REQUIRED) — asked only then
+  const [currentPw, setCurrentPw]       = useState<string | null>(null);
   const [revokeAppPw, setRevokeAppPw]   = useState(false);
   const [form, setForm]                 = useState({ ...EMPTY_FORM });
   const [localPart, setLocalPart]       = useState('');
@@ -236,9 +239,13 @@ export function MailboxesPage() {
   // Password reset (ends all web/API sessions — "sign out everywhere")
   const resetPwMutation = useMutation({
     mutationFn: ({ id, password, revoke }: { id: string; password: string; revoke: boolean }) =>
-      api.put(`/admin/mailboxes/${id}`, { password, ...(revoke ? { revokeAppPasswords: true } : {}) }),
-    onSuccess: () => { toast.success(t('mbox_pw_changed')); setShowResetPw(null); setNewPassword(''); setRevokeAppPw(false); },
-    onError: (err: Error) => toast.error(err.message),
+      api.put(`/admin/mailboxes/${id}`, { password, ...(revoke ? { revokeAppPasswords: true } : {}), ...(currentPw ? { currentPassword: currentPw } : {}) }),
+    onSuccess: () => { toast.success(t('mbox_pw_changed')); setShowResetPw(null); setNewPassword(''); setRevokeAppPw(false); setCurrentPw(null); },
+    onError: (err: Error) => {
+      if (err instanceof ApiError && err.code === 'REAUTH_REQUIRED') { setCurrentPw(''); return; }
+      if (err instanceof ApiError && err.code === 'REAUTH_FAILED') setCurrentPw('');
+      toast.error(err.message);
+    },
   });
 
   // v8.1: sign out everywhere (ends all web/API sessions of the user)
@@ -301,7 +308,7 @@ export function MailboxesPage() {
     const d = domains.find((x) => x.id === form.domainId);
     setForm({ ...form, email: d ? `${val}@${d.name}` : val });
   }
-  const openReset = (u: User) => { setShowResetPw(u); setNewPassword(''); setRevokeAppPw(false); };
+  const openReset = (u: User) => { setShowResetPw(u); setNewPassword(''); setRevokeAppPw(false); setCurrentPw(null); };
   const confirmDelete = async (u: User) => {
     if (await confirm({
       title: t('rcx_delete_title'), message: t('rcx_delete_msg').replace('{email}', u.email), confirmLabel: t('tb_delete'),
@@ -726,6 +733,13 @@ export function MailboxesPage() {
             {newPassword && newPassword.length < 8 && (
               <p className="text-xs text-danger-fg">{t('mbox_create_pw_short')}</p>
             )}
+            {currentPw !== null && (
+              <label className="block text-xs text-fg-muted">
+                {t('mfa_setup_password')}
+                <input type="password" className="input w-full mt-1" autoComplete="current-password" autoFocus
+                  value={currentPw} onChange={(e) => setCurrentPw(e.target.value)} />
+              </label>
+            )}
             <label className="flex items-start gap-2 text-xs text-fg-muted">
               <input type="checkbox" className="mt-0.5" checked={revokeAppPw} onChange={(e) => setRevokeAppPw(e.target.checked)} />
               {t('mbox_reset_pw_revoke_app')}
@@ -736,7 +750,7 @@ export function MailboxesPage() {
             <button onClick={() => setShowResetPw(null)} className="btn-secondary">{t('action_cancel')}</button>
             <button
               onClick={() => resetPwMutation.mutate({ id: showResetPw.id, password: newPassword, revoke: revokeAppPw })}
-              disabled={newPassword.length < 8 || resetPwMutation.isPending}
+              disabled={newPassword.length < 8 || currentPw === '' || resetPwMutation.isPending}
               className="btn-primary disabled:opacity-50 flex items-center gap-2"
             >
               {resetPwMutation.isPending && <Loader2 size={14} className="animate-spin" />}

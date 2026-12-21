@@ -66,6 +66,8 @@ Without `--password` the CLI prompts interactively (without echo); alternatively
 `set-password` ends all web/API sessions of the user; app passwords stay valid unless
 `--revoke-app-passwords` is given (API: `revokeAppPasswords: true` next to `password` in
 `PUT /api/v1/admin/mailboxes/:id`) — use it when the account may be compromised.
+Setting your own password (10.24.4) asks for the current one (or reads
+`COREMAIL_CURRENT_PASSWORD`); the API answers `REAUTH_REQUIRED` without `currentPassword`.
 Roles: `USER, HELP_DESK, RECIPIENT_MANAGEMENT, COMPLIANCE_MANAGEMENT, HYGIENE_MANAGEMENT,
 SERVER_MANAGEMENT, VIEW_ONLY_ORG, ORGANIZATION_MANAGEMENT`.
 

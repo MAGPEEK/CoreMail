@@ -15,7 +15,7 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
-  prisma, setFlags, loadRawMessage, receiptAddressOfRaw, buildReadReceipt, checkSendQuota, consumeSendRate,
+  prisma, modifyFlags, loadRawMessage, receiptAddressOfRaw, buildReadReceipt, checkSendQuota, consumeSendRate,
 } from '@coremail/storage';
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
 import { createLogger } from '@coremail/core';
@@ -45,16 +45,20 @@ readReceiptRouter.post('/messages/:id/receipt', requireAuth, async (req: Request
     include: { attachments: true, folder: { select: { mailboxId: true, name: true } } },
   });
   if (!msg) { res.status(404).json({ error: 'Nachricht nicht gefunden' }); return; }
-  if (msg.flags.includes(MDN_SENT_FLAG)) {
-    res.status(409).json({ error: 'Lesebestätigung wurde bereits beantwortet', code: 'RECEIPT_HANDLED' });
-    return;
-  }
-  const markHandled = () => prisma.$transaction((tx) => setFlags(
-    tx, [{ id: msg.id, flags: [...msg.flags, MDN_SENT_FLAG] }], { mailboxId: msg.folder.mailboxId },
+  const handled = () => { res.status(409).json({ error: 'Lesebestätigung wurde bereits beantwortet', code: 'RECEIPT_HANDLED' }); };
+  if (msg.flags.includes(MDN_SENT_FLAG)) { handled(); return; }
+  const mailboxId = msg.folder.mailboxId;
+  // The claim: $MDNSent added to the flags read under the mailbox lock (other flags kept);
+  // false when another request (second tab, other client) set it first.
+  const claim = async (): Promise<boolean> => (await prisma.$transaction((tx) => modifyFlags(
+    tx, [msg.id], (flags) => (flags.includes(MDN_SENT_FLAG) ? null : [...flags, MDN_SENT_FLAG]), { mailboxId },
+  ))).length > 0;
+  const release = () => prisma.$transaction((tx) => modifyFlags(
+    tx, [msg.id], (flags) => (flags.includes(MDN_SENT_FLAG) ? flags.filter((fl) => fl !== MDN_SENT_FLAG) : null), { mailboxId },
   ));
 
   if (parsed.data.action === 'ignore') {
-    await markHandled();
+    if (!(await claim())) { handled(); return; }
     res.json({ ok: true, sent: false });
     return;
   }
@@ -82,35 +86,46 @@ readReceiptRouter.post('/messages/:id/receipt', requireAuth, async (req: Request
   if (!user) { res.status(404).json({ error: 'Benutzer nicht gefunden' }); return; }
   const quota = await checkSendQuota(user.id);
   if (!quota.allowed) { res.status(403).json({ error: quota.message, code: 'MAILBOX_QUOTA_EXCEEDED' }); return; }
-  // 10.5 review: a read receipt is mail the account sends — it counts against the hourly
-  // send rate (storage submission-rate.ts, shared with /mail/send); over the limit 429.
-  const rate = await consumeSendRate({ userId: user.id, recipients: 1, protocol: 'receipt', ...(req.ip ? { ipAddress: req.ip } : {}) });
-  if (!rate.allowed) {
-    res.setHeader('Retry-After', String(rate.retryAfterSec));
-    res.status(429).json({ error: 'Sendelimit erreicht — die Lesebestätigung wurde nicht gesendet', code: 'SEND_RATE_LIMITED', reason: rate.reason, limit: rate.limit, retryAfter: rate.retryAfterSec });
-    return;
-  }
 
-  const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } });
-  const receipt = buildReadReceipt({
-    fromAddr: user.email,
-    fromName: user.displayName ?? '',
-    to,
-    originalMessageId: msg.messageId,
-    originalSubject: msg.subject,
-    finalRecipient: user.email,
-    reportingHost: settings?.publicHostname || user.domain.name,
-    mode: parsed.data.mode,
-  });
-  await getOutboundQueue().add('send', {
-    messageId: `mdn-${crypto.randomUUID()}`,
-    // null envelope sender: a receipt that cannot be delivered is not reported back
-    from: '',
-    to: [to],
-    senderUserId: user.id,
-    rawMessage: receipt.raw.toString('base64'),
-  }, await getOutboundJobOptions());
-  await markHandled();
+
+  // Claimed before anything is counted or sent: of two concurrent requests only one sends.
+  // Until the job is queued every failure removes the flag again, so the user can retry.
+  if (!(await claim())) { handled(); return; }
+  const recipient = to;
+  let queued = false;
+  try {
+    // 10.5 review: a read receipt is mail the account sends — it counts against the hourly
+    // send rate (storage submission-rate.ts, shared with /mail/send); over the limit 429.
+    const rate = await consumeSendRate({ userId: user.id, recipients: 1, protocol: 'receipt', ...(req.ip ? { ipAddress: req.ip } : {}) });
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Sendelimit erreicht — die Lesebestätigung wurde nicht gesendet', code: 'SEND_RATE_LIMITED', reason: rate.reason, limit: rate.limit, retryAfter: rate.retryAfterSec });
+      return;
+    }
+
+    const settings = await prisma.serverSettings.findUnique({ where: { id: 'singleton' }, select: { publicHostname: true } });
+    const receipt = buildReadReceipt({
+      fromAddr: user.email,
+      fromName: user.displayName ?? '',
+      to: recipient,
+      originalMessageId: msg.messageId,
+      originalSubject: msg.subject,
+      finalRecipient: user.email,
+      reportingHost: settings?.publicHostname || user.domain.name,
+      mode: parsed.data.mode,
+    });
+    await getOutboundQueue().add('send', {
+      messageId: `mdn-${crypto.randomUUID()}`,
+      // null envelope sender: a receipt that cannot be delivered is not reported back
+      from: '',
+      to: [recipient],
+      senderUserId: user.id,
+      rawMessage: receipt.raw.toString('base64'),
+    }, await getOutboundJobOptions());
+    queued = true;
+  } finally {
+    if (!queued) await release();
+  }
   log.info({ userId, id, mode: parsed.data.mode }, 'Read receipt queued');
   res.json({ ok: true, sent: true });
 });

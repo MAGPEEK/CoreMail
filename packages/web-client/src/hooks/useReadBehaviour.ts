@@ -8,6 +8,7 @@
 import { useEffect, useRef } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client.js';
+import { ApiError, toastError } from '../lib/errors.js';
 import type { Message } from '../api/types.js';
 import { usePreferences } from '../store/preferences.js';
 import { autoReadDelayMs, receiptAction, type ReceiptAction } from '../lib/readBehaviour.js';
@@ -56,6 +57,8 @@ export function useReadReceipt(msg: Message | undefined, opts: { ownMailbox: boo
     mutationFn: (body: { action: 'send' | 'ignore'; mode: 'manual' | 'automatic' }) =>
       api.post(`/mail/messages/${msg?.id ?? ''}/receipt`, body),
     onSettled: () => { if (msg) void qc.invalidateQueries({ queryKey: ['message', msg.id] }); },
+    // 10.24.4: another tab or device answered first (409 RECEIPT_HANDLED) — nothing to report
+    onError: (err) => { if (!(err instanceof ApiError && err.code === 'RECEIPT_HANDLED')) toastError(err); },
   });
   const autoSent = useRef<string | null>(null);
   useEffect(() => {

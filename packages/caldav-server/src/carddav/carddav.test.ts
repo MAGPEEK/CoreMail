@@ -161,8 +161,9 @@ test('groups: vCard 4 and Apple form are stored as groups, listed, reported and 
 
   const list = await dav('PROPFIND', AB, { headers: { Depth: '1' } });
   for (const id of ['erika', 'ben', 'grp-v4', 'grp-apple']) assert.match(list.text, new RegExp(`${id}\\.vcf`), id);
-  const multiget = await dav('REPORT', AB, { body: `<card:addressbook-multiget xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop><d:href>${AB}/grp-v4.vcf</d:href><d:href>${AB}/nope.vcf</d:href></card:addressbook-multiget>` });
+  const multiget = await dav('REPORT', AB, { body: `<card:addressbook-multiget xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop><d:href>${AB}/grp-v4.vcf</d:href><d:href>${AB}/nope.vcf</d:href><d:href>${AB}/grp-v4.vcf</d:href></card:addressbook-multiget>` });
   assert.match(multiget.text, /KIND:group/);
+  assert.equal((multiget.text.match(/<d:response>/g) ?? []).length, 2, 'a repeated href is answered once');
   assert.match(multiget.text, /404 Not Found/);
   const sync = await dav('REPORT', AB, { body: '<d:sync-collection xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:sync-token/><d:prop><d:getetag/></d:prop></d:sync-collection>' });
   assert.match(sync.text, /grp-apple\.vcf/);

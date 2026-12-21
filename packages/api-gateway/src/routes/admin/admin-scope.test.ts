@@ -84,6 +84,8 @@ const db: Record<string, Row[]> = {
   session: [],
   mailboxDelegate: [],
   sharedMailboxPerm: [],
+  folderPermission: [],
+  calendarShare: [],
 };
 const settings = { id: 'singleton', requireMfaForAdmins: false, auditLogEnabled: true };
 
@@ -231,6 +233,39 @@ test('mailboxes: scoped admins cannot edit organisation-wide admin accounts or a
   assert.deepEqual([r.status, r.json['code']], [403, 'FORBIDDEN_ROLE']);
   const c = await call('rmA', 'POST', '/mailboxes', { email: 'n2@a.example', displayName: 'N', password: 'x'.repeat(16), domainId: 'dA', role: 'HELP_DESK' });
   assert.deepEqual([c.status, c.json['code']], [403, 'FORBIDDEN_ROLE']);
+});
+
+test('mailboxes: a scoped admin cannot manage a user holding grants on another domain; in-scope grants are fine', async () => {
+  // grants embed their mailbox / calendar owner (the memory model has no relations)
+  const foreign = {
+    folderPermission: { id: 'fpB', granteeId: 'ua1', mailbox: { user: { domainId: 'dB', role: 'USER' }, sharedBox: null } },
+    sharedMailboxPerm: { id: 'spB', userId: 'ua1', sharedMailbox: { domainId: 'dB' } },
+    mailboxDelegate: { id: 'mdB', granteeId: 'ua1', mailbox: { user: { domainId: 'dB', role: 'USER' }, sharedBox: null } },
+    calendarShare: { id: 'csB', granteeId: 'ua1', calendar: { user: { domainId: 'dB', role: 'USER' } } },
+  };
+  const local = {
+    folderPermission: { id: 'fpA', granteeId: 'ua1', mailbox: { user: null, sharedBox: { domainId: 'dA' } } },
+    sharedMailboxPerm: { id: 'spA', userId: 'ua1', sharedMailbox: { domainId: 'dA' } },
+    mailboxDelegate: { id: 'mdA', granteeId: 'ua1', mailbox: { user: { domainId: 'dA', role: 'USER' }, sharedBox: null } },
+    calendarShare: { id: 'csA', granteeId: 'ua1', calendar: { user: { domainId: 'dA', role: 'USER' } } },
+  };
+  const remove = (id: string) => { for (const rows of Object.values(db)) { const i = rows.findIndex((r) => r['id'] === id); if (i >= 0) rows.splice(i, 1); } };
+  try {
+    for (const [model, row] of Object.entries(local)) db[model]!.push(row);
+    assert.notEqual((await call('rmA', 'PUT', '/mailboxes/ua1', { active: true })).status, 403, 'grants inside the scope only');
+    for (const [model, row] of Object.entries(foreign)) {
+      db[model]!.push(row);
+      const put = await call('rmA', 'PUT', '/mailboxes/ua1', { active: true });
+      assert.deepEqual([put.status, put.json['code']], [403, 'OUT_OF_SCOPE_ACCESS_HOLDER'], model);
+      const del = await call('rmA', 'DELETE', '/mailboxes/ua1');
+      assert.deepEqual([del.status, del.json['code']], [403, 'OUT_OF_SCOPE_ACCESS_HOLDER'], `${model} delete`);
+      // organisation-wide admins keep today's behaviour
+      assert.notEqual((await call('rmOrg', 'PUT', '/mailboxes/ua1', { active: true })).status, 403, `${model} unscoped`);
+      remove(String(row['id']));
+    }
+  } finally {
+    for (const row of [...Object.values(foreign), ...Object.values(local)]) remove(String(row['id']));
+  }
 });
 
 test('domains: only the scope, other domains 404', async () => {

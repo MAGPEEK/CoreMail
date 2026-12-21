@@ -351,8 +351,9 @@ test('REPORT: calendar-query (VTODO, time-range, prop-filter), multiget, sync-co
   assert.equal(((await query('<c:comp-filter name="VEVENT"/>')).text.match(/<d:response>/g) ?? []).length, 0, 'no events here');
 
   const multi = await dav('REPORT', LIST, { headers: { Depth: '1' }, ...xml(
-    `<c:calendar-multiget ${NS}><d:prop><d:getetag/><c:calendar-data/></d:prop><d:href>${LIST}dec.ics</d:href><d:href>${LIST}gone.ics</d:href></c:calendar-multiget>`) });
+    `<c:calendar-multiget ${NS}><d:prop><d:getetag/><c:calendar-data/></d:prop><d:href>${LIST}dec.ics</d:href><d:href>${LIST}gone.ics</d:href><d:href>${LIST}dec.ics</d:href><d:href>${LIST}gone.ics</d:href></c:calendar-multiget>`) });
   assert.match(multi.text, /SUMMARY:Dezember/);
+  assert.equal((multi.text.match(/<d:response>/g) ?? []).length, 2, 'a repeated href is answered once');
   assert.match(multi.text, /gone\.ics<\/d:href><d:status>HTTP\/1\.1 404 Not Found/);
 
   const sync = (token: string) => dav('REPORT', LIST, { headers: { Depth: '1' }, ...xml(

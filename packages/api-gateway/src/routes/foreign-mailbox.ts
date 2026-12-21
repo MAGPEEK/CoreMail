@@ -46,7 +46,7 @@
  * folders and their ancestors (non-selectable, without counts). Every
  * folder/message lookup is scoped to the resolved mailbox id, and moves never
  * leave it. Message writes go through the storage message store (moveMessages /
- * setFlags / touchMessages / expunge); deleting a folder (subfolders only with
+ * modifyFlags / touchMessages / expunge); deleting a folder (subfolders only with
  * ?recursive=true) moves the messages of the whole subtree to Trash first
  * (lib/folder-delete.ts). Expunged messages (tombstones) are only reachable
  * through the FULL_ACCESS /recoverable routes. Opening (aggregated), folder
@@ -57,7 +57,7 @@
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import {
-  prisma, moveMessages, setFlags, modifyFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
+  prisma, moveMessages, modifyFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
   reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, loadMailboxFolderAccess, accessToFolder, listableFolders,
   canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder, mayChangeFlags,
   canAdministerFolder, hasWriteRightSomewhere, folderRightsView, reparentedFolders, subfolderAuthorizer, folderNameCollision,
@@ -590,14 +590,19 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     }), res);
     if (!msg) return;
 
-    let flags = [...msg.flags];
-    if (parsed.data.read !== undefined) {
-      flags = parsed.data.read ? [...new Set([...flags, '\\Seen'])] : flags.filter((fl) => fl !== '\\Seen');
-    }
-    if (parsed.data.flagged !== undefined) {
-      flags = parsed.data.flagged ? [...new Set([...flags, '\\Flagged'])] : flags.filter((fl) => fl !== '\\Flagged');
-    }
-    if (parsed.data.flags) flags = parsed.data.flags.map(canonicalFlag);
+    // Applied to the flags read under the mailbox lock (modifyFlags): read / flagged change
+    // only their own flag, an explicit `flags` list replaces them all — as the own-mailbox route.
+    const { read, flagged } = parsed.data;
+    const explicitFlags = parsed.data.flags?.map(canonicalFlag);
+    const nextFlags = (current: string[]): string[] => {
+      if (explicitFlags) return explicitFlags;
+      let next = current;
+      if (read !== undefined) next = toggleFlag(next, '\\Seen', read) ?? next;
+      if (flagged !== undefined) next = toggleFlag(next, '\\Flagged', flagged) ?? next;
+      return next;
+    };
+    const sameFlags = (a: string[], b: string[]) => a.length === b.length && a.every((fl) => b.includes(fl));
+    const flags = nextFlags(msg.flags);
 
     let target: { id: string; name: string } | null = null;
     if (parsed.data.folderId) {
@@ -608,7 +613,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     if (moving && rejectRecoverableTarget(target!.name, res)) return;
     const source = accessOf(f, msg.folderId);
     const own = ownItem(f, msg);
-    const flagsChanged = flags.length !== msg.flags.length || flags.some((fl) => !msg.flags.includes(fl));
+    const flagsChanged = !sameFlags(flags, msg.flags);
     // \Deleted needs the delete right, every other flag the edit right (same rule as IMAP STORE)
     if ((flagsChanged && !mayChangeFlags(source, own, msg.flags, flags))
       || (moving && !(canDeleteItem(source, own) && canCreateItems(accessOf(f, target!.id))))) {
@@ -616,10 +621,19 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       return;
     }
     await prisma.$transaction(async (tx) => {
+      // recomputed on the current flags; a change the caller may not make (rights re-checked) is skipped
+      if (flagsChanged) {
+        await modifyFlags(tx, [msg.id], (current) => {
+          const next = nextFlags(current);
+          return sameFlags(next, current) || !mayChangeFlags(source, own, current, next) ? null : next;
+        }, { mailboxId: f.entry.mailboxId });
+      }
       if (moving) {
-        await moveMessages(tx, [msg.id], target!.id, { targetMailboxId: f.entry.mailboxId, sourceMailboxId: f.entry.mailboxId, data: { flags } });
-      } else {
-        await setFlags(tx, [{ id: msg.id, flags }], { mailboxId: f.entry.mailboxId });
+        // a message moved or expunged by a concurrent writer since the read is left alone
+        await moveMessages(tx, [msg.id], target!.id, {
+          targetMailboxId: f.entry.mailboxId, sourceMailboxId: f.entry.mailboxId,
+          where: { deletedAt: null, folderId: msg.folderId },
+        });
       }
     });
     if (moving) {
@@ -642,10 +656,10 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const expunged = req.query['hard'] === 'true' || !trash || msg.folderId === trash.id;
     if (expunged) {
       // tombstone — recoverable (Recover deleted items, FULL_ACCESS)
-      await prisma.$transaction((tx) => expunge(tx, [msg.id], { mailboxId }));
+      await prisma.$transaction((tx) => expunge(tx, [msg.id], { mailboxId, where: { deletedAt: null, folderId: msg.folderId } }));
     } else {
       await prisma.$transaction((tx) => moveMessages(tx, [msg.id], trash!.id, {
-        targetMailboxId: mailboxId, sourceMailboxId: mailboxId,
+        targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: { deletedAt: null, folderId: msg.folderId },
       }));
     }
     auditWrite(kind, req, f, 'mailbox.foreign.message.delete', {
@@ -681,7 +695,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     const sysFolder = (name: string) => prisma.folder.findFirst({ where: { mailboxId, name } });
     const moveTo = (targetId: string, list: string[], data?: { spamScore?: number }) =>
       prisma.$transaction((tx) => moveMessages(tx, list, targetId, {
-        targetMailboxId: mailboxId, sourceMailboxId: mailboxId, ...(data ? { data } : {}),
+        targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: { deletedAt: null }, ...(data ? { data } : {}),
       }));
     // flags re-read under the mailbox lock: a concurrent change to other flags is kept
     const toggle = (flag: string, on: boolean) => prisma.$transaction((tx) => modifyFlags(tx, found, (flags) => toggleFlag(flags, flag, on), { mailboxId }));

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
 import { createLogger, hashPassword } from '@coremail/core';
 import {
-  prisma, expunge, countRegexConditions, MAX_REGEX_CONDITIONS_PER_USER, saveOofSettings, getQuotaStatus,
+  prisma, countRegexConditions, MAX_REGEX_CONDITIONS_PER_USER, saveOofSettings, getQuotaStatus,
   reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, effectiveProtocolAccess, MAILBOX_ACCESS_ACTION_PREFIX,
   profilePhotoInfo,
 } from '@coremail/storage';
@@ -14,9 +14,9 @@ import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
 import { announceFolderListChange, renewFolders } from '@coremail/storage';
 import { allowedAreas, isAdminRole } from '../lib/rbac.js';
-import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxes, foreignMailboxRef } from '../lib/mailbox-access.js';
+import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxes, foreignMailboxRef, type SharedMailboxAccess } from '../lib/mailbox-access.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
-import { auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
+import { auditForeignOpen, auditForeignWrite, type ForeignAuditAction } from '../lib/foreign-audit.js';
 import { emptyFolder } from '../lib/empty-folder.js';
 import { auditOwner, auditRuleChange } from '../lib/owner-audit.js';
 import { parsePaging } from './mail.js';
@@ -867,11 +867,19 @@ function auditCompat(req: Request, sharedMailboxId: string, mailboxId: string, a
   auditForeignWrite(req, { kind: 'shared', id: sharedMailboxId, mailboxId }, action, changes);
 }
 
+/** Readable shared mailbox for a compat read route; audits the open like the 9.3 router (aggregated per hour). */
+async function readableCompat(req: Request, res: Response, id: string): Promise<SharedMailboxAccess | null> {
+  const access = await getReadableSharedMailbox(req.apiUser!.userId, id);
+  if (!access) { res.status(403).json({ error: 'Kein Lese-Zugriff auf diese Mailbox' }); return null; }
+  auditForeignOpen(req, { kind: 'shared', id, mailboxId: access.mailboxId, email: access.shared.email });
+  return access;
+}
+
 // GET /api/v1/user/shared-mailboxes/:id/folders
 userRouter.get('/shared-mailboxes/:id/folders', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
-  const access = await getReadableSharedMailbox(req.apiUser!.userId, id);
-  if (!access) { res.status(403).json({ error: 'Kein Lese-Zugriff auf diese Mailbox' }); return; }
+  const access = await readableCompat(req, res, id);
+  if (!access) return;
 
   const folders = await prisma.folder.findMany({
     where: { mailboxId: access.mailboxId },
@@ -889,8 +897,8 @@ userRouter.get('/shared-mailboxes/:id/folders/:folderId/messages', async (req: R
   const { id, folderId } = req.params as { id: string; folderId: string };
   const { limit, offset } = parsePaging(req.query);
 
-  const access = await getReadableSharedMailbox(req.apiUser!.userId, id);
-  if (!access) { res.status(403).json({ error: 'Kein Lese-Zugriff auf diese Mailbox' }); return; }
+  const access = await readableCompat(req, res, id);
+  if (!access) return;
 
   // Folder must belong to the shared mailbox
   const folder = await prisma.folder.findFirst({
@@ -918,8 +926,8 @@ userRouter.get('/shared-mailboxes/:id/folders/:folderId/messages', async (req: R
 // GET /api/v1/user/shared-mailboxes/:id/messages/:messageId — full message
 userRouter.get('/shared-mailboxes/:id/messages/:messageId', async (req: Request, res: Response) => {
   const { id, messageId } = req.params as { id: string; messageId: string };
-  const access = await getReadableSharedMailbox(req.apiUser!.userId, id);
-  if (!access) { res.status(403).json({ error: 'Kein Lese-Zugriff auf diese Mailbox' }); return; }
+  const access = await readableCompat(req, res, id);
+  if (!access) return;
 
   const message = await prisma.message.findFirst({
     where: { id: messageId, folder: { mailboxId: access.mailboxId }, deletedAt: null },
@@ -1110,14 +1118,10 @@ userRouter.post('/shared-mailboxes/:id/folders/:folderId/empty', async (req: Req
   });
   if (!folder) { res.status(404).json({ error: 'Ordner nicht gefunden' }); return; }
 
-  // v8.1: expunge tombstones (recoverable for DELETED_ITEM_RETENTION_DAYS)
-  const live = await prisma.message.findMany({ where: { folderId, deletedAt: null }, select: { id: true } });
-  await prisma.$transaction(async (tx) => {
-    if (live.length > 0) await expunge(tx, live.map((m) => m.id), { mailboxId: access.mailboxId, where: { folderId, deletedAt: null } });
-    await tx.folder.update({ where: { id: folderId }, data: { totalCount: 0, unreadCount: 0 } });
-  });
-  auditCompat(req, id, access.mailboxId, 'mailbox.foreign.folder.empty', { folderId, name: folder.name, expunged: live.length });
-  res.json({ deleted: live.length });
+  // v8.1: expunge tombstones (recoverable for DELETED_ITEM_RETENTION_DAYS); batched, counters recounted
+  const deleted = await emptyFolder(access.mailboxId, folderId);
+  auditCompat(req, id, access.mailboxId, 'mailbox.foreign.folder.empty', { folderId, name: folder.name, expunged: deleted });
+  res.json({ deleted });
 });
 
 // Folder + message operations of the 9.3 webmail (shared + delegated):

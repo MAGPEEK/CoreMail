@@ -308,6 +308,31 @@ export function refuseOversizedMultiget(res: Response, report: ReportRequest): b
   return true;
 }
 
+/** Calendar/address data one REPORT may produce in total (expanded instances, multiget objects). */
+export const EXPAND_BUDGET_BYTES = 16 * 1024 * 1024;
+
+/** Multiget hrefs naming distinct resources (first href per id, request order kept). */
+export function uniqueMultigetHrefs(hrefs: string[], ext: '.ics' | '.vcf'): Array<{ href: string; id: string }> {
+  const seen = new Set<string>();
+  const out: Array<{ href: string; id: string }> = [];
+  for (const href of hrefs) {
+    const id = resourceIdFromHref(href, ext);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ href, id });
+  }
+  return out;
+}
+
+/**
+ * Running total of the object data a multiget writes: `spend(data)` is false once the
+ * total passes the budget — the caller then answers like refuseOversizedMultiget.
+ */
+export function multigetBudget(bytes = EXPAND_BUDGET_BYTES): (data: string) => boolean {
+  let left = bytes;
+  return (data) => (left -= Buffer.byteLength(data)) >= 0;
+}
+
 export function principalHref(userId: string): string {
   return `/dav/principals/${encodeURIComponent(userId)}/`;
 }

@@ -23,3 +23,6 @@ export const LIMITS: JmapLimits = {
 
 /** RFC 8621 §1.3.3 maxDelayedSend (seconds) — upper bound for FUTURERELEASE (RFC 4865). */
 export const MAX_DELAYED_SEND_SEC = 30 * 24 * 3600;
+
+/** Running cap on blob bytes one Blob/get or Email/parse call emits: 500 ids × a 50 MB blob would exhaust memory. */
+export const MAX_BLOB_GET_BYTES = 64 * 1024 * 1024;

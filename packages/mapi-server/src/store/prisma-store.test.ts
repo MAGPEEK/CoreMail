@@ -165,6 +165,29 @@ test('deleteMessages tombstones (recoverable) and fixes the counters; moveOrCopy
   assert.equal(audits.length, 0, 'nothing is audited in the own mailbox');
 });
 
+test('moveOrCopy: a message another client moved or expunged after the lookup is skipped, not pulled into the target', async () => {
+  addMessage('m1', 'inbox', 1);
+  addMessage('m2', 'inbox', 2);
+  // the quota check runs between the lookup and the move: IMAP moves m1 to Trash and expunges m2 there
+  writeBlocked = false;
+  const storeRace = createPrismaStore({
+    enqueue: async () => undefined, now: () => new Date(0), sendAllowed: async () => true, allowedSenders: async () => [],
+    writeBlocked: async () => {
+      db.messages.find((m) => m['id'] === 'm1')!['folderId'] = 'trash';
+      db.messages.find((m) => m['id'] === 'm2')!['deletedAt'] = new Date(0);
+      return false;
+    },
+    limits: async () => limits, audit: async () => undefined,
+    localIds: createRedisLocalIdStore(() => redis, () => NOW_MS),
+  });
+  const otherMailbox = { ...OWN, mailboxId: 'mb4' };
+  db.folders.push({ id: 'other', mailboxId: 'mb4', name: 'INBOX', displayName: 'INBOX', parentId: null, totalCount: 0, unreadCount: 0, createdAt: new Date(0), sortOrder: 0 });
+  assert.equal(await storeRace.moveOrCopy({ mailbox: OWN, folderId: 'inbox' }, { mailbox: otherMailbox, folderId: 'other' }, [1, 2], false), 0);
+  assert.deepEqual(db.messages.map((m) => m['folderId']), ['trash', 'inbox']);
+  assert.equal(db.folders.find((f) => f['id'] === 'other')!['totalCount'], 0);
+  assert.equal(db.folders.find((f) => f['id'] === 'inbox')!['totalCount'], 2, 'source counter untouched by the skipped rows');
+});
+
 test('10.9.6 moveOrCopy: over the hard quota a copy is refused (MailboxFullError), a move inside the mailbox is not', async () => {
   addMessage('m1', 'inbox', 1);
   writeBlocked = true;

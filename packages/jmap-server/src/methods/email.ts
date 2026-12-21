@@ -16,6 +16,7 @@ import { applyEmailChange, destroyEmail, storeEmailFromRaw } from '../mail/write
 import { resolveBlob } from '../blobs.js';
 import { assertMessageSize } from '../mail/size-limit.js';
 import { LIMITS } from '../settings.js';
+import { MAX_BLOB_GET_BYTES } from '../limits.js';
 import { applyPatch, assertState, pageFields, paginate, parseGetArgs, parseSetArgs, parseDate } from './common.js';
 import { changedMessageIds, parseMaxChanges } from './email-changes.js';
 import { parseSort, queryEmailIds } from './email-query.js';
@@ -438,7 +439,9 @@ registerMethod('Email/copy', CAP_MAIL, async (args, ctx) => {
       responses.push({ name: 'error', args: { type: 'stateMismatch' } });
     } else {
       const r = await runEmailSet(from, ctx, {}, {}, copiedSourceIds);
-      responses.push({ name: 'Email/set', args: setResponse(from.accountId, destroyOld, await emailState(from.mailboxId), r) });
+      const setResp = setResponse(from.accountId, destroyOld, await emailState(from.mailboxId), r);
+      auditForeignAccess(ctx.user, from, emailSetAccessEvents({}, setResp));
+      responses.push({ name: 'Email/set', args: setResp });
     }
   }
   return responses;
@@ -455,9 +458,13 @@ registerMethod('Email/parse', CAP_MAIL, async (args, ctx) => {
   const badProps = invalidEmailProperties(opts.properties);
   if (badProps.length) throw new MethodError('invalidArguments', `Unknown properties: ${badProps.join(', ')}`);
   const parsed: JsonObject = {}; const notParsable: string[] = []; const notFound: string[] = [];
+  let parsedBytes = 0;
   for (const blobId of blobIds as string[]) {
     const blob = await resolveBlob(account, blobId);
     if (!blob) { notFound.push(blobId); continue; }
+    // the parsed output (body values, headers) is bounded by the source size; outside the try so it is not turned into notParsable
+    parsedBytes += blob.buffer.length;
+    if (parsedBytes > MAX_BLOB_GET_BYTES) throw requestTooLarge();
     try {
       const p = await parseRawMessage(blob.buffer);
       const pseudo: MappableMessage = {

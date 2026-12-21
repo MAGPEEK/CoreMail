@@ -49,7 +49,7 @@ installFakePrisma({
     findUnique: (a) => {
       const q = a as { where: Row; select?: Row };
       const id = String(q.where['id']);
-      if (id.startsWith('actor-')) return applySelect({ id, role: id.slice(6), active: true }, q.select);
+      if (id.startsWith('actor-')) return applySelect({ id, role: id.slice(6), active: true, authSource: 'LOCAL' }, q.select);
       return applySelect(users[id] ?? null, q.select);
     },
     update: (a) => { const q = a as { where: Row; data: Row }; return { ...users[String(q.where['id'])], ...q.data }; },
@@ -205,4 +205,14 @@ test('HELP_DESK may not manage a USER holding a share of an admin calendar; ORGA
   // an admin target keeps the role message
   const admin = await call('DELETE', '/api/v1/admin/mailboxes/actor-SERVER_MANAGEMENT', 'RECIPIENT_MANAGEMENT');
   assert.deepEqual([admin.status, admin.json['code'], admin.json['error']], [403, 'FORBIDDEN_ROLE', 'Only Organization Management may delete admin accounts']);
+});
+
+test('the own password via PUT /mailboxes/:id needs re-authentication (as the self-service change)', async () => {
+  for (const role of ['ORGANIZATION_MANAGEMENT', 'HELP_DESK']) {
+    const r = await call('PUT', `/api/v1/admin/mailboxes/actor-${role}`, role, { password: 'N3w-Passw0rd!long' });
+    assert.deepEqual([r.status, r.json['code']], [403, 'REAUTH_REQUIRED'], role);
+  }
+  // other fields of the own account (and another account's password) need none
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/actor-ORGANIZATION_MANAGEMENT', 'ORGANIZATION_MANAGEMENT', { displayName: 'Me' })).json['code'], 'REAUTH_REQUIRED');
+  assert.notEqual((await call('PUT', '/api/v1/admin/mailboxes/u1', 'ORGANIZATION_MANAGEMENT', { password: 'N3w-Passw0rd!long' })).json['code'], 'REAUTH_REQUIRED');
 });

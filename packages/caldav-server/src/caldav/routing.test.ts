@@ -247,11 +247,29 @@ test('REPORT reaches its handler: calendar-query returns calendar-data with ETag
 test('REPORT calendar-multiget returns found resources and 404 entries', async () => {
   const res = await dav('REPORT', CAL, {
     body: `<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>
-      <d:href>${CAL}/ev-tz.ics</d:href><d:href>${CAL}/missing.ics</d:href></c:calendar-multiget>`,
+      <d:href>${CAL}/ev-tz.ics</d:href><d:href>${CAL}/missing.ics</d:href><d:href>${CAL}/ev-tz.ics</d:href><d:href>https://x.example${CAL}/ev-tz.ics</d:href></c:calendar-multiget>`,
   });
   assert.equal(res.status, 207);
   assert.match(res.text, /Planning v2/);
+  assert.equal((res.text.match(/<d:response>/g) ?? []).length, 2, 'repeated hrefs (also absolute) are answered once');
   assert.match(res.text, /missing\.ics<\/d:href><d:status>HTTP\/1.1 404 Not Found/);
+});
+
+test('REPORT calendar-multiget past the data budget: 403 DAV:number-of-matches-within-limits', async () => {
+  const huge = ICS_ALLDAY.replace('CLASS:PRIVATE', `X-PAD:${'z'.repeat(9 * 1024 * 1024)}`);
+  for (const id of ['ev-huge1', 'ev-huge2']) {
+    db.calendarEvent.rows.push({ id, calendarId: 'cal1', uid: `${id}@test`, icalData: huge, classification: 'PUBLIC', updatedAt: tick(),
+      dtStart: new Date('2026-01-10'), dtEnd: new Date('2026-01-11'), allDay: true, recurring: false, rrule: null });
+  }
+  const body = (ids: string[]) => `<c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop>${ids.map((id) => `<d:href>${CAL}/${id}.ics</d:href>`).join('')}</c:calendar-multiget>`;
+  try {
+    assert.equal((await dav('REPORT', CAL, { body: body(['ev-huge1', 'ev-huge1', 'ev-huge1']) })).status, 207, 'duplicates are not counted again');
+    const over = await dav('REPORT', CAL, { body: body(['ev-huge1', 'ev-huge2']) });
+    assert.equal(over.status, 403);
+    assert.match(over.text, /<d:error[^>]*><d:number-of-matches-within-limits\/><\/d:error>/);
+  } finally {
+    db.calendarEvent.rows.splice(0, db.calendarEvent.rows.length, ...db.calendarEvent.rows.filter((r) => !String(r['id']).startsWith('ev-huge')));
+  }
 });
 
 test('REPORT calendar-multiget with more than 1000 hrefs: 403 DAV:number-of-matches-within-limits', async () => {

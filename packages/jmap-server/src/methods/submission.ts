@@ -23,6 +23,7 @@ import { checkEnvelopeMailFrom, checkSubmissionSendersFor } from '../mail/sender
 import { MAX_DELAYED_SEND_SEC } from '../limits.js';
 import { listIdentities } from './identity.js';
 import { runEmailSet, setResponse } from './email.js';
+import { auditForeignAccess, emailSetAccessEvents } from '../access-audit.js';
 import { compareBy, pageFields, paginate, parseGetArgs, parseSetArgs, pick, parseDate, utc } from './common.js';
 import type { AccountContext, JsonObject, MethodContext } from '../types.js';
 
@@ -403,7 +404,9 @@ registerMethod('EmailSubmission/set', CAP_SUBMISSION, async (args, ctx) => {
     } else {
       const eOld = await emailState(account.mailboxId);
       const r = await runEmailSet(account, ctx, {}, emailUpdates, emailDestroys);
-      responses.push({ name: 'Email/set', args: setResponse(account.accountId, eOld, await emailState(account.mailboxId), r) });
+      const setResp = setResponse(account.accountId, eOld, await emailState(account.mailboxId), r);
+      auditForeignAccess(ctx.user, account, emailSetAccessEvents(emailUpdates, setResp));
+      responses.push({ name: 'Email/set', args: setResp });
     }
   }
   return responses;

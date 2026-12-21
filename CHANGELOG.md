@@ -13,6 +13,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.4] — 2026-12-21 — Audit fixes: service crashes, admin rights, shared mailboxes
+
+### Security
+
+- JMAP Blob/get de-duplicates ids and caps a response at 64 MiB; Blob/upload checks the size before joining sources; Email/parse capped at 64 MiB.
+- CalDAV/CardDAV multiget answers repeated hrefs once and caps object data at 16 MiB (403 `number-of-matches-within-limits`).
+- An admin's own password change in `PUT /admin/mailboxes/:id` and MCP token creation need re-authentication.
+- Domain-scoped admins cannot manage users holding grants on another domain's mailbox or calendar.
+- The self-service reset link is not sent to the own mailbox while app passwords or active ActiveSync devices exist.
+
+### Fixed
+
+- Shared mailboxes (webmail): flag changes no longer overwrite concurrent flags; moves and deletes skip messages moved or deleted meanwhile.
+- Read receipts are sent once and keep other flags; a failed send can be retried.
+- Older shared-mailbox routes audit the access; emptying a large shared folder is batched.
+- JMAP copy with destroy-original and submission side effects on foreign mailboxes are audited.
+- MAPI moves skip messages moved or deleted meanwhile.
+
+---
+
 ## [10.24.3] — 2026-12-21 — Shared folders with a lower-case default name open again over IMAP
 
 ### Fixed

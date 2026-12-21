@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.24.4** — Audit-Fixes: Speichergrenzen in JMAP/CalDAV, erneute Anmeldung und Domain-Grenze für Admins, Markierungen in geteilten Postfächern, Lesebestätigung nur einmal ([Release Notes](releases/v10.24.4.md)).
 - **v10.24.3** — IMAP-Punkt-Modus: geteilte Ordner mit klein geschriebenem Standardnamen lassen sich wieder öffnen; Warnung zu ausgeblendeten Ordnern nur einmal ([Release Notes](releases/v10.24.3.md)).
 - **v10.24.2** — IMAP-Punkt-Modus: Standardordner geteilter Postfächer unter ihren Webmail-Namen, in Outlook sichtbar ([Release Notes](releases/v10.24.2.md)).
 - **v10.24.1** — Synchronisierungs-Hilfsordner in der Webmail immer ausgeblendet; IMAP-Debug-Log nennt die Ordner ([Release Notes](releases/v10.24.1.md)).

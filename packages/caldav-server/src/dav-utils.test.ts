@@ -10,10 +10,26 @@ const {
   checkPreconditions,
   collectionTag,
   etagFor,
+  multigetBudget,
   parseReportRequest,
   resourceIdFromHref,
   syncTokenFor,
+  uniqueMultigetHrefs,
 } = await import('./dav-utils.js');
+
+test('uniqueMultigetHrefs drops hrefs naming the same resource, keeping the first in order', () => {
+  assert.deepEqual(uniqueMultigetHrefs(['/c/a.ics', '/c/b.ics', 'https://h/c/a.ics', '/c/a%2Eics.ics', '/c/b.ics'], '.ics'), [
+    { href: '/c/a.ics', id: 'a' }, { href: '/c/b.ics', id: 'b' }, { href: '/c/a%2Eics.ics', id: 'a.ics' },
+  ]);
+});
+
+test('multigetBudget is false once the running total of data bytes passes the budget', () => {
+  const spend = multigetBudget(10);
+  assert.equal(spend('12345'), true);
+  assert.equal(spend('12345'), true, 'exactly at the budget');
+  assert.equal(spend('x'), false);
+  assert.equal(multigetBudget(3)('ää'), false, 'counts UTF-8 bytes, not characters');
+});
 
 test('etagFor is a quoted strong ETag that changes with updatedAt and id', () => {
   const t1 = new Date('2026-01-01T00:00:00.000Z');

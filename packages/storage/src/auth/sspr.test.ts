@@ -28,7 +28,7 @@ const ON = { enabled: true, recoveryEmail: true, ownMailbox: true, allowAdmins: 
 
 beforeEach(() => {
   for (const t of ['user', 'userMfa', 'session', 'appPassword', 'passwordResetToken', 'serverSettings',
-    'domain', 'mailbox', 'recoveryEmail', 'mailboxDelegate', 'folderPermission', 'webAuthnCredential'] as const) db[t].rows = [];
+    'domain', 'mailbox', 'recoveryEmail', 'mailboxDelegate', 'folderPermission', 'activeSyncDevice', 'webAuthnCredential'] as const) db[t].rows = [];
   redis.store.clear();
 });
 
@@ -89,6 +89,20 @@ test('plan: own mailbox is skipped while a delegate or a folder read grant exist
   const rec = await auth.planPasswordReset('alice@example.com', ON);
   assert.ok(rec.ok);
   assert.deepEqual(rec.channels, [{ kind: 'recovery', address: 'alice@private.example.net' }]);
+});
+
+test('plan: own mailbox is skipped while an app password or a live ActiveSync device exists', async () => {
+  const uid = await addUser('alice@example.com');
+  await db.appPassword.create({ data: { userId: uid, name: 'phone', hash: 'h' } });
+  assert.equal(await auth.mailboxReadableByOthers(uid), true);
+  assert.deepEqual(await auth.planPasswordReset('alice@example.com', ON), { ok: false, reason: 'no_channel', userId: uid });
+
+  db.appPassword.rows = [];
+  await db.activeSyncDevice.create({ data: { userId: uid, deviceId: 'd1', status: 'WIPED' } });
+  await db.activeSyncDevice.create({ data: { userId: uid, deviceId: 'd2', status: 'BLOCKED' } });
+  assert.equal(await auth.mailboxReadableByOthers(uid), false, 'wiped / blocked devices read nothing');
+  await db.activeSyncDevice.create({ data: { userId: uid, deviceId: 'd3', status: 'OK' } });
+  assert.equal(await auth.mailboxReadableByOthers(uid), true);
 });
 
 test('plan: an unconfirmed recovery address is never used; the method switches apply', async () => {

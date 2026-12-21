@@ -86,6 +86,15 @@ user) and puts it on `req.apiUser.adminScope` — never from the token.
 - Scoped admins cannot change, reset, sign out or delete admin accounts
   (`canManageAccount`: admin accounts are ORGANIZATION_MANAGEMENT-only), so an
   organisation-wide admin account inside their domain is out of reach too.
+- Grants outside the scope (`mayManageAccount` / `refuseManageAccount` in
+  `lib/rbac.ts`): a scoped admin cannot change, reset, change the sign-in of or
+  delete a USER of its domain who holds a delegation, folder permission,
+  shared-mailbox permission or calendar share on a mailbox or calendar of
+  another domain (`403 OUT_OF_SCOPE_ACCESS_HOLDER`) — taking over that user
+  would read the other domain's mail. A mailbox counts as inside only when its
+  owner (user or shared mailbox) is provably in the scope. Organisation-wide
+  admins are not affected; grants on an admin's mailbox or calendar stay
+  `ADMIN_ACCESS_HOLDER` (ORGANIZATION_MANAGEMENT only) for every other role.
 - Scoped admins create USER accounts only (`canAssignRole`).
 - Delegations and shared-mailbox permissions: the grantee must be inside the
   scope as well (`404 Grantee not found` / `User not found`), and an admin other
@@ -313,7 +322,7 @@ certificate routes keep the admin-MFA rule.
 | `GET /mcp/settings` | every admin role, scoped too (switch state, endpoint URL, limits); the IP allowlist and the open-session count only with read access to `servers` (never for a scoped admin) |
 | `PUT /mcp/settings` (switch, IP allowlist) | servers write → **org** |
 | `GET /mcp/tokens` | own tokens only, scoped too; `?all=true` → ORGANIZATION_MANAGEMENT (`FORBIDDEN_ROLE` otherwise) |
-| `POST /mcp/tokens`, `DELETE /mcp/tokens/:id` | every admin role incl. VIEW_ONLY_ORG (own personal credential — `PERSONAL_ADMIN_WRITES` in `routes/admin/index.ts`); `mode: write` only for a role with a write area or a narrow write action (VIEW_ONLY_ORG: read tokens); another admin's token answers 404 unless the caller is ORGANIZATION_MANAGEMENT |
+| `POST /mcp/tokens`, `DELETE /mcp/tokens/:id` | every admin role incl. VIEW_ONLY_ORG (own personal credential — `PERSONAL_ADMIN_WRITES` in `routes/admin/index.ts`); creating needs re-authentication (`currentPassword`, `mfaCode` or a passkey assertion, `403 REAUTH_REQUIRED` / `REAUTH_FAILED`, `429 REAUTH_LOCKED`); `mode: write` only for a role with a write area or a narrow write action (VIEW_ONLY_ORG: read tokens); another admin's token answers 404 unless the caller is ORGANIZATION_MANAGEMENT |
 | `/mcp` (the MCP endpoint itself, not under `/api/v1/admin`) | every tool call runs the admin routes above **as the token's admin**: current role, management scope, redaction and the decisions of this table apply unchanged; read tokens list and call read tools only; `tools/list` hides tools the role can never use |
 
 ## Tests

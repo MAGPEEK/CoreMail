@@ -38,7 +38,9 @@ import {
   preconditionHeaders,
   principalHref,
   requireOwnPath,
-  resourceIdFromHref,
+  EXPAND_BUDGET_BYTES,
+  multigetBudget,
+  uniqueMultigetHrefs,
   sendDavError, refuseOversizedMultiget,
   sendMultistatus,
   sendReadOnlyProppatch,
@@ -530,8 +532,7 @@ interface DataOptions {
 
 /** Widest CALDAV:expand range: wider ones are refused (each instance is a full copy). */
 export const MAX_EXPAND_RANGE_MS = 366 * 86_400_000;
-/** Expanded calendar data one REPORT may produce in total. */
-export const EXPAND_BUDGET_BYTES = 16 * 1024 * 1024;
+export { EXPAND_BUDGET_BYTES };
 
 /** CALDAV:expand / CALDAV:limit-recurrence-set inside the requested calendar-data (RFC 4791 §9.6). */
 function dataOptions(el: XmlEl | null): DataOptions | { invalid: string } | { tooWide: true } {
@@ -586,14 +587,17 @@ async function calendarReport(req: Request, res: Response, userId: string, calen
   type Row = { id: string; icalData: string; classification: string; updatedAt: Date; dtStart: Date; dtEnd: Date; allDay: boolean; recurring: boolean; rrule: string | null };
 
   const viewOf = (event: Row): EventView | null => granteeView(event.icalData, event.classification, isOwner);
-  const appendEvent = (event: Row, view: EventView): void => {
+  /** Returns the calendar data written ('' without calendar-data). */
+  const appendEvent = (event: Row, view: EventView): string => {
     const r = doc.ele('d:response');
     r.ele('d:href').txt(eventHref(userId, calendarId, event.id));
     const ps = r.ele('d:propstat');
     const prop = ps.ele('d:prop');
     prop.ele('d:getetag').txt(viewEtag(event.id, event.updatedAt, view));
-    if (report.wantsData) prop.ele('c:calendar-data').txt(renderCalendarData(view.data, opts));
+    const data = report.wantsData ? renderCalendarData(view.data, opts) : '';
+    if (report.wantsData) prop.ele('c:calendar-data').txt(data);
     ps.ele('d:status').txt('HTTP/1.1 200 OK');
+    return data;
   };
   const appendNotFound = (href: string): void => {
     const r = doc.ele('d:response');
@@ -603,15 +607,16 @@ async function calendarReport(req: Request, res: Response, userId: string, calen
 
   if (report.kind === 'calendar-multiget') {
     if (refuseOversizedMultiget(res, report)) return;
-    const ids = report.hrefs.map((h) => resourceIdFromHref(h, '.ics'));
-    const rows = await prisma.calendarEvent.findMany({ where: { calendarId, id: { in: ids } }, select });
+    const targets = uniqueMultigetHrefs(report.hrefs, '.ics');
+    const rows = await prisma.calendarEvent.findMany({ where: { calendarId, id: { in: targets.map((t) => t.id) } }, select });
     const byId = new Map(rows.map((r) => [r.id, r]));
-    report.hrefs.forEach((href, i) => {
-      const row = byId.get(ids[i] ?? '');
+    const spend = multigetBudget();
+    for (const { href, id } of targets) {
+      const row = byId.get(id);
       const view = row ? viewOf(row) : null;
       if (!row || !view) appendNotFound(href);
-      else appendEvent(row, view);
-    });
+      else if (!spend(appendEvent(row, view))) { sendDavError(res, 403, 'd:number-of-matches-within-limits'); return; }
+    }
     sendMultistatus(res, doc);
     return;
   }

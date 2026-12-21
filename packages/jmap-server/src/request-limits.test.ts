@@ -10,10 +10,14 @@ import type { AddressInfo } from 'node:net';
 
 type Row = Record<string, unknown>;
 const queries: Array<{ model: string; where: Row }> = [];
+const BIG = 'x'.repeat(1024 * 1024); // body of the fake messages "big*" (p-big<n>-text blobs, 1 MiB each)
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
   message: {
-    findFirst: async (a: { where: Row }) => { queries.push({ model: 'message', where: a.where }); return null; },
+    findFirst: async (a: { where: Row }) => {
+      queries.push({ model: 'message', where: a.where });
+      return String(a.where['id'] ?? '').startsWith('big') ? { bodyText: BIG, bodyHtml: '' } : null;
+    },
   },
   attachment: {
     findFirst: async (a: { where: Row }) => { queries.push({ model: 'attachment', where: a.where }); return null; },
@@ -219,6 +223,43 @@ describe('Blob/upload method', () => {
     const [name, args] = res.methodResponses[0]!;
     assert.equal(name, 'error');
     assert.equal((args as Row)['type'], 'accountReadOnly');
+  });
+
+  test('blobId sources over maxSizeUpload → tooLarge, stops resolving at the first source over the limit', async () => {
+    const accounts = new Map([['rw', account('rw')]]);
+    const data = Array.from({ length: 60 }, () => ({ blobId: 'p-big1-text' })); // 60 × 1 MiB > 50 MiB
+    queries.length = 0;
+    const req = parseRequest({ using: [CAP_CORE, CAP_BLOB], methodCalls: [['Blob/upload', { accountId: 'rw', create: { c1: { data } } }, 'c0']] });
+    const res = await processRequest(req, user, accounts, 's');
+    const [name, args] = res.methodResponses[0]!;
+    assert.equal(name, 'Blob/upload');
+    assert.equal(((args as Row)['notCreated'] as Record<string, Row>)['c1']?.['type'], 'tooLarge');
+    assert.equal(queries.length, 51); // the 51st MiB crosses the limit; nothing is concatenated
+  });
+});
+
+describe('Blob/get method', () => {
+  test('a repeated id gets one entry', async () => {
+    const accounts = new Map([['rw', account('rw')]]);
+    const req = parseRequest({
+      using: [CAP_CORE, CAP_BLOB],
+      methodCalls: [['Blob/get', { accountId: 'rw', ids: ['p-big1-text', 'p-big1-text', 'p-none-text', 'p-none-text'], properties: ['size'] }, 'c0']],
+    });
+    const res = await processRequest(req, user, accounts, 's');
+    const [name, args] = res.methodResponses[0]!;
+    assert.equal(name, 'Blob/get');
+    assert.deepEqual((args as Row)['list'], [{ id: 'p-big1-text', size: BIG.length }]);
+    assert.deepEqual((args as Row)['notFound'], ['p-none-text']);
+  });
+
+  test('more emitted data than the response cap → requestTooLarge', async () => {
+    const accounts = new Map([['rw', account('rw')]]);
+    const ids = Array.from({ length: 60 }, (_, i) => `p-big${i}-text`); // 60 × 1 MiB as base64 > 64 MiB
+    const req = parseRequest({ using: [CAP_CORE, CAP_BLOB], methodCalls: [['Blob/get', { accountId: 'rw', ids, properties: ['data:asBase64'] }, 'c0']] });
+    const res = await processRequest(req, user, accounts, 's');
+    const [name, args] = res.methodResponses[0]!;
+    assert.equal(name, 'error');
+    assert.equal((args as Row)['type'], 'requestTooLarge');
   });
 });
 
