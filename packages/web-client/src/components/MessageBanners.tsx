@@ -53,7 +53,7 @@ export function MessageBanners({ msg, folder }: { msg: Message; folder: Folder |
   const loc = { id: msg.id, folderId: msg.folderId ?? selectedFolderId ?? '' };
   const banners = messageBanners({
     spamScore: msg.spamScore, inJunkFolder, inDraftsFolder: folder?.name === 'Drafts', foreign,
-    scheduledAt: msg.scheduledAt, scheduledStatus: msg.scheduledStatus, receiptAction: receipt.action,
+    scheduledAt: msg.scheduledAt, scheduledStatus: msg.scheduledStatus, date: msg.date, receiptAction: receipt.action,
   });
 
   return (

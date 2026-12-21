@@ -18,6 +18,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Fixed
 
 - **DKIM record in an old key format.** Since 3.17.46 the BCP showed the DKIM public key as a bare PKCS#1 RSAPublicKey (`p=MIIBCg…`). Common verifiers only read the SubjectPublicKeyInfo form (`p=MIIBIj…`), so signatures could not be checked and some receivers rejected mail. The BCP now shows the standard form, "DNS-Einrichtung prüfen" warns about a record in the old form and shows the value to publish instead, and activating a new key is refused while its record is still in the old form.
+- **Normal sends looked scheduled.** The few seconds a sent mail waits so it can be undone made its sent copy show "Geplanter Versand abgeschlossen". The banner now only appears for a send time the user chose.
+
+### Changed
+
+- **Undo send waits 5 seconds by default** (was 10). Accounts that already saved a choice in Einstellungen keep it.
 
 ---
 

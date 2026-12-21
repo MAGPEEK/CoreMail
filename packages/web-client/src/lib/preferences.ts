@@ -85,7 +85,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   view: {
     density: 'normal', readingPane: 'right', groupByConversation: false,
     sortBy: 'date', sortDir: 'desc', conversationOrder: 'newestFirst',
-    shortcutsEnabled: true, shortcutSet: 'coremail', sendDelaySec: 10, newMailNotification: 'toast',
+    shortcutsEnabled: true, shortcutSet: 'coremail', sendDelaySec: 5, newMailNotification: 'toast',
   },
   theme: { mode: 'system', accentRgb: null },
   regional: { language: 'de', timeZone: '', dateFormat: 'dd.MM.yyyy', timeFormat: '24h' },

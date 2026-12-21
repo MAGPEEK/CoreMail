@@ -140,9 +140,9 @@ test('pendingCount / subscribers follow starting + held sends', async () => {
 });
 
 test('normalizeSendDelay accepts only the offered options', () => {
-  assert.equal(DEFAULT_SEND_DELAY_SEC, 10);
+  assert.equal(DEFAULT_SEND_DELAY_SEC, 5);
   for (const v of [0, 5, 10, 20, 30]) assert.equal(normalizeSendDelay(v), v);
-  assert.equal(normalizeSendDelay(7), 10);
-  assert.equal(normalizeSendDelay('x'), 10);
-  assert.equal(normalizeSendDelay(undefined), 10);
+  assert.equal(normalizeSendDelay(7), 5);
+  assert.equal(normalizeSendDelay('x'), 5);
+  assert.equal(normalizeSendDelay(undefined), 5);
 });

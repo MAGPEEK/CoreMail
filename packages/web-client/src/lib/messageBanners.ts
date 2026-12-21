@@ -12,6 +12,8 @@ export interface BannerInput {
   foreign: boolean;
   scheduledAt?: string | null | undefined;
   scheduledStatus?: string | null | undefined;
+  /** the message's Date header (send time); tells a chosen send time from the undo-send hold */
+  date?: string | null | undefined;
   /** useReadReceipt's action ('ask' shows the banner) */
   receiptAction: string;
 }
@@ -26,6 +28,9 @@ export interface Banners {
   scheduled: boolean;
 }
 
+/** Longest undo-send hold (api-gateway MAX_SEND_HOLD_MS = 30 s) plus clock slack. */
+const UNDO_HOLD_MAX_MS = 60_000;
+
 export function messageBanners(m: BannerInput): Banners {
   const score = m.spamScore ?? null;
   const spamShown = (score !== null && score >= 3.0) || m.inJunkFolder;
@@ -33,8 +38,10 @@ export function messageBanners(m: BannerInput): Banners {
     spam: !spamShown ? null : score !== null && score >= 6.0 ? 'high' : m.inJunkFolder ? 'junk' : 'signals',
     receipt: m.receiptAction === 'ask',
     draft: !m.foreign && m.inDraftsFolder && !m.scheduledStatus,
-    // FAILED (delivery gave up; the bounce is in the inbox) shows no banner
-    scheduled: !!m.scheduledAt && (m.scheduledStatus === 'PENDING' || m.scheduledStatus === 'SENT' || m.scheduledStatus === 'CANCELLED'),
+    // FAILED (delivery gave up; the bounce is in the inbox) shows no banner; neither does the
+    // undo-send hold (send time at most 30 s after the Date header), only a send time the user chose
+    scheduled: !!m.scheduledAt && (m.scheduledStatus === 'PENDING' || m.scheduledStatus === 'SENT' || m.scheduledStatus === 'CANCELLED')
+      && !(m.date && Date.parse(m.scheduledAt) - Date.parse(m.date) <= UNDO_HOLD_MAX_MS),
   };
 }
 

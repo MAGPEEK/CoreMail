@@ -25,6 +25,9 @@ test('banners: receipt request, own draft, scheduled send', () => {
   assert.equal(messageBanners({ ...base, scheduledStatus: 'PENDING', scheduledAt: '2026-12-17T08:00:00Z' }).scheduled, true);
   assert.equal(messageBanners({ ...base, scheduledStatus: 'PENDING' }).scheduled, false);
   assert.equal(messageBanners({ ...base, scheduledStatus: 'FAILED', scheduledAt: '2026-12-17T08:00:00Z' }).scheduled, false);
+  // undo-send hold: sent 11 s after the Date header → no banner; a chosen time hours later → banner
+  assert.equal(messageBanners({ ...base, scheduledStatus: 'SENT', date: '2026-12-21T08:42:16Z', scheduledAt: '2026-12-21T08:42:26.731Z' }).scheduled, false);
+  assert.equal(messageBanners({ ...base, scheduledStatus: 'PENDING', date: '2026-12-21T08:42:16Z', scheduledAt: '2026-12-22T07:00:00Z' }).scheduled, true);
 });
 
 test('banners: reading pane and conversation cards render the one shared component', () => {

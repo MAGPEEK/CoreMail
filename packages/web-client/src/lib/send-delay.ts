@@ -19,7 +19,7 @@
 
 export const SEND_DELAY_OPTIONS = [0, 5, 10, 20, 30] as const;
 export type SendDelaySec = (typeof SEND_DELAY_OPTIONS)[number];
-export const DEFAULT_SEND_DELAY_SEC: SendDelaySec = 10;
+export const DEFAULT_SEND_DELAY_SEC: SendDelaySec = 5;
 
 export function normalizeSendDelay(v: unknown): SendDelaySec {
   const n = Number(v);
