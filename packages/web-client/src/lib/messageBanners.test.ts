@@ -24,6 +24,7 @@ test('banners: receipt request, own draft, scheduled send', () => {
   assert.equal(messageBanners({ ...base, inDraftsFolder: true, scheduledStatus: 'PENDING' }).draft, false);
   assert.equal(messageBanners({ ...base, scheduledStatus: 'PENDING', scheduledAt: '2026-12-17T08:00:00Z' }).scheduled, true);
   assert.equal(messageBanners({ ...base, scheduledStatus: 'PENDING' }).scheduled, false);
+  assert.equal(messageBanners({ ...base, scheduledStatus: 'FAILED', scheduledAt: '2026-12-17T08:00:00Z' }).scheduled, false);
 });
 
 test('banners: reading pane and conversation cards render the one shared component', () => {

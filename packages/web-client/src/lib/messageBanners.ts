@@ -33,7 +33,8 @@ export function messageBanners(m: BannerInput): Banners {
     spam: !spamShown ? null : score !== null && score >= 6.0 ? 'high' : m.inJunkFolder ? 'junk' : 'signals',
     receipt: m.receiptAction === 'ask',
     draft: !m.foreign && m.inDraftsFolder && !m.scheduledStatus,
-    scheduled: !!m.scheduledAt && !!m.scheduledStatus,
+    // FAILED (delivery gave up; the bounce is in the inbox) shows no banner
+    scheduled: !!m.scheduledAt && (m.scheduledStatus === 'PENDING' || m.scheduledStatus === 'SENT' || m.scheduledStatus === 'CANCELLED'),
   };
 }
 

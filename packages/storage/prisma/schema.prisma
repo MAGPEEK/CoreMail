@@ -836,7 +836,7 @@ model Message {
   // Phase 10: scheduled send — the mail is created in "Sent Items" immediately,
   // but only sent at the scheduled time via BullMQ delay.
   scheduledAt     DateTime?   // time of the scheduled send
-  scheduledStatus String?     // 'PENDING' | 'SENT' | 'CANCELLED' | null
+  scheduledStatus String?     // 'PENDING' | 'SENT' | 'CANCELLED' | 'FAILED' | null
   scheduledJobId  String?     // BullMQ job ID for cancellation (delay job in smtp-outbound)
   // ── Retention (Phase 9, tag-based) ───────────────────────────────────────────
   // Effective tag computed by the MFA or set by the user

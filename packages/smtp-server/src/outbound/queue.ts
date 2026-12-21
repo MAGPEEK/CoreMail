@@ -990,6 +990,13 @@ export function handleFailedJob(
 
   let bounceList: RecipientFailure[] = [];
   if (final) {
+    // The sent copy leaves "PENDING" (undo hold / schedule-send), else the webmail shows it as still scheduled
+    if (job.id) {
+      const jobId = String(job.id);
+      void (async () => {
+        await prisma.message.updateMany({ where: { scheduledJobId: jobId, scheduledStatus: 'PENDING' }, data: { scheduledStatus: 'FAILED' } });
+      })().catch((e: unknown) => log.warn({ err: e, jobId }, 'scheduledStatus=FAILED update failed'));
+    }
     // Attachments stay: the admin "Retry" of a dead letter needs them. Deleted when the
     // dead letter is removed (admin delete/flush, dead-letter cleaner), else the expiry rule.
     // QueueSettings.notifyOnDeadLetter → notice to the admins (throttled)

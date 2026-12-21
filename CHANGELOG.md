@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.23.1] — 2026-12-21 — Rejected mail no longer shown as scheduled
+
+### Fixed
+
+- **A rejected mail stayed marked as scheduled.** After Send the webmail holds a mail for a few seconds so it can be undone; when the receiving server then refused it for good, the sent copy kept the banner "Diese Nachricht wird geplant gesendet" with a cancel button. Such a copy is now marked failed (`scheduledStatus` `FAILED`) and shows no banner; the delivery report in the inbox tells what happened.
+
+---
+
 ## [10.23.0] — 2026-12-20 — Sharing tasks and notes
 
 ### Added
