@@ -134,7 +134,7 @@ these events come out black on white (Abwesend keeps the dashed border).
 
 | Route | Purpose |
 |-------|---------|
-| `GET /calendar/events?start&end` | occurrences in the window (`recurrenceId`, `instanceId`, `showAs`; `reminder` for owners) |
+| `GET /calendar/events?start&end` | occurrences in the window (`recurrenceId`, `instanceId`, `showAs`; `reminder` for owners); window at most one year + a day, longer → 400 `RANGE_TOO_LARGE` |
 | `GET /calendar/events/:id[?occurrence=]` | one event / occurrence for the form (`reminderMinutes`, `reminderByMail`) |
 | `POST /calendar/events` | create (`showAs`, `reminderMinutes`, `reminderByMail`, `rrule`, `attendees`) |
 | `PUT /calendar/events/:id[?occurrence=]` | change the series / one occurrence |

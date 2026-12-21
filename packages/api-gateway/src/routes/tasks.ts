@@ -3,7 +3,8 @@
  *
  * 10.23 sharing: every route resolves the caller's access through storage share-access.ts
  * (owner, or a grantee of the task's list). Unknown, not shared and — for writes — read-only
- * all answer 404. Tasks written by a grantee stay the list owner's (`userId`).
+ * all answer 404. Tasks written by a grantee stay the list owner's (`userId`). A private task
+ * (`isPrivate`) and its subtasks are invisible to grantees: left out of lists, 404 everywhere.
  *
  *   GET    /tasks?listId=&parentId=&status=&dueFrom=&dueTo=&assigned=me
  *            without listId / parentId: the caller's own tasks plus the tasks assigned to it in
@@ -25,7 +26,7 @@ import {
   prisma, createTaskAs, deleteTaskAs, ensureDefaultTaskList, moveTaskAs, normTaskRrule, reorderTasksAs, updateTaskAs,
   addTaskAttachment, deleteTaskAttachment, findTaskAttachment, taskAttachmentsByTask, taskAttachmentView,
   effectiveWebmailPolicy, getObjectStore, getProductName,
-  resolveTask, resolveTaskList, sharedTaskListAccess, sharePeople, taskListAudience, canWrite,
+  resolveTask, resolveTaskList, sharedTaskListAccess, sharePeople, taskListAudience, canWrite, visibleTasks,
   listTaskComments, addTaskComment, deleteTaskComment,
   TaskRuleError, TASK_RRULE_PATTERN, TASK_STATUSES,
   type StoredTask, type TaskAttachmentView, type TaskColumns, type TaskProgressPatch, type SharePerson,
@@ -209,7 +210,8 @@ tasksRouter.get('/', async (req: Request, res: Response) => {
     where,
     orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
   });
-  res.json(await toJson(tasks));
+  // private tasks of a shared list (and their subtasks) stay the owner's
+  res.json(await toJson(await visibleTasks(userId, tasks)));
 });
 
 const ReorderSchema = z.object({ listId: id, ids: z.array(id).min(1).max(1000) });
@@ -271,6 +273,8 @@ async function onAssigned(req: Request, task: StoredTask): Promise<void> {
     targetName: task.subject, changes: { assigneeId: task.assigneeId, listId: task.listId }, ...auditContext(req),
   });
   if (!task.assigneeId || task.assigneeId === actorId) return;
+  // a private task stays hidden from grantees (404), so its subject must not reach them by mail
+  if (task.isPrivate && task.assigneeId !== task.userId) return;
   void mailAssignee(req, task, task.assigneeId).catch((err: unknown) => log.warn({ err }, 'Assignment mail failed'));
 }
 

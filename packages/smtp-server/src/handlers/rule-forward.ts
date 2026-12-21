@@ -22,6 +22,33 @@ export function isRuleForwardedAlready(rawBuffer: Buffer): boolean {
 }
 
 /**
+ * Pure (10.23.3): the inbox-rule forwards that may run for one delivery. A
+ * `forward` sends a new message from the user, so forwarding a bounce (null
+ * sender) or an automatic message (`Auto-Submitted` ≠ `no`, RFC 3834) can loop:
+ * the forward fails or is auto-answered, the answer arrives, the rule forwards it
+ * again. Those keep only `redirect`s, which keep the original (null) sender and
+ * cannot loop. `dropped` > 0 means the mail must be kept locally.
+ */
+export function loopSafeRuleForwards<T extends { mode: 'forward' | 'redirect' }>(
+  forwards: readonly T[],
+  ctx: { envelopeFrom: string; rawBuffer: Buffer },
+): { forwards: T[]; dropped: number } {
+  if (ctx.envelopeFrom && !isAutoSubmitted(ctx.rawBuffer)) return { forwards: [...forwards], dropped: 0 };
+  const kept = forwards.filter((f) => f.mode === 'redirect');
+  return { forwards: kept, dropped: forwards.length - kept.length };
+}
+
+/** True when the top-level header carries `Auto-Submitted` with a value other than `no`. */
+export function isAutoSubmitted(rawBuffer: Buffer): boolean {
+  const { end } = headerBounds(rawBuffer);
+  const header = rawBuffer.subarray(0, Math.min(end, 256 * 1024)).toString('utf8').replace(/\r?\n[ \t]+/g, ' ');
+  for (const m of header.matchAll(/^auto-submitted:[ \t]*([^\r\n;]*)/gim)) {
+    if (m[1]!.trim().toLowerCase() !== 'no') return true;
+  }
+  return false;
+}
+
+/**
  * Prepends header fields to the message. Resent-* blocks MUST be added at the
  * top of the header (RFC 5322 §3.6.6), like trace fields.
  */

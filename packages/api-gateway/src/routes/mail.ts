@@ -7,7 +7,7 @@ import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { Queue } from 'bullmq';
 import {
   prisma, parseRawMessage, uploadBuffer, outboundAttachKey,
-  createMessageInThread, threadForNewMessage, moveMessages, setFlags, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
+  createMessageInThread, threadForNewMessage, moveMessages, modifyFlags, refreshFolderCounters, touchMessages, expunge, nextModSeq,
   loadRawMessage, storeRawMessage, truncateBodyColumn, getObjectStream, getObjectStore, downloadBuffer,
   checkSendQuota, reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, RECOVERABLE_ITEMS_TARGET_ERROR, submissionLimitsForUser, consumeSendRate,
   importanceMailOption, normalizeImportance, type Importance,
@@ -374,7 +374,7 @@ mailRouter.patch('/messages/:id/retention-tag', async (req: Request, res: Respon
 
   // Verify message belongs to a folder in the user's mailbox
   const msg = await prisma.message.findFirst({
-    where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 
@@ -385,7 +385,7 @@ mailRouter.patch('/messages/:id/retention-tag', async (req: Request, res: Respon
     if (!tag) { res.status(404).json({ error: 'Retention tag not found or not assignable' }); return; }
   }
 
-  await prisma.$transaction((tx) => touchMessages(tx, [id], { retentionTagId: parsed.data.tagId }));
+  await prisma.$transaction((tx) => touchMessages(tx, [id], { retentionTagId: parsed.data.tagId }, { where: { deletedAt: null } }));
   const updated = await prisma.message.findUniqueOrThrow({
     where: { id },
     include: { retentionTag: { select: { id: true, name: true, retentionDays: true, action: true } } },
@@ -476,6 +476,15 @@ async function claimSpamTraining(userId: string): Promise<(() => void) | null> {
 
 type BulkAction = z.infer<typeof BulkActionSchema>['action'];
 
+/**
+ * modifyFlags compute step: add / remove one flag on the flags read under the mailbox
+ * lock (concurrent changes to other flags stay); null = already as wanted, no write.
+ */
+export function toggleFlag(flags: string[], flag: string, on: boolean): string[] | null {
+  if (flags.includes(flag) === on) return null;
+  return on ? [...flags, flag] : flags.filter((f) => f !== flag);
+}
+
 /** The bulk actions on own messages (also the thread actions): answers `{ ok, affected }` or an error. */
 async function bulkAction(
   req: Request, res: Response, ids: string[], action: BulkAction, targetFolderId: string | undefined,
@@ -484,7 +493,7 @@ async function bulkAction(
 
   // Authorize: own messages only
   const messages = await prisma.message.findMany({
-    where: { id: { in: ids }, folder: { mailbox: { userId } } },
+    where: { id: { in: ids }, deletedAt: null, folder: { mailbox: { userId } } },
     select: { id: true, folderId: true, flags: true },
   });
   if (!messages.length) { res.status(404).json({ error: 'Keine Nachrichten gefunden' }); return; }
@@ -497,39 +506,23 @@ async function bulkAction(
   // Moves get new UIDs in the target folder + a new modSeq (message store).
   const moveTo = (targetId: string, ids: string[], data?: { spamScore?: number }) =>
     prisma.$transaction((tx) => moveMessages(tx, ids, targetId, {
-      targetMailboxId: mailboxId, sourceMailboxId: mailboxId, ...(data ? { data } : {}),
+      targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: { deletedAt: null }, ...(data ? { data } : {}),
     }));
   let training: Promise<void> | undefined;
 
   switch (action) {
     case 'read':
-    case 'unread': {
-      const shouldRead = action === 'read';
-      const updates = messages.map((m) => ({
-        id: m.id,
-        flags: shouldRead
-          ? [...new Set([...m.flags, '\\Seen'])]
-          : m.flags.filter((f) => f !== '\\Seen'),
-      }));
-      await prisma.$transaction((tx) => setFlags(tx, updates, { mailboxId }));
+    case 'unread':
+      await prisma.$transaction((tx) => modifyFlags(tx, ownedIds, (flags) => toggleFlag(flags, '\\Seen', action === 'read'), { mailboxId }));
       break;
-    }
     case 'flag':
-    case 'unflag': {
-      const shouldFlag = action === 'flag';
-      const updates = messages.map((m) => ({
-        id: m.id,
-        flags: shouldFlag
-          ? [...new Set([...m.flags, '\\Flagged'])]
-          : m.flags.filter((f) => f !== '\\Flagged'),
-      }));
-      await prisma.$transaction((tx) => setFlags(tx, updates, { mailboxId }));
+    case 'unflag':
+      await prisma.$transaction((tx) => modifyFlags(tx, ownedIds, (flags) => toggleFlag(flags, '\\Flagged', action === 'flag'), { mailboxId }));
       break;
-    }
     case 'pin':
     case 'unpin': {
       await prisma.$transaction((tx) => touchMessages(
-        tx, ownedIds, { pinnedAt: action === 'pin' ? new Date() : null }, { mailboxId },
+        tx, ownedIds, { pinnedAt: action === 'pin' ? new Date() : null }, { mailboxId, where: { deletedAt: null } },
       ));
       break;
     }
@@ -695,11 +688,11 @@ mailRouter.post('/messages/:id/snooze', async (req: Request, res: Response) => {
   if (!parsed.success) { res.status(400).json({ error: 'Invalid request' }); return; }
 
   const msg = await prisma.message.findFirst({
-    where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 
-  await prisma.$transaction((tx) => touchMessages(tx, [id], { snoozeUntil: new Date(parsed.data.until) }));
+  await prisma.$transaction((tx) => touchMessages(tx, [id], { snoozeUntil: new Date(parsed.data.until) }, { where: { deletedAt: null } }));
   res.json({ ok: true });
 });
 
@@ -707,10 +700,10 @@ mailRouter.post('/messages/:id/snooze', async (req: Request, res: Response) => {
 mailRouter.delete('/messages/:id/snooze', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
   const msg = await prisma.message.findFirst({
-    where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
-  await prisma.$transaction((tx) => touchMessages(tx, [id], { snoozeUntil: null }));
+  await prisma.$transaction((tx) => touchMessages(tx, [id], { snoozeUntil: null }, { where: { deletedAt: null } }));
   res.json({ ok: true });
 });
 
@@ -744,7 +737,7 @@ mailRouter.get('/image-proxy', refuseBlockedImages, createImageProxyHandler({ al
 mailRouter.get('/messages/:id/raw', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
   const msg = await prisma.message.findFirst({
-    where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
     include: { attachments: true },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
@@ -846,7 +839,7 @@ mailRouter.get('/messages/:id', async (req: Request, res: Response) => {
   // Mark as read (9.4: not with ?markRead=false — the webmail decides itself)
   if (markReadRequested(req.query) && !msg.flags.includes('\\Seen')) {
     // 10.9.10: the folder counters are recounted after the commit (change scope)
-    await prisma.$transaction((tx) => setFlags(tx, [{ id, flags: [...msg.flags, '\\Seen'] }]));
+    await prisma.$transaction((tx) => modifyFlags(tx, [id], (flags) => toggleFlag(flags, '\\Seen', true)));
   }
 
   // 9.4: what the webmail does with external images (webmail policy + trusted senders)
@@ -868,23 +861,24 @@ mailRouter.patch('/messages/:id', async (req: Request, res: Response) => {
 
   
   const msg = await prisma.message.findFirst({
-    where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    include: { folder: { select: { mailboxId: true } } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 
-  let newFlags = [...msg.flags];
-
-  if (parsed.data.read !== undefined) {
-    newFlags = parsed.data.read
-      ? [...new Set([...newFlags, '\\Seen'])]
-      : newFlags.filter((f) => f !== '\\Seen');
-  }
-  if (parsed.data.flagged !== undefined) {
-    newFlags = parsed.data.flagged
-      ? [...new Set([...newFlags, '\\Flagged'])]
-      : newFlags.filter((f) => f !== '\\Flagged');
-  }
-  if (parsed.data.flags) newFlags = parsed.data.flags;
+  // Applied to the flags read under the mailbox lock (modifyFlags): read / flagged change
+  // only their own flag, an explicit `flags` list replaces them all (as before).
+  const { flags: explicitFlags, read, flagged } = parsed.data;
+  const flagChange = explicitFlags !== undefined || read !== undefined || flagged !== undefined;
+  const computeFlags = (flags: string[]): string[] | null => {
+    let next = flags;
+    if (explicitFlags) next = explicitFlags;
+    else {
+      if (read !== undefined) next = toggleFlag(next, '\\Seen', read) ?? next;
+      if (flagged !== undefined) next = toggleFlag(next, '\\Flagged', flagged) ?? next;
+    }
+    return next.length === flags.length && next.every((f, i) => f === flags[i]) ? null : next;
+  };
 
   let targetFolder: { id: string; mailboxId: string; name: string } | null = null;
   if (parsed.data.folderId) {
@@ -898,10 +892,9 @@ mailRouter.patch('/messages/:id', async (req: Request, res: Response) => {
 
   // Flag change → new modSeq; move → new UID in the target folder + new modSeq.
   await prisma.$transaction(async (tx) => {
+    if (flagChange) await modifyFlags(tx, [id], computeFlags, { mailboxId: msg.folder.mailboxId });
     if (targetFolder && targetFolder.id !== msg.folderId) {
-      await moveMessages(tx, [id], targetFolder.id, { targetMailboxId: targetFolder.mailboxId, data: { flags: newFlags } });
-    } else {
-      await setFlags(tx, [{ id, flags: newFlags }]);
+      await moveMessages(tx, [id], targetFolder.id, { targetMailboxId: targetFolder.mailboxId, where: { deletedAt: null } });
     }
   });
   res.json({ ok: true });
@@ -914,23 +907,25 @@ mailRouter.delete('/messages/:id', async (req: Request, res: Response) => {
 
   
   const msg = await prisma.message.findFirst({
-    where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
+    where: { id, deletedAt: null, folder: { mailbox: { userId: req.apiUser!.userId } } },
   });
   if (!msg) { res.status(404).json({ error: 'Message not found' }); return; }
 
   const mailbox = await prisma.mailbox.findFirst({ where: { userId: req.apiUser!.userId } });
   const mailboxId = mailbox!.id;
+  // a concurrent expunge since the lookup leaves the tombstone alone
+  const live = { deletedAt: null };
   if (hard) {
     // v8.1: "permanent" delete keeps a tombstone (Recover deleted items)
-    await prisma.$transaction((tx) => expunge(tx, [id], { mailboxId }));
+    await prisma.$transaction((tx) => expunge(tx, [id], { mailboxId, where: live }));
     auditOwner(req, 'mailbox.owner.delete-permanent', { source: 'message', folderId: msg.folderId, count: 1 });
   } else {
     // Move to Trash (new UID + modSeq), or soft-delete when there is no Trash
     const trash = await prisma.folder.findFirst({ where: { mailboxId, name: 'Trash' } });
     if (trash) {
-      await prisma.$transaction((tx) => moveMessages(tx, [id], trash.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId }));
+      await prisma.$transaction((tx) => moveMessages(tx, [id], trash.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: live }));
     } else {
-      await prisma.$transaction((tx) => expunge(tx, [id], { mailboxId }));
+      await prisma.$transaction((tx) => expunge(tx, [id], { mailboxId, where: live }));
     }
   }
 
@@ -1526,7 +1521,7 @@ mailRouter.post('/messages/:id/cancel-scheduled', async (req: Request, res: Resp
   const { id } = req.params as { id: string };
   const msg = await prisma.message.findFirst({
     where: { id, folder: { mailbox: { userId: req.apiUser!.userId } } },
-    select: { id: true, scheduledStatus: true, scheduledJobId: true, folderId: true },
+    select: { id: true, scheduledStatus: true, scheduledJobId: true, folderId: true, folder: { select: { mailboxId: true } } },
   });
   if (!msg) { res.status(404).json({ error: 'Nachricht nicht gefunden' }); return; }
   if (msg.scheduledStatus !== 'PENDING') {
@@ -1534,27 +1529,39 @@ mailRouter.post('/messages/:id/cancel-scheduled', async (req: Request, res: Resp
     return;
   }
 
-  // Remove the BullMQ job (a delayed job can be stopped via remove())
-  let jobRemoved = false;
-  if (msg.scheduledJobId) {
-    try {
-      const job = await getOutboundQueue().getJob(msg.scheduledJobId);
-      if (job) {
-        const data = job.data;
-        await job.remove();
-        jobRemoved = true;
-        // the stored attachment copies would otherwise wait for the 400-day lifecycle rule
-        await deleteOutboundAttachments(data).catch((e: unknown) => log.warn({ err: e, jobId: msg.scheduledJobId }, 'Attachment cleanup failed'));
-      }
-    } catch (err) {
-      log.warn({ err, jobId: msg.scheduledJobId }, 'BullMQ job remove failed — message is marked CANCELLED anyway');
-    }
+  // Like /drafts/:id/unsend: only a job that has not started can be withdrawn; remove()
+  // refuses a job a worker holds (locked). No job (already processed, or unknown) is
+  // too late as well — the mail may already be out, so it is never reported cancelled.
+  const tooLate = 'Versand läuft bereits — nicht mehr abbrechbar';
+  const job = msg.scheduledJobId ? await getOutboundQueue().getJob(msg.scheduledJobId) : undefined;
+  const state = job ? await job.getState() : 'unknown';
+  // a job that failed once waits as `delayed` for its retry and may have reached some recipients
+  const started = !!job && (job.attemptsMade > 0 || (job.data.deliveredRcpts?.length ?? 0) > 0);
+  if (!job || started || (state !== 'delayed' && state !== 'waiting' && state !== 'prioritized')) {
+    res.status(409).json({ error: tooLate, state });
+    return;
   }
+  const data = job.data;
+  try {
+    await job.remove();
+  } catch (err) {
+    log.info({ err, id, jobId: msg.scheduledJobId }, 'Cancel scheduled send refused: job already active');
+    res.status(409).json({ error: tooLate });
+    return;
+  }
+  // the stored attachment copies would otherwise wait for the 400-day lifecycle rule
+  await deleteOutboundAttachments(data).catch((e: unknown) => log.warn({ err: e, jobId: msg.scheduledJobId }, 'Attachment cleanup failed'));
 
-  // Keep scheduledAt/scheduledJobId for the audit trail
-  await prisma.$transaction((tx) => touchMessages(tx, [id], { scheduledStatus: 'CANCELLED' }));
+  // Only a still PENDING row becomes CANCELLED (the worker's SENT/FAILED update may have won);
+  // keep scheduledAt/scheduledJobId for the audit trail.
+  const cancelled = await prisma.$transaction(async (tx) => {
+    await touchMessages(tx, [id], { scheduledStatus: 'CANCELLED' }, { mailboxId: msg.folder.mailboxId, where: { scheduledStatus: 'PENDING' } });
+    const now = await tx.message.findFirst({ where: { id }, select: { scheduledStatus: true } });
+    return now?.scheduledStatus === 'CANCELLED';
+  });
+  if (!cancelled) { res.status(409).json({ error: tooLate }); return; }
 
-  res.json({ ok: true, jobRemoved });
+  res.json({ ok: true, jobRemoved: true });
 });
 
 // GET /api/v1/mail/search?q=foo&categoryId=...&folderId=...&limit=&offset=

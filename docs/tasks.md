@@ -255,6 +255,14 @@ A list owner shares a list with people of the own domain (webmail **Teilen**), e
   `task-store.ts` (`createTaskAs` / `updateTaskAs` / `deleteTaskAs` / `moveTaskAs` /
   `reorderTasksAs` check the actor, then write with the owner's id), `task-attachments.ts` and
   `task-comments.ts`.
+* **Private tasks.** A task marked private (`isPrivate`; iCal `CLASS:PRIVATE` / `CONFIDENTIAL`,
+  EAS Sensitivity) and the subtasks of one are the owner's alone: grantees do not see them in
+  any list (`GET /tasks`, `?listId=`, `?parentId=`, `?assigned=me`) nor in the list's open count,
+  and every task route answers 404 for them — detail, update, move, delete, comments,
+  attachments (upload, download, delete) and new subtasks under one (400 `PARENT_NOT_FOUND`).
+  Unlike private calendar events (shown masked as „Beschäftigt"), a masked task would carry no
+  information, so it is left out entirely (`resolveTask` / `visibleTasks` in `share-access.ts`).
+  The owner sees and edits everything.
 * **Moves.** A task never changes owner: a move to another owner's list → 400
   `CROSS_OWNER_MOVE`; moves between lists of the same owner need write access on both.
 * **Grantees** are resolved like folder-permission grantees (`folder-grantees.ts`: active,

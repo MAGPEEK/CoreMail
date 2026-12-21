@@ -224,7 +224,7 @@ export async function listSharedTaskLists(userId: string): Promise<SharedTaskLis
     prisma.taskList.findMany({ where: { id: { in: ids } }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] }),
     prisma.task.groupBy({
       by: ['listId'],
-      where: { listId: { in: ids }, parentId: null, status: { not: 'COMPLETED' } },
+      where: { listId: { in: ids }, parentId: null, status: { not: 'COMPLETED' }, isPrivate: false }, // grantees never see private tasks
       _count: { _all: true },
     }),
   ]);

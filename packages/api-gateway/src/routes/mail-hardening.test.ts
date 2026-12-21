@@ -258,3 +258,130 @@ test('moving mail into a "Recoverable Items…" folder (bulk and single) is refu
     Object.assign(fakeDb.models, saved);
   }
 });
+
+// ── Message guards: tombstones, concurrent flag changes, cancel of a scheduled send ──
+/** In-memory message rows of mailbox mb1 (folders above) for the tests below. */
+function installMessages(rows: Row[], hooks: { onAllocate?: () => void } = {}): { rows: Map<string, Row>; restore: () => void } {
+  const map = new Map(rows.map((r) => [String(r['id']), { deletedAt: null, scheduledStatus: null, scheduledJobId: null, modSeq: 1n, uid: 1, ...r }]));
+  const match = (m: Row, w: Row = {}): boolean => Object.entries(w).every(([k, v]) => {
+    if (k === 'NOT') return !match(m, v as Row);
+    if (k === 'folder') return folders[String(m['folderId'])]?.owner === ((v as Row)['mailbox'] as Row | undefined)?.['userId'];
+    if (v && typeof v === 'object' && !(v instanceof Date) && 'in' in (v as Row)) return (v as { in: unknown[] }).in.includes(m[k]);
+    return (m[k] ?? null) === v;
+  });
+  const withFolder = (m: Row) => ({ ...m, flags: [...(m['flags'] as string[])], folder: { mailboxId: 'mb1' } });
+  const saved = { ...fakeDb.models };
+  fakeDb.models['message'] = {
+    ...saved['message'],
+    findFirst: (a) => { const m = [...map.values()].find((x) => match(x, (a as { where: Row }).where)); return m ? withFolder(m) : null; },
+    findMany: (a) => [...map.values()].filter((x) => match(x, (a as { where: Row }).where)).map(withFolder),
+    update: (a) => { const q = a as { where: { id: string }; data: Row }; Object.assign(map.get(q.where.id)!, q.data); return map.get(q.where.id); },
+    updateMany: (a) => {
+      const q = a as { where: Row; data: Row };
+      let count = 0;
+      for (const m of map.values()) if (match(m, q.where)) { Object.assign(m, q.data); count++; }
+      return { count };
+    },
+  };
+  fakeDb.models['mailbox'] = {
+    ...saved['mailbox'],
+    findFirst: () => ({ id: 'mb1' }),
+    update: () => { hooks.onAllocate?.(); return { uidNext: 100, highestModSeq: 5n }; },
+  };
+  return { rows: map, restore: () => Object.assign(fakeDb.models, saved) };
+}
+
+test('an expunged message (tombstone) answers 404 on PATCH, DELETE, snooze, retention tag and bulk — nothing changes', async () => {
+  const t = tok('u1');
+  const db = installMessages([{ id: 'gone', folderId: 'inbox', flags: [], deletedAt: new Date() }]);
+  try {
+    assert.equal((await call('PATCH', '/api/v1/mail/messages/gone', { token: t, body: { read: true } })).status, 404);
+    assert.equal((await call('PATCH', '/api/v1/mail/messages/gone', { token: t, body: { folderId: 'a' } })).status, 404);
+    assert.equal((await call('DELETE', '/api/v1/mail/messages/gone?hard=true', { token: t })).status, 404);
+    assert.equal((await call('POST', '/api/v1/mail/messages/gone/snooze', { token: t, body: { until: new Date(Date.now() + 3_600_000).toISOString() } })).status, 404);
+    assert.equal((await call('DELETE', '/api/v1/mail/messages/gone/snooze', { token: t })).status, 404);
+    assert.equal((await call('PATCH', '/api/v1/mail/messages/gone/retention-tag', { token: t, body: { tagId: null } })).status, 404);
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['gone'], action: 'read' } })).status, 404);
+    const row = db.rows.get('gone')!;
+    assert.deepEqual([row['flags'], row['folderId'], row['modSeq']], [[], 'inbox', 1n]);
+  } finally {
+    db.restore();
+  }
+});
+
+test('bulk read/flag and PATCH change only their own flag: a concurrent keyword / \\Flagged change is kept', async () => {
+  const t = tok('u1');
+  let concurrent: (() => void) | null = null;
+  const db = installMessages([
+    { id: 'm1', folderId: 'inbox', flags: [] },
+    { id: 'm2', folderId: 'inbox', flags: ['\\Seen'] },
+  ], { onAllocate: () => { concurrent?.(); concurrent = null; } });
+  const flagsOf = (id: string) => [...(db.rows.get(id)!['flags'] as string[])].sort();
+  try {
+    // another writer (IMAP STORE) adds $Work between the route's read and its write
+    concurrent = () => { (db.rows.get('m1')!['flags'] as string[]).push('$Work'); };
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m1', 'm2'], action: 'read' } })).status, 200);
+    assert.deepEqual(flagsOf('m1'), ['$Work', '\\Seen']);
+    assert.deepEqual(flagsOf('m2'), ['\\Seen']);
+
+    concurrent = () => { db.rows.get('m2')!['flags'] = []; }; // marked unread meanwhile
+    assert.equal((await call('POST', '/api/v1/mail/messages/bulk', { token: t, body: { ids: ['m2'], action: 'flag' } })).status, 200);
+    assert.deepEqual(flagsOf('m2'), ['\\Flagged']);
+
+    concurrent = () => { (db.rows.get('m1')!['flags'] as string[]).push('\\Flagged'); };
+    assert.equal((await call('PATCH', '/api/v1/mail/messages/m1', { token: t, body: { read: false } })).status, 200);
+    assert.deepEqual(flagsOf('m1'), ['$Work', '\\Flagged']);
+    // an explicit list still replaces all flags
+    assert.equal((await call('PATCH', '/api/v1/mail/messages/m1', { token: t, body: { flags: ['\\Seen'] } })).status, 200);
+    assert.deepEqual(flagsOf('m1'), ['\\Seen']);
+  } finally {
+    db.restore();
+  }
+});
+
+test('cancel-scheduled: only a job that has not started is cancelled; a running or gone job → 409, still PENDING', async () => {
+  const t = tok('u1');
+  const jobs = new Map<string, { state: string; data: Row; getState(): Promise<string>; remove(): Promise<void> }>();
+  const addJob = (id: string, state: string) => {
+    const job = {
+      state, data: {},
+      getState: async () => job.state,
+      remove: async () => { if (job.state === 'active') throw new Error('locked'); jobs.delete(id); },
+    };
+    jobs.set(id, job);
+    return job;
+  };
+  (globalThis as Record<string, unknown>)['__outboundQueue'] = { getJob: async (id: string) => jobs.get(id) };
+  const db = installMessages([
+    { id: 's1', folderId: 'inbox', flags: ['\\Seen'], scheduledStatus: 'PENDING', scheduledJobId: 'j1' },
+    { id: 's2', folderId: 'inbox', flags: ['\\Seen'], scheduledStatus: 'PENDING', scheduledJobId: 'j2' },
+    { id: 's3', folderId: 'inbox', flags: ['\\Seen'], scheduledStatus: 'PENDING', scheduledJobId: 'j3' },
+  ]);
+  try {
+    // the worker already holds the job: remove() would throw — never reported cancelled
+    const running = addJob('j1', 'active');
+    const r1 = await call('POST', '/api/v1/mail/messages/s1/cancel-scheduled', { token: t });
+    assert.equal(r1.status, 409);
+    assert.equal(db.rows.get('s1')!['scheduledStatus'], 'PENDING');
+    // state read as delayed, but the worker takes it before remove() → 409 as well
+    running.state = 'delayed';
+    running.remove = async () => { throw new Error('locked'); };
+    assert.equal((await call('POST', '/api/v1/mail/messages/s1/cancel-scheduled', { token: t })).status, 409);
+    assert.equal(db.rows.get('s1')!['scheduledStatus'], 'PENDING');
+
+    // no job any more (processed and removed): the mail may be out → 409
+    assert.equal((await call('POST', '/api/v1/mail/messages/s3/cancel-scheduled', { token: t })).status, 409);
+    assert.equal(db.rows.get('s3')!['scheduledStatus'], 'PENDING');
+
+    addJob('j2', 'delayed');
+    const r2 = await call('POST', '/api/v1/mail/messages/s2/cancel-scheduled', { token: t });
+    assert.deepEqual([r2.status, r2.json['jobRemoved']], [200, true]);
+    assert.ok(!jobs.has('j2'), 'job removed');
+    assert.equal(db.rows.get('s2')!['scheduledStatus'], 'CANCELLED');
+    assert.equal(db.rows.get('s2')!['scheduledJobId'], 'j2', 'kept for the audit trail');
+    assert.equal((await call('POST', '/api/v1/mail/messages/s2/cancel-scheduled', { token: t })).status, 409, 'not twice');
+  } finally {
+    delete (globalThis as Record<string, unknown>)['__outboundQueue'];
+    db.restore();
+  }
+});

@@ -339,3 +339,38 @@ test('a share removed while an assignment is written: the assignment is cleared 
     (taskListShare as Record<string, unknown>)['count'] = realCount;
   }
 });
+
+test('a private task and its subtasks stay the owner\'s: hidden from grantees in lists, counts and every task route', async () => {
+  const l = (await call('POST', '/task-lists', { name: 'Team' })).json.id;
+  assert.equal((await call('POST', `/task-lists/${l}/shares`, { email: 'dave@example.com', permission: 'WRITE' })).status, 201);
+  const pub = (await call('POST', '/tasks', { subject: 'Offen', listId: l })).json.id;
+  const priv = (await call('POST', '/tasks', { subject: 'Arzttermin', body: 'Diagnose', listId: l, isPrivate: true })).json.id;
+  const sub = (await call('POST', '/tasks', { subject: 'Rezept holen', parentId: priv })).json.id;
+  assert.equal((await call('POST', `/tasks/${priv}/comments`, { body: 'vertraulich' })).status, 201);
+  const up = new FormData();
+  up.append('file', new Blob([Buffer.from('geheim')], { type: 'text/plain' }), 'befund.txt');
+  const att = await fetch(`${base}/tasks/${priv}/attachments`, { method: 'POST', headers: { Authorization: `Bearer ${tokenOf('alice')}` }, body: up });
+  assert.equal(att.status, 201);
+  const attId = ((await att.json()) as { id: string }).id;
+
+  const ids = (r: { json: Array<{ id: string }> }) => r.json.map((t) => t.id).sort();
+  assert.deepEqual(ids(await call('GET', `/tasks?listId=${l}`, undefined, 'dave')), [pub]);
+  assert.deepEqual(ids(await call('GET', `/tasks?parentId=${priv}`, undefined, 'dave')), []);
+  assert.deepEqual(ids(await call('GET', `/tasks?listId=${l}`)), [pub, priv, sub].sort(), 'the owner sees everything');
+  assert.equal((await call('GET', '/task-lists', undefined, 'dave')).json.find((x: any) => x.id === l).openCount, 1, 'open count without the private task');
+
+  for (const id of [priv, sub]) {
+    for (const [method, path, body] of [
+      ['GET', `/tasks/${id}`], ['PATCH', `/tasks/${id}`, { subject: 'x' }], ['PUT', `/tasks/${id}`, { subject: 'x' }],
+      ['DELETE', `/tasks/${id}`], ['POST', `/tasks/${id}/move`, { listId: l }],
+      ['GET', `/tasks/${id}/comments`], ['POST', `/tasks/${id}/comments`, { body: 'hallo' }],
+    ] as Array<[string, string, unknown?]>) {
+      assert.equal((await call(method, path, body, 'dave')).status, 404, `${method} ${path}`);
+    }
+  }
+  assert.equal((await call('GET', `/tasks/${priv}/attachments/${attId}`, undefined, 'dave')).status, 404);
+  assert.equal((await call('DELETE', `/tasks/${priv}/attachments/${attId}`, undefined, 'dave')).status, 404);
+  assert.equal((await call('POST', '/tasks', { subject: 'unter privat', parentId: priv }, 'dave')).status, 400, 'no subtask under it');
+  assert.equal(task.rows.find((t) => t['id'] === priv)!['subject'], 'Arzttermin', 'untouched');
+  assert.equal((await call('GET', `/tasks/${priv}`)).json.body, 'Diagnose');
+});

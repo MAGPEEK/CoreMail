@@ -20,6 +20,7 @@ import { createLogger, hashPassword } from '@coremail/core';
 import { prisma } from '../prisma/index.js';
 import { checkPasswordPolicy } from './policy.js';
 import { revokeAllSessions } from './sessions.js';
+import { removeCredentialsOnPasswordChange } from './passkeys.js';
 import { verifyUserTotp } from './totp.js';
 import { consumeBackupCode, isBackupCodeFormat } from './backup-codes.js';
 import { claimMfaIpAttempt, releaseMfaIpAttempt } from './mfa-challenge.js';
@@ -161,6 +162,8 @@ export async function redeemPasswordReset(token: string, newPassword: string, ip
   await prisma.passwordResetToken.deleteMany({ where: { userId: row.user.id, NOT: { id: row.id } } });
   await authRedis().del(`${MFA_FAIL_PREFIX}${tokenHash}`).catch(() => 0);
   await revokeAllSessions(row.user.id, { appPasswords: true, reason: 'password-reset-by-mail' });
+  // 10.23.3: a passkey registered with the old password must not keep signing in without it
+  await removeCredentialsOnPasswordChange(row.user.id);
   log.info({ userId: row.user.id, ip }, 'Password reset successful');
   return { ok: true, userId: row.user.id };
 }

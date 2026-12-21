@@ -2,7 +2,7 @@ import { prisma, recordMailFlow, parseRawMessage, uploadBuffer, storeRawMessage,
 import type { LocalOutcome } from './delivery.js';
 import { getRedisClient, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { verifyIncomingSmime, decryptIncomingSmime } from '../smime/index.js';
-import { enqueueRuleForward, isRuleForwardedAlready, planAdminForward, forwardSource, inboxRuleForwardOpts } from './rule-forward.js';
+import { enqueueRuleForward, isRuleForwardedAlready, planAdminForward, forwardSource, inboxRuleForwardOpts, loopSafeRuleForwards } from './rule-forward.js';
 import { handleTransportOutcome } from './transport-actions.js';
 import { sendAutoReplyIfNeeded } from './auto-reply.js';
 import { withReturnPath } from './trace.js';
@@ -399,7 +399,13 @@ async function deliverInbound(rawBuffer: Buffer, opts: StoreOptions): Promise<St
     trace.add('inbox-rules', 'warn', { forwardsSkippedJunk: ruleForwards.length, ...(ruleDiscard ? { keptLocally: true } : {}) });
     ruleDiscard = false;
   } else if (user) {
-    const requests = inboxRuleForwardOpts(ruleForwards, {
+    // 10.23.3: a bounce or automatic message is never forwarded (redirects only) — it would loop.
+    const safe = loopSafeRuleForwards(ruleForwards, { envelopeFrom: opts.fromAddr, rawBuffer: outgoingSource });
+    if (safe.dropped > 0) {
+      trace.add('inbox-rules', 'warn', { forwardsSkippedLoop: safe.dropped, ...(ruleDiscard ? { keptLocally: true } : {}) });
+      ruleDiscard = false;
+    }
+    const requests = inboxRuleForwardOpts(safe.forwards, {
       source: outgoingSource, user: { id: user.id, email: user.email },
       originalFrom: opts.fromAddr, dedupKey: opts.deliveryKey, recipient: opts.rcptTo, traceId: opts.traceId,
     });

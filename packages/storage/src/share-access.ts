@@ -42,12 +42,17 @@ export async function taskListAccess(userId: string, listId: string): Promise<Sh
   return (await resolveTaskList(userId, listId))?.access ?? null;
 }
 
-/** A task the caller may see (through its list), with its access; null otherwise. */
+/**
+ * A task the caller may see (through its list), with its access; null otherwise.
+ * A private task (`isPrivate`, iCal CLASS PRIVATE / CONFIDENTIAL) and the subtasks of one are
+ * the owner's alone: grantees get null (REST 404 for detail, edits, comments, attachments).
+ */
 export async function resolveTask(userId: string, taskId: string): Promise<{ task: Task; access: ShareAccess } | null> {
   const task = await prisma.task.findFirst({ where: { id: taskId } });
   if (!task) return null;
   if (task.userId === userId) return { task, access: 'owner' };
-  if (!task.listId) return null; // a task from before 10.19 lives in its owner's default list only
+  if (!task.listId || task.isPrivate) return null; // a task from before 10.19 lives in its owner's default list only
+  if (task.parentId && (await prisma.task.count({ where: { id: task.parentId, isPrivate: true } })) > 0) return null;
   const share = await prisma.taskListShare.findFirst({ where: { listId: task.listId, granteeId: userId }, select: { permission: true } });
   return share ? { task, access: accessOf(share.permission) } : null;
 }
@@ -73,6 +78,17 @@ export async function taskListAudience(listIds: Iterable<string>): Promise<strin
     prisma.taskListShare.findMany({ where: { listId: { in: ids } }, select: { granteeId: true } }),
   ]);
   return [...new Set([...lists.map((l) => l.userId), ...shares.map((s) => s.granteeId)])];
+}
+
+/**
+ * The tasks of `rows` that `userId` may see: own rows, and other owners' rows that are not
+ * private and not a subtask of a private task (same rule as {@link resolveTask}).
+ */
+export async function visibleTasks<T extends Pick<Task, 'userId' | 'isPrivate' | 'parentId'>>(userId: string, rows: T[]): Promise<T[]> {
+  const parentIds = [...new Set(rows.flatMap((t) => (t.userId !== userId && !t.isPrivate && t.parentId ? [t.parentId] : [])))];
+  const privateParents = parentIds.length === 0 ? new Set<string>()
+    : new Set((await prisma.task.findMany({ where: { id: { in: parentIds }, isPrivate: true }, select: { id: true } })).map((p) => p.id));
+  return rows.filter((t) => t.userId === userId || (!t.isPrivate && !(t.parentId && privateParents.has(t.parentId))));
 }
 
 /** True when `userId` may be the assignee of a task of the list: its owner or a grantee. */

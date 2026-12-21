@@ -8,7 +8,7 @@ import {
   profilePhotoInfo,
 } from '@coremail/storage';
 import { invalidRegexConditionMessage } from '../lib/rule-validation.js';
-import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, removeRecoveryEmail, revokeAllSessions, verifyReauth } from '@coremail/storage/auth';
+import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, removeCredentialsOnPasswordChange, removeRecoveryEmail, revokeAllSessions, verifyReauth } from '@coremail/storage/auth';
 import { audit, auditContext } from '../lib/audit.js';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
@@ -645,9 +645,11 @@ userRouter.post('/change-password', async (req: Request, res: Response) => {
     reason: 'password-change',
   });
   const recovery = await removeRecoveryEmail(user.id);
+  // an intruder's passkey signs in without any password — this route re-authenticates with the password only
+  const passkeysRemoved = await removeCredentialsOnPasswordChange(user.id);
   audit({
     actorId: user.id, actorEmail: req.apiUser!.email, action: 'auth.password-change', targetType: 'user', targetId: user.id,
-    changes: { appPasswordsRevoked: revoked.appPasswords, recoveryEmailRemoved: recovery.removed },
+    changes: { appPasswordsRevoked: revoked.appPasswords, recoveryEmailRemoved: recovery.removed, passkeysRemoved },
     ...auditContext(req),
   });
   res.json({ ok: true, appPasswordsRevoked: revoked.appPasswords, recoveryEmailRemoved: recovery.removed });

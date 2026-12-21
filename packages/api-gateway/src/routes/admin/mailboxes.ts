@@ -6,7 +6,7 @@ import {
 } from '@coremail/storage';
 import { getMailboxPhotoHandler, deleteMailboxPhotoHandler } from '../../lib/profile-photo/admin.js';
 import { hashPassword, createLogger } from '@coremail/core';
-import { checkPasswordPolicy, publishUserAuthChange, removeRecoveryEmail, revokeAllSessions } from '@coremail/storage/auth';
+import { checkPasswordPolicy, publishUserAuthChange, removeCredentialsOnPasswordChange, removeRecoveryEmail, revokeAllSessions } from '@coremail/storage/auth';
 import { requireArea } from '../../middleware/auth.js';
 import { canAssignRole, canManageAccount, refuseManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
 import { ensureMailboxProvisioned } from '../../lib/provision-mailbox.js';
@@ -396,10 +396,12 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
     if (password) {
       // an intruder's recovery address must not survive the reset (as the user.ts password change)
       const recovery = await removeRecoveryEmail(id);
+      // nor a passkey registered with the old password (it signs in without one)
+      const passkeysRemoved = await removeCredentialsOnPasswordChange(id);
       audit({
         actorId: actor.userId, actorEmail: actor.email,
         action: 'auth.password-reset.admin', targetType: 'user', targetId: id, targetName: user.email,
-        changes: { appPasswordsRevoked: r.appPasswords, recoveryEmailRemoved: recovery.removed },
+        changes: { appPasswordsRevoked: r.appPasswords, recoveryEmailRemoved: recovery.removed, passkeysRemoved },
         ...auditContext(req),
       });
     }

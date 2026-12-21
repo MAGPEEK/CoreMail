@@ -1832,7 +1832,8 @@ export async function handleIdle(session: ImapSession, tag: string): Promise<voi
   // Pending updates first, then periodic checks until DONE.
   await withUpdateLock(session, () => idleSync(session));
   stopIdleTimer(session);
-  if (!session.idleActive) return;
+  // The connection may have closed during the sync: its close handler already ran, so no new timer.
+  if (!session.idleActive || !session.socket.writable) return;
   session.idleTimer = setInterval(() => notifyMailboxChanged(session), idlePollMs);
   session.idleTimer.unref?.();
 }

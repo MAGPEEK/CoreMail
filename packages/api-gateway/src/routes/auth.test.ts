@@ -54,7 +54,7 @@ before(async () => {
 after(() => { server.close(); });
 
 beforeEach(() => {
-  for (const t of ['user', 'userMfa', 'session', 'appPassword', 'passwordResetToken', 'serverSettings', 'mfaTrustedDevice', 'recoveryEmail'] as const) db[t].rows = [];
+  for (const t of ['user', 'userMfa', 'session', 'appPassword', 'passwordResetToken', 'serverSettings', 'mfaTrustedDevice', 'recoveryEmail', 'webAuthnCredential'] as const) db[t].rows = [];
   redis.store.clear();
   sauth.invalidateMfaEnforcementCache(); // 10.6: the MFA policy is cached 15 s
 });
@@ -186,6 +186,33 @@ test('10.9.4 change-password: a passkey-only account cannot confirm with its pas
   const r = await post('/api/v1/user/change-password', { currentPassword: PW, newPassword: 'a-much-longer-password' }, t.accessToken);
   assert.equal(r.status, 403);
   assert.equal(r.body['code'], 'REAUTH_FAILED');
+});
+
+test('password change and admin reset remove every passkey (an intruder\'s passkey must not sign in without the password)', async () => {
+  const alice = await addUser('alice@example.com');
+  const t = await loginOk('alice@example.com');
+  const cred = (id: string, userId: unknown) => db.webAuthnCredential.create({
+    data: { id, userId, credentialId: `cred-${id}`, publicKey: Buffer.from('k'), name: id, userHandle: 'h' },
+  });
+  await cred('intruder', alice['id']);
+  await cred('own-key', alice['id']);
+  const ok = await post('/api/v1/user/change-password', { currentPassword: PW, newPassword: 'a-much-longer-password' }, t.accessToken);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(db.webAuthnCredential.rows.length, 0);
+  await new Promise((r) => setTimeout(r, 50)); // audit() is fire-and-forget
+  assert.match(JSON.stringify(auditRows.filter((a) => a['action'] === 'auth.password-change').pop()?.['changes']), /"passkeysRemoved":2/);
+
+  // admin reset of a passkey-only account: passkeys go, password sign-in comes back
+  await addUser('admin@example.com', { role: 'ORGANIZATION_MANAGEMENT' });
+  const bob = await addUser('bob@example.com', { passwordLoginDisabled: true });
+  const admin = await loginOk('admin@example.com');
+  await cred('bob-key', bob['id']);
+  const reset = await post(`/api/v1/admin/mailboxes/${bob['id']}`, { password: 'new-secure-password' }, admin.accessToken, 'PUT');
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  assert.equal(db.webAuthnCredential.rows.length, 0);
+  assert.equal(db.user.rows.find((u) => u['id'] === bob['id'])!['passwordLoginDisabled'], false);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.match(JSON.stringify(auditRows.filter((a) => a['action'] === 'auth.password-reset.admin').pop()?.['changes']), /"passkeysRemoved":1/);
 });
 
 test('admin: password reset and deactivation revoke the target user sessions; min length enforced', async () => {

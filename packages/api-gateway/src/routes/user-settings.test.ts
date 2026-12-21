@@ -93,7 +93,7 @@ installFakePrisma({
       const w = (a as { where: Row }).where;
       const ids = (w['id'] as Row | undefined)?.['in'] as string[] | undefined;
       const hit = ids ? messages.filter((m) => ids.includes(String(m['id']))) : messages.filter((m) => m['folderId'] === w['folderId']);
-      return hit.map((m) => ({ id: m['id'], folder: { mailboxId: 'mb1' } }));
+      return hit.map((m) => ({ id: m['id'], flags: m['flags'] ?? [], modSeq: 1n, folderId: m['folderId'], folder: { mailboxId: 'mb1' } }));
     },
     aggregate: () => ({ _max: { modSeq: null, uid: null } }),
     update: (a) => { const q = a as { where: Row; data: Row }; flagWrites.push({ id: q.where['id'], ...q.data }); const m = messages.find((x) => x['id'] === q.where['id']); if (m && q.data['flags']) m['flags'] = q.data['flags']; return m; },

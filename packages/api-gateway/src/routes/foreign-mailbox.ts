@@ -57,7 +57,7 @@
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import {
-  prisma, moveMessages, setFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
+  prisma, moveMessages, setFlags, modifyFlags, touchMessages, expunge, loadRawMessage, folderSubtree,
   reservedFolderPrefix, reservedFolderNameError, isRecoverableItemsName, RECOVERABLE_ITEMS_NAME_ERROR, loadMailboxFolderAccess, accessToFolder, listableFolders,
   canSeeFolder, canReadFolder, canCreateItems, canEditItem, canDeleteItem, canCreateSubfolder, canManageFolder, mayChangeFlags,
   canAdministerFolder, hasWriteRightSomewhere, folderRightsView, reparentedFolders, subfolderAuthorizer, folderNameCollision,
@@ -81,7 +81,7 @@ import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
-import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter, rejectRecoverableTarget } from './mail.js';
+import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter, rejectRecoverableTarget, toggleFlag } from './mail.js';
 import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
@@ -551,7 +551,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     // Opening marks the mail read for everyone with access — only with the edit
     // right on it (READ_ONLY / Reviewer must not change the mailbox).
     if (canEditItem(accessOf(f, msg.folderId), ownItem(f, msg)) && markReadRequested(req.query) && !msg.flags.includes('\\Seen')) {
-      await prisma.$transaction((tx) => setFlags(tx, [{ id: msg.id, flags: [...msg.flags, '\\Seen'] }], { mailboxId: f.entry.mailboxId }));
+      await prisma.$transaction((tx) => modifyFlags(tx, [msg.id], (flags) => toggleFlag(flags, '\\Seen', true), { mailboxId: f.entry.mailboxId }));
     }
     // 9.4: external images follow the reader's webmail policy and trusted senders
     res.json({ ...withThreadId(msg), externalImages: await imageDecisionFor(protocolSubject(req.apiUser!), msg.fromAddr, (err) => log.warn({ err }, 'Webmail policy not readable — external images on request')) });
@@ -683,10 +683,8 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
       prisma.$transaction((tx) => moveMessages(tx, list, targetId, {
         targetMailboxId: mailboxId, sourceMailboxId: mailboxId, ...(data ? { data } : {}),
       }));
-    const toggle = (flag: string, on: boolean) => prisma.$transaction((tx) => setFlags(tx, messages.map((m) => ({
-      id: m.id,
-      flags: on ? [...new Set([...m.flags, flag])] : m.flags.filter((x) => x !== flag),
-    })), { mailboxId }));
+    // flags re-read under the mailbox lock: a concurrent change to other flags is kept
+    const toggle = (flag: string, on: boolean) => prisma.$transaction((tx) => modifyFlags(tx, found, (flags) => toggleFlag(flags, flag, on), { mailboxId }));
 
     switch (action) {
       case 'read': case 'unread': case 'flag': case 'unflag': case 'pin': case 'unpin': {

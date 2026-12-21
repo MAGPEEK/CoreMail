@@ -189,6 +189,21 @@ export async function removeAllCredentials(
   return { credentials, totp };
 }
 
+/**
+ * Password change / admin password reset: every passkey of the user goes — one
+ * registered by someone who knew the old password must not keep signing in
+ * without it. Security keys stay: they never sign in without the password and
+ * are the user's second factor. passwordLoginDisabled is turned off (the new password
+ * is the way in; enrolment under the MFA policy applies again). The caller
+ * revokes sessions and audits. Returns the number of credentials removed.
+ */
+export async function removeCredentialsOnPasswordChange(userId: string): Promise<number> {
+  const count = (await prisma.webAuthnCredential.deleteMany({ where: { userId, kind: 'passkey' } })).count;
+  await prisma.user.updateMany({ where: { id: userId, passwordLoginDisabled: true }, data: { passwordLoginDisabled: false } });
+  if (count > 0) await publishUserAuthChange(userId, 'mfa-change');
+  return count;
+}
+
 // ── Passkey-only accounts ─────────────────────────────────────────────────────
 
 export type PasskeyOnlyRefusal = 'NEEDS_PASSKEYS' | 'LAST_ORG_ADMIN';

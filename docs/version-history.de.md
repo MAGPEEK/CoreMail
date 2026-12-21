@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.23.3** — Fixes aus dem Audit: keine Bounce-Schleife durch Weiterleitungsregeln, Passkeys werden beim Passwortwechsel entfernt, sicherere Aufbewahrung, Abbruch geplanter Sendungen, private Aufgaben in geteilten Listen verborgen ([Release Notes](releases/v10.23.3.md)).
 - **v10.23.2** — DKIM-Eintrag im Standard-Schlüsselformat ([Release Notes](releases/v10.23.2.md)).
 - **v10.23.1** — Eine abgelehnte Mail wird nicht mehr als geplant angezeigt ([Release Notes](releases/v10.23.1.md)).
 - **v10.23.0** — Aufgabenlisten und Notizbücher teilen, Aufgaben zuweisen und kommentieren; Synchronisierungsordner ausgeblendet solange leer; eingefügte Bilder als eingebettete Anhänge; Zahlenfelder repariert ([Release Notes](releases/v10.23.0.md)).

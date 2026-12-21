@@ -13,6 +13,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.23.3] — 2026-12-21 — Audit fixes
+
+### Fixed
+
+- **Bounce loop through inbox-rule forwards.** A "forward" rule also forwarded bounces and automatic messages. With a forward target that fails for good, every bounce came back, was forwarded again and bounced again, until the user's hourly send limit ran out. Bounces (null sender) and messages with `Auto-Submitted` other than `no` are no longer forwarded by inbox rules; they stay in the mailbox. Redirects keep working.
+- **A passkey survived a password change.** Someone who knew the password could register their own passkey and keep signing in with it after the owner changed the password. A password change, an admin password reset and a reset by mail now remove all passkeys; the webmail password form says so.
+- **Cancelling a scheduled send while it was already being sent** reported success although the mail went out. The cancellation is now refused (409) once the send has started, and the message is marked cancelled only while it is still pending.
+- **IMAP IDLE timer after a disconnect.** A client that disconnected while IDLE was starting could leave a polling timer behind for good.
+- **Retention could remove mail the user had just moved or restored.** The retention run now deletes, moves and purges a message only if it is still where and how it was when the run picked it, and purges only what it removed itself.
+- **Deleted messages through the webmail API.** Changing, deleting, snoozing, tagging or bulk-moving an already deleted message of the own mailbox answers 404 instead of moving it back or restarting its 30-day purge.
+- **Flag changes from other clients were overwritten.** Marking messages read, unread, flagged or unflagged in the webmail (bulk, single, and on opening a message) now changes only that flag, so flags another client set at the same time are kept.
+- **Private tasks in shared task lists** were fully visible to the people the list is shared with. They are now hidden from them, like confidential calendar events; the owner still sees them.
+- **Calendar event list without a limit.** `GET /api/v1/calendar/events` accepts a window of at most one year (400 `RANGE_TOO_LARGE` otherwise) and loads the raw iCalendar data only where it is needed. The webmail asks for at most a month.
+
+---
+
 ## [10.23.2] — 2026-12-21 — DKIM record in the standard key format
 
 ### Fixed

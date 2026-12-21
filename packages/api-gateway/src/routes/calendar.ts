@@ -123,8 +123,19 @@ function occurrenceView(
   return inst ? { dtStart: inst.dtStart, dtEnd: inst.dtEnd, recurrenceId: inst.recurrenceId!, override: inst.override } : null;
 }
 
-/** Max. list window — protects the recurrence expansion (per event capped separately). */
-const MAX_LIST_WINDOW_MS = 4 * 366 * 24 * 60 * 60 * 1000;
+/**
+ * Max. list window of GET /events (one year + a day) — protects the query and the recurrence
+ * expansion (per event capped separately). The webmail asks for at most a month view ± 1 day.
+ */
+const MAX_LIST_WINDOW_MS = 367 * 24 * 60 * 60 * 1000;
+
+/** Columns of the event list — every column but `icalData`, which is loaded only where needed. */
+const EVENT_LIST_COLUMNS = {
+  id: true, calendarId: true, uid: true, summary: true, description: true, location: true,
+  dtStart: true, dtEnd: true, allDay: true, recurring: true, rrule: true, organizer: true,
+  attendees: true, status: true, classification: true, showAs: true, sequence: true,
+  changeKey: true, createdAt: true, updatedAt: true,
+} as const;
 
 /**
  * Share lifecycle → live sync of owner and grantee (9.4 user events, v3.18.17
@@ -854,7 +865,7 @@ calendarRouter.get('/events', async (req: Request, res: Response) => {
     return;
   }
   if (end.getTime() - start.getTime() > MAX_LIST_WINDOW_MS) {
-    res.status(400).json({ error: 'Range too large (max 4 years)' });
+    res.status(400).json({ error: 'Range too large (max 1 year)', code: 'RANGE_TOO_LARGE' });
     return;
   }
   const calendarIdParam = req.query['calendarId'] as string | undefined;
@@ -877,14 +888,21 @@ calendarRouter.get('/events', async (req: Request, res: Response) => {
 
   // Overlap semantics (dtStart < end AND dtEnd > start); recurring series are
   // loaded whenever they started before the window end and expanded server-side.
-  const events = await prisma.calendarEvent.findMany({
+  const rows = await prisma.calendarEvent.findMany({
     where: {
       calendarId: { in: calIds },
       dtStart: { lt: end },
       OR: [{ dtEnd: { gt: start } }, { recurring: true }, { rrule: { not: null } }],
     },
+    select: EVENT_LIST_COLUMNS,
     orderBy: { dtStart: 'asc' },
   });
+  // The raw iCal only where it is used: series expansion and the owner's reminder + response
+  const needIcal = rows.filter((ev) => ev.recurring || ev.rrule !== null || ownerByCalendar.get(ev.calendarId) === true).map((ev) => ev.id);
+  const icalById = new Map(needIcal.length === 0 ? [] : (await prisma.calendarEvent.findMany({
+    where: { id: { in: needIcal } }, select: { id: true, icalData: true },
+  })).map((r) => [r.id, r.icalData] as const));
+  const events = rows.map((ev) => ({ ...ev, icalData: icalById.get(ev.id) ?? '' }));
 
   // One entry per occurrence. Non-recurring events keep their shape; instances of a
   // series carry `recurrenceId` (original start) and `instanceId` = "<id>:<recurrenceId>".

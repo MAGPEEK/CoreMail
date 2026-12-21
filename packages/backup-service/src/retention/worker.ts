@@ -59,6 +59,7 @@ import { prisma } from '@coremail/storage/prisma';
 import {
   moveMessages, touchMessages, expunge, purgeRecoverableItems, refreshFolderCounters,
   deletedItemRetentionDays, folderParents, folderPath, announceFolderListChange, emitLogEvent,
+  type MoveOpts,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { retentionDecision } from './expiry.js';
@@ -650,7 +651,8 @@ async function applyForMailbox(
         ctx.result.itemsScanned += page.length;
 
         // per bucket AND tag: one audit row names exactly one tag
-        const buckets = new Map<string, { bucket: Bucket; tag: EffectiveTag; ids: string[] }>();
+        // tagIds: the stored item tags seen in the bucket (all resolve to `tag`) — part of the write guard
+        const buckets = new Map<string, { bucket: Bucket; tag: EffectiveTag; ids: string[]; tagIds: Set<string | null> }>();
         const marks = new Map<string, { tag: EffectiveTag; items: Array<{ id: string; expiresAt: Date }> }>();
         const now = new Date();
         for (const m of page) {
@@ -683,40 +685,50 @@ async function applyForMailbox(
           }
           if (bucket) {
             const key = `${bucket}|${tag.id}`;
-            const e = buckets.get(key) ?? { bucket, tag, ids: [] };
+            const e = buckets.get(key) ?? { bucket, tag, ids: [], tagIds: new Set<string | null>() };
             e.ids.push(m.id);
+            e.tagIds.add(m.retentionTagId);
             buckets.set(key, e);
             ctx.preview?.addSample(sampleOf(mailboxId, owner, folder, m, expiresAt, PREVIEW_ACTION[bucket] ?? 'archive', tag));
           }
         }
 
-        for (const { bucket, tag, ids } of buckets.values()) {
+        for (const { bucket, tag, ids, tagIds } of buckets.values()) {
           const kind = PREVIEW_ACTION[bucket] ?? 'archive';
+          // Write only rows still as selected: a message moved, deleted or re-tagged since the page read is left alone.
+          const guard: Guard = {
+            folderId: folder.id, deletedAt: null, softDeletedAt: null,
+            OR: [...tagIds].map((retentionTagId) => ({ retentionTagId })),
+          };
           ctx.preview?.add(mailboxId, owner?.email ?? null, folder, kind, ids.length);
           for (const chunk of chunks(ids, BATCH_SIZE)) {
             if (bucket === 'hardDelete') {
               if (ctx.dryRun) { ctx.result.itemsHardDeleted += chunk.length; continue; }
-              const n = await hardDelete(mailboxId, chunk);
+              const { ids: removed, n } = await hardDelete(mailboxId, chunk, guard);
               ctx.result.itemsHardDeleted += n;
-              await auditBatch(ctx, mailboxId, 'delete', chunk, n, { mode: 'permanent', ...tagFields(tag), folder: folder.name });
+              if (removed.length > 0) await auditBatch(ctx, mailboxId, 'delete', removed, n, { mode: 'permanent', ...tagFields(tag), folder: folder.name });
             } else if (bucket === 'softDelete') {
-              if (!ctx.dryRun) {
-                const target = await deletionsFolder();
-                await prisma.$transaction((tx) => moveMessages(tx, chunk, target, {
-                  targetMailboxId: mailboxId, sourceMailboxId: mailboxId, data: { softDeletedAt: new Date() },
-                }));
-                touched.add(target);
-                await auditBatch(ctx, mailboxId, 'delete', chunk, chunk.length, { mode: 'recoverable', ...tagFields(tag), folder: folder.name });
+              if (ctx.dryRun) { ctx.result.itemsSoftDeleted += chunk.length; continue; }
+              const target = await deletionsFolder();
+              const { mapping } = await prisma.$transaction((tx) => moveMessages(tx, chunk, target, {
+                targetMailboxId: mailboxId, sourceMailboxId: mailboxId, data: { softDeletedAt: new Date() }, where: guard,
+              }));
+              touched.add(target);
+              if (mapping.length > 0) {
+                await auditBatch(ctx, mailboxId, 'delete', mapping.map((x) => x.id), mapping.length, { mode: 'recoverable', ...tagFields(tag), folder: folder.name });
               }
-              ctx.result.itemsSoftDeleted += chunk.length;
+              ctx.result.itemsSoftDeleted += mapping.length;
             } else {
               const target = bucket === 'archive' ? archive! : folders.find((f) => f.id === bucket.slice('folder:'.length))!;
-              if (!ctx.dryRun) {
-                await prisma.$transaction((tx) => moveMessages(tx, chunk, target.id, { targetMailboxId: mailboxId, sourceMailboxId: mailboxId }));
-                touched.add(target.id);
-                await auditBatch(ctx, mailboxId, 'move', chunk, chunk.length, { ...tagFields(tag), folder: folder.name, targetFolder: target.name });
+              if (ctx.dryRun) { ctx.result.itemsArchived += chunk.length; continue; }
+              const { mapping } = await prisma.$transaction((tx) => moveMessages(tx, chunk, target.id, {
+                targetMailboxId: mailboxId, sourceMailboxId: mailboxId, where: guard,
+              }));
+              touched.add(target.id);
+              if (mapping.length > 0) {
+                await auditBatch(ctx, mailboxId, 'move', mapping.map((x) => x.id), mapping.length, { ...tagFields(tag), folder: folder.name, targetFolder: target.name });
               }
-              ctx.result.itemsArchived += chunk.length;
+              ctx.result.itemsArchived += mapping.length;
             }
             if (!ctx.dryRun) touched.add(folder.id);
           }
@@ -726,7 +738,9 @@ async function applyForMailbox(
           for (const part of chunks(items, BATCH_SIZE)) {
             if (!ctx.dryRun) {
               await prisma.$transaction(async (tx) => {
-                for (const { id, expiresAt } of part) await touchMessages(tx, [id], { retentionExpiresAt: expiresAt }, { mailboxId });
+                for (const { id, expiresAt } of part) await touchMessages(tx, [id], { retentionExpiresAt: expiresAt }, {
+                  mailboxId, where: { folderId: folder.id, deletedAt: null, softDeletedAt: null },
+                });
               });
               await auditBatch(ctx, mailboxId, 'mark', part.map((p) => p.id), part.length, { ...tagFields(tag), folder: folder.name });
             }
@@ -795,10 +809,22 @@ async function auditBatch(
   });
 }
 
-/** Removes live rows for good: expunge (message store: modSeq, realtime), then purge (rows, item state, objects). */
-async function hardDelete(mailboxId: string, ids: string[]): Promise<number> {
-  await prisma.$transaction((tx) => expunge(tx, ids, { mailboxId }));
-  return purgeRecoverableItems(mailboxId, ids);
+type Guard = NonNullable<MoveOpts['where']>;
+
+/**
+ * Removes live rows for good: expunge (message store: modSeq, realtime) only the rows that
+ * still match `guard`, then purge exactly those (rows, item state, objects).
+ */
+async function hardDelete(mailboxId: string, ids: string[], guard: Guard): Promise<{ ids: string[]; n: number }> {
+  const expunged = await prisma.$transaction(async (tx) => {
+    const modSeq = (await expunge(tx, ids, { mailboxId, where: guard })).get(mailboxId);
+    if (modSeq === undefined) return [];
+    // the rows this expunge wrote carry its modSeq (the mailbox lock is held until commit)
+    return (await tx.message.findMany({ where: { id: { in: ids }, modSeq }, select: { id: true } })).map((r) => r.id);
+  });
+  // never purge without ids: purgeRecoverableItems(mailboxId) empties every recoverable item of the mailbox
+  if (expunged.length === 0) return { ids: [], n: 0 };
+  return { ids: expunged, n: await purgeRecoverableItems(mailboxId, expunged) };
 }
 
 function chunks<T>(list: readonly T[], size: number): T[][] {
@@ -858,9 +884,9 @@ async function purgeFolder(
     if (ctx.dryRun) {
       ctx.result.itemsHardDeleted += ids.length;
     } else {
-      const n = await hardDelete(f.mailboxId, ids);
+      const { ids: removed, n } = await hardDelete(f.mailboxId, ids, { folderId: f.id, deletedAt: null, ...where });
       ctx.result.itemsHardDeleted += n;
-      await auditBatch(ctx, f.mailboxId, 'delete', ids, n, {
+      if (removed.length > 0) await auditBatch(ctx, f.mailboxId, 'delete', removed, n, {
         mode: 'purge', source, ...(where.softDeletedAt ? { deletedBefore: where.softDeletedAt.lt.toISOString() } : {}),
       });
     }

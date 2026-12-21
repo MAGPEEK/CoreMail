@@ -679,3 +679,36 @@ test('review: a UTC series moves to the owner\'s zone only when its time changes
     alicePrefs = {};
   }
 });
+
+test('GET /events: window capped at one year (400 RANGE_TOO_LARGE); raw iCal loaded and returned only where used', async () => {
+  const tooLong = await call('GET', '/events?start=2026-01-01T00:00:00.000Z&end=2027-01-04T00:00:00.000Z');
+  assert.deepEqual([tooLong.status, tooLong.json.code], [400, 'RANGE_TOO_LARGE']);
+  assert.equal((await call('GET', '/events?start=2026-01-01T00:00:00.000Z&end=2027-01-01T00:00:00.000Z')).status, 200, 'one year passes');
+
+  const table = (globalThis as any).__prisma.calendarEvent;
+  const realFindMany = table.findMany;
+  const icalLoads: string[][] = [];
+  table.findMany = async (a: { where: Row; select?: Row }) => {
+    if (a.select?.['icalData']) icalLoads.push(((a.where['id'] as { in: string[] }).in).slice().sort());
+    assert.equal(a.select?.['icalData'] === undefined || a.select['id'] === true, true);
+    return realFindMany(a);
+  };
+  try {
+    // grantee view of bob's calendar: only its series need the iCal (expansion)
+    const shared = await call('GET', '/events?calendarId=calBob&start=2026-07-01T00:00:00.000Z&end=2026-07-02T00:00:00.000Z');
+    assert.equal(shared.status, 200);
+    assert.equal(icalLoads.flat().some((id) => ['bobPriv', 'bobConf', 'bobPub'].includes(id)), false, 'no iCal for a grantee\'s single events (series only)');
+    const priv = (shared.json as any[]).find((e) => e.id === 'bobPriv');
+    assert.deepEqual([priv.summary, priv.icalData, priv.description], ['Beschäftigt', undefined, '']);
+    assert.equal((shared.json as any[]).some((e) => e.id === 'bobConf'), false);
+
+    // owner view: iCal loaded for the own events and still part of the response
+    const own = await call('GET', '/events?start=2026-01-01T00:00:00.000Z&end=2026-01-27T00:00:00.000Z');
+    assert.equal(own.status, 200);
+    assert.ok((own.json as any[]).length > 0);
+    for (const ev of own.json as any[]) assert.match(String(ev.icalData), /BEGIN:VCALENDAR/);
+    assert.equal(icalLoads.length, 2);
+  } finally {
+    table.findMany = realFindMany;
+  }
+});

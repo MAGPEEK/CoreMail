@@ -54,7 +54,7 @@ const storage = await import('@coremail/storage');
 const { inboundHandlers, refusalForAllRecipients } = await import('../inbound/handler.js');
 const { submissionLimitReply } = await import('../submission/handler.js');
 const { storeInboundMessage, toLocalOutcome } = await import('./message.js');
-const { planAdminForward, forwardSource, inboxRuleForwardOpts, enqueueRuleForward } = await import('./rule-forward.js');
+const { planAdminForward, forwardSource, inboxRuleForwardOpts, enqueueRuleForward, loopSafeRuleForwards } = await import('./rule-forward.js');
 const { outcomesByOriginal, ledgerEntry, ledgerOutcome } = await import('./delivery.js');
 const { notifyLocalOutcomes } = await import('./local-notify.js');
 const { deliverOutboundJob, runForeignSendOnce } = await import('../outbound/queue.js');
@@ -191,6 +191,19 @@ test('admin forwarding plan: forward + keep copy, forward only, loop protection 
   assert.deepEqual(planAdminForward({ forwardTo: 'b@y.test', forwardKeepCopy: false }, { envelopeFrom: 'a@x.test', alreadyForwarded: false }), { to: 'b@y.test', keepCopy: false });
   assert.equal(planAdminForward({ forwardTo: 'b@y.test', forwardKeepCopy: false }, { envelopeFrom: 'a@x.test', alreadyForwarded: true }), 'skipped-loop', 'already forwarded → kept locally');
   assert.equal(planAdminForward({ forwardTo: 'b@y.test', forwardKeepCopy: false }, { envelopeFrom: '', alreadyForwarded: false }), 'skipped-loop', 'null sender → kept locally');
+});
+
+test('inbox-rule forwards: bounces and automatic mail keep only redirects (no forward loop)', () => {
+  const rules = [{ address: 'a@typo.test', mode: 'forward' as const }, { address: 'b@y.test', mode: 'redirect' as const }];
+  const plain = Buffer.from('From: x@y.test\r\nSubject: hi\r\n\r\nbody');
+  const auto = Buffer.from('From: x@y.test\r\nAuto-Submitted: auto-replied\r\n\r\nbody');
+  const autoNo = Buffer.from('From: x@y.test\r\nAuto-Submitted: no\r\n\r\nbody');
+  assert.deepEqual(loopSafeRuleForwards(rules, { envelopeFrom: 'x@y.test', rawBuffer: plain }), { forwards: rules, dropped: 0 });
+  assert.deepEqual(loopSafeRuleForwards(rules, { envelopeFrom: '', rawBuffer: plain }), { forwards: [rules[1]], dropped: 1 }, 'our own NDR (null sender) is not forwarded again');
+  assert.deepEqual(loopSafeRuleForwards(rules, { envelopeFrom: 'x@y.test', rawBuffer: auto }), { forwards: [rules[1]], dropped: 1 });
+  assert.equal(loopSafeRuleForwards(rules, { envelopeFrom: 'x@y.test', rawBuffer: autoNo }).dropped, 0);
+  const bodyOnly = Buffer.from('From: x@y.test\r\n\r\nAuto-Submitted: auto-replied');
+  assert.equal(loopSafeRuleForwards(rules, { envelopeFrom: 'x@y.test', rawBuffer: bodyOnly }).dropped, 0, 'only the top-level header counts');
 });
 
 test('submission send limits: size → 552 5.3.4, recipients → 550 5.5.3, within limits → null', () => {

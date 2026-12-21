@@ -439,6 +439,62 @@ describe('runRetentionPolicies — full pass over in-memory mailboxes', () => {
       delete process.env['RETENTION_DRY_RUN'];
     }
   });
+
+  test('a message changed between the page read and the write is left alone (moved, re-tagged, deleted, restored)', async () => {
+    orgFixture();
+    extra.tags.push(tag('keep', 'PERSONAL', 'PERMANENTLY_DELETE', 36_500));
+    folder('alice-RI', 'mb-alice', 'Recoverable Items');
+    folder('alice-RID', 'mb-alice', 'Recoverable Items/Deletions', 'alice-RI');
+    msg('a-junk-moved', 'alice-Junk', 20); // PERMANENTLY_DELETE, moved to Sent meanwhile
+    msg('a-junk-stay', 'alice-Junk', 20); // control: deleted
+    msg('a-inbox-retag', 'alice-INBOX', 400); // MOVE_TO_ARCHIVE, user set a personal tag meanwhile
+    msg('a-trash-deleted', 'alice-Trash', 2000); // DELETE_AND_ALLOW_RECOVERY, expunged by the user meanwhile
+    msg('a-del-restored', 'alice-RID', 1, { softDeletedAt: new Date(Date.now() - 31 * DAY) }); // restored to INBOX meanwhile
+    const userDeletedAt = new Date();
+    const changes = new Map<string, Row>([
+      ['alice-Junk', { 'a-junk-moved': { folderId: 'alice-Sent' } }],
+      ['alice-INBOX', { 'a-inbox-retag': { retentionTagId: 'keep' } }],
+      ['alice-Trash', { 'a-trash-deleted': { deletedAt: userDeletedAt } }],
+      ['alice-RID', { 'a-del-restored': { folderId: 'alice-INBOX', softDeletedAt: null } }],
+    ]);
+    const messageModel = fake['message'] as { findMany: (a?: { where?: Row }) => Promise<Row[]> };
+    const orig = messageModel.findMany;
+    messageModel.findMany = async (args) => {
+      const result = await orig(args);
+      const w = args?.where;
+      const id = w?.['id'] as Row | undefined;
+      // the worker's page read of a folder (not the message store's own reads by id)
+      const change = typeof w?.['folderId'] === 'string' && (!id || 'gt' in id) ? changes.get(w['folderId']) : undefined;
+      if (change) {
+        changes.delete(w!['folderId'] as string);
+        for (const [mid, data] of Object.entries(change)) Object.assign(row(mid)!, data);
+      }
+      return result;
+    };
+    let r;
+    try {
+      r = await runRetentionPolicies();
+    } finally {
+      messageModel.findMany = orig;
+    }
+    assert.equal(changes.size, 0, 'every change was applied in the window');
+
+    assert.equal(folderOf('a-junk-moved'), 'alice-Sent');
+    assert.equal(row('a-junk-moved')!['deletedAt'], null, 'a moved message is not expunged in its new folder');
+    assert.equal(row('a-junk-stay'), undefined);
+    assert.equal(folderOf('a-inbox-retag'), 'alice-INBOX', 're-tagged: not archived');
+    assert.equal(folderOf('a-trash-deleted'), 'alice-Trash', 'expunged by the user: not moved to Deletions');
+    assert.equal(row('a-trash-deleted')!['softDeletedAt'], null);
+    assert.equal(row('a-trash-deleted')!['deletedAt'], userDeletedAt);
+    assert.equal(folderOf('a-del-restored'), 'alice-INBOX', 'a restored item is not purged');
+    assert.equal(row('a-del-restored')!['deletedAt'], null);
+
+    assert.equal(r.itemsHardDeleted, 1);
+    assert.equal(r.itemsArchived, 0);
+    assert.equal(r.itemsSoftDeleted, 0);
+    const audited = extra.audits.flatMap((a) => (a['changes'] as Row)['messageIds'] as string[]);
+    assert.deepEqual(audited, ['a-junk-stay'], 'only written items are in the evidence');
+  });
 });
 
 // ── 10.13: evidence, preview, deactivation ──────────────────────────────────
