@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.2] — 2026-12-21 — Default folders of shared mailboxes visible in Outlook over IMAP
+
+### Fixed
+
+- **IMAP dot mode: the default folders of shared and delegated mailboxes reach Outlook.** Outlook (through its cloud sync) dropped foreign folders named like its own default folders, so a shared mailbox showed only its own folders and none of INBOX, Sent, Drafts, Trash, Junk and Archive. In dot mode they now go out under the names the webmail shows (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv); the stored names no longer resolve there. The `/` mode is unchanged.
+
+---
+
 ## [10.24.1] — 2026-12-21 — Sync helper folders hidden, IMAP debug log with folder names
 
 ### Changed

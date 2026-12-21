@@ -28,7 +28,7 @@ import { applyAuthInvalidation, createImapServer } from './index.js';
 import { setIdlePollInterval } from '../commands/index.js';
 import {
   invalidateAccessCaches, loadNamespaceConfig, parseForeignName, parseNamespacePrefix, setNamespaceConfig,
-  namespaceResponse, namespaceConfig, setForeignDotDelimiter, dotLabel, assignDotLevels,
+  namespaceResponse, namespaceConfig, setForeignDotDelimiter, dotLabel, assignDotLevels, dotFolderName,
 } from '../commands/namespaces.js';
 import { selfSignedTestCert } from '../test-cert.js';
 import { fakeFolderPermissionModels, grant, type FakeFolderPermission } from './fake-folder-permissions.js';
@@ -529,18 +529,19 @@ describe('LIST, LSUB and STATUS show shared and delegated folders', () => {
     assert.deepEqual(ns.lines, ['* NAMESPACE (("" ".")) (("Other Users." ".")) (("Shared." "."))']);
     const r = await client.cmd('LIST "" "*"');
     const names = r.lines.map((l) => /"([^"]*)"$/.exec(l)?.[1]);
-    for (const n of ['Shared.Team.INBOX', 'Shared.Team.Projects.2026', 'Shared.RO.INBOX', 'Other Users.alice@example_test.INBOX']) {
+    for (const n of ['Shared.Team.Posteingang', 'Shared.Team.Projects.2026', 'Shared.RO.Posteingang', 'Other Users.alice@example_test.Posteingang']) {
       assert.ok(names.includes(n), `${n} missing in ${r.raw}`);
     }
-    assert.deepEqual(untagged(r, /"Shared\.Team\.Sent"$/), ['* LIST (\\HasNoChildren) "." "Shared.Team.Sent"']);
+    assert.deepEqual(untagged(r, /"Shared\.Team\.Gesendete Elemente"$/), ['* LIST (\\HasNoChildren) "." "Shared.Team.Gesendete Elemente"']);
+    assert.equal(untagged(r, /"Shared\.Team\.(INBOX|Sent)"$/).length, 0, r.raw);
     const levels = await client.cmd('LIST "" "Shared.%"');
     assert.deepEqual(levels.lines, ['* LIST (\\Noselect \\HasChildren) "." "Shared.RO"', '* LIST (\\Noselect \\HasChildren) "." "Shared.Team"']);
     assert.equal(untagged(r, /"\//).length, 0, r.raw);
     // clients that walk the tree level by level ("%") reach the folders below the label
     const below = await client.cmd('LIST "Shared.Team." "%"');
-    assert.ok(below.lines.includes('* LIST (\\HasNoChildren) "." "Shared.Team.INBOX"'), below.raw);
-    const s = await client.cmd('STATUS "shared.team.inbox" (MESSAGES)');
-    assert.deepEqual(s.lines, ['* STATUS "shared.team.inbox" (MESSAGES 2)']);
+    assert.ok(below.lines.includes('* LIST (\\HasNoChildren) "." "Shared.Team.Posteingang"'), below.raw);
+    const s = await client.cmd('STATUS "shared.team.posteingang" (MESSAGES)');
+    assert.deepEqual(s.lines, ['* STATUS "shared.team.posteingang" (MESSAGES 2)']);
     const sel = await client.cmd('SELECT "Shared.Team.Projects.2026"');
     assert.equal(sel.status, 'OK', sel.tagged);
     const old = await client.cmd(`STATUS ${TEAM} (MESSAGES)`);
@@ -1362,4 +1363,23 @@ describe('w3: folder permissions', () => {
     client.write('DONE\r\n');
     assert.match(await client.line(), /^I3 OK/);
   });
+});
+
+test('dot mode: default folders of a foreign mailbox go out under their webmail names (10.24.2)', () => {
+  assert.equal(dotFolderName('INBOX'), 'Posteingang');
+  assert.equal(dotFolderName('INBOX.Projekte'), 'Posteingang.Projekte');
+  assert.equal(dotFolderName('Sent'), 'Gesendete Elemente');
+  assert.equal(dotFolderName('Archive'), 'Archiv');
+  assert.equal(dotFolderName('Rechnungen'), 'Rechnungen');
+  assert.equal(dotFolderName('SENT'), 'Gesendete Elemente');
+  assert.equal(dotFolderName('Archiv'), null); // a real folder with a shown name would shadow Archive
+  setForeignDotDelimiter(true);
+  try {
+    assert.deepEqual(parseForeignName('Shared.Team.posteingang.Projekte'), { kind: 'shared', email: 'team', path: 'INBOX.Projekte' });
+    assert.deepEqual(parseForeignName('Shared.Team.Gesendete Elemente'), { kind: 'shared', email: 'team', path: 'Sent' });
+    assert.equal(parseForeignName('Shared.Team.Sent')?.path, undefined);
+    assert.equal(parseForeignName('Shared.Team.INBOX')?.path, undefined);
+  } finally {
+    setForeignDotDelimiter(false);
+  }
 });

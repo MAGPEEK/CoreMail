@@ -272,6 +272,14 @@ both foreign namespaces use `.` like the personal one:
 - The label follows the display name: when the owner of a delegated mailbox or
   an admin renames it, or a mailbox with the same name is shared with the user,
   the client sees the folders under a new name.
+- Default folders of a shared or delegated mailbox go out under the names the
+  webmail shows (10.24.2): `INBOX` → `Posteingang`, `Drafts` → `Entwürfe`,
+  `Sent` → `Gesendete Elemente`, `Trash` → `Gelöschte Elemente`, `Junk` →
+  `Junk-E-Mail`, `Archive` → `Archiv` (top level; their subfolders follow). A
+  client that knows one delimiter (Outlook through its cloud sync) drops foreign
+  folders named like its own default folders. The stored names do not resolve
+  in this mode, and a real folder named like one of the shown names is not
+  listed (rename it in the webmail).
 - Folders of the target mailbox keep their `.` hierarchy as is; folders with `/`
   in the name are listed as well.
 - The `/` names no longer resolve while the mode is on. A switch changes every
