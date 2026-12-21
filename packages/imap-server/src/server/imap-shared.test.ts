@@ -1201,6 +1201,27 @@ describe('w3: folder permissions', () => {
     assert.ok(moved.every((m) => m.flags.length === 0), 'the moved message too');
   });
 
+  test('COPY with mixed kept flags: each copy keeps its own flags and COPYUID pairs every source with its copy', async (t) => {
+    const { client, db } = await login(t);
+    daveFolders(db);
+    db.messages.push({ ...db.messages.find((x) => x.id === 'm-bob-1')!, id: 'm-bob-2', uid: 2, subject: 'Bob second mail', flags: [] });
+    db.messages.push({ ...db.messages.find((x) => x.id === 'm-bob-1')!, id: 'm-bob-3', uid: 3, subject: 'Bob third mail', flags: [] });
+    db.permissions.push(grant('f-dave-proj', 'mb-dave', 'user:u1', 0x40a)); // visible + create + edit own, no delete: \Seen kept, \Deleted dropped
+    invalidateAccessCaches();
+    await client.cmd('SELECT INBOX');
+    assert.equal((await client.cmd('STORE 2 +FLAGS (\\Seen \\Deleted)')).status, 'OK');
+    // groups: {1, 3} keep nothing, {2} keeps \Seen — the reply must still pair 1, 2, 3 in order
+    const res = await client.cmd(`COPY 1:3 ${DAVE_PROJ}`);
+    assert.equal(res.status, 'OK');
+    const m = /\[COPYUID \d+ ([\d,]+) ([\d,]+)\]/.exec(res.tagged)!;
+    const pairs = m[1]!.split(',').map((src, i) => [Number(src), Number(m[2]!.split(',')[i])] as const);
+    assert.deepEqual(pairs.map(([src]) => src), [1, 2, 3], 'source UIDs in order');
+    const copyOf = (uid: number) => db.messages.find((x) => x.folderId === 'f-dave-proj' && x.uid === uid)!;
+    assert.deepEqual(pairs.map(([, dst]) => [copyOf(dst).subject, copyOf(dst).flags]), [
+      ['Bob own mail', []], ['Bob second mail', ['\\Seen']], ['Bob third mail', []],
+    ]);
+  });
+
   test('Author: FETCH BODY[] sets \\Seen implicitly only on own items, never on the owner\'s', async (t) => {
     const { client, db } = await login(t);
     daveFolders(db);
