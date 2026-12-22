@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.11] — 2026-12-22 — Calendar saves keep the organizer and guest replies
+
+### Fixed
+
+- Regression of 10.24.10: saving an appointment created with v3.18.25 to v6.0.0, changing or deleting one of its occurrences, or a guest reply could remove its organizer (guests then got no updates or cancellations) and change its dates, text or location. These changes now write only what they change.
+- Regression of 10.24.10: a guest reply that arrived while the appointment was being saved in the webmail was overwritten. The save is now refused with 409 (`EVENT_CHANGED`), and the reply stays.
+- Saving a recurring appointment that a CalDAV client stored up to v6.0.0 in the webmail no longer removes its recurrence.
+- Regression of 10.24.10: a new out-of-office period keeps the privacy, notes and location set on its appointment.
+- Regression of 10.24.10: an appointment whose calendar data has no start can be edited again, and guest replies to it are applied.
+
+---
+
 ## [10.24.10] — 2026-12-22 — One writer for calendar events and contact groups
 
 ### Changed

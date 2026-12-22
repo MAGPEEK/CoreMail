@@ -36,6 +36,7 @@ const events: Row[] = [];
 // 9.5 review: iMIP sends (organizer lookup of notifyAttendees) are recorded
 const notified: Row[] = [];
 let seq = 0;
+let beforeWrite: (() => void) | null = null;
 // 9.4: alice's stored preferences (default reminder)
 let alicePrefs: Row = {};
 // 10.5 review: alice's per-mailbox send rate (MailFlowPolicy); null = the global defaults
@@ -84,6 +85,17 @@ let ratePolicy: Row | null = null;
       const row = events.find((e) => matches(e, a.where))!;
       Object.assign(row, a.data, { updatedAt: new Date() });
       return row;
+    },
+    findFirst: async (a: { where: Row }) => events.find((e) => matches(e, a.where)) ?? null,
+    // the optimistic write of saveCalendarEvent (ifUpdatedAt); beforeWrite = another writer that gets in between
+    updateMany: async (a: { where: Row; data: Row }) => {
+      const hook = beforeWrite;
+      beforeWrite = null;
+      hook?.();
+      const row = events.find((e) => matches(e, a.where));
+      if (!row) return { count: 0 };
+      Object.assign(row, a.data, { updatedAt: new Date() });
+      return { count: 1 };
     },
     delete: async (a: { where: Row }) => events.splice(events.findIndex((e) => matches(e, a.where)), 1)[0],
   },
@@ -768,4 +780,78 @@ test('10.25: an update without showAs and an occurrence delete keep the row show
 
   assert.equal((await call('PUT', '/events/kept-cols', { summary: 'Neu' })).status, 200);
   assert.equal(row['summary'], 'Neu', 'a sent title wins');
+});
+
+/** A row of an older release: its object carries no ORGANIZER, texts, attendees and other times than the columns. */
+function legacyRow(id: string, extra: Row = {}): Row {
+  const row: Row = {
+    id, calendarId: 'cal1', uid: `${id}@test`, summary: 'Row title', description: 'Row text', location: 'Row room',
+    dtStart: new Date('2026-03-02T08:30:00Z'), dtEnd: new Date('2026-03-02T09:30:00Z'), allDay: false, recurring: true, rrule: 'FREQ=WEEKLY',
+    classification: 'PRIVATE', showAs: 'TENTATIVE', status: 'TENTATIVE', sequence: 3, organizer: 'alice@example.com',
+    attendees: [{ email: 'guest@ext.test', partstat: 'ACCEPTED', replyStamps: { master: '2026-02-01T00:00:00.000Z' } }],
+    icalData: buildVCalendar({ uid: `${id}@test`, summary: 'Object title', start: new Date('2026-03-02T08:00:00Z'), end: new Date('2026-03-02T09:00:00Z'), rrule: 'FREQ=WEEKLY' }),
+    createdAt: new Date(), updatedAt: new Date(0), ...extra,
+  };
+  events.push(row);
+  return row;
+}
+const columnsBut = (row: Row, ...changed: string[]): Row =>
+  structuredClone(Object.fromEntries(Object.entries(row).filter(([k]) => !['icalData', 'updatedAt', ...changed].includes(k))));
+
+test('10.24.11: a save, an occurrence change and an occurrence delete write only their own columns of a legacy row', async () => {
+  const row = legacyRow('legacy-1');
+  let kept = columnsBut(row, 'description');
+  assert.equal((await call('PUT', '/events/legacy-1', { description: 'neu' })).status, 200);
+  assert.deepEqual(columnsBut(row, 'description'), kept);
+  assert.equal(row['description'], 'neu');
+
+  kept = columnsBut(row, 'sequence');
+  assert.equal((await call('PUT', '/events/legacy-1?occurrence=2026-03-09T08:00:00.000Z', { summary: 'Einmal' })).status, 200);
+  assert.deepEqual(columnsBut(row, 'sequence'), kept);
+  assert.equal((await call('DELETE', '/events/legacy-1?occurrence=2026-03-16T08:00:00.000Z')).status, 200);
+  assert.deepEqual(columnsBut(row, 'sequence'), kept);
+  assert.equal(row['sequence'], 5);
+  assert.match(String(row['icalData']), /EXDATE/);
+});
+
+test('10.24.11: a guest reply stored between read and write is not overwritten — 409, a second try keeps it', async () => {
+  for (const [method, query, body] of [['PUT', '', { summary: 'Neu' }], ['PUT', '?occurrence=2026-03-09T08:00:00.000Z', { summary: 'Neu' }], ['DELETE', '?occurrence=2026-03-09T08:00:00.000Z', undefined]] as const) {
+    const id = `race-${method}-${query ? 'occ' : 'all'}`;
+    const row = legacyRow(id);
+    const reply = [{ email: 'guest@ext.test', partstat: 'DECLINED', replyStamps: { master: '2026-02-02T00:00:00.000Z' } }];
+    const before = row['icalData'];
+    beforeWrite = () => { Object.assign(row, { attendees: reply, updatedAt: new Date(1) }); };
+    const refused = await call(method, `/events/${id}${query}`, body);
+    assert.equal(refused.status, 409, id);
+    assert.equal(refused.json.code, 'EVENT_CHANGED');
+    assert.deepEqual(row['attendees'], reply);
+    assert.equal(row['icalData'], before, 'nothing written');
+    assert.equal((await call(method, `/events/${id}${query}`, body)).status, 200);
+    assert.deepEqual(row['attendees'], reply, 'the reply survives the second try');
+  }
+});
+
+test('10.24.11: an old CalDAV series (rrule only in the object) is shown with its rule and keeps it on every save', async () => {
+  const row = legacyRow('old-series', { rrule: null, classification: 'PUBLIC' });
+  row['icalData'] = String(row['icalData']).replace('FREQ=WEEKLY', 'FREQ=weekly');
+  const detail = await call('GET', '/events/old-series');
+  assert.equal(detail.json.rrule, 'FREQ=WEEKLY', 'the edit dialog sends back what it got');
+  assert.equal((await call('PUT', '/events/old-series', { description: 'x' })).status, 200);
+  assert.equal(row['sequence'], 3, 'the unchanged rule is no change for the guests');
+  assert.equal(row['rrule'], 'FREQ=WEEKLY', 'the column is repaired');
+  assert.equal((await call('PUT', '/events/old-series', { rrule: detail.json.rrule })).status, 200);
+  assert.equal(row['sequence'], 3);
+  assert.match(String(row['icalData']), /RRULE:FREQ=WEEKLY/);
+  assert.equal(row['recurring'], true);
+  assert.equal((await call('PUT', '/events/old-series', { rrule: null })).status, 200);
+  assert.doesNotMatch(String(row['icalData']), /RRULE/, 'the user can still end the series');
+  assert.equal(row['recurring'], false);
+  assert.equal((await call('GET', '/events/old-series')).json.rrule, null);
+});
+
+test('10.24.11: an event whose object has no DTSTART can still be edited', async () => {
+  const row = legacyRow('no-start', { rrule: null, recurring: false, icalData: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:no-start@test\r\nSUMMARY:Alt\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' });
+  assert.equal((await call('PUT', '/events/no-start', { summary: 'Neu' })).status, 200);
+  assert.equal(row['summary'], 'Neu');
+  assert.equal((row['dtStart'] as Date).toISOString(), '2026-03-02T08:30:00.000Z');
 });

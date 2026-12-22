@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.24.11** — Calendar saves keep the organizer, guest replies and the recurrence of older appointments ([release notes](releases/v10.24.11.md)).
 - **v10.24.10** — One writer for calendar events and contact groups; stricter privacy for shared calendars ([release notes](releases/v10.24.10.md)).
 - **v10.24.9** — JMAP principals list only the own domain ([release notes](releases/v10.24.9.md)).
 - **v10.24.8** — Audit fixes: unique full-backup archive names, complete archive list, CalDAV/CardDAV write conflicts answer 412, SMTP limits for private addresses, JMAP Email/get budget, admin guard for task list and notebook shares ([release notes](releases/v10.24.8.md)).

@@ -33,7 +33,15 @@ const messageQueries: Row[] = [];
 const deleted: Row[] = [];
 const userUpdates: Row[] = [];
 
+let oofEvent: Row | null = null;
+
 installFakePrisma({
+  calendar: { findFirst: () => ({ id: 'cal1' }), findMany: () => [] },
+  calendarEvent: {
+    findFirst: () => oofEvent,
+    create: (a) => { oofEvent = { id: 'oof1', updatedAt: new Date(), ...(a as { data: Row }).data }; return oofEvent; },
+    update: (a) => Object.assign(oofEvent!, (a as { data: Row }).data),
+  },
   user: {
     findUnique: (a) => { const q = a as { where: Row; select?: Row }; const r = users[String(q.where['id'])] ?? null; return q.select ? { ...applySelect(r, q.select), ...(r && 'mailbox' in (q.select ?? {}) ? { mailbox: r['mailbox'] } : {}) } : r; },
     update: (a) => { const q = a as { where: Row; data: Row }; userUpdates.push(q.data); return { ...users[String(q.where['id'])], ...q.data }; },
@@ -116,6 +124,26 @@ test('GET /user/quota reports usage, level and the effective limits', async () =
     warningBytes: 80 * MB, prohibitSendBytes: 90 * MB, prohibitSendReceiveBytes: 100 * MB,
   });
   assert.equal((await call('GET', '/api/v1/user/quota')).status, 401);
+});
+
+test('10.24.11: a new out-of-office period keeps privacy, notes and location of its calendar event', async () => {
+  oofEvent = null;
+  const put = (startDate: string, endDate: string) => call('PUT', '/api/v1/user/oof', { token: tok('u1'), body: { enabled: true, useTimeRange: true, startDate, endDate } });
+  assert.equal((await put('2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z')).status, 200);
+  assert.equal(oofEvent!['summary'], 'Abwesenheit');
+  Object.assign(oofEvent!, {
+    classification: 'PRIVATE', description: 'Kur', location: 'Bad Orb', recurring: true, rrule: 'FREQ=WEEKLY',
+    icalData: String(oofEvent!['icalData']).replace('END:VEVENT', 'RRULE:FREQ=WEEKLY\r\nRDATE:20261209T000000Z\r\nEND:VEVENT'),
+  });
+  assert.equal((await put('2027-01-10T00:00:00Z', '2027-01-12T00:00:00Z')).status, 200);
+  assert.deepEqual([oofEvent!['classification'], oofEvent!['description'], oofEvent!['location'], oofEvent!['showAs']], ['PRIVATE', 'Kur', 'Bad Orb', 'FREE']);
+  assert.equal((oofEvent!['dtStart'] as Date).toISOString(), '2027-01-10T00:00:00.000Z');
+  assert.equal((oofEvent!['dtEnd'] as Date).toISOString(), '2027-01-12T00:00:00.000Z');
+  assert.match(String(oofEvent!['icalData']), /DTSTART:20270110T000000Z/);
+  assert.match(String(oofEvent!['icalData']), /CLASS:PRIVATE/);
+  assert.match(String(oofEvent!['icalData']), /DESCRIPTION:Kur/);
+  assert.doesNotMatch(String(oofEvent!['icalData']), /RRULE|RDATE/, 'one period, no leftovers of an old series');
+  assert.deepEqual([oofEvent!['recurring'], oofEvent!['rrule']], [false, null]);
 });
 
 test('PUT /user/oof keeps the period id while unchanged and starts a new one on re-enable', async () => {

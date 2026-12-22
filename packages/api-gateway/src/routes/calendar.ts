@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { patchSchema } from '../lib/zod-compat.js';
 import {
-  prisma, getProductName, announceCalendarChange, insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, type EventColumnOverrides, announceUserEvent, GAL_VISIBLE_WHERE, downloadBuffer,
+  prisma, getProductName, announceCalendarChange, insertCalendarEvent, removeCalendarEvent, saveCalendarEvent, announceUserEvent, GAL_VISIBLE_WHERE, downloadBuffer,
   canAccessCalendar, listAccessibleCalendars,
   enqueueInvitation, buildEventUid, consumeInvitationRate, isOrganizerCopy, type EventData, type AttendeeData,
 } from '@coremail/storage';
@@ -114,6 +114,18 @@ function recurrenceAllowed(res: Response, rrule: string | null, start: Date): bo
 function eventReminder(icalData: string): { minutes: number; byMail: boolean } | null {
   const alarm = parseCalendarObject(icalData)?.main.alarm ?? null;
   return alarm ? { minutes: alarm.minutes, byMail: alarm.byMail === true } : null;
+}
+
+/** The rule of a stored series; rows CalDAV wrote up to v6.0.0 have it only in their object (rrule column null). */
+function seriesRule(event: { rrule: string | null; recurring: boolean; icalData: string }): string | null {
+  const rule = event.rrule ?? (event.recurring ? parseCalendarObject(event.icalData)?.main.rrule : null);
+  return rule?.toUpperCase() ?? null; // as a sent rule is normalised: the same rule in lower case is no change
+}
+
+/** Answer of a refused event save: 409 when the event changed since it was read (e.g. a guest's reply). */
+function saveFailed(res: Response, reason: string): void {
+  if (reason === 'conflict') res.status(409).json({ error: 'Der Termin wurde inzwischen geändert. Bitte versuchen Sie es erneut.', code: 'EVENT_CHANGED' });
+  else res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' });
 }
 
 /** 9.4: VALARM spec from the REST fields (null = no reminder). */
@@ -986,7 +998,7 @@ calendarRouter.get('/events/:id', async (req: Request, res: Response) => {
 
   // 9.4: ?occurrence= → the occurrence's own data (override or master at that time)
   const { icalData, ...master } = stored;
-  let event = { ...master, recurrenceId: null as string | null };
+  let event = { ...master, rrule: seriesRule(stored), recurrenceId: null as string | null };
   if (occurrence) {
     const view = isSeriesOccurrence(icalData, occurrence) ? occurrenceView(stored, occurrence) : null;
     if (!view) { res.status(404).json({ error: 'Occurrence not found' }); return; }
@@ -1255,8 +1267,9 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     range = r;
   }
   // rrule: undefined = keep, null/"" = remove, string = set
+  const storedRrule = seriesRule(event);
   const effectiveRrule = rrule === undefined
-    ? event.rrule
+    ? storedRrule
     : (rrule ? rrule.replace(/^RRULE:/i, '').toUpperCase() : null);
   if ((rrule !== undefined || datesTouched) && !recurrenceAllowed(res, effectiveRrule, range.start)) return;
 
@@ -1291,7 +1304,7 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     range.start.getTime() !== event.dtStart.getTime() ||
     range.end.getTime() !== event.dtEnd.getTime() ||
     effectiveAllDay !== event.allDay ||
-    effectiveRrule !== event.rrule;
+    effectiveRrule !== storedRrule;
   const willSendUpdate =
     (summary !== undefined && summary !== event.summary) ||
     timingChanged ||
@@ -1360,25 +1373,26 @@ calendarRouter.put('/events/:id', async (req: Request, res: Response) => {
     ...(alarm ? { alarm } : {}),
   });
 
-  // the columns come from the patched object; kept as the API wrote them: the classification (a
-  // legacy row's column may be stricter than its object), the recurring flag of an event without a
-  // rule, and the attendees as the API built them (stored ones keep their iTIP reply bookkeeping)
+  // only what the request decides is written; the other columns (organizer, status, attendees with
+  // their iTIP reply bookkeeping, show-as unless sent) stay as the row has them
   const saved = await saveCalendarEvent({
-    event, icalData,
+    event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt,
     overrides: {
-      classification: effectiveClass,
-      recurring: effectiveRrule !== null || (rrule === undefined && event.recurring),
-      attendees: (attendeesChanged ? newAttendees : event.attendees) as object[],
-      sequence: newSequence,
-      // as before 10.25: the texts the client did not send, show-as unless sent, and the status stay
       summary: summary ?? event.summary,
       description: description ?? event.description,
       location: location ?? event.location,
-      showAs: parsed.data.showAs ?? event.showAs,
-      status: event.status,
+      dtStart: range.start,
+      dtEnd: range.end,
+      allDay: effectiveAllDay,
+      rrule: effectiveRrule,
+      recurring: effectiveRrule !== null || (rrule === undefined && event.recurring),
+      classification: effectiveClass,
+      sequence: newSequence,
+      ...(parsed.data.showAs !== undefined ? { showAs: parsed.data.showAs } : {}),
+      ...(attendeesChanged ? { attendees: newAttendees as object[] } : {}),
     },
   });
-  if (!saved.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+  if (!saved.ok) { saveFailed(res, saved.reason); return; }
   const updated = saved.event;
 
   // v3.18.25 A5: send REQUEST update to the attendees (with incremented SEQUENCE);
@@ -1417,8 +1431,8 @@ calendarRouter.delete('/events/:id', async (req: Request, res: Response) => {
     if (!view || !icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
     // 10.5 review: the cancellations count against the send rate — refused before anything changes
     if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-    const saved = await saveCalendarEvent({ event, icalData, overrides: seriesKept(event, event.sequence + 1) });
-    if (!saved.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+    const saved = await saveCalendarEvent({ event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt, overrides: { sequence: event.sequence + 1 } });
+    if (!saved.ok) { saveFailed(res, saved.reason); return; }
     const updated = saved.event;
     if (organizerCopy) void notifyAttendees(updated, 'CANCEL', { ...occurrenceFields(view, event), recurrenceId: occurrence });
     res.json({ ok: true });
@@ -1438,25 +1452,14 @@ const EVENT_WRITE_SELECT = {
   id: true, calendarId: true, summary: true, description: true, location: true,
   uid: true, dtStart: true, dtEnd: true, allDay: true, recurring: true, rrule: true,
   classification: true, sequence: true, organizer: true, attendees: true, icalData: true, showAs: true, status: true,
+  updatedAt: true,
 } as const;
 
 type StoredEvent = {
   id: string; calendarId: string; summary: string; description: string; location: string; uid: string;
   dtStart: Date; dtEnd: Date; allDay: boolean; recurring: boolean; rrule: string | null; classification: string;
-  sequence: number; organizer: string | null; attendees: unknown; icalData: string; showAs: string; status: string;
+  sequence: number; organizer: string | null; attendees: unknown; icalData: string; showAs: string; status: string; updatedAt: Date;
 };
-
-/**
- * Row values an occurrence change keeps: the series SEQUENCE the invitations count on (raised on the
- * row), the attendees with their iTIP reply bookkeeping, and the series' own columns (an occurrence
- * change writes only the object and the sequence).
- */
-function seriesKept(event: StoredEvent, sequence: number): EventColumnOverrides {
-  return {
-    sequence, attendees: event.attendees as object[], classification: event.classification, showAs: event.showAs,
-    status: event.status, recurring: event.recurring, summary: event.summary,
-  };
-}
 
 /** iMIP to the attendees of a meeting; no-op without attendees. */
 async function notifyAttendees(
@@ -1525,8 +1528,8 @@ async function updateOccurrence(
   if (!icalData) { res.status(404).json({ error: 'Occurrence not found' }); return; }
   // 10.5 review: the update mails count against the send rate — refused before anything is stored
   if (organizerCopy && event.organizer && !(await invitationRateAllowed(req, res, event.attendees))) return;
-  const saved = await saveCalendarEvent({ event, icalData, overrides: seriesKept(event, sequence) });
-  if (!saved.ok) { res.status(500).json({ error: 'Termin konnte nicht gespeichert werden' }); return; }
+  const saved = await saveCalendarEvent({ event, icalData, keepColumns: true, ifUpdatedAt: event.updatedAt, overrides: { sequence } });
+  if (!saved.ok) { saveFailed(res, saved.reason); return; }
   const updated = saved.event;
   const changed = occurrenceView(updated, occurrence) ?? view;
   if (organizerCopy) void notifyAttendees(updated, 'REQUEST', { ...occurrenceFields(changed, updated), recurrenceId: occurrence });

@@ -239,13 +239,17 @@ export async function insertCalendarEvent(input: {
  * the row is not written and keeps its version — a MAPI bag-only save). `uid`: a new UID (CalDAV).
  * `ifUpdatedAt`: only that version of the row in its calendar (the one the caller checked) is
  * overwritten, else 'conflict' (CalDAV If-Match, iTIP optimistic concurrency).
+ * `keepColumns`: only the object and `overrides` are written, every other column stays — for a
+ * change of a part of the object (webmail edit, one occurrence, iTIP REPLY): a row of an older
+ * release may hold values its object does not carry (organizer, texts, dates).
  */
 export async function saveCalendarEvent(input: {
   event: { id: string; calendarId: string }; icalData: string | null; uid?: string;
-  overrides?: EventColumnOverrides; ifUpdatedAt?: Date; props?: Buffer | null; mapi?: MapiWriteInfo;
+  overrides?: EventColumnOverrides; keepColumns?: boolean; ifUpdatedAt?: Date; props?: Buffer | null; mapi?: MapiWriteInfo;
 }): Promise<EventSaveResult> {
   const { event } = input;
-  const columns = input.icalData !== null ? rowData(input.icalData, input.overrides) : null;
+  const columns = input.icalData === null ? null
+    : input.keepColumns ? { icalData: input.icalData, ...input.overrides } : rowData(input.icalData, input.overrides);
   if (input.icalData !== null && !columns) return { ok: false, reason: 'invalid' };
   const data = { ...(columns ?? input.overrides), ...(input.uid !== undefined ? { uid: input.uid } : {}) };
   const write = Object.keys(data).length > 0;

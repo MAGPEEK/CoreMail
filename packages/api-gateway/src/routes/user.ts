@@ -12,6 +12,7 @@ import { checkPasswordPolicy, getAuthFactors, reauthErrorBody, removeCredentials
 import { audit, auditContext } from '../lib/audit.js';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
 import { announceUserSettings } from '../lib/realtime.js';
+import { patchVEvent } from '@coremail/core/calendar';
 import { announceFolderListChange, insertCalendarEvent, renewFolders, saveCalendarEvent } from '@coremail/storage';
 import { allowedAreas, isAdminRole } from '../lib/rbac.js';
 import { getReadableSharedMailbox, getWritableSharedMailbox, listForeignMailboxes, foreignMailboxRef, type SharedMailboxAccess } from '../lib/mailbox-access.js';
@@ -284,8 +285,16 @@ userRouter.put('/oof', async (req: Request, res: Response) => {
         ].join('\r\n');
 
         // the columns (summary, period, TRANSP:TRANSPARENT as show-as free) come from the object
-        const existing = await prisma.calendarEvent.findFirst({ where: { calendarId: calendar.id, uid }, select: { id: true, calendarId: true } });
-        if (existing) await saveCalendarEvent({ event: existing, icalData: ical });
+        const existing = await prisma.calendarEvent.findFirst({
+          where: { calendarId: calendar.id, uid },
+          select: { id: true, calendarId: true, classification: true, description: true, location: true },
+        });
+        if (existing) {
+          // a new period keeps the privacy, notes and location the user set on the event
+          const { classification, description, location } = existing;
+          const kept = { classification, description, location };
+          await saveCalendarEvent({ event: existing, icalData: patchVEvent(ical, kept) ?? ical, overrides: kept });
+        }
         else await insertCalendarEvent({ calendarId: calendar.id, uid, icalData: ical });
       }
     }

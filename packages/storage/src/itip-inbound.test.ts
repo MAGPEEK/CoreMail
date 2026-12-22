@@ -87,3 +87,21 @@ test('10.25: a REPLY keeps the row SEQUENCE the webmail raised above the object,
   assert.equal(event['classification'], 'PRIVATE');
   assert.match(event['icalData'] as string, /PARTSTAT=ACCEPTED:mailto:carol@ext\.example/);
 });
+
+test('10.24.11: a REPLY changes only the attendees and the object of a row — also when the object lacks columns or a DTSTART', async () => {
+  const bare = ICAL.replace(/ORGANIZER[^\r]*\r\n/, '');
+  for (const icalData of [bare, bare.replace(/DTSTART[^\r]*\r\n/, '')]) {
+    clock = 0;
+    event = {
+      id: 'e1', calendarId: 'c1', sequence: 0, organizer: 'bob@example.com', icalData, updatedAt: new Date(0),
+      attendees: [{ email: 'carol@ext.example', partstat: 'NEEDS-ACTION' }, { email: 'dave@ext.example', partstat: 'NEEDS-ACTION' }],
+      summary: 'Row title', description: 'Row text', location: 'Row room', dtStart: new Date(1), dtEnd: new Date(2), allDay: true,
+      recurring: true, rrule: null, classification: 'PRIVATE', showAs: 'OOF', status: 'TENTATIVE',
+    };
+    const but = () => Object.fromEntries(Object.entries(event).filter(([k]) => !['icalData', 'attendees', 'updatedAt'].includes(k)));
+    const kept = structuredClone(but());
+    assert.equal(await processITipInbound(reply('carol@ext.example', 'ACCEPTED'), ctx('carol@ext.example')), true);
+    assert.deepEqual(but(), kept);
+    assert.equal((event['attendees'] as Row[])[0]!['partstat'], 'ACCEPTED');
+  }
+});
