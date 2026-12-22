@@ -8,7 +8,7 @@
  * - Renewing / deleting certificates
  * - 10.9: four switches per certificate — SMTP, IMAP, POP3, HTTPS (one
  *   certificate per protocol; lib/mailProtocols.ts)
- * - 10.12: every status message above the list sits in one banner (CertStatusBanner)
+ * - 10.12: the status messages above the list sit in one banner (CertStatusBanner); a running issuance has its own box
  */
 import { useEffect, useId, useState } from 'react';
 import { Modal as AccessibleModal } from '../components/Modal.js';
@@ -144,7 +144,7 @@ function TypeBadge({ type, staging }: { type: CertType; staging?: boolean | unde
 function ProtocolSwitches({
   on, onChange, allCerts, currentCertId, disabled = [], showTaken = true, busy = false, httpsNote, title,
 }: {
-  /** Legend; default: the protocols title */
+  /** Legend; default: "use as the default certificate for" with its explanation */
   title?:         string;
   on:             readonly CertProtocol[];
   onChange:       (next: CertProtocol[], changed: CertProtocol, value: boolean) => void;
@@ -160,7 +160,8 @@ function ProtocolSwitches({
   const taken = showTaken ? takenFrom(allCerts, on, currentCertId) : [];
   return (
     <fieldset>
-      <legend className="text-sm font-medium text-fg-muted mb-2">{title ?? t('cert_protocols')}</legend>
+      <legend className="text-sm font-medium text-fg-muted mb-2">{title ?? t('cox_cert_default_legend')}</legend>
+      {!title && <p className="-mt-1 mb-2 text-xs text-fg-subtle">{t('cox_cert_default_hint')}</p>}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {CERT_PROTOCOLS.map((p) => (
           <div key={p} className="flex items-center gap-2" title={PROTOCOL_PURPOSE[p]}>
@@ -222,15 +223,15 @@ const BANNER_TONE = {
 /**
  * 10.12: one status banner above the list instead of up to four stacked ones — every
  * message (served-certificate warnings, public HTTPS check, HTTPS names, partial
- * coverage, ACME run, failed certificates) is one list item with its own actions;
+ * coverage, failed certificates) is one list item with its own actions;
  * the banner takes the colour of the most severe message and hides while empty.
+ * A running issuance has its own box (AcmeRunningBanner): it concerns only its own names.
  */
 function CertStatusBanner({ certs, onRequestBoth }: { certs: Certificate[]; onRequestBoth: (prefill: AcmePrefill) => void }) {
   const t = useT();
   const warns = useServedCertWarns();
-  const running = certs.some((c) => (c.status === 'PENDING' || c.status === 'RENEWING') && !canStartAcme(c));
   const failed = certs.filter((c) => c.status === 'ERROR');
-  const tone = failed.length > 0 ? 'danger' : warns ? 'warning' : running ? 'info' : 'neutral';
+  const tone = failed.length > 0 ? 'danger' : warns ? 'warning' : 'neutral';
   return (
     <div role={tone === 'danger' || tone === 'warning' ? 'alert' : 'status'}
       className={`hidden has-[li]:block mb-4 px-4 py-3 rounded-xl border text-sm ${BANNER_TONE[tone]}`}>
@@ -254,20 +255,31 @@ function CertStatusBanner({ certs, onRequestBoth }: { certs: Certificate[]; onRe
         {/* 9.3: warnings only when a port (w2b: also HTTPS) serves the wrong certificate; the
             per-service status (incl. "HTTPS aktiv") is the chip in the list */}
         <ServedCertWarning bare />
-        {running && (
-          <li className="flex items-start gap-3">
-            <Loader2 size={16} className="animate-spin shrink-0 mt-0.5" aria-hidden="true" />
-            <span>
-              {t('cox_cert_acme_running')}{' '}
-              <code className="font-mono text-xs px-1 rounded">/.well-known/acme-challenge/</code>.{' '}
-              {t('cox_cert_acme_duration')}
-            </span>
-          </li>
-        )}
         <PublicHttpsStatus bare />
         <HttpsNamesList bare />
         <PartialCoverageInfo allCerts={certs} onRequestBoth={onRequestBoth} bare />
       </ul>
+    </div>
+  );
+}
+
+/** The certificates being issued right now, with their names; nothing while none is running. */
+function AcmeRunningBanner({ certs }: { certs: Certificate[] }) {
+  const t = useT();
+  const running = certs.filter((c) => (c.status === 'PENDING' || c.status === 'RENEWING') && !canStartAcme(c));
+  if (running.length === 0) return null;
+  return (
+    <div role="status" className={`mb-4 px-4 py-3 rounded-xl border text-sm flex items-start gap-3 ${BANNER_TONE.info}`}>
+      <Loader2 size={16} className="animate-spin shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="space-y-1 min-w-0">
+        <p><strong>{t('cox_cert_acme_running')}</strong>{' '}
+          <span className="font-mono break-words">{[...new Set(running.flatMap((c) => c.domains))].join(', ')}</span></p>
+        <p className="text-xs">
+          {t('cox_cert_acme_checks')}{' '}
+          <code className="font-mono px-1 rounded">/.well-known/acme-challenge/</code>.{' '}
+          {t('cox_cert_acme_duration')}
+        </p>
+      </div>
     </div>
   );
 }
@@ -411,6 +423,7 @@ export function CertificatesPage() {
     <div className={PAGE_CLASS}>
       <PageHeader titleKey="nav_certificates" description={t('cox_cert_desc')} />
 
+      <AcmeRunningBanner certs={certs} />
       <CertStatusBanner certs={certs} onRequestBoth={openLetsEncrypt} />
 
       {/* List — client-side search/sort/paging (the API returns every certificate) */}
@@ -594,7 +607,8 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
   const [name, setName]         = useState(prefill?.name ?? '');
   const [domains, setDomains]   = useState(prefill?.domains.join('\n') ?? '');
   const [email, setEmail]       = useState('');
-  const [protocols, setProtocols] = useState<CertProtocol[]>(prefill?.protocols ?? []);
+  // null = not touched yet: derived from the names below
+  const [chosenProtocols, setProtocols] = useState<CertProtocol[] | null>(prefill?.protocols ?? null);
   const [autoRenew, setAutoRenew] = useState(true);
   const [staging, setStaging]   = useState(false);
   // 9.3: defaults for the public host name — protocols preselected (10.9: also HTTPS),
@@ -613,12 +627,15 @@ function LetsEncryptModal({ onClose, allCerts, prefill = null }: {
     if (!domains.trim()) {
       setDomains(suggest.publicHostname);
       if (!name.trim()) setName(suggest.publicHostname);
-      // 10.9: never HTTPS while a proxy provides it (the server leaves it out as well)
-      setProtocols(protocolsOf({ services: suggest.preselectServices }).filter((p) => p !== 'HTTPS' || !suggest.httpsProvidedBy));
     }
   }, [suggest, prefilled, domains, name]);
   const baseDomains = parseDomainList(domains);
   const forPublicHost = !!suggest?.publicHostname && baseDomains.includes(suggest.publicHostname);
+  // Only a certificate for the public host name is preselected as the default; one for another domain
+  // is served by its names and must not take the default over unasked.
+  // 10.9: never HTTPS while a proxy provides it (the server leaves it out as well)
+  const protocols = chosenProtocols ?? (forPublicHost && suggest
+    ? protocolsOf({ services: suggest.preselectServices }).filter((p) => p !== 'HTTPS' || !suggest.httpsProvidedBy) : []);
   const sanOptions = forPublicHost ? (suggest?.sans ?? []).filter(x => !baseDomains.includes(x.name)) : [];
   const allDomains = [...new Set([...baseDomains, ...sanOptions.filter(x => extraSans[x.name]).map(x => x.name)])];
   const { sni, setSni } = useSniSelection(allDomains); // incl. the extra names (autodiscover. → all four)

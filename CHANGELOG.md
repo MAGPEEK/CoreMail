@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.12] — 2026-12-22 — Certificates for further domains do not become the default unasked
+
+### Fixed
+
+- Admin panel, Let's Encrypt form: the protocols preselected for the public host name stayed on when another domain was entered, so its certificate took over the default of SMTP, IMAP, POP3 and HTTPS. They are now preselected only while the public host name is among the names.
+
+### Changed
+
+- Admin panel, certificate forms: the switches are labelled "Use as the default certificate for" and explained; they were titled only "Protocols".
+- Admin panel, certificates: a running issuance has its own box that names its domains, separate from the overview of all HTTPS names.
+
+---
+
 ## [10.24.11] — 2026-12-22 — Calendar saves keep the organizer and guest replies
 
 ### Fixed

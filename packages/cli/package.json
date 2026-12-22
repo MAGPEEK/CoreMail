@@ -1,6 +1,6 @@
 {
   "name": "@coremail/cli",
-  "version": "10.24.11",
+  "version": "10.24.12",
   "private": true,
   "type": "module",
   "description": "CoreMail admin CLI — users, mailboxes, connectors, SMTP banner and certificates via the Admin API",

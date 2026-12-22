@@ -121,7 +121,8 @@ meant until a trusted certificate exists.
 
 ## Let's Encrypt for the public host name
 
-The order form is prefilled with the public host name and all four protocols. It offers
+The order form is prefilled with the public host name and all four protocols as their default
+certificate; for other names no protocol is preselected (they are served by name). It offers
 `autodiscover.<domain>` and `autoconfig.<domain>` as additional names (Autodiscover / autoconfig clients fetch
 them over HTTPS); they are checked by default when their DNS points to this server
 (`GET /api/v1/admin/certificates/acme-suggestions`). **Check prerequisites** runs the DNS / CAA /
@@ -295,7 +296,7 @@ POP3 always connect to CoreMail directly — **in every mode they need a CoreMai
 What CoreMail does in each mode:
 
 - **Standalone** — CoreMail orders and serves every certificate, HTTPS included. The order form
-  preselects all four protocols; a Let's Encrypt certificate for the public host name takes HTTPS
+  preselects all four protocols for the public host name; a Let's Encrypt certificate for the public host name takes HTTPS
   automatically; the setup wizard switches it to HTTPS. When port 80 cannot be reached from the
   internet, the pre-flight names the fix for the deployment (router / NAT / firewall, published
   container port, Kubernetes Service), see [Reverse proxy detection](#reverse-proxy-detection).
