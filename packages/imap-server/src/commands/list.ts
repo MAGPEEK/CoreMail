@@ -14,7 +14,7 @@ import { type ImapSession, sendOk, sendNo, sendBad, sendUntagged } from '../sess
 import { displayName, displayNames, formatName, fromClient, toClient } from './mailbox-name.js';
 import {
   foreignDelimiter, NOPERM, clientNameOf, decodeClientName, findTargetFolder, foreignClientName, listedForeignMailboxes,
-  mailboxFolderAccess, parseForeignName, prefixOf, isReservedName,
+  mailboxFolderAccess, namespaceConfig, parseForeignName, prefixOf, isReservedName,
 } from './namespaces.js';
 
 const DELIMITER = '.';
@@ -321,10 +321,13 @@ async function listFolders(session: ImapSession, entries: ListEntry[], patterns:
       if (opts.subscribedOnly || opts.returnSubscribed) attrs.push('\\Subscribed');
     } else {
       // A non-existent parent is listed only when no descendant matches the
-      // pattern itself (e.g. "%" for "a.b"), or with RECURSIVEMATCH.
+      // pattern itself (e.g. "%" for "a.b"), or with RECURSIVEMATCH. 10.24.13:
+      // dot mode names the levels above shared folders in every plain LIST, so a
+      // single-delimiter client does not have to infer them (not in IMAP4rev2: RFC 9051 §7.3.1).
+      const sharedLevel = !opts.extended && !session.imap4rev2Enabled && namespaceConfig().dotDelimiter && parseForeignName(`${name}${entry.delimiter}`) !== null;
       if (opts.subscribedOnly && !opts.recursiveMatch) continue;
       if (opts.specialUseOnly && !opts.recursiveMatch) continue;
-      if (!opts.recursiveMatch && children.some((c) => matches(c))) continue;
+      if (!opts.recursiveMatch && !sharedLevel && children.some((c) => matches(c))) continue;
       if (opts.recursiveMatch) childInfo = true;
       attrs.push(opts.extended || session.imap4rev2Enabled ? '\\NonExistent' : '\\Noselect');
     }

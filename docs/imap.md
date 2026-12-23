@@ -269,6 +269,10 @@ both foreign namespaces use `.` like the personal one:
   case) both get the address added (`Shared.Team (a@x_de)`); labels that still
   collide get a token of the mailbox id. A name that matches more than one
   mailbox never resolves. The label is matched case-insensitively.
+- A plain `LIST` names the levels above the shared folders as well (10.24.13):
+  `LIST "" "*"` returns `Shared` and `Shared.Team` as `\Noselect \HasChildren`
+  before the folders, so a client does not have to infer them. LIST-EXTENDED,
+  LSUB, sessions with IMAP4rev2 enabled and the default mode are unchanged.
 - The label follows the display name: when the owner of a delegated mailbox or
   an admin renames it, or a mailbox with the same name is shared with the user,
   the client sees the folders under a new name.

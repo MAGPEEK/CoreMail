@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.24.13** — IMAP-Punktmodus: Die Ordnerliste nennt auch die Ebenen über geteilten Ordnern ([Release Notes](releases/v10.24.13.md)).
 - **v10.24.12** — Zertifikate für weitere Domains werden nicht mehr ungefragt Standard; die laufende Ausstellung hat einen eigenen Kasten ([Release Notes](releases/v10.24.12.md)).
 - **v10.24.11** — Beim Speichern von Terminen bleiben Organisator, Gast-Antworten und die Wiederholung älterer Termine erhalten ([Release Notes](releases/v10.24.11.md)).
 - **v10.24.10** — Termine und Kontaktgruppen werden an einer Stelle gespeichert; strengerer Schutz privater Termine in geteilten Kalendern ([Release Notes](releases/v10.24.10.md)).

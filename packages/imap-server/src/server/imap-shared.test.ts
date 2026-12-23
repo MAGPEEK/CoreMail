@@ -548,6 +548,31 @@ describe('LIST, LSUB and STATUS show shared and delegated folders', () => {
     assert.equal(old.status, 'NO', old.tagged);
   });
 
+  test('10.24.13 dot mode: a plain LIST "*" names the levels above the shared folders, once and before them', async (t) => {
+    const { client } = await login(t);
+    assert.equal((await client.cmd('CREATE "Solo.Child"')).status, 'OK');
+    const parents = (r: { lines: string[] }): string[] => r.lines.filter((l) => /\\No(select|nExistent)/i.test(l));
+    assert.deepEqual(parents(await client.cmd('LIST "" "*"')), []); // "/" mode unchanged
+    setForeignDotDelimiter(true);
+    t.after(() => setForeignDotDelimiter(false));
+    const r = await client.cmd('LIST "" "*"');
+    // the personal parent "Solo" stays unlisted
+    assert.deepEqual(parents(r).filter((l) => l.includes('Shared')), ['Shared', 'Shared.RO', 'Shared.Team'].map((n) => `* LIST (\\Noselect \\HasChildren) "." "${n}"`));
+    assert.ok(parents(r).every((l) => /"(Shared|Other Users)[."]/.test(l)), r.raw);
+    assert.ok(r.lines.includes('* LIST (\\Noselect \\HasChildren) "." "Other Users"'), r.raw);
+    const at = (n: string): number => r.lines.findIndex((l) => l.endsWith(`"${n}"`));
+    assert.ok(at('Shared') < at('Shared.Team') && at('Shared.Team') < at('Shared.Team.Posteingang'), r.raw);
+    // extended LIST and LSUB as before
+    assert.deepEqual(parents(await client.cmd('LIST "" "*" RETURN (CHILDREN)')), []);
+    assert.equal(untagged(await client.cmd('LIST (SPECIAL-USE) "" "*"'), /Shared|Other Users/).length, 0);
+    assert.equal(untagged(await client.cmd('LSUB "" "*"'), /"Shared(\.Team)?"$/).length, 0);
+    for (const cmd of ['SELECT "Shared.Team"', 'SELECT "Shared"', 'STATUS "Shared.Team" (MESSAGES)']) {
+      assert.equal((await client.cmd(cmd)).status, 'NO', cmd);
+    }
+    await client.cmd('ENABLE IMAP4rev2');
+    assert.deepEqual(parents(await client.cmd('LIST "" "*"')), []); // RFC 9051 §7.3.1
+  });
+
   test('10.24 dot mode labels: display name without dots, else the address; equal labels get the address', () => {
     const a = (email: string, displayName: string, kind: 'shared' | 'delegated' = 'shared') => ({ email, displayName, kind }) as never;
     assert.equal(dotLabel(a('support@heybuddy.fit', 'HEYBUDDY-Support')), 'HEYBUDDY-Support');

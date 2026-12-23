@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.24.13** — IMAP dot mode: the folder list names the levels above shared folders ([release notes](releases/v10.24.13.md)).
 - **v10.24.12** — Certificates for further domains no longer become the default unasked; a running issuance has its own box ([release notes](releases/v10.24.12.md)).
 - **v10.24.11** — Calendar saves keep the organizer, guest replies and the recurrence of older appointments ([release notes](releases/v10.24.11.md)).
 - **v10.24.10** — One writer for calendar events and contact groups; stricter privacy for shared calendars ([release notes](releases/v10.24.10.md)).

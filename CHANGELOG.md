@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.13] — 2026-12-23 — IMAP dot mode names the levels above shared folders
+
+### Changed
+
+- IMAP, dot mode: a plain `LIST` also returns the levels above shared and delegated folders (`Shared`, `Shared.Team`) as `\Noselect`, so clients do not have to infer them. The default mode, personal folders, extended `LIST` and `LSUB` are unchanged.
+
+---
+
 ## [10.24.12] — 2026-12-22 — Certificates for further domains do not become the default unasked
 
 ### Fixed
