@@ -13,6 +13,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.14] — 2026-12-23 — An item uploaded twice over MAPI does not come back
+
+### Fixed
+
+- MAPI cached mode: when a client uploaded the same version of an item twice (the answer to the first upload was lost), the second upload was ignored without recording its change number, so the server sent the item back with the next synchronization, and again as long as the client did not complete it. The change number is recorded now; an older version than the server's is still ignored without recording, and the server version is downloaded.
+- MAPI: a draft a cached-mode client created and an online session edited kept the version marks of the client's upload; an edit of the client based on its old version replaced the online edit without a conflict. It counts as a new version now.
+
+### Changed
+
+- MAPI, debug level: the synchronization options a client asks for and the uploads the server ignores are logged (identifiers and flags only).
+
+---
+
 ## [10.24.13] — 2026-12-23 — IMAP dot mode names the levels above shared folders
 
 ### Changed

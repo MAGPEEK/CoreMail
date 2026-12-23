@@ -5,7 +5,7 @@ import { MailboxView, type FolderNode } from '../../objects/mailbox-view.js';
 import { registerAppointmentNames } from '../../objects/appointment.js';
 import { registerContactNames } from '../../objects/contact.js';
 import { watchFolders } from '../../objects/folder-watch.js';
-import { messageCounter } from '../../ics/keys.js';
+import { contentPcl, encodePcl, mergePcl, messageCounter, storeXid } from '../../ics/keys.js';
 import type { LogonState } from '../../objects/state.js';
 import type { MailStore, MessageSummary } from '../../store/types.js';
 import { pointerValues, syncIssueEntryIds } from '../../store/folder-pointers.js';
@@ -126,10 +126,12 @@ export async function messagesByIds(store: MailStore, folderId: string, ids: rea
 /**
  * A message saved again as a new row (a draft) keeps its message ID: the new
  * row is bound to the previous counter (MapiObject), with the PCL of an
- * uploaded version.
+ * uploaded version. Saved here, it is a successor of the previous version: a
+ * late upload of that one must not count as the version stored now.
  */
-export async function keepMessageId(store: MailStore, mailboxId: string, previous: MessageSummary, saved: MessageSummary, pcl: Buffer | null): Promise<MessageSummary> {
+export async function keepMessageId(store: MailStore, logon: LogonState, previous: MessageSummary, saved: MessageSummary, uploaded: Buffer | null): Promise<MessageSummary> {
   const clientId = messageCounter(previous);
-  await store.bindMapiObject(mailboxId, { messageId: saved.id }, { clientId, ...(pcl ? { pcl } : {}) });
+  const pcl = uploaded ?? encodePcl(mergePcl(contentPcl(logon.guids, previous), [storeXid(logon.guids, saved.createdModSeq)]));
+  await store.bindMapiObject(logon.mailbox.mailboxId, { messageId: saved.id }, { clientId, pcl });
   return { ...saved, clientId, pcl };
 }

@@ -329,7 +329,7 @@ own read-state change). A replaced ID's object is not recorded: its server copy 
 PidTagPredecessorChangeList is compared with the PCL of the stored version — the PCL the client
 uploaded with it, else the row's creation (CoreMail never rewrites a stored message, a read flag
 is no new version). The stored version includes the client's → the server already has the change
-(`IgnoreFailure` 0x80040801); the client's includes the stored one → the change applies and its PCL
+(`IgnoreFailure` 0x80040801; exactly the same version again → its change number still goes into the upload state, 10.24.14); the client's includes the stored one → the change applies and its PCL
 is kept with the message (downloads send it merged with the current change key, so the uploading
 client sees the server version as a successor of its own); neither → **conflict**: with
 *FailOnConflict* the ROP fails with `SyncConflict` (0x80040802), otherwise the ROP succeeds, the

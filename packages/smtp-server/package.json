@@ -1,6 +1,6 @@
 {
   "name": "@coremail/smtp-server",
-  "version": "10.24.13",
+  "version": "10.24.14",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

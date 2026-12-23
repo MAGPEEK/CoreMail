@@ -16,6 +16,7 @@ import { defineRop, NeedsMoreSpace, objectOf, okResponse, putObject, assertMemor
 import { parseRestriction, restrictionNodeCount, type Restriction } from '../../props/restriction.js';
 import { folderNode, refreshView } from './common.js';
 import { MAX_RESTRICTION_NODES } from './table.js';
+import { ropLog } from './debug.js';
 import { makeId } from '../../ids.js';
 import { globcntOfId } from '../../ics/keys.js';
 import { has, SyncFlag, SyncType, type SyncConfig } from '../../ics/config.js';
@@ -38,9 +39,11 @@ const LONG_TERM_ID_BYTES = 24;
 // ── RopSynchronizationConfigure ──────────────────────────────────────────────
 
 interface ConfigureReq {
-  inputIndex: number; outputIndex: number; syncType: number; flags: number;
+  inputIndex: number; outputIndex: number; syncType: number; sendOptions: number; flags: number;
   restriction: Restriction | null; extraFlags: number; propertyTags: number[];
 }
+
+const hex = (n: number): string => `0x${(n >>> 0).toString(16)}`;
 
 export const ropSynchronizationConfigure = defineRop<ConfigureReq>({
   id: RopId.SynchronizationConfigure,
@@ -49,7 +52,7 @@ export const ropSynchronizationConfigure = defineRop<ConfigureReq>({
     const inputIndex = r.u8();
     const outputIndex = r.u8();
     const syncType = r.u8();
-    r.u8(); // SendOptions (the Unicode flag repeats SynchronizationFlags)
+    const sendOptions = r.u8(); // logged only (the Unicode flag repeats SynchronizationFlags)
     const flags = r.u16();
     const size = r.u16();
     const restriction = size > 0 ? parseRestriction(new BufferReader(r.bytes(size))) : null;
@@ -57,12 +60,19 @@ export const ropSynchronizationConfigure = defineRop<ConfigureReq>({
     const n = r.u16();
     const propertyTags: number[] = [];
     for (let i = 0; i < n; i++) propertyTags.push(r.u32());
-    return { inputIndex, outputIndex, syncType, flags, restriction, extraFlags, propertyTags };
+    return { inputIndex, outputIndex, syncType, sendOptions, flags, restriction, extraFlags, propertyTags };
   },
   responseIndex: (req) => req.outputIndex,
   async execute(ctx, req) {
     const obj = objectOf(ctx, req.inputIndex, 'folder', 'deletedFolder');
     const { logon, counter } = obj;
+    // 10.24.14 (debug): what the client asks for — enough to reproduce its download
+    if (ropLog.isLevelEnabled('debug')) {
+      ropLog.debug({
+        folder: counter.toString(), syncType: req.syncType, sendOptions: hex(req.sendOptions), flags: hex(req.flags), extraFlags: hex(req.extraFlags),
+        restriction: req.restriction !== null, propertyTags: req.propertyTags.slice(0, 40).map(hex),
+      }, 'RopSynchronizationConfigure: options');
+    }
     if (req.syncType !== SyncType.Contents && req.syncType !== SyncType.Hierarchy) {
       throw new RopError(Ec.InvalidParameter, 'unknown SynchronizationType');
     }

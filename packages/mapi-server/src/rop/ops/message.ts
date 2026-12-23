@@ -468,7 +468,7 @@ async function persistDraft(store: MailStore, logon: LogonState, message: Messag
   });
   if (!saved) return outboxSaved(logon, message);
   // A draft the client created in cached mode keeps the ID it assigned.
-  message.summary = previous?.clientId != null ? await keepMessageId(store, logon.mailbox.mailboxId, previous, saved, previous.pcl) : saved;
+  message.summary = previous?.clientId != null ? await keepMessageId(store, logon, previous, saved, null) : saved;
   if (outbox) {
     logon.outbox ??= new Set();
     logon.outbox.delete(message.counter);

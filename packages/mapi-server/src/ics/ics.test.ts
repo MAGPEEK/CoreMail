@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { executeRopBuffer } from '../rop/engine.js';
 import { ROP_REGISTRY } from '../rop/registry.js';
 import { RopId } from '../rop/codes.js';
+import { compareVersions } from '../rop/ops/sync-import.js';
 import { HANDLE_UNUSED } from '../rop/handles.js';
 import { MapiSession } from '../session/session.js';
 import { MemoryStore } from '../testing/memory-store.js';
@@ -657,6 +658,72 @@ test('conflicts: a change based on an older version than another client\'s → s
   assert.ok(serverPcl.includes(bXid) && serverPcl.includes(CLIENT_NAMESPACE) === false, 'the downloaded PCL includes B\'s change');
   assert.equal(await edit(clientChange(serverPcl), 'Plan (A2)'), 0);
   assert.deepEqual((await h.store.listMessages(drafts)).map((m) => m.subject), ['Plan (A2)']);
+});
+
+test('10.24.14: a new message uploaded twice (the first answer was lost) → IgnoreFailure, its change number is recorded, and it is not sent back', async () => {
+  const h = new Harness();
+  await h.logon();
+  const initial = decodeIcsStream((await download(h, h.inbox, ICS.SyncContents)).stream);
+  let r = await h.run(rop.getLocalReplicaIds(0, 1));
+  ok(r, RopId.GetLocalReplicaIds); r.bytes(16);
+  const localId = BigInt(r.bytes(6).readUIntBE(0, 6));
+  const change = clientChange(null);
+  const upload = async (c: { changeKey: Buffer; pcl: Buffer }): Promise<number> => {
+    r = await h.run(rop.openFolder(0, 1, h.inbox), rop.openCollector(1, 4, true));
+    ok(r, RopId.OpenFolder); r.u8(); r.u8();
+    ok(r, RopId.SynchronizationOpenCollector);
+    r = await h.run(rop.importMessageChange(4, 5, sourceKey(localId), 0, c),
+      rop.setProperties(5, [{ tag: TAG.Subject, value: 'Log' }, { tag: ICS.MessageFlags, value: 1 }]), rop.saveChangesMessage(5, 5), rop.release(5));
+    return responseHead(r).returnValue;
+  };
+  assert.equal(await upload(change), 0);
+  const rows = await h.store.listMessages(h.folder('INBOX'));
+  assert.equal(await upload(change), 0x80040801);
+  assert.equal((await h.store.listMessages(h.folder('INBOX'))).length, rows.length, 'not stored twice');
+  const second = await collectorState(h, 4);
+  assert.ok(IdSet.decodeGuidForm(second.get(ICS.CnsetSeen)!).has(REPLICA, rows.at(-1)!.createdModSeq), 'the second collector names the change');
+  const given = IdSet.decodeGuidForm(initial.state.get(ICS.IdsetGiven) ?? Buffer.alloc(0)).add(REPLICA, [localId]).encodeGuidForm();
+  const next = decodeIcsStream((await download(h, h.inbox, ICS.SyncContents, { state: mergeStates(new Map(initial.state).set(ICS.IdsetGiven, given), second) })).stream);
+  assert.deepEqual([next.messages.length, next.read.length, next.unread.length, next.deleted.length], [0, 0, 0, 0]);
+});
+
+test('10.24.14: a draft edited online after a lost upload answer — the repeated upload is ignored, the online edit is still downloaded', async () => {
+  const h = new Harness();
+  const drafts = h.folder('Drafts');
+  await h.logon();
+  const draftsId = folderIdOf(h, drafts);
+  const initial = decodeIcsStream((await download(h, draftsId, ICS.SyncContents)).stream);
+  let r = await h.run(rop.getLocalReplicaIds(0, 1));
+  ok(r, RopId.GetLocalReplicaIds); r.bytes(16);
+  const id = BigInt(r.bytes(6).readUIntBE(0, 6));
+  const first = clientChange(null);
+  const upload = async (change: { changeKey: Buffer; pcl: Buffer }, flags = 0): Promise<number> => {
+    await h.run(rop.openFolder(0, 1, draftsId), rop.openCollector(1, 4, true));
+    r = await h.run(rop.importMessageChange(4, 5, sourceKey(id), flags, change),
+      rop.setProperties(5, [{ tag: TAG.Subject, value: 'v1' }, { tag: ICS.MessageFlags, value: UNSENT_READ }]), rop.saveChangesMessage(5, 5), rop.release(5));
+    return responseHead(r).returnValue;
+  };
+  assert.equal(await upload(first), 0);
+  r = await h.run(rop.openFolder(0, 1, draftsId), rop.openMessage(1, 2, draftsId, makeId(id), 1));
+  await h.run(rop.setProperties(2, [{ tag: TAG.Subject, value: 'online edit' }]), rop.saveChangesMessage(2, 2), rop.release(2));
+  assert.deepEqual((await h.store.listMessages(drafts)).map((m) => [m.subject, m.clientId]), [['online edit', id]]);
+  assert.equal(await upload(first), 0x80040801);
+  const second = await collectorState(h, 4);
+  const given = new IdSet().add(REPLICA, [id]).encodeGuidForm();
+  const next = decodeIcsStream((await download(h, draftsId, ICS.SyncContents, { state: mergeStates(new Map(initial.state).set(ICS.IdsetGiven, given), second) })).stream);
+  assert.deepEqual(next.messages.map((m) => m.props.get(TAG.Subject)), ['online edit']);
+  // an edit based on the old version is a conflict; one based on the downloaded version applies
+  assert.equal(await upload(clientChange(first.pcl), 0x40), 0x80040802);
+  assert.equal(await upload(clientChange(next.messages[0]!.header.get(PCL_TAG) as Buffer), 0x40), 0);
+});
+
+test('10.24.14: the version decision tells the same version from a successor', () => {
+  const g = { replica: REPLICA } as Parameters<typeof compareVersions>[0];
+  const old = clientChange(null).pcl;
+  const newer = mergeSizedXids(old, Buffer.concat([Buffer.from([24]), Buffer.alloc(16, 0xb2), Buffer.from([0, 0, 0, 0, 0, 0, 0, 1])]));
+  assert.equal(compareVersions(g, { createdModSeq: 5n, pcl: old }, old), 'same');
+  assert.equal(compareVersions(g, { createdModSeq: 5n, pcl: newer }, old), 'known');
+  assert.equal(compareVersions(g, { createdModSeq: 5n, pcl: old }, newer), 'newer');
 });
 
 test('LongTermIdFromId / IdFromLongTermId map IDs of this replica both ways', async () => {

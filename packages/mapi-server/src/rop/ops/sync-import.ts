@@ -157,13 +157,27 @@ export const ropOpenCollector = defineRop<OpenCollectorReq>({
 
 interface ImportMessageReq { inputIndex: number; outputIndex: number; importFlag: number; values: TaggedValue[] }
 
-/** The version decision of 3.1.5.6.1: the server already has it, the client's is newer, or a conflict. */
-export function compareVersions(guids: StoreGuids, stored: Pick<MessageSummary, 'createdModSeq' | 'pcl'>, uploaded: Buffer | null): 'known' | 'newer' | 'conflict' {
+/** The version decision of 3.1.5.6.1: the server has exactly this version ('same') or a successor ('known'), the client's is newer, or a conflict. */
+export function compareVersions(guids: StoreGuids, stored: Pick<MessageSummary, 'createdModSeq' | 'pcl'>, uploaded: Buffer | null): 'same' | 'known' | 'newer' | 'conflict' {
   if (!uploaded) return 'newer'; // no PCL: nothing to compare, the change applies
   const client = parsePcl(uploaded);
   const server = contentPcl(guids, stored);
-  if (pclIncludes(server, client)) return 'known';
-  return pclIncludes(client, server) ? 'newer' : 'conflict';
+  const clientHasServer = pclIncludes(client, server);
+  if (pclIncludes(server, client)) return clientHasServer ? 'same' : 'known';
+  return clientHasServer ? 'newer' : 'conflict';
+}
+
+/**
+ * Ignores an upload the server already has. The same version uploaded again (the answer to the
+ * first upload was lost) is recorded in the collector's state like the first one: without its
+ * change number the client gets its own item back with the next download. A successor is not
+ * recorded, it is downloaded next.
+ */
+function ignoreKnown(verdict: ReturnType<typeof compareVersions>, sync: SyncUpload, guids: StoreGuids, cn: bigint, set: 'seen' | 'fai'): void {
+  if (verdict !== 'same' && verdict !== 'known') return;
+  if (verdict === 'same' && cn > 0n) recordChange(sync.state, guids, cn, set);
+  ropLog.debug({ folder: sync.folderCounter.toString(), changeNumber: cn.toString(), verdict }, 'RopSynchronizationImportMessageChange: ignored');
+  throw new RopError(Ec.SyncIgnore, 'the server has this change or a successor');
 }
 
 async function messageImportTarget(
@@ -176,7 +190,7 @@ async function messageImportTarget(
   const stored = (await ctx.store.findMessagesByCounters(folderId, [id])).get(id);
   if (stored) {
     const verdict = compareVersions(logon.guids, stored, pcl);
-    if (verdict === 'known') throw new RopError(Ec.SyncIgnore, 'the server has this change or a successor');
+    ignoreKnown(verdict, sync, logon.guids, stored.createdModSeq, 'seen'); // a later flag change still downloads
     if (verdict === 'newer') return { kind: 'existing', summary: stored, pcl, uploadState };
     if (req.importFlag & IMPORT_FAIL_ON_CONFLICT) throw new RopError(Ec.SyncConflict, 'conflicting versions');
     return { kind: 'dropped' }; // conflict: the server version stays and is downloaded next
@@ -258,7 +272,7 @@ async function saveExisting(store: MailStore, logon: LogonState, message: Messag
   const flags = uploadedFlags(message);
   if (s.flags.includes(DRAFT) && flags?.unsent) {
     const saved = await store.saveDraft(logon.mailbox, s.folderId, await composeMessage(store, message), s).catch(quotaError);
-    return withDraftReadState(store, logon, await keepMessageId(store, mailboxId, s, saved, pcl), flags.read);
+    return withDraftReadState(store, logon, await keepMessageId(store, logon, s, saved, pcl), flags.read);
   }
   const cn = flags && s.flags.includes(SEEN) !== flags.read ? await store.setRead(logon.mailbox, s, flags.read) : null;
   if (pcl) await store.bindMapiObject(mailboxId, { messageId: s.id }, { pcl }); // the client's version is the stored one now
@@ -337,7 +351,7 @@ async function objectImport(ctx: RopContext, logon: LogonState, sync: SyncUpload
   }
   if (stored) {
     const verdict = compareVersions(logon.guids, { createdModSeq: stored.changeNumber, pcl: stored.pcl }, pcl);
-    if (verdict === 'known') throw new RopError(Ec.SyncIgnore, 'the server has this change or a successor');
+    ignoreKnown(verdict, sync, logon.guids, stored.changeNumber, associated ? 'fai' : 'seen');
     if (verdict === 'conflict') {
       if (req.importFlag & IMPORT_FAIL_ON_CONFLICT) throw new RopError(Ec.SyncConflict, 'conflicting versions');
       message.imported = { kind: 'dropped' };
