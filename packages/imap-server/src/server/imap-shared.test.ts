@@ -573,6 +573,26 @@ describe('LIST, LSUB and STATUS show shared and delegated folders', () => {
     assert.deepEqual(parents(await client.cmd('LIST "" "*"')), []); // RFC 9051 §7.3.1
   });
 
+  test('10.24.15: sync helper folders of a desktop client are not listed (own and shared), but stay selectable', async (t) => {
+    const { client, db } = await login(t);
+    const own = db.folders.find((f) => f.name === 'INBOX' && f.mailboxId === 'mb-bob')!;
+    const hidden = [
+      { ...own, id: 'f-sync', name: 'Sync Issues', displayName: 'Sync Issues', clientHidden: true },
+      { ...own, id: 'f-sync-c', name: 'Sync Issues.Conflicts', displayName: 'Conflicts', clientHidden: true },
+      { ...own, id: 'f-team-sync', mailboxId: 'mb-team', name: 'Sync Issues', displayName: 'Sync Issues', clientHidden: true },
+    ];
+    db.folders.push(...(hidden as never[]));
+    for (const cmd of ['LIST "" "*"', 'LSUB "" "*"', 'LIST "" "%"', 'LIST "" "*" RETURN (CHILDREN)']) {
+      assert.equal(untagged(await client.cmd(cmd), /Sync Issues/).length, 0, cmd);
+    }
+    assert.equal((await client.cmd('SELECT "Sync Issues"')).status, 'OK');
+    assert.equal((await client.cmd('CREATE "Sync Issues"')).status, 'NO');
+    // a normal folder below a helper folder keeps its (existing) parent listed
+    db.folders.push({ ...own, id: 'f-sync-mine', name: 'Sync Issues.Mine', displayName: 'Mine' } as never);
+    assert.deepEqual(untagged(await client.cmd('LIST "" "*"'), /Sync Issues/).map((l) => l.replace(/^.*" /, '')), ['"Sync Issues"', '"Sync Issues.Mine"']);
+    assert.equal(untagged(await client.cmd('LIST "" "Sync Issues"'), /Noselect|NonExistent/).length, 0);
+  });
+
   test('10.24 dot mode labels: display name without dots, else the address; equal labels get the address', () => {
     const a = (email: string, displayName: string, kind: 'shared' | 'delegated' = 'shared') => ({ email, displayName, kind }) as never;
     assert.equal(dotLabel(a('support@heybuddy.fit', 'HEYBUDDY-Support')), 'HEYBUDDY-Support');

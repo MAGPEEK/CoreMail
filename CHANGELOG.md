@@ -13,6 +13,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.24.15] — 2026-12-24 — Sync helper folders of a desktop client are not listed over IMAP
+
+### Changed
+
+- IMAP: the helper folders a desktop MAPI client keeps for itself (its synchronization log with the conflict and failure folders) are no longer in LIST and LSUB answers, for the own mailbox and for shared or delegated ones. They stay selectable by name. The webmail hides them since 10.24.1.
+
+---
+
 ## [10.24.14] — 2026-12-23 — An item uploaded twice over MAPI does not come back
 
 ### Fixed

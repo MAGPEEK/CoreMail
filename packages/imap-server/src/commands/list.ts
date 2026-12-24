@@ -100,6 +100,12 @@ export function patternMatcher(pattern: string): (name: string, delimiter?: stri
 
 interface FolderRow { id: string; name: string }
 
+/** 10.24.15: without the sync helper folders of a desktop client; one with a normal folder below it stays (it is that folder's parent). */
+function withoutHelperFolders<T extends { name: string; clientHidden?: boolean | null; mailboxId?: string }>(rows: T[]): T[] {
+  return rows.filter((f) => !f.clientHidden
+    || rows.some((n) => !n.clientHidden && n.mailboxId === f.mailboxId && n.name.startsWith(`${f.name}.`)));
+}
+
 /** Users already warned about personal folders hidden by a namespace prefix (bounded). */
 const warnedHidden = new Set<string>();
 
@@ -127,11 +133,13 @@ interface ListEntry {
  * wins over a namespace level of the same name.
  */
 export async function listEntries(session: ImapSession, withForeign = true): Promise<ListEntry[]> {
-  const own: FolderRow[] = await prisma.folder.findMany({
+  // 10.24.15: the sync helper folders of a desktop MAPI client (Folder.clientHidden: its sync log,
+  // conflicts, failures) are that client's own; they are not listed (still selectable by name).
+  const own: FolderRow[] = withoutHelperFolders(await prisma.folder.findMany({
     where: { mailboxId: session.mailboxId ?? '' },
-    select: { id: true, name: true },
+    select: { id: true, name: true, clientHidden: true },
     orderBy: { name: 'asc' },
-  });
+  }));
   const entries = new Map<string, ListEntry>();
   const display = displayNames(own.map((f) => f.name));
   let hidden = 0;
@@ -152,11 +160,11 @@ export async function listEntries(session: ImapSession, withForeign = true): Pro
     log.warn({ err, id: session.id }, 'IMAP LIST: shared mailbox permissions unavailable');
   }
   if (foreign.length > 0) {
-    const rows: Array<FolderRow & { mailboxId: string; parentId: string | null }> = await prisma.folder.findMany({
+    const rows: Array<FolderRow & { mailboxId: string; parentId: string | null }> = withoutHelperFolders(await prisma.folder.findMany({
       where: { mailboxId: { in: foreign.map((a) => a.mailboxId) } },
-      select: { id: true, name: true, mailboxId: true, parentId: true },
+      select: { id: true, name: true, mailboxId: true, parentId: true, clientHidden: true },
       orderBy: { name: 'asc' },
-    });
+    }));
     for (const access of foreign) {
       const folders = rows.filter((r) => r.mailboxId === access.mailboxId);
       // w3: folder permissions — the visible folders; their path (and visible

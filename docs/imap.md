@@ -298,6 +298,16 @@ both foreign namespaces use `.` like the personal one:
 These client notes follow RFC 2342 / RFC 5258; they were not verified against
 live client builds in this release.
 
+## Sync helper folders of a desktop client (10.24.15)
+
+A desktop MAPI client keeps helper folders in the mailbox: its synchronization log and the folders
+for conflicts and failures below it (`Folder.clientHidden`, set by the MAPI service). They belong to
+that client, so `LIST` and `LSUB` leave them out, in the own mailbox and in shared or delegated
+ones. `SELECT`, `STATUS` and the other commands still accept the name, and `CREATE` of the same
+name answers that it exists. A helper folder with a normal folder below it stays listed, as that
+folder's parent. A helper folder that is renamed stays unlisted. The webmail hides them too (since
+10.24.1); a hint there opens one that holds mail.
+
 ## ACL (RFC 4314) — folder permissions (w3)
 
 Rights reflect the real permissions per folder (storage `folder-permissions.ts`,
