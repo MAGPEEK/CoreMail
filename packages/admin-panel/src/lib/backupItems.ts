@@ -31,6 +31,8 @@ export interface BrowseFolders {
   owner: { email: string | null; mailboxId: string | null; exists: boolean };
   restoreFolder: string;
   messages: number;
+  /** Messages of the backup that are not readable and not listed. */
+  skipped: number;
   folders: BrowseFolder[];
 }
 export interface BrowseMessage {
@@ -157,6 +159,12 @@ export interface Confirmed { confirmTarget?: string; force?: true }
 /** Body of POST /restore-items. */
 export function restoreItemsBody(f: Pick<RestoreFlow, 'job' | 'key' | 'to'>, sel: Selection, target: Target, confirmed: Confirmed): Record<string, unknown> {
   return { ...downloadBody(f, sel), target, ...(target === 'mailbox' ? { mailboxId: f.to } : {}), ...confirmed };
+}
+
+/** Number of unreadable messages: a field of an answer or job, or the header X-Backup-Skipped. 0 when absent. */
+export function skippedCount(value: unknown): number {
+  const n = typeof value === 'string' ? Number(value) : value;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : 0;
 }
 
 // ─── Errors ─────────────────────────────────────────────────────────────────

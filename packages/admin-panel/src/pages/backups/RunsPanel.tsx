@@ -11,6 +11,7 @@ import { useT } from '../../i18n/useT.js';
 import { useAccessStore } from '../../store/access.js';
 import { backupCapabilities } from '../../lib/permissions.js';
 import { backupFileName } from '../../lib/backupNames.js';
+import { skippedCount } from '../../lib/backupItems.js';
 import { canDownloadJob, canRestoreJob, restoreSummary } from '../../lib/backupRestore.js';
 import {
   fill, fullRunKeys, retentionChips, scopeKey, triggerKey, RESULT_LABELS, type BackupRun,
@@ -177,6 +178,7 @@ function RunCell({ run, job }: { run: BackupRun; job: BackupJob | undefined }) {
 export function ResultCell({ run, job, onRetry, busy }: { run: BackupRun; job: BackupJob | undefined; onRetry?: (userId: string) => void; busy: boolean }) {
   const t = useT();
   const restored = run.scope === 'restore' ? restoreSummary(job?.progressMeta) : null;
+  const skipped = run.scope === 'restore' ? skippedCount((job?.progressMeta as { skipped?: unknown } | null | undefined)?.skipped) : 0;
   return (
     <div className="max-w-md space-y-1 text-sm">
       <StateText label={RESULT_LABELS[run.result]} />
@@ -188,6 +190,7 @@ export function ResultCell({ run, job, onRetry, busy }: { run: BackupRun; job: B
       {run.mailboxes && <div className="text-xs text-fg-muted">{fill(t('bkp_run_mailboxes'), run.mailboxes)}</div>}
       {run.messageCount !== null && <div className="text-xs text-fg-muted">{fill(t('bkp_messages'), { n: run.messageCount })}</div>}
       {restored && <div className="text-xs text-fg-muted">{restored}</div>}
+      {skipped > 0 && <div className="text-xs text-warning-fg">{fill(t('bkr_skipped_result'), { n: skipped })}</div>}
       {run.errorMsg && <div className="break-words text-xs text-danger-fg">{job?.errorClass ? `[${job.errorClass}] ` : ''}{run.errorMsg}</div>}
       {run.failures.length > 0 && (
         <details className="text-xs">

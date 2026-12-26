@@ -35,12 +35,14 @@ export function MessageStep({ flow, update, browse, onBack, onNext }: {
 
   return (
     <div className="space-y-4">
+      {browse.skipped > 0 && <Notice tone="warn">{fill(t('bkr_skipped_list'), { n: browse.skipped })}</Notice>}
       <div className="grid gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]">
         <FolderList folders={browse.folders} total={browse.messages} active={open?.id ?? null} onOpen={(folder) => update({ folder })} />
         <MessageList flow={flow} update={update} browse={browse} open={open} />
       </div>
       <div className="sticky bottom-0 space-y-2 rounded border border-line bg-surface p-3">
         {download.isError && <Notice tone="error">{errorText(download.error)}</Notice>}
+        {!!download.data && <Notice tone="warn">{fill(t('bkr_skipped_download'), { n: download.data })}</Notice>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p role="status" className="text-sm tabular-nums text-fg">
             {selection ? (

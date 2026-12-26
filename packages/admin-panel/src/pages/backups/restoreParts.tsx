@@ -6,9 +6,10 @@ import { api, apiFetch, saveBlob } from '../../api/client.js';
 import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { ApiError, apiErrorFromBody, errorMessage } from '../../lib/errors.js';
+import { fill } from '../../lib/backupOverview.js';
 import { contentDispositionName } from '../../lib/backupNames.js';
 import {
-  flowAddress, readFlow, restoreErrorKey, type BrowseFolders, type BrowseMessages, type Filter, type Preparing, type RestoreFlow,
+  flowAddress, readFlow, restoreErrorKey, skippedCount, type BrowseFolders, type BrowseMessages, type Filter, type Preparing, type RestoreFlow,
 } from '../../lib/backupItems.js';
 import { ACTION_BTN, BACKUPS_KEY } from './shared.js';
 
@@ -68,20 +69,24 @@ export function useMessages(source: Record<string, string>, folder: number | nul
   });
 }
 
-/** Saves the selected messages as .eml or ZIP. The selection goes in the body, the token in the header. */
-export async function downloadMessages(body: Record<string, unknown>): Promise<void> {
+/**
+ * Saves the selected messages as .eml or ZIP. The selection goes in the body, the token in the header.
+ * Returns the number of unreadable messages the selection may be missing.
+ */
+export async function downloadMessages(body: Record<string, unknown>): Promise<number> {
   const res = await apiFetch('/admin/backups/archives/download-items', { method: 'POST', body: JSON.stringify(body) });
   if (!res.ok) throw apiErrorFromBody(await res.json().catch(() => ({ error: res.statusText })), res.status);
   const blob = await res.blob();
   saveBlob(blob, contentDispositionName(res.headers.get('content-disposition')) ?? (blob.type.startsWith('message/') ? 'message.eml' : 'messages.zip'));
+  return skippedCount(res.headers.get('x-backup-skipped'));
 }
 
-/** Readable text of a failed request of the flow. `email` = the mailbox a restore would go to. */
-export function useRestoreErrorText(): (err: unknown, email?: string | null) => string {
+/** Readable text of a failed request of the flow. `boxes` = owner of the backup and mailbox a restore would go to. */
+export function useRestoreErrorText(): (err: unknown, boxes?: { owner: string | null; target: string | null }) => string {
   const t = useT();
-  return (err, email) => {
+  return (err, boxes) => {
     const key = restoreErrorKey(err instanceof ApiError ? err.code : undefined);
-    if (key) return t(key).replace('{email}', email ?? t('bkp_unknown'));
+    if (key) return fill(t(key), { owner: boxes?.owner ?? t('bkp_unknown'), target: boxes?.target ?? t('bkp_unknown') });
     return err instanceof TypeError ? t('bkr_err_connection') : errorMessage(err);
   };
 }

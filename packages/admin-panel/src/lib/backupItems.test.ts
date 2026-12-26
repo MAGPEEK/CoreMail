@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backupsDe, backupsEn } from '../i18n/ux/backups.ts';
 import {
-  deletedOwners, downloadBody, flowAddress, isFiltered, pickMessages, reachableStep, readFlow, restoreErrorKey, restoreItemsBody, targetsFor,
+  deletedOwners, downloadBody, flowAddress, isFiltered, pickMessages, reachableStep, readFlow, restoreErrorKey, restoreItemsBody, skippedCount, targetsFor,
   MAX_ITEMS, NEW_FLOW, NO_FILTER, type RestoreFlow,
 } from './backupItems.ts';
 import type { RestoreSource } from './backupRestore.ts';
@@ -74,6 +74,10 @@ test('request bodies: one source, one kind of selection, mailbox only for the ta
     restoreItemsBody(flow, { all: true }, 'mailbox', { force: true, confirmTarget: 'u1' }),
     { job: 'j1', all: true, target: 'mailbox', mailboxId: 'm2', force: true, confirmTarget: 'u1' },
   );
+});
+
+test('unreadable messages: number, header text, absent or broken', () => {
+  assert.deepEqual([3, '3', 0, '0', null, undefined, '', 'x', -1, 1.5].map(skippedCount), [3, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
 });
 
 test('filter: only real input counts', () => {

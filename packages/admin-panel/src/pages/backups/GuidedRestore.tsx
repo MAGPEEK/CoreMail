@@ -307,8 +307,8 @@ function CheckStep({ flow, update, browse, selection, target, onBack }: {
       <p className="text-sm text-fg-muted">{t('bkr_sum_hint')}</p>
       {isError && !data && <LoadError onRetry={() => void refetch()} />}
       {start.isError && (
-        <Notice tone="error" action={retry && <button type="button" className="btn-secondary" onClick={() => send({ ...confirmed, ...retry.extra })}>{t(retry.label)}</button>}>
-          {errorText(start.error, address)}
+        <Notice tone={retry ? 'warn' : 'error'} action={retry && <button type="button" className="btn-secondary" onClick={() => send({ ...confirmed, ...retry.extra })}>{t(retry.label)}</button>}>
+          {errorText(start.error, { owner: browse.owner.email, target: address })}
         </Notice>
       )}
       <div className="flex flex-wrap gap-2">
