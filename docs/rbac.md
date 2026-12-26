@@ -264,6 +264,8 @@ rest of `/backups`:
 | `GET /backups/archives/browse/folders`, `GET /backups/archives/browse/messages` | mailbox data (senders and subjects), same two roles although it is a GET; audit `backup.archive.browse`, one row per admin, archive and hour |
 | `POST /backups/restore-items` | mailbox data, same two roles; audit `backup.restore.items` |
 | `POST /backups/archives/download-items` | mailbox data, same two roles; audit `backup.download.items` |
+| `GET /backups/store` | **org**, read on servers: figures of the deduplicated store, no mailbox content |
+| `POST /backups/store/check` | **org**, write on servers; audit `backup.store.check` |
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP

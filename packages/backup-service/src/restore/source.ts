@@ -6,12 +6,15 @@
  *   full-backup/<day>/<runId>/<email*>.zip[.enc]        one user's part of a full backup (9.2+)
  *   full-backup/<day>/<email*>.zip[.enc]                the same before 9.2
  *   full-backup/<day>/<runId>/shared/<email*>.zip[.enc] a shared mailbox's part (10.9.3+)
+ *   <as above>.snap.enc                                 incremental backup: the index of one mailbox's
+ *                                                       snapshot, next to its <as above>.pim.zip.enc
  *   system/<day>/<jobId>/…                              database dump — never restored here
  * (<email*> = address with "@" → "_at_" and unsafe characters → "_"; a clash within
  * one run gets "~<mailboxId>" appended).
  */
 
-export type ArchiveFormat = 'zip' | 'mbox';
+/** 'snapshot' = index of an incremental backup in the deduplicated store. */
+export type ArchiveFormat = 'zip' | 'mbox' | 'snapshot';
 export type ArchiveKind = 'mailbox' | 'full' | 'system' | 'other';
 
 export interface ArchiveKeyInfo {
@@ -36,11 +39,12 @@ export function archiveKeyInfo(key: string): ArchiveKeyInfo {
   const plain = encrypted ? key.slice(0, -4) : key;
   const parts = plain.split('/');
   const file = parts[parts.length - 1] ?? '';
-  const ext = /\.(zip|mbox)$/i.exec(file)?.[1]?.toLowerCase();
+  // `….pim.zip` is the non-mail part of a snapshot: restored with its index, never on its own
+  const ext = /\.pim\.zip$/i.test(file) ? undefined : /\.(zip|mbox|snap)$/i.exec(file)?.[1]?.toLowerCase();
   const kind: ArchiveKind = parts[0] === 'mailbox' ? 'mailbox'
     : parts[0] === 'full-backup' ? 'full'
       : parts[0] === 'system' ? 'system' : 'other';
-  const format: ArchiveFormat | null = kind === 'system' ? null : ext === 'zip' || ext === 'mbox' ? ext : null;
+  const format: ArchiveFormat | null = kind === 'system' ? null : ext === 'zip' || ext === 'mbox' ? ext : ext === 'snap' ? 'snapshot' : null;
   let ownerUserId: string | null = null;
   let ownerEmailGuess: string | null = null;
   let mailboxId: string | null = null;
@@ -52,7 +56,7 @@ export function archiveKeyInfo(key: string): ArchiveKeyInfo {
     if (ms) date = new Date(Number(ms));
   } else if (kind === 'full' && (parts.length === 3 || parts.length === 4 || shared)) {
     // "~<mailboxId>" = name clash within the run (fullBackupMailboxKey); not part of the address
-    const stem = file.replace(/\.(zip|mbox)$/i, '');
+    const stem = file.replace(/\.(zip|mbox|snap)$/i, '');
     mailboxId = /~([A-Za-z0-9_-]+)$/.exec(stem)?.[1] ?? null;
     const base = stem.replace(/~[A-Za-z0-9_-]+$/, '');
     ownerEmailGuess = base.includes('_at_') ? base.replace('_at_', '@') : null;

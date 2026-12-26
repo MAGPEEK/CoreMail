@@ -48,11 +48,15 @@ function table(rows: Row[], defaults: () => Omit<Row, 'id'> = () => ({})): Table
     for (const r of hit) Object.assign(r, a.data);
     return { count: hit.length };
   };
+  const aggregate = async (a: Args & { _sum?: Where }) => {
+    const hit = rows.filter((r) => matches(r, a.where));
+    return { _count: hit.length, _sum: Object.fromEntries(Object.keys(a._sum ?? {}).map((k) => [k, hit.reduce((n, r) => n + BigInt((r[k] as bigint | null) ?? 0), 0n)])) };
+  };
   return {
     rows,
     add: (r: Row) => { rows.push({ ...defaults(), ...r }); },
     api: {
-      findMany, updateMany,
+      findMany, updateMany, aggregate,
       findFirst: async (a: Args) => (await findMany(a))[0] ?? null,
       findUnique: async (a: Args) => (await findMany(a))[0] ?? null,
       upsert: async (a: Args & { create?: Where; update?: Where }) => {
@@ -75,7 +79,7 @@ function table(rows: Row[], defaults: () => Omit<Row, 'id'> = () => ({})): Table
 }
 
 export const jobs = table([], () => ({
-  userId: null, scope: 'user', status: 'COMPLETED', scheduleId: null, downloadUrl: null, sizeBytes: null, errorClass: null, errorMsg: null,
+  userId: null, scope: 'user', status: 'COMPLETED', scheduleId: null, downloadUrl: null, sizeBytes: null, logicalBytes: null, format: 'zip', errorClass: null, errorMsg: null,
   progressMeta: null, parentJobId: null, pinnedAt: null, pinnedBy: null, pinNote: null, keepReasons: [], expiresAt: null,
   completedAt: null, durationMs: null, progress: 100, messageCount: null, triggeredBy: 'CRON',
 }));
@@ -84,14 +88,15 @@ export const settings = table([]);
 export const mailboxes = table([]);
 export const users = table([]);
 export const audits = table([]);
+export const storeRuns = table([], () => ({ startedAt: new Date(), finishedAt: null, bytesTotal: null, objectsMissing: null, objectsDamaged: null, progress: null, errorMsg: null }));
 
 export function resetDb(): void {
-  for (const t of [jobs, schedules, settings, mailboxes, users, audits]) t.rows.length = 0;
+  for (const t of [jobs, schedules, settings, mailboxes, users, audits, storeRuns]) t.rows.length = 0;
 }
 
 (globalThis as Record<string, unknown>)['__prisma'] = {
   $on: () => undefined,
-  backupJob: jobs.api, backupSchedule: schedules.api, backupSettings: settings.api, mailbox: mailboxes.api, user: users.api, auditLog: audits.api,
+  backupJob: jobs.api, backupSchedule: schedules.api, backupSettings: settings.api, mailbox: mailboxes.api, user: users.api, auditLog: audits.api, backupStoreRun: storeRuns.api,
 };
 
 /** In-memory Redis with what the locks and the "enforced since" keys use. */

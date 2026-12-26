@@ -5,6 +5,7 @@ import { CronTime } from 'cron';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { prisma } from '@coremail/storage';
 import { archiveKeyInfo } from '../restore/source.js';
+import { isSnapshotKey } from '../store/object-codec.js';
 import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
 import { backupHealth, type HealthInput, type HealthReason } from './backup-health.js';
 import { metaOf, runResult, type RunResult } from './backup-runs.js';
@@ -19,7 +20,7 @@ export interface OverviewMailbox {
   userId: string | null;
   email: string;
   shared: boolean;
-  /** Stored archives, their newest one and its size. */
+  /** Stored archives, their newest one and its size (of an incremental one: all messages in it). */
   backups: number;
   lastBackupAt: Date | null;
   lastBackupBytes: number | null;
@@ -30,6 +31,7 @@ export interface OverviewMailbox {
 export interface Overview {
   health: { state: 'ok' | 'warning' | 'error'; reasons: HealthReason[]; lastFullBackupAt: Date | null };
   mailboxes: { total: number; protected: number; items: OverviewMailbox[] };
+  /** `bytes` = written by the stored runs; what the deduplicated store holds is in GET /store. */
   storage: { bytes: number; runs: number };
   lastRun: { id: string; scope: string; at: Date; result: RunResult } | null;
   nextRunAt: Date | null;
@@ -64,7 +66,7 @@ function archiveOwner(j: Archive): string {
   return info.mailboxId ?? (info.shared ? `shared:${info.ownerEmailGuess}` : '');
 }
 
-async function loadMailboxes(archives: ReadonlyArray<Archive & { createdAt: Date; sizeBytes: bigint | null }>, now: Date): Promise<OverviewMailbox[]> {
+async function loadMailboxes(archives: ReadonlyArray<Archive & { createdAt: Date; sizeBytes: bigint | null; logicalBytes: bigint | null }>, now: Date): Promise<OverviewMailbox[]> {
   const boxes = await prisma.mailbox.findMany({
     select: { id: true, userId: true, user: { select: { email: true } }, sharedBox: { select: { email: true } } },
   });
@@ -77,7 +79,7 @@ async function loadMailboxes(archives: ReadonlyArray<Archive & { createdAt: Date
   for (const a of archives) {
     const k = archiveOwner(a);
     const e = byOwner.get(k);
-    if (e) e.n++; else byOwner.set(k, { n: 1, at: a.createdAt, bytes: Number(a.sizeBytes ?? 0n) });
+    if (e) e.n++; else byOwner.set(k, { n: 1, at: a.createdAt, bytes: Number(a.logicalBytes ?? a.sizeBytes ?? 0n) });
   }
   return boxes.flatMap((m): OverviewMailbox[] => {
     const email = m.user?.email ?? m.sharedBox?.email;
@@ -108,7 +110,7 @@ export async function buildOverview(
     prisma.backupSchedule.findMany({ where: { enabled: true } }),
     prisma.backupJob.findMany({
       where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
-      select: { id: true, parentJobId: true, scope: true, userId: true, downloadUrl: true, sizeBytes: true, createdAt: true },
+      select: { id: true, parentJobId: true, scope: true, userId: true, downloadUrl: true, sizeBytes: true, logicalBytes: true, createdAt: true },
     }),
     prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: utcRange(month)! }, select: RUN_SELECT }),
     prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: { gte: new Date(now.getTime() - FAILED_DAYS * DAY_MS) } }, select: RUN_SELECT }),
@@ -144,7 +146,8 @@ export async function buildOverview(
         now, storeReachable, keySource: probes.key(), lastFullBackupAt, tempFreeBytes,
         schedules: schedules.map((s, i) => ({ id: s.id, name: s.name, scope: s.scope, createdAt: s.createdAt, intervalMs: times[i]?.intervalMs ?? null, lastResult: lastResults[i] ?? null })),
         mailboxesWithoutBackup: items.length - secured,
-        largestArchiveBytes: archives.reduce((n, a) => Math.max(n, Number(a.sizeBytes ?? 0n)), 0),
+        // for the temp space: an incremental backup never writes a whole mailbox to disk
+        largestArchiveBytes: archives.filter((a) => !isSnapshotKey(a.downloadUrl ?? '')).reduce((n, a) => Math.max(n, Number(a.sizeBytes ?? 0n)), 0),
       }),
       lastFullBackupAt,
     },

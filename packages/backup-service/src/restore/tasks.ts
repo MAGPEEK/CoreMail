@@ -168,6 +168,8 @@ export async function restoreTasks(
   counts: TasksCounts,
   maxFileBytes: number,
   isAborted: () => boolean = () => false,
+  /** Attachment bytes that are not in the archive (snapshot: they lie in the deduplicated store). */
+  loadFile?: (sha256: string) => Promise<Buffer>,
 ): Promise<void> {
   const zip = await openZip(path);
   const created: string[] = [];
@@ -211,8 +213,8 @@ export async function restoreTasks(
         for (const a of t.attachments ?? []) {
           const file = files.get(a.sha256);
           try {
-            if (!file) throw new Error('attachment bytes missing in the archive');
-            const data = await zip.read(file, maxFileBytes);
+            if (!file && !loadFile) throw new Error('attachment bytes missing in the archive');
+            const data = file ? await zip.read(file, maxFileBytes) : await loadFile!(a.sha256);
             if (createHash('sha256').update(data).digest('hex') !== a.sha256) throw new Error('attachment hash mismatch');
             if (!(await addTaskAttachment(userId, task.id, { filename: a.filename, mimeType: a.mimeType, data }))) throw new Error('task vanished');
           } catch (err) {

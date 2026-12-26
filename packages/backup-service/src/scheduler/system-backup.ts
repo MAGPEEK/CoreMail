@@ -20,7 +20,8 @@ import { createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { once } from 'node:events';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { prisma, getObjectStore } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { uploadToS3 } from '../upload/s3.js';
@@ -151,21 +152,19 @@ export async function writeObjectManifest(
   list: AsyncIterable<{ key: string; size: number }> = getObjectStore().list(''),
   onProgress?: (objects: number) => void,
 ): Promise<{ objects: number; bytes: number }> {
-  const ws = createWriteStream(outPath, { mode: 0o600 });
   let objects = 0;
   let bytes = 0;
-  try {
-    ws.write('# CoreMail object store manifest: key<TAB>size\n');
+  async function* lines(): AsyncGenerator<string> {
+    yield '# CoreMail object store manifest: key<TAB>size\n';
     for await (const o of list) {
       objects++;
       bytes += o.size;
-      if (!ws.write(`${o.key}\t${o.size}\n`)) await once(ws, 'drain');
+      yield `${o.key}\t${o.size}\n`;
       if (objects % 1000 === 0) onProgress?.(objects);
     }
-  } finally {
-    ws.end();
-    await once(ws, 'close').catch(() => undefined);
   }
+  // pipeline: a write error (disk full) fails the backup instead of ending the process
+  await pipeline(Readable.from(lines()), createWriteStream(outPath, { mode: 0o600 }));
   return { objects, bytes };
 }
 

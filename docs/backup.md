@@ -59,12 +59,17 @@ that no rule keeps are removed. The rules add up — one of them is enough to ke
 | pin | a pinned run, until it is unpinned |
 
 The `keep…` fields are 1–3650 or `null` (rule off); all `null` = `retentionDays` alone. Days, weeks,
-months and years are UTC, like the schedules. A partial run (some mailboxes failed) takes the place of
+months and years are UTC, like the schedules. A partial run (some mailboxes failed or incomplete) takes the place of
 a day, week, month or year only when that has no complete run; a run whose main job was deleted is
 treated like a partial one. A failed run is kept by `retentionDays` only. Every kept run is a full copy.
 
+A mailbox is **incomplete** when messages of it could not be read: its backup is stored without them,
+the job stays `COMPLETED` with `errorClass` `PARTIAL` and says how many are missing, and `/runs` counts
+and lists it with the failed mailboxes (`mailboxes.failed`, `failures`). When not one message is
+readable, the backup of the mailbox fails. This applies to ZIP, MBOX and incremental backups.
+
 Always kept, whatever the rules say: the newest archive of every mailbox (also when the rest of its
-run expires), archives under Object Lock (section 4a), an archive whose delete failed (tried again
+run expires) and, if that one is incomplete, the newest complete one too, archives under Object Lock (section 4a), an archive whose delete failed (tried again
 after the next run), and backups made before retention was first enforced on this installation.
 
 - **Expired runs** lose their archives; the job rows stay as `EXPIRED` for the backup calendar and
@@ -316,8 +321,71 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 | An off-site copy of the backups | With bundled MinIO the bucket is on the same host: copy `miniodata` off-site or use an external `S3_ENDPOINT` |
 | Redis (sessions, greylisting, outbound queue) | Optional, see docker-compose.md |
 
+## 5a. Incremental backup (format `snapshot`, API only)
+
+A second backup format next to ZIP and MBOX, first stage of
+[plans/backup-incremental.md](plans/backup-incremental.md): every message is stored **once**, and a
+later run uploads only what is new. The admin panel has no choice for it yet; the format is set
+through the admin API.
+
+```
+POST /api/v1/admin/backups/full               { "format": "snapshot" }
+POST /api/v1/admin/backups/mailbox/:userId    { "format": "snapshot" }
+POST /api/v1/admin/backups/schedules          { …, "format": "snapshot" }   scope full or user
+GET  /api/v1/admin/backups/store              figures of the store, last check
+POST /api/v1/admin/backups/store/check        structure check (202 { runId }, 409 while one runs)
+```
+
+- **Store** (in the backup bucket): `objects/<key id>/<aa>/<name>` holds one object per distinct
+  content (a raw message, a task attachment). The name is an HMAC-SHA-256 of the content's SHA-256
+  with a secret derived from the backup key: the store operator cannot test whether a known message
+  is in the backup. The content is deflated when that saves at least 3 %, then encrypted like every
+  backup.
+- **Per run and mailbox**: `….snap.enc`, the index of the backup (the same format as the index of a
+  ZIP backup, version 2), and `….pim.zip.enc` with contacts, calendars, notes and tasks. The keys
+  are those of a ZIP backup with another ending. The index is written last: a run that breaks off
+  leaves no backup, and the next run reuses the objects it stored.
+- **Runs**: an incremental run is a run like any other in `/runs`, `/overview`, the keep rules,
+  pinning and the retention preview. `sizeBytes` = what the run wrote, `logicalBytes` = the size of
+  all messages in it. Expiry, deleting the job and deleting the archive remove the index and the
+  pim archive, never an object; the preview counts only what is really freed. The storage figure of
+  `/overview` counts the stored runs, so it also drops when a run expires; the real size of the
+  store is in `GET /backups/store`.
+- **Restore**: whole backup (`POST /backups/restore`), browsing and single messages work as for a
+  ZIP. Every message is checked against its SHA-256; a missing or damaged one counts as failed.
+- **Download**: a ZIP archive in the layout of a ZIP backup, assembled on the fly. A missing or
+  damaged object breaks the download off, so the file never looks complete. The file has no fixed
+  hash: the `sha256` of the job is the hash of the index (audit row of the download:
+  `indexSha256`), the hash of every message is in the index and in the manifest of the ZIP. Use the
+  ZIP format when an export needs one recorded file hash.
+- **Warnings**: what a run left out or found damaged is in `progressMeta.warnings` of the job
+  (messages that could not be read: section 1a).
+- **Structure check**: every index is readable and every object it lists exists (listing only,
+  nothing is downloaded). It runs after every incremental backup, full or of one mailbox, and on
+  request. Problems notify the organisation and server administrators; the next backup stores a lost
+  object again while a mailbox still holds the message. A run trusts the previous backup's list of
+  stored messages only when a clean check started after that backup; otherwise it looks up every one.
+- `BACKUP_UPLOAD_CONCURRENCY` (default 8, 1–64): messages checked and uploaded at a time.
+
+Limits of this stage:
+
+- **Nothing in `objects/` is ever deleted**, so the store only grows until the clean-up of the next
+  stage exists.
+- **Refused while Object Lock is on** (409 `SNAPSHOT_OBJECT_LOCK`; a scheduled run fails with a
+  notice to the administrators). Use ZIP there.
+- The schedule form of the admin panel always sends ZIP for a full backup: saving an incremental
+  schedule there turns it into a ZIP schedule. "Retry" of a failed mailbox also makes a ZIP backup.
+- Each message exists once in the store. Keep a ZIP full backup next to it (for example monthly)
+  until the data verification of a later stage exists.
+- `packages/backup-service/scripts/measure-store.mjs` measures how the configured store copes with
+  many small objects. It has not been run yet; run it on a test installation before you use the
+  format for large mailboxes.
+
 ## 6. Tests
 
+- Incremental backup: `store/store.test.ts` (object names, object format, keys, schedule rules),
+  `store/snapshot.test.ts` (uploads per run, run list, expiry, pin, delete, browse, item restore,
+  download, check, Object Lock refusal) and the snapshot test in `restore/restore-roundtrip.test.ts`.
 - `packages/backup-service`: `restore/restore-roundtrip.test.ts` (export → encrypt → restore into an
   empty mailbox, byte-exact, folders, flags, attachments, internal dates, contacts + groups,
   notes, task lists + tasks + task attachment bytes, second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator

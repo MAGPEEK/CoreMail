@@ -1,6 +1,6 @@
 import {
   S3Client, ListObjectsV2Command, HeadBucketCommand, CreateBucketCommand, DeleteObjectCommand, GetObjectCommand,
-  GetObjectLockConfigurationCommand, HeadObjectCommand,
+  GetObjectLockConfigurationCommand, HeadObjectCommand, PutObjectCommand,
 } from '@aws-sdk/client-s3';
 import type { Readable } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -12,6 +12,8 @@ import {
 } from '../crypto/backup-crypto.js';
 import { backupS3Options } from './config.js';
 import { INDEX_SUFFIX } from '../catalogue/index-file.js';
+import type { BackupStore, StoreIo } from '../store/io.js';
+import { isStoreKey, PIM_SUFFIX } from '../store/object-codec.js';
 import { prisma } from '@coremail/storage';
 import {
   activeRetention, checkDeletable, objectLockParams, objectLockSettingsOf,
@@ -245,15 +247,28 @@ export const LIST_MAX = 10_000;
 export async function listBackups(prefix: string, client: Pick<S3Client, 'send'> = getClient()): Promise<{ key: string; size: number; lastModified: Date }[]> {
   try {
     const out: { key: string; size: number; lastModified: Date }[] = [];
-    let token: string | undefined;
-    do {
-      const result = await client.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: prefix, ...(token ? { ContinuationToken: token } : {}) }));
-      for (const obj of result.Contents ?? []) {
-        if (obj.Key?.endsWith(INDEX_SUFFIX)) continue; // the index of an archive is no backup of its own
-        out.push({ key: obj.Key ?? '', size: obj.Size ?? 0, lastModified: obj.LastModified ?? new Date() });
-      }
-      token = result.IsTruncated ? result.NextContinuationToken : undefined;
-    } while (token);
+    /** Lists `p`; with a delimiter only its own level, returning the prefixes below it. */
+    const list = async (p: string, delimiter: boolean): Promise<string[]> => {
+      const below: string[] = [];
+      let token: string | undefined;
+      do {
+        const result = await client.send(new ListObjectsV2Command({
+          Bucket: BUCKET, Prefix: p, ...(delimiter ? { Delimiter: '/' } : {}), ...(token ? { ContinuationToken: token } : {}),
+        }));
+        for (const c of result.CommonPrefixes ?? []) if (c.Prefix) below.push(c.Prefix);
+        for (const obj of result.Contents ?? []) {
+          // the index of an archive and the pim archive of a snapshot are no backups of their own
+          if (!obj.Key || obj.Key.endsWith(INDEX_SUFFIX) || obj.Key.endsWith(PIM_SUFFIX)) continue;
+          out.push({ key: obj.Key, size: obj.Size ?? 0, lastModified: obj.LastModified ?? new Date() });
+        }
+        token = result.IsTruncated ? result.NextContinuationToken : undefined;
+      } while (token);
+      return below;
+    };
+    if (isStoreKey(prefix)) return [];
+    // the objects of the deduplicated store (possibly millions) are never paged through
+    if (prefix.includes('/')) await list(prefix, false);
+    else for (const p of await list(prefix, true)) if (!isStoreKey(p)) await list(p, false);
     // newest first (the BCP shows the list as it comes)
     return out.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime()).slice(0, LIST_MAX);
   } catch (err) {
@@ -302,10 +317,41 @@ export async function openBackupDownload(s3Key: string): Promise<{ stream: Reada
   return { stream, filename: d.filename, contentType: d.contentType };
 }
 
+/** The backup bucket as the deduplicated store sees it (store/io.ts). */
+export function backupStoreIo(): StoreIo {
+  const client = getClient();
+  // small objects: a request without an answer must not hold the run (and its schedule lock) forever
+  const limit = () => ({ abortSignal: AbortSignal.timeout(10 * 60_000) });
+  return {
+    // one client for the run: a new one per message would open a connection each time
+    head: (key) => objectSize(key, client, limit()),
+    async put(key, data) {
+      await client.send(new PutObjectCommand({
+        Bucket: BUCKET, Key: key, Body: data, ContentType: 'application/octet-stream', Metadata: { encryption: ENCRYPTION_METADATA },
+      }), limit());
+    },
+    async get(key) {
+      const out = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }), limit());
+      return Buffer.from(await out.Body!.transformToByteArray());
+    },
+    async* list(prefix) {
+      let token: string | undefined;
+      do {
+        const result = await client.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: prefix, ...(token ? { ContinuationToken: token } : {}) }), limit());
+        for (const obj of result.Contents ?? []) if (obj.Key) yield { key: obj.Key, size: obj.Size ?? 0 };
+        token = result.IsTruncated ? result.NextContinuationToken : undefined;
+      } while (token);
+    },
+  };
+}
+
+/** Bucket and keys of the deduplicated store. */
+export const backupStore = (): BackupStore => ({ io: backupStoreIo(), keyring: backupKeyring() });
+
 /** Stored size of an object; null = it does not exist. */
-export async function objectSize(s3Key: string): Promise<number | null> {
+export async function objectSize(s3Key: string, client: S3Client = getClient(), options: { abortSignal?: AbortSignal } = {}): Promise<number | null> {
   try {
-    return (await getClient().send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key }))).ContentLength ?? 0;
+    return (await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key }), options)).ContentLength ?? 0;
   } catch (err) {
     if (httpStatusOf(err) === 404) return null;
     throw err;
@@ -352,6 +398,8 @@ export async function readPlainRange(s3Key: string, offset: number, length: numb
  * v3.18.28: delete an object from S3.
  */
 export async function deleteObject(s3Key: string): Promise<void> {
+  // objects of the deduplicated store belong to many backups: only its collector may remove them
+  if (isStoreKey(s3Key)) throw new Error(`refused to delete an object of the backup store: ${s3Key}`);
   // 10.13: never "delete" a locked object (on a lock bucket it would only get a delete marker)
   await assertDeletable(s3Key);
   const client = getClient();

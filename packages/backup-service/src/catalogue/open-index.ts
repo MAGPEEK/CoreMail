@@ -5,23 +5,23 @@
  */
 import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pipeline, type Readable } from 'node:stream';
-import { createGunzip } from 'node:zlib';
+import type { Readable } from 'node:stream';
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { openDecryptedStream } from '../crypto/backup-crypto.js';
+
 import {
   fileSha256, restoreConfig, restoreErrorMessage, restoreRootDate, restoreTempDir, RestoreHttpError, RestoreTooLargeError, writeCapped, type ArchiveRef,
 } from '../restore/job.js';
-import { archiveKeyInfo } from '../restore/source.js';
+
 import { JobHeartbeat } from '../scheduler/job-progress.js';
+import { MAX_INDEX_BYTES, unpackIndex } from '../store/snapshot-read.js';
 import { backupKeyring, deleteObject, objectSize, openBackupDownload, streamObject } from '../upload/s3.js';
 import { rowsFromArchive, uploadIndex } from './build-index.js';
-import { indexKeyOf, readIndexHeader, writeIndexFile, type IndexHeader } from './index-file.js';
+import { indexKeyOf, readIndexHeader, writeIndexFile, type IndexHeader, type SnapshotHeader } from './index-file.js';
 
 const log = createLogger('backup:index');
 
-export interface OpenIndex { header: IndexHeader; path: string }
+export interface OpenIndex { header: IndexHeader | SnapshotHeader; path: string }
 export type IndexState =
   | { state: 'ready'; index: OpenIndex }
   | { state: 'preparing'; jobId: string; progress: number };
@@ -29,9 +29,7 @@ export type IndexState =
 // ── cache of unpacked indexes ────────────────────────────────────────────────
 
 export const INDEX_IDLE_MS = 15 * 60_000;
-/** One unpacked index (about 600 bytes per message). */
-const MAX_INDEX_BYTES = 1024 ** 3;
-export const cacheLimits = { totalBytes: 1024 ** 3 };
+export const cacheLimits = { totalBytes: MAX_INDEX_BYTES };
 
 interface Cached extends OpenIndex { dir: string; bytes: number; usedAt: number; timer: NodeJS.Timeout }
 const cache = new Map<string, Cached>();
@@ -63,7 +61,7 @@ async function remember(key: string, c: Omit<Cached, 'usedAt' | 'timer'>): Promi
 const isNotFound = (err: unknown): boolean =>
   (err as { name?: string })?.name === 'NoSuchKey' || (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 404;
 
-/** The stored index of an archive, or null when there is none that can be used (it is then built again). */
+/** The stored index of an archive (a snapshot is its own index), or null when there is none that can be used. */
 async function loadIndex(archive: ArchiveRef): Promise<OpenIndex | null> {
   const hit = cache.get(archive.key);
   if (hit) {
@@ -73,7 +71,7 @@ async function loadIndex(archive: ArchiveRef): Promise<OpenIndex | null> {
   }
   let raw: Readable;
   try {
-    raw = (await streamObject(indexKeyOf(archive.key))).stream;
+    raw = (await streamObject(archive.format === 'snapshot' ? archive.key : indexKeyOf(archive.key))).stream;
   } catch (err) {
     if (isNotFound(err)) return null;
     throw err;
@@ -81,11 +79,11 @@ async function loadIndex(archive: ArchiveRef): Promise<OpenIndex | null> {
   const dir = await restoreTempDir();
   try {
     const path = join(dir, 'index.ndjson');
-    const plain = pipeline(await openDecryptedStream(raw, backupKeyring()), createGunzip(), () => undefined);
-    await writeCapped(plain, path, MAX_INDEX_BYTES);
+    await unpackIndex(raw, backupKeyring(), path);
     const header = await readIndexHeader(path);
-    if (header.archiveKey !== archive.key || (archive.sha256 && header.archiveSha256 !== archive.sha256)) {
-      log.warn({ key: archive.key }, 'Backup index belongs to another archive — built again');
+    if (header.archiveKey !== archive.key || (header.version === 2) !== (archive.format === 'snapshot')
+      || (header.version === 1 && archive.sha256 && header.archiveSha256 !== archive.sha256)) {
+      log.warn({ key: archive.key }, 'Backup index belongs to another archive — not used');
       await rm(dir, { recursive: true, force: true });
       return null;
     }
@@ -97,7 +95,7 @@ async function loadIndex(archive: ArchiveRef): Promise<OpenIndex | null> {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     const code = (err as { code?: string })?.code ?? '';
     if (['BackupDecryptError', 'IndexFormatError'].includes((err as Error)?.name) || code.startsWith('Z_')) {
-      log.warn({ err, key: archive.key }, 'Backup index unreadable — built again');
+      log.warn({ err, key: archive.key }, 'Backup index unreadable — not used');
       return null;
     }
     throw err;
@@ -218,12 +216,13 @@ async function startIndexJob(archive: ArchiveRef, size: number, actorId: string)
 }
 
 /**
- * The index of a stored ZIP backup, or the state of the job that builds it.
- * 404 when the archive is gone, 409 for a backup that cannot be listed (MBOX).
+ * The index of a stored ZIP or incremental backup, or the state of the job that builds
+ * it (ZIP only). 404 when the archive is gone, 409 for a backup that cannot be listed (MBOX),
+ * 422 for an incremental backup whose index is damaged: nothing else describes it.
  */
 export async function openIndex(archive: ArchiveRef, actorId: string): Promise<IndexState> {
-  if (archiveKeyInfo(archive.key).format !== 'zip') {
-    throw new RestoreHttpError(409, 'Diese Sicherung lässt sich nicht durchsuchen (nur ZIP-Sicherungen) — sie kann nur ganz wiederhergestellt werden', { code: 'BACKUP_NOT_BROWSABLE' });
+  if (archive.format === 'mbox') {
+    throw new RestoreHttpError(409, 'Diese Sicherung lässt sich nicht durchsuchen (MBOX) — sie kann nur ganz wiederhergestellt werden', { code: 'BACKUP_NOT_BROWSABLE' });
   }
   // asked every time: an unpacked index must not outlive a deleted backup
   const size = await objectSize(archive.key);
@@ -240,5 +239,9 @@ export async function openIndex(archive: ArchiveRef, actorId: string): Promise<I
     loading.set(archive.key, load);
   }
   const index = await load;
-  return index ? { state: 'ready', index } : startIndexJob(archive, size, actorId);
+  if (index) return { state: 'ready', index };
+  if (archive.format === 'snapshot') {
+    throw new RestoreHttpError(422, 'Das Verzeichnis dieser inkrementellen Sicherung ist beschädigt oder gehört zu einem anderen Schlüssel', { code: 'BACKUP_INDEX_FAILED' });
+  }
+  return startIndexJob(archive, size, actorId);
 }

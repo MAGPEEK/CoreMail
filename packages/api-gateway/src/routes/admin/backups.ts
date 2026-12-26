@@ -7,7 +7,9 @@
  * requireAdmin check).
  *
  * The endpoints in the backup-service:
- *   POST /backup/admin/full            — trigger a full backup job
+ *   POST /backup/admin/full            — trigger a full backup job (body format: zip | snapshot)
+ *   GET  /backup/admin/store           — deduplicated store of the incremental backups: figures, last check
+ *   POST /backup/admin/store/check     — start a structure check of that store
  *   GET  /backup/admin/list?limit=     — list S3 backup objects
  *   GET  /backup/admin/jobs?limit=     — list BackupJob records from the DB
  *   POST /backup/admin/import/:userId?mode=&folderId= — restore an uploaded file (ZIP/MBOX, also .enc; raw bytes) as a job
@@ -205,9 +207,21 @@ adminBackupsRouter.post('/full', async (req: Request, res: Response) => {
     actorEmail: req.apiUser!.email,
     action: 'backup.full.trigger',
     targetType: 'backup',
+    changes: { format: (req.body as { format?: unknown } | undefined)?.format === 'snapshot' ? 'snapshot' : 'zip' },
     ...auditContext(req),
   });
-  await forward(req, res, 'POST', '/backup/admin/full');
+  await forward(req, res, 'POST', '/backup/admin/full', JSON.stringify(req.body ?? {}));
+});
+
+// Deduplicated store of the incremental backups: figures and last check
+adminBackupsRouter.get('/store', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', '/backup/admin/store');
+});
+
+// Structure check of the store
+adminBackupsRouter.post('/store/check', async (req: Request, res: Response) => {
+  audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.store.check', targetType: 'backup', ...auditContext(req) });
+  await forward(req, res, 'POST', '/backup/admin/store/check');
 });
 
 // v3.18.26 — per-mailbox backup
@@ -317,7 +331,7 @@ adminBackupsRouter.get('/download/:jobId', async (req: Request, res: Response) =
   const { jobId } = req.params as { jobId: string };
   // 10.13: explicit row with the job's owner, case reference and archive hash (export evidence)
   const job = await prisma.backupJob.findUnique({
-    where: { id: jobId }, select: { userId: true, scope: true, caseReference: true, sha256: true },
+    where: { id: jobId }, select: { userId: true, scope: true, format: true, caseReference: true, sha256: true },
   }).catch(() => null);
   audit({
     actorId: req.apiUser!.userId,
@@ -328,7 +342,9 @@ adminBackupsRouter.get('/download/:jobId', async (req: Request, res: Response) =
     ...(job ? {
       changes: {
         scope: job.scope, ...(job.userId ? { userId: job.userId } : {}),
-        ...(job.caseReference ? { caseReference: job.caseReference } : {}), ...(job.sha256 ? { sha256: job.sha256 } : {}),
+        ...(job.caseReference ? { caseReference: job.caseReference } : {}),
+        // an incremental backup is sent as a ZIP built on the fly: its recorded hash is the one of the index
+        ...(job.sha256 ? { [job.format === 'snapshot' ? 'indexSha256' : 'sha256']: job.sha256 } : {}),
       },
     } : {}),
     ...auditContext(req),

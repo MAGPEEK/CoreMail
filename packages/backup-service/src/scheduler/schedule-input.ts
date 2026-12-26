@@ -13,7 +13,8 @@ export interface ScheduleData extends Partial<Record<KeepField, number | null>> 
   cron: string;
   /** 9.3: 'system' = database dump + object-store manifest (system-backup.ts). */
   scope: 'full' | 'user' | 'system';
-  format: 'zip' | 'mbox' | 'pgdump';
+  /** 'snapshot' = incremental into the deduplicated store (scope full or user). */
+  format: 'zip' | 'mbox' | 'pgdump' | 'snapshot';
   targetUserId: string | null;
   retentionDays: number;
   enabled: boolean;
@@ -33,8 +34,8 @@ export function parseRetentionDays(n: unknown, field: string): { ok: true; days:
 }
 
 /**
- * Validates a create (`partial=false`) or update body. Full backups are always
- * ZIP archives (runFullBackup ignores `format`), so `scope: 'full'` forces zip;
+ * Validates a create (`partial=false`) or update body. Full backups are ZIP
+ * archives or incremental (snapshot), any other format becomes zip;
  * `scope: 'user'` needs a target user. `current` is the stored row for updates,
  * so the scope/target combination is checked on the merged result.
  */
@@ -56,7 +57,7 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
     out.scope = b['scope'];
   }
   if (b['format'] !== undefined) {
-    if (b['format'] !== 'zip' && b['format'] !== 'mbox' && b['format'] !== 'pgdump') return { ok: false, error: 'format must be zip or mbox' };
+    if (b['format'] !== 'zip' && b['format'] !== 'mbox' && b['format'] !== 'pgdump' && b['format'] !== 'snapshot') return { ok: false, error: 'format must be zip, mbox or snapshot' };
     out.format = b['format'];
   }
   if (b['targetUserId'] !== undefined) {
@@ -84,10 +85,12 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
   const scope = out.scope ?? current?.scope ?? 'full';
   const target = out.targetUserId !== undefined ? out.targetUserId : (current?.targetUserId ?? null);
   if (scope === 'user' && !target) return { ok: false, error: 'targetUserId required for scope user' };
-  if (scope === 'user' && (out.format ?? current?.format) === 'pgdump') return { ok: false, error: 'format must be zip or mbox' };
+  if (scope === 'user' && (out.format ?? current?.format) === 'pgdump') return { ok: false, error: 'format must be zip, mbox or snapshot' };
   if (scope === 'full' || scope === 'system') {
-    // full backups are always ZIP, system backups always a database dump; neither has a target
-    const forced = scope === 'full' ? 'zip' : 'pgdump';
+    // system backups are always a database dump; neither has a target. A body that does not name the
+    // format never turns an incremental schedule into a full copy.
+    const wanted = out.format ?? (current?.scope === scope ? current.format : undefined);
+    const forced = scope === 'system' ? 'pgdump' : wanted === 'snapshot' ? 'snapshot' : 'zip';
     if (out.scope !== undefined || out.format !== undefined || current?.format !== forced) out.format = forced;
     if (target) out.targetUserId = null;
   }
@@ -122,7 +125,8 @@ export function newestArchivePerMailbox(jobs: ReadonlyArray<{ id: string; userId
   for (const j of jobs) {
     // 10.9.3: a shared mailbox's part of a full backup has no userId — its key names the mailbox
     const shared = j.userId ? null : /^full-backup\/[^/]+\/[^/]+\/shared\/([^/]+)$/.exec(j.downloadUrl ?? '')?.[1];
-    const k = j.userId ?? (shared ? `shared:${shared}` : '');
+    // the same mailbox whatever the format of the backup (….zip.enc, ….snap.enc)
+    const k = j.userId ?? (shared ? `shared:${shared.replace(/\.(zip|snap)(\.enc)?$/, '')}` : '');
     if (!any.has(k)) any.set(k, j.id);
     if (j.downloadUrl && !withArchive.has(k)) withArchive.set(k, j.id);
   }
@@ -225,7 +229,7 @@ export function failureNotice(
   const lines = [
     `Die automatische Sicherung „${schedule.name}“ (${what}) auf ${hostname} ist ${partial ? 'nur teilweise gelungen' : 'fehlgeschlagen'}.`,
     '',
-    ...(schedule.scope === 'full' ? [`Postfächer: ${outcome.total}, davon fehlgeschlagen: ${outcome.failed}`] : []),
+    ...(schedule.scope === 'full' ? [`Postfächer: ${outcome.total}, davon fehlgeschlagen oder unvollständig: ${outcome.failed}`] : []),
     ...(outcome.errorMsg ? [`Fehler: ${outcome.errorMsg.slice(0, 500)}`] : []),
     `Job: ${outcome.jobId}`,
     '',

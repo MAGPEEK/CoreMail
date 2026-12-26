@@ -1,8 +1,12 @@
 /**
- * The index of a ZIP mailbox backup: one row per message, so a backup can be
+ * The index of a mailbox backup: one row per message, so a backup can be
  * listed and single messages read without downloading the archive.
  *
- * Stored next to the archive as `<archive key without .enc>.index.enc`: gzip
+ * Version 1 belongs to a ZIP archive. Version 2 (kind "snapshot") IS the backup
+ * of an incremental run: its rows name objects of the deduplicated store by
+ * SHA-256 (store/snapshot.ts) and have no position in a ZIP.
+ *
+ * Version 1 is stored next to the archive as `<archive key without .enc>.index.enc`: gzip
  * NDJSON, encrypted like the archive. First line = header, then one line per
  * message with its folder, header fields, SHA-256 and position in the ZIP.
  */
@@ -44,6 +48,8 @@ export interface Catalogue {
   /** The creation time in the archive's manifest (names the restore folder). */
   createdAt: Date;
   rows: CatalogueRow[];
+  /** Messages that could not be read and are not in the archive. */
+  skipped: number;
 }
 
 /** Position of the entry in the ZIP. */
@@ -64,13 +70,34 @@ export interface IndexMeta {
   skipped: number;
 }
 
+/** What an incremental backup knows besides its messages. */
+export interface SnapshotMeta extends Omit<IndexMeta, 'archiveSha256'> {
+  /** Id of the backup key the objects are named and encrypted with. */
+  keyId: string;
+  /** The archive with everything that is not mail; null = shared mailbox. */
+  pim: { sha256: string; size: number } | null;
+  /** Task attachments in the store (named by the tasks in the pim archive). */
+  files: string[];
+  totals: { messages: number; logicalBytes: number; newObjects: number; newBytes: number };
+  caseReference: string | null;
+  warnings: string[];
+}
+
+export interface SnapshotHeader extends SnapshotMeta {
+  format: typeof INDEX_FORMAT;
+  version: 2;
+  kind: 'snapshot';
+  folders: Array<{ name: string; messages: number }>;
+}
+
 export interface IndexHeader extends IndexMeta {
   format: typeof INDEX_FORMAT;
   version: 1;
   folders: Array<{ name: string; messages: number }>;
 }
 
-export interface IndexRow extends Omit<CatalogueRow, 'folder' | 'internalDate' | 'date'>, Position {
+/** The position is there in version 1 only. */
+export interface IndexRow extends Omit<CatalogueRow, 'folder' | 'internalDate' | 'date'>, Partial<Position> {
   /** Index into the header's `folders`. */
   folder: number;
   internalDate: string | null;
@@ -97,16 +124,25 @@ export function placeRows(rows: readonly CatalogueRow[], entries: readonly ZipEn
   });
 }
 
-/** Writes the (plaintext, gzipped) index file. */
-export async function writeIndexFile(path: string, meta: IndexMeta, rows: readonly PlacedRow[]): Promise<void> {
-  const folders = new Map<string, { index: number; messages: number }>();
+/** Writes the (plaintext, gzipped) index file of a ZIP archive. */
+export function writeIndexFile(path: string, meta: IndexMeta, rows: readonly PlacedRow[]): Promise<void> {
+  return writeRows(path, { format: INDEX_FORMAT, version: 1, ...meta }, [], rows);
+}
+
+/** Writes the (plaintext, gzipped) index of an incremental backup. `folderNames` = every folder, also the empty ones. */
+export function writeSnapshotIndex(path: string, meta: SnapshotMeta, folderNames: readonly string[], rows: readonly CatalogueRow[]): Promise<void> {
+  return writeRows(path, { format: INDEX_FORMAT, version: 2, kind: 'snapshot', ...meta }, folderNames, rows);
+}
+
+async function writeRows(
+  path: string, head: Omit<IndexHeader, 'folders'> | Omit<SnapshotHeader, 'folders'>, folderNames: readonly string[], rows: readonly CatalogueRow[],
+): Promise<void> {
+  const folders = new Map(folderNames.map((name, index) => [name, { index, messages: 0 }]));
   for (const r of rows) {
     const f = folders.get(r.folder);
     if (f) f.messages++; else folders.set(r.folder, { index: folders.size, messages: 1 });
   }
-  const header: IndexHeader = {
-    format: INDEX_FORMAT, version: 1, ...meta, folders: [...folders].map(([name, f]) => ({ name, messages: f.messages })),
-  };
+  const header = { ...head, folders: [...folders].map(([name, f]) => ({ name, messages: f.messages })) };
   function* lines(): Generator<string> {
     yield `${JSON.stringify(header)}\n`;
     for (const r of rows) {
@@ -132,15 +168,15 @@ async function* linesOf(path: string): AsyncGenerator<string> {
   if (rest) yield rest;
 }
 
-/** Header of an unpacked index file; IndexFormatError when it is none of this version. */
-export async function readIndexHeader(path: string): Promise<IndexHeader> {
+/** Header of an unpacked index file; IndexFormatError when it is none of a known version. */
+export async function readIndexHeader(path: string): Promise<IndexHeader | SnapshotHeader> {
   for await (const line of linesOf(path)) {
-    let h: Partial<IndexHeader> | null = null;
-    try { h = JSON.parse(line) as Partial<IndexHeader> | null; } catch { /* reported below */ }
-    if (h?.format !== INDEX_FORMAT || h.version !== 1 || !Array.isArray(h.folders)) break;
-    return h as IndexHeader;
+    let h: Partial<IndexHeader | SnapshotHeader> | null = null;
+    try { h = JSON.parse(line) as Partial<IndexHeader | SnapshotHeader> | null; } catch { /* reported below */ }
+    if (h?.format !== INDEX_FORMAT || (h.version !== 1 && h.version !== 2) || !Array.isArray(h.folders)) break;
+    return h as IndexHeader | SnapshotHeader;
   }
-  throw new IndexFormatError('not a backup index of version 1');
+  throw new IndexFormatError('not a backup index of a known version');
 }
 
 /** Message rows of an unpacked index file. */

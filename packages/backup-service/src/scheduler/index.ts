@@ -1,13 +1,13 @@
 import { CronJob } from 'cron';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { prisma, notifyUserInbox, recalculateAllUsedBytes } from '@coremail/storage';
 import { runRetentionPolicies, previewRetentionPolicy, type RetentionRunResult, type RetentionPreview } from '../retention/worker.js';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { exportZip } from '../export/zip.js';
-import { exportMbox } from '../export/mbox.js';
-import { storeArchive } from '../catalogue/build-index.js';
+import { exportMbox, nothingReadable, skippedNote } from '../export/mbox.js';
+import { deleteArchive, storeArchive } from '../catalogue/build-index.js';
 import type { Catalogue } from '../catalogue/index-file.js';
 import {
   scheduleSignature, fullBackupMailboxKey, failureNotice,
@@ -16,8 +16,12 @@ import {
 import { claimSlot, withLock, LOCK_KEYS, type LockRedis, type LockResult } from './locks.js';
 import { runInBackground, classifyError, type JobOutcome } from './run-helpers.js';
 import { runSystemBackup } from './system-backup.js';
-import { JobHeartbeat } from './job-progress.js';
+import { currentHost, JobHeartbeat } from './job-progress.js';
 import { dailyExpiry, expireRuns } from './backup-runs.js';
+import { startStoreCheck } from '../store/check.js';
+import { assertSnapshotAllowed, knownFromPrevious, runMailboxSnapshot, snapshotKeys, type SnapshotTarget } from '../store/snapshot.js';
+import type { BackupStore } from '../store/io.js';
+import { backupStore, loadObjectLockSettings } from '../upload/s3.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
 export { runSystemBackup } from './system-backup.js';
@@ -174,14 +178,67 @@ const activeSignatures = new Map<string, string>();
 
 type ScheduleRow = ScheduleData & { id: string };
 
+/** SnapshotRefusedError while Object Lock is on. */
+export async function assertSnapshotPossible(): Promise<void> {
+  assertSnapshotAllowed((await loadObjectLockSettings()).enabled);
+}
+
+/**
+ * One mailbox into the deduplicated store; `zipKey` = the key its ZIP archive would have. Returns the
+ * columns and progressMeta of its job. `plan` stores the keys on that job before the first of them is
+ * uploaded: if the process ends in between, deleting or expiring the job still removes them.
+ */
+async function snapshotMailbox(
+  t: SnapshotTarget, zipKey: string, caseReference: string | null, store: BackupStore, plan: (extraKeys: string[]) => Promise<unknown>,
+) {
+  await assertSnapshotPossible(); // per mailbox: Object Lock may be switched on during a full run
+  const keys = snapshotKeys(zipKey);
+  try {
+    const r = await runMailboxSnapshot(t, keys, store, {
+      known: await knownFromPrevious(t, store), caseReference, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
+    });
+    return {
+      columns: {
+        downloadUrl: r.indexKey, sizeBytes: BigInt(r.bytesWritten), logicalBytes: BigInt(r.logicalBytes), messageCount: r.messages, sha256: r.indexSha256,
+        ...incomplete(r.skipped),
+      },
+      meta: {
+        mailboxId: t.mailboxId, snapshotBytes: r.ownBytes, newObjects: r.newObjects,
+        extraKeys: r.pimKey ? [r.pimKey] : [], ...(r.warnings.length ? { warnings: r.warnings } : {}),
+      },
+    };
+  } catch (err) {
+    // the index first: its upload may have been stored in spite of the error, and a listed backup needs its pim
+    // archive. Stored objects stay for the next run
+    await deleteArchive(keys.index).catch((e: unknown) => log.warn({ err: e, key: keys.index }, 'Objects of a failed incremental backup not deleted — its job still names them'));
+    throw err;
+  }
+}
+
+/** Columns of a mailbox job whose backup lacks messages that could not be read. */
+const incomplete = (skipped: number) => (skipped ? { errorClass: 'PARTIAL', errorMsg: skippedNote(skipped) } : {});
+
+/** An export without one readable message is no backup: its file goes, the job fails. */
+async function assertReadable(messages: number, skipped: number, outPath: string): Promise<void> {
+  if (messages || !skipped) return;
+  await rm(outPath, { force: true });
+  throw nothingReadable(skipped);
+}
+
+/** The structure check follows every incremental backup (listing only). */
+async function checkStoreAfterRun(store: BackupStore): Promise<void> {
+  await startStoreCheck(store, 'AFTER_RUN', notifyStoreCheckProblem)
+    .catch((err: unknown) => log.warn({ err }, 'Store check could not be started'));
+}
+
 /** Starts the backup of a schedule (scope full / user / system); null for an invalid row. */
 export async function startScheduleBackup(schedule: ScheduleRow, triggeredBy: 'CRON' | 'MANUAL'): Promise<{ jobId: string; done: Promise<JobOutcome> } | null> {
-  if (schedule.scope === 'full') return runFullBackup({ triggeredBy, scheduleId: schedule.id });
+  if (schedule.scope === 'full') return runFullBackup({ triggeredBy, scheduleId: schedule.id, format: schedule.format === 'snapshot' ? 'snapshot' : 'zip' });
   if (schedule.scope === 'system') return runSystemBackup({ triggeredBy, scheduleId: schedule.id });
   if (schedule.scope === 'user' && schedule.targetUserId) {
     return runSingleMailboxBackup({
       userId: schedule.targetUserId,
-      format: schedule.format === 'mbox' ? 'mbox' : 'zip',
+      format: schedule.format === 'mbox' || schedule.format === 'snapshot' ? schedule.format : 'zip',
       triggeredBy,
       scheduleId: schedule.id,
     });
@@ -259,6 +316,18 @@ export function retentionFailureNotice(run: { runId: string | null; errors: stri
     'Details: BCP → Compliance → Aufbewahrung → Läufe.',
   ];
   return { subject: 'Aufbewahrungslauf fehlgeschlagen', bodyText: lines.join('\n') };
+}
+
+/** The structure check of the deduplicated store found missing or damaged objects → notice to the admins. */
+export function notifyStoreCheckProblem(summary: string): Promise<number> {
+  return notifyAdmins('backup:notify:store-check', ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'], 'CoreMail Backup', (host) => ({
+    subject: 'Backup-Speicher: Prüfung hat Fehler gefunden',
+    bodyText: [
+      `Die Prüfung des Sicherungsspeichers auf ${host} hat Fehler gefunden: ${summary}.`,
+      '',
+      'Alles Übrige lässt sich weiter wiederherstellen. Bitte den Backup-Speicher prüfen und eine neue inkrementelle Sicherung starten — sie lädt fehlende Nachrichten erneut hoch, solange sie noch im Postfach liegen.',
+    ].join('\n'),
+  }));
 }
 
 /** Internal notice into the INBOX of up to 20 active admins of the given roles, throttled per key. */
@@ -380,13 +449,30 @@ interface RunOpts {
   scheduleId?: string;
 }
 
-/** Status of a full backup: all mailboxes failed → FAILED; some failed → COMPLETED with an error text. */
-export function fullBackupOutcome(jobId: string, total: number, failed: number): JobOutcome {
+/**
+ * Status of a full backup: all mailboxes failed → FAILED; some failed → COMPLETED with an error text.
+ * `partial` mailboxes have a backup without some unreadable messages; they count as failed in the outcome.
+ */
+export function fullBackupOutcome(jobId: string, total: number, failed: number, partial = 0): JobOutcome {
   if (total > 0 && failed === total) {
     return { jobId, status: 'FAILED', total, failed, errorMsg: `Alle ${total} Postfach-Sicherungen fehlgeschlagen` };
   }
-  return { jobId, status: 'COMPLETED', total, failed, errorMsg: failed > 0 ? `${failed} von ${total} Postfach-Sicherungen fehlgeschlagen` : null };
+  const errors = [
+    ...(failed > 0 ? [`${failed} von ${total} Postfach-Sicherungen fehlgeschlagen`] : []),
+    ...(partial > 0 ? [`${partial} von ${total} Postfach-Sicherungen unvollständig (Nachrichten nicht lesbar)`] : []),
+  ];
+  return { jobId, status: 'COMPLETED', total, failed: failed + partial, errorMsg: errors.join(', ') || null };
 }
+
+/** Outcome of a stored mailbox backup; `errorMsg` = messages are missing in it. */
+const completedOutcome = (jobId: string, errorMsg?: string): JobOutcome => ({ jobId, status: 'COMPLETED', total: 1, failed: errorMsg ? 1 : 0, errorMsg: errorMsg ?? null });
+
+type SnapshotColumns = {
+  downloadUrl: string; sizeBytes: bigint; logicalBytes?: bigint; messageCount: number; sha256: string; errorClass?: string; errorMsg?: string;
+};
+type ChildColumns = Partial<Omit<SnapshotColumns, 'errorClass' | 'errorMsg'>> & {
+  errorClass?: string | null; errorMsg?: string | null; status: 'RUNNING' | 'COMPLETED' | 'FAILED'; progressMeta: Record<string, unknown>; completedAt?: Date; durationMs?: number;
+};
 
 export interface FullBackupMailbox {
   mailboxId: string;
@@ -414,12 +500,15 @@ export async function fullBackupMailboxes(): Promise<FullBackupMailbox[]> {
  * v3.18.26 fix: writes ONE master job upfront with status=RUNNING, then
  * child jobs per mailbox. The frontend immediately sees a RUNNING job.
  */
-export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
+export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot' } = {}): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
+  const format = opts.format ?? 'zip';
+  // an admin gets the reason at once; a scheduled run becomes a failed run with a notice (below)
+  if (format === 'snapshot' && opts.triggeredBy !== 'CRON') await assertSnapshotPossible();
   const startedAt = new Date();
   const masterJob = await prisma.backupJob.create({
     data: {
       scope: 'full',
-      format: 'zip',
+      format,
       status: 'RUNNING',
       triggeredBy: opts.triggeredBy ?? 'MANUAL',
       ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
@@ -432,11 +521,15 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
       await prisma.backupJob.update({ where: { id: masterJob.id }, data: { progressMeta: meta as never, ...(progress !== undefined ? { progress } : {}) } });
     }, { phase: 'user-export' }).start();
     try {
+      if (format === 'snapshot') await assertSnapshotPossible();
+      const store = format === 'snapshot' ? backupStore() : null; // one S3 client for the run
       const users = await fullBackupMailboxes();
       let total = 0;
       let failed = 0;
+      let partial = 0;
       let totalSize = 0n;
       let totalMessages = 0;
+      let totalLogical = 0n;
       const usedKeys = new Set<string>();
 
       for (let i = 0; i < users.length; i++) {
@@ -448,63 +541,68 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
         );
 
         const childStarted = new Date();
-        try {
-          const outPath = join(tmpdir(), `coremail-backup-${user.mailboxId}-${Date.now()}.zip`);
-          const { messageCount, catalogue } = await exportZip(user.userId, null, outPath, user.mailboxId);
-          const s3Key = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
-          const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
-          // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
-          const stored = await storeArchive(outPath, s3Key, 'application/zip', catalogue, async () => ({ mailboxId: user.mailboxId, userId: user.userId, owner: user.email }));
-
-          await prisma.backupJob.create({
+        const childMeta = { parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email };
+        let planned: { jobId: string; extraKeys: string[] } | null = null;
+        /** The mailbox's job: created when it ends, for an incremental backup already before its first upload. */
+        const saveChild = async (data: ChildColumns): Promise<string> => {
+          const jobId = (planned as { jobId: string } | null)?.jobId;
+          if (jobId) {
+            await prisma.backupJob.update({ where: { id: jobId }, data: data as never });
+            return jobId;
+          }
+          return (await prisma.backupJob.create({
             data: {
-              userId: user.userId,
-              scope: 'user',
-              format: 'zip',
-              status: 'COMPLETED',
-              downloadUrl: stored.key,
-              startedAt: childStarted,
-              completedAt: new Date(),
-              durationMs: Date.now() - childStarted.getTime(),
-              sizeBytes: BigInt(fileSize),
-              messageCount,
-              sha256: stored.sha256,
-              triggeredBy: opts.triggeredBy ?? 'MANUAL',
-              parentJobId: masterJob.id,
-              progressMeta: {
-                phase: 'done', parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email,
-                ...(stored.extraKeys.length ? { extraKeys: stored.extraKeys } : {}),
-              } as never,
-              ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+              userId: user.userId, scope: 'user', format, startedAt: childStarted, triggeredBy: opts.triggeredBy ?? 'MANUAL', parentJobId: masterJob.id,
+              ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}), ...data as object,
             },
+          })).id;
+        };
+        try {
+          let part: { columns: SnapshotColumns; meta: Record<string, unknown> };
+          if (store) {
+            part = await snapshotMailbox(user, fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user), null, store, async (extraKeys) => {
+              // host + heartbeat: the start-up cleanup and the watchdog know it like any running job
+              const progressMeta = { phase: 'upload', ...childMeta, extraKeys, host: currentHost(), heartbeatAt: new Date().toISOString() };
+              planned = { jobId: await saveChild({ status: 'RUNNING', progressMeta }), extraKeys };
+            });
+          } else {
+            const outPath = join(tmpdir(), `coremail-backup-${user.mailboxId}-${Date.now()}.zip`);
+            const { messageCount, catalogue } = await exportZip(user.userId, null, outPath, user.mailboxId);
+            await assertReadable(messageCount, catalogue.skipped, outPath);
+            const s3Key = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
+            const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
+            // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
+            const stored = await storeArchive(outPath, s3Key, 'application/zip', catalogue, async () => ({ mailboxId: user.mailboxId, userId: user.userId, owner: user.email }));
+            part = {
+              columns: { downloadUrl: stored.key, sizeBytes: BigInt(fileSize), messageCount, sha256: stored.sha256, ...incomplete(catalogue.skipped) },
+              meta: stored.extraKeys.length ? { extraKeys: stored.extraKeys } : {},
+            };
+          }
+
+          await saveChild({
+            // null: the watchdog may have written an error during a very slow upload
+            status: 'COMPLETED', errorClass: null, errorMsg: null, ...part.columns, completedAt: new Date(), durationMs: Date.now() - childStarted.getTime(),
+            progressMeta: { phase: 'done', ...childMeta, ...part.meta },
           });
           total++;
-          totalSize += BigInt(fileSize);
-          totalMessages += messageCount;
+          if (part.columns.errorClass) partial++;
+          totalSize += part.columns.sizeBytes;
+          totalLogical += part.columns.logicalBytes ?? 0n;
+          totalMessages += part.columns.messageCount;
         } catch (err) {
           failed++;
           log.error({ err, userId: user.userId, mailboxId: user.mailboxId }, 'Mailbox backup failed');
-          const errorClass = classifyError(err);
-          await prisma.backupJob.create({
-            data: {
-              userId: user.userId,
-              scope: 'user',
-              format: 'zip',
-              status: 'FAILED',
-              errorMsg: err instanceof Error ? err.message : String(err),
-              errorClass,
-              startedAt: childStarted,
-              completedAt: new Date(),
-              triggeredBy: opts.triggeredBy ?? 'MANUAL',
-              parentJobId: masterJob.id,
-              progressMeta: { phase: 'failed', parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email } as never,
-              ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
-            },
-          });
+          // the planned keys stay on the job: the clean-up after the error may have failed too
+          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys;
+          await saveChild({
+            status: 'FAILED', errorMsg: err instanceof Error ? err.message : String(err), errorClass: classifyError(err), completedAt: new Date(),
+            progressMeta: { phase: 'failed', ...childMeta, ...(extraKeys ? { extraKeys } : {}) },
+            // its job may have been deleted meanwhile: the other mailboxes still get their backup
+          }).catch((e: unknown) => log.error({ err: e, mailboxId: user.mailboxId }, 'Failed mailbox backup not recorded'));
         }
       }
 
-      const outcome = fullBackupOutcome(masterJob.id, users.length, failed);
+      const outcome = fullBackupOutcome(masterJob.id, users.length, failed, partial);
       const finishedAt = new Date();
       const meta = hb.stop();
       await prisma.backupJob.update({
@@ -515,13 +613,15 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
           completedAt: finishedAt,
           durationMs: finishedAt.getTime() - startedAt.getTime(),
           sizeBytes: totalSize,
+          ...(format === 'snapshot' ? { logicalBytes: totalLogical } : {}),
           messageCount: totalMessages,
           errorMsg: outcome.errorMsg,
-          ...(failed > 0 ? { errorClass: outcome.status === 'FAILED' ? 'UNKNOWN' : 'PARTIAL' } : {}),
-          progressMeta: { ...meta, phase: 'done', current: total, total: users.length, failed } as never,
+          ...(outcome.failed > 0 ? { errorClass: outcome.status === 'FAILED' ? 'UNKNOWN' : 'PARTIAL' } : {}),
+          progressMeta: { ...meta, phase: 'done', current: total, total: users.length, failed: outcome.failed } as never,
         },
       });
-      log.info({ userCount: total, failed, masterJobId: masterJob.id }, 'Full backup complete');
+      log.info({ userCount: total, failed, partial, masterJobId: masterJob.id }, 'Full backup complete');
+      if (store) await checkStoreAfterRun(store);
       return outcome;
     } catch (err) {
       hb.stop();
@@ -550,13 +650,15 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
  */
 export async function runSingleMailboxBackup(opts: {
   userId: string;
-  format: 'mbox' | 'zip';
+  /** 'snapshot' = incremental into the deduplicated store: always the whole mailbox. */
+  format: 'mbox' | 'zip' | 'snapshot';
   folderIds?: string[] | null;
   triggeredBy?: string;
   scheduleId?: string;
   /** 10.13: case reference of an admin export (validated by the caller), stored on the job and in the manifest. */
   caseReference?: string | null;
 }): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
+  if (opts.format === 'snapshot' && opts.triggeredBy !== 'CRON') await assertSnapshotPossible();
   const startedAt = new Date();
   const job = await prisma.backupJob.create({
     data: {
@@ -576,16 +678,42 @@ export async function runSingleMailboxBackup(opts: {
       await prisma.backupJob.update({ where: { id: job.id }, data: { progressMeta: meta as never } });
     }, { phase: 'export' }).start();
     try {
+      if (opts.format === 'snapshot') {
+        const box = await prisma.mailbox.findFirst({ where: { userId: opts.userId }, select: { id: true, user: { select: { email: true } } } });
+        if (!box) throw new Error('Postfach nicht gefunden');
+        const store = backupStore();
+        const snap = await snapshotMailbox(
+          { mailboxId: box.id, userId: opts.userId, email: box.user?.email ?? '' }, `mailbox/${opts.userId}/${Date.now()}.zip`, opts.caseReference ?? null, store,
+          async (extraKeys) => {
+            await hb.update({ phase: 'upload', extraKeys }); // for the next heartbeats; may skip this write
+            await prisma.backupJob.update({ where: { id: job.id }, data: { progressMeta: hb.snapshot() as never } });
+          },
+        );
+        const finishedAt = new Date();
+        const meta = hb.stop();
+        await prisma.backupJob.update({
+          where: { id: job.id },
+          data: {
+            status: 'COMPLETED', progress: 100, ...snap.columns, completedAt: finishedAt, durationMs: finishedAt.getTime() - startedAt.getTime(),
+            progressMeta: { ...meta, phase: 'done', ...snap.meta } as never,
+          },
+        });
+        await checkStoreAfterRun(store);
+        return completedOutcome(job.id, snap.columns.errorMsg);
+      }
       const outPath = join(tmpdir(), `coremail-mbox-${opts.userId}-${Date.now()}.${opts.format === 'mbox' ? 'mbox' : 'zip'}`);
       const folderIds = opts.folderIds ?? null;
       let messageCount = 0;
+      let skipped = 0;
       let catalogue: Catalogue | null = null;
 
       if (opts.format === 'mbox') {
-        messageCount = (await exportMbox(opts.userId, folderIds, outPath)).messageCount;
+        ({ messageCount, skipped } = await exportMbox(opts.userId, folderIds, outPath));
       } else {
         ({ messageCount, catalogue } = await exportZip(opts.userId, folderIds, outPath, undefined, { caseReference: opts.caseReference ?? null }));
+        skipped = catalogue.skipped;
       }
+      await assertReadable(messageCount, skipped, outPath);
 
       const s3Key = `mailbox/${opts.userId}/${Date.now()}.${opts.format === 'mbox' ? 'mbox' : 'zip'}`;
       const contentType = opts.format === 'mbox' ? 'application/mbox' : 'application/zip';
@@ -610,10 +738,11 @@ export async function runSingleMailboxBackup(opts: {
           messageCount,
           // 10.13: hash of the archive as the admin downloads it (decrypted) — export evidence
           sha256: stored.sha256,
+          ...incomplete(skipped),
           progressMeta: { ...meta, phase: 'done', ...(box ? { mailboxId: box.id } : {}), ...(stored.extraKeys.length ? { extraKeys: stored.extraKeys } : {}) } as never,
         },
       });
-      return { jobId: job.id, status: 'COMPLETED', total: 1, failed: 0, errorMsg: null };
+      return completedOutcome(job.id, incomplete(skipped).errorMsg);
     } catch (err) {
       hb.stop();
       log.error({ err, jobId: job.id }, 'Single-mailbox backup failed');

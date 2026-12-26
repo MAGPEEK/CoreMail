@@ -32,11 +32,18 @@ export async function exportZip(
   folderIds: string[] | null,
   outPath: string,
   mailboxId?: string,
-  opts: { caseReference?: string | null } = {},
+  opts: {
+    caseReference?: string | null;
+    /**
+     * Incremental backup: the archive holds everything except mail and task attachment
+     * bytes; each attachment is handed to `storeFile` (it goes into the deduplicated store).
+     */
+    pimOnly?: { storeFile(sha256: string, bytes: Buffer): Promise<void> };
+  } = {},
 ): Promise<{ fileCount: number; messageCount: number; sizeBytes: number; catalogue: Catalogue }> {
   return new Promise((resolve, reject) => {
     // shortcut: held in memory like the manifest (about 1 KB per message), a spool file if mailboxes grow past ~1M messages
-    const catalogue: Catalogue = { createdAt: new Date(), rows: [] };
+    const catalogue: Catalogue = { createdAt: new Date(), rows: [], skipped: 0 };
     const output = createWriteStream(outPath);
     const archive = archiver('zip', { zlib: { level: 6 } });
 
@@ -54,7 +61,7 @@ export async function exportZip(
     // Run async generator and append entries
     (async () => {
       const manifest = new ManifestBuilder(userId ?? '', catalogue.createdAt, opts.caseReference ?? null);
-      for await (const entry of exportEmlStream(userId, folderIds, mailboxId)) {
+      for await (const entry of opts.pimOnly ? [] : exportEmlStream(userId, folderIds, mailboxId, () => { catalogue.skipped++; })) {
         const name = `mail/${entry.filename}`;
         archive.append(entry.content, { name });
         const sha256 = sha256Hex(entry.content);
@@ -182,6 +189,7 @@ export async function exportZip(
                 log.warn({ err, taskId: t.id }, 'Task attachment object missing — left out of the backup');
                 continue;
               }
+              if (opts.pimOnly) { await opts.pimOnly.storeFile(a.sha256, bytes); continue; }
               const name = `${TASK_FILES_PREFIX}${a.sha256}`;
               archive.append(bytes, { name });
               manifest.addFile(name, bytes);

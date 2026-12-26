@@ -11,6 +11,7 @@ import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFil
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { audits, jobs, schedules, settings, fakeRedis, day } from '../test-support/fake-db.js';
@@ -49,7 +50,7 @@ const { registerItemRoutes } = await import('./item-routes.js');
 const { removeStaleTempDirs, resolveArchive } = await import('./job.js');
 const { isSafeArchiveKey } = await import('../http-utils.js');
 const { openZip } = await import('./zip-reader.js');
-const { archiveItems, attachmentDisposition, emlBaseName, zipEntryNames, zipMessages } = await import('./items.js');
+const { archiveItems, attachmentDisposition, emlBaseName, zipEntryNames, zipMessages, zipReader } = await import('./items.js');
 const archiver = (await import('archiver')).default;
 const express = (await import('express')).default;
 
@@ -133,6 +134,7 @@ test('index: every row matches the manifest, the ZIP directory and the stored by
   assert.equal(out.state, 'ready');
   if (out.state !== 'ready') return;
   const { header } = out.index;
+  assert.ok(header.version === 1);
   const plain = await plainOf(KEY);
   assert.equal(header.archiveSha256, createHash('sha256').update(plain).digest('hex'));
   assert.equal(header.archiveSha256, jobRow(J)['sha256']);
@@ -433,7 +435,7 @@ test('client abort: the download stops reading the backup', async () => {
   const row = { path: 'mail/INBOX/1.eml', subject: 'x', internalDate: null, date: null, method: 0, offset: 0, compressedSize: raw.length, size: raw.length, sha256: createHash('sha256').update(raw).digest('hex') };
   let ended: Promise<unknown> = Promise.resolve();
   const srv = http.createServer((_req, res) => {
-    ended = zipMessages(reader, Array.from({ length: 300 }, () => ({ row, folder: 'INBOX' })) as never, raw, 1e8, res).then(() => 'complete', () => 'broken off');
+    ended = zipMessages(zipReader(reader, 1e8), Array.from({ length: 300 }, () => ({ row, folder: 'INBOX' })) as never, raw, res).then(() => 'complete', () => 'broken off');
   }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const abort = new AbortController();
@@ -445,6 +447,25 @@ test('client abort: the download stops reading the backup', async () => {
   await new Promise((done) => setTimeout(done, 50));
   assert.ok(reads === after && reads < 600, `${reads} reads`);
   srv.close();
+});
+
+test('client gone before the first byte, or while a message is read: the download ends, the process goes on', async () => {
+  const picked = Array.from({ length: 3 }, (_, i) => ({ row: { path: `mail/INBOX/${i}.eml`, subject: 'x', internalDate: null, date: null }, folder: 'INBOX' })) as never;
+  let reads = 0;
+  const gone = new PassThrough().destroy();
+  await zipMessages(async () => { reads++; return Buffer.from('x'); }, picked, Buffer.from('x'), gone);
+  assert.equal(reads, 0);
+  // gone right after the check for it: only the listener on the archive is left
+  let asked = 0;
+  const late = Object.defineProperty(new PassThrough().destroy(), 'destroyed', { get: () => asked++ > 0 });
+  await assert.rejects(zipMessages(async () => Buffer.from('x'), picked, Buffer.from('x'), late));
+  const out = new PassThrough().resume();
+  await assert.rejects(zipMessages(async () => {
+    out.destroy();
+    await new Promise((r) => setTimeout(r, 20));
+    throw new Error('read stopped');
+  }, picked, Buffer.from('x'), out));
+  await new Promise((r) => setTimeout(r, 20)); // an error without a listener would fail this test
 });
 
 test('service start removes left-over temp directories, only its own', async () => {

@@ -226,6 +226,53 @@ export async function run(state) {
     return '403';
   });
 
+  // incremental backup (format "snapshot": deduplicated store) — API only
+  let snapJob;
+  await check('backup: incremental backup of B (snapshot) completes; an unchanged second run stores no new object', async () => {
+    const r = await http('POST', `${B_URL}/mailbox/${B.id}`, { token: admin, body: { format: 'snapshot' } });
+    assert(r.status === 202, `${r.status} ${r.text.slice(0, 200)}`);
+    snapJob = await waitJob(admin, r.json.jobId, 'snapshot backup');
+    assert(snapJob.status === 'COMPLETED' && snapJob.downloadUrl?.endsWith('.snap.enc') && snapJob.messageCount >= 2, JSON.stringify(snapJob).slice(0, 300));
+    const r2 = await http('POST', `${B_URL}/mailbox/${B.id}`, { token: admin, body: { format: 'snapshot' } });
+    const second = await waitJob(admin, r2.json.jobId, 'second snapshot backup');
+    assert(second.status === 'COMPLETED' && second.progressMeta?.newObjects === 0, `second run: ${JSON.stringify(second.progressMeta)}`);
+    return `${snapJob.messageCount} messages, first run ${snapJob.progressMeta?.newObjects} new objects, second 0`;
+  });
+
+  await check('backup: restore of the snapshot into B (subfolder) is byte-exact; its download is a ZIP; store objects are not listed', async () => {
+    if (!snapJob) return 'skipped — no snapshot job';
+    const r = await http('POST', `${B_URL}/restore`, { token: admin, body: { jobId: snapJob.id, mode: 'subfolder' } });
+    assert(r.status === 202 && r.json.format === 'snapshot', `${r.status} ${r.text.slice(0, 300)}`);
+    const job = await waitJob(admin, r.json.jobId, 'snapshot restore');
+    assert(job.status === 'COMPLETED' && job.progressMeta?.imported >= 2, `${job.status}: ${job.errorMsg} ${JSON.stringify(job.progressMeta)}`);
+    const msgs = await folderMessages(B.email, c.userB, `${r.json.targetFolder}.${SRC}`);
+    for (const [subject, raw] of sourceRaw) {
+      const hit = msgs.find((m) => m.raw.toString('latin1').includes(subject));
+      assert(hit && sha(hit.raw) === sha(raw), `"${subject}" missing or different after the snapshot restore`);
+    }
+    const dl = await http('GET', `${B_URL}/download/${snapJob.id}`, { token: admin, raw: true });
+    const head = Buffer.from(await dl.arrayBuffer()).subarray(0, 2).toString('latin1');
+    assert(dl.status === 200 && head === 'PK', `snapshot download ${dl.status} ${head}`);
+    const list = (await http('GET', `${B_URL}/list`, { token: admin })).json ?? [];
+    assert(list.some((o) => o.key === snapJob.downloadUrl) && !list.some((o) => o.key.startsWith('objects/')), 'listing: index shown, store objects hidden');
+    return `${job.progressMeta.imported} restored, ZIP download ok`;
+  });
+
+  await check('backup: structure check of the store finds every object', async () => {
+    if (!snapJob) return 'skipped — no snapshot job';
+    const r = await http('POST', `${B_URL}/store/check`, { token: admin, body: {} });
+    assert(r.status === 202 || r.status === 409, `${r.status} ${r.text.slice(0, 200)}`);
+    let store;
+    for (let i = 0; i < 60; i++) {
+      store = (await http('GET', `${B_URL}/store`, { token: admin })).json;
+      if (store && !store.checkRunning && store.lastCheck) break;
+      await new Promise((res) => setTimeout(res, 1000));
+    }
+    assert(store?.lastCheck?.status === 'COMPLETED' && store.lastCheck.objectsMissing === 0, JSON.stringify(store).slice(0, 400));
+    assert(store.snapshots.count >= 2 && store.store.objects >= 2, JSON.stringify(store).slice(0, 400));
+    return `${store.store.objects} objects, ${store.snapshots.count} snapshots, factor ${store.dedupFactor}`;
+  });
+
   let systemJobId;
   await check('backup: "Empfohlene Sicherung einrichten" + system backup (pg_dump) run-now', async () => {
     const before = (await http('GET', `${B_URL}/schedules`, { token: admin })).json ?? [];

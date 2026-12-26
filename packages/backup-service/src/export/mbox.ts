@@ -1,4 +1,6 @@
-import { createWriteStream, type WriteStream } from 'node:fs';
+import { createWriteStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { prisma, loadRawMessage, type RawSourceMessage } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 
@@ -13,9 +15,14 @@ const log = createLogger('backup:mbox');
 const MESSAGE_SELECT = {
   id: true, uid: true, storagePath: true, subject: true, fromAddr: true, fromName: true,
   toAddrs: true, ccAddrs: true, replyTo: true, messageId: true, inReplyTo: true, date: true,
-  bodyText: true, bodyHtml: true, flags: true, createdAt: true,
+  bodyText: true, bodyHtml: true, flags: true, createdAt: true, rawSize: true,
   attachments: { select: { filename: true, mimeType: true, storagePath: true, contentId: true, inline: true } },
 } as const;
+
+/** What the job of a backup says about messages that could not be read. */
+export const skippedNote = (n: number): string => `${n} Nachricht(en) nicht lesbar — nicht in dieser Sicherung`;
+/** Not one message was readable (mail store down): that is no backup. */
+export const nothingReadable = (skipped: number): Error => new Error(`Keine der ${skipped} Nachrichten ist lesbar — bitte den Mail-Speicher prüfen`);
 
 const PAGE = 100;
 
@@ -58,7 +65,7 @@ async function folderIdsOf(userId: string | null, folderIds: string[] | null, ma
 }
 
 /** Internal date of an exported row (`createdAt`; the Date header for a row without one). */
-function internalDateOf(msg: { createdAt?: Date | null; date: Date }): Date {
+export function internalDateOf(msg: { createdAt?: Date | null; date: Date }): Date {
   return new Date(msg.createdAt ?? msg.date);
 }
 
@@ -104,43 +111,62 @@ export async function exportMbox(
   userId: string,
   folderIds: string[] | null,
   outPath: string
-): Promise<{ messageCount: number; sizeBytes: number }> {
-  const ws: WriteStream = createWriteStream(outPath);
+): Promise<{ messageCount: number; sizeBytes: number; skipped: number }> {
   let messageCount = 0;
   let sizeBytes = 0;
   let skipped = 0;
 
   const ids = await folderIdsOf(userId, folderIds);
-  for (const folderId of ids ?? []) {
-    for await (const msg of folderMessages(folderId)) {
-      let raw: Buffer;
-      try {
-        raw = await loadRawMessage(msg as unknown as RawSourceMessage, { persist: false });
-      } catch (err) {
-        skipped++;
-        log.error({ err, messageId: msg.id }, 'MBOX export: raw message unavailable — skipped');
-        continue;
+  async function* entries(): AsyncGenerator<Buffer> {
+    for (const folderId of ids ?? []) {
+      for await (const msg of folderMessages(folderId)) {
+        let raw: Buffer;
+        try {
+          raw = await loadRawMessage(msg as unknown as RawSourceMessage, { persist: false });
+        } catch (err) {
+          skipped++;
+          log.error({ err, messageId: msg.id }, 'MBOX export: raw message unavailable — skipped');
+          continue;
+        }
+        // 9.5: the separator line carries the internal date (arrival in the mailbox),
+        // the restore takes it from there (restore/mbox-reader.ts).
+        const chunk = mboxEntry(raw, msg.fromAddr, internalDateOf(msg));
+        sizeBytes += chunk.length;
+        messageCount++;
+        yield chunk;
       }
-      // 9.5: the separator line carries the internal date (arrival in the mailbox),
-      // the restore takes it from there (restore/mbox-reader.ts).
-      const chunk = mboxEntry(raw, msg.fromAddr, internalDateOf(msg));
-      sizeBytes += chunk.length;
-      messageCount++;
-      if (!ws.write(chunk)) await new Promise<void>((resolve) => ws.once('drain', resolve));
     }
   }
-
-  await new Promise<void>((resolve, reject) => {
-    ws.end((err: Error | null | undefined) => (err ? reject(err) : resolve()));
-  });
+  // pipeline: a write error (disk full) fails the export; a bare stream without a listener ended the process.
+  // highWaterMark 1: one message ahead, not 16
+  await pipeline(Readable.from(entries(), { highWaterMark: 1 }), createWriteStream(outPath));
 
   log.info({ userId, messageCount, sizeBytes, skipped }, 'MBOX export complete');
-  return { messageCount, sizeBytes };
+  return { messageCount, sizeBytes, skipped };
 }
 
 /** File-system safe path segment of a folder name (9.3: the exact name goes into the manifest). */
 export function folderPathSegment(name: string): string {
   return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') || 'mail';
+}
+
+/** Path segment of a folder that no earlier folder of the archive uses (`name~2` on a clash). */
+export function uniqueFolderSegment(used: Set<string>, exactName: string): string {
+  const base = folderPathSegment(exactName);
+  let segment = base;
+  for (let n = 2; used.has(segment.toLowerCase()); n++) segment = `${base}~${n}`;
+  used.add(segment.toLowerCase());
+  return segment;
+}
+
+type FolderMessage = ReturnType<typeof folderMessages> extends AsyncGenerator<infer T> ? T : never;
+
+/** Header fields of a message row for the index of a backup. */
+export function indexHeadOf(msg: FolderMessage): EmlEntry['head'] {
+  return {
+    uid: msg.uid, subject: msg.subject ?? '', from: msg.fromAddr ?? '', fromName: msg.fromName ?? '', to: msg.toAddrs ?? [],
+    messageId: msg.messageId, attachments: (msg.attachments ?? []).some((a) => !a.inline),
+  };
 }
 
 export interface EmlEntry {
@@ -164,32 +190,28 @@ export interface EmlEntry {
 export async function* exportEmlStream(
   userId: string | null,
   folderIds: string[] | null,
-  mailboxId?: string
+  mailboxId?: string,
+  onSkipped: () => void = () => undefined,
 ): AsyncGenerator<EmlEntry> {
   const ids = await folderIdsOf(userId, folderIds, mailboxId);
   const usedSegments = new Set<string>();
   for (const folderId of ids ?? []) {
     const folder = await prisma.folder.findUnique({ where: { id: folderId }, select: { name: true } });
     const exactName = folder?.name ?? 'INBOX';
-    const base = folderPathSegment(exactName);
-    let folderName = base;
-    for (let n = 2; usedSegments.has(folderName.toLowerCase()); n++) folderName = `${base}~${n}`;
-    usedSegments.add(folderName.toLowerCase());
+    const folderName = uniqueFolderSegment(usedSegments, exactName);
     for await (const msg of folderMessages(folderId)) {
       let content: Buffer;
       try {
         content = await loadRawMessage(msg as unknown as RawSourceMessage, { persist: false });
       } catch (err) {
+        onSkipped();
         log.error({ err, messageId: msg.id }, 'EML export: raw message unavailable — skipped');
         continue;
       }
       yield {
         filename: `${folderName}/${msg.uid}.eml`, content, folder: exactName,
         flags: Array.isArray(msg.flags) ? msg.flags : [], date: new Date(msg.date), internalDate: internalDateOf(msg),
-        head: {
-          uid: msg.uid, subject: msg.subject ?? '', from: msg.fromAddr ?? '', fromName: msg.fromName ?? '', to: msg.toAddrs ?? [],
-          messageId: msg.messageId, attachments: (msg.attachments ?? []).some((a) => !a.inline),
-        },
+        head: indexHeadOf(msg),
       };
     }
   }

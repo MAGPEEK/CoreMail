@@ -78,6 +78,8 @@ test('backup lifecycle routes: runs, overview, pin, retention preview', () => {
     assert.equal(isBackupAdmin(role, 'POST', preview), reader && role !== 'COMPLIANCE_MANAGEMENT', `${role} preview`);
   }
   assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'PUT', '/backup/admin/schedules/s1'), false);
+  const store = (role: string) => [isBackupAdmin(role, 'GET', '/backup/admin/store'), isBackupAdmin(role, 'POST', '/backup/admin/store/check')];
+  assert.deepEqual(['SERVER_MANAGEMENT', 'VIEW_ONLY_ORG', 'COMPLIANCE_MANAGEMENT'].map(store), [[true, true], [true, false], [false, false]]);
   assert.equal(isBackupAdmin('COMPLIANCE_MANAGEMENT', 'PUT', '/backup/admin/settings/retention'), false);
 });
 

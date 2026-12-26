@@ -29,6 +29,9 @@ import {
 import { restoreAddressBook } from './address-book.js';
 import { restoreNotes } from './notes.js';
 import { restoreTasks } from './tasks.js';
+import { objectReader, type BackupStore } from '../store/io.js';
+import { fetchPim, snapshotHeader, snapshotItems } from '../store/snapshot-read.js';
+import { backupStore } from '../upload/s3.js';
 import { archiveKeyInfo, restoreFolderName, type ArchiveFormat, type RestoreMode } from './source.js';
 import { JobHeartbeat } from '../scheduler/job-progress.js';
 
@@ -326,26 +329,47 @@ export function planFor(p: Pick<PreparedRestore, 'mailboxId' | 'mode' | 'folderI
   return { mailboxId: p.mailboxId, mode: p.mode, folderId: p.folderId, rootName: p.rootName };
 }
 
-/** Restores a prepared archive (no job bookkeeping). */
+/** Restores a prepared archive (no job bookkeeping). Format 'snapshot': `p.path` = its unpacked index, the content comes from `store`. */
 export async function restorePrepared(
   p: Pick<PreparedRestore, 'path' | 'format' | 'mailboxId' | 'mode' | 'folderId' | 'rootName'>,
   cfg: Pick<RestoreConfig, 'maxMessageBytes'> & Partial<Pick<RestoreConfig, 'maxFolders'>>,
   onProgress?: (c: RestoreCounts) => void | Promise<void>,
   signal?: AbortSignal,
+  store?: BackupStore,
 ): Promise<RestoreCounts> {
   const counts = emptyCounts();
   const limits = { maxMessageBytes: cfg.maxMessageBytes };
-  const items = p.format === 'zip' ? zipItems(p.path, limits, counts) : mboxItems(p.path, limits);
+  /** The archive with everything that is not mail. */
+  let loadPim = async (): Promise<string | null> => (p.format === 'zip' ? p.path : null);
+  let readObject: ((sha256: string) => Promise<Buffer>) | undefined;
+  let items: ReturnType<typeof mboxItems>;
+  if (p.format === 'snapshot') {
+    const s = store ?? backupStore();
+    const header = await snapshotHeader(p.path);
+    if (header.skipped) counts.skipped = header.skipped;
+    readObject = objectReader(s.io, s.keyring, header.keyId, cfg.maxMessageBytes);
+    items = snapshotItems(p.path, header, readObject);
+    loadPim = async () => {
+      try {
+        return (await fetchPim(header, s, `${p.path}.pim.zip`)) ? `${p.path}.pim.zip` : null;
+      } catch (err) {
+        throw new Error('Die Nachrichten wurden wiederhergestellt, Kontakte, Notizen und Aufgaben dieser Sicherung sind aber nicht lesbar', { cause: err });
+      }
+    };
+  } else {
+    items = p.format === 'zip' ? zipItems(p.path, limits, counts) : mboxItems(p.path, limits);
+  }
   await restoreItems(items, { ...planFor(p), ...(cfg.maxFolders ? { maxFolders: cfg.maxFolders } : {}) }, counts, onProgress, signal);
-  if (p.format === 'zip') {
+  const pim = await loadPim();
+  if (pim) {
     // 9.5: contacts, then contact groups, into the address book of the mailbox owner
     // (a shared mailbox has no address book).
     const owner = await prisma.mailbox.findUnique({ where: { id: p.mailboxId }, select: { userId: true } });
-    if (owner?.userId) await restoreAddressBook(p.path, owner.userId, counts, () => signal?.aborted === true);
+    if (owner?.userId) await restoreAddressBook(pim, owner.userId, counts, () => signal?.aborted === true);
     // 10.20: notebooks and notes of the mailbox owner
-    if (owner?.userId) await restoreNotes(p.path, owner.userId, counts, () => signal?.aborted === true);
+    if (owner?.userId) await restoreNotes(pim, owner.userId, counts, () => signal?.aborted === true);
     // task lists, tasks and their attachments of the mailbox owner
-    if (owner?.userId) await restoreTasks(p.path, owner.userId, counts, cfg.maxMessageBytes, () => signal?.aborted === true);
+    if (owner?.userId) await restoreTasks(pim, owner.userId, counts, cfg.maxMessageBytes, () => signal?.aborted === true, readObject);
     if (signal?.aborted) throw new RestoreAbortedError();
   }
   return counts;
@@ -355,9 +379,10 @@ export async function restorePrepared(
  * Date of the restore folder ("Wiederhergestellt YYYY-MM-DD") — the SAME
  * source for an archive restore and an upload (9.3 review; they used to differ,
  * so restoring one backup both ways created two folders): the creation time in
- * the ZIP manifest, else `fallback` (the backup job's creation time), else now.
+ * the ZIP manifest or the index of an incremental backup, else `fallback` (the backup job's creation time), else now.
  */
 export async function restoreRootDate(path: string, format: ArchiveFormat, fallback: Date | null): Promise<Date> {
+  if (format === 'snapshot') return new Date((await snapshotHeader(path)).created);
   const fromManifest = format === 'zip' ? await zipBackupDate(path) : null;
   return fromManifest ?? fallback ?? new Date();
 }
@@ -492,6 +517,7 @@ export function restoreErrorMessage(err: unknown): string {
   const name = err instanceof Error ? err.name : '';
   const msg = err instanceof Error ? err.message : String(err);
   if (name === 'BackupDecryptError' || name === 'BackupKeyConfigError') return decryptErrorMessage(err);
+  if (name === 'IndexFormatError') return `Das Verzeichnis der Sicherung ist beschädigt (${msg})`;
   if (name === 'ZipFormatError') return `Archiv ist beschädigt oder kein gültiges ZIP-Backup (${msg})`;
   if (name === 'RestoreTooLargeError') return msg;
   if (/ENOSPC/.test(msg)) return 'Zu wenig freier Speicher im temporären Verzeichnis des Containers';

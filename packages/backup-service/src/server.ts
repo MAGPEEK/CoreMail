@@ -12,7 +12,7 @@ import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
-  startScheduleBackup, finishScheduleRun, jobObjectKeys, previewRetentionExclusive,
+  startScheduleBackup, finishScheduleRun, jobObjectKeys, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem,
 } from './scheduler/index.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
@@ -30,11 +30,15 @@ import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
 import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfirmations } from './restore/source.js';
 import { deleteArchive } from './catalogue/build-index.js';
+import { failOrphanedStoreRuns } from './store/check.js';
+import { isSnapshotKey } from './store/object-codec.js';
+import { registerStoreRoutes, sendSnapshot, sendSnapshotRefusal } from './store/routes.js';
+import { openForRestore } from './store/snapshot-read.js';
 import { registerItemRoutes, RESTORE_BUSY, RESTORE_LOCK_TTL_MS, sendRestoreError } from './restore/item-routes.js';
 import {
   RestoreHttpError, restoreConfig, resolveArchive, resolveTarget, createRestoreJob,
   executeRestoreJob, removeStaleTempDirs, restoreTempDir, writeCapped, writeUploadCapped, detectFormat, zipManifestHead,
-  assertTargetConfirmed, assertRestoreQuota, fileSha256, previousRestoreFolder,
+  assertTargetConfirmed, assertRestoreQuota, fileSha256, previousRestoreFolder, restoreErrorMessage,
   isLegacyImportQuery, legacyImportResult, legacyImportTimeoutMs, waitWithTimeout,
   type PreparedRestore,
 } from './restore/job.js';
@@ -169,11 +173,15 @@ function sendPinResult(res: express.Response, out: Awaited<ReturnType<typeof set
 
 // POST /backup/admin/full — trigger immediate full backup
 // v3.18.26: returns the job ID so the frontend can see the RUNNING job immediately
-app.post('/backup/admin/full', requireAdmin, async (_req, res) => {
+// Body { format: 'snapshot' } = incremental into the deduplicated store (default: zip).
+app.post('/backup/admin/full', requireAdmin, async (req, res) => {
+  const format = (req.body as { format?: unknown } | undefined)?.format ?? 'zip';
+  if (format !== 'zip' && format !== 'snapshot') { res.status(400).json({ error: 'format must be zip or snapshot' }); return; }
   try {
-    const { jobId } = await runFullBackup({ triggeredBy: 'MANUAL' });
-    res.status(202).json({ message: 'Full backup started', jobId });
+    const { jobId } = await runFullBackup({ triggeredBy: 'MANUAL', format });
+    res.status(202).json({ message: 'Full backup started', jobId, format });
   } catch (err) {
+    if (sendSnapshotRefusal(res, err)) return;
     log.error({ err }, 'Manual full backup failed to start');
     res.status(500).json({ error: 'Failed to start backup', detail: err instanceof Error ? err.message : String(err) });
   }
@@ -182,9 +190,9 @@ app.post('/backup/admin/full', requireAdmin, async (_req, res) => {
 // v3.18.26 — POST /backup/admin/mailbox/:userId — single-mailbox backup
 app.post('/backup/admin/mailbox/:userId', requireAdmin, async (req, res) => {
   const { userId } = req.params as { userId: string };
-  const format = ((req.body as { format?: string })?.format ?? 'zip') as 'mbox' | 'zip';
-  if (format !== 'mbox' && format !== 'zip') {
-    res.status(400).json({ error: 'format must be mbox or zip' });
+  const format = ((req.body as { format?: string })?.format ?? 'zip') as 'mbox' | 'zip' | 'snapshot';
+  if (format !== 'mbox' && format !== 'zip' && format !== 'snapshot') {
+    res.status(400).json({ error: 'format must be mbox, zip or snapshot' });
     return;
   }
   // 10.13: optional case reference (export evidence: job + manifest)
@@ -196,6 +204,7 @@ app.post('/backup/admin/mailbox/:userId', requireAdmin, async (req, res) => {
     const { jobId } = await runSingleMailboxBackup({ userId, format, triggeredBy: 'MANUAL', caseReference: caseRef.value });
     res.status(202).json({ message: 'Mailbox backup started', jobId, userEmail: user.email, caseReference: caseRef.value });
   } catch (err) {
+    if (sendSnapshotRefusal(res, err)) return;
     log.error({ err, userId }, 'Manual mailbox backup failed to start');
     res.status(500).json({ error: 'Failed to start backup', detail: err instanceof Error ? err.message : String(err) });
   }
@@ -269,6 +278,17 @@ app.get('/backup/admin/schedules', requireAdmin, async (_req, res) => {
   res.json(schedules);
 });
 
+/** True = answered with 409: an incremental backup cannot run next to Object Lock yet. */
+async function refuseSnapshot(res: express.Response): Promise<boolean> {
+  try {
+    await assertSnapshotPossible();
+    return false;
+  } catch (err) {
+    if (sendSnapshotRefusal(res, err)) return true;
+    throw err;
+  }
+}
+
 // POST /backup/admin/schedules — create a new schedule
 app.post('/backup/admin/schedules', requireAdmin, async (req, res) => {
   // 9.1.x: scope/format/target/retention validated (scope 'user' without a target never ran)
@@ -276,6 +296,7 @@ app.post('/backup/admin/schedules', requireAdmin, async (req, res) => {
   if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
   const body = parsed.data as ScheduleData;
   if (!validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
+  if (body.format === 'snapshot' && await refuseSnapshot(res)) return;
   if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
     res.status(404).json({ error: 'User not found' });
     return;
@@ -306,6 +327,7 @@ app.put('/backup/admin/schedules/:id', requireAdmin, async (req, res) => {
   if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
   const body = parsed.data;
   if (body.cron !== undefined && !validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
+  if (body.format === 'snapshot' && await refuseSnapshot(res)) return;
   if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
     res.status(404).json({ error: 'User not found' });
     return;
@@ -349,6 +371,7 @@ app.post('/backup/admin/schedules/:id/run-now', requireAdmin, async (req, res) =
     void started.done.then((o) => finishScheduleRun(row, o, 'MANUAL'));
     res.json({ message: 'Triggered', jobId: started.jobId });
   } catch (err) {
+    if (sendSnapshotRefusal(res, err)) return;
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to trigger' });
   }
 });
@@ -382,9 +405,11 @@ app.get('/backup/admin/download/:jobId', requireAdmin, async (req, res) => {
  * Streams a stored backup to the client. Encrypted backups (`.enc`)
  * are decrypted on the fly; a wrong key / foreign file is answered with 500
  * before any byte is sent, a corrupted frame later aborts the connection (the
- * client never receives an apparently complete file).
+ * client never receives an apparently complete file). An incremental backup is
+ * sent as a ZIP archive (store/routes.ts), never as its bare index.
  */
 async function sendBackup(res: express.Response, key: string, ctx: Record<string, string>): Promise<void> {
+  if (isSnapshotKey(key)) { await sendSnapshot(res, key); return; }
   let dl: Awaited<ReturnType<typeof openBackupDownload>>;
   try {
     dl = await openBackupDownload(key);
@@ -547,6 +572,7 @@ function lockRedis(): LockRedis {
 
 // restore-points, archives/browse/*, restore-items, archives/download-items
 registerItemRoutes(app, requireAdmin, lockRedis);
+registerStoreRoutes(app, requireAdmin, notifyStoreCheckProblem);
 
 async function checkTargetFolder(mailboxId: string, folderId: string | null): Promise<void> {
   if (!folderId) return;
@@ -587,21 +613,34 @@ app.post('/backup/admin/restore', requireAdmin, async (req, res) => {
         if (status === 404 || (err as { name?: string })?.name === 'NoSuchKey') throw new RestoreHttpError(404, 'Archiv nicht im Backup-Speicher gefunden');
         throw err;
       }
-      // the stored (compressed) size: an estimate of what the restore adds
-      try { await assertRestoreQuota(target.mailboxId, archiveBytes, conf.force); } catch (err) { stream.destroy(); throw err; }
+      const snapshot = archive.format === 'snapshot';
+      // the stored (compressed) size: an estimate of what the restore adds (incremental: openForRestore)
+      if (!snapshot) { try { await assertRestoreQuota(target.mailboxId, archiveBytes, conf.force); } catch (err) { stream.destroy(); throw err; } }
       // Encrypted: the header (format + key id) is checked BEFORE a job exists.
-      if (archive.key.endsWith('.enc')) {
+      if (archive.key.endsWith('.enc') && !snapshot) {
         const raw = stream;
         try { stream = await openDecryptedStream(raw, backupKeyring()); } catch (err) { raw.destroy(); throw err; }
       }
 
       const dir = await restoreTempDir();
+      let logicalBytes = 0;
+      if (snapshot) {
+        // the index is small: unpacked before the job exists, so a wrong key or a damaged index answers here
+        const path = join(dir, 'archive.snapshot');
+        try {
+          logicalBytes = (await openForRestore(stream, backupKeyring(), archive.key, path, { mailboxId: target.mailboxId, force: conf.force })).totals.logicalBytes;
+        } catch (err) {
+          stream.destroy();
+          await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+          throw (err as Error).name === 'IndexFormatError' ? new RestoreHttpError(422, restoreErrorMessage(err)) : err;
+        }
+      }
       // 9.3 review: provisional name (job / key date); executeRestoreJob resolves
       // the final one after the download with the same rule as an upload
       // (manifest creation time first — restoreRootDate).
       const rootName = restoreFolderName(archive.date);
       const prepared: PreparedRestore = {
-        path: join(dir, `archive.${archive.format}`), dir, format: archive.format, sizeBytes: 0,
+        path: join(dir, `archive.${archive.format}`), dir, format: archive.format, sizeBytes: logicalBytes,
         targetUserId: target.userId, mailboxId: target.mailboxId, mode: r.mode, folderId: r.folderId, rootName,
         source: { kind: 'archive', key: archive.key, jobId: archive.jobId, ownerUserId: archive.ownerUserId },
         rootDateFallback: archive.date,
@@ -618,7 +657,7 @@ app.post('/backup/admin/restore', requireAdmin, async (req, res) => {
         jobId, targetUserId: target.userId, targetEmail: target.email, mode: r.mode,
         targetFolder: r.mode === 'subfolder' ? rootName : null, format: archive.format, encrypted: archive.key.endsWith('.enc'),
       });
-      await executeRestoreJob(jobId, prepared, cfg, () => writeCapped(stream, prepared.path, cfg.maxArchiveBytes), lockSignal);
+      await executeRestoreJob(jobId, prepared, cfg, snapshot ? undefined : () => writeCapped(stream, prepared.path, cfg.maxArchiveBytes), lockSignal);
     }, { ttlMs: RESTORE_LOCK_TTL_MS, onRenewError: (err) => log.warn({ err }, 'Restore lock renewal failed') });
     if (!out.ran) res.status(409).json({ error: RESTORE_BUSY });
   } catch (err) {
@@ -762,6 +801,7 @@ async function start() {
   } catch (err) {
     log.error({ err }, 'Orphan-cleanup failed (non-fatal)');
   }
+  await failOrphanedStoreRuns().catch((err: unknown) => log.warn({ err }, 'Interrupted store checks not marked as failed'));
   await removeStaleTempDirs().catch((err: unknown) => log.warn({ err }, 'Temp directories of an earlier process not removed'));
 
   // v3.18.34 watchdog, 9.3: a job is stuck when its heartbeat (written every

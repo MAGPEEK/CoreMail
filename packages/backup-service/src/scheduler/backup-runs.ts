@@ -7,6 +7,7 @@
  */
 import { prisma, emitAuditRow } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
+import { isSnapshotKey } from '../store/object-codec.js';
 import { deleteObject, objectRetention } from '../upload/s3.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { newestArchivePerMailbox } from './schedule-input.js';
@@ -87,7 +88,10 @@ export function runResult(job: Pick<JobRow, 'status' | 'errorClass' | 'progressM
   return job.errorClass === 'PARTIAL' || Number(metaOf(job)['failed'] ?? 0) > 0 ? 'partial' : 'ok';
 }
 
-/** Every stored object of a job: the archive plus companions (9.3: system backup manifest). */
+/**
+ * Every stored object of a job: the archive plus companions (9.3: system backup manifest). For an
+ * incremental backup its index and pim archive — the shared objects belong to no job.
+ */
 export function jobObjectKeys(job: { downloadUrl: string | null; progressMeta?: unknown }): string[] {
   const keys = job.downloadUrl ? [job.downloadUrl] : [];
   const extra = metaOf(job)['extraKeys'];
@@ -128,6 +132,8 @@ export async function loadRuns(scheduleId: string | null): Promise<{ runs: Backu
   }) as JobRow[];
   // The newest completed archive of every mailbox is always kept, over ALL completed jobs.
   const keep = newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED'));
+  // and the newest one with every message, when a newer one is incomplete
+  for (const id of newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED' && j.downloadUrl && runResult(j) === 'ok'))) keep.add(id);
   const byRun = new Map<string, JobRow[]>();
   for (const j of jobs) {
     const id = runIdOf(j);
@@ -191,7 +197,8 @@ export function expiringJobs(run: BackupRun, keep: Set<string>): JobRow[] {
   return run.jobs.filter((j) => !keep.has(j.id) && jobObjectKeys(j).length > 0);
 }
 
-const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + Number(j.sizeBytes ?? 0n), 0);
+/** What a deletion frees. Of an incremental backup only its index and pim archive go, never the objects it wrote. */
+const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + Number(metaOf(j)['snapshotBytes'] ?? j.sizeBytes ?? 0n), 0);
 
 /** The job row after its objects are gone: a failed run stays FAILED (backup calendar). */
 async function markExpired(j: JobRow, now: Date): Promise<void> {
@@ -320,7 +327,7 @@ export interface RetentionPreview {
   includesNextRun: false;
   /** Runs that no rule keeps now and that would lose at least one archive. */
   expiring: { runs: number; archives: number; bytes: number };
-  /** Size of the newest completed run (storage estimate: every kept run is a full copy). */
+  /** Size of the newest completed run (storage estimate: every kept run is a full copy); null for an incremental one, where that is not so. */
   lastRunBytes: number | null;
 }
 
@@ -355,7 +362,7 @@ export async function previewExpiry(
       archives: expiring.reduce((n, r) => n + r.expiringArchives, 0),
       bytes: expiring.reduce((n, r) => n + r.expiringBytes, 0),
     },
-    lastRunBytes: last ? bytesOf(last.jobs.filter((j) => j.downloadUrl)) : null,
+    lastRunBytes: last && !last.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? '')) ? bytesOf(last.jobs.filter((j) => j.downloadUrl)) : null,
   };
 }
 

@@ -8,6 +8,7 @@ import { headerDates } from '../restore/internal-date.js';
 import { fileSha256 } from '../restore/job.js';
 import { openZip } from '../restore/zip-reader.js';
 import { archiveKeyInfo } from '../restore/source.js';
+import { isSnapshotKey, pimKeyOf } from '../store/object-codec.js';
 import { deleteObject, uploadToS3 } from '../upload/s3.js';
 import { indexKeyOf, placeRows, positionOf, writeIndexFile, type Catalogue, type IndexMeta, type PlacedRow } from './index-file.js';
 
@@ -18,9 +19,16 @@ export async function uploadIndex(file: string, archiveKey: string, lock: Awaite
   return (await uploadToS3(file, `${archiveKey.replace(/\.enc$/, '')}.index`, 'application/gzip', { lock })).key;
 }
 
-/** Deletes a stored archive by its key, then its index (which names senders and subjects), whether or not a job knows them. */
+/**
+ * Deletes a stored archive by its key, then its index (which names senders and subjects), whether or
+ * not a job knows them. An incremental backup loses its index and pim archive; the messages stay in the store.
+ */
 export async function deleteArchive(key: string): Promise<void> {
   await deleteObject(key);
+  if (isSnapshotKey(key)) {
+    await deleteObject(pimKeyOf(key)).catch((err: unknown) => log.warn({ err, key }, 'Pim archive of a deleted snapshot not deleted'));
+    return;
+  }
   if (archiveKeyInfo(key).format !== 'zip') return;
   await deleteObject(indexKeyOf(key)).catch((err: unknown) => log.warn({ err, key }, 'Index of a deleted archive not deleted'));
 }
@@ -43,7 +51,7 @@ export async function storeArchive(
       const zip = await openZip(path);
       await zip.close(); // only the directory is needed
       const rows = placeRows(catalogue.rows, zip.entries);
-      await writeIndexFile(file, { archiveKey: stored.key, archiveSha256: sha256, created: catalogue.createdAt.toISOString(), skipped: 0, ...await owner() }, rows);
+      await writeIndexFile(file, { archiveKey: stored.key, archiveSha256: sha256, created: catalogue.createdAt.toISOString(), skipped: catalogue.skipped, ...await owner() }, rows);
       return { key: stored.key, sha256, extraKeys: [await uploadIndex(file, stored.key, stored.lock)] };
     } catch (err) {
       log.warn({ err, key: stored.key }, 'Backup index not stored — built when the backup is opened');

@@ -1,7 +1,7 @@
 /**
  * Listing the messages of a stored backup and picking some of them: for a restore
- * into a mailbox or for a download as .eml. Every message comes from the archive
- * and is compared with the SHA-256 in the index. Restores write through
+ * into a mailbox or for a download as .eml. Every message comes from the archive (or the
+ * deduplicated store) and is compared with the SHA-256 in the index. Restores write through
  * restoreItems() (engine.ts) like the restore of a whole archive.
  */
 import { once } from 'node:events';
@@ -126,7 +126,7 @@ export async function pickRows(index: OpenIndex, sel: Selection, maxBytes: numbe
     throw new RestoreHttpError(400, 'Die Auswahl enthält Nachrichten, die nicht in dieser Sicherung sind', { code: 'ITEMS_NOT_FOUND' });
   }
   if (bytes > maxBytes) throw new RestoreHttpError(413, `Auswahl zu groß (max. ${maxBytes} Bytes, BACKUP_RESTORE_MAX_BYTES)`, { code: 'SELECTION_TOO_LARGE' });
-  return out.sort((a, b) => a.row.offset - b.row.offset);
+  return out.sort((a, b) => (a.row.offset ?? 0) - (b.row.offset ?? 0));
 }
 
 export const bytesOf = (picked: readonly Picked[]): number => picked.reduce((n, p) => n + p.row.size, 0);
@@ -134,23 +134,27 @@ export const bytesOf = (picked: readonly Picked[]): number => picked.reduce((n, 
 // ── content ──────────────────────────────────────────────────────────────────
 
 /** Original octets of one message; rejects when they are not the ones the index names. */
-export async function readMessage(reader: PlainRangeReader, row: IndexRow, maxBytes: number): Promise<Buffer> {
+export type ReadMessage = (row: IndexRow) => Promise<Buffer>;
+
+/** Reads messages out of a stored ZIP archive. */
+export const zipReader = (reader: PlainRangeReader, maxBytes: number): ReadMessage => async (row) => {
+  if (row.offset === undefined || row.compressedSize === undefined || row.method === undefined) throw new Error(`no position in the archive: ${row.path}`);
   const raw = await readEntryAt((o, n) => reader.read(o, n), {
     name: row.path, method: row.method, compressedSize: row.compressedSize, uncompressedSize: row.size, localHeaderOffset: row.offset,
   }, maxBytes);
   if (sha256Hex(raw) !== row.sha256) throw new Error(`checksum mismatch: ${row.path}`);
   return raw;
-}
+};
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** A few messages, read one by one from the stored archive. */
-export async function* rangedItems(reader: PlainRangeReader, picked: readonly Picked[], limits: RestoreLimits): AsyncGenerator<RestoreItem> {
+/** Messages read one by one from the backup. */
+export async function* rangedItems(read: ReadMessage, picked: readonly Picked[]): AsyncGenerator<RestoreItem> {
   for (const { row, folder } of picked) {
     const item = { folder, flags: row.flags, ref: row.path, internalDate: row.internalDate ? new Date(row.internalDate) : null };
     let raw: Buffer | null = null;
     let error = '';
-    try { raw = await readMessage(reader, row, limits.maxMessageBytes); } catch (err) { error = message(err); }
+    try { raw = await read(row); } catch (err) { error = message(err); }
     yield raw ? { ...item, raw } : { ...item, raw, error };
   }
 }
@@ -200,14 +204,16 @@ export function zipEntryNames(picked: readonly Picked[]): string[] {
  * A message that fails its check breaks the download off: the client must never
  * take an incomplete file for a complete one. `first` = already read message 0.
  */
-export async function zipMessages(reader: PlainRangeReader, picked: readonly Picked[], first: Buffer, maxBytes: number, out: Writable): Promise<void> {
+export async function zipMessages(read: ReadMessage, picked: readonly Picked[], first: Buffer, out: Writable): Promise<void> {
+  if (out.destroyed) return; // the client is gone already
   const zip = archiver('zip', { zlib: { level: 6 } });
+  zip.on('error', () => undefined); // destroy(err) below: without a listener that ends the process
   const ended = new AbortController();
   const sent = pipeline(zip, out).finally(() => ended.abort());
   const names = zipEntryNames(picked);
   const fill = async (): Promise<void> => {
     for (const [i, { row }] of picked.entries()) {
-      const raw = i === 0 ? first : await readMessage(reader, row, maxBytes);
+      const raw = i === 0 ? first : await read(row);
       const written = once(zip, 'entry', { signal: ended.signal });
       zip.append(raw, { name: names[i]!, ...(receivedOf(row) ? { date: new Date(receivedOf(row)!) } : {}) });
       await written; // the client takes it before the next one is read

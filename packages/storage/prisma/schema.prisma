@@ -1604,7 +1604,7 @@ model BackupJob {
   id          String    @id @default(cuid())
   userId      String?
   scope       String    // "user" | "domain" | "full"
-  format      String    // "mbox" | "eml" | "full" | "zip"
+  format      String    // "mbox" | "eml" | "full" | "zip" | "snapshot"
   status      JobStatus @default(PENDING)
   progress    Int       @default(0)
   downloadUrl String?
@@ -1616,6 +1616,7 @@ model BackupJob {
   startedAt   DateTime?
   durationMs  Int?              // (finishedAt - startedAt) — for RTO measurement
   sizeBytes   BigInt?           // backup size in the S3 bucket
+  logicalBytes BigInt?          // format "snapshot": size of all messages it references (sizeBytes = written by the run)
   messageCount Int?             // how many messages the backup contained
   errorClass  String?           // NETWORK | STORAGE | PERMISSION | CORRUPT | UNKNOWN
   retryCount  Int       @default(0)
@@ -1654,6 +1655,30 @@ model BackupSettings {
   updatedBy         String?
 
   @@map("backup_settings")
+}
+
+/// Runs over the deduplicated backup store (objects/): the structure check; collector,
+/// data verification and import of old archives are meant to use the same table.
+model BackupStoreRun {
+  id                String    @id @default(cuid())
+  kind              String    // check | gc | verify | import
+  status            JobStatus @default(RUNNING)
+  dryRun            Boolean   @default(false)
+  progress          Json?
+  startedAt         DateTime  @default(now())
+  finishedAt        DateTime?
+  objectsTotal      Int?
+  bytesTotal        BigInt?
+  objectsReferenced Int?
+  objectsDeleted    Int?
+  bytesDeleted      BigInt?
+  objectsMissing    Int?
+  objectsDamaged    Int?
+  errorMsg          String?
+  triggeredBy       String    @default("MANUAL")
+
+  @@index([kind, startedAt])
+  @@map("backup_store_runs")
 }
 
 /// v3.18.26 — backup scheduling in the DB instead of an env variable.

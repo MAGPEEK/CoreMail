@@ -25,7 +25,10 @@ export interface RunItem {
   mailboxes: { total: number; failed: number } | null;
   messageCount: number | null;
   archives: number;
+  /** 'snapshot' = incremental: `sizeBytes` is what the run wrote, `logicalBytes` the size of all messages in it. */
+  format: string;
   sizeBytes: number;
+  logicalBytes: number | null;
   failures: Array<{ userId: string | null; email: string | null; error: string | null }>;
   keepReasons: KeepReason[];
   expiresAt: Date | null;
@@ -65,7 +68,7 @@ export async function listRuns(
   const rows = page.slice(0, RUNS_PAGE);
   const children = await prisma.backupJob.findMany({
     where: { parentJobId: { in: rows.map((r) => r.id) } },
-    select: { parentJobId: true, userId: true, status: true, downloadUrl: true, sizeBytes: true, errorMsg: true, progressMeta: true },
+    select: { parentJobId: true, userId: true, status: true, errorClass: true, downloadUrl: true, sizeBytes: true, logicalBytes: true, errorMsg: true, progressMeta: true },
   });
 
   const scheduleIds = [...new Set(rows.map((r) => r.scheduleId))];
@@ -83,7 +86,8 @@ export async function listRuns(
     for (const [run, v] of verdictsOf(await loadRuns(id), policy, now, since, locks)) verdicts.set(run, v);
   }
 
-  const failed = children.filter((c) => c.status === 'FAILED');
+  // an incomplete mailbox (messages that could not be read) is listed with its reason too
+  const failed = children.filter((c) => ['failed', 'partial'].includes(runResult(c)));
   const userIds = [...rows.flatMap((r) => [r.userId, r.pinnedBy]), ...failed.map((c) => c.userId)].filter((id) => id !== null);
   const emails = new Map((await prisma.user.findMany({ where: { id: { in: [...new Set(userIds)] } }, select: { id: true, email: true } })).map((u) => [u.id, u.email]));
   const emailOf = (id: string | null): string | null => (id ? emails.get(id) ?? null : null);
@@ -100,7 +104,8 @@ export async function listRuns(
       createdAt: r.createdAt, completedAt: r.completedAt, durationMs: r.durationMs, progress: r.progress, errorMsg: r.errorMsg,
       mailboxes: r.scope === 'full' ? { total: Number(meta['total'] ?? 0), failed: Number(meta['failed'] ?? 0) } : null,
       messageCount: r.messageCount,
-      archives: stored.length, sizeBytes: stored.reduce((n, j) => n + Number(j.sizeBytes ?? 0n), 0),
+      archives: stored.length, format: r.format, sizeBytes: stored.reduce((n, j) => n + Number(j.sizeBytes ?? 0n), 0),
+      logicalBytes: r.format === 'snapshot' ? stored.reduce((n, j) => n + Number(j.logicalBytes ?? 0n), 0) : null,
       failures: failed.filter((c) => c.parentJobId === r.id).slice(0, FAILURES_MAX).map((c) => {
         const email = metaOf(c)['email'];
         return { userId: c.userId, email: typeof email === 'string' ? email : emailOf(c.userId), error: c.errorMsg };

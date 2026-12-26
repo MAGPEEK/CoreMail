@@ -6,6 +6,8 @@ export const s3Objects = new Map<string, Buffer>();
 /** Every request: method, key, Range header, Object Lock date. */
 export const s3Requests: Array<{ method: string; key: string; range: string | null; lockUntil: string | null }> = [];
 export const s3Lock = { enabled: false };
+/** Called when an object was stored; a returned status answers the upload with an error although it is stored. */
+export const s3Put: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** Whole downloads of a key stop after the encryption header until the promise resolves. */
 export const s3Hold = new Map<string, Promise<void>>();
 
@@ -39,6 +41,18 @@ const server = http.createServer((req, res) => {
         res.end('<?xml version="1.0"?><ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>');
         return;
       }
+      if (url.searchParams.has('list-type')) {
+        const prefix = url.searchParams.get('prefix') ?? '';
+        const delimiter = url.searchParams.get('delimiter');
+        const hits = [...s3Objects].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1));
+        const folderOf = (k: string): string | null => (delimiter && k.slice(prefix.length).includes(delimiter) ? prefix + k.slice(prefix.length).split(delimiter)[0] + delimiter : null);
+        const folders = new Set(hits.map(([k]) => folderOf(k)).filter((f) => f !== null));
+        res.writeHead(200, { 'content-type': 'application/xml' });
+        res.end(`<?xml version="1.0"?><ListBucketResult><IsTruncated>false</IsTruncated>${
+          hits.filter(([k]) => !folderOf(k)).map(([k, d]) => `<Contents><Key>${k}</Key><Size>${d.length}</Size><LastModified>2026-11-01T00:00:00.000Z</LastModified></Contents>`).join('')
+        }${[...folders].map((f) => `<CommonPrefixes><Prefix>${f}</Prefix></CommonPrefixes>`).join('')}</ListBucketResult>`);
+        return;
+      }
       if (url.searchParams.has('object-lock')) { fail(404, 'ObjectLockConfigurationNotFoundError'); return; }
       res.end();
       return;
@@ -46,6 +60,8 @@ const server = http.createServer((req, res) => {
     if (req.method === 'PUT') {
       const body = Buffer.concat(chunks);
       s3Objects.set(key, String(req.headers['content-encoding'] ?? '').includes('aws-chunked') ? unchunk(body) : body);
+      const status = s3Put.hook?.(key);
+      if (status) { fail(status, 'Refused'); return; }
       res.setHeader('etag', '"x"');
       res.end();
       return;

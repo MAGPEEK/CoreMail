@@ -719,3 +719,98 @@ test('10.13: ZIP export evidence — every entry hashed in the manifest, manifes
   assert.equal(parseCaseReference('a\nb').ok, false);
   assert.equal(parseCaseReference(5).ok, false);
 });
+
+// ── incremental backup (format "snapshot", deduplicated store) ───────────────
+test('snapshot: restore byte-exact with folders, flags, dates, address book, notes, tasks and task attachment; the ZIP built from it equals a classic ZIP', async () => {
+  resetMessageStoreCache();
+  const { runMailboxSnapshot, snapshotKeys } = await import('../store/snapshot.js');
+  const { openSnapshot, fetchPim, sendSnapshotZip } = await import('../store/snapshot-read.js');
+  const { openZip } = await import('./zip-reader.js');
+  const { MANIFEST_NAME, MANIFEST_HASH_NAME, sha256Hex } = await import('../export/manifest.js');
+  const { finished } = await import('node:stream/promises');
+
+  const bucket = new Map<string, Buffer>();
+  const store = {
+    keyring,
+    io: {
+      head: async (k: string) => bucket.get(k)?.length ?? null,
+      put: async (k: string, d: Buffer) => { bucket.set(k, d); },
+      get: async (k: string) => { const d = bucket.get(k); if (!d) throw notFound(k); return d; },
+      list: async function* (prefix: string) { for (const [key, d] of bucket) if (key.startsWith(prefix)) yield { key, size: d.length }; },
+    },
+  };
+  const target = { mailboxId: src.id, userId: 'alice', email: 'alice@x.test' };
+  const keys = snapshotKeys('mailbox/alice/1.zip');
+  const run = await runMailboxSnapshot(target, keys, store, { caseReference: 'AZ 1' });
+  // 4 messages (one legacy row without a raw object) + the task attachment
+  assert.deepEqual([run.messages, run.newObjects, run.warnings], [4, 5, []]);
+  assert.equal(run.logicalBytes, [...expectedRaw.values()].reduce((n, b) => n + b.length, 0));
+  assert.ok([...bucket.values()].every((d) => d.subarray(0, 4).toString('ascii') === 'CMBK'), 'nothing readable in the bucket');
+  const again = await runMailboxSnapshot(target, snapshotKeys('mailbox/alice/2.zip'), store);
+  assert.equal(again.newObjects, 0, 'the legacy row and the task attachment as well');
+
+  db.users.push({ id: 'zed', email: 'zed@x.test', domainId: 'd1', active: true });
+  const dst = addMailbox('zed', [{ name: 'INBOX' }]);
+  const snapDir = mkdtempSync(join(dir, 'snap-'));
+  const snap = await openSnapshot(keys.index, store, snapDir);
+  const plan = { path: snap.path, format: 'snapshot' as const, mailboxId: dst.id, mode: 'original' as const, folderId: null, rootName: ROOT };
+  const counts = await restorePrepared(plan, cfg, undefined, undefined, store);
+  assert.deepEqual(counts, {
+    total: 4, imported: 4, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 2,
+    contactsImported: 3, contactsDuplicates: 0, contactGroupsImported: 1, contactGroupsDuplicates: 0, addressBookFailed: 0,
+    notesImported: 3, notesDuplicates: 0, notesFailed: 0,
+    tasksImported: 3, tasksDuplicates: 0, tasksFailed: 0,
+  });
+  const restored = messagesOf(dst.id);
+  assert.equal(restored.length, 4);
+  for (const m of restored) {
+    const subject = m['subject'] as string;
+    assert.ok(objects.get(m['storagePath'] as string)!.equals(expectedRaw.get(subject)!), `raw of "${subject}" byte-exact`);
+    assert.equal((m['createdAt'] as Date).toISOString(), expectedInternal.get(subject)!.toISOString());
+  }
+  assert.deepEqual(restored.find((m) => m['subject'] === 'Quarterly figures')!['flags'], ['\\Seen', '\\Flagged']);
+  assert.equal(folderName(restored.find((m) => m['subject'] === 'Projekt 2026')!['folderId']), 'Projekte.2026');
+  assert.ok(taskAttachmentTable.rows.some((a) => a['userId'] === 'zed' && a['sha256'] === taskFileSha), 'task attachment restored');
+  const second = await restorePrepared(plan, cfg, undefined, undefined, store);
+  assert.deepEqual([second.imported, second.duplicates], [0, 4]);
+
+  // download: the same entries as a classic ZIP backup, every one hashed in the manifest
+  const pimPath = join(snapDir, 'pim.zip');
+  assert.equal(await fetchPim(snap.header, store, pimPath), true);
+  const outPath = join(dir, 'alice-from-snapshot.zip');
+  const out = createWriteStream(outPath);
+  await sendSnapshotZip(snap, pimPath, store, out);
+  await finished(out);
+  const classicPath = join(dir, 'alice-classic.zip');
+  await exportZip('alice', null, classicPath, undefined, { caseReference: 'AZ 1' });
+  const [fromSnap, classic] = [await openZip(outPath), await openZip(classicPath)];
+  try {
+    const names = (z: typeof classic) => z.entries.map((e) => e.name).filter((n) => !n.endsWith('/')).sort();
+    assert.deepEqual(names(fromSnap), names(classic));
+    const read = (z: typeof classic, name: string) => z.read(z.entries.find((e) => e.name === name)!, 64 * 1024 * 1024);
+    for (const name of names(classic)) {
+      if (name === MANIFEST_NAME || name === MANIFEST_HASH_NAME) continue;
+      assert.ok((await read(fromSnap, name)).equals(await read(classic, name)), `${name} byte-identical`);
+    }
+    const manifestBuf = await read(fromSnap, MANIFEST_NAME);
+    assert.equal((await read(fromSnap, MANIFEST_HASH_NAME)).toString('utf8'), `${sha256Hex(manifestBuf)}  ${MANIFEST_NAME}\n`);
+    const comparable = (b: Buffer) => {
+      const { createdAt: _time, messages, files, folders, ...rest } = JSON.parse(b.toString('utf8')) as Row & { messages: Array<{ path: string; folder: number }>; files: Array<{ path: string }>; folders: string[] };
+      const byPath = <T extends { path: string }>(l: T[]) => [...l].sort((x, y) => x.path.localeCompare(y.path));
+      return { ...rest, folders: [...folders].sort(), files: byPath(files), messages: byPath(messages.map((m) => ({ ...m, folder: folders[m.folder] }))) };
+    };
+    assert.deepEqual(comparable(manifestBuf), comparable(await read(classic, MANIFEST_NAME)), 'same manifest content');
+  } finally {
+    await fromSnap.close();
+    await classic.close();
+  }
+
+  // a damaged pim archive fails the restore, but after the messages are back
+  const pim = bucket.get(keys.pim)!;
+  bucket.set(keys.pim, bucket.get(snapshotKeys('mailbox/alice/2.zip').index)!);
+  db.users.push({ id: 'yan', email: 'yan@x.test', domainId: 'd1', active: true });
+  const yan = addMailbox('yan', [{ name: 'INBOX' }]);
+  await assert.rejects(restorePrepared({ ...plan, mailboxId: yan.id }, cfg, undefined, undefined, store), /Nachrichten wurden wiederhergestellt/);
+  assert.equal(messagesOf(yan.id).length, 4);
+  bucket.set(keys.pim, pim);
+});

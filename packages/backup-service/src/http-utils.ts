@@ -1,4 +1,5 @@
 /** Small, pure HTTP helpers for the backup-service (v6, unit-tested). */
+import { isStoreKey, PIM_SUFFIX } from './store/object-codec.js';
 
 /** Parse a `?limit=` query value: invalid / non-positive → fallback, capped at max. */
 export function parseLimit(raw: unknown, fallback: number, max: number): number {
@@ -77,6 +78,8 @@ export function isBackupAdmin(role: string | undefined, method: string, path: st
  */
 export function isSafeArchiveKey(key: string): boolean {
   if (!key || key.length > 1024) return false;
+  // parts of an incremental backup are no archives: never downloaded, restored or deleted by key
+  if (isStoreKey(key) || key.endsWith(PIM_SUFFIX)) return false;
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f\\]/.test(key) || key.startsWith('/')) return false;
   return key.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');

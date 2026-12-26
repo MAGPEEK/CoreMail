@@ -65,7 +65,7 @@ test('recommended schedules: only what is missing; env defaults (BACKUP_SCHEDULE
 test('failure notice text (German, no secrets)', () => {
   const n = failureNotice({ name: 'Nacht', scope: 'full' }, { jobId: 'j1', status: 'COMPLETED', total: 10, failed: 2, errorMsg: '2 von 10 Postfach-Sicherungen fehlgeschlagen' }, 'mail.ex.com');
   assert.equal(n.subject, 'Backup unvollständig: Nacht');
-  assert.match(n.bodyText, /Postfächer: 10, davon fehlgeschlagen: 2/);
+  assert.match(n.bodyText, /Postfächer: 10, davon fehlgeschlagen oder unvollständig: 2/);
   assert.match(n.bodyText, /Job: j1/);
   const f = failureNotice({ name: 'DB', scope: 'system' }, { jobId: 'j2', status: 'FAILED', total: 1, failed: 1, errorMsg: 'pg_dump fehlgeschlagen' }, 'mail.ex.com');
   assert.equal(f.subject, 'Backup fehlgeschlagen: DB');
@@ -77,6 +77,8 @@ test('run outcome and schedule status', () => {
   assert.equal(fullBackupOutcome('m', 3, 1).status, 'COMPLETED');
   assert.match(String(fullBackupOutcome('m', 3, 1).errorMsg), /1 von 3/);
   assert.equal(fullBackupOutcome('m', 3, 3).status, 'FAILED');
+  // every mailbox stored, but without some unreadable messages: partial, never failed
+  assert.deepEqual([fullBackupOutcome('m', 3, 0, 3).status, scheduleStatusOf(fullBackupOutcome('m', 3, 0, 3))], ['COMPLETED', 'PARTIAL']);
   assert.equal(fullBackupOutcome('m', 0, 0).status, 'COMPLETED', 'no active users is not a failure');
   assert.equal(scheduleStatusOf({ status: 'COMPLETED', failed: 0 }), 'COMPLETED');
   assert.equal(scheduleStatusOf({ status: 'COMPLETED', failed: 2 }), 'PARTIAL');
@@ -127,6 +129,7 @@ test('pg_dump environment from DATABASE_URL: password never in argv, Prisma para
 test('object-store manifest lists every object; pg_dump errors are reported', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cm-system-'));
   async function* list() { yield { key: 'raw/ab/x.eml', size: 10 }; yield { key: 'attachments/m1/0-aa', size: 5 }; }
+  await assert.rejects(writeObjectManifest(join(dir, 'missing', 'm.tsv'), list()), /ENOENT/, 'a write error fails the backup, not the process');
   const totals = await writeObjectManifest(join(dir, 'm.tsv'), list());
   assert.deepEqual(totals, { objects: 2, bytes: 15 });
   assert.equal(readFileSync(join(dir, 'm.tsv'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#')).join('|'), 'raw/ab/x.eml\t10|attachments/m1/0-aa\t5');

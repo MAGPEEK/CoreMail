@@ -15,11 +15,12 @@ import { BackupDecryptError, BackupKeyConfigError } from '../crypto/backup-crypt
 import { isSafeArchiveKey } from '../http-utils.js';
 import { metaOf } from '../scheduler/backup-runs.js';
 import { LOCK_KEYS, withLock, type LockRedis } from '../scheduler/locks.js';
-import { openBackupDownload, openPlainRange } from '../upload/s3.js';
+import { objectReader } from '../store/io.js';
+import { backupStore, openBackupDownload, openPlainRange } from '../upload/s3.js';
 import { emptyCounts, restoreItems, type RestoreCounts } from './engine.js';
 import {
   archiveItems, attachmentDisposition, bytesOf, emlBaseName, listMessages, parseMessageQuery, parseSelection, parseSource, pickRows,
-  rangedItems, RANGED_MAX, READ_AHEAD, readMessage, zipMessages, type Picked, type Selection,
+  rangedItems, RANGED_MAX, READ_AHEAD, zipMessages, zipReader, type Picked, type ReadMessage, type Selection,
 } from './items.js';
 import {
   assertRestoreQuota, assertTargetConfirmed, createRestoreJob, decryptErrorMessage, executeRestoreJob, resolveArchive, resolveTarget,
@@ -75,6 +76,14 @@ async function openToRead(req: Request): Promise<Opened> {
   throw new RestoreHttpError(409, 'Die Sicherung wird noch zum Durchsuchen vorbereitet — bitte gleich noch einmal versuchen', { code: 'BACKUP_PREPARING', jobId: o.jobId, progress: o.progress });
 }
 
+/** Reads single messages of an opened backup: ranges of the ZIP archive, or objects of the deduplicated store. */
+async function messageReader({ archive, index }: Opened, maxBytes: number, readAhead = 0): Promise<ReadMessage> {
+  if (index.header.version === 1) return zipReader(await openPlainRange(archive.key, readAhead), maxBytes);
+  const { io, keyring } = backupStore();
+  const read = objectReader(io, keyring, index.header.keyId, maxBytes);
+  return (row) => read(row.sha256);
+}
+
 const archiveInfo = (archive: ArchiveRef, index: OpenIndex) => ({ jobId: archive.jobId, key: archive.key, createdAt: index.header.created });
 
 /** Backups that contain a mailbox (id of the mailbox or of its user), newest first. */
@@ -89,7 +98,7 @@ async function restorePoints(id: string): Promise<Record<string, unknown>> {
   const jobs = await prisma.backupJob.findMany({
     where: { scope: 'user', status: 'COMPLETED', downloadUrl: { not: null }, OR: [...(userId ? [{ userId }] : []), { userId: null }] },
     orderBy: { createdAt: 'desc' },
-    select: { id: true, userId: true, downloadUrl: true, createdAt: true, sizeBytes: true, messageCount: true, triggeredBy: true, scheduleId: true, pinnedAt: true, progressMeta: true },
+    select: { id: true, userId: true, downloadUrl: true, createdAt: true, sizeBytes: true, logicalBytes: true, messageCount: true, triggeredBy: true, scheduleId: true, pinnedAt: true, progressMeta: true },
   });
   const boxId = box?.id ?? id;
   return {
@@ -98,8 +107,9 @@ async function restorePoints(id: string): Promise<Record<string, unknown>> {
       const { format } = archiveKeyInfo(j.downloadUrl!);
       const extra = metaOf(j)['extraKeys'];
       return {
-        jobId: j.id, createdAt: j.createdAt, sizeBytes: Number(j.sizeBytes ?? 0), messageCount: j.messageCount, format,
-        browsable: format === 'zip', indexed: Array.isArray(extra) && extra.includes(indexKeyOf(j.downloadUrl!)),
+        jobId: j.id, createdAt: j.createdAt, sizeBytes: Number(j.sizeBytes ?? 0), logicalBytes: j.logicalBytes === null ? null : Number(j.logicalBytes),
+        messageCount: j.messageCount, format, browsable: format === 'zip' || format === 'snapshot',
+        indexed: format === 'snapshot' || (Array.isArray(extra) && extra.includes(indexKeyOf(j.downloadUrl!))),
         triggeredBy: j.triggeredBy, scheduleId: j.scheduleId, pinned: j.pinnedAt !== null,
       };
     }),
@@ -156,12 +166,12 @@ async function restoreSelected(req: Request, res: Response, redis: LockRedis): P
     const bytes = bytesOf(picked);
     await assertRestoreQuota(target.mailboxId, bytes, force);
     // both check the key before a job exists
-    const ranged = picked.length <= RANGED_MAX ? await openPlainRange(archive.key) : null;
+    const ranged = archive.format === 'snapshot' || picked.length <= RANGED_MAX ? await messageReader({ archive, index }, cfg.maxMessageBytes) : null;
     const whole = ranged ? null : (await openBackupDownload(archive.key)).stream;
     const dir = await restoreTempDir();
     const rootName = restoreFolderName(new Date(index.header.created));
     const prepared: PreparedRestore = {
-      path: join(dir, 'archive.zip'), dir, format: 'zip', sizeBytes: bytes, targetUserId: target.userId, mailboxId: target.mailboxId,
+      path: join(dir, 'archive.zip'), dir, format: archive.format, sizeBytes: bytes, targetUserId: target.userId, mailboxId: target.mailboxId,
       mode, folderId: null, rootName, source: { kind: 'items', key: archive.key, jobId: archive.jobId, ownerUserId: archive.ownerUserId, count: picked.length },
     };
     let jobId: string;
@@ -178,7 +188,7 @@ async function restoreSelected(req: Request, res: Response, redis: LockRedis): P
     });
     const run = async (onProgress: (c: RestoreCounts) => Promise<void>): Promise<RestoreCounts> => {
       const counts = { ...emptyCounts(), ...(skipped ? { skipped } : {}) };
-      const items = ranged ? rangedItems(ranged, picked, cfg) : archiveItems(prepared.path, picked, cfg, counts);
+      const items = ranged ? rangedItems(ranged, picked) : archiveItems(prepared.path, picked, cfg, counts);
       return restoreItems(items, { mailboxId: target.mailboxId, mode, rootName, maxFolders: cfg.maxFolders }, counts, onProgress, lockSignal);
     };
     await executeRestoreJob(jobId, prepared, cfg, whole ? () => writeCapped(whole, prepared.path, cfg.maxArchiveBytes) : undefined, lockSignal, run);
@@ -193,11 +203,11 @@ async function downloadSelected(req: Request, res: Response): Promise<void> {
   const cfg = restoreConfig();
   const picked = await pickRows(index, selection.value, cfg.maxArchiveBytes);
   // ranged reads for every size: the answer starts at once, no waiting for a whole archive
-  const reader = await openPlainRange(archive.key, picked.length > 1 ? READ_AHEAD : 0);
+  const read = await messageReader({ archive, index }, cfg.maxMessageBytes, picked.length > 1 ? READ_AHEAD : 0);
   const head = picked[0] as Picked;
   let first: Buffer;
   try {
-    first = await readMessage(reader, head.row, cfg.maxMessageBytes); // checked before any header is sent
+    first = await read(head.row); // checked before any header is sent
   } catch (err) {
     if (err instanceof BackupDecryptError) throw err;
     log.error({ err, key: archive.key }, 'Message of a backup not readable');
@@ -214,7 +224,7 @@ async function downloadSelected(req: Request, res: Response): Promise<void> {
   }
   res.set({ 'Content-Type': 'application/zip', 'Content-Disposition': attachmentDisposition(`${index.header.created.slice(0, 10)}-emails.zip`) });
   try {
-    await zipMessages(reader, picked, first, cfg.maxMessageBytes, res);
+    await zipMessages(read, picked, first, res);
   } catch (err) {
     log.warn({ err, key: archive.key }, 'Download of backup messages broken off');
     res.destroy();

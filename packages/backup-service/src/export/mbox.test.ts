@@ -127,6 +127,7 @@ test('MBOX + EML export contain the original raw messages (attachments, all head
   assert.equal(created[0]!['subject'], 'Quarterly report');
   assert.equal(created[0]!['rawSize'], NESTED_MESSAGE.length);
   assert.ok(attachmentsCreated.some((x) => x['filename'] === 'report.pdf'));
+  await assert.rejects(exportMbox('u1', null, join(dir, 'missing', 'x.mbox')), /ENOENT/, 'a write error fails the export, not the process');
 });
 
 test('folderIds from the request are limited to the caller\'s own mailbox (foreign folders are refused)', async () => {
