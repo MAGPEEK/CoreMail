@@ -109,6 +109,8 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
     // a shared mailbox's address is never matched against the users
     const ownerUserId = job?.userId ?? info.ownerUserId ?? (info.shared ? null : idOfEmail(info.ownerEmailGuess));
     const jobSize = job?.sizeBytes === null || job?.sizeBytes === undefined ? null : Number(job.sizeBytes);
+    // a full-backup key names only the day: the file's own time tells the hour
+    const sameDay = info.kind === 'full' && info.date?.slice(0, 10) === fallbackDate?.slice(0, 10) ? fallbackDate : null;
     byKey.set(key, {
       key,
       jobId: job?.id ?? null,
@@ -118,7 +120,7 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
       ownerUserId,
       ownerEmail: emailOf(ownerUserId) ?? info.ownerEmailGuess,
       shared: info.shared,
-      date: job?.createdAt ?? info.date ?? fallbackDate ?? new Date(0).toISOString(),
+      date: job?.createdAt ?? sameDay ?? info.date ?? fallbackDate ?? new Date(0).toISOString(),
       size: size ?? (Number.isFinite(jobSize) ? jobSize : null),
     });
   };
@@ -239,17 +241,6 @@ function addressBookSummary(n: (k: string) => number): string | null {
   return `Kontakte wiederhergestellt: ${contacts}, Kontaktlisten: ${groups}, übersprungen (bereits vorhanden): ${skipped}`;
 }
 
-/** Scope column of the jobs list. */
-export function jobScopeLabel(scope: string): string {
-  switch (scope) {
-    case 'full': return 'Alle Postfächer';
-    case 'user': return 'Postfach';
-    case 'system': return 'System (Datenbank)';
-    case 'restore': return 'Wiederherstellung';
-    default: return scope;
-  }
-}
-
 /** Mailbox archives of completed jobs can be restored (system dumps / restores cannot). */
 export function canRestoreJob(j: Pick<JobLite, 'status' | 'downloadUrl' | 'scope'>): boolean {
   return j.status === 'COMPLETED' && !!j.downloadUrl && j.scope === 'user' && archiveKeyInfo(j.downloadUrl).format !== null;
@@ -259,20 +250,6 @@ export function canRestoreJob(j: Pick<JobLite, 'status' | 'downloadUrl' | 'scope
 export function canDownloadJob(role: string | null, j: Pick<JobLite, 'scope' | 'downloadUrl'>): boolean {
   const system = j.scope === 'system' || (j.downloadUrl ?? '').startsWith('system/');
   return !system || role === null || role === 'ORGANIZATION_MANAGEMENT';
-}
-
-/** lastStatus of a schedule. */
-export function scheduleStatusLabel(status: string | null): { label: string; tone: 'ok' | 'warn' | 'error' | 'muted' } {
-  switch (status) {
-    case 'COMPLETED': return { label: 'Erfolgreich', tone: 'ok' };
-    case 'PARTIAL': return { label: 'Teilweise fehlgeschlagen', tone: 'warn' };
-    case 'FAILED': return { label: 'Fehlgeschlagen', tone: 'error' };
-    case 'RUNNING': return { label: 'Läuft', tone: 'muted' };
-    case 'INVALID_CRON': return { label: 'Ungültige Cron-Angabe', tone: 'error' };
-    case 'INVALID': return { label: 'Ungültiger Zeitplan', tone: 'error' };
-    case null: case '': return { label: 'Noch nicht gelaufen', tone: 'muted' };
-    default: return { label: status, tone: 'muted' };
-  }
 }
 
 const WEEKDAYS = ['sonntags', 'montags', 'dienstags', 'mittwochs', 'donnerstags', 'freitags', 'samstags'];

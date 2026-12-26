@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   archiveKeyInfo, restoreSources, sourceLabel, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery,
-  restoreSummary, jobScopeLabel, canRestoreJob, canDownloadJob, scheduleStatusLabel, describeCron,
+  restoreSummary, canRestoreJob, canDownloadJob, describeCron,
   needsRecommendedSetup, backupCoverage, withRestoreConfirmations, confirmationQuery, type RestoreSource,
 } from './backupRestore.ts';
 
@@ -53,6 +53,9 @@ test('restore sources: union of archive objects and completed jobs, owners resol
     ['full-backup', null, 'u2', 'Bob.Smith@ex.com', 100],
     ['mailbox', 'j2', 'u1', 'alice@ex.com', 77],
   ]);
+  const dateOf = (lastModified: string) => restoreSources([{ key: 'full-backup/2026-11-16/r1/bob_at_ex.com.zip.enc', size: 1, lastModified }], [], users)[0]!.date;
+  assert.equal(dateOf('2026-11-16T02:05:00Z'), '2026-11-16T02:05:00Z', 'same day: the time of the file');
+  assert.match(String(dateOf('2026-12-01T00:00:00Z')), /^2026-11-16/, 'copied later: the day in the key');
   assert.equal(sourceLabel(s[0]!, () => '16.11.26'), 'alice@ex.com — Postfach-Backup (ZIP, verschlüsselt) — 16.11.26');
   assert.equal(sourceLabel({ ...s[1]!, ownerEmail: null }, () => 'd'), 'unbekanntes Postfach — Vollbackup (ZIP, verschlüsselt) — d');
 });
@@ -85,8 +88,6 @@ test('jobs list: restore summary, scope labels, restore / download rules', () =>
   assert.ok(!String(restoreSummary({ imported: 1, duplicates: 0, contactsImported: 0 })).includes('Kontakte'), 'no address book line for an archive without one');
   assert.equal(restoreSummary({ phase: 'done', current: 3 }), null);
   assert.equal(restoreSummary(null), null);
-  assert.equal(jobScopeLabel('restore'), 'Wiederherstellung');
-  assert.equal(jobScopeLabel('system'), 'System (Datenbank)');
   assert.equal(canRestoreJob({ status: 'COMPLETED', downloadUrl: 'mailbox/u1/1.zip.enc', scope: 'user' }), true);
   assert.equal(canRestoreJob({ status: 'COMPLETED', downloadUrl: 'system/d/j/coremail-db.dump.enc', scope: 'system' }), false);
   assert.equal(canRestoreJob({ status: 'FAILED', downloadUrl: null, scope: 'user' }), false);
@@ -95,9 +96,7 @@ test('jobs list: restore summary, scope labels, restore / download rules', () =>
   assert.equal(canDownloadJob('COMPLIANCE_MANAGEMENT', { scope: 'user', downloadUrl: 'mailbox/u/1.zip.enc' }), true);
 });
 
-test('schedules: status labels and cron descriptions', () => {
-  assert.equal(scheduleStatusLabel('PARTIAL').tone, 'warn');
-  assert.equal(scheduleStatusLabel(null).label, 'Noch nicht gelaufen');
+test('schedules: cron descriptions', () => {
   assert.equal(describeCron('0 2 * * *'), 'täglich 02:00 UTC');
   assert.equal(describeCron('30 1 * * 0'), 'sonntags 01:30 UTC');
   assert.equal(describeCron('5 3 1 * *'), 'monatlich am 1. 03:05 UTC');

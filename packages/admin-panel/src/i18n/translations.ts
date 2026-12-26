@@ -14,6 +14,7 @@ import { retentionEvidenceDe, retentionEvidenceEn } from './ux/retentionEvidence
 import { displayScaleDe, displayScaleEn } from './ux/displayScale.ts';
 import { mailFlowLogDe, mailFlowLogEn } from './ux/mailFlowLog.ts';
 import { mfaSetupDe, mfaSetupEn } from './ux/mfaSetup.ts';
+import { backupsDe, backupsEn } from './ux/backups.ts';
 
 // ── 10.6: passkeys (login page, Authentifizierung → Passkeys, mailbox dialog) ─
 const passkeyBcpDe = {
@@ -365,6 +366,7 @@ const de = {
   ...complianceDe,
   ...recipientsDe,
   ...archiveDe,
+  ...backupsDe,
   ...logRetentionDe,
   ...logForwardingDe,
   ...retentionEvidenceDe,
@@ -1446,13 +1448,8 @@ const de = {
   cert_col_status:            'Status',
   cert_col_expires:           'Läuft ab',
   cert_col_services:          'Dienste',
-  bk_col_created:             'Erstellt',
-  bk_col_scope:               'Umfang',
   bk_col_format:              'Format',
-  bk_col_status:              'Status',
   bk_col_size:                'Größe',
-  bk_col_duration:            'Dauer',
-  bk_col_trigger:             'Auslöser',
   bk_jobs:                    'Backup-Aufträge',
   // 9.4: protocol access switches
   proto_title:                'Protokollzugriff',
@@ -2077,6 +2074,7 @@ const en: { [K in keyof DE]: string } = {
   ...complianceEn,
   ...recipientsEn,
   ...archiveEn,
+  ...backupsEn,
   ...logRetentionEn,
   ...logForwardingEn,
   ...retentionEvidenceEn,
@@ -3156,13 +3154,8 @@ const en: { [K in keyof DE]: string } = {
   cert_col_status:            'Status',
   cert_col_expires:           'Expires',
   cert_col_services:          'Services',
-  bk_col_created:             'Created',
-  bk_col_scope:               'Scope',
   bk_col_format:              'Format',
-  bk_col_status:              'Status',
   bk_col_size:                'Size',
-  bk_col_duration:            'Duration',
-  bk_col_trigger:             'Trigger',
   bk_jobs:                    'Backup jobs',
   // 9.4: protocol access switches
   proto_title:                'Protocol access',

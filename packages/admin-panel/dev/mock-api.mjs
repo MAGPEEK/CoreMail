@@ -275,6 +275,7 @@ function route(method, url, body) {
     if (t) Object.assign(t, { status: 'revoked', revokedAt: new Date().toISOString() });
     return { ok: true, revoked: true };
   }
+  if (path.startsWith('/admin/backups/')) return backups(method, path.slice('/admin/backups'.length), new URLSearchParams(url.split('?')[1]), body);
   if (path === '/admin/dashboard') return dashboard();
   if (path === '/admin/security/attacks/summary') {
     const ago = (h) => new Date(Date.now() - h * 3600_000).toISOString();
@@ -307,6 +308,160 @@ function route(method, url, body) {
     return { notifyEnabled: true, notifyRecipient: '', failureAlertThreshold: 10, autoBlockEnabled: true, autoBlockThreshold: 3, autoBlockDays: 7, effectiveRecipients: ['admin@example.test'], limits: { failureAlertThreshold: lim(1, 1000), autoBlockThreshold: lim(1, 50), autoBlockDays: lim(1, 365) } };
   }
   return {};
+}
+
+// ─── Backup & Restore ───────────────────────────────────────────────────────
+const DAY = 86_400_000;
+const dayAt = (ago, h = 2) => new Date(Math.floor(Date.now() / DAY) * DAY - ago * DAY + h * 3600_000).toISOString();
+const NO_KEEP = { keepLast: null, keepDaily: null, keepWeekly: null, keepMonthly: null, keepYearly: null };
+const backupState = {
+  manualRetentionDays: null,
+  lock: { enabled: false, mode: 'GOVERNANCE', days: 14 },
+  schedules: [
+    { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(1), lastStatus: 'PARTIAL' },
+    { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(1, 1), lastStatus: 'COMPLETED' },
+  ],
+  runs: [],
+};
+const mockRun = (id, scope, createdAt, o = {}) => ({
+  id, scope, scheduleId: null, scheduleName: null, userId: null, userEmail: null, triggeredBy: 'CRON', result: 'ok', expired: false,
+  createdAt, completedAt: new Date(Date.parse(createdAt) + 95_000).toISOString(), durationMs: 95_000, progress: 100, errorMsg: null,
+  mailboxes: null, messageCount: null, archives: 1, sizeBytes: 40e6, failures: [], keepReasons: [], expiresAt: null, pin: null, lock: null, ...o,
+});
+for (let i = 1; i <= 24; i++) {
+  const expired = i > 14;
+  const partial = i === 1 || i === 9;
+  const keep = { expired, keepReasons: expired ? [] : ['age'], expiresAt: expired ? null : dayAt(i - 14) };
+  backupState.runs.push(
+    mockRun(`full${i}`, 'full', dayAt(i), {
+      scheduleId: 'bs1', scheduleName: 'Nightly full backup', ...keep, archives: expired ? 0 : partial ? 2 : 3, sizeBytes: expired ? 0 : 310e6 - i * 2e6,
+      messageCount: 18234 - i * 40, mailboxes: { total: 3, failed: partial ? 1 : 0 }, result: partial ? 'partial' : 'ok',
+      failures: partial ? [{ userId: 'u2', email: 'ben@example.test', error: 'Object store: read timeout' }] : [],
+      ...(i === 6 ? { result: 'failed', archives: 0, sizeBytes: 0, errorMsg: 'Backup store not reachable', keepReasons: [], expiresAt: null, mailboxes: { total: 3, failed: 3 } } : {}),
+      ...(i === 3 ? { pin: { at: dayAt(2, 9), by: 'admin@example.test', note: 'Before the migration' }, keepReasons: ['age', 'pinned'], expiresAt: null } : {}),
+      ...(i === 2 ? { lock: { until: dayAt(-12), mode: 'GOVERNANCE' }, keepReasons: ['age', 'locked'] } : {}),
+    }),
+    mockRun(`sys${i}`, 'system', dayAt(i, 1.5), { scheduleId: 'bs2', scheduleName: 'Nightly system backup', keepReasons: ['age', 'daily'], expiresAt: i > 7 ? dayAt(i - 30, 1.5) : null }),
+  );
+}
+backupState.runs.push(
+  mockRun('man1', 'user', dayAt(4, 10), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'MANUAL', messageCount: 5120, sizeBytes: 95e6 }),
+  mockRun('res1', 'restore', dayAt(1, 11), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'RESTORE', archives: 0, sizeBytes: 0 }),
+);
+
+function backupObjects() {
+  const out = [];
+  for (const r of backupState.runs) {
+    const day = r.createdAt.slice(0, 10);
+    const add = (key, size) => out.push({ key, size, lastModified: r.completedAt ?? r.createdAt });
+    if (!r.archives) continue;
+    if (r.scope === 'full') {
+      add(`full-backup/${day}/${r.id}/anna_at_example.test.zip.enc`, 180e6);
+      if (r.archives > 2) add(`full-backup/${day}/${r.id}/ben_at_example.test.zip.enc`, 90e6);
+      add(`full-backup/${day}/${r.id}/shared/team_at_example.test.zip.enc`, 40e6);
+    } else if (r.scope === 'system') add(`system/${day}/${r.id}/coremail-db.dump.enc`, r.sizeBytes);
+    else add(`mailbox/${r.userId}/${Date.parse(r.createdAt)}.zip.enc`, r.sizeBytes);
+  }
+  return out.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+}
+
+function startRun(scope, o = {}) {
+  const r = mockRun(`run${backupState.runs.length}`, scope, new Date().toISOString(), { triggeredBy: 'MANUAL', result: 'running', progress: 35, completedAt: null, durationMs: null, archives: 0, sizeBytes: 0, ...o });
+  backupState.runs.push(r);
+  setTimeout(() => Object.assign(r, { result: 'ok', progress: 100, completedAt: new Date().toISOString(), durationMs: 8000, ...(scope === 'restore' ? {} : { archives: scope === 'full' ? 3 : 1, sizeBytes: 60e6 }) }), 8000);
+  return { jobId: r.id };
+}
+
+function backups(method, path, query, body) {
+  const s = backupState;
+  let m;
+  const byDate = [...s.runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const emailOf = (id) => USERS.find((u) => u.id === id)?.email ?? null;
+  if (path === '/runs') {
+    const day = query.get('day');
+    if (day) return { items: byDate.filter((r) => r.createdAt.startsWith(day)), nextCursor: null };
+    const all = byDate.filter((r) => r.scope !== 'restore');
+    const from = Number(query.get('cursor') ?? 0);
+    return { items: all.slice(from, from + 20), nextCursor: from + 20 < all.length ? String(from + 20) : null };
+  }
+  if (path === '/overview') {
+    const month = query.get('month') ?? new Date().toISOString().slice(0, 7);
+    const own = byDate.filter((r) => r.scope !== 'restore' && r.result !== 'running');
+    const days = new Map();
+    for (const r of own.filter((x) => x.createdAt.startsWith(month))) {
+      const date = r.createdAt.slice(0, 10);
+      const d = days.get(date) ?? { date, result: 'ok', runs: 0, failed: 0 };
+      d.runs++;
+      if (r.result === 'failed') { d.failed++; d.result = 'failed'; } else if (r.result === 'partial' && d.result === 'ok') d.result = 'partial';
+      days.set(date, d);
+    }
+    const box = (mailboxId, userId, email, shared, n, error = null) => ({ mailboxId, userId, email, shared, backups: n, lastBackupAt: n ? dayAt(1) : null, lastBackupBytes: n ? 90e6 : null, lastError: error });
+    return {
+      health: { state: 'warning', lastFullBackupAt: dayAt(2), reasons: [
+        { level: 'warning', code: 'last-run-partial', scheduleId: 'bs1', scheduleName: 'Nightly full backup' },
+        { level: 'warning', code: 'mailboxes-without-backup', count: 1 }, { level: 'warning', code: 'key-derived' },
+      ] },
+      mailboxes: { total: 4, protected: 3, items: [
+        box('m1', 'u1', 'anna@example.test', false, 14), box('m2', 'u2', 'ben@example.test', false, 11, 'Object store: read timeout'),
+        box('m3', null, 'team@example.test', true, 13), box('m4', 'u9', 'new@example.test', false, 0),
+      ] },
+      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 0), runs: own.filter((r) => r.archives).length },
+      lastRun: own[0] ? { id: own[0].id, scope: own[0].scope, at: own[0].createdAt, result: own[0].result } : null,
+      nextRunAt: dayAt(-1, 1.5), failedRuns: { days: 7, failed: 1, partial: 1 }, calendar: { month, days: [...days.values()] },
+    };
+  }
+  if (path === '/jobs') {
+    return byDate.map((r) => ({
+      id: r.id, userId: r.userId, scope: r.scope, format: r.scope === 'system' ? 'pgdump' : 'zip',
+      status: { running: 'RUNNING', failed: 'FAILED' }[r.result] ?? 'COMPLETED', createdAt: r.createdAt, sizeBytes: String(r.sizeBytes), errorClass: null, errorMsg: r.errorMsg,
+      downloadUrl: backupObjects().find((o) => r.scope !== 'full' && r.archives && (o.key.includes(`/${r.id}/`) || o.key.includes(`/${Date.parse(r.createdAt)}.`)))?.key ?? null,
+      caseReference: r.id === 'man1' ? 'CASE-2026-14' : null, progressMeta: r.scope === 'restore' ? { phase: 'done', imported: 42, duplicates: 3 } : null,
+    }));
+  }
+  if (path === '/list') return backupObjects();
+  if (path === '/users') return USERS.map(({ id, email, displayName }) => ({ id, email, displayName }));
+  if (/^\/users\/[^/]+\/folders$/.test(path)) return [{ id: 'f1', name: 'INBOX', displayName: 'Inbox' }, { id: 'f2', name: 'Archive', displayName: 'Archive' }];
+  if (path === '/encryption') return { encrypted: true, keySource: 'derived', keyId: 'a1b2c3d4e5f6', decryptKeys: 1 };
+  if (path === '/object-lock') {
+    if (method === 'PUT') s.lock = body;
+    return { settings: s.lock, bucket: { available: true } };
+  }
+  if (path === '/settings/retention') {
+    if (method === 'PUT') s.manualRetentionDays = body.manualRetentionDays;
+    return { manualRetentionDays: s.manualRetentionDays };
+  }
+  if (path === '/schedules/recommended') return { created: [] };
+  if (path === '/schedules') {
+    if (method === 'POST') s.schedules.push({ ...NO_KEEP, lastRunAt: null, lastStatus: null, ...body, id: `bs${Date.now()}` });
+    return s.schedules;
+  }
+  if ((m = path.match(/^\/schedules\/([^/]+)(\/run-now|\/retention-preview)?$/))) {
+    const schedule = s.schedules.find((x) => x.id === m[1]);
+    if (m[2] === '/run-now') return startRun(schedule.scope, { scheduleId: schedule.id, scheduleName: schedule.name });
+    if (m[2]) {
+      const days = body.retentionDays ?? schedule.retentionDays;
+      const runs = byDate.filter((r) => r.scheduleId === m[1] && r.archives).map((r, i) => {
+        const reasons = [...(Date.now() - Date.parse(r.createdAt) < days * DAY ? ['age'] : []), ...(i < (body.keepDaily ?? 0) ? ['daily'] : []), ...(r.pin ? ['pinned'] : []), ...(i === 0 ? ['newest'] : [])];
+        const gone = reasons.length === 0;
+        return { id: r.id, createdAt: r.createdAt, keepReasons: reasons, due: gone, expiresAt: null, archives: r.archives, sizeBytes: r.sizeBytes, expiringArchives: gone ? r.archives : 0, expiringBytes: gone ? r.sizeBytes : 0 };
+      });
+      const gone = runs.filter((r) => r.due);
+      return { runs, expiring: { runs: gone.length, archives: gone.reduce((n, r) => n + r.archives, 0), bytes: gone.reduce((n, r) => n + r.sizeBytes, 0) }, lastRunBytes: runs[0]?.sizeBytes ?? null };
+    }
+    if (method === 'PUT') Object.assign(schedule, body);
+    if (method === 'DELETE') s.schedules = s.schedules.filter((x) => x !== schedule);
+    return schedule;
+  }
+  if ((m = path.match(/^\/jobs\/([^/]+)\/pin$/))) {
+    const r = s.runs.find((x) => x.id === m[1]);
+    if (r) r.pin = method === 'PUT' ? { at: new Date().toISOString(), by: 'admin@example.test', note: body.note ?? null } : null;
+    return { jobId: m[1], pinned: method === 'PUT', note: body.note ?? null };
+  }
+  if ((m = path.match(/^\/jobs\/([^/]+)$/)) && method === 'DELETE') { s.runs = s.runs.filter((r) => r.id !== m[1]); return { ok: true }; }
+  if (path === '/full') return startRun('full', { mailboxes: { total: 3, failed: 0 } });
+  if ((m = path.match(/^\/mailbox\/([^/]+)$/))) return { ...startRun('user', { userId: m[1], userEmail: emailOf(m[1]) }), userEmail: emailOf(m[1]) };
+  if (path === '/restore' || path.startsWith('/import/')) return { ...startRun('restore', { triggeredBy: 'RESTORE', userId: 'u1', userEmail: 'anna@example.test' }), targetFolder: 'Restored', format: 'zip' };
+  return { ok: true };
 }
 
 function dashboard() {
