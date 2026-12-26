@@ -207,6 +207,80 @@ export function createEncryptStream(key: BackupKey, opts: { frameSize?: number; 
 
 export interface HeaderInfo { version: number; frameSize: number; keySource: BackupKey['source'] }
 
+/** An accepted file header with the key of its frames. */
+interface FileCipher { header: Buffer; fk: Buffer; frameSize: number; keySource: BackupKey['source'] }
+
+/** Validates a file header and finds its key; BackupDecryptError for a foreign file or another key. */
+function openHeader(h: Buffer, keyring: Pick<BackupKeyring, 'keys'>): FileCipher {
+  if (!h.subarray(0, 4).equals(MAGIC)) throw new BackupDecryptError('not an encrypted CoreMail backup (bad magic)');
+  if (h[4] !== FORMAT_VERSION) throw new BackupDecryptError(`unsupported backup encryption format version ${h[4]}`);
+  const frameSize = h.readUInt32BE(6);
+  if (frameSize < 1 || frameSize > MAX_FRAME_SIZE) throw new BackupDecryptError(`invalid frame size ${frameSize} in backup header`);
+  const id = h.subarray(26, 34);
+  const key = keyring.keys.find((k) => k.id.length === id.length && timingSafeEqual(k.id, id));
+  if (!key) {
+    throw new BackupDecryptError(`backup was encrypted with a different key (key id ${id.toString('hex')}); `
+      + 'set BACKUP_ENCRYPTION_KEY to the key that was active when the backup was made');
+  }
+  return { header: Buffer.from(h), fk: fileKey(key.key, h.subarray(10, 26)), frameSize, keySource: key.source };
+}
+
+/** Plaintext of one frame (ciphertext + tag); throws when the frame is not exactly this one of this file. */
+function openFrame(c: FileCipher, index: bigint, final: boolean, frame: Buffer): Buffer {
+  const d = createDecipheriv('aes-256-gcm', c.fk, nonce(index, final));
+  d.setAAD(c.header);
+  d.setAuthTag(frame.subarray(frame.length - TAG_LENGTH));
+  try {
+    return Buffer.concat([d.update(frame.subarray(0, frame.length - TAG_LENGTH)), d.final()]);
+  } catch {
+    throw new BackupDecryptError(`backup is corrupted, truncated or was modified (authentication failed in frame ${index})`);
+  }
+}
+
+/** Random access to the plaintext of a stored backup. */
+export interface PlainRangeReader {
+  /** Size of the plaintext. */
+  size: number;
+  read(offset: number, length: number): Promise<Buffer>;
+}
+
+/**
+ * Ranged reads of an encrypted file: only the frames that hold the wanted bytes
+ * are fetched (`fetchBytes(start, end)`, end exclusive) and authenticated. The
+ * object size tells which frame is the final one, so a shortened file fails.
+ */
+export async function openEncryptedRange(
+  objectSize: number, keyring: Pick<BackupKeyring, 'keys'>, fetchBytes: (start: number, end: number) => Promise<Buffer>,
+): Promise<PlainRangeReader> {
+  if (objectSize < HEADER_LENGTH + TAG_LENGTH) throw new BackupDecryptError('encrypted backup is truncated (incomplete header)');
+  const c = openHeader(await fetchBytes(0, HEADER_LENGTH), keyring);
+  const step = c.frameSize + TAG_LENGTH;
+  const body = objectSize - HEADER_LENGTH;
+  const frames = Math.ceil(body / step);
+  if (body - (frames - 1) * step < TAG_LENGTH) throw new BackupDecryptError('encrypted backup is truncated or has trailing data');
+  const size = body - frames * TAG_LENGTH;
+  return {
+    size,
+    async read(offset, length) {
+      if (offset < 0 || length < 0 || offset + length > size) throw new BackupDecryptError('range outside the backup');
+      if (length === 0) return Buffer.alloc(0);
+      const first = Math.floor(offset / c.frameSize);
+      const last = Math.floor((offset + length - 1) / c.frameSize);
+      const start = HEADER_LENGTH + first * step;
+      const end = Math.min(objectSize, HEADER_LENGTH + (last + 1) * step);
+      const buf = await fetchBytes(start, end);
+      if (buf.length !== end - start) throw new BackupDecryptError('encrypted backup is truncated or has trailing data');
+      const plain: Buffer[] = [];
+      for (let i = first; i <= last; i++) {
+        const at = (i - first) * step;
+        plain.push(openFrame(c, BigInt(i), i === frames - 1, buf.subarray(at, at + step)));
+      }
+      const skip = offset - first * c.frameSize;
+      return Buffer.concat(plain).subarray(skip, skip + length);
+    },
+  };
+}
+
 /**
  * Decrypting transform. Emits 'header' (HeaderInfo) once the header is
  * validated and the key is found; errors with BackupDecryptError on a wrong
@@ -214,42 +288,10 @@ export interface HeaderInfo { version: number; frameSize: number; keySource: Bac
  * is only released after that frame's tag verified.
  */
 export function createDecryptStream(keyring: Pick<BackupKeyring, 'keys'>): Transform {
-  let header: Buffer | null = null;
-  let fk: Buffer | null = null;
-  let frameSize = 0;
+  let cipher: FileCipher | null = null;
   let index = 0n;
   let pending: Buffer[] = [];
   let pendingLen = 0;
-
-  const open = (frame: Buffer, final: boolean): Buffer => {
-    const d = createDecipheriv('aes-256-gcm', fk!, nonce(index, final));
-    d.setAAD(header!);
-    d.setAuthTag(frame.subarray(frame.length - TAG_LENGTH));
-    try {
-      const out = Buffer.concat([d.update(frame.subarray(0, frame.length - TAG_LENGTH)), d.final()]);
-      index++;
-      return out;
-    } catch {
-      throw new BackupDecryptError(`backup is corrupted, truncated or was modified (authentication failed in frame ${index})`);
-    }
-  };
-
-  const parseHeader = (h: Buffer, stream: Transform): void => {
-    if (!h.subarray(0, 4).equals(MAGIC)) throw new BackupDecryptError('not an encrypted CoreMail backup (bad magic)');
-    if (h[4] !== FORMAT_VERSION) throw new BackupDecryptError(`unsupported backup encryption format version ${h[4]}`);
-    const fs = h.readUInt32BE(6);
-    if (fs < 1 || fs > MAX_FRAME_SIZE) throw new BackupDecryptError(`invalid frame size ${fs} in backup header`);
-    const id = h.subarray(26, 34);
-    const key = keyring.keys.find((k) => k.id.length === id.length && timingSafeEqual(k.id, id));
-    if (!key) {
-      throw new BackupDecryptError(`backup was encrypted with a different key (key id ${id.toString('hex')}); `
-        + 'set BACKUP_ENCRYPTION_KEY to the key that was active when the backup was made');
-    }
-    header = Buffer.from(h);
-    frameSize = fs;
-    fk = fileKey(key.key, h.subarray(10, 26));
-    stream.emit('header', { version: FORMAT_VERSION, frameSize, keySource: key.source } satisfies HeaderInfo);
-  };
 
   return new Transform({
     transform(chunk: Buffer, _enc, cb: TransformCallback) {
@@ -257,15 +299,16 @@ export function createDecryptStream(keyring: Pick<BackupKeyring, 'keys'>): Trans
         pending.push(chunk);
         pendingLen += chunk.length;
         let buf = Buffer.concat(pending, pendingLen);
-        if (!header) {
+        if (!cipher) {
           if (buf.length < HEADER_LENGTH) { pending = [buf]; cb(); return; }
-          parseHeader(buf.subarray(0, HEADER_LENGTH), this);
+          cipher = openHeader(buf.subarray(0, HEADER_LENGTH), keyring);
+          this.emit('header', { version: FORMAT_VERSION, frameSize: cipher.frameSize, keySource: cipher.keySource } satisfies HeaderInfo);
           buf = buf.subarray(HEADER_LENGTH);
         }
-        const step = frameSize + TAG_LENGTH;
+        const step = cipher.frameSize + TAG_LENGTH;
         // A full frame is non-final only when more bytes follow it.
         while (buf.length > step) {
-          this.push(open(buf.subarray(0, step), false));
+          this.push(openFrame(cipher, index++, false, buf.subarray(0, step)));
           buf = buf.subarray(step);
         }
         pending = [buf];
@@ -277,13 +320,13 @@ export function createDecryptStream(keyring: Pick<BackupKeyring, 'keys'>): Trans
     },
     flush(cb: TransformCallback) {
       try {
-        if (!header) throw new BackupDecryptError('encrypted backup is truncated (incomplete header)');
+        if (!cipher) throw new BackupDecryptError('encrypted backup is truncated (incomplete header)');
         const rest = Buffer.concat(pending, pendingLen);
-        if (rest.length < TAG_LENGTH || rest.length > frameSize + TAG_LENGTH) {
+        if (rest.length < TAG_LENGTH || rest.length > cipher.frameSize + TAG_LENGTH) {
           throw new BackupDecryptError('encrypted backup is truncated or has trailing data');
         }
-        this.push(open(rest, true));
-        fk?.fill(0);
+        this.push(openFrame(cipher, index, true, rest));
+        cipher.fk.fill(0);
         cb();
       } catch (err) {
         cb(err as Error);
@@ -299,6 +342,9 @@ export function createDecryptStream(keyring: Pick<BackupKeyring, 'keys'>): Trans
  */
 export function openDecryptedStream(source: Readable, keyring: Pick<BackupKeyring, 'keys'>): Promise<Transform> {
   const dec = createDecryptStream(keyring);
+  // a frame can fail before the caller attaches a consumer: without a listener that ends the
+  // process. The destroyed stream keeps the error and hands it to a pipeline attached later.
+  dec.on('error', () => source.destroy());
   return new Promise((resolve, reject) => {
     const onError = (err: Error): void => { dec.off('header', onHeader); source.unpipe(dec); source.destroy(); reject(err); };
     const onHeader = (): void => { dec.off('error', onError); resolve(dec); };

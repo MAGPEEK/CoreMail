@@ -56,6 +56,8 @@ export interface RestoreCounts extends AddressBookCounts, NotesCounts, TasksCoun
   total: number;
   /** 10.10.6: the archive's manifest could not be read — folders from paths, flags \Seen. */
   manifestUnreadable?: true;
+  /** Unreadable messages of the backup that its index does not list (item restore of a folder or everything). */
+  skipped?: number;
   /** Attachments that could not be stored after their message was committed (message kept). */
   attachmentsFailed?: number;
   imported: number;
@@ -89,8 +91,17 @@ export function emptyCounts(): RestoreCounts {
   return { total: 0, imported: 0, duplicates: 0, failed: 0, otherEntries: 0, foldersCreated: 0, ...emptyAddressBookCounts(), ...emptyNotesCounts(), ...emptyTasksCounts() };
 }
 
-/** Archive entries → restore items (ZIP: manifest folders/flags, else path-derived folder + \Seen). */
-export async function* zipItems(path: string, limits: RestoreLimits, counts: RestoreCounts): AsyncGenerator<RestoreItem> {
+/** `mail/….eml`: a message of a ZIP backup (not an address book, note, task, calendar or manifest entry). */
+export const isMailEntry = (name: string): boolean => name.startsWith('mail/') && name.toLowerCase().endsWith('.eml');
+
+/** Folder of `mail/<folder segment>/<uid>.eml` (pre-9.3 archives: the segment is the sanitized folder name), or null. */
+export function entryPathFolder(name: string): string | null {
+  const segs = name.split('/');
+  return segs.length >= 3 ? segs.slice(1, -1).join('/') : null;
+}
+
+/** Archive entries → restore items (ZIP: manifest folders/flags, else path-derived folder + \Seen); `only` = just these entries. */
+export async function* zipItems(path: string, limits: RestoreLimits, counts: RestoreCounts, only?: ReadonlySet<string>): AsyncGenerator<RestoreItem> {
   const zip = await openZip(path);
   try {
     let manifest: Map<string, ManifestLookup> | null = null;
@@ -104,8 +115,9 @@ export async function* zipItems(path: string, limits: RestoreLimits, counts: Res
       }
     }
     for (const entry of zip.entries) {
+      if (only && !only.has(entry.name)) continue;
       if (entry.name === MANIFEST_NAME || entry.name === MANIFEST_HASH_NAME || entry.name.endsWith('/') || isAddressBookEntry(entry.name) || isNotesEntry(entry.name) || isTasksEntry(entry.name)) continue;
-      if (!entry.name.startsWith('mail/') || !entry.name.toLowerCase().endsWith('.eml')) {
+      if (!isMailEntry(entry.name)) {
         counts.otherEntries++;
         continue;
       }
@@ -123,10 +135,7 @@ async function zipItem(
   limits: RestoreLimits,
 ): Promise<RestoreItem> {
   const m = manifest?.get(entry.name) ?? null;
-  // mail/<folder segment>/<uid>.eml (pre-9.3 archives: the segment is the sanitized folder name)
-  const segs = entry.name.split('/');
-  const pathFolder = segs.length >= 3 ? segs.slice(1, -1).join('/') : null;
-  const folder = m?.folder ?? pathFolder;
+  const folder = m?.folder ?? entryPathFolder(entry.name);
   const internalDate = m?.internalDate ?? null;
   try {
     return { raw: await read(entry, limits.maxMessageBytes), folder, flags: m ? m.flags : null, ref: entry.name, internalDate };

@@ -12,22 +12,28 @@
  *   GET  /backup/admin/jobs?limit=     — list BackupJob records from the DB
  *   POST /backup/admin/import/:userId?mode=&folderId= — restore an uploaded file (ZIP/MBOX, also .enc; raw bytes) as a job
  *   POST /backup/admin/restore         — 9.3: restore a STORED archive (jobId | key) as a job
+ *   GET  /backup/admin/restore-points?mailboxId= — the backups that contain a mailbox
+ *   GET  /backup/admin/archives/browse/{folders,messages}?job=|key= — list the messages in a backup (never their text)
+ *   POST /backup/admin/restore-items   — restore messages, a folder or everything of a backup as a job
+ *   POST /backup/admin/archives/download-items — the same selection as .eml / ZIP
  *   POST /backup/admin/schedules/recommended — 9.3: "Empfohlene Sicherung einrichten"
  */
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Router, type Router as RouterType, type Request, type Response, type NextFunction } from 'express';
 import { requireArea, requireAction } from '../../middleware/auth.js'; // also loads the `apiUser` request augmentation
-import { prisma } from '@coremail/storage';
-import { audit, auditContext } from '../../lib/audit.js';
+import { claimShared, prisma, releaseShared } from '@coremail/storage';
+import { createLogger } from '@coremail/core';
+import { audit, auditContext, auditNow } from '../../lib/audit.js';
 import { canAccess, hasAdminAction } from '../../lib/rbac.js';
 
 const BACKUP_URL = process.env['BACKUP_SERVICE_URL'] ?? 'http://localhost:3004';
+const log = createLogger('api:backups');
 
 /**
  * Routes that hand out or write MAILBOX CONTENT (8.0.x): per-mailbox backup,
- * job / archive downloads (a full backup contains every mailbox) and MBOX
- * import. They are ORGANIZATION_MANAGEMENT / COMPLIANCE_MANAGEMENT only —
+ * job / archive downloads (a full backup contains every mailbox), MBOX import,
+ * and listing, restoring or downloading the messages in a backup. They are ORGANIZATION_MANAGEMENT / COMPLIANCE_MANAGEMENT only —
  * SERVER_MANAGEMENT keeps the operational part (full backup trigger, schedules,
  * job list, deleting jobs/archives). Paths are relative to /api/v1/admin/backups.
  */
@@ -36,9 +42,10 @@ export function isMailboxDataRoute(req: Pick<Request, 'method' | 'path'>): boole
   // second guard so no casing variant is ever classified as "not mailbox data".
   const paths = [req.path, req.path.toLowerCase()];
   // 9.3: POST /restore writes mailbox content from a stored archive
-  if (req.method === 'POST') return paths.some((p) => /^\/(mailbox|import)\/[^/]+\/?$/.test(p) || /^\/restore\/?$/.test(p));
+  if (req.method === 'POST') return paths.some((p) => /^\/(mailbox|import)\/[^/]+\/?$/.test(p) || /^\/restore(-items)?\/?$/.test(p) || /^\/archives\/download-items\/?$/.test(p));
   if (req.method === 'GET' || req.method === 'HEAD') {
-    return paths.some((p) => /^\/download\/[^/]+\/?$/.test(p) || /^\/archive\/download\/?$/.test(p));
+    return paths.some((p) => /^\/download\/[^/]+\/?$/.test(p) || /^\/archive\/download\/?$/.test(p)
+      || /^\/restore-points\/?$/.test(p) || /^\/archives\/browse\/(folders|messages)\/?$/.test(p));
   }
   return false;
 }
@@ -82,8 +89,12 @@ function upstreamUnavailable(res: Response): void {
  * the client aborts — a multi-GB archive no longer piles up in memory.
  */
 async function sendDownload(upstream: Awaited<ReturnType<typeof fetch>>, res: Response): Promise<void> {
-  if (!upstream.ok) { res.status(upstream.status).send(await upstream.text()); return; }
-  for (const h of ['Content-Type', 'Content-Disposition', 'Content-Length']) {
+  if (!upstream.ok) {
+    // JSON stays JSON (the client reads `code`); any other type is never echoed as HTML
+    res.status(upstream.status).type(upstream.headers.get('content-type')?.startsWith('application/json') ? 'json' : 'text').send(await upstream.text());
+    return;
+  }
+  for (const h of ['Content-Type', 'Content-Disposition', 'Content-Length', 'X-Backup-Skipped']) {
     const v = upstream.headers.get(h);
     if (v) res.setHeader(h, v);
   }
@@ -447,6 +458,116 @@ adminBackupsRouter.post('/restore', async (req: Request, res: Response) => {
     const ct = upstream.headers.get('content-type');
     if (ct) res.setHeader('Content-Type', ct);
     res.send(text);
+  } catch {
+    upstreamUnavailable(res);
+  }
+});
+
+/** The backup a request names, for its audit row. */
+const sourceOf = (src: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(['job', 'key'].flatMap((k) => (typeof src[k] === 'string' ? [[k, (src[k] as string).slice(0, 1024)]] : [])));
+
+const ITEM_FIELDS = ['job', 'key', 'paths', 'folder', 'all'] as const;
+const knownFields = (body: unknown, names: readonly string[]): Record<string, unknown> => {
+  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  return Object.fromEntries(names.flatMap((k) => (b[k] === undefined ? [] : [[k, b[k]]])));
+};
+const selectionKind = (body: Record<string, unknown>): string => ['paths', 'folder', 'all'].find((k) => body[k] !== undefined) ?? 'none';
+
+const authHeader = (req: Request): Record<string, string> => (req.get('Authorization') ? { Authorization: req.get('Authorization')! } : {});
+
+// The backups that contain a mailbox
+adminBackupsRouter.get('/restore-points', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', `/backup/admin/restore-points${pickQuery(req, ['mailboxId'])}`);
+});
+
+// Folders / messages of a stored backup; 202 while its index is being built
+adminBackupsRouter.get('/archives/browse/folders', async (req: Request, res: Response) => { await browse(req, res, 'folders', ['job', 'key']); });
+adminBackupsRouter.get('/archives/browse/messages', async (req: Request, res: Response) => {
+  await browse(req, res, 'messages', ['job', 'key', 'folder', 'q', 'from', 'to', 'cursor']);
+});
+
+async function browse(req: Request, res: Response, what: 'folders' | 'messages', params: readonly string[]): Promise<void> {
+  try {
+    const upstream = await fetch(`${BACKUP_URL}/backup/admin/archives/browse/${what}${pickQuery(req, params)}`, { headers: authHeader(req) });
+    const text = await upstream.text();
+    if (upstream.status === 200) await auditBrowse(req, text); // before the answer: what is listed is on record
+    res.status(upstream.status);
+    const ct = upstream.headers.get('content-type');
+    if (ct) res.setHeader('Content-Type', ct);
+    res.send(text);
+  } catch {
+    upstreamUnavailable(res);
+  }
+}
+
+/** One row per admin, archive and hour: paging and searching belong to the same look into a backup. */
+async function auditBrowse(req: Request, text: string): Promise<void> {
+  const out = JSON.parse(text) as { archive: { key: string; jobId: string | null; owner?: string | null }; owner?: { email: string | null } };
+  const claim = `backup:browse-audit:${req.apiUser!.userId}:${out.archive.key}`;
+  if (!await claimShared(claim, 3600)) return;
+  await auditNow({
+    actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
+    action: 'backup.archive.browse', targetType: 'backup_archive', targetId: out.archive.key,
+    changes: { jobId: out.archive.jobId, mailbox: out.owner?.email ?? out.archive.owner ?? null },
+    ...auditContext(req),
+  }).catch(async (err: unknown) => {
+    log.error({ err }, 'Audit row of a backup listing not written');
+    await releaseShared(claim); // the next page tries again
+  });
+}
+
+// Restore messages, a folder or everything of a stored backup — runs as a job
+adminBackupsRouter.post('/restore-items', async (req: Request, res: Response) => {
+  const body = knownFields(req.body, [...ITEM_FIELDS, 'target', 'mailboxId', 'confirmTarget', 'force']);
+  try {
+    const upstream = await fetch(`${BACKUP_URL}/backup/admin/restore-items`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeader(req) }, body: JSON.stringify(body),
+    });
+    const text = await upstream.text();
+    let out: Record<string, unknown> = {};
+    try { out = JSON.parse(text) as typeof out; } catch { /* not JSON */ }
+    const mailboxId = out['targetMailboxId'] ?? body['mailboxId'];
+    audit({
+      actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
+      action: 'backup.restore.items', targetType: 'mailbox', ...(typeof mailboxId === 'string' ? { targetId: mailboxId } : {}),
+      ...(typeof out['targetEmail'] === 'string' ? { targetName: out['targetEmail'] } : {}),
+      changes: {
+        ...sourceOf(body), selection: selectionKind(body), target: String(body['target']).slice(0, 32), ...(body['force'] === true ? { force: true } : {}), status: upstream.status,
+        ...(upstream.ok ? { count: out['count'], bytes: out['bytes'], targetFolder: out['targetFolder'], restoreJobId: out['jobId'] } : { code: out['code'] }),
+      },
+      success: upstream.ok,
+      ...auditContext(req),
+    });
+    res.status(upstream.status);
+    const ct = upstream.headers.get('content-type');
+    if (ct) res.setHeader('Content-Type', ct);
+    res.send(text);
+  } catch {
+    upstreamUnavailable(res);
+  }
+});
+
+// The same selection as a file: one message as .eml, several as a ZIP of .eml files
+adminBackupsRouter.post('/archives/download-items', async (req: Request, res: Response) => {
+  const body = knownFields(req.body, ITEM_FIELDS);
+  try {
+    const upstream = await fetch(`${BACKUP_URL}/backup/admin/archives/download-items`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeader(req) }, body: JSON.stringify(body),
+    });
+    const header = (name: string): string | null => { const v = upstream.headers.get(name); return v ? decodeURIComponent(v) : null; };
+    const key = header('X-Backup-Archive');
+    audit({
+      actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
+      action: 'backup.download.items', targetType: 'backup_archive', ...(key ? { targetId: key } : {}),
+      changes: {
+        ...sourceOf(body), selection: selectionKind(body), status: upstream.status,
+        ...(upstream.ok ? { mailbox: header('X-Backup-Owner'), count: Number(header('X-Backup-Items')) } : {}),
+      },
+      success: upstream.ok,
+      ...auditContext(req),
+    });
+    await sendDownload(upstream, res);
   } catch {
     upstreamUnavailable(res);
   }

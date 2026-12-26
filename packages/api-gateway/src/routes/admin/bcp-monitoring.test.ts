@@ -179,7 +179,7 @@ test('10.12.1 review: restores and LDAP connection changes / syncs are always au
     assert.equal(buildAction(method, path).action, expected, `${method} ${path}`);
     assert.ok(ALWAYS_AUDIT.test(expected), expected);
   }
-  for (const a of ['backup.restore', 'backup.mbox.import', 'ldap.sync.force']) assert.ok(ALWAYS_AUDIT.test(a), a);
+  for (const a of ['backup.restore', 'backup.restore.items', 'backup.archive.browse', 'backup.download.items', 'backup.mbox.import', 'ldap.sync.force']) assert.ok(ALWAYS_AUDIT.test(a), a);
   for (const a of ['backups.full.post', 'backups.mailbox.post', 'backup.importer', 'ldapx.put']) assert.equal(ALWAYS_AUDIT.test(a), false, a);
 });
 

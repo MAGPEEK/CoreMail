@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   BackupDecryptError, BackupKeyConfigError, createDecryptStream, createEncryptStream, decryptFile, downloadDescriptor,
-  encryptFile, HEADER_LENGTH, isEncryptedFile, loadKeyring, openDecryptedStream, parseKeyString, TAG_LENGTH,
+  encryptFile, HEADER_LENGTH, isEncryptedFile, loadKeyring, openDecryptedStream, openEncryptedRange, parseKeyString, TAG_LENGTH,
   type BackupKey,
 } from './backup-crypto.js';
 import { prepareImportFile } from '../restore/import-file.js';
@@ -46,6 +46,44 @@ async function collect(source: Readable, transform: NodeJS.ReadWriteStream): Pro
 const encrypt = (plain: Buffer, key: BackupKey, frameSize?: number) =>
   collect(chunked(plain), createEncryptStream(key, frameSize ? { frameSize } : {}));
 const decrypt = (cipher: Buffer, kr = keyring()) => collect(chunked(cipher), createDecryptStream(kr));
+
+test('ranged reads: first, middle and final frame, across frames, at the end; tampering and truncation refused', async () => {
+  const kr = keyring();
+  for (const size of [100, 64, 65, 1]) { // frame size 16: with and without a full final frame
+    const plain = randomBytes(size);
+    const cipher = await encrypt(plain, kr.current, 16);
+    const open = (c: Buffer, ring = kr) => openEncryptedRange(c.length, ring, async (a, b) => c.subarray(a, b));
+    const r = await open(cipher);
+    assert.equal(r.size, size);
+    for (let at = 0; at <= size; at++) {
+      for (const len of [0, 1, 16, 17, 40]) if (at + len <= size) assert.ok((await r.read(at, len)).equals(plain.subarray(at, at + len)), `${size}: ${at}+${len}`);
+    }
+    await assert.rejects(r.read(size, 1), BackupDecryptError);
+    await assert.rejects(open(cipher, keyring({ BACKUP_ENCRYPTION_KEY: 'b'.repeat(64) })), /different key/);
+    const bad = Buffer.from(cipher);
+    bad[HEADER_LENGTH]! ^= 1;
+    await assert.rejects((await open(bad)).read(0, 1), /frame 0/);
+    if (size > 32) {
+      assert.ok((await (await open(bad)).read(16, 4)).equals(plain.subarray(16, 20)), 'other frames stay readable');
+      // two swapped frames, and a file cut at a frame border
+      const step = 16 + TAG_LENGTH;
+      const swapped = Buffer.concat([cipher.subarray(0, HEADER_LENGTH), cipher.subarray(HEADER_LENGTH + step, HEADER_LENGTH + 2 * step), cipher.subarray(HEADER_LENGTH, HEADER_LENGTH + step), cipher.subarray(HEADER_LENGTH + 2 * step)]);
+      await assert.rejects((await open(swapped)).read(0, 1), /frame 0/);
+      const cut = await open(cipher.subarray(0, HEADER_LENGTH + 2 * step));
+      await assert.rejects(cut.read(cut.size - 1, 1), /frame 1/);
+    }
+  }
+});
+
+test('a frame that fails before a consumer is attached does not end the process; a pipeline attached later gets the error', async () => {
+  const kr = keyring();
+  const cipher = await encrypt(randomBytes(200_000), kr.current);
+  cipher[HEADER_LENGTH]! ^= 1;
+  const stream = await openDecryptedStream(Readable.from([cipher]), kr);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(stream.destroyed);
+  await assert.rejects(pipeline(stream, new Writable({ write(_c, _e, cb) { cb(); } })), BackupDecryptError);
+});
 
 describe('round trip', () => {
   for (const [label, size, frame] of [

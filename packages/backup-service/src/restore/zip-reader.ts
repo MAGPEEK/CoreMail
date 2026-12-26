@@ -105,6 +105,46 @@ export function looksLikeZip(head: Buffer): boolean {
   return head.length >= 4 && (head.readUInt32LE(0) === SIG_LOCAL || head.readUInt32LE(0) === SIG_EOCD);
 }
 
+/** Refuses an entry that is encrypted, uses another method than stored/deflate or is larger than `maxBytes`. */
+function assertReadable(entry: Pick<ZipEntry, 'name' | 'method' | 'compressedSize' | 'uncompressedSize'>, maxBytes: number): void {
+  if (entry.uncompressedSize > maxBytes) throw new ZipEntryTooLargeError(entry.name, entry.uncompressedSize, maxBytes);
+  if (entry.method !== 0 && entry.method !== 8) throw new ZipFormatError(`ZIP entry ${entry.name}: unsupported compression method ${entry.method}`);
+  // The compressed size is bounded by the entry limit as well (nothing larger is read into memory).
+  if (entry.compressedSize > (entry.method === 0 ? maxBytes : maxCompressedFor(maxBytes))) throw new ZipEntryTooLargeError(entry.name, entry.compressedSize, maxBytes);
+}
+
+/** Uncompressed content of an entry from its stored bytes. */
+async function inflateEntry(entry: Pick<ZipEntry, 'name' | 'method' | 'uncompressedSize'>, data: Buffer, maxBytes: number): Promise<Buffer> {
+  let out = data;
+  if (entry.method !== 0) {
+    try {
+      out = await inflateRawAsync(data, { maxOutputLength: Math.max(1, maxBytes) });
+    } catch (err) {
+      if (err instanceof RangeError || (err as { code?: string })?.code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new ZipEntryTooLargeError(entry.name, maxBytes + 1, maxBytes);
+      }
+      throw new ZipFormatError(`ZIP entry ${entry.name} is corrupt (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  if (out.length !== entry.uncompressedSize) throw new ZipFormatError(`ZIP entry ${entry.name}: size mismatch`);
+  return out;
+}
+
+/**
+ * One entry through random access to the archive, its position known from the
+ * backup's index (no central directory read). The caller checks the content hash.
+ */
+export async function readEntryAt(
+  readAt: (offset: number, length: number) => Promise<Buffer>,
+  entry: Pick<ZipEntry, 'name' | 'method' | 'compressedSize' | 'uncompressedSize' | 'localHeaderOffset'>, maxBytes: number,
+): Promise<Buffer> {
+  assertReadable(entry, maxBytes);
+  const lh = await readAt(entry.localHeaderOffset, 30);
+  if (lh.readUInt32LE(0) !== SIG_LOCAL) throw new ZipFormatError(`ZIP entry ${entry.name}: bad local header`);
+  const data = await readAt(entry.localHeaderOffset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28), entry.compressedSize);
+  return inflateEntry(entry, data, maxBytes);
+}
+
 export async function openZip(path: string, limits: ZipLimits = {}): Promise<ZipFile> {
   const maxEntries = limits.maxEntries ?? 1_000_000;
   const maxCd = limits.maxCentralDirectoryBytes ?? 256 * 1024 * 1024;
@@ -204,31 +244,14 @@ export async function openZip(path: string, limits: ZipLimits = {}): Promise<Zip
 
     const read = async (entry: ZipEntry, maxBytes: number): Promise<Buffer> => {
       if (entry.flags & 0x0001) throw new ZipFormatError(`ZIP entry ${entry.name} is encrypted`);
-      if (entry.uncompressedSize > maxBytes) throw new ZipEntryTooLargeError(entry.name, entry.uncompressedSize, maxBytes);
-      if (entry.method !== 0 && entry.method !== 8) throw new ZipFormatError(`ZIP entry ${entry.name}: unsupported compression method ${entry.method}`);
-      // The compressed size is bounded by the entry limit as well (nothing larger is read into memory).
-      const maxCompressed = entry.method === 0 ? maxBytes : maxCompressedFor(maxBytes);
-      if (entry.compressedSize > maxCompressed) throw new ZipEntryTooLargeError(entry.name, entry.compressedSize, maxBytes);
+      assertReadable(entry, maxBytes);
       if (consumed + entry.uncompressedSize > maxTotal) throw new ZipFormatError(`ZIP archive expands to more than ${maxTotal} bytes`);
       const lh = await readAt(fh, entry.localHeaderOffset, 30);
       if (lh.readUInt32LE(0) !== SIG_LOCAL) throw new ZipFormatError(`ZIP entry ${entry.name}: bad local header`);
       const dataStart = entry.localHeaderOffset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
       if (dataStart + entry.compressedSize > cdOffset) throw new ZipFormatError(`ZIP entry ${entry.name} is truncated`);
       const data = entry.compressedSize ? await readAt(fh, dataStart, entry.compressedSize) : Buffer.alloc(0);
-      let out: Buffer;
-      if (entry.method === 0) {
-        out = data;
-      } else {
-        try {
-          out = await inflateRawAsync(data, { maxOutputLength: Math.max(1, maxBytes) });
-        } catch (err) {
-          if (err instanceof RangeError || (err as { code?: string })?.code === 'ERR_BUFFER_TOO_LARGE') {
-            throw new ZipEntryTooLargeError(entry.name, maxBytes + 1, maxBytes);
-          }
-          throw new ZipFormatError(`ZIP entry ${entry.name} is corrupt (${err instanceof Error ? err.message : String(err)})`);
-        }
-      }
-      if (out.length !== entry.uncompressedSize) throw new ZipFormatError(`ZIP entry ${entry.name}: size mismatch`);
+      const out = await inflateEntry(entry, data, maxBytes);
       if (crc32(out) !== entry.crc32) throw new ZipFormatError(`ZIP entry ${entry.name}: CRC mismatch`);
       consumed += out.length;
       return out;

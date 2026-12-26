@@ -1,0 +1,100 @@
+/** Writes the index of a backup: right after the export, or later from the archive itself. */
+import { rm, unlink } from 'node:fs/promises';
+import { parseRawMessage, findBodyStart } from '@coremail/storage';
+import { createLogger } from '@coremail/core';
+import { MANIFEST_NAME, maxManifestBytes, parseManifest, sha256Hex } from '../export/manifest.js';
+import { entryPathFolder, isMailEntry } from '../restore/engine.js';
+import { headerDates } from '../restore/internal-date.js';
+import { fileSha256 } from '../restore/job.js';
+import { openZip } from '../restore/zip-reader.js';
+import { archiveKeyInfo } from '../restore/source.js';
+import { deleteObject, uploadToS3 } from '../upload/s3.js';
+import { indexKeyOf, placeRows, positionOf, writeIndexFile, type Catalogue, type IndexMeta, type PlacedRow } from './index-file.js';
+
+const log = createLogger('backup:index');
+
+/** Uploads a written index next to its archive; returns the stored key. */
+export async function uploadIndex(file: string, archiveKey: string, lock: Awaited<ReturnType<typeof uploadToS3>>['lock']): Promise<string> {
+  return (await uploadToS3(file, `${archiveKey.replace(/\.enc$/, '')}.index`, 'application/gzip', { lock })).key;
+}
+
+/** Deletes a stored archive by its key, then its index (which names senders and subjects), whether or not a job knows them. */
+export async function deleteArchive(key: string): Promise<void> {
+  await deleteObject(key);
+  if (archiveKeyInfo(key).format !== 'zip') return;
+  await deleteObject(indexKeyOf(key)).catch((err: unknown) => log.warn({ err, key }, 'Index of a deleted archive not deleted'));
+}
+
+/**
+ * Uploads a finished export and, for a ZIP, its index with the same Object Lock
+ * date; removes the plaintext file. An index that cannot be written never fails
+ * the backup: it is built when the backup is opened for the first time.
+ */
+export async function storeArchive(
+  path: string, s3Key: string, contentType: string, catalogue: Catalogue | null,
+  owner: () => Promise<Pick<IndexMeta, 'mailboxId' | 'userId' | 'owner'>>,
+): Promise<{ key: string; sha256: string; extraKeys: string[] }> {
+  try {
+    const sha256 = await fileSha256(path);
+    const stored = await uploadToS3(path, s3Key, contentType);
+    if (!catalogue) return { key: stored.key, sha256, extraKeys: [] };
+    const file = `${path}.index`;
+    try {
+      const zip = await openZip(path);
+      await zip.close(); // only the directory is needed
+      const rows = placeRows(catalogue.rows, zip.entries);
+      await writeIndexFile(file, { archiveKey: stored.key, archiveSha256: sha256, created: catalogue.createdAt.toISOString(), skipped: 0, ...await owner() }, rows);
+      return { key: stored.key, sha256, extraKeys: [await uploadIndex(file, stored.key, stored.lock)] };
+    } catch (err) {
+      log.warn({ err, key: stored.key }, 'Backup index not stored — built when the backup is opened');
+      return { key: stored.key, sha256, extraKeys: [] };
+    } finally {
+      await rm(file, { force: true }).catch(() => undefined);
+    }
+  } finally {
+    await unlink(path).catch(() => undefined);
+  }
+}
+
+/**
+ * Rows of an archive without index: ZIP directory, manifest (when there is one;
+ * otherwise folders from the paths) and the header section of every message. An
+ * entry a restore could not read either is left out and counted in `skipped`.
+ */
+export async function rowsFromArchive(path: string, maxMessageBytes: number, onProgress: (done: number, total: number) => void = () => undefined): Promise<{ rows: PlacedRow[]; skipped: number }> {
+  const zip = await openZip(path);
+  try {
+    const m = zip.entries.find((e) => e.name === MANIFEST_NAME);
+    const manifest = m ? await zip.read(m, maxManifestBytes(zip.entries.length)).then((b) => parseManifest(b.toString('utf8')), (err: unknown) => {
+      log.warn({ err }, 'Backup manifest unreadable — folders from paths');
+      return null;
+    }) : null;
+    const mails = zip.entries.filter((e) => isMailEntry(e.name));
+    const rows: PlacedRow[] = [];
+    for (const [i, entry] of mails.entries()) {
+      try {
+        const raw = await zip.read(entry, maxMessageBytes);
+        const sha256 = sha256Hex(raw);
+        const row = manifest?.get(entry.name);
+        if (row?.sha256 && row.sha256 !== sha256) throw new Error('content differs from the manifest');
+        const text = raw.toString('latin1');
+        const head = await parseRawMessage(raw.subarray(0, findBodyStart(text, 0, text.length)));
+        const uid = Number(/(\d+)\.eml$/i.exec(entry.name)?.[1] ?? NaN);
+        rows.push({
+          path: entry.name, folder: row?.folder ?? entryPathFolder(entry.name) ?? 'INBOX', uid: Number.isSafeInteger(uid) ? uid : null,
+          flags: row?.flags ?? null, internalDate: row?.internalDate ?? null, date: headerDates(raw).date,
+          size: raw.length, sha256, messageId: head.messageId, subject: head.subject, from: head.fromAddr, fromName: head.fromName, to: head.toAddrs,
+          // shortcut: attachments without a disposition are not marked, a full MIME parse if admins miss them
+          attachments: /^content-disposition:[ \t]*attachment/im.test(text),
+          ...positionOf(entry),
+        });
+      } catch (err) {
+        log.warn({ err, entry: entry.name }, 'Message of an old backup not readable — left out of its index');
+      }
+      onProgress(i + 1, mails.length);
+    }
+    return { rows, skipped: mails.length - rows.length };
+  } finally {
+    await zip.close();
+  }
+}

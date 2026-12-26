@@ -27,11 +27,13 @@ import { backfillParentJobIds, parsePinNote, isArchivePinned, isJobPinned, previ
 import { listRuns, utcRange } from './scheduler/run-list.js';
 import { cachedOverview, clearOverviewCache } from './scheduler/overview.js';
 import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
-import { RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
+import { NO_BACKUP_SCOPES, RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
 import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfirmations } from './restore/source.js';
+import { deleteArchive } from './catalogue/build-index.js';
+import { registerItemRoutes, RESTORE_BUSY, RESTORE_LOCK_TTL_MS, sendRestoreError } from './restore/item-routes.js';
 import {
-  RestoreHttpError, RestoreTooLargeError, restoreConfig, resolveArchive, resolveTarget, createRestoreJob,
-  executeRestoreJob, restoreTempDir, writeCapped, writeUploadCapped, detectFormat, decryptErrorMessage, zipManifestHead,
+  RestoreHttpError, restoreConfig, resolveArchive, resolveTarget, createRestoreJob,
+  executeRestoreJob, removeStaleTempDirs, restoreTempDir, writeCapped, writeUploadCapped, detectFormat, zipManifestHead,
   assertTargetConfirmed, assertRestoreQuota, fileSha256, previousRestoreFolder,
   isLegacyImportQuery, legacyImportResult, legacyImportTimeoutMs, waitWithTimeout,
   type PreparedRestore,
@@ -67,7 +69,7 @@ const _origJson = express.response.json;
   return _origJson.call(this, safe);
 };
 
-app.use(express.json());
+app.use(express.json({ limit: '2mb' })); // restore-items / download-items name up to 1000 archive paths
 
 // Auth middleware (auth.ts): revoked sessions, deactivated accounts → 401; the
 // role and the admin scope come from the database, not from the token.
@@ -425,7 +427,7 @@ app.delete('/backup/admin/archive', requireAdmin, async (req, res) => {
   if (!isSafeArchiveKey(key)) { res.status(400).json({ error: 'Invalid archive key' }); return; }
   if (await isArchivePinned(key)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
   try {
-    await deleteObject(key); // 10.13: refuses an object under Object Lock retention
+    await deleteArchive(key); // 10.13: refuses an object under Object Lock retention
     // Null out BackupJob records with this downloadUrl (cosmetic, optional)
     await prisma.backupJob.updateMany({
       where: { downloadUrl: key },
@@ -447,8 +449,8 @@ app.delete('/backup/admin/jobs/:id', requireAdmin, async (req, res) => {
   const job = await prisma.backupJob.findUnique({ where: { id } });
   if (!job) { res.status(404).json({ error: 'Job nicht gefunden' }); return; }
   // a running restore keeps writing into the mailbox — deleting its row would only hide it
-  if (job.scope === 'restore' && (RUNNING_STATUSES as readonly string[]).includes(job.status)) {
-    res.status(409).json({ error: 'Die Wiederherstellung läuft noch — der Job kann erst nach ihrem Ende gelöscht werden' });
+  if (NO_BACKUP_SCOPES.includes(job.scope) && (RUNNING_STATUSES as readonly string[]).includes(job.status)) {
+    res.status(409).json({ error: 'Der Vorgang läuft noch — der Job kann erst nach seinem Ende gelöscht werden' });
     return;
   }
   if (await isJobPinned(job)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
@@ -496,6 +498,7 @@ app.get('/backup/admin/jobs', requireAdmin, async (req, res) => {
   // v6: `?limit=abc` produced NaN → Prisma validation error → process crash
   const limit = parseLimit(req.query['limit'], 50, 200);
   const jobs = await prisma.backupJob.findMany({
+    where: { scope: { not: 'index' } },
     orderBy: { createdAt: 'desc' },
     take: limit,
   });
@@ -542,20 +545,8 @@ function lockRedis(): LockRedis {
   return getRedisClient() as unknown as LockRedis;
 }
 
-/** Restore lock TTL (renewed while the restore runs). */
-const RESTORE_LOCK_TTL_MS = 10 * 60_000;
-const RESTORE_BUSY = 'Für dieses Postfach läuft bereits eine Wiederherstellung — bitte warten, bis sie beendet ist';
-
-function sendRestoreError(res: express.Response, err: unknown): boolean {
-  if (res.headersSent) return true;
-  if (err instanceof RestoreHttpError) { res.status(err.status).json({ error: err.message, ...err.extra }); return true; }
-  if (err instanceof RestoreTooLargeError) { res.status(413).json({ error: err.message }); return true; }
-  if (err instanceof BackupDecryptError || err instanceof BackupKeyConfigError) {
-    res.status(422).json({ error: decryptErrorMessage(err) });
-    return true;
-  }
-  return false;
-}
+// restore-points, archives/browse/*, restore-items, archives/download-items
+registerItemRoutes(app, requireAdmin, lockRedis);
 
 async function checkTargetFolder(mailboxId: string, folderId: string | null): Promise<void> {
   if (!folderId) return;
@@ -771,6 +762,7 @@ async function start() {
   } catch (err) {
     log.error({ err }, 'Orphan-cleanup failed (non-fatal)');
   }
+  await removeStaleTempDirs().catch((err: unknown) => log.warn({ err }, 'Temp directories of an earlier process not removed'));
 
   // v3.18.34 watchdog, 9.3: a job is stuck when its heartbeat (written every
   // minute while it works) stopped for 15 minutes — no longer simply 30 minutes

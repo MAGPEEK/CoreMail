@@ -11,7 +11,7 @@
  */
 import { createReadStream, createWriteStream } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { mkdtemp, open, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
@@ -70,12 +70,13 @@ export function restoreConfig(env: Record<string, string | undefined> = process.
 }
 
 /** Writes `source` to `path` (0600), failing with RestoreTooLargeError above `maxBytes`. Returns the size. */
-export async function writeCapped(source: Readable, path: string, maxBytes: number): Promise<number> {
+export async function writeCapped(source: Readable, path: string, maxBytes: number, onBytes?: (n: number) => void): Promise<number> {
   let n = 0;
   const counter = new Transform({
     transform(chunk: Buffer, _enc, cb) {
       n += chunk.length;
       if (n > maxBytes) { cb(new RestoreTooLargeError(maxBytes)); return; }
+      onBytes?.(n);
       cb(null, chunk);
     },
   });
@@ -189,6 +190,10 @@ export interface ArchiveRef {
   date: Date;
   format: ArchiveFormat;
   jobId: string | null;
+  /** SHA-256 of the plaintext archive stored on the job; null = unknown. */
+  sha256: string | null;
+  /** Mailbox the job or the key names exactly (it may be deleted by now). */
+  exactMailboxId: string | null;
 }
 
 /**
@@ -201,6 +206,8 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
   let ownerUserId: string | null = null;
   let date: Date | null = null;
   let jobId: string | null = null;
+  let sha256: string | null = null;
+  let jobMeta: unknown = null;
   if (req.jobId) {
     const job = await prisma.backupJob.findUnique({ where: { id: req.jobId } });
     if (!job) throw new RestoreHttpError(404, 'Backup-Job nicht gefunden');
@@ -209,11 +216,13 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
     ownerUserId = job.userId;
     date = job.createdAt;
     jobId = job.id;
+    sha256 = job.sha256 ?? null;
+    jobMeta = job.progressMeta;
   } else {
     key = req.key ?? '';
     if (!isSafeKey(key)) throw new RestoreHttpError(400, 'Ungültiger Archiv-Schlüssel');
     const job = await prisma.backupJob.findFirst({ where: { downloadUrl: key }, orderBy: { createdAt: 'desc' } });
-    if (job) { ownerUserId = job.userId; date = job.createdAt; jobId = job.id; }
+    if (job) { ownerUserId = job.userId; date = job.createdAt; jobId = job.id; sha256 = job.sha256 ?? null; jobMeta = job.progressMeta; }
   }
   const info = archiveKeyInfo(key);
   if (!info.format) throw new RestoreHttpError(400, 'Kein wiederherstellbares Postfach-Backup (nur ZIP- oder MBOX-Archive von Postfächern)');
@@ -235,7 +244,11 @@ export async function resolveArchive(req: { jobId: string | null; key: string | 
     const u = await prisma.user.findFirst({ where: { email: { equals: info.ownerEmailGuess, mode: 'insensitive' } }, select: { id: true } });
     ownerUserId = u?.id ?? null;
   }
-  return { key, ownerUserId, ownerEmailGuess, ownerMailboxId, date: date ?? info.date ?? new Date(), format: info.format, jobId };
+  const metaMailbox = (jobMeta as { mailboxId?: unknown } | null | undefined)?.mailboxId;
+  return {
+    key, ownerUserId, ownerEmailGuess, ownerMailboxId, date: date ?? info.date ?? new Date(), format: info.format, jobId,
+    sha256, exactMailboxId: typeof metaMailbox === 'string' ? metaMailbox : info.mailboxId,
+  };
 }
 
 type RestoreTarget = { userId: string | null; mailboxId: string; email: string };
@@ -356,6 +369,7 @@ export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILE
   }
   const notes: string[] = [];
   if (c.failed > 0) notes.push(`${c.failed} von ${c.total} Nachrichten konnten nicht wiederhergestellt werden`);
+  if (c.skipped) notes.push(`${c.skipped} Nachrichten dieser Sicherung sind nicht lesbar und wurden nicht wiederhergestellt`);
   // 10.10.6: said, not only logged — the mail came back without its folders and flags
   if (c.manifestUnreadable) notes.push('Ordner und Markierungen der Sicherung waren nicht lesbar: Nachrichten nach Pfad einsortiert und als gelesen markiert');
   if (c.attachmentsFailed) notes.push(`${c.attachmentsFailed} Anhänge konnten nicht gespeichert werden (Nachrichten ohne diese Anhänge wiederhergestellt)`);
@@ -386,7 +400,8 @@ export async function createRestoreJob(p: PreparedRestore, actorId: string): Pro
  * Runs a prepared restore as job `jobId`; never rejects; removes the temp dir.
  * `materialize` (archive restore) first writes the archive to `p.path` and
  * returns its size — under the job's heartbeat, so a long download is never
- * mistaken for a stuck job.
+ * mistaken for a stuck job. `run` replaces the restore of the whole archive
+ * (selected messages, restore/items.ts).
  */
 export async function executeRestoreJob(
   jobId: string,
@@ -395,6 +410,7 @@ export async function executeRestoreJob(
   materialize?: () => Promise<number>,
   /** Aborted when the per-mailbox restore lock is lost (job → FAILED, nothing more written). */
   signal?: AbortSignal,
+  run: (onProgress: (c: RestoreCounts) => Promise<void>) => Promise<RestoreCounts> = (onProgress) => restorePrepared(p, cfg, onProgress, signal),
 ): Promise<RestoreCounts | null> {
   const startedAt = Date.now();
   const hb = new JobHeartbeat(async (meta) => {
@@ -411,7 +427,7 @@ export async function executeRestoreJob(
       p.rootName = restoreFolderName(await restoreRootDate(p.path, p.format, p.rootDateFallback));
       await hb.update({ targetFolder: p.rootName });
     }
-    const counts = await restorePrepared(p, cfg, (c) => hb.update({ ...c }), signal);
+    const counts = await run((c) => hb.update({ ...c }));
     const outcome = restoreOutcome(counts);
     const meta = hb.stop();
     await prisma.backupJob.update({
@@ -506,9 +522,19 @@ export async function zipManifestHead(path: string): Promise<{ createdAt: Date |
   }
 }
 
+const TEMP_PREFIX = 'coremail-restore-';
+
 /** Temp directory for one restore. */
 export function restoreTempDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), 'coremail-restore-'));
+  return mkdtemp(join(tmpdir(), TEMP_PREFIX));
+}
+
+/** Service start: removes the directories a crashed process left behind (plaintext archives and indexes). Returns their number. */
+export async function removeStaleTempDirs(root = tmpdir()): Promise<number> {
+  const stale = (await readdir(root, { withFileTypes: true }))
+    .filter((e) => e.isDirectory() && e.name.startsWith(TEMP_PREFIX) && /^[A-Za-z0-9]{6}$/.test(e.name.slice(TEMP_PREFIX.length)));
+  await Promise.all(stale.map((e) => rm(join(root, e.name), { recursive: true, force: true })));
+  return stale.length;
 }
 
 // ── Pre-9.3 upload contract (9.3 review, SemVer MINOR) ───────────────────────

@@ -14,8 +14,9 @@ import { installFakePrisma, setTestEnv } from '../../test-support/fake-prisma.js
 setTestEnv();
 process.env['BACKUP_IMPORT_MAX_BYTES'] = '4096';
 const audits: Array<Record<string, unknown>> = [];
+let auditFails = false;
 installFakePrisma({
-  auditLog: { create: (a) => { audits.push((a as { data: Record<string, unknown> }).data); return {}; } },
+  auditLog: { create: (a) => { if (auditFails) throw new Error('db down'); audits.push((a as { data: Record<string, unknown> }).data); return {}; } },
   user: { findUnique: (a) => { const id = (a as { where: { id: string } }).where.id; return { role: id === 'srv' ? 'SERVER_MANAGEMENT' : id === 'comp' ? 'COMPLIANCE_MANAGEMENT' : id === 'view' ? 'VIEW_ONLY_ORG' : 'ORGANIZATION_MANAGEMENT', active: true }; } },
   folder: {
     findMany: (a) => {
@@ -42,7 +43,26 @@ const upstream = http.createServer((req, res) => {
   req.on('data', (c: Buffer) => chunks.push(c));
   req.on('end', () => {
     seen.push({ url: req.url ?? '', ct: req.headers['content-type'], body: Buffer.concat(chunks) });
+    if (req.url?.startsWith('/backup/admin/archives/download-items') && !Buffer.concat(chunks).includes('gone')) {
+      res.writeHead(200, {
+        'content-type': 'message/rfc822', 'content-disposition': 'attachment; filename="a.eml"',
+        'x-backup-archive': encodeURIComponent('mailbox/u1/1.zip.enc'), 'x-backup-owner': encodeURIComponent('owner@ex.com'), 'x-backup-items': '1', 'x-backup-skipped': '2',
+      });
+      res.end('raw \u00ff');
+      return;
+    }
     res.setHeader('content-type', 'application/json');
+    if (req.url?.startsWith('/backup/admin/archives/')) {
+      if (req.url.includes('job=old')) { res.statusCode = 202; res.end('{"status":"preparing","jobId":"i1","progress":0}'); return; }
+      if (req.url.includes('download-items')) { res.statusCode = 409; res.end('{"error":"x","code":"BACKUP_PREPARING"}'); return; }
+      res.end(JSON.stringify({ status: 'ready', archive: { jobId: 'j1', key: 'mailbox/u1/1.zip.enc', owner: 'owner@ex.com' }, items: [] }));
+      return;
+    }
+    if (req.url === '/backup/admin/restore-items') {
+      res.statusCode = 202;
+      res.end(JSON.stringify({ jobId: 'rj2', count: 2, bytes: 10, targetMailboxId: 'm1', targetEmail: 'owner@ex.com', targetFolder: null }));
+      return;
+    }
     if (req.url?.startsWith('/backup/admin/jobs/gone')) { res.statusCode = 409; res.end('{}'); return; }
     if (req.url === '/backup/admin/restore') { res.end(JSON.stringify({ jobId: 'rj1', targetUserId: 'u-owner', targetEmail: 'owner@ex.com' })); return; }
     res.end(JSON.stringify({ imported: 1, errors: 0, encrypted: true }));
@@ -230,6 +250,63 @@ test('backup lifecycle: runs, overview, pin, preview and manual retention per ro
   assert.deepEqual(audits.map((a) => [a['action'], a['targetId'], a['changes']]), [
     ['backup.pin', 'j1', { note: 'case 7' }], ['backup.unpin', 'j1', undefined], ['backup.retention.update', undefined, { manualRetentionDays: 90 }],
   ]);
+});
+
+test('messages of a backup: ORG + COMPLIANCE only, every casing; one browse row per admin, archive and hour', async () => {
+  const P = '/api/v1/admin/backups';
+  const start = seen.length;
+  for (const tok of [srvToken, core.signAccessToken({ sub: 'view', email: 'view@ex.com', role: 'VIEW_ONLY_ORG', domainId: 'd1', sessionId: 's-view2', mfaVerified: true })]) {
+    for (const [method, path] of [
+      ['GET', '/restore-points'], ['GET', '/archives/browse/folders'], ['GET', '/archives/browse/messages'], ['HEAD', '/archives/browse/messages'],
+      ['POST', '/restore-items'], ['POST', '/archives/download-items'], ['GET', '/RESTORE-points'], ['GET', '/Archives/Browse/Messages'],
+      ['POST', '/Restore-Items'], ['POST', '/archives/DOWNLOAD-ITEMS'],
+    ] as const) assert.equal((await fetch(`${base}${P}${path}`, { method, headers: { Authorization: `Bearer ${tok}` } })).status, 403, `${method} ${path}`);
+  }
+  assert.equal(seen.length, start, 'nothing forwarded');
+
+  audits.length = 0;
+  auditFails = true; // a row that could not be written must not hide the next hour
+  assert.equal((await fetch(`${base}${P}/archives/browse/folders?job=j1`, { headers: { Authorization: `Bearer ${comp}` } })).status, 200);
+  auditFails = false;
+  const get = (path: string) => fetch(`${base}${P}${path}`, { headers: { Authorization: `Bearer ${comp}` } });
+  assert.equal((await get('/restore-points?mailboxId=m1&junk=1')).status, 200);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/restore-points?mailboxId=m1');
+  assert.equal((await get('/archives/browse/folders?job=old')).status, 202);
+  assert.equal((await get('/archives/browse/folders?job=j1')).status, 200);
+  assert.equal((await get('/archives/browse/messages?job=j1&folder=0&q=a%26b&from=2026-01-01&to=2026-01-02&cursor=100&junk=1')).status, 200);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/archives/browse/messages?job=j1&folder=0&q=a%26b&from=2026-01-01&to=2026-01-02&cursor=100');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(audits.map((a) => [a['action'], a['targetId'], a['changes']]), [
+    ['backup.archive.browse', 'mailbox/u1/1.zip.enc', { jobId: 'j1', mailbox: 'owner@ex.com' }],
+  ]);
+});
+
+test('restore-items / download-items: known fields only, audited with backup, mailbox and count', async () => {
+  const P = '/api/v1/admin/backups';
+  const waitAudit = async (n: number) => { for (let i = 0; i < 50 && audits.length < n; i++) await new Promise((r) => setTimeout(r, 10)); };
+  audits.length = 0;
+  const r = await postJson(`${P}/restore-items`, { job: 'j1', paths: ['a', 'b'], target: 'original', force: true, evil: 1 }, comp);
+  assert.equal(r.status, 202);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { job: 'j1', paths: ['a', 'b'], target: 'original', force: true });
+  await waitAudit(1);
+  assert.deepEqual([audits[0]!['action'], audits[0]!['targetId'], audits[0]!['changes']], ['backup.restore.items', 'm1', {
+    job: 'j1', selection: 'paths', target: 'original', force: true, status: 202, count: 2, bytes: 10, targetFolder: null, restoreJobId: 'rj2',
+  }]);
+
+  const dl = await postJson(`${P}/archives/download-items`, { key: 'mailbox/u1/1.zip.enc', paths: ['a'], evil: 1 }, comp);
+  assert.deepEqual([dl.status, dl.headers.get('content-type'), dl.headers.get('content-disposition')], [200, 'message/rfc822', 'attachment; filename="a.eml"']);
+  assert.equal(dl.headers.get('x-backup-owner'), null, 'internal headers stay inside');
+  assert.equal(dl.headers.get('x-backup-skipped'), '2', 'unreadable messages are told to the browser');
+  assert.equal(await dl.text(), 'raw \u00ff');
+  await waitAudit(2);
+  assert.deepEqual([audits[1]!['action'], audits[1]!['targetId'], audits[1]!['changes']], ['backup.download.items', 'mailbox/u1/1.zip.enc', {
+    key: 'mailbox/u1/1.zip.enc', selection: 'paths', status: 200, mailbox: 'owner@ex.com', count: 1,
+  }]);
+  const refused = await postJson(`${P}/archives/download-items`, { job: 'gone', all: true }, comp);
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json() as { code: string }).code, 'BACKUP_PREPARING');
+  await waitAudit(3);
+  assert.equal(audits[2]!['success'], false);
 });
 
 test('9.3 system dumps: archive download only for ORGANIZATION_MANAGEMENT', async () => {

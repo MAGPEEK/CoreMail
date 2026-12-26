@@ -78,6 +78,9 @@ export function isOrphanAtStartup(job: JobLike, thisHost: string, now: number, s
   return isStale(job, now, staleMs);
 }
 
+/** Jobs that are no backup: restores, and index jobs (they read an archive so that it can be browsed). */
+export const NO_BACKUP_SCOPES = ['restore', 'index'];
+
 export function currentHost(): string {
   return `${hostname()}`;
 }

@@ -171,6 +171,7 @@ export interface AccessClaimRedis {
   /** ioredis connection state; anything but 'ready' → the per-process fallback. */
   readonly status?: string;
   set(key: string, value: string, ex: 'EX', ttlSec: number, nx: 'NX'): Promise<'OK' | null>;
+  del?(key: string): Promise<number>;
 }
 
 declare global {
@@ -226,6 +227,13 @@ export async function claimShared(
     }
   }
   return claimLocally(key, ttlSec, now);
+}
+
+/** Gives a claim back after its row could not be written, so the next event writes one. Never throws. */
+export async function releaseShared(key: string, redis: AccessClaimRedis | null = claimRedis()): Promise<void> {
+  localClaims.delete(key);
+  if (!redis?.del || (redis.status !== undefined && redis.status !== 'ready')) return;
+  await withTimeout(redis.del(key), SHARED_CLAIM_TIMEOUT_MS).catch((err: unknown) => log.warn({ err }, 'Mailbox access audit: claim not released'));
 }
 
 /** Tests: forget the per-process claims. */

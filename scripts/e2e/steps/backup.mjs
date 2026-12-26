@@ -4,6 +4,8 @@
 //    A (mode subfolder) → A sees "Wiederhergestellt <date>.E2E-Backup" over IMAP, raw byte-exact,
 //    flags kept, 9.5: the INTERNALDATE set by APPEND kept; a second restore adds nothing; the
 //    downloaded ZIP uploaded again adds nothing
+//  - B deletes both messages over IMAP; they are picked from the backup and restored to their folder:
+//    byte-exact, flags and INTERNALDATE as before; one of them is downloaded as .eml
 //  - RBAC (HELP_DESK 403, SERVER_MANAGEMENT 403 on restore, COMPLIANCE_MANAGEMENT 403 on the
 //    system dump download), validation (mode folder without folderId → 400)
 //  - "Empfohlene Sicherung einrichten" creates the nightly system + full schedule once; the system
@@ -122,6 +124,37 @@ export async function run(state) {
     return `${backupJob.messageCount} messages → ${backupJob.downloadUrl}`;
   });
   if (!backupJob) return;
+
+  await check('backup: B deletes two messages; picked from the backup and restored to their folder, IMAP sees them unchanged', async () => {
+    const s = await imapLogin(B.email, c.userB);
+    try {
+      assert(s.loginResult.status === 'OK', `IMAP login B: ${s.loginResult.text}`);
+      for (const cmd of [`SELECT ${imapQuote(SRC)}`, 'STORE 1:* +FLAGS.SILENT (\\Deleted)', 'EXPUNGE']) {
+        const r = await imapCmd(s, cmd);
+        assert(r.status === 'OK', `${cmd}: ${r.text}`);
+      }
+    } finally { s.close(); }
+    assert((await folderMessages(B.email, c.userB, SRC)).length === 0, 'folder is empty before the restore');
+    const list = await http('GET', `${B_URL}/archives/browse/messages?job=${backupJob.id}&q=${token}`, { token: admin });
+    assert(list.status === 200 && list.json.total === 2, `browse ${list.status} ${list.text.slice(0, 200)}`);
+    const paths = list.json.items.map((i) => i.path);
+    const r = await http('POST', `${B_URL}/restore-items`, { token: admin, body: { job: backupJob.id, paths, target: 'original' } });
+    assert(r.status === 202 && r.json.count === 2, `${r.status} ${r.text.slice(0, 200)}`);
+    const job = await waitJob(admin, r.json.jobId, 'item restore');
+    assert(job.status === 'COMPLETED' && job.progressMeta?.imported === 2, JSON.stringify(job.progressMeta));
+    const msgs = await folderMessages(B.email, c.userB, SRC);
+    assert(msgs.length === 2, `${msgs.length} messages in ${SRC}`);
+    for (const [subject, raw] of sourceRaw) {
+      const hit = msgs.find((m) => m.raw.toString('latin1').includes(subject));
+      assert(hit && sha(hit.raw) === sha(raw), `"${subject}" missing or different`);
+      assert(hit.flags.includes('\\Seen') === (subject === subjects[0]), `flags ${hit.flags}`);
+      if (subject === subjects[0]) assert(hit.internalDate === INTERNAL_DATE, `INTERNALDATE ${hit.internalDate}`);
+    }
+    const one = list.json.items.find((i) => i.subject === subjects[0]);
+    const dl = await http('POST', `${B_URL}/archives/download-items`, { token: admin, raw: true, body: { job: backupJob.id, paths: [one.path] } });
+    assert(dl.status === 200 && sha(Buffer.from(await dl.arrayBuffer())) === sha(sourceRaw.get(subjects[0])), `.eml download ${dl.status}`);
+    return '2 messages restored, .eml identical';
+  });
 
   let restoreFolder;
   await check('backup: restore of the stored archive into A (subfolder) — A sees the messages over IMAP, byte-exact, flags kept', async () => {

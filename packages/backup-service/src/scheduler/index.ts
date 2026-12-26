@@ -1,13 +1,14 @@
 import { CronJob } from 'cron';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { unlink, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { prisma, notifyUserInbox, recalculateAllUsedBytes } from '@coremail/storage';
 import { runRetentionPolicies, previewRetentionPolicy, type RetentionRunResult, type RetentionPreview } from '../retention/worker.js';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { exportZip } from '../export/zip.js';
 import { exportMbox } from '../export/mbox.js';
-import { uploadToS3 } from '../upload/s3.js';
+import { storeArchive } from '../catalogue/build-index.js';
+import type { Catalogue } from '../catalogue/index-file.js';
 import {
   scheduleSignature, fullBackupMailboxKey, failureNotice,
   type ScheduleData,
@@ -16,7 +17,6 @@ import { claimSlot, withLock, LOCK_KEYS, type LockRedis, type LockResult } from 
 import { runInBackground, classifyError, type JobOutcome } from './run-helpers.js';
 import { runSystemBackup } from './system-backup.js';
 import { JobHeartbeat } from './job-progress.js';
-import { fileSha256 } from '../restore/job.js';
 import { dailyExpiry, expireRuns } from './backup-runs.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
@@ -450,11 +450,11 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
         const childStarted = new Date();
         try {
           const outPath = join(tmpdir(), `coremail-backup-${user.mailboxId}-${Date.now()}.zip`);
-          const { messageCount } = await exportZip(user.userId, null, outPath, user.mailboxId);
+          const { messageCount, catalogue } = await exportZip(user.userId, null, outPath, user.mailboxId);
           const s3Key = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
           const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
           // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
-          const stored = await uploadToS3(outPath, s3Key, 'application/zip').finally(() => unlink(outPath).catch(() => undefined));
+          const stored = await storeArchive(outPath, s3Key, 'application/zip', catalogue, async () => ({ mailboxId: user.mailboxId, userId: user.userId, owner: user.email }));
 
           await prisma.backupJob.create({
             data: {
@@ -468,9 +468,13 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
               durationMs: Date.now() - childStarted.getTime(),
               sizeBytes: BigInt(fileSize),
               messageCount,
+              sha256: stored.sha256,
               triggeredBy: opts.triggeredBy ?? 'MANUAL',
               parentJobId: masterJob.id,
-              progressMeta: { phase: 'done', parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email } as never,
+              progressMeta: {
+                phase: 'done', parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email,
+                ...(stored.extraKeys.length ? { extraKeys: stored.extraKeys } : {}),
+              } as never,
               ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
             },
           });
@@ -575,21 +579,21 @@ export async function runSingleMailboxBackup(opts: {
       const outPath = join(tmpdir(), `coremail-mbox-${opts.userId}-${Date.now()}.${opts.format === 'mbox' ? 'mbox' : 'zip'}`);
       const folderIds = opts.folderIds ?? null;
       let messageCount = 0;
+      let catalogue: Catalogue | null = null;
 
       if (opts.format === 'mbox') {
         messageCount = (await exportMbox(opts.userId, folderIds, outPath)).messageCount;
       } else {
-        messageCount = (await exportZip(opts.userId, folderIds, outPath, undefined, { caseReference: opts.caseReference ?? null })).messageCount;
+        ({ messageCount, catalogue } = await exportZip(opts.userId, folderIds, outPath, undefined, { caseReference: opts.caseReference ?? null }));
       }
-      // 10.13: hash of the archive as the admin downloads it (decrypted) — export evidence
-      const sha256 = await fileSha256(outPath);
 
       const s3Key = `mailbox/${opts.userId}/${Date.now()}.${opts.format === 'mbox' ? 'mbox' : 'zip'}`;
       const contentType = opts.format === 'mbox' ? 'application/mbox' : 'application/zip';
       const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
       await hb.update({ phase: 'upload' });
       // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
-      const stored = await uploadToS3(outPath, s3Key, contentType).finally(() => unlink(outPath).catch(() => undefined));
+      const box = await prisma.mailbox.findFirst({ where: { userId: opts.userId }, select: { id: true, user: { select: { email: true } } } }).catch(() => null);
+      const stored = await storeArchive(outPath, s3Key, contentType, catalogue, async () => ({ mailboxId: box?.id ?? null, userId: opts.userId, owner: box?.user?.email ?? null }));
 
       const finishedAt = new Date();
       const meta = hb.stop();
@@ -604,8 +608,9 @@ export async function runSingleMailboxBackup(opts: {
           durationMs: finishedAt.getTime() - startedAt.getTime(),
           sizeBytes: BigInt(fileSize),
           messageCount,
-          sha256,
-          progressMeta: { ...meta, phase: 'done' } as never,
+          // 10.13: hash of the archive as the admin downloads it (decrypted) — export evidence
+          sha256: stored.sha256,
+          progressMeta: { ...meta, phase: 'done', ...(box ? { mailboxId: box.id } : {}), ...(stored.extraKeys.length ? { extraKeys: stored.extraKeys } : {}) } as never,
         },
       });
       return { jobId: job.id, status: 'COMPLETED', total: 1, failed: 0, errorMsg: null };

@@ -164,6 +164,8 @@ export interface ManifestLookup {
   flags: string[];
   /** 9.5: internal date from the archive; null when the manifest has none (or it is invalid). */
   internalDate: Date | null;
+  /** SHA-256 of the entry, when the manifest has one. */
+  sha256?: string;
 }
 
 /** The manifest object, or null when the JSON is not a CoreMail manifest. */
@@ -197,7 +199,7 @@ export function parseManifest(json: string): Map<string, ManifestLookup> | null 
     const folder = typeof r.folder === 'number' ? folders[r.folder] : null;
     if (typeof r.path !== 'string' || !folder) continue;
     const flags = Array.isArray(r.flags) ? r.flags.filter((f): f is string => typeof f === 'string') : [];
-    out.set(r.path, { folder, flags, internalDate: validDate(r.internalDate) });
+    out.set(r.path, { folder, flags, internalDate: validDate(r.internalDate), ...(typeof r.sha256 === 'string' ? { sha256: r.sha256 } : {}) });
   }
   return out;
 }

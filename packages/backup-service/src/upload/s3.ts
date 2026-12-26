@@ -7,10 +7,11 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { stat } from 'node:fs/promises';
 import { createLogger } from '@coremail/core';
 import {
-  createEncryptedFileStream, downloadDescriptor, ENCRYPTED_SUFFIX, ENCRYPTION_METADATA, loadKeyring, openDecryptedStream,
-  type BackupKeyring,
+  createEncryptedFileStream, downloadDescriptor, ENCRYPTED_SUFFIX, ENCRYPTION_METADATA, loadKeyring, openDecryptedStream, openEncryptedRange,
+  type BackupKeyring, type PlainRangeReader,
 } from '../crypto/backup-crypto.js';
 import { backupS3Options } from './config.js';
+import { INDEX_SUFFIX } from '../catalogue/index-file.js';
 import { prisma } from '@coremail/storage';
 import {
   activeRetention, checkDeletable, objectLockParams, objectLockSettingsOf,
@@ -163,19 +164,21 @@ export async function ensureBackupBucket(): Promise<void> {
  *
  * 9.3 review: `opts.timeoutMs` aborts an upload that does not finish (hung
  * connection) so the job fails instead of staying RUNNING; `opts.onProgress`
- * reports uploaded bytes (job heartbeat progress).
+ * reports uploaded bytes (job heartbeat progress). `opts.lock` replaces the Object
+ * Lock parameters of the settings: a companion object gets those of its archive
+ * (returned as `lock`), so both can be deleted from the same moment on.
  */
 export async function uploadToS3(
   localPath: string,
   s3Key: string,
   contentType = 'application/octet-stream',
-  opts: { timeoutMs?: number; onProgress?: (loaded: number) => void } = {},
-): Promise<{ key: string; uri: string }> {
+  opts: { timeoutMs?: number; onProgress?: (loaded: number) => void; lock?: ReturnType<typeof objectLockParams> } = {},
+): Promise<{ key: string; uri: string; lock: ReturnType<typeof objectLockParams> }> {
   const client = getClient();
   const keyring = backupKeyring();
   const fileSize = (await stat(localPath)).size;
   const storedKey = `${s3Key}${ENCRYPTED_SUFFIX}`;
-  const lock = await lockParamsForUpload();
+  const lock = opts.lock ?? await lockParamsForUpload();
 
   log.info({ s3Key: storedKey, fileSize }, 'Uploading encrypted backup to S3');
 
@@ -229,7 +232,7 @@ export async function uploadToS3(
 
   const s3Uri = `s3://${BUCKET}/${storedKey}`;
   log.info({ s3Uri }, 'Upload complete');
-  return { key: storedKey, uri: s3Uri };
+  return { key: storedKey, uri: s3Uri, lock };
 }
 
 /**
@@ -246,6 +249,7 @@ export async function listBackups(prefix: string, client: Pick<S3Client, 'send'>
     do {
       const result = await client.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: prefix, ...(token ? { ContinuationToken: token } : {}) }));
       for (const obj of result.Contents ?? []) {
+        if (obj.Key?.endsWith(INDEX_SUFFIX)) continue; // the index of an archive is no backup of its own
         out.push({ key: obj.Key ?? '', size: obj.Size ?? 0, lastModified: obj.LastModified ?? new Date() });
       }
       token = result.IsTruncated ? result.NextContinuationToken : undefined;
@@ -296,6 +300,52 @@ export async function openBackupDownload(s3Key: string): Promise<{ stream: Reada
   }
   const stream = await openDecryptedStream(obj.stream, backupKeyring());
   return { stream, filename: d.filename, contentType: d.contentType };
+}
+
+/** Stored size of an object; null = it does not exist. */
+export async function objectSize(s3Key: string): Promise<number | null> {
+  try {
+    return (await getClient().send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key }))).ContentLength ?? 0;
+  } catch (err) {
+    if (httpStatusOf(err) === 404) return null;
+    throw err;
+  }
+}
+
+/**
+ * Random access to the plaintext of a stored backup with ranged GETs; rejects when
+ * the key does not match. `readAhead` fetches at least that many bytes at once and
+ * keeps them, for many small reads in ascending order.
+ */
+export async function openPlainRange(s3Key: string, readAhead = 0): Promise<PlainRangeReader> {
+  const client = getClient();
+  const size = await objectSize(s3Key);
+  if (size === null) throw Object.assign(new Error(`NoSuchKey: object ${s3Key} not found`), { name: 'NoSuchKey' });
+  const fetchBytes = async (start: number, end: number): Promise<Buffer> => {
+    const out = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: s3Key, Range: `bytes=${start}-${end - 1}` }));
+    return Buffer.from(await out.Body!.transformToByteArray());
+  };
+  const reader: PlainRangeReader = s3Key.endsWith(ENCRYPTED_SUFFIX)
+    ? await openEncryptedRange(size, backupKeyring(), fetchBytes)
+    : { size, read: async (offset, length) => (length ? fetchBytes(offset, offset + length) : Buffer.alloc(0)) };
+  if (!readAhead) return reader;
+  let at = 0;
+  let buf = Buffer.alloc(0);
+  return {
+    size: reader.size,
+    async read(offset, length) {
+      if (offset < at || offset + length > at + buf.length) {
+        buf = await reader.read(offset, Math.max(length, Math.min(readAhead, reader.size - offset))) as typeof buf;
+        at = offset;
+      }
+      return buf.subarray(offset - at, offset - at + length);
+    },
+  };
+}
+
+/** `length` plaintext bytes at `offset` of a stored backup, without downloading the rest. */
+export async function readPlainRange(s3Key: string, offset: number, length: number): Promise<Buffer> {
+  return (await openPlainRange(s3Key)).read(offset, length);
 }
 
 /**

@@ -4,6 +4,7 @@ import { exportEmlStream } from './mbox.js';
 import { ManifestBuilder, MANIFEST_NAME, MANIFEST_HASH_NAME, manifestHashLine, sha256Hex } from './manifest.js';
 import { prisma, membersFromJson, getObjectStore } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
+import type { Catalogue } from '../catalogue/index-file.js';
 import { NOTEBOOKS_ENTRY } from '../restore/notes.js';
 import { TASK_LISTS_ENTRY, TASK_FILES_PREFIX } from '../restore/tasks.js';
 
@@ -24,6 +25,7 @@ const NOTE_PAGE = 200;
  * 10.13: every entry's SHA-256 is in the manifest (messages: `sha256`, other
  * entries: `files`), the manifest's own hash in `coremail-manifest.sha256`, and an
  * admin export's case reference in the manifest (`opts.caseReference`).
+ * `catalogue` lists the messages for the index stored next to the archive.
  */
 export async function exportZip(
   userId: string | null,
@@ -31,8 +33,10 @@ export async function exportZip(
   outPath: string,
   mailboxId?: string,
   opts: { caseReference?: string | null } = {},
-): Promise<{ fileCount: number; messageCount: number; sizeBytes: number }> {
+): Promise<{ fileCount: number; messageCount: number; sizeBytes: number; catalogue: Catalogue }> {
   return new Promise((resolve, reject) => {
+    // shortcut: held in memory like the manifest (about 1 KB per message), a spool file if mailboxes grow past ~1M messages
+    const catalogue: Catalogue = { createdAt: new Date(), rows: [] };
     const output = createWriteStream(outPath);
     const archive = archiver('zip', { zlib: { level: 6 } });
 
@@ -41,7 +45,7 @@ export async function exportZip(
 
     output.on('close', () => {
       log.info({ userId, fileCount, messageCount, sizeBytes: archive.pointer() }, 'ZIP export complete');
-      resolve({ fileCount, messageCount, sizeBytes: archive.pointer() });
+      resolve({ fileCount, messageCount, sizeBytes: archive.pointer(), catalogue });
     });
     output.on('error', reject);
     archive.on('error', reject);
@@ -49,11 +53,16 @@ export async function exportZip(
 
     // Run async generator and append entries
     (async () => {
-      const manifest = new ManifestBuilder(userId ?? '', new Date(), opts.caseReference ?? null);
+      const manifest = new ManifestBuilder(userId ?? '', catalogue.createdAt, opts.caseReference ?? null);
       for await (const entry of exportEmlStream(userId, folderIds, mailboxId)) {
         const name = `mail/${entry.filename}`;
         archive.append(entry.content, { name });
-        manifest.add(name, entry.folder, entry.flags, entry.date, entry.content.length, entry.internalDate, sha256Hex(entry.content));
+        const sha256 = sha256Hex(entry.content);
+        manifest.add(name, entry.folder, entry.flags, entry.date, entry.content.length, entry.internalDate, sha256);
+        catalogue.rows.push({
+          ...entry.head, path: name, folder: entry.folder, flags: entry.flags, internalDate: entry.internalDate, date: entry.date,
+          size: entry.content.length, sha256,
+        });
         fileCount++;
         messageCount++;
       }

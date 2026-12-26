@@ -152,6 +152,8 @@ export interface EmlEntry {
   date: Date;
   /** 9.5: internal date (arrival in the mailbox) — manifest + restore. */
   internalDate: Date;
+  /** Header fields for the index of the backup (catalogue/index-file.ts), from the row already loaded. */
+  head: { uid: number; subject: string; from: string; fromName: string; to: string[]; messageId: string | null; attachments: boolean };
 }
 
 /**
@@ -184,6 +186,10 @@ export async function* exportEmlStream(
       yield {
         filename: `${folderName}/${msg.uid}.eml`, content, folder: exactName,
         flags: Array.isArray(msg.flags) ? msg.flags : [], date: new Date(msg.date), internalDate: internalDateOf(msg),
+        head: {
+          uid: msg.uid, subject: msg.subject ?? '', from: msg.fromAddr ?? '', fromName: msg.fromName ?? '', to: msg.toAddrs ?? [],
+          messageId: msg.messageId, attachments: (msg.attachments ?? []).some((a) => !a.inline),
+        },
       };
     }
   }

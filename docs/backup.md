@@ -121,6 +121,12 @@ prefix `backups/` of the mail object store, which is unused, not to the backup b
   manifest (`caseReference`). Starting an export writes the audit row `backup.mailbox.trigger`
   (format, case reference), downloading it `backup.job.download` (owner, case reference, archive
   hash); an archive download stays `backup.archive.download`. The restore ignores the hash file.
+- **Index:** next to every ZIP archive lies `<archive>.zip.index.enc`, encrypted with the same key and
+  under the same Object Lock date (one built later has no lock, so it never outlives its archive). It lists every message with folder, flags, dates, sender, first
+  recipients, subject, size, SHA-256 and its position in the ZIP — never message text. It is deleted
+  with its archive. An archive without index (older backups) is read once when it is opened for the
+  first time; a job builds the index meanwhile. Without a manifest the folders come from
+  the paths in the ZIP. An index that cannot be written never fails the backup.
 
 ## 3. Restore (BCP → Backup & Restore → Wiederherstellen)
 
@@ -208,6 +214,45 @@ Rules:
 - MBOX cannot represent a message without a final line break; such messages come back with CRLF
   appended (messages received over SMTP/IMAP always end with one).
 
+### Single messages and folders
+
+Messages can be picked from a ZIP backup instead of restoring all of it. All paths below
+`/api/v1/admin/backups`; a backup is named by `job` (job id) or `key` (archive key):
+
+| Route | Purpose |
+|---|---|
+| `GET /restore-points?mailboxId=` | the backups that contain a mailbox (id of the mailbox or its user), newest first; also for a deleted mailbox |
+| `GET /archives/browse/folders` | folders with message counts; 202 `{ status: "preparing", jobId, progress }` while the index is being built |
+| `GET /archives/browse/messages?folder=&q=&from=&to=&cursor=` | 100 messages per page, newest first; `q` searches subject, sender and recipients, `from` / `to` are UTC days (both included) of the received time |
+| `POST /restore-items` | `{ job \| key, paths \| folder \| all, target }` → 202 with the restore job |
+| `POST /archives/download-items` | the same selection: one message as `.eml`, several as a ZIP of `.eml` files in their folders |
+
+- **Target** (required): `original` = the original folders, missing ones are created again;
+  `restore-folder` = `Wiederhergestellt <date of the backup>` in the original mailbox; `mailbox` with
+  `mailboxId` = that restore folder in another mailbox, never its own folders. When that is not the mailbox
+  of the backup, the answer is 409 `RESTORE_TARGET_MISMATCH` until `confirmTarget` names the target
+  (address, user id or mailbox id). A mailbox that was deleted and created again with the same
+  address is another mailbox when the backup recorded the id of the old one.
+- Messages that cannot be read while the index of an older backup is built are not listed; their number is
+  `skipped` in the folder list, in the result of a restore of a folder or everything, and in the header
+  `X-Backup-Skipped` of a download.
+- The rules above apply unchanged (original bytes, received time, flags, no duplicates, one restore per
+  mailbox, quota check with `force`). Only messages are restored: `all` does not bring back contacts, notes
+  or tasks — use the restore of the whole archive for that.
+- Every message is compared with the SHA-256 in the index before it is stored or delivered. A
+  download that meets a changed message is broken off, so an incomplete file never looks complete.
+- At most 1000 single messages per request; a folder or `all` has no such limit, only
+  `BACKUP_RESTORE_MAX_BYTES`. A restore of up to 100 messages reads them one by one from the
+  backup storage, a larger one downloads the archive once; a download to the browser always reads one by one.
+- MBOX backups cannot be browsed; restore them as a whole.
+- **Privacy:** listing a backup shows senders and subjects to an administrator. Only
+  ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT can do it, there is no route that shows message
+  text, and every look is in the audit log (`backup.archive.browse`, one row per administrator, backup
+  and hour), like every restore (`backup.restore.items`) and download (`backup.download.items`). Where a
+  works council exists, agree with it on who may browse backups and on what occasion.
+
+### API of the whole-archive restore
+
 API: `POST /api/v1/admin/backups/restore` `{ jobId | key, targetUserId?, mode, folderId? }` →
 202 `{ jobId, targetFolder }`; `POST /api/v1/admin/backups/import/:userId?mode=subfolder|original|folder&folderId=`
 (raw body) → 202 `{ jobId, format, encrypted }`. Audit action `backup.restore`. Rights:
@@ -280,8 +325,10 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
   `scheduler/automation.test.ts`, `upload/object-lock.test.ts` and `scheduler/retention-purge.test.ts`
   (10.13: lock settings, refusal of locked deletes; expiry of whole runs, pins, manual backups,
   preview), `scheduler/retention-tiers.test.ts` (keep rules), `scheduler/overview.test.ts` (state
-  rules, overview, run list), the 10.13 ZIP evidence test in
+  rules, overview, run list), `restore/items.test.ts` (index, browsing, restore and download of single
+  messages against an in-memory S3 server), the 10.13 ZIP evidence test in
   `restore/restore-roundtrip.test.ts` (per-file hashes, manifest hash, case reference).
 - e2e step `backup` (docs/e2e.md): mailbox backup of B → restore of the stored archive into A →
-  IMAP sees the messages byte-exact with flags and the original INTERNALDATE, re-run and upload add nothing, recommended schedules,
+  IMAP sees the messages byte-exact with flags and the original INTERNALDATE, re-run and upload add nothing;
+  two deleted messages picked from the backup and restored to their folder; recommended schedules,
   system backup run-now (`PGDMP`).

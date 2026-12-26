@@ -18,9 +18,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Backups: optional retention for manual backups (`GET` / `PUT /admin/backups/settings/retention`). The default is unchanged: they are kept until they are deleted. Backups made before it is switched on never expire.
 - Backups: `GET /admin/backups/runs` lists backup runs with result, reason for keeping, expiry date, pin and lock. `GET /admin/backups/overview` reports the overall state with reasons, mailbox coverage, storage use and a calendar.
 - Backups: every automatically removed backup writes an audit row `backup.expire`.
+- Backups: single messages, a folder or all messages of a ZIP backup can be restored to their original place, into a restore folder or into another mailbox (`POST /admin/backups/restore-items`), or downloaded as `.eml` or ZIP (`POST /admin/backups/archives/download-items`). Folders and messages of a backup can be listed and searched by sender and subject (`GET /admin/backups/restore-points`, `GET /admin/backups/archives/browse/folders` and `/messages`); message text is not shown. Only organization and compliance administrators have access, and every use is in the audit log.
+- Backups: every new ZIP backup gets an encrypted index next to the archive. For older backups it is built when the backup is opened for the first time.
+- Admin panel: guided restore on the page Backup & Restore. Five steps lead from the mailbox to the backup, the messages, the target and a summary; selected messages can also be downloaded as EML. Restoring a whole archive and importing a backup file stay available from the first step.
 
 ### Changed
 
+- Admin panel: the page Backup & Restore is rebuilt with three tabs: overview (state with its reasons, four figures, month calendar with the runs of each day), mailboxes (last backup and stored backups of every mailbox) and restore. Schedules, keep rules with a preview, the retention of manual backups, encryption and object lock are in the side panel "Settings". Deleting a full backup now also deletes its archives, after a confirmation.
 - Backups: the recommended schedules also keep 7 daily, 4 weekly and 6 monthly backups. Existing schedules are not changed.
 - Backups: the job entries of removed backups stay for 400 days with the status `EXPIRED` instead of being deleted with the archive.
 - Documentation: the 365-day storage rule does not apply to the built-in backups.

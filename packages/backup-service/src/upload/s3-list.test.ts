@@ -18,6 +18,7 @@ test('listBackups: reads all pages, newest first, then cuts to LIST_MAX (mailbox
       Key: `full-backup/2026-01-01/run1/u${String(i).padStart(6, '0')}_at_ex.test.zip.enc`, Size: 1, LastModified: new Date(Date.UTC(2026, 0, 1) + i * 1000),
     })),
     { Key: 'mailbox/u1/1766300000000.zip.enc', Size: 2, LastModified: new Date('2026-12-21T02:00:00Z') },
+    { Key: 'mailbox/u1/1766300000000.zip.index.enc', Size: 1, LastModified: new Date('2026-12-21T02:00:01Z') }, // no backup of its own
     { Key: 'system/2026-12-20/j1/coremail-db.dump.enc', Size: 3, LastModified: new Date('2026-12-20T01:30:00Z') },
   ];
   const PAGE = 1000;

@@ -1,6 +1,7 @@
 /** GET /backup/admin/runs: backup runs with result, retention state, pin and lock. */
 import { prisma } from '@coremail/storage';
 import { loadRuns, metaOf, retentionEnforcedSince, runLocks, runResult, verdictsOf, type RunResult } from './backup-runs.js';
+import { NO_BACKUP_SCOPES } from './job-progress.js';
 import type { KeepReason, RetentionPolicy, RetentionVerdict } from './retention-tiers.js';
 
 const RUNS_PAGE = 50;
@@ -54,7 +55,7 @@ export async function listRuns(
   const page = await prisma.backupJob.findMany({
     where: {
       parentJobId: null,
-      ...(q.day ? { createdAt: q.day } : { scope: { not: 'restore' } }),
+      ...(q.day ? { createdAt: q.day, scope: { not: 'index' } } : { scope: { notIn: NO_BACKUP_SCOPES } }),
       ...(q.scheduleId ? { scheduleId: q.scheduleId } : {}),
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

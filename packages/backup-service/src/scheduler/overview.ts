@@ -2,6 +2,7 @@
 import { statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { CronTime } from 'cron';
+import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { prisma } from '@coremail/storage';
 import { archiveKeyInfo } from '../restore/source.js';
 import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
@@ -93,7 +94,7 @@ async function loadMailboxes(archives: ReadonlyArray<Archive & { createdAt: Date
   }).sort((a, b) => a.email.localeCompare(b.email));
 }
 
-const RUN_WHERE = { parentJobId: null, scope: { not: 'restore' } };
+const RUN_WHERE = { parentJobId: null, scope: { notIn: NO_BACKUP_SCOPES } };
 const RUN_SELECT = { id: true, scope: true, status: true, createdAt: true, errorClass: true, progressMeta: true, scheduleId: true } as const;
 
 export async function buildOverview(
@@ -106,7 +107,7 @@ export async function buildOverview(
     probes.store(), probes.tempFree(),
     prisma.backupSchedule.findMany({ where: { enabled: true } }),
     prisma.backupJob.findMany({
-      where: { scope: { not: 'restore' }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
+      where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
       select: { id: true, parentJobId: true, scope: true, userId: true, downloadUrl: true, sizeBytes: true, createdAt: true },
     }),
     prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: utcRange(month)! }, select: RUN_SELECT }),

@@ -7,13 +7,15 @@ export function parseLimit(raw: unknown, fallback: number, max: number): number 
   return Math.min(n, max);
 }
 
-/** Routes that expose or write mailbox CONTENT (per-mailbox backup, downloads, import, 9.3 restore). */
+/** Routes that expose or write mailbox CONTENT (per-mailbox backup, downloads, import, 9.3 restore, the messages in a backup). */
 const MAILBOX_DATA_ROUTES: ReadonlyArray<RegExp> = [
   /^\/backup\/admin\/mailbox\/[^/]+\/?$/,
   /^\/backup\/admin\/download\/[^/]+\/?$/,
   /^\/backup\/admin\/archive\/download\/?$/,
   /^\/backup\/admin\/import\/[^/]+\/?$/,
   /^\/backup\/admin\/restore\/?$/,
+  /^\/backup\/admin\/restore-(points|items)\/?$/,
+  /^\/backup\/admin\/archives\/(browse\/(folders|messages)|download-items)\/?$/,
 ];
 
 /**

@@ -13,9 +13,11 @@ function matches(row: Row, where: Where = {}): boolean {
     if (k === 'OR') return (w as Where[]).some((o) => matches(row, o));
     const v = row[k] ?? null;
     if (w === null || typeof w !== 'object') return v === w;
+    if ('path' in w) return (v as Where | null)?.[(w as { path: string[] }).path[0]!] === (w as unknown as { equals: unknown }).equals; // one-level JSON path
     return Object.entries(w).every(([op, x]) => {
       if (op === 'in') return (x as unknown[]).includes(v);
       if (op === 'not') return v !== x;
+      if (op === 'notIn') return !(x as unknown[]).includes(v);
       if (op === 'gte') return v !== null && (time(v) as number) >= (time(x) as number);
       if (op === 'lt') return v !== null && (time(v) as number) < (time(x) as number);
       throw new Error(`fake-db: operator ${op}`);
@@ -58,7 +60,11 @@ function table(rows: Row[], defaults: () => Omit<Row, 'id'> = () => ({})): Table
         return {};
       },
       update: async (a: Args) => { if (!(await updateMany(a)).count) throw new Error('not found'); return {}; },
-      create: async (a: Args) => { rows.push({ id: `row${rows.length}`, ...defaults(), ...a.data }); return {}; },
+      create: async (a: Args) => {
+        const row = { id: `row${rows.length}`, createdAt: new Date(), ...defaults(), ...a.data };
+        rows.push(row);
+        return { ...row };
+      },
       deleteMany: async (a: Args) => {
         const gone = rows.filter((r) => matches(r, a.where));
         for (const r of gone) rows.splice(rows.indexOf(r), 1);

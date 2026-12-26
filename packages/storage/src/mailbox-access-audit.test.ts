@@ -15,7 +15,7 @@ process.env['PEPPER'] ??= 'test-pepper-0123456789abcdef0123456789abcd';
 
 const {
   recordMailboxAccess, accessAuditRow, accessAggregationKey, isAggregatedAccess, claimLocally, accessPurgeCutoff,
-  purgeMailboxAccessAudit, claimShared, resetLocalAccessClaims, MAILBOX_ACCESS_ACTION_PREFIX, OPEN_AGGREGATION_SECONDS,
+  purgeMailboxAccessAudit, claimShared, releaseShared, resetLocalAccessClaims, MAILBOX_ACCESS_ACTION_PREFIX, OPEN_AGGREGATION_SECONDS,
   SHARED_CLAIM_TIMEOUT_MS,
 } = await import('./mailbox-access-audit.js');
 
@@ -123,6 +123,17 @@ test('shared claim: SET NX EX on Redis — one row across processes; the holder 
   assert.equal(redis.calls.length, 2);
   assert.equal(await claimShared('k-shared', 3600, redis, 4000), false);
   assert.equal(redis.calls.length, 2, 'a key held elsewhere is not asked again at once');
+});
+
+test('shared claim: a released claim can be taken again, here and by other processes', async () => {
+  resetLocalAccessClaims();
+  const redis = { ...fakeRedis(), del: async (key: string) => { deleted.push(key); return 1; } };
+  const deleted: string[] = [];
+  assert.equal(await claimShared('k-rel', 3600, null, 1000), true);
+  await releaseShared('k-rel', redis);
+  assert.deepEqual(deleted, ['k-rel']);
+  assert.equal(await claimShared('k-rel', 3600, null, 1001), true);
+  await releaseShared('k-rel', { ...redis, del: async () => { throw new Error('ECONNRESET'); } });
 });
 
 test('shared claim: Redis not ready, failing or slow → per-process fallback (never blocks, never stops auditing)', async () => {

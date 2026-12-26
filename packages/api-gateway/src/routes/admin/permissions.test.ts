@@ -333,6 +333,11 @@ test('server guards admit an action route exactly when the role has the action',
     { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'GET',  path: `${P}/backups/archive/download?key=x` },
     { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'POST', path: `${P}/backups/import/u_user?folderId=f` },
     { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'POST', path: `${P}/backups/mailbox/u_user` },
+    { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'GET',  path: `${P}/backups/restore-points?mailboxId=m` },
+    { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'GET',  path: `${P}/backups/archives/browse/folders?job=j` },
+    { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'GET',  path: `${P}/backups/archives/browse/messages?job=j` },
+    { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'POST', path: `${P}/backups/restore-items` },
+    { action: 'backupMailboxData', ok: has('backupMailboxData'), method: 'POST', path: `${P}/backups/archives/download-items` },
   ];
   const mismatches: string[] = [];
   for (const p of probes) {

@@ -10,7 +10,7 @@ import { createLogger, getRedisClient } from '@coremail/core';
 import { deleteObject, objectRetention } from '../upload/s3.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { newestArchivePerMailbox } from './schedule-input.js';
-import { RUNNING_STATUSES } from './job-progress.js';
+import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './job-progress.js';
 import { LOCK_KEYS, withLock, type LockRedis } from './locks.js';
 import { evaluateRetention, type RetentionPolicy, type RetentionRun, type RetentionVerdict } from './retention-tiers.js';
 
@@ -18,6 +18,7 @@ const log = createLogger('backup:expiry');
 
 /** Rows of expired and failed backups are kept this long (backup calendar). */
 export const JOB_ROW_DAYS = 400;
+const INDEX_JOB_DAYS = 7;
 
 const JOB_SELECT = {
   id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
@@ -121,7 +122,7 @@ export async function backfillParentJobIds(): Promise<number> {
 export async function loadRuns(scheduleId: string | null): Promise<{ runs: BackupRun[]; keep: Set<string> }> {
   const jobs = await prisma.backupJob.findMany({
     // an EXPIRED system backup can still own its object manifest (dump deleted by hand)
-    where: { scheduleId, scope: { not: 'restore' }, OR: [{ status: { not: 'EXPIRED' } }, { scope: 'system' }] },
+    where: { scheduleId, scope: { notIn: NO_BACKUP_SCOPES }, OR: [{ status: { not: 'EXPIRED' } }, { scope: 'system' }] },
     orderBy: { createdAt: 'desc' },
     select: JOB_SELECT,
   }) as JobRow[];
@@ -292,7 +293,8 @@ async function expireRunsLocked(
 
 /**
  * Once a day: manual backups older than BackupSettings.manualRetentionDays (null =
- * kept until deleted) and job rows without an archive after JOB_ROW_DAYS.
+ * kept until deleted), job rows without an archive after JOB_ROW_DAYS and the rows
+ * of index jobs after INDEX_JOB_DAYS.
  */
 export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {}): Promise<number> {
   const settings = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
@@ -301,10 +303,11 @@ export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {})
   await prisma.backupJob.deleteMany({
     where: {
       createdAt: { lt: new Date(now.getTime() - JOB_ROW_DAYS * 86_400_000) },
-      scope: { not: 'restore' }, downloadUrl: null, pinnedAt: null,
+      scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: null, pinnedAt: null,
       OR: [{ status: 'EXPIRED' }, { status: 'FAILED', scheduleId: { not: null } }],
     },
   });
+  await prisma.backupJob.deleteMany({ where: { scope: 'index', createdAt: { lt: new Date(now.getTime() - INDEX_JOB_DAYS * 86_400_000) } } });
   return removed;
 }
 
@@ -389,7 +392,7 @@ export async function isArchivePinned(key: string): Promise<boolean> {
  */
 export async function setRunPin(jobId: string, pin: { userId: string; note: string | null } | null): Promise<{ jobId: string } | 'not-found' | 'no-archive'> {
   const job = await prisma.backupJob.findUnique({ where: { id: jobId }, select: { id: true, scope: true, status: true, parentJobId: true } });
-  if (!job || job.scope === 'restore') return 'not-found';
+  if (!job || NO_BACKUP_SCOPES.includes(job.scope)) return 'not-found';
   const runId = job.parentJobId ?? job.id;
   if (!pin) {
     await prisma.backupJob.updateMany({ where: { OR: [{ id: runId }, { parentJobId: runId }] }, data: { pinnedAt: null, pinnedBy: null, pinNote: null } });

@@ -260,6 +260,10 @@ rest of `/backups`:
 | `PUT /backups/schedules/:id` (keep rules) | unchanged: write on servers |
 | `GET /backups/settings/retention` | read on servers |
 | `PUT /backups/settings/retention` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.retention.update` |
+| `GET /backups/restore-points` | mailbox data: ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT only |
+| `GET /backups/archives/browse/folders`, `GET /backups/archives/browse/messages` | mailbox data (senders and subjects), same two roles although it is a GET; audit `backup.archive.browse`, one row per admin, archive and hour |
+| `POST /backups/restore-items` | mailbox data, same two roles; audit `backup.restore.items` |
+| `POST /backups/archives/download-items` | mailbox data, same two roles; audit `backup.download.items` |
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP

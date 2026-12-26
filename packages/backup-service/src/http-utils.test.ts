@@ -81,6 +81,18 @@ test('backup lifecycle routes: runs, overview, pin, retention preview', () => {
   assert.equal(isBackupAdmin('COMPLIANCE_MANAGEMENT', 'PUT', '/backup/admin/settings/retention'), false);
 });
 
+test('the messages in a backup are mailbox data: listing, restore and download', () => {
+  for (const [method, path] of [
+    ['GET', 'restore-points'], ['GET', 'archives/browse/folders'], ['GET', 'archives/browse/messages'], ['POST', 'restore-items'], ['POST', 'archives/download-items'],
+  ] as const) {
+    for (const p of [path, path.toUpperCase(), `${path[0]!.toUpperCase()}${path.slice(1)}`, `${path}/`].map((x) => `/backup/admin/${x}`)) {
+      assert.equal(isMailboxDataRoute(p), true, p);
+      for (const role of ['SERVER_MANAGEMENT', 'VIEW_ONLY_ORG', 'HYGIENE_MANAGEMENT']) assert.equal(isBackupAdmin(role, method, p), false, `${role} ${p}`);
+      for (const role of ['ORGANIZATION_MANAGEMENT', 'COMPLIANCE_MANAGEMENT']) assert.equal(isBackupAdmin(role, method, p), true, `${role} ${p}`);
+    }
+  }
+});
+
 test('mailbox-data classification is case-insensitive; the app routes case-sensitively (9.1)', async () => {
   for (const p of ['/backup/admin/DOWNLOAD/job1', '/Backup/Admin/Mailbox/u1', '/backup/admin/ARCHIVE/download', '/BACKUP/ADMIN/IMPORT/u1']) {
     assert.equal(isMailboxDataRoute(p), true, p);
