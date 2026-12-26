@@ -13,6 +13,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.25.1] — 2026-12-26 — Admin panel: readable small text, pressed state on buttons and links
+
+### Fixed
+
+- Admin panel: small text is 12 px and 13 px at the default display size (was 10.5 px and 12.25 px). The sidebar is slightly wider for it.
+- Admin panel: the display size is a share of the browser's text size instead of a fixed pixel value, so a larger text size set in the browser applies to the admin panel as well.
+- Admin panel: buttons and links answer a press. Secondary and ghost buttons get a pressed colour, and tabs, menu rows, sort headers and text links dim while pressed.
+- Admin panel: the dashboard menu "Display" closes with Escape, and in a narrow window it no longer opens under the sidebar.
+- Admin panel: with "more contrast" set in the operating system, separators and the faintest text are stronger; with forced colours, switches and selected entries stay recognisable.
+
+---
+
 ## [10.25.0] — 2026-12-26 — Password generator in the mailbox dialogs, compact attack card
 
 ### Added

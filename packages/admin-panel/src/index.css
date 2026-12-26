@@ -22,8 +22,8 @@
   html { font-size: 87.5%; }
 
   /* Every control answers a press: the .btn classes and utilities bring their own pressed state,
-     this covers the rest (tabs, menu rows, sort headers, text links) */
-  button:not(:disabled):not([class*="btn-"]):active, a:not([class*="btn-"]):active, summary:active { opacity: 0.65; }
+     this covers the rest (tabs, menu rows, sort headers, text links); :where() keeps it below every utility */
+  :where(button:not(:disabled):not([class*="btn-"]), a:not([class*="btn-"]), summary):active { opacity: 0.65; }
 
   /* SC 2.4.7 / 2.4.11: a visible focus indicator on every focusable element */
   :focus-visible {
@@ -104,3 +104,15 @@
   pointer-events: none;
 }
 
+
+/* More contrast asked for: separators become control-strength lines, the faintest text one step stronger */
+@media (prefers-contrast: more) {
+  :root, :root.dark { --line: var(--line-strong); --fg-subtle: var(--fg-muted); }
+}
+
+/* Forced colours drop backgrounds: state that only a fill showed gets a system colour or an outline */
+@media (forced-colors: active) {
+  [data-switch][aria-checked="true"] { background: Highlight; }
+  [data-switch] > span { background: ButtonText; }
+  [aria-current]:not(:focus-visible), [aria-selected="true"]:not(:focus-visible), [aria-pressed="true"]:not(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
+}

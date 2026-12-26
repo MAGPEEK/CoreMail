@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, createContext, useContext, type ReactElement } from 'react';
+import { useState, useRef, useEffect, createContext, useContext, type ReactElement, useLayoutEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
@@ -242,9 +242,29 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
     function onDocClick(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     }
+    // Escape closes the popover — during a drag it only cancels the drag (usePointerDrag)
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== 'Escape' || draggingIndex !== null) return;
+      const trigger = ref.current?.previousElementSibling as HTMLElement | null | undefined;
+      onClose();
+      trigger?.focus();
+    }
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [onClose]);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [onClose, draggingIndex]);
+
+  // The header wraps in a narrow window and the button lands at the left: open to the right there,
+  // otherwise the menu would run under the sidebar
+  const [alignLeft, setAlignLeft] = useState(false);
+  useLayoutEffect(() => {
+    const left = ref.current?.getBoundingClientRect().left ?? 0;
+    const sidebarRight = document.querySelector('aside')?.getBoundingClientRect().right ?? 0;
+    if (left < sidebarRight) setAlignLeft(true);
+  }, []);
 
   const catalogById = new Map(WIDGET_CATALOG.map((w) => [w.id, w]));
   const orderedItems = order
@@ -258,7 +278,7 @@ function WidgetSettingsPopover({ onClose }: { onClose: () => void }) {
   return (
     <div
       ref={ref}
-      className="absolute right-0 top-full mt-2 w-96 bg-surface rounded-lg border border-line shadow-xl z-20"
+      className={`absolute ${alignLeft ? 'left-0' : 'right-0'} top-full mt-2 w-96 max-w-[calc(100vw-2rem)] bg-surface rounded-lg border border-line shadow-xl z-20`}
     >
       <div className="px-4 py-3 border-b border-line flex items-center justify-between">
         <div>

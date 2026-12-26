@@ -2,7 +2,7 @@
 // h-6 w-11  — Track 44 × 24 px, 2 px border (line-strong when off: >= 3:1 boundary)
 // h-4 w-4   — Knob  16 × 16 px
 // Inactive: translate-x-0.5   (4 px from the outer left edge)
-// Active:   translate-x-[22px] (4 px from the outer right edge)
+// Active:   translate-x-[1.375rem] (4 px from the outer right edge)
 
 export function Toggle({
   active,
@@ -20,6 +20,7 @@ export function Toggle({
     <button
       type="button"
       role="switch"
+      data-switch
       aria-checked={active}
       {...(label ? { 'aria-label': label } : {})}
       onClick={onToggle}
@@ -30,7 +31,7 @@ export function Toggle({
     >
       <span
         className={`inline-block h-4 w-4 transform rounded-full shadow transition-transform ${
-          active ? 'translate-x-[22px] bg-surface' : 'translate-x-0.5 bg-fg-subtle'
+          active ? 'translate-x-[1.375rem] bg-surface' : 'translate-x-0.5 bg-fg-subtle'
         }`}
       />
     </button>
