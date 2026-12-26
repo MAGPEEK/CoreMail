@@ -55,7 +55,7 @@ export function BackupsPage() {
   });
   /** A stored archive: straight to the selection. MBOX cannot be browsed, it opens the form for whole archives. */
   const openRestore = (key: string) => {
-    const to = flowAddress({ ...NEW_FLOW, ...(archiveKeyInfo(key).format === 'zip' ? { step: 3 } : { view: 'archive' }), key });
+    const to = flowAddress({ ...NEW_FLOW, ...(archiveKeyInfo(key).format !== 'mbox' ? { step: 3 } : { view: 'archive' }), key });
     setParams(to.params, { state: to.state });
   };
   /** After every start: today's runs show the progress. */

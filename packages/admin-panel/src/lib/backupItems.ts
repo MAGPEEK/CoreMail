@@ -14,7 +14,8 @@ export interface RestorePoint {
   createdAt: string;
   sizeBytes: number;
   messageCount: number | null;
-  format: 'zip' | 'mbox';
+  format: 'zip' | 'mbox' | 'snapshot';
+  logicalBytes?: number | null;
   browsable: boolean;
   indexed: boolean;
   triggeredBy: string;

@@ -197,7 +197,7 @@ export function ArchiveActions(props: {
   const { download, onRestore, onDelete } = props;
   const startDownload = async (d: { path: string; file: string }) => {
     try {
-      // `.enc` objects are decrypted by the server — the file is the plaintext archive
+      // `.enc` objects are decrypted by the server — the file is the plaintext archive (incremental: a ZIP)
       await downloadFileNamed(d.path, d.file, contentDispositionName);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('arx_bk_download_failed'));

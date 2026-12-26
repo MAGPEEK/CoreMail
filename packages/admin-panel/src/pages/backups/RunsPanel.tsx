@@ -12,7 +12,7 @@ import { useAccessStore } from '../../store/access.js';
 import { backupCapabilities } from '../../lib/permissions.js';
 import { backupFileName } from '../../lib/backupNames.js';
 import { skippedCount } from '../../lib/backupItems.js';
-import { canDownloadJob, canRestoreJob, restoreSummary } from '../../lib/backupRestore.js';
+import { canDownloadJob, canRestoreJob, formatLabel, restoreSummary } from '../../lib/backupRestore.js';
 import {
   fill, fullRunKeys, retentionChips, scopeKey, triggerKey, RESULT_LABELS, type BackupRun,
 } from '../../lib/backupOverview.js';
@@ -48,7 +48,7 @@ export function RunsPanel({ day, onClose, onRestore }: { day: string | null; onC
   const role = useAccessStore((s) => s.role);
   const runsQuery = useRuns(day);
   const runs = useMemo(() => runsQuery.data?.pages.flatMap((p) => p.items) ?? [], [runsQuery.data]);
-  // format, case reference, archive and restore result are only in the job rows
+  // case reference, archive and restore result are only in the job rows
   // shortcut: the API returns the newest 200 job rows, older runs miss these details; add them to GET /runs when that matters
   const { data: jobs = [] } = useJobs();
   const jobById = useMemo(() => new Map(jobs.map((j) => [j.id, j])), [jobs]);
@@ -56,7 +56,7 @@ export function RunsPanel({ day, onClose, onRestore }: { day: string | null; onC
   const freshKeys = useFreshArchiveKeys();
 
   const unpin = useBackupWrite((id: string) => api.delete(`/admin/backups/jobs/${id}/pin`), () => t('bkp_unpinned'));
-  const retry = useBackupWrite((userId: string) => api.post(`/admin/backups/mailbox/${userId}`, { format: 'zip' }), () => t('bkp_started'));
+  const retry = useBackupWrite(({ userId, format }: { userId: string; format: string }) => api.post(`/admin/backups/mailbox/${userId}`, { format }), () => t('bkp_started'));
   const remove = useBackupWrite(async (list: BackupRun[]) => {
     const keys = list.some((r) => r.scope === 'full' && r.archives > 0) ? await freshKeys() : [];
     const plan = list.map((r) => ({ run: r, keys: r.scope === 'full' ? fullRunKeys(r.id, keys) : [] }));
@@ -96,7 +96,7 @@ export function RunsPanel({ day, onClose, onRestore }: { day: string | null; onC
     },
     {
       key: 'result', header: t('bkp_col_result'), sortValue: (r) => r.result,
-      cell: (r) => <ResultCell run={r} job={jobById.get(r.id)} {...(caps.mailboxData ? { onRetry: (id: string) => retry.mutate(id) } : {})} busy={retry.isPending} />,
+      cell: (r) => <ResultCell run={r} job={jobById.get(r.id)} {...(caps.mailboxData ? { onRetry: (userId: string) => retry.mutate({ userId, format: r.format ?? 'zip' }) } : {})} busy={retry.isPending} />,
     },
     {
       key: 'size', header: t('bk_col_size'), sortValue: (r) => r.sizeBytes, headerClassName: 'text-right',
@@ -161,8 +161,9 @@ export function RunsPanel({ day, onClose, onRestore }: { day: string | null; onC
 function RunCell({ run, job }: { run: BackupRun; job: BackupJob | undefined }) {
   const t = useT();
   const fmt = useFmt();
+  const format = job?.format ?? run.format;
   const details = [
-    run.userEmail ?? run.scheduleName, run.scope === 'restore' ? null : t(triggerKey(run.triggeredBy)), job?.format.toUpperCase(), job?.caseReference,
+    run.userEmail ?? run.scheduleName, run.scope === 'restore' ? null : t(triggerKey(run.triggeredBy)), format && formatLabel(format, t('bkp_fmt_snapshot')), job?.caseReference,
   ].filter(Boolean).join(' · ');
   return (
     <div className="min-w-[14rem]">

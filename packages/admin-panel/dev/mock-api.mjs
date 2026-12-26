@@ -321,6 +321,7 @@ const backupState = {
   schedules: [
     { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(1), lastStatus: 'PARTIAL' },
     { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(1, 1), lastStatus: 'COMPLETED' },
+    { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 30, ...NO_KEEP, lastRunAt: dayAt(1, 4), lastStatus: 'COMPLETED' },
   ],
   runs: [],
 };
@@ -350,6 +351,7 @@ backupState.runs.push(
   mockRun('gone1', 'user', dayAt(5, 10), { userId: 'u8', triggeredBy: 'MANUAL', messageCount: 47, sizeBytes: 12e6 }), // mailbox deleted since
   mockRun('goneshared1', 'user', dayAt(6, 10), { triggeredBy: 'MANUAL', userEmail: 'old-team@example.test', messageCount: 283, sizeBytes: 9e6 }), // shared mailbox deleted since
   mockRun('mbox1', 'user', dayAt(7, 10), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'MANUAL', messageCount: 4990, sizeBytes: 88e6, format: 'mbox' }),
+  mockRun('snap1', 'user', dayAt(2, 4), { userId: 'u1', userEmail: 'anna@example.test', scheduleId: 'bs3', scheduleName: 'Incremental (anna)', messageCount: 5200, sizeBytes: 3e6, logicalBytes: 96e6, format: 'snapshot' }),
   mockRun('res1', 'restore', dayAt(1, 11), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'RESTORE', archives: 0, sizeBytes: 0 }),
 );
 
@@ -365,7 +367,7 @@ function backupObjects() {
       add(`full-backup/${day}/${r.id}/shared/team_at_example.test.zip.enc`, 40e6);
     } else if (r.scope === 'system') add(`system/${day}/${r.id}/coremail-db.dump.enc`, r.sizeBytes);
     else if (!r.userId) add(`full-backup/${day}/${r.id}/shared/${r.userEmail.replace('@', '_at_')}.zip.enc`, r.sizeBytes);
-    else add(`mailbox/${r.userId}/${Date.parse(r.createdAt)}.${r.format ?? 'zip'}.enc`, r.sizeBytes);
+    else add(`mailbox/${r.userId}/${Date.parse(r.createdAt)}.${r.format === 'snapshot' ? 'snap' : r.format ?? 'zip'}.enc`, r.sizeBytes);
   }
   return out.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
 }
@@ -405,7 +407,7 @@ function itemRoutes(method, path, query, body) {
     return {
       mailbox: box ? { id: query.get('mailboxId'), userId: box[0], email: box[1] } : null,
       items: runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((r) => ({
-        jobId: r.scope === 'full' ? `${r.id}-${query.get('mailboxId')}` : r.id, createdAt: r.createdAt, sizeBytes: r.scope === 'full' ? 90e6 : r.sizeBytes, messageCount: r.scope === 'full' ? null : r.messageCount, format: r.format ?? 'zip',
+        jobId: r.scope === 'full' ? `${r.id}-${query.get('mailboxId')}` : r.id, createdAt: r.createdAt, sizeBytes: r.scope === 'full' ? 90e6 : r.sizeBytes, logicalBytes: r.logicalBytes ?? null, messageCount: r.scope === 'full' ? null : r.messageCount, format: r.format ?? 'zip',
         browsable: r.format !== 'mbox', indexed: r.id !== 'full1', triggeredBy: r.triggeredBy, scheduleId: r.scheduleId, pinned: !!r.pin,
       })),
     };
@@ -501,7 +503,7 @@ function backups(method, path, query, body) {
   if (path === '/jobs') {
     return byDate.map((r) => ({
       id: r.id, userId: r.userId, scope: r.scope, format: r.scope === 'system' ? 'pgdump' : r.format ?? 'zip',
-      status: { running: 'RUNNING', failed: 'FAILED' }[r.result] ?? 'COMPLETED', createdAt: r.createdAt, sizeBytes: String(r.sizeBytes), errorClass: null, errorMsg: r.errorMsg,
+      status: { running: 'RUNNING', failed: 'FAILED' }[r.result] ?? 'COMPLETED', createdAt: r.createdAt, sizeBytes: String(r.sizeBytes), logicalBytes: r.logicalBytes ? String(r.logicalBytes) : null, errorClass: null, errorMsg: r.errorMsg,
       downloadUrl: backupObjects().find((o) => r.scope !== 'full' && r.archives && (o.key.includes(`/${r.id}/`) || o.key.includes(`/${Date.parse(r.createdAt)}.`)))?.key ?? null,
       caseReference: r.id === 'man1' ? 'CASE-2026-14' : null, progressMeta: r.scope === 'restore' ? { phase: 'done', imported: 42, duplicates: 3, ...(r.skipped ? { skipped: r.skipped } : {}) } : null,
     }));

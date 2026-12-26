@@ -28,6 +28,7 @@ export interface BackupRun {
   mailboxes: { total: number; failed: number } | null;
   messageCount: number | null;
   archives: number;
+  format?: string;
   sizeBytes: number;
   failures: Array<{ userId: string | null; email: string | null; error: string | null }>;
   keepReasons: KeepReason[];
@@ -324,7 +325,7 @@ export function estimateKeptRuns(r: KeepRules, intervalDays: number): number {
 export function mailboxSources(m: Pick<OverviewMailbox, 'mailboxId' | 'userId' | 'email' | 'shared'>, sources: readonly RestoreSource[]): RestoreSource[] {
   const address = m.email.replace(/[^A-Za-z0-9._+@-]/g, '_').toLowerCase();
   return sources.filter((s) => {
-    const clash = s.kind === 'full' ? /~([A-Za-z0-9_-]+)\.zip(\.enc)?$/.exec(s.key)?.[1] : undefined;
+    const clash = s.kind === 'full' ? /~([A-Za-z0-9_-]+)\.(?:zip|snap)(\.enc)?$/.exec(s.key)?.[1] : undefined;
     if (clash) return clash === m.mailboxId;
     if (s.ownerUserId) return s.ownerUserId === m.userId;
     return !!s.shared === m.shared && s.ownerEmail?.toLowerCase() === address;

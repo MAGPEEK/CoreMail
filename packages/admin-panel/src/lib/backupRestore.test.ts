@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  archiveKeyInfo, restoreSources, sourceLabel, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery,
+  archiveKeyInfo, restoreSources, sourceLabel, formatLabel, scheduleFormat, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery,
   restoreSummary, canRestoreJob, canDownloadJob, describeCron,
   needsRecommendedSetup, backupCoverage, withRestoreConfirmations, confirmationQuery, type RestoreSource,
 } from './backupRestore.ts';
@@ -138,4 +138,25 @@ test('10.9.3: a shared mailbox\'s full-backup part shows its address and restore
   assert.match(String(restoreFormError({ source: s!, targetUserId: '', mode: 'folder', folderId: '' })), /Geteiltes Postfach/);
   assert.equal(restoreFormError({ source: s!, targetUserId: 'u1', mode: 'subfolder', folderId: '' }), null, 'or into a chosen user mailbox');
   assert.equal(canRestoreJob(jobs[0]!), true);
+});
+
+test('incremental backups: key, source size and label, schedule format kept', () => {
+  const key = 'mailbox/u1/1763251200000.snap.enc';
+  assert.equal(archiveKeyInfo(key).format, 'snapshot');
+  assert.equal(archiveKeyInfo('mailbox/u1/1763251200000.pim.zip.enc').format, null);
+  assert.equal(archiveKeyInfo('full-backup/2026-11-16/run1/bob_at_ex.com~m1.snap.enc').ownerEmailGuess, 'bob@ex.com');
+  const job = { id: 'j', userId: 'u1', scope: 'user', format: 'snapshot', status: 'COMPLETED', downloadUrl: key, createdAt: '2026-11-16T00:00:00.000Z', sizeBytes: '10', logicalBytes: '5000' };
+  const [s] = restoreSources([{ key, size: 7, lastModified: job.createdAt }], [job], []);
+  assert.equal(s!.size, 5000);
+  assert.match(sourceLabel(s!, String), /Inkrementell, verschl/);
+  assert.equal(canRestoreJob(job), true);
+  assert.equal(formatLabel('snapshot', 'Incremental'), 'Incremental');
+  assert.equal(formatLabel('mbox', 'Incremental'), 'MBOX');
+  const full = { scope: 'full', format: 'snapshot' };
+  assert.equal(scheduleFormat(full, 'full', 'snapshot'), 'snapshot');
+  assert.equal(scheduleFormat(full, 'user', 'snapshot'), 'snapshot');
+  assert.equal(scheduleFormat(full, 'system', 'snapshot'), 'pgdump');
+  assert.equal(scheduleFormat(null, 'full', 'zip'), 'zip');
+  assert.equal(scheduleFormat({ scope: 'user', format: 'mbox' }, 'full', 'mbox'), 'zip');
+  assert.equal(scheduleFormat({ scope: 'system', format: 'pgdump' }, 'user', 'pgdump'), 'zip');
 });

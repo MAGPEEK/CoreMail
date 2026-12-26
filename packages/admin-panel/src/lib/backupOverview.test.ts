@@ -126,3 +126,10 @@ test('archives: mailbox, run and keys of a full backup', () => {
   assert.deepEqual(fullRunKeys('r1', [a.key, shared.key, own.key, 'full-backup/2026-12-01/r10/a.zip', 'full-backup/r1/r1/a.zip']),
     [a.key, shared.key, 'full-backup/r1/r1/a.zip']);
 });
+
+test('an incremental full-backup part with a name clash belongs to the named mailbox only', () => {
+  const s = { key: 'full-backup/2026-12-01/r1/a_at_x~m1.snap.enc', kind: 'full', ownerUserId: null, ownerEmail: 'a@x' } as RestoreSource;
+  const of = (mailboxId: string) => mailboxSources({ mailboxId, userId: null, email: 'a@x', shared: false }, [s]);
+  assert.deepEqual(of('m1'), [s]);
+  assert.deepEqual(of('m2'), []);
+});

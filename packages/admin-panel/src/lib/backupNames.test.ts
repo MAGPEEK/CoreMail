@@ -18,3 +18,7 @@ test('Content-Disposition file name parsing', () => {
   assert.equal(contentDispositionName(null), null);
   assert.equal(contentDispositionName('attachment; filename="../../etc/passwd"'), '.._.._etc_passwd');
 });
+
+test('incremental backup: suggested name is the ZIP the server builds', () => {
+  assert.equal(backupFileName('mailbox/u1/123.snap.enc'), '123.zip');
+});

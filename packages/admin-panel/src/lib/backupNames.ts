@@ -16,7 +16,9 @@ function clean(name: string): string {
 /** Suggested name for a backup key / downloadUrl (`mailbox/u1/123.zip.enc` → `123.zip`). */
 export function backupFileName(keyOrUrl: string | null | undefined, fallback = 'backup.bin'): string {
   const last = (keyOrUrl ?? '').split('?')[0]!.split('/').pop() ?? '';
-  const base = last.endsWith(ENC) ? last.slice(0, -ENC.length) : last;
+  const plain = last.endsWith(ENC) ? last.slice(0, -ENC.length) : last;
+  // an incremental backup is downloaded as a ZIP built by the server, not as its index
+  const base = plain.replace(/\.snap$/, '.zip');
   return clean(base) || fallback;
 }
 

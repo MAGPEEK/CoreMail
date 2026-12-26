@@ -11,6 +11,7 @@ import {
   cronIntervalDays, estimateKeptRuns, fill, keepForm, parseKeepForm, KEEP_FIELDS, KEEP_PRESETS, KEEP_REASON_KEYS,
   type KeepField, type KeepForm, type KeepRules, type RetentionPreview,
 } from '../../lib/backupOverview.js';
+import { scheduleFormat } from '../../lib/backupRestore.js';
 import { BACKUPS_KEY, useBackupWrite, useFmt, type BackupSchedule, type UserItem } from './shared.js';
 
 type ScheduleFreq = 'hourly' | 'daily' | 'weekly' | 'monthly' | 'custom';
@@ -63,6 +64,7 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
   // a new schedule starts with the recommended stages, like the recommended setup
   const [keep, setKeep] = useState<KeepForm>(() => keepForm(initial ?? { ...KEEP_PRESETS[1]!.rules }));
 
+  const sentFormat = scheduleFormat(initial, scope, format);
   const cron = buildCron(freq, minute, hour, weekday, day, customCron);
   const keepResult = parseKeepForm(keep);
   const rules = 'rules' in keepResult ? keepResult.rules : null;
@@ -91,7 +93,7 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
     }
     const body = {
       name: name.trim(), cron, scope, enabled, ...r,
-      format: scope === 'full' ? 'zip' : scope === 'system' ? 'pgdump' : format === 'pgdump' ? 'zip' : format,
+      format: sentFormat,
       targetUserId: scope === 'user' ? targetUserId : null,
     };
     if (initial) await api.put(`/admin/backups/schedules/${initial.id}`, body);
@@ -135,11 +137,12 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
           </div>
           <div>
             <label htmlFor="bk-sched-format" className="field-label">{t('bk_col_format')}</label>
-            <select id="bk-sched-format" className="input" value={scope === 'full' ? 'zip' : scope === 'system' ? 'pgdump' : format === 'mbox' ? 'mbox' : 'zip'}
-              onChange={(e) => setFormat(e.target.value)} disabled={scope !== 'user'}
-              title={scope === 'full' ? t('arx_bk_full_is_zip') : scope === 'system' ? t('arx_bk_system_is_dump') : undefined}>
+            <select id="bk-sched-format" className="input" value={sentFormat}
+              onChange={(e) => setFormat(e.target.value)} disabled={scope !== 'user' || sentFormat === 'snapshot'}
+              title={scope === 'full' && sentFormat !== 'snapshot' ? t('arx_bk_full_is_zip') : scope === 'system' ? t('arx_bk_system_is_dump') : undefined}>
               <option value="zip">ZIP</option>
               <option value="mbox">MBOX</option>
+              {sentFormat === 'snapshot' && <option value="snapshot">{t('bkp_fmt_snapshot')}</option>}
               {scope === 'system' && <option value="pgdump">{t('arx_bk_db_dump')}</option>}
             </select>
           </div>

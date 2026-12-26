@@ -12,7 +12,7 @@ import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { useAccessStore } from '../../store/access.js';
 import { errorMessage } from '../../lib/errors.js';
-import { backupCoverage, describeCron, needsRecommendedSetup, type CoverageState } from '../../lib/backupRestore.js';
+import { backupCoverage, describeCron, formatLabel, needsRecommendedSetup, type CoverageState } from '../../lib/backupRestore.js';
 import { fill, scheduleStatusLabel, withoutTiers, KEEP_FIELDS, KEEP_REASON_KEYS, RECOMMENDED_TIERS, type KeepField, type KeepReason } from '../../lib/backupOverview.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
 import {
@@ -93,7 +93,7 @@ function Schedules({ onStarted }: { onStarted: () => void }) {
               <p className="text-fg-muted">
                 {s.scope === 'full' ? t('arx_bk_scope_full') : s.scope === 'system' ? t('arx_bk_scope_system')
                   : t('arx_bk_scope_user').replace('{email}', users.find((u) => u.id === s.targetUserId)?.email ?? s.targetUserId ?? '—')}
-                {s.scope !== 'system' && ` · ${s.format.toUpperCase()}`} · {describeCron(s.cron)} <code className="font-mono text-xs">({s.cron})</code>
+                {s.scope !== 'system' && ` · ${formatLabel(s.format, t('bkp_fmt_snapshot'))}`} · {describeCron(s.cron)} <code className="font-mono text-xs">({s.cron})</code>
               </p>
               <p className="text-fg-muted">{t('bkp_col_keep')}: {rulesText(s)}</p>
               <p className="flex flex-wrap items-center gap-2 text-fg-muted">

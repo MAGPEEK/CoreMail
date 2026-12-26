@@ -8,7 +8,7 @@ import { DetailPanel } from '../../components/DetailPanel.js';
 import { usePermissions } from '../../hooks/usePermissions.js';
 import { useT } from '../../i18n/useT.js';
 import { useAccessStore } from '../../store/access.js';
-import { archiveKeyInfo, canDownloadJob, restoreSources, type ArchiveObjectLite } from '../../lib/backupRestore.js';
+import { archiveKeyInfo, canDownloadJob, formatLabel, restoreSources, type ArchiveObjectLite } from '../../lib/backupRestore.js';
 import { fill, mailboxLabel, mailboxSources, utcToday, type BackupRun, type OverviewMailbox } from '../../lib/backupOverview.js';
 import { Drawer } from './Drawer.js';
 import { useOverview } from './OverviewTab.js';
@@ -109,7 +109,7 @@ function MailboxBackups({ sources, onRestore }: { sources: ReturnType<typeof mai
         <li key={s.key} className="flex items-center gap-2 py-2">
           <div className="min-w-0 flex-1">
             <div className="tabular-nums text-fg">{fmt.date(s.date)}</div>
-            <div className="text-xs text-fg-muted">{t(s.kind === 'full' ? 'bkp_mb_part' : 'bkp_mb_single')} · {s.format.toUpperCase()} · {fmt.bytes(s.size)}</div>
+            <div className="text-xs text-fg-muted">{t(s.kind === 'full' ? 'bkp_mb_part' : 'bkp_mb_single')} · {formatLabel(s.format, t('bkp_fmt_snapshot'))} · {fmt.bytes(s.size)}</div>
           </div>
           <ArchiveActions name={fmt.date(s.date)} download={archiveDownload(s.key)} onRestore={() => onRestore(s.key)}
             onDelete={() => void remove.ask(s.key)} deleteLabel={t('arx_bk_archive_delete')} busy={remove.busy} />

@@ -20,11 +20,14 @@ export interface JobLite {
   downloadUrl: string | null;
   createdAt: string;
   sizeBytes?: string | number | null;
+  /** Incremental backups: size of all messages in it (`sizeBytes` = what the run wrote). */
+  logicalBytes?: string | number | null;
   progressMeta?: unknown;
 }
 export interface UserLite { id: string; email: string; displayName?: string | null }
 export interface ScheduleLite {
   scope: string;
+  format?: string;
   enabled: boolean;
   cron: string;
   retentionDays: number;
@@ -33,8 +36,27 @@ export interface ScheduleLite {
 
 export type ArchiveKind = 'mailbox' | 'full' | 'system' | 'other';
 
+/** 'snapshot' = incremental backup; the key is the index of one mailbox in the deduplicated store. */
+export type ArchiveFormat = 'zip' | 'mbox' | 'snapshot';
+
+/** Name of a backup format for display; `incremental` is the translated word for 'snapshot'. */
+export function formatLabel(format: string, incremental: string): string {
+  return format === 'snapshot' ? incremental : format.toUpperCase();
+}
+
+/**
+ * Format a saved schedule is sent with. An incremental schedule (set up through the API) stays
+ * incremental, and a full-backup schedule keeps the format it has.
+ */
+export function scheduleFormat(initial: { scope: string; format: string } | null, scope: string, format: string): string {
+  if (scope === 'system') return 'pgdump';
+  if (format === 'snapshot') return 'snapshot';
+  if (scope === 'full') return initial?.scope === 'full' ? initial.format : 'zip';
+  return format === 'pgdump' ? 'zip' : format;
+}
+
 export interface KeyInfo {
-  format: 'zip' | 'mbox' | null;
+  format: ArchiveFormat | null;
   encrypted: boolean;
   kind: ArchiveKind;
   ownerUserId: string | null;
@@ -50,11 +72,12 @@ export function archiveKeyInfo(key: string): KeyInfo {
   const plain = encrypted ? key.slice(0, -4) : key;
   const parts = plain.split('/');
   const file = parts[parts.length - 1] ?? '';
-  const ext = /\.(zip|mbox)$/i.exec(file)?.[1]?.toLowerCase();
+  // `….pim.zip` is the non-mail part of an incremental backup, never restored on its own
+  const ext = /\.pim\.zip$/i.test(file) ? undefined : /\.(zip|mbox|snap)$/i.exec(file)?.[1]?.toLowerCase();
   const kind: ArchiveKind = parts[0] === 'mailbox' ? 'mailbox'
     : parts[0] === 'full-backup' ? 'full'
       : parts[0] === 'system' ? 'system' : 'other';
-  const format = kind === 'system' ? null : ext === 'zip' || ext === 'mbox' ? ext : null;
+  const format: ArchiveFormat | null = kind === 'system' ? null : ext === 'zip' || ext === 'mbox' ? ext : ext === 'snap' ? 'snapshot' : null;
   let ownerUserId: string | null = null;
   let ownerEmailGuess: string | null = null;
   let date: string | null = null;
@@ -65,7 +88,7 @@ export function archiveKeyInfo(key: string): KeyInfo {
     if (ms) date = new Date(Number(ms)).toISOString();
   } else if (kind === 'full' && (parts.length === 3 || parts.length === 4 || shared)) {
     // "~<mailboxId>" = name clash within the run (backup-service fullBackupMailboxKey); not part of the address
-    const base = file.replace(/\.(zip|mbox)$/i, '').replace(/~[A-Za-z0-9_-]+$/, '');
+    const base = file.replace(/\.(zip|mbox|snap)$/i, '').replace(/~[A-Za-z0-9_-]+$/, '');
     ownerEmailGuess = base.includes('_at_') ? base.replace('_at_', '@') : null;
     if (/^\d{4}-\d{2}-\d{2}$/.test(parts[1] ?? '')) date = `${parts[1]}T00:00:00.000Z`;
   }
@@ -76,7 +99,7 @@ export interface RestoreSource {
   key: string;
   jobId: string | null;
   kind: Exclude<ArchiveKind, 'system'>;
-  format: 'zip' | 'mbox';
+  format: ArchiveFormat;
   encrypted: boolean;
   ownerUserId: string | null;
   ownerEmail: string | null;
@@ -108,7 +131,10 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
     const job = jobByKey.get(key) ?? null;
     // a shared mailbox's address is never matched against the users
     const ownerUserId = job?.userId ?? info.ownerUserId ?? (info.shared ? null : idOfEmail(info.ownerEmailGuess));
-    const jobSize = job?.sizeBytes === null || job?.sizeBytes === undefined ? null : Number(job.sizeBytes);
+    // an incremental backup's file is only its index: the size is that of the messages in it
+    const snapshot = info.format === 'snapshot';
+    const rawSize = snapshot ? job?.logicalBytes : job?.sizeBytes;
+    const jobSize = rawSize === null || rawSize === undefined ? null : Number(rawSize);
     // a full-backup key names only the day: the file's own time tells the hour
     const sameDay = info.kind === 'full' && info.date?.slice(0, 10) === fallbackDate?.slice(0, 10) ? fallbackDate : null;
     byKey.set(key, {
@@ -121,7 +147,7 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
       ownerEmail: emailOf(ownerUserId) ?? info.ownerEmailGuess,
       shared: info.shared,
       date: job?.createdAt ?? sameDay ?? info.date ?? fallbackDate ?? new Date(0).toISOString(),
-      size: size ?? (Number.isFinite(jobSize) ? jobSize : null),
+      size: (snapshot ? null : size) ?? (Number.isFinite(jobSize) ? jobSize : null),
     });
   };
   for (const o of objects) add(o.key, o.size, o.lastModified);
@@ -132,7 +158,7 @@ export function restoreSources(objects: readonly ArchiveObjectLite[], jobs: read
 /** One line for the archive picker. */
 export function sourceLabel(s: RestoreSource, fmtDate: (iso: string) => string): string {
   const what = s.kind === 'full' ? 'Vollbackup' : s.kind === 'mailbox' ? 'Postfach-Backup' : 'Archiv';
-  const fmt = `${s.format.toUpperCase()}${s.encrypted ? ', verschlüsselt' : ''}`;
+  const fmt = `${formatLabel(s.format, 'Inkrementell')}${s.encrypted ? ', verschlüsselt' : ''}`;
   return `${s.ownerEmail ?? 'unbekanntes Postfach'} — ${what} (${fmt}) — ${fmtDate(s.date)}`;
 }
 
@@ -306,7 +332,7 @@ export function backupCoverage(schedules: readonly ScheduleLite[]): CoverageItem
       what: 'Kontakte und Kalender',
       state: full ? 'partial' : 'missing',
       detail: full
-        ? 'als .vcf/.ics im ZIP-Vollbackup enthalten; Wiederherstellung per Import im Client'
+        ? `als .vcf/.ics im ${full.format === 'snapshot' ? 'inkrementellen ' : 'ZIP-'}Vollbackup enthalten; Wiederherstellung per Import im Client`
         : 'nur in ZIP-Postfach-Sicherungen enthalten',
     },
     system

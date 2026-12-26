@@ -188,6 +188,7 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   'backups.schedules.put':        { label: 'Backup-Zeitplan geändert',       tone: 'update' },
   'backups.schedules.delete':     { label: 'Backup-Zeitplan gelöscht',       tone: 'delete' },
   'backups.schedules.run.post':   { label: 'Zeitplan manuell ausgeführt',    tone: 'create' },
+  'backup.store.check':           { label: 'Sicherungsspeicher geprüft', tone: 'create' },
   'backup.full.trigger':          { label: 'Vollbackup gestartet',           tone: 'create' },
   'backup.mailbox.trigger':       { label: 'Mailbox-Backup gestartet',       tone: 'create' },
   'backup.mbox.import':           { label: 'MBOX-Import (Restore)',          tone: 'update' },

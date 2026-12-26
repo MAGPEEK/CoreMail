@@ -191,7 +191,7 @@ function BackupStep({ flow, update, sources, labelledBy, onBack }: {
         : points.length === 0 ? <Notice tone="warn">{t('bkp_mb_empty')}</Notice> : (
           <div role="radiogroup" aria-labelledby={labelledBy} className="max-h-[55vh] space-y-1 overflow-y-auto p-0.5">
             {points.map((p) => {
-              const details = [fmt.bytes(p.sizeBytes), ...(p.messageCount !== null ? [fill(t('bkp_messages'), { n: p.messageCount })] : [])].join(' · ');
+              const details = [...(p.format === 'snapshot' ? [t('bkp_fmt_snapshot')] : []), fmt.bytes(p.format === 'snapshot' ? p.logicalBytes ?? null : p.sizeBytes), ...(p.messageCount !== null ? [fill(t('bkp_messages'), { n: p.messageCount })] : [])].join(' · ');
               return (
                 <Fragment key={p.jobId}>
                   <RadioCard name="restore-backup" checked={p.jobId === chosen} disabled={!p.browsable} onSelect={() => update(choose(p.jobId))}
