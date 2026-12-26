@@ -75,7 +75,7 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="w-52 shrink-0 bg-surface border-r border-line text-fg-muted flex flex-col h-full">
+    <aside className="w-56 shrink-0 bg-surface border-r border-line text-fg-muted flex flex-col h-full">
       <nav className="flex-1 overflow-y-auto py-2">
         {nav.map((entry) => isNavGroup(entry) ? (
           <div key={entry.groupKey}>

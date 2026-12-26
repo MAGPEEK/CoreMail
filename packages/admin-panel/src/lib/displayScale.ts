@@ -58,5 +58,6 @@ export function rememberScale(scale: DisplayScale, userId: string | null, store:
 /** Sets the root font size (index.css keeps body/#root at 1rem so everything follows). */
 export function applyScale(scale: DisplayScale): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.style.fontSize = `${SCALE_ROOT_PX[scale]}px`;
+  // a share of the browser default (16 px), so the browser text-size setting still applies
+  document.documentElement.style.fontSize = `${(SCALE_ROOT_PX[scale] / 16) * 100}%`;
 }

@@ -17,8 +17,13 @@
     color: rgb(var(--fg));
     background: rgb(var(--canvas));
   }
-  /* 10.13: the root size is the display size (lib/displayScale.ts sets it inline; 14px = Klein) */
-  html { font-size: 14px; }
+  /* The root size is the display size, relative to the browser text size (lib/displayScale.ts
+     sets it inline; 87.5 % = Klein = 14 px at the usual 16 px default) */
+  html { font-size: 87.5%; }
+
+  /* Every control answers a press: the .btn classes and utilities bring their own pressed state,
+     this covers the rest (tabs, menu rows, sort headers, text links) */
+  button:not(:disabled):not([class*="btn-"]):active, a:not([class*="btn-"]):active, summary:active { opacity: 0.65; }
 
   /* SC 2.4.7 / 2.4.11: a visible focus indicator on every focusable element */
   :focus-visible {
@@ -50,8 +55,8 @@
 @layer components {
   .btn {
     @apply inline-flex items-center gap-1.5 px-3 py-2 rounded text-sm font-medium cursor-pointer
-           transition-[color,background-color,border-color,transform] duration-150 ease-out
-           active:scale-95
+           transition-[color,background-color,border-color,transform] duration-100 ease-out
+           active:scale-[0.97]
            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg focus-visible:ring-offset-1 focus-visible:ring-offset-surface
            disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100;
   }
@@ -59,10 +64,10 @@
     @apply btn bg-accent text-white hover:bg-accent-hover active:bg-accent-active;
   }
   .btn-secondary {
-    @apply btn bg-surface border border-line-strong text-fg hover:bg-surface-2;
+    @apply btn bg-surface border border-line-strong text-fg hover:bg-surface-2 active:bg-surface-3;
   }
   .btn-ghost {
-    @apply btn text-fg-muted hover:bg-surface-2 hover:text-fg;
+    @apply btn text-fg-muted hover:bg-surface-2 hover:text-fg active:bg-surface-3;
   }
   .btn-danger {
     @apply btn bg-danger text-white hover:bg-danger/90 active:bg-danger/80;
