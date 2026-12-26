@@ -173,7 +173,8 @@ function RunCell({ run, job }: { run: BackupRun; job: BackupJob | undefined }) {
   );
 }
 
-function ResultCell({ run, job, onRetry, busy }: { run: BackupRun; job: BackupJob | undefined; onRetry?: (userId: string) => void; busy: boolean }) {
+/** Progress and result of a run. */
+export function ResultCell({ run, job, onRetry, busy }: { run: BackupRun; job: BackupJob | undefined; onRetry?: (userId: string) => void; busy: boolean }) {
   const t = useT();
   const restored = run.scope === 'restore' ? restoreSummary(job?.progressMeta) : null;
   return (

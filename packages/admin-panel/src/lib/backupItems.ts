@@ -1,0 +1,181 @@
+/**
+ * BCP → Backup & Restore → guided restore: API types and the pure logic behind the
+ * five steps (address, selection, request bodies, error texts).
+ * Only type imports — unit-tested with `node --test`.
+ */
+import type { TranslationKey } from '../i18n/translations.js';
+import type { OverviewMailbox } from './backupOverview.js';
+import type { RestoreSource } from './backupRestore.js';
+
+// ─── API ────────────────────────────────────────────────────────────────────
+
+export interface RestorePoint {
+  jobId: string;
+  createdAt: string;
+  sizeBytes: number;
+  messageCount: number | null;
+  format: 'zip' | 'mbox';
+  browsable: boolean;
+  indexed: boolean;
+  triggeredBy: string;
+  scheduleId: string | null;
+  pinned: boolean;
+}
+
+/** 202: the backup is being indexed; the same route is asked again. */
+export interface Preparing { status: 'preparing'; jobId: string; progress: number }
+export interface BrowseFolder { id: number; name: string; messages: number }
+export interface BrowseFolders {
+  status: 'ready';
+  archive: { jobId: string | null; key: string; createdAt: string };
+  owner: { email: string | null; mailboxId: string | null; exists: boolean };
+  restoreFolder: string;
+  messages: number;
+  folders: BrowseFolder[];
+}
+export interface BrowseMessage {
+  path: string;
+  folder: number;
+  received: string | null;
+  from: { name: string; address: string };
+  subject: string;
+  size: number;
+  attachments: boolean;
+}
+export interface BrowseMessages { status: 'ready'; items: BrowseMessage[]; total: number; totalBytes: number; nextCursor: string | null }
+
+// ─── State of the flow and its place in the address ─────────────────────────
+
+export type Step = 1 | 2 | 3 | 4 | 5;
+export type Target = 'original' | 'restore-folder' | 'mailbox';
+export interface Filter { q: string; from: string; to: string }
+export type PickedMessage = Pick<BrowseMessage, 'path' | 'size'>;
+export type Selection = { all: true } | { folder: number } | { items: PickedMessage[] };
+
+export interface RestoreFlow {
+  /** `file` / `archive` = the forms for an uploaded file and for a whole archive. */
+  view: 'guided' | 'file' | 'archive';
+  step: Step;
+  /** Mailbox id, or the user id of a deleted mailbox. */
+  mailbox: string | null;
+  job: string | null;
+  /** Archive key, used when the flow is opened from a stored file. */
+  key: string | null;
+  folder: number | null;
+  filter: Filter;
+  selection: Selection | null;
+  target: Target | null;
+  /** Mailbox id for the target `mailbox`. */
+  to: string | null;
+  /** Job of the started restore. */
+  run: string | null;
+}
+
+export const NO_FILTER: Filter = { q: '', from: '', to: '' };
+export const NEW_FLOW: RestoreFlow = {
+  view: 'guided', step: 1, mailbox: null, job: null, key: null, folder: null, filter: NO_FILTER, selection: null, target: null, to: null, run: null,
+};
+const TARGETS: readonly Target[] = ['original', 'restore-folder', 'mailbox'];
+
+/**
+ * Ids go into the URL. The archive key (holds an address), the search text and the picked
+ * messages go into the history entry: a reload keeps them, a copied link does not show them.
+ */
+export function flowAddress(f: RestoreFlow): { params: Record<string, string>; state: unknown } {
+  const params: Record<string, string> = { tab: 'restore' };
+  if (f.view !== 'guided') params['view'] = f.view;
+  else if (f.step > 1) params['step'] = String(f.step);
+  const put = (name: string, v: string | number | null): void => { if (v !== null) params[name] = String(v); };
+  put('mailbox', f.mailbox); put('backup', f.job); put('folder', f.folder); put('target', f.target); put('to', f.to); put('run', f.run);
+  return { params, state: { key: f.key, filter: f.filter, selection: f.selection } };
+}
+
+export function readFlow(params: Pick<URLSearchParams, 'get'>, state: unknown): RestoreFlow {
+  const s = (state && typeof state === 'object' ? state : {}) as Partial<Pick<RestoreFlow, 'key' | 'filter' | 'selection'>>;
+  const id = (name: string): string | null => { const v = params.get(name); return v && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null; };
+  const view = params.get('view');
+  const step = Number(params.get('step'));
+  const folder = params.get('folder');
+  return {
+    view: view === 'file' || view === 'archive' ? view : 'guided',
+    step: step >= 2 && step <= 5 && Number.isInteger(step) ? step as Step : 1,
+    mailbox: id('mailbox'), job: id('backup'), key: s.key ?? null,
+    folder: folder !== null && /^\d{1,7}$/.test(folder) ? Number(folder) : null,
+    filter: s.filter ?? NO_FILTER, selection: s.selection ?? null,
+    target: TARGETS.find((x) => x === params.get('target')) ?? null, to: id('to'), run: id('run'),
+  };
+}
+
+/** The step that can be shown: never beyond the first question without an answer. */
+export function reachableStep(f: RestoreFlow): Step {
+  const last = !f.job && !f.key ? (f.mailbox ? 2 : 1)
+    : !f.selection ? 3
+      : !f.target || (f.target === 'mailbox' && !f.to) ? 4 : 5;
+  const step = Math.min(f.step, last) as Step;
+  return step === 2 && !f.mailbox ? 1 : step; // opened from a stored file: the backups of no mailbox cannot be listed
+}
+
+/** Answers for "Wohin?": a deleted mailbox has no original place any more. */
+export function targetsFor(ownerExists: boolean): readonly Target[] {
+  return ownerExists ? TARGETS : ['mailbox'];
+}
+
+/** Owners of stored backups whose mailbox is gone (known by their user id). */
+export function deletedOwners(sources: readonly RestoreSource[], mailboxes: readonly Pick<OverviewMailbox, 'userId'>[]): Array<{ id: string; email: string | null }> {
+  const known = new Set(mailboxes.map((m) => m.userId));
+  const gone = new Map<string, string | null>();
+  for (const s of sources) if (s.ownerUserId && !known.has(s.ownerUserId)) gone.set(s.ownerUserId, gone.get(s.ownerUserId) ?? s.ownerEmail);
+  return [...gone].map(([id, email]) => ({ id, email }));
+}
+
+// ─── Selection ──────────────────────────────────────────────────────────────
+
+/** Most single messages the API takes in one request. */
+export const MAX_ITEMS = 1000;
+
+/** Ticks or unticks messages. null = more than MAX_ITEMS would be ticked. */
+export function pickMessages(sel: Selection | null, items: readonly PickedMessage[], on: boolean): { selection: Selection | null } | null {
+  const picked = new Map((sel && 'items' in sel ? sel.items : []).map((m) => [m.path, m.size]));
+  for (const m of items) if (on) picked.set(m.path, m.size); else picked.delete(m.path);
+  if (picked.size > MAX_ITEMS) return null;
+  return { selection: picked.size ? { items: [...picked].map(([path, size]) => ({ path, size })) } : null };
+}
+
+export const isFiltered = (f: Filter): boolean => !!(f.q.trim() || f.from || f.to);
+
+/** `job` or `key` of a request. */
+export const sourceFields = (f: Pick<RestoreFlow, 'job' | 'key'>): Record<string, string> => (f.job ? { job: f.job } : f.key ? { key: f.key } : {});
+
+/** Body of POST /archives/download-items. */
+export function downloadBody(f: Pick<RestoreFlow, 'job' | 'key'>, sel: Selection): Record<string, unknown> {
+  return { ...sourceFields(f), ...('items' in sel ? { paths: sel.items.map((m) => m.path) } : sel) };
+}
+
+/** What the admin confirmed after a refusal. */
+export interface Confirmed { confirmTarget?: string; force?: true }
+
+/** Body of POST /restore-items. */
+export function restoreItemsBody(f: Pick<RestoreFlow, 'job' | 'key' | 'to'>, sel: Selection, target: Target, confirmed: Confirmed): Record<string, unknown> {
+  return { ...downloadBody(f, sel), target, ...(target === 'mailbox' ? { mailboxId: f.to } : {}), ...confirmed };
+}
+
+// ─── Errors ─────────────────────────────────────────────────────────────────
+
+const ERROR_KEYS: Record<string, TranslationKey> = {
+  ITEMS_NOT_FOUND: 'bkr_err_items_not_found',
+  ARCHIVE_NOT_FOUND: 'bkr_err_archive_not_found',
+  BACKUP_NOT_BROWSABLE: 'bkr_err_not_browsable',
+  BACKUP_PREPARING: 'bkr_err_preparing',
+  RESTORE_TARGET_MISMATCH: 'bkr_err_target_mismatch',
+  RESTORE_OVER_QUOTA: 'bkr_err_over_quota',
+  RESTORE_BUSY: 'bkr_err_busy',
+  ORIGINAL_MAILBOX_GONE: 'bkr_err_mailbox_gone',
+  SELECTION_TOO_LARGE: 'bkr_err_too_large',
+  BACKUP_INDEX_FAILED: 'bkr_err_index_failed',
+  ITEM_UNREADABLE: 'bkr_err_unreadable',
+};
+
+/** Text of an error code; null = no known code, the message of the server says more. */
+export function restoreErrorKey(code: string | undefined): TranslationKey | null {
+  return code && Object.hasOwn(ERROR_KEYS, code) ? ERROR_KEYS[code]! : null;
+}

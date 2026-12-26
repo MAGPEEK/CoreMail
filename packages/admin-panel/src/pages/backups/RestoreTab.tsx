@@ -10,9 +10,13 @@ import {
   confirmationQuery, restoreFolderPreview, restoreFormError, restoreRequestBody, sourceLabel, uploadQuery, withRestoreConfirmations,
   type RestoreMode, type RestoreSource,
 } from '../../lib/backupRestore.js';
-import { ACTION_BTN, BACKUPS_KEY, useFmt, type UserItem } from './shared.js';
+import { NEW_FLOW } from '../../lib/backupItems.js';
+import { GuidedRestore } from './GuidedRestore.js';
+import { useRestoreSources } from './MailboxesTab.js';
+import { useRestoreFlow } from './restoreParts.js';
+import { ACTION_BTN, BACKUPS_KEY, useBackupUsers, useFmt, type UserItem } from './shared.js';
 
-// ─── Tab: Restore (9.3: stored archives + uploaded files) ────────────────────
+// ─── Tab: Restore — guided flow, forms for a whole archive and for an uploaded file ───
 const MODE_OPTIONS: Array<{ value: RestoreMode; label: TranslationKey }> = [
   { value: 'subfolder', label: 'arx_bk_mode_subfolder' },
   { value: 'original', label: 'arx_bk_mode_original' },
@@ -59,16 +63,22 @@ function ModePicker(props: {
   );
 }
 
-export function RestoreTab(props: { users: UserItem[]; sources: RestoreSource[]; initialKey: string | null; onStarted: () => void }) {
+export function RestoreTab({ onStarted }: { onStarted: () => void }) {
   const t = useT();
+  const [flow, update] = useRestoreFlow();
+  const { data: users = [] } = useBackupUsers();
+  const sources = useRestoreSources();
+  if (flow.view === 'guided') return <GuidedRestore flow={flow} update={update} sources={sources} />;
   return (
     <div className="space-y-4">
+      <button type="button" className="btn-secondary" onClick={() => update(NEW_FLOW, 'push')}>{t('bkr_to_guided')}</button>
       <div className="flex items-start gap-2 px-3 py-2 rounded border border-info-line bg-info-bg text-info-fg text-xs">
         <Info size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
         <span>{t('arx_bk_restore_info')}</span>
       </div>
-      <ArchiveRestoreCard {...props} />
-      <UploadRestoreCard users={props.users} onStarted={props.onStarted} />
+      {flow.view === 'file'
+        ? <UploadRestoreCard users={users} onStarted={onStarted} />
+        : <ArchiveRestoreCard key={flow.key ?? ''} users={users} sources={sources} initialKey={flow.key} onStarted={onStarted} />}
     </div>
   );
 }

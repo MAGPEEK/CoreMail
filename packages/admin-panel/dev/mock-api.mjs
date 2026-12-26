@@ -227,7 +227,8 @@ function route(method, url, body) {
   }
   if (path === '/admin/me/permissions') {
     const areas = Object.fromEntries(['dashboard', 'organisation', 'identity', 'servers', 'recipients', 'domains', 'hygiene', 'compliance'].map((a) => [a, 'write']));
-    return { role: 'ORGANIZATION_MANAGEMENT', areas, scope: { kind: 'organisation' }, mfaVerified: true };
+    const actions = { recipients: ['resetPassword', 'toggleActive', 'revokeSessions'], servers: ['backupMailboxData'] };
+    return { role: 'ORGANIZATION_MANAGEMENT', areas, actions, scope: { kind: 'organisation' }, mfaVerified: true };
   }
   if (path === '/admin/mailboxes') return state.users;
   if ((m = path.match(/^\/admin\/mailboxes\/([^/]+)$/))) {
@@ -346,6 +347,8 @@ for (let i = 1; i <= 24; i++) {
 }
 backupState.runs.push(
   mockRun('man1', 'user', dayAt(4, 10), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'MANUAL', messageCount: 5120, sizeBytes: 95e6 }),
+  mockRun('gone1', 'user', dayAt(5, 10), { userId: 'u8', triggeredBy: 'MANUAL', messageCount: 47, sizeBytes: 12e6 }), // mailbox deleted since
+  mockRun('mbox1', 'user', dayAt(7, 10), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'MANUAL', messageCount: 4990, sizeBytes: 88e6, format: 'mbox' }),
   mockRun('res1', 'restore', dayAt(1, 11), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'RESTORE', archives: 0, sizeBytes: 0 }),
 );
 
@@ -360,7 +363,7 @@ function backupObjects() {
       if (r.archives > 2) add(`full-backup/${day}/${r.id}/ben_at_example.test.zip.enc`, 90e6);
       add(`full-backup/${day}/${r.id}/shared/team_at_example.test.zip.enc`, 40e6);
     } else if (r.scope === 'system') add(`system/${day}/${r.id}/coremail-db.dump.enc`, r.sizeBytes);
-    else add(`mailbox/${r.userId}/${Date.parse(r.createdAt)}.zip.enc`, r.sizeBytes);
+    else add(`mailbox/${r.userId}/${Date.parse(r.createdAt)}.${r.format ?? 'zip'}.enc`, r.sizeBytes);
   }
   return out.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
 }
@@ -370,6 +373,81 @@ function startRun(scope, o = {}) {
   backupState.runs.push(r);
   setTimeout(() => Object.assign(r, { result: 'ok', progress: 100, completedAt: new Date().toISOString(), durationMs: 8000, ...(scope === 'restore' ? {} : { archives: scope === 'full' ? 3 : 1, sizeBytes: 60e6 }) }), 8000);
   return { jobId: r.id };
+}
+
+/** An answer that is not 200 with JSON; `raw` + `headers` = a file. */
+class Reply {
+  constructor(status, json, raw = null, headers = {}) { Object.assign(this, { status, json, raw, headers }); }
+}
+
+// Guided restore. To try: the newest backup is "prepared" first, anna has an MBOX backup, the mailbox u8
+// is deleted, and restoring everything is over quota.
+const MOCK_FOLDERS = [{ id: 0, name: 'INBOX', messages: 230 }, { id: 1, name: 'Sent', messages: 41 }, { id: 2, name: 'Projects/2026', messages: 12 }, { id: 3, name: 'Archive', messages: 0 }];
+const MOCK_MAIL = MOCK_FOLDERS.flatMap((f) => Array.from({ length: f.messages }, (_, i) => ({
+  path: `mail/${f.name}/${String(i).padStart(5, '0')}.eml`, folder: f.id, received: i === 7 ? null : new Date(Date.now() - DAY - i * 7 * 3600_000).toISOString(),
+  from: [{ name: 'Ben Example', address: 'ben@example.test' }, { name: '', address: 'news@example.org' }][i % 2],
+  subject: i === 5 ? '' : ['Quarterly figures', 'Re: Meeting on Thursday', 'Invoice 2026-' + (100 + i), 'A very long subject that goes on and on to show how the list wraps when a sender did not know when to stop'][i % 4],
+  size: 4_000 + i * 1_733, attachments: i % 3 === 0,
+}))).sort((a, b) => (b.received ?? '').localeCompare(a.received ?? ''));
+const preparing = new Map(); // job → number of polls
+
+function itemRoutes(method, path, query, body) {
+  const error = (status, code, extra = {}) => new Reply(status, { error: `Mock: ${code}`, code, ...extra });
+  if (path === '/restore-points') {
+    const box = { m1: ['u1', 'anna@example.test', 'anna_at'], m2: ['u2', 'ben@example.test', 'ben_at'], m3: [null, 'team@example.test', 'team_at'], m4: ['u9', 'new@example.test', 'new_at'] }[query.get('mailboxId')];
+    const userId = box ? box[0] : query.get('mailboxId');
+    const objects = backupObjects();
+    const runs = backupState.runs.filter((r) => r.archives && (r.scope === 'full' ? box && objects.some((o) => o.key.includes(`/${r.id}/`) && o.key.includes(box[2])) : r.scope === 'user' && r.userId === userId));
+    return {
+      mailbox: box ? { id: query.get('mailboxId'), userId: box[0], email: box[1] } : null,
+      items: runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((r) => ({
+        jobId: r.id, createdAt: r.createdAt, sizeBytes: r.scope === 'full' ? 90e6 : r.sizeBytes, messageCount: r.scope === 'full' ? null : r.messageCount, format: r.format ?? 'zip',
+        browsable: r.format !== 'mbox', indexed: r.id !== 'full1', triggeredBy: r.triggeredBy, scheduleId: r.scheduleId, pinned: !!r.pin,
+      })),
+    };
+  }
+  const isItemRoute = path.startsWith('/archives/browse/') || path === '/restore-items' || path === '/archives/download-items';
+  if (!isItemRoute) return null;
+  const key = method === 'GET' ? query.get('key') : body.key;
+  const jobId = (method === 'GET' ? query.get('job') : body.job) ?? null;
+  const run = backupState.runs.find((r) => (jobId ? r.id === jobId : key?.includes(`/${r.id}/`) || key?.includes(`/${Date.parse(r.createdAt)}.`)));
+  if (!run?.archives) return error(404, 'ARCHIVE_NOT_FOUND');
+  if (run.format === 'mbox') return error(409, 'BACKUP_NOT_BROWSABLE');
+  const archive = { jobId: run.scope === 'full' ? null : run.id, key: key ?? `mailbox/${run.userId}/x.zip.enc`, createdAt: run.createdAt };
+  if (run.id === 'full1') {
+    const polls = (preparing.get(run.id) ?? 0) + 1;
+    preparing.set(run.id, polls);
+    if (polls <= 4) return new Reply(202, { status: 'preparing', jobId: 'idx1', progress: (polls - 1) * 25 });
+  }
+  const gone = run.userId === 'u8';
+  const restoreFolder = `Wiederhergestellt ${run.createdAt.slice(0, 10)}`;
+  if (path === '/archives/browse/folders') {
+    return { status: 'ready', archive, owner: gone ? { email: null, mailboxId: null, exists: false } : { email: 'anna@example.test', mailboxId: 'm1', exists: true }, restoreFolder, messages: MOCK_MAIL.length, folders: MOCK_FOLDERS };
+  }
+  if (path === '/archives/browse/messages') {
+    const [folder, q, from, to] = ['folder', 'q', 'from', 'to'].map((k) => query.get(k));
+    const hits = MOCK_MAIL.filter((m) => (folder === null || m.folder === Number(folder)) && (!q || `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(q.toLowerCase()))
+      && (!from || (m.received ?? '').slice(0, 10) >= from) && (!to || (m.received !== null && m.received.slice(0, 10) <= to)));
+    const at = Number(query.get('cursor') ?? 0);
+    return { status: 'ready', archive: { ...archive, owner: null }, items: hits.slice(at, at + 100), total: hits.length, totalBytes: hits.reduce((n, m) => n + m.size, 0), nextCursor: at + 100 < hits.length ? String(at + 100) : null };
+  }
+  const chosen = body.all ? MOCK_MAIL : MOCK_MAIL.filter((m) => (body.paths ? body.paths.includes(m.path) : m.folder === body.folder));
+  if (!chosen.length) return error(400, 'ITEMS_NOT_FOUND');
+  if (path === '/archives/download-items') {
+    const eml = Buffer.from(`From: ${chosen[0].from.address}\r\nSubject: ${chosen[0].subject}\r\n\r\nMock message\r\n`);
+    return chosen.length === 1
+      ? new Reply(200, null, eml, { 'Content-Type': 'message/rfc822', 'Content-Disposition': 'attachment; filename="message.eml"' })
+      : new Reply(200, null, Buffer.from('504b0506000000000000000000000000000000000000', 'hex'), { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="messages.zip"' });
+  }
+  if (gone && body.target !== 'mailbox') return error(409, 'ORIGINAL_MAILBOX_GONE');
+  const mailboxId = body.target === 'mailbox' ? body.mailboxId : 'm1';
+  const email = { m1: 'anna@example.test', m2: 'ben@example.test', m3: 'team@example.test', m4: 'new@example.test' }[mailboxId];
+  if (!email) return new Reply(404, { error: 'Zielpostfach nicht gefunden' });
+  if (body.all && body.force !== true) return error(409, 'RESTORE_OVER_QUOTA');
+  return new Reply(202, {
+    ...startRun('restore', { triggeredBy: 'RESTORE', userEmail: email }), count: chosen.length, bytes: chosen.reduce((n, m) => n + m.size, 0),
+    target: body.target, targetUserId: null, targetMailboxId: mailboxId, targetEmail: email, targetFolder: body.target === 'original' ? null : restoreFolder, archive: archive.key,
+  });
 }
 
 function backups(method, path, query, body) {
@@ -412,7 +490,7 @@ function backups(method, path, query, body) {
   }
   if (path === '/jobs') {
     return byDate.map((r) => ({
-      id: r.id, userId: r.userId, scope: r.scope, format: r.scope === 'system' ? 'pgdump' : 'zip',
+      id: r.id, userId: r.userId, scope: r.scope, format: r.scope === 'system' ? 'pgdump' : r.format ?? 'zip',
       status: { running: 'RUNNING', failed: 'FAILED' }[r.result] ?? 'COMPLETED', createdAt: r.createdAt, sizeBytes: String(r.sizeBytes), errorClass: null, errorMsg: r.errorMsg,
       downloadUrl: backupObjects().find((o) => r.scope !== 'full' && r.archives && (o.key.includes(`/${r.id}/`) || o.key.includes(`/${Date.parse(r.createdAt)}.`)))?.key ?? null,
       caseReference: r.id === 'man1' ? 'CASE-2026-14' : null, progressMeta: r.scope === 'restore' ? { phase: 'done', imported: 42, duplicates: 3 } : null,
@@ -460,6 +538,8 @@ function backups(method, path, query, body) {
   if ((m = path.match(/^\/jobs\/([^/]+)$/)) && method === 'DELETE') { s.runs = s.runs.filter((r) => r.id !== m[1]); return { ok: true }; }
   if (path === '/full') return startRun('full', { mailboxes: { total: 3, failed: 0 } });
   if ((m = path.match(/^\/mailbox\/([^/]+)$/))) return { ...startRun('user', { userId: m[1], userEmail: emailOf(m[1]) }), userEmail: emailOf(m[1]) };
+  const item = itemRoutes(method, path, query, body);
+  if (item) return item;
   if (path === '/restore' || path.startsWith('/import/')) return { ...startRun('restore', { triggeredBy: 'RESTORE', userId: 'u1', userEmail: 'anna@example.test' }), targetFolder: 'Restored', format: 'zip' };
   return { ok: true };
 }
@@ -497,8 +577,10 @@ function serve(port) {
       try { body = raw ? JSON.parse(raw) : {}; } catch { /* not JSON */ }
       const url = req.url ?? '/';
       const path = url.replace(/^\/api\/v1/, '');
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify(route(req.method ?? 'GET', path, body)));
+      const answer = route(req.method ?? 'GET', path, body);
+      const reply = answer instanceof Reply ? answer : new Reply(200, answer);
+      res.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
+      res.end(reply.raw ?? JSON.stringify(reply.json));
     });
   }).listen(port, () => console.log(`mock api on ${port}`));
 }
