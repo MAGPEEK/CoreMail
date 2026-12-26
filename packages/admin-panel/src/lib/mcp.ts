@@ -1,5 +1,5 @@
 /**
- * BCP → Infrastruktur → KI-Schnittstelle (MCP), 10.3 — pure helpers of the page
+ * BCP → Infrastruktur → MCP, 10.3 — pure helpers of the page
  * (unit-tested with node --test, no imports). Server side: api-gateway
  * routes/admin/mcp.ts, docs/mcp.md.
  */

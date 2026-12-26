@@ -355,7 +355,7 @@ app.use('/auth/passkey',       passkeyRateLimit, authServiceProxy);
 app.use('/auth/passkeys',      mfaRateLimit, authServiceProxy);
 
 // ── Admin MCP interface (10.3, docs/mcp.md) — before express.json(): own body
-// limit. Off (BCP → Infrastruktur → KI-Schnittstelle) → 404 like an unknown path.
+// limit. Off (BCP → Infrastruktur → MCP) → 404 like an unknown path.
 app.use('/mcp', createMcpRouter());
 // v5.6.0: /oauth2/* proxy removed (OAuth2 server gone).
 // v5.4.0: ADFS emulation removed (was for Modern Auth of LTSC 2024 desktop clients).

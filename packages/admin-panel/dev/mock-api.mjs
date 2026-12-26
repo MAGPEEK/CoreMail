@@ -277,7 +277,16 @@ function route(method, url, body) {
   }
   if (path === '/admin/dashboard') return dashboard();
   if (path === '/admin/security/attacks/summary') {
-    return { total24h: 3, total1h: 0, byType: [{ type: 'BRUTE_FORCE', count: 3 }], topIps: [{ ip: '203.0.113.7', count: 3, country: 'DE' }, { ip: '198.51.100.4', count: 1, country: null }], latestEvents: [], isUnderAttack: false };
+    const ago = (h) => new Date(Date.now() - h * 3600_000).toISOString();
+    const ev = (id, h, type, ip, country, protocol) => ({ id, timestamp: ago(h), type, ip, country, target: null, service: protocol, protocol, detail: {} });
+    return {
+      total24h: 12, total1h: 0,
+      byType: [{ type: 'IP_RATE_LIMIT', count: 10 }, { type: 'AUTH_FAILURE', count: 2 }],
+      byProtocol: [{ protocol: 'smtp', count: 10 }, { protocol: 'imap', count: 2 }],
+      topIps: [{ ip: '203.0.113.7', count: 10, country: 'CA' }, { ip: '198.51.100.4', count: 1, country: 'KR' }, { ip: '192.0.2.97', count: 1, country: 'DE' }],
+      latestEvents: [ev('e1', 2, 'AUTH_FAILURE', '198.51.100.4', 'KR', 'imap'), ev('e2', 6, 'AUTH_FAILURE', '192.0.2.97', 'DE', 'imap'), ev('e3', 17, 'IP_RATE_LIMIT', '203.0.113.7', 'CA', 'smtp'), ev('e4', 17, 'IP_RATE_LIMIT', '203.0.113.7', 'CA', 'smtp')],
+      isUnderAttack: false,
+    };
   }
   if (path === '/admin/security/protection/locks') {
     const now = new Date().toISOString();

@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v10.25.0** — Admin panel: password generator in the mailbox dialogs, compact attack detection card, menu entry "MCP" ([release notes](releases/v10.25.0.md)).
 - **v10.24.15** — IMAP no longer lists the sync helper folders a desktop MAPI client keeps for itself ([release notes](releases/v10.24.15.md)).
 - **v10.24.14** — MAPI cached mode: an item uploaded twice is no longer sent back ([release notes](releases/v10.24.14.md)).
 - **v10.24.13** — IMAP dot mode: the folder list names the levels above shared folders ([release notes](releases/v10.24.13.md)).

@@ -13,6 +13,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [10.25.0] — 2026-12-26 — Password generator in the mailbox dialogs, compact attack card
+
+### Added
+
+- Admin panel: the dialogs "new mailbox" and "password" have a generator. It fills the field with an 8-character password of letters and digits without look-alike characters (no 0/O, no 1/l/I), with at least one lower-case letter, one upper-case letter and one digit, shows it and offers a copy button. A typed password stays hidden until the show button is used. The password is created in the browser.
+
+### Changed
+
+- Admin panel: the dashboard card "attack detection" is more compact. Both counters are in the header line, attack types, protocols and top addresses stand side by side, and each recent event is one row (two short rows in a narrow card). No information was removed.
+- Admin panel: the menu entry and page title of the admin MCP interface are just "MCP".
+- Admin panel: when a host name of the HTTPS check has no valid certificate, the list shows only the invalid names and the heading says how many of all names they are.
+
+---
+
 ## [10.24.15] — 2026-12-24 — Sync helper folders of a desktop client are not listed over IMAP
 
 ### Changed

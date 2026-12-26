@@ -1,5 +1,5 @@
 /**
- * 10.3: BCP → Infrastruktur → KI-Schnittstelle (MCP). The switch, the endpoint
+ * 10.3: BCP → Infrastruktur → MCP. The switch, the endpoint
  * URL, an example client configuration, the optional client IP allowlist, the
  * admin's own MCP tokens (Organization Management: everyone's) and a short
  * security note. Server: api-gateway routes/admin/mcp.ts, docs/mcp.md.

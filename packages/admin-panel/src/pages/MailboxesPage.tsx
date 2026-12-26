@@ -14,6 +14,7 @@ import { MailboxPhotoSection, type MailboxPhoto } from '../components/MailboxPho
 import { ProtocolAccessEditor } from '../components/ProtocolAccessEditor.js';
 import { MailboxPasskeysSection } from '../components/MailboxPasskeysSection.js';
 import { WebmailPolicyEditor } from '../components/WebmailPolicyEditor.js';
+import { PasswordField } from '../components/PasswordField.js';
 import { MfaPolicyField } from '../components/MfaPolicyField.js';
 import { MailFlowEditor } from '../components/MailFlowEditor.js';
 import { EditPanel, ReportDirty, type EditPanelTab } from '../components/EditPanel.js';
@@ -678,8 +679,8 @@ export function MailboxesPage() {
             </div>
             <div>
               <label className="field-label" htmlFor="mbox-create-pw">{t('mbox_create_password')} <span className="text-danger-fg">*</span></label>
-              <input id="mbox-create-pw" type="password" className="input w-full" placeholder={t('mbox_create_pw_hint')}
-                value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+              <PasswordField id="mbox-create-pw" placeholder={t('mbox_create_pw_hint')}
+                value={form.password} onChange={(password) => setForm({ ...form, password })} />
               {form.password && form.password.length < 8 && (
                 <p className="text-xs text-danger-fg mt-1">{t('mbox_create_pw_short')}</p>
               )}
@@ -727,9 +728,8 @@ export function MailboxesPage() {
         <Modal title={`${t('mbox_reset_pw_title')} — ${showResetPw.email}`} onClose={() => setShowResetPw(null)}>
           <div className="space-y-3">
             <p className="text-sm text-fg-muted">{t('mbox_reset_pw_for')} <strong>{showResetPw.displayName}</strong>:</p>
-            <input type="password" className="input w-full" placeholder={t('mbox_reset_pw_placeholder')}
-              aria-label={t('mbox_reset_pw_placeholder')}
-              value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoFocus />
+            <PasswordField placeholder={t('mbox_reset_pw_placeholder')}
+              value={newPassword} onChange={setNewPassword} autoFocus />
             {newPassword && newPassword.length < 8 && (
               <p className="text-xs text-danger-fg">{t('mbox_create_pw_short')}</p>
             )}

@@ -7,7 +7,7 @@ admin's current role and management scope — through the same admin API the BCP
 
 ## Setup
 
-1. **Switch it on** — BCP → *Infrastruktur* → *KI-Schnittstelle (MCP)* → *MCP-Endpunkt
+1. **Switch it on** — BCP → *Infrastruktur* → *MCP* → *MCP-Endpunkt
    aktivieren* (needs write access to the servers area: SERVER_MANAGEMENT or
    ORGANIZATION_MANAGEMENT). Off → `/mcp` answers `404` like any unknown path and every open MCP
    session ends at once (all gateway instances, via `CHANNEL_SETTINGS_RELOAD {type:'mcp'}`).

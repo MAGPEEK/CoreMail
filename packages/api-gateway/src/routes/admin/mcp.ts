@@ -1,5 +1,5 @@
 /**
- * Admin API of the MCP interface (10.3, BCP → Infrastruktur → KI-Schnittstelle (MCP)).
+ * Admin API of the MCP interface (10.3, BCP → Infrastruktur → MCP).
  * docs/mcp.md, scope decisions docs/rbac.md.
  *
  *   GET    /settings     switch, endpoint URL, limits; the IP allowlist only with

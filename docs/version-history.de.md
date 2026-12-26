@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v10.25.0** — Admin-Panel: Passwort-Generator in den Postfach-Dialogen, kompakte Karte „Angriffs-Erkennung“, Menüpunkt „MCP“ ([Release Notes](releases/v10.25.0.md)).
 - **v10.24.15** — IMAP listet die Hilfsordner nicht mehr auf, die ein MAPI-Desktop-Client für seinen Abgleich anlegt ([Release Notes](releases/v10.24.15.md)).
 - **v10.24.14** — MAPI-Cachemodus: Ein doppelt hochgeladener Eintrag wird nicht mehr zurückgeschickt ([Release Notes](releases/v10.24.14.md)).
 - **v10.24.13** — IMAP-Punktmodus: Die Ordnerliste nennt auch die Ebenen über geteilten Ordnern ([Release Notes](releases/v10.24.13.md)).

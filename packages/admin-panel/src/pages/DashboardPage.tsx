@@ -454,97 +454,70 @@ function AttackEventsWidget() {
 
   return (
     <div className={`card border-2 transition-colors ${data.isUnderAttack ? 'border-danger-line bg-danger-bg' : 'border-transparent'}`}>
-      <div className="flex items-center justify-between mb-3">
+      {/* 10.25.0: one header line with both counters, the three breakdowns side by side, events as one-line rows */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 mb-3">
         <SectionTitle icon={Siren} title={t('dash_attack_title')} />
-        {data.isUnderAttack && (
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-danger-fg bg-danger-bg px-2 py-1 rounded">
-            <AlertTriangle size={12} />
-            {t('dash_attack_under')}
-          </span>
-        )}
-      </div>
-
-      {/* Counters */}
-      <div className="grid grid-cols-2 gap-3 mb-4">
-        <div className={`rounded-lg p-3 text-center ${data.total1h > 0 ? 'bg-danger-bg border border-danger-line' : 'bg-surface-2'}`}>
-          <p className={`text-2xl font-semibold tracking-tight leading-tight tabular-nums ${data.total1h > 0 ? 'text-danger-fg' : 'text-fg-muted'}`}>{data.total1h}</p>
-          <p className="text-xs text-fg-subtle mt-0.5">{t('dash_attack_last_hour')}</p>
-        </div>
-        <div className="rounded-lg p-3 text-center bg-surface-2">
-          <p className="text-2xl font-semibold tracking-tight leading-tight tabular-nums text-fg-muted">{data.total24h}</p>
-          <p className="text-xs text-fg-subtle mt-0.5">{t('dash_attack_last_24h')}</p>
+        <div className="flex items-center gap-4 text-xs text-fg-subtle">
+          {data.isUnderAttack && (
+            <span className="flex items-center gap-1.5 font-semibold text-danger-fg">
+              <AlertTriangle size={12} />
+              {t('dash_attack_under')}
+            </span>
+          )}
+          <span><span className={`text-sm font-semibold tabular-nums ${data.total1h > 0 ? 'text-danger-fg' : 'text-fg'}`}>{data.total1h}</span> {t('dash_attack_last_hour')}</span>
+          <span><span className="text-sm font-semibold tabular-nums text-fg">{data.total24h}</span> {t('dash_attack_last_24h')}</span>
         </div>
       </div>
 
-      {/* Top attack types */}
-      {data.byType.length > 0 && (
-        <div className="mb-4">
-          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_types')}</p>
-          <div className="space-y-1.5">
-            {data.byType.map((b) => (
-              <div key={b.type} className="flex items-center justify-between">
-                <span className="text-xs text-fg-muted font-mono">{typeLabel[b.type] ?? b.type}</span>
-                <span className="text-xs font-semibold text-fg tabular-nums">{b.count}×</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* 10.5: per protocol */}
-      {(data.byProtocol?.length ?? 0) > 0 && (
-        <div className="mb-4">
-          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_protocols')}</p>
-          <div className="space-y-1.5">
-            {data.byProtocol!.map((b) => (
-              <div key={b.protocol} className="flex items-center justify-between">
-                <span className="text-xs text-fg-muted font-mono">{protocolLabel(b.protocol)}</span>
-                <span className="text-xs font-semibold text-fg tabular-nums">{b.count}×</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Top-IPs */}
-      {data.topIps.length > 0 && (
-        <div className="mb-4">
-          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_top_ips')}</p>
-          <div className="space-y-1.5">
-            {data.topIps.slice(0, 5).map((t) => (
-              <div key={t.ip} className="flex items-center justify-between">
-                <span className="text-xs font-mono text-fg-muted">{t.ip}{t.country && <span className="font-sans text-fg-subtle" title={t.country}>{countrySuffix(t.country)}</span>}</span>
-                <span className="text-xs font-semibold text-danger-fg tabular-nums">{t.count}×</span>
-              </div>
-            ))}
-          </div>
+      {data.total24h > 0 && (
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-8 gap-y-3 mb-4">
+          <AttackBreakdown title={t('dash_attack_types')} rows={data.byType.map((b) => ({ key: b.type, label: typeLabel[b.type] ?? b.type, count: b.count }))} />
+          <AttackBreakdown title={t('dash_attack_protocols')} rows={(data.byProtocol ?? []).map((b) => ({ key: b.protocol, label: protocolLabel(b.protocol), count: b.count }))} />
+          <AttackBreakdown title={t('dash_attack_top_ips')} mono rows={data.topIps.slice(0, 5).map((b) => ({ key: b.ip, label: b.ip, suffix: countrySuffix(b.country), count: b.count }))} />
         </div>
       )}
 
       {/* Recent events */}
       {data.latestEvents.length === 0 ? (
-        <div className="flex items-center gap-2 justify-center text-success-fg py-2">
+        <div className="flex items-center gap-2 text-success-fg py-1">
           <CheckCircle size={14} />
           <span className="text-xs">{t('dash_attack_none')}</span>
         </div>
       ) : (
         <div>
-          <p className="text-xs font-semibold text-fg-subtle mb-2">{t('dash_attack_events')}</p>
-          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+          <p className="text-xs font-semibold text-fg-subtle mb-1">{t('dash_attack_events')}</p>
+          {/* narrow card: two lines per event; from 30rem card width: one line */}
+          <div className="max-h-48 overflow-y-auto overflow-x-hidden pr-1 divide-y divide-line [container-type:inline-size]">
             {data.latestEvents.slice(0, 10).map((e) => (
-              <div key={e.id} className="flex items-start gap-2 p-1.5 rounded bg-surface-2 hover:bg-surface-2 transition-colors">
-                <span className="shrink-0 mt-0.5 text-xs font-semibold px-1.5 py-0.5 rounded bg-danger-bg text-danger-fg whitespace-nowrap">
-                  {typeLabel[e.type] ?? e.type}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-mono text-fg-muted truncate" title={e.country ? `${e.ip} (${e.country})` : e.ip}>{e.ip}<span className="font-sans text-fg-subtle">{countrySuffix(e.country)}</span></p>
-                  <p className="text-xs text-fg-subtle">{protocolLabel(e.protocol ?? e.service)} · {timeAgo(e.timestamp)}</p>
-                </div>
+              <div key={e.id} className="grid grid-cols-[minmax(0,1fr)_auto] [@container(min-width:30rem)]:grid-cols-[9rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 py-1 text-xs leading-5">
+                <span className="text-danger-fg font-medium truncate">{typeLabel[e.type] ?? e.type}</span>
+                <span className="text-fg-subtle text-right tabular-nums whitespace-nowrap [@container(min-width:30rem)]:order-last">{timeAgo(e.timestamp)}</span>
+                <span className="font-mono text-fg-muted truncate" title={e.country ? `${e.ip} (${e.country})` : e.ip}>{e.ip}<span className="font-sans text-fg-subtle">{countrySuffix(e.country)}</span></span>
+                <span className="text-fg-subtle truncate text-right [@container(min-width:30rem)]:text-left">{protocolLabel(e.protocol ?? e.service)}</span>
               </div>
             ))}
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** One breakdown column of the attack widget: label left, count right, one row height. */
+function AttackBreakdown({ title, rows, mono }: {
+  title: string; mono?: boolean;
+  rows: { key: string; label: string; suffix?: string; count: number }[];
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <div>
+      <p className="text-xs font-semibold text-fg-subtle mb-1">{title}</p>
+      {rows.map((r) => (
+        <div key={r.key} className="flex items-center justify-between gap-3 h-6 text-xs">
+          <span className={`text-fg-muted truncate ${mono ? 'font-mono' : ''}`} title={r.label + (r.suffix ?? '')}>{r.label}{r.suffix && <span className="font-sans text-fg-subtle">{r.suffix}</span>}</span>
+          <span className="font-semibold text-fg tabular-nums">{r.count}×</span>
+        </div>
+      ))}
     </div>
   );
 }

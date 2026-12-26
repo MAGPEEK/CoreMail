@@ -267,21 +267,23 @@ export function PublicHttpsStatus({ bare = false }: { bare?: boolean }) {
 /**
  * 10.9.9: the public HTTPS check per host name of the mail domains — warning style when
  * one is invalid, collapsed (details/summary) when all are valid. Nothing while empty.
+ * 10.25.0: with an invalid name only the invalid ones are listed; the summary gives the count.
  */
 export function HttpsNamesList({ bare = false }: { bare?: boolean }) {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
   const rows = (data?.httpsNames ?? []).map(httpsNameRow);
   if (rows.length === 0) return null;
-  const bad = rows.some((r) => r.invalid);
+  const invalid = rows.filter((r) => r.invalid);
+  const bad = invalid.length > 0;
   const list = (
     <details open={bad} className={bare ? 'text-xs' : `mb-4 text-xs rounded-lg border px-3 py-2 ${bad ? 'bg-warning-bg border-warning-line text-warning-fg' : 'border-line text-fg-muted'}`}>
       <summary className="cursor-pointer font-medium">
-        {bad ? 'HTTPS-Namen: mindestens ein Name liefert kein gültiges Zertifikat' : `HTTPS-Namen (${rows.length}) – alle gültig`}
+        {bad ? `HTTPS-Namen: ${invalid.length} von ${rows.length} ohne gültiges Zertifikat (die übrigen sind gültig)` : `HTTPS-Namen (${rows.length}) – alle gültig`}
         {(data?.httpsNamesTotal ?? 0) > rows.length ? ` · ${rows.length} von ${data?.httpsNamesTotal} geprüft (weitere folgen bei den nächsten Prüfungen)` : ''}
       </summary>
       <ul className="mt-1 space-y-0.5">
-        {rows.map((r) => (
+        {(bad ? invalid : rows).map((r) => (
           <li key={r.hostname} className="flex flex-wrap gap-x-2">
             <span className="font-mono">{r.hostname}</span>
             <span><span aria-hidden="true">{r.mark} </span>{r.text}</span>
