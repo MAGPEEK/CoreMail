@@ -20,7 +20,7 @@ import { Router, type Router as RouterType, type Request, type Response, type Ne
 import { requireArea, requireAction } from '../../middleware/auth.js'; // also loads the `apiUser` request augmentation
 import { prisma } from '@coremail/storage';
 import { audit, auditContext } from '../../lib/audit.js';
-import { hasAdminAction } from '../../lib/rbac.js';
+import { canAccess, hasAdminAction } from '../../lib/rbac.js';
 
 const BACKUP_URL = process.env['BACKUP_SERVICE_URL'] ?? 'http://localhost:3004';
 
@@ -43,11 +43,20 @@ export function isMailboxDataRoute(req: Pick<Request, 'method' | 'path'>): boole
   return false;
 }
 
-/** COMPLIANCE_MANAGEMENT has no 'servers' area: it reaches the mailbox-data routes and the lists needed to pick a job. */
+/**
+ * COMPLIANCE_MANAGEMENT has no 'servers' area: it reaches the mailbox-data routes, the lists
+ * needed to pick a backup and pinning (case work).
+ */
 const complianceBackupAccess = (role: string, req: Request): boolean =>
   hasAdminAction(role, 'backupMailboxData') // 8.x action map (lib/rbac.ts)
-  && (isMailboxDataRoute(req) || ((req.method === 'GET' || req.method === 'HEAD')
-    && (/^\/(jobs|list|users)\/?$/.test(req.path) || /^\/users\/[^/]+\/folders\/?$/.test(req.path))));
+  && (isMailboxDataRoute(req)
+    || ((req.method === 'GET' || req.method === 'HEAD')
+      && (/^\/(jobs|list|users|runs|overview)\/?$/.test(req.path) || /^\/users\/[^/]+\/folders\/?$/.test(req.path)))
+    || ((req.method === 'PUT' || req.method === 'DELETE') && /^\/jobs\/[^/]+\/pin\/?$/.test(req.path)));
+
+/** The retention preview is a dry run: POST because of its body, but readers of the area may use it. */
+const previewAccess = (role: string, req: Request): boolean =>
+  req.method === 'POST' && /^\/schedules\/[^/]+\/retention-preview\/?$/.test(req.path) && canAccess(role, 'servers', 'GET');
 
 const mailboxDataGuard = requireAction('backupMailboxData'); // ORGANIZATION_MANAGEMENT + COMPLIANCE_MANAGEMENT (lib/rbac.ts)
 
@@ -55,7 +64,7 @@ const mailboxDataGuard = requireAction('backupMailboxData'); // ORGANIZATION_MAN
 // GET /DOWNLOAD/:jobId would reach the download handler while the (case-sensitive)
 // RBAC regexes above treated it as an ordinary route.
 export const adminBackupsRouter: RouterType = Router({ caseSensitive: true });
-adminBackupsRouter.use(requireArea('servers', complianceBackupAccess));
+adminBackupsRouter.use(requireArea('servers', (role, req) => complianceBackupAccess(role, req) || previewAccess(role, req)));
 adminBackupsRouter.use((req: Request, res: Response, next: NextFunction) => {
   if (isMailboxDataRoute(req)) mailboxDataGuard(req, res, next);
   else next();
@@ -117,6 +126,59 @@ async function forward(
 adminBackupsRouter.get('/jobs', async (req, res) => {
   const limit = String(req.query['limit'] ?? '100');
   await forward(req, res, 'GET', `/backup/admin/jobs?limit=${encodeURIComponent(limit)}`);
+});
+
+/** `?a=…&b=…` of the given query parameters that are present, for the backup-service (which validates them). */
+function pickQuery(req: Request, names: readonly string[]): string {
+  const q = new URLSearchParams();
+  for (const n of names) { const v = req.query[n]; if (typeof v === 'string' && v) q.set(n, v); }
+  return q.size ? `?${q.toString()}` : '';
+}
+
+// Backup runs with result, keep reasons, expiry date, pin and lock
+adminBackupsRouter.get('/runs', async (req, res) => {
+  await forward(req, res, 'GET', `/backup/admin/runs${pickQuery(req, ['scheduleId', 'day', 'cursor'])}`);
+});
+
+// Figures of the backup dashboard
+adminBackupsRouter.get('/overview', async (req, res) => {
+  await forward(req, res, 'GET', `/backup/admin/overview${pickQuery(req, ['month'])}`);
+});
+
+// Pin / unpin a run; audited once the backup-service accepted it
+adminBackupsRouter.put('/jobs/:id/pin', async (req: Request, res: Response) => { await forwardPin(req, res, 'PUT'); });
+adminBackupsRouter.delete('/jobs/:id/pin', async (req: Request, res: Response) => { await forwardPin(req, res, 'DELETE'); });
+
+async function forwardPin(req: Request, res: Response, method: 'PUT' | 'DELETE'): Promise<void> {
+  const { id } = req.params as { id: string };
+  const note = (req.body as { note?: unknown } | undefined)?.note;
+  const status = await forward(req, res, method, `/backup/admin/jobs/${encodeURIComponent(id)}/pin`, method === 'PUT' ? JSON.stringify({ note }) : undefined);
+  if (status < 200 || status >= 300) return;
+  audit({
+    actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
+    action: method === 'PUT' ? 'backup.pin' : 'backup.unpin', targetType: 'backup_job', targetId: id,
+    ...(method === 'PUT' && typeof note === 'string' && note.trim() ? { changes: { note: note.trim() } } : {}),
+    ...auditContext(req),
+  });
+}
+
+// Retention of manual backups; the backup-service lets only ORGANIZATION_MANAGEMENT change it
+adminBackupsRouter.get('/settings/retention', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', '/backup/admin/settings/retention');
+});
+
+adminBackupsRouter.put('/settings/retention', async (req: Request, res: Response) => {
+  const changes = { manualRetentionDays: (req.body as { manualRetentionDays?: unknown } | undefined)?.manualRetentionDays };
+  const status = await forward(req, res, 'PUT', '/backup/admin/settings/retention', JSON.stringify(changes));
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.retention.update', targetType: 'backup_settings', changes, ...auditContext(req) });
+  }
+});
+
+// Dry run of the keep rules of a schedule
+adminBackupsRouter.post('/schedules/:id/retention-preview', async (req: Request, res: Response) => {
+  const { id } = req.params as { id: string };
+  await forward(req, res, 'POST', `/backup/admin/schedules/${encodeURIComponent(id)}/retention-preview`, JSON.stringify(req.body ?? {}));
 });
 
 // GET /api/v1/admin/backups/list — S3 backup objects

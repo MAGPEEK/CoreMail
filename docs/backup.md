@@ -23,6 +23,9 @@ Zeitpläne → „Empfohlene Sicherung einrichten"** creates (only what is missi
 | Empfohlen: Tägliche System-Sicherung (Datenbank) | `system` | 30 minutes before the full backup (01:30) | `BACKUP_RETENTION_DAYS` (compose default 30, else 14) |
 | Empfohlen: Tägliches Vollbackup aller Postfächer | `full` | `BACKUP_SCHEDULE` (default `0 2 * * *`) | same |
 
+Both also keep 7 daily, 4 weekly and 6 monthly backups (section 1a). Schedules that already exist
+are not changed.
+
 `BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of this button (before 9.3
 they were documented as "daily full backup" but nothing read them). The Zeitpläne tab shows what
 the configured schedules cover and what they do not. The page warns when no enabled full backup
@@ -31,9 +34,7 @@ schedule exists; the backup-service logs the same warning at start.
 Scopes: `full` (one encrypted ZIP per mailbox: every user mailbox, also of deactivated users, and
 every shared mailbox — since 10.9.3; before: active users only), `user` (one mailbox, ZIP or MBOX), `system`
 (database dump + object-store manifest). Schedules run once per cron fire across all instances
-(Redis lock). `retentionDays` removes the schedule's own backups older than that after each
-successful run (manual backups are never removed automatically; the newest archive of every
-mailbox is always kept).
+(Redis lock).
 
 **Status and notification:** `lastStatus` is the status of the finished job — `COMPLETED`,
 `PARTIAL` (some mailboxes of a full backup failed), `FAILED`. When a scheduled run ends `PARTIAL`
@@ -43,6 +44,51 @@ INBOX (internal notification, no SMTP; at most once per schedule every 6 hours).
 **Watchdog:** running jobs write a heartbeat every minute (`progressMeta.heartbeatAt`); a job
 without heartbeat for 15 minutes is marked `FAILED`. Jobs of the restarted host are marked
 `FAILED` at start-up. (Before 9.3 every job still running after 30 minutes was failed.)
+
+## 1a. Retention of backups
+
+A backup **run** is one execution: a full backup with all its mailbox archives, one mailbox backup
+or one database backup. After each run of a schedule that did not fail, the runs of that schedule
+that no rule keeps are removed. The rules add up — one of them is enough to keep a run:
+
+| Rule (field of the schedule) | Keeps |
+|---|---|
+| `retentionDays` | every run younger than this many days |
+| `keepLast` | the last n runs |
+| `keepDaily` / `keepWeekly` / `keepMonthly` / `keepYearly` | the newest complete run of each of the last n days / ISO weeks / months / years that have a run |
+| pin | a pinned run, until it is unpinned |
+
+The `keep…` fields are 1–3650 or `null` (rule off); all `null` = `retentionDays` alone. Days, weeks,
+months and years are UTC, like the schedules. A partial run (some mailboxes failed) takes the place of
+a day, week, month or year only when that has no complete run; a run whose main job was deleted is
+treated like a partial one. A failed run is kept by `retentionDays` only. Every kept run is a full copy.
+
+Always kept, whatever the rules say: the newest archive of every mailbox (also when the rest of its
+run expires), archives under Object Lock (section 4a), an archive whose delete failed (tried again
+after the next run), and backups made before retention was first enforced on this installation.
+
+- **Expired runs** lose their archives; the job rows stay as `EXPIRED` for the backup calendar and
+  go after 400 days, like failed scheduled jobs. Each expired run writes one audit row
+  `backup.expire` (actor System; schedule, date of the run, number of archives, bytes).
+- **Preview:** `POST /backups/schedules/:id/retention-preview` answers which runs the given rules
+  would remove and why the others stay. Nothing is saved or deleted. It judges the stored runs as of
+  now (`includesNextRun: false`): the rules are applied after the next successful run, which takes a
+  place in every `keep…` rule itself, so each rule may then release one more run than shown.
+- **Pin:** `PUT /backups/jobs/:id/pin` (`{ note }`, at most 200 characters) and `DELETE`. The pin
+  belongs to the whole run, also when it is set through one mailbox archive. A pinned
+  backup cannot be deleted by hand either (409 `BACKUP_PINNED`): unpin it first.
+- **Manual backups** are kept until they are deleted. `PUT /backups/settings/retention`
+  (`{ manualRetentionDays }`, 1–3650 or `null`; ORGANIZATION_MANAGEMENT) removes older ones once a
+  day (04:30 UTC) with the same safety rules. Only backups made after it was switched on expire;
+  switching it off and on again starts anew. A backup started with "run now" belongs to its schedule.
+- **State:** `GET /backups/overview` (cached for 60 seconds) reports `ok`, `warning` or `error` with
+  the reasons. Error: storage not reachable, unusable key, no enabled full schedule, last run of a
+  schedule failed, newest full backup older than two intervals. Warning: last run partial,
+  mailboxes without a backup, key derived from other secrets, no database schedule, little free
+  space in the temp directory (under 1 GiB or twice the largest archive).
+
+No lifecycle rule of the storage removes backups: the 365-day rule CoreMail sets applies to the
+prefix `backups/` of the mail object store, which is unused, not to the backup bucket.
 
 ## 2. Mailbox backups
 
@@ -232,7 +278,9 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
   notes, task lists + tasks + task attachment bytes, second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator
   date, manifest additions), `retention/expiry.test.ts` (restore grace period), `restore/readers.test.ts` (ZIP/ZIP64/CRC, mboxrd), `restore/source.test.ts`,
   `scheduler/automation.test.ts`, `upload/object-lock.test.ts` and `scheduler/retention-purge.test.ts`
-  (10.13: lock settings, refusal of locked deletes), the 10.13 ZIP evidence test in
+  (10.13: lock settings, refusal of locked deletes; expiry of whole runs, pins, manual backups,
+  preview), `scheduler/retention-tiers.test.ts` (keep rules), `scheduler/overview.test.ts` (state
+  rules, overview, run list), the 10.13 ZIP evidence test in
   `restore/restore-roundtrip.test.ts` (per-file hashes, manifest hash, case reference).
 - e2e step `backup` (docs/e2e.md): mailbox backup of B → restore of the stored archive into A →
   IMAP sees the messages byte-exact with flags and the original INTERNALDATE, re-run and upload add nothing, recommended schedules,

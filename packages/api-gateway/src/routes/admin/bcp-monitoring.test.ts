@@ -205,7 +205,8 @@ test('10.12.1: retention policy / tag / assignment changes and backup deletions 
     ['DELETE', `/backups/schedules/${id}`, 'backups.schedules.delete'],
   ];
   // the explicit audit() calls of routes/admin/backups.ts
-  const explicit = ['backup.job.delete', 'backup.archive.delete', 'backup.schedule.delete'];
+  const explicit = ['backup.job.delete', 'backup.archive.delete', 'backup.schedule.delete',
+    'backup.pin', 'backup.unpin', 'backup.expire', 'backup.retention.update'];
   const actions = [...routes.map(([method, path, expected]) => {
     assert.equal(buildAction(method, path).action, expected, `${method} ${path}`);
     return expected;

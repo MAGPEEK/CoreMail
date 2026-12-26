@@ -248,6 +248,19 @@ COMPLIANCE retention cannot be shortened by anyone). `POST /backups/mailbox/:use
 optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
 audit row `backup.job.download` (job owner, case reference, archive SHA-256).
 
+Backup lifecycle routes, all part of `/backups` → **org**, area servers (checked in the
+api-gateway and again in the backup-service). A domain-scoped admin gets 403 on them, like on the
+rest of `/backups`:
+
+| Route | Decision |
+|---|---|
+| `GET /backups/runs`, `GET /backups/overview` | read on servers, plus COMPLIANCE_MANAGEMENT (picks backups for case work) |
+| `PUT/DELETE /backups/jobs/:id/pin` | write on servers, plus COMPLIANCE_MANAGEMENT; audit `backup.pin` / `backup.unpin` |
+| `POST /backups/schedules/:id/retention-preview` | read on servers (VIEW_ONLY_ORG too): a dry run, POST only because of its body |
+| `PUT /backups/schedules/:id` (keep rules) | unchanged: write on servers |
+| `GET /backups/settings/retention` | read on servers |
+| `PUT /backups/settings/retention` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.retention.update` |
+
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP
 APPEND and REST / JMAP / EAS / MAPI submission — and `SmtpSettings.greylistWhitelist`, which the

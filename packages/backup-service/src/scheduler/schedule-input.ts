@@ -4,7 +4,11 @@
  * CronJob, and the expiry rule of `retentionDays`. Pure, unit-tested.
  */
 
-export interface ScheduleData {
+/** Keep rules of a schedule (retention-tiers.ts); null = rule off. */
+export const KEEP_FIELDS = ['keepLast', 'keepDaily', 'keepWeekly', 'keepMonthly', 'keepYearly'] as const;
+export type KeepField = typeof KEEP_FIELDS[number];
+
+export interface ScheduleData extends Partial<Record<KeepField, number | null>> {
   name: string;
   cron: string;
   /** 9.3: 'system' = database dump + object-store manifest (system-backup.ts). */
@@ -19,6 +23,14 @@ export type ScheduleInput = { ok: true; data: Partial<ScheduleData> } | { ok: fa
 
 const RETENTION_MIN = 1;
 const RETENTION_MAX = 3650;
+
+/** A retention value (1..3650) from a request body. */
+export function parseRetentionDays(n: unknown, field: string): { ok: true; days: number } | { ok: false; error: string } {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < RETENTION_MIN || n > RETENTION_MAX) {
+    return { ok: false, error: `${field} must be ${RETENTION_MIN}..${RETENTION_MAX}` };
+  }
+  return { ok: true, days: n };
+}
 
 /**
  * Validates a create (`partial=false`) or update body. Full backups are always
@@ -52,11 +64,17 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
     out.targetUserId = (b['targetUserId'] as string | null) || null;
   }
   if (b['retentionDays'] !== undefined) {
-    const n = b['retentionDays'];
-    if (typeof n !== 'number' || !Number.isInteger(n) || n < RETENTION_MIN || n > RETENTION_MAX) {
-      return { ok: false, error: `retentionDays must be ${RETENTION_MIN}..${RETENTION_MAX}` };
-    }
-    out.retentionDays = n;
+    const n = parseRetentionDays(b['retentionDays'], 'retentionDays');
+    if (!n.ok) return n;
+    out.retentionDays = n.days;
+  }
+  // keep rules: same range, null = rule off
+  for (const f of KEEP_FIELDS) {
+    if (b[f] === undefined) continue;
+    if (b[f] === null) { out[f] = null; continue; }
+    const n = parseRetentionDays(b[f], f);
+    if (!n.ok) return n;
+    out[f] = n.days;
   }
   if (b['enabled'] !== undefined) {
     if (typeof b['enabled'] !== 'boolean') return { ok: false, error: 'enabled must be a boolean' };
@@ -91,15 +109,6 @@ export function scheduleSignature(s: Pick<ScheduleData, 'cron' | 'scope' | 'form
 /** Jobs of a schedule completed before this instant are expired (`retentionDays`). */
 export function retentionCutoff(retentionDays: number, now: Date = new Date()): Date {
   return new Date(now.getTime() - Math.max(RETENTION_MIN, retentionDays) * 86_400_000);
-}
-
-/**
- * 9.2: retention only expires backups created after it was first enforced
- * (`since`), so upgrading never deletes backups that were kept under the old,
- * never-applied setting. Returns the createdAt window to expire, or null.
- */
-export function retentionWindow(since: Date, cutoff: Date): { gte: Date; lt: Date } | null {
-  return since.getTime() < cutoff.getTime() ? { gte: since, lt: cutoff } : null;
 }
 
 /**
@@ -176,17 +185,18 @@ export function recommendedSchedules(
   const days = Number(env['BACKUP_RETENTION_DAYS']);
   const retentionDays = Number.isInteger(days) && days >= RETENTION_MIN && days <= RETENTION_MAX ? days : 14;
   const has = (scope: ScheduleData['scope']): boolean => existing.some((s) => s.enabled && s.scope === scope);
+  const keep = { keepDaily: 7, keepWeekly: 4, keepMonthly: 6 };
   const out: ScheduleData[] = [];
   if (!has('system')) {
     out.push({
       name: 'Empfohlen: Tägliche System-Sicherung (Datenbank)', cron: systemCronBefore(fullCron), scope: 'system',
-      format: 'pgdump', targetUserId: null, retentionDays, enabled: true,
+      format: 'pgdump', targetUserId: null, retentionDays, ...keep, enabled: true,
     });
   }
   if (!has('full')) {
     out.push({
       name: 'Empfohlen: Tägliches Vollbackup aller Postfächer', cron: fullCron, scope: 'full',
-      format: 'zip', targetUserId: null, retentionDays, enabled: true,
+      format: 'zip', targetUserId: null, retentionDays, ...keep, enabled: true,
     });
   }
   return out;

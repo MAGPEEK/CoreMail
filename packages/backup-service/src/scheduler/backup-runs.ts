@@ -1,0 +1,404 @@
+/**
+ * Backup runs and their expiry. A full backup is one run: its master job plus one
+ * child job per mailbox; a mailbox or system backup is a run of one job. The keep
+ * rules (retention-tiers.ts) decide per run. When a run goes, its archives go
+ * except the ones that must stay (newest archive of a mailbox, Object Lock, a
+ * failed delete), and the job rows stay as EXPIRED for the backup calendar.
+ */
+import { prisma, emitAuditRow } from '@coremail/storage';
+import { createLogger, getRedisClient } from '@coremail/core';
+import { deleteObject, objectRetention } from '../upload/s3.js';
+import { BackupObjectLockedError } from '../upload/object-lock.js';
+import { newestArchivePerMailbox } from './schedule-input.js';
+import { RUNNING_STATUSES } from './job-progress.js';
+import { LOCK_KEYS, withLock, type LockRedis } from './locks.js';
+import { evaluateRetention, type RetentionPolicy, type RetentionRun, type RetentionVerdict } from './retention-tiers.js';
+
+const log = createLogger('backup:expiry');
+
+/** Rows of expired and failed backups are kept this long (backup calendar). */
+export const JOB_ROW_DAYS = 400;
+
+const JOB_SELECT = {
+  id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
+  errorClass: true, progressMeta: true, parentJobId: true, pinnedAt: true, keepReasons: true, expiresAt: true,
+} as const;
+
+export interface JobRow {
+  id: string; userId: string | null; scope: string; status: string; createdAt: Date; downloadUrl: string | null;
+  sizeBytes: bigint | null; errorClass: string | null; progressMeta: unknown; parentJobId: string | null;
+  pinnedAt: Date | null; keepReasons: string[]; expiresAt: Date | null;
+}
+
+export interface BackupRun {
+  id: string;
+  createdAt: Date;
+  /** null = the master job was deleted, only (some of) its mailbox archives are left. */
+  master: JobRow | null;
+  /** Every job of the run, the master included. */
+  jobs: JobRow[];
+}
+
+const SCHEDULE_SINCE_KEY = 'backup:retention:enforced-since';
+const MANUAL_SINCE_KEY = 'backup:retention:manual-enforced-since';
+
+export interface SinceRedis {
+  set(k: string, v: string, nx?: 'NX'): Promise<unknown>;
+  get(k: string): Promise<string | null>;
+}
+const defaultRedis = (): SinceRedis & LockRedis => getRedisClient() as unknown as SinceRedis & LockRedis;
+
+/**
+ * Since when retention is enforced (Redis): for schedules the first time it ran on
+ * this installation, for manual backups (`scheduleId` null) the moment their
+ * retention was switched on. Older backups never expire. If the key is lost it is
+ * set again to "now" — that only ever keeps more backups. `record: false` (views)
+ * only reads it.
+ */
+export async function retentionEnforcedSince(scheduleId: string | null, now: Date, record = true, redis: SinceRedis = defaultRedis()): Promise<Date> {
+  const key = scheduleId === null ? MANUAL_SINCE_KEY : SCHEDULE_SINCE_KEY;
+  if (record) await redis.set(key, now.toISOString(), 'NX');
+  const raw = await redis.get(key);
+  const since = raw ? new Date(raw) : now;
+  return Number.isNaN(since.getTime()) ? now : since;
+}
+
+/** Saves the retention of manual backups; switching it on (again) spares every backup made before. */
+export async function setManualRetention(days: number | null, userId: string, now: Date = new Date(), redis: SinceRedis = defaultRedis()): Promise<void> {
+  const old = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
+  // before the setting is saved: a failure here must not leave the retention on with an old date
+  if (days !== null && old?.manualRetentionDays == null) await redis.set(MANUAL_SINCE_KEY, now.toISOString());
+  const data = { manualRetentionDays: days, updatedBy: userId };
+  await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data }, update: data });
+}
+
+export function metaOf(job: { progressMeta?: unknown }): Record<string, unknown> {
+  return job.progressMeta && typeof job.progressMeta === 'object' && !Array.isArray(job.progressMeta)
+    ? job.progressMeta as Record<string, unknown> : {};
+}
+
+export type RunResult = 'running' | 'ok' | 'partial' | 'failed';
+
+/** Result of a run; an expired run was a good one (a failed run stays FAILED). */
+export function runResult(job: Pick<JobRow, 'status' | 'errorClass' | 'progressMeta'>): RunResult {
+  if ((RUNNING_STATUSES as readonly string[]).includes(job.status)) return 'running';
+  if (job.status !== 'COMPLETED' && job.status !== 'EXPIRED') return 'failed';
+  return job.errorClass === 'PARTIAL' || Number(metaOf(job)['failed'] ?? 0) > 0 ? 'partial' : 'ok';
+}
+
+/** Every stored object of a job: the archive plus companions (9.3: system backup manifest). */
+export function jobObjectKeys(job: { downloadUrl: string | null; progressMeta?: unknown }): string[] {
+  const keys = job.downloadUrl ? [job.downloadUrl] : [];
+  const extra = metaOf(job)['extraKeys'];
+  if (Array.isArray(extra)) {
+    for (const k of extra) if (typeof k === 'string' && k && !keys.includes(k)) keys.push(k);
+  }
+  return keys;
+}
+
+/** Run of a job. The fallbacks matter when the backfill failed: a mailbox archive on its own would lose the keep rules of its run. */
+function runIdOf(j: Pick<JobRow, 'id' | 'parentJobId' | 'progressMeta' | 'downloadUrl'>): string {
+  const meta = metaOf(j)['parentJobId'];
+  return j.parentJobId ?? (typeof meta === 'string' ? meta : /^full-backup\/[^/]+\/([^/]+)\//.exec(j.downloadUrl ?? '')?.[1]) ?? j.id;
+}
+
+/**
+ * Fills `parentJobId` of jobs written before the column existed: from
+ * progressMeta (9.3+), else from the run id in the archive key (9.2). Runs at
+ * every service start; only touches rows that still lack it.
+ */
+export async function backfillParentJobIds(): Promise<number> {
+  return prisma.$executeRaw`
+    UPDATE "backup_jobs" SET "parentJobId" = p."parent"
+    FROM (
+      SELECT "id", COALESCE("progressMeta"->>'parentJobId', substring("downloadUrl" from '^full-backup/[^/]+/([^/]+)/')) AS "parent"
+      FROM "backup_jobs" WHERE "parentJobId" IS NULL AND "scope" = 'user'
+    ) p
+    WHERE "backup_jobs"."id" = p."id" AND p."parent" IS NOT NULL`;
+}
+
+/** Runs of a schedule (null = manual backups) that may still hold archives, running ones left out, plus the newest archive of every mailbox. */
+export async function loadRuns(scheduleId: string | null): Promise<{ runs: BackupRun[]; keep: Set<string> }> {
+  const jobs = await prisma.backupJob.findMany({
+    // an EXPIRED system backup can still own its object manifest (dump deleted by hand)
+    where: { scheduleId, scope: { not: 'restore' }, OR: [{ status: { not: 'EXPIRED' } }, { scope: 'system' }] },
+    orderBy: { createdAt: 'desc' },
+    select: JOB_SELECT,
+  }) as JobRow[];
+  // The newest completed archive of every mailbox is always kept, over ALL completed jobs.
+  const keep = newestArchivePerMailbox(jobs.filter((j) => j.status === 'COMPLETED'));
+  const byRun = new Map<string, JobRow[]>();
+  for (const j of jobs) {
+    const id = runIdOf(j);
+    const list = byRun.get(id);
+    if (list) list.push(j); else byRun.set(id, [j]);
+  }
+  const runs: BackupRun[] = [];
+  for (const [id, list] of byRun) {
+    const master = list.find((j) => j.id === id) ?? null;
+    if (master && (RUNNING_STATUSES as readonly string[]).includes(master.status)) continue;
+    runs.push({ id, master, jobs: list, createdAt: master?.createdAt ?? list[list.length - 1]!.createdAt });
+  }
+  return { runs, keep };
+}
+
+const holdsArchive = (r: BackupRun): boolean => r.jobs.some((j) => j.downloadUrl);
+
+function retentionRun(r: BackupRun, keep: Set<string>, lock: RetentionRun['lock']): RetentionRun {
+  // Only full backups have child jobs, so a run without its master job is what is left of one. Whether
+  // it was complete is no longer known: it never takes the place of a run known to be complete.
+  // A single mailbox archive whose run is unknown (key without run id) takes no place at all.
+  const wholeRun = r.master
+    ? r.master.status === 'COMPLETED' && !(r.master.scope === 'user' && r.master.downloadUrl?.startsWith('full-backup/'))
+    : r.jobs.some((j) => j.status === 'COMPLETED' && j.downloadUrl);
+  return {
+    id: r.id,
+    createdAt: r.createdAt,
+    group: `${r.master?.scope ?? 'full'}:${r.master?.userId ?? ''}`,
+    counts: wholeRun && holdsArchive(r),
+    complete: r.master !== null && runResult(r.master) === 'ok',
+    pinned: r.jobs.some((j) => j.pinnedAt),
+    newest: r.jobs.some((j) => keep.has(j.id)),
+    ...(lock ? { lock } : {}),
+  };
+}
+
+export function verdictsOf(
+  loaded: { runs: BackupRun[]; keep: Set<string> }, policy: RetentionPolicy | null, now: Date, since: Date,
+  locks: ReadonlyMap<string, { until: Date | null }> = new Map(),
+): Map<string, RetentionVerdict> {
+  return evaluateRetention(loaded.runs.map((r) => retentionRun(r, loaded.keep, locks.get(r.id))), policy, now, since);
+}
+
+/**
+ * Object Lock per run, read from one archive of it (all archives of a run are
+ * uploaded with the same settings). Unreadable = not listed; a delete checks again.
+ */
+export async function runLocks(
+  runs: ReadonlyArray<{ id: string; key: string | null }>, retention: typeof objectRetention = objectRetention,
+): Promise<Map<string, { until: Date | null; mode: string }>> {
+  const out = new Map<string, { until: Date | null; mode: string }>();
+  await Promise.all(runs.map(async ({ id, key }) => {
+    const r = key ? await retention(key).catch(() => null) : null;
+    if (r) out.set(id, r);
+  }));
+  return out;
+}
+
+/** The archives (and other jobs with objects) of a due run that would be deleted. */
+export function expiringJobs(run: BackupRun, keep: Set<string>): JobRow[] {
+  return run.jobs.filter((j) => !keep.has(j.id) && jobObjectKeys(j).length > 0);
+}
+
+const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + Number(j.sizeBytes ?? 0n), 0);
+
+/** The job row after its objects are gone: a failed run stays FAILED (backup calendar). */
+async function markExpired(j: JobRow, now: Date): Promise<void> {
+  const { extraKeys: _gone, ...meta } = metaOf(j);
+  await prisma.backupJob.update({
+    where: { id: j.id },
+    data: {
+      ...(j.status === 'COMPLETED' ? { status: 'EXPIRED' as const } : {}),
+      downloadUrl: null, progressMeta: meta as never, keepReasons: [], expiresAt: now,
+    },
+  }).catch((err: unknown) => log.warn({ err, jobId: j.id }, 'Expired backup job could not be marked — retried on the next pass'));
+}
+
+async function auditExpiry(schedule: { id: string | null; name: string | null }, run: BackupRun, gone: JobRow[]): Promise<void> {
+  const row = {
+    actorEmail: 'System', action: 'backup.expire', targetType: 'backup_job', targetId: run.id,
+    ...(schedule.name ? { targetName: schedule.name } : {}),
+    changes: { scheduleId: schedule.id, runDate: run.createdAt.toISOString(), archives: gone.length, bytes: bytesOf(gone) },
+    success: true,
+  };
+  try {
+    await prisma.auditLog.create({ data: row });
+    emitAuditRow(row);
+  } catch (err) {
+    log.error({ err, runId: run.id }, 'Audit row for an expired backup not written');
+  }
+}
+
+interface ExpiryDeps { since?: Date; deleteObject?: (key: string) => Promise<void>; redis?: SinceRedis & LockRedis }
+
+/**
+ * One expiry pass over the runs of a schedule (`id: null` = manual backups);
+ * returns the number of archives removed. One pass per schedule at a time (0 when
+ * another one is running). Only backups created after retention was first enforced
+ * are touched, a pin is read again before every archive, and the verdicts of the
+ * kept runs are stored on their master jobs. Best effort.
+ */
+export async function expireRuns(
+  schedule: { id: string | null; name: string | null }, policy: RetentionPolicy, now: Date = new Date(),
+  deps: ExpiryDeps = {},
+): Promise<number> {
+  const out = await withLock(deps.redis ?? defaultRedis(), LOCK_KEYS.expiry(schedule.id ?? 'manual'), () => expireRunsLocked(schedule, policy, now, deps));
+  if (!out.ran) log.info({ scheduleId: schedule.id }, 'Backup expiry skipped: another pass is running');
+  return out.ran ? out.value : 0;
+}
+
+async function expireRunsLocked(
+  schedule: { id: string | null; name: string | null }, policy: RetentionPolicy, now: Date, deps: ExpiryDeps,
+): Promise<number> {
+  const since = deps.since ?? await retentionEnforcedSince(schedule.id, now, true, deps.redis);
+  const del = deps.deleteObject ?? deleteObject;
+  const loaded = await loadRuns(schedule.id);
+  const verdicts = verdictsOf(loaded, policy, now, since);
+  let removed = 0;
+
+  for (const run of loaded.runs) {
+    let { keepReasons, expiresAt } = verdicts.get(run.id)!;
+    const gone: JobRow[] = [];
+    if (verdicts.get(run.id)!.due) {
+      for (const j of expiringJobs(run, loaded.keep)) {
+        const pinned = await prisma.backupJob.findFirst({
+          where: { pinnedAt: { not: null }, id: { in: run.jobs.map((r) => r.id) } }, select: { id: true },
+        });
+        if (pinned) {
+          keepReasons = ['pinned', ...keepReasons];
+          expiresAt = null;
+          break;
+        }
+        try {
+          for (const key of jobObjectKeys(j)) await del(key);
+        } catch (err) {
+          log.warn({ err, jobId: j.id }, 'Expired backup object could not be deleted — kept');
+          if (err instanceof BackupObjectLockedError && !keepReasons.includes('locked')) {
+            keepReasons = [...keepReasons, 'locked'];
+            expiresAt = err.mode === 'LEGAL_HOLD' || keepReasons.includes('newest') ? null : err.retainUntil;
+          }
+          continue;
+        }
+        await markExpired(j, now);
+        gone.push(j);
+      }
+      if (gone.length) await auditExpiry(schedule, run, gone);
+      removed += gone.length;
+      const m = run.master;
+      if (m && !run.jobs.some((j) => j.downloadUrl && !gone.includes(j))) {
+        // nothing left of the run; the newest completed job of a schedule stays as it is
+        if (m.status === 'COMPLETED' && !gone.includes(m) && !loaded.keep.has(m.id)) await markExpired(m, now);
+        continue;
+      }
+    }
+    const m = run.master;
+    if (!m || (m.keepReasons.join() === keepReasons.join() && m.expiresAt?.getTime() === expiresAt?.getTime())) continue;
+    await prisma.backupJob.update({ where: { id: m.id }, data: { keepReasons, expiresAt } })
+      .catch((err: unknown) => log.warn({ err, jobId: m.id }, 'Retention state of a backup not stored'));
+  }
+  if (removed > 0) log.info({ scheduleId: schedule.id, removed }, 'Expired backups removed');
+  return removed;
+}
+
+/**
+ * Once a day: manual backups older than BackupSettings.manualRetentionDays (null =
+ * kept until deleted) and job rows without an archive after JOB_ROW_DAYS.
+ */
+export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {}): Promise<number> {
+  const settings = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
+  const days = settings?.manualRetentionDays;
+  const removed = days ? await expireRuns({ id: null, name: null }, { retentionDays: days }, now, deps) : 0;
+  await prisma.backupJob.deleteMany({
+    where: {
+      createdAt: { lt: new Date(now.getTime() - JOB_ROW_DAYS * 86_400_000) },
+      scope: { not: 'restore' }, downloadUrl: null, pinnedAt: null,
+      OR: [{ status: 'EXPIRED' }, { status: 'FAILED', scheduleId: { not: null } }],
+    },
+  });
+  return removed;
+}
+
+export interface RetentionPreview {
+  runs: Array<RetentionVerdict & { id: string; createdAt: Date; archives: number; sizeBytes: number; expiringArchives: number; expiringBytes: number }>;
+  /**
+   * Only stored runs are judged, as of now. The next pass runs after another backup,
+   * which takes a place in every keep rule itself: each rule may then release one more run.
+   */
+  includesNextRun: false;
+  /** Runs that no rule keeps now and that would lose at least one archive. */
+  expiring: { runs: number; archives: number; bytes: number };
+  /** Size of the newest completed run (storage estimate: every kept run is a full copy). */
+  lastRunBytes: number | null;
+}
+
+/** Dry run of the keep rules for a schedule; newest run first, nothing is written. */
+export async function previewExpiry(
+  scheduleId: string, policy: RetentionPolicy, now: Date = new Date(),
+  deps: { since?: Date; retention?: typeof objectRetention } = {},
+): Promise<RetentionPreview> {
+  const since = deps.since ?? await retentionEnforcedSince(scheduleId, now, false);
+  const loaded = await loadRuns(scheduleId);
+  const runs = loaded.runs.filter(holdsArchive).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  const first = verdictsOf(loaded, policy, now, since);
+  const locks = await runLocks(runs.filter((r) => first.get(r.id)!.due)
+    .map((r) => ({ id: r.id, key: expiringJobs(r, loaded.keep)[0]?.downloadUrl ?? null })), deps.retention);
+  const verdicts = verdictsOf(loaded, policy, now, since, locks);
+  const out = runs.map((r) => {
+    const v = verdicts.get(r.id)!;
+    const stored = r.jobs.filter((j) => j.downloadUrl);
+    const going = v.due ? expiringJobs(r, loaded.keep) : [];
+    return {
+      id: r.id, createdAt: r.createdAt, ...v,
+      archives: stored.length, sizeBytes: bytesOf(stored), expiringArchives: going.length, expiringBytes: bytesOf(going),
+    };
+  });
+  const expiring = out.filter((r) => r.expiringArchives > 0);
+  const last = runs.find((r) => r.master?.status === 'COMPLETED');
+  return {
+    runs: out,
+    includesNextRun: false,
+    expiring: {
+      runs: expiring.length,
+      archives: expiring.reduce((n, r) => n + r.expiringArchives, 0),
+      bytes: expiring.reduce((n, r) => n + r.expiringBytes, 0),
+    },
+    lastRunBytes: last ? bytesOf(last.jobs.filter((j) => j.downloadUrl)) : null,
+  };
+}
+
+const PIN_NOTE_MAX = 200;
+
+/** Body of PUT /jobs/:id/pin: `{ note?: string | null }`. */
+export function parsePinNote(body: unknown): { ok: true; note: string | null } | { ok: false; error: string } {
+  const v = (body && typeof body === 'object' ? body as Record<string, unknown> : {})['note'];
+  if (v === undefined || v === null) return { ok: true, note: null };
+  if (typeof v !== 'string' || v.trim().length > PIN_NOTE_MAX) return { ok: false, error: `note must be a string of at most ${PIN_NOTE_MAX} characters` };
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(v)) return { ok: false, error: 'note: control characters are not allowed' };
+  return { ok: true, note: v.trim() || null };
+}
+
+/** Is the run this job belongs to pinned? Then neither its job rows nor its archives may be deleted by hand. */
+export async function isJobPinned(job: Parameters<typeof runIdOf>[0]): Promise<boolean> {
+  const runId = runIdOf(job);
+  return (await prisma.backupJob.findFirst({
+    where: { pinnedAt: { not: null }, OR: [{ id: job.id }, { id: runId }, { parentJobId: runId }] }, select: { id: true },
+  })) !== null;
+}
+
+/** The same for a stored object: an archive or a companion of a pinned job (manifest of a database backup). */
+export async function isArchivePinned(key: string): Promise<boolean> {
+  const select = { id: true, parentJobId: true, progressMeta: true, downloadUrl: true } as const;
+  for (const job of await prisma.backupJob.findMany({ where: { downloadUrl: key }, select })) if (await isJobPinned(job)) return true;
+  return (await prisma.backupJob.findMany({ where: { pinnedAt: { not: null } }, select })).some((j) => jobObjectKeys(j).includes(key));
+}
+
+/**
+ * Pins (`pin`) or unpins (null) the run a job belongs to; a mailbox archive of a
+ * full backup stands for its whole run. Returns the run id, or why not.
+ */
+export async function setRunPin(jobId: string, pin: { userId: string; note: string | null } | null): Promise<{ jobId: string } | 'not-found' | 'no-archive'> {
+  const job = await prisma.backupJob.findUnique({ where: { id: jobId }, select: { id: true, scope: true, status: true, parentJobId: true } });
+  if (!job || job.scope === 'restore') return 'not-found';
+  const runId = job.parentJobId ?? job.id;
+  if (!pin) {
+    await prisma.backupJob.updateMany({ where: { OR: [{ id: runId }, { parentJobId: runId }] }, data: { pinnedAt: null, pinnedBy: null, pinNote: null } });
+    return { jobId: runId };
+  }
+  if (job.status === 'EXPIRED') return 'no-archive';
+  const data = { pinnedAt: new Date(), pinnedBy: pin.userId, pinNote: pin.note };
+  // the master job may have been deleted: then the archive itself carries the pin
+  const { count } = await prisma.backupJob.updateMany({ where: { id: runId }, data });
+  if (!count) await prisma.backupJob.update({ where: { id: job.id }, data });
+  return { jobId: runId };
+}

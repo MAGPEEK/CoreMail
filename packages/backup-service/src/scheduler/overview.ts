@@ -1,0 +1,176 @@
+/** GET /backup/admin/overview: figures of the backup dashboard, cached for 60 seconds. */
+import { statfs } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { CronTime } from 'cron';
+import { prisma } from '@coremail/storage';
+import { archiveKeyInfo } from '../restore/source.js';
+import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
+import { backupHealth, type HealthInput, type HealthReason } from './backup-health.js';
+import { metaOf, runResult, type RunResult } from './backup-runs.js';
+import { utcRange } from './run-list.js';
+
+const DAY_MS = 86_400_000;
+const FAILED_DAYS = 7;
+
+export interface OverviewMailbox {
+  mailboxId: string;
+  /** null = shared mailbox. */
+  userId: string | null;
+  email: string;
+  shared: boolean;
+  /** Stored archives, their newest one and its size. */
+  backups: number;
+  lastBackupAt: Date | null;
+  lastBackupBytes: number | null;
+  /** Error of a failed backup of the last 7 days that no newer good one followed. */
+  lastError: string | null;
+}
+
+export interface Overview {
+  health: { state: 'ok' | 'warning' | 'error'; reasons: HealthReason[]; lastFullBackupAt: Date | null };
+  mailboxes: { total: number; protected: number; items: OverviewMailbox[] };
+  storage: { bytes: number; runs: number };
+  lastRun: { id: string; scope: string; at: Date; result: RunResult } | null;
+  nextRunAt: Date | null;
+  failedRuns: { days: number; failed: number; partial: number };
+  calendar: { month: string; days: Array<{ date: string; result: 'ok' | 'partial' | 'failed'; runs: number; failed: number }> };
+}
+
+/** Next run and longest gap between two of the next ten runs; null for an unreadable expression. */
+export function cronTimes(cron: string): { next: Date; intervalMs: number } | null {
+  try {
+    const at = new CronTime(cron, 'UTC').sendAt(10).map((d) => d.toMillis());
+    return { next: new Date(at[0]!), intervalMs: Math.max(...at.slice(1).map((t, i) => t - at[i]!)) };
+  } catch {
+    return null;
+  }
+}
+
+function keySource(): HealthInput['keySource'] {
+  try { return backupKeyring().current.source === 'env' ? 'env' : 'derived'; } catch { return null; }
+}
+
+async function tempFree(): Promise<number | null> {
+  return statfs(tmpdir()).then((s) => s.bavail * s.bsize, () => null);
+}
+
+type Archive = { userId: string | null; downloadUrl: string | null };
+
+/** Key a job and a mailbox share; a shared mailbox's archive is known by its object key only (scheduler: fullBackupMailboxKey). */
+function archiveOwner(j: Archive): string {
+  if (j.userId) return j.userId;
+  const info = archiveKeyInfo(j.downloadUrl ?? '');
+  return info.mailboxId ?? (info.shared ? `shared:${info.ownerEmailGuess}` : '');
+}
+
+async function loadMailboxes(archives: ReadonlyArray<Archive & { createdAt: Date; sizeBytes: bigint | null }>, now: Date): Promise<OverviewMailbox[]> {
+  const boxes = await prisma.mailbox.findMany({
+    select: { id: true, userId: true, user: { select: { email: true } }, sharedBox: { select: { email: true } } },
+  });
+  const failures = await prisma.backupJob.findMany({
+    where: { scope: 'user', status: 'FAILED', createdAt: { gte: new Date(now.getTime() - FAILED_DAYS * DAY_MS) } },
+    orderBy: { createdAt: 'desc' },
+    select: { userId: true, createdAt: true, errorMsg: true, progressMeta: true },
+  });
+  const byOwner = new Map<string, { n: number; at: Date; bytes: number }>(); // archives come newest first
+  for (const a of archives) {
+    const k = archiveOwner(a);
+    const e = byOwner.get(k);
+    if (e) e.n++; else byOwner.set(k, { n: 1, at: a.createdAt, bytes: Number(a.sizeBytes ?? 0n) });
+  }
+  return boxes.flatMap((m): OverviewMailbox[] => {
+    const email = m.user?.email ?? m.sharedBox?.email;
+    if (!email) return [];
+    const stored = [m.userId, m.id, m.userId ? null : `shared:${email.replace(/[^A-Za-z0-9._+@-]/g, '_')}`]
+      .flatMap((k) => (k && byOwner.get(k)) || []).sort((a, b) => b.at.getTime() - a.at.getTime());
+    const failed = failures.find((f) => (m.userId ? f.userId === m.userId : metaOf(f)['mailboxId'] === m.id));
+    const last = stored[0];
+    return [{
+      mailboxId: m.id, userId: m.userId, email, shared: !m.userId,
+      backups: stored.reduce((n, s) => n + s.n, 0), lastBackupAt: last?.at ?? null, lastBackupBytes: last?.bytes ?? null,
+      lastError: failed && (!last || failed.createdAt > last.at) ? failed.errorMsg ?? '' : null,
+    }];
+  }).sort((a, b) => a.email.localeCompare(b.email));
+}
+
+const RUN_WHERE = { parentJobId: null, scope: { not: 'restore' } };
+const RUN_SELECT = { id: true, scope: true, status: true, createdAt: true, errorClass: true, progressMeta: true, scheduleId: true } as const;
+
+export async function buildOverview(
+  month: string, now: Date = new Date(),
+  probes: { store: () => Promise<boolean>; key: () => HealthInput['keySource']; tempFree: () => Promise<number | null> }
+    = { store: backupStoreReachable, key: keySource, tempFree },
+): Promise<Overview> {
+  const finished = { status: { in: ['COMPLETED', 'EXPIRED', 'FAILED', 'ABORTED'] as Array<'COMPLETED' | 'EXPIRED' | 'FAILED' | 'ABORTED'> } };
+  const [storeReachable, tempFreeBytes, schedules, archives, monthRuns, recentRuns, lastRun, lastFull] = await Promise.all([
+    probes.store(), probes.tempFree(),
+    prisma.backupSchedule.findMany({ where: { enabled: true } }),
+    prisma.backupJob.findMany({
+      where: { scope: { not: 'restore' }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
+      select: { id: true, parentJobId: true, scope: true, userId: true, downloadUrl: true, sizeBytes: true, createdAt: true },
+    }),
+    prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: utcRange(month)! }, select: RUN_SELECT }),
+    prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: { gte: new Date(now.getTime() - FAILED_DAYS * DAY_MS) } }, select: RUN_SELECT }),
+    prisma.backupJob.findFirst({ where: { ...RUN_WHERE, ...finished }, orderBy: { createdAt: 'desc' }, select: RUN_SELECT }),
+    prisma.backupJob.findFirst({ where: { scope: 'full', status: { in: ['COMPLETED', 'EXPIRED'] } }, orderBy: { createdAt: 'desc' }, select: RUN_SELECT }),
+  ]);
+  const mailboxArchives = archives.filter((a) => a.scope !== 'system');
+  const items = await loadMailboxes(mailboxArchives, now);
+  const secured = items.filter((m) => m.backups > 0).length;
+  const times = schedules.map((s) => cronTimes(s.cron));
+  const lastResults = await Promise.all(schedules.map(async (s) => {
+    const r = await prisma.backupJob.findFirst({ where: { ...RUN_WHERE, ...finished, scheduleId: s.id }, orderBy: { createdAt: 'desc' }, select: RUN_SELECT });
+    return r ? runResult(r) as Exclude<RunResult, 'running'> : null;
+  }));
+  const lastFullBackupAt = lastFull?.createdAt ?? null;
+
+  const days = new Map<string, Overview['calendar']['days'][number]>();
+  for (const r of monthRuns) {
+    const date = r.createdAt.toISOString().slice(0, 10);
+    const result = runResult(r) as Exclude<RunResult, 'running'>;
+    const d = days.get(date) ?? { date, result: 'ok', runs: 0, failed: 0 };
+    d.runs++;
+    if (result === 'failed') d.failed++;
+    if (result === 'failed' || d.result === 'ok') d.result = result;
+    days.set(date, d);
+  }
+  const recent = recentRuns.map(runResult);
+  const next = times.flatMap((t) => (t ? [t.next.getTime()] : []));
+
+  return {
+    health: {
+      ...backupHealth({
+        now, storeReachable, keySource: probes.key(), lastFullBackupAt, tempFreeBytes,
+        schedules: schedules.map((s, i) => ({ id: s.id, name: s.name, scope: s.scope, createdAt: s.createdAt, intervalMs: times[i]?.intervalMs ?? null, lastResult: lastResults[i] ?? null })),
+        mailboxesWithoutBackup: items.length - secured,
+        largestArchiveBytes: archives.reduce((n, a) => Math.max(n, Number(a.sizeBytes ?? 0n)), 0),
+      }),
+      lastFullBackupAt,
+    },
+    mailboxes: { total: items.length, protected: secured, items },
+    storage: { bytes: archives.reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0), runs: new Set(archives.map((a) => a.parentJobId ?? a.id)).size },
+    lastRun: lastRun ? { id: lastRun.id, scope: lastRun.scope, at: lastRun.createdAt, result: runResult(lastRun) } : null,
+    nextRunAt: next.length ? new Date(Math.min(...next)) : null,
+    failedRuns: { days: FAILED_DAYS, failed: recent.filter((r) => r === 'failed').length, partial: recent.filter((r) => r === 'partial').length },
+    calendar: { month, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) },
+  };
+}
+
+const CACHE_MS = 60_000;
+const cache = new Map<string, { at: number; value: Promise<Overview> }>();
+
+/** Drops the cached figures (after an admin changed something about backups). */
+export function clearOverviewCache(): void {
+  cache.clear();
+}
+
+export function cachedOverview(month: string, build: (month: string) => Promise<Overview> = buildOverview): Promise<Overview> {
+  const now = Date.now();
+  for (const [k, e] of cache) if (now - e.at >= CACHE_MS) cache.delete(k);
+  const hit = cache.get(month);
+  if (hit) return hit.value;
+  const value = build(month);
+  cache.set(month, { at: now, value });
+  value.catch(() => cache.delete(month));
+  return value;
+}

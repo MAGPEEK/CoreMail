@@ -1626,10 +1626,17 @@ model BackupJob {
   // archive manifest) and the SHA-256 of the archive as downloaded (plaintext)
   caseReference String?
   sha256      String?
+  // Backup lifecycle: a full backup is a run = its master job + one child job per mailbox
+  parentJobId String?              // master job of a full backup's child (backfilled from progressMeta.parentJobId)
+  pinnedAt    DateTime?            // a pinned run survives every retention rule
+  pinnedBy    String?              // userId of the admin
+  pinNote     String?              // at most 200 characters
+  keepReasons String[]  @default([]) // rules that kept the run at the last expiry pass (scheduler/retention-tiers.ts)
 
   @@index([userId])
   @@index([status])
   @@index([scheduleId])
+  @@index([parentJobId])
   @@map("backup_jobs")
 }
 
@@ -1641,6 +1648,8 @@ model BackupSettings {
   objectLockEnabled Boolean  @default(false)
   objectLockMode    String   @default("GOVERNANCE") // GOVERNANCE | COMPLIANCE
   objectLockDays    Int      @default(30)
+  /// Manual backups older than this expire once a day; null = kept until deleted
+  manualRetentionDays Int?
   updatedAt         DateTime @updatedAt
   updatedBy         String?
 
@@ -1657,7 +1666,13 @@ model BackupSchedule {
   scope        String    @default("full")          // user | full | domain
   format       String    @default("zip")           // mbox | zip | eml
   targetUserId String?                              // null = all users
-  retentionDays Int      @default(30)              // snapshot is deleted after this many days
+  retentionDays Int      @default(30)              // everything younger than this many days is kept
+  // Keep rules (UTC calendar buckets, they add up); all null = retentionDays only
+  keepLast     Int?
+  keepDaily    Int?
+  keepWeekly   Int?
+  keepMonthly  Int?
+  keepYearly   Int?
   lastRunAt    DateTime?
   lastStatus   String?                              // last JobStatus
   lastJobId    String?                              // reference to the last BackupJob

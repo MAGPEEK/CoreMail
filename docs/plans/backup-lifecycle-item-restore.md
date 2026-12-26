@@ -138,10 +138,11 @@ Rules (pure module `scheduler/retention-tiers.ts`, unit-tested):
   `keepReasons` (`last`, `daily`, `weekly`, `monthly`, `yearly`, `age`, `pinned`, `newest`,
   `locked`) and `expiresAt` (the earliest instant no rule keeps it; null while kept without a
   known end).
-- Buckets in UTC (schedules run in UTC): calendar day, ISO week, month, year. The newest run of a
-  bucket is kept; only buckets with a run count.
-- A run counts for the tiers when it is `COMPLETED` (a partial full backup counts, its failed
-  mailboxes simply have no archive in it).
+- Buckets in UTC (schedules run in UTC): calendar day, ISO week, month, year. The newest complete
+  run of a bucket is kept; only buckets with a run count.
+- A run counts for the tiers when it is `COMPLETED`. A partial full backup takes the place of a
+  bucket only when the bucket has no complete run. A run whose master job was deleted still counts
+  as one run, like a partial one (whether it was complete is no longer known).
 - Unchanged safety rules: newest archive of every mailbox always kept; nothing expires after a
   failed run; "enforced since" window; Object Lock skip; delete failure keeps the row.
 - Expiry runs after each schedule run as today, and once a day for manual backups when
@@ -284,7 +285,7 @@ Overview page. The tab Übersicht of that page is the dashboard.
 | `POST /restore-items` | restore selected messages, a folder or everything into the original mailbox and folders (`{ job \| key, paths \| folder \| all }`) | `backupMailboxData` |
 
 Scope decision for `docs/rbac.md`: all routes stay **org** like the rest of `/backups`
-(`requireUnscoped`; a domain-scoped admin gets 404). The two `archives/browse/*` routes, `restore-points` and
+(area `servers`; a domain-scoped admin gets 403). The two `archives/browse/*` routes, `restore-points` and
 `restore-items` are mailbox-data routes: `isMailboxDataRoute()` and its test get them, including
 the GET routes. Browsing writes `backup.archive.browse` (one row per admin, archive and hour). There is no message view: browsing shows the list only. Addresses in responses are not redacted,
 because only organisation-wide roles reach these routes.

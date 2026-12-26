@@ -68,6 +68,19 @@ test('isBackupAdmin with path: mailbox content only for ORG + COMPLIANCE (9.1)',
   assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'DELETE', '/backup/admin/archive'), false);
 });
 
+test('backup lifecycle routes: runs, overview, pin, retention preview', () => {
+  const pin = '/backup/admin/jobs/j1/pin';
+  const preview = '/backup/admin/schedules/s1/retention-preview';
+  for (const role of ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT', 'COMPLIANCE_MANAGEMENT', 'VIEW_ONLY_ORG', 'HELP_DESK']) {
+    const reader = role !== 'HELP_DESK';
+    for (const p of ['/backup/admin/runs', '/backup/admin/overview']) assert.equal(isBackupAdmin(role, 'GET', p), reader, `${role} ${p}`);
+    for (const m of ['PUT', 'DELETE']) assert.equal(isBackupAdmin(role, m, pin), reader && role !== 'VIEW_ONLY_ORG', `${role} ${m} pin`);
+    assert.equal(isBackupAdmin(role, 'POST', preview), reader && role !== 'COMPLIANCE_MANAGEMENT', `${role} preview`);
+  }
+  assert.equal(isBackupAdmin('VIEW_ONLY_ORG', 'PUT', '/backup/admin/schedules/s1'), false);
+  assert.equal(isBackupAdmin('COMPLIANCE_MANAGEMENT', 'PUT', '/backup/admin/settings/retention'), false);
+});
+
 test('mailbox-data classification is case-insensitive; the app routes case-sensitively (9.1)', async () => {
   for (const p of ['/backup/admin/DOWNLOAD/job1', '/Backup/Admin/Mailbox/u1', '/backup/admin/ARCHIVE/download', '/BACKUP/ADMIN/IMPORT/u1']) {
     assert.equal(isMailboxDataRoute(p), true, p);

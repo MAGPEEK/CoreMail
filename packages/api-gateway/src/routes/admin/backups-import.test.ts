@@ -16,7 +16,7 @@ process.env['BACKUP_IMPORT_MAX_BYTES'] = '4096';
 const audits: Array<Record<string, unknown>> = [];
 installFakePrisma({
   auditLog: { create: (a) => { audits.push((a as { data: Record<string, unknown> }).data); return {}; } },
-  user: { findUnique: (a) => { const id = (a as { where: { id: string } }).where.id; return { role: id === 'srv' ? 'SERVER_MANAGEMENT' : id === 'comp' ? 'COMPLIANCE_MANAGEMENT' : 'ORGANIZATION_MANAGEMENT', active: true }; } },
+  user: { findUnique: (a) => { const id = (a as { where: { id: string } }).where.id; return { role: id === 'srv' ? 'SERVER_MANAGEMENT' : id === 'comp' ? 'COMPLIANCE_MANAGEMENT' : id === 'view' ? 'VIEW_ONLY_ORG' : 'ORGANIZATION_MANAGEMENT', active: true }; } },
   folder: {
     findMany: (a) => {
       const userId = (a as { where: { mailbox: { userId: string } } }).where.mailbox.userId;
@@ -43,6 +43,7 @@ const upstream = http.createServer((req, res) => {
   req.on('end', () => {
     seen.push({ url: req.url ?? '', ct: req.headers['content-type'], body: Buffer.concat(chunks) });
     res.setHeader('content-type', 'application/json');
+    if (req.url?.startsWith('/backup/admin/jobs/gone')) { res.statusCode = 409; res.end('{}'); return; }
     if (req.url === '/backup/admin/restore') { res.end(JSON.stringify({ jobId: 'rj1', targetUserId: 'u-owner', targetEmail: 'owner@ex.com' })); return; }
     res.end(JSON.stringify({ imported: 1, errors: 0, encrypted: true }));
   });
@@ -201,6 +202,34 @@ test('9.3 recommended schedules: servers write (ORG / SERVER_MANAGEMENT), not CO
   const n = seen.length;
   assert.equal((await postJson('/api/v1/admin/backups/schedules/recommended', {}, comp)).status, 403);
   assert.equal(seen.length, n);
+});
+
+test('backup lifecycle: runs, overview, pin, preview and manual retention per role; pin audited only when accepted', async () => {
+  const view = core.signAccessToken({ sub: 'view', email: 'view@ex.com', role: 'VIEW_ONLY_ORG', domainId: 'd1', sessionId: 's-view', mfaVerified: true });
+  const call = async (method: string, path: string, tok: string, body?: unknown) => (await fetch(`${base}/api/v1/admin/backups${path}`, {
+    method, headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })).status;
+  for (const t of [token, srvToken, comp, view]) {
+    assert.equal(await call('GET', '/runs?scheduleId=s1&day=2026-01-01&junk=1', t), 200);
+    assert.equal(seen.at(-1)!.url, '/backup/admin/runs?scheduleId=s1&day=2026-01-01');
+    assert.equal(await call('GET', '/overview?month=2026-01', t), 200);
+    assert.equal(seen.at(-1)!.url, '/backup/admin/overview?month=2026-01');
+  }
+  const preview = '/schedules/s1/retention-preview';
+  assert.deepEqual([await call('POST', preview, view, { keepDaily: 7 }), await call('POST', preview, srvToken, {}), await call('POST', preview, comp, {})], [200, 200, 403]);
+  assert.equal(await call('PUT', '/schedules/s1', view, {}), 403, 'reading the preview is not writing the schedule');
+  assert.deepEqual([await call('PUT', '/jobs/j1/pin', view, {}), await call('DELETE', '/jobs/j1/pin', view), await call('PUT', '/settings/retention', comp, {})], [403, 403, 403]);
+
+  audits.length = 0;
+  assert.equal(await call('PUT', '/jobs/j1/pin', comp, { note: ' case 7 ', junk: 1 }), 200);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { note: ' case 7 ' });
+  assert.equal(await call('PUT', '/jobs/gone/pin', comp, {}), 409);
+  assert.equal(await call('DELETE', '/jobs/j1/pin', srvToken), 200);
+  assert.equal(await call('PUT', '/settings/retention', token, { manualRetentionDays: 90 }), 200);
+  for (let i = 0; i < 50 && audits.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(audits.map((a) => [a['action'], a['targetId'], a['changes']]), [
+    ['backup.pin', 'j1', { note: 'case 7' }], ['backup.unpin', 'j1', undefined], ['backup.retention.update', undefined, { manualRetentionDays: 90 }],
+  ]);
 });
 
 test('9.3 system dumps: archive download only for ORGANIZATION_MANAGEMENT', async () => {

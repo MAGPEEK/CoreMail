@@ -87,8 +87,9 @@ async function isAuditEnabled(): Promise<boolean> {
 // 10.12.1 review: restores write mailbox content ('backups.restore.post', 'backups.import.post', the explicit
 // 'backup.restore' / 'backup.mbox.import'); 'ldap.' = LDAP connection changes (who may sign in, which accounts
 // the sync deactivates), manual syncs and the forced sync 'ldap.sync.force'.
+// 'backup.pin' / 'backup.unpin' / 'backup.retention.update' decide which backups are deleted.
 // 10.13: 'compliance.log-forwarding.' (where audit / security / mail-flow events are sent, test sends).
-export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.(retention|log-forwarding)\.|sso\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|object-lock\.update)$)/i;
+export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.(retention|log-forwarding)\.|sso\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|object-lock\.update|pin|unpin|expire|retention\.update)$)/i;
 
 /**
  * Write an audit log entry asynchronously (fire-and-forget).

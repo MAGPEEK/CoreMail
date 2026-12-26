@@ -7,9 +7,9 @@ import { runRetentionPolicies, previewRetentionPolicy, type RetentionRunResult, 
 import { createLogger, getRedisClient } from '@coremail/core';
 import { exportZip } from '../export/zip.js';
 import { exportMbox } from '../export/mbox.js';
-import { uploadToS3, deleteObject } from '../upload/s3.js';
+import { uploadToS3 } from '../upload/s3.js';
 import {
-  scheduleSignature, retentionCutoff, retentionWindow, newestArchivePerMailbox, fullBackupMailboxKey, failureNotice,
+  scheduleSignature, fullBackupMailboxKey, failureNotice,
   type ScheduleData,
 } from './schedule-input.js';
 import { claimSlot, withLock, LOCK_KEYS, type LockRedis, type LockResult } from './locks.js';
@@ -17,9 +17,11 @@ import { runInBackground, classifyError, type JobOutcome } from './run-helpers.j
 import { runSystemBackup } from './system-backup.js';
 import { JobHeartbeat } from './job-progress.js';
 import { fileSha256 } from '../restore/job.js';
+import { dailyExpiry, expireRuns } from './backup-runs.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
 export { runSystemBackup } from './system-backup.js';
+export { jobObjectKeys } from './backup-runs.js';
 
 const log = createLogger('backup:scheduler');
 
@@ -144,7 +146,17 @@ export function startBackupScheduler() {
     'UTC'
   );
 
-  return { scheduleReloader, retentionJob };
+  // Manual backups with a retention, old job rows: once a day on one instance
+  const expiryJob = new CronJob('30 4 * * *', async () => {
+    try {
+      if (!(await claimSlot(lockRedis(), LOCK_KEYS.dailyExpirySlot))) return;
+      await dailyExpiry();
+    } catch (err) {
+      log.error({ err }, 'Daily backup expiry failed');
+    }
+  }, null, true, 'UTC');
+
+  return { scheduleReloader, retentionJob, expiryJob };
 }
 
 /** 9.3: a clear start-up warning when no automatic mailbox backup is configured. */
@@ -159,81 +171,6 @@ async function warnWithoutSchedules(): Promise<void> {
 
 /** Signature each registered CronJob was created with (9.1.x: scope/format/target changes re-register). */
 const activeSignatures = new Map<string, string>();
-
-const RETENTION_SINCE_KEY = 'backup:retention:enforced-since';
-
-/**
- * First time schedule retention was enforced on this installation (Redis, set once).
- * If the key is lost it is set again to "now" — that only ever keeps more backups.
- */
-async function retentionEnforcedSince(now: Date): Promise<Date> {
-  const redis = getRedisClient() as unknown as {
-    set(k: string, v: string, nx: 'NX'): Promise<unknown>; get(k: string): Promise<string | null>;
-  };
-  await redis.set(RETENTION_SINCE_KEY, now.toISOString(), 'NX');
-  const raw = await redis.get(RETENTION_SINCE_KEY);
-  const since = raw ? new Date(raw) : now;
-  return Number.isNaN(since.getTime()) ? now : since;
-}
-
-/** Every stored object of a job: the archive plus companions (9.3: system backup manifest). */
-export function jobObjectKeys(job: { downloadUrl: string | null; progressMeta?: unknown }): string[] {
-  const keys = job.downloadUrl ? [job.downloadUrl] : [];
-  const meta = job.progressMeta && typeof job.progressMeta === 'object' ? job.progressMeta as { extraKeys?: unknown } : {};
-  if (Array.isArray(meta.extraKeys)) {
-    for (const k of meta.extraKeys) if (typeof k === 'string' && k && !keys.includes(k)) keys.push(k);
-  }
-  return keys;
-}
-
-/**
- * 9.1.x: BackupSchedule.retentionDays was stored but never applied. After a
- * schedule run, backups of THAT schedule older than retentionDays are removed
- * (stored object + job row). Manual backups are never touched. Best effort.
- */
-export async function purgeExpiredScheduleBackups(
-  scheduleId: string, retentionDays: number, now: Date = new Date(),
-  deps: { since?: Date; deleteObject?: (key: string) => Promise<void> } = {},
-): Promise<number> {
-  const window = retentionWindow(deps.since ?? await retentionEnforcedSince(now), retentionCutoff(retentionDays, now));
-  if (!window) return 0;
-  const del = deps.deleteObject ?? deleteObject;
-  // The newest completed archive of every mailbox in the schedule is always kept
-  // (full schedules store one archive per user in child jobs). 10.10.2: over ALL
-  // completed jobs — a cap of 5000 dropped mailboxes of large full backups.
-  const completed = await prisma.backupJob.findMany({
-    where: { scheduleId, status: 'COMPLETED' },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, userId: true, downloadUrl: true },
-  });
-  const keep = newestArchivePerMailbox(completed);
-  // 10.10.2: every expired job, in pages by id (one page of 500 per run never caught up)
-  let removed = 0;
-  let after: string | undefined;
-  for (;;) {
-    const page = await prisma.backupJob.findMany({
-      where: { scheduleId, status: { in: ['COMPLETED', 'FAILED', 'EXPIRED'] }, createdAt: window, ...(after ? { id: { gt: after } } : {}) },
-      orderBy: { id: 'asc' },
-      select: { id: true, downloadUrl: true, progressMeta: true },
-      take: 500,
-    });
-    if (!page.length) break;
-    after = page[page.length - 1]!.id;
-    for (const j of page) {
-      if (keep.has(j.id)) continue;
-      let ok = true;
-      for (const key of jobObjectKeys(j)) {
-        try { await del(key); }
-        catch (err) { log.warn({ err, jobId: j.id, key }, 'Expired backup object could not be deleted — kept'); ok = false; break; }
-      }
-      if (!ok) continue;
-      await prisma.backupJob.delete({ where: { id: j.id } }).catch(() => undefined);
-      removed++;
-    }
-  }
-  if (removed > 0) log.info({ scheduleId, removed, retentionDays }, 'Expired scheduled backups removed');
-  return removed;
-}
 
 type ScheduleRow = ScheduleData & { id: string };
 
@@ -272,8 +209,11 @@ export async function finishScheduleRun(schedule: ScheduleRow, outcome: JobOutco
   }).catch((err: unknown) => log.warn({ err, scheduleId: schedule.id }, 'Schedule status update failed'));
   if (status !== 'FAILED') {
     try {
-      const cur = await prisma.backupSchedule.findUnique({ where: { id: schedule.id }, select: { retentionDays: true } });
-      if (cur) await purgeExpiredScheduleBackups(schedule.id, cur.retentionDays);
+      const cur = await prisma.backupSchedule.findUnique({
+        where: { id: schedule.id },
+        select: { name: true, retentionDays: true, keepLast: true, keepDaily: true, keepWeekly: true, keepMonthly: true, keepYearly: true },
+      });
+      if (cur) await expireRuns({ id: schedule.id, name: cur.name }, cur);
     } catch (err) {
       log.warn({ err, scheduleId: schedule.id }, 'Backup retention cleanup failed');
     }
@@ -529,7 +469,8 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
               sizeBytes: BigInt(fileSize),
               messageCount,
               triggeredBy: opts.triggeredBy ?? 'MANUAL',
-              progressMeta: { phase: 'done', parentJobId: masterJob.id } as never,
+              parentJobId: masterJob.id,
+              progressMeta: { phase: 'done', parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email } as never,
               ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
             },
           });
@@ -551,7 +492,8 @@ export async function runFullBackup(opts: RunOpts = {}): Promise<{ jobId: string
               startedAt: childStarted,
               completedAt: new Date(),
               triggeredBy: opts.triggeredBy ?? 'MANUAL',
-              progressMeta: { phase: 'failed', parentJobId: masterJob.id } as never,
+              parentJobId: masterJob.id,
+              progressMeta: { phase: 'failed', parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email } as never,
               ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
             },
           });

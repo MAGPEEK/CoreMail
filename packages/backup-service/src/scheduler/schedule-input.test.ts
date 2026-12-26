@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseScheduleInput, retentionCutoff, retentionWindow, newestArchivePerMailbox, scheduleSignature, type ScheduleData } from './schedule-input.js';
+import { parseScheduleInput, retentionCutoff, newestArchivePerMailbox, scheduleSignature, type ScheduleData } from './schedule-input.js';
 
 const stored: ScheduleData = { name: 'n', cron: '0 2 * * *', scope: 'user', format: 'mbox', targetUserId: 'u1', retentionDays: 30, enabled: true };
 
@@ -59,12 +59,14 @@ test('retention keeps the newest archive of every mailbox, not just the newest j
   assert.deepEqual([...keep].sort(), ['alice-2', 'bob-1', 'master-2']);
 });
 
-test('retention window never reaches backups from before the upgrade', () => {
-  const since = new Date('2026-11-16T00:00:00Z');
-  assert.equal(retentionWindow(since, new Date('2026-11-01T00:00:00Z')), null, 'cutoff before enforcement → nothing expires');
-  assert.equal(retentionWindow(since, since), null);
-  const w = retentionWindow(since, new Date('2026-12-20T00:00:00Z'));
-  assert.deepEqual(w && [w.gte.toISOString(), w.lt.toISOString()], ['2026-11-16T00:00:00.000Z', '2026-12-20T00:00:00.000Z']);
+test('keep rules: 1..3650 or null, only the ones sent', () => {
+  const r = parseScheduleInput({ keepDaily: 7, keepYearly: null }, stored);
+  assert.ok(r.ok);
+  assert.deepEqual(r.data, { keepDaily: 7, keepYearly: null });
+  for (const bad of [0, -1, 1.5, '7', 3651, true]) assert.equal(parseScheduleInput({ keepWeekly: bad }, stored).ok, false, String(bad));
+  const c = parseScheduleInput({ name: 'x', cron: '0 2 * * *', keepLast: 3 });
+  assert.ok(c.ok);
+  assert.equal(c.data.keepLast, 3);
 });
 
 test('fullBackupUserKey: two full backups on the same day never share an object key (live BCP test 9.2)', async () => {

@@ -28,6 +28,9 @@ export const LOCK_KEYS = {
   retentionSlot: 'backup:retention:slot',
   /** 10.13 review: one retention preview per policy at a time (across instances). */
   retentionPreview: (policyId: string) => `backup:retention:preview:${policyId}`,
+  /** One expiry pass per schedule (or 'manual') at a time: a scheduled run and "run now" may end together. */
+  expiry: (scheduleId: string) => `backup:expiry:run:${scheduleId}`,
+  dailyExpirySlot: 'backup:expiry:slot',
   scheduleRun: (scheduleId: string) => `backup:schedule:run:${scheduleId}`,
   scheduleSlot: (scheduleId: string) => `backup:schedule:slot:${scheduleId}`,
   /** 9.3: one restore per target mailbox at a time (held until the restore job ended). */

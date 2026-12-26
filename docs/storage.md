@@ -65,6 +65,10 @@ Guarantees:
 - **Expiry** — a cleaner in the api-gateway (every 6 h, Redis lock `storage:cleaner:lock`, one run
   per installation) deletes `outbound-queue/` after 7 days, `jmap-upload/` after 7 days,
   `quarantine/` after 90 days — the same rules as the S3 lifecycle policy.
+- **Backups are not covered.** The lifecycle policy also has a 365-day rule for the prefix
+  `backups/` of the mail object store, but nothing writes there. The built-in backups live in their
+  own bucket (`BACKUP_BUCKET`); only the retention of the backup-service removes them
+  ([backup.md](backup.md#1a-retention-of-backups)).
 
 ### minio / s3
 

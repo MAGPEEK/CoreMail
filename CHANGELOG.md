@@ -11,6 +11,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- Backups: schedules can keep the last n backups and the newest backup of the last n days, weeks, months and years, in addition to the retention in days. The rules add up; without them a schedule keeps backups by age as before. A preview (`POST /admin/backups/schedules/:id/retention-preview`) shows what the rules would remove.
+- Backups: a backup can be pinned with a note (`PUT` / `DELETE /admin/backups/jobs/:id/pin`). A pinned backup is not removed by any retention rule and cannot be deleted until it is unpinned. Both actions are in the audit log.
+- Backups: optional retention for manual backups (`GET` / `PUT /admin/backups/settings/retention`). The default is unchanged: they are kept until they are deleted. Backups made before it is switched on never expire.
+- Backups: `GET /admin/backups/runs` lists backup runs with result, reason for keeping, expiry date, pin and lock. `GET /admin/backups/overview` reports the overall state with reasons, mailbox coverage, storage use and a calendar.
+- Backups: every automatically removed backup writes an audit row `backup.expire`.
+
+### Changed
+
+- Backups: the recommended schedules also keep 7 daily, 4 weekly and 6 monthly backups. Existing schedules are not changed.
+- Backups: the job entries of removed backups stay for 400 days with the status `EXPIRED` instead of being deleted with the archive.
+- Documentation: the 365-day storage rule does not apply to the built-in backups.
+
 ---
 
 ## [10.25.1] — 2026-12-26 — Admin panel: readable small text, pressed state on buttons and links

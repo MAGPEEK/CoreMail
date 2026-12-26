@@ -22,7 +22,10 @@ import {
 import { BackupLockStateUnknownError, BackupObjectLockedError, parseObjectLockInput } from './upload/object-lock.js';
 import { BackupDecryptError, BackupKeyConfigError, openDecryptedStream } from './crypto/backup-crypto.js';
 import { prepareUploadedFile } from './restore/import-file.js';
-import { parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
+import { KEEP_FIELDS, parseRetentionDays, parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
+import { backfillParentJobIds, parsePinNote, isArchivePinned, isJobPinned, previewExpiry, setManualRetention, setRunPin } from './scheduler/backup-runs.js';
+import { listRuns, utcRange } from './scheduler/run-list.js';
+import { cachedOverview, clearOverviewCache } from './scheduler/overview.js';
 import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
 import { RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
 import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfirmations } from './restore/source.js';
@@ -100,6 +103,67 @@ type AuthedRequest = express.Request & { userId: string; role: string; scoped: b
 app.get('/healthz', (_req, res) => res.json({ ok: true, service: 'backup-service' }));
 
 // ─── Admin backup ────────────────────────────────────────────────────────────
+
+// The dashboard shows an admin's own change at once, not after the cache time
+app.use('/backup/admin', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') res.on('finish', clearOverviewCache);
+  next();
+});
+
+// GET /backup/admin/overview?month=YYYY-MM — figures of the backup dashboard (UTC month, default: this one)
+app.get('/backup/admin/overview', requireAdmin, async (req, res) => {
+  const month = req.query['month'] ?? new Date().toISOString().slice(0, 7);
+  if (typeof month !== 'string' || month.length !== 7 || !utcRange(month)) { res.status(400).json({ error: 'month must be YYYY-MM' }); return; }
+  res.json(await cachedOverview(month));
+});
+
+// GET /backup/admin/runs?scheduleId=&day=YYYY-MM-DD&cursor= — backup runs, newest first
+app.get('/backup/admin/runs', requireAdmin, async (req, res) => {
+  const { scheduleId, cursor, day } = req.query;
+  for (const v of [scheduleId, cursor]) {
+    if (v !== undefined && (typeof v !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(v))) { res.status(400).json({ error: 'invalid scheduleId or cursor' }); return; }
+  }
+  const range = typeof day === 'string' && day.length === 10 ? utcRange(day) : null;
+  if (day !== undefined && !range) { res.status(400).json({ error: 'day must be YYYY-MM-DD' }); return; }
+  res.json(await listRuns({
+    ...(scheduleId ? { scheduleId: scheduleId as string } : {}), ...(cursor ? { cursor: cursor as string } : {}), ...(range ? { day: range } : {}),
+  }));
+});
+
+// Retention of manual backups: null = kept until deleted. Changing it: ORGANIZATION_MANAGEMENT only.
+app.get('/backup/admin/settings/retention', requireAdmin, async (_req, res) => {
+  const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
+  res.json({ manualRetentionDays: row?.manualRetentionDays ?? null });
+});
+
+app.put('/backup/admin/settings/retention', requireAdmin, async (req, res) => {
+  if ((req as AuthedRequest).role !== 'ORGANIZATION_MANAGEMENT') {
+    res.status(403).json({ error: 'Die Aufbewahrung manueller Sicherungen darf nur die Organisationsverwaltung ändern' });
+    return;
+  }
+  const days = (req.body as { manualRetentionDays?: unknown } | undefined)?.manualRetentionDays;
+  const parsed = days === null ? { ok: true as const, days: null } : parseRetentionDays(days, 'manualRetentionDays');
+  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+  await setManualRetention(parsed.days, (req as AuthedRequest).userId);
+  res.json({ manualRetentionDays: parsed.days });
+});
+
+// PUT/DELETE /backup/admin/jobs/:id/pin — a pinned run survives every retention rule and cannot be deleted
+app.put('/backup/admin/jobs/:id/pin', requireAdmin, async (req, res) => {
+  const parsed = parsePinNote(req.body);
+  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+  sendPinResult(res, await setRunPin((req.params as { id: string }).id, { userId: (req as AuthedRequest).userId, note: parsed.note }), true, parsed.note);
+});
+
+app.delete('/backup/admin/jobs/:id/pin', requireAdmin, async (req, res) => {
+  sendPinResult(res, await setRunPin((req.params as { id: string }).id, null), false, null);
+});
+
+function sendPinResult(res: express.Response, out: Awaited<ReturnType<typeof setRunPin>>, pinned: boolean, note: string | null): void {
+  if (out === 'not-found') res.status(404).json({ error: 'Sicherung nicht gefunden' });
+  else if (out === 'no-archive') res.status(409).json({ error: 'Die Sicherung ist bereits abgelaufen und kann nicht mehr angeheftet werden' });
+  else res.json({ jobId: out.jobId, pinned, note });
+}
 
 // POST /backup/admin/full — trigger immediate full backup
 // v3.18.26: returns the job ID so the frontend can see the RUNNING job immediately
@@ -223,6 +287,7 @@ app.post('/backup/admin/schedules', requireAdmin, async (req, res) => {
       format: body.format,
       ...(body.targetUserId ? { targetUserId: body.targetUserId } : {}),
       retentionDays: body.retentionDays,
+      ...Object.fromEntries(KEEP_FIELDS.flatMap((f) => (body[f] == null ? [] : [[f, body[f]]]))),
       enabled: body.enabled,
       createdBy: actorId,
     },
@@ -248,6 +313,17 @@ app.put('/backup/admin/schedules/:id', requireAdmin, async (req, res) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const updated = await prisma.backupSchedule.update({ where: { id }, data: updates as any });
   res.json(updated);
+});
+
+// POST /backup/admin/schedules/:id/retention-preview — dry run of keep rules (body: retentionDays and
+// keep fields; a missing field = the stored value). Nothing is saved or deleted.
+app.post('/backup/admin/schedules/:id/retention-preview', requireAdmin, async (req, res) => {
+  const { id } = req.params as { id: string };
+  const current = await prisma.backupSchedule.findUnique({ where: { id } });
+  if (!current) { res.status(404).json({ error: 'Schedule not found' }); return; }
+  const parsed = parseScheduleInput(req.body, current as unknown as ScheduleData);
+  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+  res.json(await previewExpiry(id, { ...current, ...parsed.data }));
 });
 
 // DELETE /backup/admin/schedules/:id
@@ -347,6 +423,7 @@ app.delete('/backup/admin/archive', requireAdmin, async (req, res) => {
   const key = typeof req.query['key'] === 'string' ? req.query['key'] : '';
   if (!key) { res.status(400).json({ error: 'key query param required' }); return; }
   if (!isSafeArchiveKey(key)) { res.status(400).json({ error: 'Invalid archive key' }); return; }
+  if (await isArchivePinned(key)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
   try {
     await deleteObject(key); // 10.13: refuses an object under Object Lock retention
     // Null out BackupJob records with this downloadUrl (cosmetic, optional)
@@ -374,6 +451,7 @@ app.delete('/backup/admin/jobs/:id', requireAdmin, async (req, res) => {
     res.status(409).json({ error: 'Die Wiederherstellung läuft noch — der Job kann erst nach ihrem Ende gelöscht werden' });
     return;
   }
+  if (await isJobPinned(job)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
   // 10.13: a job whose objects are still under Object Lock retention is not deleted at all;
   // review: neither when the lock state cannot be checked (fail-closed, 503)
   try {
@@ -657,6 +735,14 @@ async function start() {
     log.info({ keySource: kr.current.source, keyId: kr.current.id.toString('hex') }, 'Backup encryption enabled (AES-256-GCM)');
   } catch (err) {
     log.error({ err }, 'Backup encryption key invalid — backups will fail until BACKUP_ENCRYPTION_KEY is fixed');
+  }
+
+  // Before the scheduler: expiry decides per run and needs the parent of every mailbox archive
+  try {
+    const count = await backfillParentJobIds();
+    if (count > 0) log.info({ count }, 'Backup jobs linked to their run');
+  } catch (err) {
+    log.error({ err }, 'Backup jobs could not be linked to their run (non-fatal)');
   }
 
   // v3.18.34: orphan cleanup. If the container is restarted during a backup,

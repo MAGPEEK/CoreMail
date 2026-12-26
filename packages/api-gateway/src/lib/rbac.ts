@@ -140,7 +140,8 @@ export const ROLE_PERMISSIONS: Readonly<Record<UserRoleName, readonly AreaPermis
  *  toggleActive       recipients  PUT /mailboxes/:id { active }                          write on recipients + HELP_DESK (USER accounts only)
  *  revokeSessions     recipients  POST /mailboxes/:id/revoke-sessions                    write on recipients + HELP_DESK (USER accounts only)
  *  backupMailboxData  servers     per-mailbox backup, job/archive download, MBOX import  ORGANIZATION_MANAGEMENT + COMPLIANCE_MANAGEMENT
- *                                 (+ GET job/archive/user lists for COMPLIANCE)          (NOT implied by write on servers)
+ *                                 (+ GET job/run/archive/user lists, overview and        (NOT implied by write on servers)
+ *                                 pinning a backup for COMPLIANCE)
  */
 export const ADMIN_ACTIONS = {
   resetPassword:     { area: 'recipients', impliedByWrite: true },

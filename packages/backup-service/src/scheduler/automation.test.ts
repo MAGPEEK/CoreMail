@@ -49,6 +49,7 @@ test('recommended schedules: only what is missing; env defaults (BACKUP_SCHEDULE
     ['system', '30 1 * * *', 14, 'pgdump', true],
     ['full', '0 2 * * *', 14, 'zip', true],
   ]);
+  for (const s of none) assert.deepEqual([s.keepLast, s.keepDaily, s.keepWeekly, s.keepMonthly, s.keepYearly], [undefined, 7, 4, 6, undefined]);
   const env = recommendedSchedules([], { BACKUP_SCHEDULE: '15 3 * * *', BACKUP_RETENTION_DAYS: '30' });
   assert.deepEqual(env.map((s) => [s.scope, s.cron, s.retentionDays]), [['system', '45 2 * * *', 30], ['full', '15 3 * * *', 30]]);
   const bad = recommendedSchedules([], { BACKUP_SCHEDULE: 'nonsense', BACKUP_RETENTION_DAYS: '0' }, () => false);

@@ -28,8 +28,12 @@ export function canDownloadBackup(role: string | undefined, key: string, scope?:
 }
 /** Listings COMPLIANCE_MANAGEMENT needs to pick a mailbox or job. */
 const MAILBOX_DATA_LISTINGS: ReadonlyArray<RegExp> = [
-  /^\/backup\/admin\/(users|list|jobs)\/?$/,
+  /^\/backup\/admin\/(users|list|jobs|runs|overview)\/?$/,
 ];
+/** Pinning a backup (case work) is open to COMPLIANCE_MANAGEMENT as well. */
+const PIN_ROUTE = /^\/backup\/admin\/jobs\/[^/]+\/pin\/?$/;
+/** A dry run: POST because of its body, but only a read. */
+const PREVIEW_ROUTE = /^\/backup\/admin\/schedules\/[^/]+\/retention-preview\/?$/;
 
 /**
  * 9.1: also tested against the lower-cased path — a second guard next to the
@@ -45,8 +49,8 @@ export function isMailboxDataRoute(path: string): boolean {
  * Backup admin endpoints — mirrors the api-gateway RBAC (9.1, defence in depth):
  *  - ORGANIZATION_MANAGEMENT: everything
  *  - SERVER_MANAGEMENT: everything except mailbox content (per-mailbox backup, downloads, import)
- *  - COMPLIANCE_MANAGEMENT: mailbox content + the listings needed to use it
- *  - VIEW_ONLY_ORG: read-only listings, no downloads
+ *  - COMPLIANCE_MANAGEMENT: mailbox content + the listings needed to use it, pinning
+ *  - VIEW_ONLY_ORG: read-only listings and the retention preview, no downloads
  * `path` is the request path.
  */
 export function isBackupAdmin(role: string | undefined, method: string, path: string): boolean {
@@ -55,8 +59,11 @@ export function isBackupAdmin(role: string | undefined, method: string, path: st
   const mailboxData = isMailboxDataRoute(path);
   if (role === 'ORGANIZATION_MANAGEMENT') return true;
   if (role === 'SERVER_MANAGEMENT') return !mailboxData;
-  if (role === 'COMPLIANCE_MANAGEMENT') return mailboxData || (read && MAILBOX_DATA_LISTINGS.some((r) => r.test(path)));
-  if (role === 'VIEW_ONLY_ORG') return read && !mailboxData;
+  if (role === 'COMPLIANCE_MANAGEMENT') {
+    return mailboxData || (read && MAILBOX_DATA_LISTINGS.some((r) => r.test(path)))
+      || ((method === 'PUT' || method === 'DELETE') && PIN_ROUTE.test(path));
+  }
+  if (role === 'VIEW_ONLY_ORG') return (read && !mailboxData) || (method === 'POST' && PREVIEW_ROUTE.test(path));
   return false;
 }
 

@@ -13,7 +13,7 @@ import {
 import { backupS3Options } from './config.js';
 import { prisma } from '@coremail/storage';
 import {
-  checkDeletable, objectLockParams, objectLockSettingsOf,
+  activeRetention, checkDeletable, objectLockParams, objectLockSettingsOf,
   type BucketLockState, type ObjectLockSettings,
 } from './object-lock.js';
 
@@ -98,6 +98,24 @@ export async function assertDeletable(s3Key: string): Promise<void> {
       throw err;
     }
   });
+}
+
+/** The retention or legal hold (`until: null`) that still protects a stored object; null = none. */
+export async function objectRetention(s3Key: string): Promise<{ until: Date | null; mode: string } | null> {
+  if (!(await bucketLockState()).available) return null;
+  const r = activeRetention(await getClient().send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key })));
+  return r && { mode: r.mode, until: r.mode === 'LEGAL_HOLD' ? null : r.until };
+}
+
+/** Does the backup bucket answer? (listBackups() and ensureBackupBucket() swallow errors.) */
+export async function backupStoreReachable(): Promise<boolean> {
+  try {
+    await getClient().send(new HeadBucketCommand({ Bucket: BUCKET }), { abortSignal: AbortSignal.timeout(5_000) });
+    return true;
+  } catch (err) {
+    log.warn({ err, bucket: BUCKET }, 'Backup bucket not reachable');
+    return false;
+  }
 }
 
 /**
