@@ -254,7 +254,7 @@ function CopyRoom() {
   return (
     <div className="space-y-2 border-t border-line pt-4 text-sm text-fg-muted">
       <p>{t('bks_copy')}: <span className="tabular-nums text-fg">{fmt.bytes(data.copy.expectedBytes)}</span>. {t('bks_copy_two')}</p>
-      {data.storageBudgetBytes === null ? <p>{t('bks_no_budget')}</p> : !data.copy.fits && <Notice tone="warn">{fill(t('bks_copy_missing'), { size: fmt.bytes(data.copy.missingBytes) })}</Notice>}
+      {data.budgetBytes === null ? <p>{t('bks_no_budget')}</p> : !data.copy.fits && <Notice tone="warn">{fill(t('bks_copy_missing'), { size: fmt.bytes(data.copy.missingBytes) })}</Notice>}
     </div>
   );
 }

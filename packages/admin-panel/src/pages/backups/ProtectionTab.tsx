@@ -34,6 +34,9 @@ const PILL: Partial<Record<Tone, { className: string; icon: typeof CheckCircle2 
 };
 const HELP_KEYS: TranslationKey[] = ['bpr_lock_help_1', 'bpr_lock_help_2', 'bpr_lock_help_3', 'bpr_lock_help_4', 'bpr_lock_help_5'];
 
+/** "1 Tag" / "5 Tage". */
+const daysText = (t: ReturnType<typeof useT>, n: number): string => (n === 1 ? t('arx_rt_day_one') : fill(t('arx_rt_days'), { n }));
+
 /** State word with an icon: never told by colour alone. */
 function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
   const { className, icon: Icon } = PILL[tone] ?? PILL.muted!;
@@ -159,8 +162,8 @@ export function useLockForm(canWrite: boolean): LockForm {
     const risks = lockRisks(data.settings, form);
     if (risks.length) {
       const message = [
-        ...(risks.includes('enable') ? [fill(t('bpr_confirm_enable'), { days: form.days })] : []),
-        ...(risks.includes('longer') ? [fill(t('bpr_confirm_longer'), { days: form.days, old: data.settings.days })] : []),
+        ...(risks.includes('enable') ? [fill(t('bpr_confirm_enable'), { days: daysText(t, form.days) })] : []),
+        ...(risks.includes('longer') ? [fill(t('bpr_confirm_longer'), { days: daysText(t, form.days), old: daysText(t, data.settings.days) })] : []),
         ...(risks.includes('compliance') ? [t('bpr_confirm_compliance')] : []),
         ...(room ? [fill(t('bks_lock_copies'), { n: copiesAtOnce(form.days), one: fmt.bytes(room.copy.expectedBytes), size: fmt.bytes(copiesAtOnce(form.days) * room.copy.expectedBytes) })] : []),
       ].join(' ');
@@ -240,7 +243,7 @@ function LockCard({ lock }: { lock: LockForm }) {
           {t(form.mode === 'COMPLIANCE' ? 'bpr_lock_mode_help_compliance' : 'bpr_lock_mode_help_governance')}
         </p>
         <p id="bpr-lock-summary" className={daysValid ? 'text-fg-muted' : 'text-danger-fg'}>
-          {!daysValid ? t('bpr_lock_days_invalid') : fill(t(form.enabled ? 'bpr_lock_summary_on' : 'bpr_lock_summary_after'), { days: form.days })}
+          {!daysValid ? t('bpr_lock_days_invalid') : fill(t(form.enabled ? 'bpr_lock_summary_on' : 'bpr_lock_summary_after'), { days: daysText(t, form.days) })}
         </p>
       </fieldset>
 
@@ -249,7 +252,7 @@ function LockCard({ lock }: { lock: LockForm }) {
           {room && (
             <p>
               {fill(t('bks_lock_copies'), { n: copiesAtOnce(form.days), one: fmt.bytes(room.copy.expectedBytes), size: fmt.bytes(copiesAtOnce(form.days) * room.copy.expectedBytes) })}
-              {room.storageBudgetBytes !== null && ` ${fill(t('bks_lock_budget'), { size: fmt.bytes(room.storageBudgetBytes), used: fmt.bytes(room.usedBytes) })}`}
+              {room.budgetBytes !== null && ` ${fill(t('bks_lock_budget'), { size: fmt.bytes(room.budgetBytes), used: fmt.bytes(room.usedBytes) })}`}
             </p>
           )}
           <p>{t('bpr_lock_incremental')}</p>
