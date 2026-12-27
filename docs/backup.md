@@ -900,10 +900,14 @@ The external storage of section 5e can hold **all** backups instead of only the 
    refused (`STORE_MOVE_ONE_PLACE`). Where the destination tells how much is free (a folder; a bucket or
    container only with its booked size entered, section 5e) and it holds no backups yet, less room than the backups use
    refuses the move (`STORE_MOVE_SPACE`). A destination that holds backups of another installation under the five
-   prefixes is refused (`STORE_MOVE_FOREIGN`): an object of the store named with a key this installation does not
-   have, or an archive no job knows whose header names such a key. The first 200 objects per prefix are looked at.
-   Objects named with a foreign key are never moved or cleared at the storage the backups leave either; archives
-   of another installation there cannot be told apart, so give every installation a bucket or folder of its own.
+   prefixes is refused (`STORE_MOVE_FOREIGN`): an object of the store named with a key that is not of this
+   installation, or an archive no job knows whose header names such a key. The first 200 objects per prefix are
+   looked at. The keys of this installation are the configured ones and every earlier one that the index of a
+   listed incremental backup still names (`BACKUP_ENCRYPTION_KEY` was replaced since): the objects of such
+   backups move, and are cleared, together with their indexes, and the move notes these keys so that the way back
+   knows them later. Objects under any other key are never moved or cleared at the storage the backups leave;
+   the card names their folders, and they do not stand in the way of the way back. Archives of another
+   installation there cannot be told apart, so give every installation a bucket or folder of its own.
 2. Backups keep running on the current storage meanwhile. Further passes take what was added and compare again
    what changed since the move began (an object a backup repaired in place keeps its name and size); a delete
    during the move is done on both sides.
@@ -947,8 +951,16 @@ monthly copy, so set it anew.
   "Ohne diese Sicherungen weiterarbeiten" (`POST …/store-move/leave { confirm: true }`), offered and accepted only
   while the storage gives no answer (`409 STORE_MOVE_ANSWERS` otherwise). New backups go to the storage of the
   configuration again. Nothing is deleted; every backup made until then counts as lying on another storage, as
-  after a change by configuration (section 5f): marked in the list, never expired, not checked. When the storage
-  comes back, say so in the storage tab ("the backups lie here") only after moving them over by hand.
+  after a change by configuration (section 5f): marked in the list, never expired, not checked. They cannot be
+  restored from there: reads go to the storage in use only. Refused as `STORE_MOVE_RUNNING` while a backup or a
+  run on the store is at work that began within the last hour (a job that hangs on the dead storage blocks the
+  way out for an hour at most).
+  When the external storage is back: take the note back with "Die Sicherungen liegen doch hier" in the storage
+  tab and start the move to the external storage again at once. It copies what was made meanwhile, finds the older
+  backups there, and after the switch everything can be restored again. Do not wait between the two steps: without
+  the note the older backups count as lying on the storage in use, where they are not.
+- When the check before the switch (or before clearing) stops because a listed backup has no file, the log of the
+  backup-service names the keys (up to 50).
 - **A mounted folder in use** must hold `.coremail-copies`, the marker of its first check. "Jetzt prüfen" and the
   start of a move never write it while all backups lie there or move there: an empty folder of the server (a share
   that is not mounted; in a container it looks like a mount of its own) cannot pass and take the backups.

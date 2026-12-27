@@ -20,8 +20,8 @@ import { GetObjectCommand, ListObjectsV2Command, type S3Client } from '@aws-sdk/
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { claimOne, claimStore, type Lease } from '../store/lease.js';
-import { foreignObjects, isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
-import { BackupDecryptError, BackupKeyMissingError, openDecryptedStream } from '../crypto/backup-crypto.js';
+import { foreignObjects, isSnapshotKey, isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
+import { HEADER_LENGTH, isEncrypted } from '../crypto/backup-crypto.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { jobObjectKeys } from '../scheduler/backup-runs.js';
 import { detectCapacity } from '../scheduler/storage-detect.js';
@@ -60,6 +60,13 @@ export interface MoveState {
   /** Identify the storage the move began to copy to, and the one it reads from. */
   dst?: string;
   src?: string;
+  /**
+   * Key ids of this installation that are not configured any more (BACKUP_ENCRYPTION_KEY was replaced) but named
+   * by listed backups: their objects move like all others. `was`: key ids of others that lay at the storage the
+   * backups left; they are not ours and stay, and they do not stand in the way of the way back.
+   */
+  ids?: string[];
+  was?: string[];
   /** How often the switch was broken off because it took too long. */
   pauses?: number;
   /** What lies at the top of the storage the backups leave and is no backup of this service: it stays there. */
@@ -89,6 +96,8 @@ const COPIES = 6;
 export const PAUSE_MS = 5 * 60_000;
 const PAUSES = 3;
 
+/** How long a running backup or store run keeps the external storage from being given up. */
+export const BUSY_MS = 60 * 60_000;
 class Cancelled extends Error {}
 /** The last pass did not end within PAUSE_MS. */
 class PauseOver extends Error {}
@@ -213,11 +222,29 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
     if (free !== null && room && free < room.usedBytes) return no('STORE_MOVE_SPACE');
   }
   // a bucket or folder shared with another installation: its backups are not ours to move, overwrite or clear
-  if (!active && await foreignAt(to).catch((err: unknown) => { log.warn({ err: (err as Error).name }, 'Not checked for backups of another installation'); return false; })) return no('STORE_MOVE_FOREIGN');
+  // Objects under a key of this installation that is not configured any more move along (a backup is never split);
+  // the ids are noted with the move, so the way back knows them even when their backups have expired since.
+  const prev = view.move?.state === 'done' ? view.move : null;
+  let own: Set<string> | null = null;
+  let was: string[] = [];
+  if (!active) {
+    try {
+      const [there2, here2] = [await idsAt(to), await idsAt(other(to))];
+      own = await ownIds(prev?.ids ?? [], [...there2, ...here2]);
+      was = here2.filter((id) => !own!.has(id));
+      // what lay at the storage the backups return to and was not ours then is not ours now, and no reason to refuse
+      const tolerated = prev?.was && prev.left === await storeIdOf(to) ? prev.was : [];
+      if (await foreignAt(to, own, tolerated)) return no('STORE_MOVE_FOREIGN');
+    } catch (err) {
+      log.warn({ err: (err as Error).name }, 'The storages could not be checked for backups of another installation');
+      return no('STORE_MOVE_CHECK');
+    }
+  }
+  const noted = own ? { ids: [...own].filter((id) => !keyringIds().includes(id)), was } : {};
   const now = new Date().toISOString();
   const move: MoveState = active?.to === to
     ? { ...active, state: 'copying', by, updatedAt: now }
-    : { id: randomUUID(), to, dst: await storeIdOf(to), src: await storeIdOf(other(to)), state: 'copying', pass: 1, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: now, updatedAt: now, by };
+    : { id: randomUUID(), to, ...noted, dst: await storeIdOf(to), src: await storeIdOf(other(to)), state: 'copying', pass: 1, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: now, updatedAt: now, by };
   delete move.error;
   delete move.pauses;
   await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeMove: move } as never, update: { storeMove: move } as never });
@@ -228,12 +255,52 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
 
 /**
  * Does a storage hold backups of another installation under the prefixes of this one? Looked at per prefix: the
- * first objects. An object of the store tells by its name; an archive or index no job knows by the key its header names
- * (a file that is no encrypted backup at all proves nothing and passes).
+ * first objects. An object of the store tells by the key id in its name; an archive or index no job knows by the key id
+ * in its header (a file that is no encrypted backup at all proves nothing and passes). `ids` = the key ids of this
+ * installation; `tolerated` = ids of others that lay there before and were never touched.
  */
-async function foreignAt(where: Where): Promise<boolean> {
+const keyringIds = (): string[] => backupKeyring().keys.map((k) => k.id.toString('hex'));
+/** The key ids the objects of a storage are named with (the folders below `objects/`). */
+async function idsAt(where: Where): Promise<string[]> {
+  const page = await clientAt(where, { maxAttempts: 1 }).send(new ListObjectsV2Command({ Bucket: '', Prefix: OBJECTS_PREFIX, Delimiter: '/' }), { abortSignal: AbortSignal.timeout(20_000) });
+  return (page.CommonPrefixes ?? []).flatMap((p) => /^objects\/([0-9a-f]{16})\/$/.exec(p.Prefix ?? '')?.[1] ?? []);
+}
+/** The id of the key a stored file was encrypted with, from its header (readable without the key); null = no such file, or no encrypted backup. */
+async function headId(client: S3Client, key: string): Promise<string | null> {
+  try {
+    const out = await client.send(new GetObjectCommand({ Bucket: '', Key: key, Range: `bytes=0-${HEADER_LENGTH - 1}` }), { abortSignal: AbortSignal.timeout(20_000) });
+    const parts: Buffer[] = [];
+    for await (const chunk of out.Body as Readable) parts.push(chunk as Buffer);
+    const h = Buffer.concat(parts);
+    return isEncrypted(h) && h.length >= HEADER_LENGTH ? h.subarray(HEADER_LENGTH - 8, HEADER_LENGTH).toString('hex') : null;
+  } catch (err) {
+    if (gone(err)) return null;
+    throw err;
+  }
+}
+/**
+ * The key ids of this installation: the configured keys, the ones a move before noted, and every id that
+ * `unknown` lists and the index of a listed incremental backup names in its header. BACKUP_ENCRYPTION_KEY may have
+ * been replaced since such a backup was made: its objects are ours all the same, and a backup is never split.
+ */
+async function ownIds(noted: string[], unknown: string[]): Promise<Set<string>> {
+  const ids = new Set([...keyringIds(), ...noted]);
+  const open = new Set(unknown.filter((id) => !ids.has(id)));
+  if (!open.size) return ids;
+  const main = clientAt((await place(true)).main, { maxAttempts: 1 });
+  const indexes = (await prisma.backupJob.findMany({ where: { status: { not: 'EXPIRED' }, downloadUrl: { not: null } }, orderBy: { createdAt: 'asc' }, select: { downloadUrl: true } }))
+    .map((j) => j.downloadUrl!).filter((k) => isSnapshotKey(k));
+  await pool(COPIES, indexes, async (key) => {
+    if (!open.size) return;
+    const id = await headId(main, key);
+    if (id && open.delete(id)) ids.add(id);
+  });
+  return ids;
+}
+
+async function foreignAt(where: Where, ids: ReadonlySet<string>, tolerated: string[]): Promise<boolean> {
   const client = clientAt(where, { maxAttempts: 1 });
-  const foreign = foreignObjects(backupKeyring());
+  const foreign = foreignObjects(new Set([...ids, ...tolerated]));
   const known = new Set((await prisma.backupJob.findMany({ where: { downloadUrl: { not: null } }, select: { downloadUrl: true, progressMeta: true } })).flatMap((j) => jobObjectKeys(j)));
   for (const root of OWN_ROOTS) {
     const page = await client.send(new ListObjectsV2Command({ Bucket: '', Prefix: root, MaxKeys: 200 }), { abortSignal: AbortSignal.timeout(20_000) });
@@ -241,9 +308,8 @@ async function foreignAt(where: Where): Promise<boolean> {
     if (keys.some(foreign)) return true;
     if (root === OBJECTS_PREFIX) continue;
     for (const key of keys.filter((k) => !known.has(k) && k.endsWith('.enc')).slice(0, 3)) {
-      const o = await open(client, key);
-      if (!o) continue;
-      try { (await openDecryptedStream(o.body, backupKeyring())).destroy(); } catch (err) { if (err instanceof BackupKeyMissingError) return true; if (!(err instanceof BackupDecryptError)) throw err; } finally { o.body.destroy(); }
+      const id = await headId(client, key);
+      if (id && !ids.has(id)) return true;
     }
   }
   return false;
@@ -259,6 +325,11 @@ export async function leaveTarget(): Promise<'ok' | 'none' | 'running' | 'answer
   if (fixedByConfig() || (await place(true)).main !== 'target') return 'none';
   const m = await loadMove();
   if (m?.state === 'copying' || m?.state === 'pausing' || m?.cleanup?.state === 'running') return 'running';
+  // Not beside work on the store: a run that goes on after the change would lie on two storages. Only what began
+  // within the last hour counts (BUSY_MS): a job that hangs on the dead storage must not block the way out for ever.
+  const since = new Date(Date.now() - BUSY_MS);
+  if (await prisma.backupJob.findFirst({ where: { status: { in: [...RUNNING_STATUSES] }, createdAt: { gte: since } } as never, select: { id: true } })
+    || await prisma.backupStoreRun.findFirst({ where: { status: 'RUNNING', startedAt: { gte: since } }, select: { id: true } })) return 'running';
   try { await tops(clientAt('target', { maxAttempts: 1 })); return 'answers'; } catch { /* no answer: the way out is open */ }
   const at = new Date();
   const { count } = await prisma.backupSettings.updateMany({
@@ -437,13 +508,14 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
   if (!resumed) {
     m.seen = 0;
     m.passAt = new Date().toISOString();
-    m.others = strangers(await tops(src));
+    // also what lies below objects/ under a key of another installation: it stays where it is
+    m.others = [...strangers(await tops(src)), ...(m.was ?? []).map((id) => `${OBJECTS_PREFIX}${id}/`)].slice(0, 20);
   }
   // from the start of the last pass that ran to its end: one that was broken off has not seen everything
   const since = new Date(m.prevAt ?? m.startedAt).getTime() - CLOCK_SLACK_MS;
   const late = (): void => { if (until && Date.now() > until) throw new PauseOver(); };
   const there = along(dst, m.cursor, deps.pageSize);
-  const foreign = foreignObjects(backupKeyring());
+  const foreign = foreignObjects(new Set([...keyringIds(), ...(m.ids ?? [])]));
   for await (const items of pages(src, m.cursor, deps.pageSize)) {
     if (!items.length) continue;
     late();
@@ -474,9 +546,11 @@ async function sameDst(m: MoveState): Promise<void> {
 /** How many backups the database knows are not on a storage. */
 async function missingAt(client: S3Client): Promise<number> {
   const known = (await prisma.backupJob.findMany({ where: { status: 'COMPLETED', downloadUrl: { not: null } }, select: { downloadUrl: true } })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k));
-  let missing = 0;
-  await pool(COPIES, known, async (key) => { if (await objectSize(key, client) === null) missing++; });
-  return missing;
+  const missing: string[] = [];
+  await pool(COPIES, known, async (key) => { if (await objectSize(key, client) === null) missing.push(key); });
+  // which ones: an admin deletes their entries, or looks for the files (keys only, never content)
+  if (missing.length) log.warn({ count: missing.length, keys: missing.slice(0, 50) }, 'Listed backups whose file is not on the storage');
+  return missing.length;
 }
 
 /** Is a backup, a restore or an import at work? They are not all behind the lease of the store. */
@@ -638,7 +712,7 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
       const wanted = new Set(jobs.flatMap((j) => jobObjectKeys(j)));
       const missing = await missingAt(main);
       if (missing) throw new MoveError(`Am jetzigen Speicher fehlen ${missing} Sicherungen. Am vorherigen Speicher wurde nichts gelöscht.`);
-      const foreign = foreignObjects(backupKeyring());
+      const foreign = foreignObjects(new Set([...keyringIds(), ...(m.ids ?? [])]));
       const there = along(main, null, deps.pageSize);
       for await (const items of pages(old, null, deps.pageSize)) {
         if (!items.length) continue;

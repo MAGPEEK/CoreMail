@@ -23,7 +23,7 @@ const { claimStore } = await import('../store/lease.js');
 const { seal } = await import('../store/io.js');
 const { loadKeyring } = await import('../crypto/backup-crypto.js');
 const { commandClient } = await import('./target-store.js');
-const { cancelMove, leaveTarget, loadMove, mainView, moveIdle, startCleanup, startMove } = await import('./store-move.js');
+const { BUSY_MS, cancelMove, leaveTarget, loadMove, mainView, moveIdle, startCleanup, startMove } = await import('./store-move.js');
 const { storageRoom } = await import('../scheduler/storage-budget.js');
 
 const FOLDER = { kind: 'folder', mode: 'overflow', secret: '', hostKey: '' } as const;
@@ -419,6 +419,38 @@ test('backups of another installation: a destination that holds them is refused;
   assert.equal(await startCleanup('admin', fast), 'ok');
   await moveIdle();
   assert.deepEqual([(await loadMove())?.cleanup?.state, [...s3Objects.keys()]], ['done', [theirs]]);
+  // the card names what stayed, and it does not stand in the way of the way back to that bucket
+  assert.deepEqual([(await loadMove())?.others, (await loadMove())?.was], [[`objects/${'0'.repeat(16)}/`], ['0'.repeat(16)]]);
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.equal((await loadMove())?.state, 'done');
+});
+
+test('backups made under an earlier key of this installation are not split: their objects move with their index, are cleared with it, and the way back stays open', async () => {
+  // BACKUP_ENCRYPTION_KEY was replaced since; the incremental backup from before is still listed
+  const old = loadKeyring({ BACKUP_ENCRYPTION_KEY: 'd'.repeat(64) }).current;
+  const id = old.id.toString('hex');
+  const object = `objects/${id}/ab/ab${'c'.repeat(62)}`;
+  const index = 'mailbox/anna/1.snap.enc';
+  s3Objects.set(object, Buffer.from('a mail of the old backup'));
+  s3Objects.set(index, await seal(Buffer.from('index of the old backup'), old));
+  jobs.add({ id: 'old-key', scope: 'user', format: 'snapshot', status: 'COMPLETED', downloadUrl: index, createdAt: new Date(Date.now() - 86_400_000) });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  let m = await loadMove();
+  assert.deepEqual([m?.state, m?.ids, m?.was, m?.others], ['done', [id], [], []]);
+  assert.equal((await inFolder(object))?.toString(), 'a mail of the old backup');
+  assert.ok(await inFolder(index));
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  m = await loadMove();
+  assert.deepEqual([m?.cleanup?.state, m?.cleanup?.kept, s3Objects.size], ['done', 0, 0]);
+  // the way back, also when that backup has expired meanwhile and nothing but the note of the move knows the key
+  jobs.rows.find((j) => j['id'] === 'old-key')!['status'] = 'EXPIRED';
+  await rm(join(dir, index));
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.state, s3Objects.get(object)?.toString()], ['done', 'a mail of the old backup']);
 });
 
 test('the external storage is gone for good: the previous storage is used again without the backups there, which stay listed and never expire', async () => {
@@ -429,6 +461,10 @@ test('the external storage is gone for good: the previous storage is used again 
   // while it answers there is a better way: move back
   assert.equal(await leaveTarget(), 'answers');
   await rm(join(dir, '.coremail-copies')); // the share is gone
+  // not beside a backup that runs; one that has hung on the dead storage for hours does not block the way out
+  jobs.add({ id: 'run', scope: 'full', status: 'RUNNING', createdAt: new Date() });
+  assert.equal(await leaveTarget(), 'running');
+  jobs.rows.find((j) => j['id'] === 'run')!['createdAt'] = new Date(Date.now() - 2 * BUSY_MS);
   await assert.rejects(backupStoreIo().put('objects/ab/66/x', Buffer.from('x')), ExternalStorageError);
   const before = (await readdirSafe(join(dir, 'objects', 'ab'))).length;
   assert.equal(await leaveTarget(), 'ok');

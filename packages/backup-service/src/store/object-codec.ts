@@ -38,9 +38,12 @@ export function ownObjects(keyring: Pick<BackupKeyring, 'keys'>): (objectKey: st
   return (objectKey) => ids.has(OBJECT_KEY_RE.exec(objectKey)?.[1] ?? '');
 }
 
-/** Tells objects another installation named with its own key (a shared bucket or folder): they are never moved or deleted. */
-export function foreignObjects(keyring: Pick<BackupKeyring, 'keys'>): (objectKey: string) => boolean {
-  const ids = new Set(keyring.keys.map((k) => k.id.toString('hex')));
+/**
+ * Tells objects another installation named with its own key (a shared bucket or folder): they are never moved or
+ * deleted. `ids` = the key ids of this installation, as hex: the configured keys and the ones of earlier times
+ * whose backups are still listed.
+ */
+export function foreignObjects(ids: ReadonlySet<string>): (objectKey: string) => boolean {
   return (objectKey) => { const id = OBJECT_KEY_RE.exec(objectKey)?.[1]; return !!id && !ids.has(id); };
 }
 
