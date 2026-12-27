@@ -252,7 +252,8 @@ export async function recordStorePlace(env: Record<string, string | undefined> =
   let moved = row?.storeMovedAt ?? null;
   if (row?.storeId === id) { _moved = moved; _unknown = null; return; }
   let changed = !!row?.storeId;
-  const since = row?.storeUnknownSince ?? null;
+  // also a first question this process could not store (the database was gone): what was written since does not count
+  const since = row?.storeUnknownSince ?? before;
   if (!changed) {
     // No place noted yet (first start with this version). The address or bucket may have been changed together
     // with the upgrade, so the newest backups are looked for: none of them here = they stayed somewhere else.
@@ -270,9 +271,9 @@ export async function recordStorePlace(env: Record<string, string | undefined> =
       }
     } catch (err) {
       log.warn({ err }, 'Could not check whether the existing backups lie on this storage — nothing is deleted until it answers');
-      _unknown = since ?? before ?? _unknown;
+      _unknown = since ?? _unknown;
       _moved = moved;
-      if (!since) await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeUnknownSince: _unknown }, update: { storeUnknownSince: _unknown } });
+      if (!row?.storeUnknownSince) await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeUnknownSince: _unknown }, update: { storeUnknownSince: _unknown } });
       return;
     }
   }

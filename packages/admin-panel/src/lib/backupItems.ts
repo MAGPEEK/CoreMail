@@ -233,7 +233,6 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   COPY_TARGET_SECRET: 'bkxt_err_secret',
   COPY_TARGET_KEY: 'bkxt_err_key',
   COPY_TARGET_FAILED: 'bkxt_err_failed',
-  COPY_TARGET_BROKEN: 'bkxt_err_broken',
   COPY_TARGET_VERSIONED: 'bkxt_err_versioned',
   COPY_TARGET_NOT_MOUNTED: 'bkxt_err_not_mounted',
   COPY_TARGET_BUSY: 'bkxt_err_busy',

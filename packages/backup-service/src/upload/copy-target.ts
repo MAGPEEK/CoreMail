@@ -212,7 +212,7 @@ const isPrivateKey = (secret: string): boolean => /-----BEGIN [A-Z0-9 ]*PRIVATE 
 function sftpTarget(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): CopyTarget {
   let conn: Promise<{ client: InstanceType<typeof ssh2.Client>; sftp: SFTPWrapper }> | null = null;
   let closed = false;
-  const connect = async (): Promise<Awaited<NonNullable<typeof conn>>> => {
+  const connect = async (gone: () => void): Promise<Awaited<NonNullable<typeof conn>>> => {
     const address = await resolveHost(c.host!, allowed);
     return new Promise((done, fail) => {
     const client = new ssh2.Client();
@@ -225,7 +225,7 @@ function sftpTarget(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): Co
         done({ client, sftp });
       }))
       .on('error', (err) => fail(seen && seen !== c.hostKey ? new HostKeyError(seen) : err))
-      .on('close', () => { conn = null; fail(new Error('the SFTP server closed the connection')); })
+      .on('close', () => { gone(); fail(new Error('the SFTP server closed the connection')); })
       .connect({
         host: address, port: Number(c.port), username: c.user!, readyTimeout: 15_000, keepaliveInterval: 20_000,
         ...(isPrivateKey(c.secret) ? { privateKey: c.secret } : { password: c.secret }),
@@ -237,21 +237,29 @@ function sftpTarget(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): Co
   // one connection for all calls (a restore reads many small ranges); a dropped one is opened again — never after close()
   const open = async (): Promise<SFTPWrapper> => {
     if (closed) throw new Error('the connection to the SFTP server was closed');
-    return (await (conn ??= connect().catch((err) => { conn = null; throw err; }))).sftp;
+    if (!conn) {
+      // a late "close" of a connection that was given up must not forget the one opened after it
+      const forget = (): void => { if (conn === mine) conn = null; };
+      const mine: ReturnType<typeof connect> = connect(forget).catch((err) => { forget(); throw err; });
+      conn = mine;
+    }
+    return (await conn).sftp;
   };
   const at = (key: string): string => `${c.directory!.replace(/\/+$/, '')}/${key}`;
   // A server that keeps the connection alive but does not answer a request would hold its caller for ever: after a
   // minute the request fails and the connection is given up (the next call opens a new one).
   const opMs = Math.min(idleMs, 60_000);
   const run = <T = void>(fn: (sftp: SFTPWrapper, cb: (err: Error | null | undefined, v?: T) => void) => void): Promise<T> =>
-    open().then((sftp) => new Promise<T>((done, fail) => {
+    new Promise<T>((done, fail) => {
+      // from before the connection is opened: a server that takes the login and never opens the channel counts too
       const timer = setTimeout(() => {
-        void conn?.then((x) => x.client.destroy(), () => undefined); // it does not answer: no polite goodbye to wait for
+        const dead = conn;
         conn = null;
+        void dead?.then((x) => x.client.destroy(), () => undefined); // it does not answer: no polite goodbye to wait for
         fail(new Error(`the SFTP server did not answer within ${Math.round(opMs / 1000)} seconds`));
       }, opMs);
-      fn(sftp, (err, v) => { clearTimeout(timer); if (err) fail(err); else done(v as T); });
-    }));
+      open().then((sftp) => fn(sftp, (err, v) => { clearTimeout(timer); if (err) fail(err); else done(v as T); }), (err: unknown) => { clearTimeout(timer); fail(err); });
+    });
   const missing = (err: unknown): boolean => (err as { code?: number })?.code === NO_SUCH_FILE;
   const self: CopyTarget = {
     async put(key, body) {
