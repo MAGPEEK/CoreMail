@@ -166,7 +166,8 @@ test('a copy that does not read back as it was read stops the move; nothing is s
   const failed = await loadMove();
   assert.deepEqual([failed?.state, failed?.error], ['failed', `Die Kopie von ${OBJECTS[0]} stimmt nicht mit dem Original überein`]);
   assert.ok(!s3Objects.has(OBJECTS[0]!), 'the wrong copy is gone');
-  assert.deepEqual([row()['mainOnTarget'], (await place(true)).dest], [true, null]);
+  // what is deleted while the move stands still is deleted at its destination too, so nothing comes back when it goes on
+  assert.deepEqual([row()['mainOnTarget'], (await place(true)).dest], [true, 'default']);
 
   s3Put.hook = null;
   assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
@@ -193,11 +194,18 @@ test('the old storage is cleared only when asked: what the storage in use holds 
   await rename(join(dir, 'lost'), join(dir, ARCHIVE));
   // an archive that expired since the switch is gone at the folder: its copy at the old storage goes as well
   s3Objects.set('full-backup/2026-11-01/run_0/old.zip.enc', Buffer.from('expired since'));
+  // the address book beside the archive is named by its job and missing at the folder: the last copy stays
+  const PIM = 'full-backup/2026-12-01/run_1/anna_at_ex.test.pim.zip.enc';
+  jobs.rows.find((j) => j['id'] === 'known')!['progressMeta'] = { extraKeys: [PIM] };
+  s3Objects.set(PIM, Buffer.from('address book'));
+  // an archive the folder holds cut off: the whole one stays
+  s3Objects.set('mailbox/x/1.zip.enc', Buffer.from('the whole archive'));
+  await toFolder('mailbox/x/1.zip.enc', 'the who');
   assert.equal(await startCleanup('admin', fast), 'ok');
   await moveIdle();
   const c = (await loadMove())?.cleanup;
-  assert.deepEqual([c?.state, c?.deleted, c?.kept, c?.error], ['done', 6, 1, undefined]);
-  assert.deepEqual([...s3Objects.keys()], ['objects/ab/88/only-here']);
+  assert.deepEqual([c?.state, c?.deleted, c?.kept, c?.error], ['done', 6, 3, undefined]);
+  assert.deepEqual([...s3Objects.keys()].sort(), [PIM, 'mailbox/x/1.zip.enc', 'objects/ab/88/only-here']);
   for (const key of [...OBJECTS, ARCHIVE]) assert.ok(await inFolder(key), key);
 });
 
@@ -315,18 +323,28 @@ test('a process that lost the move to another one stores nothing for it any more
   assert.deepEqual([(await loadMove())?.state, (await inFolder(OBJECTS[0]!))?.[0]], ['done', 1]);
 });
 
+test('an object that is listed but cannot be read stops the move instead of being passed over', async (t) => {
+  s3Get.hook = (key) => (key === OBJECTS[0] ? 404 : undefined);
+  t.after(() => { s3Get.hook = null; });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  const m = await loadMove();
+  assert.deepEqual([m?.state, m?.error, row()['mainOnTarget'] ?? false], ['failed', `${OBJECTS[0]} ist am Speicher gelistet, lässt sich aber nicht lesen`, false]);
+});
+
 test('a failed copy stops the page: nothing goes on copying behind a pass that ended', async () => {
   row()['mainOnTarget'] = true;
   row()['storeId'] = await storeIdOf('target');
   resetPlace();
   s3Objects.clear();
   for (let i = 0; i < 40; i++) await toFolder(`objects/ab/${String(i).padStart(2, '0')}/x`, `object ${i}`);
-  s3Put.hook = () => 403;
+  s3Put.hook = (key) => (key.startsWith('objects/') ? 403 : undefined);
   assert.deepEqual(await startMove('default', 'admin', { ...fast, pageSize: 50 }), { ok: true });
   await moveIdle();
   assert.equal((await loadMove())?.state, 'failed');
   // three tries, six copies at a time: not forty each
-  assert.ok(s3Requests.filter((r) => r.method === 'PUT').length <= 18, String(s3Requests.filter((r) => r.method === 'PUT').length));
+  const puts = s3Requests.filter((r) => r.method === 'PUT' && r.key.startsWith('objects/')).length;
+  assert.ok(puts <= 18, String(puts));
 });
 
 test('before a move: the storage is checked now, must have the room where it tells, and an unreachable one never gets a backup of the other', async () => {

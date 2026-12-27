@@ -124,6 +124,8 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     if (result.failed) { res.status(422).json(result.failed); return; }
     // the check may have taken half a minute: a copy that started meanwhile keeps its storage
     if (!(await copyIdle(res))) return;
+    // nor may a move of all backups have begun meanwhile: it would end on a storage without them
+    if (!(await placeFree(res, parsed.config))) return;
     await saveTarget(parsed.config, (req as unknown as { userId: string }).userId, result.check);
     res.json(await view());
   });

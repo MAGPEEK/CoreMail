@@ -22,6 +22,7 @@ import { prisma } from '@coremail/storage';
 import { claimOne, claimStore, type Lease } from '../store/lease.js';
 import { isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
+import { jobObjectKeys } from '../scheduler/backup-runs.js';
 import { detectCapacity } from '../scheduler/storage-detect.js';
 import { storageRoom } from '../scheduler/storage-budget.js';
 import { checkTarget, isExternalKey, loadCheck, loadTarget, STORE_KINDS, withIdleLimit, type TargetDeps } from './copy-target.js';
@@ -55,6 +56,8 @@ export interface MoveState {
   /** When this pass and the one before it began: what changed since the one before is compared again. */
   passAt?: string;
   prevAt?: string;
+  /** Identifies the storage the move began to copy to. */
+  dst?: string;
   /** How often the switch was broken off because it took too long. */
   pauses?: number;
   /** What lies at the top of the storage the backups leave and is no backup of this service: it stays there. */
@@ -128,10 +131,11 @@ const REFUSAL: Record<NonNullable<MainView['why']>, MoveRefusal> = { config: 'ST
  * another name or address)? Something written to the one then shows at the other. A move between them would copy
  * nothing, and clearing "the old one" would delete every backup.
  */
-export async function onePlace(): Promise<boolean> {
+export async function onePlace(at: Where = 'target'): Promise<boolean> {
   const key = `check/${randomUUID()}.same`;
-  const [here, there] = [clientAt('default', { maxAttempts: 1 }), clientAt('target', { maxAttempts: 1 })];
-  await putRaw('target', key, Readable.from([Buffer.from('coremail')]));
+  // written where the backups go (or lie), so the way back needs no write to a storage that is full or read-only
+  const [here, there] = [clientAt(other(at), { maxAttempts: 1 }), clientAt(at, { maxAttempts: 1 })];
+  await putRaw(at, key, Readable.from([Buffer.from('coremail')]));
   try {
     return await objectSize(key, here, { abortSignal: AbortSignal.timeout(20_000) }) !== null;
   } finally {
@@ -178,7 +182,7 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
     return no('STORE_MOVE_NO_LIST');
   }
   try {
-    if (await onePlace()) return no('STORE_MOVE_ONE_PLACE');
+    if (await onePlace(to)) return no('STORE_MOVE_ONE_PLACE');
   } catch (err) {
     // it cannot be told apart from the storage in use, or it keeps what was written to it: then nothing moves
     log.warn({ err: (err as Error).name }, 'The check object did not come and go at the external storage');
@@ -186,7 +190,13 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
   }
   // Room, where the storage tells. Not when backups lie there already (a move that goes on, or the way back to a
   // storage that was not cleared): how much of them is there is not known without reading it all.
-  if (!active && !there.some((n) => OWN_ROOTS.includes(n))) {
+  const holds = async (): Promise<boolean> => {
+    if (there.some((n) => OWN_ROOTS.includes(n) && n !== 'full-backup/')) return true;
+    // the monthly copies lie under full-backup/ as well: they are no backups that moved there before
+    if (there.includes('full-backup/')) for await (const page of pages(clientAt(to), null)) return page.some((o) => movable(o.key));
+    return false;
+  };
+  if (!active && !(await holds().catch(() => true))) {
     const room = await storageRoom().catch((err: unknown) => { log.warn({ err }, 'Size of the backups not known: the room at the other storage is not checked'); return null; });
     const free = to === 'target' ? room?.external?.freeBytes ?? null : (await detectCapacity().catch(() => null))?.freeBytes ?? null;
     if (free !== null && room && free < room.usedBytes) return no('STORE_MOVE_SPACE');
@@ -194,7 +204,7 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
   const now = new Date().toISOString();
   const move: MoveState = active?.to === to
     ? { ...active, state: 'copying', by, updatedAt: now }
-    : { id: randomUUID(), to, state: 'copying', pass: 1, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: now, updatedAt: now, by };
+    : { id: randomUUID(), to, dst: await storeIdOf(to), state: 'copying', pass: 1, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: now, updatedAt: now, by };
   delete move.error;
   delete move.pauses;
   await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeMove: move } as never, update: { storeMove: move } as never });
@@ -209,9 +219,10 @@ export async function cancelMove(): Promise<'ok' | 'none' | 'late'> {
   if (!m || m.state === 'done') return 'none';
   if (m.state === 'pausing') return 'late';
   // a JSON column takes no plain null; an object without an id reads as none
-  await prisma.backupSettings.updateMany({ where: { id: 'singleton', storeMove: { path: ['id'], equals: m.id } } as never, data: { storeMove: {} } as never });
+  // not when the switch came in between: its record is what the clean-up works from
+  const { count } = await prisma.backupSettings.updateMany({ where: { id: 'singleton', mainOnTarget: { not: m.to === 'target' }, storeMove: { path: ['id'], equals: m.id } } as never, data: { storeMove: {} } as never });
   resetPlace();
-  return 'ok';
+  return count ? 'ok' : 'late';
 }
 
 // ── Copying ──
@@ -254,18 +265,23 @@ async function digest(client: S3Client, key: string): Promise<string | null> {
  * listing did not show it: asked now). `verify` = an object of the same size there is read back and compared
  * instead of being taken as copied. true = it was copied now.
  */
-async function copyOne(src: S3Client, dst: S3Client, to: Where, o: Listed, known: number | undefined, verify: boolean, since: number): Promise<boolean> {
+async function copyOne(src: S3Client, dst: S3Client, to: Where, o: Listed, known: number | undefined, verify: boolean, since: number, mine: () => void): Promise<boolean> {
   if ((known ?? await objectSize(o.key, dst)) === o.size) {
     // The work lists of the store are rewritten in place, and so is an object that a backup repairs (same key, same
     // size): the size says nothing about them. What changed since the pass before this one began is compared (that
     // pass may have read it before the change); an object whose date the storage does not tell counts as changed.
-    const rewritten = o.key.startsWith(STORE_LISTS_PREFIX) || !o.modified || o.modified.getTime() >= since - CLOCK_SLACK_MS;
+    const rewritten = o.key.startsWith(STORE_LISTS_PREFIX) || !o.modified || o.modified.getTime() >= since;
     if (!verify && !rewritten) return false;
     const here = await digest(src, o.key);
-    if (here === null || here === await digest(dst, o.key)) return false;
+    if (here !== null && here === await digest(dst, o.key)) return false;
   }
   const from = await open(src, o.key);
-  if (!from) return false; // deleted since the listing
+  if (!from) {
+    // deleted since the listing; an object that is still listed but cannot be read must not be passed over
+    if (await objectSize(o.key, src) !== null) throw new Error(`${o.key} ist am Speicher gelistet, lässt sich aber nicht lesen`);
+    return false;
+  }
+  mine(); // a process that stood still and lost the move writes and deletes nothing more
   const hash = createHash('sha256');
   const meter = new Transform({ transform(chunk: Buffer, _enc, done) { hash.update(chunk); done(null, chunk); } });
   from.body.on('error', (err) => meter.destroy(err));
@@ -277,11 +293,18 @@ async function copyOne(src: S3Client, dst: S3Client, to: Where, o: Listed, known
     meter.destroy();
   }
   if (await digest(dst, o.key) !== hash.digest('hex')) {
+    mine();
     await removeFrom(o.key, dst).catch(() => undefined); // written by this very step
     throw new Error(`Die Kopie von ${o.key} stimmt nicht mit dem Original überein`);
   }
   // deleted at the old storage while it was copied: the delete could not know of this copy yet
-  if (await objectSize(o.key, src) === null) { await removeFrom(o.key, dst); return false; }
+  if (await objectSize(o.key, src) === null) {
+    mine();
+    // never at the storage in use: after a switch a missing object at the old one says nothing
+    if ((await place(true)).main === to) throw new Switched();
+    await removeFrom(o.key, dst);
+    return false;
+  }
   return true;
 }
 
@@ -351,12 +374,13 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
   // a page that was in work when the process ended may hold objects that were written but not read back
   const inWork = resumed ? m.until : null;
   let unsure = inWork !== null;
+  await sameDst(m);
   if (!resumed) {
     m.seen = 0;
-    if (m.passAt) m.prevAt = m.passAt;
     m.passAt = new Date().toISOString();
     m.others = strangers(await tops(src));
   }
+  // from the start of the last pass that ran to its end: one that was broken off has not seen everything
   const since = new Date(m.prevAt ?? m.startedAt).getTime() - CLOCK_SLACK_MS;
   const late = (): void => { if (until && Date.now() > until) throw new PauseOver(); };
   const there = along(dst, m.cursor, deps.pageSize);
@@ -370,13 +394,21 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
     const sizes = await there(m.until);
     await pool(COPIES, items.filter((o) => movable(o.key)), async (o) => {
       late();
-      if (await copyOne(src, dst, m.to, o, sizes.get(o.key), verify, since)) { copied++; m.copied++; m.bytes += o.size; }
+      if (await copyOne(src, dst, m.to, o, sizes.get(o.key), verify, since, () => lease.assertRecent())) { copied++; m.copied++; m.bytes += o.size; }
       m.seen++;
     });
     if (items.some((o) => o.key === inWork)) unsure = false;
     m.cursor = m.until;
   }
+  if (m.passAt) m.prevAt = m.passAt;
   return copied;
+}
+
+/** The storage the move goes to is still the one it began with (the external one cannot be set up anew meanwhile). */
+async function sameDst(m: MoveState): Promise<void> {
+  if (!m.dst) return;
+  await loadTarget(true);
+  if (await storeIdOf(m.to) !== m.dst) throw new Error('Der Speicher, auf den die Sicherungen umziehen, wurde während des Umzugs geändert.');
 }
 
 /** Is a backup, a restore or an import at work? They are not all behind the lease of the store. */
@@ -438,6 +470,7 @@ async function runMove(deps: MoveDeps): Promise<void> {
             throw new PauseOver();
           }
           await quiet.assertHeld();
+          await sameDst(m);
           // one update: the storage in use, its id (so nothing reads as "stayed behind") and the end of the move
           const done: MoveState = { ...m, state: 'done', doneAt: new Date().toISOString(), cursor: null, until: null, left: await storeIdOf(other(m.to)), reached: await storeIdOf(m.to) };
           if (!(await save(done, { mainOnTarget: m.to === 'target', storeId: await storeIdOf(m.to), storeMovedAt: null, storeUnknownSince: null }))) return;
@@ -513,11 +546,14 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
         }
       };
       await sameTwo();
-      if (await onePlace()) throw new Error('Der externe Speicher und der Speicher der Konfiguration sind derselbe Ort. Es wurde nichts gelöscht.');
+      if (await onePlace(m.to)) throw new Error('Der externe Speicher und der Speicher der Konfiguration sind derselbe Ort. Es wurde nichts gelöscht.');
       const [old, main] = [clientAt(other(m.to), { maxAttempts: 1 }), clientAt(m.to)];
       // Everything was read back before the switch; what the storage in use lost since would have its last copy
       // here. So first every backup the database knows must be there.
-      const known = (await prisma.backupJob.findMany({ where: { status: 'COMPLETED', downloadUrl: { not: null } }, select: { downloadUrl: true } })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k));
+      const jobs = await prisma.backupJob.findMany({ where: { status: { not: 'EXPIRED' }, downloadUrl: { not: null } }, select: { status: true, downloadUrl: true, progressMeta: true } });
+      const known = jobs.filter((j) => j.status === 'COMPLETED').map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k));
+      // with the files beside an archive (address book, manifest), which a job names before it uploads them
+      const wanted = new Set(jobs.flatMap((j) => jobObjectKeys(j)));
       let missing = 0;
       await pool(COPIES, known, async (key) => { if (await objectSize(key, main) === null) missing++; });
       if (missing) throw new Error(`Am jetzigen Speicher fehlen ${missing} Sicherungen. Am vorherigen Speicher wurde nichts gelöscht.`);
@@ -528,9 +564,12 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
         await sameTwo();
         const sizes = await there(items.at(-1)!.key);
         await pool(COPIES, items.filter((o) => movable(o.key)), async (o) => {
-          // An object of the store goes only when the storage in use holds it as well. An archive or index that is
-          // not there has expired or was deleted since the switch: it goes too, or a later move would bring it back.
-          if (isStoreKey(o.key) && (sizes.get(o.key) ?? await objectSize(o.key, main)) !== o.size) { c.kept++; return; }
+          // What the storage in use holds with the same size goes. An object of the store stays otherwise. An archive
+          // or index stays when the storage in use holds it with another size, or lacks it although a job names it;
+          // one that no job names has expired or was deleted since the switch and goes, or a later move brings it back.
+          const size = sizes.get(o.key) ?? await objectSize(o.key, main);
+          if (size !== o.size && (isStoreKey(o.key) || size !== null || wanted.has(o.key))) { c.kept++; return; }
+          lease.assertRecent(); // a process that stood still deletes nothing: the backups may have moved back since
           await removeFrom(o.key, old);
           c.deleted++;
         });

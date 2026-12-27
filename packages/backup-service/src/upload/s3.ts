@@ -32,7 +32,7 @@ export type Where = 'default' | 'target';
 /** `real` = a bucket; false = a blob container or a folder that answers like one (upload/target-store.ts), then `target` is set. */
 export interface Store { id: string; where: Where; bucket: string; client: S3Client; real: boolean; target: StoreTarget | null }
 /** `dest` = where the backups are being copied to now; `pausing` = they are being switched over: nothing may be written. */
-export interface Place { main: Where; dest: Where | null; pausing: boolean }
+export interface Place { main: Where; dest: Where | null; pausing: boolean; failed?: boolean }
 
 /** BACKUP_S3_ENDPOINT names the storage of all backups: that wins, and nothing in the settings changes it. */
 export const fixedByConfig = (env: Record<string, string | undefined> = process.env): boolean => !!(env['BACKUP_S3_ENDPOINT'] ?? '').trim();
@@ -49,11 +49,14 @@ export function resetPlace(): void { _place = null; }
 export async function place(fresh = false): Promise<Place> {
   if (fixedByConfig()) return { main: 'default', dest: null, pausing: false };
   if (!fresh && _place && Date.now() - _place.at < PLACE_MS) return _place.value;
+  const at = Date.now(); // before the question: an answer that took long is as old as its question
   const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { mainOnTarget: true, storeMove: true } as never }) as { mainOnTarget?: boolean; storeMove?: unknown } | null;
   const move = row?.storeMove as { to?: Where; state?: string } | null | undefined;
-  const moving = move?.state === 'copying' || move?.state === 'pausing';
-  const value: Place = { main: row?.mainOnTarget ? 'target' : 'default', dest: moving && (move.to === 'target' || move.to === 'default') ? move.to : null, pausing: move?.state === 'pausing' };
-  _place = { at: Date.now(), value };
+  // a move that stopped with an error may go on: what is deleted meanwhile is deleted at its destination too
+  const failed = move?.state === 'failed';
+  const moving = move?.state === 'copying' || move?.state === 'pausing' || failed;
+  const value: Place = { main: row?.mainOnTarget ? 'target' : 'default', dest: moving && (move.to === 'target' || move.to === 'default') ? move.to : null, pausing: move?.state === 'pausing', ...(failed ? { failed } : {}) };
+  _place = { at, value };
   return value;
 }
 
@@ -108,8 +111,7 @@ export function clientAt(where: Where | null, options: { maxAttempts?: number } 
     } catch (err) {
       // The external storage with all backups on it gave no answer (not reachable, not mounted): said as that, and
       // nothing is ever written to the other storage instead.
-      if (s.where === 'target' && httpStatusOf(err) === undefined && !['NoSuchKey', 'NotFound', 'AbortError', 'TimeoutError'].includes((err as { name?: string } | null)?.name ?? '')) throw new ExternalStorageError(err);
-      throw err;
+      throw s.where === 'target' && noAnswer(err) ? new ExternalStorageError(err) : err;
     }
   };
   return { send, [STORE]: store } as unknown as S3Client;
@@ -123,6 +125,8 @@ function getClient(options: { maxAttempts?: number } = {}): S3Client {
 export async function storeOf(client: S3Client): Promise<Store> {
   return await (client as StoreClient)[STORE]?.() ?? { id: 'other', where: 'default', bucket: BUCKET, client, real: true, target: null };
 }
+
+const noAnswer = (err: unknown): boolean => httpStatusOf(err) === undefined && !['NoSuchKey', 'NotFound', 'AbortError', 'TimeoutError'].includes((err as { name?: string } | null)?.name ?? '');
 
 /** A write that met the switch of the backups to another storage: what it wrote may lie on the former one. */
 export class StoreMovingError extends Error {
@@ -153,7 +157,8 @@ async function mirrored(remove: (client: S3Client) => Promise<unknown>, own?: S3
   await remove(own ?? clientAt(before.main));
   const after = await place(true);
   const other = after.main !== before.main ? after.main : after.dest;
-  if (other) await remove(clientAt(other));
+  // the destination of a move that stopped may be the very thing that is broken: it must not stop an expiry
+  if (other) await remove(clientAt(other)).catch((err: unknown) => { if (!after.failed) throw err; log.warn({ err: (err as Error).name }, 'Not deleted at the storage of the stopped move'); });
 }
 
 let _keyring: BackupKeyring | null = null;
@@ -529,6 +534,8 @@ export async function uploadToS3(
     leavePartsOnError: false,
   });
 
+  // the multi-part upload goes past clientAt: an external storage that gives no answer is said as that here too
+  const done = (): Promise<unknown> => upload.done().catch((err: unknown) => { throw store.where === 'target' && noAnswer(err) ? new ExternalStorageError(err) : err; });
   upload.on('httpUploadProgress', (progress) => {
     log.debug({ s3Key, loaded: progress.loaded, total: progress.total }, 'Upload progress');
     if (progress.loaded !== undefined) opts.onProgress?.(progress.loaded);
@@ -548,12 +555,12 @@ export async function uploadToS3(
       timer.unref();
     });
     try {
-      await Promise.race([upload.done(), timeout]);
+      await Promise.race([done(), timeout]);
     } finally {
       clearTimeout(timer);
     }
   } else {
-    await upload.done();
+    await done();
   }
 
   const s3Uri = `s3://${store.bucket}/${storedKey}`;

@@ -908,8 +908,9 @@ The external storage of section 5e can hold **all** backups instead of only the 
 4. **Nothing is deleted at the storage the backups left.** "Vorherigen Speicher leeren"
    (`POST …/store-move/cleanup { confirm: true }`) is a separate action with a confirmation. It first checks that
    the storage in use holds every backup the database knows, and deletes nothing when one is missing. Then
-   archives and indexes go (one that the storage in use no longer holds has expired since the switch), and an
-   object of the incremental store goes when the storage in use holds it with the same size; the card shows how
+   what the storage in use holds with the same size goes. An archive or index that it no longer holds goes as well
+   when no backup names it (it expired since the switch); one that a backup names, or that has another size
+   there, stays, and so does every object of the incremental store that is not there; the card shows how
    many were deleted and kept. It works on the two storages of the switch only: when the external storage was set
    up anew since, or both turn out to be one place, it stops and deletes nothing. While it runs, the external
    storage cannot be changed or removed.
@@ -931,6 +932,11 @@ container does not report one, so enter a limit (section 5d).
 - A backup that expires after the switch is deleted on the storage in use only. Its files stay on the previous
   storage until "Vorherigen Speicher leeren" ran. Objects of the incremental store that the clean-up of section 4
   removed since stay there as "kept"; a move back copies them again, and the next clean-up removes them.
+- Clear the storage the backups left before you move back to it. Otherwise backups that expired meanwhile still
+  lie there after the way back, without an entry; they are never copied over anything, but nothing removes them.
+  The same holds for a move that was stopped: what it copied stays at the other storage.
+- A store with very many objects may not be listed within the five minutes of the switch (a folder on a slow
+  network mount first); the move then stops after three tries and nothing changes. Not measured beyond 1 GB.
 - A folder: an upload that broke off can leave a `*.part` file; it is never read as a backup.
 - A process that ends in the few seconds of the switch leaves writes refused until its lease runs out (at most
   15 minutes); the next start prepares the switch anew.
