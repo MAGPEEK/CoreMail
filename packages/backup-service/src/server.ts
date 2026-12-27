@@ -15,6 +15,7 @@ import {
 import { isExternalKey } from './upload/copy-target.js';
 import { registerCopyTargetRoutes } from './upload/copy-target-routes.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
+import { forgetNodes } from './scheduler/storage-detect.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
   listBackups, ensureBackupBucket, recordStorePlace, storePlace, openBackupDownload, backupKeyring, streamObject,
@@ -174,6 +175,8 @@ app.put('/backup/admin/settings/storage', requireAdmin, async (req, res) => {
 
 // POST /backup/admin/settings/storage/detect — ask the storage again how much room it has (no input: what is asked comes from the configuration)
 app.post('/backup/admin/settings/storage/detect', requireAdmin, async (_req, res) => {
+  // only an admin says that a smaller set of nodes is complete; the monthly copy asks again without that
+  forgetNodes();
   res.json(await storageRoom(new Date(), { force: true }));
 });
 

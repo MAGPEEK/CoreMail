@@ -823,7 +823,7 @@ test('versions: replaced ones go when the waiting time is over, the storage lets
   const old = versionsOf(keyOf('one'))[0]!;
   old.refused = true;
   const refused = await gc();
-  assert.deepEqual([versions(), refused.failed, refused.row['status']], [2, 1, 'FAILED']);
+  assert.deepEqual([versions(), refused.failed, refused.versionsRefused, refused.row['status'], refused.problems.length], [2, 0, 1, 'COMPLETED', 0]);
   old.refused = false;
   const good = s3Objects.get(keyOf('one'))!;
   const current = versionsOf(keyOf('one'))[1]!;

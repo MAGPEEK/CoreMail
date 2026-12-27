@@ -308,7 +308,6 @@ let lastLogged: string | undefined;
 export function detectCapacity(opts: { force?: boolean } = {}, deps: DetectDeps = realDeps()): Promise<Capacity> {
   const age = cached ? deps.now() - cached.at : Infinity;
   if (cached && age >= 0 && age < (opts.force ? FORCE_MIN_MS : CACHE_MS)) return cached.value;
-  if (opts.force) forgetNodes();
   const value = probeCapacity(deps).catch((): Capacity => ({ totalBytes: null, freeBytes: null, source: 'unknown', detectedAt: new Date(deps.now()), detail: 'error' })).then((c) => {
     const state = `${c.source}:${c.detail ?? ''}`;
     // once per change, not once per look

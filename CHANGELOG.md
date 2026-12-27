@@ -19,7 +19,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - **BREAKING:** **Object Lock for backups** ("Objektsperre", added in 10.13.0) completely:
   - Admin panel: the card in the tab "Schutz", the lock state in the list of runs. The tab keeps the state of the encryption.
-  - Admin API: `GET` / `PUT /api/v1/admin/backups/object-lock` answer 404. `GET /admin/backups/runs` no longer returns `lock`, and the keep reason `locked` is gone. The codes `SNAPSHOT_OBJECT_LOCK`, `STORE_OBJECT_LOCK` and `LOCK_STATE_UNKNOWN` and the answer 409 with `retainUntil` no longer exist: a delete the storage refuses answers 502 `BACKUP_DELETE_FAILED`.
+  - Admin API: `GET` / `PUT /api/v1/admin/backups/object-lock` answer 404. `GET /admin/backups/runs` no longer returns `lock`, and the keep reason `locked` is gone, as are the counter `locked` in the results of a clean-up and `until` of a locked archive in the state of the import. The codes `SNAPSHOT_OBJECT_LOCK`, `STORE_OBJECT_LOCK` and `LOCK_STATE_UNKNOWN` and the answer 409 with `retainUntil` no longer exist: a delete the storage refuses answers 502 `BACKUP_DELETE_FAILED`.
   - Setting `BACKUP_LOCK_PERIOD_DAYS`, the extension of locks by later backups, and the e2e step `backup-lock`.
   - Stays: the columns `backup_settings.objectLockEnabled`, `objectLockMode` and `objectLockDays`, unused, so that the update drops no data. The external storage still refuses a bucket that keeps versions (`COPY_TARGET_VERSIONED`).
   - **If you used it:** new backups are no longer locked. Locks already set on objects run in the storage until their date; CoreMail cannot lift or shorten them. Until then the storage refuses to delete these backups, the administrators get a notice, and they go by themselves with the first run after the date. While many objects are locked, the clean-up of the incremental store may delete nothing and ask for a confirmation, for each pass anew (more than 20 % of the objects due). If backups must stay protected against deletion, set a retention rule on the bucket in the storage itself.
@@ -41,7 +41,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Backups, tab "Speicher": the card "Belegung und Prognose" no longer announces the next ZIP copy with a green tick when it is meant for an external storage whose last check failed. It shows a warning that says so, also right after "Jetzt prüfen".
 - Backups, external storage (S3-compatible): uploads no longer carry the additional CRC32 checksum headers of the SDK, which older S3 layers do not know. Each archive is still read back and compared with its SHA-256.
-- Backups, external storage: addresses are audited without query, fragment and login, so a password typed into an address (`https://user:password@…`) never reaches the audit log.
 
 ---
 

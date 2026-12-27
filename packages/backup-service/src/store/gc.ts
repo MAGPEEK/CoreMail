@@ -7,7 +7,8 @@
  *  - the pass is the only user of the store (store/lease.ts) and stays below the brake.
  * Anything unclear ends the pass without deleting. Results are `BackupStoreRun` rows (kind "gc")
  * and one audit row per pass. On a bucket that keeps versions an object goes with all of them, and versions
- * replaced longer than the waiting time ago go too. What the storage refuses to delete counts as failed; the pass goes on.
+ * replaced longer than the waiting time ago go too. An object the storage refuses to
+ * delete counts as failed, a replaced version it refuses does not; the pass goes on.
  *
  * No delete may arrive after a backup was let in, because that backup may have stored the object again.
  * So a delete without an answer ends the pass, whose lock is then left to expire (Lease.abandon) and whose
@@ -21,7 +22,7 @@ import { readIndexRows } from '../catalogue/index-file.js';
 import { restoreTempDir } from '../restore/job.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { objectState } from './verify.js';
-import { storeMovedAt, storePlace } from '../upload/s3.js';
+import { isRefusal, storeMovedAt, storePlace } from '../upload/s3.js';
 import { LockLostError } from '../scheduler/locks.js';
 import { OBJECTS_PREFIX, objectNamer, ownObjects, PENDING_KEY, REPAIR_KEY } from './object-codec.js';
 import { DeleteUnansweredError, readWorkList, writeWorkList, type BackupStore } from './io.js';
@@ -112,6 +113,8 @@ export interface GcResult {
   /** Replaced versions of objects and work lists deleted (bucket that keeps versions). */
   versions: number;
   versionBytes: number;
+  /** Replaced versions the storage did not let go (a lock or a retention rule of the bucket): expected there, no failure of the pass. */
+  versionsRefused: number;
   /** Object the look at replaced versions got to when its time was over; null = it came to the end. */
   versionCursor: string | null;
   /** Stored again or gone since the listing: left alone. */
@@ -127,7 +130,7 @@ export interface GcResult {
 
 export const emptyGcResult = (): GcResult => ({
   objectsTotal: 0, ownObjects: 0, bytesTotal: 0, objectsReferenced: 0, snapshots: 0, candidates: 0, candidateBytes: 0, due: 0, dueBytes: 0,
-  deleted: 0, deletedBytes: 0, versions: 0, versionBytes: 0, versionCursor: null, changed: 0, failed: 0, unanswered: 0, braked: false, indexDigest: null,
+  deleted: 0, deletedBytes: 0, versions: 0, versionBytes: 0, versionsRefused: 0, versionCursor: null, changed: 0, failed: 0, unanswered: 0, braked: false, indexDigest: null,
 });
 
 /** Object keys one index lists; throws unless it was read completely. */
@@ -265,19 +268,20 @@ export async function collect(
     if (!isList && !isOwn(key)) return;
     // an older version may be the only good copy: it goes only when the current one was read and is intact
     if (!isList && await objectState(store, key) !== 'ok') return;
-    let refused: unknown;
+    let failed: unknown;
     for (const v of versions) {
       try {
         await access.removeVersion(key, v.id, mayDelete);
       } catch (err) {
         if (err instanceof LockLostError || err instanceof DeleteUnansweredError) throw err;
-        refused ??= err; // says nothing about the other versions
+        // says nothing about the other versions
+        if (isRefusal(err)) r.versionsRefused++; else failed ??= err;
         continue;
       }
       r.versions++;
       r.versionBytes += v.size;
     }
-    if (refused) throw refused;
+    if (failed) throw failed;
   };
   const sweepEnds = Date.now() + (opts.versionSweepMs ?? VERSION_SWEEP_MS);
   let batch: Replaced[] = [];
@@ -403,7 +407,7 @@ async function auditPass(runId: string, o: GcOptions, r: GcResult, problem: stri
     ...(o.actorId ? { actorId: o.actorId } : {}), actorEmail: actor?.email ?? 'System', action: 'backup.store.gc', targetType: 'backup', targetId: runId,
     changes: {
       dryRun: o.dryRun, ...(o.confirm ? { confirmed: o.confirm } : {}), objects: r.objectsTotal, candidates: r.candidates, due: r.due,
-      deleted: r.deleted, bytes: r.deletedBytes, ...(r.versions ? { versions: r.versions, versionBytes: r.versionBytes } : {}), changed: r.changed, failed: r.failed, ...(r.unanswered ? { unanswered: r.unanswered } : {}), ...(problem ? { aborted: problem } : {}),
+      deleted: r.deleted, bytes: r.deletedBytes, ...(r.versions ? { versions: r.versions, versionBytes: r.versionBytes } : {}), ...(r.versionsRefused ? { versionsRefused: r.versionsRefused } : {}), changed: r.changed, failed: r.failed, ...(r.unanswered ? { unanswered: r.unanswered } : {}), ...(problem ? { aborted: problem } : {}),
     },
     success: !problem, ...(problem ? { errorMsg: problem } : {}),
   };

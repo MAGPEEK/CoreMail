@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { jobs, resetDb, settings } from '../test-support/fake-db.js';
 import type { DetectDeps } from './storage-detect.js';
 
-const { capacityFromMetrics, detectCapacity, hostFetch, isInternalHost, metricValue, probeCapacity, resetCapacityCache, SCALE_DOWN_MS } = await import('./storage-detect.js');
+const { capacityFromMetrics, detectCapacity, forgetNodes, hostFetch, isInternalHost, metricValue, probeCapacity, resetCapacityCache, SCALE_DOWN_MS } = await import('./storage-detect.js');
 const { detectedRoom, effectiveBudget, missingRoom, storageRoom } = await import('./storage-budget.js');
 
 const GB = 1024 ** 3;
@@ -191,6 +191,11 @@ test('a node that leaves the name never adds room; a store made smaller on purpo
   assert.equal((await detectCapacity({}, d)).freeBytes, 41 * GB);
   delete free['10.0.0.2'];
   now += 11_000;
+  // the monthly copy asks again right before it is written: the missing node still counts
+  const copy = await detectCapacity({ force: true }, d);
+  assert.deepEqual([copy.freeBytes, copy.nodes], [41 * GB, { asked: 3, answered: 2 }]);
+  now += 11_000;
+  forgetNodes();
   assert.equal((await detectCapacity({ force: true }, d)).freeBytes, 60 * GB);
 });
 
