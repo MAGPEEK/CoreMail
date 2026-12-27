@@ -726,6 +726,31 @@ API: `GET /admin/backups/settings/copy-target` (everything but the secret, and `
 back as `hostKey`; `422` when the check failed) and `DELETE`. `GET /admin/backups/settings/storage` names the
 target in `external` (`kind`, `mode`, `next` = the next copy goes there, `storedBytes`, `freeBytes`).
 
+## 5f. All backups on a storage of their own
+
+By default the backup bucket lies on the same object store as the mail data. When that store is not large enough,
+all backups — the nightly incremental store, system backups, manual backups and the monthly ZIP copy — can lie on
+another S3-compatible storage. This is set in the configuration, not in the BCP:
+
+| Setting | Meaning |
+|---|---|
+| `BACKUP_S3_ENDPOINT` | Address of the storage (`https://…`). Empty = the store of the mail data (`S3_ENDPOINT`), as before. |
+| `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` | Its own keys. Required with the address: the keys of the mail store are never sent to another address. |
+| `BACKUP_S3_REGION` | Region, default `us-east-1`. |
+| `BACKUP_BUCKET` | Name of the bucket there, default `coremail-backups`. It must exist or the keys must be allowed to create it. |
+
+- Only an S3-compatible storage works here: the nightly store needs listings, versions and (optional) Object Lock.
+  A blob container, an SFTP server or a mounted folder can only take the monthly ZIP copy (section 5e).
+- Requests are path-style (`https://host/bucket/key`).
+- Object Lock, the clean-up of the store and its checks work as before, against the new storage.
+- **Existing backups are not moved.** Before switching, copy the whole old bucket to the new one with any S3 tool
+  (all keys unchanged, with their versions and lock dates when Object Lock is on), then set the address and restart
+  the backup service. Without the copy the old runs stay listed but cannot be restored, and the first nightly run
+  stores everything again.
+- An external provider does not report its free space (section 5d): enter a limit in the BCP.
+- With the Helm chart: `app.backup.s3.endpoint`, `.region`, `.bucket`, and the keys from the secret named in
+  `app.backup.s3.secret` (`name`, `accessKeyKey`, `secretKeyKey`).
+
 ## 6. Tests
 
 - Incremental backup: `store/store.test.ts` (object names, object format, keys, schedule rules),

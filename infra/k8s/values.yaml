@@ -122,6 +122,13 @@ app:
     storageMetricsUrl: ""      # BACKUP_STORAGE_METRICS_URL: metrics in the Prometheus text format
     # BACKUP_STORAGE_METRICS_TOKEN from an existing Secret (only when the storage wants a token)
     storageMetricsTokenSecret: { name: "", key: token }
+    # All backups on an S3-compatible storage of their own (docs/backup.md 5f); endpoint empty = the store of the mail data.
+    # Existing backups are not moved. The keys come from an existing secret.
+    s3:
+      endpoint: ""
+      region: ""
+      bucket: ""
+      secret: { name: "", accessKeyKey: accessKey, secretKeyKey: secretKey }
   retentionSchedule: "0 3 * * *"
   ldapAllowInsecure: false
   # JMAP_CORS_ORIGINS — comma-separated allow-list of browser origins

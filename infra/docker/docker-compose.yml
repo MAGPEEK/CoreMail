@@ -239,6 +239,11 @@ services:
       BACKUP_STORAGE_METRICS_FREE:        ${BACKUP_STORAGE_METRICS_FREE:-}
       BACKUP_STORAGE_ASK_ENDPOINT:        ${BACKUP_STORAGE_ASK_ENDPOINT:-}
       BACKUP_COPY_PATH:                   ${BACKUP_COPY_PATH:-}
+      BACKUP_S3_ENDPOINT:                 ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_REGION:                   ${BACKUP_S3_REGION:-}
+      BACKUP_S3_ACCESS_KEY:               ${BACKUP_S3_ACCESS_KEY:-}
+      BACKUP_S3_SECRET_KEY:               ${BACKUP_S3_SECRET_KEY:-}
+      BACKUP_BUCKET:                      ${BACKUP_BUCKET:-coremail-backups}
       OIDC_TRUST_IDP_MFA_FOR_ADMINS: ${OIDC_TRUST_IDP_MFA_FOR_ADMINS:-}
       SMTP_HOSTNAME:                ${SMTP_HOSTNAME:-}
       POP3_HOSTNAME:                ${POP3_HOSTNAME:-}

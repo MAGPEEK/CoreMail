@@ -263,6 +263,9 @@ External storage for the monthly ZIP copy is set in the BCP; only its kind "moun
 chart: `app.backup.copyPath` plus the volume in `app.extraVolumes` / `app.extraVolumeMounts`
 (docs/backup.md section 5e).
 
+All backups on an S3-compatible storage of their own: `app.backup.s3` (endpoint, region, bucket and
+an existing secret with the keys). Existing backups are not moved (docs/backup.md section 5f).
+
 The `objects` PVC is not `chown`ed (the image entrypoint, which does that in
 Docker, is skipped and the pod runs as non-root): it must be writable by uid
 1000. Volume types that support `fsGroup` (most CSI/block volumes) get that from

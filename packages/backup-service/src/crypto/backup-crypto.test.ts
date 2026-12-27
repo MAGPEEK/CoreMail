@@ -282,6 +282,13 @@ describe('import + download helpers', () => {
   test('backup S3 credentials fail closed (no minioadmin fallback)', () => {
     assert.throws(() => backupS3Options({}), BackupStorageConfigError);
     assert.throws(() => backupS3Options({ S3_ACCESS_KEY: 'minio' }), BackupStorageConfigError);
+    // a storage of their own for the backups: its own keys, never those of the mail store
+    const mail = { S3_ENDPOINT: 'http://minio:9000', S3_ACCESS_KEY: 'mail', S3_SECRET_KEY: 'mail-secret' };
+    assert.throws(() => backupS3Options({ ...mail, BACKUP_S3_ENDPOINT: 'https://s3.ex.test' }), BackupStorageConfigError);
+    assert.throws(() => backupS3Options({ ...mail, BACKUP_S3_ENDPOINT: 's3.ex.test', BACKUP_S3_ACCESS_KEY: 'b', BACKUP_S3_SECRET_KEY: 's' }), BackupStorageConfigError);
+    assert.deepEqual(backupS3Options({ ...mail, BACKUP_S3_ENDPOINT: 'https://s3.ex.test', BACKUP_S3_ACCESS_KEY: 'b', BACKUP_S3_SECRET_KEY: 's', BACKUP_S3_REGION: 'eu-1' }),
+      { endpoint: 'https://s3.ex.test', region: 'eu-1', credentials: { accessKeyId: 'b', secretAccessKey: 's' }, forcePathStyle: true });
+    assert.equal(backupS3Options(mail).credentials.accessKeyId, 'mail');
     const o = backupS3Options({ S3_ACCESS_KEY: 'u', S3_SECRET_KEY: 's', S3_ENDPOINT: '' });
     assert.equal(o.endpoint, 'http://minio:9000');
     assert.deepEqual(o.credentials, { accessKeyId: 'u', secretAccessKey: 's' });

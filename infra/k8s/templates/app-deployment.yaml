@@ -177,6 +177,13 @@ spec:
             - name: BACKUP_STORAGE_METRICS_TOKEN
               valueFrom: { secretKeyRef: { name: {{ . }}, key: {{ $a.backup.storageMetricsTokenSecret.key | default "token" }} } }
             {{- end }}
+            {{- with (($a.backup.s3 | default dict).secret | default dict).name }}
+            # Keys of the storage that holds all backups (docs/backup.md section 5f)
+            - name: BACKUP_S3_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: {{ $a.backup.s3.secret.accessKeyKey | default "accessKey" }} } }
+            - name: BACKUP_S3_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: {{ $a.backup.s3.secret.secretKeyKey | default "secretKey" }} } }
+            {{- end }}
             # rspamd controller password the app sends (bundled rspamd gets the same key)
             - name: RSPAMD_CONTROLLER_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ $secret }}, key: RSPAMD_CONTROLLER_PASSWORD, optional: true } }

@@ -15,8 +15,19 @@ export interface BackupS3Options {
  * S3_ENDPOINT (default http://minio:9000), S3_REGION (default us-east-1),
  * S3_ACCESS_KEY + S3_SECRET_KEY (required). Fails closed — no fallback
  * to the well-known minioadmin/minioadmin credentials.
+ *
+ * BACKUP_S3_ENDPOINT puts all backups on a storage of their own (docs/backup.md 5f), with
+ * BACKUP_S3_ACCESS_KEY + BACKUP_S3_SECRET_KEY (required then: the keys of the mail store are never
+ * sent to another address) and BACKUP_S3_REGION.
  */
 export function backupS3Options(env: Record<string, string | undefined> = process.env): BackupS3Options {
+  const own = (env['BACKUP_S3_ENDPOINT'] ?? '').trim();
+  if (own) {
+    const id = (env['BACKUP_S3_ACCESS_KEY'] ?? '').trim();
+    const secret = env['BACKUP_S3_SECRET_KEY'] ?? '';
+    if (!/^https?:\/\//.test(own) || !id || !secret.trim()) throw new BackupStorageConfigError('BACKUP_S3_ENDPOINT needs an http(s) address and its own BACKUP_S3_ACCESS_KEY and BACKUP_S3_SECRET_KEY');
+    return { endpoint: own, region: (env['BACKUP_S3_REGION'] ?? '').trim() || 'us-east-1', credentials: { accessKeyId: id, secretAccessKey: secret }, forcePathStyle: true };
+  }
   const accessKeyId = (env['S3_ACCESS_KEY'] ?? '').trim();
   const secretAccessKey = env['S3_SECRET_KEY'] ?? '';
   if (!accessKeyId || !secretAccessKey.trim()) {
