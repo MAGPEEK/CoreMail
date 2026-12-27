@@ -271,6 +271,7 @@ rest of `/backups`:
 | `DELETE /backups/store/import` | **org**, ORGANIZATION_MANAGEMENT only; audit `backup.import.stop` |
 | `GET /backups/settings/storage` | read on servers |
 | `PUT /backups/settings/storage` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.budget.update` |
+| `POST /backups/settings/storage/detect` | **org**, write on servers (not VIEW_ONLY_ORG, not COMPLIANCE_MANAGEMENT): asks the storage again how much room it has. No body or query is forwarded; path and address come from the configuration of the backup-service. Audit `backup.storage.detect` |
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP

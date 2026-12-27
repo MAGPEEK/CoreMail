@@ -38,7 +38,7 @@ interface ObjectLockState {
 const TAB_UI: Record<SettingsTab, { label: TranslationKey; title: TranslationKey; desc: TranslationKey; icon: LucideIcon }> = {
   schedules: { label: 'bkp_set_schedules', title: 'bkp_set_schedules', desc: 'bsc_page_schedules', icon: CalendarDays },
   retention: { label: 'bsc_ret_title', title: 'bsc_ret_title', desc: 'bsc_ret_desc', icon: Archive },
-  storage: { label: 'bkp_set_storage', title: 'bsc_page_storage_title', desc: 'bsc_page_storage', icon: Database },
+  storage: { label: 'bkp_set_storage', title: 'bkst_title', desc: 'bkst_intro', icon: Database },
   protection: { label: 'bkp_set_protection', title: 'bkp_set_protection', desc: 'bsc_page_protection', icon: Shield },
 };
 

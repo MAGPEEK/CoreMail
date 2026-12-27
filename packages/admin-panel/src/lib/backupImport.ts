@@ -97,10 +97,16 @@ export function switchFigures(p: Pick<RetentionPreview, 'runs' | 'lastRunBytes'>
 
 /** GET /settings/storage. */
 export interface StorageRoom {
+  /** The limit an admin entered; the budget when the storage tells nothing. */
   storageBudgetBytes: number | null;
+  /** What the server checks against: the smaller of what it read from the storage and the limit; null = not known. */
+  budgetBytes: number | null;
+  /** Total and free bytes are those of the whole storage, also where other data shares it. */
+  detection: { totalBytes: number | null; freeBytes: number | null; usedBytes: number; source: 'volume' | 'endpoint' | 'manual' | 'unknown'; detectedAt: string; detail?: string };
   usedBytes: number;
   reserveBytes: number;
-  copy: { expectedBytes: number; fits: boolean; missingBytes: number };
+  copy: { expectedBytes: number; fits: boolean; missingBytes: number; storedBytes: number };
+  peakBytes: number;
 }
 
 /** Monthly copies that exist at the same time while each is locked for `days` (0 = no Object Lock). */

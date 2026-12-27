@@ -253,6 +253,12 @@ same layout as a new Docker install. With `minio.enabled: false` and no
 `Backup storage needs S3_ACCESS_KEY and S3_SECRET_KEY` at start and the chart
 NOTES print a warning.
 
+**Storage available for backups.** The bundled object store reports its total and free space to the
+app by itself. For another storage set `app.backup.storageMetricsUrl` (metrics in the Prometheus text
+format, token from `app.backup.storageMetricsTokenSecret`) or `app.backup.storagePath` (a volume
+mounted with `app.extraVolumes` / `app.extraVolumeMounts`); an external provider cannot be read and
+gets a limit in the BCP. Details and a NetworkPolicy example: docs/backup.md section 5d.
+
 The `objects` PVC is not `chown`ed (the image entrypoint, which does that in
 Docker, is skipped and the pod runs as non-root): it must be writable by uid
 1000. Volume types that support `fsGroup` (most CSI/block volumes) get that from

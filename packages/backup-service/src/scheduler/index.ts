@@ -630,9 +630,10 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
     }, { phase: 'user-export', ...copy }).start();
     let hold: StoreHold | null = null;
     try {
-      const room = opts.secondCopy ? await storageRoom() : null;
+      // asked now, not from the cache: the free space of a few minutes ago does not go with what is stored now
+      const room = opts.secondCopy ? await storageRoom(new Date(), { force: true }) : null;
       if (room && !room.copy.fits) {
-        const errorMsg = `Zu wenig Speicher für die ZIP-Kopie: es fehlen ${gbText(room.copy.missingBytes)} (erwartete Größe ${gbText(room.copy.expectedBytes)}, belegt ${gbText(room.usedBytes)} von ${gbText(room.storageBudgetBytes!)}, Reserve für die täglichen Sicherungen ${gbText(room.reserveBytes)})`;
+        const errorMsg = `Zu wenig Speicher für die ZIP-Kopie: es fehlen ${gbText(room.copy.missingBytes)} (erwartete Größe ${gbText(room.copy.expectedBytes)}, belegt ${gbText(room.usedBytes)} von ${gbText(room.budgetBytes!)}, Reserve für die täglichen Sicherungen ${gbText(room.reserveBytes)})`;
         const meta = hb.stop();
         await prisma.backupJob.update({
           where: { id: masterJob.id },

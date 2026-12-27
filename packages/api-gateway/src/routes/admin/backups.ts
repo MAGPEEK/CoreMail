@@ -15,6 +15,7 @@
  *   POST /backup/admin/store/import?dryRun= — start it (deletes each ZIP after its check), or count only
  *   DELETE /backup/admin/store/import  — stop it after the current archive
  *   GET/PUT /backup/admin/settings/storage — storage available for backups, and whether the monthly ZIP copy fits
+ *   POST /backup/admin/settings/storage/detect — ask the storage again how much room it has
  *   GET  /backup/admin/list?limit=     — list S3 backup objects
  *   GET  /backup/admin/jobs?limit=     — list BackupJob records from the DB
  *   POST /backup/admin/import/:userId?mode=&folderId= — restore an uploaded file (ZIP/MBOX, also .enc; raw bytes) as a job
@@ -203,6 +204,14 @@ adminBackupsRouter.put('/settings/storage', async (req: Request, res: Response) 
   const status = await forward(req, res, 'PUT', '/backup/admin/settings/storage', JSON.stringify(changes));
   if (status >= 200 && status < 300) {
     audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.budget.update', targetType: 'backup_settings', changes, ...auditContext(req) });
+  }
+});
+
+// Asks the storage again; no body and no query go on: what is asked is in the configuration of the backup-service
+adminBackupsRouter.post('/settings/storage/detect', async (req: Request, res: Response) => {
+  const status = await forward(req, res, 'POST', '/backup/admin/settings/storage/detect');
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.storage.detect', targetType: 'backup_settings', ...auditContext(req) });
   }
 });
 

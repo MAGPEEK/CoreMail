@@ -10,7 +10,8 @@ import { storeOverview } from '../store/check.js';
 import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
 import { backupHealth, type HealthInput, type HealthReason } from './backup-health.js';
 import { DELETE_FAILED, metaOf, runResult, type EndResult, type RunResult } from './backup-runs.js';
-import { archiveBytes, COPY_RUN } from './storage-budget.js';
+import { archiveBytes, COPY_RUN, detectedRoom, effectiveBudget } from './storage-budget.js';
+import { detectCapacity } from './storage-detect.js';
 import { utcRange } from './run-list.js';
 
 const DAY_MS = 86_400_000;
@@ -37,7 +38,8 @@ export interface Overview {
    * `bytes` = ZIP and other archives + the index and pim archives of the incremental backups + the
    * deduplicated store (before its first check: what the stored runs wrote to it). `store` = the deduplicated store as the newest structure check
    * counted it, how many times more the stored incremental backups hold, and its last care; null without one.
-   * `copyBytes` = the stored monthly ZIP copies, `budgetBytes` = what an admin entered as available (null = not known).
+   * `copyBytes` = the stored monthly ZIP copies, `budgetBytes` = the storage available for backups, read from the storage
+   * and limited by what an admin entered (null = not known).
    */
   storage: {
     bytes: number; runs: number; copyBytes: number; budgetBytes: number | null;
@@ -122,8 +124,8 @@ export async function buildOverview(
   // the monthly copy says nothing about the nightly backups, also when its schedule is gone (NOT on a JSON path would leave out runs without the key)
   const copyRuns = (await prisma.backupJob.findMany({ where: COPY_RUN, select: { id: true } })).map((j) => j.id);
   const copySchedules = (await prisma.backupSchedule.findMany({ where: { secondCopy: true }, select: { id: true } })).map((s) => s.id);
-  const [storeReachable, tempFreeBytes, schedules, archives, monthRuns, recentRuns, lastRun, lastFull, lastCopy, goodCopy, settings] = await Promise.all([
-    probes.store(), probes.tempFree(),
+  const [storeReachable, tempFreeBytes, capacity, schedules, archives, monthRuns, recentRuns, lastRun, lastFull, lastCopy, goodCopy, settings] = await Promise.all([
+    probes.store(), probes.tempFree(), detectCapacity(),
     prisma.backupSchedule.findMany({ where: { enabled: true } }),
     prisma.backupJob.findMany({
       where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
@@ -158,6 +160,7 @@ export async function buildOverview(
     return r ? runResult(r) as EndResult : null;
   }));
   const lastFullBackupAt = lastFull?.createdAt ?? null;
+  const storedBytes = archives.reduce((n, a) => n + archiveBytes(a, measured !== undefined), measured ?? 0);
 
   const days = new Map<string, Overview['calendar']['days'][number]>();
   for (const r of monthRuns) {
@@ -192,9 +195,9 @@ export async function buildOverview(
     },
     mailboxes: { total: items.length, protected: secured, items },
     storage: {
-      bytes: archives.reduce((n, a) => n + archiveBytes(a, measured !== undefined), measured ?? 0), runs: new Set(archives.map((a) => a.parentJobId ?? a.id)).size,
+      bytes: storedBytes, runs: new Set(archives.map((a) => a.parentJobId ?? a.id)).size,
       copyBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0),
-      budgetBytes: settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes),
+      budgetBytes: effectiveBudget(detectedRoom(capacity, storedBytes), settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes)),
       store: care && {
         bytes: care.store?.bytes ?? null, objects: care.store?.objects ?? null, dedupFactor: care.dedupFactor,
         lastCheckAt: care.lastCheck?.startedAt ?? null, checkFailed: care.lastCheck?.status === 'FAILED',

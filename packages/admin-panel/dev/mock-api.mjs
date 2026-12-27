@@ -391,12 +391,24 @@ function startRun(scope, o = {}) {
 }
 
 const COPY_BYTES = 260e9;
-/** To try: a budget below 700 GB makes the ZIP copy not fit. */
+/**
+ * States to try. Detected (default): the storage reports 2 TB with 900 GB free. MOCK_STORAGE=unknown: it reports
+ * nothing, only a limit gives a budget. Limit set: switch it on in the tab. Copy does not fit: a limit below 750 GB.
+ */
+const STORAGE_DETECTED = process.env.MOCK_STORAGE !== 'unknown';
+let storageCheckedAt = new Date().toISOString();
 function storageRoom() {
-  const budget = backupState.storageBudgetBytes;
-  const [usedBytes, reserveBytes] = [410e9, Math.max((budget ?? 0) / 10, 9e9)];
+  const limit = backupState.storageBudgetBytes;
+  const usedBytes = 410e9;
+  const detected = STORAGE_DETECTED ? { totalBytes: 2000e9, freeBytes: 900e9, source: 'endpoint' } : { totalBytes: null, freeBytes: null, source: limit === null ? 'unknown' : 'manual', detail: 'endpoint:no-capacity-metrics' };
+  const room = detected.freeBytes === null ? null : usedBytes + detected.freeBytes;
+  const budget = room === null ? limit : limit === null ? room : Math.min(room, limit);
+  const reserveBytes = Math.max((budget ?? 0) / 10, 9e9);
   const missingBytes = budget === null ? 0 : Math.max(0, usedBytes + COPY_BYTES + reserveBytes - budget);
-  return { storageBudgetBytes: budget, usedBytes, reserveBytes, copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes } };
+  return {
+    storageBudgetBytes: limit, budgetBytes: budget, usedBytes, reserveBytes, detection: { ...detected, usedBytes, detectedAt: storageCheckedAt },
+    copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes, storedBytes: 240e9 }, peakBytes: usedBytes + COPY_BYTES,
+  };
 }
 
 /** Import of old ZIP backups: six archives, one second each; the counts of the skipped ones are fixed. */
@@ -554,7 +566,7 @@ function backups(method, path, query, body) {
         box('m1', 'u1', 'anna@example.test', false, 14), box('m2', 'u2', 'ben@example.test', false, 11, 'Object store: read timeout'),
         box('m3', null, 'team@example.test', true, 13), box('m4', 'u9', 'new@example.test', false, 0),
       ] },
-      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 310e6), runs: own.filter((r) => r.archives).length, copyBytes: 0, budgetBytes: s.storageBudgetBytes, store: {
+      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 310e6), runs: own.filter((r) => r.archives).length, copyBytes: 0, budgetBytes: storageRoom().budgetBytes, store: {
         bytes: 310e6, objects: 5120, dedupFactor: 7.4, lastCheckAt: dayAt(1), checkFailed: false, lastGc: { at: dayAt(1), status: 'COMPLETED', deletedBytes: 12e6, braked: false },
       } },
       lastRun: own[0] ? { id: own[0].id, scope: own[0].scope, at: own[0].createdAt, result: own[0].result } : null,
@@ -583,6 +595,10 @@ function backups(method, path, query, body) {
   }
   if (path === '/settings/storage') {
     if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
+    return storageRoom();
+  }
+  if (path === '/settings/storage/detect') {
+    storageCheckedAt = new Date().toISOString();
     return storageRoom();
   }
   if (path === '/store/import') {
