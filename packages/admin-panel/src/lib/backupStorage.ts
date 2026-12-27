@@ -71,7 +71,9 @@ export interface CopyTargetView {
 /** Copying all backups to the other storage: `pausing` = the switch, `done` = switched; `cleanup` = clearing the storage they left. */
 export interface StoreMove {
   id: string; to: 'target' | 'default'; state: 'copying' | 'pausing' | 'done' | 'failed'; pass: number; copied: number; bytes: number;
-  waiting?: boolean; error?: string; doneAt?: string; foreign?: number;
+  waiting?: boolean; error?: string; doneAt?: string;
+  /** top-level names at the storage the backups leave that are not backups: they stay there */
+  others?: string[];
   cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; at: string; error?: string };
 }
 /** `fixed` = the configuration names the storage of all backups; `can` = they may go to the external one now, `why` says what is in the way. */
@@ -87,6 +89,9 @@ export function storeChoice(view: CopyTargetView): 'overflow' | 'always' | 'all'
 }
 
 export const WHY_KEYS = { config: 'bkmv_why_config', kind: 'bkmv_why_kind', place: 'bkmv_why_place', check: 'bkmv_why_check' } as const;
+
+/** The previous storage may be cleared, again after a clean-up that failed or left something. */
+export const mayClean = ({ cleanup: c }: StoreMove): boolean => !c || c.state === 'failed' || (c.state === 'done' && c.kept > 0);
 
 /** One sentence on what a move is doing now. */
 export function movePhase(m: StoreMove): 'bkmv_ph_failed' | 'bkmv_ph_switch' | 'bkmv_ph_waiting' | 'bkmv_ph_first' | 'bkmv_ph_rest' {

@@ -103,7 +103,14 @@ export function clientAt(where: Where | null, options: { maxAttempts?: number } 
   const send = async (cmd: { input: { Bucket?: string } }, o?: unknown): Promise<unknown> => {
     const s = await store();
     cmd.input.Bucket = s.bucket;
-    return (s.client.send as (c: unknown, o?: unknown) => Promise<unknown>)(cmd, o);
+    try {
+      return await (s.client.send as (c: unknown, o?: unknown) => Promise<unknown>)(cmd, o);
+    } catch (err) {
+      // The external storage with all backups on it gave no answer (not reachable, not mounted): said as that, and
+      // nothing is ever written to the other storage instead.
+      if (s.where === 'target' && httpStatusOf(err) === undefined && !['NoSuchKey', 'NotFound', 'AbortError', 'TimeoutError'].includes((err as { name?: string } | null)?.name ?? '')) throw new ExternalStorageError(err);
+      throw err;
+    }
   };
   return { send, [STORE]: store } as unknown as S3Client;
 }

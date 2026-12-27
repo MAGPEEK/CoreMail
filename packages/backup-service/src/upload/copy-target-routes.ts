@@ -15,7 +15,8 @@ const MOVE_REFUSED: Record<MoveRefusal, string> = {
   STORE_MOVE_FIXED: 'Der Speicher für alle Sicherungen ist in der Konfiguration festgelegt (BACKUP_S3_ENDPOINT) und lässt sich hier nicht ändern.',
   STORE_MOVE_KIND: 'Dieser Speicher kann nicht alle Sicherungen aufnehmen. Möglich sind ein S3-kompatibler Speicher, Azure Blob und ein eingebundener Ordner.',
   STORE_MOVE_PLACE: 'Es ist nicht geklärt, auf welchem Speicher die bisherigen Sicherungen liegen. Klären Sie das zuerst.',
-  STORE_MOVE_CHECK: 'Die letzte Prüfung des externen Speichers ist fehlgeschlagen. Prüfen Sie ihn zuerst.',
+  STORE_MOVE_CHECK: 'Der externe Speicher hat die Prüfung nicht bestanden (Schreiben, Lesen, Löschen). Prüfen Sie ihn zuerst.',
+  STORE_MOVE_SPACE: 'Auf dem Speicher ist weniger Platz frei, als die Sicherungen brauchen.',
   STORE_MOVE_RUNNING: 'Die Sicherungen werden gerade in die andere Richtung umgezogen. Brechen Sie das zuerst ab.',
   STORE_MOVE_SAME: 'Die Sicherungen liegen bereits dort.',
   STORE_MOVE_NO_LIST: 'Der Speicher lässt sich nicht auflisten. Für alle Sicherungen braucht der Zugang auch das Recht zum Auflisten.',
@@ -134,7 +135,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     if (!orgOnly(req, res)) return;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { to?: unknown };
     if (body.to !== 'target' && body.to !== 'default') { res.status(400).json({ error: 'to muss target oder default sein', code: 'STORE_MOVE_INVALID' }); return; }
-    const started = await startMove(body.to as Where, (req as unknown as { userId: string }).userId, deps.move);
+    const started = await startMove(body.to as Where, (req as unknown as { userId: string }).userId, { ...deps.move, target: deps });
     if (!started.ok) { res.status(409).json({ error: MOVE_REFUSED[started.code], code: started.code }); return; }
     res.json(await view());
   });

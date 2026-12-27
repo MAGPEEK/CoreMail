@@ -405,7 +405,8 @@ function folderTarget(root: string): StoreTarget {
             } else if (!prefix.startsWith(below)) continue;
             if (!(await walk(resolve(dir, e.name), below, same ? behind : null, depth + 1))) return false;
           } else if (e.isFile() && !same && key.startsWith(prefix) && !e.name.endsWith('.part') && key !== MARKER) {
-            const s = await stat(resolve(dir, e.name)).catch(() => null); // gone since the listing
+            // gone since the listing; a file that is there but cannot be read is an error, not "no such backup"
+            const s = await stat(resolve(dir, e.name)).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return null; throw err; });
             if (!s) continue;
             out.items.push({ key, size: s.size, modified: s.mtime });
             if (!o.shallow && out.items.length >= FOLDER_PAGE) { out.next = key; return false; }
@@ -422,12 +423,15 @@ function folderTarget(root: string): StoreTarget {
       // a recursive mkdir on a read-only share says ENOENT, not EROFS: the check asks first
       if (key.startsWith('check/')) await access(base, constants.W_OK);
       await mkdir(dirname(path), { recursive: true });
+      // a name of its own: two writers of one key (a backup and the move) never share a half-written file
+      // shortcut: a process that dies here leaves its .part file behind (never listed), sweep old ones if that adds up
+      const part = `${path}.${randomBytes(6).toString('hex')}.part`;
       try {
         // flush: on the share before it is read back, not only in the cache of this host
-        await pipeline(body, createWriteStream(`${path}.part`, { flush: true }));
-        await rename(`${path}.part`, path);
+        await pipeline(body, createWriteStream(part, { flush: true }));
+        await rename(part, path);
       } catch (err) {
-        await rm(`${path}.part`, { force: true }).catch(() => undefined);
+        await rm(part, { force: true }).catch(() => undefined);
         throw err;
       }
     },

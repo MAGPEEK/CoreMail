@@ -74,7 +74,7 @@ test('external storage: only the fields of the chosen kind are sent, a secret on
 });
 
 test('all backups on the external storage: the choice follows where they lie or go, and every state has its text', async () => {
-  const { activeMove, moveLive, movePhase, storeChoice, WHY_KEYS } = await import('./backupStorage.ts');
+  const { activeMove, mayClean, moveLive, movePhase, storeChoice, WHY_KEYS } = await import('./backupStorage.ts');
   const target = { kind: 's3', mode: 'always', hostKey: '', hasSecret: true } as const;
   const main = (where: 'default' | 'target', move: object | null = null) => ({ where, fixed: false, can: true, move }) as never;
   const m = { id: 'm', to: 'target', state: 'copying', pass: 1, copied: 0, bytes: 0 };
@@ -85,12 +85,16 @@ test('all backups on the external storage: the choice follows where they lie or 
   assert.equal(storeChoice({ target, folderPath: null, main: main('target', { ...m, to: 'default' }) }), 'always'); // on their way back
   assert.equal(storeChoice({ target, folderPath: null, main: main('default', { ...m, to: 'default', state: 'done' }) }), 'always');
   assert.equal(activeMove(main('target', { ...m, state: 'done' })), null);
-  assert.deepEqual([m, { ...m, pass: 3 }, { ...m, pass: 3, waiting: true }, { ...m, state: 'pausing' }, { ...m, state: 'failed', waiting: true }].map((x) => movePhase(x as never)),
+  const phases = [m, { ...m, pass: 3 }, { ...m, pass: 3, waiting: true }, { ...m, state: 'pausing' }, { ...m, state: 'failed', waiting: true }].map((x) => movePhase(x as never));
+  assert.deepEqual(phases,
     ['bkmv_ph_first', 'bkmv_ph_rest', 'bkmv_ph_waiting', 'bkmv_ph_switch', 'bkmv_ph_failed']);
   // asks again only while something moves by itself: not after an error, not when all is done
   assert.deepEqual([main('default', m), main('default', { ...m, state: 'failed' }), main('target', { ...m, state: 'done' }), main('target', { ...m, state: 'done', cleanup: { state: 'running' } }), main('default')].map(moveLive),
     [true, false, false, true, false]);
-  for (const k of Object.values(WHY_KEYS)) assert.ok(backupsDe[k] && backupsEn[k], k);
+  // clearing the previous storage: offered again while something is left of it
+  assert.deepEqual([undefined, { state: 'running', kept: 0 }, { state: 'done', kept: 0 }, { state: 'done', kept: 3 }, { state: 'failed', kept: 0 }].map((cleanup) => mayClean({ ...m, state: 'done', ...(cleanup ? { cleanup } : {}) } as never)),
+    [true, false, false, true, true]);
+  for (const k of [...Object.values(WHY_KEYS), ...phases]) assert.ok(backupsDe[k] && backupsEn[k], k);
 });
 
 test('Synology C2: a preset of the form, saved as kind s3 and recognised by its exact address', async () => {

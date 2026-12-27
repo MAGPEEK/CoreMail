@@ -22,7 +22,7 @@ async function bytes(stream: Readable): Promise<Buffer> {
 
 /** The requests of upload/s3.ts, carried out on the target. The bucket name in them means nothing here. */
 export function commandClient(t: StoreTarget): S3Client {
-  const send = async (cmd: { input: Record<string, unknown> }): Promise<unknown> => {
+  const run = async (cmd: { input: Record<string, unknown> }): Promise<unknown> => {
     const i = cmd.input as { Key?: string; Range?: string; Body?: unknown; Prefix?: string; Delimiter?: string; ContinuationToken?: string; StartAfter?: string; VersionId?: string };
     if (cmd instanceof HeadBucketCommand) { await t.list('', { shallow: true }); return {}; }
     if (cmd instanceof HeadObjectCommand) {
@@ -56,6 +56,17 @@ export function commandClient(t: StoreTarget): S3Client {
       };
     }
     throw new Error(`this storage has no ${(cmd as object).constructor.name}`);
+  };
+  /** A share that hangs answers nothing: the caller's time limit ends the wait, as it ends a request to a bucket. */
+  const send = (cmd: { input: Record<string, unknown> }, o?: { abortSignal?: AbortSignal }): Promise<unknown> => {
+    const work = run(cmd);
+    const signal = o?.abortSignal;
+    if (!signal) return work;
+    work.catch(() => undefined);
+    return Promise.race([work, new Promise<never>((_, fail) => {
+      if (signal.aborted) fail(signal.reason);
+      else signal.addEventListener('abort', () => fail(signal.reason), { once: true });
+    })]);
   };
   return { send } as unknown as S3Client;
 }

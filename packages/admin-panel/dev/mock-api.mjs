@@ -421,7 +421,7 @@ const MOVING = { copying: { state: 'copying', pass: 1 }, rest: { state: 'copying
 if (MOCK_MOVE in MOVING) backupState.move = { id: 'm1', to: 'target', copied: 48211, bytes: 61.3 * 2 ** 30, ...MOVING[MOCK_MOVE] };
 if (['done', 'cleaned', 'cleanfailed'].includes(MOCK_MOVE)) {
   backupState.move = {
-    id: 'm1', to: 'target', state: 'done', pass: 5, copied: 51877, bytes: 64.9 * 2 ** 30, doneAt: dayAt(1, 4),
+    id: 'm1', to: 'target', state: 'done', pass: 5, copied: 51877, bytes: 64.9 * 2 ** 30, doneAt: dayAt(1, 4), others: ['photos/'],
     ...(MOCK_MOVE === 'cleaned' ? { cleanup: { state: 'done', deleted: 51862, kept: 3, at: dayAt(0, 9) } } : {}),
     ...(MOCK_MOVE === 'cleanfailed' ? { cleanup: { state: 'failed', deleted: 20110, kept: 0, at: dayAt(0, 9), error: 'ECONNRESET' } } : {}),
   };

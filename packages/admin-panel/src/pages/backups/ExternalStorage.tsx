@@ -9,7 +9,7 @@ import { fill } from '../../lib/backupOverview.js';
 import { fmtNum } from '../../lib/format.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
 import {
-  activeMove, C2_REGIONS, c2Code, c2Fields, FIELD_HINTS, FIELD_KEYS, FORM_KINDS, formKind, formOf, KIND_KEYS, movePhase, storeChoice, TARGET_FIELDS, targetBody, targetPlace, WHY_KEYS,
+  activeMove, C2_REGIONS, c2Code, c2Fields, FIELD_HINTS, FIELD_KEYS, FORM_KINDS, formKind, formOf, KIND_KEYS, mayClean, movePhase, storeChoice, TARGET_FIELDS, targetBody, targetPlace, WHY_KEYS,
   type CopyTargetView, type FormKind, type MainStore, type StoredTarget, type TargetField, type TargetForm,
 } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
@@ -117,11 +117,9 @@ function MoveStatus({ main, canWrite }: { main: MainStore; canWrite: boolean }) 
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onCancel()}>{t('bkmv_cancel')}</button>
         </span>
       )}>
-        <p className="font-medium">{t(m.to === 'target' ? 'bkmv_run_target' : 'bkmv_run_default')}</p>
+        <p className="font-medium tabular-nums">{fill(t('bkmv_count'), { n: fmtNum(m.copied), size: fmt.bytes(m.bytes) })}</p>
         <p>{t(movePhase(m))}</p>
-        <p className="tabular-nums">{fill(t('bkmv_count'), { n: fmtNum(m.copied), size: fmt.bytes(m.bytes) })}</p>
-        {!!m.foreign && <p>{fill(t('bkmv_foreign'), { n: fmtNum(m.foreign) })}</p>}
-        {m.error && <p className="break-words">{m.error}</p>}
+        {m.state === 'failed' && m.error && <p className="break-words">{m.error}</p>}
       </Notice>
     );
   }
@@ -129,15 +127,14 @@ function MoveStatus({ main, canWrite }: { main: MainStore; canWrite: boolean }) 
   return (
     <div className="space-y-2 text-sm">
       <p className="text-fg">{fill(t(m.to === 'target' ? 'bkmv_done_target' : 'bkmv_done_default'), { date: m.doneAt ? fmt.date(m.doneAt) : '' })}</p>
-      {!c && <p className="text-fg-muted">{t('bkmv_old_kept')}</p>}
-      {!!m.foreign && <p className="text-fg-muted">{fill(t('bkmv_foreign'), { n: fmtNum(m.foreign) })}</p>}
+      {!!m.others?.length && <p className="break-words text-fg-muted">{fill(t('bkmv_others'), { names: m.others.join(', ') })}</p>}
       {c && (
         <p role="status" className={c.state === 'failed' ? TONE_TEXT.error : 'text-fg-muted'}>
           {c.state === 'failed' ? `${t('bkmv_clean_failed')} ${c.error ?? ''}` : fill(t(c.state === 'running' ? 'bkmv_clean_running' : 'bkmv_clean_done'), { n: fmtNum(c.deleted) })}
           {c.state === 'done' && c.kept > 0 && ` ${fill(t('bkmv_clean_kept'), { n: fmtNum(c.kept) })}`}
         </p>
       )}
-      {canWrite && c?.state !== 'running' && c?.state !== 'done' && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onClean()}>{t('bkmv_clean')}</button>}
+      {canWrite && mayClean(m) && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onClean()}>{t('bkmv_clean')}</button>}
     </div>
   );
 }
@@ -213,7 +210,7 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
           {failedKey && <Notice tone="error">{t(failedKey)}</Notice>}
         </div>
       )}
-      <fieldset disabled={!canWrite || busy} className="space-y-1.5">
+      <fieldset disabled={!canWrite || busy || move?.state === 'pausing'} className="space-y-1.5">
         <legend className="field-label">{t('bkxt_mode')}</legend>
         {MODES.map(([mode, key]) => {
           const off = mode === 'all' && allOff;
