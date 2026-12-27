@@ -248,6 +248,11 @@ COMPLIANCE retention cannot be shortened by anyone). `POST /backups/mailbox/:use
 optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
 audit row `backup.job.download` (job owner, case reference, archive SHA-256).
 
+Tab "Schutz" of the backup settings: no new route. `GET /backups/encryption` (added fields `cipher`, `stored`) and `GET /backups/object-lock` (added
+`bucket.unreadable`) stay part of `/backups` → **org**, area servers (read: ORGANIZATION_MANAGEMENT, SERVER_MANAGEMENT,
+VIEW_ONLY_ORG; not COMPLIANCE_MANAGEMENT, not scoped admins). `stored` counts the backup jobs of all mailboxes: less than
+`GET /backups/jobs` shows the same roles, so no scope filter. Reads write no audit row.
+
 Backup lifecycle routes, all part of `/backups` → **org**, area servers (checked in the
 api-gateway and again in the backup-service). A domain-scoped admin gets 403 on them, like on the
 rest of `/backups`:

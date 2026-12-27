@@ -21,7 +21,8 @@ import {
   bucketLockState, loadObjectLockSettings,
 } from './upload/s3.js';
 import { parseObjectLockInput } from './upload/object-lock.js';
-import { BackupDecryptError, BackupKeyConfigError, openDecryptedStream } from './crypto/backup-crypto.js';
+import { BackupDecryptError, BackupKeyConfigError, CIPHER_NAME, openDecryptedStream } from './crypto/backup-crypto.js';
+import { storedShare, type JobCounter } from './crypto/stored-share.js';
 import { prepareUploadedFile } from './restore/import-file.js';
 import { KEEP_FIELDS, parseRetentionDays, parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
 import { backfillParentJobIds, parsePinNote, previewExpiry, setManualRetention, setRunPin } from './scheduler/backup-runs.js';
@@ -239,17 +240,22 @@ function validCron(cron: string): boolean {
 }
 
 // 9.1.x — GET /backup/admin/encryption — key state for the BCP (never the key itself)
-app.get('/backup/admin/encryption', requireAdmin, (_req, res) => {
+app.get('/backup/admin/encryption', requireAdmin, async (_req, res) => {
+  // how many stored backups are encrypted (job rows); left out when the count fails
+  const stored = await storedShare(prisma.backupJob as unknown as JobCounter)
+    .catch((err: unknown) => { log.warn({ err }, 'Encrypted share of the stored backups not countable'); return undefined; });
   try {
     const ring = backupKeyring();
     res.json({
       encrypted: true,
+      cipher: CIPHER_NAME,
       keySource: ring.current.source, // 'env' = BACKUP_ENCRYPTION_KEY, 'derived' = from JWT_SECRET + PEPPER
-      keyId: ring.current.id.toString('hex'),
+      keyId: ring.current.id.toString('hex'), // the id every archive header records, never a part of the key
       decryptKeys: ring.keys.length,
+      ...(stored ? { stored } : {}),
     });
   } catch (err) {
-    res.json({ encrypted: false, keySource: null, error: err instanceof Error ? err.message : String(err) });
+    res.json({ encrypted: false, keySource: null, error: err instanceof Error ? err.message : String(err), ...(stored ? { stored } : {}) });
   }
 });
 
@@ -273,9 +279,9 @@ app.put('/backup/admin/object-lock', requireAdmin, async (req, res) => {
   const bucket = await bucketLockState(true);
   if (parsed.value.enabled && !bucket.available) {
     res.status(409).json({
-      error: bucket.reason === 'not-enabled'
+      error: bucket.reason === 'not-enabled' && !bucket.unreadable
         ? 'Der Backup-Bucket wurde ohne Objektsperre (Object Lock) angelegt — sie lässt sich nur für einen neuen Bucket einschalten'
-        : 'Der Backup-Speicher ist nicht erreichbar — Objektsperre nicht prüfbar',
+        : 'Der Sperrstatus des Backup-Buckets ist nicht lesbar (Speicher nicht erreichbar oder Rechte fehlen) — Objektsperre nicht prüfbar',
       bucket,
     });
     return;

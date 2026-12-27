@@ -345,6 +345,16 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
   - read and set object retention, and read legal holds.
 
   **Check this before an upgrade**: earlier releases deleted ZIP backups without the rights on versions.
+- **State for the panel** (`GET …/object-lock` → `{ settings, bucket }`): `bucket.available: true`; or `false` with `reason: 'not-enabled'`
+  (bucket without Object Lock), `reason: 'not-enabled'` + `unreadable: true` (state not readable while the setting is off:
+  deletes go ahead, switching on is refused) or `reason: 'unreachable'` (state not readable while the setting is on: backups
+  fail, nothing is deleted). `detail` holds name, code and HTTP status of the storage error, never its message (a message
+  can quote the configured endpoint).
+- **Encryption state for the panel** (`GET /api/v1/admin/backups/encryption`, area servers, no audit row): `encrypted`,
+  `cipher`, `keySource` (`env` = `BACKUP_ENCRYPTION_KEY`, `derived` = from `JWT_SECRET` + `PEPPER`), `keyId` (the 8-byte id
+  of every archive header as 16 hex characters: an HMAC of a fixed label under the key, never a part of the key), `decryptKeys`
+  and `stored` (`total`, `unencrypted`, `newestUnencryptedAt`): completed backup jobs that hold a stored backup, unencrypted =
+  stored key without `.enc`. Files in the bucket without a job row are not counted. The key itself never leaves the service.
 - Without the right to read retentions the storage leaves the lock out of its answers. The first locked upload
   of every backup is therefore read back; when no lock is shown, the whole run fails. What it had stored is
   named in the failed job and removed with it.

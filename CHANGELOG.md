@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Changed
+- Admin panel: the settings tab "Schutz" of Backup & Restore ("Schutz & Sicherheit") shows the encryption and the Object Lock as two cards. Encryption: state (own key, fallback key derived from `JWT_SECRET` + `PEPPER`, no valid key), cipher, source of the key, the key ID every backup records with a copy button, and how many of the backups recorded by CoreMail are encrypted. Object Lock: every state of bucket and setting (bucket without Object Lock, lock state not readable, off, on per mode, switched on while the bucket cannot lock), the bucket requirements and storage rights as inline help, one sentence per mode. Switching the lock on, a longer period and the mode Compliance ask first.
+- Backups: `GET /api/v1/admin/backups/encryption` also returns `cipher` and `stored` (`total`, `unencrypted`, `newestUnencryptedAt`, counted from the backup jobs). `GET /api/v1/admin/backups/object-lock` marks a bucket whose Object Lock state cannot be read while the setting is off with `bucket.unreadable`; `bucket.detail` is now the name, code and HTTP status of the storage error, no longer its message. Switching the lock on in that state is refused with a text that says the state is not readable.
+
 ---
 
 ## [10.26.0] — 2026-12-27 — Backup & Restore: keep rules, guided restore of single items, incremental backup

@@ -27,7 +27,16 @@ export const DEFAULT_OBJECT_LOCK: ObjectLockSettings = { enabled: false, mode: '
 export type BucketLockState =
   | { available: true }
   /** not-enabled: the bucket was created without Object Lock; unreachable: storage not configured / error. */
-  | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string };
+  /** unreadable: the state could not be read; it counts as not-enabled only while the setting is off. */
+  | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string; unreadable?: true };
+
+/** Name, code and HTTP status of a storage error for admins. Never its message: that can quote the configured endpoint. */
+export function errorLabel(err: unknown): string {
+  const e = (err ?? {}) as { name?: unknown; code?: unknown; $metadata?: { httpStatusCode?: unknown } };
+  const parts = [e.name, e.code].filter((v, i, all): v is string => typeof v === 'string' && /^[\w.-]{1,60}$/.test(v) && all.indexOf(v) === i);
+  const status = e.$metadata?.httpStatusCode;
+  return [...parts, ...(typeof status === 'number' ? [`HTTP ${status}`] : [])].join(', ') || 'Error';
+}
 
 export class BackupObjectLockedError extends Error {
   constructor(readonly key: string, readonly retainUntil: Date, readonly mode: string) {
