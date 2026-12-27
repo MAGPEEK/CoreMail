@@ -15,7 +15,9 @@ for (const [net, prefix] of [
   ['0.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4],
   ['100.100.100.200', 32], ['192.0.0.192', 32], // metadata services outside the link-local range
 ] as const) never.addSubnet(net, prefix, 'ipv4');
-for (const [net, prefix] of [['::', 128], ['::1', 128], ['fe80::', 10], ['ff00::', 8], ['fd00:ec2::', 32]] as const) never.addSubnet(net, prefix, 'ipv6');
+for (const [net, prefix] of [['::', 128], ['::1', 128], ['fe80::', 10], ['ff00::', 8], ['fd00:ec2::', 32],
+  // no way to tell what they reach: local-use NAT64, Teredo (the IPv4 address is hidden in it) and the old site-local range
+  ['64:ff9b:1::', 48], ['2001::', 32], ['fec0::', 10]] as const) never.addSubnet(net, prefix, 'ipv6');
 
 export type AddressRule = (ip: string) => boolean;
 

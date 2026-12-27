@@ -310,7 +310,7 @@ test('a copy on the external storage is stored, read back, restored from and del
 test('addresses: never this host, a link-local address or a metadata service; a private network stays allowed', () => {
   for (const ip of ['127.0.0.1', '127.8.8.8', '::1', '0.0.0.0', '169.254.169.254', 'fe80::1', '::ffff:127.0.0.1', '100.100.100.200', 'fd00:ec2::254', 'not-an-ip']) assert.equal(addressAllowed(ip), false, ip);
   // an IPv4 address written as IPv6: IPv4-compatible, IPv4-mapped (both forms), NAT64 and 6to4
-  for (const ip of ['::127.0.0.1', '::7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::ffff:7f00:1', '64:ff9b::7f00:1', '64:ff9b::169.254.169.254', '2002:7f00:1::', '2002:a9fe:a9fe::1']) assert.equal(addressAllowed(ip), false, ip);
+  for (const ip of ['::127.0.0.1', '::7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::ffff:7f00:1', '64:ff9b::7f00:1', '64:ff9b::169.254.169.254', '2002:7f00:1::', '2002:a9fe:a9fe::1', '64:ff9b:1::7f00:1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', 'fec0::1']) assert.equal(addressAllowed(ip), false, ip);
   for (const ip of ['::10.0.0.5', '64:ff9b::c0a8:114', '2002:c0a8:114::1', '::ffff:10.0.0.5']) assert.equal(addressAllowed(ip), true, ip);
   for (const ip of ['10.0.0.5', '192.168.1.20', '172.16.3.4', 'fd12:3456::1', '203.0.113.7', '2001:db8::1']) assert.equal(addressAllowed(ip), true, ip);
   const s3 = { ...base, kind: 's3', region: 'r', bucket: 'b', accessKey: 'k', secret: 's' } as const;

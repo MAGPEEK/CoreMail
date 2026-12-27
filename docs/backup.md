@@ -358,7 +358,10 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 - Applied **per object at upload** (`ObjectLockMode` + `ObjectLockRetainUntilDate`), only when the
   backup bucket has Object Lock enabled — checked with `GetObjectLockConfiguration` (cached 5 min).
   CoreMail never enables Object Lock on a bucket (S3 allows it only at bucket creation): create the
-  bucket with Object Lock and point `BACKUP_BUCKET` at it.
+  bucket with Object Lock and name it as the bucket of the backups: `BACKUP_S3_BUCKET` in a compose installation,
+  `minio.backupBucket` (or `app.backup.s3.bucket` with a storage of their own) in the chart. Up to 10.26.0 the compose
+  files did not pass a bucket name on, so a `BACKUP_BUCKET` in an `.env` never had an effect and still has none.
+  Backups already written stay in the previous bucket (section 5f).
 - Bucket without Object Lock, filesystem storage or an unreachable store: the card shows
   "Nicht verfügbar" and switching it on is refused (409). If it is on and the bucket loses the
   capability, uploads fail instead of storing unprotected backups.
@@ -764,8 +767,10 @@ can change it (the server connects to the address that is entered).
   file `.coremail-copies` in it; in a folder without that file (a share that is not mounted) nothing is written,
   read or deleted, and no copy counts as gone.
 - An upload is first written under `<name>.part` on an SFTP server or in a folder. The job names both names before
-  the upload starts, so what a crash leaves behind is removed with the job. An upload that takes no byte for ten
-  minutes fails the run instead of standing still.
+  the upload starts, so what a crash leaves behind is removed with the job. An upload to an SFTP server or a
+  folder that takes no byte for ten minutes fails; a connection to an S3-compatible storage or a blob container
+  that stands still ends its request (five and two minutes). The run of the copy then stops at once instead of
+  trying every other mailbox against a storage that does not answer.
 - A copy on a storage that was removed or replaced cannot be opened or deleted from here, and expiry leaves it
   alone. Its run is marked "lies on a former storage". When that storage is gone for good, the organization
   management can discard the entry (`DELETE /admin/backups/jobs/:id?discard=1`, audit `backup.job.discard`): only
@@ -832,7 +837,9 @@ another S3-compatible storage. This is set in the configuration, not in the BCP:
   (all keys unchanged, with their versions and lock dates when Object Lock is on), then set the address and restart
   the backup service. Without the copy the old runs stay listed but cannot be restored, and the first nightly run
   stores everything again.
-- The service notes where the backups lie (address and bucket). When that changes, the storage tab says since when,
+- The service notes where the backups lie (address and bucket). At the first start with this version it looks for
+  the newest backups on the storage: when none of them is there (address or bucket changed together with the
+  upgrade), that counts as a change too. When that changes, the storage tab says since when,
   and how many older backups are only there if they were copied over (`moved` in
   `GET /admin/backups/settings/storage`). A backup whose archive is not on the new storage is never marked as
   expired or deleted: deleting it there would delete nothing. Its run is marked "lies on a former storage" (keep

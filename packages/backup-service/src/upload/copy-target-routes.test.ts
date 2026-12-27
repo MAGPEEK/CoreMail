@@ -140,10 +140,12 @@ test('backups on a former storage: never expired or deleted unseen, marked in th
   jobs.add({ id: 'old', scheduleId: 's', userId: 'u1', createdAt: day(1), downloadUrl: key, sizeBytes: 10n });
   jobs.add({ id: 'm0', scope: 'full', status: 'COMPLETED', sizeBytes: 5n, progressMeta: { secondCopy: true }, createdAt: day(1) }); // the size of the last copy is known
   const env = { ...process.env };
-  await recordStorePlace(env); // the first start notes the place; nothing was moved
+  s3Objects.set(key, Buffer.from('x'));
+  await recordStorePlace(env); // the first start finds the backups where they are: nothing was moved
   assert.equal(storeMovedAt(), null);
   assert.equal((await storageRoom()).moved, null);
 
+  s3Objects.delete(key); // the new storage does not have it
   await recordStorePlace({ ...env, S3_ENDPOINT: 'http://other.ex.test:9000' });
   const at = storeMovedAt();
   assert.ok(at && settings.rows[0]?.['storeMovedAt'] === at);
@@ -176,6 +178,24 @@ test('backups on a former storage: never expired or deleted unseen, marked in th
   assert.deepEqual([(await del('old')).status, (await del('old')).json['code']], [409, 'BACKUP_ELSEWHERE']);
   assert.equal((await del('copy')).json['code'], 'BACKUP_ELSEWHERE');
   assert.equal((await local('DELETE', undefined, `archive?key=${encodeURIComponent(lost)}`)).json['code'], 'BACKUP_ELSEWHERE');
+  // a copy that failed on the removed storage names what it may have left there, and has no archive: no nightly notice,
+  // deleting says why it cannot, and the entry can be discarded like the others
+  const left = 'full-backup/2026-01-01/run8.ext.0123456789/bob_at_ex.test.zip.enc';
+  jobs.add({ id: 'run8', scope: 'full', status: 'FAILED', scheduleId: 's', createdAt: day(4) });
+  jobs.add({ id: 'fc', status: 'FAILED', scheduleId: 's', userId: 'u2', parentJobId: 'run8', createdAt: day(4), downloadUrl: null, keepReasons: ['delete-failed'], progressMeta: { extraKeys: [left, `${left}.part`] } });
+  const { dailyExpiry } = await import('../scheduler/backup-runs.js');
+  const nightly: string[] = [];
+  await dailyExpiry(day(41), { since: day(0), redis: fakeRedis(), onProblem: (s: string) => nightly.push(s) });
+  assert.deepEqual(nightly, []);
+  assert.deepEqual([(await del('fc')).status, (await del('fc')).json['code']], [409, 'BACKUP_ELSEWHERE']);
+  assert.ok((await listRuns({ scheduleId: 's' }, day(41), { since: day(0) })).items.find((r) => r.id === 'run8')!.keepReasons.includes('elsewhere' as never));
+  assert.deepEqual((await del('run8', true)).json, { ok: true, discarded: 1 });
+
+  // a NEWER backup whose archive is missing did not stay on the former storage: it is a failed delete, not "elsewhere"
+  jobs.add({ id: 'later', scheduleId: 's', userId: 'u3', createdAt: new Date(Date.now() + 60_000), downloadUrl: 'manual/later/carl_at_ex.test.zip.enc' });
+  assert.equal((await del('later', true)).json['code'], 'BACKUP_NOT_ELSEWHERE');
+  assert.equal((await del('later')).status, 200);
+
   role = 'SERVER_MANAGEMENT';
   assert.equal((await del('old', true)).status, 403);
   role = 'ORGANIZATION_MANAGEMENT';
@@ -194,6 +214,47 @@ test('backups on a former storage: never expired or deleted unseen, marked in th
 
   settings.rows.length = 0;
   await recordStorePlace(env); // leaves the module as the other tests expect it
+});
+
+test('first start after the upgrade with another bucket or address: the backups that stayed behind are found missing and never expire', async () => {
+  const { recordStorePlace, storeMovedAt } = await import('./s3.js');
+  const { expireRuns } = await import('../scheduler/backup-runs.js');
+  const S = { id: 's', name: 'Nightly' };
+  jobs.add({ id: 'old', scheduleId: 's', userId: 'u1', createdAt: day(1), downloadUrl: 'manual/2026-01-02/anna_at_ex.test.zip.enc' });
+  jobs.add({ id: 'new', scheduleId: 's', userId: 'u1', createdAt: day(40), downloadUrl: 'manual/2026-02-10/anna_at_ex.test.zip.enc' });
+  const env = { ...process.env };
+  delete env['BACKUP_S3_ENDPOINT']; // only the bucket (or the address of the store) was changed
+  try {
+    await recordStorePlace(env); // no place noted yet, and none of the newest backups is here
+    assert.ok(storeMovedAt());
+    assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis() }), 0);
+    assert.deepEqual(jobs.rows.map((j) => [j.id, j['status'], !!j['downloadUrl']]), [['old', 'COMPLETED', true], ['new', 'COMPLETED', true]]);
+  } finally {
+    jobs.rows.length = 0;
+    settings.rows.length = 0;
+    await recordStorePlace(env); // no backups: nothing to ask, nothing moved
+    assert.equal(storeMovedAt(), null);
+  }
+});
+
+test('an S3-compatible storage that never answers ends the request instead of holding the run', async () => {
+  const { openTarget } = await import('./copy-target.js');
+  const net = await import('node:net');
+  const open = new Set<import('node:net').Socket>();
+  const silent = net.createServer((s) => { open.add(s); s.on('error', () => undefined); }).listen(0, '127.0.0.1');
+  await new Promise((r) => silent.once('listening', r));
+  const target = await openTarget({ ...s3(), mode: 'always', hostKey: '', region: 'us-east-1', endpoint: `http://127.0.0.1:${(silent.address() as AddressInfo).port}` } as never,
+    { ...process.env, BACKUP_STORAGE_ALLOW_INSECURE: 'true' }, { allowed: () => true, idleMs: 300 });
+  const started = Date.now();
+  try {
+    await assert.rejects(target.size('full-backup/x/y.ext.0123456789/a.zip.enc'));
+    await assert.rejects(target.delete('full-backup/x/y.ext.0123456789/a.zip.enc'));
+    assert.ok(Date.now() - started < 20_000);
+  } finally {
+    target.close?.();
+    for (const s of open) s.destroy();
+    silent.close();
+  }
 });
 
 test('a request to the blob storage never ends the process: an answer with a status no answer may have is an error of that request', async () => {

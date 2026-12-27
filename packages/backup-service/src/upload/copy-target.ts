@@ -35,13 +35,15 @@ export interface CopyTarget {
   size(key: string): Promise<number | null>;
   /** A missing object is no error. */
   delete(key: string): Promise<void>;
+  /** Its requests end by themselves when the connection stands still (the caller watches the others). */
+  ownLimits?: true;
   /** Free bytes, where the target can tell. */
   free?(): Promise<number | null>;
   close?(): void;
 }
 
 /** What tests replace: which addresses may be connected to, and whether a folder is a mount of its own. */
-export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean> }
+export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean>; idleMs?: number }
 
 /** A target that answers but cannot be used as it is; `reason` is what the admin is told. */
 export class TargetError extends Error {
@@ -74,16 +76,18 @@ async function collect(stream: Readable): Promise<Buffer> {
 
 // ── Object store API (S3-compatible bucket) ──
 
-function s3Target(c: TargetConfig, allowed: AddressRule): CopyTarget {
+function s3Target(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): CopyTarget {
   const lookup = guardedLookup(allowed) as never;
   // path style: works with every compatible store, with or without wildcard DNS
   const client = new S3Client({
     endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret },
-    // requestTimeout: no byte for five minutes ends a request, so a storage that hangs never holds a run for ever
-    requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000, requestTimeout: 300_000 },
+    // socketTimeout: a connection that stands still for five minutes ends its request (upload, read, HEAD, DELETE), so a
+    // storage that hangs never holds a run for ever. (requestTimeout alone only logs a warning.)
+    requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000, socketTimeout: idleMs },
   });
   const at = (Key: string) => ({ Bucket: c.bucket!, Key });
   return {
+    ownLimits: true,
     async put(key, body) {
       const out = await new Upload({ client, params: { ...at(key), Body: body, ContentType: 'application/octet-stream' }, partSize: 10 * 1024 * 1024, leavePartsOnError: false }).done();
       // a bucket that keeps versions only hides a deleted copy: every old copy would stay and be paid for
@@ -338,7 +342,7 @@ export function openTarget(c: TargetConfig, env: Record<string, string | undefin
   const allowed = deps.allowed ?? addressAllowed;
   if (c.kind === 's3' && !httpUrl(c.endpoint!, !insecureAllowed(env))) throw new Error('the external storage is only reached over HTTPS');
   if (c.kind !== 'folder') assertHost(c.kind === 'sftp' ? c.host! : new URL(c.kind === 's3' ? c.endpoint! : c.containerUrl!).hostname, allowed);
-  const target = c.kind === 's3' ? s3Target(c, allowed) : c.kind === 'azure' ? azureTarget(c, guardedFetch(allowed)) : c.kind === 'sftp' ? sftpTarget(c, allowed) : (() => {
+  const target = c.kind === 's3' ? s3Target(c, allowed, deps.idleMs) : c.kind === 'azure' ? { ...azureTarget(c, guardedFetch(allowed)), ownLimits: true as const } : c.kind === 'sftp' ? sftpTarget(c, allowed) : (() => {
     const path = folderPath(env);
     if (!path) throw new Error('BACKUP_COPY_PATH is not set');
     return folderTarget(path);

@@ -261,6 +261,7 @@ test('a backup that stayed on the previous storage does not stop the clean-up of
     jobs.add({ id: 'lost', format: 'snapshot', scope: 'user', status: 'COMPLETED', downloadUrl: 'snapshots/lost.index.enc', createdAt: new Date(Date.now() + DAY) });
     assert.match((await gc()).problems.join(), /snapshots\/lost\.index\.enc/);
   } finally {
+    jobs.rows.length = 0; // no backups: nothing to look for, nothing moved
     settings.rows.length = 0;
     await recordStorePlace(env);
   }

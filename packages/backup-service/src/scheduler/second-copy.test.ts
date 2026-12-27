@@ -247,6 +247,15 @@ test('does not fit, but an external storage is set up: the copy goes there, is r
     const third = await runCopy(ago(0));
     assert.equal(third.status, 'COMPLETED');
     assert.ok((await onTarget()).every((p) => p.includes(`/${third.id}.ext.`)), 'only the newest copy stays on the external storage');
+
+    // the storage is gone (the share is not mounted): the run stops at the first mailbox instead of trying each one
+    await rm(join(dir, '.coremail-copies'));
+    (settings.rows[0]!['copyTarget'] as { mode: string }).mode = 'always';
+    resetTargetCache();
+    const fourth = await runCopy(new Date());
+    assert.equal(fourth.status, 'FAILED');
+    assert.deepEqual(jobs.rows.filter((j) => j['parentJobId'] === fourth.id).map((j) => j['status']), ['FAILED']);
+    assert.ok((await onTarget()).every((p) => p.includes(`/${third.id}.ext.`)), 'the last copy stays');
   } finally {
     delete process.env['BACKUP_COPY_PATH'];
     resetTargetCache();

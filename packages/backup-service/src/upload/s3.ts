@@ -218,14 +218,58 @@ export async function recordStorePlace(env: Record<string, string | undefined> =
   const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeId: true, storeMovedAt: true } });
   let moved = row?.storeMovedAt ?? null;
   if (row?.storeId !== id) {
-    // no place noted yet (first start with this version): only a storage of their own can be new, and only with backups it matters
-    if (row?.storeId || ((env['BACKUP_S3_ENDPOINT'] ?? '').trim() && await prisma.backupJob.findFirst({ where: { downloadUrl: { not: null } }, select: { id: true } }))) moved = new Date();
+    let changed = !!row?.storeId;
+    if (!changed) {
+      // No place noted yet (first start with this version). The address or bucket may have been changed together
+      // with the upgrade, so the newest backups are looked for: none of them here = they stayed somewhere else.
+      const newest = (await prisma.backupJob.findMany({
+        where: { status: 'COMPLETED', downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' }, take: 30, select: { downloadUrl: true },
+      })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k)).slice(0, 3);
+      try {
+        const client = getClient({ maxAttempts: 1 });
+        const found = await Promise.all(newest.map((k) => objectSize(k, client, { abortSignal: AbortSignal.timeout(10_000) })));
+        changed = newest.length > 0 && found.every((size) => size === null);
+      } catch (err) {
+        // not known: until the next start every older backup is looked for before it is deleted, and none expires unseen
+        log.warn({ err }, 'Could not check whether the existing backups lie on this storage — asked again at the next start');
+        _moved = new Date();
+        return;
+      }
+    }
+    if (changed) moved = new Date();
     await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeId: id, storeMovedAt: moved }, update: { storeId: id, storeMovedAt: moved } });
   }
   _moved = moved;
 }
 
 export const EXTERNAL_STALL_MS = 10 * 60_000;
+
+/** An upload to the external storage failed: every further one of this run would fail the same way. */
+export class ExternalStorageError extends Error {
+  constructor(cause: unknown) {
+    super(`Externer Speicher: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'ExternalStorageError';
+  }
+}
+
+let _look: S3Client | null = null;
+const _onStore = new Map<string, { at: number; on: boolean }>();
+/**
+ * Is the object on the backup storage? For lists that are loaded again every few seconds: one client, five seconds
+ * at most, and an answer is kept for a minute. null = not known.
+ */
+export async function objectOnStore(s3Key: string, now = Date.now()): Promise<boolean | null> {
+  const known = _onStore.get(s3Key);
+  if (known && now - known.at < 60_000) return known.on;
+  try {
+    const on = await objectSize(s3Key, _look ??= getClient({ maxAttempts: 1 }), { abortSignal: AbortSignal.timeout(5_000) }) !== null;
+    if (_onStore.size > 5_000) _onStore.clear();
+    _onStore.set(s3Key, { at: now, on });
+    return on;
+  } catch {
+    return null;
+  }
+}
 
 /** Does the backup bucket answer? (listBackups() and ensureBackupBucket() swallow errors.) */
 export async function backupStoreReachable(): Promise<boolean> {
@@ -305,15 +349,21 @@ export async function uploadToS3(
     // with a live heartbeat (and the storage could not be changed until a restart).
     let stall: NodeJS.Timeout | undefined;
     let loaded = 0;
-    const stalled = new Promise<never>((_, fail) => {
-      const arm = (): void => { clearTimeout(stall); stall = setTimeout(() => fail(new Error('Der externe Speicher hat 10 Minuten lang keine Daten angenommen')), EXTERNAL_STALL_MS); };
-      arm();
-      body.on('data', (chunk: Buffer) => { loaded += chunk.length; opts.onProgress?.(loaded); arm(); });
-      body.pause(); // the listener must not start the flow: the target reads at its own pace
-    });
-    stalled.catch(() => undefined);
     try {
-      await Promise.race([(await externalOf(storedKey)).put(storedKey, body), stalled]);
+      const target = await externalOf(storedKey);
+      // An SFTP server or a folder takes what is read, so reading shows sending. The others buffer whole parts and
+      // end a connection that stands still themselves: a slow but moving upload must not fail here.
+      const stalled = new Promise<never>((_, fail) => {
+        const arm = (): void => { clearTimeout(stall); if (!target.ownLimits) stall = setTimeout(() => fail(new Error('Der externe Speicher hat 10 Minuten lang keine Daten angenommen')), EXTERNAL_STALL_MS); };
+        arm();
+        body.on('data', (chunk: Buffer) => { loaded += chunk.length; opts.onProgress?.(loaded); arm(); });
+        body.pause(); // the listener must not start the flow: the target reads at its own pace
+      });
+      stalled.catch(() => undefined);
+      await Promise.race([target.put(storedKey, body), stalled]);
+    } catch (err) {
+      // the storage, not this mailbox: the caller stops the run instead of trying every other mailbox against it
+      throw new ExternalStorageError(err);
     } finally {
       clearTimeout(stall);
       body.destroy(); // also when the target failed before it read anything: the file must not stay open

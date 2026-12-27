@@ -360,3 +360,47 @@ test('10.6: the WebAuthn library stays out of the mail services and @coremail/st
   assert.equal(pkgJson.dependencies['@simplewebauthn/server'], '14.1.0', 'pinned exactly');
   assert.equal(pkgJson.exports['./auth/webauthn'], './dist/auth/webauthn/index.js');
 });
+
+// 11.0.0: the backups may lie on a storage of their own. An installation that sets none of the new settings must
+// keep the bucket it had: 10.26.0 did not hand BACKUP_BUCKET to the containers, although the docs named it.
+test('with an unchanged .env or values file every deployment file gives the backup bucket of 10.26.0', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const before = (p) => {
+    try { return execFileSync('git', ['show', `v10.26.0:${p}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; }
+  };
+  /** The bucket the backup service gets: the compose value with the variables of `env`, else the default of the code. */
+  const bucket = (text, env) => {
+    const lines = [...text.matchAll(/^\s+BACKUP_BUCKET:\s*(.+?)\s*$/gm)].map((m) => m[1]);
+    assert.ok(lines.length <= 1, 'one backup service per file');
+    if (!lines.length) return 'coremail-backups';
+    return lines[0].replace(/\$\{(\w+):-([^}]*)\}/g, (_, name, fallback) => env[name] || fallback);
+  };
+  const files = ['deploy/docker-compose.yml', 'infra/docker/docker-compose.yml', 'infra/docker/docker-compose.full.yml',
+    'infra/docker/docker-compose.minimal.yml', 'infra/docker/docker-compose.synology.yml', 'infra/docker/docker-compose.e2e.yml'];
+  // an .env as it may exist today: BACKUP_BUCKET was documented, the keys of the mail store are always there
+  const envs = [{}, { BACKUP_BUCKET: 'left-over' }, { BACKUP_BUCKET: 'left-over', MINIO_BUCKET_ATTACHMENTS: 'mail' }];
+  let compared = 0;
+  for (const f of files) {
+    const now = read(f);
+    const old = before(f);
+    for (const env of envs) {
+      assert.equal(bucket(now, env), old === null ? 'coremail-backups' : bucket(old, env), `${f} with ${JSON.stringify(env)}`);
+      if (old !== null) compared++;
+    }
+    // the new setting works in every file an installation uses
+    if (!f.endsWith('e2e.yml')) assert.equal(bucket(now, { BACKUP_S3_BUCKET: 'own' }), 'own', f);
+  }
+  if (before('deploy/docker-compose.yml') !== null) assert.equal(compared, files.length * envs.length); // the tag is there: every file was compared with it
+
+  // chart: the bucket of the bundled store unless an own storage is named; the default values name none
+  const map = read('infra/k8s/templates/configmap.yaml');
+  const lines = [...map.matchAll(/^\s+BACKUP_BUCKET:.*$/gm)].map((m) => m[0].trim());
+  assert.deepEqual(lines, ['BACKUP_BUCKET: {{ .Values.minio.backupBucket | quote }}', 'BACKUP_BUCKET: {{ $a.backup.s3.bucket | default $.Values.minio.backupBucket | quote }}']);
+  const own = map.slice(map.indexOf('{{- with ($a.backup.s3 | default dict).endpoint }}'));
+  assert.ok(own.indexOf(lines[1]) > 0 && own.indexOf(lines[1]) < own.indexOf('{{- end }}'), 'the bucket of the own storage only inside the block of its endpoint');
+  assert.match(map, /\{\{- if not \(\.Values\.app\.backup\.s3 \| default dict\)\.endpoint \}\}\s+BACKUP_BUCKET: \{\{ \.Values\.minio\.backupBucket \| quote \}\}/);
+  const oldMap = before('infra/k8s/templates/configmap.yaml');
+  if (oldMap !== null) assert.ok(oldMap.includes(lines[0]));
+  const s3 = read('infra/k8s/values.yaml').match(/^    s3:\r?\n((?:      .*\r?\n|\s*#.*\r?\n)+)/m)?.[1] ?? '';
+  assert.match(s3, /^\s+endpoint: ""\s*$/m);
+});

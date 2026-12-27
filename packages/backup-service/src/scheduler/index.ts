@@ -29,7 +29,7 @@ import { GcRefusedError, startGc } from '../store/gc.js';
 import { startStoreVerify } from '../store/verify.js';
 import { holdStore, knownFromPrevious, runMailboxSnapshot, snapshotKeys, SnapshotRefusedError, type SnapshotTarget, type StoreHold } from '../store/snapshot.js';
 import type { BackupStore } from '../store/io.js';
-import { backupStore, bucketLockState, collectorAccess, loadObjectLockSettings, openBackupDownload } from '../upload/s3.js';
+import { backupStore, bucketLockState, collectorAccess, ExternalStorageError, loadObjectLockSettings, openBackupDownload } from '../upload/s3.js';
 import { ObjectLockUnverifiedError, snapshotLocks, type ObjectLockSettings } from '../upload/object-lock.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
@@ -738,6 +738,8 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
           }).catch((e: unknown) => log.error({ err: e, mailboxId: user.mailboxId }, 'Failed mailbox backup not recorded'));
           // the same for every other mailbox, and each would leave a locked archive behind
           if (err instanceof ObjectLockUnverifiedError) throw err;
+          // the external storage does not take the copy: every other mailbox would wait for the same answer
+          if (err instanceof ExternalStorageError) throw err;
         }
       }
 

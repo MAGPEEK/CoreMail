@@ -40,13 +40,18 @@ export class ArchiveElsewhereError extends Error {
 }
 
 /**
- * True when the archive lies on a storage this server no longer uses: an external storage that was removed or
- * replaced (told by the key), or the backup storage before it was changed (the archive is not on the new one).
+ * True when what the job stored lies on a storage this server no longer uses: an external storage that was removed
+ * or replaced (told by its keys, also those of a failed copy), or the backup storage before it was changed (a
+ * backup from before the change whose archive is not on the new one). Without a change nothing is looked up.
  */
-export async function archiveElsewhere(key: string | null, size: (key: string) => Promise<number | null> = objectSize): Promise<boolean> {
-  if (!key) return false;
-  if (isExternalKey(key)) return !(await onCurrentTarget(key));
-  return !!storeMovedAt() && await size(key) === null;
+export async function jobElsewhere(
+  j: { downloadUrl: string | null; progressMeta?: unknown; createdAt: Date },
+  onStore: (key: string) => Promise<boolean | null> = async (key) => await objectSize(key) !== null,
+): Promise<boolean> {
+  const external = jobObjectKeys(j).find(isExternalKey); // all keys of a job name the same storage
+  if (external) return !(await onCurrentTarget(external));
+  const moved = storeMovedAt();
+  return !!moved && !!j.downloadUrl && j.createdAt < moved && await onStore(j.downloadUrl) === false;
 }
 
 const JOB_SELECT = {
@@ -235,7 +240,7 @@ export function expiringJobs(run: BackupRun, keep: Set<string>): JobRow[] {
 /** What a deletion frees. Of an incremental backup only its index and pim archive go, never the objects it wrote. */
 const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + Number(metaOf(j)['snapshotBytes'] ?? j.sizeBytes ?? 0n), 0);
 
-type DeletableJob = Pick<JobRow, 'id' | 'status' | 'downloadUrl' | 'progressMeta'>;
+type DeletableJob = Pick<JobRow, 'id' | 'status' | 'downloadUrl' | 'progressMeta' | 'createdAt'>;
 
 /** The job row after its objects are gone (all but `left`): a failed run stays FAILED (backup calendar). */
 export async function markExpired(j: DeletableJob, now: Date, left: string[] = [], why: string = DELETE_FAILED): Promise<void> {
@@ -257,7 +262,7 @@ export async function markExpired(j: DeletableJob, now: Date, left: string[] = [
 export async function deleteJobObjects(j: DeletableJob, now: Date = new Date(), del: (key: string) => Promise<void> = deleteObject): Promise<void> {
   const keys = jobObjectKeys(j);
   // deleting it here would delete nothing: the job keeps naming its archive, whoever asks
-  if (await archiveElsewhere(j.downloadUrl)) throw new ArchiveElsewhereError(j.downloadUrl!);
+  if (await jobElsewhere(j)) throw new ArchiveElsewhereError(keys[0] ?? j.id);
   const left: string[] = [];
   let failed: unknown;
   for (const key of keys) {

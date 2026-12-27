@@ -1,7 +1,8 @@
 /** GET /backup/admin/runs: backup runs with result, retention state, pin and lock. */
 import { prisma } from '@coremail/storage';
-import { archiveElsewhere, DELETE_FAILED, ELSEWHERE, loadRuns, metaOf, retentionEnforcedSince, runLocks, runResult, verdictsOf, type RunResult } from './backup-runs.js';
+import { jobElsewhere, jobObjectKeys, DELETE_FAILED, ELSEWHERE, loadRuns, metaOf, retentionEnforcedSince, runLocks, runResult, verdictsOf, type RunResult } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
+import { objectOnStore } from '../upload/s3.js';
 import type { KeepReason, RetentionPolicy, RetentionVerdict } from './retention-tiers.js';
 
 const RUNS_PAGE = 50;
@@ -79,8 +80,11 @@ export async function listRuns(
 
   const parts = rows.map((r) => [r, ...children.filter((c) => c.parentJobId === r.id)].filter((j) => j.downloadUrl));
   const locks = await runLocks(rows.map((r, i) => ({ id: r.id, key: r.scope === 'restore' ? null : parts[i]!.at(-1)?.downloadUrl ?? null })), deps.retention);
-  // told by one archive of the run; a look at the storage only after it was changed
-  const elsewhere = await Promise.all(rows.map((r, i) => (r.scope === 'restore' ? false : archiveElsewhere(parts[i]!.at(-1)?.downloadUrl ?? null).catch(() => false))));
+  // told by one job of the run that names something (also a failed copy); a look at the storage only after it was changed
+  const elsewhere = await Promise.all(rows.map((r) => {
+    const named = r.scope === 'restore' ? undefined : [r, ...children.filter((c) => c.parentJobId === r.id)].filter((j) => jobObjectKeys(j).length).at(-1);
+    return named ? jobElsewhere({ ...named, createdAt: r.createdAt }, objectOnStore).catch(() => false) : false;
+  }));
   const verdicts = new Map<string, RetentionVerdict>();
   for (const id of scheduleIds) {
     // backups of a deleted schedule have no rule any more: kept until deleted
