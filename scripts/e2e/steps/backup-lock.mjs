@@ -142,11 +142,21 @@ export async function run(state) {
     await check('backup-lock: back on the former backup bucket, setting off', async () => {
       if (admin) await setLock(false);
       admin = await useBucket(state, null);
-      // these jobs name objects of the other bucket: the clean-up of this one would miss their indexes
-      for (const id of made) await http('DELETE', `${B_URL}/jobs/${id}`, { token: admin });
-      const jobs = (await http('GET', `${B_URL}/jobs?limit=200`, { token: admin })).json ?? [];
-      assert(!jobs.some((j) => made.includes(j.id)), 'jobs of the locked bucket are still listed');
-      return 'ok';
+      // These jobs name objects of the other bucket. The service noticed the change of the bucket: such a backup is
+      // never deleted from here (409 BACKUP_ELSEWHERE), only its entry can be discarded — the files stay over there.
+      const listed = async () => ((await http('GET', `${B_URL}/jobs?limit=200`, { token: admin })).json ?? []).filter((j) => made.includes(j.id));
+      for (const job of await listed()) {
+        const refused = await http('DELETE', `${B_URL}/jobs/${job.id}`, { token: admin });
+        assert(refused.status === 409 && refused.json?.code === 'BACKUP_ELSEWHERE', `DELETE ${job.id} → ${refused.status} ${refused.text.slice(0, 200)}`);
+        const r = await http('DELETE', `${B_URL}/jobs/${job.id}?discard=1`, { token: admin });
+        assert(r.status === 200 && r.json?.discarded >= 1, `discard ${job.id} → ${r.status} ${r.text.slice(0, 200)}`);
+      }
+      assert((await listed()).length === 0, 'jobs of the locked bucket are still listed');
+      // the bucket is the one from before the step again: the note of the change goes, so the steps after this one
+      // find the backups of this bucket treated as usual
+      const reset = await http('DELETE', `${B_URL}/settings/storage/moved`, { token: admin });
+      assert(reset.status === 200 && reset.json?.moved === null && reset.json?.placeKnown === true, `reset → ${reset.status} ${reset.text.slice(0, 200)}`);
+      return 'entries discarded, note of the change taken back';
     });
   }
 }

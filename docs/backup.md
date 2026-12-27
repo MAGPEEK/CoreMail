@@ -736,7 +736,9 @@ can change it (the server connects to the address that is entered).
 | Object storage (S3-compatible API) | endpoint, region, bucket, access key, secret key | no | path-style requests; HTTPS only (see below); a bucket that keeps versions is refused: a deleted copy would only be hidden there and every old copy would stay |
 | Blob container (Azure Blob REST API) | address of the container (`https://…/container`), shared access signature | no | HTTPS only; the signature needs read, write, delete and create on the container; block blobs of 16 MB, so one archive can be up to 800 GB |
 | SFTP server | server, port, user, folder, password or private key | no | the host key is pinned: the first check shows its SHA-256 fingerprint, an admin confirms it, any other key is refused afterwards. A server that later shows another key is named as such, and its password or key has to be entered again with the new fingerprint. Private keys in PEM or OpenSSH format; a key the server cannot read is refused when it is entered, and **keys with a passphrase are not supported** |
-| Mounted folder | nothing — the folder is `BACKUP_COPY_PATH` of the configuration | yes (`statfs`) | for a NAS share (SMB, NFS): mount it on the host or as a volume and hand the path in; a request never names a path. The folder must exist and be a mount of its own (another device than `/`): a folder on the disk of the system is refused, because a share that is not mounted looks exactly like that. **Mount the share before setting it up**: inside a container the path is always a mount of its own, so a share that was not mounted on the host when the container started cannot be told from the disk of the host. The card therefore shows the size and free space of what lies at the path — compare it with the share |
+| Mounted folder | nothing — the folder is `BACKUP_COPY_PATH` of the configuration | yes (`statfs`) | for a NAS share (SMB, NFS): mount it on the host or as a volume and hand the path in; a request never names a path. The folder must exist and be a mount of its own (another device than `/`): a folder on the disk of the system is refused, because a share that is not mounted looks exactly like that. The folder must be **writable by the user the service runs as** (in the container: `node`, not root): a share
+owned by root fails the check with `422 COPY_TARGET_NOT_WRITABLE` — give that user write access (`chown` or the
+export options of the share). **Mount the share before setting it up**: inside a container the path is always a mount of its own, so a share that was not mounted on the host when the container started cannot be told from the disk of the host. The card therefore shows the size and free space of what lies at the path — compare it with the share |
 
 **When it is used** — one setting of the target:
 
@@ -813,7 +815,7 @@ on a storage that is not the one set up now), `PUT` (checks, then saves) and `DE
 `code` `COPY_TARGET_HOST_CHANGED` when it replaces a confirmed one: the secret has to be sent again too);
 `409 COPY_TARGET_BUSY` while a copy is written (also for `DELETE`); `422` when the check failed, with `code`
 `COPY_TARGET_FAILED` (not reachable, refused, or no storage at all — one answer for all of them),
-`COPY_TARGET_VERSIONED` or `COPY_TARGET_NOT_MOUNTED`. `GET` also returns `folder` (size and free space of what
+`COPY_TARGET_VERSIONED`, `COPY_TARGET_NOT_MOUNTED` or `COPY_TARGET_NOT_WRITABLE`. `GET` also returns `folder` (size and free space of what
 lies at `BACKUP_COPY_PATH`).
 `GET /admin/backups/settings/storage` names the target in `external` (`kind`, `mode`, `id`, `next` = the next copy
 goes there, `storedBytes`, `freeBytes`).
@@ -841,9 +843,9 @@ another S3-compatible storage. This is set in the configuration, not in the BCP:
   stores everything again.
 - The service notes where the backups lie (address and bucket). At the first start with this version it looks for
   the newest backups on the storage: when none of them is there (address or bucket changed together with the
-  upgrade), that counts as a change too. When that changes, the storage tab says since when,
-  and how many older backups are only there if they were copied over (`moved` in
-  `GET /admin/backups/settings/storage`). A backup whose archive is not on the new storage is never marked as
+  upgrade), that counts as a change too. When that changes, the storage tab says since when (`moved` in
+  `GET /admin/backups/settings/storage`; its `runs` counts the backups from before, wherever they lie — the list of
+  runs marks each one that is not on the current storage). A backup whose archive is not on the new storage is never marked as
   expired or deleted: deleting it there would delete nothing. Its run is marked "lies on a former storage" (keep
   reason `elsewhere`), a delete answers `409 BACKUP_ELSEWHERE`, and the clean-up of the new storage does not wait
   for it. It stays listed until it was copied over, or until the organization management discards the entry

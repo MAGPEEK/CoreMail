@@ -86,6 +86,21 @@ test('check: an address of this host, a closed port and a wrong login give one a
   assert.deepEqual([folder.status, folder.json['code']], [422, 'COPY_TARGET_NOT_MOUNTED']);
   assert.deepEqual(await readdir(dir), []);
 
+  // mounted, but owned by another user than the one the service runs as: said plainly, nothing saved
+  const fsp = (await import('node:fs')).promises;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const mkdir = fsp.mkdir;
+  fsp.mkdir = (async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); }) as typeof fsp.mkdir;
+  syncBuiltinESMExports();
+  try {
+    const denied = await local('PUT', { kind: 'folder' });
+    assert.deepEqual([denied.status, denied.json['code']], [422, 'COPY_TARGET_NOT_WRITABLE']);
+    assert.equal(settings.rows[0]?.['copyTarget'] ?? null, null);
+  } finally {
+    fsp.mkdir = mkdir;
+    syncBuiltinESMExports();
+  }
+
   // something that answers "fine" to everything (any web server) is no storage, and gets the same answer as a closed port
   const http = await import('node:http');
   const web = http.createServer((_q, res) => { res.writeHead(200, { 'content-length': '2' }); res.end('ok'); }).listen(0, '127.0.0.1');
@@ -235,6 +250,15 @@ test('first start after the upgrade with another bucket or address: the backups 
     assert.ok(storeMovedAt());
     assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis() }), 0);
     assert.deepEqual(jobs.rows.map((j) => [j.id, j['status'], !!j['downloadUrl']]), [['old', 'COMPLETED', true], ['new', 'COMPLETED', true]]);
+
+    // There and back (the bucket was changed and changed back, the note stays): a backup from before whose archive
+    // IS here expires as usual, only the one that really is missing stays.
+    jobs.add({ id: 'here', scheduleId: 's', userId: 'u1', createdAt: day(2), downloadUrl: 'manual/2026-01-03/anna_at_ex.test.zip.enc' });
+    s3Objects.set('manual/2026-01-03/anna_at_ex.test.zip.enc', Buffer.from('x'));
+    assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis() }), 1);
+    assert.deepEqual(jobs.rows.map((j) => [j.id, j['status']]), [['old', 'COMPLETED'], ['new', 'COMPLETED'], ['here', 'EXPIRED']]);
+    assert.equal(s3Objects.has('manual/2026-01-03/anna_at_ex.test.zip.enc'), false);
+    jobs.rows.pop();
   } finally {
     jobs.rows.length = 0;
     settings.rows.length = 0;

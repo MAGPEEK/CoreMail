@@ -58,7 +58,7 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
       {room.placeKnown === false && <Notice tone="warn">{t('bkxt_place_unknown')}</Notice>}
       {room.moved && (
         <Notice tone="warn">
-          {fill(t('bkxt_moved'), { date: fmt.date(room.moved.at), n: room.moved.runs })}
+          {fill(t('bkxt_moved'), { date: fmt.date(room.moved.at) })}
           {canWrite && <button type="button" className="ml-2 underline" onClick={() => void onResetMoved()}>{t('bkxt_moved_reset')}</button>}
         </Notice>
       )}
