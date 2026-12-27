@@ -1,122 +1,77 @@
-import { useEffect, useId, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useId, useState } from 'react';
 import { X } from 'lucide-react';
 import { api } from '../../api/client.js';
-import { useConfirm } from '../../components/ConfirmDialog.js';
 import { Modal } from '../../components/Modal.js';
 import { useT } from '../../i18n/useT.js';
-import type { TranslationKey } from '../../i18n/translations.js';
-import { errorMessage } from '../../lib/errors.js';
-import {
-  cronIntervalDays, estimateKeptRuns, fill, keepForm, parseKeepForm, KEEP_FIELDS, KEEP_PRESETS, KEEP_REASON_KEYS,
-  type KeepField, type KeepForm, type KeepRules, type RetentionPreview,
-} from '../../lib/backupOverview.js';
+import { cadenceCron, fill, parseCadence, suggestSchedule, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
 import { scheduleFormat } from '../../lib/backupRestore.js';
-import { BACKUPS_KEY, Notice, useBackupWrite, useFmt, useStorageRoom, type BackupSchedule, type UserItem } from './shared.js';
+import { WEEKDAYS, WEEK_ORDER } from './ScheduleCard.js';
+import { Notice, useBackupUsers, useBackupWrite, useFmt, useSchedules, useStorageRoom, type BackupSchedule } from './shared.js';
 
-type ScheduleFreq = 'hourly' | 'daily' | 'weekly' | 'monthly' | 'custom';
-
-const WEEKDAYS: TranslationKey[] = ['arx_bk_wd_0', 'arx_bk_wd_1', 'arx_bk_wd_2', 'arx_bk_wd_3', 'arx_bk_wd_4', 'arx_bk_wd_5', 'arx_bk_wd_6'];
-
-const RULE_LABELS: Record<KeepField, TranslationKey> = {
-  keepLast: 'bkp_rule_last', keepDaily: 'bkp_rule_daily', keepWeekly: 'bkp_rule_weekly', keepMonthly: 'bkp_rule_monthly', keepYearly: 'bkp_rule_yearly',
-};
-
-/** Splits a cron expression into the fields of the form; anything else stays 'custom'. */
-function parseCron(cron: string): { freq: ScheduleFreq; minute: number; hour: number; weekday: number; day: number } {
-  const [m, h, dom, , dow] = cron.trim().split(/\s+/);
-  const num = (v: string | undefined, fallback: number) => (/^\d+$/.test(v ?? '') ? Number(v) : fallback);
-  const every = cronIntervalDays(cron);
-  const freq = every === null ? 'custom' : every < 1 ? 'hourly' : every === 1 ? 'daily' : every === 7 ? 'weekly' : 'monthly';
-  return { freq, minute: num(m, 0), hour: num(h, 2), weekday: num(dow, 1) % 7, day: num(dom, 1) };
-}
-
-function buildCron(freq: ScheduleFreq, minute: number, hour: number, weekday: number, day: number, raw: string): string {
-  switch (freq) {
-    case 'custom':  return raw.trim();
-    case 'hourly':  return `${minute} * * * *`;
-    case 'daily':   return `${minute} ${hour} * * *`;
-    case 'weekly':  return `${minute} ${hour} * * ${weekday}`;
-    case 'monthly': return `${minute} ${hour} ${day} * *`;
-  }
-}
-
-const previewOf = (id: string, rules: Partial<KeepRules>) => api.post<RetentionPreview>(`/admin/backups/schedules/${id}/retention-preview`, rules);
-
-export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSchedule | null; users: UserItem[]; onClose: () => void }) {
+export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
+  initial: BackupSchedule | null;
+  /** A new schedule opened for this kind, its suggestion already filled in. */
+  prefill?: SuggestionKind;
+  onClose: () => void;
+  /** A new schedule was saved. */
+  onCreated?: (id: string) => void;
+}) {
   const t = useT();
-  const fmt = useFmt();
-  const confirm = useConfirm();
   const titleId = useId();
-  const parsed = parseCron(initial?.cron ?? '0 2 * * *');
+  const { data: users = [] } = useBackupUsers();
+  const { data: schedules = [] } = useSchedules(true);
+  const [first] = useState(() => (prefill ? { kind: prefill, ...suggestSchedule(prefill, schedules) } : null));
+  const startCron = initial?.cron ?? first?.cron ?? '0 2 * * *';
+  const parsed = parseCadence(startCron);
 
-  const [name, setName] = useState(initial?.name ?? '');
-  const [freq, setFreq] = useState<ScheduleFreq>(parsed.freq);
+  const [name, setName] = useState(initial?.name ?? (first ? t(first.nameKey) : ''));
+  const [freq, setFreq] = useState<Cadence['kind']>(parsed.kind);
   const [minute, setMinute] = useState(parsed.minute);
   const [hour, setHour] = useState(parsed.hour);
-  const [weekday, setWeekday] = useState(parsed.weekday);
+  const [weekdays, setWeekdays] = useState(parsed.weekdays);
   const [day, setDay] = useState(parsed.day);
-  const [customCron, setCustomCron] = useState(initial?.cron ?? '0 2 * * *');
-  const [scope, setScope] = useState(initial?.scope ?? 'full');
+  const [customCron, setCustomCron] = useState(startCron);
+  const [scope, setScope] = useState(initial?.scope ?? prefill ?? 'full');
   const [targetUserId, setTargetUserId] = useState(initial?.targetUserId ?? '');
   const [enabled, setEnabled] = useState(initial?.enabled !== false);
-  // a new schedule starts with the recommended stages, like the recommended setup
-  const [keep, setKeep] = useState<KeepForm>(() => keepForm(initial ?? { ...KEEP_PRESETS[1]!.rules }));
+  // the suggestion that was used: a new schedule takes its retention from it
+  const [applied, setApplied] = useState(first);
+
+  const suggestion = !initial && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, schedules) } : null;
+  const applySuggestion = (sg: Suggestion & { kind: SuggestionKind }) => {
+    setName(t(sg.nameKey));
+    setFreq('daily');
+    setHour(sg.hour);
+    setMinute(sg.minute);
+    setApplied(sg);
+  };
 
   const sentFormat = scheduleFormat(initial, scope);
   // the monthly ZIP copy: always all mailboxes, only the newest one is kept
   const copy = initial?.secondCopy === true;
-  const cron = buildCron(freq, minute, hour, weekday, day, customCron);
-  const keepResult = parseKeepForm(keep);
-  const rules = 'rules' in keepResult ? keepResult.rules : null;
-  const invalid = 'invalid' in keepResult ? keepResult.invalid : [];
-  const rulesChanged = !!initial && !!rules && (['retentionDays', ...KEEP_FIELDS] as const).some((k) => rules[k] !== initial[k]);
-  const missing = !name.trim() ? 'bkp_err_name' : !cron ? 'bkp_err_cron' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
+  const cron = freq === 'custom' ? customCron.trim() : cadenceCron({ kind: freq, minute, hour, weekdays, day });
+  const missing = !name.trim() ? 'bkp_err_name' : freq === 'weekly' && !weekdays.length ? 'bsc_err_days' : !cron ? 'bkp_err_cron' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
 
-  // stored rules: only for the size of the last run and the growth
-  const { data: stored } = useQuery<RetentionPreview>({
-    queryKey: [BACKUPS_KEY, 'retention-preview', initial?.id], queryFn: () => previewOf(initial!.id, {}),
-    enabled: !!initial, staleTime: Infinity, meta: { silentError: true },
-  });
-  const preview = useMutation({ mutationFn: (r: KeepRules) => previewOf(initial!.id, r), meta: { silentError: true } });
-  const rulesKey = JSON.stringify(rules);
-  const resetPreview = preview.reset;
-  useEffect(() => { resetPreview(); }, [rulesKey, resetPreview]);
-
-  const save = useBackupWrite(async (r: KeepRules) => {
-    if (initial && rulesChanged) {
-      // a rule that deletes backups is saved only after the numbers were confirmed
-      const { expiring } = await previewOf(initial.id, r);
-      if (expiring.archives > 0 && !(await confirm({
-        title: t('bkp_rules_confirm_title'), confirmLabel: t('bkp_rules_confirm_ok'),
-        message: fill(t('bkp_rules_confirm'), { ...expiring, size: fmt.bytes(expiring.bytes) }),
-      }))) return false;
-    }
+  // retention: an existing schedule sends its stored values back unchanged (the tab "Aufbewahrung" sets them);
+  // a new one without a used suggestion gets the server's default
+  const save = useBackupWrite(async (_: void) => {
     const body = {
-      name: name.trim(), cron, scope, enabled, ...r,
+      name: name.trim(), cron, scope, enabled,
       format: sentFormat,
       targetUserId: scope === 'user' ? targetUserId : null,
     };
-    if (initial) await api.put(`/admin/backups/schedules/${initial.id}`, body);
-    else await api.post('/admin/backups/schedules', body);
-    return true;
-  }, (saved) => {
-    if (!saved) return;
+    if (initial) {
+      const stored = Object.fromEntries((['retentionDays', ...KEEP_FIELDS] as const).map((k) => [k, initial[k]]));
+      await api.put(`/admin/backups/schedules/${initial.id}`, { ...body, ...stored });
+      return null;
+    }
+    const retention = applied && applied.kind === scope ? { retentionDays: applied.retentionDays, ...applied.keep } : {};
+    return (await api.post<{ id: string }>('/admin/backups/schedules', { ...body, ...retention })).id;
+  }, (id) => {
     onClose();
+    if (id) onCreated?.(id);
     return t(initial ? 'arx_bk_sched_updated' : 'arx_bk_sched_created');
   });
-
-  const interval = cronIntervalDays(cron);
-  const kept = rules && interval ? estimateKeptRuns(rules, interval) : null;
-  const lastSize = stored?.lastRunBytes ?? null;
-  const growth = stored?.growth;
-  const estimate = (n: number): string => {
-    if (sentFormat === 'snapshot') {
-      return growth?.storeBytes && growth.dailyBytes !== null
-        ? fill(t('bkp_estimate_growth'), { n, size: fmt.bytes(growth.storeBytes), growth: fmt.bytes(growth.dailyBytes) }) : fill(t('bkp_estimate_shared'), { n });
-    }
-    return lastSize ? fill(t('bkp_estimate'), { n, size: fmt.bytes(lastSize), total: fmt.bytes(n * lastSize) }) : fill(t('bkp_estimate_count'), { n });
-  };
 
   return (
     <Modal onClose={onClose} labelledBy={titleId} closeOnBackdrop={false}
@@ -127,6 +82,19 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
       </div>
 
       <div className="space-y-4 overflow-y-auto px-5 py-4">
+        {suggestion && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface-2 p-4 text-sm">
+            <p className="min-w-[14rem] flex-1 text-fg-muted">
+              <span className="block font-medium text-fg">{t('bsc_suggestion')}</span>
+              {fill(t(scope === 'full' ? 'bsc_suggest_full' : 'bsc_suggest_system'), {
+                name: t(suggestion.nameKey), days: suggestion.retentionDays,
+                time: `${String(suggestion.hour).padStart(2, '0')}:${String(suggestion.minute).padStart(2, '0')}`,
+              })}
+              {suggestion.shifted && ` ${t('bsc_suggest_shifted')}`}
+            </p>
+            <button type="button" className="btn-secondary" onClick={() => applySuggestion(suggestion)}>{t('bsc_apply')}</button>
+          </div>
+        )}
         <div>
           <label htmlFor="bk-sched-name" className="field-label">{t('arx_rt_name')}</label>
           <input id="bk-sched-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('arx_bk_sched_name_ph')} />
@@ -157,10 +125,10 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-line p-4 sm:grid-cols-2">
           <div>
             <label htmlFor="bk-sched-freq" className="field-label">{t('arx_bk_how_often')}</label>
-            <select id="bk-sched-freq" className="input" value={freq} onChange={(e) => { setCustomCron(cron); setFreq(e.target.value as ScheduleFreq); }}>
+            <select id="bk-sched-freq" className="input" value={freq} onChange={(e) => { setCustomCron(cron); setFreq(e.target.value as Cadence['kind']); }}>
               <option value="hourly">{t('arx_bk_hourly')}</option>
               <option value="daily">{t('arx_bk_daily')}</option>
               <option value="weekly">{t('arx_bk_weekly')}</option>
@@ -169,12 +137,21 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
             </select>
           </div>
           {freq === 'weekly' && (
-            <div>
-              <label htmlFor="bk-sched-weekday" className="field-label">{t('arx_bk_weekday')}</label>
-              <select id="bk-sched-weekday" className="input" value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
-                {WEEKDAYS.map((d, i) => <option key={d} value={i}>{t(d)}</option>)}
-              </select>
-            </div>
+            <fieldset className="sm:col-span-2">
+              <legend className="field-label">{t('bsc_weekdays')}</legend>
+              <div className="flex flex-wrap gap-1">
+                {WEEK_ORDER.map((d) => {
+                  const on = weekdays.includes(d);
+                  return (
+                    <button key={d} type="button" aria-pressed={on} aria-label={t(WEEKDAYS[d]!)}
+                      onClick={() => setWeekdays(on ? weekdays.filter((x) => x !== d) : [...weekdays, d].sort((a, b) => a - b))}
+                      className={`h-8 w-10 rounded border text-xs ${on ? 'border-accent-fg bg-surface-2 font-semibold text-accent-fg' : 'border-line text-fg-muted hover:text-fg'}`}>
+                      {t(WEEKDAYS[d]!).slice(0, 2)}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
           )}
           {freq === 'monthly' && (
             <div>
@@ -208,46 +185,14 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
         </div>
         <p className="text-xs text-fg-muted">{t('arx_bk_active_cron')}: <code className="font-mono">{cron}</code></p>
 
-        {copy ? <CopyRoom /> : <fieldset className="space-y-3 border-t border-line pt-4" aria-describedby="bk-rules-hint">
-          <legend className="float-left mb-1 w-full text-sm font-semibold text-fg">{t('bkp_rules_title')}</legend>
-          <p id="bk-rules-hint" className="clear-both text-sm text-fg-muted">{t('bkp_rules_hint')}</p>
-          <div role="group" aria-label={t('bkp_presets')} className="flex flex-wrap gap-2">
-            {KEEP_PRESETS.map((p) => (
-              <button key={p.key} type="button" className="btn-secondary text-xs" onClick={() => setKeep({ ...keepForm(p.rules), retentionDays: keep.retentionDays })}>{t(p.key)}</button>
-            ))}
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {(['retentionDays', ...KEEP_FIELDS] as const).map((k) => {
-              const bad = invalid.includes(k);
-              return (
-                <div key={k}>
-                  <label htmlFor={`bk-${k}`} className="field-label">{t(k === 'retentionDays' ? 'bkp_rule_days' : RULE_LABELS[k])}</label>
-                  <input id={`bk-${k}`} inputMode="numeric" autoComplete="off" className="input tabular-nums" value={keep[k]} onChange={(e) => setKeep({ ...keep, [k]: e.target.value })}
-                    aria-invalid={bad} {...(bad ? { 'aria-describedby': `bk-${k}-err` } : {})} />
-                  {bad && <p id={`bk-${k}-err`} className="mt-1 text-xs text-danger-fg">{t('bkp_rule_invalid')}</p>}
-                </div>
-              );
-            })}
-          </div>
-          {kept !== null && (
-            <p className="text-sm text-fg-muted">
-              {estimate(kept)}
-            </p>
-          )}
-          {initial && (
-            <button type="button" className="btn-secondary" disabled={!rules || preview.isPending} onClick={() => preview.mutate(rules!)}>{t('bkp_preview')}</button>
-          )}
-          <div aria-live="polite">
-            {preview.isError && <p className="text-sm text-danger-fg">{t('bkp_preview_failed')} {errorMessage(preview.error)}</p>}
-            {preview.data && <PreviewList preview={preview.data} />}
-          </div>
-        </fieldset>}
+        {copy && <CopyRoom />}
+        {!initial && <p className="text-sm text-fg-muted">{t('bsc_ret_later')}</p>}
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
         {missing && <p className="mr-auto text-sm text-fg-muted">{t(missing)}</p>}
         <button type="button" className="btn-secondary" onClick={onClose}>{t('action_cancel')}</button>
-        <button type="button" className="btn-primary" disabled={!!missing || !rules || save.isPending} onClick={() => save.mutate(rules!)}>
+        <button type="button" className="btn-primary" disabled={!!missing || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? t('action_saving') : t('action_save')}
         </button>
       </div>
@@ -265,34 +210,6 @@ function CopyRoom() {
     <div className="space-y-2 border-t border-line pt-4 text-sm text-fg-muted">
       <p>{t('bks_copy')}: <span className="tabular-nums text-fg">{fmt.bytes(data.copy.expectedBytes)}</span>. {t('bks_copy_two')}</p>
       {data.storageBudgetBytes === null ? <p>{t('bks_no_budget')}</p> : !data.copy.fits && <Notice tone="warn">{fill(t('bks_copy_missing'), { size: fmt.bytes(data.copy.missingBytes) })}</Notice>}
-    </div>
-  );
-}
-
-function PreviewList({ preview }: { preview: RetentionPreview }) {
-  const t = useT();
-  const fmt = useFmt();
-  const { expiring, runs } = preview;
-  if (runs.length === 0) return <p className="text-sm text-fg-muted">{t('bkp_preview_empty')}</p>;
-  return (
-    <div className="space-y-2">
-      <p className={`text-sm ${expiring.archives ? 'text-warning-fg' : 'text-fg'}`}>
-        {expiring.archives ? fill(t('bkp_preview_expiring'), { ...expiring, size: fmt.bytes(expiring.bytes) }) : t('bkp_preview_none')}
-      </p>
-      <ul tabIndex={0} aria-label={t('bkp_preview')} className="max-h-48 divide-y divide-line overflow-y-auto rounded border border-line text-sm">
-        {runs.map((r) => (
-          <li key={r.id} className="flex flex-wrap justify-between gap-x-3 px-3 py-1.5">
-            <span className="tabular-nums text-fg">{fmt.date(r.createdAt)}</span>
-            {r.expiringArchives > 0 ? (
-              <span className="text-warning-fg">
-                {r.expiringArchives === r.archives ? t('bkp_preview_goes') : fill(t('bkp_preview_part'), { n: r.expiringArchives, total: r.archives })}
-              </span>
-            ) : r.keepReasons.length > 0 && (
-              <span className="text-fg-muted">{fill(t('bkp_preview_kept'), { reasons: r.keepReasons.map((k) => t(KEEP_REASON_KEYS[k])).join(', ') })}</span>
-            )}
-          </li>
-        ))}
-      </ul>
     </div>
   );
 }

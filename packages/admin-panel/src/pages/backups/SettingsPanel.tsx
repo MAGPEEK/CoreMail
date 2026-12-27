@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, KeyRound, MinusCircle, PauseCircle, Pencil, Play, Plus, Trash2, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, KeyRound, MinusCircle, Plus, XCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { Can } from '../../components/Can.js';
@@ -11,15 +11,16 @@ import { SaveBar } from '../../components/SaveBar.js';
 import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { useAccessStore } from '../../store/access.js';
-import { errorMessage } from '../../lib/errors.js';
-import { backupCoverage, describeCron, formatLabel, needsRecommendedSetup, type CoverageState } from '../../lib/backupRestore.js';
-import { copiesAtOnce, isSwitchable, switchFigures } from '../../lib/backupImport.js';
-import { fill, scheduleStatusLabel, withoutTiers, KEEP_FIELDS, KEEP_REASON_KEYS, RECOMMENDED_TIERS, type KeepField, type KeepReason, type RetentionPreview } from '../../lib/backupOverview.js';
+import { backupCoverage, type CoverageState } from '../../lib/backupRestore.js';
+import { copiesAtOnce } from '../../lib/backupImport.js';
+import { fill } from '../../lib/backupOverview.js';
 import { ImportSection, IMPORT_SECTION_ID } from './ImportSection.js';
+import { RetentionTab } from './RetentionTab.js';
+import { ScheduleCard } from './ScheduleCard.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
 import { StorageBudget } from './StorageSettings.js';
 import {
-  BACKUPS_KEY, LoadError, Notice, StateText, useBackupUsers, useBackupWrite, useFmt, useErrorText, useRecommendedSetup, useSchedules, useStorageRoom, type BackupSchedule,
+  openSettingsTab, scheduleCardId, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useFmt, useErrorText, useSchedules, useStorageRoom, type BackupSchedule,
 } from './shared.js';
 
 interface EncryptionState { encrypted: boolean; keySource: 'env' | 'derived' | null; keyId?: string; error?: string }
@@ -29,7 +30,6 @@ interface ObjectLockState {
   settings: ObjectLockSettings;
   bucket: { available: true } | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string };
 }
-interface RetentionSettings { manualRetentionDays: number | null }
 
 /** "Einstellungen" of the backups (area servers read; changes as noted per section). */
 export function SettingsPanel({ onClose, onStarted }: { onClose: () => void; onStarted: () => void }) {
@@ -39,7 +39,7 @@ export function SettingsPanel({ onClose, onStarted }: { onClose: () => void; onS
   return (
     <EditPanel kind="backups" title={t('bkp_settings')} subtitle={t('nav_backups')} onClose={onClose} tabs={[
       { id: 'schedules', label: t('bkp_set_schedules'), content: <Schedules onStarted={onStarted} /> },
-      { id: 'manual', label: t('bkp_set_manual'), content: <ManualRetention canWrite={orgAdmin} /> },
+      { id: 'retention', label: t('bsc_ret_title'), content: <RetentionTab canWriteManual={orgAdmin} /> },
       { id: 'storage', label: t('bkp_set_storage'), content: <StorageBudget canWrite={orgAdmin} /> },
       { id: 'protection', label: t('bkp_set_protection'), content: <><Encryption /><ObjectLock canWrite={orgAdmin} /></> },
     ]} />
@@ -48,22 +48,26 @@ export function SettingsPanel({ onClose, onStarted }: { onClose: () => void; onS
 
 // ─── Schedules ──────────────────────────────────────────────────────────────
 
-const KEEP_REASON_OF: Record<KeepField, KeepReason> = { keepLast: 'last', keepDaily: 'daily', keepWeekly: 'weekly', keepMonthly: 'monthly', keepYearly: 'yearly' };
+/** The time, again every minute: the cards count down to the next run. */
+function useNow(): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
 
 function Schedules({ onStarted }: { onStarted: () => void }) {
   const t = useT();
-  const fmt = useFmt();
   const confirm = useConfirm();
+  const now = useNow();
   const { data: schedules, isError, refetch } = useSchedules(true);
   const { data: users = [] } = useBackupUsers();
   const [editing, setEditing] = useState<BackupSchedule | 'new' | null>(null);
-  const setup = useRecommendedSetup();
+  const [created, setCreated] = useState<string | null>(null);
   const runNow = useBackupWrite((id: string) => api.post(`/admin/backups/schedules/${id}/run-now`, {}), () => { onStarted(); return t('arx_bk_sched_triggered'); });
   const remove = useBackupWrite((id: string) => api.delete(`/admin/backups/schedules/${id}`), () => t('arx_bk_sched_deleted'));
-  // only adds rules (they add up), so it can never remove a backup — no preview needed
-  const applyTiers = useBackupWrite(async (list: BackupSchedule[]) => {
-    for (const s of list) await api.put(`/admin/backups/schedules/${s.id}`, RECOMMENDED_TIERS);
-  }, () => t('bkp_tiers_applied'));
   // future runs only; what the old ZIP backups would free is counted right away and shown below
   const toIncremental = useBackupWrite(async (s: BackupSchedule) => {
     await api.put(`/admin/backups/schedules/${s.id}`, { format: 'snapshot' });
@@ -74,88 +78,43 @@ function Schedules({ onStarted }: { onStarted: () => void }) {
   });
 
   if (!schedules) return isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>;
-  const ageOnly = schedules.filter((s) => !s.secondCopy && withoutTiers(s));
-  const rulesText = (s: BackupSchedule) => [
-    fill(t('bkp_rules_short'), { days: s.retentionDays }), ...KEEP_FIELDS.filter((k) => s[k]).map((k) => `${s[k]} ${t(KEEP_REASON_KEYS[KEEP_REASON_OF[k]])}`),
-  ].join(', ');
   const askDelete = async (s: BackupSchedule) => {
     if (await confirm({ title: t('arx_bk_sched_delete_title').replace('{name}', s.name), message: t('arx_bk_sched_delete_msg'), confirmLabel: t('action_delete') })) remove.mutate(s.id);
   };
+  const create = (className: string) => (
+    <Can area="servers" access="write" mode="hide">
+      <button type="button" className={className} onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" />{t('bsc_create')}</button>
+    </Can>
+  );
 
   return (
     <>
-      {ageOnly.length > 0 && (
-        <Notice tone="info" action={
-          <Can area="servers" access="write" mode="hide">
-            <button type="button" className="btn-secondary" disabled={applyTiers.isPending} onClick={() => applyTiers.mutate(ageOnly)}>{t('bkp_tiers_apply')}</button>
-          </Can>
-        }>{fill(t('bkp_tiers_notice'), { names: ageOnly.map((s) => s.name).join(', ') })}</Notice>
+      {created && (
+        <Notice tone="info" action={<button type="button" className="underline hover:no-underline" onClick={() => openSettingsTab('retention', scheduleCardId(created))}>{t('bsc_ret_set')}</button>}>
+          {t('bsc_ret_created')}
+        </Notice>
       )}
-      <ul className="divide-y divide-line rounded border border-line">
-        {schedules.length === 0 && <li className="px-4 py-6 text-center text-sm text-fg-muted">{t('arx_bk_no_schedules')}</li>}
-        {schedules.map((s) => (
-          <li key={s.id} className="flex flex-wrap items-start gap-3 px-4 py-3 text-sm">
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="flex flex-wrap items-center gap-2 font-medium text-fg">
-                {s.name}
-                <span className={`inline-flex items-center gap-1 text-xs font-normal ${s.enabled ? 'text-success-fg' : 'text-fg-muted'}`}>
-                  {s.enabled ? <CheckCircle2 size={14} aria-hidden="true" /> : <PauseCircle size={14} aria-hidden="true" />}{t(s.enabled ? 'arx_active' : 'bkp_sched_off')}
-                </span>
-              </p>
-              <p className="text-fg-muted">
-                {s.scope === 'full' ? t('arx_bk_scope_full') : s.scope === 'system' ? t('arx_bk_scope_system')
-                  : t('arx_bk_scope_user').replace('{email}', users.find((u) => u.id === s.targetUserId)?.email ?? s.targetUserId ?? '—')}
-                {s.scope !== 'system' && ` · ${s.secondCopy ? t('bkp_fmt_copy') : s.format === 'snapshot' ? t('bkp_fmt_snapshot') : fill(t('bkp_fmt_full_copy'), { format: formatLabel(s.format, '') })}`} · {describeCron(s.cron)} <code className="font-mono text-xs">({s.cron})</code>
-              </p>
-              <p className="text-fg-muted">{t('bkp_col_keep')}: {s.secondCopy ? t('bkp_copy_keep') : rulesText(s)}</p>
-              <p className="flex flex-wrap items-center gap-2 text-fg-muted">
-                {t('arx_rt_last_run')}: {s.lastRunAt && <span className="tabular-nums">{fmt.date(s.lastRunAt)}</span>} <StateText label={scheduleStatusLabel(s.lastStatus)} />
-              </p>
-              {isSwitchable(s) && <SwitchOffer schedule={s} busy={toIncremental.isPending} onSwitch={() => toIncremental.mutate(s)} />}
-            </div>
-            <Can area="servers" access="write" mode="hide">
-              <div className="flex">
-                <button type="button" className="btn-icon p-1.5" disabled={runNow.isPending} onClick={() => runNow.mutate(s.id)} title={t('arx_bk_run_now')} aria-label={`${t('arx_bk_run_now')}: ${s.name}`}><Play size={16} aria-hidden="true" /></button>
-                <button type="button" className="btn-icon p-1.5" onClick={() => setEditing(s)} title={t('action_edit')} aria-label={`${t('action_edit')}: ${s.name}`}><Pencil size={16} aria-hidden="true" /></button>
-                <button type="button" className="btn-icon p-1.5 hover:text-danger-fg" disabled={remove.isPending} onClick={() => void askDelete(s)} title={t('action_delete')} aria-label={`${t('action_delete')}: ${s.name}`}><Trash2 size={16} aria-hidden="true" /></button>
-              </div>
-            </Can>
-          </li>
-        ))}
-      </ul>
-      <Can area="servers" access="write" mode="hide">
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-secondary" onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" /> {t('arx_bk_sched_new')}</button>
-          {needsRecommendedSetup(schedules) && (
-            <button type="button" className="btn-secondary" disabled={setup.isPending} onClick={() => void setup.ask()}>{t('arx_bk_setup_recommended')}</button>
-          )}
+      {schedules.length === 0 ? (
+        <div className="card flex flex-col items-center gap-3 py-8 text-center">
+          <p className="text-sm text-fg-muted">{t('bsc_empty')}</p>
+          {create('btn-primary')}
         </div>
-      </Can>
+      ) : (
+        <>
+          <div className="flex justify-end">{create('btn-secondary')}</div>
+          <ul className="space-y-3">
+            {schedules.map((s) => (
+              <ScheduleCard key={s.id} schedule={s} users={users} now={now}
+                runBusy={runNow.isPending} removeBusy={remove.isPending} switchBusy={toIncremental.isPending}
+                onRun={() => runNow.mutate(s.id)} onEdit={() => setEditing(s)} onDelete={() => void askDelete(s)} onRetention={() => openSettingsTab('retention', scheduleCardId(s.id))} onSwitch={() => toIncremental.mutate(s)} />
+            ))}
+          </ul>
+        </>
+      )}
       <ImportSection />
       <Coverage schedules={schedules} />
-      {editing && <ScheduleEditor initial={editing === 'new' ? null : editing} users={users} onClose={() => setEditing(null)} />}
+      {editing && <ScheduleEditor initial={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onCreated={setCreated} />}
     </>
-  );
-}
-
-/** A schedule that writes a complete copy every time: what it uses and the button to change it. */
-function SwitchOffer({ schedule, busy, onSwitch }: { schedule: BackupSchedule; busy: boolean; onSwitch: () => void }) {
-  const t = useT();
-  const fmt = useFmt();
-  const { data } = useQuery<RetentionPreview>({
-    queryKey: [BACKUPS_KEY, 'retention-preview', schedule.id], queryFn: () => api.post<RetentionPreview>(`/admin/backups/schedules/${schedule.id}/retention-preview`, {}),
-    staleTime: 5 * 60_000, meta: { silentError: true },
-  });
-  const figures = data ? switchFigures(data) : null;
-  return (
-    <div className="space-y-1 pt-1">
-      <p className="text-fg-muted">
-        {figures ? fill(t('bkp_switch_saving'), { n: figures.n, total: fmt.bytes(figures.total), one: fmt.bytes(figures.one) }) : t('bkp_switch_hint')}
-      </p>
-      <Can area="servers" access="write" mode="hide">
-        <button type="button" className="btn-secondary" disabled={busy} onClick={onSwitch} aria-label={`${t('bkp_switch')}: ${schedule.name}`}>{t('bkp_switch')}</button>
-      </Can>
-    </div>
   );
 }
 
@@ -181,59 +140,6 @@ function Coverage({ schedules }: { schedules: BackupSchedule[] }) {
         ))}
       </ul>
     </section>
-  );
-}
-
-// ─── Manual backups ─────────────────────────────────────────────────────────
-
-function ManualRetention({ canWrite }: { canWrite: boolean }) {
-  const t = useT();
-  const { data, isError, refetch } = useQuery<RetentionSettings>({
-    queryKey: [BACKUPS_KEY, 'retention-settings'], queryFn: () => api.get<RetentionSettings>('/admin/backups/settings/retention'),
-  });
-  if (!data) return isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>;
-  return <ManualRetentionForm key={String(data.manualRetentionDays)} stored={data.manualRetentionDays} canWrite={canWrite} />;
-}
-
-function ManualRetentionForm({ stored, canWrite }: { stored: number | null; canWrite: boolean }) {
-  const t = useT();
-  const confirm = useConfirm();
-  const [on, setOn] = useState(stored !== null);
-  const [days, setDays] = useState(stored ?? 90);
-  const value = on ? days : null;
-  const dirty = value !== stored;
-  useReportDirty(dirty);
-  const valid = !on || (Number.isInteger(days) && days >= 1 && days <= 3650);
-  const warning = fill(t('bkp_manual_warn'), { days });
-  const save = useBackupWrite((v: number | null) => api.put('/admin/backups/settings/retention', { manualRetentionDays: v }), () => t('bkp_manual_saved'));
-  const onSave = async () => {
-    if (value !== null && !(await confirm({ title: t('bkp_manual_confirm_title'), message: warning, confirmLabel: t('bkp_manual_confirm_ok') }))) return;
-    save.mutate(value);
-  };
-  return (
-    <>
-      {!canWrite && <p className="text-sm text-fg-muted">{t('bkp_manual_readonly')}</p>}
-      <fieldset disabled={!canWrite} className="space-y-3">
-        <legend className="mb-2 text-sm font-semibold text-fg">{t('bkp_manual_title')}</legend>
-        <label className="flex items-center gap-2 text-sm text-fg">
-          <input type="radio" name="bk-manual" className="accent-accent" checked={!on} onChange={() => setOn(false)} />{t('bkp_manual_keep')}
-        </label>
-        <label className="flex items-center gap-2 text-sm text-fg">
-          <input type="radio" name="bk-manual" className="accent-accent" checked={on} onChange={() => setOn(true)} />{t('bkp_manual_expire')}
-        </label>
-        {on && (
-          <div className="max-w-xs">
-            <label htmlFor="bk-manual-days" className="field-label">{t('bkp_manual_days')}</label>
-            <NumberInput id="bk-manual-days" className="input" min={1} max={3650} value={days} onValueChange={setDays} />
-          </div>
-        )}
-      </fieldset>
-      {on && <Notice tone="warn">{warning}</Notice>}
-      {dirty && (
-        <SaveBar count={1} saving={save.isPending} canWrite={canWrite && valid} error={save.error ? errorMessage(save.error) : null}
-          onSave={() => void onSave()} onDiscard={() => { save.reset(); setOn(stored !== null); setDays(stored ?? 90); }} />
-      )}
-    </>
   );
 }
 
