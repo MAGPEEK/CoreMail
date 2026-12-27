@@ -53,7 +53,7 @@ export function limitInput(on: boolean, text: string, usedBytes: number): { byte
 // ── External storage for the ZIP copy ──
 
 export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
-export type TargetField = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory';
+export type TargetField = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory' | 'sizeGb';
 export type StoredTarget = { kind: TargetKind; mode: 'overflow' | 'always'; hostKey: string; hasSecret: boolean } & Partial<Record<TargetField, string>>;
 /** `elsewhere`: copies on an external storage that is not the one set up now. */
 /** A step is null when it was not reached, or must not be told (before the storage returned what was written to it). */
@@ -106,12 +106,12 @@ export interface TargetForm { kind: FormKind; mode: 'overflow' | 'always'; field
 
 export const FORM_KINDS: readonly FormKind[] = ['s3', 'c2', 'azure', 'sftp', 'folder'];
 export const TARGET_FIELDS: Record<TargetKind, readonly TargetField[]> = {
-  s3: ['endpoint', 'region', 'bucket', 'accessKey'], azure: ['containerUrl'], sftp: ['host', 'port', 'user', 'directory'], folder: [],
+  s3: ['endpoint', 'region', 'bucket', 'accessKey', 'sizeGb'], azure: ['containerUrl', 'sizeGb'], sftp: ['host', 'port', 'user', 'directory'], folder: [],
 };
 export const KIND_KEYS: Record<FormKind, TranslationKey> = { s3: 'bkxt_kind_s3', c2: 'bkxt_kind_c2', azure: 'bkxt_kind_azure', sftp: 'bkxt_kind_sftp', folder: 'bkxt_kind_folder' };
 export const FIELD_KEYS: Record<TargetField, TranslationKey> = {
   endpoint: 'bkxt_f_endpoint', region: 'bkxt_f_region', bucket: 'bkxt_f_bucket', accessKey: 'bkxt_f_accessKey', containerUrl: 'bkxt_f_containerUrl',
-  host: 'bkxt_f_host', port: 'bkxt_f_port', user: 'bkxt_f_user', directory: 'bkxt_f_directory',
+  host: 'bkxt_f_host', port: 'bkxt_f_port', user: 'bkxt_f_user', directory: 'bkxt_f_directory', sizeGb: 'bkxt_f_sizeGb',
 };
 export const FIELD_HINTS: Partial<Record<TargetField, string>> = {
   endpoint: 'https://s3.example.com', region: 'us-east-1', containerUrl: 'https://account.blob.example.net/container', port: '22', directory: '/backups',

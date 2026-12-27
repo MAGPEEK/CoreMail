@@ -9,7 +9,7 @@ import { isSnapshotKey } from '../store/object-codec.js';
 import { dailyGrowth, isImported, metaOf } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { detectCapacity, type Capacity } from './storage-detect.js';
-import { copyTarget, folderPath, folderSize, isExternalKey, loadTarget, targetId, type TargetKind, type TargetMode } from '../upload/copy-target.js';
+import { bookedBytes, copyTarget, folderPath, folderSize, isExternalKey, loadTarget, targetId, type TargetKind, type TargetMode } from '../upload/copy-target.js';
 import { place, storeMovedAt, storePlace } from '../upload/s3.js';
 
 /** Size of a ZIP archive against the size of the messages in it (measured, docs/plans/backup-incremental.md). */
@@ -104,16 +104,26 @@ async function expectedCopyBytes(): Promise<number> {
   return Math.max(Math.ceil(Number(logical) * ZIP_RATIO), last);
 }
 
-/** Size of the external storage while all backups lie on it: a folder tells, a bucket or a container does not. */
+/** Size of the external storage while all backups lie on it: a folder tells, for a bucket or a container the booked size counts. */
 async function targetCapacity(): Promise<Capacity> {
-  const size = (await loadTarget())?.kind === 'folder' ? await folderSize(folderPath()) : null;
+  const target = await loadTarget();
+  const totalBytes = bookedBytes(target);
+  if (totalBytes !== null) return { totalBytes, freeBytes: null, source: 'unknown', detectedAt: new Date(), detail: 'external:booked-size' };
+  const size = target?.kind === 'folder' ? await folderSize(folderPath()) : null;
   return size ? { ...size, source: 'volume', detectedAt: new Date() } : { totalBytes: null, freeBytes: null, source: 'unknown', detectedAt: new Date(), detail: 'external:no-size' };
 }
 
+/** Of a booked size only the total is known: what backups do not use of it counts as free. */
+export const withBookedFree = (c: Capacity, stored: number): Capacity =>
+  (c.detail === 'external:booked-size' && c.totalBytes !== null ? { ...c, freeBytes: Math.max(0, c.totalBytes - stored) } : c);
+
+/** Capacity of the storage the backups lie on now. */
+export const activeCapacity = async (opts: { force?: boolean } = {}): Promise<Capacity> => ((await place()).main === 'target' ? targetCapacity() : detectCapacity(opts));
+
 export async function storageRoom(now: Date = new Date(), opts: { force?: boolean } = {}): Promise<StorageRoom> {
   const onTarget = (await place()).main === 'target';
-  const [capacity, settings, all, counted, runs, expectedBytes, target] = await Promise.all([
-    onTarget ? targetCapacity() : detectCapacity(opts),
+  const [detected, settings, all, counted, runs, expectedBytes, target] = await Promise.all([
+    activeCapacity(opts),
     prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storageBudgetBytes: true } }),
     prisma.backupJob.findMany({ where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, select: { downloadUrl: true, sizeBytes: true, progressMeta: true, createdAt: true } }),
     prisma.backupStoreRun.findFirst({ where: { kind: 'check', bytesTotal: { not: null } }, orderBy: { startedAt: 'desc' }, select: { bytesTotal: true } }),
@@ -126,8 +136,13 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
   ]);
   // copies on the external storage take no room here
   const archives = all.filter((a) => !isExternalKey(a.downloadUrl));
+  const externalBytes = all.filter((a) => isExternalKey(a.downloadUrl)).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0);
   const limit = settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes);
   const used = archives.reduce((n, a) => n + archiveBytes(a, counted !== null), Number(counted?.bytesTotal ?? 0n));
+  const thereBytes = externalBytes + (onTarget ? used : 0);
+  const capacity = withBookedFree(detected, thereBytes);
+  const booked = bookedBytes(target);
+  const bookedFree = booked === null ? null : Math.max(0, booked - thereBytes);
   const budget = effectiveBudget(detectedRoom(capacity, used), limit);
   const reserve = storeReserve(budget ?? 0, dailyGrowth(runs.filter((r) => !isImported(r)).map((r) => ({ createdAt: r.createdAt, sizeBytes: Number(r.sizeBytes ?? 0n) }))));
   const missingBytes = missingRoom({ budget, used, reserve }, expectedBytes);
@@ -135,12 +150,11 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
   // with all backups on the external storage the copy lies there like everything else: nothing is sent "out"
   const next = !!target && !onTarget && (target.mode === 'always' || missingBytes > 0);
   const external = target && {
-    kind: target.kind, mode: target.mode, id: targetId(target), next, freeBytes: await externalFree(),
-    storedBytes: all.filter((a) => isExternalKey(a.downloadUrl)).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0),
+    kind: target.kind, mode: target.mode, id: targetId(target), next, freeBytes: await externalFree() ?? bookedFree, storedBytes: thereBytes,
   };
   return {
     storageBudgetBytes: limit, budgetBytes: budget, usedBytes: used, reserveBytes: reserve,
-    detection: { ...measured, usedBytes: used, source: source === 'unknown' && limit !== null ? 'manual' : source },
+    detection: { ...measured, usedBytes: used, source: source === 'unknown' && budget !== null ? 'manual' : source },
     copy: { expectedBytes, fits: missingBytes === 0, missingBytes, storedBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0) },
     peakBytes: used + (next ? 0 : expectedBytes),
     external,

@@ -62,7 +62,7 @@ test('external storage: only the fields of the chosen kind are sent, a secret on
   assert.deepEqual(targetBody({ kind: 's3', mode: 'overflow', secret: 's', fields: { endpoint: 'https://s3.ex.test', bucket: 'b', accessKey: 'a', host: 'old' } }, 'SHA256:y'),
     { kind: 's3', mode: 'overflow', endpoint: 'https://s3.ex.test', bucket: 'b', accessKey: 'a', secret: 's' });
   assert.deepEqual(targetBody({ kind: 'folder', mode: 'overflow', secret: 's', fields: { directory: '/etc' } }), { kind: 'folder', mode: 'overflow' });
-  assert.deepEqual(formOf(null), { kind: 's3', mode: 'overflow', secret: '', fields: { endpoint: '', region: '', bucket: '', accessKey: '' } });
+  assert.deepEqual(formOf(null), { kind: 's3', mode: 'overflow', secret: '', fields: { endpoint: '', region: '', bucket: '', accessKey: '', sizeGb: '' } });
 
   // deleting a run finds its archives on the external storage too
   const { fullRunKeys } = await import('./backupOverview.ts');

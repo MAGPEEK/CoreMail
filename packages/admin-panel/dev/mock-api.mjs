@@ -406,7 +406,7 @@ function storageRoom() {
   return {
     storageBudgetBytes: limit, budgetBytes: budget, usedBytes, reserveBytes, detection: { ...detected, usedBytes, detectedAt: storageCheckedAt },
     copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes, storedBytes: 240e9 }, peakBytes: usedBytes + COPY_BYTES,
-    external: backupState.copyTarget ? { kind: backupState.copyTarget.kind, mode: backupState.copyTarget.mode, id: '0123456789', next: backupState.copyTarget.mode === 'always' || missingBytes > 0, storedBytes: MOCK_COPY ? 96e9 : 0, freeBytes: process.env.MOCK_COPY_FREE ? 1800e9 : null } : null,
+    external: backupState.copyTarget ? { kind: backupState.copyTarget.kind, mode: backupState.copyTarget.mode, id: '0123456789', next: backupState.copyTarget.mode === 'always' || missingBytes > 0, storedBytes: MOCK_COPY ? 96e9 : 0, freeBytes: process.env.MOCK_COPY_FREE ? 1800e9 : backupState.copyTarget.sizeGb ? backupState.copyTarget.sizeGb * 2 ** 30 - (MOCK_COPY ? 96e9 : 0) : null } : null,
   };
 }
 

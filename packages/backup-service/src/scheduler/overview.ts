@@ -10,8 +10,7 @@ import { storeOverview } from '../store/check.js';
 import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
 import { backupHealth, type HealthInput, type HealthReason } from './backup-health.js';
 import { DELETE_FAILED, metaOf, runResult, type EndResult, type RunResult } from './backup-runs.js';
-import { archiveBytes, COPY_RUN, detectedRoom, effectiveBudget } from './storage-budget.js';
-import { detectCapacity } from './storage-detect.js';
+import { activeCapacity, withBookedFree, archiveBytes, COPY_RUN, detectedRoom, effectiveBudget } from './storage-budget.js';
 import { utcRange } from './run-list.js';
 
 const DAY_MS = 86_400_000;
@@ -125,7 +124,7 @@ export async function buildOverview(
   const copyRuns = (await prisma.backupJob.findMany({ where: COPY_RUN, select: { id: true } })).map((j) => j.id);
   const copySchedules = (await prisma.backupSchedule.findMany({ where: { secondCopy: true }, select: { id: true } })).map((s) => s.id);
   const [storeReachable, tempFreeBytes, capacity, schedules, archives, monthRuns, recentRuns, lastRun, lastFull, lastCopy, goodCopy, settings] = await Promise.all([
-    probes.store(), probes.tempFree(), detectCapacity(),
+    probes.store(), probes.tempFree(), activeCapacity(),
     prisma.backupSchedule.findMany({ where: { enabled: true } }),
     prisma.backupJob.findMany({
       where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
@@ -197,7 +196,7 @@ export async function buildOverview(
     storage: {
       bytes: storedBytes, runs: new Set(archives.map((a) => a.parentJobId ?? a.id)).size,
       copyBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0),
-      budgetBytes: effectiveBudget(detectedRoom(capacity, storedBytes), settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes)),
+      budgetBytes: effectiveBudget(detectedRoom(withBookedFree(capacity, storedBytes), storedBytes), settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes)),
       store: care && {
         bytes: care.store?.bytes ?? null, objects: care.store?.objects ?? null, dedupFactor: care.dedupFactor,
         lastCheckAt: care.lastCheck?.startedAt ?? null, checkFailed: care.lastCheck?.status === 'FAILED',

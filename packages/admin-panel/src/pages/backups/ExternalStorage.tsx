@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
@@ -46,7 +46,7 @@ export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrit
   );
 }
 
-function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
+function Figure({ label, value, note }: { label: string; value: string; note?: ReactNode }) {
   return (
     <div>
       <dt className="text-xs text-fg-muted">{label}</dt>
@@ -196,8 +196,9 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
       <p className="break-words text-sm text-fg-muted">{t(KIND_KEYS[formKind(target)])} · <span className="text-fg">{targetPlace(target, view.folderPath)}</span></p>
       <dl className="grid gap-x-4 gap-y-3 [grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr))]">
         {room.external?.freeBytes != null
-          ? <Figure label={t('bkxt_fig_free')} value={fmt.bytes(room.external.freeBytes)} />
-          : <Figure label={t('bkxt_fig_free')} value="—" note={t('bkxt_fig_free_none')} />}
+          ? <Figure label={t('bkxt_fig_free')} value={fmt.bytes(room.external.freeBytes)} {...(target.sizeGb ? { note: fill(t('bkst_of_total'), { total: fmt.bytes(Number(target.sizeGb) * 1024 ** 3) }) } : {})} />
+          : <Figure label={t('bkxt_fig_free')} value="—" note={canWrite && (target.kind === 's3' || target.kind === 'azure')
+            ? <button type="button" className="underline hover:no-underline" onClick={onEdit}>{t('bkxt_size_set')}</button> : t('bkxt_fig_free_none')} />}
         <Figure label={t('bkxt_fig_stored')} value={fmt.bytes(room.external?.storedBytes ?? 0)} />
         <Figure label={t('bkxt_fig_last')} value={last ? t(last.ok ? 'bkxt_last_ok' : 'bkxt_last_failed') : t('bkxt_last_none')} {...(last ? { note: fmt.date(last.at) } : {})} />
       </dl>
@@ -298,7 +299,7 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
   // a new password for the server that showed another key keeps its notice: it is what the confirmation needs
   const change = (patch: Partial<TargetForm>) => { if (!(shown?.changed && Object.keys(patch).join() === 'secret')) setFingerprint(null); setForm({ ...form, ...patch }); };
   const keepsSecret = !!view.target?.hasSecret && formKind(view.target) === form.kind && (form.kind !== 'c2' || view.target.endpoint === form.fields.endpoint);
-  const fields: readonly TargetField[] = form.kind === 'c2' ? ['bucket', 'accessKey'] : TARGET_FIELDS[form.kind];
+  const fields: readonly TargetField[] = form.kind === 'c2' ? ['bucket', 'accessKey', 'sizeGb'] : TARGET_FIELDS[form.kind];
   const folderMissing = form.kind === 'folder' && !view.folderPath;
   const fmt = useFmt();
   return (
@@ -318,8 +319,10 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
       {fields.map((f) => (
         <div key={f}>
           <label htmlFor={`${id}-${f}`} className="field-label">{t(FIELD_KEYS[f])}</label>
-          <input id={`${id}-${f}`} className="input" autoComplete="off" spellCheck={false} autoCapitalize="off" inputMode={f === 'port' ? 'numeric' : 'text'}
-            placeholder={FIELD_HINTS[f]} required={f !== 'port' && f !== 'region'} value={form.fields[f] ?? ''} onChange={(e) => change({ fields: { ...form.fields, [f]: e.target.value } })} />
+          <input id={`${id}-${f}`} className="input" autoComplete="off" spellCheck={false} autoCapitalize="off" inputMode={f === 'port' || f === 'sizeGb' ? 'numeric' : 'text'}
+            {...(f === 'sizeGb' ? { pattern: '\\s*[1-9][0-9]{0,6}\\s*', 'aria-describedby': `${id}-size-hint` } : {})}
+            placeholder={FIELD_HINTS[f]} required={f !== 'port' && f !== 'region' && f !== 'sizeGb'} value={form.fields[f] ?? ''} onChange={(e) => change({ fields: { ...form.fields, [f]: e.target.value } })} />
+          {f === 'sizeGb' && <p id={`${id}-size-hint`} className="mt-1 text-xs text-fg-muted">{t('bkxt_size_hint')}</p>}
         </div>
       ))}
       {form.kind === 'folder' ? (

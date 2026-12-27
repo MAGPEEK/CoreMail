@@ -562,3 +562,30 @@ test('a request to the blob storage never ends the process: an answer with a sta
     server.close();
   }
 });
+
+test('the booked size of a storage that tells none: what is free is worked out, before and after all backups moved there', async () => {
+  const { storageRoom } = await import('../scheduler/storage-budget.js');
+  const { resetPlace } = await import('./s3.js');
+  jobs.add({ id: 'snap', scope: 'full', format: 'snapshot', status: 'COMPLETED', logicalBytes: 1000n, sizeBytes: 500n });
+  assert.deepEqual([(await local('PUT', { ...s3(), sizeGb: '0' })).status, (await local('PUT', { ...s3(), sizeGb: '1,5' })).status], [400, 400]);
+  assert.equal((await local('PUT', s3())).status, 200);
+  assert.deepEqual([(await storageRoom()).external?.freeBytes, 'sizeGb' in stored()!], [null, false]);
+  assert.equal((await local('PUT', { ...s3(), sizeGb: '10' })).status, 200);
+  const { targetId, loadTarget } = await import('./copy-target.js');
+  jobs.add({ id: 'c', scope: 'user', status: 'COMPLETED', downloadUrl: `full-backup/2026-12-01/r.ext.${targetId((await loadTarget())!)}/a.zip.enc`, sizeBytes: BigInt(1024 ** 3) });
+  jobs.add({ id: 'h', scope: 'user', status: 'COMPLETED', downloadUrl: 'full-backup/2026-12-01/r/a.zip.enc', sizeBytes: BigInt(2 * 1024 ** 3) });
+  const gb = (n: number | null | undefined): number | null => (n == null ? null : n / 1024 ** 3);
+  const look = async () => { const r = await storageRoom(); return [gb(r.external?.freeBytes), gb(r.external?.storedBytes), gb(r.detection.totalBytes), gb(r.detection.freeBytes)]; };
+  assert.deepEqual(await look(), [9, 1, null, null], 'the main storage is not sized by it');
+  (settings.rows[0] as Row)['mainOnTarget'] = true;
+  resetPlace();
+  try {
+    assert.deepEqual(await look(), [7, 3, 10, 7]);
+    // more than booked is stored: nothing is free, never less than that
+    jobs.add({ id: 'big', scope: 'user', status: 'COMPLETED', downloadUrl: 'full-backup/2026-12-02/r/a.zip.enc', sizeBytes: BigInt(20 * 1024 ** 3) });
+    assert.deepEqual((await look())[3], 0);
+  } finally {
+    (settings.rows[0] as Row)['mainOnTarget'] = false;
+    resetPlace();
+  }
+});

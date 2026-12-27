@@ -22,7 +22,7 @@ import { addressAllowed, assertHost, guardedFetch, guardedLookup, resolveHost, t
 export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
 /** overflow = only a copy that does not fit the main storage goes here; always = every copy. */
 export type TargetMode = 'overflow' | 'always';
-type Field = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory';
+type Field = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory' | 'sizeGb';
 
 /** `placedAt`: since when the storage is at this place (set when it is saved; a new secret or mode keeps it). */
 export type TargetConfig = { kind: TargetKind; mode: TargetMode; secret: string; hostKey: string; placedAt?: string } & Partial<Record<Field, string>>;
@@ -551,8 +551,9 @@ export async function checkTarget(c: TargetConfig, env: Record<string, string | 
 // ── Settings ──
 
 const FIELDS: Record<TargetKind, readonly Field[]> = {
-  s3: ['endpoint', 'region', 'bucket', 'accessKey'],
-  azure: ['containerUrl'],
+  // sizeGb: the size an admin has booked, for storages whose protocol tells none; may be left out
+  s3: ['endpoint', 'region', 'bucket', 'accessKey', 'sizeGb'],
+  azure: ['containerUrl', 'sizeGb'],
   sftp: ['host', 'port', 'user', 'directory'],
   folder: [],
 };
@@ -580,7 +581,11 @@ const VALID: Record<Field, (v: string, insecure: boolean) => boolean> = {
   port: (v) => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65_535,
   user: (v) => /^[\x21-\x7e]{1,100}$/.test(v),
   directory: (v) => /^\/[\x20-\x7e]{0,400}$/.test(v) && !v.split('/').includes('..'),
+  sizeGb: (v) => /^[1-9]\d{0,6}$/.test(v),
 };
+
+/** The booked size in bytes; null = not entered. */
+export const bookedBytes = (t: TargetConfig | null): number | null => (t?.sizeGb ? Number(t.sizeGb) * 1024 ** 3 : null);
 
 export type TargetInputCode = 'COPY_TARGET_INVALID' | 'COPY_TARGET_INSECURE' | 'COPY_TARGET_SECRET' | 'COPY_TARGET_KEY';
 
@@ -611,6 +616,7 @@ export function parseTarget(body: unknown, stored: TargetConfig | null, env: Rec
   const config: TargetConfig = { kind, mode, secret: '', hostKey: '' };
   for (const f of FIELDS[kind]) {
     const given = typeof b[f] === 'string' ? (b[f] as string).trim() : '';
+    if (f === 'sizeGb' && !given) continue;
     const v = f === 'endpoint' || f === 'containerUrl' ? given.replace(/\/+$/, '') : given || (f === 'port' ? '22' : f === 'region' ? 'us-east-1' : '');
     if (f === 'endpoint' && !insecureAllowed(env) && v.startsWith('http://') && VALID[f](v, true)) return bad('COPY_TARGET_INSECURE', 'Die Adresse muss mit https:// beginnen');
     if (!VALID[f](v, insecureAllowed(env))) return bad('COPY_TARGET_INVALID', `Die Angabe „${f}“ fehlt oder ist ungültig`);

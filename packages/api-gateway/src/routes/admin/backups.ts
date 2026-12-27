@@ -212,7 +212,7 @@ adminBackupsRouter.put('/settings/storage', async (req: Request, res: Response) 
 
 // External storage for the monthly ZIP copy; the backup-service lets only ORGANIZATION_MANAGEMENT change it.
 // Only the known fields go on, and the audit row never holds the secret.
-const TARGET_FIELDS = ['kind', 'mode', 'endpoint', 'region', 'bucket', 'accessKey', 'containerUrl', 'host', 'port', 'user', 'directory', 'hostKey'] as const;
+const TARGET_FIELDS = ['kind', 'mode', 'endpoint', 'region', 'bucket', 'accessKey', 'containerUrl', 'host', 'port', 'user', 'directory', 'hostKey', 'sizeGb'] as const;
 /**
  * An address as the audit log may keep it: without its query, fragment and `user:password@`. A whole SAS URL may
  * be pasted into the address field, and the audit log is exported and never deleted.

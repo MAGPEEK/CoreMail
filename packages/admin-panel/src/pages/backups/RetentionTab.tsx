@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Calendar, ChevronDown, History, Pin, type LucideIcon } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
 import { WriteGuard } from '../../components/Can.js';
@@ -65,26 +65,7 @@ export function RetentionTab({ canWriteManual }: { canWriteManual: boolean }) {
       </section>
 
       <ManualRetention canWrite={canWriteManual} report={report} />
-
-      <section aria-labelledby="bk-ret-protect" className="space-y-2">
-        <h4 id="bk-ret-protect" className="text-sm font-semibold text-fg">{t('bsc_man_protect')}</h4>
-        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <ProtectCard icon={Pin} title={t('bsc_man_pinned_title')} text={t('bsc_man_pinned_text')} />
-          <ProtectCard icon={History} title={t('bsc_man_newest_title')} text={t('bsc_man_newest_text')} />
-          <ProtectCard icon={Calendar} title={t('bsc_man_old_title')} text={t('bsc_man_old_text')} />
-        </ul>
-      </section>
     </div>
-  );
-}
-
-function ProtectCard({ icon: Icon, title, text }: { icon: LucideIcon; title: string; text: string }) {
-  return (
-    <li className="space-y-1 rounded-lg border border-line p-3 text-sm">
-      <Icon size={16} className="text-fg-muted" aria-hidden="true" />
-      <p className="font-medium text-fg">{title}</p>
-      <p className="text-fg-muted">{text}</p>
-    </li>
   );
 }
 

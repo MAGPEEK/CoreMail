@@ -752,8 +752,7 @@ can change it (the server connects to the address that is entered).
   again. They do not expire meanwhile.
 - The archive of a mailbox is named on its job before it is written, so a restart in the middle of an upload leaves
   no file nobody knows.
-- Not included: the nightly incremental store on the external storage, more than one external storage, a budget
-  for targets that do not report their free space.
+- Not included: the nightly incremental store on the external storage, more than one external storage.
 
 Keys of such copies carry `.ext.` and the id of the storage (ten hex digits from kind and place) after the run id:
 `full-backup/<day>/<runId>.ext.<id>/<mailbox>.zip.enc`.
@@ -771,6 +770,10 @@ Keys of such copies carry `.ext.` and the id of the storage (ten hex digits from
   endpoint is shown as this option, also when it was entered as object storage (S3-compatible API).
 - The S3 region string equals the code (confirmed with `eu-005`, assumed for the others). If the check fails although key and bucket are right, choose
   "Objektspeicher (S3-kompatibel)" and enter the endpoint and the region the service names.
+- The service does not report how much is free. Enter the booked size ("Größe in GB", API field `sizeGb`, whole GB, optional,
+  also for the other object storages and blob containers): free = size less what the backups use there. Other data in the
+  same bucket is not counted. The value is used like measured free space, so a monthly copy or a move of all backups that
+  does not fit is refused: raise it when you book more.
 - Tested against the real service: the check (write, read back, delete) passed with `eu-005`. A monthly copy or a move of
   all backups to it has not been measured.
 - Uploads to every external S3-compatible storage go without the additional CRC32 checksums of the SDK, which older
@@ -865,7 +868,8 @@ shows the choice read-only.
   (`DELETE /admin/backups/settings/storage/moved`, audit `backup.store.moved.reset`). Older backups then expire
   and are checked as usual again. Another running process of the backup service follows within a minute.
 - The structure check does not report backups that stayed on the former storage as unreadable.
-- An external provider does not report its free space (section 5d): enter a limit in the BCP.
+- An external provider does not report its free space (section 5d): enter the booked size of the
+  external storage (section 5e), or a limit in the BCP.
 - With the Helm chart: `app.backup.s3.endpoint`, `.region`, `.bucket`, and the keys from the secret named in
   `app.backup.s3.secret` (`name`, `accessKeyKey`, `secretKeyKey`). `.bucket` only counts together with
   `.endpoint`; `app.backup.allowInsecureStorage` sets `BACKUP_STORAGE_ALLOW_INSECURE`.
