@@ -11,6 +11,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+> **BREAKING:** log forwarding is removed. If you use it, set up another way to collect the events before you upgrade (see "Migration" below).
+
+### Removed
+
+- **Log forwarding** (syslog and HTTPS webhook, added in 10.13.0) completely:
+  - Admin panel: the page "Log-Weiterleitung" (`/bcp/log-forwarding`; old bookmarks open the audit log).
+  - Admin API: `GET` / `PUT /api/v1/admin/compliance/log-forwarding` and `POST /api/v1/admin/compliance/log-forwarding/test` answer 404.
+  - Storage: the module `log-forwarding` with its exports, the sign-in events that were only forwarded, and the start-up call in every service.
+  - Database: model `LogForwardingSettings`. On the first start, schema-sync drops the table `log_forwarding_settings` without `COREMAIL_ALLOW_SCHEMA_DATA_LOSS` (`RETIRED_TABLES`). If log forwarding was ever saved, the table holds a row and the pre-migration dump is mandatory: without it the start stops and nothing is changed. On Kubernetes set `app.schemaSync.backupClaim` (or `app.schemaSync.skipBackup=true` after your own backup) for this rollout.
+  - The encrypted webhook secret is deleted with the table, but it is still in the pre-migration dump and in older database backups. Revoke it at the receiver.
+  - No environment variable belonged to the feature.
+
+  **Unchanged:** the audit log, the security events, the mail-flow log and the recorded SMTP rejections are written as before, and so are the audit log exports (CSV, PDF, JSON and JSON Lines for a SIEM, with the same values for `addresses=hmac`). Audit entries about log forwarding from earlier versions stay readable.
+
+  **Migration:** read the audit log with `GET /api/v1/admin/audit-log/export.jsonl` (cursor `since`, docs/audit-log.md) or the exports in the admin panel. The other events are in the database, not all of them in the container logs: read accepted, delivered and refused mail with `GET /api/v1/admin/logs?category=MAIL_FLOW`, SMTP refusals with `GET /api/v1/admin/logs?category=SMTP_REJECT` (filters `from`, `to`, `limit`, `offset`; needs the areas servers and compliance), and security events with `GET /api/v1/admin/security/attacks` or on the page "Angriffsschutz". Single successful sign-ins were only forwarded and never stored as events; without forwarding there is no list of them, only the last sign-in of each account and the active web sessions.
+
+### Fixed
+
+- Backups: the system backup (database) and the pre-migration dump of the schema step work with a PostgreSQL 17 or 18 server. The image now ships the database client 18 instead of 16; before, both stopped with a version mismatch on such a server. A system backup written by it needs `pg_restore` 18 or newer: the bundled database container (PostgreSQL 16) cannot read it. The restore with a one-off container is in docs/backup.md, section 4 "System backup (database)".
+
 ---
 
 ## [10.26.0] — 2026-12-27 — Backup & Restore: keep rules, guided restore of single items, incremental backup

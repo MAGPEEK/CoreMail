@@ -9,7 +9,6 @@ import {
   installProcessGuards, installAsyncErrorHandling, errorMiddleware, resolveBindHost,
 } from '@coremail/core';
 import { connectDatabase, prisma } from '@coremail/storage';
-import { startLogForwarding } from '@coremail/storage';
 import {
   runContentChecks,
   runMalwareChecks,
@@ -215,7 +214,6 @@ const PORT = parseInt(process.env['PORT'] ?? '3002', 10);
 
 async function main() {
   await connectDatabase();
-  startLogForwarding('security-filter'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   void initRuntimeLogLevel('security-filter', { aliases: [] }); // BCP per-service log level
 
   // Load security settings from DB

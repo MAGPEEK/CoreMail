@@ -2233,37 +2233,6 @@ model AuditLog {
   @@map("audit_logs")
 }
 
-/// 10.13: log forwarding to a SIEM (singleton id="singleton", docs/log-forwarding.md).
-/// Read by every service process (storage log-forwarding/forwarder.ts), reloaded on
-/// CHANNEL_SETTINGS_RELOAD. Categories: audit | security | authentication | mailflow.
-model LogForwardingSettings {
-  id                  String   @id @default("singleton")
-  // syslog RFC 5424, octet-counting framing; plain TCP (syslogTls false) only with syslogAllowInsecure
-  syslogEnabled       Boolean  @default(false)
-  syslogHost          String   @default("")
-  syslogPort          Int      @default(6514)
-  syslogTls           Boolean  @default(true)
-  syslogAllowInsecure Boolean  @default(false)
-  syslogCaPem         String?
-  syslogFacility      Int      @default(13) // 13 = log audit
-  syslogAppName       String   @default("coremail")
-  syslogCategories    String[] @default(["audit", "security", "authentication", "mailflow"])
-  // HTTPS webhook (POST JSON array); http only for loopback
-  webhookEnabled      Boolean  @default(false)
-  webhookUrl          String   @default("")
-  webhookAuthHeader   String?
-  // enc:v1 (private-key-crypto.ts) — write-only, never returned by the API
-  webhookSecret       String?
-  webhookCategories   String[] @default(["audit", "security", "authentication", "mailflow"])
-  // redaction: addresses "clear" | "hmac" (keyed HMAC-SHA256); subjects forwarded only when true
-  redactAddresses     String   @default("clear")
-  forwardSubject      Boolean  @default(false)
-  updatedAt           DateTime @updatedAt
-  updatedBy           String?
-
-  @@map("log_forwarding_settings")
-}
-
 // ─────────────────────────────────────────────
 // Security Attack Events (MITRE ATT&CK Logging)
 // ─────────────────────────────────────────────

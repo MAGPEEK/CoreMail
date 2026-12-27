@@ -20,17 +20,14 @@
  *  - rows older than ATTACK_EVENT_RETENTION_DAYS (90) are purged
  *    (attack-protection.ts, api-gateway worker).
  *
- * 10.13: every stored event is also handed to the log forwarder (category
- * `security`); events the budget drops are counted per IP and summarised once
- * a minute (one SystemLog row, category SECURITY, + one forwarded event)
- * instead of vanishing silently.
+ * 10.13: events the budget drops are counted per IP and summarised once a
+ * minute (one SystemLog row, category SECURITY) instead of vanishing silently.
  *
  * Never throws; recording is fire-and-forget.
  */
 import { createLogger, peekRedisClient, CHANNEL_ADMIN_ATTACK } from '@coremail/core';
 import { prisma } from './prisma/index.js';
 import { isLoopbackIp, normalizeIp, safeAccountLabel } from './mail-auth-core.js';
-import { emitLogEvent } from './log-forwarding/index.js';
 import { createSuppressedCounter, type SuppressedSummary } from './log-sampler.js';
 
 const log = createLogger('security-events');
@@ -82,19 +79,8 @@ export interface SecurityEventRecorder {
   /** Resolves true when the event was written, false when sampled away / failed. */
   record(e: SecurityEventInput): Promise<boolean>;
   stats(): { written: number; dropped: number };
-  /** 10.13: forwards + stores the summary of events dropped since the last call (once a minute). */
+  /** 10.13: stores the summary of events dropped since the last call (once a minute). */
   flushSuppressed?(): Promise<SuppressedSummary | null>;
-}
-
-/** Pure: the forwarded fields of a stored security event. */
-export function securityEventFields(row: SecurityEventRow): Record<string, unknown> {
-  return {
-    source: { ip: row.ip },
-    network: { protocol: row.protocol },
-    ...(row.target ? { user: { name: row.target } } : {}),
-    labels: { type: row.type },
-    ...(Object.keys(row.detail).length ? { coremail: { detail: row.detail } } : {}),
-  };
 }
 
 function envInt(name: string, fallback: number): number {
@@ -155,7 +141,6 @@ export function createSecurityEventRecorder(opts: SecurityEventRecorderOptions):
         };
         await opts.sink.write(row);
         written++;
-        emitLogEvent({ category: 'security', action: `security.${e.type.toLowerCase()}`, outcome: 'failure', at: new Date(now()), fields: securityEventFields(row) });
         return true;
       } catch (err) {
         log.warn({ err, type: e.type }, 'security event not recorded');
@@ -166,10 +151,6 @@ export function createSecurityEventRecorder(opts: SecurityEventRecorderOptions):
     async flushSuppressed() {
       const sum = suppressed.drain();
       if (!sum) return null;
-      emitLogEvent({
-        category: 'security', action: 'security.events.suppressed', outcome: 'unknown',
-        fields: { event: { count: sum.total, start: sum.from, end: sum.to }, labels: { top: sum.top.map((t) => `${t.key}=${t.count}`).join(',') } },
-      });
       await opts.summarySink?.(sum).catch((err: unknown) => log.warn({ err }, 'security event summary not recorded'));
       return sum;
     },

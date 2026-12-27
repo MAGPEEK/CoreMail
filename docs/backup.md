@@ -294,8 +294,8 @@ Scope `system` writes, encrypted, to `system/<day>/<jobId>/`:
 - `coremail-db.dump.enc` — `pg_dump --format=custom` of the CoreMail database: users, password
   hashes, settings, certificates and their private keys, DKIM keys, rules, calendars, contacts,
   contact groups, mail metadata (every table). Connection data come from `DATABASE_URL` (as PG* environment variables, never on
-  the command line). The app image ships `pg_dump` 16 — a newer PostgreSQL server cannot be
-  dumped with it (the job fails with the pg_dump message).
+  the command line). The app image ships `pg_dump` 18 — a newer PostgreSQL server (≥ 19)
+  cannot be dumped with it (the job fails with the pg_dump message).
 - `objects-manifest.tsv.enc` — key and size of every object in the mail object store at that
   time, to verify a restored `coremail-data` volume / bucket.
 
@@ -306,10 +306,38 @@ the dump contains private keys and password hashes).
 
 1. Restore `.env` (all secrets, especially `BACKUP_ENCRYPTION_KEY`, `JWT_SECRET`, `PEPPER`).
 2. Restore the object store (`coremail-data` volume or S3 bucket) from your volume backup.
-3. Start only PostgreSQL, restore the dump:
-   `docker exec -i coremail-postgres pg_restore -U coremail -d coremail --clean --if-exists < coremail-db.dump`
+3. Start only PostgreSQL and restore the dump with the **version 18** client tools
    (download the dump decrypted from the BCP of a running instance, or
    `node scripts/decrypt-backup.mjs coremail-db.dump.enc coremail-db.dump` with the key).
+   Since 11.0.0 `pg_restore` in the bundled `postgres:16` container cannot read it
+   ("unsupported version (1.16) in file header"), so a one-off container that shares the
+   network of the database runs it. It connects through 127.0.0.1, where the bundled database
+   asks for no password.
+
+   Docker Compose:
+
+   ```bash
+   docker run --rm -i --network container:coremail-postgres postgres:18-alpine \
+     pg_restore -h 127.0.0.1 -U coremail -d coremail --clean --if-exists < coremail-db.dump
+   ```
+
+   Kubernetes (bundled PostgreSQL, release `coremail`; the temporary container ends after an hour):
+
+   ```bash
+   kubectl -n coremail scale deploy/coremail --replicas=0
+   kubectl -n coremail debug pod/coremail-postgresql-0 --image=postgres:18-alpine -c pg-restore -- sleep 3600
+   # once the container runs:
+   kubectl -n coremail exec -i coremail-postgresql-0 -c pg-restore -- \
+     pg_restore -h 127.0.0.1 -U coremail -d coremail --clean --if-exists < coremail-db.dump
+   kubectl -n coremail scale deploy/coremail --replicas=1   # step 4
+   ```
+
+   External PostgreSQL: the same `pg_restore` options with its host and user (`-W` asks for the password).
+
+   One error is expected on a server before version 17 and ignored: `unrecognized configuration
+   parameter "transaction_timeout"`. `pg_restore` then ends with "errors ignored on restore: 1" and
+   exit code 1; any other error needs a look. Do not add `--exit-on-error` or
+   `--single-transaction`: both stop at that error.
 4. Start CoreMail; `coremail storage check` must report no missing objects (compare with
    `objects-manifest.tsv`).
 

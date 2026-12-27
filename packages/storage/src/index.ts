@@ -96,10 +96,7 @@ export * from './system-folders.js';
 export * from './folder-access.js';
 export * from './folder-grantees.js';
 export * from './permission-events.js';
-export * from './log-forwarding/index.js';
-export * from './log-forwarding/ecs.js';
-export * from './log-forwarding/settings.js';
-export * from './log-forwarding/forwarder.js';
+export * from './address-redaction.js';
 export * from './contacts/index.js';
 export * from './message-trace.js';
 // 10.13: MAIL_FLOW schema writer/reader, pre-queue SMTP rejections, sampling helpers

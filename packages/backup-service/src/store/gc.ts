@@ -16,7 +16,7 @@
  */
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { emitAuditRow, prisma } from '@coremail/storage';
+import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { readIndexRows } from '../catalogue/index-file.js';
 import { restoreTempDir } from '../restore/job.js';
@@ -420,5 +420,4 @@ async function auditPass(runId: string, o: GcOptions, r: GcResult, problem: stri
     success: !problem, ...(problem ? { errorMsg: problem } : {}),
   };
   await prisma.auditLog.create({ data: row });
-  emitAuditRow(row);
 }

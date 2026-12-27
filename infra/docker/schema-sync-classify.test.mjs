@@ -225,7 +225,17 @@ test('9.5.x → 10.0.0: dropping the room tables is a retirement (dump first, no
     ['retired', 'resource_bookings', 2], ['retired', 'resource_calendars', 1], ['retired', 'resource_mailboxes', 1],
   ]);
   assert.match(r.items[0].reason, /removed in CoreMail 10\.0\.0/);
-  assert.deepEqual(Object.keys(RETIRED_TABLES).sort(), ['resource_bookings', 'resource_calendars', 'resource_mailboxes']);
+  assert.deepEqual(Object.keys(RETIRED_TABLES).sort(), ['log_forwarding_settings', 'resource_bookings', 'resource_calendars', 'resource_mailboxes']);
+});
+
+test('10.26.x → 11.0.0: dropping the log forwarding settings is a retirement without clean-up', () => {
+  const r = classify(warnings(dropTable('log_forwarding_settings')));
+  assert.equal(r.verdict, 'retire');
+  assert.deepEqual(r.items, [{ kind: 'retired', table: 'log_forwarding_settings', rows: 1, reason: RETIRED_TABLES.log_forwarding_settings }]);
+  assert.match(r.items[0].reason, /removed in CoreMail 11\.0\.0/);
+  assert.equal(classify(warnings(dropTable('log_forwarding_settings'), dropTable('audit_logs', 3))).verdict, 'unsafe');
+  const schema = readFileSync(new URL('../../packages/storage/prisma/schema.prisma', import.meta.url), 'utf8');
+  for (const table of Object.keys(RETIRED_TABLES)) assert.ok(!schema.includes(`@@map("${table}")`), `${table} is still in the schema`);
 });
 
 test('retired tables next to new unique constraints: still a retirement, the unique items keep their duplicate check', () => {

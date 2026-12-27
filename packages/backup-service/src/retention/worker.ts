@@ -43,8 +43,8 @@
  *      stops between pages when its cluster lock is lost (AbortSignal).
  *   7. 10.13 evidence: every written batch (≤ BATCH_SIZE items of one tag in one
  *      folder) gets one AuditLog row (actor "System", `retention.batch.delete|move|mark`,
- *      target = mailbox, tag, count, the first AUDIT_ID_CAP message ids) and the
- *      same event for the log forwarder. A dry run (RETENTION_DRY_RUN) and a preview
+ *      target = mailbox, tag, count, the first AUDIT_ID_CAP message ids).
+ *      A dry run (RETENTION_DRY_RUN) and a preview
  *      (previewRetentionPolicy) count everything and write nothing but their run row.
  *
  * Every message write goes through the message store (moveMessages, touchMessages,
@@ -58,7 +58,7 @@
 import { prisma } from '@coremail/storage/prisma';
 import {
   moveMessages, touchMessages, expunge, purgeRecoverableItems, refreshFolderCounters,
-  deletedItemRetentionDays, folderParents, folderPath, announceFolderListChange, emitLogEvent,
+  deletedItemRetentionDays, folderParents, folderPath, announceFolderListChange,
   type MoveOpts,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -773,8 +773,7 @@ const tagFields = (tag: EffectiveTag): Record<string, unknown> => ({
 
 /**
  * 10.13: one AuditLog row per written batch (actor "System"; written directly —
- * retention evidence never depends on the audit-log toggle) plus the same event
- * for the log forwarder. A failed audit write never undoes the batch: it is
+ * retention evidence never depends on the audit-log toggle). A failed audit write never undoes the batch: it is
  * recorded as a run error so the run history shows the gap.
  */
 async function auditBatch(
@@ -800,13 +799,6 @@ async function auditBatch(
     log.error({ err, mailboxId, action }, 'Retention audit row not written');
     ctx.result.errors.push(`Mailbox ${mailboxId}: audit row for ${action} (${count}) not written`);
   }
-  emitLogEvent({
-    category: 'audit', action, outcome: 'success',
-    fields: {
-      user: { name: 'System' },
-      coremail: { mailbox: { id: mailboxId, ...(owner ? { owner } : {}) }, retention: changes },
-    },
-  });
 }
 
 type Guard = NonNullable<MoveOpts['where']>;

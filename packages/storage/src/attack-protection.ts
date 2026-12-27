@@ -24,7 +24,6 @@
  */
 import { createLogger, getRedisClient, peekRedisClient, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { emitAuditRow } from './log-forwarding/ecs.js';
 import {
   LOCKOUT_KEYS, accountLockId, createExemptIpMatcher, ipLockIdOf, isPrivateOrLoopbackIp,
   type LockInfo, type LockoutEvent,
@@ -576,7 +575,6 @@ export async function addAutoBlock(
       success: true,
     };
     await prisma.auditLog.create({ data: autoBlockRow })
-      .then(() => emitAuditRow(autoBlockRow)) // 10.13: log forwarding (SIEM)
       .catch((err: unknown) => log.warn({ err }, 'audit row of an automatic block not written'));
     await publishIpAccessReload();
     recordSecurityEvent({ type: 'IP_AUTO_BLOCKED', ip, protocol, important: true, detail: { locks, days, step: prior + 1, cidr: c.cidr } });

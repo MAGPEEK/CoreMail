@@ -222,8 +222,9 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   // 10.4.2: setup wizard — secrets file downloaded (always audited)
   'setup.secrets.download':       { label: 'Secrets-Datei heruntergeladen (Ersteinrichtung)', tone: 'read' },
   'audit-log.export.pdf.get':     { label: 'Audit-Log exportiert (PDF)',     tone: 'read' },
-  // 10.13: JSON Lines export + log forwarding (docs/log-forwarding.md)
+  // 10.13: JSON Lines export (docs/audit-log.md)
   'audit-log.export.jsonl.get':   { label: 'Audit-Log exportiert (JSON Lines)', tone: 'read' },
+  // log forwarding was removed in 11.0 — labels of the audit rows it left
   'settings.log-forwarding.update': { label: 'Log-Weiterleitung geändert',   tone: 'critical' },
   'compliance.log-forwarding.test.post': { label: 'Log-Weiterleitung: Testereignis gesendet', tone: 'read' },
   'audit-log.verify-export.post': { label: 'Export-Signatur geprüft',        tone: 'read' },

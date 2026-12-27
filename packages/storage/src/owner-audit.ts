@@ -14,14 +14,12 @@
  * password's name) — never message content, passwords, hashes or secrets.
  *
  * Credential events (`user.*`) are always written, like the shared auth audit;
- * `mailbox.owner.*` follows ServerSettings.auditLogEnabled. Every written row is
- * also handed to the log forwarder (category `audit`). Never throws.
+ * `mailbox.owner.*` follows ServerSettings.auditLogEnabled. Never throws.
  * Passkey/security-key registration and removal are audited by the auth code
  * (`passkey.*`) and are not repeated here.
  */
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { emitLogEvent } from './log-forwarding/index.js';
 
 const log = createLogger('storage:owner-audit');
 
@@ -142,19 +140,7 @@ const defaultDeps: OwnerAuditDeps = {
 export async function recordOwnerAction(e: OwnerActionEvent, deps: OwnerAuditDeps = defaultDeps): Promise<boolean> {
   try {
     if (!isAlwaysWrittenOwnerAction(e.action) && !(await deps.auditEnabled())) return false;
-    const row = ownerAuditRow(e, await deps.owner(e.userId));
-    await deps.write(row);
-    emitLogEvent({
-      category: 'audit',
-      action: row.action,
-      outcome: 'success',
-      fields: {
-        user: { id: row.actorId, ...(row.actorEmail ? { name: row.actorEmail, email: row.actorEmail } : {}) },
-        ...(row.ipAddress ? { source: { ip: row.ipAddress } } : {}),
-        ...(row.userAgent ? { user_agent: { original: row.userAgent } } : {}),
-        coremail: { target: { type: row.targetType, id: row.targetId }, changes: row.changes },
-      },
-    });
+    await deps.write(ownerAuditRow(e, await deps.owner(e.userId)));
     return true;
   } catch (err) {
     log.error({ err, action: e.action }, 'Owner action audit write failed');

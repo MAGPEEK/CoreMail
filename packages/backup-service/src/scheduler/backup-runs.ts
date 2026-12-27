@@ -5,7 +5,7 @@
  * except the ones that must stay (newest archive of a mailbox, Object Lock, a
  * failed delete), and the job rows stay as EXPIRED for the backup calendar.
  */
-import { prisma, emitAuditRow } from '@coremail/storage';
+import { prisma } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
 import { deleteObject, objectRetention } from '../upload/s3.js';
@@ -270,7 +270,6 @@ async function auditExpiry(schedule: { id: string | null; name: string | null },
   };
   try {
     await prisma.auditLog.create({ data: row });
-    emitAuditRow(row);
   } catch (err) {
     log.error({ err, runId: run.id }, 'Audit row for an expired backup not written');
   }

@@ -34,7 +34,6 @@ import { RbacPage } from './pages/RbacPage.js';
 // eDiscovery & Legal Hold completely removed in v3.18.5
 // Journaling feature completely removed in v3.13.6
 import { RetentionPage } from './pages/RetentionPage.js';
-import { LogForwardingPage } from './pages/LogForwardingPage.js';
 import { AuditLogPage } from './pages/AuditLogPage.js';
 // PublicFoldersPage completely removed in v3.18.31
 import { ComplianceInfoPage } from './pages/ComplianceInfoPage.js';
@@ -319,11 +318,12 @@ createRoot(document.getElementById('root')!).render(
                   <Route path="/rbac"           element={<RbacPage />} />
                   <Route path="/retention"      element={<RetentionPage />} />
                   <Route path="/audit-log"     element={<AuditLogPage />} />
-                  <Route path="/log-forwarding" element={<LogForwardingPage />} />
                   {/* /oauth-clients route removed in v5.6.0 (OAuth2 dropped entirely) */}
                   {/* /public-folders route removed in v3.18.31 */}
                   {/* /reports removed in the 9.1 BCP review (static placeholder data; the dashboard shows the real mail flow) */}
                   <Route path="/reports" element={<Navigate to="/dashboard" replace />} />
+                  {/* /log-forwarding removed in 11.0 */}
+                  <Route path="/log-forwarding" element={<Navigate to="/audit-log" replace />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="/compliance-info" element={<ComplianceInfoPage />} />
                   <Route path="/smtp-config" element={<SmtpConfigPage />} />

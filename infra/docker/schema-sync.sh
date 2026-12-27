@@ -17,7 +17,7 @@
 #         is applied automatically (best-effort pg_dump first, skipped with a
 #         warning when pg_dump/space/version do not allow it). With duplicates
 #         the start stops and names the table — clean them up first.
-#      b) 10.0.0: RETIRED tables of a removed feature (the room/equipment
+#      b) 10.0.0: RETIRED tables of a removed feature (e.g. the room/equipment
 #         mailboxes — RETIRED_TABLES in schema-sync-classify.mjs), optionally
 #         next to new unique constraints: every retired table is logged, the
 #         duplicate check runs, then the pre-migration dump is written FIRST
@@ -43,7 +43,7 @@
 #      create the extension. The search works without the index; the next start
 #      tries the full schema again.
 #
-# pg_dump in the image is PostgreSQL 16. A newer server (17+) cannot be dumped
+# pg_dump in the image is PostgreSQL 18. A newer server (19+) cannot be dumped
 # with it — schema-sync detects that and asks for an external dump +
 # COREMAIL_SCHEMA_BACKUP=skip (required dump) or skips the dump with a warning
 # (automatic safe change).

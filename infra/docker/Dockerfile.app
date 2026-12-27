@@ -141,9 +141,9 @@ ENV NODE_ENV=production
 # libcap: setcap tool — allows the node binary to bind to ports < 1024
 #         without root privileges (cap_net_bind_service).
 # tini:   init process (PID 1) — clean signal handling, no zombie processes.
-# postgresql16-client: pg_dump for the pre-migration dump of schema-sync.sh
-#         (matches the bundled postgres:16 — pg_dump must be >= the server).
-RUN apk add --no-cache supervisor curl tini netcat-openbsd openssl libcap postgresql16-client
+# postgresql18-client: pg_dump for the pre-migration dump of schema-sync.sh and the
+#         system backup (pg_dump must be >= the server; 18 also dumps the bundled postgres:16).
+RUN apk add --no-cache supervisor curl tini netcat-openbsd openssl libcap postgresql18-client
 
 # ── setcap: node may bind privileged ports (25, 110, 143, …) ──────────────────
 # cap_net_bind_service=+eip:

@@ -14,7 +14,8 @@
 // automatically.
 //
 // RETIRED TABLES (10.0.0): the tables of a feature CoreMail removed on purpose
-// (RETIRED_TABLES below — the room/equipment mailboxes) are dropped as well:
+// (RETIRED_TABLES below — the room/equipment mailboxes, the log forwarding
+// settings of 11.0.0) are dropped as well:
 //   • You are about to drop the `resource_bookings` table, which is not empty (3 rows).
 // schema-sync writes its pre-migration dump FIRST (mandatory, like
 // COREMAIL_ALLOW_SCHEMA_DATA_LOSS) and logs every retired table; only a table
@@ -83,6 +84,7 @@ export const RETIRED_TABLES = Object.freeze({
   resource_mailboxes: 'room/equipment mailboxes, removed in CoreMail 10.0.0',
   resource_calendars: 'room/equipment booking calendars, removed in CoreMail 10.0.0',
   resource_bookings: 'room/equipment bookings, removed in CoreMail 10.0.0',
+  log_forwarding_settings: 'log forwarding settings, removed in CoreMail 11.0.0',
 });
 
 const q = (id) => `"${id}"`;

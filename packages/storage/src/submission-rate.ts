@@ -43,7 +43,6 @@
  */
 import { createLogger, getRedisClient, CHANNEL_ADMIN_ATTACK } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { emitAuditRow } from './log-forwarding/ecs.js';
 import { loadMailFlowPolicy } from './mail-flow.js';
 import { addressVariants } from './idn.js';
 import { notifyMailboxInbox } from './internal-notify.js';
@@ -498,7 +497,6 @@ export async function reportSendRateHit(hit: SendRateHit): Promise<void> {
         errorMsg: `send rate limit exceeded (${hit.reason})`,
       };
       await prisma.auditLog.create({ data: rateRow })
-        .then(() => emitAuditRow(rateRow)) // 10.13: log forwarding (SIEM)
         .catch((err: unknown) => log.error({ err }, 'Send rate audit entry failed'));
     }
 

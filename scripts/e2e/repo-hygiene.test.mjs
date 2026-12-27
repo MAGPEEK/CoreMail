@@ -280,6 +280,35 @@ test('10.0: the room/equipment resource feature stays removed (schema, code, adm
   assert.match(read('infra/docker/schema-sync-classify.mjs'), /resource_mailboxes:[\s\S]*resource_calendars:[\s\S]*resource_bookings:/);
 });
 
+test('11.0: log forwarding stays removed (schema, code, admin API, admin panel)', async () => {
+  // No model, table, Prisma accessor, storage module, service start-up call, admin
+  // route or page may come back. Only schema-sync's RETIRED_TABLES (infra/docker), the
+  // labels of old audit rows (AuditLogPage), the unchanged HMAC salt (address-redaction),
+  // the 404 test of the admin API and the redirect of old bookmarks name the feature.
+  const { existsSync, readdirSync } = await import('node:fs');
+  const FORBIDDEN = /\bmodel LogForwarding|log_forwarding_settings|\blogForwarding|\b\w*LogForwarding\w*|LOG_FORWARDING|\b(emitLogEvent|emitAuditRow|emitSignIn|setLogEventSink)\b|\/log-forwarding(\/|\.js|\.ts|['"`])|nav_log_forwarding|logfwd:/;
+  const REDIRECT = '<Route path="/log-forwarding" element={<Navigate to="/audit-log" replace />} />';
+  const NAMES = /^(log-?forwarding|sign-in-events)/i;
+  const offenders = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === 'dist') continue;
+      const p = join(dir, e.name);
+      if (NAMES.test(e.name)) offenders.push(p.slice(root.length + 1));
+      else if (e.isDirectory()) walk(p);
+      else if (/\.(ts|tsx|mjs|js|prisma)$/.test(e.name) && FORBIDDEN.test(readFileSync(p, 'utf8').replace(REDIRECT, ''))) offenders.push(p.slice(root.length + 1));
+    }
+  };
+  for (const pkg of readdirSync(join(root, 'packages'))) {
+    const src = join(root, 'packages', pkg, 'src');
+    if (existsSync(src)) walk(src);
+  }
+  walk(join(root, 'packages', 'storage', 'prisma'));
+  assert.deepEqual(offenders, []);
+  // the retirement list itself must keep naming the dropped table
+  assert.match(read('infra/docker/schema-sync-classify.mjs'), /^ {2}log_forwarding_settings: '.*11\.0\.0'/m);
+});
+
 test('10.6: nothing reads the deprecated UserMfa.webAuthnCredentials JSON outside the passkey backfill', async () => {
   // Passkeys / security keys live in WebAuthnCredential; every "has MFA?" decision
   // goes through getAuthFactors() / authFactorsOf() (storage). The JSON column stays

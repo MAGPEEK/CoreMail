@@ -216,7 +216,6 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 | `GET /message-trace/:id` (10.2 detail) | by id: an entry whose sender and recipients are all outside the scope answers 404 like an unknown id; related entries are filtered the same way; the stored original for the delivery path is only read from a mailbox (user / Shared Mailbox) of the scope's domains; addresses of other domains redacted |
 | `/compliance/retention*` | org |
 | `POST /compliance/retention/:id/preview` (10.13: dry run of one policy) | org (part of `/compliance/retention*`; area compliance write) |
-| `GET/PUT /compliance/log-forwarding`, `POST /compliance/log-forwarding/test` (10.13: SIEM forwarding, docs/log-forwarding.md) | org (`requireUnscoped`) — the targets receive the events of every domain; area compliance (COMPLIANCE_MANAGEMENT, Organization Management; VIEW_ONLY_ORG excluded); `PUT` audited as `settings.log-forwarding.update` (from/to diff, the webhook secret only as `secretChanged`; always logged); BCP page `/log-forwarding` is in `UNSCOPED_ONLY_PATHS` |
 
 ### dashboard
 

@@ -15,13 +15,10 @@
  * Older rows (flat strings: sender, recipient "a, b", messageId that is
  * sometimes a queue id, size "123") stay as they are; mailFlowView() reads
  * both shapes into one flat view (message trace, log viewer, exports).
- *
- * Every row is also handed to the log forwarder (category `mailflow`).
  */
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { emitLogEvent } from './log-forwarding/index.js';
 import { TRACE_ID_RE, type MessageTrace } from './message-trace.js';
 import { findBodyStart, parseHeaderFields } from './mime/tree.js';
 import { headerFromAddress } from './mail-flow.js';
@@ -137,42 +134,13 @@ export function buildMailFlowMetadata(r: MailFlowRecord): Record<string, unknown
   };
 }
 
-const OUTCOME: Record<string, 'success' | 'failure' | 'unknown'> = {
-  ACCEPTED: 'success', DELIVERED: 'success', JUNK: 'success',
-  QUARANTINE: 'failure', REJECTED: 'failure', DEFERRED: 'unknown',
-};
-
-/** Pure: the forwarded (ECS-style) fields of a MAIL_FLOW row. */
-export function mailFlowEventFields(r: MailFlowRecord): Record<string, unknown> {
-  const traceId = validTraceId(r.traceId) ?? validTraceId(r.trace?.id);
-  return {
-    service: { name: r.service },
-    email: {
-      direction: r.direction === 'INBOUND' ? 'inbound' : 'outbound',
-      ...(r.headerFrom ? { from: { address: [r.headerFrom] } } : {}),
-      to: { address: addrList(r.recipients) },
-      ...(typeof r.subject === 'string' ? { subject: r.subject } : {}),
-      ...(r.messageId ? { message_id: r.messageId } : {}),
-      ...(r.storedMessageId ? { local_id: r.storedMessageId } : {}),
-    },
-    smtp: { mail_from: r.envelopeFrom, ...(finite(r.smtpCode) ? { code: r.smtpCode } : {}) },
-    event: { reason: r.reason ?? r.status, ...(finite(r.size) ? { size: r.size } : {}) },
-    labels: { status: r.status, ...(r.queueId ? { queue_id: r.queueId } : {}), ...(r.protocol ? { protocol: r.protocol } : {}) },
-    ...(r.tls && (r.tls.version || r.tls.cipher) ? { tls: { ...(r.tls.version ? { version: r.tls.version } : {}), ...(r.tls.cipher ? { cipher: r.tls.cipher } : {}) } } : {}),
-    ...(r.clientIp ? { source: { ip: r.clientIp } } : {}),
-    ...(r.userId ? { user: { id: r.userId } } : {}),
-    ...(traceId ? { trace: { id: traceId } } : {}),
-  };
-}
-
 type DbJson = Exclude<Parameters<typeof prisma.systemLog.create>[0]['data']['metadata'], undefined>;
 
 /**
- * Writes one MAIL_FLOW row and forwards it. Fire-and-forget: never throws,
+ * Writes one MAIL_FLOW row. Fire-and-forget: never throws,
  * never blocks mail; the returned promise is for tests only.
  */
 export function recordMailFlow(r: MailFlowRecord): Promise<void> {
-  emitLogEvent({ category: 'mailflow', action: `email.${r.status.toLowerCase()}`, outcome: OUTCOME[r.status] ?? 'unknown', fields: mailFlowEventFields(r) });
   return prisma.systemLog.create({
     data: {
       level: r.level ?? 'INFO',

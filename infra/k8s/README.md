@@ -223,7 +223,7 @@ requires that password from every other address and the app sends it, so
 `rspamd.secureIp` can be reduced to `[127.0.0.1, "::1"]`. For an external rspamd,
 set the same value as its controller `password`/`enable_password`.
 
-**External PostgreSQL ≥ 17:** the image ships `pg_dump` 16, which cannot dump a
+**External PostgreSQL ≥ 19:** the image ships `pg_dump` 18, which cannot dump a
 newer server. Automatic schema changes that only add unique constraints still
 run (the optional pre-migration dump is skipped with a warning), but a
 destructive change with `app.schemaSync.allowDataLoss` needs
@@ -437,7 +437,9 @@ mailService:
   folders and messages are deleted with them) — set `app.schemaSync.backupClaim`
   (or `app.schemaSync.skipBackup=true` after your own backup) for the 9.5 → 10.0
   rollout when rooms exist, otherwise the init container stops without changes
-  and its log names these two values. Any
+  and its log names these two values. 11.0.0 retires `log_forwarding_settings`
+  the same way; the rollout needs one of these values when log forwarding was
+  ever saved. Any
   other warning (dropped table/column with data, type change, removed enum
   value) fails the init container and nothing is changed. After a backup, set
   `app.schemaSync.allowDataLoss=true` plus either `app.schemaSync.backupClaim`
