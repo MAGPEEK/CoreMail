@@ -324,6 +324,20 @@ test('the storage does not answer at the first start: not known is kept over res
     }
     assert.equal(await storePlace(env, undefined, Date.now() + 61_000), 'moved');
 
+    // the database is gone while the first question is asked (nothing can be stored), a backup is then written to this
+    // storage, and only then the question is asked again: that backup must not make the old ones look present
+    settings.rows.length = 0;
+    const read = prisma.backupSettings as unknown as { findUnique: unknown };
+    const findUnique = read.findUnique;
+    read.findUnique = async () => { throw new Error('database gone'); };
+    await assert.rejects(recordStorePlace(env), /database gone/);
+    read.findUnique = findUnique;
+    assert.equal(settings.rows.length, 0, 'nothing was stored');
+    jobs.add({ id: 'after', scheduleId: 's', userId: 'u1', createdAt: new Date(Date.now() + 5_000), downloadUrl: 'manual/after/anna_at_ex.test.zip.enc' });
+    s3Objects.set('manual/after/anna_at_ex.test.zip.enc', Buffer.from('x'));
+    assert.equal(await storePlace(env, undefined, Date.now() + 61_000), 'moved');
+    assert.ok(storeMovedAt()! < new Date(Date.now() + 5_000));
+
     // a second process of the service took the note back: this one reads what is stored, not what it remembers
     settings.rows[0]!['storeMovedAt'] = null;
     assert.equal(await storePlace(env, undefined, Date.now() + 200_000), 'same');

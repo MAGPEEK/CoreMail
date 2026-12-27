@@ -191,6 +191,7 @@ function sftpServer(files: Map<string, Buffer>, mute: Set<string> = new Set()) {
       .on('error', () => undefined) // a client that refuses the host key just leaves
       .on('authentication', (ctx) => (ctx.method === 'password' && ctx.password === 'pw' ? ctx.accept() : ctx.reject(['password'])))
       .on('ready', () => client.on('session', (accept) => accept().on('sftp', (acceptSftp) => {
+        if (mute.has('SFTP')) return; // the login worked, the file channel is never opened
         const sftp = acceptSftp();
         const open: Array<{ path: string; data: Buffer[] | null }> = [];
         const handle = (h: Buffer) => open[h.readUInt32BE(0)]!;
@@ -277,7 +278,34 @@ test('SFTP: a server that keeps the connection but does not answer a read or a d
     await assert.rejects(bytes(await target.get(key)), /sent no data/);
     await assert.rejects(target.delete(key), /did not answer/);
     assert.equal(await target.size(key), 10, 'the next call opens a new connection');
+    // every connection that was given up is gone, and the late end of an old one never loses track of the new one
+    for (let i = 0; i < 3; i++) await assert.rejects(target.delete(key), /did not answer/);
+    assert.equal(await target.size(key), 10);
+    target.close!();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual([sockets.size >= 5, [...sockets].filter((s) => !s.destroyed).length], [true, 0], 'no connection stays open after close()');
     assert.ok(Date.now() - started < 15_000);
+  } finally {
+    target.close!();
+    for (const s of sockets) s.destroy();
+    server.close();
+  }
+});
+
+test('SFTP: a server that takes the login but never opens the file channel ends the request too', async () => {
+  const server = sftpServer(new Map(), new Set(['SFTP']));
+  const sockets = new Set<import('node:net').Socket>();
+  (server as unknown as { _srv: import('node:net').Server })._srv.on('connection', (s) => sockets.add(s));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const config: TargetConfig = { ...base, kind: 'sftp', host: '127.0.0.1', port: String((server.address() as AddressInfo).port), user: 'backup', directory: '/copies', secret: 'pw' };
+  const first = await openTarget(config, process.env, { ...local, idleMs: 500 }).size('x').then(() => null, (e: unknown) => e);
+  assert.ok(first instanceof HostKeyError);
+  const target = openTarget({ ...config, hostKey: first.fingerprint }, process.env, { ...local, idleMs: 500 });
+  const started = Date.now();
+  try {
+    await assert.rejects(target.size('full-backup/d/r.ext.0123456789/a.zip.enc'), /did not answer/);
+    await assert.rejects(target.delete('full-backup/d/r.ext.0123456789/a.zip.enc'), /did not answer/);
+    assert.ok(Date.now() - started < 10_000);
   } finally {
     target.close!();
     for (const s of sockets) s.destroy();
