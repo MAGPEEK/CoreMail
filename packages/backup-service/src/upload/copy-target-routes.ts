@@ -11,6 +11,7 @@ import { checkTarget, HostKeyError, loadTarget, parseTarget, saveCheck, saveTarg
 const log = createLogger('backup:copy-target');
 
 const MOVE_REFUSED: Record<MoveRefusal, string> = {
+  STORE_MOVE_ONE_PLACE: 'Der externe Speicher ist derselbe Ort wie der bisherige Speicher der Sicherungen. Ein Umzug dorthin ist nicht möglich.',
   STORE_MOVE_FIXED: 'Der Speicher für alle Sicherungen ist in der Konfiguration festgelegt (BACKUP_S3_ENDPOINT) und lässt sich hier nicht ändern.',
   STORE_MOVE_KIND: 'Dieser Speicher kann nicht alle Sicherungen aufnehmen. Möglich sind ein S3-kompatibler Speicher, Azure Blob und ein eingebundener Ordner.',
   STORE_MOVE_LOCK: 'Die Objektsperre ist eingeschaltet, und der externe Speicher kann nicht sperren. Schalten Sie die Objektsperre vorher aus.',
@@ -40,7 +41,9 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
   async function placeFree(res: Response, next: TargetConfig | null): Promise<boolean> {
     const main = await mainView();
     const stored = await loadTarget(true);
-    if ((main.where !== 'target' && (!main.move || main.move.state === 'done')) || (next && stored && targetId(next) === targetId(stored))) return true;
+    // nor while the storage the backups left is being cleared: that works on the two storages of the switch
+    const free = main.where !== 'target' && (!main.move || main.move.state === 'done') && main.move?.cleanup?.state !== 'running';
+    if (free || (next && stored && targetId(next) === targetId(stored))) return true;
     res.status(409).json({ error: 'Auf diesem Speicher liegen alle Sicherungen, oder sie werden gerade umgezogen. Nur die Zugangsdaten lassen sich ändern. Für einen anderen Speicher ziehen Sie die Sicherungen zuerst zurück.', code: 'STORE_MOVE_IN_USE' });
     return false;
   }

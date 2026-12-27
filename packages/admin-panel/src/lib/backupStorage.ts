@@ -70,7 +70,7 @@ export interface CopyTargetView {
 /** Copying all backups to the other storage: `pausing` = the switch, `done` = switched; `cleanup` = clearing the storage they left. */
 export interface StoreMove {
   id: string; to: 'target' | 'default'; state: 'copying' | 'pausing' | 'done' | 'failed'; pass: number; copied: number; bytes: number;
-  waiting?: boolean; error?: string; doneAt?: string;
+  waiting?: boolean; error?: string; doneAt?: string; foreign?: number;
   cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; locked: number; at: string; error?: string };
 }
 /** `fixed` = the configuration names the storage of all backups; `can` = they may go to the external one now, `why` says what is in the way. */

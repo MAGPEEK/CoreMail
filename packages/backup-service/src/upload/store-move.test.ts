@@ -5,12 +5,12 @@
  */
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fakeRedis, jobs, resetDb, settings, type Row } from '../test-support/fake-db.js';
-import { s3Delete, s3List, s3Lock, s3Locked, s3Objects, s3Put, s3Requests, s3Versions } from '../test-support/fake-s3.js';
+import { s3Delete, s3List, s3Lock, s3Locked, s3Modified, s3Objects, s3Put, s3Requests, s3Versions } from '../test-support/fake-s3.js';
 
 const redis = fakeRedis();
 (globalThis as unknown as Record<string, unknown>)['__backupRedis'] = redis;
@@ -31,6 +31,7 @@ const until = async (ok: () => boolean | Promise<boolean>): Promise<void> => {
 
 let dir = '';
 const inFolder = (key: string): Promise<Buffer | null> => readFile(join(dir, key)).catch(() => null);
+const readdirSafe = (path: string): Promise<string[]> => readdir(path).catch(() => []);
 const toFolder = async (key: string, data: Buffer | string): Promise<void> => { await mkdir(dirname(join(dir, key)), { recursive: true }); await writeFile(join(dir, key), data); };
 
 const ARCHIVE = 'full-backup/2026-12-01/run_1/anna_at_ex.test.zip.enc';
@@ -190,6 +191,68 @@ test('the old storage is cleared only when asked: what the storage in use holds 
   assert.deepEqual([c?.state, c?.deleted, c?.locked, c?.kept, c?.error], ['done', 4, 1, 1, undefined]);
   assert.deepEqual([...s3Objects.keys()].sort(), [OBJECTS[0], 'objects/ab/88/only-here']);
   for (const key of [...OBJECTS, ARCHIVE]) assert.ok(await inFolder(key), key);
+});
+
+test('the external storage is the bucket of the backups under another name: nothing moves, so nothing can be cleared', async (t) => {
+  // what is written to the one shows at the other
+  const get = s3Objects.get.bind(s3Objects);
+  s3Objects.get = ((key: string) => (key.endsWith('.same') ? Buffer.from('coremail') : get(key))) as typeof s3Objects.get;
+  t.after(() => { s3Objects.get = get; });
+  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: false, code: 'STORE_MOVE_ONE_PLACE' });
+  assert.equal(await loadMove(), null);
+  assert.equal((await readdirSafe(join(dir, 'check'))).length, 0); // the check object is gone again
+});
+
+test('an object repaired in place during the move (same key, same size) arrives as it is now', async () => {
+  jobs.add({ id: 'run', scope: 'full', status: 'RUNNING' });
+  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  await until(async () => (await loadMove())?.waiting === true);
+  assert.ok((await inFolder(OBJECTS[0]!))?.equals(Buffer.alloc(300, 1)));
+  s3Objects.set(OBJECTS[0]!, Buffer.alloc(300, 9));
+  s3Modified.set(OBJECTS[0]!, new Date());
+  jobs.rows.find((j) => j['id'] === 'run')!['status'] = 'COMPLETED';
+  await moveIdle();
+  assert.equal((await loadMove())?.state, 'done');
+  assert.ok((await inFolder(OBJECTS[0]!))?.equals(Buffer.alloc(300, 9)));
+});
+
+test('files of others in a shared bucket or folder are neither moved nor deleted, and their number is told', async () => {
+  s3Objects.set('photos/a.jpg', Buffer.from('theirs'));
+  await toFolder('docs/x.txt', 'theirs too');
+  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.state, (await loadMove())?.foreign, await inFolder('photos/a.jpg')], ['done', 1, null]);
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.cleanup?.state, s3Objects.has('photos/a.jpg'), s3Objects.has(OBJECTS[0]!)], ['done', true, false]);
+  // the way back leaves the files of the folder's other users where they are
+  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.state, (await loadMove())?.foreign, s3Objects.has('docs/x.txt'), s3Objects.has(OBJECTS[0]!)], ['done', 1, false, true]);
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.cleanup?.state, (await inFolder('docs/x.txt'))?.toString(), await inFolder(OBJECTS[0]!)], ['done', 'theirs too', null]);
+});
+
+test('clearing works on the two storages of the switch only: an external storage set up since is never "the old one"', async () => {
+  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  await moveIdle();
+  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  await moveIdle();
+  assert.equal((await loadMove())?.state, 'done');
+  // another folder becomes the external storage, with a mirror of the backups someone keeps there
+  const first = dir;
+  dir = await mkdtemp(join(tmpdir(), 'store-move-other-'));
+  process.env['BACKUP_COPY_PATH'] = dir;
+  await writeFile(join(dir, '.coremail-copies'), 'checked\n');
+  for (const key of OBJECTS) await toFolder(key, s3Objects.get(key)!);
+  resetTargetCache();
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  const c = (await loadMove())?.cleanup;
+  assert.deepEqual([c?.state, c?.deleted, /nicht mehr die des Umzugs/.test(c?.error ?? '')], ['failed', 0, true]);
+  for (const key of OBJECTS) assert.ok(await inFolder(key), key);
+  assert.ok(await readFile(join(first, OBJECTS[0]!)));
 });
 
 test('the way back: everything returns to the bucket, the copies that belong on the external storage stay there', async () => {

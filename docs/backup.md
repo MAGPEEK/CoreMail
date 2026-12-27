@@ -911,10 +911,16 @@ The external storage of section 5e can hold **all** backups instead of only the 
 
 **What happens after "Umziehen"** (`POST /admin/backups/settings/store-move { to: 'target' }`):
 
-1. Every object of the current storage is copied to the external one and **read back and compared**. Copies of
-   archives that already lie on the external storage and the files of the check are left out.
-2. Backups keep running on the current storage meanwhile. Further passes take what was added; a delete during the
-   move is done on both sides.
+1. Every backup object of the current storage is copied to the external one and **read back and compared**. Only
+   what this service stores is taken (`objects/`, `store/`, `full-backup/`, `mailbox/`, `system/`), without the
+   archive copies that already lie on the external storage. Files of others in a shared bucket or folder are
+   neither copied nor deleted; the card says how many there are.
+   Before anything starts, a check object is written to the external storage and looked for at the current one:
+   when it shows there, both are the same place (the same bucket under another name), and the move is refused
+   (`STORE_MOVE_ONE_PLACE`).
+2. Backups keep running on the current storage meanwhile. Further passes take what was added and compare again
+   what changed since the move began (an object a backup repaired in place keeps its name and size); a delete
+   during the move is done on both sides.
 3. When a pass finds nothing new and no backup, restore, check or clean-up runs, the service holds the store
    exclusively, refuses writes for a few seconds (answered as a failed write, the job retries as usual), runs one
    last pass and switches with one database update. From then on every part of the service uses the external
@@ -922,7 +928,9 @@ The external storage of section 5e can hold **all** backups instead of only the 
 4. **Nothing is deleted at the storage the backups left.** "Vorherigen Speicher leeren"
    (`POST …/store-move/cleanup { confirm: true }`) is a separate action with a confirmation. It deletes there only
    what the storage in use holds with the same size, and never a locked object; the card shows how many were
-   deleted, kept and locked.
+   deleted, kept and locked. It works on the two storages of the switch only: when the external storage was set
+   up anew since, or both turn out to be one place, it stops and deletes nothing. While it runs, the external
+   storage cannot be changed or removed.
 
 The move survives a restart (the place it reached is stored per page; a broken pass is read back again), shows its
 progress in the card, stops at the third failure in a row with the reason ("Fortsetzen" goes on) and can be
@@ -941,12 +949,13 @@ container does not report one, so enter a limit (section 5d).
 
 **Limits.**
 - A backup that expires after the switch is deleted on the storage in use only. Its files stay on the previous
-  storage until that is cleared; after a way back without clearing they lie there without an entry.
+  storage, and "Vorherigen Speicher leeren" keeps them as well (the storage in use no longer holds them): remove
+  them there by hand. After a way back they lie there without an entry.
 - A process that ends in the few seconds of the switch leaves writes refused until its lease runs out (at most
   15 minutes); the next start prepares the switch anew.
 - Refusal codes of the start: `STORE_MOVE_FIXED` (set by configuration), `_KIND`, `_LOCK`, `_LOCK_LOST`,
   `_PLACE` (it is not settled where the existing backups lie, section 5f), `_CHECK` (the storage has not passed
-  its check), `_NO_LIST`, `_RUNNING` (a move in the other direction), `_SAME`.
+  its check), `_NO_LIST`, `_RUNNING` (a move in the other direction), `_SAME`, `_ONE_PLACE`.
 
 Schema (additive): `backup_settings.mainOnTarget`, `backup_settings.storeMove`.
 

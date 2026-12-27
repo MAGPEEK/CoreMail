@@ -128,6 +128,7 @@ function MoveStatus({ main, canWrite }: { main: MainStore; canWrite: boolean }) 
         <p className="font-medium">{t(m.to === 'target' ? 'bkmv_run_target' : 'bkmv_run_default')}</p>
         <p>{t(movePhase(m))}</p>
         <p className="tabular-nums">{fill(t('bkmv_count'), { n: fmtNum(m.copied), size: fmt.bytes(m.bytes) })}</p>
+        {!!m.foreign && <p>{fill(t('bkmv_foreign'), { n: fmtNum(m.foreign) })}</p>}
         {m.error && <p className="break-words">{m.error}</p>}
       </Notice>
     );
@@ -137,6 +138,7 @@ function MoveStatus({ main, canWrite }: { main: MainStore; canWrite: boolean }) 
     <div className="space-y-2 text-sm">
       <p className="text-fg">{fill(t(m.to === 'target' ? 'bkmv_done_target' : 'bkmv_done_default'), { date: m.doneAt ? fmt.date(m.doneAt) : '' })}</p>
       {!c && <p className="text-fg-muted">{t('bkmv_old_kept')}</p>}
+      {!!m.foreign && <p className="text-fg-muted">{fill(t('bkmv_foreign'), { n: fmtNum(m.foreign) })}</p>}
       {c && (
         <p role="status" className={c.state === 'failed' ? TONE_TEXT.error : 'text-fg-muted'}>
           {c.state === 'failed' ? `${t('bkmv_clean_failed')} ${c.error ?? ''}` : fill(t(c.state === 'running' ? 'bkmv_clean_running' : 'bkmv_clean_done'), { n: fmtNum(c.deleted) })}

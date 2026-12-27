@@ -241,6 +241,7 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   COPY_TARGET_CHECK_SOON: 'bkxt_err_check_soon',
   COPY_TARGET_NONE: 'bkxt_err_none',
   STORE_MOVE_FIXED: 'bkmv_why_config',
+  STORE_MOVE_ONE_PLACE: 'bkmv_err_one_place',
   STORE_MOVE_KIND: 'bkmv_err_kind',
   STORE_MOVE_LOCK: 'bkmv_why_lock',
   STORE_MOVE_PLACE: 'bkmv_why_place',
