@@ -11,24 +11,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
-### Added
-- Backups, external storage: **check on demand with a result per step**. The card "Externer Speicher" shows whether the storage is connected, how much is free there (where it tells), how much the backups use, the last transfer and its result, and when the storage was last checked with writing, reading and deleting each marked as fine or failed. "Jetzt prüfen" checks again (`POST /admin/backups/settings/copy-target/check`, organization management, at most once in ten seconds, audited as `backup.copy-target.check` with its result). A storage that takes and returns files but does not delete them says so (`COPY_TARGET_NO_DELETE`).
+---
 
-- Backups, storage detection: **a store with several nodes is asked at every node**. A metrics address whose name stands for several addresses (a headless service) is asked at each of them, and the node with the least free space counts. Until now one address at random answered, so the tab showed the room of whichever node that was. A node that does not answer or that drops out of the name never adds room: at most what was free on the complete set counts, and the tab says how many answer. A store made smaller on purpose counts after 24 hours or with "Neu ermitteln"; after a restart the smallest answering node is an upper bound. Recommended settings per deployment are in docs/backup.md, section 5d.
-
-### Fixed
-- Backups, external storage: **a signature or a password inside an address never reaches the audit log**. A whole SAS URL pasted into the address field was written to the audit entry of the save as typed. Addresses are now audited without query, fragment and login, and the entry says that the secret changed.
-- Backups, external storage: "Letzte Übertragung" no longer shows a failure of a storage that was replaced; a delete that is not answered in time is no longer reported as a missing right to delete; a storage changed during its check answers `409 COPY_TARGET_CHANGED` instead of showing the result of the other one; every check is audited (`backup.copy-target.check` is in the always-audited set).
-- Backups, storage detection with several nodes: IPv4 and IPv6 addresses of one name count as the same nodes, and each node is asked under the configured name (`Host` header).
-
-- Backups, external storage: **Synology C2 Object Storage** as an entry of its own. A region is chosen instead of typing endpoint and region; it is saved as S3-compatible storage (kind `s3`), and a stored one is recognised by its address. Not tested against the real service. See docs/backup.md, section 5e.
-
-### Changed
-- Backups, tab "Speicher": **tidied up to two cards**. "Belegung und Prognose" shows the free space as one figure, one line that says whether the next monthly ZIP copy fits and what stays free after it, and one bar (backups, other data, next ZIP copy, free). The limit is one row; its field appears on demand. The explanatory texts, the three repeated figures and the card about the steps of a run are gone. What goes to the external storage is chosen directly on its card.
-- Backups: **on a bucket that keeps versions, a deleted backup goes with all its versions**, also when the bucket has no Object Lock. Before, such a bucket kept the deleted backups as old versions. The storage account needs the rights to list and to delete object versions there; when the versions cannot be listed, nothing is deleted. See `docs/backup.md` 4a.
-- Backups: a delete the storage refuses stops nothing else. The backup stays listed, expiry and clean-up try it again with the next run (a delete by hand has to be repeated), the others go, and the notice to the administrators names both causes (still locked in the storage, or a missing right). The import of old ZIP backups takes such a backup over and deletes its ZIP file later.
+## [12.0.0] — 2026-12-27 — Object Lock for backups removed, Synology C2 as external storage, storage tab tidied
 
 ### Removed
+
 - **BREAKING:** **Object Lock for backups** ("Objektsperre", added in 10.13.0) completely:
   - Admin panel: the card in the tab "Schutz", the lock state in the list of runs. The tab keeps the state of the encryption.
   - Admin API: `GET` / `PUT /api/v1/admin/backups/object-lock` answer 404. `GET /admin/backups/runs` no longer returns `lock`, and the keep reason `locked` is gone. The codes `SNAPSHOT_OBJECT_LOCK`, `STORE_OBJECT_LOCK` and `LOCK_STATE_UNKNOWN` and the answer 409 with `retainUntil` no longer exist: a delete the storage refuses answers 502 `BACKUP_DELETE_FAILED`.
@@ -36,9 +24,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   - Stays: the columns `backup_settings.objectLockEnabled`, `objectLockMode` and `objectLockDays`, unused, so that the update drops no data. The external storage still refuses a bucket that keeps versions (`COPY_TARGET_VERSIONED`).
   - **If you used it:** new backups are no longer locked. Locks already set on objects run in the storage until their date; CoreMail cannot lift or shorten them. Until then the storage refuses to delete these backups, the administrators get a notice, and they go by themselves with the first run after the date. While many objects are locked, the clean-up of the incremental store may delete nothing and ask for a confirmation, for each pass anew (more than 20 % of the objects due). If backups must stay protected against deletion, set a retention rule on the bucket in the storage itself.
 
+### Added
+
+- Backups, external storage: **Synology C2 Object Storage** as an entry of its own. A region is chosen instead of typing endpoint and region; it is saved as S3-compatible storage (kind `s3`), and a stored one is recognised by its address. Not tested against the real service. See docs/backup.md, section 5e.
+- Backups, external storage: **check on demand with a result per step**. The card "Externer Speicher" shows whether the storage is connected, how much is free there (where it tells), how much the backups use, the last transfer and its result, and when the storage was last checked with writing, reading and deleting each marked as fine or failed. "Jetzt prüfen" checks again (`POST /admin/backups/settings/copy-target/check`, organization management, at most once in ten seconds, audited as `backup.copy-target.check` with its result). A storage that takes and returns files but does not delete them says so (`COPY_TARGET_NO_DELETE`); a storage changed during its check answers `409 COPY_TARGET_CHANGED`. New column `backup_settings.copyTargetCheck` (additive).
+- Backups, storage detection: **a store with several nodes is asked at every node**. A metrics address whose name stands for several addresses (a headless service) is asked at each of them, and the node with the least free space counts. Until now one address at random answered, so the tab showed the room of whichever node that was. A node that does not answer or that drops out of the name never adds room: at most what was free on the complete set counts, and the tab says how many answer. A store made smaller on purpose counts after 24 hours or with "Neu ermitteln"; after a restart the smallest answering node is an upper bound. Recommended settings per deployment are in docs/backup.md, section 5d.
+- Backups, external storage: the whole SAS URL of a blob container can be pasted into the address or the signature field and is taken apart; the stored address and the audit log never hold the signature. The form names the rights the signature needs. Until now such an address was refused with `400`.
+
+### Changed
+
+- Backups, tab "Speicher": **tidied up to two cards**. "Belegung und Prognose" shows the free space as one figure, one line that says whether the next monthly ZIP copy fits and what stays free after it, and one bar (backups, other data, next ZIP copy, free). The limit is one row; its field appears on demand. The explanatory texts, the three repeated figures and the card about the steps of a run are gone. What goes to the external storage is chosen directly on its card.
+- Backups: **on a bucket that keeps versions, a deleted backup goes with all its versions**, also when the bucket has no Object Lock. Before, such a bucket kept the deleted backups as old versions. The storage account needs the rights to list and to delete object versions there; when the versions cannot be listed, nothing is deleted. See `docs/backup.md` 4a.
+- Backups: a delete the storage refuses stops nothing else. The backup stays listed, expiry and clean-up try it again with the next run (a delete by hand has to be repeated), the others go, and the notice to the administrators names both causes (still locked in the storage, or a missing right). The import of old ZIP backups takes such a backup over and deletes its ZIP file later.
+
 ### Fixed
+
 - Backups, tab "Speicher": the card "Belegung und Prognose" no longer announces the next ZIP copy with a green tick when it is meant for an external storage whose last check failed. It shows a warning that says so, also right after "Jetzt prüfen".
 - Backups, external storage (S3-compatible): uploads no longer carry the additional CRC32 checksum headers of the SDK, which older S3 layers do not know. Each archive is still read back and compared with its SHA-256.
+- Backups, external storage: addresses are audited without query, fragment and login, so a password typed into an address (`https://user:password@…`) never reaches the audit log.
 
 ---
 
