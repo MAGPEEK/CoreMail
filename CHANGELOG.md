@@ -15,6 +15,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [12.1.0] — 2026-12-27 — All backups on the external storage
 
+### Changed
+
+- Backups, external storage: the region `eu-005` of Synology C2 Object Storage is in the list. The check of the storage (write, read back, delete) passed against the real service with it.
+
 ### Added
 
 - Backups, external storage: **all backups on the external storage** ("Alle Sicherungen" in the card "Externer Speicher", organization management only). The storage set up there (S3-compatible, Azure Blob or a mounted folder; not SFTP, and the card says so) takes every backup instead of only the monthly ZIP copy. See docs/backup.md, section 5g.

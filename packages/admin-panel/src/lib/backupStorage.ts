@@ -117,9 +117,9 @@ export const FIELD_HINTS: Partial<Record<TargetField, string>> = {
   endpoint: 'https://s3.example.com', region: 'us-east-1', containerUrl: 'https://account.blob.example.net/container', port: '22', directory: '/backups',
 };
 
-/** Regions of Synology C2 Object Storage in published client profiles; any other code is typed. */
+/** Regions of Synology C2 Object Storage in published client profiles and eu-005 (seen in use); any other code is typed. */
 export const C2_REGIONS: ReadonlyArray<readonly [TranslationKey, readonly string[]]> = [
-  ['bkxt_c2_europe', ['eu-001', 'eu-002', 'eu-003', 'eu-004']], ['bkxt_c2_usa', ['us-001', 'us-002', 'us-003']], ['bkxt_c2_asia', ['tw-001']],
+  ['bkxt_c2_europe', ['eu-001', 'eu-002', 'eu-003', 'eu-004', 'eu-005']], ['bkxt_c2_usa', ['us-001', 'us-002', 'us-003']], ['bkxt_c2_asia', ['tw-001']],
 ];
 
 /** Endpoint and region of a code; no endpoint for something that is no code (it would name another host). */

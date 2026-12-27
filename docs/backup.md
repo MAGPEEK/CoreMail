@@ -769,9 +769,10 @@ Keys of such copies carry `.ext.` and the id of the storage (ten hex digits from
 
 - It is saved as kind `s3` with the endpoint `https://<code>.s3.synologyc2.net`. A stored target with exactly such an
   endpoint is shown as this option, also when it was entered as object storage (S3-compatible API).
-- **Assumption:** the S3 region string equals the code. If the check fails although key and bucket are right, choose
+- The S3 region string equals the code (confirmed with `eu-005`, assumed for the others). If the check fails although key and bucket are right, choose
   "Objektspeicher (S3-kompatibel)" and enter the endpoint and the region the service names.
-- Not tested against the real service: only against S3 servers of the test suite.
+- Tested against the real service: the check (write, read back, delete) passed with `eu-005`. A monthly copy or a move of
+  all backups to it has not been measured.
 - Uploads to every external S3-compatible storage go without the additional CRC32 checksums of the SDK, which older
   stores do not know. That an archive arrived whole is proven by reading it back (see "Rules").
 
