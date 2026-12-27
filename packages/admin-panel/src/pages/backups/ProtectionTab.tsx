@@ -45,6 +45,9 @@ function IconBox({ children }: { children: ReactNode }) {
   return <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-line bg-surface-2 text-fg-muted">{children}</span>;
 }
 
+// "1 Tag", "90 Tage"
+const daysText = (t: ReturnType<typeof useT>, n: number) => fill(t(n === 1 ? 'bpr_days_one' : 'bpr_days_many'), { n });
+
 // ─── Encryption ─────────────────────────────────────────────────────────────
 
 function KeyIdChip({ id }: { id: string }) {
@@ -162,8 +165,8 @@ export function useLockForm(canWrite: boolean): LockForm {
     const risks = lockRisks(data.settings, form);
     if (risks.length) {
       const message = [
-        ...(risks.includes('enable') ? [fill(t('bpr_confirm_enable'), { days: form.days })] : []),
-        ...(risks.includes('longer') ? [fill(t('bpr_confirm_longer'), { days: form.days, old: data.settings.days })] : []),
+        ...(risks.includes('enable') ? [fill(t('bpr_confirm_enable'), { days: daysText(t, form.days) })] : []),
+        ...(risks.includes('longer') ? [fill(t('bpr_confirm_longer'), { days: daysText(t, form.days), old: daysText(t, data.settings.days) })] : []),
         ...(risks.includes('compliance') ? [t('bpr_confirm_compliance')] : []),
         ...(room ? [fill(t('bks_lock_copies'), { n: copiesAtOnce(form.days), one: fmt.bytes(room.copy.expectedBytes), size: fmt.bytes(copiesAtOnce(form.days) * room.copy.expectedBytes) })] : []),
       ].join(' ');
@@ -243,7 +246,7 @@ function LockCard({ lock }: { lock: LockForm }) {
           {t(form.mode === 'COMPLIANCE' ? 'bpr_lock_mode_help_compliance' : 'bpr_lock_mode_help_governance')}
         </p>
         <p id="bpr-lock-summary" className={daysValid ? 'text-fg-muted' : 'text-danger-fg'}>
-          {!daysValid ? t('bpr_lock_days_invalid') : fill(t(form.enabled ? 'bpr_lock_summary_on' : 'bpr_lock_summary_after'), { days: form.days })}
+          {!daysValid ? t('bpr_lock_days_invalid') : fill(t(form.enabled ? 'bpr_lock_summary_on' : 'bpr_lock_summary_after'), { days: daysText(t, form.days) })}
         </p>
       </fieldset>
 
