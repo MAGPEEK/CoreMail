@@ -1,45 +1,34 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, Archive, CalendarDays, CheckCircle2, ChevronRight, Database, KeyRound, MinusCircle, Plus, Shield, XCircle, type LucideIcon } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { useQueryClient } from '@tanstack/react-query';
+import { AlertCircle, Archive, CalendarDays, CheckCircle2, ChevronRight, Database, MinusCircle, Plus, Shield, XCircle, type LucideIcon } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { Can } from '../../components/Can.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
 import { PAGE_CLASS } from '../../components/PageHeader.js';
 import { Tabs } from '../../components/Tabs.js';
-import { NumberInput } from '../../components/NumberInput.js';
-import { SaveBar } from '../../components/SaveBar.js';
 import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { useAccessStore } from '../../store/access.js';
 import { backupCoverage, type CoverageState } from '../../lib/backupRestore.js';
-import { copiesAtOnce } from '../../lib/backupImport.js';
 import { backupCapabilities } from '../../lib/permissions.js';
 import { clearUnsaved, hasUnsaved } from '../../lib/unsaved.js';
 import { fill, settingsPath, settingsTabOf, utcToday, SETTINGS_TABS, type SettingsTab, type SuggestionKind } from '../../lib/backupOverview.js';
 import { ImportSection, IMPORT_SECTION_ID } from './ImportSection.js';
+import { ProtectionTab } from './ProtectionTab.js';
 import { RetentionTab } from './RetentionTab.js';
 import { ScheduleCard } from './ScheduleCard.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
 import { StorageBudget } from './StorageSettings.js';
 import {
-  scheduleCardId, ACTION_BTN, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useFmt, useErrorText, useSchedules, useStorageRoom, type BackupSchedule,
+  scheduleCardId, ACTION_BTN, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useSchedules, type BackupSchedule,
 } from './shared.js';
-
-interface EncryptionState { encrypted: boolean; keySource: 'env' | 'derived' | null; keyId?: string; error?: string }
-type LockMode = 'GOVERNANCE' | 'COMPLIANCE';
-interface ObjectLockSettings { enabled: boolean; mode: LockMode; days: number }
-interface ObjectLockState {
-  settings: ObjectLockSettings;
-  bucket: { available: true } | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string };
-}
 
 const TAB_UI: Record<SettingsTab, { label: TranslationKey; title: TranslationKey; desc: TranslationKey; icon: LucideIcon }> = {
   schedules: { label: 'bkp_set_schedules', title: 'bkp_set_schedules', desc: 'bsc_page_schedules', icon: CalendarDays },
   retention: { label: 'bsc_ret_title', title: 'bsc_ret_title', desc: 'bsc_ret_desc', icon: Archive },
   storage: { label: 'bkp_set_storage', title: 'bkst_title', desc: 'bkst_intro', icon: Database },
-  protection: { label: 'bkp_set_protection', title: 'bkp_set_protection', desc: 'bsc_page_protection', icon: Shield },
+  protection: { label: 'bkp_set_protection', title: 'bpr_title', desc: 'bpr_subtitle', icon: Shield },
 };
 
 /** The editor that is open on the schedules tab: an existing schedule, a new one, or a new one of a kind. */
@@ -110,7 +99,7 @@ export function BackupSettingsPage() {
         {tab === 'schedules' && <Schedules editing={editing} setEditing={setEditing} onStarted={showProgress} />}
         {tab === 'retention' && <RetentionTab canWriteManual={orgAdmin} />}
         {tab === 'storage' && <StorageBudget canWrite={orgAdmin} />}
-        {tab === 'protection' && <><Encryption /><ObjectLock canWrite={orgAdmin} /></>}
+        {tab === 'protection' && <ProtectionTab canWrite={orgAdmin} />}
       </Tabs>
     </div>
   );
@@ -206,95 +195,6 @@ function Coverage({ schedules }: { schedules: BackupSchedule[] }) {
           </li>
         ))}
       </ul>
-    </section>
-  );
-}
-
-// ─── Protection ─────────────────────────────────────────────────────────────
-
-function Encryption() {
-  const t = useT();
-  // the state of the key, never the key itself
-  const { data } = useQuery<EncryptionState>({
-    queryKey: [BACKUPS_KEY, 'encryption'], queryFn: () => api.get<EncryptionState>('/admin/backups/encryption'), staleTime: 5 * 60_000, meta: { silentError: true },
-  });
-  if (!data) return null;
-  return (
-    <section aria-labelledby="bk-enc" className="space-y-2">
-      <h3 id="bk-enc" className="text-sm font-semibold text-fg">{t('bkp_enc_title')}</h3>
-      {!data.encrypted ? <Notice tone="error">{t('arx_bk_enc_missing')}: {data.error}</Notice> : (
-        <div className="space-y-2 text-sm text-fg-muted">
-          <p className="flex items-start gap-2">
-            <KeyRound size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <span>{t('arx_bk_enc_on')} <code className="font-mono">{data.keyId?.slice(0, 8)}</code>). {data.keySource === 'env' && t('arx_bk_enc_env')}</span>
-          </p>
-          {data.keySource !== 'env' && <Notice tone="warn">{t('arx_bk_enc_derived')}</Notice>}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function ObjectLock({ canWrite }: { canWrite: boolean }) {
-  const t = useT();
-  const qc = useQueryClient();
-  const queryKey = [BACKUPS_KEY, 'object-lock'];
-  const { data } = useQuery<ObjectLockState>({
-    queryKey, queryFn: () => api.get<ObjectLockState>('/admin/backups/object-lock'), staleTime: 60_000, meta: { silentError: true },
-  });
-  const errorText = useErrorText();
-  const fmt = useFmt();
-  const { data: room } = useStorageRoom();
-  const [form, setForm] = useState<ObjectLockSettings | null>(null);
-  useEffect(() => { if (data) setForm(data.settings); }, [data]);
-  const save = useMutation({
-    mutationFn: (s: ObjectLockSettings) => api.put<ObjectLockState>('/admin/backups/object-lock', s),
-    onSuccess: () => { toast.success(t('rte_lock_saved')); void qc.invalidateQueries({ queryKey }); },
-  });
-  const dirty = !!data && !!form && (form.enabled !== data.settings.enabled || form.mode !== data.settings.mode || form.days !== data.settings.days);
-  if (!data || !form) return null;
-  // enabling needs a lock-capable bucket; switching it off always works
-  const locked = !canWrite || (!data.bucket.available && !data.settings.enabled);
-  const daysValid = Number.isInteger(form.days) && form.days >= 1 && form.days <= 3650;
-  return (
-    <section aria-labelledby="bk-lock" className="space-y-3 border-t border-line pt-4">
-      <div>
-        <h3 id="bk-lock" className="text-sm font-semibold text-fg">{t('rte_lock_title')}</h3>
-        <p className="mt-0.5 text-sm text-fg-muted">{t('rte_lock_desc')}</p>
-      </div>
-      {!data.bucket.available && (
-        <Notice tone="warn">{t(data.bucket.reason === 'not-enabled' ? 'rte_lock_unavailable_not_enabled' : 'rte_lock_unavailable_unreachable')}</Notice>
-      )}
-      {!canWrite && <p className="text-sm text-fg-muted">{t('rte_lock_readonly')}</p>}
-      <fieldset disabled={locked} className="space-y-3 disabled:opacity-60">
-        <label className="flex items-center gap-2 text-sm text-fg">
-          <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} className="accent-accent" />{t('rte_lock_enabled')}
-        </label>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div>
-            <label htmlFor="bk-lock-mode" className="field-label">{t('rte_lock_mode')}</label>
-            <select id="bk-lock-mode" className="input" value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value as LockMode })}>
-              <option value="GOVERNANCE">{t('rte_lock_mode_governance')}</option>
-              <option value="COMPLIANCE">{t('rte_lock_mode_compliance')}</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="bk-lock-days" className="field-label">{t('rte_lock_days')}</label>
-            <NumberInput id="bk-lock-days" className="input" min={1} max={3650} value={form.days} onValueChange={(n) => setForm({ ...form, days: n })} />
-          </div>
-        </div>
-        {form.enabled && form.mode === 'COMPLIANCE' && <p className="text-sm text-warning-fg">{t('rte_lock_compliance_warn')}</p>}
-        {form.enabled && daysValid && room && (
-          <p className="text-sm text-fg-muted">
-            {fill(t('bks_lock_copies'), { n: copiesAtOnce(form.days), one: fmt.bytes(room.copy.expectedBytes), size: fmt.bytes(copiesAtOnce(form.days) * room.copy.expectedBytes) })}
-            {room.storageBudgetBytes !== null && ` ${fill(t('bks_lock_budget'), { size: fmt.bytes(room.storageBudgetBytes), used: fmt.bytes(room.usedBytes) })}`}
-          </p>
-        )}
-      </fieldset>
-      {dirty && (
-        <SaveBar count={1} saving={save.isPending} canWrite={canWrite && daysValid} error={save.error ? errorText(save.error) : null}
-          onSave={() => save.mutate(form)} onDiscard={() => { save.reset(); setForm(data.settings); }} />
-      )}
     </section>
   );
 }

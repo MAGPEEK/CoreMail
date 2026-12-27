@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   objectLockParams, activeRetention, parseObjectLockInput, objectLockSettingsOf, BackupObjectLockedError, DEFAULT_OBJECT_LOCK,
-  checkDeletable, BackupLockStateUnknownError, heldLock, lockCovers, lockPeriodDays, snapshotLocks, strongestLock,
+  checkDeletable, BackupLockStateUnknownError, errorLabel, heldLock, lockCovers, lockPeriodDays, snapshotLocks, strongestLock,
 } from './object-lock.js';
 
 const now = new Date('2026-12-18T00:00:00Z');
@@ -86,4 +86,13 @@ test('settings: strict input, tolerant read', () => {
   }
   assert.deepEqual(objectLockSettingsOf(null), DEFAULT_OBJECT_LOCK);
   assert.deepEqual(objectLockSettingsOf({ objectLockEnabled: true, objectLockMode: 'weird', objectLockDays: -1 }), { enabled: true, mode: 'GOVERNANCE', days: 30 });
+});
+
+test('storage errors reach the admin as name, code and status, never as their message', () => {
+  const err = Object.assign(new Error('Custom endpoint `user://SECRETPW@bad host` was not a valid URI'), { name: 'AccessDenied', code: 'AccessDenied', $metadata: { httpStatusCode: 403 } });
+  assert.equal(errorLabel(err), 'AccessDenied, HTTP 403');
+  assert.equal(errorLabel(Object.assign(new Error('connect ECONNREFUSED 10.0.0.5:9000'), { code: 'ECONNREFUSED' })), 'Error, ECONNREFUSED');
+  assert.equal(errorLabel(Object.assign(new Error('x'), { name: 'http://user:pw@host/ odd name' })), 'Error', 'a name that is no plain word is dropped');
+  assert.equal(errorLabel('user:pw@host'), 'Error');
+  assert.equal(errorLabel(null), 'Error');
 });

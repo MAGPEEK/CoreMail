@@ -52,6 +52,8 @@ export const MAX_FRAME_SIZE = 16 * 1024 * 1024;
 export const ENCRYPTED_SUFFIX = '.enc';
 /** S3 metadata value of encrypted backups (x-amz-meta-encryption). */
 export const ENCRYPTION_METADATA = 'coremail-aes-256-gcm-v1';
+/** The cipher of every frame (createCipheriv below), as shown to admins. */
+export const CIPHER_NAME = 'AES-256-GCM';
 
 const FILE_KEY_INFO = 'coremail-backup-v1 file key';
 const KEY_ID_LABEL = 'coremail-backup-key-id';

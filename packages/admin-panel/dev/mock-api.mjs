@@ -584,10 +584,28 @@ function backups(method, path, query, body) {
   if (path === '/list') return backupObjects();
   if (path === '/users') return USERS.map(({ id, email, displayName }) => ({ id, email, displayName }));
   if (/^\/users\/[^/]+\/folders$/.test(path)) return [{ id: 'f1', name: 'INBOX', displayName: 'Inbox' }, { id: 'f2', name: 'Archive', displayName: 'Archive' }];
-  if (path === '/encryption') return { encrypted: true, keySource: 'derived', keyId: 'a1b2c3d4e5f6', decryptKeys: 1 };
-  if (path === '/object-lock') {
-    if (method === 'PUT') s.lock = body;
-    return { settings: s.lock, bucket: { available: true } };
+  // Tab "Schutz". MOCK_BACKUP_KEY=own (default) | fallback | off, MOCK_BACKUP_BUCKET=ok (default) | none | unreadable | down;
+  // ?key=… / ?bucket=… on either request switch it while the mock runs. PUT /object-lock sets on/off, mode and days.
+  if (path === '/encryption' || path === '/object-lock') {
+    const p = (s.protection ??= { key: process.env['MOCK_BACKUP_KEY'] ?? 'own', bucket: process.env['MOCK_BACKUP_BUCKET'] ?? 'ok' });
+    if (query.get('key')) p.key = query.get('key');
+    if (query.get('bucket')) p.bucket = query.get('bucket');
+    if (path === '/encryption') {
+      const stored = p.key === 'own' ? { total: 42, unencrypted: 0, newestUnencryptedAt: null } : { total: 42, unencrypted: 3, newestUnencryptedAt: dayAt(400) };
+      if (p.key === 'off') return { encrypted: false, keySource: null, error: 'BACKUP_ENCRYPTION_KEY must be 32 bytes: 64 hex characters (openssl rand -hex 32) or base64 (openssl rand -base64 32)', stored };
+      return { encrypted: true, cipher: 'AES-256-GCM', keySource: p.key === 'own' ? 'env' : 'derived', keyId: p.key === 'own' ? 'fc7f9e7e04b1d2a6' : 'a1b2c3d4e5f60718', decryptKeys: p.key === 'own' ? 2 : 1, stored };
+    }
+    const bucket = {
+      ok: { available: true }, none: { available: false, reason: 'not-enabled' },
+      // rights missing: reads as not-enabled while the setting is off, as unreachable once it is on
+      unreadable: s.lock.enabled ? { available: false, reason: 'unreachable', detail: 'AccessDenied, HTTP 403' } : { available: false, reason: 'not-enabled', unreadable: true, detail: 'AccessDenied, HTTP 403' },
+      down: { available: false, reason: 'unreachable', detail: 'Error, ECONNREFUSED' },
+    }[p.bucket] ?? { available: true };
+    if (method === 'PUT') {
+      if (body.enabled && !bucket.available) return new Reply(409, { error: 'Der Backup-Bucket wurde ohne Objektsperre (Object Lock) angelegt — sie lässt sich nur für einen neuen Bucket einschalten', bucket });
+      s.lock = { enabled: body.enabled, mode: body.mode, days: body.days };
+    }
+    return { settings: s.lock, bucket };
   }
   if (path === '/settings/retention') {
     if (method === 'PUT') s.manualRetentionDays = body.manualRetentionDays;
