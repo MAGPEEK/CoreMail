@@ -111,6 +111,8 @@ export interface StorageRoom {
   external?: { kind: 's3' | 'azure' | 'sftp' | 'folder'; mode: 'overflow' | 'always'; next: boolean; storedBytes: number; freeBytes: number | null } | null;
   /** The backups were put on another storage; `runs` older ones are only there when they were copied over. */
   moved?: { at: string; runs: number } | null;
+  /** false = the storage has not answered yet whether the existing backups lie on it. */
+  placeKnown?: boolean;
 }
 
 /** Monthly copies that exist at the same time while each is locked for `days` (0 = no Object Lock). */

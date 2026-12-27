@@ -23,7 +23,7 @@ import { restoreTempDir } from '../restore/job.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { objectState } from './verify.js';
-import { storeMovedAt } from '../upload/s3.js';
+import { storeMovedAt, storePlace } from '../upload/s3.js';
 import { LockLostError } from '../scheduler/locks.js';
 import { OBJECTS_PREFIX, objectNamer, ownObjects, PENDING_KEY, REPAIR_KEY } from './object-codec.js';
 import { DeleteUnansweredError, readWorkList, writeWorkList, type BackupStore } from './io.js';
@@ -206,8 +206,9 @@ export async function collect(
   r.ownObjects = objects.length;
 
   const indexes = new Set(await store.io.indexKeys());
-  // backups from before the storage was changed lie on the previous one unless they were copied over: they name nothing here
-  const moved = storeMovedAt();
+  // backups from before the storage was changed lie on the previous one unless they were copied over: they name nothing
+  // here. Only a change that is confirmed and stored counts: while it is not known, every missing index stops the pass.
+  const moved = await storePlace() === 'moved' ? storeMovedAt() : null;
   const absent = jobs.find((j) => !indexes.has(j.downloadUrl!) && !(moved && j.createdAt < moved));
   if (absent) throw new GcAbortError(`Der Index einer Sicherung fehlt im Backup-Speicher: ${absent.downloadUrl}`);
   const referenced = new Set<string>();

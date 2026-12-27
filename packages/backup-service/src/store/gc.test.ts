@@ -254,10 +254,13 @@ test('a backup that stayed on the previous storage does not stop the clean-up of
   jobs.add({ id: 'left', format: 'snapshot', scope: 'user', status: 'COMPLETED', downloadUrl: 'snapshots/left.index.enc', createdAt: new Date(Date.now() - DAY) });
   assert.match((await gc()).problems.join(), /Der Index einer Sicherung fehlt/);
   const env = { ...process.env };
-  await recordStorePlace(env);
-  await recordStorePlace({ ...env, S3_ENDPOINT: 'http://other.ex.test:9000' }); // the storage was changed just now
   try {
+    // the storage did not answer at the first start: not known is not "moved", the pass stops as it always did
+    await recordStorePlace(env, async () => { throw new Error('no answer'); });
+    assert.match((await gc()).problems.join(), /Der Index einer Sicherung fehlt/);
+    await recordStorePlace(env); // it answers: the backup from before is not here, so the storage was changed
     assert.deepEqual((await gc()).problems, []);
+    assert.equal((await check())['status'], 'COMPLETED', 'the structure check does not report it as damaged either');
     jobs.add({ id: 'lost', format: 'snapshot', scope: 'user', status: 'COMPLETED', downloadUrl: 'snapshots/lost.index.enc', createdAt: new Date(Date.now() + DAY) });
     assert.match((await gc()).problems.join(), /snapshots\/lost\.index\.enc/);
   } finally {

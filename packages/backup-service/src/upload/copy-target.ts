@@ -9,7 +9,7 @@ import { mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { dirname, resolve, sep } from 'node:path';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -76,6 +76,21 @@ async function collect(stream: Readable): Promise<Buffer> {
 
 // ── Object store API (S3-compatible bucket) ──
 
+/**
+ * The stream, ended with an error when no byte comes for `ms`: the limit of the client stops watching once the
+ * headers are there, and a storage that falls silent in the middle of an object would hold its reader for ever.
+ * A reader that takes nothing for that long ends it too.
+ */
+export function withIdleLimit(src: Readable, ms: number): Readable {
+  const out = new PassThrough();
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => { clearTimeout(timer); timer = setTimeout(() => src.destroy(new Error(`the storage sent no data for ${Math.round(ms / 1000)} seconds`)), ms); };
+  arm();
+  src.on('data', arm);
+  void pipeline(src, out).catch(() => undefined).finally(() => clearTimeout(timer)); // the error reaches the reader through `out`
+  return out;
+}
+
 function s3Target(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): CopyTarget {
   const lookup = guardedLookup(allowed) as never;
   // path style: works with every compatible store, with or without wildcard DNS
@@ -97,7 +112,7 @@ function s3Target(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): Copy
       }
     },
     async get(key, r) {
-      return (await client.send(new GetObjectCommand({ ...at(key), ...(r ? { Range: `bytes=${r.start}-${r.end - 1}` } : {}) }))).Body as Readable;
+      return withIdleLimit((await client.send(new GetObjectCommand({ ...at(key), ...(r ? { Range: `bytes=${r.start}-${r.end - 1}` } : {}) }))).Body as Readable, idleMs);
     },
     async size(key) {
       try {
@@ -353,6 +368,7 @@ export function openTarget(c: TargetConfig, env: Record<string, string | undefin
     get: (key, r) => target.get(safeKey(key), r),
     size: (key) => target.size(safeKey(key)),
     delete: (key) => target.delete(safeKey(key)),
+    ...(target.ownLimits ? { ownLimits: true as const } : {}),
     ...(target.free ? { free: () => target.free!() } : {}),
     ...(target.close ? { close: () => target.close!() } : {}),
   };

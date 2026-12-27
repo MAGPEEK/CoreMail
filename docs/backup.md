@@ -846,6 +846,19 @@ another S3-compatible storage. This is set in the configuration, not in the BCP:
   reason `elsewhere`), a delete answers `409 BACKUP_ELSEWHERE`, and the clean-up of the new storage does not wait
   for it. It stays listed until it was copied over, or until the organization management discards the entry
   (`DELETE /admin/backups/jobs/:id?discard=1`): that removes the entry only, the files on the previous storage stay.
+- **What the first start checks.** The first start with 11.0.0 asks the storage for the three newest completed
+  backups (three `HEAD` requests, nothing is read or changed). At least one is there: the storage is the same as
+  before, and everything behaves as in 10.26.0. None is there: the storage counts as changed. No answer (the storage
+  was not reachable yet): the place is **not known**. Then no backup expires, no backup can be deleted
+  (`503 BACKUP_STORE_UNKNOWN`), and the clean-up stops at a missing index as it always did; the storage tab says so
+  (`placeKnown: false`). The service asks again, at most once a minute, and after every restart, until the storage
+  answers. The first unanswered start is stored (`backup_settings.storeUnknownSince`), so the late answer only
+  judges backups from before it — a backup written meanwhile never makes the old ones look present.
+- A change that was noted by mistake (for example because the newest backups had been removed from the bucket by
+  hand) can be taken back by the organization management in the storage tab
+  (`DELETE /admin/backups/settings/storage/moved`, audit `backup.store.moved.reset`). Older backups then expire
+  and are checked as usual again.
+- The structure check does not report backups that stayed on the former storage as unreadable.
 - An external provider does not report its free space (section 5d): enter a limit in the BCP.
 - With the Helm chart: `app.backup.s3.endpoint`, `.region`, `.bucket`, and the keys from the secret named in
   `app.backup.s3.secret` (`name`, `accessKeyKey`, `secretKeyKey`). `.bucket` only counts together with

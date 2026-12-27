@@ -194,6 +194,7 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   'backup.import.stop':           { label: 'Übernahme alter Sicherungen angehalten', tone: 'update' },
   'backup.import.archive':        { label: 'Alte ZIP-Sicherung übernommen', tone: 'update' },
   'backup.budget.update':         { label: 'Verfügbarer Speicher für Sicherungen geändert', tone: 'update' },
+  'backup.store.moved.reset':     { label: 'Vermerkten Wechsel des Backup-Speichers aufgehoben', tone: 'update' },
   'backup.storage.detect':        { label: 'Speicher für Sicherungen neu ermittelt', tone: 'update' },
   'backup.copy-target.update':    { label: 'Externer Speicher für Sicherungen geändert', tone: 'update' },
   'backup.copy-target.remove':    { label: 'Externer Speicher für Sicherungen entfernt', tone: 'delete' },

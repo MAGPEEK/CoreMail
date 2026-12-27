@@ -10,7 +10,7 @@ import { dailyGrowth, isImported, metaOf } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { detectCapacity, type Capacity } from './storage-detect.js';
 import { copyTarget, isExternalKey, loadTarget, targetId, type TargetKind, type TargetMode } from '../upload/copy-target.js';
-import { storeMovedAt } from '../upload/s3.js';
+import { storeMovedAt, storePlace } from '../upload/s3.js';
 
 /** Size of a ZIP archive against the size of the messages in it (measured, docs/plans/backup-incremental.md). */
 const ZIP_RATIO = 0.78;
@@ -64,6 +64,8 @@ export interface StorageRoom {
   external: { kind: TargetKind; mode: TargetMode; id: string; next: boolean; storedBytes: number; freeBytes: number | null } | null;
   /** The backups were put on another storage at `at`; `runs` older backups are only there when they were copied over. null = never, or none is left. */
   moved: { at: Date; runs: number } | null;
+  /** false = the storage has not answered yet whether the existing backups lie on it: until then nothing is deleted. */
+  placeKnown: boolean;
 }
 
 function movedView(at: Date | null, archives: ReadonlyArray<{ createdAt: Date }>): StorageRoom['moved'] {
@@ -134,6 +136,7 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
     copy: { expectedBytes, fits: missingBytes === 0, missingBytes, storedBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0) },
     peakBytes: used + (next ? 0 : expectedBytes),
     external,
+    placeKnown: await storePlace() !== 'unknown',
     moved: movedView(storeMovedAt(), archives),
   };
 }

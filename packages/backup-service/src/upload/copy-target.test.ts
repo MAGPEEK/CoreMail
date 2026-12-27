@@ -285,7 +285,8 @@ test('a copy on the external storage is stored, read back, restored from and del
   assert.equal(room.usedBytes, 0);
   assert.equal(room.copy.storedBytes, 0);
   assert.deepEqual([room.external?.kind, room.external?.id, room.external?.next, room.external?.storedBytes, (room.external?.freeBytes ?? 0) > 0], ['folder', folderId(), true, 5_000, true]);
-  assert.deepEqual(await targetView(), { target: { kind: 'folder', mode: 'always', hostKey: '', hasSecret: false }, folderPath: dir, folder: await targetView().then((v) => v.folder), elsewhere: 0 });
+  const { folder: _size, ...view } = await targetView(); // the free space moves between two looks
+  assert.deepEqual(view, { target: { kind: 'folder', mode: 'always', hostKey: '', hasSecret: false }, folderPath: dir, elsewhere: 0 });
   assert.ok(((await targetView()).folder?.totalBytes ?? 0) > 0, 'the size of what lies at the path is shown, so a share that is not mounted is seen');
 
   // a copy of another external storage is never read from this one, and never "deleted" on it: its job keeps naming it

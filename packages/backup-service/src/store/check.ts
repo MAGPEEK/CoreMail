@@ -15,6 +15,7 @@ import { readWorkList, writeWorkList, type BackupStore } from './io.js';
 import { claimOne, withStore } from './lease.js';
 import { objectState } from './verify.js';
 import { openSnapshot } from './snapshot-read.js';
+import { storeMovedAt, storePlace } from '../upload/s3.js';
 
 const log = createLogger('backup:store-check');
 
@@ -153,7 +154,11 @@ export async function startStoreCheck(
     .catch(async (err: unknown) => { await claim.release(); throw err; });
   const done = withStore(async () => {
     const repairs = await recheckRepairs(store);
-    const jobs = await prisma.backupJob.findMany({ where: SNAPSHOT_JOBS, select: { id: true, downloadUrl: true, progressMeta: true } });
+    const known = await prisma.backupJob.findMany({ where: SNAPSHOT_JOBS, select: { id: true, downloadUrl: true, progressMeta: true, createdAt: true } });
+    // backups that stayed on the former storage are no damage of this one (their runs are marked in the list)
+    const moved = await storePlace() === 'moved' ? storeMovedAt() : null;
+    const here = moved ? new Set(await store.io.indexKeys()) : null;
+    const jobs = known.filter((j) => !(moved && here && j.createdAt < moved && !here.has(j.downloadUrl!)));
     const isKept = async (key: string): Promise<boolean> => !!(await prisma.backupJob.findFirst({ where: { ...SNAPSHOT_JOBS, downloadUrl: key }, select: { id: true } }));
     const r = await checkStore(store, jobs.map((j) => j.downloadUrl!), isKept, repairs.damaged);
     const open = { ...Object.fromEntries(r.problems.map((k) => [k, Date.now()])), ...repairs.open };

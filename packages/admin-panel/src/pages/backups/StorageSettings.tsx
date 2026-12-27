@@ -41,6 +41,10 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
   const limit = limitInput(on, text, room.usedBytes);
   const bad = limit.bytes === undefined;
   const save = useBackupWrite((v: number | null) => api.put('/admin/backups/settings/storage', { storageBudgetBytes: v }), () => t('bks_saved'));
+  const resetMoved = useBackupWrite(() => api.delete('/admin/backups/settings/storage/moved'), () => t('bkxt_moved_reset_done'));
+  const onResetMoved = async () => {
+    if (await confirm({ title: t('bkxt_moved_reset_title'), message: t('bkxt_moved_reset_msg'), confirmLabel: t('bkxt_moved_reset') })) resetMoved.mutate(undefined);
+  };
   const onSave = async () => {
     if (limit.bytes === undefined) return;
     if (limit.belowUsed && !(await confirm({
@@ -51,7 +55,13 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
   return (
     <>
       <StorageWarnings />
-      {room.moved && <Notice tone="warn">{fill(t('bkxt_moved'), { date: fmt.date(room.moved.at), n: room.moved.runs })}</Notice>}
+      {room.placeKnown === false && <Notice tone="warn">{t('bkxt_place_unknown')}</Notice>}
+      {room.moved && (
+        <Notice tone="warn">
+          {fill(t('bkxt_moved'), { date: fmt.date(room.moved.at), n: room.moved.runs })}
+          {canWrite && <button type="button" className="ml-2 underline" onClick={() => void onResetMoved()}>{t('bkxt_moved_reset')}</button>}
+        </Notice>
+      )}
       <div className={COLUMNS}>
         <div className="space-y-4">
           <AvailableCard room={room} canWrite={canWrite} form={{ on, text, bad, belowUsed: limit.belowUsed, setOn, setText }} />

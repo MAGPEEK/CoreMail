@@ -1659,6 +1659,8 @@ model BackupSettings {
   /// Identifies where the backups lie (address and bucket); when it changes, storeMovedAt is set
   storeId           String?
   storeMovedAt      DateTime?
+  /// First start at which the storage did not answer whether the existing backups lie on it; null = it is known
+  storeUnknownSince DateTime?
   updatedAt         DateTime @updatedAt
   updatedBy         String?
 

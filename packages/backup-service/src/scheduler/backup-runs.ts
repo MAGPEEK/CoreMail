@@ -8,7 +8,7 @@
 import { prisma } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
-import { deleteObject, objectRetention, objectSize, storeMovedAt } from '../upload/s3.js';
+import { deleteObject, objectRetention, objectSize, storeMovedAt, storePlace } from '../upload/s3.js';
 import { isExternalKey, onCurrentTarget } from '../upload/copy-target.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { COPY_VALUES, newestArchivePerMailbox } from './schedule-input.js';
@@ -51,7 +51,19 @@ export async function jobElsewhere(
   const external = jobObjectKeys(j).find(isExternalKey); // all keys of a job name the same storage
   if (external) return !(await onCurrentTarget(external));
   const moved = storeMovedAt();
-  return !!moved && !!j.downloadUrl && j.createdAt < moved && await onStore(j.downloadUrl) === false;
+  if (!moved || !j.downloadUrl || j.createdAt >= moved) return false;
+  // nothing of it is here: a companion that was copied over is still deleted the usual way
+  for (const key of jobObjectKeys(j)) if (await onStore(key) !== false) return false;
+  return true;
+}
+
+/** The storage has not said yet whether the existing backups lie on it: nothing is deleted on a guess. */
+export class StorePlaceUnknownError extends Error {
+  readonly code = 'BACKUP_STORE_UNKNOWN';
+  constructor() {
+    super('Der Backup-Speicher hat noch nicht geantwortet, ob die vorhandenen Sicherungen dort liegen — bis dahin wird nichts gelöscht');
+    this.name = 'StorePlaceUnknownError';
+  }
 }
 
 const JOB_SELECT = {
@@ -262,6 +274,7 @@ export async function markExpired(j: DeletableJob, now: Date, left: string[] = [
 export async function deleteJobObjects(j: DeletableJob, now: Date = new Date(), del: (key: string) => Promise<void> = deleteObject): Promise<void> {
   const keys = jobObjectKeys(j);
   // deleting it here would delete nothing: the job keeps naming its archive, whoever asks
+  if (keys.some((k) => !isExternalKey(k)) && await storePlace() === 'unknown') throw new StorePlaceUnknownError();
   if (await jobElsewhere(j)) throw new ArchiveElsewhereError(keys[0] ?? j.id);
   const left: string[] = [];
   let failed: unknown;

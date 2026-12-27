@@ -196,6 +196,12 @@ test('backups on a former storage: never expired or deleted unseen, marked in th
   assert.equal((await del('later', true)).json['code'], 'BACKUP_NOT_ELSEWHERE');
   assert.equal((await del('later')).status, 200);
 
+  // only the archive stayed behind, its companion was copied over: not discarded, or the companion would be left without an entry
+  jobs.add({ id: 'half', scheduleId: 's', userId: 'u4', createdAt: day(1), downloadUrl: 'manual/half/dora_at_ex.test.zip.enc', progressMeta: { extraKeys: ['manual/half/dora_at_ex.test.zip.index.enc'] } });
+  s3Objects.set('manual/half/dora_at_ex.test.zip.index.enc', Buffer.from('x'));
+  assert.equal((await del('half', true)).json['code'], 'BACKUP_NOT_ELSEWHERE');
+  assert.equal((await del('half')).status, 200);
+
   role = 'SERVER_MANAGEMENT';
   assert.equal((await del('old', true)).status, 403);
   role = 'ORGANIZATION_MANAGEMENT';
@@ -234,6 +240,103 @@ test('first start after the upgrade with another bucket or address: the backups 
     settings.rows.length = 0;
     await recordStorePlace(env); // no backups: nothing to ask, nothing moved
     assert.equal(storeMovedAt(), null);
+  }
+});
+
+test('the storage does not answer at the first start: not known is kept over restarts, nothing is deleted, and the late answer judges only what was there before', async () => {
+  const { recordStorePlace, storeMovedAt, storePlace } = await import('./s3.js');
+  const { expireRuns } = await import('../scheduler/backup-runs.js');
+  const { storageRoom } = await import('../scheduler/storage-budget.js');
+  const S = { id: 's', name: 'Nightly' };
+  const kept = (): unknown => jobs.rows.filter((j) => j.id !== 'm0').map((j) => [j.id, j['status'], !!j['downloadUrl']]);
+  const down = async (): Promise<never> => { throw new Error('connect ECONNREFUSED'); };
+  jobs.add({ id: 'old', scheduleId: 's', userId: 'u1', createdAt: day(1), downloadUrl: 'manual/2026-01-02/anna_at_ex.test.zip.enc' });
+  jobs.add({ id: 'mid', scheduleId: 's', userId: 'u1', createdAt: day(40), downloadUrl: 'manual/2026-02-10/anna_at_ex.test.zip.enc' });
+  jobs.add({ id: 'm0', scope: 'full', status: 'COMPLETED', sizeBytes: 5n, progressMeta: { secondCopy: true }, createdAt: day(1) });
+  const env = { ...process.env };
+  try {
+    await recordStorePlace(env, down);
+    const since = settings.rows[0]?.['storeUnknownSince'] as Date;
+    assert.ok(since instanceof Date && !settings.rows[0]?.['storeId']);
+    assert.deepEqual([await storePlace(env, down), storeMovedAt(), (await storageRoom()).placeKnown, (await storageRoom()).moved], ['unknown', null, false, null]);
+    // nothing expires and nothing is deleted by hand while it is not known
+    const problems: string[] = [];
+    assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis(), onProblem: (s: string) => problems.push(s) }), 0);
+    assert.match(problems.join(), /noch nicht geantwortet/);
+    assert.deepEqual([(await del('old')).status, (await del('old')).json['code']], [503, 'BACKUP_STORE_UNKNOWN']);
+    assert.deepEqual(kept(), [['old', 'COMPLETED', true], ['mid', 'COMPLETED', true]]);
+
+    // a backup is written to the new storage, then the service restarts and the storage still does not answer
+    jobs.add({ id: 'fresh', scheduleId: 's', userId: 'u1', createdAt: new Date(since.getTime() + 1_000), downloadUrl: 'manual/fresh/anna_at_ex.test.zip.enc' });
+    s3Objects.set('manual/fresh/anna_at_ex.test.zip.enc', Buffer.from('x'));
+    await recordStorePlace(env, down);
+    assert.equal(settings.rows[0]?.['storeUnknownSince'], since, 'the first unanswered start stays noted');
+
+    // it answers: the fresh backup does not count, the older ones are not here, so they stayed behind and never expire
+    await recordStorePlace(env);
+    assert.deepEqual([await storePlace(), storeMovedAt(), settings.rows[0]?.['storeUnknownSince'], !!settings.rows[0]?.['storeId']], ['moved', since, null, true]);
+    assert.equal(await expireRuns(S, { retentionDays: 30 }, new Date(since.getTime() + 60 * 86_400_000), { since: day(0), redis: fakeRedis() }), 0);
+    assert.deepEqual(kept(), [['old', 'COMPLETED', true], ['mid', 'COMPLETED', true], ['fresh', 'COMPLETED', true]]);
+    const room = await storageRoom();
+    assert.deepEqual([room.placeKnown, room.moved?.runs], [true, 2]);
+
+    // noted by mistake: only the organization management takes it back, and then the usual rules apply again
+    role = 'SERVER_MANAGEMENT';
+    assert.equal((await local('DELETE', undefined, 'settings/storage/moved')).status, 403);
+    role = 'ORGANIZATION_MANAGEMENT';
+    const back = await local('DELETE', undefined, 'settings/storage/moved');
+    assert.deepEqual([back.status, back.json['moved'], storeMovedAt(), settings.rows[0]?.['storeMovedAt']], [200, null, null, null]);
+    await recordStorePlace(env); // a restart keeps it
+    assert.equal(await storePlace(), 'same');
+
+    // and the other answer: the backups are here = the same storage, known from then on
+    settings.rows.length = 0;
+    await recordStorePlace(env, down);
+    s3Objects.set('manual/2026-02-10/anna_at_ex.test.zip.enc', Buffer.from('x'));
+    await recordStorePlace(env);
+    assert.deepEqual([await storePlace(), storeMovedAt(), settings.rows[0]?.['storeUnknownSince']], ['same', null, null]);
+  } finally {
+    jobs.rows.length = 0;
+    settings.rows.length = 0;
+    await recordStorePlace(env);
+  }
+});
+
+test('what the wrapper of a storage tells: S3 and blob requests end by themselves, SFTP and folders are watched by the caller', async () => {
+  const { openTarget } = await import('./copy-target.js');
+  const env = { ...process.env, BACKUP_STORAGE_ALLOW_INSECURE: 'true', BACKUP_COPY_PATH: process.cwd() };
+  const base = { mode: 'always', hostKey: '', secret: 'x' };
+  const kinds: Array<[Row, true | undefined]> = [
+    [{ ...s3(), ...base, region: 'us-east-1' }, true],
+    [{ ...base, kind: 'azure', containerUrl: 'https://blob.ex.test/c', secret: 'sv=1&sig=x' }, true],
+    [{ ...base, kind: 'sftp', host: '10.0.0.9', port: 22, user: 'u', directory: '/d' }, undefined],
+    [{ ...base, kind: 'folder' }, undefined],
+  ];
+  for (const [config, own] of kinds) {
+    const target = await openTarget(config as never, env, { allowed: () => true });
+    assert.equal(target.ownLimits, own, String(config['kind']));
+    target.close?.();
+  }
+});
+
+test('an S3-compatible storage that falls silent after the headers ends the read (limit as in production: above six seconds)', async () => {
+  const { openTarget } = await import('./copy-target.js');
+  const http = await import('node:http');
+  const open = new Set<import('node:net').Socket>();
+  const half = http.createServer((_q, res) => { res.writeHead(200, { 'content-length': '1000000', 'content-type': 'application/octet-stream' }); res.write('begin'); })
+    .on('connection', (s) => open.add(s)).listen(0, '127.0.0.1');
+  await new Promise((r) => half.once('listening', r));
+  const target = await openTarget({ ...s3(), mode: 'always', hostKey: '', region: 'us-east-1', endpoint: `http://127.0.0.1:${(half.address() as AddressInfo).port}` } as never,
+    { ...process.env, BACKUP_STORAGE_ALLOW_INSECURE: 'true' }, { allowed: () => true, idleMs: 6_500 });
+  const started = Date.now();
+  try {
+    const body = await target.get('full-backup/x/y.ext.0123456789/a.zip.enc');
+    await assert.rejects((async () => { for await (const _chunk of body) { /* reads until the storage stops */ } })(), /sent no data/);
+    assert.ok(Date.now() - started < 20_000);
+  } finally {
+    target.close?.();
+    for (const s of open) s.destroy();
+    half.close();
   }
 });
 

@@ -264,6 +264,7 @@ rest of `/backups`:
 | `PUT /backups/schedules/:id` (keep rules) | unchanged: write on servers |
 | `GET /backups/settings/retention` | read on servers |
 | `PUT /backups/settings/retention` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.retention.update` |
+| `DELETE /backups/settings/storage/moved` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service): takes back the note that the backups were put on another storage, so older backups expire and are checked as usual again; audit `backup.store.moved.reset` (always written) |
 | `DELETE /backups/jobs/:id?discard=1` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service): removes the entries of a backup whose archives lie on a storage the server no longer uses, never a file; refused (409) while any archive of it is on the current storage; audit `backup.job.discard` (always written) |
 | `GET /backups/restore-points` | mailbox data: ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT only |
 | `GET /backups/archives/browse/folders`, `GET /backups/archives/browse/messages` | mailbox data (senders and subjects; with `kind` the titles of notes and tasks, or the names, e-mail addresses, companies and phone numbers of contacts), same two roles although it is a GET; audit `backup.archive.browse`, one row per admin, archive, kind and hour |

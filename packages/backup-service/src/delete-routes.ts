@@ -8,7 +8,7 @@ import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { isSafeArchiveKey } from './http-utils.js';
 import { archiveKeys, deleteArchive } from './catalogue/build-index.js';
-import { jobElsewhere, ArchiveElsewhereError, deleteJobObjects, isArchivePinned, isJobPinned, jobObjectKeys, markExpired, metaOf } from './scheduler/backup-runs.js';
+import { jobElsewhere, ArchiveElsewhereError, StorePlaceUnknownError, deleteJobObjects, isArchivePinned, isJobPinned, jobObjectKeys, markExpired, metaOf } from './scheduler/backup-runs.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './scheduler/job-progress.js';
 import { assertDeletable } from './upload/s3.js';
 import { BackupLockStateUnknownError, BackupObjectLockedError } from './upload/object-lock.js';
@@ -18,6 +18,7 @@ const log = createLogger('backup:delete');
 function sendDeleteError(res: Response, err: unknown, ctx: Record<string, unknown>): void {
   if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
   if (err instanceof ArchiveElsewhereError) { res.status(409).json({ error: err.message, code: 'BACKUP_ELSEWHERE' }); return; }
+  if (err instanceof StorePlaceUnknownError) { res.status(503).json({ error: err.message, code: 'BACKUP_STORE_UNKNOWN' }); return; }
   log.error({ err, ...ctx }, 'Backup not deleted');
   if (err instanceof BackupLockStateUnknownError) { res.status(503).json({ error: err.message, code: 'LOCK_STATE_UNKNOWN' }); return; }
   res.status(502).json({

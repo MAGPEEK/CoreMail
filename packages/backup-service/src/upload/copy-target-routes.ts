@@ -2,7 +2,8 @@
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
-import { COPY_RUN } from '../scheduler/storage-budget.js';
+import { COPY_RUN, storageRoom } from '../scheduler/storage-budget.js';
+import { clearStoreMoved, storeMovedAt } from './s3.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { checkTarget, HostKeyError, loadTarget, parseTarget, saveTarget, TargetError, targetView, type TargetDeps } from './copy-target.js';
 
@@ -66,6 +67,17 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     if (!(await copyIdle(res))) return;
     await saveTarget(parsed.config, (req as unknown as { userId: string }).userId);
     res.json(await targetView());
+  });
+
+  // DELETE /backup/admin/settings/storage/moved — the noted change of the backup storage was a mistake: the backups do
+  // lie here. Older backups then expire and are checked as usual again. ORGANIZATION_MANAGEMENT only.
+  app.delete('/backup/admin/settings/storage/moved', requireAdmin, async (req, res) => {
+    if ((req as { role?: string }).role !== 'ORGANIZATION_MANAGEMENT') {
+      res.status(403).json({ error: 'Den vermerkten Speicherwechsel darf nur die Organisationsverwaltung aufheben' });
+      return;
+    }
+    if (storeMovedAt()) await clearStoreMoved();
+    res.json(await storageRoom());
   });
 
   app.delete('/backup/admin/settings/copy-target', requireAdmin, async (req, res) => {

@@ -203,43 +203,76 @@ export async function objectRetention(s3Key: string, client: S3Client = getClien
 }
 
 let _moved: Date | null = null;
+let _unknown: Date | null = null;
+let _asked = 0;
 
-/** Since when the backups lie on another storage than before (address or bucket changed); null = never. */
+/** Since when the backups lie on another storage than before (address or bucket changed); null = never, or not known. */
 export const storeMovedAt = (): Date | null => _moved;
 
 /**
- * Called on service start: remembers where the backups lie and notes when that changes. Older backups stay on the
- * previous storage unless they were copied over — the storage tab says so, and nothing expires them unseen.
+ * Where the existing backups lie: on this storage ('same'), on a former one since storeMovedAt() ('moved'), or not
+ * known yet ('unknown': the storage has not answered since the first start with this version). While it is not known
+ * nothing is deleted and nothing is taken as "lies elsewhere"; the question is asked again, at most once a minute.
  */
-export async function recordStorePlace(env: Record<string, string | undefined> = process.env): Promise<void> {
+export async function storePlace(env: Record<string, string | undefined> = process.env, probe?: StoreProbe): Promise<'same' | 'moved' | 'unknown'> {
+  if (_unknown && Date.now() - _asked >= 60_000) await recordStorePlace(env, probe).catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
+  return _unknown ? 'unknown' : _moved ? 'moved' : 'same';
+}
+
+/** Since when the place is not known; null = it is known. */
+export const storeUnknownSince = (): Date | null => _unknown;
+
+type StoreProbe = (keys: string[]) => Promise<Array<number | null>>;
+const headAll: StoreProbe = (keys) => {
+  const client = getClient({ maxAttempts: 1 });
+  return Promise.all(keys.map((k) => objectSize(k, client, { abortSignal: AbortSignal.timeout(10_000) })));
+};
+
+/**
+ * Called on service start (and again while the answer is open): remembers where the backups lie and notes when that
+ * changes. Older backups stay on the previous storage unless they were copied over — the storage tab says so, and
+ * nothing expires them unseen. Every result is stored: a restart never forgets a question that was not answered.
+ */
+export async function recordStorePlace(env: Record<string, string | undefined> = process.env, probe: StoreProbe = headAll): Promise<void> {
   let endpoint: string;
   try { endpoint = backupS3Options(env).endpoint; } catch { return; }
+  _asked = Date.now();
   const id = createHash('sha256').update(`${endpoint}\n${BUCKET}`).digest('hex').slice(0, 16);
-  const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeId: true, storeMovedAt: true } });
+  const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeId: true, storeMovedAt: true, storeUnknownSince: true } });
   let moved = row?.storeMovedAt ?? null;
-  if (row?.storeId !== id) {
-    let changed = !!row?.storeId;
-    if (!changed) {
-      // No place noted yet (first start with this version). The address or bucket may have been changed together
-      // with the upgrade, so the newest backups are looked for: none of them here = they stayed somewhere else.
-      const newest = (await prisma.backupJob.findMany({
-        where: { status: 'COMPLETED', downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' }, take: 30, select: { downloadUrl: true },
-      })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k)).slice(0, 3);
-      try {
-        const client = getClient({ maxAttempts: 1 });
-        const found = await Promise.all(newest.map((k) => objectSize(k, client, { abortSignal: AbortSignal.timeout(10_000) })));
-        changed = newest.length > 0 && found.every((size) => size === null);
-      } catch (err) {
-        // not known: until the next start every older backup is looked for before it is deleted, and none expires unseen
-        log.warn({ err }, 'Could not check whether the existing backups lie on this storage — asked again at the next start');
-        _moved = new Date();
-        return;
-      }
+  if (row?.storeId === id) { _moved = moved; _unknown = null; return; }
+  let changed = !!row?.storeId;
+  const since = row?.storeUnknownSince ?? null;
+  if (!changed) {
+    // No place noted yet (first start with this version). The address or bucket may have been changed together
+    // with the upgrade, so the newest backups are looked for: none of them here = they stayed somewhere else.
+    // Only backups from before the first unanswered start are asked for: what was written since is here anyway.
+    const newest = (await prisma.backupJob.findMany({
+      where: { status: 'COMPLETED', downloadUrl: { not: null }, ...(since ? { createdAt: { lt: since } } : {}) }, orderBy: { createdAt: 'desc' }, take: 30, select: { downloadUrl: true },
+    })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k)).slice(0, 3);
+    try {
+      const found = newest.length ? await probe(newest) : [];
+      changed = newest.length > 0 && found.every((size) => size === null);
+    } catch (err) {
+      log.warn({ err }, 'Could not check whether the existing backups lie on this storage — nothing is deleted until it answers');
+      _unknown = since ?? new Date();
+      _moved = moved;
+      if (!since) await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeUnknownSince: _unknown }, update: { storeUnknownSince: _unknown } });
+      return;
     }
-    if (changed) moved = new Date();
-    await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeId: id, storeMovedAt: moved }, update: { storeId: id, storeMovedAt: moved } });
   }
+  // judged late: only what was there before the question could be asked stayed behind
+  if (changed) moved = since ?? new Date();
+  const data = { storeId: id, storeMovedAt: moved, storeUnknownSince: null };
+  await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data }, update: data });
   _moved = moved;
+  _unknown = null;
+}
+
+/** An admin says the backups do lie on this storage (a change was noted by mistake): they expire and are checked as usual again. */
+export async function clearStoreMoved(): Promise<void> {
+  await prisma.backupSettings.update({ where: { id: 'singleton' }, data: { storeMovedAt: null } });
+  _moved = null;
 }
 
 export const EXTERNAL_STALL_MS = 10 * 60_000;

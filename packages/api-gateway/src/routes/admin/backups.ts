@@ -233,6 +233,14 @@ adminBackupsRouter.delete('/settings/copy-target', async (req: Request, res: Res
 });
 
 // Asks the storage again; no body and no query go on: what is asked is in the configuration of the backup-service
+// the noted change of the backup storage is taken back: older backups expire and are checked as usual again
+adminBackupsRouter.delete('/settings/storage/moved', async (req: Request, res: Response) => {
+  const status = await forward(req, res, 'DELETE', '/backup/admin/settings/storage/moved');
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.store.moved.reset', targetType: 'backup_settings', ...auditContext(req) });
+  }
+});
+
 adminBackupsRouter.post('/settings/storage/detect', async (req: Request, res: Response) => {
   const status = await forward(req, res, 'POST', '/backup/admin/settings/storage/detect');
   if (status >= 200 && status < 300) {
