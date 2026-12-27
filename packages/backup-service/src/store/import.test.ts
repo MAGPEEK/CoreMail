@@ -16,7 +16,7 @@ import type { RequestHandler } from 'express';
 import type { CatalogueRow } from '../catalogue/index-file.js';
 import archiver from 'archiver';
 import { audits, day, fakeRedis, jobs, mailboxes, resetDb, schedules, storeRuns, users } from '../test-support/fake-db.js';
-import { s3Delete, s3Lock, s3Locked, s3Modified, s3Objects, s3Put, s3Versions } from '../test-support/fake-s3.js';
+import { s3Delete, s3Modified, s3Objects, s3Put } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const redis = fakeRedis();
@@ -28,7 +28,7 @@ const { objectNamer } = await import('./object-codec.js');
 const { claimStore } = await import('./lease.js');
 const { STOP_REQUESTED } = await import('./runs.js');
 const { registerStoreRoutes } = await import('./routes.js');
-const { backupStore, bucketLockState, collectorAccess } = await import('../upload/s3.js');
+const { backupStore, collectorAccess } = await import('../upload/s3.js');
 const { startGc } = await import('./gc.js');
 const { encryptFile, loadKeyring } = await import('../crypto/backup-crypto.js');
 const { ManifestBuilder, MANIFEST_NAME, MANIFEST_HASH_NAME, manifestHashLine } = await import('../export/manifest.js');
@@ -50,11 +50,10 @@ const realJobApi = { ...jobs.api };
 beforeEach(async () => {
   resetDb();
   Object.assign(jobs.api, realJobApi);
-  s3Objects.clear(); s3Modified.clear(); s3Locked.clear(); s3Versions.clear();
-  s3Put.hook = null; s3Delete.hook = null; s3Lock.enabled = false;
+  s3Objects.clear(); s3Modified.clear();
+  s3Put.hook = null; s3Delete.hook = null;
   redis.keys.clear(); redis.users.clear();
   Object.assign(who, { userId: 'admin', role: 'ORGANIZATION_MANAGEMENT' });
-  await bucketLockState(true);
   schedules.add({ id: 's', name: 'Nacht', format: 'snapshot', secondCopy: false });
   users.add({ id: 'admin', email: 'admin@x.test' });
   mailboxes.add({ id: 'mb-alice', userId: 'alice', user: { email: 'alice@x.test' } });
@@ -304,7 +303,7 @@ test('a ZIP that is left next to its new backup: verified again, written again w
   const z = await addZip('a', day(1), [mail(1, 'eins'), mail(2, 'zwei')]);
   s3Delete.hook = () => 403;
   const p = await run();
-  assert.deepEqual([p.imported, p.pending, p.items[0]!.reason, job('a')['format']], [1, 1, 'failed', 'snapshot']);
+  assert.deepEqual([p.imported, p.pending, p.items[0]!.reason, job('a')['format']], [1, 1, 'locked', 'snapshot']);
   assert.equal(leftoverZip(job('a') as never), z.key);
   assert.ok(p.bytesFreed < 0, 'nothing is freed while the ZIP is there');
   s3Delete.hook = null;
@@ -401,20 +400,20 @@ test('pinned: never deleted — pinned before, while it is imported, and right a
   assert.ok(!s3Objects.has(z.key));
 });
 
-test('locked: waits until the lock has ended, then goes by itself', async () => {
-  s3Lock.enabled = true;
-  await bucketLockState(true);
-  const z = await addZip('a', day(1), [mail(1, 'eins')]);
-  s3Locked.add(z.key);
+test('the storage refuses to delete the ZIP files: no failure, all are taken over, and the ZIP files go with a later run', async () => {
+  const users = ['a', 'b', 'c', 'd'];
+  const zips = [];
+  for (const [i, u] of users.entries()) zips.push(await addZip(u, day(1), [mail(i + 1, `eins ${u}`)]));
+  const last = zips.at(-1)!;
+  s3Delete.hook = (key) => (key.includes('.zip') && !key.startsWith(last.key.replace('.enc', '')) ? 403 : undefined);
   const p = await run();
-  assert.deepEqual([p.skipped, p.pending, typeof p.items[0]!.until], [{ locked: 1 }, 1, 'string']);
-  assert.ok(s3Objects.has(z.key));
-  assert.equal(objectKeys().length, 0, 'nothing is added while nothing can be freed');
-  s3Locked.clear();
-  const q = await (await resumeImport(backupStore(), { pollMs: 5 }))!.done;
-  assert.equal(q.imported, 1);
-  assert.ok(!s3Objects.has(z.key));
-  await assertSameAsZip('a', z.entries);
+  assert.deepEqual([p.items.filter((i) => i.reason === 'locked').length, p.pending, p.imported], [3, 3, 4]);
+  assert.deepEqual(zips.map((z) => s3Objects.has(z.key)), [true, true, true, false]);
+  for (const [i, u] of users.entries()) await assertSameAsZip(u, zips[i]!.entries);
+  s3Delete.hook = null;
+  await (await resumeImport(backupStore(), { pollMs: 5 }))!.done;
+  assert.ok(zips.every((z) => !s3Objects.has(z.key)));
+  for (const [i, u] of users.entries()) await assertSameAsZip(u, zips[i]!.entries);
 });
 
 test('left alone, each with its reason', async () => {

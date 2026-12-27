@@ -215,9 +215,7 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   BACKUP_STORE_UNKNOWN: 'bkp_err_store_unknown',
   BACKUP_NOT_ELSEWHERE: 'bkp_err_not_elsewhere',
   BACKUP_DELETE_FAILED: 'bkp_err_delete_failed',
-  LOCK_STATE_UNKNOWN: 'bkp_err_lock_unknown',
-  SNAPSHOT_OBJECT_LOCK: 'bkp_err_snapshot_lock',
-  STORE_OBJECT_LOCK: 'bkp_err_store_lock',
+
   STORE_BUSY: 'bkp_err_store_busy',
   STORE_CHECK_RUNNING: 'bkp_err_check_running',
   GC_CONFIRM_INVALID: 'bkp_err_gc_confirm',

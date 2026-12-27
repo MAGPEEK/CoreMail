@@ -119,7 +119,7 @@ export function useFreshArchiveKeys(): () => Promise<string[]> {
   return async () => (await qc.fetchQuery({ queryKey: [BACKUPS_KEY, 'list'], queryFn: fetchArchives, staleTime: 0 })).map((o) => o.key);
 }
 
-/** Deletes one after the other and stops at the first refusal (e.g. a locked file). */
+/** Deletes one after the other and stops at the first refusal (e.g. the storage does not delete a file). */
 // shortcut: one request per archive (API limit 3000 per user in 15 min; a stopped delete can be repeated), use a server-side delete of the whole run above that
 export async function deleteArchives(keys: readonly string[]): Promise<void> {
   for (const k of keys) await deleteArchive(k);

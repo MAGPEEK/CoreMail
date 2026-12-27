@@ -1,5 +1,5 @@
 // 10.13: retention evidence (RetentionPage run history / preview / policy flag) and
-// backup evidence (BackupsPage case reference, object lock card).
+// backup evidence (BackupsPage case reference).
 export const retentionEvidenceDe = {
   rte_dry_run:                 'Probelauf',
   rte_marked:                  '{n} markiert',
@@ -34,14 +34,6 @@ export const retentionEvidenceDe = {
   rte_include_inactive_hint:   'Gilt nur für die Zuweisung „Alle Postfächer“ — Zuweisungen an eine Domäne oder einen Benutzer erfassen diese Postfächer immer.',
   rte_case_reference:          'Aktenzeichen (optional)',
   rte_case_reference_hint:     'Wird im Auftrag, im Manifest der Sicherung und im Audit-Log gespeichert (höchstens 100 Zeichen).',
-  rte_lock_desc:               'Schützt neu hochgeladene Sicherungen im S3-Speicher für eine feste Zeit vor dem Löschen und Überschreiben. Auch CoreMail löscht gesperrte Sicherungen erst nach Ablauf.',
-  rte_lock_enabled:            'Objektsperre anwenden',
-  rte_lock_mode:               'Modus',
-  rte_lock_mode_governance:    'Governance — nur mit besonderer Speicherberechtigung aufhebbar',
-  rte_lock_mode_compliance:    'Compliance — niemand kann die Sperre vor Ablauf aufheben',
-  rte_lock_days:               'Sperrdauer (Tage)',
-  rte_lock_readonly:           'Nur die Organisationsverwaltung kann die Objektsperre ändern.',
-  rte_lock_saved:              'Objektsperre gespeichert',
 };
 
 export const retentionEvidenceEn: Record<keyof typeof retentionEvidenceDe, string> = {
@@ -78,12 +70,4 @@ export const retentionEvidenceEn: Record<keyof typeof retentionEvidenceDe, strin
   rte_include_inactive_hint:   'Applies only to the "All mailboxes" assignment — assignments to a domain or a user always include these mailboxes.',
   rte_case_reference:          'Case reference (optional)',
   rte_case_reference_hint:     'Stored on the job, in the backup manifest and in the audit log (at most 100 characters).',
-  rte_lock_desc:               'Protects newly uploaded backups in S3 storage from deletion and overwriting for a fixed time. CoreMail itself deletes locked backups only after the lock expires.',
-  rte_lock_enabled:            'Apply object lock',
-  rte_lock_mode:               'Mode',
-  rte_lock_mode_governance:    'Governance — can be lifted only with a special storage permission',
-  rte_lock_mode_compliance:    'Compliance — nobody can lift the lock before it expires',
-  rte_lock_days:               'Lock period (days)',
-  rte_lock_readonly:           'Only organization management can change the object lock.',
-  rte_lock_saved:              'Object lock saved',
 };

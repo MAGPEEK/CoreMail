@@ -3,9 +3,10 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export const s3Objects = new Map<string, Buffer>();
-/** Every request: method, key, Range header, Object Lock date and mode; `op` = retention | versions for those sub-resources. */
-export const s3Requests: Array<{ method: string; key: string; range: string | null; lockUntil: string | null; lockMode: string | null; op: string | null; versionId: string | null }> = [];
-export const s3Lock = { enabled: false };
+/** Every request: method, key, Range header; `op` = versions for that sub-resource. */
+export const s3Requests: Array<{ method: string; key: string; range: string | null; op: string | null; versionId: string | null }> = [];
+/** The bucket keeps versions (`suspended`: those it has); `unreadable` = the account may not ask whether it does. */
+export const s3Versioning = { enabled: false, suspended: false, unreadable: false };
 /** Called when an object was stored; a returned status answers the upload with an error although it is stored. */
 export const s3Put: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** When an object was stored; tests set it to age objects. */
@@ -14,24 +15,15 @@ export const s3Modified = new Map<string, Date>();
 export const s3Get: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** A returned status answers the delete of a key with an error; it stays. */
 export const s3Delete: { hook: ((key: string) => number | undefined) | null } = { hook: null };
-/** Keys with an active retention (HEAD answers it when the bucket has Object Lock). */
-export const s3Locked = new Set<string>();
-export interface FakeVersion { id: string; data: Buffer | null; modified: Date; mode?: string | undefined; until?: Date | undefined }
+/** `refused` = the storage does not delete this version (a lock set there, or no right to). */
+export interface FakeVersion { id: string; data: Buffer | null; modified: Date; refused?: boolean }
 /**
- * While `s3Lock.enabled` the bucket has versions (oldest first; `data: null` = delete marker) with their own
- * retention, which nothing here ever shortens or lifts. `s3Objects` stays the view of the current versions:
- * what a test writes there directly becomes a new version without a lock.
+ * While `s3Versioning.enabled` the bucket has versions (oldest first; `data: null` = delete marker).
+ * `s3Objects` stays the view of the current versions: what a test writes there directly becomes a new version.
  */
 export const s3Versions = new Map<string, FakeVersion[]>();
-/** A returned status answers a retention request with an error; `modeChange` = the store lets an active lock change its mode; `hidden` = the account may not read retentions. */
-export const s3Retention: { hook: ((key: string) => number | undefined) | null; modeChange: boolean; hidden: boolean } = { hook: null, modeChange: false, hidden: false };
-/** Status a store without conditional writes answers `If-None-Match` with; null = it has them. */
-export const s3Conditional: { status: number | null } = { status: null };
-/** Active retention of the current version of a key. */
-export const s3LockOf = (key: string): { mode: string; until: Date } | null => activeLock(versionsOf(key).at(-1));
 
 let nextVersion = 0;
-const activeLock = (v: FakeVersion | undefined): { mode: string; until: Date } | null => (v?.mode && v.until && v.until.getTime() > Date.now() ? { mode: v.mode, until: v.until } : null);
 /** The versions of a key, brought up to date with what tests did to `s3Objects` and `s3Modified`. */
 export function versionsOf(key: string): FakeVersion[] {
   let list = s3Versions.get(key);
@@ -73,19 +65,18 @@ const server = http.createServer((req, res) => {
   req.on('data', (c: Buffer) => chunks.push(c));
   req.on('end', () => {
     const range = req.headers.range ?? null;
-    const header = (name: string): string | null => (req.headers[name] as string | undefined) ?? null;
     const versionId = url.searchParams.get('versionId');
-    const op = ['retention', 'versions'].find((p) => url.searchParams.has(p)) ?? null;
-    const [lockUntil, lockMode] = [header('x-amz-object-lock-retain-until-date'), header('x-amz-object-lock-mode')];
-    s3Requests.push({ method: req.method ?? '', key, range, lockUntil, lockMode, op, versionId });
+    const op = url.searchParams.has('versions') ? 'versions' : null;
+    s3Requests.push({ method: req.method ?? '', key, range, op, versionId });
     const fail = (status: number, code: string): void => {
       res.writeHead(status, { 'content-type': 'application/xml' });
       res.end(req.method === 'HEAD' ? undefined : `<?xml version="1.0"?><Error><Code>${code}</Code><Message>${code}</Message></Error>`);
     };
     if (!key) {
-      if (url.searchParams.has('object-lock') && s3Lock.enabled) {
+      if (url.searchParams.has('versioning')) {
+        if (s3Versioning.unreadable) { fail(403, 'AccessDenied'); return; }
         res.writeHead(200, { 'content-type': 'application/xml' });
-        res.end('<?xml version="1.0"?><ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>');
+        res.end(`<?xml version="1.0"?><VersioningConfiguration>${s3Versioning.enabled ? `<Status>${s3Versioning.suspended ? 'Suspended' : 'Enabled'}</Status>` : ''}</VersioningConfiguration>`);
         return;
       }
       if (op === 'versions') {
@@ -120,38 +111,19 @@ const server = http.createServer((req, res) => {
         }${[...folders].map((f) => `<CommonPrefixes><Prefix>${f}</Prefix></CommonPrefixes>`).join('')}</ListBucketResult>`);
         return;
       }
-      if (url.searchParams.has('object-lock')) { fail(404, 'ObjectLockConfigurationNotFoundError'); return; }
       res.end();
       return;
     }
-    const versions = s3Lock.enabled ? versionsOf(key) : [];
+    const versions = s3Versioning.enabled ? versionsOf(key) : [];
     const addressed = versionId ? versions.find((v) => v.id === versionId) : versions.at(-1);
-    if (req.method === 'PUT' && op === 'retention') {
-      const status = s3Retention.hook?.(key);
-      if (status) { fail(status, 'Refused'); return; }
-      const xml = Buffer.concat(chunks).toString();
-      const [mode, until] = [/<Mode>(\w+)</.exec(xml)![1]!, new Date(/<RetainUntilDate>([^<]+)</.exec(xml)![1]!)];
-      if (!addressed?.data) { fail(404, 'NoSuchKey'); return; }
-      const held = activeLock(addressed);
-      if (held && (until < held.until || (mode !== held.mode && !s3Retention.modeChange))) { fail(403, 'AccessDenied'); return; }
-      Object.assign(addressed, { mode, until });
-      res.end();
-      return;
-    }
     if (req.method === 'PUT') {
       const body = Buffer.concat(chunks);
-      if (header('if-none-match')) {
-        if (s3Conditional.status) { fail(s3Conditional.status, 'NotImplemented'); return; }
-        if (s3Objects.has(key)) { fail(412, 'PreconditionFailed'); return; }
-      }
-      if (lockUntil && !s3Lock.enabled) { fail(400, 'InvalidRequest'); return; }
       s3Objects.set(key, String(req.headers['content-encoding'] ?? '').includes('aws-chunked') ? unchunk(body) : body);
       s3Modified.set(key, new Date());
-      if (s3Lock.enabled && lockUntil) Object.assign(versionsOf(key).at(-1)!, { mode: lockMode, until: new Date(lockUntil) });
-      else if (s3Lock.enabled) versionsOf(key);
+      if (s3Versioning.enabled) versionsOf(key);
       const status = s3Put.hook?.(key);
       if (status) { fail(status, 'Refused'); return; }
-      if (s3Lock.enabled) res.setHeader('x-amz-version-id', versionsOf(key).at(-1)!.id);
+      if (s3Versioning.enabled) res.setHeader('x-amz-version-id', versionsOf(key).at(-1)!.id);
       res.setHeader('etag', '"x"');
       res.end();
       return;
@@ -159,10 +131,10 @@ const server = http.createServer((req, res) => {
     if (req.method === 'DELETE') {
       const status = s3Delete.hook?.(key);
       if (status) { fail(status, 'Refused'); return; }
-      if (!s3Lock.enabled) {
+      if (!s3Versioning.enabled) {
         s3Objects.delete(key);
       } else if (versionId) {
-        if (activeLock(addressed)) { fail(403, 'AccessDenied'); return; }
+        if (addressed?.refused) { fail(403, 'AccessDenied'); return; }
         s3Versions.set(key, versions.filter((v) => v !== addressed));
         showCurrent(key);
       } else {
@@ -177,8 +149,6 @@ const server = http.createServer((req, res) => {
     if (refused) { fail(refused, 'Refused'); return; }
     const m = /^bytes=(\d+)-(\d+)$/.exec(range ?? '');
     const part = m ? data.subarray(Number(m[1]), Number(m[2]) + 1) : data;
-    if (s3Retention.hidden) { /* HEAD leaves them out, without an error */ } else if (s3Locked.has(key)) res.setHeader('x-amz-object-lock-mode', 'GOVERNANCE').setHeader('x-amz-object-lock-retain-until-date', new Date(Date.now() + 86_400_000).toISOString());
-    else if (addressed?.mode && addressed.until) res.setHeader('x-amz-object-lock-mode', addressed.mode).setHeader('x-amz-object-lock-retain-until-date', addressed.until.toISOString());
     if (addressed) res.setHeader('x-amz-version-id', addressed.id);
     res.writeHead(m ? 206 : 200, { 'content-length': part.length, 'last-modified': (addressed?.modified ?? s3Modified.get(key) ?? new Date('2026-11-01T00:00:00Z')).toUTCString() });
     const hold = req.method === 'GET' && !m ? s3Hold.get(key) : undefined;

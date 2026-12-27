@@ -17,7 +17,7 @@ export type RetentionPolicy = { retentionDays: number } & { [K in KeepField]?: n
  * retention was first enforced on this installation, never expires. `delete-failed`: see backup-runs.ts.
  */
 export const KEEP_REASONS = [
-  'last', 'daily', 'weekly', 'monthly', 'yearly', 'age', 'pinned', 'newest', 'locked', 'preexisting', 'delete-failed', 'elsewhere',
+  'last', 'daily', 'weekly', 'monthly', 'yearly', 'age', 'pinned', 'newest', 'preexisting', 'delete-failed', 'elsewhere',
 ] as const;
 export type KeepReason = typeof KEEP_REASONS[number];
 
@@ -33,8 +33,6 @@ export interface RetentionRun {
   pinned: boolean;
   /** Holds the newest archive of at least one mailbox. */
   newest: boolean;
-  /** Object Lock when known; `until: null` = no end date (legal hold). */
-  lock?: { until: Date | null } | null;
 }
 
 export interface RetentionVerdict {
@@ -92,16 +90,14 @@ export function evaluateRetention(
     if (policy && !aged) reasons.push('age');
     if (r.pinned) reasons.push('pinned');
     if (policy && r.newest) reasons.push('newest');
-    const locked = !!r.lock && (r.lock.until === null || r.lock.until > now);
-    if (locked) reasons.push('locked');
     if (policy && r.createdAt < since) reasons.push('preexisting');
 
-    const openEnd = !policy || r.lock?.until === null || reasons.some((k) => k !== 'age' && k !== 'locked');
+    const openEnd = !policy || reasons.some((k) => k !== 'age');
     const ends = policy ? r.createdAt.getTime() + (now.getTime() - retentionCutoff(policy.retentionDays, now).getTime()) : 0;
     out.set(r.id, {
       keepReasons: reasons,
       due: policy !== null && reasons.every((k) => k === 'newest'),
-      expiresAt: openEnd ? null : new Date(Math.max(ends, r.lock?.until?.getTime() ?? 0)),
+      expiresAt: openEnd ? null : new Date(ends),
     });
   }
   return out;

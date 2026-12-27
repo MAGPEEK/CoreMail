@@ -213,6 +213,11 @@ adminBackupsRouter.put('/settings/storage', async (req: Request, res: Response) 
 // External storage for the monthly ZIP copy; the backup-service lets only ORGANIZATION_MANAGEMENT change it.
 // Only the known fields go on, and the audit row never holds the secret.
 const TARGET_FIELDS = ['kind', 'mode', 'endpoint', 'region', 'bucket', 'accessKey', 'containerUrl', 'host', 'port', 'user', 'directory', 'hostKey'] as const;
+/**
+ * An address as the audit log may keep it: without its query, fragment and `user:password@`. A whole SAS URL may
+ * be pasted into the address field, and the audit log is exported and never deleted.
+ */
+export const auditAddress = (v: string): string => v.replace(/[?#][^]*$/, '').replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, '$1');
 
 adminBackupsRouter.get('/settings/copy-target', async (req: Request, res: Response) => {
   await forward(req, res, 'GET', '/backup/admin/settings/copy-target');
@@ -224,7 +229,10 @@ adminBackupsRouter.put('/settings/copy-target', async (req: Request, res: Respon
   const secret = typeof body['secret'] === 'string' ? { secret: body['secret'] } : {};
   const status = await forward(req, res, 'PUT', '/backup/admin/settings/copy-target', JSON.stringify({ ...changes, ...secret }));
   if (status >= 200 && status < 300) {
-    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.copy-target.update', targetType: 'backup_settings', changes: { ...changes, secretChanged: 'secret' in secret }, ...auditContext(req) });
+    const shown = Object.fromEntries(Object.entries(changes).map(([f, v]) => [f, f === 'endpoint' || f === 'containerUrl' ? auditAddress(v as string) : v]));
+    // a signature that came inside the address is a new secret too
+    const inAddress = /[?]./.test(String(changes['containerUrl'] ?? ''));
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.copy-target.update', targetType: 'backup_settings', changes: { ...shown, secretChanged: 'secret' in secret || inAddress }, ...auditContext(req) });
   }
 });
 
@@ -374,22 +382,6 @@ adminBackupsRouter.get('/users/:userId/folders', async (req: Request, res: Respo
 // 9.1.x — encryption key state (source + key id, never the key) for the BCP
 adminBackupsRouter.get('/encryption', async (req: Request, res: Response) => {
   await forward(req, res, 'GET', '/backup/admin/encryption');
-});
-
-// 10.13 — S3 Object Lock for stored backups (settings + bucket capability); the
-// backup-service lets only ORGANIZATION_MANAGEMENT change it
-adminBackupsRouter.get('/object-lock', async (req: Request, res: Response) => {
-  await forward(req, res, 'GET', '/backup/admin/object-lock');
-});
-
-adminBackupsRouter.put('/object-lock', async (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as Record<string, unknown>;
-  const changes = { enabled: b['enabled'], mode: b['mode'], days: b['days'] };
-  const status = await forward(req, res, 'PUT', '/backup/admin/object-lock', JSON.stringify(changes));
-  // audited only once the backup-service accepted it (a refused PUT changed nothing)
-  if (status >= 200 && status < 300) {
-    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.object-lock.update', targetType: 'backup_settings', changes, ...auditContext(req) });
-  }
 });
 
 // v3.18.26 — backup schedules CRUD

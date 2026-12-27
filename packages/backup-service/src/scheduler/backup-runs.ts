@@ -2,15 +2,14 @@
  * Backup runs and their expiry. A full backup is one run: its master job plus one
  * child job per mailbox; a mailbox or system backup is a run of one job. The keep
  * rules (retention-tiers.ts) decide per run. When a run goes, its archives go
- * except the ones that must stay (newest archive of a mailbox, Object Lock, a
+ * except the ones that must stay (newest archive of a mailbox, a
  * failed delete), and the job rows stay as EXPIRED for the backup calendar.
  */
 import { prisma } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
-import { deleteObject, objectRetention, objectSize, storeMovedAt, storePlace } from '../upload/s3.js';
+import { deleteObject, objectSize, storeMovedAt, storePlace } from '../upload/s3.js';
 import { isExternalKey, onCurrentTarget } from '../upload/copy-target.js';
-import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { COPY_VALUES, newestArchivePerMailbox } from './schedule-input.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './job-progress.js';
 import { LOCK_KEYS, withLock, type LockRedis } from './locks.js';
@@ -22,8 +21,8 @@ const log = createLogger('backup:expiry');
 export const JOB_ROW_DAYS = 400;
 const INDEX_JOB_DAYS = 7;
 /**
- * In `keepReasons` of a job row: objects of the backup should be gone, but the storage did not delete them, and
- * not because of their lock. Set on the master job by every expiry pass, or on the job whose archive is gone
+ * In `keepReasons` of a job row: objects of the backup should be gone, but the storage did not delete them.
+ * Set on the master job by every expiry pass, or on the job whose archive is gone
  * already. The overview warns while there is one.
  */
 export const DELETE_FAILED = 'delete-failed' as const;
@@ -203,7 +202,7 @@ async function loadRunsWhere(where: object): Promise<LoadedRuns> {
 
 const holdsArchive = (r: BackupRun): boolean => r.jobs.some((j) => j.downloadUrl);
 
-function retentionRun(r: BackupRun, keep: Set<string>, lock: RetentionRun['lock']): RetentionRun {
+function retentionRun(r: BackupRun, keep: Set<string>): RetentionRun {
   // Only full backups have child jobs, so a run without its master job is what is left of one. Whether
   // it was complete is no longer known: it never takes the place of a run known to be complete.
   // A single mailbox archive whose run is unknown (key without run id) takes no place at all.
@@ -218,30 +217,13 @@ function retentionRun(r: BackupRun, keep: Set<string>, lock: RetentionRun['lock'
     complete: r.master !== null && runResult(r.master) === 'ok',
     pinned: r.jobs.some((j) => j.pinnedAt),
     newest: r.jobs.some((j) => keep.has(j.id)),
-    ...(lock ? { lock } : {}),
   };
 }
 
 export function verdictsOf(
   loaded: { runs: BackupRun[]; keep: Set<string> }, policy: RetentionPolicy | null, now: Date, since: Date,
-  locks: ReadonlyMap<string, { until: Date | null }> = new Map(),
 ): Map<string, RetentionVerdict> {
-  return evaluateRetention(loaded.runs.map((r) => retentionRun(r, loaded.keep, locks.get(r.id))), policy, now, since);
-}
-
-/**
- * Object Lock per run, read from one archive of it (all archives of a run are
- * uploaded with the same settings). Unreadable = not listed; a delete checks again.
- */
-export async function runLocks(
-  runs: ReadonlyArray<{ id: string; key: string | null }>, retention: typeof objectRetention = objectRetention,
-): Promise<Map<string, { until: Date | null; mode: string }>> {
-  const out = new Map<string, { until: Date | null; mode: string }>();
-  await Promise.all(runs.map(async ({ id, key }) => {
-    const r = key ? await retention(key).catch(() => null) : null;
-    if (r) out.set(id, r);
-  }));
-  return out;
+  return evaluateRetention(loaded.runs.map((r) => retentionRun(r, loaded.keep)), policy, now, since);
 }
 
 /** The archives (and other jobs with objects) of a due run that would be deleted. */
@@ -255,13 +237,13 @@ const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + N
 type DeletableJob = Pick<JobRow, 'id' | 'status' | 'downloadUrl' | 'progressMeta' | 'createdAt'>;
 
 /** The job row after its objects are gone (all but `left`): a failed run stays FAILED (backup calendar). */
-export async function markExpired(j: DeletableJob, now: Date, left: string[] = [], why: string = DELETE_FAILED): Promise<void> {
+export async function markExpired(j: DeletableJob, now: Date, left: string[] = []): Promise<void> {
   const { extraKeys: _gone, ...meta } = metaOf(j);
   await prisma.backupJob.update({
     where: { id: j.id },
     data: {
       ...(j.status === 'COMPLETED' ? { status: 'EXPIRED' as const } : {}),
-      downloadUrl: null, progressMeta: { ...meta, ...(left.length ? { extraKeys: left } : {}) } as never, keepReasons: left.length ? [why] : [], expiresAt: now,
+      downloadUrl: null, progressMeta: { ...meta, ...(left.length ? { extraKeys: left } : {}) } as never, keepReasons: left.length ? [DELETE_FAILED] : [], expiresAt: now,
     },
   }).catch((err: unknown) => log.warn({ err, jobId: j.id }, 'Expired backup job could not be marked — retried on the next pass'));
 }
@@ -288,17 +270,16 @@ export async function deleteJobObjects(j: DeletableJob, now: Date = new Date(), 
     }
   }
   if (!left.length) return;
-  const locked = failed instanceof BackupObjectLockedError;
-  if (left.length < keys.length || !locked) await markExpired(j, now, left, locked ? 'locked' : DELETE_FAILED);
+  await markExpired(j, now, left);
   throw failed;
 }
 
-/** What expiry could not delete, for the notice to the admins; a lock that still runs is no problem. */
+/** What expiry could not delete, for the notice to the admins. */
 class ExpiryProblems {
   private n = 0;
   private first: unknown;
   add(err: unknown): boolean {
-    if (err instanceof BackupObjectLockedError || err instanceof ArchiveElsewhereError) return false;
+    if (err instanceof ArchiveElsewhereError) return false;
     if (!this.n++) this.first = err;
     return true;
   }
@@ -376,10 +357,6 @@ async function expireRunsLocked(
             keepReasons = [...keepReasons, ELSEWHERE];
             expiresAt = null;
           }
-          if (err instanceof BackupObjectLockedError && !keepReasons.includes('locked')) {
-            keepReasons = [...keepReasons, 'locked'];
-            expiresAt = err.mode === 'LEGAL_HOLD' || keepReasons.includes('newest') ? null : err.retainUntil;
-          }
           continue;
         }
         await markExpired(j, now);
@@ -418,8 +395,8 @@ function expireCopiesWithoutSchedule(now: Date, deps: ExpiryDeps): Promise<numbe
 }
 
 /**
- * Once a day: the monthly ZIP copies (an older one may have been locked when the newest was written, and the next
- * run is a month away), manual backups older than BackupSettings.manualRetentionDays (null =
+ * Once a day: the monthly ZIP copies (the storage may have refused to delete an older one when the newest was written,
+ * and the next run is a month away), manual backups older than BackupSettings.manualRetentionDays (null =
  * kept until deleted), what is left of backups that could not be deleted completely,
  * job rows without an archive after JOB_ROW_DAYS and the rows of index jobs after INDEX_JOB_DAYS.
  */
@@ -436,7 +413,7 @@ export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {})
       OR: [
         { status: 'EXPIRED', createdAt: { lt: cutoff } }, { status: 'FAILED', scheduleId: { not: null }, createdAt: { lt: cutoff } }, { status: 'SKIPPED', createdAt: { lt: cutoff } },
         { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: DELETE_FAILED } },
-        { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: 'locked' } },
+        { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: 'locked' } }, // written before 12.0; the rest of such a backup still has to go
       ],
     },
     select: { id: true, status: true, createdAt: true, downloadUrl: true, progressMeta: true, parentJobId: true },
@@ -495,15 +472,12 @@ export function dailyGrowth(runs: ReadonlyArray<{ createdAt: Date; sizeBytes: nu
 /** Dry run of the keep rules for a schedule; newest run first, nothing is written. */
 export async function previewExpiry(
   scheduleId: string, policy: RetentionPolicy, now: Date = new Date(),
-  deps: { since?: Date; retention?: typeof objectRetention } = {},
+  deps: { since?: Date } = {},
 ): Promise<RetentionPreview> {
   const since = deps.since ?? await retentionEnforcedSince(scheduleId, now, false);
   const loaded = await loadRuns(scheduleId);
   const runs = loaded.runs.filter(holdsArchive).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  const first = verdictsOf(loaded, policy, now, since);
-  const locks = await runLocks(runs.filter((r) => first.get(r.id)!.due)
-    .map((r) => ({ id: r.id, key: expiringJobs(r, loaded.keep)[0]?.downloadUrl ?? null })), deps.retention);
-  const verdicts = verdictsOf(loaded, policy, now, since, locks);
+  const verdicts = verdictsOf(loaded, policy, now, since);
   const out = runs.map((r) => {
     const v = verdicts.get(r.id)!;
     const stored = r.jobs.filter((j) => j.downloadUrl);

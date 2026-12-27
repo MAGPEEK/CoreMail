@@ -8,9 +8,8 @@ import type { Express, Request, RequestHandler, Response } from 'express';
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { claimOne, type Lease } from '../store/lease.js';
-import { sendSnapshotRefusal } from '../store/routes.js';
 import { previewExpiry } from './backup-runs.js';
-import { assertSnapshotPossible, finishScheduleRun, startScheduleBackup } from './index.js';
+import { finishScheduleRun, startScheduleBackup } from './index.js';
 import { KEEP_FIELDS, parseScheduleInput, recommendedSchedules, type ScheduleData, type ScheduleInput } from './schedule-input.js';
 
 const log = createLogger('backup:schedules');
@@ -24,17 +23,6 @@ function validCron(cron: string): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-/** True = answered with 409: Object Lock is switched on, but the bucket cannot lock an incremental backup. */
-async function refuseSnapshot(res: Response): Promise<boolean> {
-  try {
-    await assertSnapshotPossible();
-    return false;
-  } catch (err) {
-    if (sendSnapshotRefusal(res, err)) return true;
-    throw err;
   }
 }
 
@@ -87,7 +75,6 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
     if (!parsed.ok) { sendInvalid(res, parsed); return; }
     const body = parsed.data as ScheduleData;
     if (!validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
-    if (body.format === 'snapshot' && await refuseSnapshot(res)) return;
     if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
       res.status(404).json({ error: 'User not found' });
       return;
@@ -130,7 +117,6 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
     if (!parsed.ok) { sendInvalid(res, parsed); return; }
     const body = parsed.data;
     if (body.cron !== undefined && !validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
-    if (body.format === 'snapshot' && await refuseSnapshot(res)) return;
     if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
       res.status(404).json({ error: 'User not found' });
       return;
@@ -174,7 +160,6 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
       void started.done.then((o) => finishScheduleRun(row, o, 'MANUAL'));
       res.json({ message: 'Triggered', jobId: started.jobId });
     } catch (err) {
-      if (sendSnapshotRefusal(res, err)) return;
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to trigger' });
     }
   });
@@ -186,7 +171,6 @@ export function registerScheduleRoutes(app: Express, requireAdmin: RequestHandle
       const existing = await prisma.backupSchedule.findMany({ select: { scope: true, enabled: true, format: true, secondCopy: true } });
       return recommendedSchedules(existing as Array<Pick<ScheduleData, 'scope' | 'enabled' | 'format' | 'secondCopy'>>, process.env, validCron);
     };
-    if ((await plan()).some((s) => s.format === 'snapshot') && await refuseSnapshot(res)) return;
     const actorId = (req as AuthedRequest).userId;
     try {
       const created = await withCopyLock(async (assertHeld) => {
