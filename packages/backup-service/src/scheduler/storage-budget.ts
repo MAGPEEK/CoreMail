@@ -9,7 +9,8 @@ import { isSnapshotKey } from '../store/object-codec.js';
 import { dailyGrowth, isImported, metaOf } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { detectCapacity, type Capacity } from './storage-detect.js';
-import { copyTarget, isExternalKey, loadTarget, type TargetKind, type TargetMode } from '../upload/copy-target.js';
+import { copyTarget, isExternalKey, loadTarget, targetId, type TargetKind, type TargetMode } from '../upload/copy-target.js';
+import { storeMovedAt } from '../upload/s3.js';
 
 /** Size of a ZIP archive against the size of the messages in it (measured, docs/plans/backup-incremental.md). */
 const ZIP_RATIO = 0.78;
@@ -60,7 +61,14 @@ export interface StorageRoom {
   /** Most that is stored at once while the next monthly copy is written. */
   peakBytes: number;
   /** External storage for the ZIP copy; null = none. `next` = the next copy goes there; `freeBytes` null = the target does not tell. */
-  external: { kind: TargetKind; mode: TargetMode; next: boolean; storedBytes: number; freeBytes: number | null } | null;
+  external: { kind: TargetKind; mode: TargetMode; id: string; next: boolean; storedBytes: number; freeBytes: number | null } | null;
+  /** The backups were put on another storage at `at`; `runs` older backups are only there when they were copied over. null = never, or none is left. */
+  moved: { at: Date; runs: number } | null;
+}
+
+function movedView(at: Date | null, archives: ReadonlyArray<{ createdAt: Date }>): StorageRoom['moved'] {
+  const runs = at ? archives.filter((a) => a.createdAt < at).length : 0;
+  return at && runs ? { at, runs } : null;
 }
 
 /** Free bytes of the external storage; null when it does not tell or does not answer in time. */
@@ -98,7 +106,7 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
   const [capacity, settings, all, counted, runs, expectedBytes, target] = await Promise.all([
     detectCapacity(opts),
     prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storageBudgetBytes: true } }),
-    prisma.backupJob.findMany({ where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, select: { downloadUrl: true, sizeBytes: true, progressMeta: true } }),
+    prisma.backupJob.findMany({ where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, select: { downloadUrl: true, sizeBytes: true, progressMeta: true, createdAt: true } }),
     prisma.backupStoreRun.findFirst({ where: { kind: 'check', bytesTotal: { not: null } }, orderBy: { startedAt: 'desc' }, select: { bytesTotal: true } }),
     prisma.backupJob.findMany({
       where: { scope: 'full', format: 'snapshot', status: { in: ['COMPLETED', 'EXPIRED'] }, createdAt: { gte: new Date(now.getTime() - RESERVE_DAYS * DAY_MS) } },
@@ -117,7 +125,7 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
   const { source, ...measured } = capacity;
   const next = !!target && (target.mode === 'always' || missingBytes > 0);
   const external = target && {
-    kind: target.kind, mode: target.mode, next, freeBytes: await externalFree(),
+    kind: target.kind, mode: target.mode, id: targetId(target), next, freeBytes: await externalFree(),
     storedBytes: all.filter((a) => isExternalKey(a.downloadUrl)).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0),
   };
   return {
@@ -126,6 +134,7 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
     copy: { expectedBytes, fits: missingBytes === 0, missingBytes, storedBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0) },
     peakBytes: used + (next ? 0 : expectedBytes),
     external,
+    moved: movedView(storeMovedAt(), archives),
   };
 }
 

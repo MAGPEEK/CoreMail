@@ -51,6 +51,7 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
   return (
     <>
       <StorageWarnings />
+      {room.moved && <Notice tone="warn">{fill(t('bkxt_moved'), { date: fmt.date(room.moved.at), n: room.moved.runs })}</Notice>}
       <div className={COLUMNS}>
         <div className="space-y-4">
           <AvailableCard room={room} canWrite={canWrite} form={{ on, text, bad, belowUsed: limit.belowUsed, setOn, setText }} />

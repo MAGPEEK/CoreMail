@@ -42,7 +42,8 @@ export function limitInput(on: boolean, text: string, usedBytes: number): { byte
 export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
 export type TargetField = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory';
 export type StoredTarget = { kind: TargetKind; mode: 'overflow' | 'always'; hostKey: string; hasSecret: boolean } & Partial<Record<TargetField, string>>;
-export interface CopyTargetView { target: StoredTarget | null; folderPath: string | null }
+/** `elsewhere`: copies on an external storage that is not the one set up now. */
+export interface CopyTargetView { target: StoredTarget | null; folderPath: string | null; elsewhere?: number }
 export interface TargetForm { kind: TargetKind; mode: 'overflow' | 'always'; fields: Partial<Record<TargetField, string>>; secret: string }
 
 export const TARGET_KINDS: readonly TargetKind[] = ['s3', 'azure', 'sftp', 'folder'];

@@ -21,6 +21,7 @@ import { currentHost, JobHeartbeat } from './job-progress.js';
 import { dailyExpiry, expireRuns } from './backup-runs.js';
 import { gbText, storageRoom } from './storage-budget.js';
 import { externalKey } from '../upload/copy-target.js';
+import { ENCRYPTED_SUFFIX } from '../crypto/backup-crypto.js';
 import { resumeImport } from '../store/import.js';
 import { claimOne } from '../store/lease.js';
 import { startStoreCheck } from '../store/check.js';
@@ -697,8 +698,13 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
             const { messageCount, catalogue } = await exportZip(user.userId, null, outPath, user.mailboxId);
             await assertReadable(messageCount, catalogue.skipped, outPath);
             const localKey = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
-            const s3Key = ext ? externalKey(localKey) : localKey;
+            const s3Key = ext ? externalKey(localKey, ext.id) : localKey;
             const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
+            if (ext) {
+              // nothing lists an external storage: the job names the archive before it is written, so a restart never leaves one nobody knows
+              const extraKeys = [`${s3Key}${ENCRYPTED_SUFFIX}`, `${s3Key}.index${ENCRYPTED_SUFFIX}`];
+              planned = { jobId: await saveChild({ status: 'RUNNING', progressMeta: { phase: 'upload', ...childMeta, extraKeys, host: currentHost(), heartbeatAt: new Date().toISOString() } }), extraKeys };
+            }
             // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
             const stored = await storeArchive(outPath, s3Key, 'application/zip', catalogue, async () => ({ mailboxId: user.mailboxId, userId: user.userId, owner: user.email }));
             if (opts.secondCopy) await assertReadBack(stored, () => hb.touch());

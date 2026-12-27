@@ -12,11 +12,12 @@ import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
   previewRetentionExclusive, notifyStoreCheckProblem, notifyGcProblem, resumeStoreImport,
 } from './scheduler/index.js';
-import { checkTarget, HostKeyError, isExternalKey, loadTarget, parseTarget, resetTargetCache, saveTarget, targetView } from './upload/copy-target.js';
+import { isExternalKey } from './upload/copy-target.js';
+import { registerCopyTargetRoutes } from './upload/copy-target-routes.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
-  listBackups, ensureBackupBucket, openBackupDownload, backupKeyring, streamObject,
+  listBackups, ensureBackupBucket, recordStorePlace, openBackupDownload, backupKeyring, streamObject,
   bucketLockState, loadObjectLockSettings,
 } from './upload/s3.js';
 import { parseObjectLockInput } from './upload/object-lock.js';
@@ -178,42 +179,7 @@ app.post('/backup/admin/settings/storage/detect', requireAdmin, async (_req, res
   res.json(await storageRoom(new Date(), { force: true }));
 });
 
-// GET/PUT/DELETE /backup/admin/settings/copy-target — external storage for the monthly ZIP copy.
-// Changing it: ORGANIZATION_MANAGEMENT only (the server connects to the address). PUT checks the target
-// (write, read back, delete) and saves only what passed; the secret is never returned.
-app.get('/backup/admin/settings/copy-target', requireAdmin, async (_req, res) => {
-  res.json(await targetView());
-});
-
-const orgOnly = (req: express.Request, res: express.Response): boolean => {
-  if ((req as AuthedRequest).role === 'ORGANIZATION_MANAGEMENT') return true;
-  res.status(403).json({ error: 'Den externen Speicher darf nur die Organisationsverwaltung ändern' });
-  return false;
-};
-
-app.put('/backup/admin/settings/copy-target', requireAdmin, async (req, res) => {
-  if (!orgOnly(req, res)) return;
-  resetTargetCache(); // the stored secret as it is now, not as it was up to 30 seconds ago
-  const parsed = parseTarget(req.body, await loadTarget());
-  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
-  try {
-    await checkTarget(parsed.config);
-  } catch (err) {
-    // an SFTP server nobody confirmed yet: the admin compares its fingerprint (`id`) and sends it back as hostKey
-    if (err instanceof HostKeyError) { res.status(409).json({ error: 'Der SFTP-Server ist noch nicht bestätigt', id: err.fingerprint }); return; }
-    log.warn({ err, kind: parsed.config.kind }, 'External storage did not pass its check');
-    res.status(422).json({ error: `Der Speicher hat die Prüfung nicht bestanden: ${err instanceof Error ? err.message : String(err)}` });
-    return;
-  }
-  await saveTarget(parsed.config, (req as AuthedRequest).userId);
-  res.json(await targetView());
-});
-
-app.delete('/backup/admin/settings/copy-target', requireAdmin, async (req, res) => {
-  if (!orgOnly(req, res)) return;
-  await saveTarget(null, (req as AuthedRequest).userId);
-  res.json(await targetView());
-});
+registerCopyTargetRoutes(app, requireAdmin);
 
 // PUT/DELETE /backup/admin/jobs/:id/pin — a pinned run survives every retention rule and cannot be deleted
 app.put('/backup/admin/jobs/:id/pin', requireAdmin, async (req, res) => {
@@ -399,7 +365,7 @@ app.get('/backup/admin/list', requireAdmin, async (req, res) => {
   const backups = await listBackups(prefix);
   // copies on the external storage are in no bucket listing: their jobs name them
   if (!prefix || prefix.startsWith('full-backup')) {
-    const jobs = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext/' } }, select: { downloadUrl: true, sizeBytes: true, createdAt: true } });
+    const jobs = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext.' } }, select: { downloadUrl: true, sizeBytes: true, createdAt: true } });
     for (const j of jobs) if (isExternalKey(j.downloadUrl) && j.downloadUrl!.startsWith(prefix)) backups.push({ key: j.downloadUrl!, size: Number(j.sizeBytes ?? 0n), lastModified: j.createdAt });
   }
   res.json(backups);
@@ -643,6 +609,7 @@ async function start() {
   // v3.18.26 bugfix: create the backup bucket idempotently — otherwise
   // listBackups() crashes with NoSuchBucket on every first start.
   await ensureBackupBucket();
+  await recordStorePlace().catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
 
   // Backups are encrypted — report the key situation at start (warning
   // for the derived fallback key; an invalid BACKUP_ENCRYPTION_KEY makes every

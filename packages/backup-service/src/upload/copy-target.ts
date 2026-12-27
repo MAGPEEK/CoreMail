@@ -6,6 +6,8 @@
  */
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
 import { dirname, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -14,7 +16,8 @@ import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } fr
 import { Upload } from '@aws-sdk/lib-storage';
 import ssh2 from 'ssh2';
 import type { SFTPWrapper } from 'ssh2';
-import { decryptPrivateKey, encryptPrivateKey, prisma } from '@coremail/storage';
+import { decryptPrivateKey, encryptPrivateKey, isEncryptedPrivateKey, prisma } from '@coremail/storage';
+import { addressAllowed, assertHost, guardedFetch, guardedLookup, resolveHost, type AddressRule } from './target-net.js';
 
 export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
 /** overflow = only a copy that does not fit the main storage goes here; always = every copy. */
@@ -37,15 +40,23 @@ export interface CopyTarget {
   close?(): void;
 }
 
+/** What tests replace: which addresses may be connected to, and whether a folder is a mount of its own. */
+export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean> }
+
+/** A target that answers but cannot be used as it is; `reason` is what the admin is told. */
+export class TargetError extends Error {
+  constructor(readonly reason: 'versioned' | 'not-mounted' | 'broken' | 'elsewhere', message: string) { super(message); this.name = 'TargetError'; }
+}
+
 // ── Keys ──
 
-const EXTERNAL = /^full-backup\/[^/]+\/[^/]+\.ext\//;
+const EXTERNAL = /^full-backup\/[^/]+\/[^/]+\.ext\.([0-9a-f]{10})\//;
 
-/** Archives of a copy on the external storage carry `.ext` after the run id; nothing else reads that part of a key. */
+/** Archives of a copy on the external storage carry `.ext.<id of the storage>` after the run id; nothing else reads that part of a key. */
 export const isExternalKey = (key: string | null | undefined): boolean => !!key && EXTERNAL.test(key);
 
-/** `full-backup/<day>/<run>/…` → `full-backup/<day>/<run>.ext/…` */
-export const externalKey = (key: string): string => key.replace(/^(full-backup\/[^/]+\/[^/]+)\//, '$1.ext/');
+/** `full-backup/<day>/<run>/…` → `full-backup/<day>/<run>.ext.<id>/…` */
+export const externalKey = (key: string, id: string): string => key.replace(/^(full-backup\/[^/]+\/[^/]+)\//, `$1.ext.${id}/`);
 
 /** Keys become paths and URLs on the target: nothing that climbs out of its place. */
 function safeKey(key: string): string {
@@ -63,13 +74,22 @@ async function collect(stream: Readable): Promise<Buffer> {
 
 // ── Object store API (S3-compatible bucket) ──
 
-function s3Target(c: TargetConfig): CopyTarget {
+function s3Target(c: TargetConfig, allowed: AddressRule): CopyTarget {
+  const lookup = guardedLookup(allowed) as never;
   // path style: works with every compatible store, with or without wildcard DNS
-  const client = new S3Client({ endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret } });
+  const client = new S3Client({
+    endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret },
+    requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000 },
+  });
   const at = (Key: string) => ({ Bucket: c.bucket!, Key });
   return {
     async put(key, body) {
-      await new Upload({ client, params: { ...at(key), Body: body, ContentType: 'application/octet-stream' }, partSize: 10 * 1024 * 1024, leavePartsOnError: false }).done();
+      const out = await new Upload({ client, params: { ...at(key), Body: body, ContentType: 'application/octet-stream' }, partSize: 10 * 1024 * 1024, leavePartsOnError: false }).done();
+      // a bucket that keeps versions only hides a deleted copy: every old copy would stay and be paid for
+      if (out.VersionId && out.VersionId !== 'null') {
+        await client.send(new DeleteObjectCommand({ ...at(key), VersionId: out.VersionId })).catch(() => undefined);
+        throw new TargetError('versioned', 'the bucket keeps versions of its objects: a deleted copy would stay');
+      }
     },
     async get(key, r) {
       return (await client.send(new GetObjectCommand({ ...at(key), ...(r ? { Range: `bytes=${r.start}-${r.end - 1}` } : {}) }))).Body as Readable;
@@ -109,20 +129,14 @@ async function* blocks(body: Readable, size: number): AsyncGenerator<Buffer> {
   if (have) yield Buffer.concat(parts);
 }
 
-export function azureTarget(c: TargetConfig, fetchFn: typeof fetch = fetch): CopyTarget {
+export function azureTarget(c: TargetConfig, fetchFn: typeof fetch, pauseMs = 1_000): CopyTarget {
   const url = (key: string, query = ''): string => `${c.containerUrl}/${key.split('/').map(encodeURIComponent).join('/')}?${query ? `${query}&` : ''}${c.secret}`;
   /** One request, tried three times; errors never name the URL (it carries the signature). */
   const call = async (method: string, key: string, ok: number[], o: { query?: string; headers?: Record<string, string>; body?: Buffer | string } = {}): Promise<Response> => {
     for (let attempt = 1; ; attempt++) {
       let status: number;
       try {
-        // the limit ends with the headers: an archive may take hours to read
-        const stop = new AbortController();
-        const timer = setTimeout(() => stop.abort(), 120_000);
-        const res = await fetchFn(url(key, o.query), {
-          method, redirect: 'error', signal: stop.signal,
-          headers: { 'x-ms-version': API_VERSION, ...o.headers }, ...(o.body !== undefined ? { body: o.body } : {}),
-        }).finally(() => clearTimeout(timer));
+        const res = await fetchFn(url(key, o.query), { method, redirect: 'error', headers: { 'x-ms-version': API_VERSION, ...o.headers }, ...(o.body !== undefined ? { body: o.body } : {}) });
         if (ok.includes(res.status)) return res;
         status = res.status;
         await res.body?.cancel().catch(() => undefined);
@@ -130,7 +144,9 @@ export function azureTarget(c: TargetConfig, fetchFn: typeof fetch = fetch): Cop
         if (attempt < 3) continue;
         throw new Error(`the blob storage did not answer (${(err as { cause?: { code?: string } })?.cause?.code ?? (err as Error).name})`);
       }
-      if (status < 500 || attempt >= 3) throw Object.assign(new Error(`the blob storage answered ${status}`), { status, ...(status === 404 ? { name: 'NoSuchKey' } : {}) });
+      // too many requests and a request that took too long are worth another try, like an error of the server
+      if ((status < 500 && status !== 408 && status !== 429) || attempt >= 3) throw Object.assign(new Error(`the blob storage answered ${status}`), { status, ...(status === 404 ? { name: 'NoSuchKey' } : {}) });
+      await new Promise((go) => setTimeout(go, pauseMs * attempt));
     }
   };
   return {
@@ -170,9 +186,15 @@ export class HostKeyError extends Error {
 
 const NO_SUCH_FILE = 2;
 
-function sftpTarget(c: TargetConfig): CopyTarget {
+/** A private key (PEM, OpenSSH or PuTTY format) and not a password. */
+const isPrivateKey = (secret: string): boolean => /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|^PuTTY-User-Key-File-/.test(secret);
+
+function sftpTarget(c: TargetConfig, allowed: AddressRule): CopyTarget {
   let conn: Promise<{ client: InstanceType<typeof ssh2.Client>; sftp: SFTPWrapper }> | null = null;
-  const connect = (): NonNullable<typeof conn> => new Promise((done, fail) => {
+  let closed = false;
+  const connect = async (): Promise<Awaited<NonNullable<typeof conn>>> => {
+    const address = await resolveHost(c.host!, allowed);
+    return new Promise((done, fail) => {
     const client = new ssh2.Client();
     let seen = '';
     client
@@ -185,14 +207,18 @@ function sftpTarget(c: TargetConfig): CopyTarget {
       .on('error', (err) => fail(seen && seen !== c.hostKey ? new HostKeyError(seen) : err))
       .on('close', () => { conn = null; fail(new Error('the SFTP server closed the connection')); })
       .connect({
-        host: c.host!, port: Number(c.port), username: c.user!, readyTimeout: 15_000, keepaliveInterval: 20_000,
-        ...(c.secret.includes('PRIVATE KEY-----') ? { privateKey: c.secret } : { password: c.secret }),
+        host: address, port: Number(c.port), username: c.user!, readyTimeout: 15_000, keepaliveInterval: 20_000,
+        ...(isPrivateKey(c.secret) ? { privateKey: c.secret } : { password: c.secret }),
         // the key is pinned: the first check shows its fingerprint, the admin confirms it, any other key is refused
         hostVerifier: (key: Buffer) => (seen = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`) === c.hostKey,
       });
-  });
-  // one connection for all calls (a restore reads many small ranges); a dropped one is opened again
-  const open = async (): Promise<SFTPWrapper> => (await (conn ??= connect().catch((err) => { conn = null; throw err; }))).sftp;
+    });
+  };
+  // one connection for all calls (a restore reads many small ranges); a dropped one is opened again — never after close()
+  const open = async (): Promise<SFTPWrapper> => {
+    if (closed) throw new Error('the connection to the SFTP server was closed');
+    return (await (conn ??= connect().catch((err) => { conn = null; throw err; }))).sftp;
+  };
   const at = (key: string): string => `${c.directory!.replace(/\/+$/, '')}/${key}`;
   const run = <T = void>(fn: (sftp: SFTPWrapper, cb: (err: Error | null | undefined, v?: T) => void) => void): Promise<T> =>
     open().then((sftp) => new Promise<T>((done, fail) => fn(sftp, (err, v) => (err ? fail(err) : done(v as T)))));
@@ -226,7 +252,7 @@ function sftpTarget(c: TargetConfig): CopyTarget {
       }
     },
     async delete(key) { await run((s, cb) => s.unlink(at(key), (err) => cb(missing(err) ? null : err))); },
-    close: () => { void conn?.then((x) => x.client.end(), () => undefined); conn = null; },
+    close: () => { closed = true; void conn?.then((x) => x.client.end(), () => undefined); conn = null; },
   };
   return self;
 }
@@ -236,6 +262,9 @@ function sftpTarget(c: TargetConfig): CopyTarget {
 /** Written into the folder when its check passed. */
 const MARKER = '.coremail-copies';
 
+/** The look at the folder that has not answered yet: no second one is started beside it (a dead share holds a thread each). */
+let freePending: Promise<unknown> | null = null;
+
 function folderTarget(root: string): CopyTarget {
   const base = resolve(root);
   const at = (key: string): string => {
@@ -243,14 +272,21 @@ function folderTarget(root: string): CopyTarget {
     if (!p.startsWith(base + sep)) throw new Error('invalid key for the external storage');
     return p;
   };
+  /**
+   * A share that is not mounted leaves the empty folder of the local disk behind: no copy goes there, and none
+   * counts as read, missing or deleted there. Only the check itself works before the marker exists.
+   */
+  const mounted = async (key: string): Promise<void> => {
+    if (!key.startsWith('check/') && !(await stat(resolve(base, MARKER)).catch(() => null))) throw new TargetError('not-mounted', 'the mounted folder does not hold the marker of its check: is the share mounted?');
+  };
   const self: CopyTarget = {
     async put(key, body) {
       const path = at(key);
-      // a share that is not mounted leaves the empty folder of the local disk behind: no copy goes there
-      if (!key.startsWith('check/') && !(await stat(resolve(base, MARKER)).catch(() => null))) throw new Error('the mounted folder does not hold the marker of its check: is the share mounted?');
+      await mounted(key);
       await mkdir(dirname(path), { recursive: true });
       try {
-        await pipeline(body, createWriteStream(`${path}.part`));
+        // flush: on the share before it is read back, not only in the cache of this host
+        await pipeline(body, createWriteStream(`${path}.part`, { flush: true }));
         await rename(`${path}.part`, path);
       } catch (err) {
         await rm(`${path}.part`, { force: true }).catch(() => undefined);
@@ -262,6 +298,7 @@ function folderTarget(root: string): CopyTarget {
       return createReadStream(at(key), r ? { start: r.start, end: r.end - 1 } : {});
     },
     async size(key) {
+      await mounted(key);
       try {
         return (await stat(at(key))).size;
       } catch (err) {
@@ -269,9 +306,15 @@ function folderTarget(root: string): CopyTarget {
         throw err;
       }
     },
-    async delete(key) { await rm(at(key), { force: true }); },
+    async delete(key) {
+      await mounted(key);
+      await rm(at(key), { force: true });
+    },
     async free() {
-      const s = await statfs(base);
+      if (freePending) return null;
+      const work = statfs(base);
+      const pending = freePending = work.catch(() => undefined).finally(() => { if (freePending === pending) freePending = null; });
+      const s = await work;
       return s.bavail * s.bsize;
     },
   };
@@ -281,8 +324,20 @@ function folderTarget(root: string): CopyTarget {
 /** The mounted folder comes from the configuration only, never from a request. */
 export const folderPath = (env: Record<string, string | undefined> = process.env): string | null => env['BACKUP_COPY_PATH']?.trim() || null;
 
-export function openTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env): CopyTarget {
-  const target = c.kind === 's3' ? s3Target(c) : c.kind === 'azure' ? azureTarget(c) : c.kind === 'sftp' ? sftpTarget(c) : (() => {
+/** Plain HTTP to an S3-compatible storage only with BACKUP_STORAGE_ALLOW_INSECURE=true (a store in the own network without a certificate). */
+export const insecureAllowed = (env: Record<string, string | undefined> = process.env): boolean => env['BACKUP_STORAGE_ALLOW_INSECURE'] === 'true';
+
+/** Identifies the place the copies lie at (not the secret, not when it is used): part of every key stored there. */
+export function targetId(c: TargetConfig, env: Record<string, string | undefined> = process.env): string {
+  const place = c.kind === 's3' ? [c.endpoint, c.bucket] : c.kind === 'azure' ? [c.containerUrl] : c.kind === 'sftp' ? [c.host, c.port, c.user, c.directory] : [folderPath(env)];
+  return createHash('sha256').update([c.kind, ...place].join('\n')).digest('hex').slice(0, 10);
+}
+
+export function openTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env, deps: TargetDeps = {}): CopyTarget {
+  const allowed = deps.allowed ?? addressAllowed;
+  if (c.kind === 's3' && !httpUrl(c.endpoint!, !insecureAllowed(env))) throw new Error('the external storage is only reached over HTTPS');
+  if (c.kind !== 'folder') assertHost(c.kind === 'sftp' ? c.host! : new URL(c.kind === 's3' ? c.endpoint! : c.containerUrl!).hostname, allowed);
+  const target = c.kind === 's3' ? s3Target(c, allowed) : c.kind === 'azure' ? azureTarget(c, guardedFetch(allowed)) : c.kind === 'sftp' ? sftpTarget(c, allowed) : (() => {
     const path = folderPath(env);
     if (!path) throw new Error('BACKUP_COPY_PATH is not set');
     return folderTarget(path);
@@ -300,9 +355,14 @@ export function openTarget(c: TargetConfig, env: Record<string, string | undefin
 
 const CHECK_MS = 30_000;
 
+/** A folder on the disk of the system itself is no mount: a share that is not mounted looks exactly like that. */
+const ownMount = async (path: string): Promise<boolean> => (await stat(path)).dev !== (await stat('/')).dev;
+
 /** Writes a small object, reads it back and deletes it. Throws with the reason; HostKeyError carries the key the server showed. */
-export async function checkTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env): Promise<void> {
-  const target = openTarget(c, env);
+export async function checkTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env, deps: TargetDeps = {}): Promise<void> {
+  // before anything is written: the folder is never created and never marked on the local disk
+  if (c.kind === 'folder' && !(await (deps.mounted ?? ownMount)(resolve(folderPath(env) ?? '')).catch(() => false))) throw new TargetError('not-mounted', 'the folder does not exist or is no mount of its own');
+  const target = openTarget(c, env, deps);
   const key = `check/${randomBytes(8).toString('hex')}.tmp`;
   const data = randomBytes(64);
   let timer: NodeJS.Timeout | undefined;
@@ -310,15 +370,19 @@ export async function checkTarget(c: TargetConfig, env: Record<string, string | 
     await Promise.race([
       (async () => {
         await target.put(key, Readable.from([data]));
-        if (await target.size(key) !== data.length || !(await collect(await target.get(key, { start: 8, end: 24 }))).equals(data.subarray(8, 24))) throw new Error('the test object did not read back as it was written');
+        if (await target.size(key) !== data.length || !(await collect(await target.get(key, { start: 8, end: 24 }))).equals(data.subarray(8, 24))) throw new TargetError('broken', 'the test object did not read back as it was written');
         await target.delete(key);
-        if (await target.size(key) !== null) throw new Error('the test object could not be deleted');
+        if (await target.size(key) !== null) throw new TargetError('broken', 'the test object could not be deleted');
         if (c.kind === 'folder') await writeFile(resolve(folderPath(env)!, MARKER), 'external storage for backup copies; checked\n');
       })(),
       new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('no answer within 30 seconds')), CHECK_MS); }),
     ]);
   } finally {
     clearTimeout(timer);
+    // the test object goes after a failure too: two tries, a few seconds at most; after close() nothing connects again
+    let wait: NodeJS.Timeout | undefined;
+    await Promise.race([target.delete(key).catch(() => target.delete(key)).catch(() => undefined), new Promise((go) => { wait = setTimeout(go, 5_000); })]);
+    clearTimeout(wait);
     target.close?.();
   }
 }
@@ -344,8 +408,8 @@ function httpUrl(value: string, httpsOnly: boolean): boolean {
   }
 }
 
-const VALID: Record<Field, (v: string) => boolean> = {
-  endpoint: (v) => httpUrl(v, false),
+const VALID: Record<Field, (v: string, insecure: boolean) => boolean> = {
+  endpoint: (v, insecure) => httpUrl(v, !insecure),
   region: (v) => /^[A-Za-z0-9-]{1,40}$/.test(v),
   bucket: (v) => /^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$/.test(v),
   accessKey: (v) => /^[\x21-\x7e]{1,200}$/.test(v),
@@ -357,33 +421,41 @@ const VALID: Record<Field, (v: string) => boolean> = {
   directory: (v) => /^\/[\x20-\x7e]{0,400}$/.test(v) && !v.split('/').includes('..'),
 };
 
+export type TargetInputCode = 'COPY_TARGET_INVALID' | 'COPY_TARGET_INSECURE' | 'COPY_TARGET_SECRET' | 'COPY_TARGET_KEY';
+
 /**
  * Body of PUT /settings/copy-target. Without a new `secret` the stored one is kept — only while kind and
  * place are the same (it is never sent to another address).
  */
-export function parseTarget(body: unknown, stored: TargetConfig | null, env: Record<string, string | undefined> = process.env): { ok: true; config: TargetConfig } | { ok: false; error: string } {
+export function parseTarget(body: unknown, stored: TargetConfig | null, env: Record<string, string | undefined> = process.env): { ok: true; config: TargetConfig } | { ok: false; code: TargetInputCode; error: string } {
+  const bad = (code: TargetInputCode, error: string) => ({ ok: false as const, code, error });
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const kind = b['kind'] as TargetKind;
-  if (!TARGET_KINDS.includes(kind)) return { ok: false, error: `kind must be one of ${TARGET_KINDS.join(', ')}` };
+  if (!TARGET_KINDS.includes(kind)) return bad('COPY_TARGET_INVALID', 'Die Art des Speichers fehlt oder ist unbekannt');
   const mode = b['mode'] ?? 'overflow';
-  if (mode !== 'overflow' && mode !== 'always') return { ok: false, error: 'mode must be overflow or always' };
+  if (mode !== 'overflow' && mode !== 'always') return bad('COPY_TARGET_INVALID', 'Die Angabe, wann der Speicher genutzt wird, ist ungültig');
   const config: TargetConfig = { kind, mode, secret: '', hostKey: '' };
   for (const f of FIELDS[kind]) {
     const given = typeof b[f] === 'string' ? (b[f] as string).trim() : '';
     const v = f === 'endpoint' || f === 'containerUrl' ? given.replace(/\/+$/, '') : given || (f === 'port' ? '22' : f === 'region' ? 'us-east-1' : '');
-    if (!VALID[f](v)) return { ok: false, error: `${f} is missing or not valid` };
+    if (f === 'endpoint' && !insecureAllowed(env) && v.startsWith('http://') && VALID[f](v, true)) return bad('COPY_TARGET_INSECURE', 'Die Adresse muss mit https:// beginnen');
+    if (!VALID[f](v, insecureAllowed(env))) return bad('COPY_TARGET_INVALID', `Die Angabe „${f}“ fehlt oder ist ungültig`);
     config[f] = v;
   }
-  if (kind === 'folder') return folderPath(env) ? { ok: true, config } : { ok: false, error: 'BACKUP_COPY_PATH is not set: a folder is handed in through the configuration' };
+  if (kind === 'folder') return folderPath(env) ? { ok: true, config } : bad('COPY_TARGET_INVALID', 'BACKUP_COPY_PATH ist nicht gesetzt: Ein Ordner wird über die Konfiguration des Servers eingebunden');
   const samePlace = stored?.kind === kind && PLACE[kind].every((f) => stored[f] === config[f]);
   // a signature is often copied with its leading question mark
   const secret = typeof b['secret'] === 'string' ? b['secret'].trim().replace(/^\?/, kind === 'azure' ? '' : '?') : '';
-  if (secret.length > 20_000 || /[\u0000-\u0008]/.test(secret)) return { ok: false, error: 'secret is not valid' };
+  // a value that already looks encrypted would be stored as it is and decrypted on use: never taken (it could be the ciphertext of another secret)
+  if (secret.length > 20_000 || /[\u0000-\u0008]/.test(secret) || isEncryptedPrivateKey(secret)) return bad('COPY_TARGET_SECRET', 'Das Geheimnis ist ungültig');
   config.secret = secret || (samePlace ? stored.secret : '');
-  if (!config.secret) return { ok: false, error: 'secret is required' };
+  if (!config.secret) return bad('COPY_TARGET_SECRET', 'Das Geheimnis fehlt');
   if (kind === 'sftp') {
     const hostKey = typeof b['hostKey'] === 'string' ? b['hostKey'] : samePlace ? stored.hostKey : '';
-    if (hostKey && !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey)) return { ok: false, error: 'hostKey is not valid' };
+    if (hostKey && !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey)) return bad('COPY_TARGET_INVALID', 'Der Fingerabdruck des Servers ist ungültig');
+    // a server that shows another key than the confirmed one never gets the stored password: it is entered again
+    if (samePlace && stored.hostKey && hostKey !== stored.hostKey && !secret) return bad('COPY_TARGET_SECRET', 'Der Server zeigt einen anderen Schlüssel als den bestätigten: Bitte geben Sie das Passwort oder den privaten Schlüssel erneut ein');
+    if (isPrivateKey(config.secret) && ssh2.utils.parseKey(config.secret) instanceof Error) return bad('COPY_TARGET_KEY', 'Der private Schlüssel ist nicht lesbar. Schlüssel mit Passphrase werden nicht unterstützt');
     config.hostKey = hostKey;
   }
   return { ok: true, config };
@@ -399,8 +471,8 @@ export function resetTargetCache(): void {
 }
 
 /** The configured target with its secret in the clear; null = none. Read again every 30 seconds (another instance may have changed it). */
-export async function loadTarget(): Promise<TargetConfig | null> {
-  if (cached && Date.now() - cached.at < CACHE_MS) return cached.config;
+export async function loadTarget(fresh = false): Promise<TargetConfig | null> {
+  if (!fresh && cached && Date.now() - cached.at < CACHE_MS) return cached.config;
   const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { copyTarget: true } });
   const raw = row?.copyTarget as (TargetConfig | null | undefined);
   // a secret that no longer decrypts (other key) must not take the storage view down: it is entered again
@@ -424,10 +496,25 @@ export async function copyTarget(): Promise<CopyTarget | null> {
   return cached.target ??= openTarget(config);
 }
 
-/** What the API shows: everything but the secret. */
-export async function targetView(env: Record<string, string | undefined> = process.env): Promise<{ target: (Omit<TargetConfig, 'secret'> & { hasSecret: boolean }) | null; folderPath: string | null }> {
+/**
+ * The external storage a key lies on. Throws when that is not the one set up now: a copy on a storage that was
+ * replaced or removed is never read from, counted as missing or "deleted" on another one.
+ */
+export async function targetOf(key: string): Promise<CopyTarget> {
   const config = await loadTarget();
-  if (!config) return { target: null, folderPath: folderPath(env) };
+  const target = config && EXTERNAL.exec(key)?.[1] === targetId(config) ? await copyTarget() : null;
+  if (!target) throw new TargetError('elsewhere', `Diese Kopie liegt auf einem externen Speicher, der nicht mehr eingerichtet ist: ${key}`);
+  return target;
+}
+
+/** What the API shows: everything but the secret. */
+export async function targetView(env: Record<string, string | undefined> = process.env): Promise<{ target: (Omit<TargetConfig, 'secret'> & { hasSecret: boolean }) | null; folderPath: string | null; elsewhere: number }> {
+  const config = await loadTarget();
+  // copies on an external storage that is not the one set up now: they stay listed, and nothing here can reach them
+  const here = config ? `.ext.${targetId(config, env)}/` : null;
+  const rows = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext.' } }, select: { downloadUrl: true } });
+  const elsewhere = rows.filter((r) => isExternalKey(r.downloadUrl) && !(here && r.downloadUrl!.includes(here))).length;
+  if (!config) return { target: null, folderPath: folderPath(env), elsewhere };
   const { secret, ...shown } = config;
-  return { target: { ...shown, hasSecret: !!secret }, folderPath: folderPath(env) };
+  return { target: { ...shown, hasSecret: !!secret }, folderPath: folderPath(env), elsewhere };
 }

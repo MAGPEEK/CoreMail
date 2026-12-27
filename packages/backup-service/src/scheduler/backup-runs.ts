@@ -8,7 +8,8 @@
 import { prisma } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
-import { deleteObject, objectRetention } from '../upload/s3.js';
+import { deleteObject, objectRetention, objectSize, storeMovedAt } from '../upload/s3.js';
+import { isExternalKey } from '../upload/copy-target.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { COPY_VALUES, newestArchivePerMailbox } from './schedule-input.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './job-progress.js';
@@ -234,6 +235,10 @@ export async function markExpired(j: DeletableJob, now: Date, left: string[] = [
  */
 export async function deleteJobObjects(j: DeletableJob, now: Date = new Date(), del: (key: string) => Promise<void> = deleteObject): Promise<void> {
   const keys = jobObjectKeys(j);
+  // the storage was changed and this archive is not on the new one: deleting it here deletes nothing, so the job keeps naming it
+  if (del === deleteObject && storeMovedAt() && j.downloadUrl && !isExternalKey(j.downloadUrl) && await objectSize(j.downloadUrl) === null) {
+    throw new Error(`Die Sicherung liegt nicht auf dem jetzigen Speicher (er wurde am ${storeMovedAt()!.toISOString().slice(0, 10)} gewechselt): ${j.downloadUrl}`);
+  }
   const left: string[] = [];
   let failed: unknown;
   for (const key of keys) {

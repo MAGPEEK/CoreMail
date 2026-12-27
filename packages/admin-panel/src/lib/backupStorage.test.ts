@@ -57,7 +57,7 @@ test('external storage: only the fields of the chosen kind are sent, a secret on
 
   // deleting a run finds its archives on the external storage too
   const { fullRunKeys } = await import('./backupOverview.ts');
-  assert.deepEqual(fullRunKeys('r1', ['full-backup/d/r1.ext/a.zip.enc', 'full-backup/d/r1/b.zip.enc', 'full-backup/d/r10.ext/c.zip.enc']), ['full-backup/d/r1.ext/a.zip.enc', 'full-backup/d/r1/b.zip.enc']);
+  assert.deepEqual(fullRunKeys('r1', ['full-backup/d/r1.ext.0123456789/a.zip.enc', 'full-backup/d/r1/b.zip.enc', 'full-backup/d/r10.ext.0123456789/c.zip.enc', 'full-backup/d/r1.extra/d.zip.enc']), ['full-backup/d/r1.ext.0123456789/a.zip.enc', 'full-backup/d/r1/b.zip.enc']);
   assert.equal(targetPlace(stored, null), 'backup@nas.ex.test:2222/copies');
   assert.equal(targetPlace({ kind: 's3', mode: 'overflow', hostKey: '', hasSecret: true, endpoint: 'https://s3.ex.test', bucket: 'b' }, null), 'https://s3.ex.test/b');
   assert.equal(targetPlace({ kind: 'folder', mode: 'overflow', hostKey: '', hasSecret: false }, '/mnt/copies'), '/mnt/copies');

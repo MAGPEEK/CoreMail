@@ -27,6 +27,7 @@ export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrit
         <h4 id={`${id}-title`} className="text-base font-semibold text-fg">{t('bkxt_title')}</h4>
         <p className="mt-1 text-sm text-fg-muted">{t('bkxt_intro')}</p>
       </div>
+      {!!data?.elsewhere && <Notice tone="warn">{fill(t('bkxt_elsewhere'), { n: data.elsewhere })}</Notice>}
       {!data ? (isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>)
         : editing ? <TargetEditor view={data} onDone={() => setEditing(false)} />
           : data.target ? <TargetSummary target={data.target} view={data} room={room} canWrite={canWrite} onEdit={() => setEditing(true)} />
@@ -65,7 +66,7 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
           </div>
         ))}
       </dl>
-      {room.external && <p className="text-sm text-fg">{t(room.external.next ? 'bkxt_next_ext' : 'bkxt_next_main')}</p>}
+      {room.external && <p className="text-sm text-fg">{t(room.external.next ? 'bkxt_next_ext' : room.budgetBytes === null ? 'bkxt_next_unknown' : 'bkxt_next_main')}</p>}
       <p className="text-sm text-fg-muted">{t('bkxt_no_lock')}</p>
       {canWrite && (
         <div className="flex flex-wrap gap-2">
@@ -83,8 +84,10 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
   const errorText = useErrorText();
   const [form, setForm] = useState<TargetForm>(() => formOf(view.target));
   const [key, setKey] = useState('');
-  /** The fingerprint an SFTP server showed and nobody confirmed yet. */
-  const [fingerprint, setFingerprint] = useState<string | null>(null);
+  /** The fingerprint an SFTP server showed and nobody confirmed yet; `changed` = it replaces a confirmed one. */
+  const [shown, setShown] = useState<{ fingerprint: string; changed: boolean } | null>(null);
+  const fingerprint = shown?.fingerprint ?? null;
+  const setFingerprint = (_: null) => setShown(null);
   const [error, setError] = useState<string | null>(null);
   const qc = useQueryClient();
   // not useBackupWrite: a failed check and an unconfirmed host key are shown in the form, not as a toast
@@ -92,7 +95,7 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
     mutationFn: (hostKey: string | undefined) => api.put('/admin/backups/settings/copy-target', targetBody({ ...form, secret: (form.kind === 'sftp' && key.trim()) || form.secret }, hostKey)),
     onSuccess: () => { toast.success(t('bkxt_saved')); void qc.invalidateQueries({ queryKey: [BACKUPS_KEY] }); onDone(); },
     onError: (err: Error) => {
-      if (err instanceof ApiError && err.status === 409 && err.existingId) setFingerprint(err.existingId);
+      if (err instanceof ApiError && err.status === 409 && err.existingId) setShown({ fingerprint: err.existingId, changed: err.code === 'COPY_TARGET_HOST_CHANGED' });
       else setError(errorText(err));
     },
   });
@@ -100,7 +103,8 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
     setError(null);
     save.mutate(hostKey);
   };
-  const change = (patch: Partial<TargetForm>) => { setFingerprint(null); setForm({ ...form, ...patch }); };
+  // a new password for the server that showed another key keeps its notice: it is what the confirmation needs
+  const change = (patch: Partial<TargetForm>) => { if (!(shown?.changed && Object.keys(patch).join() === 'secret')) setFingerprint(null); setForm({ ...form, ...patch }); };
   const keepsSecret = view.target?.kind === form.kind && view.target.hasSecret;
   const folderMissing = form.kind === 'folder' && !view.folderPath;
   return (
@@ -131,7 +135,8 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
       {form.kind === 'sftp' && (
         <div>
           <label htmlFor={`${id}-key`} className="field-label">{t('bkxt_key_sftp')}</label>
-          <textarea id={`${id}-key`} className="input font-mono text-xs" rows={3} autoComplete="off" spellCheck={false} value={key} onChange={(e) => { setFingerprint(null); setKey(e.target.value); }} />
+          <textarea id={`${id}-key`} className="input font-mono text-xs" rows={3} autoComplete="off" spellCheck={false} aria-describedby={`${id}-key-hint`} value={key} onChange={(e) => setKey(e.target.value)} />
+          <p id={`${id}-key-hint`} className="mt-1 text-xs text-fg-muted">{t('bkxt_key_hint')}</p>
         </div>
       )}
       <div>
@@ -144,8 +149,8 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
       <p className="text-sm text-fg-muted">{t('bkxt_encrypted')} {t('bkxt_no_lock')}</p>
       {fingerprint && (
         <Notice tone="warn" action={<button type="button" className="btn-primary" disabled={save.isPending} onClick={() => submit(fingerprint)}>{t('bkxt_hostkey_ok')}</button>}>
-          <p className="font-medium">{t('bkxt_hostkey_title')}</p>
-          <p>{t('bkxt_hostkey_text')}</p>
+          <p className="font-medium">{t(shown?.changed ? 'bkxt_hostkey_changed_title' : 'bkxt_hostkey_title')}</p>
+          <p>{t(shown?.changed ? 'bkxt_hostkey_changed_text' : 'bkxt_hostkey_text')}</p>
           <p className="mt-1 break-all font-mono text-xs">{fingerprint}</p>
         </Notice>
       )}

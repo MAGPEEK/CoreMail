@@ -39,7 +39,9 @@ data:
   {{- end }}
   MINIO_BUCKET_ATTACHMENTS: {{ .Values.minio.bucket | quote }}
   S3_ENDPOINT: {{ printf "%s://%s:%s" (ternary "https" "http" $os.useSSL) $minioHost (include "coremail.minio.port" .) | quote }}
-  BACKUP_BUCKET: {{ (.Values.app.backup.s3 | default dict).bucket | default .Values.minio.backupBucket | quote }}
+  {{- if not (.Values.app.backup.s3 | default dict).endpoint }}
+  BACKUP_BUCKET: {{ .Values.minio.backupBucket | quote }}
+  {{- end }}
   {{- end }}
 
   # Spam and virus protection
@@ -74,6 +76,11 @@ data:
   {{- with ($a.backup.s3 | default dict).endpoint }}
   BACKUP_S3_ENDPOINT: {{ . | quote }}
   BACKUP_S3_REGION: {{ $a.backup.s3.region | default "us-east-1" | quote }}
+  # the bucket on that storage; without an endpoint this value changes nothing (the main bucket keeps its name)
+  BACKUP_BUCKET: {{ $a.backup.s3.bucket | default $.Values.minio.backupBucket | quote }}
+  {{- end }}
+  {{- if $a.backup.allowInsecureStorage }}
+  BACKUP_STORAGE_ALLOW_INSECURE: "true"
   {{- end }}
   {{- with $a.backup.storageMetricsUrl }}
   BACKUP_STORAGE_METRICS_URL: {{ . | quote }}

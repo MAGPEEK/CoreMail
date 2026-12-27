@@ -232,21 +232,21 @@ test('does not fit, but an external storage is set up: the copy goes there, is r
     jobs.rows.find((j) => j.id === first.id)!['sizeBytes'] = BigInt(5 * GB);
     settings.add({ id: 'singleton', storageBudgetBytes: BigInt(5 * GB), copyTarget: { kind: 'folder', mode: 'overflow', secret: '', hostKey: '' } });
     resetTargetCache();
-    await checkTarget({ kind: 'folder', mode: 'overflow', secret: '', hostKey: '' });
+    await checkTarget({ kind: 'folder', mode: 'overflow', secret: '', hostKey: '' }, process.env, { mounted: async () => true });
     const inBucket = archives(first.id);
 
     const second = await runCopy(ago(31));
     assert.equal(second.status, 'COMPLETED');
     assert.deepEqual(archives(second.id), [], 'nothing of it in the main bucket');
-    assert.equal((await onTarget()).filter((p) => p.includes(`/${second.id}.ext/`)).length, 2);
+    assert.equal((await onTarget()).filter((p) => p.includes(`/${second.id}.ext.`)).length, 2);
     const children = jobs.rows.filter((j) => j['parentJobId'] === second.id);
-    assert.ok(children.length === 2 && children.every((j) => String(j['downloadUrl']).includes(`/${second.id}.ext/`) && j['sha256']));
+    assert.ok(children.length === 2 && children.every((j) => String(j['downloadUrl']).includes(`/${second.id}.ext.`) && j['sha256']));
     assert.deepEqual(archives(first.id), [], 'the copy before it went once the new one was read back');
     assert.ok(inBucket.length === 2);
 
     const third = await runCopy(ago(0));
     assert.equal(third.status, 'COMPLETED');
-    assert.ok((await onTarget()).every((p) => p.includes(`/${third.id}.ext/`)), 'only the newest copy stays on the external storage');
+    assert.ok((await onTarget()).every((p) => p.includes(`/${third.id}.ext.`)), 'only the newest copy stays on the external storage');
   } finally {
     delete process.env['BACKUP_COPY_PATH'];
     resetTargetCache();

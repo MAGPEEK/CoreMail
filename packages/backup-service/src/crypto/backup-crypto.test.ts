@@ -289,6 +289,12 @@ describe('import + download helpers', () => {
     assert.deepEqual(backupS3Options({ ...mail, BACKUP_S3_ENDPOINT: 'https://s3.ex.test', BACKUP_S3_ACCESS_KEY: 'b', BACKUP_S3_SECRET_KEY: 's', BACKUP_S3_REGION: 'eu-1' }),
       { endpoint: 'https://s3.ex.test', region: 'eu-1', credentials: { accessKeyId: 'b', secretAccessKey: 's' }, forcePathStyle: true });
     assert.equal(backupS3Options(mail).credentials.accessKeyId, 'mail');
+    // never in the clear unless the operator says so; and half a configuration never falls back to the mail store unseen
+    const own = { ...mail, BACKUP_S3_ENDPOINT: 'http://nas.ex.test:9000', BACKUP_S3_ACCESS_KEY: 'b', BACKUP_S3_SECRET_KEY: 's' };
+    assert.throws(() => backupS3Options(own), /https/);
+    assert.equal(backupS3Options({ ...own, BACKUP_STORAGE_ALLOW_INSECURE: 'true' }).endpoint, 'http://nas.ex.test:9000');
+    assert.throws(() => backupS3Options({ ...mail, BACKUP_S3_ACCESS_KEY: 'b' }), /BACKUP_S3_ENDPOINT is not/);
+    assert.throws(() => backupS3Options({ ...mail, BACKUP_S3_SECRET_KEY: 's' }), /BACKUP_S3_ENDPOINT is not/);
     const o = backupS3Options({ S3_ACCESS_KEY: 'u', S3_SECRET_KEY: 's', S3_ENDPOINT: '' });
     assert.equal(o.endpoint, 'http://minio:9000');
     assert.deepEqual(o.credentials, { accessKeyId: 'u', secretAccessKey: 's' });
