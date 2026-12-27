@@ -38,6 +38,7 @@ const serve = async (deps?: Parameters<typeof registerCopyTargetRoutes>[2]) => {
 };
 const real = await serve();
 const local = await serve({ allowed: () => true, mounted: async () => true });
+const eager = await serve({ allowed: () => true, mounted: async () => true, checkGapMs: 0 });
 
 let dir = '';
 beforeEach(async () => {
@@ -50,6 +51,46 @@ beforeEach(async () => {
 const s3 = () => ({ kind: 's3', endpoint: process.env['S3_ENDPOINT'], bucket: 'copies', accessKey: 'AK', secret: 's3cret' });
 const del = (id: string, discard = false) => local('DELETE', undefined, `jobs/${id}${discard ? '?discard=1' : ''}`);
 const stored = () => settings.rows[0]?.['copyTarget'] as Row | undefined;
+
+test('check on demand: each step is told once the storage let us in, one answer before that; the result is kept', async () => {
+  const check = (via = eager) => via('POST', undefined, 'settings/copy-target/check');
+  assert.deepEqual([(await check()).status, (await check()).json['code']], [404, 'COPY_TARGET_NONE']);
+  assert.equal((await local('PUT', s3())).status, 200);
+  // saving checked it: the view shows that check, also after a reload
+  const saved = (await local('GET')).json['check'] as Row;
+  assert.deepEqual([saved['ok'], saved['write'], saved['read'], saved['delete'], typeof saved['at']], [true, true, true, true, 'string']);
+  role = 'SERVER_MANAGEMENT';
+  assert.equal((await check()).status, 403);
+  role = 'ORGANIZATION_MANAGEMENT';
+  assert.equal(((await check(local)).json['check'] as Row)['ok'], true);
+  assert.deepEqual([(await check(local)).status, s3Objects.size], [429, 0]); // not again within ten seconds; no test object stays
+
+  // the address no longer answers: one failed step, nothing about the others, and no word about what is there
+  (stored() as Row)['endpoint'] = 'http://127.0.0.1:1';
+  resetTargetCache();
+  const down = (await check()).json['check'] as Row;
+  assert.deepEqual([down['ok'], down['write'], down['read'], down['delete'], down['code']], [false, false, null, null, 'COPY_TARGET_FAILED']);
+  assert.deepEqual((await local('GET')).json['check'], down);
+
+  // a folder says itself what is wrong
+  assert.equal((await local('PUT', { kind: 'folder' })).status, 200);
+  const fsp = (await import('node:fs')).promises;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const mkdir = fsp.mkdir;
+  fsp.mkdir = (async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); }) as typeof fsp.mkdir;
+  syncBuiltinESMExports();
+  try {
+    const denied = (await check()).json['check'] as Row;
+    assert.deepEqual([denied['ok'], denied['write'], denied['code']], [false, false, 'COPY_TARGET_NOT_WRITABLE']);
+  } finally {
+    fsp.mkdir = mkdir;
+    syncBuiltinESMExports();
+  }
+  assert.equal(((await check()).json['check'] as Row)['ok'], true);
+  // removed: its check goes with it
+  assert.equal((await local('DELETE')).status, 200);
+  assert.equal((await local('GET')).json['check'], null);
+});
 
 test('only the organization management changes it; input is refused with its code before anything is saved', async () => {
   role = 'SERVER_MANAGEMENT';

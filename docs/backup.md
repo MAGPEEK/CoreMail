@@ -636,9 +636,22 @@ Rules:
   free space decides whether the monthly copy fits. The tab says so next to the number.
 - Without a limit, an installation that was never checked before is checked now: the copy is skipped when it and the
   reserve (at least 10 % of the room) do not fit into the free space.
-- A store with several nodes answers with the figures of the node that was asked (`garage_local_disk_*`: the data
-  directories of that node, added up). That is what the backups can use only when every node holds a full copy and
-  the nodes are equal in size; with another layout set the limit by hand or name metrics of the whole cluster.
+- **A store with several nodes.** A metrics address whose name stands for several addresses (the nodes of a store,
+  as behind a headless service) is asked at every one of them (plain HTTP only, at most 32), and the node with the
+  least free space counts, with its total: a store that keeps a copy of everything on every node is full when its
+  fullest node is. One request to the name would show whichever node answered. With fewer copies than nodes the
+  figure is lower than the truth, never higher. A node that does not answer could be the fullest one: then the
+  smallest figure of the others counts, but never more than what was free when all of them last answered, and the
+  tab says how many answer (`detection.nodes`: `asked`, `answered`). If they never all answered since the service
+  started, or the set of nodes changed, nothing is shown (`nodes-<answered>-of-<asked>`) and the limit of the
+  settings counts. Over HTTPS, or with a name that stands for one address, the address is asked as it is written.
+  The figures are those of the disks the nodes write to. With volumes that are a directory of the node disk, the
+  size named in the volume claim says nothing, and the free space is that of the whole node disk.
+- **Recommended per deployment.** Docker Compose with the bundled store: nothing to set. Docker Compose with a
+  store of your own: mount its data volume read-only and set `BACKUP_STORAGE_PATH`, or name its metrics with
+  `BACKUP_STORAGE_METRICS_URL`. Kubernetes: set `BACKUP_STORAGE_METRICS_URL` to the metrics port of the **headless**
+  service of the store, so every node is asked; a normal service answers with one node at random. No access to the
+  cluster API, to the node agents or to the container runtime is used or needed.
 - `BACKUP_STORAGE_PATH` must be a mounted volume. When the mount is missing, the directory below it answers with the
   size of the container's own disk.
 - Budget = the smaller of that room and the limit of the settings. Nothing readable: the limit alone, as before this
@@ -649,7 +662,8 @@ Rules:
   never fails a backup: what cannot be read is "unknown", logged once per change.
 - `detection.detail` of `GET /settings/storage` says why nothing was read: `path-not-readable`, `bad-address`,
   `unreachable`, `timeout`, `http-<status>`, `answer-too-large`, `no-capacity-metrics`, `implausible`,
-  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`, each with its source in front
+  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`, `nodes-<n>-of-<m>`,
+  `too-many-nodes`, each with its source in front
   (`volume:`, `endpoint:`).
 - The look at `S3_ENDPOINT` sends a token that is signed with the secret key of the backups and valid for one
   minute; the key itself is never sent. It is sent only to an address inside the own network: a name without a dot
@@ -734,7 +748,7 @@ can change it (the server connects to the address that is entered).
 | Kind | What is entered | Free space known | Notes |
 |---|---|---|---|
 | Object storage (S3-compatible API) | endpoint, region, bucket, access key, secret key | no | path-style requests; HTTPS only (see below); a bucket that keeps versions is refused: a deleted copy would only be hidden there and every old copy would stay |
-| Blob container (Azure Blob REST API) | address of the container (`https://…/container`), shared access signature | no | HTTPS only; the signature needs read, write, delete and create on the container; block blobs of 16 MB, so one archive can be up to 800 GB |
+| Blob container (Azure Blob REST API) | address of the container (`https://…/container`), shared access signature | no | HTTPS only; the signature needs read, write, delete and create on the container (a signature with read only, the usual default when one is generated, fails the check); the whole SAS URL may be pasted into either field and is taken apart; block blobs of 16 MB, so one archive can be up to 800 GB |
 | SFTP server | server, port, user, folder, password or private key | no | the host key is pinned: the first check shows its SHA-256 fingerprint, an admin confirms it, any other key is refused afterwards. A server that later shows another key is named as such, and its password or key has to be entered again with the new fingerprint. Private keys in PEM or OpenSSH format; a key the server cannot read is refused when it is entered, and **keys with a passphrase are not supported** |
 | Mounted folder | nothing — the folder is `BACKUP_COPY_PATH` of the configuration | yes (`statfs`) | for a NAS share (SMB, NFS): mount it on the host or as a volume and hand the path in; a request never names a path. The folder must exist and be a mount of its own (another device than `/`): a folder on the disk of the system is refused, because a share that is not mounted looks exactly like that. The folder must be **writable by the user the service runs as** (in the container: `node`, not root): a share owned by root fails the check with `422 COPY_TARGET_NOT_WRITABLE` — give that user write access (`chown` or the export options of the share). **Mount the share before setting it up**: inside a container the path is always a mount of its own, so a share that was not mounted on the host when the container started cannot be told from the disk of the host. The card therefore shows the size and free space of what lies at the path — compare it with the share |
 
@@ -813,8 +827,21 @@ on a storage that is not the one set up now), `PUT` (checks, then saves) and `DE
 `code` `COPY_TARGET_HOST_CHANGED` when it replaces a confirmed one: the secret has to be sent again too);
 `409 COPY_TARGET_BUSY` while a copy is written (also for `DELETE`); `422` when the check failed, with `code`
 `COPY_TARGET_FAILED` (not reachable, refused, or no storage at all — one answer for all of them),
-`COPY_TARGET_VERSIONED`, `COPY_TARGET_NOT_MOUNTED` or `COPY_TARGET_NOT_WRITABLE`. `GET` also returns `folder` (size and free space of what
+`COPY_TARGET_VERSIONED`, `COPY_TARGET_NOT_MOUNTED`, `COPY_TARGET_NOT_WRITABLE` or `COPY_TARGET_NO_DELETE` (the
+storage took the test file and returned it, but did not delete it). `GET` also returns `folder` (size and free space of what
 lies at `BACKUP_COPY_PATH`).
+
+**Check on demand.** `POST /admin/backups/settings/copy-target/check` (organization management) checks the storage
+that is set up again: it writes a small file, reads it back and deletes it. It answers `200` with the view also when
+the check failed; `check` in it tells: `at`, `ok`, the steps `write`, `read`, `delete` (true, false, or null = not
+reached or not told) and the `code` of a failure. The result is stored (saving a storage stores the check that
+saving ran), so `GET` shows it after a reload, together with `lastTransfer` (`at`, `ok`): the newest archive that
+arrived there, or the newest one the storage did not take. At most one check in ten seconds
+(`429 COPY_TARGET_CHECK_SOON`); `404 COPY_TARGET_NONE` without a storage. Every check is in the audit log as
+`backup.copy-target.check` with its result.
+The steps are told one by one only once the storage returned what was written to it, or where the target itself
+said what is wrong (versions, a folder that is no mount or cannot be written). Before that the answer is one failed
+step and `COPY_TARGET_FAILED`, whatever happened: it must not tell what runs at an address.
 `GET /admin/backups/settings/storage` names the target in `external` (`kind`, `mode`, `id`, `next` = the next copy
 goes there, `storedBytes`, `freeBytes`).
 

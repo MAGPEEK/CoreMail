@@ -1656,6 +1656,8 @@ model BackupSettings {
   storageBudgetBytes BigInt?
   /// External storage for the monthly ZIP copy (kind, address, encrypted secret); null = none
   copyTarget        Json?
+  /// Result of the last check of the external storage (when, and whether writing, reading back and deleting worked)
+  copyTargetCheck   Json?
   /// Identifies where the backups lie (address and bucket); when it changes, storeMovedAt is set
   storeId           String?
   storeMovedAt      DateTime?

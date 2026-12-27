@@ -117,6 +117,8 @@ async function forward(
   upstreamPath: string,
   bodyText?: string,
   contentType?: string,
+  /** gets the answer of the backup-service as it is passed on (for an audit entry that tells the real result) */
+  seen?: (text: string) => void,
 ): Promise<number> {
   try {
     const url = `${BACKUP_URL}${upstreamPath}`;
@@ -130,6 +132,7 @@ async function forward(
 
     const upstream = await fetch(url, init);
     const text = await upstream.text();
+    seen?.(text);
     res.status(upstream.status);
     const ct = upstream.headers.get('content-type');
     if (ct) res.setHeader('Content-Type', ct);
@@ -223,6 +226,20 @@ adminBackupsRouter.put('/settings/copy-target', async (req: Request, res: Respon
   if (status >= 200 && status < 300) {
     audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.copy-target.update', targetType: 'backup_settings', changes: { ...changes, secretChanged: 'secret' in secret }, ...auditContext(req) });
   }
+});
+
+// Checks the external storage that is set up (write, read back, delete). Audited with what the check found, also
+// when the request itself was refused.
+adminBackupsRouter.post('/settings/copy-target/check', async (req: Request, res: Response) => {
+  let body = '';
+  const status = await forward(req, res, 'POST', '/backup/admin/settings/copy-target/check', undefined, undefined, (text) => { body = text; });
+  let check: { ok?: boolean; code?: string } | undefined;
+  try { check = (JSON.parse(body) as { check?: { ok?: boolean; code?: string } }).check; } catch { /* no JSON: the status tells */ }
+  const ok = status >= 200 && status < 300 && check?.ok === true;
+  audit({
+    actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.copy-target.check', targetType: 'backup_settings',
+    success: ok, ...(ok ? {} : { errorMsg: status >= 200 && status < 300 ? check?.code ?? 'check failed' : `HTTP ${status}` }), ...auditContext(req),
+  });
 });
 
 adminBackupsRouter.delete('/settings/copy-target', async (req: Request, res: Response) => {

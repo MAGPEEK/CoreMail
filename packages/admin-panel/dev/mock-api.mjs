@@ -408,7 +408,30 @@ function storageRoom() {
   return {
     storageBudgetBytes: limit, budgetBytes: budget, usedBytes, reserveBytes, detection: { ...detected, usedBytes, detectedAt: storageCheckedAt },
     copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes, storedBytes: 240e9 }, peakBytes: usedBytes + COPY_BYTES,
-    external: backupState.copyTarget ? { kind: backupState.copyTarget.kind, mode: backupState.copyTarget.mode, id: '0123456789', next: backupState.copyTarget.mode === 'always' || missingBytes > 0, storedBytes: 0, freeBytes: null } : null,
+    external: backupState.copyTarget ? { kind: backupState.copyTarget.kind, mode: backupState.copyTarget.mode, id: '0123456789', next: backupState.copyTarget.mode === 'always' || missingBytes > 0, storedBytes: MOCK_COPY ? 96e9 : 0, freeBytes: process.env.MOCK_COPY_FREE ? 1800e9 : null } : null,
+  };
+}
+
+/**
+ * External storage. MOCK_COPY=ok|failed|nodelete|unchecked starts with an S3-compatible target in that state
+ * (MOCK_COPY_FREE=1: it reports free space); a bucket named "fail" does not pass a check, "nodelete" cannot delete.
+ */
+const MOCK_COPY = process.env.MOCK_COPY;
+if (MOCK_COPY) {
+  backupState.copyTarget = { kind: 's3', mode: 'overflow', hostKey: '', endpoint: 'https://s3.example.net', region: 'eu-central-1', bucket: MOCK_COPY === 'failed' ? 'fail' : MOCK_COPY === 'nodelete' ? 'nodelete' : 'coremail-copies', accessKey: 'AKIAEXAMPLE', hasSecret: true };
+  backupState.copyCheck = MOCK_COPY === 'unchecked' ? null : mockCheck(backupState.copyTarget);
+}
+function mockCheck(target) {
+  const at = new Date().toISOString();
+  if (target.bucket === 'fail') return { at, ok: false, write: false, read: null, delete: null, code: 'COPY_TARGET_FAILED' };
+  if (target.bucket === 'nodelete') return { at, ok: false, write: true, read: true, delete: false, code: 'COPY_TARGET_NO_DELETE' };
+  return { at, ok: true, write: true, read: true, delete: true };
+}
+function copyTargetView() {
+  const s = backupState;
+  return {
+    target: s.copyTarget ?? null, folderPath: process.env.MOCK_COPY_PATH ?? null, elsewhere: 0, check: s.copyTarget ? s.copyCheck ?? null : null,
+    lastTransfer: !s.copyTarget || MOCK_COPY === 'unchecked' ? null : { at: dayAt(3, 2), ok: s.copyTarget.bucket !== 'fail' },
   };
 }
 
@@ -616,16 +639,22 @@ function backups(method, path, query, body) {
     if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
     return storageRoom();
   }
+  if (path === '/settings/copy-target/check') {
+    if (!s.copyTarget) return new Reply(404, { error: 'Mock: none', code: 'COPY_TARGET_NONE' });
+    s.copyCheck = mockCheck(s.copyTarget);
+    return copyTargetView();
+  }
   if (path === '/settings/copy-target') {
-    if (method === 'DELETE') s.copyTarget = null;
+    if (method === 'DELETE') { s.copyTarget = null; s.copyCheck = null; }
     if (method === 'PUT') {
       if (body.kind === 'sftp' && body.host === 'changed.ex.test' && !body.hostKey) return new Reply(409, { error: 'Mock: host key changed', code: 'COPY_TARGET_HOST_CHANGED', id: 'SHA256:AAAAg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' });
       if (body.kind === 'sftp' && !body.hostKey) return new Reply(409, { error: 'Mock: host key', id: 'SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' });
       if (body.kind === 's3' && body.bucket === 'fail') return new Reply(422, { error: 'Mock: not reachable or access denied', code: 'COPY_TARGET_FAILED' });
       const { secret, ...shown } = body;
       s.copyTarget = { hostKey: '', ...shown, hasSecret: !!secret || !!s.copyTarget?.hasSecret };
+      s.copyCheck = { at: new Date().toISOString(), ok: true, write: true, read: true, delete: true };
     }
-    return { target: s.copyTarget ?? null, folderPath: process.env.MOCK_COPY_PATH ?? null, elsewhere: 0 };
+    return copyTargetView();
   }
   if (path === '/settings/storage/detect') {
     storageCheckedAt = new Date().toISOString();

@@ -237,6 +237,9 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   COPY_TARGET_NOT_MOUNTED: 'bkxt_err_not_mounted',
   COPY_TARGET_NOT_WRITABLE: 'bkxt_err_not_writable',
   COPY_TARGET_BUSY: 'bkxt_err_busy',
+  COPY_TARGET_NO_DELETE: 'bkxt_err_no_delete',
+  COPY_TARGET_CHECK_SOON: 'bkxt_err_check_soon',
+  COPY_TARGET_NONE: 'bkxt_err_none',
   COPY_TARGET_HOST_CHANGED: 'bkxt_hostkey_changed_title',
 };
 

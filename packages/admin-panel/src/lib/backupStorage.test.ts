@@ -1,31 +1,36 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backupsDe, backupsEn } from '../i18n/ux/backups.ts';
-import { barSegments, limitInput, SEGMENT_KEYS, SOURCE_KEYS } from './backupStorage.ts';
+import { barSegments, forecast, limitInput, SEGMENT_KEYS } from './backupStorage.ts';
 
 const GB = 1024 ** 3;
-const room = (budgetBytes: number | null, usedBytes: number, expectedBytes: number, reserveBytes: number) => ({ budgetBytes, usedBytes, reserveBytes, copy: { expectedBytes } });
+const room = (totalBytes: number | null, freeBytes: number | null, usedBytes: number, expectedBytes: number, next = false) => ({ usedBytes, detection: { totalBytes, freeBytes }, copy: { expectedBytes }, external: next ? { next } : null });
 const sum = (s: ReadonlyArray<{ percent: number }>) => s.reduce((n, x) => n + x.percent, 0);
 
 test('bar: the segments add up to 100 % in every state', () => {
-  const cases = [room(1000, 300, 200, 100), room(1000, 900, 300, 100), room(null, 300, 200, 100), room(600, 300, 200, 100), room(7, 1, 1, 1), room(1e15, 3, 0, 0), room(1000, 0, 0, 100)];
-  for (const c of cases) assert.ok(Math.abs(sum(barSegments(c).segments) - 100) < 1e-9, JSON.stringify(c));
+  const cases = [room(1000, 400, 300, 200), room(1000, 100, 300, 500), room(null, null, 300, 200), room(1000, 400, 900, 200), room(7, 1, 1, 1), room(1e15, 3, 0, 0), room(1000, 1000, 0, 0), room(1000, 400, 300, 200, true)];
+  for (const c of cases) assert.ok(Math.abs(sum(barSegments(c)) - 100) < 1e-9, JSON.stringify(c));
 });
 
-test('bar: free is what the budget leaves; nothing invented without a budget', () => {
-  const fits = barSegments(room(1000, 300, 200, 100));
-  assert.deepEqual(fits.segments.map((s) => [s.id, s.bytes, s.percent]), [['used', 300, 30], ['copy', 200, 20], ['reserve', 100, 10], ['free', 400, 40]]);
-  assert.equal(fits.overBytes, 0);
+test('bar: backups, other data, the next copy and what stays free; nothing invented without a size', () => {
+  assert.deepEqual(barSegments(room(1000, 400, 300, 200)).map((s) => [s.id, s.bytes, s.percent]), [['backups', 300, 30], ['other', 300, 30], ['copy', 200, 20], ['free', 200, 20]]);
+  // a copy that does not fit takes what is free, never more than the storage has
+  assert.deepEqual(barSegments(room(1000, 100, 300, 500)).map((s) => [s.id, s.bytes]), [['backups', 300], ['other', 600], ['copy', 100]]);
+  // the count of the backups may be ahead of the storage: never more than what is taken there
+  assert.deepEqual(barSegments(room(1000, 400, 900, 0)).map((s) => [s.id, s.bytes]), [['backups', 600], ['free', 400]]);
+  // the copy goes to the external storage: it takes nothing here
+  assert.deepEqual(barSegments(room(1000, 400, 300, 200, true)).map((s) => s.id), ['backups', 'other', 'free']);
+  assert.deepEqual(barSegments(room(null, null, 300, 100)).map((s) => [s.id, s.percent]), [['backups', 75], ['copy', 25]]);
+  assert.deepEqual(barSegments(room(null, null, 0, 0)), []);
+});
 
-  const over = barSegments(room(500, 300, 200, 100));
-  assert.deepEqual(over.segments.map((s) => s.id), ['used', 'copy', 'reserve'], 'no free part');
-  assert.equal(over.overBytes, 100);
-
-  const unknown = barSegments(room(null, 300, 100, 999));
-  assert.deepEqual(unknown.segments.map((s) => [s.id, s.percent]), [['used', 75], ['copy', 25]], 'no reserve and no free part without a budget');
-  assert.equal(unknown.overBytes, 0);
-  assert.deepEqual(barSegments(room(null, 0, 0, 0)), { segments: [], overBytes: 0 });
-  assert.deepEqual(barSegments(room(1000, 300, 200, 500)).segments.map((s) => s.id), ['used', 'copy', 'reserve'], 'exactly full');
+test('forecast: one answer about the next copy', () => {
+  const r = (budgetBytes: number | null, fits: boolean, next = false) => ({ budgetBytes, usedBytes: 300, copy: { expectedBytes: 200, fits, missingBytes: 70, storedBytes: 0 }, external: next ? { next } : null });
+  assert.deepEqual(forecast(r(1000, true)), { state: 'fits', bytes: 500 });
+  assert.deepEqual(forecast(r(520, false)), { state: 'missing', bytes: 70 });
+  assert.deepEqual(forecast(r(null, true)), { state: 'unknown', bytes: 0 });
+  assert.deepEqual(forecast(r(520, false, true)), { state: 'external', bytes: 0 });
+  assert.equal(forecast(r(400, true)).bytes, 0); // never a negative rest
 });
 
 test('limit: off = none, on = a number from 1 GB up, warned when below what is stored', () => {
@@ -35,8 +40,8 @@ test('limit: off = none, on = a number from 1 GB up, warned when below what is s
   for (const bad of ['', ' ', '0', '0,5', 'abc', '-3', '1e3']) assert.deepEqual(limitInput(true, bad, GB), { bytes: undefined, belowUsed: false }, bad);
 });
 
-test('every segment and source has its own German and English text', () => {
-  const keys = [...Object.values(SEGMENT_KEYS), ...Object.values(SOURCE_KEYS)] as Array<keyof typeof backupsDe>;
+test('every segment has its own German and English text', () => {
+  const keys = Object.values(SEGMENT_KEYS) as Array<keyof typeof backupsDe>;
   for (const k of keys) assert.ok(backupsDe[k] && backupsEn[k], k);
   assert.equal(new Set(keys.map((k) => backupsDe[k])).size, keys.length);
 });

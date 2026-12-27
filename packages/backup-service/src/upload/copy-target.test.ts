@@ -73,7 +73,18 @@ test('settings: every kind is checked, and a stored secret never goes to another
   assert.ok(!parseTarget({ ...s3, endpoint: 'https://user:pw@s3.ex.test' }, null).ok);
   // the signature travels in the URL: HTTPS only, and never as part of the address
   assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'http://acc.blob.ex.test/copies', secret: 'sv=1' }, null).ok);
-  assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'https://acc.blob.ex.test/copies?sv=1', secret: 'sv=1' }, null).ok);
+  // the whole SAS URL in either field is taken apart: the address that is stored never holds the signature
+  for (const input of [
+    { containerUrl: 'https://acc.blob.ex.test/copies?sp=rwd&sig=a%2Bb' },
+    { secret: ' https://acc.blob.ex.test/copies?sp=rwd&sig=a%2Bb ' },
+    { containerUrl: 'https://acc.blob.ex.test/copies/', secret: 'https://acc.blob.ex.test/copies?sp=rwd&sig=a%2Bb' },
+    { containerUrl: 'https://acc.blob.ex.test/copies?sp=r&sig=old', secret: 'sp=rwd&sig=a%2Bb' },
+  ]) {
+    const whole = parseTarget({ kind: 'azure', ...input }, null);
+    assert.deepEqual(whole.ok && [whole.config.containerUrl, whole.config.secret], ['https://acc.blob.ex.test/copies', 'sp=rwd&sig=a%2Bb'], JSON.stringify(input));
+  }
+  assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'http://acc.blob.ex.test/copies?sv=1' }, null).ok);
+  assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'https://acc.blob.ex.test/?sv=1&sig=x' }, null).ok); // a signature for the account, no container
   const azure = parseTarget({ kind: 'azure', containerUrl: 'https://acc.blob.ex.test/copies', secret: '?sv=1&sig=x' }, null);
   assert.ok(azure.ok && azure.config.secret === 'sv=1&sig=x');
 
@@ -339,7 +350,7 @@ test('a copy on the external storage is stored, read back, restored from and del
   assert.equal(room.copy.storedBytes, 0);
   assert.deepEqual([room.external?.kind, room.external?.id, room.external?.next, room.external?.storedBytes, (room.external?.freeBytes ?? 0) > 0], ['folder', folderId(), true, 5_000, true]);
   const { folder: _size, ...view } = await targetView(); // the free space moves between two looks
-  assert.deepEqual(view, { target: { kind: 'folder', mode: 'always', hostKey: '', hasSecret: false }, folderPath: dir, elsewhere: 0 });
+  assert.deepEqual(view, { target: { kind: 'folder', mode: 'always', hostKey: '', hasSecret: false }, folderPath: dir, elsewhere: 0, check: null, lastTransfer: null });
   assert.ok(((await targetView()).folder?.totalBytes ?? 0) > 0, 'the size of what lies at the path is shown, so a share that is not mounted is seen');
 
   // a copy of another external storage is never read from this one, and never "deleted" on it: its job keeps naming it

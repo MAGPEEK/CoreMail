@@ -5,7 +5,7 @@ import { prisma } from '@coremail/storage';
 import { COPY_RUN, storageRoom } from '../scheduler/storage-budget.js';
 import { clearStoreMoved, storeMovedAt } from './s3.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
-import { checkTarget, HostKeyError, loadTarget, parseTarget, saveTarget, TargetError, targetView, type TargetDeps } from './copy-target.js';
+import { checkTarget, HostKeyError, loadTarget, parseTarget, saveCheck, saveTarget, TargetError, targetView, type TargetCheck, type TargetConfig, type TargetDeps } from './copy-target.js';
 
 const log = createLogger('backup:copy-target');
 
@@ -43,35 +43,74 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     'not-mounted': { error: 'Der Ordner fehlt oder ist kein eigenes eingebundenes Laufwerk.', code: 'COPY_TARGET_NOT_MOUNTED' },
   };
 
+  const NOT_WRITABLE = { error: 'Der Ordner ist für den Benutzer, unter dem der Dienst läuft, nicht schreibbar. Bitte geben Sie ihm Schreibrechte auf den Ordner.', code: 'COPY_TARGET_NOT_WRITABLE' };
+  const NO_DELETE = { error: 'Der Speicher nimmt Dateien an und gibt sie zurück, lässt sie aber nicht löschen. Bitte geben Sie dem Zugang das Recht zu löschen.', code: 'COPY_TARGET_NO_DELETE' };
+
+  /**
+   * Checks a target (write, read back, delete). `failed` = the answer for the admin. The steps are told as they
+   * went only once the storage returned what was written to it, or where the target itself said what is wrong
+   * (versions, a folder that is no mount or not writable); before that there is one answer and one failed step.
+   */
+  async function check(config: TargetConfig): Promise<{ check: TargetCheck; failed?: { error: string; code: string }; hostKey?: string }> {
+    const steps: Pick<TargetCheck, 'write' | 'read' | 'delete'> = { write: null, read: null, delete: null };
+    const at = new Date().toISOString();
+    try {
+      await checkTarget(config, process.env, deps, steps);
+      return { check: { at, ok: true, ...steps } };
+    } catch (err) {
+      if (err instanceof HostKeyError) return { check: { at, ok: false, write: false, read: null, delete: null, code: 'COPY_TARGET_HOST_CHANGED' }, hostKey: err.fingerprint };
+      log.warn({ err, kind: config.kind }, 'External storage did not pass its check');
+      // the folder comes from the configuration, so its state may be told: the usual cause is a share owned by another user, or a read-only one
+      const failed = config.kind === 'folder' && ['EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '') ? NOT_WRITABLE
+        : steps.read && !steps.delete ? NO_DELETE
+          : CHECK_FAILED[err instanceof TargetError ? err.reason : 'failed'];
+      const told = steps.read || failed.code !== 'COPY_TARGET_FAILED';
+      return { check: { at, ok: false, ...(told ? steps : { write: false, read: null, delete: null }), code: failed.code }, failed };
+    }
+  }
+
   app.put('/backup/admin/settings/copy-target', requireAdmin, async (req, res) => {
     if (!orgOnly(req, res)) return;
     if (!(await copyIdle(res))) return;
     // the stored secret as it is now, not as it was up to 30 seconds ago; nothing is closed for a request that may be refused
     const parsed = parseTarget(req.body, await loadTarget(true));
     if (!parsed.ok) { res.status(400).json({ error: parsed.error, code: parsed.code }); return; }
-    try {
-      await checkTarget(parsed.config, process.env, deps);
-    } catch (err) {
-      if (err instanceof HostKeyError) {
-        // the admin compares the fingerprint (`id`) and sends it back as hostKey; a key that replaced a confirmed one says so
-        res.status(409).json(parsed.config.hostKey
-          ? { error: 'Der SFTP-Server zeigt einen anderen Schlüssel als den bestätigten', code: 'COPY_TARGET_HOST_CHANGED', id: err.fingerprint }
-          : { error: 'Der SFTP-Server ist noch nicht bestätigt', id: err.fingerprint });
-        return;
-      }
-      log.warn({ err, kind: parsed.config.kind }, 'External storage did not pass its check');
-      // the folder comes from the configuration, so its state may be told: the usual cause is a share owned by another user, or a read-only one
-      if (parsed.config.kind === 'folder' && ['EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '')) {
-        res.status(422).json({ error: 'Der Ordner ist für den Benutzer, unter dem der Dienst läuft, nicht schreibbar. Bitte geben Sie ihm Schreibrechte auf den Ordner.', code: 'COPY_TARGET_NOT_WRITABLE' });
-        return;
-      }
-      res.status(422).json(CHECK_FAILED[err instanceof TargetError ? err.reason : 'failed']);
+    const result = await check(parsed.config);
+    if (result.hostKey) {
+      // the admin compares the fingerprint (`id`) and sends it back as hostKey; a key that replaced a confirmed one says so
+      res.status(409).json(parsed.config.hostKey
+        ? { error: 'Der SFTP-Server zeigt einen anderen Schlüssel als den bestätigten', code: 'COPY_TARGET_HOST_CHANGED', id: result.hostKey }
+        : { error: 'Der SFTP-Server ist noch nicht bestätigt', id: result.hostKey });
       return;
     }
+    if (result.failed) { res.status(422).json(result.failed); return; }
     // the check may have taken half a minute: a copy that started meanwhile keeps its storage
     if (!(await copyIdle(res))) return;
-    await saveTarget(parsed.config, (req as unknown as { userId: string }).userId);
+    await saveTarget(parsed.config, (req as unknown as { userId: string }).userId, result.check);
     res.json(await targetView());
+  });
+
+  // POST /backup/admin/settings/copy-target/check — checks the storage that is set up, on demand, and notes the
+  // result so the tab shows it after a reload. ORGANIZATION_MANAGEMENT only (the server connects to the address);
+  // one check at a time and at most one in ten seconds. Answers 200 with the view also when the check failed:
+  // `check.ok` tells, and the gateway audits it.
+  let checking = false;
+  let checkedAt = 0;
+  app.post('/backup/admin/settings/copy-target/check', requireAdmin, async (req, res) => {
+    if (!orgOnly(req, res)) return;
+    const config = await loadTarget(true);
+    if (!config) { res.status(404).json({ error: 'Es ist kein externer Speicher eingerichtet', code: 'COPY_TARGET_NONE' }); return; }
+    if (checking || Date.now() - checkedAt < (deps.checkGapMs ?? 10_000)) { res.status(429).json({ error: 'Der Speicher wurde gerade erst geprüft. Bitte warten Sie einen Moment.', code: 'COPY_TARGET_CHECK_SOON' }); return; }
+    checking = true;
+    try {
+      const result = await check(config);
+      // only for the target that was checked: one that was changed or removed meanwhile keeps its own result
+      if (JSON.stringify(await loadTarget(true)) === JSON.stringify(config)) await saveCheck(result.check);
+      res.json(await targetView());
+    } finally {
+      checking = false;
+      checkedAt = Date.now();
+    }
   });
 
   // DELETE /backup/admin/settings/storage/moved — the noted change of the backup storage was a mistake: the backups do

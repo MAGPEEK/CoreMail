@@ -2,32 +2,44 @@
 import type { TranslationKey } from '../i18n/translations.js';
 import { parseBudget, type StorageRoom } from './backupImport.ts';
 
-export type SegmentId = 'used' | 'copy' | 'reserve' | 'free';
+export type SegmentId = 'backups' | 'other' | 'copy' | 'free';
 export interface BarSegment { id: SegmentId; bytes: number; percent: number }
 
 export const SEGMENT_KEYS: Record<SegmentId, TranslationKey> = {
-  used: 'bkst_seg_used', copy: 'bkst_seg_copy', reserve: 'bkst_seg_reserve', free: 'bkst_seg_free',
+  backups: 'bkst_seg_backups', other: 'bkst_seg_other', copy: 'bkst_seg_copy', free: 'bkst_seg_free',
 };
 
-export const SOURCE_KEYS: Record<StorageRoom['detection']['source'], TranslationKey> = {
-  endpoint: 'bkst_src_endpoint', volume: 'bkst_src_volume', manual: 'bkst_src_manual', unknown: 'bkst_src_unknown',
-};
+type BarRoom = Pick<StorageRoom, 'usedBytes'> & { detection: Pick<StorageRoom['detection'], 'totalBytes' | 'freeBytes'>; copy: { expectedBytes: number }; external?: { next: boolean } | null };
 
 /**
- * The bar: used now, the next monthly copy, the reserve of the daily backups, and what is left. Without a known
- * budget only the first two, scaled to their sum. The percentages add up to 100; `overBytes` = what does not fit.
+ * The bar over the whole storage: the backups, what else lies there (total - free - backups), the next monthly
+ * copy as far as it fits into the free part, and what stays free. A copy that goes to the external storage takes
+ * nothing here. Size not known: only the backups and the next copy, scaled to their sum. The percentages add up to 100.
  */
-export function barSegments(room: Pick<StorageRoom, 'budgetBytes' | 'usedBytes' | 'reserveBytes'> & { copy: { expectedBytes: number } }): { segments: BarSegment[]; overBytes: number } {
-  const budget = room.budgetBytes;
-  const parts: Array<[SegmentId, number]> = [['used', room.usedBytes], ['copy', room.copy.expectedBytes]];
-  if (budget !== null) parts.push(['reserve', room.reserveBytes]);
-  const needed = parts.reduce((n, [, bytes]) => n + Math.max(0, bytes), 0);
-  if (budget !== null && budget > needed) parts.push(['free', budget - needed]);
-  const whole = Math.max(needed, budget ?? 0);
-  return {
-    segments: whole > 0 ? parts.map(([id, bytes]) => ({ id, bytes: Math.max(0, bytes), percent: (Math.max(0, bytes) / whole) * 100 })) : [],
-    overBytes: budget === null ? 0 : Math.max(0, needed - budget),
-  };
+export function barSegments(room: BarRoom): BarSegment[] {
+  const { totalBytes: total, freeBytes: free } = room.detection;
+  const copy = room.external?.next ? 0 : Math.max(0, room.copy.expectedBytes);
+  let parts: Array<[SegmentId, number]>;
+  if (total === null || free === null) parts = [['backups', Math.max(0, room.usedBytes)], ['copy', copy]];
+  else {
+    const taken = Math.max(0, total - free);
+    const backups = Math.min(Math.max(0, room.usedBytes), taken);
+    const planned = Math.min(copy, Math.max(0, free));
+    parts = [['backups', backups], ['other', taken - backups], ['copy', planned], ['free', Math.max(0, free) - planned]];
+  }
+  const whole = parts.reduce((n, [, bytes]) => n + bytes, 0);
+  return whole > 0 ? parts.filter(([, bytes]) => bytes > 0).map(([id, bytes]) => ({ id, bytes, percent: (bytes / whole) * 100 })) : [];
+}
+
+/**
+ * The one line under the figure: where the next monthly ZIP copy goes and whether it fits. `bytes` = what stays
+ * free after it ('fits') or what is missing ('missing').
+ */
+export function forecast(room: Pick<StorageRoom, 'budgetBytes' | 'usedBytes' | 'copy'> & { external?: { next: boolean } | null }): { state: 'external' | 'unknown' | 'fits' | 'missing'; bytes: number } {
+  if (room.external?.next) return { state: 'external', bytes: 0 };
+  if (room.budgetBytes === null) return { state: 'unknown', bytes: 0 };
+  if (!room.copy.fits) return { state: 'missing', bytes: room.copy.missingBytes };
+  return { state: 'fits', bytes: Math.max(0, room.budgetBytes - room.usedBytes - room.copy.expectedBytes) };
 }
 
 /** The limit as typed: `bytes` null = no limit, undefined = not a number from 1 GB up; `belowUsed` = less than what is stored now. */
@@ -43,7 +55,15 @@ export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
 export type TargetField = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory';
 export type StoredTarget = { kind: TargetKind; mode: 'overflow' | 'always'; hostKey: string; hasSecret: boolean } & Partial<Record<TargetField, string>>;
 /** `elsewhere`: copies on an external storage that is not the one set up now. */
-export interface CopyTargetView { target: StoredTarget | null; folderPath: string | null; folder?: { totalBytes: number; freeBytes: number } | null; elsewhere?: number }
+/** A step is null when it was not reached, or must not be told (before the storage returned what was written to it). */
+export interface TargetCheck { at: string; ok: boolean; write: boolean | null; read: boolean | null; delete: boolean | null; code?: string }
+export interface CopyTargetView {
+  target: StoredTarget | null; folderPath: string | null; folder?: { totalBytes: number; freeBytes: number } | null; elsewhere?: number;
+  /** The last check of the storage that is set up; null = never checked. */
+  check?: TargetCheck | null;
+  /** The newest archive that was sent there, and whether the storage took it. */
+  lastTransfer?: { at: string; ok: boolean } | null;
+}
 export interface TargetForm { kind: TargetKind; mode: 'overflow' | 'always'; fields: Partial<Record<TargetField, string>>; secret: string }
 
 export const TARGET_KINDS: readonly TargetKind[] = ['s3', 'azure', 'sftp', 'folder'];

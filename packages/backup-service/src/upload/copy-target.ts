@@ -43,7 +43,7 @@ export interface CopyTarget {
 }
 
 /** What tests replace: which addresses may be connected to, and whether a folder is a mount of its own. */
-export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean>; idleMs?: number }
+export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean>; idleMs?: number; /** least time between two checks on demand */ checkGapMs?: number }
 
 /** A target that answers but cannot be used as it is; `reason` is what the admin is told. */
 export class TargetError extends Error {
@@ -400,7 +400,7 @@ const CHECK_MS = 30_000;
 const ownMount = async (path: string): Promise<boolean> => (await stat(path)).dev !== (await stat('/')).dev;
 
 /** Writes a small object, reads it back and deletes it. Throws with the reason; HostKeyError carries the key the server showed. */
-export async function checkTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env, deps: TargetDeps = {}): Promise<void> {
+export async function checkTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env, deps: TargetDeps = {}, steps: Pick<TargetCheck, 'write' | 'read' | 'delete'> = { write: null, read: null, delete: null }): Promise<void> {
   // before anything is written: the folder is never created and never marked on the local disk
   if (c.kind === 'folder' && !(await (deps.mounted ?? ownMount)(resolve(folderPath(env) ?? '')).catch(() => false))) throw new TargetError('not-mounted', 'the folder does not exist or is no mount of its own');
   const target = openTarget(c, env, deps);
@@ -410,10 +410,16 @@ export async function checkTarget(c: TargetConfig, env: Record<string, string | 
   try {
     await Promise.race([
       (async () => {
+        steps.write = false;
         await target.put(key, Readable.from([data]));
+        steps.write = true;
+        steps.read = false;
         if (await target.size(key) !== data.length || !(await collect(await target.get(key, { start: 8, end: 24 }))).equals(data.subarray(8, 24))) throw new TargetError('broken', 'the test object did not read back as it was written');
+        steps.read = true;
+        steps.delete = false;
         await target.delete(key);
         if (await target.size(key) !== null) throw new TargetError('broken', 'the test object could not be deleted');
+        steps.delete = true;
         if (c.kind === 'folder') await writeFile(resolve(folderPath(env)!, MARKER), 'external storage for backup copies; checked\n');
       })(),
       new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('no answer within 30 seconds')), CHECK_MS); }),
@@ -470,8 +476,21 @@ export type TargetInputCode = 'COPY_TARGET_INVALID' | 'COPY_TARGET_INSECURE' | '
  */
 export function parseTarget(body: unknown, stored: TargetConfig | null, env: Record<string, string | undefined> = process.env): { ok: true; config: TargetConfig } | { ok: false; code: TargetInputCode; error: string } {
   const bad = (code: TargetInputCode, error: string) => ({ ok: false as const, code, error });
-  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  let b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const kind = b['kind'] as TargetKind;
+  if (kind === 'azure') {
+    // The whole "SAS URL" (address?signature) is what is usually at hand, pasted into either field: it is taken
+    // apart, so the stored address never carries the signature.
+    const parts = (v: unknown): [string, string] | null => {
+      const m = typeof v === 'string' ? /^\s*(https?:\/\/[^?\s]+)\?(\S+)\s*$/.exec(v) : null;
+      return m ? [m[1]!, m[2]!] : null;
+    };
+    const address = parts(b['containerUrl']);
+    const signature = parts(b['secret']);
+    const blank = (v: unknown): boolean => typeof v !== 'string' || !v.trim();
+    if (address) b = { ...b, containerUrl: address[0], ...(blank(b['secret']) ? { secret: address[1] } : {}) };
+    if (signature) b = { ...b, secret: signature[1], ...(blank(b['containerUrl']) ? { containerUrl: signature[0] } : {}) };
+  }
   if (!TARGET_KINDS.includes(kind)) return bad('COPY_TARGET_INVALID', 'Die Art des Speichers fehlt oder ist unbekannt');
   const mode = b['mode'] ?? 'overflow';
   if (mode !== 'overflow' && mode !== 'always') return bad('COPY_TARGET_INVALID', 'Die Angabe, wann der Speicher genutzt wird, ist ungültig');
@@ -524,8 +543,25 @@ export async function loadTarget(fresh = false): Promise<TargetConfig | null> {
   return config;
 }
 
-export async function saveTarget(config: TargetConfig | null, updatedBy: string): Promise<void> {
-  const data = { copyTarget: config ? { ...config, secret: config.secret ? encryptPrivateKey(config.secret) : '' } : { kind: 'none' }, updatedBy }; // a JSON column takes no plain null; any unknown kind reads as none
+/**
+ * What a check found. A step is null when it was not reached — or must not be told: before the storage returned
+ * what was written to it, nothing says more than "failed" (it must not tell what runs at an address).
+ */
+export interface TargetCheck { at: string; ok: boolean; write: boolean | null; read: boolean | null; delete: boolean | null; code?: string }
+
+/** The last check of the target that is set up; null = never checked. */
+export async function loadCheck(): Promise<TargetCheck | null> {
+  const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { copyTargetCheck: true } });
+  const c = row?.copyTargetCheck as Partial<TargetCheck> | null | undefined;
+  return c && typeof c.at === 'string' ? c as TargetCheck : null;
+}
+
+export async function saveCheck(check: TargetCheck): Promise<void> {
+  await prisma.backupSettings.update({ where: { id: 'singleton' }, data: { copyTargetCheck: check } as never });
+}
+
+export async function saveTarget(config: TargetConfig | null, updatedBy: string, check?: TargetCheck): Promise<void> {
+  const data = { copyTargetCheck: check ?? {}, copyTarget: config ? { ...config, secret: config.secret ? encryptPrivateKey(config.secret) : '' } : { kind: 'none' }, updatedBy }; // a JSON column takes no plain null; any unknown kind reads as none
   await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data } as never, update: data as never });
   resetTargetCache();
 }
@@ -565,14 +601,21 @@ async function folderSize(path: string | null): Promise<{ totalBytes: number; fr
   return s && { totalBytes: s.blocks * s.bsize, freeBytes: s.bavail * s.bsize };
 }
 
-export async function targetView(env: Record<string, string | undefined> = process.env): Promise<{ target: (Omit<TargetConfig, 'secret'> & { hasSecret: boolean }) | null; folderPath: string | null; folder: Awaited<ReturnType<typeof folderSize>>; elsewhere: number }> {
+export async function targetView(env: Record<string, string | undefined> = process.env): Promise<{ target: (Omit<TargetConfig, 'secret'> & { hasSecret: boolean }) | null; folderPath: string | null; folder: Awaited<ReturnType<typeof folderSize>>; elsewhere: number; check: TargetCheck | null; lastTransfer: { at: Date; ok: boolean } | null }> {
   const config = await loadTarget();
   const folder = await folderSize(folderPath(env));
   // copies on an external storage that is not the one set up now: they stay listed, and nothing here can reach them
   const here = config ? `.ext.${targetId(config, env)}/` : null;
   const rows = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext.' } }, select: { downloadUrl: true } });
   const elsewhere = rows.filter((r) => isExternalKey(r.downloadUrl) && !(here && r.downloadUrl!.includes(here))).length;
-  if (!config) return { target: null, folderPath: folderPath(env), folder, elsewhere };
+  if (!config) return { target: null, folderPath: folderPath(env), folder, elsewhere, check: null, lastTransfer: null };
   const { secret, ...shown } = config;
-  return { target: { ...shown, hasSecret: !!secret }, folderPath: folderPath(env), folder, elsewhere };
+  // the newest archive that arrived there, or the newest one the storage did not take, whichever is later
+  const [sent, refused] = await Promise.all([
+    prisma.backupJob.findFirst({ where: { downloadUrl: { contains: here! } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, completedAt: true } }),
+    prisma.backupJob.findFirst({ where: { status: 'FAILED', errorMsg: { contains: 'Externer Speicher:' } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, completedAt: true } }),
+  ]);
+  const when = (j: { createdAt: Date; completedAt: Date | null } | null): Date | null => (j ? j.completedAt ?? j.createdAt : null);
+  const lastTransfer = when(refused) && (!when(sent) || when(refused)! > when(sent)!) ? { at: when(refused)!, ok: false } : when(sent) ? { at: when(sent)!, ok: true } : null;
+  return { target: { ...shown, hasSecret: !!secret }, folderPath: folderPath(env), folder, elsewhere, check: await loadCheck(), lastTransfer };
 }
