@@ -14,8 +14,7 @@ import { ExternalStorage } from './ExternalStorage.js';
 import { useOverview } from './OverviewTab.js';
 import { BACKUPS_KEY, LoadError, Notice, ToneIcon, TONE_TEXT, useBackupWrite, useCopyTarget, useErrorText, useFmt, useStorageRoom } from './shared.js';
 
-/** Columns as wide as the place allows: two on a page, one in a narrow panel. */
-const COLUMNS = 'grid items-start gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr))]';
+const STACK = 'flex flex-col gap-4';
 const CARD_TITLE = 'text-base font-semibold text-fg';
 
 /** "Speicher": how full the storage is, whether the next monthly copy fits, and the external storage. */
@@ -62,7 +61,7 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
           {canWrite && <button type="button" className="ml-2 underline" onClick={() => void onResetMoved()}>{t('bkxt_moved_reset')}</button>}
         </Notice>
       )}
-      <div className={COLUMNS}>
+      <div className={STACK}>
         <UsageCard room={room} canWrite={canWrite} form={{ on, text, bad, belowUsed: limit.belowUsed, open, setOn, setText, setOpen }} />
         <ExternalStorage room={room} canWrite={canWrite} />
       </div>

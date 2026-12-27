@@ -17,6 +17,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 
+- Backups, tab "Speicher": the two cards stand below each other instead of side by side.
 - Backups, external storage: the region `eu-005` of Synology C2 Object Storage is in the list. The check of the storage (write, read back, delete) passed against the real service with it.
 
 ### Added
