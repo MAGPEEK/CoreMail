@@ -9,11 +9,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
-import { jobs, resetDb, settings } from '../test-support/fake-db.js';
+import { day, fakeRedis, jobs, resetDb, settings } from '../test-support/fake-db.js';
 import { s3Lock, s3Objects, s3Versions } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const { registerCopyTargetRoutes } = await import('./copy-target-routes.js');
+const { registerDeleteRoutes } = await import('../delete-routes.js');
 const { copyTarget, resetTargetCache } = await import('./copy-target.js');
 const express = (await import('express')).default;
 
@@ -24,11 +25,12 @@ const serve = async (deps?: Parameters<typeof registerCopyTargetRoutes>[2]) => {
   const app = express();
   app.use(express.json());
   registerCopyTargetRoutes(app, as, deps);
+  registerDeleteRoutes(app, as);
   const server = app.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   after(() => server.close());
-  return async (method: string, body?: object): Promise<{ status: number; json: Row }> => {
-    const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/backup/admin/settings/copy-target`, {
+  return async (method: string, body?: object, path = 'settings/copy-target'): Promise<{ status: number; json: Row }> => {
+    const r = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/backup/admin/${path}`, {
       method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
     });
     return { status: r.status, json: await r.json() as Row };
@@ -46,6 +48,7 @@ beforeEach(async () => {
 });
 
 const s3 = () => ({ kind: 's3', endpoint: process.env['S3_ENDPOINT'], bucket: 'copies', accessKey: 'AK', secret: 's3cret' });
+const del = (id: string, discard = false) => local('DELETE', undefined, `jobs/${id}${discard ? '?discard=1' : ''}`);
 const stored = () => settings.rows[0]?.['copyTarget'] as Row | undefined;
 
 test('only the organization management changes it; input is refused with its code before anything is saved', async () => {
@@ -83,6 +86,14 @@ test('check: an address of this host, a closed port and a wrong login give one a
   assert.deepEqual([folder.status, folder.json['code']], [422, 'COPY_TARGET_NOT_MOUNTED']);
   assert.deepEqual(await readdir(dir), []);
 
+  // something that answers "fine" to everything (any web server) is no storage, and gets the same answer as a closed port
+  const http = await import('node:http');
+  const web = http.createServer((_q, res) => { res.writeHead(200, { 'content-length': '2' }); res.end('ok'); }).listen(0, '127.0.0.1');
+  await new Promise((r) => web.once('listening', r));
+  const anyWeb = await local('PUT', { ...s3(), endpoint: `http://127.0.0.1:${(web.address() as AddressInfo).port}` });
+  web.close();
+  assert.deepEqual(anyWeb.json, blocked.json);
+
   s3Lock.enabled = true; // the bucket keeps versions: a deleted copy would only be hidden
   const versioned = await local('PUT', s3());
   assert.deepEqual([versioned.status, versioned.json['code']], [422, 'COPY_TARGET_VERSIONED']);
@@ -118,35 +129,87 @@ test('while a copy is written nothing changes: 409, and a refused request never 
   assert.equal((await local('GET')).json['target'], null);
 });
 
-test('the storage of the backups was changed: noted once, shown with the older backups, and none of them expires unseen', async () => {
+test('backups on a former storage: never expired or deleted unseen, marked in the list, out of the way of the clean-up, and discarded only on purpose', async () => {
   const { recordStorePlace, storeMovedAt } = await import('./s3.js');
-  const { deleteJobObjects } = await import('../scheduler/backup-runs.js');
+  const { expireRuns } = await import('../scheduler/backup-runs.js');
+  const { listRuns } = await import('../scheduler/run-list.js');
   const { storageRoom } = await import('../scheduler/storage-budget.js');
+  const { targetId } = await import('./copy-target.js');
+  const S = { id: 's', name: 'Nightly' };
   const key = 'manual/2026-01-01/anna_at_ex.test.zip.enc';
-  const job = { id: 'old', scope: 'user', status: 'COMPLETED' as const, downloadUrl: key, sizeBytes: 10n, createdAt: new Date('2026-01-01'), progressMeta: {} };
-  jobs.add(job);
-  jobs.add({ id: 'm0', scope: 'full', status: 'COMPLETED', sizeBytes: 5n, progressMeta: { secondCopy: true } }); // the size of the last copy is known
+  jobs.add({ id: 'old', scheduleId: 's', userId: 'u1', createdAt: day(1), downloadUrl: key, sizeBytes: 10n });
+  jobs.add({ id: 'm0', scope: 'full', status: 'COMPLETED', sizeBytes: 5n, progressMeta: { secondCopy: true }, createdAt: day(1) }); // the size of the last copy is known
   const env = { ...process.env };
   await recordStorePlace(env); // the first start notes the place; nothing was moved
   assert.equal(storeMovedAt(), null);
   assert.equal((await storageRoom()).moved, null);
-  await recordStorePlace(env);
-  assert.equal(storeMovedAt(), null);
 
   await recordStorePlace({ ...env, S3_ENDPOINT: 'http://other.ex.test:9000' });
   const at = storeMovedAt();
   assert.ok(at && settings.rows[0]?.['storeMovedAt'] === at);
   assert.deepEqual((await storageRoom()).moved, { at, runs: 1 });
-  // the archive is not on this storage: deleting it here would delete nothing, so the job keeps it
-  await assert.rejects(deleteJobObjects(job as never), /nicht auf dem jetzigen Speicher/);
-  assert.equal(jobs.rows[0]!['downloadUrl'], key);
-  // copied over: it expires like any other
-  s3Objects.set(key, Buffer.from('x'));
-  await deleteJobObjects(job as never);
-  assert.equal(s3Objects.has(key), false);
-
   await recordStorePlace({ ...env, S3_ENDPOINT: 'http://other.ex.test:9000' }); // a restart at the same place keeps the date
   assert.equal(storeMovedAt(), at);
+
+  // a newer backup that is on this storage, and a copy on an external storage that is no longer set up
+  jobs.add({ id: 'new', scheduleId: 's', userId: 'u1', createdAt: day(40), downloadUrl: 'manual/2026-02-09/anna_at_ex.test.zip.enc' });
+  s3Objects.set('manual/2026-02-09/anna_at_ex.test.zip.enc', Buffer.from('x'));
+  const lost = 'full-backup/2026-01-01/run9.ext.0123456789/anna_at_ex.test.zip.enc';
+  jobs.add({ id: 'run9', scope: 'full', scheduleId: 's', createdAt: day(3) });
+  jobs.add({ id: 'copy', scheduleId: 's', userId: 'u2', parentJobId: 'run9', createdAt: day(3), downloadUrl: lost });
+  jobs.add({ id: 'copy-new', scheduleId: 's', userId: 'u2', createdAt: day(40), downloadUrl: 'manual/2026-02-09/bob_at_ex.test.zip.enc' });
+  s3Objects.set('manual/2026-02-09/bob_at_ex.test.zip.enc', Buffer.from('x'));
+
+  // the real expiry: both old backups are due, neither is "deleted", and nobody is warned every night
+  const problems: string[] = [];
+  assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis(), onProblem: (s: string) => problems.push(s) }), 0);
+  for (const [id, master] of [['old', 'old'], ['copy', 'run9']] as const) {
+    const j = jobs.rows.find((r) => r.id === id)!;
+    const marked = (jobs.rows.find((r) => r.id === master)!['keepReasons'] as string[]).includes('elsewhere');
+    assert.deepEqual([j['status'], !!j['downloadUrl'], marked], ['COMPLETED', true, true], id);
+  }
+  assert.deepEqual(problems, []);
+  const listed = (await listRuns({ scheduleId: 's' }, day(41), { since: day(0) })).items;
+  assert.deepEqual(listed.filter((r) => r.keepReasons.includes('elsewhere' as never)).map((r) => [r.id, r.expiresAt]).sort(), [['old', null], ['run9', null]]);
+
+  // deleting says why it cannot; discarding removes the entry, only for the organization management, only when nothing of it is here
+  assert.deepEqual([(await del('old')).status, (await del('old')).json['code']], [409, 'BACKUP_ELSEWHERE']);
+  assert.equal((await del('copy')).json['code'], 'BACKUP_ELSEWHERE');
+  assert.equal((await local('DELETE', undefined, `archive?key=${encodeURIComponent(lost)}`)).json['code'], 'BACKUP_ELSEWHERE');
+  role = 'SERVER_MANAGEMENT';
+  assert.equal((await del('old', true)).status, 403);
+  role = 'ORGANIZATION_MANAGEMENT';
+  assert.deepEqual([(await del('new', true)).status, (await del('new', true)).json['code']], [409, 'BACKUP_NOT_ELSEWHERE']);
+  assert.deepEqual((await del('old', true)).json, { ok: true, discarded: 1 });
+  assert.deepEqual((await del('run9', true)).json, { ok: true, discarded: 1 });
+  assert.deepEqual(jobs.rows.map((r) => r.id).sort(), ['copy-new', 'm0', 'new']);
+  assert.equal(s3Objects.size, 2); // nothing was deleted anywhere
+
+  // copied over: it expires like any other
+  jobs.add({ id: 'old2', scheduleId: 's', userId: 'u1', createdAt: day(2), downloadUrl: key });
+  s3Objects.set(key, Buffer.from('x'));
+  assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis() }), 1);
+  assert.equal(s3Objects.has(key), false);
+  assert.equal(targetId.length > 0, true);
+
   settings.rows.length = 0;
   await recordStorePlace(env); // leaves the module as the other tests expect it
+});
+
+test('a request to the blob storage never ends the process: an answer with a status no answer may have is an error of that request', async () => {
+  const { guardedFetch } = await import('./target-net.js');
+  const http = await import('node:http');
+  const server = http.createServer((req, res) => { res.writeHead(Number(req.url!.slice(1))); res.end(); }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const get = guardedFetch(() => true, http.request as never);
+  const url = (status: number) => `http://127.0.0.1:${(server.address() as AddressInfo).port}/${status}`;
+  try {
+    assert.equal((await get(url(205))).status, 205);
+    assert.equal((await get(url(204))).status, 204);
+    await assert.rejects(get(url(999)), RangeError);
+    await assert.rejects(get(url(600)), RangeError);
+    assert.equal((await get(url(503))).status, 503);
+  } finally {
+    server.close();
+  }
 });

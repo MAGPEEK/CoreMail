@@ -8,7 +8,7 @@ import type { RestoreSource } from './backupRestore.js';
 
 export type RunResult = 'running' | 'ok' | 'partial' | 'failed' | 'skipped';
 export type KeepReason =
-  | 'last' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'age' | 'pinned' | 'newest' | 'locked' | 'preexisting' | 'delete-failed';
+  | 'last' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'age' | 'pinned' | 'newest' | 'locked' | 'preexisting' | 'delete-failed' | 'elsewhere';
 
 export interface BackupRun {
   id: string;
@@ -161,6 +161,7 @@ export const KEEP_REASON_KEYS: Record<KeepReason, TranslationKey> = {
   locked: 'bkp_keep_locked',
   preexisting: 'bkp_keep_preexisting',
   'delete-failed': 'bkp_keep_delete_failed',
+  elsewhere: 'bkp_keep_elsewhere',
 };
 
 export function scopeKey(scope: string): TranslationKey {
@@ -216,6 +217,8 @@ export function retentionChips(
 ): RetentionChip[] {
   if (run.expired) return [{ key: 'bkp_state_expired', tone: 'muted' }];
   if (run.archives === 0) return [];
+  // nothing here keeps or expires it: it is not on a storage of this server any more
+  if (run.keepReasons.includes('elsewhere')) return [{ key: 'bkp_state_elsewhere', tone: 'warn' }];
   const chips: RetentionChip[] = [];
   if (run.pin) chips.push({ key: 'bkp_state_pinned', tone: 'info' });
   if (run.lock && run.lock.until === null) chips.push({ key: 'bkp_state_locked_open', tone: 'info' });

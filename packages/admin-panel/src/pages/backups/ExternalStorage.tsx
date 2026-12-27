@@ -107,6 +107,7 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
   const change = (patch: Partial<TargetForm>) => { if (!(shown?.changed && Object.keys(patch).join() === 'secret')) setFingerprint(null); setForm({ ...form, ...patch }); };
   const keepsSecret = view.target?.kind === form.kind && view.target.hasSecret;
   const folderMissing = form.kind === 'folder' && !view.folderPath;
+  const fmt = useFmt();
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <div>
@@ -123,7 +124,10 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
         </div>
       ))}
       {form.kind === 'folder' ? (
-        folderMissing ? <Notice tone="warn">{t('bkxt_folder_missing')}</Notice> : <p className="break-words text-sm text-fg">{fill(t('bkxt_folder_path'), { path: view.folderPath ?? '' })}</p>
+        folderMissing ? <Notice tone="warn">{t('bkxt_folder_missing')}</Notice> : <>
+          <p className="break-words text-sm text-fg">{fill(t('bkxt_folder_path'), { path: view.folderPath ?? '' })}</p>
+          {view.folder && <p className="text-sm text-fg-muted">{fill(t('bkxt_folder_size'), { total: fmt.bytes(view.folder.totalBytes), free: fmt.bytes(view.folder.freeBytes) })}</p>}
+        </>
       ) : (
         <div>
           <label htmlFor={`${id}-secret`} className="field-label">{t(SECRET_KEYS[form.kind])}</label>

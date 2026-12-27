@@ -19,10 +19,39 @@ for (const [net, prefix] of [['::', 128], ['::1', 128], ['fe80::', 10], ['ff00::
 
 export type AddressRule = (ip: string) => boolean;
 
+/** The 16 bytes of an IPv6 address (also with a dotted quad at its end); null = not one. */
+function v6Bytes(ip: string): number[] | null {
+  if (isIP(ip) !== 6) return null;
+  const quad = /^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
+  const text = quad ? `${quad[1]}${((Number(quad[2]) << 8) | Number(quad[3])).toString(16)}:${((Number(quad[4]) << 8) | Number(quad[5])).toString(16)}` : ip;
+  const [head, tail] = text.split('::') as [string, string | undefined];
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right];
+  return groups.length === 8 ? groups.flatMap((g) => { const n = parseInt(g, 16); return [n >> 8, n & 255]; }) : null;
+}
+
+/** The IPv4 address an IPv6 address stands for: IPv4-compatible and -mapped forms, NAT64 and 6to4. */
+function embeddedV4(ip: string): string | null {
+  const b = v6Bytes(ip);
+  if (!b) return null;
+  const zero = (from: number, to: number): boolean => b.slice(from, to).every((x) => x === 0);
+  const last = b.slice(12).join('.');
+  if (zero(0, 12)) return b[12] || b[13] ? last : null; // ::a.b.c.d (:: and ::1 are judged as IPv6)
+  if (zero(0, 10) && b[10] === 255 && b[11] === 255) return last; // ::ffff:a.b.c.d
+  if (zero(0, 8) && b[8] === 255 && b[9] === 255 && zero(10, 12)) return last; // ::ffff:0:a.b.c.d
+  if (b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zero(4, 12)) return last; // 64:ff9b::/96
+  if (b[0] === 0x20 && b[1] === 0x02) return b.slice(2, 6).join('.'); // 2002::/16
+  return null;
+}
+
 export const addressAllowed: AddressRule = (ip) => {
   const v = normalizeIp(ip);
   const family = isIP(v);
-  return family === 4 ? !never.check(v, 'ipv4') : family === 6 ? !never.check(v, 'ipv6') : false;
+  if (family === 4) return !never.check(v, 'ipv4');
+  if (family !== 6 || never.check(v, 'ipv6')) return false;
+  const inner = embeddedV4(v);
+  return inner === null || !never.check(inner, 'ipv4');
 };
 
 /** One text for every refused address, whatever it is: the answer must not tell what runs where. */
@@ -61,16 +90,23 @@ export const guardedLookup = (allowed: AddressRule) => (hostname: string, option
 };
 
 /**
- * `fetch` over HTTPS with the guarded lookup; follows no redirect. No answer for two minutes ends a request;
- * once the headers are there nothing is limited any more (an archive may take hours to read).
+ * `fetch` over HTTPS with the guarded lookup; follows no redirect. No byte for two minutes ends a request before
+ * its headers, no byte for ten minutes after them (an archive may take hours to read, but not stand still).
  */
-export const guardedFetch = (allowed: AddressRule): typeof fetch => (input, init = {}) => new Promise((done, fail) => {
-  const req = request(String(input), { method: init.method ?? 'GET', headers: init.headers as Record<string, string>, lookup: guardedLookup(allowed) as never, timeout: 120_000 }, (res) => {
-    req.setTimeout(0);
+export const guardedFetch = (allowed: AddressRule, send: typeof request = request): typeof fetch => (input, init = {}) => new Promise((done, fail) => {
+  const req = send(String(input), { method: init.method ?? 'GET', headers: init.headers as Record<string, string>, lookup: guardedLookup(allowed) as never, timeout: 120_000 }, (res) => {
+    // reading may take hours, but not without a byte for ten minutes
+    req.setTimeout(600_000);
     const status = res.statusCode ?? 0;
-    const empty = init.method === 'HEAD' || status === 204 || status === 304;
+    const empty = init.method === 'HEAD' || status === 204 || status === 205 || status === 304;
     if (empty) res.resume();
-    done(new Response(empty ? null : Readable.toWeb(res) as never, { status, headers: Object.entries(res.headers).map(([k, v]) => [k, String(v)] as [string, string]) }));
+    try {
+      done(new Response(empty ? null : Readable.toWeb(res) as never, { status, headers: Object.entries(res.headers).map(([k, v]) => [k, String(v)] as [string, string]) }));
+    } catch (err) {
+      // a status no answer may have (below 200, above 599): an error of this request, never of the process
+      req.destroy();
+      fail(err instanceof Error ? err : new Error(String(err)));
+    }
   });
   req.on('timeout', () => req.destroy(new Error('no answer within two minutes'))).on('error', fail);
   req.end(init.body as Buffer | string | undefined);

@@ -79,7 +79,8 @@ function s3Target(c: TargetConfig, allowed: AddressRule): CopyTarget {
   // path style: works with every compatible store, with or without wildcard DNS
   const client = new S3Client({
     endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret },
-    requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000 },
+    // requestTimeout: no byte for five minutes ends a request, so a storage that hangs never holds a run for ever
+    requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000, requestTimeout: 300_000 },
   });
   const at = (Key: string) => ({ Bucket: c.bucket!, Key });
   return {
@@ -496,25 +497,42 @@ export async function copyTarget(): Promise<CopyTarget | null> {
   return cached.target ??= openTarget(config);
 }
 
+/** True when the key lies on the external storage that is set up now (no connection is made). */
+export async function onCurrentTarget(key: string): Promise<boolean> {
+  const config = await loadTarget();
+  return !!config && EXTERNAL.exec(key)?.[1] === targetId(config);
+}
+
 /**
  * The external storage a key lies on. Throws when that is not the one set up now: a copy on a storage that was
  * replaced or removed is never read from, counted as missing or "deleted" on another one.
  */
 export async function targetOf(key: string): Promise<CopyTarget> {
-  const config = await loadTarget();
-  const target = config && EXTERNAL.exec(key)?.[1] === targetId(config) ? await copyTarget() : null;
+  const target = await onCurrentTarget(key) ? await copyTarget() : null;
   if (!target) throw new TargetError('elsewhere', `Diese Kopie liegt auf einem externen Speicher, der nicht mehr eingerichtet ist: ${key}`);
   return target;
 }
 
 /** What the API shows: everything but the secret. */
-export async function targetView(env: Record<string, string | undefined> = process.env): Promise<{ target: (Omit<TargetConfig, 'secret'> & { hasSecret: boolean }) | null; folderPath: string | null; elsewhere: number }> {
+/** Size of what lies at BACKUP_COPY_PATH, shown before it is set up: a share that is not mounted shows the disk of the server. */
+async function folderSize(path: string | null): Promise<{ totalBytes: number; freeBytes: number } | null> {
+  if (!path || freePending) return null;
+  const work = statfs(path);
+  const pending = freePending = work.catch(() => undefined).finally(() => { if (freePending === pending) freePending = null; });
+  let timer: NodeJS.Timeout | undefined;
+  const s = await Promise.race([work.catch(() => null), new Promise<null>((go) => { timer = setTimeout(() => go(null), 2_000); })]);
+  clearTimeout(timer);
+  return s && { totalBytes: s.blocks * s.bsize, freeBytes: s.bavail * s.bsize };
+}
+
+export async function targetView(env: Record<string, string | undefined> = process.env): Promise<{ target: (Omit<TargetConfig, 'secret'> & { hasSecret: boolean }) | null; folderPath: string | null; folder: Awaited<ReturnType<typeof folderSize>>; elsewhere: number }> {
   const config = await loadTarget();
+  const folder = await folderSize(folderPath(env));
   // copies on an external storage that is not the one set up now: they stay listed, and nothing here can reach them
   const here = config ? `.ext.${targetId(config, env)}/` : null;
   const rows = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext.' } }, select: { downloadUrl: true } });
   const elsewhere = rows.filter((r) => isExternalKey(r.downloadUrl) && !(here && r.downloadUrl!.includes(here))).length;
-  if (!config) return { target: null, folderPath: folderPath(env), elsewhere };
+  if (!config) return { target: null, folderPath: folderPath(env), folder, elsewhere };
   const { secret, ...shown } = config;
-  return { target: { ...shown, hasSecret: !!secret }, folderPath: folderPath(env), elsewhere };
+  return { target: { ...shown, hasSecret: !!secret }, folderPath: folderPath(env), folder, elsewhere };
 }

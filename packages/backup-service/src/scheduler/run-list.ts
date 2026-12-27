@@ -1,6 +1,6 @@
 /** GET /backup/admin/runs: backup runs with result, retention state, pin and lock. */
 import { prisma } from '@coremail/storage';
-import { DELETE_FAILED, loadRuns, metaOf, retentionEnforcedSince, runLocks, runResult, verdictsOf, type RunResult } from './backup-runs.js';
+import { archiveElsewhere, DELETE_FAILED, ELSEWHERE, loadRuns, metaOf, retentionEnforcedSince, runLocks, runResult, verdictsOf, type RunResult } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import type { KeepReason, RetentionPolicy, RetentionVerdict } from './retention-tiers.js';
 
@@ -79,6 +79,8 @@ export async function listRuns(
 
   const parts = rows.map((r) => [r, ...children.filter((c) => c.parentJobId === r.id)].filter((j) => j.downloadUrl));
   const locks = await runLocks(rows.map((r, i) => ({ id: r.id, key: r.scope === 'restore' ? null : parts[i]!.at(-1)?.downloadUrl ?? null })), deps.retention);
+  // told by one archive of the run; a look at the storage only after it was changed
+  const elsewhere = await Promise.all(rows.map((r, i) => (r.scope === 'restore' ? false : archiveElsewhere(parts[i]!.at(-1)?.downloadUrl ?? null).catch(() => false))));
   const verdicts = new Map<string, RetentionVerdict>();
   for (const id of scheduleIds) {
     // backups of a deleted schedule have no rule any more: kept until deleted
@@ -114,7 +116,8 @@ export async function listRuns(
         return { userId: c.userId, email: typeof email === 'string' ? email : emailOf(c.userId), error: c.errorMsg };
       }),
       // a delete the storage refused is recorded on the job, no rule knows it
-      keepReasons: [...v?.keepReasons ?? [], ...(r.keepReasons.includes(DELETE_FAILED) ? [DELETE_FAILED] : [])], expiresAt: v?.expiresAt ?? null,
+      keepReasons: [...v?.keepReasons ?? [], ...(r.keepReasons.includes(DELETE_FAILED) ? [DELETE_FAILED] : []), ...(elsewhere[i] ? [ELSEWHERE] : [])],
+      expiresAt: elsewhere[i] ? null : v?.expiresAt ?? null,
       pin: r.pinnedAt ? { at: r.pinnedAt, by: emailOf(r.pinnedBy), note: r.pinNote } : null,
       lock: locks.get(r.id) ?? null,
     };

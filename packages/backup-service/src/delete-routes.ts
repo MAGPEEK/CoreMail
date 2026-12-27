@@ -8,7 +8,7 @@ import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { isSafeArchiveKey } from './http-utils.js';
 import { archiveKeys, deleteArchive } from './catalogue/build-index.js';
-import { deleteJobObjects, isArchivePinned, isJobPinned, jobObjectKeys, markExpired, metaOf } from './scheduler/backup-runs.js';
+import { archiveElsewhere, ArchiveElsewhereError, deleteJobObjects, isArchivePinned, isJobPinned, jobObjectKeys, markExpired, metaOf } from './scheduler/backup-runs.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './scheduler/job-progress.js';
 import { assertDeletable } from './upload/s3.js';
 import { BackupLockStateUnknownError, BackupObjectLockedError } from './upload/object-lock.js';
@@ -17,6 +17,7 @@ const log = createLogger('backup:delete');
 
 function sendDeleteError(res: Response, err: unknown, ctx: Record<string, unknown>): void {
   if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
+  if (err instanceof ArchiveElsewhereError) { res.status(409).json({ error: err.message, code: 'BACKUP_ELSEWHERE' }); return; }
   log.error({ err, ...ctx }, 'Backup not deleted');
   if (err instanceof BackupLockStateUnknownError) { res.status(503).json({ error: err.message, code: 'LOCK_STATE_UNKNOWN' }); return; }
   res.status(502).json({
@@ -61,6 +62,22 @@ export function registerDeleteRoutes(app: Express, requireAdmin: RequestHandler)
       return;
     }
     if (await isJobPinned(job)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
+    if (req.query['discard'] === '1') {
+      // Its archives lie on a storage this server no longer uses: the entries go, the files stay where they are.
+      // Only for a run of which nothing can be reached from here, and only for the organization management.
+      if ((req as { role?: string }).role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: 'Einträge verwerfen darf nur die Organisationsverwaltung' }); return; }
+      const parts = [job, ...await prisma.backupJob.findMany({ where: { parentJobId: id } })].filter((j) => j.downloadUrl);
+      const gone = await Promise.all(parts.map((j) => archiveElsewhere(j.downloadUrl).catch(() => false)));
+      if (!parts.length || gone.includes(false)) {
+        res.status(409).json({ error: 'Die Sicherung liegt (auch) auf dem jetzigen Speicher — bitte normal löschen', code: 'BACKUP_NOT_ELSEWHERE' });
+        return;
+      }
+      await prisma.backupJob.deleteMany({ where: { parentJobId: id } });
+      await prisma.backupJob.delete({ where: { id } });
+      log.info({ jobId: id, archives: parts.length }, 'Entries of a backup on a former storage discarded; its files were not touched');
+      res.json({ ok: true, discarded: parts.length });
+      return;
+    }
     try {
       // 10.13: nothing goes while one of its objects is locked, or its lock state cannot be checked
       for (const key of jobObjectKeys(job)) await assertDeletable(key);

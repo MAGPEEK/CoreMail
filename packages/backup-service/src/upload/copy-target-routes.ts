@@ -36,7 +36,8 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
   const CHECK_FAILED: Record<TargetError['reason'] | 'failed', { error: string; code: string }> = {
     failed: { error: 'Der Speicher ist nicht erreichbar oder hat den Zugriff abgelehnt. Bitte prüfen Sie Adresse, Zugangsdaten und Rechte.', code: 'COPY_TARGET_FAILED' },
     elsewhere: { error: 'Der Speicher ist nicht erreichbar oder hat den Zugriff abgelehnt. Bitte prüfen Sie Adresse, Zugangsdaten und Rechte.', code: 'COPY_TARGET_FAILED' },
-    broken: { error: 'Der Speicher gab die Testdatei nicht so zurück, wie sie geschrieben wurde, oder sie ließ sich nicht löschen.', code: 'COPY_TARGET_BROKEN' },
+    // also something that answers every request with "fine" (any web server): no other answer than for a closed port
+    broken: { error: 'Der Speicher ist nicht erreichbar oder hat den Zugriff abgelehnt. Bitte prüfen Sie Adresse, Zugangsdaten und Rechte.', code: 'COPY_TARGET_FAILED' },
     versioned: { error: 'Der Bucket bewahrt Versionen auf: Eine gelöschte Kopie bliebe dort liegen. Bitte schalten Sie die Versionierung des Buckets aus.', code: 'COPY_TARGET_VERSIONED' },
     'not-mounted': { error: 'Der Ordner fehlt oder ist kein eigenes eingebundenes Laufwerk.', code: 'COPY_TARGET_NOT_MOUNTED' },
   };
@@ -61,6 +62,8 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
       res.status(422).json(CHECK_FAILED[err instanceof TargetError ? err.reason : 'failed']);
       return;
     }
+    // the check may have taken half a minute: a copy that started meanwhile keeps its storage
+    if (!(await copyIdle(res))) return;
     await saveTarget(parsed.config, (req as unknown as { userId: string }).userId);
     res.json(await targetView());
   });

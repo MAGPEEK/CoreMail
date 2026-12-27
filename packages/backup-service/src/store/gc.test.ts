@@ -247,6 +247,26 @@ test('an index in the bucket that no job knows protects its objects; an expired 
   await assertRestorable(indexKey);
 });
 
+test('a backup that stayed on the previous storage does not stop the clean-up of the new one; a missing index of a newer backup still does', async () => {
+  const { recordStorePlace } = await import('../upload/s3.js');
+  await addMessage('a', 'kept');
+  const indexKey = await backup();
+  jobs.add({ id: 'left', format: 'snapshot', scope: 'user', status: 'COMPLETED', downloadUrl: 'snapshots/left.index.enc', createdAt: new Date(Date.now() - DAY) });
+  assert.match((await gc()).problems.join(), /Der Index einer Sicherung fehlt/);
+  const env = { ...process.env };
+  await recordStorePlace(env);
+  await recordStorePlace({ ...env, S3_ENDPOINT: 'http://other.ex.test:9000' }); // the storage was changed just now
+  try {
+    assert.deepEqual((await gc()).problems, []);
+    jobs.add({ id: 'lost', format: 'snapshot', scope: 'user', status: 'COMPLETED', downloadUrl: 'snapshots/lost.index.enc', createdAt: new Date(Date.now() + DAY) });
+    assert.match((await gc()).problems.join(), /snapshots\/lost\.index\.enc/);
+  } finally {
+    settings.rows.length = 0;
+    await recordStorePlace(env);
+  }
+  await assertRestorable(indexKey);
+});
+
 test('an object of a crashed run is collected after the waiting time; a young one is not, even when long on the list', async () => {
   await addMessage('a', 'gone');
   await assert.rejects(backup('a', { beforeCommit: async () => { throw new Error('crash'); } }));

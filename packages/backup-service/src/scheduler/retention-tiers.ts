@@ -17,7 +17,7 @@ export type RetentionPolicy = { retentionDays: number } & { [K in KeepField]?: n
  * retention was first enforced on this installation, never expires. `delete-failed`: see backup-runs.ts.
  */
 export const KEEP_REASONS = [
-  'last', 'daily', 'weekly', 'monthly', 'yearly', 'age', 'pinned', 'newest', 'locked', 'preexisting', 'delete-failed',
+  'last', 'daily', 'weekly', 'monthly', 'yearly', 'age', 'pinned', 'newest', 'locked', 'preexisting', 'delete-failed', 'elsewhere',
 ] as const;
 export type KeepReason = typeof KEEP_REASONS[number];
 

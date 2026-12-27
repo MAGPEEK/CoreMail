@@ -499,12 +499,13 @@ adminBackupsRouter.delete('/jobs/:id', async (req: Request, res: Response) => {
   audit({
     actorId: req.apiUser!.userId,
     actorEmail: req.apiUser!.email,
-    action: 'backup.job.delete',
+    // discard: the entries of a backup on a former storage go, its files are not deleted
+    action: req.query['discard'] === '1' ? 'backup.job.discard' : 'backup.job.delete',
     targetType: 'backup_job',
     targetId: id,
     ...auditContext(req),
   });
-  await forward(req, res, 'DELETE', `/backup/admin/jobs/${encodeURIComponent(id)}`);
+  await forward(req, res, 'DELETE', `/backup/admin/jobs/${encodeURIComponent(id)}${req.query['discard'] === '1' ? '?discard=1' : ''}`);
 });
 
 // 9.3, API only since 11.0: creates the missing nightly system + full backup schedules

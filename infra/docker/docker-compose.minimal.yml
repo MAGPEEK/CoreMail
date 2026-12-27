@@ -167,7 +167,7 @@ services:
       BACKUP_S3_REGION:                   ${BACKUP_S3_REGION:-}
       BACKUP_S3_ACCESS_KEY:               ${BACKUP_S3_ACCESS_KEY:-}
       BACKUP_S3_SECRET_KEY:               ${BACKUP_S3_SECRET_KEY:-}
-      BACKUP_BUCKET:                      ${BACKUP_BUCKET:-coremail-backups}
+      BACKUP_BUCKET:                      ${BACKUP_S3_BUCKET:-coremail-backups}
       OIDC_TRUST_IDP_MFA_FOR_ADMINS: ${OIDC_TRUST_IDP_MFA_FOR_ADMINS:-}
       SMTP_HOSTNAME:                ${SMTP_HOSTNAME:-}
       POP3_HOSTNAME:                ${POP3_HOSTNAME:-}

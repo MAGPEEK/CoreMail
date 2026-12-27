@@ -203,6 +203,7 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   'backup.restore':               { label: 'Backup wiederhergestellt',       tone: 'update' },
   'backup.schedule.recommended':  { label: 'Empfohlene Sicherung eingerichtet', tone: 'create' },
   'backup.job.delete':            { label: 'Backup-Job gelöscht',            tone: 'delete' },
+  'backup.job.discard':           { label: 'Eintrag einer Sicherung auf früherem Speicher verworfen', tone: 'delete' },
   'backup.archive.delete':        { label: 'Backup-Archiv-Objekt gelöscht',  tone: 'delete' },
   // Calendar Sharing
   'calendar.share.create':        { label: 'Kalender freigegeben',           tone: 'create' },

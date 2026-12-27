@@ -702,7 +702,9 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
             const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
             if (ext) {
               // nothing lists an external storage: the job names the archive before it is written, so a restart never leaves one nobody knows
-              const extraKeys = [`${s3Key}${ENCRYPTED_SUFFIX}`, `${s3Key}.index${ENCRYPTED_SUFFIX}`];
+              // with the temporary names an SFTP server or a folder writes under: a crash leaves those, and they go with the job
+              const names = [`${s3Key}${ENCRYPTED_SUFFIX}`, `${s3Key}.index${ENCRYPTED_SUFFIX}`];
+              const extraKeys = [...names, ...names.map((k) => `${k}.part`)];
               planned = { jobId: await saveChild({ status: 'RUNNING', progressMeta: { phase: 'upload', ...childMeta, extraKeys, host: currentHost(), heartbeatAt: new Date().toISOString() } }), extraKeys };
             }
             // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure

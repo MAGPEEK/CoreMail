@@ -225,6 +225,8 @@ export async function recordStorePlace(env: Record<string, string | undefined> =
   _moved = moved;
 }
 
+export const EXTERNAL_STALL_MS = 10 * 60_000;
+
 /** Does the backup bucket answer? (listBackups() and ensureBackupBucket() swallow errors.) */
 export async function backupStoreReachable(): Promise<boolean> {
   try {
@@ -299,9 +301,21 @@ export async function uploadToS3(
   if (isExternalKey(s3Key)) {
     log.info({ s3Key: storedKey, fileSize }, 'Storing encrypted backup on the external storage');
     const body = createEncryptedFileStream(localPath, keyring.current);
+    // A storage that takes no byte for ten minutes ends the upload: the run fails instead of standing still
+    // with a live heartbeat (and the storage could not be changed until a restart).
+    let stall: NodeJS.Timeout | undefined;
+    let loaded = 0;
+    const stalled = new Promise<never>((_, fail) => {
+      const arm = (): void => { clearTimeout(stall); stall = setTimeout(() => fail(new Error('Der externe Speicher hat 10 Minuten lang keine Daten angenommen')), EXTERNAL_STALL_MS); };
+      arm();
+      body.on('data', (chunk: Buffer) => { loaded += chunk.length; opts.onProgress?.(loaded); arm(); });
+      body.pause(); // the listener must not start the flow: the target reads at its own pace
+    });
+    stalled.catch(() => undefined);
     try {
-      await (await externalOf(storedKey)).put(storedKey, body);
+      await Promise.race([(await externalOf(storedKey)).put(storedKey, body), stalled]);
     } finally {
+      clearTimeout(stall);
       body.destroy(); // also when the target failed before it read anything: the file must not stay open
     }
     return { key: storedKey, uri: `external:${storedKey}`, lock: {} };

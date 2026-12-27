@@ -211,6 +211,8 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   ITEM_LIST_UNREADABLE: 'bkr_err_list_unreadable',
   TARGET_NOT_PERSONAL: 'bkr_err_not_personal',
   BACKUP_PINNED: 'bkp_err_pinned',
+  BACKUP_ELSEWHERE: 'bkp_err_elsewhere',
+  BACKUP_NOT_ELSEWHERE: 'bkp_err_not_elsewhere',
   BACKUP_DELETE_FAILED: 'bkp_err_delete_failed',
   LOCK_STATE_UNKNOWN: 'bkp_err_lock_unknown',
   SNAPSHOT_OBJECT_LOCK: 'bkp_err_snapshot_lock',

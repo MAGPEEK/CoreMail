@@ -51,6 +51,7 @@ test('retention state of a run', () => {
   assert.deepEqual(run({ keepReasons: ['age'], expiresAt: '2027-01-02T00:00:00Z' }), ['bkp_state_expires']);
   assert.deepEqual(run({ expiresAt: '2026-12-20T00:00:00Z' }), ['bkp_state_due']);
   assert.deepEqual(run({ keepReasons: ['delete-failed'], expiresAt: '2026-12-20T00:00:00Z' }), ['bkp_state_delete_failed']);
+  assert.deepEqual(run({ keepReasons: ['daily', 'elsewhere'], expiresAt: null }), ['bkp_state_elsewhere']);
   assert.deepEqual(run({ keepReasons: ['newest'] }), ['bkp_state_newest']);
   assert.deepEqual(run({ keepReasons: ['locked'], lock: { until: '2027-01-01T00:00:00Z', mode: 'GOVERNANCE' }, expiresAt: '2027-01-01T00:00:00Z' }),
     ['bkp_state_locked', 'bkp_state_expires']);

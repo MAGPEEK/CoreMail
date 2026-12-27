@@ -9,7 +9,7 @@ import { prisma } from '@coremail/storage';
 import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
 import { deleteObject, objectRetention, objectSize, storeMovedAt } from '../upload/s3.js';
-import { isExternalKey } from '../upload/copy-target.js';
+import { isExternalKey, onCurrentTarget } from '../upload/copy-target.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { COPY_VALUES, newestArchivePerMailbox } from './schedule-input.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './job-progress.js';
@@ -27,6 +27,27 @@ const INDEX_JOB_DAYS = 7;
  * already. The overview warns while there is one.
  */
 export const DELETE_FAILED = 'delete-failed' as const;
+/** Keep reason of a run whose archives lie on a storage this server no longer uses. */
+export const ELSEWHERE = 'elsewhere' as const;
+
+/** The archive lies on a former storage: nothing here can read or delete it. No failure of a delete — nothing was tried. */
+export class ArchiveElsewhereError extends Error {
+  readonly code = 'BACKUP_ELSEWHERE';
+  constructor(readonly key: string) {
+    super(`Die Sicherung liegt auf einem früheren Speicher und kann von hier nicht gelöscht werden: ${key}`);
+    this.name = 'ArchiveElsewhereError';
+  }
+}
+
+/**
+ * True when the archive lies on a storage this server no longer uses: an external storage that was removed or
+ * replaced (told by the key), or the backup storage before it was changed (the archive is not on the new one).
+ */
+export async function archiveElsewhere(key: string | null, size: (key: string) => Promise<number | null> = objectSize): Promise<boolean> {
+  if (!key) return false;
+  if (isExternalKey(key)) return !(await onCurrentTarget(key));
+  return !!storeMovedAt() && await size(key) === null;
+}
 
 const JOB_SELECT = {
   id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
@@ -235,10 +256,8 @@ export async function markExpired(j: DeletableJob, now: Date, left: string[] = [
  */
 export async function deleteJobObjects(j: DeletableJob, now: Date = new Date(), del: (key: string) => Promise<void> = deleteObject): Promise<void> {
   const keys = jobObjectKeys(j);
-  // the storage was changed and this archive is not on the new one: deleting it here deletes nothing, so the job keeps naming it
-  if (del === deleteObject && storeMovedAt() && j.downloadUrl && !isExternalKey(j.downloadUrl) && await objectSize(j.downloadUrl) === null) {
-    throw new Error(`Die Sicherung liegt nicht auf dem jetzigen Speicher (er wurde am ${storeMovedAt()!.toISOString().slice(0, 10)} gewechselt): ${j.downloadUrl}`);
-  }
+  // deleting it here would delete nothing: the job keeps naming its archive, whoever asks
+  if (await archiveElsewhere(j.downloadUrl)) throw new ArchiveElsewhereError(j.downloadUrl!);
   const left: string[] = [];
   let failed: unknown;
   for (const key of keys) {
@@ -261,7 +280,7 @@ class ExpiryProblems {
   private n = 0;
   private first: unknown;
   add(err: unknown): boolean {
-    if (err instanceof BackupObjectLockedError) return false;
+    if (err instanceof BackupObjectLockedError || err instanceof ArchiveElsewhereError) return false;
     if (!this.n++) this.first = err;
     return true;
   }
@@ -334,6 +353,11 @@ async function expireRunsLocked(
           if (archiveGone) gone.push(j); // a companion is left, dailyExpiry() goes on with it
           if (problems.add(err)) refused = true;
           log.warn({ err, jobId: j.id }, 'Expired backup object could not be deleted — kept');
+          if (err instanceof ArchiveElsewhereError && !keepReasons.includes(ELSEWHERE)) {
+            // not ours to expire: it stays, marked, until it was copied over or an admin discards the entry
+            keepReasons = [...keepReasons, ELSEWHERE];
+            expiresAt = null;
+          }
           if (err instanceof BackupObjectLockedError && !keepReasons.includes('locked')) {
             keepReasons = [...keepReasons, 'locked'];
             expiresAt = err.mode === 'LEGAL_HOLD' || keepReasons.includes('newest') ? null : err.retainUntil;

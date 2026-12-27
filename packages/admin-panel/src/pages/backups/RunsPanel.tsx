@@ -68,7 +68,14 @@ export function RunsPanel({ day, onClose, onRestore }: { day: string | null; onC
     }
   }, () => t('arx_bk_deleted'));
 
+  const discard = useBackupWrite((id: string) => api.delete(`/admin/backups/jobs/${id}?discard=1`), () => t('bkp_discarded'));
+
   const askDelete = async (r: BackupRun) => {
+    // on a storage this server no longer uses: only the entry can go, and the admin is told so
+    if (r.keepReasons.includes('elsewhere')) {
+      if (await confirm({ title: fill(t('bkp_discard_title'), { date: fmt.date(r.createdAt) }), message: t('bkp_discard_msg'), confirmLabel: t('bkp_discard_confirm') })) discard.mutate(r.id);
+      return;
+    }
     const size = fmt.bytes(r.sizeBytes);
     const what = r.archives === 0 ? t('bkp_delete_entry_msg') : r.scope === 'full' ? fill(t('bkp_delete_full_msg'), { n: r.archives, size }) : fill(t('bkp_delete_one_msg'), { size });
     if (await confirm({
