@@ -62,7 +62,7 @@ export interface StorageRoom {
   peakBytes: number;
   /** External storage for the ZIP copy; null = none. `next` = the next copy goes there; `freeBytes` null = the target does not tell. */
   external: { kind: TargetKind; mode: TargetMode; id: string; next: boolean; storedBytes: number; freeBytes: number | null } | null;
-  /** The backups were put on another storage at `at`; `runs` older backups are only there when they were copied over. null = never, or none is left. */
+  /** The backups were put on another storage at `at`; `runs` backups are from before that — on this storage or not, the list of runs tells for each. null = never, or none is left. */
   moved: { at: Date; runs: number } | null;
   /** false = the storage has not answered yet whether the existing backups lie on it: until then nothing is deleted. */
   placeKnown: boolean;

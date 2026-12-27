@@ -501,19 +501,35 @@ adminBackupsRouter.delete('/archive', async (req: Request, res: Response) => {
   await forward(req, res, 'DELETE', `/backup/admin/archive?key=${encodeURIComponent(key)}`);
 });
 
+/** Why a discard was refused, for the audit log (the answer itself has gone to the client). */
+const discardRefusal = (status: number): string => (
+  status === 409 ? 'HTTP 409: the backup is pinned, or lies (also) on the current storage'
+    : status === 403 ? 'HTTP 403: only the organization management discards entries'
+      : status === 404 ? 'HTTP 404: no such job' : `HTTP ${status}`);
+
 // v3.18.28: delete backup job
 adminBackupsRouter.delete('/jobs/:id', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
+  if (req.query['discard'] === '1') {
+    // discard: the entries of a backup on a former storage go, its files are not deleted. Recorded with its real
+    // result: a refused discard (403, 409) must not read like one that happened.
+    const status = await forward(req, res, 'DELETE', `/backup/admin/jobs/${encodeURIComponent(id)}?discard=1`);
+    const done = status >= 200 && status < 300;
+    audit({
+      actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.job.discard', targetType: 'backup_job', targetId: id,
+      success: done, ...(done ? {} : { errorMsg: discardRefusal(status) }), ...auditContext(req),
+    });
+    return;
+  }
   audit({
     actorId: req.apiUser!.userId,
     actorEmail: req.apiUser!.email,
-    // discard: the entries of a backup on a former storage go, its files are not deleted
-    action: req.query['discard'] === '1' ? 'backup.job.discard' : 'backup.job.delete',
+    action: 'backup.job.delete',
     targetType: 'backup_job',
     targetId: id,
     ...auditContext(req),
   });
-  await forward(req, res, 'DELETE', `/backup/admin/jobs/${encodeURIComponent(id)}${req.query['discard'] === '1' ? '?discard=1' : ''}`);
+  await forward(req, res, 'DELETE', `/backup/admin/jobs/${encodeURIComponent(id)}`);
 });
 
 // 9.3, API only since 11.0: creates the missing nightly system + full backup schedules

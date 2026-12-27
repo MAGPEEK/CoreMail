@@ -221,7 +221,10 @@ backup bucket). See [backup.md](backup.md).
 it (`BACKUP_BUCKET`) and switches the lock on (GOVERNANCE, one day). After an incremental and a ZIP backup of B
 every stored version is locked for a day, deleting the job or the archive answers 409 with the date, and the
 job stays. With the setting off again a deleted backup leaves neither a version nor a delete marker. The step
-ends on the former bucket with the setting off; the locked objects stay until the volumes are removed.
+ends on the former bucket with the setting off: deleting the jobs written to the lock bucket answers
+`409 BACKUP_ELSEWHERE` from there, their entries are discarded (`?discard=1`), and the note that the storage was
+changed is taken back (`DELETE /backups/settings/storage/moved`). The locked objects stay until the volumes are
+removed.
 Skipped with `E2E_STORAGE=filesystem`.
 `admin` (9.3) starts with `GET /api/v1/admin/security/capabilities`: on the standard stack (both
 storage modes include rspamd and ClamAV) rspamd must be `available` and ClamAV `available` or

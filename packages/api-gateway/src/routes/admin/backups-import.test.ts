@@ -241,6 +241,19 @@ test('schedule create: the audit row carries the real outcome', async () => {
   ]);
 });
 
+test('discarding the entries of a backup: the audit row says whether it happened, and why not', async () => {
+  audits.length = 0;
+  const del = (id: string) => fetch(`${base}/api/v1/admin/backups/jobs/${id}?discard=1`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
+  assert.equal((await del('j1')).status, 200);
+  assert.equal((await del('gone')).status, 409); // refused by the backup-service: it lies on the current storage
+  const rows = (): Array<Record<string, unknown>> => audits.filter((a) => a['action'] === 'backup.job.discard');
+  for (let i = 0; i < 50 && rows().length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(rows().map((a) => [a['targetId'], a['success'], a['errorMsg']]), [
+    ['j1', true, undefined], ['gone', false, 'HTTP 409: the backup is pinned, or lies (also) on the current storage'],
+  ]);
+  assert.ok(seen.some((s) => s.url === '/backup/admin/jobs/gone?discard=1'));
+});
+
 test('backup lifecycle: runs, overview, pin, preview and manual retention per role; pin audited only when accepted', async () => {
   const view = core.signAccessToken({ sub: 'view', email: 'view@ex.com', role: 'VIEW_ONLY_ORG', domainId: 'd1', sessionId: 's-view', mfaVerified: true });
   const call = async (method: string, path: string, tok: string, body?: unknown) => (await fetch(`${base}/api/v1/admin/backups${path}`, {
