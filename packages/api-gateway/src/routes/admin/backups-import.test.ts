@@ -74,6 +74,7 @@ const upstream = http.createServer((req, res) => {
       res.end(JSON.stringify({ check: n === 1 ? { ok: true } : { ok: false, code: 'COPY_TARGET_NO_DELETE' } }));
       return;
     }
+    if (req.url === '/backup/admin/settings/copy-target' && Buffer.concat(chunks).includes('refused')) { res.statusCode = 422; res.end('{"code":"COPY_TARGET_FAILED"}'); return; }
     if (req.url === '/backup/admin/schedules' && Buffer.concat(chunks).includes('taken')) { res.statusCode = 409; res.end('{"code":"BACKUP_COPY_EXISTS"}'); return; }
     if (req.url === '/backup/admin/restore') { res.end(JSON.stringify({ jobId: 'rj1', targetUserId: 'u-owner', targetEmail: 'owner@ex.com' })); return; }
     if (req.url === '/backup/admin/encryption') { res.end(JSON.stringify(ENCRYPTION)); return; }
@@ -254,6 +255,24 @@ test('check of the external storage: the audit row carries what the check found,
   const rows = (): Array<Record<string, unknown>> => audits.filter((a) => a['action'] === 'backup.copy-target.check');
   for (let i = 0; i < 50 && rows().length < 3; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(rows().map((a) => [a['success'], a['errorMsg']]), [[true, undefined], [false, 'COPY_TARGET_NO_DELETE'], [false, 'HTTP 429']]);
+});
+
+test('external storage: a signature or a password inside an address never reaches the audit log, saved or refused', async () => {
+  audits.length = 0;
+  const put = (body: object) => fetch(`${base}/api/v1/admin/backups/settings/copy-target`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const sas = 'https://acc.blob.ex.test/copies?sv=2024-11-04&sp=rwdl&sig=S3CR3Tsig%3D#frag';
+  assert.equal((await put({ kind: 'azure', containerUrl: sas })).status, 200);
+  assert.equal(JSON.parse(seen.at(-1)!.body.toString()).containerUrl, sas); // the backup-service gets it whole
+  assert.equal((await put({ kind: 's3', endpoint: 'https://user:p4ssw0rd@s3.ex.test/?x=1', bucket: 'b', accessKey: 'AK', secret: 's' })).status, 200);
+  assert.equal((await put({ kind: 'azure', containerUrl: sas.replace('copies', 'refused') })).status, 422);
+  const rows = (): Array<Record<string, unknown>> => audits.filter((a) => a['action'] === 'backup.copy-target.update');
+  for (let i = 0; i < 50 && rows().length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50)); // a row of the refused save would have come by now
+  assert.deepEqual(rows().map((a) => a['changes']), [
+    { kind: 'azure', containerUrl: 'https://acc.blob.ex.test/copies', secretChanged: true },
+    { kind: 's3', endpoint: 'https://s3.ex.test/', bucket: 'b', accessKey: 'AK', secretChanged: true },
+  ]);
+  assert.doesNotMatch(JSON.stringify(audits), /sig=|S3CR3T|p4ssw0rd|sp=rwdl/);
 });
 
 test('discarding the entries of a backup: the audit row says whether it happened, and why not', async () => {
