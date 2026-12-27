@@ -21,10 +21,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Backups, tab "Speicher": the two cards stand below each other instead of side by side.
 - Backups, external storage: the region `eu-005` of Synology C2 Object Storage is in the list. The check of the storage (write, read back, delete) passed against the real service with it.
 
-### Fixed
-
-- Backups, monthly copy to a mounted folder: an upload that a crash broke off left a `<name>.<random>.part` file that nothing removed (since 12.0.0 the job named `<name>.part` only). It is removed with the job again.
-
 ### Added
 
 - Backups, external storage: **booked size** ("Größe in GB", optional, API field `sizeGb`, a whole number as text or as a JSON number) for S3-compatible storage, Synology C2 and Azure Blob, which do not report their free space. The card then shows what is free, and a copy or a move that does not fit is refused. Only copies on the storage that is set up now count against it, not those on a former one.
