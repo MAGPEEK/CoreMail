@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   archiveKeyInfo, restoreSources, sourceLabel, formatLabel, scheduleFormat, restoreFolderPreview, restoreFormError, restoreRequestBody, uploadQuery,
   restoreSummary, canRestoreJob, canDownloadJob, describeCron,
-  needsRecommendedSetup, backupCoverage, withRestoreConfirmations, confirmationQuery, type RestoreSource,
+  backupCoverage, withRestoreConfirmations, confirmationQuery, type RestoreSource,
 } from './backupRestore.ts';
 
 test('10.10.7: restore confirmations — owner mismatch and quota asked once each, then sent with confirmTarget / force', async () => {
@@ -105,22 +105,15 @@ test('schedules: cron descriptions', () => {
   assert.equal(describeCron('0 2 * * *'), 'täglich 02:00 UTC');
   assert.equal(describeCron('30 1 * * 0'), 'sonntags 01:30 UTC');
   assert.equal(describeCron('5 3 1 * *'), 'monatlich am 1. 03:05 UTC');
+  assert.equal(describeCron('0 2 * * 1,4'), 'montags, donnerstags 02:00 UTC');
   assert.equal(describeCron('15 * * * *'), 'stündlich zur Minute 15');
   assert.equal(describeCron('*/5 2 * * *'), '*/5 2 * * *');
 });
 
-test('automation: recommended setup needed until full + system schedules are enabled; coverage names the gaps', () => {
-  assert.equal(needsRecommendedSetup([]), true);
+test('automation: coverage names the gaps', () => {
   const full = { scope: 'full', enabled: true, cron: '0 2 * * *', retentionDays: 30 };
   const system = { scope: 'system', enabled: true, cron: '30 1 * * *', retentionDays: 30 };
-  assert.equal(needsRecommendedSetup([full]), true);
-  assert.equal(needsRecommendedSetup([full, { ...system, enabled: false }]), true);
-  assert.equal(needsRecommendedSetup([full, system]), false);
   const copy = { ...full, cron: '0 5 1 * *', format: 'zip', secondCopy: true };
-  assert.equal(needsRecommendedSetup([copy, system]), true, 'the monthly copy is no nightly backup');
-  assert.equal(needsRecommendedSetup([{ ...full, format: 'snapshot' }, system]), true, 'the second copy is missing');
-  assert.equal(needsRecommendedSetup([{ ...full, format: 'snapshot' }, system, copy]), false);
-  assert.equal(needsRecommendedSetup([{ ...full, format: 'snapshot' }, system, { ...copy, enabled: false }]), false, 'a copy that is switched off is not offered again');
   assert.equal(backupCoverage([copy])[0]!.state, 'missing');
 
   const none = backupCoverage([]);

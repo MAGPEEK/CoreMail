@@ -1,6 +1,5 @@
 import { initRuntimeLogLevel } from '@coremail/core';
 import express from 'express';
-import { CronJob } from 'cron';
 import { z } from 'zod';
 import { connectDatabase } from '@coremail/storage';
 import {
@@ -11,7 +10,7 @@ import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
-  startScheduleBackup, finishScheduleRun, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem, notifyGcProblem, resumeStoreImport,
+  previewRetentionExclusive, notifyStoreCheckProblem, notifyGcProblem, resumeStoreImport,
 } from './scheduler/index.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
 import { parseCaseReference } from './export/manifest.js';
@@ -22,8 +21,9 @@ import {
 import { parseObjectLockInput } from './upload/object-lock.js';
 import { BackupDecryptError, BackupKeyConfigError, openDecryptedStream } from './crypto/backup-crypto.js';
 import { prepareUploadedFile } from './restore/import-file.js';
-import { KEEP_FIELDS, parseRetentionDays, parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
-import { backfillParentJobIds, parsePinNote, previewExpiry, setManualRetention, setRunPin } from './scheduler/backup-runs.js';
+import { parseRetentionDays } from './scheduler/schedule-input.js';
+import { registerScheduleRoutes } from './scheduler/schedule-routes.js';
+import { backfillParentJobIds, parsePinNote, setManualRetention, setRunPin } from './scheduler/backup-runs.js';
 import { listRuns, utcRange } from './scheduler/run-list.js';
 import { cachedOverview, clearOverviewCache } from './scheduler/overview.js';
 import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
@@ -227,16 +227,6 @@ app.post('/backup/admin/mailbox/:userId', requireAdmin, async (req, res) => {
   }
 });
 
-/** Cron smoke test via the CronJob constructor (same parser the scheduler uses). */
-function validCron(cron: string): boolean {
-  try {
-    new CronJob(cron, () => undefined, null, false, 'UTC');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // 9.1.x — GET /backup/admin/encryption — key state for the BCP (never the key itself)
 app.get('/backup/admin/encryption', requireAdmin, (_req, res) => {
   try {
@@ -285,127 +275,7 @@ app.put('/backup/admin/object-lock', requireAdmin, async (req, res) => {
   res.json({ settings: v, bucket });
 });
 
-// v3.18.26 — backup schedules CRUD (DB-driven instead of env variable)
-
-// GET /backup/admin/schedules — list all schedules
-app.get('/backup/admin/schedules', requireAdmin, async (_req, res) => {
-  const schedules = await prisma.backupSchedule.findMany({
-    orderBy: { createdAt: 'desc' },
-  });
-  res.json(schedules);
-});
-
-/** True = answered with 409: Object Lock is switched on, but the bucket cannot lock an incremental backup. */
-async function refuseSnapshot(res: express.Response): Promise<boolean> {
-  try {
-    await assertSnapshotPossible();
-    return false;
-  } catch (err) {
-    if (sendSnapshotRefusal(res, err)) return true;
-    throw err;
-  }
-}
-
-// POST /backup/admin/schedules — create a new schedule
-app.post('/backup/admin/schedules', requireAdmin, async (req, res) => {
-  // 9.1.x: scope/format/target/retention validated (scope 'user' without a target never ran)
-  const parsed = parseScheduleInput(req.body);
-  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
-  const body = parsed.data as ScheduleData;
-  if (!validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
-  if (body.format === 'snapshot' && await refuseSnapshot(res)) return;
-  if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
-    res.status(404).json({ error: 'User not found' });
-    return;
-  }
-  const actorId = (req as express.Request & { userId: string }).userId;
-  const created = await prisma.backupSchedule.create({
-    data: {
-      name: body.name,
-      cron: body.cron,
-      scope: body.scope,
-      format: body.format,
-      ...(body.targetUserId ? { targetUserId: body.targetUserId } : {}),
-      retentionDays: body.retentionDays,
-      ...Object.fromEntries(KEEP_FIELDS.flatMap((f) => (body[f] == null ? [] : [[f, body[f]]]))),
-      enabled: body.enabled,
-      createdBy: actorId,
-    },
-  });
-  res.status(201).json(created);
-});
-
-// PUT /backup/admin/schedules/:id — edit a schedule
-app.put('/backup/admin/schedules/:id', requireAdmin, async (req, res) => {
-  const { id } = req.params as { id: string };
-  const current = await prisma.backupSchedule.findUnique({ where: { id } });
-  if (!current) { res.status(404).json({ error: 'Schedule not found' }); return; }
-  const parsed = parseScheduleInput(req.body, current as unknown as ScheduleData);
-  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
-  const body = parsed.data;
-  if (body.cron !== undefined && !validCron(body.cron)) { res.status(400).json({ error: 'Invalid cron expression' }); return; }
-  if (body.format === 'snapshot' && await refuseSnapshot(res)) return;
-  if (body.targetUserId && !(await prisma.user.findUnique({ where: { id: body.targetUserId }, select: { id: true } }))) {
-    res.status(404).json({ error: 'User not found' });
-    return;
-  }
-  const updates: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(body)) if (v !== undefined) updates[k] = v;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const updated = await prisma.backupSchedule.update({ where: { id }, data: updates as any });
-  res.json(updated);
-});
-
-// POST /backup/admin/schedules/:id/retention-preview — dry run of keep rules (body: retentionDays and
-// keep fields; a missing field = the stored value). Nothing is saved or deleted.
-app.post('/backup/admin/schedules/:id/retention-preview', requireAdmin, async (req, res) => {
-  const { id } = req.params as { id: string };
-  const current = await prisma.backupSchedule.findUnique({ where: { id } });
-  if (!current) { res.status(404).json({ error: 'Schedule not found' }); return; }
-  const parsed = parseScheduleInput(req.body, current as unknown as ScheduleData);
-  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
-  res.json(await previewExpiry(id, { ...current, ...parsed.data }));
-});
-
-// DELETE /backup/admin/schedules/:id
-app.delete('/backup/admin/schedules/:id', requireAdmin, async (req, res) => {
-  const { id } = req.params as { id: string };
-  await prisma.backupSchedule.delete({ where: { id } }).catch(() => undefined);
-  res.json({ ok: true });
-});
-
-// POST /backup/admin/schedules/:id/run-now — trigger a schedule manually
-// 9.3: scope "system" too; lastRunAt / lastStatus / retention follow the finished job
-app.post('/backup/admin/schedules/:id/run-now', requireAdmin, async (req, res) => {
-  const { id } = req.params as { id: string };
-  const schedule = await prisma.backupSchedule.findUnique({ where: { id } });
-  if (!schedule) { res.status(404).json({ error: 'Schedule not found' }); return; }
-  try {
-    const row = schedule as unknown as ScheduleData & { id: string };
-    const started = await startScheduleBackup(row, 'MANUAL');
-    if (!started) { res.status(400).json({ error: 'Schedule has invalid scope/targetUserId combination' }); return; }
-    await prisma.backupSchedule.update({ where: { id }, data: { lastJobId: started.jobId, lastStatus: 'RUNNING' } }).catch(() => undefined);
-    void started.done.then((o) => finishScheduleRun(row, o, 'MANUAL'));
-    res.json({ message: 'Triggered', jobId: started.jobId });
-  } catch (err) {
-    if (sendSnapshotRefusal(res, err)) return;
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to trigger' });
-  }
-});
-
-// 9.3 — POST /backup/admin/schedules/recommended — "Empfohlene Sicherung einrichten":
-// creates what is missing of nightly system backup, nightly incremental backup, monthly ZIP copy (explicit admin action)
-app.post('/backup/admin/schedules/recommended', requireAdmin, async (req, res) => {
-  const existing = await prisma.backupSchedule.findMany({ select: { scope: true, enabled: true, format: true, secondCopy: true } });
-  const plan = recommendedSchedules(existing as Array<Pick<ScheduleData, 'scope' | 'enabled' | 'format' | 'secondCopy'>>, process.env, validCron);
-  if (plan.some((s) => s.format === 'snapshot') && await refuseSnapshot(res)) return;
-  const actorId = (req as AuthedRequest).userId;
-  const created = [];
-  for (const s of plan) {
-    created.push(await prisma.backupSchedule.create({ data: { ...s, createdBy: actorId } }));
-  }
-  res.status(created.length ? 201 : 200).json({ created, alreadyConfigured: created.length === 0 });
-});
+registerScheduleRoutes(app, requireAdmin);
 
 // v3.18.28 — download a backup job as a stream (uses S3-internal GetObject)
 app.get('/backup/admin/download/:jobId', requireAdmin, async (req, res) => {

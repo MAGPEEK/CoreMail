@@ -13,6 +13,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 > **BREAKING:** log forwarding is removed. If you use it, set up another way to collect the events before you upgrade (see "Migration" below).
 
+### Added
+
+- Backups: the schedule of the monthly ZIP copy can be created on its own (`"secondCopy": true` on `POST /admin/backups/schedules`), not only with the recommended setup. Scope, format and retention are fixed, it runs once a month, and only one can exist (409 `BACKUP_COPY_EXISTS`).
+
+### Changed
+
+- Backups: the fixed values of the monthly ZIP copy can no longer be changed. `PUT /admin/backups/schedules/:id` answers 400 for another scope, format, target or retention (for example `retentionDays`) and for a time that is not once a month; 10.26.0 accepted some of these. Name, time in the month and `enabled` can still be changed.
+- Backups: `POST /admin/backups/schedules/recommended` now needs Redis and answers 503 `SCHEDULE_LOCK_UNAVAILABLE` when it is not available.
+
 ### Removed
 
 - **Log forwarding** (syslog and HTTPS webhook, added in 10.13.0) completely:
@@ -30,6 +39,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Fixed
 
 - Backups: the system backup (database) and the pre-migration dump of the schema step work with a PostgreSQL 17 or 18 server. The image now ships the database client 18 instead of 16; before, both stopped with a version mismatch on such a server. A system backup written by it needs `pg_restore` 18 or newer: the bundled database container (PostgreSQL 16) cannot read it. The restore with a one-off container is in docs/backup.md, section 4 "System backup (database)".
+- Backups: when the schedule of the monthly ZIP copy was deleted and created again, the last copy of the old schedule stayed forever. It is now removed once a newer copy exists, unless it is pinned or locked.
 
 ---
 

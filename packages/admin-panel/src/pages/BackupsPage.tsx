@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { Play, RefreshCw, Settings } from 'lucide-react';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
@@ -8,14 +8,13 @@ import { useT } from '../i18n/useT.js';
 import { useAccessStore } from '../store/access.js';
 import { backupCapabilities } from '../lib/permissions.js';
 import { flowAddress, NEW_FLOW } from '../lib/backupItems.js';
-import { utcToday } from '../lib/backupOverview.js';
+import { settingsPath, utcToday } from '../lib/backupOverview.js';
 import { archiveKeyInfo } from '../lib/backupRestore.js';
 import { ACTION_BTN, BACKUPS_KEY } from './backups/shared.js';
 import { MailboxesTab, type MailboxFilter } from './backups/MailboxesTab.js';
 import { OverviewTab } from './backups/OverviewTab.js';
 import { RestoreTab } from './backups/RestoreTab.js';
 import { RunsPanel, useRuns } from './backups/RunsPanel.js';
-import { SettingsPanel } from './backups/SettingsPanel.js';
 import { StartPanel } from './backups/StartPanel.js';
 
 type Tab = 'overview' | 'mailboxes' | 'restore';
@@ -34,7 +33,8 @@ export function BackupsPage() {
   const qc = useQueryClient();
   const caps = backupCapabilities(useAccessStore((s) => s.areas), useAccessStore((s) => s.actions));
   const [params, setParams] = useSearchParams();
-  const [panel, setPanel] = useState<'start' | 'settings' | null>(null);
+  const [panel, setPanel] = useState<'start' | null>(null);
+  const navigate = useNavigate();
   const fetching = useIsFetching({ queryKey: [BACKUPS_KEY] }) > 0;
   const runsQuery = useRuns(null);
   const runs = runsQuery.data?.pages[0]?.items ?? [];
@@ -73,7 +73,7 @@ export function BackupsPage() {
             <RefreshCw size={14} className={fetching ? 'animate-spin' : ''} aria-hidden="true" />{t('action_refresh')}
           </button>
           {caps.operations && (
-            <button type="button" className="btn-ghost" onClick={() => setPanel('settings')}><Settings size={14} aria-hidden="true" />{t('bkp_settings')}</button>
+            <button type="button" className="btn-ghost" onClick={() => navigate(settingsPath('schedules'))}><Settings size={14} aria-hidden="true" />{t('bkp_settings')}</button>
           )}
           {(caps.manage || caps.mailboxData) && (
             <button type="button" className={ACTION_BTN} onClick={() => setPanel('start')}><Play size={14} aria-hidden="true" />{t('bkp_start')}</button>
@@ -84,14 +84,13 @@ export function BackupsPage() {
         {tab === 'overview' && (
           <OverviewTab runs={runs} canManage={caps.manage}
             onDay={(d) => go({ tab, day: d })} onAllRuns={() => go({ tab, day: 'all' })}
-            onMailboxes={(f) => go({ tab: 'mailboxes', show: f })} onSettings={caps.operations ? () => setPanel('settings') : null} />
+            onMailboxes={(f) => go({ tab: 'mailboxes', show: f })} onSettings={caps.operations ? (to, create) => navigate(settingsPath(to), create ? { state: { create } } : {}) : null} />
         )}
         {tab === 'mailboxes' && <MailboxesTab runs={runs} show={show} onShow={(f) => go({ tab, show: f })} onRestore={openRestore} />}
         {tab === 'restore' && <RestoreTab onStarted={showProgress} />}
       </Tabs>
       {runsDay && <RunsPanel day={runsDay === 'all' ? null : runsDay} onClose={() => go({ tab, show })} onRestore={openRestore} />}
       {panel === 'start' && <StartPanel onClose={() => setPanel(null)} onStarted={showProgress} />}
-      {panel === 'settings' && <SettingsPanel onClose={() => setPanel(null)} onStarted={showProgress} />}
     </div>
   );
 }

@@ -316,16 +316,19 @@ const DAY = 86_400_000;
 const dayAt = (ago, h = 2) => new Date(Math.floor(Date.now() / DAY) * DAY - ago * DAY + h * 3600_000).toISOString();
 const NO_KEEP = { keepLast: null, keepDaily: null, keepWeekly: null, keepMonthly: null, keepYearly: null };
 const backupState = {
-  manualRetentionDays: null,
+  // MOCK_MANUAL_DAYS=45 starts with automatic deletion of manual backups
+  manualRetentionDays: Number(process.env.MOCK_MANUAL_DAYS) || null,
   storageBudgetBytes: null,
   importRun: null,
   importDryRun: null,
   lock: { enabled: false, mode: 'GOVERNANCE', days: 14 },
   schedules: [
-    { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(1), lastStatus: 'PARTIAL' },
-    { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(1, 1), lastStatus: 'COMPLETED' },
-    { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 30, ...NO_KEEP, lastRunAt: dayAt(1, 4), lastStatus: 'COMPLETED' },
+    { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(2), lastStatus: 'COMPLETED', lastJobId: 'full2' },
+    { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(0, 0), lastStatus: 'FAILED', lastJobId: 'sysfail' },
+    { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 7, ...NO_KEEP, keepDaily: 7, keepWeekly: 4, keepMonthly: 6, lastRunAt: dayAt(2, 4), lastStatus: 'COMPLETED', lastJobId: 'snap1' },
     { id: 'bs4', name: 'Monthly ZIP copy', cron: '0 5 1 * *', enabled: true, scope: 'full', format: 'zip', secondCopy: true, targetUserId: null, retentionDays: 1, ...NO_KEEP, keepLast: 1, lastRunAt: null, lastStatus: null },
+    { id: 'bs5', name: 'Paused export', cron: '*/30 6 * * *', enabled: false, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 30, ...NO_KEEP, lastRunAt: dayAt(9), lastStatus: 'PARTIAL', lastJobId: 'full9' },
+    { id: 'bs6', name: 'Weekly incremental', cron: '0 3 * * 1,4', enabled: true, scope: 'full', format: 'snapshot', targetUserId: null, retentionDays: 30, ...NO_KEEP, lastRunAt: null, lastStatus: null },
   ],
   runs: [],
 };
@@ -358,6 +361,10 @@ backupState.runs.push(
   mockRun('snap1', 'user', dayAt(2, 4), { userId: 'u1', userEmail: 'anna@example.test', scheduleId: 'bs3', scheduleName: 'Incremental (anna)', messageCount: 5200, sizeBytes: 3e6, logicalBytes: 96e6, format: 'snapshot' }),
   mockRun('res1', 'restore', dayAt(1, 11), { userId: 'u1', userEmail: 'anna@example.test', triggeredBy: 'RESTORE', archives: 0, sizeBytes: 0 }),
 );
+
+backupState.runs.push(mockRun('sysfail', 'system', dayAt(0, 0), { scheduleId: 'bs2', result: 'failed', archives: 0, sizeBytes: 0, errorMsg: 'pg_dump: connection to the database failed' }));
+
+const MONTHLY = /^\d{1,2} \d{1,2} ([1-9]|1\d|2[0-8]) \* \*$/;
 
 function backupObjects() {
   const out = [];
@@ -519,7 +526,7 @@ function backups(method, path, query, body) {
   if (path === '/runs') {
     const day = query.get('day');
     if (day) return { items: byDate.filter((r) => r.createdAt.startsWith(day)), nextCursor: null };
-    const all = byDate.filter((r) => r.scope !== 'restore');
+    const all = byDate.filter((r) => r.scope !== 'restore' && (!query.get('scheduleId') || r.scheduleId === query.get('scheduleId')));
     const from = Number(query.get('cursor') ?? 0);
     return { items: all.slice(from, from + 20), nextCursor: from + 20 < all.length ? String(from + 20) : null };
   }
@@ -537,7 +544,9 @@ function backups(method, path, query, body) {
     const box = (mailboxId, userId, email, shared, n, error = null) => ({ mailboxId, userId, email, shared, backups: n, lastBackupAt: n ? dayAt(1) : null, lastBackupBytes: n ? 90e6 : null, lastError: error });
     return {
       health: { state: 'warning', lastFullBackupAt: dayAt(2), reasons: [
-        { level: 'warning', code: 'last-run-partial', scheduleId: 'bs1', scheduleName: 'Nightly full backup' },
+        ...['full', 'system'].filter((scope) => !s.schedules.some((x) => x.enabled && x.scope === scope && !x.secondCopy))
+          .map((scope) => ({ level: 'warning', code: `no-${scope}-schedule` })),
+        { level: 'warning', code: 'last-run-failed', scheduleId: 'bs2', scheduleName: 'Nightly system backup' },
         { level: 'warning', code: 'mailboxes-without-backup', count: 1 }, { level: 'warning', code: 'key-derived' },
         ...(storageRoom().copy.fits ? [] : [{ level: 'warning', code: 'copy-missing', missingBytes: storageRoom().copy.missingBytes }]),
       ] },
@@ -586,14 +595,27 @@ function backups(method, path, query, body) {
     }
     return { run: s.importRun, dryRun: s.importDryRun };
   }
-  if (path === '/schedules/recommended') return { created: [] };
   if (path === '/schedules') {
-    if (method === 'POST') s.schedules.push({ ...NO_KEEP, lastRunAt: null, lastStatus: null, ...body, id: `bs${Date.now()}` });
-    return s.schedules;
+    if (method !== 'POST') return s.schedules;
+    if (body.secondCopy) {
+      if (s.schedules.some((x) => x.secondCopy)) return new Reply(409, { error: 'Mock: copy exists', code: 'BACKUP_COPY_EXISTS' });
+      if (['scope', 'format', 'targetUserId', 'retentionDays', 'keepLast'].some((k) => body[k] !== undefined)) return new Reply(400, { error: 'Mock: fixed values', code: 'BACKUP_COPY_FIXED' });
+      if (!MONTHLY.test(body.cron)) return new Reply(400, { error: 'Mock: not monthly', code: 'BACKUP_COPY_MONTHLY' });
+      Object.assign(body, { scope: 'full', format: 'zip', targetUserId: null, retentionDays: 1, keepLast: 1 });
+    }
+    const created = { ...NO_KEEP, retentionDays: 30, lastRunAt: null, lastStatus: null, ...body, id: `bs${Date.now()}` };
+    s.schedules.push(created);
+    return created;
   }
   if ((m = path.match(/^\/schedules\/([^/]+)(\/run-now|\/retention-preview)?$/))) {
     const schedule = s.schedules.find((x) => x.id === m[1]);
-    if (m[2] === '/run-now') return startRun(schedule.scope, { scheduleId: schedule.id, scheduleName: schedule.name });
+    if (!schedule) return new Reply(404, { error: 'Schedule not found' });
+    if (m[2] === '/run-now') {
+      const started = startRun(schedule.scope, { scheduleId: schedule.id, scheduleName: schedule.name });
+      Object.assign(schedule, { lastJobId: started.jobId, lastStatus: 'RUNNING' });
+      setTimeout(() => Object.assign(schedule, { lastRunAt: new Date().toISOString(), lastStatus: 'COMPLETED' }), 8000);
+      return started;
+    }
     if (m[2]) {
       const days = body.retentionDays ?? schedule.retentionDays;
       const runs = byDate.filter((r) => r.scheduleId === m[1] && r.archives).map((r, i) => {
@@ -604,7 +626,11 @@ function backups(method, path, query, body) {
       const gone = runs.filter((r) => r.due);
       return { runs, expiring: { runs: gone.length, archives: gone.reduce((n, r) => n + r.archives, 0), bytes: gone.reduce((n, r) => n + r.sizeBytes, 0) }, ...(schedule.format === 'snapshot' ? { lastRunBytes: null, growth: { storeBytes: 310e6, dailyBytes: 4e6 } } : { lastRunBytes: runs[0]?.sizeBytes ?? null, growth: null }) };
     }
-    if (method === 'PUT') Object.assign(schedule, body);
+    if (method === 'PUT') {
+      if (body.secondCopy !== undefined && body.secondCopy !== !!schedule.secondCopy) return new Reply(400, { error: 'Mock: cannot switch', code: 'BACKUP_COPY_SWITCH' });
+      if (schedule.secondCopy && body.cron !== undefined && body.cron !== schedule.cron && !MONTHLY.test(body.cron)) return new Reply(400, { error: 'Mock: not monthly', code: 'BACKUP_COPY_MONTHLY' });
+      Object.assign(schedule, body);
+    }
     if (method === 'DELETE') s.schedules = s.schedules.filter((x) => x !== schedule);
     return schedule;
   }

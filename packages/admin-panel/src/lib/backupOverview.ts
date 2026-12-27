@@ -284,14 +284,8 @@ export type KeepRules = { retentionDays: number } & Record<KeepField, number | n
 /** Form state: text fields, '' = rule off. */
 export type KeepForm = Record<'retentionDays' | KeepField, string>;
 
-/** Stages the recommended schedules get (backup-service recommendedSchedules). */
+/** Keep rules of the suggestion for a new mailbox schedule. */
 export const RECOMMENDED_TIERS = { keepDaily: 7, keepWeekly: 4, keepMonthly: 6 } as const;
-
-export const KEEP_PRESETS: ReadonlyArray<{ key: TranslationKey; rules: Partial<Record<KeepField, number>> }> = [
-  { key: 'bkp_preset_week', rules: { keepDaily: 7 } },
-  { key: 'bkp_preset_recommended', rules: RECOMMENDED_TIERS },
-  { key: 'bkp_preset_long', rules: { keepDaily: 14, keepWeekly: 8, keepMonthly: 12, keepYearly: 2 } },
-];
 
 export function keepForm(s: { retentionDays?: number } & Partial<Record<KeepField, number | null>>): KeepForm {
   const text = (n: number | null | undefined): string => (n == null ? '' : String(n));
@@ -318,21 +312,137 @@ export function parseKeepForm(f: KeepForm): { rules: KeepRules } | { invalid: Ar
   return invalid.length ? { invalid } : { rules };
 }
 
-/** True for a schedule that keeps its backups by age only. */
-export function withoutTiers(s: Partial<Record<KeepField, number | null>>): boolean {
-  return KEEP_FIELDS.every((k) => s[k] == null);
+// ─── Cadence of a schedule (cron, UTC) ──────────────────────────────────────
+
+export interface Cadence {
+  kind: 'hourly' | 'daily' | 'weekly' | 'monthly' | 'custom';
+  minute: number;
+  hour: number;
+  /** Weekly: 0 (Sunday) … 6, ascending. */
+  weekdays: number[];
+  /** Monthly: day of the month. */
+  day: number;
 }
 
-/** Days between two runs of a common cron expression, or null. */
+/** `1`, `1,3,5` or `1-5` (7 = Sunday); null for anything else. */
+function parseWeekdays(field: string): number[] | null {
+  const days = new Set<number>();
+  for (const part of field.split(',')) {
+    const m = /^([0-7])(?:-([0-7]))?$/.exec(part);
+    if (!m || Number(m[2] ?? m[1]) < Number(m[1])) return null;
+    for (let d = Number(m[1]); d <= Number(m[2] ?? m[1]); d++) days.add(d % 7);
+  }
+  return [...days].sort((a, b) => a - b);
+}
+
+/** The simple shapes of a 5-field cron expression; everything else is 'custom'. */
+export function parseCadence(cron: string): Cadence {
+  const [m = '', h = '', dom = '', mon = '', dow = '', ...rest] = cron.trim().split(/\s+/);
+  const num = (v: string, min: number, max: number): number | null => (/^\d{1,2}$/.test(v) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
+  const minute = num(m, 0, 59);
+  const hour = num(h, 0, 23);
+  const day = num(dom, 1, 31);
+  const base = { minute: minute ?? 0, hour: hour ?? 2, weekdays: [1], day: day ?? 1 };
+  const custom: Cadence = { ...base, kind: 'custom' };
+  if (rest.length || minute === null || mon !== '*') return custom;
+  if (h === '*' && dom === '*' && dow === '*') return { ...base, kind: 'hourly' };
+  if (hour === null) return custom;
+  if (dom === '*' && dow === '*') return { ...base, kind: 'daily' };
+  if (dom === '*') {
+    const weekdays = parseWeekdays(dow);
+    return weekdays ? { ...base, kind: 'weekly', weekdays } : custom;
+  }
+  return day !== null && dow === '*' ? { ...base, kind: 'monthly' } : custom;
+}
+
+export function cadenceCron(c: Omit<Cadence, 'kind'> & { kind: Exclude<Cadence['kind'], 'custom'> }): string {
+  switch (c.kind) {
+    case 'hourly':  return `${c.minute} * * * *`;
+    case 'daily':   return `${c.minute} ${c.hour} * * *`;
+    case 'weekly':  return `${c.minute} ${c.hour} * * ${c.weekdays.join(',')}`;
+    case 'monthly': return `${c.minute} ${c.hour} ${c.day} * *`;
+  }
+}
+
+/** Average days between two runs of a common cron expression, or null. */
 export function cronIntervalDays(cron: string): number | null {
-  const [m, h, dom, mon, dow, ...rest] = cron.trim().split(/\s+/);
-  const n = (v: string | undefined): boolean => /^\d+$/.test(v ?? '');
-  if (rest.length || !n(m) || mon !== '*') return null;
-  if (h === '*' && dom === '*' && dow === '*') return 1 / 24;
-  if (!n(h)) return null;
-  if (dom === '*' && dow === '*') return 1;
-  if (dom === '*' && n(dow)) return 7;
-  return n(dom) && dow === '*' ? 30 : null;
+  const c = parseCadence(cron);
+  switch (c.kind) {
+    case 'hourly':  return 1 / 24;
+    case 'daily':   return 1;
+    case 'weekly':  return 7 / c.weekdays.length;
+    case 'monthly': return 30;
+    default:        return null;
+  }
+}
+
+/** The next start after `now` (UTC), or null for a custom expression. */
+export function nextRun(cron: string, now: Date = new Date()): Date | null {
+  const c = parseCadence(cron);
+  if (c.kind === 'custom') return null;
+  const [y, mo, d, h] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours()];
+  if (c.kind === 'hourly') {
+    const at = Date.UTC(y, mo, d, h, c.minute);
+    return new Date(at > now.getTime() ? at : at + 3_600_000);
+  }
+  // at most two months until the next 31st
+  for (let i = 0; i <= 62; i++) {
+    const at = new Date(Date.UTC(y, mo, d + i, c.hour, c.minute));
+    if (at <= now) continue;
+    if (c.kind === 'daily' || (c.kind === 'weekly' ? c.weekdays.includes(at.getUTCDay()) : at.getUTCDate() === c.day)) return at;
+  }
+  return null;
+}
+
+/** Calendar days from `now` to `at` (1 = tomorrow), in UTC or in the local zone. */
+export function dayOffset(at: Date, now: Date, utc: boolean): number {
+  const day = (d: Date): number => (utc
+    ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+    : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  return Math.round((day(at) - day(now)) / DAY_MS);
+}
+
+// ─── Retention of manual backups ────────────────────────────────────────────
+
+/** Backups made before this moment are older than `days` (backup-service retentionCutoff). */
+export function retentionCutoffDate(days: number, now: Date = new Date()): Date {
+  return new Date(now.getTime() - days * DAY_MS);
+}
+
+/** True when saving `next` days can delete backups that the stored rule would keep. */
+export function needsRetentionConfirm(stored: number | null, next: number | null): boolean {
+  return next !== null && (stored === null || next < stored);
+}
+
+// ─── Suggestion for a new schedule ──────────────────────────────────────────
+
+export type SuggestionKind = 'full' | 'system';
+
+export interface Suggestion {
+  nameKey: TranslationKey;
+  hour: number;
+  minute: number;
+  cron: string;
+  retentionDays: number;
+  keep: Partial<Record<KeepField, number>>;
+  /** True: a schedule of this kind exists, the time is 30 minutes after the latest one. */
+  shifted: boolean;
+}
+
+export function suggestSchedule(kind: SuggestionKind, schedules: ReadonlyArray<{ scope: string; cron: string; secondCopy?: boolean }>): Suggestion {
+  const times = schedules.filter((s) => s.scope === kind && !s.secondCopy)
+    .map((s) => parseCadence(s.cron))
+    .filter((c) => c.kind !== 'custom' && c.kind !== 'hourly')
+    .map((c) => c.hour * 60 + c.minute);
+  const at = times.length ? (Math.max(...times) + 30) % 1440 : kind === 'full' ? 120 : 90;
+  const [hour, minute] = [Math.floor(at / 60), at % 60];
+  return {
+    nameKey: kind === 'full' ? 'bsc_name_full' : 'bsc_name_system',
+    hour, minute, cron: `${minute} ${hour} * * *`,
+    // mailboxes: the age rule covers no more than the daily stages do
+    ...(kind === 'full' ? { retentionDays: 7, keep: RECOMMENDED_TIERS } : { retentionDays: 30, keep: {} }),
+    shifted: times.length > 0,
+  };
 }
 
 /** About how many runs the rules keep once the schedule has run long enough. */
@@ -364,4 +474,40 @@ export function mailboxSources(m: Pick<OverviewMailbox, 'mailboxId' | 'userId' |
 /** Keys of all archives of a full backup run. */
 export function fullRunKeys(runId: string, keys: readonly string[]): string[] {
   return keys.filter((k) => k.startsWith('full-backup/') && k.split('/').length >= 4 && k.split('/')[2] === runId);
+}
+
+/** The retention of a schedule in plain words. `t` translates. */
+export function retentionSentence(r: KeepRules, t: (key: TranslationKey) => string): string {
+  const parts = ([['keepLast', 'bsc_say_last'], ['keepDaily', 'bsc_say_daily'], ['keepWeekly', 'bsc_say_weekly'], ['keepMonthly', 'bsc_say_monthly'], ['keepYearly', 'bsc_say_yearly']] as const)
+    .flatMap(([field, key]) => (r[field] ? [fill(t(key), { n: r[field]! })] : []));
+  return fill(t('bsc_say_days'), { days: r.retentionDays }) + (parts.length ? ` ${t('bsc_say_also')} ${parts.join(', ')}.` : '');
+}
+
+// ─── The monthly ZIP copy ───────────────────────────────────────────────────
+
+/** There is at most one copy schedule; a switched off one counts too. */
+export const copyTaken = (schedules: ReadonlyArray<{ secondCopy?: boolean | undefined }>): boolean => schedules.some((s) => s.secondCopy);
+
+/** Request body of a copy schedule: the server fixes everything else. `secondCopy` is set on create only. */
+export function copyScheduleBody(form: { name: string; day: number; hour: number; minute: number; enabled: boolean }, create: boolean): {
+  name: string; cron: string; enabled: boolean; secondCopy?: true;
+} {
+  const cron = cadenceCron({ kind: 'monthly', day: form.day, hour: form.hour, minute: form.minute, weekdays: [] });
+  return { name: form.name.trim(), cron, enabled: form.enabled, ...(create ? { secondCopy: true as const } : {}) };
+}
+
+// ─── Address of the settings page ───────────────────────────────────────────
+
+export const SETTINGS_TABS = ['schedules', 'retention', 'storage', 'protection'] as const;
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
+
+export const settingsPath = (tab: SettingsTab, anchor?: string): string => `/backups/settings/${tab}${anchor ? `#${anchor}` : ''}`;
+
+export const settingsTabOf = (param: string | undefined): SettingsTab | null => SETTINGS_TABS.find((t) => t === param) ?? null;
+
+/** The tab in which something can be done about a health reason. */
+export function settingsTabOfReason(code: string): SettingsTab {
+  if (code.startsWith('key-')) return 'protection';
+  if (code.startsWith('copy-') || code === 'temp-space-low') return 'storage';
+  return code === 'expiry-failed' ? 'retention' : 'schedules';
 }

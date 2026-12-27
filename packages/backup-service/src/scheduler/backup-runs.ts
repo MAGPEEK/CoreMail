@@ -10,7 +10,7 @@ import { createLogger, getRedisClient } from '@coremail/core';
 import { isSnapshotKey } from '../store/object-codec.js';
 import { deleteObject, objectRetention } from '../upload/s3.js';
 import { BackupObjectLockedError } from '../upload/object-lock.js';
-import { newestArchivePerMailbox } from './schedule-input.js';
+import { COPY_VALUES, newestArchivePerMailbox } from './schedule-input.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './job-progress.js';
 import { LOCK_KEYS, withLock, type LockRedis } from './locks.js';
 import { evaluateRetention, type RetentionPolicy, type RetentionRun, type RetentionVerdict } from './retention-tiers.js';
@@ -29,12 +29,12 @@ export const DELETE_FAILED = 'delete-failed' as const;
 
 const JOB_SELECT = {
   id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
-  errorClass: true, progressMeta: true, parentJobId: true, pinnedAt: true, keepReasons: true, expiresAt: true,
+  errorClass: true, progressMeta: true, parentJobId: true, scheduleId: true, pinnedAt: true, keepReasons: true, expiresAt: true,
 } as const;
 
 export interface JobRow {
   id: string; userId: string | null; scope: string; status: string; createdAt: Date; downloadUrl: string | null;
-  sizeBytes: bigint | null; errorClass: string | null; progressMeta: unknown; parentJobId: string | null;
+  sizeBytes: bigint | null; errorClass: string | null; progressMeta: unknown; parentJobId: string | null; scheduleId: string | null;
   pinnedAt: Date | null; keepReasons: string[]; expiresAt: Date | null;
 }
 
@@ -132,10 +132,14 @@ export async function backfillParentJobIds(): Promise<number> {
 }
 
 /** Runs of a schedule (null = manual backups) that may still hold archives, running ones left out, plus the newest archive of every mailbox. */
-export async function loadRuns(scheduleId: string | null): Promise<{ runs: BackupRun[]; keep: Set<string> }> {
+export const loadRuns = (scheduleId: string | null): Promise<LoadedRuns> => loadRunsWhere({ scheduleId });
+
+interface LoadedRuns { runs: BackupRun[]; keep: Set<string> }
+
+async function loadRunsWhere(where: object): Promise<LoadedRuns> {
   const jobs = await prisma.backupJob.findMany({
     // an EXPIRED system backup can still own its object manifest (dump deleted by hand)
-    where: { scheduleId, scope: { notIn: NO_BACKUP_SCOPES }, OR: [{ status: { not: 'EXPIRED' } }, { scope: 'system' }] },
+    where: { ...where, scope: { notIn: NO_BACKUP_SCOPES }, OR: [{ status: { not: 'EXPIRED' } }, { scope: 'system' }] },
     orderBy: { createdAt: 'desc' },
     select: JOB_SELECT,
   }) as JobRow[];
@@ -265,7 +269,7 @@ async function auditExpiry(schedule: { id: string | null; name: string | null },
   const row = {
     actorEmail: 'System', action: 'backup.expire', targetType: 'backup_job', targetId: run.id,
     ...(schedule.name ? { targetName: schedule.name } : {}),
-    changes: { scheduleId: schedule.id, runDate: run.createdAt.toISOString(), archives: gone.length, bytes: bytesOf(gone) },
+    changes: { scheduleId: run.jobs[0]!.scheduleId, runDate: run.createdAt.toISOString(), archives: gone.length, bytes: bytesOf(gone) },
     success: true,
   };
   try {
@@ -282,28 +286,29 @@ interface ExpiryDeps { since?: Date; deleteObject?: (key: string) => Promise<voi
  * returns the number of archives removed. One pass per schedule at a time (0 when
  * another one is running). Only backups created after retention was first enforced
  * are touched, a pin is read again before every archive, and the verdicts of the
- * kept runs are stored on their master jobs. Best effort.
+ * kept runs are stored on their master jobs. Best effort. `load` may name the runs
+ * to work on (`mayExpire`) when others only count for the rules.
  */
 export async function expireRuns(
   schedule: { id: string | null; name: string | null }, policy: RetentionPolicy, now: Date = new Date(),
-  deps: ExpiryDeps = {},
+  deps: ExpiryDeps = {}, load: () => Promise<LoadedRuns & { mayExpire?: BackupRun[] }> = () => loadRuns(schedule.id),
 ): Promise<number> {
-  const out = await withLock(deps.redis ?? defaultRedis(), LOCK_KEYS.expiry(schedule.id ?? 'manual'), () => expireRunsLocked(schedule, policy, now, deps));
+  const out = await withLock(deps.redis ?? defaultRedis(), LOCK_KEYS.expiry(schedule.id ?? 'manual'), () => expireRunsLocked(schedule, policy, now, deps, load));
   if (!out.ran) log.info({ scheduleId: schedule.id }, 'Backup expiry skipped: another pass is running');
   return out.ran ? out.value : 0;
 }
 
 async function expireRunsLocked(
-  schedule: { id: string | null; name: string | null }, policy: RetentionPolicy, now: Date, deps: ExpiryDeps,
+  schedule: { id: string | null; name: string | null }, policy: RetentionPolicy, now: Date, deps: ExpiryDeps, load: () => Promise<LoadedRuns & { mayExpire?: BackupRun[] }>,
 ): Promise<number> {
   const since = deps.since ?? await retentionEnforcedSince(schedule.id, now, true, deps.redis);
   const del = deps.deleteObject ?? deleteObject;
-  const loaded = await loadRuns(schedule.id);
+  const loaded = await load();
   const verdicts = verdictsOf(loaded, policy, now, since);
   let removed = 0;
   const problems = new ExpiryProblems();
 
-  for (const run of loaded.runs) {
+  for (const run of loaded.mayExpire ?? loaded.runs) {
     let { keepReasons, expiresAt } = verdicts.get(run.id)!;
     const gone: JobRow[] = [];
     let refused = false;
@@ -354,6 +359,18 @@ async function expireRunsLocked(
 }
 
 /**
+ * Monthly ZIP copies whose schedule was deleted. All copies count for "only the newest one", so an old one goes once
+ * a newer copy exists, and stays while it is the newest. Copies of existing schedules are left to their own pass.
+ */
+function expireCopiesWithoutSchedule(now: Date, deps: ExpiryDeps): Promise<number> {
+  return expireRuns({ id: 'deleted-copies', name: null }, COPY_VALUES, now, deps, async () => {
+    const loaded = await loadRunsWhere({ progressMeta: { path: ['secondCopy'], equals: true } });
+    const existing = new Set((await prisma.backupSchedule.findMany({ select: { id: true } })).map((s) => s.id));
+    return { ...loaded, mayExpire: loaded.runs.filter((r) => r.jobs.every((j) => j.scheduleId !== null && !existing.has(j.scheduleId))) };
+  });
+}
+
+/**
  * Once a day: the monthly ZIP copies (an older one may have been locked when the newest was written, and the next
  * run is a month away), manual backups older than BackupSettings.manualRetentionDays (null =
  * kept until deleted), what is left of backups that could not be deleted completely,
@@ -364,6 +381,7 @@ export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {})
   const days = settings?.manualRetentionDays;
   let removed = days ? await expireRuns({ id: null, name: null }, { retentionDays: days }, now, deps) : 0;
   for (const s of await prisma.backupSchedule.findMany({ where: { secondCopy: true } })) removed += await expireRuns({ id: s.id, name: s.name }, s, now, deps);
+  removed += await expireCopiesWithoutSchedule(now, deps);
   const cutoff = new Date(now.getTime() - JOB_ROW_DAYS * 86_400_000);
   const rows = await prisma.backupJob.findMany({
     where: {

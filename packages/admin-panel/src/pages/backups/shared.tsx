@@ -11,7 +11,6 @@ import { useLanguageStore } from '../../store/language.js';
 import { ApiError, errorMessage } from '../../lib/errors.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
-import { fill } from '../../lib/backupOverview.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
 import type { KeepRules, Label, Tone } from '../../lib/backupOverview.js';
@@ -31,6 +30,7 @@ export interface BackupSchedule extends KeepRules {
   targetUserId: string | null;
   lastRunAt: string | null;
   lastStatus: string | null;
+  lastJobId?: string | null;
   secondCopy?: boolean;
 }
 
@@ -106,30 +106,6 @@ export function useBackupWrite<V, R = unknown>(write: (vars: V) => Promise<R>, d
     onError: (err: Error) => toast.error(errorText(err)),
     onSettled: () => qc.invalidateQueries({ queryKey: [BACKUPS_KEY] }),
   });
-}
-
-/** Asks with the room the monthly ZIP copy needs, then creates the schedules that are missing. */
-export function useRecommendedSetup() {
-  const t = useT();
-  const fmt = useFmt();
-  const qc = useQueryClient();
-  const confirm = useConfirm();
-  const setup = useBackupWrite(
-    (_: void) => api.post<{ created: unknown[] }>('/admin/backups/schedules/recommended', {}),
-    (r) => (r.created.length ? t('arx_bk_recommended_created').replace('{n}', String(r.created.length)) : t('arx_bk_recommended_exists')),
-  );
-  return {
-    isPending: setup.isPending,
-    ask: async () => {
-      const room = await qc.fetchQuery({ queryKey: [BACKUPS_KEY, 'storage'], queryFn: fetchStorageRoom }).catch(() => null);
-      const fits = !room || room.storageBudgetBytes === null ? t('bks_no_budget')
-        : room.copy.fits ? t('bks_copy_fits') : fill(t('bks_copy_missing'), { size: fmt.bytes(room.copy.missingBytes) });
-      if (await confirm({
-        title: t('bkp_setup_title'), message: `${fill(t('bkp_setup_msg'), { size: fmt.bytes(room?.copy.expectedBytes ?? null) })} ${fits}`,
-        confirmLabel: t('bkp_setup_ok'), tone: 'primary',
-      })) setup.mutate();
-    },
-  };
 }
 
 const deleteArchive = (key: string) => api.delete(`/admin/backups/archive?key=${encodeURIComponent(key)}`);
@@ -218,6 +194,10 @@ export function LoadError({ onRetry }: { onRetry: () => void }) {
     </Notice>
   );
 }
+
+// ─── Anchors ────────────────────────────────────────────────────────────────
+
+export const scheduleCardId = (id: string): string => `bk-ret-${id}`;
 
 // ─── Actions of a stored archive ────────────────────────────────────────────
 
