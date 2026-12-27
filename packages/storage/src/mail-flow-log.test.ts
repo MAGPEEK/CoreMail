@@ -1,7 +1,7 @@
 /**
  * 10.13: MAIL_FLOW schema 2 writer + old/new reader, pre-queue SMTP rejection
  * log (classification, per-IP budget, suppressed summary), security-event drop
- * summary, sign-in events, trace id in the stored trace.
+ * summary, trace id in the stored trace.
  * Run: node --import tsx --test src/mail-flow-log.test.ts  (in packages/storage)
  */
 import { test } from 'node:test';
@@ -20,16 +20,7 @@ const { buildMailFlowMetadata, mailFlowView, recordMailFlow, newTraceId, validTr
 const { classifyRejection, createSmtpRejectionRecorder, rejectionRow } = await import('./smtp-rejections.js');
 const { createSecurityEventRecorder } = await import('./security-events.js');
 const { createMinuteBudget, createSuppressedCounter } = await import('./log-sampler.js');
-const { setLogEventSink } = await import('./log-forwarding/index.js');
-const { signInFields, emitSignIn, resetSignInThrottle, SIGN_IN_REPEAT_WINDOW_MS } = await import('./auth/sign-in-events.js');
 const { sanitizeTrace } = await import('./message-trace.js');
-type Ev = { category: string; action: string; outcome?: string; fields: Record<string, unknown> };
-
-function captureEvents(): { events: Ev[]; stop: () => void } {
-  const events: Ev[] = [];
-  setLogEventSink((e) => { events.push(e as Ev); });
-  return { events, stop: () => setLogEventSink(null) };
-}
 
 const TRACE = 'f3b0c2a4-1111-4222-8333-444455556666';
 
@@ -77,18 +68,12 @@ test('reader: a new row and an old row read the same', () => {
   assert.equal(mailFlowView('x').recipients.length, 0);
 });
 
-test('recordMailFlow writes the row and forwards a mailflow event', async () => {
-  const cap = captureEvents();
+test('recordMailFlow writes the row', async () => {
   created.length = 0;
   await recordMailFlow({ service: 'smtp-server', message: 'm', direction: 'INBOUND', status: 'REJECTED', envelopeFrom: 'a@x.test', recipients: ['b@y.test'], messageId: '<x@y>', traceId: TRACE, reason: 'DMARC' });
-  cap.stop();
   assert.equal(created.length, 1);
   assert.equal(created[0]!['category'], 'MAIL_FLOW');
   assert.equal(created[0]!['messageId'], '<x@y>');
-  assert.equal(cap.events.length, 1);
-  assert.deepEqual([cap.events[0]!.category, cap.events[0]!.action, cap.events[0]!.outcome], ['mailflow', 'email.rejected', 'failure']);
-  assert.deepEqual(cap.events[0]!.fields['trace'], { id: TRACE });
-  assert.deepEqual((cap.events[0]!.fields['email'] as { to: unknown }).to, { address: ['b@y.test'] });
 });
 
 test('trace id: generated ids are valid, sanitizeTrace keeps a valid id and drops a bad one', () => {
@@ -125,23 +110,18 @@ test('rejection row: compact, recipients capped, trace id kept', () => {
   assert.deepEqual(m['trace'], { id: TRACE });
 });
 
-test('rejections: per-IP budget per minute, only stored ones forwarded, suppressed ones summarised', async () => {
+test('rejections: per-IP budget per minute, suppressed ones summarised', async () => {
   let now = 1_700_000_000_000;
   const rows: Array<{ message: string; metadata: Record<string, unknown> }> = [];
   const rec = createSmtpRejectionRecorder({ sink: { write: async (r) => { rows.push(r); } }, perIpPerMinute: 2, globalPerMinute: 100, now: () => now });
-  const cap = captureEvents();
   for (let i = 0; i < 5; i++) await rec.record({ stage: 'rcpt', reply: '550 5.1.1 User unknown', ip: '203.0.113.9', from: 'a@b', recipients: [`u${i}@c`] });
   await rec.record({ stage: 'rcpt', reply: '550 5.1.1 User unknown', ip: '203.0.113.10', recipients: ['z@c'] });
   assert.equal(rows.length, 3, '2 for the flooding IP + 1 for the other');
-  // 10.13 review: the overflow is forwarded only as the summary
-  assert.equal(cap.events.filter((e) => e.action === 'smtp.rcpt.rejected').length, 3, 'only rows within budget are forwarded');
   await rec.flush();
-  cap.stop();
   const summary = rows[3]!;
   assert.equal(summary.metadata['reason'], 'suppressed');
   assert.equal(summary.metadata['suppressed'], 3);
   assert.deepEqual(summary.metadata['top'], [{ key: '203.0.113.9', count: 3 }]);
-  assert.ok(cap.events.some((e) => e.action === 'smtp.rejections.suppressed'));
   // nothing suppressed → no summary row; a new minute → new budget
   await rec.flush();
   assert.equal(rows.length, 4);
@@ -149,22 +129,19 @@ test('rejections: per-IP budget per minute, only stored ones forwarded, suppress
   assert.equal(await rec.record({ stage: 'rcpt', reply: '550 5.1.1 x', ip: '203.0.113.9' }), true);
 });
 
-test('security events: stored ones forwarded, dropped ones counted and summarised once', async () => {
+test('security events: dropped ones counted and summarised once', async () => {
   const sums: unknown[] = [];
+  let stored = 0;
   const rec = createSecurityEventRecorder({
     perIpPerMinute: 1, globalPerMinute: 100, now: () => 0,
-    sink: { write: async () => undefined }, summarySink: async (s) => { sums.push(s); },
+    sink: { write: async () => { stored++; } }, summarySink: async (s) => { sums.push(s); },
   });
-  const cap = captureEvents();
   for (let i = 0; i < 4; i++) await rec.record({ type: 'AUTH_FAILURE', ip: '198.51.100.1', protocol: 'imap', target: 'a@b.test' });
-  assert.equal(cap.events.filter((e) => e.action === 'security.auth_failure').length, 1);
-  assert.deepEqual((cap.events[0]!.fields['source'] as { ip: string }).ip, '198.51.100.1');
+  assert.equal(stored, 1);
   const sum = await rec.flushSuppressed!();
-  cap.stop();
   assert.equal(sum?.total, 3);
   assert.deepEqual(sum?.top, [{ key: '198.51.100.1', count: 3 }]);
   assert.equal(sums.length, 1);
-  assert.ok(cap.events.some((e) => e.action === 'security.events.suppressed'));
   assert.equal(await rec.flushSuppressed!(), null, 'drained');
 });
 
@@ -178,34 +155,6 @@ test('sampler helpers', () => {
   assert.equal(c.drain(), null);
   c.add('x'); c.add('x'); c.add('y');
   assert.deepEqual(c.drain()?.top, [{ key: 'x', count: 2 }, { key: 'y', count: 1 }]);
-});
-
-test('sign-in events: method, protocol, ip, user — forwarding only', () => {
-  assert.deepEqual(signInFields({ userId: 'u1', email: 'a@b.test', ip: '192.0.2.5', protocol: 'imap', method: 'app-password' }), {
-    user: { id: 'u1', name: 'a@b.test' }, source: { ip: '192.0.2.5' }, network: { protocol: 'imap' }, authentication: { method: 'app-password' },
-  });
-  const cap = captureEvents();
-  created.length = 0;
-  emitSignIn({ userId: 'u1', email: 'a@b.test', ip: '192.0.2.5', protocol: 'web', method: 'sso', mfa: false, surface: 'webmail' });
-  cap.stop();
-  assert.deepEqual([cap.events[0]!.category, cap.events[0]!.action, cap.events[0]!.outcome], ['authentication', 'user.login', 'success']);
-  assert.equal(created.length, 0, 'no database row per sign-in');
-});
-
-test('sign-in events: a mail client re-authenticating every request is forwarded once per window; web always', () => {
-  resetSignInThrottle();
-  const cap = captureEvents();
-  const eas = { userId: 'u1', email: 'a@b.test', ip: '192.0.2.5', protocol: 'activesync', method: 'app-password' as const };
-  const T = 1_000_000;
-  assert.equal(emitSignIn(eas, T), true);
-  assert.equal(emitSignIn(eas, T + 1000), false);
-  assert.equal(emitSignIn({ ...eas, ip: '192.0.2.6' }, T + 1000), true, 'another address is a new sign-in');
-  assert.equal(emitSignIn(eas, T + SIGN_IN_REPEAT_WINDOW_MS), true);
-  const web = { ...eas, protocol: 'web', method: 'password' as const };
-  assert.equal(emitSignIn(web, T), true);
-  assert.equal(emitSignIn(web, T + 1), true);
-  cap.stop();
-  assert.equal(cap.events.length, 5);
 });
 
 test('rawHeaderFacts reads Message-ID, folded Subject and header From of a raw submission', () => {

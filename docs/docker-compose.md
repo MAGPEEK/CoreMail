@@ -464,7 +464,7 @@ Without CoreMail: download the object and run
 `BACKUP_ENCRYPTION_KEY=<64 hex> node scripts/decrypt-backup.mjs in.zip.enc out.zip`
 ([deployment-security.md §4](deployment-security.md#4-encrypted-backups)). The minimal variant
 has no bucket — set the `S3_*` variables or rely on the dump + `coremail-data` backup.
-Schedules („Empfohlene Sicherung einrichten"), the database backup scope, restoring stored
+Schedules (nothing runs automatically until you create them), the database backup scope, restoring stored
 archives and what the built-in backups do not cover: [backup.md](backup.md).
 
 **Pre-migration dumps:** before a destructive schema update (only with

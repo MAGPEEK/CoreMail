@@ -1,11 +1,10 @@
 /**
- * 10.13.0 owner action audit: row shape, forwarding, no secrets, toggle.
+ * 10.13.0 owner action audit: row shape, no secrets, toggle.
  * Run: node --import tsx --test src/owner-audit.test.ts  (in packages/storage)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { OwnerAuditDeps, OwnerAuditRow } from './owner-audit.js';
-import type { LogEvent } from './log-forwarding/index.js';
 
 process.env['DATABASE_URL'] ??= 'postgresql://test:test@localhost:5432/coremail_test';
 process.env['JWT_SECRET'] ??= 'test-jwt-secret-0123456789abcdef0123456789';
@@ -13,7 +12,6 @@ process.env['PEPPER'] ??= 'test-pepper-0123456789abcdef0123456789abcd';
 (globalThis as unknown as { __prisma: unknown }).__prisma = { $on: () => undefined };
 
 const { recordOwnerAction, ruleAuditSummary, ruleForwardTargets } = await import('./owner-audit.js');
-const { setLogEventSink } = await import('./log-forwarding/index.js');
 
 function deps(enabled = true): OwnerAuditDeps & { rows: OwnerAuditRow[] } {
   const rows: OwnerAuditRow[] = [];
@@ -25,25 +23,16 @@ function deps(enabled = true): OwnerAuditDeps & { rows: OwnerAuditRow[] } {
   };
 }
 
-test('writes a row with actor = user, target = own mailbox, and emits an audit event', async () => {
-  const events: LogEvent[] = [];
-  setLogEventSink((e) => events.push(e));
-  try {
-    const d = deps();
-    assert.equal(await recordOwnerAction({ userId: 'u1', action: 'mailbox.owner.purge', changes: { purged: 3 }, ipAddress: '10.0.0.1' }, d), true);
-    const row = d.rows[0]!;
-    assert.equal(row.actorId, 'u1');
-    assert.equal(row.actorEmail, 'anna@x.test');
-    assert.equal(row.targetType, 'mailbox');
-    assert.equal(row.targetId, 'mb1');
-    assert.deepEqual(row.changes, { purged: 3, mailboxId: 'mb1' });
-    assert.equal(events.length, 1);
-    assert.equal(events[0]!.category, 'audit');
-    assert.equal(events[0]!.action, 'mailbox.owner.purge');
-    assert.deepEqual(events[0]!.fields['source'], { ip: '10.0.0.1' });
-  } finally {
-    setLogEventSink(null);
-  }
+test('writes a row with actor = user, target = own mailbox', async () => {
+  const d = deps();
+  assert.equal(await recordOwnerAction({ userId: 'u1', action: 'mailbox.owner.purge', changes: { purged: 3 }, ipAddress: '10.0.0.1' }, d), true);
+  const row = d.rows[0]!;
+  assert.equal(row.actorId, 'u1');
+  assert.equal(row.actorEmail, 'anna@x.test');
+  assert.equal(row.targetType, 'mailbox');
+  assert.equal(row.targetId, 'mb1');
+  assert.equal(row.ipAddress, '10.0.0.1');
+  assert.deepEqual(row.changes, { purged: 3, mailboxId: 'mb1' });
 });
 
 test('mailbox.owner.* follows the audit toggle; credential events are always written', async () => {

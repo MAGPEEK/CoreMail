@@ -1,6 +1,6 @@
 # CoreMail Helm chart
 
-Deploys CoreMail (default: 10.26.0) on Kubernetes the same way as the reference
+Deploys CoreMail (default: 11.0.0) on Kubernetes the same way as the reference
 Docker Compose setup (`infra/docker/docker-compose.yml`): **one app pod**
 running `magpeek/coremail-app` (all services under supervisord), plus
 PostgreSQL, Redis (with authentication), MinIO (`pgsty/minio`, pinned by digest),
@@ -9,8 +9,8 @@ with a PVC) or an external endpoint.
 
 | | |
 |---|---|
-| Chart version | `3.26.0` (independent SemVer of the chart; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
-| App version | `10.26.0` → image `magpeek/coremail-app:10.26.0` |
+| Chart version | `4.0.0` (independent SemVer of the chart; 4.x = CoreMail 11.x: log forwarding removed, set `app.schemaSync.backupClaim` or `skipBackup` for the rollout if it was ever saved; 3.x = CoreMail 10.x, see "Upgrading to chart 3.0"; 2.x = 9.x values) |
+| App version | `11.0.0` → image `magpeek/coremail-app:11.0.0` |
 | Kubernetes | ≥ 1.25 |
 | Chart dependencies | none (installs without access to third-party chart repositories) |
 
@@ -223,7 +223,7 @@ requires that password from every other address and the app sends it, so
 `rspamd.secureIp` can be reduced to `[127.0.0.1, "::1"]`. For an external rspamd,
 set the same value as its controller `password`/`enable_password`.
 
-**External PostgreSQL ≥ 17:** the image ships `pg_dump` 16, which cannot dump a
+**External PostgreSQL ≥ 19:** the image ships `pg_dump` 18, which cannot dump a
 newer server. Automatic schema changes that only add unique constraints still
 run (the optional pre-migration dump is skipped with a warning), but a
 destructive change with `app.schemaSync.allowDataLoss` needs
@@ -450,7 +450,9 @@ mailService:
   folders and messages are deleted with them) — set `app.schemaSync.backupClaim`
   (or `app.schemaSync.skipBackup=true` after your own backup) for the 9.5 → 10.0
   rollout when rooms exist, otherwise the init container stops without changes
-  and its log names these two values. Any
+  and its log names these two values. 11.0.0 retires `log_forwarding_settings`
+  the same way; the rollout needs one of these values when log forwarding was
+  ever saved. Any
   other warning (dropped table/column with data, type change, removed enum
   value) fails the init container and nothing is changed. After a backup, set
   `app.schemaSync.allowDataLoss=true` plus either `app.schemaSync.backupClaim`

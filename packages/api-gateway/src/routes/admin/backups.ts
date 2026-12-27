@@ -24,7 +24,7 @@
  *   GET  /backup/admin/archives/browse/{folders,messages}?job=|key= — list the messages in a backup (never their text)
  *   POST /backup/admin/restore-items   — restore messages, a folder or everything of a backup as a job
  *   POST /backup/admin/archives/download-items — the same selection as .eml / ZIP
- *   POST /backup/admin/schedules/recommended — 9.3: "Empfohlene Sicherung einrichten"
+ *   POST /backup/admin/schedules/recommended — 9.3: creates the missing recommended schedules (API only)
  */
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -373,15 +373,18 @@ adminBackupsRouter.get('/schedules', async (req: Request, res: Response) => {
 });
 
 adminBackupsRouter.post('/schedules', async (req: Request, res: Response) => {
+  const status = await forward(req, res, 'POST', '/backup/admin/schedules', JSON.stringify(req.body ?? {}));
+  const success = status >= 200 && status < 300;
   audit({
     actorId: req.apiUser!.userId,
     actorEmail: req.apiUser!.email,
     action: 'backup.schedule.create',
     targetType: 'backup_schedule',
     changes: req.body as Record<string, unknown>,
+    success,
+    ...(success ? {} : { errorMsg: `HTTP ${status}` }),
     ...auditContext(req),
   });
-  await forward(req, res, 'POST', '/backup/admin/schedules', JSON.stringify(req.body ?? {}));
 });
 
 adminBackupsRouter.put('/schedules/:id', async (req: Request, res: Response) => {
@@ -504,7 +507,7 @@ adminBackupsRouter.delete('/jobs/:id', async (req: Request, res: Response) => {
   await forward(req, res, 'DELETE', `/backup/admin/jobs/${encodeURIComponent(id)}`);
 });
 
-// 9.3: "Empfohlene Sicherung einrichten" — creates the missing nightly system + full backup schedules
+// 9.3, API only since 11.0: creates the missing nightly system + full backup schedules
 adminBackupsRouter.post('/schedules/recommended', async (req: Request, res: Response) => {
   audit({
     actorId: req.apiUser!.userId,

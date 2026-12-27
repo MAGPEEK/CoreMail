@@ -1,8 +1,8 @@
-# Audit log: owner actions and log retention
+# Audit log: owner actions, JSON Lines export and log retention
 
-This page covers two 10.13.0 additions to the audit log (BCP → Audit-Log): the audit
-of what account owners do in their own mailbox, and the configurable retention of
-the server's logs.
+This page covers the 10.13.0 additions to the audit log (BCP → Audit-Log): the audit
+of what account owners do in their own mailbox, the request id and the JSON Lines
+export, and the configurable retention of the server's logs.
 
 ## Owner actions
 
@@ -30,12 +30,47 @@ contains message content, condition values, passwords, hashes, TOTP secrets or
 backup codes.
 
 Credential actions (`user.*`) are always written. `mailbox.owner.*` follows the
-global audit switch (`auditLogEnabled`). Every written row is also handed to log
-forwarding (category `audit`).
+global audit switch (`auditLogEnabled`).
 
 Writer: `recordOwnerAction()` in `packages/storage/src/owner-audit.ts`. It never
 throws, so an audit failure never breaks the user's action. The REST helpers are in
 `packages/api-gateway/src/lib/owner-audit.ts`.
+
+## Request id and JSON Lines export
+
+AuditLog rows written by the api-gateway audit helper (the explicit rows of the admin routes and
+the automatic row of every admin write or sensitive read) carry `requestId` — the `X-Request-Id`
+of the request (the gateway accepts a client value of 8–64 word characters, otherwise
+generates one). Rows written by storage helpers (sign-in, mailbox access, folder permissions,
+automatic blocks, send limits, owner actions) have none. The column is in every export
+(CSV column, JSON, PDF, JSON Lines).
+
+`GET /api/v1/admin/audit-log/export.jsonl` — one JSON object per line, **oldest first** in
+(timestamp, id) order, for a SIEM that pulls the audit log. Same filters, scope rules and
+signature header as the other exports.
+
+| Parameter | Meaning |
+|---|---|
+| `since` | an ISO time (entries at or after it) or the id of the last entry received (entries strictly after it); an unknown id → `400 INVALID_CURSOR` |
+| `limit` | 1–10 000, default 1 000 |
+| `addresses` | `clear` (default) or `hmac` (see below) |
+
+Response headers: `X-CoreMail-Export-Next-Cursor` (id of the last entry of the page — pass it as
+`since`), `X-CoreMail-Export-Has-More` (`true` when the page was full), `X-CoreMail-Export-Entries`,
+`X-CoreMail-Signature`, `X-CoreMail-Export-Generated-At`. Each pull is itself audited.
+
+Pull loop: start with an ISO `since`, then pass the cursor until `Has-More` is `false`. A row
+committed late with an earlier timestamp can fall behind a cursor; collectors that need every
+row overlap their pulls (e.g. `since` = last pull time − 1 minute) and de-duplicate by `id`.
+
+`addresses=hmac` replaces every e-mail address in any field (also in `changes`, target names and
+error texts) by `hmac:<32 hex>` = the first 128 bits of HMAC-SHA256(key, lower-cased trimmed
+address). The same address always gives the same value, so correlations keep working, but the
+address is not readable. Fields named `message_id` are left alone. Without a usable key addresses
+become `[redacted]`, never clear. The key is HKDF-SHA256 over the master key for secrets at rest
+(`MFA_ENCRYPTION_KEY`, else derived from `JWT_SECRET` + `PEPPER`), salt `coremail-log-forwarding`
+(a fixed value, kept so that pseudonyms stay the same across versions), info `address-hmac-v1`,
+32 bytes. Setting or rotating any of these secrets changes every value.
 
 ## Log retention
 

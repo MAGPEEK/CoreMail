@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v11.0.0** — Nicht abwärtskompatibel: Log-Weiterleitung entfernt. Backup-Einstellungen als eigene Seite mit den Reitern Zeitpläne, Aufbewahrung, Speicher und Schutz; eigene Zeitpläne mit Vorschlag, die monatliche ZIP-Kopie als eigener Zeitplan; der Server ermittelt den Speicher für Sicherungen selbst; die System-Sicherung funktioniert mit PostgreSQL 17 und 18 ([Release Notes](releases/v11.0.0.md)).
 - **v10.26.0** — Backup & Restore neu aufgebaut: Aufbewahrung nach Tag, Woche, Monat und Jahr, Anheften, geführte Wiederherstellung einzelner Nachrichten, Kontakte, Notizen und Aufgaben, inkrementelle Sicherung mit dedupliziertem Speicher, monatliche ZIP-Kopie, Übernahme alter ZIP-Sicherungen ([Release Notes](releases/v10.26.0.md)).
 - **v10.25.1** — Admin-Panel: lesbare kleine Schrift, die Anzeigegröße folgt der Textgröße des Browsers, Druck-Zustand an Schaltflächen und Links, Korrekturen am Menü „Anzeige“ der Übersicht ([Release Notes](releases/v10.25.1.md)).
 - **v10.25.0** — Admin-Panel: Passwort-Generator in den Postfach-Dialogen, kompakte Karte „Angriffs-Erkennung“, Menüpunkt „MCP“ ([Release Notes](releases/v10.25.0.md)).

@@ -18,11 +18,16 @@ export interface ScheduleData extends Partial<Record<KeepField, number | null>> 
   targetUserId: string | null;
   retentionDays: number;
   enabled: boolean;
-  /** The monthly ZIP copy of the recommended setup; never taken from a request. */
+  /** The monthly ZIP copy (at most one schedule); set on create only. */
   secondCopy?: boolean;
 }
 
-export type ScheduleInput = { ok: true; data: Partial<ScheduleData> } | { ok: false; error: string };
+export type ScheduleInput = { ok: true; data: Partial<ScheduleData> } | { ok: false; error: string; code?: string };
+
+/** What makes a schedule the monthly ZIP copy. Only the newest one is kept: the age rule must not keep the previous copy as well. */
+export const COPY_VALUES = { scope: 'full', format: 'zip', targetUserId: null, retentionDays: 1, keepLast: 1, secondCopy: true } as const satisfies Partial<ScheduleData>;
+/** Once a month, every month: one time on one day from 1 to 28. */
+const MONTHLY_CRON = /^\d{1,2}\s+\d{1,2}\s+(0?[1-9]|1\d|2[0-8])\s+\*\s+\*$/;
 
 const RETENTION_MIN = 1;
 const RETENTION_MAX = 3650;
@@ -39,7 +44,9 @@ export function parseRetentionDays(n: unknown, field: string): { ok: true; days:
  * Validates a create (`partial=false`) or update body. Full backups are ZIP
  * archives or incremental (snapshot), any other format becomes zip;
  * `scope: 'user'` needs a target user. `current` is the stored row for updates,
- * so the scope/target combination is checked on the merged result.
+ * so the scope/target combination is checked on the merged result. The monthly
+ * ZIP copy (`secondCopy`, create only) has fixed values: a body may leave them
+ * out or repeat them, never change them.
  */
 export function parseScheduleInput(body: unknown, current?: ScheduleData): ScheduleInput {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
@@ -83,6 +90,25 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
     if (typeof b['enabled'] !== 'boolean') return { ok: false, error: 'enabled must be a boolean' };
     out.enabled = b['enabled'];
   }
+  if (b['secondCopy'] !== undefined) {
+    if (typeof b['secondCopy'] !== 'boolean') return { ok: false, error: 'secondCopy must be a boolean' };
+    if (current && b['secondCopy'] !== (current.secondCopy ?? false)) {
+      return { ok: false, error: 'Ein vorhandener Zeitplan kann nicht zur monatlichen ZIP-Kopie werden und umgekehrt', code: 'BACKUP_COPY_SWITCH' };
+    }
+  }
+  if (current ? current.secondCopy : b['secondCopy'] === true) {
+    const fixed: Partial<ScheduleData> = COPY_VALUES;
+    for (const f of ['scope', 'format', 'targetUserId', 'retentionDays', ...KEEP_FIELDS] as const) {
+      // the panel sends the stored values back
+      if (out[f] !== undefined && out[f] !== (fixed[f] ?? null) && !(current && out[f] === (current[f] ?? null))) {
+        return { ok: false, error: `Die monatliche ZIP-Kopie ist immer eine vollständige ZIP-Sicherung aller Postfächer, und nur die neueste bleibt (${f})`, code: 'BACKUP_COPY_FIXED' };
+      }
+    }
+    if (out.cron !== undefined && out.cron !== current?.cron && !MONTHLY_CRON.test(out.cron)) {
+      return { ok: false, error: 'Die ZIP-Kopie läuft einmal im Monat, an einem Tag von 1 bis 28 (cron: "M H T * *")', code: 'BACKUP_COPY_MONTHLY' };
+    }
+    if (create) Object.assign(out, COPY_VALUES);
+  }
 
   const scope = out.scope ?? current?.scope ?? 'full';
   const target = out.targetUserId !== undefined ? out.targetUserId : (current?.targetUserId ?? null);
@@ -95,9 +121,6 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
     const forced = scope === 'system' ? 'pgdump' : wanted === 'snapshot' ? 'snapshot' : 'zip';
     if (out.scope !== undefined || out.format !== undefined || current?.format !== forced) out.format = forced;
     if (target) out.targetUserId = null;
-  }
-  if (current?.secondCopy && ((out.scope ?? 'full') !== 'full' || (out.format ?? 'zip') !== 'zip')) {
-    return { ok: false, error: 'Die monatliche ZIP-Kopie ist immer eine vollständige ZIP-Sicherung aller Postfächer' };
   }
   if (create) {
     out.scope = scope;
@@ -212,11 +235,7 @@ export function recommendedSchedules(
   }
   // a copy that is switched off was switched off on purpose
   if (!existing.some((s) => s.secondCopy || (s.enabled && s.scope === 'full' && s.format !== 'snapshot'))) {
-    // only the newest one: the age rule must not keep the previous copy as well
-    out.push({
-      name: 'Empfohlen: Monatliche ZIP-Kopie aller Postfächer', cron: monthlyCronAfter(fullCron), scope: 'full',
-      format: 'zip', targetUserId: null, retentionDays: 1, keepLast: 1, enabled: true, secondCopy: true,
-    });
+    out.push({ name: 'Empfohlen: Monatliche ZIP-Kopie aller Postfächer', cron: monthlyCronAfter(fullCron), enabled: true, ...COPY_VALUES });
   }
   return out;
 }

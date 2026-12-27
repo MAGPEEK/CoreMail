@@ -84,7 +84,6 @@ test('schedule input: a ZIP schedule keeps its format in an edit, the switch cha
   assert.equal((created({}) as ScheduleData).format, 'zip');
   assert.equal((created({ format: 'zip' }) as ScheduleData).format, 'zip');
   assert.equal((created({ scope: 'user', targetUserId: 'u', format: 'mbox' }) as ScheduleData).format, 'mbox');
-  assert.ok(!('secondCopy' in (created({ secondCopy: true }) as ScheduleData)), 'never taken from a request');
 });
 
 test('failure notice text (German, no secrets)', () => {

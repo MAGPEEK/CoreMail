@@ -14,7 +14,6 @@ import {
   migratePrivateKeysAtRestLocked, type PrivateKeyMigrationRedis,
   startWebmailPolicySubscriber,
 } from '@coremail/storage';
-import { startLogForwarding } from '@coremail/storage';
 import {
   getRedisClient, createLogger, startAuthInvalidationSubscriber,
   installAsyncErrorHandling, installProcessGuards, errorMiddleware, parseTrustProxy, verifyAccessToken,
@@ -607,7 +606,6 @@ async function start() {
   mcpLiveConnections.attachInvalidation();
   startMcpSettingsSubscriber(); // switch / allowlist changes of other gateway instances
   startAuthInvalidationSubscriber();
-  startLogForwarding('api-gateway'); // 10.13: SIEM log forwarding (docs/log-forwarding.md)
   // 10.5: block list / exceptions cache + reload subscriber; notice flusher + purge
   startAttackProtection();
   startAttackProtectionWorker();

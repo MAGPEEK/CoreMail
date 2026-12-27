@@ -15,25 +15,30 @@ certificate private keys ([certificates.md](certificates.md#private-keys-at-rest
 
 ## 1. Automation (schedules)
 
-Nothing is backed up automatically until a schedule exists. **BCP → Backup & Restore →
-Zeitpläne → „Empfohlene Sicherung einrichten"** creates (only what is missing, never silently):
+Nothing is backed up automatically until a schedule exists. Create the schedules in **BCP → Backup & Restore →
+Einstellungen → Zeitpläne → "Zeitplan erstellen"**. For all mailboxes and for the database the dialog offers a suggestion
+("Vorschlag") that fills in the values below. **A new installation needs at least the first two**:
 
-| Schedule | Scope | Default time (UTC) | Retention |
+| Schedule | Scope | Suggested time (UTC) | Suggested retention |
 |---|---|---|---|
-| Empfohlen: Tägliche System-Sicherung (Datenbank) | `system` | 30 minutes before the full backup (01:30) | `BACKUP_RETENTION_DAYS` (compose default 30, else 14) |
-| Empfohlen: Tägliche Sicherung aller Postfächer | `full`, incremental (section 5a) | `BACKUP_SCHEDULE` (default `0 2 * * *`) | same |
-| Empfohlen: Monatliche ZIP-Kopie aller Postfächer | `full`, ZIP | first of the month | only the newest copy (section 5b) |
+| Mailbox backup (all mailboxes) | `full`, incremental (section 5a) | daily 02:00 | 7 days, plus 7 daily, 4 weekly and 6 monthly backups (section 1a) |
+| System backup (database) | `system` (section 4) | daily 01:30 | 30 days |
+| Monthly ZIP copy (optional) | `full`, ZIP | one day of the month | only the newest copy (section 5b) |
 
-The first two also keep 7 daily, 4 weekly and 6 monthly backups (section 1a). Schedules that already exist
-are not changed. The monthly copy is left out while an enabled schedule writes full ZIP backups; it is offered again
-once that schedule is incremental. The button first asks and names the room the copy needs.
+When a schedule of the kind exists, the suggestion is 30 minutes after the latest one. The monthly ZIP copy is a kind of its own in
+the dialog ("Art der Sicherung"); the dialog names the room it needs. Retention is changed in the tab "Aufbewahrung".
+
+For scripts, `POST /api/v1/admin/backups/schedules/recommended` still creates what is missing of the three at once, and never
+changes a schedule that exists. Its times and retention: system backup 30 minutes before the mailbox backup, mailbox backup at
+`BACKUP_SCHEDULE` (default `0 2 * * *`), both kept for `BACKUP_RETENTION_DAYS` (compose default 30, else 14) plus the 7 daily,
+4 weekly and 6 monthly backups, the copy on the first of the month. The copy is left out while an enabled schedule writes full ZIP backups.
 
 The admin panel creates incremental schedules and backups only. A schedule that writes ZIP or MBOX keeps its format,
 also when it is edited; the settings show what its backups take and the button "Auf inkrementell umstellen". Nothing is
 switched by an update. "Postfach als Datei exportieren" still makes a ZIP or MBOX file, with a case reference if wanted.
 The API and the CLI keep the choice of the format, and ZIP as the default.
 
-`BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of this button (before 9.3
+`BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of that API route, not of the dialog (before 9.3
 they were documented as "daily full backup" but nothing read them). The Zeitpläne tab shows what
 the configured schedules cover and what they do not. The page warns when no enabled full backup
 schedule exists; the backup-service logs the same warning at start.
@@ -294,8 +299,8 @@ Scope `system` writes, encrypted, to `system/<day>/<jobId>/`:
 - `coremail-db.dump.enc` — `pg_dump --format=custom` of the CoreMail database: users, password
   hashes, settings, certificates and their private keys, DKIM keys, rules, calendars, contacts,
   contact groups, mail metadata (every table). Connection data come from `DATABASE_URL` (as PG* environment variables, never on
-  the command line). The app image ships `pg_dump` 16 — a newer PostgreSQL server cannot be
-  dumped with it (the job fails with the pg_dump message).
+  the command line). The app image ships `pg_dump` 18 — a newer PostgreSQL server (≥ 19)
+  cannot be dumped with it (the job fails with the pg_dump message).
 - `objects-manifest.tsv.enc` — key and size of every object in the mail object store at that
   time, to verify a restored `coremail-data` volume / bucket.
 
@@ -306,10 +311,38 @@ the dump contains private keys and password hashes).
 
 1. Restore `.env` (all secrets, especially `BACKUP_ENCRYPTION_KEY`, `JWT_SECRET`, `PEPPER`).
 2. Restore the object store (`coremail-data` volume or S3 bucket) from your volume backup.
-3. Start only PostgreSQL, restore the dump:
-   `docker exec -i coremail-postgres pg_restore -U coremail -d coremail --clean --if-exists < coremail-db.dump`
+3. Start only PostgreSQL and restore the dump with the **version 18** client tools
    (download the dump decrypted from the BCP of a running instance, or
    `node scripts/decrypt-backup.mjs coremail-db.dump.enc coremail-db.dump` with the key).
+   Since 11.0.0 `pg_restore` in the bundled `postgres:16` container cannot read it
+   ("unsupported version (1.16) in file header"), so a one-off container that shares the
+   network of the database runs it. It connects through 127.0.0.1, where the bundled database
+   asks for no password.
+
+   Docker Compose:
+
+   ```bash
+   docker run --rm -i --network container:coremail-postgres postgres:18-alpine \
+     pg_restore -h 127.0.0.1 -U coremail -d coremail --clean --if-exists < coremail-db.dump
+   ```
+
+   Kubernetes (bundled PostgreSQL, release `coremail`; the temporary container ends after an hour):
+
+   ```bash
+   kubectl -n coremail scale deploy/coremail --replicas=0
+   kubectl -n coremail debug pod/coremail-postgresql-0 --image=postgres:18-alpine -c pg-restore -- sleep 3600
+   # once the container runs:
+   kubectl -n coremail exec -i coremail-postgresql-0 -c pg-restore -- \
+     pg_restore -h 127.0.0.1 -U coremail -d coremail --clean --if-exists < coremail-db.dump
+   kubectl -n coremail scale deploy/coremail --replicas=1   # step 4
+   ```
+
+   External PostgreSQL: the same `pg_restore` options with its host and user (`-W` asks for the password).
+
+   One error is expected on a server before version 17 and ignored: `unrecognized configuration
+   parameter "transaction_timeout"`. `pg_restore` then ends with "errors ignored on restore: 1" and
+   exit code 1; any other error needs a look. Do not add `--exit-on-error` or
+   `--single-transaction`: both stop at that error.
 4. Start CoreMail; `coremail storage check` must report no missing objects (compare with
    `objects-manifest.tsv`).
 
@@ -317,7 +350,7 @@ If only mailboxes are lost, a restore from the mailbox backups (section 3) is en
 
 ## 4a. Object Lock (S3, 10.13)
 
-BCP → Backup & Restore → Zeitpläne → "Objektsperre für Sicherungen" (`GET/PUT
+BCP → Backup & Restore → Einstellungen → Schutz → "Objektsperre" (`GET/PUT
 /api/v1/admin/backups/object-lock`; reading needs area servers, changing it ORGANIZATION_MANAGEMENT;
 audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `GOVERNANCE` or
 `COMPLIANCE`, period 1–3650 days.
@@ -345,6 +378,16 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
   - read and set object retention, and read legal holds.
 
   **Check this before an upgrade**: earlier releases deleted ZIP backups without the rights on versions.
+- **State for the panel** (`GET …/object-lock` → `{ settings, bucket }`): `bucket.available: true`; or `false` with `reason: 'not-enabled'`
+  (bucket without Object Lock), `reason: 'not-enabled'` + `unreadable: true` (state not readable while the setting is off:
+  deletes go ahead, switching on is refused) or `reason: 'unreachable'` (state not readable while the setting is on: backups
+  fail, nothing is deleted). `detail` holds name, code and HTTP status of the storage error, never its message (a message
+  can quote the configured endpoint).
+- **Encryption state for the panel** (`GET /api/v1/admin/backups/encryption`, area servers, no audit row): `encrypted`,
+  `cipher`, `keySource` (`env` = `BACKUP_ENCRYPTION_KEY`, `derived` = from `JWT_SECRET` + `PEPPER`), `keyId` (the 8-byte id
+  of every archive header as 16 hex characters: an HMAC of a fixed label under the key, never a part of the key), `decryptKeys`
+  and `stored` (`total`, `unencrypted`, `newestUnencryptedAt`): completed backup jobs that hold a stored backup, unencrypted =
+  stored key without `.enc`. Files in the bucket without a job row are not counted. The key itself never leaves the service.
 - Without the right to read retentions the storage leaves the lock out of its answers. The first locked upload
   of every backup is therefore read back; when no lock is shown, the whole run fails. What it had stored is
   named in the failed job and removed with it.
@@ -528,8 +571,21 @@ Limits of this stage:
 
 ## 5b. Monthly ZIP copy and storage budget
 
-The recommended setup adds a schedule with `secondCopy`: a complete ZIP of every mailbox once a month, independent
-of the store. Only the newest copy is kept.
+A schedule with `secondCopy` (in the dialog: "Monatliche ZIP-Kopie") writes a complete ZIP of every mailbox once a month, independent
+of the store. Only the newest copy is kept. Over the API:
+
+```
+POST /api/v1/admin/backups/schedules   { "name": "Monthly ZIP copy", "cron": "0 5 1 * *", "secondCopy": true }
+```
+
+- Scope `full`, format `zip`, no target, `retentionDays` 1 and `keepLast` 1 are set by the server. A body that names
+  another value is refused (400 `BACKUP_COPY_FIXED`), on create and on update; name, time and `enabled` can be changed.
+- It runs once a month: `cron` is one time on one day from 1 to 28 (400 `BACKUP_COPY_MONTHLY`).
+- Only one such schedule can exist, a disabled one counts (409 `BACKUP_COPY_EXISTS`). Creating it, also with
+  `/schedules/recommended`, needs Redis (503 `SCHEDULE_LOCK_UNAVAILABLE`, try again later).
+- When the schedule is deleted, its newest copy stays. After a new schedule has written a copy, the daily pass removes
+  the old one; a pinned or locked copy stays, and so does the newest archive of a mailbox the new copy does not have.
+- `secondCopy` cannot be switched on an existing schedule (400 `BACKUP_COPY_SWITCH`). The schedule list returns it.
 
 - The previous copy of a mailbox is removed only after the new archive of that mailbox was read back with the right
   SHA-256. A mailbox whose copy failed keeps its previous one. A locked copy is removed by the first daily pass after

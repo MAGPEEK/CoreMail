@@ -1,8 +1,7 @@
 /**
- * 10.13: log forwarding admin route (settings, secret write-only, audit diff,
- * RBAC) and the audit-log JSON Lines export (`since` cursor paging, ISO since,
- * invalid cursors, request id in the entries, hmac addresses).
- * Run: node --import tsx --test --test-force-exit src/routes/admin/log-forwarding.test.ts
+ * 10.13: audit-log JSON Lines export (`since` cursor paging, ISO since, invalid
+ * cursors, request id in the entries and in the export's own audit row, hmac addresses).
+ * Run: node --import tsx --test --test-force-exit src/routes/admin/audit-log-jsonl.test.ts
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,15 +10,8 @@ import type { Server } from 'node:http';
 import { installFakePrisma, applySelect, setTestEnv } from '../../test-support/fake-prisma.js';
 
 setTestEnv();
-// rate-limit counters per scope + user (window number ignored, see drafts.test.ts)
-const rlCounters = new Map<string, number>();
-(globalThis as Record<string, unknown>)['__rateLimitRedis'] = {
-  incr: async (key: string) => { const k = key.replace(/:\d+$/, ''); const n = (rlCounters.get(k) ?? 0) + 1; rlCounters.set(k, n); return n; },
-  expire: async () => 1,
-};
 type Row = Record<string, unknown>;
 const audits: Row[] = [];
-let fwdRow: Row | null = null;
 
 // in-memory audit log honouring the where shapes of the JSONL export
 const at = (s: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, s));
@@ -72,28 +64,12 @@ installFakePrisma({
         .slice(0, q.take);
     },
   },
-  logForwardingSettings: {
-    findUnique: () => fwdRow,
-    upsert: (a) => {
-      const q = a as { create: Row; update: Row };
-      fwdRow = fwdRow ? { ...fwdRow, ...q.update, updatedAt: new Date() } : {
-        syslogEnabled: false, syslogHost: '', syslogPort: 6514, syslogTls: true, syslogAllowInsecure: false, syslogCaPem: null,
-        syslogFacility: 13, syslogAppName: 'coremail', syslogCategories: ['audit', 'security', 'authentication', 'mailflow'],
-        webhookEnabled: false, webhookUrl: '', webhookAuthHeader: null, webhookSecret: null,
-        webhookCategories: ['audit', 'security', 'authentication', 'mailflow'], redactAddresses: 'clear', forwardSubject: false,
-        ...q.create, updatedAt: new Date(),
-      };
-      return fwdRow;
-    },
-  },
 });
 
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
-const storage = await import('@coremail/storage');
 const { mountAdminRoutes } = await import('./index.js');
 const { parseSince, jsonlLimit, afterRowWhere } = await import('./audit-log.js');
-const { viewDiff } = await import('./log-forwarding.js');
 const { requestId } = await import('../../middleware/security.js');
 const { auditMiddleware } = await import('../../lib/audit.js');
 
@@ -117,11 +93,10 @@ before(async () => {
 });
 after(() => server?.close());
 
-async function call(method: string, path: string, role: string, body?: unknown, extra: Record<string, string> = {}) {
+async function call(method: string, path: string, role: string, extra: Record<string, string> = {}) {
   const r = await fetch(`${base}/api/v1/admin${path}`, {
     method,
-    headers: { authorization: `Bearer ${tok(role)}`, 'content-type': 'application/json', ...extra },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    headers: { authorization: `Bearer ${tok(role)}`, ...extra },
   });
   const text = await r.text();
   let json: Row = {};
@@ -129,80 +104,6 @@ async function call(method: string, path: string, role: string, body?: unknown, 
   return { status: r.status, headers: r.headers, text, json };
 }
 const tick = () => new Promise((r) => setTimeout(r, 20));
-
-// ─── settings route ──────────────────────────────────────────────────────────
-
-test('log forwarding: compliance area only; GET never returns the secret', async () => {
-  assert.equal((await call('GET', '/compliance/log-forwarding', 'VIEW_ONLY_ORG')).status, 403);
-  assert.equal((await call('GET', '/compliance/log-forwarding', 'SERVER_MANAGEMENT')).status, 403);
-  const r = await call('GET', '/compliance/log-forwarding', 'COMPLIANCE_MANAGEMENT');
-  assert.equal(r.status, 200);
-  const s = r.json['settings'] as { webhook: Row; syslog: Row };
-  assert.equal(s.syslog['tls'], true);
-  assert.equal(s.webhook['hasSecret'], false);
-  assert.equal('secret' in s.webhook, false);
-});
-
-test('log forwarding: validation errors name the field; secret stored encrypted, audited only as secretChanged', async () => {
-  const badHttp = await call('PUT', '/compliance/log-forwarding', 'COMPLIANCE_MANAGEMENT', { webhook: { enabled: true, url: 'http://siem.example.org/in' } });
-  assert.equal(badHttp.status, 400);
-  assert.equal(badHttp.json['field'], 'webhook.url');
-  const plain = await call('PUT', '/compliance/log-forwarding', 'COMPLIANCE_MANAGEMENT', { syslog: { tls: false } });
-  assert.equal(plain.json['field'], 'syslog.allowInsecure');
-  assert.equal(fwdRow, null, 'nothing stored');
-
-  audits.length = 0;
-  const ok = await call('PUT', '/compliance/log-forwarding', 'COMPLIANCE_MANAGEMENT', {
-    webhook: { enabled: true, url: 'https://siem.example.org/in', authHeader: 'X-Api-Key', secret: 'top-secret-value' },
-    redaction: { addresses: 'hmac' },
-  }, { 'x-request-id': 'req-lf-0000001' });
-  assert.equal(ok.status, 200, ok.text);
-  assert.ok(String(fwdRow!['webhookSecret']).startsWith('enc:v1:'));
-  assert.equal(ok.text.includes('top-secret-value'), false);
-  assert.equal((ok.json['settings'] as { webhook: Row }).webhook['hasSecret'], true);
-  await tick();
-  // explicit row + the audit middleware's own row: neither carries the secret, both the request id
-  assert.equal(audits.length >= 2, true, JSON.stringify(audits.map((x) => x['action'])));
-  assert.equal(JSON.stringify(audits).includes('top-secret-value'), false);
-  assert.ok(audits.every((x) => x['requestId'] === 'req-lf-0000001'));
-  const a = audits.find((x) => x['action'] === 'settings.log-forwarding.update')!;
-  assert.ok(a, 'audited');
-  const changes = a['changes'] as Row;
-  assert.equal(changes['secretChanged'], true);
-  assert.deepEqual(changes['webhook.url'], { from: '', to: 'https://siem.example.org/in' });
-  assert.deepEqual(changes['redaction.addresses'], { from: 'clear', to: 'hmac' });
-
-  // a change without `secret` keeps it
-  await call('PUT', '/compliance/log-forwarding', 'COMPLIANCE_MANAGEMENT', { webhook: { categories: ['audit'] } });
-  assert.ok(String(fwdRow!['webhookSecret']).startsWith('enc:v1:'));
-  assert.equal(storage.decryptPrivateKey(String(fwdRow!['webhookSecret'])), 'top-secret-value');
-});
-
-test('log forwarding: test send needs an enabled target', async () => {
-  fwdRow = null;
-  const r = await call('POST', '/compliance/log-forwarding/test', 'COMPLIANCE_MANAGEMENT');
-  assert.equal(r.status, 409);
-  assert.equal(r.json['code'], 'NO_TARGET');
-});
-
-test('log forwarding (10.13 review): test send is limited to 5 per admin per minute', async () => {
-  fwdRow = null;
-  rlCounters.clear();
-  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/compliance/log-forwarding/test', 'COMPLIANCE_MANAGEMENT')).status, 409);
-  const limited = await call('POST', '/compliance/log-forwarding/test', 'COMPLIANCE_MANAGEMENT');
-  assert.equal(limited.status, 429);
-  assert.equal(limited.json['code'], 'RATE_LIMITED');
-  assert.ok(Number(limited.headers.get('retry-after')) > 0);
-  // per admin: another admin is not affected
-  assert.equal((await call('POST', '/compliance/log-forwarding/test', 'ORGANIZATION_MANAGEMENT')).status, 409);
-});
-
-test('viewDiff: the CA PEM only as set / not set', () => {
-  const v = storage.viewOf(storage.DEFAULT_LOG_FORWARDING, { updatedAt: null, updatedBy: null });
-  const w = structuredClone(v);
-  w.syslog.caPem = '-----BEGIN CERTIFICATE-----…';
-  assert.deepEqual(viewDiff(v, w), { 'syslog.caPem': { from: null, to: 'set' } });
-});
 
 // ─── JSON Lines export ───────────────────────────────────────────────────────
 
@@ -246,4 +147,12 @@ test('jsonl export: ISO since is inclusive; request id and hmac addresses; bad c
   assert.equal((await call('GET', '/audit-log/export.jsonl?since=2026-99-99', 'COMPLIANCE_MANAGEMENT')).status, 400);
   assert.equal((await call('GET', '/audit-log/export.jsonl?addresses=plain', 'COMPLIANCE_MANAGEMENT')).status, 400);
   assert.equal((await call('GET', '/audit-log/export.jsonl', 'VIEW_ONLY_ORG')).status, 403);
+});
+
+test('jsonl export: the pull itself is audited with the request id', async () => {
+  await tick();
+  audits.length = 0;
+  await call('GET', '/audit-log/export.jsonl?limit=1', 'COMPLIANCE_MANAGEMENT', { 'x-request-id': 'req-jl-0000001' });
+  await tick();
+  assert.deepEqual(audits.map((a) => [a['action'], a['requestId']]), [['audit-log.export.jsonl.get', 'req-jl-0000001']]);
 });

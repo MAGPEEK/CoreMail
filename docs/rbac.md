@@ -216,7 +216,6 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 | `GET /message-trace/:id` (10.2 detail) | by id: an entry whose sender and recipients are all outside the scope answers 404 like an unknown id; related entries are filtered the same way; the stored original for the delivery path is only read from a mailbox (user / Shared Mailbox) of the scope's domains; addresses of other domains redacted |
 | `/compliance/retention*` | org |
 | `POST /compliance/retention/:id/preview` (10.13: dry run of one policy) | org (part of `/compliance/retention*`; area compliance write) |
-| `GET/PUT /compliance/log-forwarding`, `POST /compliance/log-forwarding/test` (10.13: SIEM forwarding, docs/log-forwarding.md) | org (`requireUnscoped`) — the targets receive the events of every domain; area compliance (COMPLIANCE_MANAGEMENT, Organization Management; VIEW_ONLY_ORG excluded); `PUT` audited as `settings.log-forwarding.update` (from/to diff, the webhook secret only as `secretChanged`; always logged); BCP page `/log-forwarding` is in `UNSCOPED_ONLY_PATHS` |
 
 ### dashboard
 
@@ -247,6 +246,11 @@ without the card, write for "Später"): **org**.
 COMPLIANCE retention cannot be shortened by anyone). `POST /backups/mailbox/:userId` takes an
 optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
 audit row `backup.job.download` (job owner, case reference, archive SHA-256).
+
+Tab "Schutz" of the backup settings: no new route. `GET /backups/encryption` (added fields `cipher`, `stored`) and `GET /backups/object-lock` (added
+`bucket.unreadable`) stay part of `/backups` → **org**, area servers (read: ORGANIZATION_MANAGEMENT, SERVER_MANAGEMENT,
+VIEW_ONLY_ORG; not COMPLIANCE_MANAGEMENT, not scoped admins). `stored` counts the backup jobs of all mailboxes: less than
+`GET /backups/jobs` shows the same roles, so no scope filter. Reads write no audit row.
 
 Backup lifecycle routes, all part of `/backups` → **org**, area servers (checked in the
 api-gateway and again in the backup-service). A domain-scoped admin gets 403 on them, like on the

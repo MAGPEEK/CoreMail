@@ -295,9 +295,6 @@ on `trace.id`), BCP field „Verfolgungs-ID"; the detail view relates rows by it
 none. Outbound TLS: `outbound/relay.ts` observes the TLS socket of a send
 (`withTlsObserver`) because nodemailer does not report protocol or cipher.
 
-Every row is also forwarded (`emitLogEvent`, category `mailflow`, action
-`email.<status>`; docs/log-forwarding.md).
-
 ### Pre-queue rejections (SMTP_REJECT, 10.13)
 
 What the port-25 session refuses before a message is queued is recorded as a
@@ -311,13 +308,11 @@ messages at DATA (SPF/DMARC, content verdict, size, loop). Metadata:
 too-many-recipients, loop, quota, size, sender-auth, sender-refused, content,
 policy, temporary, other — classified from the reply), `reply`, `smtp.code`,
 `source.ip`, `helo`, `envelope.from`, `email.to.address` (at most 20),
-`trace.id` at DATA. Every stored rejection is also forwarded
-(`smtp.<stage>.rejected`, category `mailflow`, outcome failure); rows are capped at
+`trace.id` at DATA. Rows are capped at
 `SMTP_REJECT_LOG_PER_IP_PER_MIN` (20) per client IP and
 `SMTP_REJECT_LOG_PER_MIN` (600) per process and minute. Once a minute the
-suppressed ones become one summary row ("x more suppressed", top addresses)
-and the event `smtp.rejections.suppressed` — the suppressed rejections are not
-forwarded one by one either. The BCP log viewer filters them
+suppressed ones become one summary row ("x more suppressed", top addresses).
+The BCP log viewer filters them
 with „Kategorie → Vor Annahme abgewiesen (SMTP)"; like MAIL_FLOW they name
 senders and recipients and are shown only with compliance access
 (`GET /admin/logs?category=SMTP_REJECT`). Retention: the system-log setting.

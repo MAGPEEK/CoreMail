@@ -299,6 +299,15 @@ test('10.0: the room/equipment admin API is gone', async () => {
   }
 });
 
+test('11.0: the log forwarding admin API is gone — answers like an unknown admin path', async () => {
+  for (const [method, path] of [['GET', ''], ['PUT', ''], ['POST', '/test']] as const) {
+    const body = method === 'GET' ? undefined : {};
+    const gone = await call('org', method, `/compliance/log-forwarding${path}`, body);
+    const unknown = await call('org', method, `/compliance/no-such-route${path}`, body);
+    assert.deepEqual([gone.status, unknown.status], [404, 404], `${method} ${path}`);
+  }
+});
+
 test('aliases: alias domain and target must be in scope', async () => {
   assert.deepEqual(ids((await call('hdA', 'GET', '/aliases')).json), ['alA', 'alAdm']);
   assert.deepEqual((await call('rmA', 'PATCH', '/aliases/alB', { active: false })).json, NOT_FOUND);

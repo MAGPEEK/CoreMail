@@ -5,7 +5,6 @@ import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { Can } from '../../components/Can.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
-import { useReportDirty } from '../../components/EditPanel.js';
 import { SaveBar } from '../../components/SaveBar.js';
 import { Toggle } from '../../components/Toggle.js';
 import { useT } from '../../i18n/useT.js';
@@ -24,16 +23,8 @@ const CARD_TITLE = 'text-base font-semibold text-fg';
 export function StorageBudget({ canWrite }: { canWrite: boolean }) {
   const t = useT();
   const { data, isError, refetch } = useStorageRoom();
-  return (
-    <div className="space-y-4">
-      <header>
-        <h3 className="text-lg font-semibold text-fg">{t('bkst_title')}</h3>
-        <p className="text-sm text-fg-muted">{t('bkst_intro')}</p>
-      </header>
-      {!data ? (isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>)
-        : <StorageView key={String(data.storageBudgetBytes)} room={data} canWrite={canWrite} />}
-    </div>
-  );
+  if (!data) return isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>;
+  return <StorageView key={String(data.storageBudgetBytes)} room={data} canWrite={canWrite} />;
 }
 
 interface LimitForm { on: boolean; text: string; bad: boolean; belowUsed: boolean; setOn: (on: boolean) => void; setText: (text: string) => void }
@@ -47,7 +38,6 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
   const [on, setOn] = useState(room.storageBudgetBytes !== null);
   const [text, setText] = useState(stored);
   const dirty = on !== (room.storageBudgetBytes !== null) || (on && text.trim() !== stored);
-  useReportDirty(dirty);
   const limit = limitInput(on, text, room.usedBytes);
   const bad = limit.bytes === undefined;
   const save = useBackupWrite((v: number | null) => api.put('/admin/backups/settings/storage', { storageBudgetBytes: v }), () => t('bks_saved'));
@@ -110,7 +100,7 @@ function AvailableCard({ room, canWrite, form }: { room: StorageRoom; canWrite: 
   return (
     <div className="space-y-4">
       <section aria-labelledby={`${id}-title`} className="card space-y-4">
-        <h4 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_avail_title')}</h4>
+        <h3 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_avail_title')}</h3>
         <div>
           {detected && (
             <p className="text-2xl font-semibold tabular-nums text-fg">
@@ -197,7 +187,7 @@ function UsageCard({ room }: { room: StorageRoom }) {
   const alt = `${t('bkst_bar_alt')}: ${segments.map((s) => `${t(SEGMENT_KEYS[s.id])} ${fmt.bytes(s.bytes)}`).join(', ')}`;
   return (
     <section aria-labelledby={`${id}-title`} className="card space-y-4">
-      <h4 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_usage_title')}</h4>
+      <h3 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_usage_title')}</h3>
       {segments.length > 0 && <UsageBar segments={segments} label={alt} />}
       <ul className="grid gap-x-4 gap-y-1 text-sm [grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))]">
         {segments.map((s) => (
@@ -220,12 +210,12 @@ function UsageCard({ room }: { room: StorageRoom }) {
 
 function RunStep({ text, size, last = false }: { text: string; size: string | null; last?: boolean }) {
   return (
-    <li className="flex min-w-[8rem] flex-1 items-start gap-2">
-      <div className="flex-1 text-sm">
+    <li className="flex items-start gap-2">
+      <div className="min-w-0 flex-1 text-sm">
         <p className="text-fg">{text}</p>
         {size && <p className="tabular-nums text-fg-muted">{size}</p>}
       </div>
-      {!last && <ArrowRight size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-subtle" />}
+      {!last && <ArrowRight size={16} aria-hidden="true" className="mt-0.5 hidden shrink-0 text-fg-subtle [@container_(min-width:32rem)]:block" />}
     </li>
   );
 }
@@ -238,10 +228,11 @@ function RunStepsCard({ room }: { room: StorageRoom }) {
   // sizes only for a previous copy that exists: before the first one there are no two copies
   const size = (bytes: number, sign = ''): string | null => (storedBytes > 0 ? `${sign}${fmt.bytes(bytes)}` : null);
   return (
-    <section aria-labelledby={`${id}-title`} className="card space-y-3">
-      <h4 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_run_title')}</h4>
+    <section aria-labelledby={`${id}-title`} className="card space-y-3 [container-type:inline-size]">
+      <h3 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_run_title')}</h3>
       <p className="text-sm text-fg-muted">{t('bkst_run_intro')}</p>
-      <ol className="flex flex-wrap gap-x-2 gap-y-3">
+      {/* by the width of the card: four columns with arrows, or a list without them */}
+      <ol className="grid gap-x-2 gap-y-3 [@container_(min-width:32rem)]:grid-cols-4">
         <RunStep text={t('bkst_step_1')} size={size(storedBytes)} />
         <RunStep text={t('bkst_step_2')} size={size(expectedBytes, '+ ')} />
         <RunStep text={t('bkst_step_3')} size={size(storedBytes + expectedBytes)} />

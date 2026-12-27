@@ -19,7 +19,7 @@ import { copyTarget, isExternalKey, type CopyTarget } from './copy-target.js';
 import { isSnapshotKey, isStoreKey, OBJECTS_PREFIX, PIM_SUFFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { prisma } from '@coremail/storage';
 import {
-  activeRetention, BackupLockStateUnknownError, checkDeletable, heldLock, lockCovers, objectLockParams, objectLockSettingsOf, ObjectLockUnverifiedError, strongestLock,
+  activeRetention, BackupLockStateUnknownError, checkDeletable, errorLabel, heldLock, lockCovers, objectLockParams, objectLockSettingsOf, ObjectLockUnverifiedError, strongestLock,
   type BucketLockState, type ObjectLock, type ObjectLockSettings,
 } from './object-lock.js';
 
@@ -49,6 +49,15 @@ const httpStatusOf = (err: unknown): number | undefined => (err as { $metadata?:
 
 let _lockState: { at: number; state: BucketLockState } | null = null;
 const LOCK_STATE_TTL_MS = 5 * 60_000;
+let _lockUnreadable: string | null = null; // what was logged last; null = readable
+
+/** Once per change, not once per deleted key. */
+function warnLockUnreadable(err: unknown, enabled: boolean): void {
+  const state = `${enabled}:${errorLabel(err)}`;
+  if (state === _lockUnreadable) return;
+  _lockUnreadable = state;
+  log.warn({ err }, `Backup bucket Object Lock state not readable${enabled ? '' : ' (Object Lock is off)'}`);
+}
 
 /**
  * 10.13: does the backup bucket have S3 Object Lock? (GetObjectLockConfiguration,
@@ -67,12 +76,14 @@ export async function bucketLockState(force = false): Promise<BucketLockState> {
       state = { available: false, reason: 'not-enabled' };
     } else if (!(await loadObjectLockSettings().catch(() => ({ enabled: true }))).enabled) {
       // unreadable (403, odd codes) while CoreMail's Object Lock is off: deletes go ahead; S3 still enforces any lock itself
-      return { available: false, reason: 'not-enabled' };
+      warnLockUnreadable(err, false);
+      return { available: false, reason: 'not-enabled', unreadable: true, detail: errorLabel(err) };
     } else {
-      log.warn({ err }, 'Backup bucket Object Lock state not readable');
-      return { available: false, reason: 'unreachable', detail: err instanceof Error ? err.message : String(err) };
+      warnLockUnreadable(err, true);
+      return { available: false, reason: 'unreachable', detail: errorLabel(err) };
     }
   }
+  _lockUnreadable = null;
   _lockState = { at: Date.now(), state };
   return state;
 }

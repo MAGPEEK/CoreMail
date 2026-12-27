@@ -21,7 +21,7 @@
 import express, { Router, type Router as RouterType, type Request, type Response } from 'express';
 import PDFDocument from 'pdfkit';
 import { prisma } from '@coremail/storage/prisma';
-import { addressHmacKey, redactValue } from '@coremail/storage';
+import { addressHmacKey, redactAddresses } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { csvCell, exportSignature, verifyExportSignature } from '../../lib/export-safety.js';
 import { redactorOf, requireUnscoped, scopeOf } from '../../middleware/admin-scope.js';
@@ -495,13 +495,13 @@ export function exportEntry(e: AuditRow): Record<string, unknown> {
 }
 
 // ─── GET /api/v1/admin/audit-log/export.jsonl ───────────────────────────────
-// 10.13: JSON Lines for SIEM pulls (docs/log-forwarding.md). Oldest first in
+// 10.13: JSON Lines for SIEM pulls (docs/audit-log.md). Oldest first in
 // (timestamp, id) order. `since` = an ISO time (entries at or after it) or the
 // id of the last entry received (entries strictly after it — the
 // X-CoreMail-Export-Next-Cursor of the previous page; an unknown id answers 400).
 // `limit` 1–10000 (default 1000); X-CoreMail-Export-Has-More says whether the
-// page was full. `addresses=hmac` replaces every address by the keyed HMAC the
-// log forwarder uses. Same filters, scope and redaction rules as the other
+// page was full. `addresses=hmac` replaces every address by a keyed HMAC
+// (storage address-redaction.ts). Same filters, scope and redaction rules as the other
 // exports; signed like them. A row committed late with an earlier timestamp can
 // fall behind a cursor — overlap the pulls (e.g. `since` = last time − 1 min).
 
@@ -573,7 +573,7 @@ adminAuditLogRouter.get('/export.jsonl', async (req: Request, res: Response) => 
   }
   const key = addresses === 'hmac' ? addressHmacKey() : null;
   const payload = entries
-    .map((e) => JSON.stringify(addresses === 'hmac' ? redactValue(exportEntry(e), { addresses: 'hmac', subject: true }, key) : exportEntry(e)))
+    .map((e) => JSON.stringify(addresses === 'hmac' ? redactAddresses(exportEntry(e), key) : exportEntry(e)))
     .map((line) => `${line}\n`).join('');
   const last = rows[rows.length - 1];
   const dateStr = new Date().toISOString().slice(0, 10);

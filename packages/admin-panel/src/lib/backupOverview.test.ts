@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, withoutTiers,
-  HEALTH_LABELS, KEEP_PRESETS, KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS,
+  HEALTH_LABELS, KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
 import { backendList } from '../../dev/backupBackend.ts';
@@ -22,7 +22,6 @@ test('every API value has a German and an English text of its own', () => {
     ['full', 'user', 'system', 'restore'].map(scopeKey),
     ['CRON', 'MANUAL', 'RESTORE'].map(triggerKey),
     ['COMPLETED', 'PARTIAL', 'FAILED', 'RUNNING', 'SKIPPED', 'INVALID_CRON', 'INVALID', null].map((s) => scheduleStatusLabel(s).key),
-    KEEP_PRESETS.map((p) => p.key),
   ];
   for (const keys of groups) {
     assert.equal(new Set(keys).size, keys.length, `duplicate text in ${keys.join()}`);
@@ -95,8 +94,6 @@ test('keep rules: empty = off, 1..3650, retention days required', () => {
   });
   assert.deepEqual(parseKeepForm({ ...form, retentionDays: '', keepDaily: '0', keepWeekly: '3651', keepMonthly: '1.5' }),
     { invalid: ['retentionDays', 'keepDaily', 'keepWeekly', 'keepMonthly'] });
-  assert.equal(withoutTiers({ keepDaily: null }), true);
-  assert.equal(withoutTiers({ keepYearly: 1 }), false);
 });
 
 test('storage estimate: rules add up, overlapping periods count once', () => {
@@ -133,4 +130,66 @@ test('an incremental full-backup part with a name clash belongs to the named mai
   const of = (mailboxId: string) => mailboxSources({ mailboxId, userId: null, email: 'a@x', shared: false }, [s]);
   assert.deepEqual(of('m1'), [s]);
   assert.deepEqual(of('m2'), []);
+});
+
+test('cadence: parsed, built back and unknown shapes stay custom', () => {
+  assert.deepEqual(parseCadence('30 1 * * 1-3,7'), { kind: 'weekly', minute: 30, hour: 1, weekdays: [0, 1, 2, 3], day: 1 });
+  assert.equal(cadenceCron({ ...parseCadence('0 2 * * 5,1'), kind: 'weekly' }), '0 2 * * 1,5');
+  assert.deepEqual(['15 * * * *', '0 2 * * *', '0 2 3 * *'].map((c) => parseCadence(c).kind), ['hourly', 'daily', 'monthly']);
+  for (const c of ['*/5 * * * *', '0 2 * * MON', '0 25 * * *', '0 2 1 * 1', '0 0 2 * * *', '0 2 * * 5-1']) assert.equal(parseCadence(c).kind, 'custom', c);
+  assert.equal(cronIntervalDays('0 2 * * 1,4'), 3.5);
+});
+
+test('cadence: next run in UTC', () => {
+  const now = new Date('2026-12-27T10:22:00Z'); // a Sunday
+  const next = (cron: string, at = now) => nextRun(cron, at)?.toISOString().slice(0, 16) ?? null;
+  assert.equal(next('0 2 * * *'), '2026-12-28T02:00');
+  assert.equal(next('30 10 * * *'), '2026-12-27T10:30');
+  assert.equal(next('5 * * * *'), '2026-12-27T11:05');
+  assert.equal(next('0 2 * * 3,5'), '2026-12-30T02:00');
+  assert.equal(next('0 2 31 * *', new Date('2027-01-31T03:00:00Z')), '2027-03-31T02:00', 'February has no 31st');
+  assert.equal(next('*/5 * * * *'), null);
+});
+
+test('suggestion: default time, then 30 minutes after the latest schedule of the kind', () => {
+  assert.equal(suggestSchedule('full', []).cron, '0 2 * * *');
+  assert.deepEqual([suggestSchedule('system', []).cron, suggestSchedule('system', []).retentionDays], ['30 1 * * *', 30]);
+  const full = suggestSchedule('full', [
+    { scope: 'full', cron: '0 2 * * *' }, { scope: 'full', cron: '45 23 * * 1' }, { scope: 'full', cron: '0 5 1 * *', secondCopy: true },
+    { scope: 'system', cron: '0 6 * * *' }, { scope: 'full', cron: '*/5 * * * *' },
+  ]);
+  assert.deepEqual([full.cron, full.shifted], ['15 0 * * *', true]);
+});
+
+test('manual retention: cut-off date and when saving asks first', () => {
+  assert.equal(retentionCutoffDate(45, new Date('2026-12-27T12:00:00Z')).toISOString().slice(0, 10), '2026-11-12');
+  assert.deepEqual([[null, 30], [45, 30], [30, 45], [30, 30], [30, null]].map(([a, b]) => needsRetentionConfirm(a!, b!)), [true, true, false, false, false]);
+  assert.equal(dayOffset(new Date('2026-12-28T02:00:00Z'), new Date('2026-12-27T23:00:00Z'), true), 1);
+});
+
+test('retention in words: the age rule, then every keep rule that is set', () => {
+  const rules = { retentionDays: 30, keepLast: null, keepDaily: 7, keepWeekly: null, keepMonthly: 6, keepYearly: null };
+  const t = (key: string) => ({ bsc_say_days: 'all {days}d.', bsc_say_also: 'Also', bsc_say_daily: '{n} days', bsc_say_monthly: '{n} months' }[key] ?? key);
+  assert.equal(retentionSentence(rules, t), 'all 30d. Also 7 days, 6 months.');
+  assert.equal(retentionSentence({ ...rules, keepDaily: null, keepMonthly: null }, t), 'all 30d.');
+});
+
+test('settings page: tab and path in both directions, a health reason leads to its tab', () => {
+  for (const tab of SETTINGS_TABS) assert.equal(settingsTabOf(settingsPath(tab).split('/').pop()), tab);
+  assert.equal(settingsPath('retention', 'bk-ret-1'), '/backups/settings/retention#bk-ret-1');
+  assert.equal(settingsTabOf('manual'), null);
+  assert.equal(settingsTabOf(undefined), null);
+  assert.deepEqual(['key-derived', 'copy-missing', 'temp-space-low', 'expiry-failed', 'no-full-schedule'].map(settingsTabOfReason),
+    ['protection', 'storage', 'storage', 'retention', 'schedules']);
+  const store = CODES.filter((c) => c.startsWith('store-'));
+  assert.ok(store.length > 0);
+  for (const code of store) assert.equal(settingsTabOfReason(code), 'storage', code);
+});
+
+test('monthly ZIP copy: the body carries only what can be chosen, one copy at most', () => {
+  const form = { name: ' Copy ', day: 28, hour: 5, minute: 30, enabled: true };
+  assert.deepEqual(copyScheduleBody(form, true), { name: 'Copy', cron: '30 5 28 * *', enabled: true, secondCopy: true });
+  assert.deepEqual(copyScheduleBody(form, false), { name: 'Copy', cron: '30 5 28 * *', enabled: true });
+  assert.equal(copyTaken([{}, { secondCopy: false }]), false);
+  assert.equal(copyTaken([{ secondCopy: true }]), true);
 });

@@ -220,6 +220,11 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   GC_CONFIRM_INVALID: 'bkp_err_gc_confirm',
   STORE_IMPORT_RUNNING: 'bkp_err_import_running',
   STORE_IMPORT_IDLE: 'bkp_err_import_idle',
+  BACKUP_COPY_EXISTS: 'bkp_err_copy_exists',
+  BACKUP_COPY_FIXED: 'bkp_err_copy_fixed',
+  BACKUP_COPY_MONTHLY: 'bkp_err_copy_monthly',
+  BACKUP_COPY_SWITCH: 'bkp_err_copy_switch',
+  SCHEDULE_LOCK_UNAVAILABLE: 'bkp_err_schedule_lock',
 };
 
 /** Text of an error code; null = no known code, the message of the server says more. */

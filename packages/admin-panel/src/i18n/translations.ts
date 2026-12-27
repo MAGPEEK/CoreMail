@@ -9,7 +9,6 @@ import { complianceDe, complianceEn } from './ux/compliance.ts';
 import { recipientsDe, recipientsEn } from './ux/recipients.ts';
 import { archiveDe, archiveEn } from './ux/archive.ts';
 import { logRetentionDe, logRetentionEn } from './ux/logRetention.ts';
-import { logForwardingDe, logForwardingEn } from './ux/logForwarding.ts';
 import { retentionEvidenceDe, retentionEvidenceEn } from './ux/retentionEvidence.ts';
 import { displayScaleDe, displayScaleEn } from './ux/displayScale.ts';
 import { mailFlowLogDe, mailFlowLogEn } from './ux/mailFlowLog.ts';
@@ -368,7 +367,6 @@ const de = {
   ...archiveDe,
   ...backupsDe,
   ...logRetentionDe,
-  ...logForwardingDe,
   ...retentionEvidenceDe,
   ...displayScaleDe,
   ...mailFlowLogDe,
@@ -2076,7 +2074,6 @@ const en: { [K in keyof DE]: string } = {
   ...archiveEn,
   ...backupsEn,
   ...logRetentionEn,
-  ...logForwardingEn,
   ...retentionEvidenceEn,
   ...displayScaleEn,
   ...mailFlowLogEn,

@@ -66,11 +66,11 @@ beforeEach(async () => {
 });
 
 /** One run of the monthly schedule with what follows it; its jobs are dated `at`. */
-async function runCopy(at: Date): Promise<{ id: string; status: string }> {
-  const started = (await startScheduleBackup(COPY, 'MANUAL'))!;
+async function runCopy(at: Date, schedule = COPY): Promise<{ id: string; status: string }> {
+  const started = (await startScheduleBackup(schedule, 'MANUAL'))!;
   const outcome = await started.done;
   for (const j of jobs.rows) if (j.id === started.jobId || j['parentJobId'] === started.jobId) j['createdAt'] = at;
-  await finishScheduleRun(COPY, outcome, 'MANUAL');
+  await finishScheduleRun(schedule, outcome, 'MANUAL');
   return { id: started.jobId, status: outcome.status };
 }
 const archives = (runId: string): string[] => [...s3Objects.keys()].filter((k) => k.includes(`/${runId}/`) && k.endsWith('.zip.enc')).map((k) => k.replace(/.*\/(\w+)_at.*/, '$1')).sort();
@@ -124,6 +124,32 @@ test('a locked previous copy stays and goes with the first daily pass after its 
   s3Locked.clear();
   await dailyExpiry();
   assert.deepEqual([archives(first.id), archives(second.id)], [[], ['alice', 'bob']]);
+});
+
+test('schedule deleted and created again: the old copy goes with the first daily pass after a newer one', async () => {
+  s3Lock.enabled = true;
+  await bucketLockState(true);
+  const [pinned, locked, first] = [await runCopy(ago(95)), await runCopy(ago(64), { ...COPY, id: 'older' }), await runCopy(ago(33), { ...COPY, id: 'old' })];
+  schedules.rows.length = 0;
+  jobs.rows.find((j) => j.id === pinned.id)!['pinnedAt'] = ago(90);
+  for (const k of s3Objects.keys()) if (k.includes(`/${locked.id}/`)) s3Locked.add(k);
+  // a backup of another deleted schedule is no copy
+  jobs.add({ id: 'night', scope: 'full', scheduleId: 'gone', createdAt: ago(60) });
+  jobs.add({ id: 'night-a', userId: 'alice', scheduleId: 'gone', parentJobId: 'night', createdAt: ago(60), downloadUrl: 'full-backup/x/night/alice_at_x.test.zip.enc', sizeBytes: 5n });
+  s3Objects.set('full-backup/x/night/alice_at_x.test.zip.enc', Buffer.from('x'));
+  await dailyExpiry();
+  assert.deepEqual(archives(first.id), ['alice', 'bob'], 'the newest copy stays, also without a schedule');
+
+  const again = { ...COPY, id: 'new' };
+  schedules.add({ ...again, createdAt: ago(3) });
+  const second = await runCopy(ago(2), again);
+  await dailyExpiry();
+  assert.deepEqual([pinned, locked, first, second].map((r) => archives(r.id)), [['alice', 'bob'], ['alice', 'bob'], [], ['alice', 'bob']]);
+  assert.deepEqual(archives('night'), ['alice']);
+  assert.ok(audits.rows.some((a) => a['targetId'] === first.id && (a['changes'] as Row)['scheduleId'] === 'old'));
+  s3Locked.clear();
+  await dailyExpiry();
+  assert.deepEqual([archives(locked.id), archives(pinned.id)], [[], ['alice', 'bob']]);
 });
 
 test('does not fit: SKIPPED, nothing written, the previous copy stays; it is no result of the backups', async () => {

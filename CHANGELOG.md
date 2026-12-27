@@ -15,13 +15,54 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Backups: all backups can lie on an S3-compatible storage of their own instead of the store of the mail data: `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION`, `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` (chart: `app.backup.s3`). Not set = as before. Existing backups are not moved; see `docs/backup.md` 5f.
 - Backups: external storage for the monthly ZIP copy, for when the storage is not enough. Set in the BCP (Backup & Restore → Einstellungen → Speicher): an S3-compatible bucket, a blob container (Azure Blob REST API with a shared access signature), an SFTP server (new dependency `ssh2`; the host key is pinned after an admin confirmed its fingerprint) or a mounted folder (`BACKUP_COPY_PATH`, for a NAS share). The copy goes there when it does not fit the main storage, or always. The target is checked before it is saved; its secret is stored encrypted. New routes `GET/PUT/DELETE /admin/backups/settings/copy-target` (changes: ORGANIZATION_MANAGEMENT only), new column `backup_settings.copyTarget` (additive). See `docs/backup.md` 5e.
+
+---
+
+## [11.0.0] — 2026-12-27 — Log forwarding removed, backup settings as a page, storage found by the server
+
+> **BREAKING:** log forwarding is removed. If you use it, set up another way to collect the events before you upgrade (see "Migration" below).
+>
+> New system backups (database) need `pg_restore` 18 or newer: the bundled PostgreSQL 16 container cannot restore them. How to restore them with a one-off container: docs/backup.md, section 4 "System backup (database)".
+
+### Added
+
+- Admin panel: the backup settings are a page of their own with an address per tab (`/bcp/backups/settings/schedules`, `/retention`, `/storage`, `/protection`) instead of a side panel.
+- Admin panel: the tab "Aufbewahrung" sets how long the backups of every schedule and the manual backups are kept, with a preview.
+- Admin panel: the dialog for a new backup schedule offers a suggestion for the mailbox backup and the system backup, and a choice of the kind: incremental backup or monthly ZIP copy.
+- Backups: the schedule of the monthly ZIP copy can be created on its own (`"secondCopy": true` on `POST /admin/backups/schedules`), not only with the recommended setup. Scope, format and retention are fixed, it runs once a month, and only one can exist (409 `BACKUP_COPY_EXISTS`).
 - Backups: the server finds out by itself how much storage is available for backups. With the bundled object store (Docker Compose and the Helm chart) nothing has to be set. For another storage, new optional settings name a mounted directory (`BACKUP_STORAGE_PATH`) or a metrics address (`BACKUP_STORAGE_METRICS_URL`, with `BACKUP_STORAGE_METRICS_TOKEN` / `_TOKEN_FILE`, `BACKUP_STORAGE_METRICS_TOTAL` / `_FREE`, `BACKUP_STORAGE_ASK_ENDPOINT`); chart values `app.backup.storagePath`, `storageMetricsUrl`, `storageMetricsTokenSecret`. An external S3-compatible provider cannot be read; the page says so. Details: docs/backup.md section 5d.
 - Backups: `GET /admin/backups/settings/storage` also returns `budgetBytes`, `detection`, `copy.storedBytes` and `peakBytes`. `POST /admin/backups/settings/storage/detect` asks the storage again (write access on servers, audit `backup.storage.detect`).
 
 ### Changed
 
+- Admin panel: backup schedules are shown as cards with the next and the last run.
+- Backups: the fixed values of the monthly ZIP copy can no longer be changed. `PUT /admin/backups/schedules/:id` answers 400 for another scope, format, target or retention (for example `retentionDays`) and for a time that is not once a month; 10.26.0 accepted some of these. Name, time in the month and `enabled` can still be changed.
+- Backups: `POST /admin/backups/schedules/recommended` now needs Redis and answers 503 `SCHEDULE_LOCK_UNAVAILABLE` when it is not available.
 - Backups: the tab "Speicher" of the backup settings shows the storage that was found, with its source and the time of the last check, a bar with what is used, what the next monthly ZIP copy needs, the reserve and what is free, and what happens during a run. The value an administrator entered is now an optional upper limit: the smaller of it and the storage that was found counts. Where nothing can be read it is the available storage as before, so existing installations behave as before. Where the storage can be read and no limit is set, the monthly ZIP copy is now skipped when it does not fit into the free space; before, nothing was checked there.
 - Backups: the overview shows the storage available for backups also when it was read from the storage and no limit is set.
+- Admin panel: the settings tab "Schutz" of Backup & Restore ("Schutz & Sicherheit") shows the encryption and the Object Lock as two cards. Encryption: state (own key, fallback key derived from `JWT_SECRET` + `PEPPER`, no valid key), cipher, source of the key, the key ID every backup records with a copy button, and how many of the backups recorded by CoreMail are encrypted. Object Lock: every state of bucket and setting (bucket without Object Lock, lock state not readable, off, on per mode, switched on while the bucket cannot lock), the bucket requirements and storage rights as inline help, one sentence per mode. Switching the lock on, a longer period and the mode Compliance ask first.
+- Backups: `GET /api/v1/admin/backups/encryption` also returns `cipher` and `stored` (`total`, `unencrypted`, `newestUnencryptedAt`, counted from the backup jobs). `GET /api/v1/admin/backups/object-lock` marks a bucket whose Object Lock state cannot be read while the setting is off with `bucket.unreadable`; `bucket.detail` is now the name, code and HTTP status of the storage error, no longer its message. Switching the lock on in that state is refused with a text that says the state is not readable.
+
+### Removed
+
+- Admin panel: the button "Empfohlene Sicherung einrichten" and the notice that offered to add keep rules to existing schedules. Create the schedules with "Zeitplan erstellen" and set the rules in the tab "Aufbewahrung". The API route `POST /admin/backups/schedules/recommended` stays.
+- **Log forwarding** (syslog and HTTPS webhook, added in 10.13.0) completely:
+  - Admin panel: the page "Log-Weiterleitung" (`/bcp/log-forwarding`; old bookmarks open the audit log).
+  - Admin API: `GET` / `PUT /api/v1/admin/compliance/log-forwarding` and `POST /api/v1/admin/compliance/log-forwarding/test` answer 404.
+  - Storage: the module `log-forwarding` with its exports, the sign-in events that were only forwarded, and the start-up call in every service.
+  - Database: model `LogForwardingSettings`. On the first start, schema-sync drops the table `log_forwarding_settings` without `COREMAIL_ALLOW_SCHEMA_DATA_LOSS` (`RETIRED_TABLES`). If log forwarding was ever saved, the table holds a row and the pre-migration dump is mandatory: without it the start stops and nothing is changed. On Kubernetes set `app.schemaSync.backupClaim` (or `app.schemaSync.skipBackup=true` after your own backup) for this rollout.
+  - The encrypted webhook secret is deleted with the table, but it is still in the pre-migration dump and in older database backups. Revoke it at the receiver.
+  - No environment variable belonged to the feature.
+
+  **Unchanged:** the audit log, the security events, the mail-flow log and the recorded SMTP rejections are written as before, and so are the audit log exports (CSV, PDF, JSON and JSON Lines for a SIEM, with the same values for `addresses=hmac`). Audit entries about log forwarding from earlier versions stay readable.
+
+  **Migration:** read the audit log with `GET /api/v1/admin/audit-log/export.jsonl` (cursor `since`, docs/audit-log.md) or the exports in the admin panel. The other events are in the database, not all of them in the container logs: read accepted, delivered and refused mail with `GET /api/v1/admin/logs?category=MAIL_FLOW`, SMTP refusals with `GET /api/v1/admin/logs?category=SMTP_REJECT` (filters `from`, `to`, `limit`, `offset`; needs the areas servers and compliance), and security events with `GET /api/v1/admin/security/attacks` or on the page "Angriffsschutz". Single successful sign-ins were only forwarded and never stored as events; without forwarding there is no list of them, only the last sign-in of each account and the active web sessions.
+
+### Fixed
+
+- Audit log: creating a backup schedule is recorded with its real result. A refused request (for example 400, 409 or 503) no longer leaves an entry that looks like a created schedule.
+- Backups: the system backup (database) and the pre-migration dump of the schema step work with a PostgreSQL 17 or 18 server. The image now ships the database client 18 instead of 16; before, both stopped with a version mismatch on such a server. A system backup written by it needs `pg_restore` 18 or newer: the bundled database container (PostgreSQL 16) cannot read it. The restore with a one-off container is in docs/backup.md, section 4 "System backup (database)".
+- Backups: when the schedule of the monthly ZIP copy was deleted and created again, the last copy of the old schedule stayed forever. It is now removed once a newer copy exists, unless it is pinned or locked.
 
 ---
 

@@ -17,7 +17,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
-import { prisma, emitAuditRow } from '@coremail/storage';
+import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { rowOfEntry } from '../catalogue/build-index.js';
 import { indexKeyOf, readIndexRows, writeSnapshotIndex, type CatalogueRow } from '../catalogue/index-file.js';
@@ -610,7 +610,6 @@ async function audit(action: string, targetId: string, actorId: string | undefin
       success: !error, ...(error ? { errorMsg: error } : {}),
     };
     await prisma.auditLog.create({ data: row });
-    emitAuditRow(row);
   } catch (err) {
     log.error({ err, action, targetId }, 'Import not audited');
   }

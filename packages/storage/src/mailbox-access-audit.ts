@@ -32,7 +32,6 @@
 import { randomUUID } from 'node:crypto';
 import { createLogger, peekRedisClient } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { emitAuditRow } from './log-forwarding/ecs.js';
 
 const log = createLogger('storage:mailbox-access-audit');
 
@@ -244,8 +243,7 @@ export function resetLocalAccessClaims(): void {
 const defaultDeps: AccessAuditDeps = {
   enabled: async () => (await mailboxAccessAuditSettings()).enabled,
   claim: (key, ttlSec) => claimShared(key, ttlSec),
-  // 10.13: every written row is also handed to the log forwarder (SIEM)
-  write: (row) => prisma.auditLog.create({ data: { ...row, changes: row.changes as never } }).then(() => emitAuditRow(row)),
+  write: (row) => prisma.auditLog.create({ data: { ...row, changes: row.changes as never } }),
 };
 
 /**

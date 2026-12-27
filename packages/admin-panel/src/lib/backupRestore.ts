@@ -298,19 +298,11 @@ export function describeCron(cron: string): string {
   const at = mm !== null && hh !== null ? `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} UTC` : null;
   if (mon !== '*') return cron;
   if (at && dom === '*' && dow === '*') return `täglich ${at}`;
-  if (at && dom === '*' && num(dow) !== null && num(dow)! <= 7) return `${WEEKDAYS[num(dow)! % 7]} ${at}`;
+  const days = dow.split(',').map(num);
+  if (at && dom === '*' && days.every((d) => d !== null && d <= 7)) return `${days.map((d) => WEEKDAYS[d! % 7]).join(', ')} ${at}`;
   if (at && num(dom) !== null && dow === '*') return `monatlich am ${num(dom)}. ${at}`;
   if (mm !== null && h === '*' && dom === '*' && dow === '*') return `stündlich zur Minute ${mm}`;
   return cron;
-}
-
-/**
- * True when "Empfohlene Sicherung einrichten" would add something: a schedule for all mailboxes or the system
- * (database), or the monthly ZIP copy when no schedule writes full ZIP backups (backup-service recommendedSchedules).
- */
-export function needsRecommendedSetup(schedules: readonly ScheduleLite[]): boolean {
-  const has = (scope: string): boolean => schedules.some((s) => s.enabled && s.scope === scope && !s.secondCopy);
-  return !has('full') || !has('system') || !schedules.some((s) => s.secondCopy || (s.enabled && s.scope === 'full' && s.format !== 'snapshot'));
 }
 
 export type CoverageState = 'covered' | 'partial' | 'missing' | 'manual';

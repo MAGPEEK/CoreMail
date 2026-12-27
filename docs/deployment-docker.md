@@ -450,10 +450,10 @@ docker compose -f infra/docker/docker-compose.yml start
 
 ### Automatic backup (via the CoreMail backup service)
 
-- **Nothing is backed up automatically until a schedule exists**: BCP → Backup & Restore →
-  Zeitpläne → **Empfohlene Sicherung einrichten** creates a nightly system backup (database dump)
-  and a nightly full backup of every mailbox (`BACKUP_SCHEDULE` / `BACKUP_RETENTION_DAYS` are
-  the defaults of that button, they never start a backup by themselves)
+- **Nothing is backed up automatically until a schedule exists**: create two in BCP → Backup & Restore →
+  Einstellungen → Zeitpläne → **Zeitplan erstellen**, one for all mailboxes and one for the system (database
+  dump). The dialog offers a suggestion for both. (`BACKUP_SCHEDULE` / `BACKUP_RETENTION_DAYS` are only the
+  defaults of the API route `/backups/schedules/recommended`, they never start a backup by themselves)
 - Encrypted (`BACKUP_ENCRYPTION_KEY`) into MinIO (bundled) or an external S3 bucket
 - Restore of stored archives and uploaded files: BCP → Backup & Restore → Wiederherstellen
 - What is covered and what is not (object store, `.env` secrets), restore procedures:

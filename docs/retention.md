@@ -75,8 +75,7 @@ The environment variable `RETENTION_DRY_RUN=true` still turns every scheduled ru
   `retention.batch.delete` (mode `recoverable`, `permanent` or `purge`), `retention.batch.move` or
   `retention.batch.mark`, target the mailbox (`targetName` = owner address), `changes` = run id,
   count, tag, folder and the message ids (first 200, plus `messageIdsTotal` when more). The rows are
-  written by the worker directly, independent of the audit-log switch, and forwarded as `audit`
-  log events. Dry runs write no audit rows.
+  written by the worker directly, independent of the audit-log switch. Dry runs write no audit rows.
 - **Run history:** `ManagedFolderRun` keeps the counts, `itemsMarked`, `dryRun`, `policyId`,
   `throttled` and the error text; the BCP shows the last 30 runs.
 - **Failure alert:** a run with errors (or a run that fails as a whole) mails the organisation and

@@ -198,11 +198,12 @@ app:
   # (best-effort dump to backupClaim if mounted). 9.5 → 10.0 with rooms: the
   # retired room tables are dropped without allowDataLoss, but the dump is
   # mandatory — set backupClaim (or skipBackup after your own backup) for that
-  # rollout, otherwise the init container stops unchanged. A schema change that would
+  # rollout, otherwise the init container stops unchanged. The same applies to
+  # the update to 11.0.0 when log forwarding was ever saved. A schema change that would
   # DELETE data stops the rollout (init container fails, nothing changed) until
   # allowDataLoss is set. With allowDataLoss a pg_dump is written first to the
   # PVC backupClaim (mounted at /backups) — or set skipBackup when you made your
-  # own backup. The image ships pg_dump 16: with an external PostgreSQL >= 17
+  # own backup. The image ships pg_dump 18: with an external PostgreSQL >= 19
   # the dump is impossible — dump it yourself and set skipBackup.
   schemaSync:
     enabled: true

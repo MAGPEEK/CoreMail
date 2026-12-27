@@ -6,7 +6,7 @@ import {
   ShieldAlert, ShieldBan, Search,
   ShieldHalf, Archive,
   ClipboardList, Activity, Info, Terminal,
-  Fingerprint, ServerCog, HardDriveDownload, Palette, Bot, KeyRound, UserPlus, Smartphone, LockKeyhole, Forward,
+  Fingerprint, ServerCog, HardDriveDownload, Palette, Bot, KeyRound, UserPlus, Smartphone, LockKeyhole,
 } from 'lucide-react';
 import { useT } from '../i18n/useT.js';
 import type { TranslationKey } from '../i18n/translations.js';
@@ -27,7 +27,7 @@ const ICONS: Record<string, React.ElementType> = {
   '/services': Server, '/webmail-policies': LayoutGrid, '/smtp-config': Terminal,
   '/certificates': ShieldCheck, '/mcp': Bot,
   '/queues': ListOrdered, '/servers': Activity, '/logs': ScrollText,
-  '/rbac': ShieldHalf, '/audit-log': ClipboardList, '/retention': Archive, '/log-forwarding': Forward,
+  '/rbac': ShieldHalf, '/audit-log': ClipboardList, '/retention': Archive,
   '/backups': HardDriveDownload, '/compliance-info': Info,
 };
 

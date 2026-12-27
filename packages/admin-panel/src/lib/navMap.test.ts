@@ -16,7 +16,7 @@ const routes = new Map<string, string>();
 for (const m of main.matchAll(/<Route path="([^"]+)"\s+element=\{<(\w+) \/>\} \/>/g)) routes.set(m[1]!, m[2]!);
 
 /** Routes that are no sidebar page: auth pages, redirects. */
-const NOT_IN_SIDEBAR = new Set(['/login', '/mfa-required', '/sso/callback', '/services/:sub', '/reports', '/connectors', '/', '/*']);
+const NOT_IN_SIDEBAR = new Set(['/login', '/mfa-required', '/sso/callback', '/services/:sub', '/backups/settings/:tab?', '/reports', '/connectors', '/', '/*']);
 
 test('every sidebar entry has a route, every page route is in the sidebar', () => {
   for (const { path } of navItems()) assert.ok(routes.has(path), `route for ${path}`);
@@ -52,7 +52,7 @@ test('the page title is the sidebar name: <PageHeader titleKey> == sidebar label
 
 test('Organisation & Compliance holds permissions, audit, retention, backups and system information', () => {
   const group = NAV.filter(isNavGroup).find((g) => g.groupKey === 'nav_group_compliance')!;
-  assert.deepEqual(group.items.map((i) => i.path), ['/rbac', '/audit-log', '/log-forwarding', '/retention', '/backups', '/compliance-info']);
+  assert.deepEqual(group.items.map((i) => i.path), ['/rbac', '/audit-log', '/retention', '/backups', '/compliance-info']);
   const monitoring = NAV.filter(isNavGroup).find((g) => g.groupKey === 'nav_group_monitoring')!;
   assert.ok(monitoring.items.some((i) => i.path === '/logs'), 'Systemprotokolle under Status & Monitoring');
 });

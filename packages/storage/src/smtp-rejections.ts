@@ -12,14 +12,10 @@
  * SMTP_REJECT_LOG_PER_IP_PER_MIN (20) rows per client IP and
  * SMTP_REJECT_LOG_PER_MIN (600) in total per minute and process; what the
  * budget suppresses is counted and written as one summary row per minute
- * ("N more rejections not stored"). The log forwarder gets the same: the rows
- * within budget and the summary (10.13 review — a flood must not flood the
- * SIEM either). Level INFO: rejections are
- * routine and must not crowd the dashboard's error list.
+ * ("N more rejections not stored"). Level INFO: rejections are routine and must not crowd the dashboard's error list.
  */
 import { createLogger } from '@coremail/core';
 import { prisma } from './prisma/index.js';
-import { emitLogEvent } from './log-forwarding/index.js';
 import { createMinuteBudget, createSuppressedCounter, envPositiveInt, type SuppressedSummary } from './log-sampler.js';
 import { validTraceId } from './mail-flow-log.js';
 
@@ -129,7 +125,7 @@ export interface SmtpRejectionSink {
 }
 
 export interface SmtpRejectionRecorder {
-  /** Forwards and stores the rejection when within budget; resolves true when stored. */
+  /** Stores the rejection when within budget; resolves true when stored. */
   record(r: SmtpRejection): Promise<boolean>;
   /** Writes the summary of suppressed rejections (if any); called once a minute. */
   flush(): Promise<void>;
@@ -147,24 +143,9 @@ export function createSmtpRejectionRecorder(opts: {
   return {
     async record(r) {
       try {
-        // 10.13 review: over budget → only counted (the minute summary is forwarded instead)
+        // over budget → only counted (see flush)
         if (!budget.take(r.ip || '-')) { suppressed.add(r.ip || '-'); return false; }
-        const row = rejectionRow(r);
-        const meta = row.metadata;
-        emitLogEvent({
-          category: 'mailflow',
-          action: `smtp.${r.stage}.rejected`,
-          outcome: 'failure',
-          at: new Date(now()),
-          fields: {
-            source: { ip: r.ip },
-            event: { reason: meta['reason'] },
-            smtp: { reply: meta['reply'], ...(meta['smtp'] ? { code: (meta['smtp'] as { code: number }).code } : {}), ...(r.from !== undefined ? { mail_from: r.from } : {}) },
-            ...(r.recipients?.length ? { email: { to: { address: [...r.recipients] } } } : {}),
-            ...(meta['trace'] ? { trace: meta['trace'] } : {}),
-          },
-        });
-        await opts.sink.write(row);
+        await opts.sink.write(rejectionRow(r));
         return true;
       } catch (err) {
         log.warn({ err, stage: r.stage }, 'SMTP rejection not recorded');
@@ -174,7 +155,6 @@ export function createSmtpRejectionRecorder(opts: {
     async flush() {
       const sum = suppressed.drain();
       if (!sum) return;
-      emitLogEvent({ category: 'mailflow', action: 'smtp.rejections.suppressed', outcome: 'unknown', fields: { event: { count: sum.total, start: sum.from, end: sum.to }, labels: { top: sum.top.map((t) => `${t.key}=${t.count}`).join(',') } } });
       await opts.sink.write(suppressedRow(sum)).catch((err: unknown) => log.warn({ err }, 'SMTP rejection summary not recorded'));
     },
   };
@@ -210,7 +190,7 @@ export function setSmtpRejectionRecorder(r: SmtpRejectionRecorder | null): void 
   recorder = r;
 }
 
-/** Records one pre-queue rejection (forwarded + stored within budget, else summarised). Never throws. */
+/** Records one pre-queue rejection (stored within budget, else summarised). Never throws. */
 export function recordSmtpRejection(r: SmtpRejection): void {
   void getRecorder().record(r);
 }

@@ -67,8 +67,8 @@ runs `coremail-schema-sync` (`infra/docker/schema-sync.sh`):
      the query that finds them — merge/remove them and start again.
    - **Retired tables** (10.0.0): the tables of a feature CoreMail removed on
      purpose — `RETIRED_TABLES` in the classifier, today the room/equipment
-     tables `resource_mailboxes`, `resource_calendars`, `resource_bookings` —
-     are dropped without `COREMAIL_ALLOW_SCHEMA_DATA_LOSS`, but only when every
+     tables `resource_mailboxes`, `resource_calendars`, `resource_bookings`
+     and `log_forwarding_settings` (11.0.0) — are dropped without `COREMAIL_ALLOW_SCHEMA_DATA_LOSS`, but only when every
      other warning is a safe unique constraint. Each retired table is logged
      with its row count; the pre-migration dump is **mandatory** (as in step 3:
      no dump → the start stops, nothing changed; `COREMAIL_SCHEMA_BACKUP=skip`
@@ -98,9 +98,14 @@ docker run --rm -v coremail_coremail-data:/data alpine cat /data/backups/pre-mig
   | gunzip | docker exec -i coremail-postgres psql -U coremail -d coremail
 ```
 
-The image contains `pg_dump` 16 (`postgresql16-client`), matching the bundled
-`postgres:16`. `pg_dump` cannot dump a **newer server** (external PostgreSQL ≥
-17). schema-sync compares the server version (`SHOW server_version_num`) with
+The dump is plain SQL written by the version 18 client. It restores into a version 16 server with one
+harmless error for `transaction_timeout` (older 16 images also report `\restrict` and `\unrestrict` as
+invalid commands); do not set `ON_ERROR_STOP`.
+
+The image contains `pg_dump` 18 (`postgresql18-client`, since 11.0.0; 16 before), which
+also dumps the bundled `postgres:16`. A dump in custom format written by it (the system
+backup) needs `pg_restore` 18 or newer to restore ([backup.md](backup.md#4-system-backup-database)). `pg_dump` cannot dump a **newer server**
+(external PostgreSQL ≥ 19). schema-sync compares the server version (`SHOW server_version_num`) with
 its `pg_dump` and says so explicitly: an automatic unique-constraint change
 still runs (dump skipped, warning), a destructive change with
 `COREMAIL_ALLOW_SCHEMA_DATA_LOSS=true` stops until you dumped the database
