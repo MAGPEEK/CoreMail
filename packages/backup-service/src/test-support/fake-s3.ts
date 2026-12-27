@@ -5,8 +5,8 @@ import type { AddressInfo } from 'node:net';
 export const s3Objects = new Map<string, Buffer>();
 /** Every request: method, key, Range header; `op` = versions for that sub-resource. */
 export const s3Requests: Array<{ method: string; key: string; range: string | null; op: string | null; versionId: string | null }> = [];
-/** The bucket keeps versions; `unreadable` = the account may not ask whether it does. */
-export const s3Versioning = { enabled: false, unreadable: false };
+/** The bucket keeps versions (`suspended`: those it has); `unreadable` = the account may not ask whether it does. */
+export const s3Versioning = { enabled: false, suspended: false, unreadable: false };
 /** Called when an object was stored; a returned status answers the upload with an error although it is stored. */
 export const s3Put: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** When an object was stored; tests set it to age objects. */
@@ -76,7 +76,7 @@ const server = http.createServer((req, res) => {
       if (url.searchParams.has('versioning')) {
         if (s3Versioning.unreadable) { fail(403, 'AccessDenied'); return; }
         res.writeHead(200, { 'content-type': 'application/xml' });
-        res.end(`<?xml version="1.0"?><VersioningConfiguration>${s3Versioning.enabled ? '<Status>Enabled</Status>' : ''}</VersioningConfiguration>`);
+        res.end(`<?xml version="1.0"?><VersioningConfiguration>${s3Versioning.enabled ? `<Status>${s3Versioning.suspended ? 'Suspended' : 'Enabled'}</Status>` : ''}</VersioningConfiguration>`);
         return;
       }
       if (op === 'versions') {

@@ -148,7 +148,7 @@ beforeEach(async () => {
   s3Objects.clear(); s3Modified.clear(); s3Versions.clear(); objects.clear();
   s3Requests.length = 0;
   Object.assign(s3List, { page: 1000, cut: false });
-  Object.assign(s3Versioning, { enabled: false, unreadable: false });
+  Object.assign(s3Versioning, { enabled: false, suspended: false, unreadable: false });
   s3Delete.hook = s3Put.hook = null;
   for (const t of [jobs, settings, audits, storeRuns, users]) t.rows.length = 0;
   users.add({ id: 'admin', email: 'admin@x.test' });
@@ -779,6 +779,12 @@ async function versionsOn(): Promise<void> {
 /** The storage refuses to delete what `keys` hold now, until `accept()`. */
 const refuse = (...keys: string[]): void => { for (const k of keys) for (const v of versionsOf(k)) v.refused = true; };
 const accept = (): void => { for (const list of s3Versions.values()) for (const v of list) v.refused = false; };
+
+test('versions: a bucket with suspended versioning still counts as one that keeps versions', async () => {
+  assert.equal(await bucketKeepsVersions(true), false);
+  Object.assign(s3Versioning, { enabled: true, suspended: true });
+  assert.equal(await bucketKeepsVersions(true), true);
+});
 
 test('versions: the collector removes an object with every version; what the storage refuses stays readable and goes later', async () => {
   await versionsOn();
