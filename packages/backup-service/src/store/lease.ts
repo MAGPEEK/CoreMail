@@ -119,7 +119,7 @@ export async function withStore<T>(fn: (l: Lease) => Promise<T>, opts: Parameter
   try { return await fn(l); } finally { await l.release(); }
 }
 
-export type LockKind = 'gc' | 'gc-dry' | 'gc-wanted' | 'check' | 'import' | 'import-dry' | 'copy-schedule';
+export type LockKind = 'gc' | 'gc-dry' | 'gc-wanted' | 'check' | 'import' | 'import-dry' | 'copy-schedule' | 'store-move';
 
 /** Does anyone hold this lock? */
 export const lockHeld = (kind: LockKind, r: LockRedis = backupRedis()): Promise<boolean> => ask(r, HELD_SCRIPT, [`backup:store:${kind}`]);
@@ -135,7 +135,8 @@ export async function claimStore(r: LockRedis = backupRedis()): Promise<Lease | 
  * One of a kind at a time: 'gc-dry' (a dry run of the collector: deletes nothing, so it never keeps a
  * backup waiting), 'check' (structure and data check: both write the repair list), 'import' and its dry run,
  * 'gc-wanted' (the daily collector asks an import to pause), 'copy-schedule' (creating the schedule of the monthly
- * ZIP copy: only one may exist). null = one runs already.
+ * ZIP copy: only one may exist), 'store-move' (copying all backups to another storage, or clearing the old one).
+ * null = one runs already.
  */
 export async function claimOne(kind: Exclude<LockKind, 'gc'>, r: LockRedis = backupRedis()): Promise<Lease | null> {
   const [key, token] = [`backup:store:${kind}`, randomUUID()];

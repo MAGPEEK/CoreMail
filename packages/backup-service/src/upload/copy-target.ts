@@ -5,7 +5,7 @@
  * Archives arrive encrypted; the target never needs the backup key.
  */
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, constants, mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { dirname, resolve, sep } from 'node:path';
@@ -40,7 +40,19 @@ export interface CopyTarget {
   /** Free bytes, where the target can tell. */
   free?(): Promise<number | null>;
   close?(): void;
+  /** Size and time of the last change; null = no such object. Only kinds that can hold all backups have it. */
+  head?(key: string): Promise<{ size: number; modified: Date } | null>;
+  /**
+   * The objects whose key starts with `prefix`, a page at a time, in an order that stays the same. `shallow` = only
+   * down to the next `/`; what lies deeper comes as `prefixes`. `after` = the `next` of the page before,
+   * `startAfter` = a key to go on behind.
+   */
+  list?(prefix: string, o?: { shallow?: boolean; after?: string; startAfter?: string }): Promise<ListPage>;
 }
+
+export interface ListPage { items: Array<{ key: string; size: number; modified: Date }>; prefixes: string[]; next?: string }
+/** A target that can hold all backups, not only copies (upload/target-store.ts). */
+export type StoreTarget = CopyTarget & Required<Pick<CopyTarget, 'head' | 'list'>>;
 
 /** What tests replace: which addresses may be connected to, and whether a folder is a mount of its own. */
 export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean>; idleMs?: number; /** least time between two checks on demand */ checkGapMs?: number }
@@ -91,15 +103,19 @@ export function withIdleLimit(src: Readable, ms: number): Readable {
   return out;
 }
 
-function s3Target(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): CopyTarget {
+function s3ClientOf(c: TargetConfig, allowed: AddressRule, idleMs = 300_000, maxAttempts?: number): S3Client {
   const lookup = guardedLookup(allowed) as never;
   // path style: works with every compatible store, with or without wildcard DNS
-  const client = new S3Client({
-    endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret },
+  return new S3Client({
+    endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret }, ...(maxAttempts ? { maxAttempts } : {}),
     // socketTimeout: a connection that stands still for five minutes ends its request (upload, read, HEAD, DELETE), so a
     // storage that hangs never holds a run for ever. (requestTimeout alone only logs a warning.)
     requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000, socketTimeout: idleMs },
   });
+}
+
+function s3Target(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): CopyTarget {
+  const client = s3ClientOf(c, allowed, idleMs);
   const at = (Key: string) => ({ Bucket: c.bucket!, Key });
   return {
     ownLimits: true,
@@ -149,8 +165,12 @@ async function* blocks(body: Readable, size: number): AsyncGenerator<Buffer> {
   if (have) yield Buffer.concat(parts);
 }
 
-export function azureTarget(c: TargetConfig, fetchFn: typeof fetch, pauseMs = 1_000): CopyTarget {
-  const url = (key: string, query = ''): string => `${c.containerUrl}/${key.split('/').map(encodeURIComponent).join('/')}?${query ? `${query}&` : ''}${c.secret}`;
+const XML_NAMES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const xmlText = (s: string): string => s.replace(/&(amp|lt|gt|quot|apos);/g, (_, e: string) => XML_NAMES[e]!);
+
+export function azureTarget(c: TargetConfig, fetchFn: typeof fetch, pauseMs = 1_000): StoreTarget {
+  // key '' = the container itself (its listing)
+  const url = (key: string, query = ''): string => `${c.containerUrl}${key ? `/${key.split('/').map(encodeURIComponent).join('/')}` : ''}?${query ? `${query}&` : ''}${c.secret}`;
   /** One request, tried three times; errors never name the URL (it carries the signature). */
   const call = async (method: string, key: string, ok: number[], o: { query?: string; headers?: Record<string, string>; body?: Buffer | string } = {}): Promise<Response> => {
     for (let attempt = 1; ; attempt++) {
@@ -194,6 +214,39 @@ export function azureTarget(c: TargetConfig, fetchFn: typeof fetch, pauseMs = 1_
       }
     },
     async delete(key) { await call('DELETE', key, [202, 404]); },
+    async head(key) {
+      try {
+        const h = (await call('HEAD', key, [200])).headers;
+        return { size: Number(h.get('content-length') ?? 0), modified: new Date(h.get('last-modified') ?? 0) };
+      } catch (err) {
+        if ((err as { status?: number }).status === 404) return null;
+        throw err;
+      }
+    },
+    async list(prefix, o = {}) {
+      const page = async (marker?: string): Promise<ListPage> => {
+        const query = ['restype=container', 'comp=list', 'maxresults=1000', ...(prefix ? [`prefix=${encodeURIComponent(prefix)}`] : []), ...(o.shallow ? ['delimiter=%2F'] : []), ...(marker ? [`marker=${encodeURIComponent(marker)}`] : [])].join('&');
+        const res = await call('GET', '', [200], { query });
+        const xml = await res.text();
+        if (xml.length > 8 * 1024 * 1024 || !xml.includes('</EnumerationResults>')) throw new Error('the blob storage sent a listing that cannot be read');
+        const one = (part: string, tag: string): string | undefined => new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(part)?.[1];
+        const items = [...xml.matchAll(/<Blob>(.*?)<\/Blob>/gs)].map((m) => {
+          const [name, size] = [one(m[1]!, 'Name'), one(m[1]!, 'Content-Length')];
+          if (name === undefined || size === undefined) throw new Error('the blob storage sent a listing that cannot be read');
+          return { key: xmlText(name), size: Number(size), modified: new Date(one(m[1]!, 'Last-Modified') ?? 0) };
+        });
+        const next = one(xml, 'NextMarker');
+        return { items, prefixes: [...xml.matchAll(/<BlobPrefix>\s*<Name>([^<]*)<\/Name>\s*<\/BlobPrefix>/g)].map((m) => xmlText(m[1]!)), ...(next ? { next } : {}) };
+      };
+      if (o.startAfter === undefined) return page(o.after);
+      // the container cannot start behind a key: its pages are read from the first one, and what comes before is left out
+      for (let marker: string | undefined; ;) {
+        const p = await page(marker);
+        const items = p.items.filter((i) => i.key > o.startAfter!);
+        if (items.length || p.prefixes.length || !p.next) return { ...p, items };
+        marker = p.next;
+      }
+    },
   };
 }
 
@@ -303,7 +356,9 @@ const MARKER = '.coremail-copies';
 /** The look at the folder that has not answered yet: no second one is started beside it (a dead share holds a thread each). */
 let freePending: Promise<unknown> | null = null;
 
-function folderTarget(root: string): CopyTarget {
+const FOLDER_PAGE = 5_000;
+
+function folderTarget(root: string): StoreTarget {
   const base = resolve(root);
   const at = (key: string): string => {
     const p = resolve(base, key);
@@ -317,7 +372,46 @@ function folderTarget(root: string): CopyTarget {
   const mounted = async (key: string): Promise<void> => {
     if (!key.startsWith('check/') && !(await stat(resolve(base, MARKER)).catch(() => null))) throw new TargetError('not-mounted', 'the mounted folder does not hold the marker of its check: is the share mounted?');
   };
-  const self: CopyTarget = {
+  const self: StoreTarget = {
+    async head(key) {
+      await mounted(key);
+      const s = await stat(at(key)).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null; throw err; });
+      return s?.isFile() ? { size: s.size, modified: s.mtime } : null;
+    },
+    /** Order: name by name within a folder, a folder with all that lies below it at the place of its name. */
+    async list(prefix, o = {}) {
+      await mounted(prefix || MARKER);
+      if (/[\\\u0000-\u001f]/.test(prefix) || prefix.split('/').some((p) => p === '..' || p === '.')) throw new Error('invalid key for the external storage');
+      const out: ListPage = { items: [], prefixes: [] };
+      const from = (o.after ?? o.startAfter)?.split('/') ?? null;
+      /** false = the page is full. */
+      const walk = async (dir: string, rel: string, behind: string[] | null, depth: number): Promise<boolean> => {
+        const names = (await readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return []; throw err; }))
+          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        for (const e of names) {
+          const start = behind?.[depth];
+          if (start !== undefined && e.name < start) continue;
+          const same = start !== undefined && e.name === start;
+          const key = rel + e.name;
+          if (e.isDirectory()) {
+            if (same && depth === behind!.length - 1) continue;
+            const below = `${key}/`;
+            if (below.startsWith(prefix)) {
+              if (o.shallow) { out.prefixes.push(below); continue; }
+            } else if (!prefix.startsWith(below)) continue;
+            if (!(await walk(resolve(dir, e.name), below, same ? behind : null, depth + 1))) return false;
+          } else if (e.isFile() && !same && key.startsWith(prefix) && !e.name.endsWith('.part') && key !== MARKER) {
+            const s = await stat(resolve(dir, e.name)).catch(() => null); // gone since the listing
+            if (!s) continue;
+            out.items.push({ key, size: s.size, modified: s.mtime });
+            if (!o.shallow && out.items.length >= FOLDER_PAGE) { out.next = key; return false; }
+          }
+        }
+        return true;
+      };
+      await walk(base, '', from, 0);
+      return out;
+    },
     async put(key, body) {
       const path = at(key);
       await mounted(key);
@@ -388,10 +482,22 @@ export function openTarget(c: TargetConfig, env: Record<string, string | undefin
     get: (key, r) => target.get(safeKey(key), r),
     size: (key) => target.size(safeKey(key)),
     delete: (key) => target.delete(safeKey(key)),
+    ...(target.head && target.list ? { head: (key: string) => target.head!(safeKey(key)), list: (prefix: string, o?: Parameters<NonNullable<CopyTarget['list']>>[1]) => target.list!(prefix, o) } : {}),
     ...(target.ownLimits ? { ownLimits: true as const } : {}),
     ...(target.free ? { free: () => target.free!() } : {}),
     ...(target.close ? { close: () => target.close!() } : {}),
   };
+}
+
+/** The kinds that can hold all backups: they list what they hold. SFTP has no listing that could be trusted for millions of objects. */
+export const STORE_KINDS: readonly TargetKind[] = ['s3', 'azure', 'folder'];
+
+/** The bucket of an S3-compatible target with a client of its own, for all backups (upload/s3.ts); the same rules as for copies. */
+export function targetBucket(c: TargetConfig, env: Record<string, string | undefined> = process.env, deps: TargetDeps = {}, maxAttempts?: number): { client: S3Client; bucket: string } {
+  const allowed = deps.allowed ?? addressAllowed;
+  if (c.kind !== 's3' || !httpUrl(c.endpoint!, !insecureAllowed(env))) throw new Error('the external storage is only reached over HTTPS');
+  assertHost(new URL(c.endpoint!).hostname, allowed);
+  return { client: s3ClientOf(c, allowed, deps.idleMs, maxAttempts), bucket: c.bucket! };
 }
 
 const CHECK_MS = 30_000;
@@ -591,7 +697,7 @@ export async function targetOf(key: string): Promise<CopyTarget> {
 
 /** What the API shows: everything but the secret. */
 /** Size of what lies at BACKUP_COPY_PATH, shown before it is set up: a share that is not mounted shows the disk of the server. */
-async function folderSize(path: string | null): Promise<{ totalBytes: number; freeBytes: number } | null> {
+export async function folderSize(path: string | null): Promise<{ totalBytes: number; freeBytes: number } | null> {
   if (!path || freePending) return null;
   const work = statfs(path);
   const pending = freePending = work.catch(() => undefined).finally(() => { if (freePending === pending) freePending = null; });

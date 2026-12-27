@@ -68,3 +68,23 @@ test('external storage: only the fields of the chosen kind are sent, a secret on
   assert.equal(targetPlace({ kind: 'folder', mode: 'overflow', hostKey: '', hasSecret: false }, '/mnt/copies'), '/mnt/copies');
   for (const k of [...Object.values(KIND_KEYS), ...Object.values(FIELD_KEYS)] as Array<keyof typeof backupsDe>) assert.ok(backupsDe[k] && backupsEn[k], k);
 });
+
+test('all backups on the external storage: the choice follows where they lie or go, and every state has its text', async () => {
+  const { activeMove, moveLive, movePhase, storeChoice, WHY_KEYS } = await import('./backupStorage.ts');
+  const target = { kind: 's3', mode: 'always', hostKey: '', hasSecret: true } as const;
+  const main = (where: 'default' | 'target', move: object | null = null) => ({ where, fixed: false, can: true, lockLost: false, move }) as never;
+  const m = { id: 'm', to: 'target', state: 'copying', pass: 1, copied: 0, bytes: 0 };
+  assert.equal(storeChoice({ target, folderPath: null }), 'always'); // an older server sends no `main`
+  assert.equal(storeChoice({ target, folderPath: null, main: main('default') }), 'always');
+  assert.equal(storeChoice({ target, folderPath: null, main: main('default', m) }), 'all'); // on their way there
+  assert.equal(storeChoice({ target, folderPath: null, main: main('target', { ...m, state: 'done' }) }), 'all');
+  assert.equal(storeChoice({ target, folderPath: null, main: main('target', { ...m, to: 'default' }) }), 'always'); // on their way back
+  assert.equal(storeChoice({ target, folderPath: null, main: main('default', { ...m, to: 'default', state: 'done' }) }), 'always');
+  assert.equal(activeMove(main('target', { ...m, state: 'done' })), null);
+  assert.deepEqual([m, { ...m, pass: 3 }, { ...m, pass: 3, waiting: true }, { ...m, state: 'pausing' }, { ...m, state: 'failed', waiting: true }].map((x) => movePhase(x as never)),
+    ['bkmv_ph_first', 'bkmv_ph_rest', 'bkmv_ph_waiting', 'bkmv_ph_switch', 'bkmv_ph_failed']);
+  // asks again only while something moves by itself: not after an error, not when all is done
+  assert.deepEqual([main('default', m), main('default', { ...m, state: 'failed' }), main('target', { ...m, state: 'done' }), main('target', { ...m, state: 'done', cleanup: { state: 'running' } }), main('default')].map(moveLive),
+    [true, false, false, true, false]);
+  for (const k of Object.values(WHY_KEYS)) assert.ok(backupsDe[k] && backupsEn[k], k);
+});

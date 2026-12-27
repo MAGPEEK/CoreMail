@@ -849,7 +849,9 @@ goes there, `storedBytes`, `freeBytes`).
 
 By default the backup bucket lies on the same object store as the mail data. When that store is not large enough,
 all backups — the nightly incremental store, system backups, manual backups and the monthly ZIP copy — can lie on
-another S3-compatible storage. This is set in the configuration, not in the BCP:
+another S3-compatible storage. This section describes the way by configuration; section 5g describes the way in
+the BCP, which also moves the existing backups. The configuration wins: with `BACKUP_S3_ENDPOINT` set, the BCP
+shows the choice read-only.
 
 | Setting | Meaning |
 |---|---|
@@ -858,8 +860,9 @@ another S3-compatible storage. This is set in the configuration, not in the BCP:
 | `BACKUP_S3_REGION` | Region, default `us-east-1`. |
 | `BACKUP_S3_BUCKET` (compose), `app.backup.s3.bucket` (chart) | Name of the bucket there, default `coremail-backups`. It must exist or the keys must be allowed to create it. The compose files pass it to the service as `BACKUP_BUCKET`; a `BACKUP_BUCKET` in an `.env` is not read, so an upgrade never changes the bucket unseen. |
 
-- Only an S3-compatible storage works here: the nightly store needs listings, versions and (optional) Object Lock.
-  A blob container, an SFTP server or a mounted folder can only take the monthly ZIP copy (section 5e).
+- Only an S3-compatible storage works here, and only this way keeps Object Lock. A blob container or a mounted
+  folder can hold all backups through the BCP (section 5g), without Object Lock; an SFTP server can only take the
+  monthly ZIP copy (section 5e).
 - Requests are path-style (`https://host/bucket/key`).
 - Object Lock, the clean-up of the store and its checks work as before, against the new storage.
 - **Existing backups are not moved.** Before switching, copy the whole old bucket to the new one with any S3 tool
@@ -893,6 +896,59 @@ another S3-compatible storage. This is set in the configuration, not in the BCP:
 - With the Helm chart: `app.backup.s3.endpoint`, `.region`, `.bucket`, and the keys from the secret named in
   `app.backup.s3.secret` (`name`, `accessKeyKey`, `secretKeyKey`). `.bucket` only counts together with
   `.endpoint`; `app.backup.allowInsecureStorage` sets `BACKUP_STORAGE_ALLOW_INSECURE`.
+
+## 5g. All backups on the external storage, set in the BCP
+
+The external storage of section 5e can hold **all** backups instead of only the monthly ZIP copy: third choice
+"Alle Sicherungen" under "Was dorthin geht" in the card "Externer Speicher". Organization management only.
+
+| Kind | All backups | Note |
+|---|---|---|
+| S3-compatible | yes | the bucket must not keep versions (the check of section 5e refuses it), so no Object Lock |
+| Azure Blob | yes | the signature also needs the right to list |
+| Mounted folder | yes | every object is one file; slow on network mounts with very many objects |
+| SFTP | no | it cannot list what it holds reliably; the BCP says so |
+
+**What happens after "Umziehen"** (`POST /admin/backups/settings/store-move { to: 'target' }`):
+
+1. Every object of the current storage is copied to the external one and **read back and compared**. Copies of
+   archives that already lie on the external storage and the files of the check are left out.
+2. Backups keep running on the current storage meanwhile. Further passes take what was added; a delete during the
+   move is done on both sides.
+3. When a pass finds nothing new and no backup, restore, check or clean-up runs, the service holds the store
+   exclusively, refuses writes for a few seconds (answered as a failed write, the job retries as usual), runs one
+   last pass and switches with one database update. From then on every part of the service uses the external
+   storage: nightly backups, system and manual backups, restore, structure check, clean-up and import.
+4. **Nothing is deleted at the storage the backups left.** "Vorherigen Speicher leeren"
+   (`POST …/store-move/cleanup { confirm: true }`) is a separate action with a confirmation. It deletes there only
+   what the storage in use holds with the same size, and never a locked object; the card shows how many were
+   deleted, kept and locked.
+
+The move survives a restart (the place it reached is stored per page; a broken pass is read back again), shows its
+progress in the card, stops at the third failure in a row with the reason ("Fortsetzen" goes on) and can be
+stopped until the switch begins (`DELETE …/store-move`; what was copied stays where it is). The way back is the
+same move in the other direction: choose one of the other two options.
+
+**Object Lock.** The external storage of the BCP never locks. While the Object Lock setting is on, the move is
+refused (`STORE_MOVE_LOCK`). When the current bucket locks its objects although the setting is off, or its lock
+state cannot be read, the move needs an explicit confirmation (`acceptNoLock`, the dialog says what is lost).
+Whoever needs Object Lock on a storage of its own uses section 5f.
+
+**While all backups lie there**, the external storage cannot be removed or pointed elsewhere
+(`409 STORE_MOVE_IN_USE`); only its access data can change. The monthly ZIP copy is then written to that storage
+as part of the backups, not sent "out" a second time. The storage tab shows the size of a folder; a bucket or a
+container does not report one, so enter a limit (section 5d).
+
+**Limits.**
+- A backup that expires after the switch is deleted on the storage in use only. Its files stay on the previous
+  storage until that is cleared; after a way back without clearing they lie there without an entry.
+- A process that ends in the few seconds of the switch leaves writes refused until its lease runs out (at most
+  15 minutes); the next start prepares the switch anew.
+- Refusal codes of the start: `STORE_MOVE_FIXED` (set by configuration), `_KIND`, `_LOCK`, `_LOCK_LOST`,
+  `_PLACE` (it is not settled where the existing backups lie, section 5f), `_CHECK` (the storage has not passed
+  its check), `_NO_LIST`, `_RUNNING` (a move in the other direction), `_SAME`.
+
+Schema (additive): `backup_settings.mainOnTarget`, `backup_settings.storeMove`.
 
 ## 6. Tests
 

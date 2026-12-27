@@ -39,6 +39,7 @@ const serve = async (deps?: Parameters<typeof registerCopyTargetRoutes>[2]) => {
 const real = await serve();
 const local = await serve({ allowed: () => true, mounted: async () => true });
 const eager = await serve({ allowed: () => true, mounted: async () => true, checkGapMs: 0 });
+const quick = await serve({ allowed: () => true, mounted: async () => true, move: { settleMs: 5, waitMs: 5, retryMs: 5 } });
 
 let dir = '';
 beforeEach(async () => {
@@ -90,6 +91,43 @@ test('check on demand: each step is told once the storage let us in, one answer 
   // removed: its check goes with it
   assert.equal((await local('DELETE')).status, 200);
   assert.equal((await local('GET')).json['check'], null);
+});
+
+test('all backups on the external storage: only the organization management, refusals with their code, and the storage in use keeps its place', async (t) => {
+  const { storeIdOf, resetPlace } = await import('./s3.js');
+  const { moveIdle } = await import('./store-move.js');
+  resetPlace();
+  const g = globalThis as unknown as Record<string, unknown>;
+  g['__backupRedis'] = fakeRedis(); // the mover holds its leases there
+  t.after(() => { delete g['__backupRedis']; resetPlace(); });
+  const move = (method: string, body?: object, sub = '') => quick(method, body, `settings/store-move${sub}`);
+  const code = async (r: Promise<{ status: number; json: Row }>) => { const a = await r; return [a.status, a.json['code']]; };
+  role = 'SERVER_MANAGEMENT';
+  assert.deepEqual([(await move('POST', { to: 'target' })).status, (await move('DELETE')).status, (await move('POST', { confirm: true }, '/cleanup')).status], [403, 403, 403]);
+  role = 'ORGANIZATION_MANAGEMENT';
+  assert.deepEqual(await code(move('POST', { to: 'elsewhere' })), [400, 'STORE_MOVE_INVALID']);
+  assert.deepEqual(await code(move('POST', { to: 'target' })), [409, 'STORE_MOVE_KIND']); // nothing is set up
+  assert.deepEqual(await code(move('DELETE')), [404, 'STORE_MOVE_NONE']);
+  assert.deepEqual(await code(move('POST', { confirm: 'yes' }, '/cleanup')), [400, 'STORE_MOVE_CONFIRM']);
+  assert.deepEqual(await code(move('POST', { confirm: true }, '/cleanup')), [409, 'STORE_MOVE_NONE']);
+
+  assert.equal((await quick('PUT', { kind: 'folder' })).status, 200);
+  settings.rows[0]!['storeId'] = await storeIdOf('default');
+  s3Objects.set('objects/ab/11/one', Buffer.alloc(300, 1));
+  assert.deepEqual(await code(move('POST', { to: 'default' })), [409, 'STORE_MOVE_SAME']);
+  const started = await move('POST', { to: 'target' });
+  assert.deepEqual([started.status, (started.json['main'] as Row)['where']], [200, 'default']);
+  await moveIdle();
+  const main = (await quick('GET')).json['main'] as Row;
+  assert.deepEqual([main['where'], (main['move'] as Row)['state'], (main['move'] as Row)['copied']], ['target', 'done', 1]);
+  // the place all backups lie on is neither removed nor swapped; the same place may get new access data
+  assert.deepEqual(await code(quick('DELETE')), [409, 'STORE_MOVE_IN_USE']);
+  assert.deepEqual(await code(quick('PUT', s3())), [409, 'STORE_MOVE_IN_USE']);
+  assert.equal((await quick('PUT', { kind: 'folder', mode: 'always' })).status, 200);
+  assert.equal(s3Objects.has('objects/ab/11/one'), true); // nothing left the old storage by itself
+  assert.equal((await move('POST', { confirm: true }, '/cleanup')).status, 200);
+  await moveIdle();
+  assert.equal(s3Objects.has('objects/ab/11/one'), false);
 });
 
 test('only the organization management changes it; input is refused with its code before anything is saved', async () => {

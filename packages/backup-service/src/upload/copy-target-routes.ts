@@ -3,19 +3,47 @@ import type { Express, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { COPY_RUN, storageRoom } from '../scheduler/storage-budget.js';
-import { clearStoreMoved, storeMovedAt } from './s3.js';
+import { clearStoreMoved, storeMovedAt, type Where } from './s3.js';
+import { cancelMove, mainView, startCleanup, startMove, type MoveDeps, type MoveRefusal } from './store-move.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
-import { checkTarget, HostKeyError, loadTarget, parseTarget, saveCheck, saveTarget, TargetError, targetView, type TargetCheck, type TargetConfig, type TargetDeps } from './copy-target.js';
+import { checkTarget, HostKeyError, loadTarget, parseTarget, saveCheck, saveTarget, targetId, TargetError, targetView, type TargetCheck, type TargetConfig, type TargetDeps } from './copy-target.js';
 
 const log = createLogger('backup:copy-target');
 
-export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHandler, deps: TargetDeps = {}): void {
+const MOVE_REFUSED: Record<MoveRefusal, string> = {
+  STORE_MOVE_FIXED: 'Der Speicher für alle Sicherungen ist in der Konfiguration festgelegt (BACKUP_S3_ENDPOINT) und lässt sich hier nicht ändern.',
+  STORE_MOVE_KIND: 'Dieser Speicher kann nicht alle Sicherungen aufnehmen. Möglich sind ein S3-kompatibler Speicher, Azure Blob und ein eingebundener Ordner.',
+  STORE_MOVE_LOCK: 'Die Objektsperre ist eingeschaltet, und der externe Speicher kann nicht sperren. Schalten Sie die Objektsperre vorher aus.',
+  STORE_MOVE_PLACE: 'Es ist nicht geklärt, auf welchem Speicher die bisherigen Sicherungen liegen. Klären Sie das zuerst.',
+  STORE_MOVE_CHECK: 'Die letzte Prüfung des externen Speichers ist fehlgeschlagen. Prüfen Sie ihn zuerst.',
+  STORE_MOVE_LOCK_LOST: 'Der bisherige Speicher schützt Sicherungen mit einer Objektsperre. Auf dem externen Speicher gibt es sie nicht. Bestätigen Sie das, um fortzufahren.',
+  STORE_MOVE_RUNNING: 'Die Sicherungen werden gerade in die andere Richtung umgezogen. Brechen Sie das zuerst ab.',
+  STORE_MOVE_SAME: 'Die Sicherungen liegen bereits dort.',
+  STORE_MOVE_NO_LIST: 'Der Speicher lässt sich nicht auflisten. Für alle Sicherungen braucht der Zugang auch das Recht zum Auflisten.',
+};
+
+export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHandler, deps: TargetDeps & { move?: MoveDeps } = {}): void {
+  /** The external storage, and where all backups lie (`main`). */
+  const view = async () => ({ ...(await targetView()), main: await mainView() });
+
   // GET/PUT/DELETE /backup/admin/settings/copy-target — external storage for the monthly ZIP copy.
   // Changing it: ORGANIZATION_MANAGEMENT only (the server connects to the address). PUT checks the target
   // (write, read back, delete) and saves only what passed; the secret is never returned.
   app.get('/backup/admin/settings/copy-target', requireAdmin, async (_req, res) => {
-    res.json(await targetView());
+    res.json(await view());
   });
+
+  /**
+   * While all backups lie on the external storage, or are on their way to or from it, it stays the place it is:
+   * only its access data may change. Answers 409 otherwise.
+   */
+  async function placeFree(res: Response, next: TargetConfig | null): Promise<boolean> {
+    const main = await mainView();
+    const stored = await loadTarget(true);
+    if ((main.where !== 'target' && (!main.move || main.move.state === 'done')) || (next && stored && targetId(next) === targetId(stored))) return true;
+    res.status(409).json({ error: 'Auf diesem Speicher liegen alle Sicherungen, oder sie werden gerade umgezogen. Nur die Zugangsdaten lassen sich ändern. Für einen anderen Speicher ziehen Sie die Sicherungen zuerst zurück.', code: 'STORE_MOVE_IN_USE' });
+    return false;
+  }
 
   const orgOnly = (req: Request, res: Response): boolean => {
     if ((req as { role?: string }).role === 'ORGANIZATION_MANAGEMENT') return true;
@@ -75,6 +103,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     // the stored secret as it is now, not as it was up to 30 seconds ago; nothing is closed for a request that may be refused
     const parsed = parseTarget(req.body, await loadTarget(true));
     if (!parsed.ok) { res.status(400).json({ error: parsed.error, code: parsed.code }); return; }
+    if (!(await placeFree(res, parsed.config))) return;
     const result = await check(parsed.config);
     if (result.hostKey) {
       // the admin compares the fingerprint (`id`) and sends it back as hostKey; a key that replaced a confirmed one says so
@@ -87,7 +116,36 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     // the check may have taken half a minute: a copy that started meanwhile keeps its storage
     if (!(await copyIdle(res))) return;
     await saveTarget(parsed.config, (req as unknown as { userId: string }).userId, result.check);
-    res.json(await targetView());
+    res.json(await view());
+  });
+
+  // POST /backup/admin/settings/store-move { to: 'target' | 'default', acceptNoLock? } — copies all backups to the
+  // external storage (or back) and switches over when everything is there (upload/store-move.ts). Also goes on with
+  // a move that failed. DELETE stops a move before its switch. ORGANIZATION_MANAGEMENT only.
+  app.post('/backup/admin/settings/store-move', requireAdmin, async (req, res) => {
+    if (!orgOnly(req, res)) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { to?: unknown; acceptNoLock?: unknown };
+    if (body.to !== 'target' && body.to !== 'default') { res.status(400).json({ error: 'to muss target oder default sein', code: 'STORE_MOVE_INVALID' }); return; }
+    const started = await startMove(body.to as Where, (req as unknown as { userId: string }).userId, { acceptNoLock: body.acceptNoLock === true }, deps.move);
+    if (!started.ok) { res.status(409).json({ error: MOVE_REFUSED[started.code], code: started.code }); return; }
+    res.json(await view());
+  });
+
+  app.delete('/backup/admin/settings/store-move', requireAdmin, async (req, res) => {
+    if (!orgOnly(req, res)) return;
+    const stopped = await cancelMove();
+    if (stopped === 'late') { res.status(409).json({ error: 'Die Sicherungen werden gerade umgeschaltet. Das lässt sich nicht mehr abbrechen.', code: 'STORE_MOVE_LATE' }); return; }
+    if (stopped === 'none') { res.status(404).json({ error: 'Es läuft kein Umzug der Sicherungen', code: 'STORE_MOVE_NONE' }); return; }
+    res.json(await view());
+  });
+
+  // POST /backup/admin/settings/store-move/cleanup { confirm: true } — after the switch: deletes at the storage the
+  // backups moved away from what the one in use holds as well. Never runs by itself. ORGANIZATION_MANAGEMENT only.
+  app.post('/backup/admin/settings/store-move/cleanup', requireAdmin, async (req, res) => {
+    if (!orgOnly(req, res)) return;
+    if ((req.body as { confirm?: unknown } | undefined)?.confirm !== true) { res.status(400).json({ error: 'Das Löschen am alten Speicher muss bestätigt werden', code: 'STORE_MOVE_CONFIRM' }); return; }
+    if (await startCleanup((req as unknown as { userId: string }).userId, deps.move) === 'none') { res.status(409).json({ error: 'Es gibt keinen abgeschlossenen Umzug, dessen alter Speicher geleert werden könnte', code: 'STORE_MOVE_NONE' }); return; }
+    res.json(await view());
   });
 
   // POST /backup/admin/settings/copy-target/check — checks the storage that is set up, on demand, and notes the
@@ -106,7 +164,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
       const result = await check(config);
       // only for the target that was checked: one that was changed or removed meanwhile keeps its own result
       if (JSON.stringify(await loadTarget(true)) === JSON.stringify(config)) await saveCheck(result.check);
-      res.json(await targetView());
+      res.json(await view());
     } finally {
       checking = false;
       checkedAt = Date.now();
@@ -126,8 +184,8 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
 
   app.delete('/backup/admin/settings/copy-target', requireAdmin, async (req, res) => {
     if (!orgOnly(req, res)) return;
-    if (!(await copyIdle(res))) return;
+    if (!(await copyIdle(res)) || !(await placeFree(res, null))) return;
     await saveTarget(null, (req as unknown as { userId: string }).userId);
-    res.json(await targetView());
+    res.json(await view());
   });
 }

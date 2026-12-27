@@ -108,7 +108,7 @@ const server = http.createServer((req, res) => {
       if (url.searchParams.has('list-type')) {
         const prefix = url.searchParams.get('prefix') ?? '';
         const delimiter = url.searchParams.get('delimiter');
-        const from = url.searchParams.get('continuation-token') ?? '';
+        const from = url.searchParams.get('continuation-token') ?? url.searchParams.get('start-after') ?? '';
         const all = [...s3Objects].filter(([k]) => k.startsWith(prefix) && k > from).sort(([a], [b]) => (a < b ? -1 : 1));
         const hits = delimiter ? all : all.slice(0, s3List.page);
         const more = hits.length < all.length;

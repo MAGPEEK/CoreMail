@@ -242,6 +242,39 @@ adminBackupsRouter.post('/settings/copy-target/check', async (req: Request, res:
   });
 });
 
+// All backups on the external storage, or back (the backup-service lets only ORGANIZATION_MANAGEMENT do it): start or
+// go on, stop before the switch, and clear the storage they left. Each is audited with its result and the reason
+// the backup-service gave when it refused.
+function auditMove(req: Request, action: string, status: number, body: string, changes?: Record<string, unknown>): void {
+  const ok = status >= 200 && status < 300;
+  let code: unknown;
+  try { code = (JSON.parse(body) as { code?: unknown }).code; } catch { /* no JSON: the status tells */ }
+  audit({
+    actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action, targetType: 'backup_settings', ...(changes ? { changes } : {}),
+    success: ok, ...(ok ? {} : { errorMsg: typeof code === 'string' ? `HTTP ${status}: ${code}` : `HTTP ${status}` }), ...auditContext(req),
+  });
+}
+
+adminBackupsRouter.post('/settings/store-move', async (req: Request, res: Response) => {
+  const b = (req.body && typeof req.body === 'object' ? req.body : {}) as { to?: unknown; acceptNoLock?: unknown };
+  const changes = { to: b.to, acceptNoLock: b.acceptNoLock === true };
+  let body = '';
+  const status = await forward(req, res, 'POST', '/backup/admin/settings/store-move', JSON.stringify(changes), undefined, (text) => { body = text; });
+  auditMove(req, 'backup.store-move.start', status, body, changes);
+});
+
+adminBackupsRouter.delete('/settings/store-move', async (req: Request, res: Response) => {
+  let body = '';
+  const status = await forward(req, res, 'DELETE', '/backup/admin/settings/store-move', undefined, undefined, (text) => { body = text; });
+  auditMove(req, 'backup.store-move.cancel', status, body);
+});
+
+adminBackupsRouter.post('/settings/store-move/cleanup', async (req: Request, res: Response) => {
+  let body = '';
+  const status = await forward(req, res, 'POST', '/backup/admin/settings/store-move/cleanup', JSON.stringify({ confirm: (req.body as { confirm?: unknown } | undefined)?.confirm === true }), undefined, (text) => { body = text; });
+  auditMove(req, 'backup.store-move.cleanup', status, body);
+});
+
 adminBackupsRouter.delete('/settings/copy-target', async (req: Request, res: Response) => {
   const status = await forward(req, res, 'DELETE', '/backup/admin/settings/copy-target');
   if (status >= 200 && status < 300) {

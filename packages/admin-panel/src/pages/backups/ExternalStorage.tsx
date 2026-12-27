@@ -6,10 +6,11 @@ import { useConfirm } from '../../components/ConfirmDialog.js';
 import { useT } from '../../i18n/useT.js';
 import { ApiError } from '../../lib/errors.js';
 import { fill } from '../../lib/backupOverview.js';
+import { fmtNum } from '../../lib/format.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
 import {
-  FIELD_HINTS, FIELD_KEYS, formOf, KIND_KEYS, TARGET_FIELDS, TARGET_KINDS, targetBody, targetPlace,
-  type CopyTargetView, type StoredTarget, type TargetField, type TargetForm, type TargetKind,
+  activeMove, FIELD_HINTS, FIELD_KEYS, formOf, KIND_KEYS, moveLive, movePhase, storeChoice, TARGET_FIELDS, TARGET_KINDS, targetBody, targetPlace, WHY_KEYS,
+  type CopyTargetView, type MainStore, type StoredTarget, type TargetField, type TargetForm, type TargetKind,
 } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import type { Label } from '../../lib/backupOverview.js';
@@ -22,7 +23,11 @@ export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrit
   const t = useT();
   const id = useId();
   const [editing, setEditing] = useState(false);
-  const { data, isError, refetch } = useQuery<CopyTargetView>({ queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target') });
+  const { data, isError, refetch } = useQuery<CopyTargetView>({
+    queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target'),
+    // a move copies for hours: its progress and its end show without a reload
+    refetchInterval: (q) => (moveLive(q.state.data?.main) ? 4_000 : false),
+  });
   const state: Label | null = !data?.target || editing ? null
     : !data.check ? { tone: 'muted', key: 'bkxt_st_none' } : data.check.ok ? { tone: 'ok', key: 'bkxt_st_ok' } : { tone: 'error', key: 'bkxt_st_failed' };
   return (
@@ -69,7 +74,80 @@ function CheckStep({ name, result }: { name: string; result: boolean | null }) {
   );
 }
 
-const MODES = [['overflow', 'bkxt_mode_overflow'], ['always', 'bkxt_mode_always']] as const;
+const MODES = [['overflow', 'bkxt_mode_overflow'], ['always', 'bkxt_mode_always'], ['all', 'bkxt_mode_all']] as const;
+type Choice = typeof MODES[number][0];
+
+/** Start, stop and clean-up of the move of all backups; each answer is the card as it is afterwards. */
+function useStoreMove() {
+  const t = useT();
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const errorText = useErrorText();
+  const shown = (v: CopyTargetView, done: string): void => {
+    qc.setQueryData([BACKUPS_KEY, 'copy-target'], v);
+    void qc.invalidateQueries({ queryKey: [BACKUPS_KEY, 'storage'] });
+    toast.success(done);
+  };
+  const onError = (err: Error): void => { toast.error(errorText(err)); };
+  const start = useMutation({
+    mutationFn: (b: { to: 'target' | 'default'; acceptNoLock?: boolean }) => api.post<CopyTargetView>('/admin/backups/settings/store-move', b),
+    onSuccess: (v) => shown(v, t('bkmv_started')),
+    onError: (err: Error, b) => {
+      // the bucket turned out to lock its objects: nobody loses that without having read it
+      if (!(err instanceof ApiError && err.code === 'STORE_MOVE_LOCK_LOST') || b.acceptNoLock) { onError(err); return; }
+      void confirm({ title: t('bkmv_to_target_title'), message: t('bkmv_lock_lost'), confirmLabel: t('bkmv_go'), tone: 'primary' }).then((yes) => { if (yes) start.mutate({ ...b, acceptNoLock: true }); });
+    },
+  });
+  const cancel = useMutation({ mutationFn: () => api.delete<CopyTargetView>('/admin/backups/settings/store-move'), onSuccess: (v) => shown(v, t('bkmv_stopped')), onError });
+  const clean = useMutation({ mutationFn: () => api.post<CopyTargetView>('/admin/backups/settings/store-move/cleanup', { confirm: true }), onSuccess: (v) => shown(v, t('bkmv_clean_started')), onError });
+  return { start, cancel, clean, confirm };
+}
+
+/** The move of all backups to the other storage: what it does now, and what is left to do when it is over. */
+function MoveStatus({ main, canWrite }: { main: MainStore; canWrite: boolean }) {
+  const t = useT();
+  const fmt = useFmt();
+  const { start, cancel, clean, confirm } = useStoreMove();
+  const m = main.move;
+  if (!m) return null;
+  const busy = start.isPending || cancel.isPending || clean.isPending;
+  const onCancel = async () => {
+    if (await confirm({ title: t('bkmv_cancel_title'), message: t('bkmv_cancel_text'), confirmLabel: t('bkmv_cancel'), tone: 'primary' })) cancel.mutate();
+  };
+  const onClean = async () => {
+    if (await confirm({ title: t('bkmv_clean_title'), message: t('bkmv_clean_text'), confirmLabel: t('bkmv_clean_go'), tone: 'danger' })) clean.mutate();
+  };
+  if (m.state !== 'done') {
+    return (
+      <Notice tone={m.state === 'failed' ? 'error' : 'info'} action={canWrite && m.state !== 'pausing' && (
+        <span className="flex flex-wrap gap-2">
+          {m.state === 'failed' && <button type="button" className="btn-primary" disabled={busy} onClick={() => start.mutate({ to: m.to, acceptNoLock: true })}>{t('bkmv_resume')}</button>}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onCancel()}>{t('bkmv_cancel')}</button>
+        </span>
+      )}>
+        <p className="font-medium">{t(m.to === 'target' ? 'bkmv_run_target' : 'bkmv_run_default')}</p>
+        <p>{t(movePhase(m))}</p>
+        <p className="tabular-nums">{fill(t('bkmv_count'), { n: fmtNum(m.copied), size: fmt.bytes(m.bytes) })}</p>
+        {m.error && <p className="break-words">{m.error}</p>}
+      </Notice>
+    );
+  }
+  const c = m.cleanup;
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="text-fg">{fill(t(m.to === 'target' ? 'bkmv_done_target' : 'bkmv_done_default'), { date: m.doneAt ? fmt.date(m.doneAt) : '' })}</p>
+      {!c && <p className="text-fg-muted">{t('bkmv_old_kept')}</p>}
+      {c && (
+        <p role="status" className={c.state === 'failed' ? TONE_TEXT.error : 'text-fg-muted'}>
+          {c.state === 'failed' ? `${t('bkmv_clean_failed')} ${c.error ?? ''}` : fill(t(c.state === 'running' ? 'bkmv_clean_running' : 'bkmv_clean_done'), { n: fmtNum(c.deleted) })}
+          {c.state === 'done' && c.locked > 0 && ` ${fill(t('bkmv_clean_locked'), { n: fmtNum(c.locked) })}`}
+          {c.state === 'done' && c.kept > 0 && ` ${fill(t('bkmv_clean_kept'), { n: fmtNum(c.kept) })}`}
+        </p>
+      )}
+      {canWrite && c?.state !== 'running' && c?.state !== 'done' && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onClean()}>{t('bkmv_clean')}</button>}
+    </div>
+  );
+}
 
 function TargetSummary({ target, view, room, canWrite, onEdit }: { target: StoredTarget; view: CopyTargetView; room: StorageRoom; canWrite: boolean; onEdit: () => void }) {
   const t = useT();
@@ -95,9 +173,35 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
   const onRemove = async () => {
     if (await confirm({ title: t('bkxt_remove_title'), message: t('bkxt_remove_text'), confirmLabel: t('bkxt_remove'), tone: 'danger' })) remove.mutate();
   };
+  const { start, cancel } = useStoreMove();
+  const choice = storeChoice(view);
+  const move = activeMove(view.main);
+  // while all backups lie there or are on their way, the storage cannot be taken away
+  const inUse = !!move || view.main?.where === 'target';
+  const allOff = choice !== 'all' && !move && !view.main?.can;
+  const choose = async (next: Choice) => {
+    if (next === choice) return;
+    const stop = () => confirm({ title: t('bkmv_cancel_title'), message: t('bkmv_cancel_text'), confirmLabel: t('bkmv_cancel'), tone: 'primary' });
+    if (next === 'all') {
+      // on their way back: staying means stopping that
+      if (move) { if (await stop()) cancel.mutate(); return; }
+      const lost = !!view.main?.lockLost;
+      if (await confirm({ title: t('bkmv_to_target_title'), message: lost ? `${t('bkmv_to_target_text')} ${t('bkmv_lock_lost')}` : t('bkmv_to_target_text'), confirmLabel: t('bkmv_go'), tone: 'primary' })) start.mutate({ to: 'target', acceptNoLock: lost });
+      return;
+    }
+    if (choice === 'all') {
+      try {
+        if (move) { if (!(await stop())) return; await cancel.mutateAsync(); }
+        else if (!(await confirm({ title: t('bkmv_to_default_title'), message: t('bkmv_to_default_text'), confirmLabel: t('bkmv_go'), tone: 'primary' }))) return;
+        else await start.mutateAsync({ to: 'default' });
+      } catch { return; } // said by the mutation
+      if (next === target.mode) return;
+    }
+    setMode.mutate(next);
+  };
   const last = view.lastTransfer;
   const failedKey = view.check && !view.check.ok ? restoreErrorKey(view.check.code) ?? 'bkxt_err_failed' : null;
-  const busy = check.isPending || setMode.isPending || remove.isPending;
+  const busy = check.isPending || setMode.isPending || remove.isPending || start.isPending || cancel.isPending;
   return (
     <div className="space-y-4">
       <p className="break-words text-sm text-fg-muted">{t(KIND_KEYS[target.kind])} · <span className="text-fg">{targetPlace(target, view.folderPath)}</span></p>
@@ -119,18 +223,24 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
       )}
       <fieldset disabled={!canWrite || busy} className="space-y-1.5">
         <legend className="field-label">{t('bkxt_mode')}</legend>
-        {MODES.map(([mode, key]) => (
-          <label key={mode} htmlFor={`${id}-${mode}`} className="flex items-start gap-2 text-sm text-fg">
-            <input id={`${id}-${mode}`} type="radio" name={`${id}-mode`} className="mt-1" checked={target.mode === mode} onChange={() => setMode.mutate(mode)} />
-            <span>{t(key)}</span>
-          </label>
-        ))}
+        {MODES.map(([mode, key]) => {
+          const off = mode === 'all' && allOff;
+          return (
+            <label key={mode} htmlFor={`${id}-${mode}`} className={`flex items-start gap-2 text-sm ${off ? 'text-fg-muted' : 'text-fg'}`}>
+              <input id={`${id}-${mode}`} type="radio" name={`${id}-mode`} className="mt-1" checked={choice === mode} disabled={off} onChange={() => void choose(mode)}
+                aria-describedby={off && view.main?.why ? `${id}-why` : undefined} />
+              <span>{t(key)}</span>
+            </label>
+          );
+        })}
+        {allOff && view.main?.why && <p id={`${id}-why`} className="pl-6 text-xs text-fg-muted">{t(WHY_KEYS[view.main.why])}</p>}
       </fieldset>
+      {view.main && <MoveStatus main={view.main} canWrite={canWrite} />}
       {canWrite && (
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="btn-primary" disabled={busy} onClick={() => check.mutate()}>{t('bkxt_check_now')}</button>
           <button type="button" className="btn-secondary" disabled={busy} onClick={onEdit}>{t('bkxt_access')}</button>
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onRemove()}>{t('bkxt_remove')}</button>
+          {!inUse && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onRemove()}>{t('bkxt_remove')}</button>}
           {(check.isPending || setMode.isPending) && <span role="status" className="text-sm text-fg-muted">{t('bkxt_checking')}</span>}
         </div>
       )}

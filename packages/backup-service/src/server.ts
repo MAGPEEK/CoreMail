@@ -14,6 +14,7 @@ import {
 } from './scheduler/index.js';
 import { isExternalKey } from './upload/copy-target.js';
 import { registerCopyTargetRoutes } from './upload/copy-target-routes.js';
+import { resumeMove } from './upload/store-move.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
@@ -610,6 +611,10 @@ async function start() {
   // listBackups() crashes with NoSuchBucket on every first start.
   await ensureBackupBucket();
   await recordStorePlace().catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
+  // a move of all backups to another storage goes on where its process ended; asked again every minute, so
+  // another instance takes over
+  await resumeMove();
+  setInterval(() => { void resumeMove(); }, 60_000).unref();
 
   // Backups are encrypted — report the key situation at start (warning
   // for the derived fallback key; an invalid BACKUP_ENCRYPTION_KEY makes every

@@ -74,6 +74,13 @@ const upstream = http.createServer((req, res) => {
       res.end(JSON.stringify({ check: n === 1 ? { ok: true } : { ok: false, code: 'COPY_TARGET_NO_DELETE' } }));
       return;
     }
+    if (req.url === '/backup/admin/settings/store-move') {
+      if (req.method === 'DELETE') { res.statusCode = 409; res.end('{"code":"STORE_MOVE_LATE"}'); return; }
+      if (Buffer.concat(chunks).includes('"acceptNoLock":false')) { res.statusCode = 409; res.end('{"code":"STORE_MOVE_LOCK_LOST"}'); return; }
+      res.end('{"main":{"where":"default"}}');
+      return;
+    }
+    if (req.url === '/backup/admin/settings/store-move/cleanup') { res.statusCode = Buffer.concat(chunks).includes('"confirm":true') ? 200 : 400; res.end('{"code":"STORE_MOVE_CONFIRM"}'); return; }
     if (req.url === '/backup/admin/schedules' && Buffer.concat(chunks).includes('taken')) { res.statusCode = 409; res.end('{"code":"BACKUP_COPY_EXISTS"}'); return; }
     if (req.url === '/backup/admin/restore') { res.end(JSON.stringify({ jobId: 'rj1', targetUserId: 'u-owner', targetEmail: 'owner@ex.com' })); return; }
     if (req.url === '/backup/admin/encryption') { res.end(JSON.stringify(ENCRYPTION)); return; }
@@ -254,6 +261,25 @@ test('check of the external storage: the audit row carries what the check found,
   const rows = (): Array<Record<string, unknown>> => audits.filter((a) => a['action'] === 'backup.copy-target.check');
   for (let i = 0; i < 50 && rows().length < 3; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(rows().map((a) => [a['success'], a['errorMsg']]), [[true, undefined], [false, 'COPY_TARGET_NO_DELETE'], [false, 'HTTP 429']]);
+});
+
+test('all backups on the external storage: start, stop and clean-up are audited with their result and the reason of a refusal', async () => {
+  audits.length = 0;
+  const call = (method: string, path: string, body?: unknown) => fetch(`${base}/api/v1/admin/backups/settings/store-move${path}`, {
+    method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  assert.deepEqual([
+    (await call('POST', '', { to: 'target', secret: 'never forwarded' })).status, (await call('POST', '', { to: 'target', acceptNoLock: true })).status,
+    (await call('DELETE', '')).status, (await call('POST', '/cleanup', { confirm: 'yes' })).status, (await call('POST', '/cleanup', { confirm: true })).status,
+  ], [409, 200, 409, 400, 200]);
+  const rows = (): Array<Record<string, unknown>> => audits.filter((a) => String(a['action']).startsWith('backup.store-move.'));
+  for (let i = 0; i < 50 && rows().length < 5; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(rows().map((a) => [a['action'], a['success'], a['errorMsg']]), [
+    ['backup.store-move.start', false, 'HTTP 409: STORE_MOVE_LOCK_LOST'], ['backup.store-move.start', true, undefined],
+    ['backup.store-move.cancel', false, 'HTTP 409: STORE_MOVE_LATE'], ['backup.store-move.cleanup', false, 'HTTP 400: STORE_MOVE_CONFIRM'], ['backup.store-move.cleanup', true, undefined],
+  ]);
+  assert.deepEqual(rows()[1]!['changes'], { to: 'target', acceptNoLock: true });
+  assert.ok(!seen.some((s) => s.body?.includes('never forwarded')));
 });
 
 test('discarding the entries of a backup: the audit row says whether it happened, and why not', async () => {

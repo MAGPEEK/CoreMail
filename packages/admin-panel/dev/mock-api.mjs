@@ -417,6 +417,23 @@ function storageRoom() {
  * (MOCK_COPY_FREE=1: it reports free space); a bucket named "fail" does not pass a check, "nodelete" cannot delete.
  */
 const MOCK_COPY = process.env.MOCK_COPY;
+/** MOCK_MOVE: all backups on the external storage. copying|rest|waiting|pausing|failed = on their way, done|cleaned|cleanfailed = there, back = on their way back; fixed|lock|place|locklost = what is in the way. */
+const MOCK_MOVE = process.env.MOCK_MOVE;
+const MOVING = { copying: { state: 'copying', pass: 1 }, rest: { state: 'copying', pass: 3 }, waiting: { state: 'copying', pass: 4, waiting: true }, pausing: { state: 'pausing', pass: 5 }, failed: { state: 'failed', pass: 2, error: 'objects/4f/a1/…: AccessDenied' }, back: { state: 'copying', pass: 1, to: 'default' } };
+if (MOCK_MOVE in MOVING) backupState.move = { id: 'm1', to: 'target', copied: 48211, bytes: 61.3 * 2 ** 30, ...MOVING[MOCK_MOVE] };
+if (['done', 'cleaned', 'cleanfailed'].includes(MOCK_MOVE)) {
+  backupState.move = {
+    id: 'm1', to: 'target', state: 'done', pass: 5, copied: 51877, bytes: 64.9 * 2 ** 30, doneAt: dayAt(1, 4),
+    ...(MOCK_MOVE === 'cleaned' ? { cleanup: { state: 'done', deleted: 51862, kept: 3, locked: 12, at: dayAt(0, 9) } } : {}),
+    ...(MOCK_MOVE === 'cleanfailed' ? { cleanup: { state: 'failed', deleted: 20110, kept: 0, locked: 0, at: dayAt(0, 9), error: 'ECONNRESET' } } : {}),
+  };
+}
+function mainStore(s) {
+  const done = s.move?.state === 'done';
+  const where = MOCK_MOVE === 'back' || (done && s.move.to === 'target') ? 'target' : 'default';
+  const why = MOCK_MOVE === 'fixed' ? 'config' : !s.copyTarget ? undefined : s.copyTarget.kind === 'sftp' ? 'kind' : MOCK_MOVE === 'lock' ? 'lock' : MOCK_MOVE === 'place' ? 'place' : !s.copyCheck?.ok ? 'check' : undefined;
+  return { where, fixed: MOCK_MOVE === 'fixed', can: !!s.copyTarget && !why, ...(why ? { why } : {}), lockLost: MOCK_MOVE === 'locklost', move: s.move ?? null };
+}
 if (MOCK_COPY) {
   backupState.copyTarget = { kind: 's3', mode: 'overflow', hostKey: '', endpoint: 'https://s3.example.net', region: 'eu-central-1', bucket: MOCK_COPY === 'failed' ? 'fail' : MOCK_COPY === 'nodelete' ? 'nodelete' : 'coremail-copies', accessKey: 'AKIAEXAMPLE', hasSecret: true };
   backupState.copyCheck = MOCK_COPY === 'unchecked' ? null : mockCheck(backupState.copyTarget);
@@ -432,6 +449,7 @@ function copyTargetView() {
   return {
     target: s.copyTarget ?? null, folderPath: process.env.MOCK_COPY_PATH ?? null, elsewhere: 0, check: s.copyTarget ? s.copyCheck ?? null : null,
     lastTransfer: !s.copyTarget || MOCK_COPY === 'unchecked' ? null : { at: dayAt(3, 2), ok: s.copyTarget.bucket !== 'fail' },
+    main: mainStore(s),
   };
 }
 
@@ -638,6 +656,21 @@ function backups(method, path, query, body) {
   if (path === '/settings/storage') {
     if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
     return storageRoom();
+  }
+  if (path === '/settings/store-move/cleanup') {
+    if (!s.move || s.move.state !== 'done') return new Reply(409, { error: 'Mock: no move', code: 'STORE_MOVE_NONE' });
+    s.move.cleanup = { state: 'done', deleted: 18234, kept: 3, locked: 12, at: new Date().toISOString() };
+    return copyTargetView();
+  }
+  if (path === '/settings/store-move') {
+    if (method === 'DELETE') {
+      if (s.move?.state === 'pausing') return new Reply(409, { error: 'Mock: switching', code: 'STORE_MOVE_LATE' });
+      s.move = null;
+      return copyTargetView();
+    }
+    if (MOCK_MOVE === 'locklost' && !body.acceptNoLock) return new Reply(409, { error: 'Mock: lock lost', code: 'STORE_MOVE_LOCK_LOST' });
+    s.move = { id: 'm1', to: body.to, state: 'copying', pass: 1, copied: 1200, bytes: 3.4 * 2 ** 30 };
+    return copyTargetView();
   }
   if (path === '/settings/copy-target/check') {
     if (!s.copyTarget) return new Reply(404, { error: 'Mock: none', code: 'COPY_TARGET_NONE' });

@@ -63,7 +63,37 @@ export interface CopyTargetView {
   check?: TargetCheck | null;
   /** The newest archive that was sent there, and whether the storage took it. */
   lastTransfer?: { at: string; ok: boolean } | null;
+  /** Where all backups lie, and a move of them to the other storage. */
+  main?: MainStore;
 }
+
+/** Copying all backups to the other storage: `pausing` = the switch, `done` = switched; `cleanup` = clearing the storage they left. */
+export interface StoreMove {
+  id: string; to: 'target' | 'default'; state: 'copying' | 'pausing' | 'done' | 'failed'; pass: number; copied: number; bytes: number;
+  waiting?: boolean; error?: string; doneAt?: string;
+  cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; locked: number; at: string; error?: string };
+}
+/** `fixed` = the configuration names the storage of all backups; `can` = they may go to the external one now, `why` says what is in the way. */
+export interface MainStore { where: 'default' | 'target'; fixed: boolean; can: boolean; why?: 'config' | 'kind' | 'lock' | 'place' | 'check'; lockLost: boolean; move: StoreMove | null }
+
+/** A move that is not over: it copies, switches, or stands still after an error. */
+export const activeMove = (main: MainStore | undefined): StoreMove | null => (main?.move && main.move.state !== 'done' ? main.move : null);
+
+/** What "what goes there" shows: 'all' while all backups lie on the external storage or are on their way to it. */
+export function storeChoice(view: CopyTargetView): 'overflow' | 'always' | 'all' {
+  const move = activeMove(view.main);
+  return (move ? move.to === 'target' : view.main?.where === 'target') ? 'all' : view.target?.mode ?? 'overflow';
+}
+
+export const WHY_KEYS = { config: 'bkmv_why_config', kind: 'bkmv_why_kind', lock: 'bkmv_why_lock', place: 'bkmv_why_place', check: 'bkmv_why_check' } as const;
+
+/** One sentence on what a move is doing now. */
+export function movePhase(m: StoreMove): 'bkmv_ph_failed' | 'bkmv_ph_switch' | 'bkmv_ph_waiting' | 'bkmv_ph_first' | 'bkmv_ph_rest' {
+  return m.state === 'failed' ? 'bkmv_ph_failed' : m.state === 'pausing' ? 'bkmv_ph_switch' : m.waiting ? 'bkmv_ph_waiting' : m.pass <= 1 ? 'bkmv_ph_first' : 'bkmv_ph_rest';
+}
+
+/** Something changes without the admin doing anything: the card asks again every few seconds. */
+export const moveLive = (main: MainStore | undefined): boolean => main?.move?.state === 'copying' || main?.move?.state === 'pausing' || main?.move?.cleanup?.state === 'running';
 export interface TargetForm { kind: TargetKind; mode: 'overflow' | 'always'; fields: Partial<Record<TargetField, string>>; secret: string }
 
 export const TARGET_KINDS: readonly TargetKind[] = ['s3', 'azure', 'sftp', 'folder'];
