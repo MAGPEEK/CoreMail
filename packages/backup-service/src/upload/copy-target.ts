@@ -405,7 +405,8 @@ function folderTarget(root: string): StoreTarget {
             if (same && depth === behind!.length - 1) continue;
             const below = `${key}/`;
             if (below.startsWith(prefix)) {
-              if (o.shallow) { out.prefixes.push(below); continue; }
+              // the folder that IS the prefix is looked into; the folders below it are what a shallow listing names
+              if (o.shallow && below !== prefix) { out.prefixes.push(below); continue; }
             } else if (!prefix.startsWith(below)) continue;
             if (!(await walk(resolve(dir, e.name), below, same ? behind : null, depth + 1))) return false;
           } else if (e.isFile() && !same && key.startsWith(prefix) && !e.name.endsWith('.part') && key !== MARKER) {

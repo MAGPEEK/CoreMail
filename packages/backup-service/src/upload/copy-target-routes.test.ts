@@ -127,6 +127,10 @@ test('all backups on the external storage: only the organization management, ref
   assert.deepEqual([main['where'], (main['move'] as Row)['state'], (main['move'] as Row)['copied']], ['target', 'done', 1]);
   // the storage answers: the backups move back, they are not left behind
   assert.deepEqual(await code(move('POST', { confirm: true }, '/leave')), [409, 'STORE_MOVE_ANSWERS']);
+  // not beside a backup that runs: its own code, so the panel does not speak of a move
+  jobs.add({ id: 'busy', status: 'RUNNING', createdAt: new Date() });
+  assert.deepEqual(await code(move('POST', { confirm: true }, '/leave')), [409, 'STORE_MOVE_BUSY']);
+  jobs.rows.splice(jobs.rows.findIndex((j) => j['id'] === 'busy'), 1);
   // the place all backups lie on is neither removed nor swapped; the same place may get new access data
   assert.deepEqual(await code(quick('DELETE')), [409, 'STORE_MOVE_IN_USE']);
   assert.deepEqual(await code(quick('PUT', s3())), [409, 'STORE_MOVE_IN_USE']);

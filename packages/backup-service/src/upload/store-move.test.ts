@@ -416,14 +416,90 @@ test('backups of another installation: a destination that holds them is refused;
   assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   assert.equal(await inFolder(theirs), null);
-  assert.equal(await startCleanup('admin', fast), 'ok');
-  await moveIdle();
-  assert.deepEqual([(await loadMove())?.cleanup?.state, [...s3Objects.keys()]], ['done', [theirs]]);
-  // the card names what stayed, and it does not stand in the way of the way back to that bucket
+  // the card names what stayed
   assert.deepEqual([(await loadMove())?.others, (await loadMove())?.was], [[`objects/${'0'.repeat(16)}/`], ['0'.repeat(16)]]);
+  // a storage another installation keeps data on is never cleared: its archives cannot be told from expired ones of ours
+  const held = s3Objects.size;
+  assert.equal(await startCleanup('admin', fast), 'shared');
+  assert.deepEqual([(await loadMove())?.cleanup, s3Objects.size], [undefined, held]);
+  // their data does not stand in the way of the way back to that bucket, also after that way back was stopped once
+  jobs.add({ id: 'run', status: 'RUNNING' }); // the move waits for it, so it can be stopped
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
+  await until(async () => (await loadMove())?.waiting === true);
+  assert.equal(await cancelMove(), 'ok');
+  await moveIdle();
+  jobs.rows.splice(jobs.rows.findIndex((j) => j['id'] === 'run'), 1);
+  assert.equal(await loadMove(), null);
   assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   assert.equal((await loadMove())?.state, 'done');
+});
+
+/** An incremental backup under a key of this installation that is not configured any more: its index, one object, its job. */
+const oldKeyBackup = async (put: (key: string, data: Buffer) => unknown): Promise<{ id: string; object: string; index: string }> => {
+  const old = loadKeyring({ BACKUP_ENCRYPTION_KEY: 'd'.repeat(64) }).current;
+  const id = old.id.toString('hex');
+  const b = { id, object: `objects/${id}/ab/ab${'c'.repeat(62)}`, index: 'mailbox/anna/1.snap.enc' };
+  await put(b.object, Buffer.from('a mail of the old backup'));
+  await put(b.index, await seal(Buffer.from('index of the old backup'), old));
+  jobs.add({ id: 'old-key', scope: 'user', format: 'snapshot', status: 'COMPLETED', downloadUrl: b.index, createdAt: new Date(Date.now() - 86_400_000) });
+  return b;
+};
+
+test('the key was replaced while all backups lay in a mounted folder: the way back takes the objects of the old key along', async () => {
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  // made in the folder under the key of then; a move of an earlier version noted no keys
+  const b = await oldKeyBackup(toFolder);
+  (row()['storeMove'] as Record<string, unknown>)['ids'] = [];
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
+  await moveIdle();
+  const m = await loadMove();
+  assert.deepEqual([m?.state, m?.others, m?.ids?.includes(b.id), s3Objects.get(b.object)?.toString()], ['done', [], true, 'a mail of the old backup']);
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.cleanup?.kept, await inFolder(b.object), s3Objects.has(b.index), s3Objects.has(b.object)], [0, null, true, true]);
+});
+
+test('the key is replaced while a move stands still: going on asks for the keys again and splits no backup', async () => {
+  // the first object never arrives: the move stops
+  s3Get.hook = (key) => (key === OBJECTS[0] ? 500 : undefined);
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.equal((await loadMove())?.state, 'failed');
+  s3Get.hook = null;
+  // meanwhile: a backup under a key that is not configured (any more), unknown to the move so far
+  const b = await oldKeyBackup((key, data) => s3Objects.set(key, data));
+  assert.equal((await loadMove())?.ids?.includes(b.id), false);
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  const m = await loadMove();
+  assert.deepEqual([m?.state, m?.ids?.includes(b.id), m?.others, (await inFolder(b.object))?.toString()], ['done', true, [], 'a mail of the old backup']);
+  // stopping a move keeps what it knew of the keys
+  jobs.add({ id: 'run', status: 'RUNNING' });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
+  await until(async () => (await loadMove())?.waiting === true);
+  assert.equal(await cancelMove(), 'ok');
+  await moveIdle();
+  assert.equal((row()['storeMove'] as { ids: string[] }).ids.includes(b.id), true);
+});
+
+test('back to the external storage after it was given up: its backups under an older key are found there and are no reason to refuse', async () => {
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  const b = await oldKeyBackup(toFolder);
+  await rm(join(dir, '.coremail-copies'));
+  assert.equal(await leaveTarget(), 'ok');
+  // the storage is back; the note is taken back and the move starts at once. Nothing noted the old key: only the index at the external storage names it
+  await writeFile(join(dir, '.coremail-copies'), 'checked\n');
+  row()['storeMove'] = {};
+  await clearStoreMoved();
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  const m = await loadMove();
+  assert.deepEqual([m?.state, m?.ids?.includes(b.id), (await inFolder(b.object))?.toString()], ['done', true, 'a mail of the old backup']);
 });
 
 test('backups made under an earlier key of this installation are not split: their objects move with their index, are cleared with it, and the way back stays open', async () => {
@@ -438,7 +514,7 @@ test('backups made under an earlier key of this installation are not split: thei
   assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   let m = await loadMove();
-  assert.deepEqual([m?.state, m?.ids, m?.was, m?.others], ['done', [id], [], []]);
+  assert.deepEqual([m?.state, m?.ids?.includes(id), m?.was, m?.others], ['done', true, [], []]);
   assert.equal((await inFolder(object))?.toString(), 'a mail of the old backup');
   assert.ok(await inFolder(index));
   assert.equal(await startCleanup('admin', fast), 'ok');
@@ -463,8 +539,13 @@ test('the external storage is gone for good: the previous storage is used again 
   await rm(join(dir, '.coremail-copies')); // the share is gone
   // not beside a backup that runs; one that has hung on the dead storage for hours does not block the way out
   jobs.add({ id: 'run', scope: 'full', status: 'RUNNING', createdAt: new Date() });
-  assert.equal(await leaveTarget(), 'running');
-  jobs.rows.find((j) => j['id'] === 'run')!['createdAt'] = new Date(Date.now() - 2 * BUSY_MS);
+  assert.equal(await leaveTarget(), 'busy');
+  // a long run that still makes progress counts, however long ago it began; one without progress for an hour does not
+  const run = jobs.rows.find((j) => j['id'] === 'run')!;
+  run['createdAt'] = new Date(Date.now() - 5 * BUSY_MS);
+  run['progressMeta'] = { progressAt: new Date(Date.now() - 60_000).toISOString() };
+  assert.equal(await leaveTarget(), 'busy');
+  run['progressMeta'] = { heartbeatAt: new Date().toISOString(), progressAt: new Date(Date.now() - 2 * BUSY_MS).toISOString() };
   await assert.rejects(backupStoreIo().put('objects/ab/66/x', Buffer.from('x')), ExternalStorageError);
   const before = (await readdirSafe(join(dir, 'objects', 'ab'))).length;
   assert.equal(await leaveTarget(), 'ok');
@@ -667,6 +748,9 @@ test('a folder lists what it holds in a fixed order, page by page, and never its
   const top = await t.list!('', { shallow: true });
   assert.deepEqual([top.items.map((i) => i.key), top.prefixes], [['a.b', 'c'], ['a/', 'b/', 'full-backup/']]);
   assert.deepEqual((await t.list!('full', { shallow: true })).prefixes, ['full-backup/']);
+  // a prefix that is a folder: what lies in it, not the folder itself
+  const b = await t.list!('b/', { shallow: true });
+  assert.deepEqual([b.items.map((i) => i.key), b.prefixes], [['b/4'], ['b/c/']]);
   assert.deepEqual((await t.head!('b/4'))?.size, 3);
   assert.equal(await t.head!('b'), null);
   await assert.rejects(t.list!('../x'), /invalid key/);

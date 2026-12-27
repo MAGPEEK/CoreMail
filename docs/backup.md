@@ -902,12 +902,15 @@ The external storage of section 5e can hold **all** backups instead of only the 
    refuses the move (`STORE_MOVE_SPACE`). A destination that holds backups of another installation under the five
    prefixes is refused (`STORE_MOVE_FOREIGN`): an object of the store named with a key that is not of this
    installation, or an archive no job knows whose header names such a key. The first 200 objects per prefix are
-   looked at. The keys of this installation are the configured ones and every earlier one that the index of a
-   listed incremental backup still names (`BACKUP_ENCRYPTION_KEY` was replaced since): the objects of such
-   backups move, and are cleared, together with their indexes, and the move notes these keys so that the way back
-   knows them later. Objects under any other key are never moved or cleared at the storage the backups leave;
-   the card names their folders, and they do not stand in the way of the way back. Archives of another
-   installation there cannot be told apart, so give every installation a bucket or folder of its own.
+   looked at. One rule keeps a backup in one piece, asked again in every pass (also when a move goes on after a
+   stop) and before a storage is cleared: every folder below `objects/` at the storage the backups leave is
+   either ours or not. Ours are the configured keys, the keys every move before noted (also one that was stopped,
+   or given up), and every other one that the index of a listed incremental backup names, on either storage
+   (`BACKUP_ENCRYPTION_KEY` was replaced since). Their objects move, and are cleared, together with their
+   indexes. A folder under any other key is never moved; the card names it, it does not stand in the way of the
+   way back, and it blocks the clearing of that storage (`409 STORE_MOVE_SHARED`, nothing is deleted): archives
+   and indexes of another installation there cannot be told from expired ones of this one. Give every
+   installation a bucket or folder of its own.
 2. Backups keep running on the current storage meanwhile. Further passes take what was added and compare again
    what changed since the move began (an object a backup repaired in place keeps its name and size); a delete
    during the move is done on both sides.
@@ -952,9 +955,10 @@ monthly copy, so set it anew.
   while the storage gives no answer (`409 STORE_MOVE_ANSWERS` otherwise). New backups go to the storage of the
   configuration again. Nothing is deleted; every backup made until then counts as lying on another storage, as
   after a change by configuration (section 5f): marked in the list, never expired, not checked. They cannot be
-  restored from there: reads go to the storage in use only. Refused as `STORE_MOVE_RUNNING` while a backup or a
-  run on the store is at work that began within the last hour (a job that hangs on the dead storage blocks the
-  way out for an hour at most).
+  restored from there: reads go to the storage in use only. Refused as `STORE_MOVE_BUSY` while a backup is
+  at work that made progress within the last hour, or a run on the store that began within it (a job that hangs
+  on the dead storage blocks the way out for an hour at most; a job of a version before 9.3, which reports no
+  progress, counts for an hour from its start).
   When the external storage is back: take the note back with "Die Sicherungen liegen doch hier" in the storage
   tab and start the move to the external storage again at once. It copies what was made meanwhile, finds the older
   backups there, and after the switch everything can be restored again. Do not wait between the two steps: without

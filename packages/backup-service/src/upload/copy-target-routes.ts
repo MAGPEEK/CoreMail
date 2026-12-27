@@ -4,7 +4,7 @@ import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { COPY_RUN, storageRoom } from '../scheduler/storage-budget.js';
 import { clearStoreMoved, storeMovedAt, type Where } from './s3.js';
-import { cancelMove, leaveTarget, mainView, startCleanup, startMove, type MoveDeps, type MoveRefusal } from './store-move.js';
+import { cancelMove, leaveTarget, mainView, SHARED, startCleanup, startMove, type MoveDeps, type MoveRefusal } from './store-move.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { checkTarget, HostKeyError, loadTarget, parseTarget, saveCheck, saveTarget, targetId, TargetError, targetView, type TargetCheck, type TargetConfig, type TargetDeps } from './copy-target.js';
 
@@ -16,7 +16,7 @@ const MOVE_REFUSED: Record<MoveRefusal, string> = {
   STORE_MOVE_FIXED: 'Der Speicher für alle Sicherungen ist in der Konfiguration festgelegt (BACKUP_S3_ENDPOINT) und lässt sich hier nicht ändern.',
   STORE_MOVE_KIND: 'Dieser Speicher kann nicht alle Sicherungen aufnehmen. Möglich sind ein S3-kompatibler Speicher, Azure Blob und ein eingebundener Ordner.',
   STORE_MOVE_PLACE: 'Es ist nicht geklärt, auf welchem Speicher die bisherigen Sicherungen liegen. Klären Sie das zuerst.',
-  STORE_MOVE_CHECK: 'Der externe Speicher hat die Prüfung nicht bestanden (Schreiben, Lesen, Löschen). Prüfen Sie ihn zuerst.',
+  STORE_MOVE_CHECK: 'Ein Speicher hat die Prüfung vor dem Umzug nicht bestanden. Prüfen Sie, ob beide Speicher erreichbar sind.',
   STORE_MOVE_SPACE: 'Auf dem Speicher ist weniger Platz frei, als die Sicherungen brauchen.',
   STORE_MOVE_RUNNING: 'Die Sicherungen werden gerade in die andere Richtung umgezogen. Brechen Sie das zuerst ab.',
   STORE_MOVE_SAME: 'Die Sicherungen liegen bereits dort.',
@@ -159,7 +159,9 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
   app.post('/backup/admin/settings/store-move/cleanup', requireAdmin, async (req, res) => {
     if (!orgOnly(req, res)) return;
     if ((req.body as { confirm?: unknown } | undefined)?.confirm !== true) { res.status(400).json({ error: 'Das Löschen am alten Speicher muss bestätigt werden', code: 'STORE_MOVE_CONFIRM' }); return; }
-    if (await startCleanup((req as unknown as { userId: string }).userId, deps.move) === 'none') { res.status(409).json({ error: 'Es gibt keinen abgeschlossenen Umzug, dessen alter Speicher geleert werden könnte', code: 'STORE_MOVE_NONE' }); return; }
+    const cleaning = await startCleanup((req as unknown as { userId: string }).userId, deps.move);
+    if (cleaning === 'none') { res.status(409).json({ error: 'Es gibt keinen abgeschlossenen Umzug, dessen alter Speicher geleert werden könnte', code: 'STORE_MOVE_NONE' }); return; }
+    if (cleaning === 'shared') { res.status(409).json({ error: SHARED, code: 'STORE_MOVE_SHARED' }); return; }
     res.json(await view());
   });
 
@@ -171,6 +173,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     if ((req.body as { confirm?: unknown } | undefined)?.confirm !== true) { res.status(400).json({ error: 'Das muss bestätigt werden', code: 'STORE_MOVE_CONFIRM' }); return; }
     const left = await leaveTarget();
     if (left === 'answers') { res.status(409).json({ error: 'Der externe Speicher antwortet. Ziehen Sie die Sicherungen zurück, statt sie dort zurückzulassen.', code: 'STORE_MOVE_ANSWERS' }); return; }
+    if (left === 'busy') { res.status(409).json({ error: 'Es läuft gerade eine Sicherung. Bitte versuchen Sie es später erneut.', code: 'STORE_MOVE_BUSY' }); return; }
     if (left === 'running') { res.status(409).json({ error: 'Es läuft gerade ein Umzug oder das Leeren eines Speichers', code: 'STORE_MOVE_RUNNING' }); return; }
     if (left === 'none') { res.status(409).json({ error: 'Die Sicherungen liegen nicht auf dem externen Speicher', code: 'STORE_MOVE_NONE' }); return; }
     res.json(await view());

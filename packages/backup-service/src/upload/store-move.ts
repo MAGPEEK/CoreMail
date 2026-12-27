@@ -22,7 +22,7 @@ import { prisma } from '@coremail/storage';
 import { claimOne, claimStore, type Lease } from '../store/lease.js';
 import { foreignObjects, isSnapshotKey, isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { HEADER_LENGTH, isEncrypted } from '../crypto/backup-crypto.js';
-import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
+import { lastProgress, RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { jobObjectKeys } from '../scheduler/backup-runs.js';
 import { detectCapacity } from '../scheduler/storage-detect.js';
 import { storageRoom } from '../scheduler/storage-budget.js';
@@ -61,12 +61,15 @@ export interface MoveState {
   dst?: string;
   src?: string;
   /**
-   * Key ids of this installation that are not configured any more (BACKUP_ENCRYPTION_KEY was replaced) but named
-   * by listed backups: their objects move like all others. `was`: key ids of others that lay at the storage the
-   * backups left; they are not ours and stay, and they do not stand in the way of the way back.
+   * Every key id of this installation the move knows: the configured ones (BACKUP_ENCRYPTION_KEY may be replaced
+   * later) and earlier ones that listed backups name. Objects under them move like all others. Kept when a move is
+   * stopped. `was`: the other key ids below objects/ at the storage the backups leave, as last seen; they are
+   * not ours, stay there, block its clearing and do not stand in the way of the way back.
    */
   ids?: string[];
   was?: string[];
+  /** Key ids of others known to lie at the destination (a way back to a shared storage); kept when the move is stopped. */
+  tol?: string[];
   /** How often the switch was broken off because it took too long. */
   pauses?: number;
   /** What lies at the top of the storage the backups leave and is no backup of this service: it stays there. */
@@ -98,6 +101,7 @@ const PAUSES = 3;
 
 /** How long a running backup or store run keeps the external storage from being given up. */
 export const BUSY_MS = 60 * 60_000;
+export const SHARED = 'Am vorherigen Speicher liegen auch Daten einer anderen Installation. Er wird nicht geleert, und es wurde nichts gelöscht.';
 class Cancelled extends Error {}
 /** The last pass did not end within PAUSE_MS. */
 class PauseOver extends Error {}
@@ -224,23 +228,22 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
   // a bucket or folder shared with another installation: its backups are not ours to move, overwrite or clear
   // Objects under a key of this installation that is not configured any more move along (a backup is never split);
   // the ids are noted with the move, so the way back knows them even when their backups have expired since.
-  const prev = view.move?.state === 'done' ? view.move : null;
   let own: Set<string> | null = null;
   let was: string[] = [];
+  let tol: string[] = [];
   if (!active) {
     try {
-      const [there2, here2] = [await idsAt(to), await idsAt(other(to))];
-      own = await ownIds(prev?.ids ?? [], [...there2, ...here2]);
-      was = here2.filter((id) => !own!.has(id));
+      const prev = await notes();
+      ({ own, was } = await sortIds(prev.ids, other(to), await idsAt(to)));
       // what lay at the storage the backups return to and was not ours then is not ours now, and no reason to refuse
-      const tolerated = prev?.was && prev.left === await storeIdOf(to) ? prev.was : [];
-      if (await foreignAt(to, own, tolerated)) return no('STORE_MOVE_FOREIGN');
+      tol = prev.left === await storeIdOf(to) ? prev.was : [];
+      if (await foreignAt(to, own, tol)) return no('STORE_MOVE_FOREIGN');
     } catch (err) {
       log.warn({ err: (err as Error).name }, 'The storages could not be checked for backups of another installation');
       return no('STORE_MOVE_CHECK');
     }
   }
-  const noted = own ? { ids: [...own].filter((id) => !keyringIds().includes(id)), was } : {};
+  const noted = own ? { ids: [...own], was, tol } : {};
   const now = new Date().toISOString();
   const move: MoveState = active?.to === to
     ? { ...active, state: 'copying', by, updatedAt: now }
@@ -287,15 +290,34 @@ async function ownIds(noted: string[], unknown: string[]): Promise<Set<string>> 
   const ids = new Set([...keyringIds(), ...noted]);
   const open = new Set(unknown.filter((id) => !ids.has(id)));
   if (!open.size) return ids;
-  const main = clientAt((await place(true)).main, { maxAttempts: 1 });
+  // an index may lie on either storage (after the external one was given up and came back, only there)
+  const both = [clientAt('default', { maxAttempts: 1 }), clientAt('target', { maxAttempts: 1 })];
   const indexes = (await prisma.backupJob.findMany({ where: { status: { not: 'EXPIRED' }, downloadUrl: { not: null } }, orderBy: { createdAt: 'asc' }, select: { downloadUrl: true } }))
     .map((j) => j.downloadUrl!).filter((k) => isSnapshotKey(k));
   await pool(COPIES, indexes, async (key) => {
     if (!open.size) return;
-    const id = await headId(main, key);
+    const id = await headId(both[0]!, key) ?? await headId(both[1]!, key);
     if (id && open.delete(id)) ids.add(id);
   });
   return ids;
+}
+const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : []);
+/** What the move before this one noted, whatever became of it (done, stopped, given up): our key ids, and those of others at the storage `left`. */
+async function notes(): Promise<{ ids: string[]; was: string[]; left: string | null }> {
+  const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeMove: true } as never }) as { storeMove?: { ids?: unknown; was?: unknown; left?: unknown } | null } | null;
+  const m = row?.storeMove;
+  return { ids: texts(m?.ids), was: texts(m?.was), left: typeof m?.left === 'string' ? m.left : null };
+}
+const notedIds = async (): Promise<string[]> => (await notes()).ids;
+/**
+ * The one rule against a split backup, asked anew for every pass and before a storage is cleared: every folder
+ * below objects/ at `src` is either ours (`own`: its objects are copied, and cleared with their indexes) or not
+ * (`was`: it stays, the card names it, and that storage is never cleared).
+ */
+async function sortIds(noted: string[], src: Where, also: string[] = []): Promise<{ own: Set<string>; was: string[] }> {
+  const here = await idsAt(src);
+  const own = await ownIds(noted, [...here, ...also]);
+  return { own, was: here.filter((id) => !own.has(id)) };
 }
 
 async function foreignAt(where: Where, ids: ReadonlySet<string>, tolerated: string[]): Promise<boolean> {
@@ -321,20 +343,22 @@ async function foreignAt(where: Where, ids: ReadonlySet<string>, tolerated: stri
  * lying on another storage (it stays in the lists, marked, and never expires), exactly as after a change of the
  * storage by configuration.
  */
-export async function leaveTarget(): Promise<'ok' | 'none' | 'running' | 'answers'> {
+export async function leaveTarget(): Promise<'ok' | 'none' | 'running' | 'busy' | 'answers'> {
   if (fixedByConfig() || (await place(true)).main !== 'target') return 'none';
   const m = await loadMove();
   if (m?.state === 'copying' || m?.state === 'pausing' || m?.cleanup?.state === 'running') return 'running';
-  // Not beside work on the store: a run that goes on after the change would lie on two storages. Only what began
-  // within the last hour counts (BUSY_MS): a job that hangs on the dead storage must not block the way out for ever.
-  const since = new Date(Date.now() - BUSY_MS);
-  if (await prisma.backupJob.findFirst({ where: { status: { in: [...RUNNING_STATUSES] }, createdAt: { gte: since } } as never, select: { id: true } })
-    || await prisma.backupStoreRun.findFirst({ where: { status: 'RUNNING', startedAt: { gte: since } }, select: { id: true } })) return 'running';
+  // Not beside work on the store: a run that goes on after the change would lie on two storages. A job counts
+  // while it made progress within the last hour (BUSY_MS; one of an older version: while it began then), so a
+  // long run that still works is seen, and one that hangs on the dead storage does not block the way out for ever.
+  const since = Date.now() - BUSY_MS;
+  const jobs = await prisma.backupJob.findMany({ where: { status: { in: [...RUNNING_STATUSES] } } as never, select: { startedAt: true, createdAt: true, progressMeta: true } });
+  if (jobs.some((j) => (lastProgress(j) ?? new Date(j.startedAt ?? j.createdAt).getTime()) >= since)
+    || await prisma.backupStoreRun.findFirst({ where: { status: 'RUNNING', startedAt: { gte: new Date(since) } }, select: { id: true } })) return 'busy';
   try { await tops(clientAt('target', { maxAttempts: 1 })); return 'answers'; } catch { /* no answer: the way out is open */ }
   const at = new Date();
   const { count } = await prisma.backupSettings.updateMany({
     where: { id: 'singleton', mainOnTarget: true } as never,
-    data: { mainOnTarget: false, storeId: await storeIdOf('default'), storeMovedAt: at, storeUnknownSince: null, storeMove: {} } as never,
+    data: { mainOnTarget: false, storeId: await storeIdOf('default'), storeMovedAt: at, storeUnknownSince: null, storeMove: { ids: await notedIds() } } as never,
   });
   if (!count) return 'none';
   storeLeft(at);
@@ -347,9 +371,9 @@ export async function cancelMove(): Promise<'ok' | 'none' | 'late'> {
   const m = await loadMove();
   if (!m || m.state === 'done') return 'none';
   if (m.state === 'pausing') return 'late';
-  // a JSON column takes no plain null; an object without an id reads as none
+  // a JSON column takes no plain null; an object without an id reads as none. What the move knew of the keys stays.
   // not when the switch came in between: its record is what the clean-up works from
-  const { count } = await prisma.backupSettings.updateMany({ where: { id: 'singleton', mainOnTarget: { not: m.to === 'target' }, storeMove: { path: ['id'], equals: m.id } } as never, data: { storeMove: {} } as never });
+  const { count } = await prisma.backupSettings.updateMany({ where: { id: 'singleton', mainOnTarget: { not: m.to === 'target' }, storeMove: { path: ['id'], equals: m.id } } as never, data: { storeMove: { ids: m.ids ?? [], was: m.tol ?? [], left: m.dst ?? null } } as never });
   resetPlace();
   return count ? 'ok' : 'late';
 }
@@ -505,6 +529,10 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
   const inWork = resumed ? m.until : null;
   let unsure = inWork !== null;
   await sameDst(m);
+  // the keys are asked again in every pass: one may have been replaced while the move stood still
+  const { own, was } = await sortIds(m.ids ?? await notedIds(), other(m.to));
+  m.ids = [...own];
+  m.was = was;
   if (!resumed) {
     m.seen = 0;
     m.passAt = new Date().toISOString();
@@ -515,7 +543,7 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
   const since = new Date(m.prevAt ?? m.startedAt).getTime() - CLOCK_SLACK_MS;
   const late = (): void => { if (until && Date.now() > until) throw new PauseOver(); };
   const there = along(dst, m.cursor, deps.pageSize);
-  const foreign = foreignObjects(new Set([...keyringIds(), ...(m.ids ?? [])]));
+  const foreign = foreignObjects(own);
   for await (const items of pages(src, m.cursor, deps.pageSize)) {
     if (!items.length) continue;
     late();
@@ -712,7 +740,9 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
       const wanted = new Set(jobs.flatMap((j) => jobObjectKeys(j)));
       const missing = await missingAt(main);
       if (missing) throw new MoveError(`Am jetzigen Speicher fehlen ${missing} Sicherungen. Am vorherigen Speicher wurde nichts gelöscht.`);
-      const foreign = foreignObjects(new Set([...keyringIds(), ...(m.ids ?? [])]));
+      const { own, was } = await sortIds(m.ids ?? [], other(m.to));
+      if (was.length) throw new MoveError(SHARED);
+      const foreign = foreignObjects(own);
       const there = along(main, null, deps.pageSize);
       for await (const items of pages(old, null, deps.pageSize)) {
         if (!items.length) continue;
@@ -750,10 +780,13 @@ function kickCleanup(deps: MoveDeps = {}): Promise<void> {
 }
 
 /** Deletes at the storage the backups moved away from what the one in use holds as well. */
-export async function startCleanup(by: string, deps: MoveDeps = {}): Promise<'ok' | 'none' | 'running'> {
+export async function startCleanup(by: string, deps: MoveDeps = {}): Promise<'ok' | 'none' | 'running' | 'shared'> {
   const m = await loadMove();
   if (!m || m.state !== 'done') return 'none';
   if (m.cleanup?.state === 'running') { void kickCleanup(deps); return 'running'; }
+  // Another installation keeps data there: its archives and indexes cannot be told from expired ones of ours and
+  // would be deleted. Asked again when the clearing runs.
+  if ((await sortIds(m.ids ?? [], other(m.to)).catch(() => ({ was: [] as string[] }))).was.length) return 'shared';
   m.cleanup = { state: 'running', deleted: 0, kept: 0, by, at: new Date().toISOString() };
   if (!(await save(m))) return 'none';
   void kickCleanup(deps);
