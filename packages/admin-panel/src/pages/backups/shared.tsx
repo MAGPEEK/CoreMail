@@ -10,6 +10,7 @@ import { useT } from '../../i18n/useT.js';
 import { useLanguageStore } from '../../store/language.js';
 import { ApiError, errorMessage } from '../../lib/errors.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
+import type { CopyTargetView } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
@@ -87,6 +88,11 @@ const fetchStorageRoom = () => api.get<StorageRoom>('/admin/backups/settings/sto
 /** Storage used, storage available and the room the monthly ZIP copy needs. */
 export function useStorageRoom() {
   return useQuery<StorageRoom>({ queryKey: [BACKUPS_KEY, 'storage'], queryFn: fetchStorageRoom, staleTime: 30_000 });
+}
+
+/** The external storage with its last check. */
+export function useCopyTarget() {
+  return useQuery<CopyTargetView>({ queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target') });
 }
 
 /** Text of a failed request: the page's own text for a known code, else what the server says. */

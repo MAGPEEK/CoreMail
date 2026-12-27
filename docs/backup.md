@@ -691,6 +691,7 @@ can change it (the server connects to the address that is entered).
 | Kind | What is entered | Free space known | Notes |
 |---|---|---|---|
 | Object storage (S3-compatible API) | endpoint, region, bucket, access key, secret key | no | path-style requests; HTTPS only (see below); a bucket that keeps versions is refused: a deleted copy would only be hidden there and every old copy would stay |
+| Synology C2 Object Storage | region, bucket, access key, secret key | no | a preset of the form: the region gives the endpoint, and it is saved as object storage (S3-compatible API); see "Synology C2 Object Storage" below |
 | Blob container (Azure Blob REST API) | address of the container (`https://…/container`), shared access signature | no | HTTPS only; the signature needs read, write, delete and create on the container (a signature with read only, the usual default when one is generated, fails the check); the whole SAS URL may be pasted into either field and is taken apart; block blobs of 16 MB, so one archive can be up to 800 GB |
 | SFTP server | server, port, user, folder, password or private key | no | the host key is pinned: the first check shows its SHA-256 fingerprint, an admin confirms it, any other key is refused afterwards. A server that later shows another key is named as such, and its password or key has to be entered again with the new fingerprint. Private keys in PEM or OpenSSH format; a key the server cannot read is refused when it is entered, and **keys with a passphrase are not supported** |
 | Mounted folder | nothing — the folder is `BACKUP_COPY_PATH` of the configuration | yes (`statfs`) | for a NAS share (SMB, NFS): mount it on the host or as a volume and hand the path in; a request never names a path. The folder must exist and be a mount of its own (another device than `/`): a folder on the disk of the system is refused, because a share that is not mounted looks exactly like that. The folder must be **writable by the user the service runs as** (in the container: `node`, not root): a share owned by root fails the check with `422 COPY_TARGET_NOT_WRITABLE` — give that user write access (`chown` or the export options of the share). **Mount the share before setting it up**: inside a container the path is always a mount of its own, so a share that was not mounted on the host when the container started cannot be told from the disk of the host. The card therefore shows the size and free space of what lies at the path — compare it with the share |
@@ -749,6 +750,23 @@ can change it (the server connects to the address that is entered).
 
 Keys of such copies carry `.ext.` and the id of the storage (ten hex digits from kind and place) after the run id:
 `full-backup/<day>/<runId>.ext.<id>/<mailbox>.zip.enc`.
+
+**Synology C2 Object Storage**
+
+1. At the service: create a bucket, with versioning and object lock off (a bucket that keeps versions is refused with
+   `COPY_TARGET_VERSIONED`), and an access key with read and write access to it.
+2. In the BCP choose "Synology C2 Object Storage" as the kind of storage, then the region: the first part of the
+   endpoint shown on the page of the bucket (`https://eu-001.s3.synologyc2.net` → `eu-001`). A region that is not in the
+   list goes under "Anderer Code".
+3. Enter bucket, access key and secret key, then "Prüfen und speichern".
+
+- It is saved as kind `s3` with the endpoint `https://<code>.s3.synologyc2.net`. A stored target with exactly such an
+  endpoint is shown as this option, also when it was entered as object storage (S3-compatible API).
+- **Assumption:** the S3 region string equals the code. If the check fails although key and bucket are right, choose
+  "Objektspeicher (S3-kompatibel)" and enter the endpoint and the region the service names.
+- Not tested against the real service: only against S3 servers of the test suite.
+- Uploads to every external S3-compatible storage go without the additional CRC32 checksums of the SDK, which older
+  stores do not know. That an archive arrived whole is proven by reading it back (see "Rules").
 
 Mounted folder with Docker Compose (the share is mounted on the host):
 

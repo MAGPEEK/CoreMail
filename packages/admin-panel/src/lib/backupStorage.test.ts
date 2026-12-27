@@ -31,6 +31,10 @@ test('forecast: one answer about the next copy', () => {
   assert.deepEqual(forecast(r(null, true)), { state: 'unknown', bytes: 0 });
   assert.deepEqual(forecast(r(520, false, true)), { state: 'external', bytes: 0 });
   assert.equal(forecast(r(400, true)).bytes, 0); // never a negative rest
+  // the external storage failed its last check: said where the copy is announced, and only when it would go there
+  assert.equal(forecast(r(520, false, true), { ok: false }).state, 'external-failed');
+  for (const check of [{ ok: true }, null, undefined]) assert.equal(forecast(r(520, false, true), check).state, 'external');
+  assert.equal(forecast(r(1000, true), { ok: false }).state, 'fits');
 });
 
 test('limit: off = none, on = a number from 1 GB up, warned when below what is stored', () => {
@@ -67,4 +71,27 @@ test('external storage: only the fields of the chosen kind are sent, a secret on
   assert.equal(targetPlace({ kind: 's3', mode: 'overflow', hostKey: '', hasSecret: true, endpoint: 'https://s3.ex.test', bucket: 'b' }, null), 'https://s3.ex.test/b');
   assert.equal(targetPlace({ kind: 'folder', mode: 'overflow', hostKey: '', hasSecret: false }, '/mnt/copies'), '/mnt/copies');
   for (const k of [...Object.values(KIND_KEYS), ...Object.values(FIELD_KEYS)] as Array<keyof typeof backupsDe>) assert.ok(backupsDe[k] && backupsEn[k], k);
+});
+
+test('Synology C2: a preset of the form, saved as kind s3 and recognised by its exact address', async () => {
+  const { C2_REGIONS, c2Code, c2Fields, formOf, targetBody } = await import('./backupStorage.ts');
+  const own = { bucket: 'b', accessKey: 'a' };
+  const place = { endpoint: 'https://eu-002.s3.synologyc2.net', region: 'eu-002' };
+  assert.deepEqual(c2Fields('eu-002'), place);
+  assert.deepEqual(targetBody({ kind: 'c2', mode: 'always', secret: 's', fields: { ...own, ...place } }), { kind: 's3', mode: 'always', ...place, ...own, secret: 's' });
+  // something that is no code never becomes a host
+  for (const bad of ['', 'evil.example/', 'a.b', 'EU-001']) assert.equal(c2Fields(bad).endpoint, '', bad);
+
+  // stored: shown as this option, and sent back unchanged (also a region that is not the code, and a code that is not in the list)
+  for (const stored of [place, { ...place, region: 'us-east-1' }, c2Fields('us-004')]) {
+    const form = formOf({ kind: 's3', mode: 'overflow', hostKey: '', hasSecret: true, ...own, ...stored });
+    assert.equal(form.kind, 'c2');
+    assert.deepEqual(targetBody(form), { kind: 's3', mode: 'overflow', ...stored, ...own });
+  }
+  for (const endpoint of ['https://evil-s3.synologyc2.net.example', 'https://eu-001.s3.synologyc2.net.example', 'https://a.eu-001.s3.synologyc2.net', 'https://s3.synologyc2.net', 'https://x.example/eu-001.s3.synologyc2.net',
+    'https://eu-001.s3.synologyc2.net@x.example', 'http://eu-001.s3.synologyc2.net', 'https://eu-001.s3.synologyc2.net:8443', 'https://eu-001xs3.synologyc2.net', undefined]) {
+    assert.equal(c2Code(endpoint), null, endpoint);
+    assert.equal(formOf({ kind: 's3', mode: 'overflow', hostKey: '', hasSecret: true, ...(endpoint ? { endpoint } : {}) }).kind, 's3', endpoint);
+  }
+  for (const [label] of C2_REGIONS as ReadonlyArray<readonly [keyof typeof backupsDe, unknown]>) assert.ok(backupsDe[label] && backupsEn[label], label);
 });

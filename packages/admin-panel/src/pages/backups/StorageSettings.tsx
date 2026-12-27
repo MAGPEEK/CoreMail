@@ -12,7 +12,7 @@ import { budgetText, type StorageRoom } from '../../lib/backupImport.js';
 import { barSegments, forecast, limitInput, SEGMENT_KEYS, type BarSegment, type SegmentId } from '../../lib/backupStorage.js';
 import { ExternalStorage } from './ExternalStorage.js';
 import { useOverview } from './OverviewTab.js';
-import { BACKUPS_KEY, LoadError, Notice, ToneIcon, TONE_TEXT, useBackupWrite, useErrorText, useFmt, useStorageRoom } from './shared.js';
+import { BACKUPS_KEY, LoadError, Notice, ToneIcon, TONE_TEXT, useBackupWrite, useCopyTarget, useErrorText, useFmt, useStorageRoom } from './shared.js';
 
 /** Columns as wide as the place allows: two on a page, one in a narrow panel. */
 const COLUMNS = 'grid items-start gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr))]';
@@ -118,7 +118,7 @@ function UsageBar({ segments, label }: { segments: readonly BarSegment[]; label:
 
 const FORECAST = {
   fits: { key: 'bkst_fc_fits', tone: 'ok' }, missing: { key: 'bkst_fc_missing', tone: 'warn' },
-  external: { key: 'bkst_fc_external', tone: 'ok' }, unknown: { key: 'bkst_fc_unknown', tone: 'muted' },
+  external: { key: 'bkst_fc_external', tone: 'ok' }, 'external-failed': { key: 'bkst_fc_external_failed', tone: 'warn' }, unknown: { key: 'bkst_fc_unknown', tone: 'muted' },
 } as const;
 
 /** The limit an admin may set: one row; the field appears only on demand. */
@@ -160,7 +160,8 @@ function UsageCard({ room, canWrite, form }: { room: StorageRoom; canWrite: bool
   const { detection } = room;
   const detected = detection.freeBytes !== null;
   const segments = barSegments(room);
-  const next = forecast(room);
+  const { data: copyTarget } = useCopyTarget();
+  const next = forecast(room, copyTarget?.check);
   const alt = `${t('bkst_bar_alt')}: ${segments.map((s) => `${t(SEGMENT_KEYS[s.id])} ${fmt.bytes(s.bytes)}`).join(', ')}`;
   const detect = useBackupWrite(
     (_: void) => api.post<StorageRoom>('/admin/backups/settings/storage/detect', {}),

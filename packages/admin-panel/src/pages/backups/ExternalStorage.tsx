@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
@@ -8,21 +8,21 @@ import { ApiError } from '../../lib/errors.js';
 import { fill } from '../../lib/backupOverview.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
 import {
-  FIELD_HINTS, FIELD_KEYS, formOf, KIND_KEYS, TARGET_FIELDS, TARGET_KINDS, targetBody, targetPlace,
-  type CopyTargetView, type StoredTarget, type TargetField, type TargetForm, type TargetKind,
+  C2_REGIONS, c2Code, c2Fields, FIELD_HINTS, FIELD_KEYS, FORM_KINDS, formKind, formOf, KIND_KEYS, TARGET_FIELDS, targetBody, targetPlace,
+  type CopyTargetView, type FormKind, type StoredTarget, type TargetField, type TargetForm,
 } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import type { Label } from '../../lib/backupOverview.js';
-import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_TEXT, useBackupWrite, useErrorText, useFmt } from './shared.js';
+import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_TEXT, useBackupWrite, useCopyTarget, useErrorText, useFmt } from './shared.js';
 
-const SECRET_KEYS = { s3: 'bkxt_secret_s3', azure: 'bkxt_secret_azure', sftp: 'bkxt_secret_sftp' } as const;
+const SECRET_KEYS = { s3: 'bkxt_secret_s3', c2: 'bkxt_secret_s3', azure: 'bkxt_secret_azure', sftp: 'bkxt_secret_sftp' } as const;
 
 /** "Externer Speicher": a second place for backups, with what the last check of it found. */
 export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrite: boolean }) {
   const t = useT();
   const id = useId();
   const [editing, setEditing] = useState(false);
-  const { data, isError, refetch } = useQuery<CopyTargetView>({ queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target') });
+  const { data, isError, refetch } = useCopyTarget();
   const state: Label | null = !data?.target || editing ? null
     : !data.check ? { tone: 'muted', key: 'bkxt_st_none' } : data.check.ok ? { tone: 'ok', key: 'bkxt_st_ok' } : { tone: 'error', key: 'bkxt_st_failed' };
   return (
@@ -100,7 +100,7 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
   const busy = check.isPending || setMode.isPending || remove.isPending;
   return (
     <div className="space-y-4">
-      <p className="break-words text-sm text-fg-muted">{t(KIND_KEYS[target.kind])} · <span className="text-fg">{targetPlace(target, view.folderPath)}</span></p>
+      <p className="break-words text-sm text-fg-muted">{t(KIND_KEYS[formKind(target)])} · <span className="text-fg">{targetPlace(target, view.folderPath)}</span></p>
       <dl className="grid gap-x-4 gap-y-3 [grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr))]">
         {room.external?.freeBytes != null
           ? <Figure label={t('bkxt_fig_free')} value={fmt.bytes(room.external.freeBytes)} />
@@ -138,6 +138,39 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
   );
 }
 
+/** Region of Synology C2: it gives endpoint and region. A stored pair stays as it is until another region is chosen. */
+function C2Region({ endpoint, onChange }: { endpoint: string | undefined; onChange: (fields: { endpoint: string; region: string }) => void }) {
+  const t = useT();
+  const id = useId();
+  const code = c2Code(endpoint) ?? '';
+  const [other, setOther] = useState(code !== '' && !C2_REGIONS.some(([, codes]) => codes.includes(code)));
+  const [text, setText] = useState(code);
+  const choose = (v: string) => { setOther(v === 'other'); setText(''); onChange(c2Fields(v === 'other' ? '' : v)); };
+  const type = (v: string) => { setText(v); onChange(c2Fields(v.trim())); };
+  return (
+    <>
+      <div>
+        <label htmlFor={`${id}-region`} className="field-label">{t('bkxt_f_region')}</label>
+        <select id={`${id}-region`} className="input" required value={other ? 'other' : code} onChange={(e) => choose(e.target.value)}>
+          <option value="" disabled>{t('bkxt_c2_choose')}</option>
+          {C2_REGIONS.map(([label, codes]) => (
+            <optgroup key={label} label={t(label)}>{codes.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup>
+          ))}
+          <option value="other">{t('bkxt_c2_other')}</option>
+        </select>
+      </div>
+      {other && (
+        <div>
+          <label htmlFor={`${id}-code`} className="field-label">{t('bkxt_c2_code')}</label>
+          <input id={`${id}-code`} className="input" autoComplete="off" spellCheck={false} autoCapitalize="off" required pattern="\s*[a-z0-9\-]+\s*"
+            aria-describedby={`${id}-code-hint`} value={text} onChange={(e) => type(e.target.value)} />
+          <p id={`${id}-code-hint`} className="mt-1 text-xs text-fg-muted">{t('bkxt_c2_code_hint')}</p>
+        </div>
+      )}
+    </>
+  );
+}
+
 function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => void }) {
   const t = useT();
   const id = useId();
@@ -165,18 +198,25 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
   };
   // a new password for the server that showed another key keeps its notice: it is what the confirmation needs
   const change = (patch: Partial<TargetForm>) => { if (!(shown?.changed && Object.keys(patch).join() === 'secret')) setFingerprint(null); setForm({ ...form, ...patch }); };
-  const keepsSecret = view.target?.kind === form.kind && view.target.hasSecret;
+  const keepsSecret = !!view.target?.hasSecret && formKind(view.target) === form.kind && (form.kind !== 'c2' || view.target.endpoint === form.fields.endpoint);
+  const fields: readonly TargetField[] = form.kind === 'c2' ? ['bucket', 'accessKey'] : TARGET_FIELDS[form.kind];
   const folderMissing = form.kind === 'folder' && !view.folderPath;
   const fmt = useFmt();
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <div>
         <label htmlFor={`${id}-kind`} className="field-label">{t('bkxt_kind')}</label>
-        <select id={`${id}-kind`} className="input" value={form.kind} onChange={(e) => { setKey(''); change({ kind: e.target.value as TargetKind, fields: {}, secret: '' }); }}>
-          {TARGET_KINDS.map((k) => <option key={k} value={k}>{t(KIND_KEYS[k])}</option>)}
+        <select id={`${id}-kind`} className="input" value={form.kind} onChange={(e) => { setKey(''); change({ kind: e.target.value as FormKind, fields: {}, secret: '' }); }}>
+          {FORM_KINDS.map((k) => <option key={k} value={k}>{t(KIND_KEYS[k])}</option>)}
         </select>
       </div>
-      {TARGET_FIELDS[form.kind].map((f: TargetField) => (
+      {form.kind === 'c2' && (
+        <>
+          <p className="text-sm text-fg-muted">{t('bkxt_c2_hint')}</p>
+          <C2Region endpoint={form.fields.endpoint} onChange={(place) => change({ fields: { ...form.fields, ...place } })} />
+        </>
+      )}
+      {fields.map((f) => (
         <div key={f}>
           <label htmlFor={`${id}-${f}`} className="field-label">{t(FIELD_KEYS[f])}</label>
           <input id={`${id}-${f}`} className="input" autoComplete="off" spellCheck={false} autoCapitalize="off" inputMode={f === 'port' ? 'numeric' : 'text'}
