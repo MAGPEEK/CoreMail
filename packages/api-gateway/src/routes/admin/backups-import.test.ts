@@ -275,6 +275,8 @@ test('backup lifecycle: runs, overview, pin, preview and manual retention per ro
   // asking the storage again: write on servers, never a reader or COMPLIANCE_MANAGEMENT
   const asked = seen.length;
   assert.deepEqual([await call('POST', '/settings/storage/detect', view, {}), await call('POST', '/settings/storage/detect', comp, {}), await call('POST', '/SETTINGS/storage/detect', token, {}), seen.length], [403, 403, 404, asked]);
+  // external storage: readable like the other settings, changed only with write on servers
+  assert.deepEqual([await call('GET', '/settings/copy-target', view), await call('PUT', '/settings/copy-target', view, {}), await call('DELETE', '/settings/copy-target', view), await call('GET', '/settings/copy-target', comp)], [200, 403, 403, 403]);
 
   assert.deepEqual([await call('PUT', '/jobs/j1/pin', view, {}), await call('DELETE', '/jobs/j1/pin', view), await call('PUT', '/settings/retention', comp, {})], [403, 403, 403]);
 
@@ -289,10 +291,15 @@ test('backup lifecycle: runs, overview, pin, preview and manual retention per ro
   // nothing of the request reaches the backup-service: what is asked comes from its configuration
   assert.equal(await call('POST', '/settings/storage/detect?url=http://other.test/&path=/etc', srvToken, { url: 'http://other.test/', path: '/etc' }), 200);
   assert.deepEqual([seen.at(-1)!.url, seen.at(-1)!.body.toString()], ['/backup/admin/settings/storage/detect', '']);
-  for (let i = 0; i < 50 && audits.length < 5; i++) await new Promise((r) => setTimeout(r, 10));
+  // the secret goes on to the backup-service and never into the audit log; unknown fields go nowhere
+  assert.equal(await call('PUT', '/settings/copy-target', token, { kind: 'sftp', host: 'nas.ex.test', user: 'backup', directory: '/copies', secret: 'hunter2', junk: 1, port: 22 }), 200);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { kind: 'sftp', host: 'nas.ex.test', user: 'backup', directory: '/copies', secret: 'hunter2' });
+  assert.equal(await call('DELETE', '/settings/copy-target', token), 200);
+  for (let i = 0; i < 50 && audits.length < 7; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(audits.map((a) => [a['action'], a['targetId'], a['changes']]), [
     ['backup.pin', 'j1', { note: 'case 7' }], ['backup.unpin', 'j1', undefined], ['backup.retention.update', undefined, { manualRetentionDays: 90 }],
     ['backup.budget.update', undefined, { storageBudgetBytes: 5e11 }], ['backup.storage.detect', undefined, undefined],
+    ['backup.copy-target.update', undefined, { kind: 'sftp', host: 'nas.ex.test', user: 'backup', directory: '/copies', secretChanged: true }], ['backup.copy-target.remove', undefined, undefined],
   ]);
 });
 

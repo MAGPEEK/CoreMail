@@ -720,6 +720,117 @@ reader of the servers area can run it; only ORGANIZATION_MANAGEMENT can start an
   itself within what was agreed to, unless it was stopped. An archive that was half done is read and checked again.
 - Audit: `backup.import.start`, `backup.import.stop` and one `backup.import.archive` per archive.
 
+## 5e. External storage for the monthly ZIP copy
+
+When the storage for backups is not enough, the monthly ZIP copy can be kept in a second place. The nightly
+incremental backups and their store always stay in the main bucket.
+
+Set in the BCP: Backup & Restore → Einstellungen → Speicher → "Externer Speicher". Only ORGANIZATION_MANAGEMENT
+can change it (the server connects to the address that is entered).
+
+| Kind | What is entered | Free space known | Notes |
+|---|---|---|---|
+| Object storage (S3-compatible API) | endpoint, region, bucket, access key, secret key | no | path-style requests; HTTPS only (see below); a bucket that keeps versions is refused: a deleted copy would only be hidden there and every old copy would stay |
+| Blob container (Azure Blob REST API) | address of the container (`https://…/container`), shared access signature | no | HTTPS only; the signature needs read, write, delete and create on the container; block blobs of 16 MB, so one archive can be up to 800 GB |
+| SFTP server | server, port, user, folder, password or private key | no | the host key is pinned: the first check shows its SHA-256 fingerprint, an admin confirms it, any other key is refused afterwards. A server that later shows another key is named as such, and its password or key has to be entered again with the new fingerprint. Private keys in PEM or OpenSSH format; a key the server cannot read is refused when it is entered, and **keys with a passphrase are not supported** |
+| Mounted folder | nothing — the folder is `BACKUP_COPY_PATH` of the configuration | yes (`statfs`) | for a NAS share (SMB, NFS): mount it on the host or as a volume and hand the path in; a request never names a path. The folder must exist and be a mount of its own (another device than `/`): a folder on the disk of the system is refused, because a share that is not mounted looks exactly like that |
+
+**When it is used** — one setting of the target:
+
+- *Only when the main storage is not enough* (default): a copy that fits the main storage is written there as before;
+  one that does not fit (section 5d) goes to the external storage instead of being skipped.
+- *Always*: every monthly copy goes to the external storage — a second copy on other hardware with other credentials.
+
+**Rules**
+
+- Saving checks the target first: a small object is written, read back (also a range of it) and deleted. Only a target
+  that passed is saved. A failed check answers with one text for everything before the storage let the server in
+  (not reachable, wrong credentials, no permission); the reason is in the log of the backup service.
+- **Where the server connects to.** Never to itself (loopback), to a link-local address or to a metadata service —
+  checked on the address the name resolves to, for the check and for every run alike. Private networks stay allowed
+  (a NAS in the own network). An S3-compatible storage is only reached over HTTPS; plain HTTP needs
+  `BACKUP_STORAGE_ALLOW_INSECURE=true` in the configuration (a store in the own network without a certificate).
+- While a ZIP copy is being written the target cannot be changed or removed (`409`): the run would be cut or split
+  over two places.
+- A value that already looks encrypted (`enc:v1:…`) is never accepted as a secret.
+- The secret is stored encrypted (like the private keys of certificates), is never returned by the API and never
+  written to the audit log. Left empty in the form, the stored one is kept — only while kind and address are the
+  same; it is never sent to another address.
+- A copy is written, read back and compared with its SHA-256 there exactly as in the main bucket; only then the
+  previous copy is removed, wherever it lies. Download, browse and restore of such a copy read from the external
+  storage. Archives are encrypted before they leave the server; the target never needs the backup key.
+- The copy is never written to the main bucket instead: a target that cannot be reached fails the run, and a mounted
+  folder with too little free space ends it `SKIPPED` with the reason. The check of a mounted folder leaves the
+  file `.coremail-copies` in it; in a folder without that file (a share that is not mounted) nothing is written,
+  read or deleted, and no copy counts as gone.
+- **No Object Lock** is set on the external storage. A lock or a retention rule the target has by itself is not
+  known to CoreMail: deleting the previous copy then fails and is tried again by the daily expiry.
+- Copies on the external storage do not count as used storage of the main bucket.
+- Removing the target, or replacing it by another place, leaves its files where they are. Every key names the
+  storage it lies on, so such a copy is never read from, or "deleted" on, another one: it stays listed, the storage
+  tab counts these copies, and they can be downloaded, restored and deleted again once the same place is set up
+  again. They do not expire meanwhile.
+- The archive of a mailbox is named on its job before it is written, so a restart in the middle of an upload leaves
+  no file nobody knows.
+- Not included: the nightly incremental store on the external storage, more than one external storage, a budget
+  for targets that do not report their free space.
+
+Keys of such copies carry `.ext.` and the id of the storage (ten hex digits from kind and place) after the run id:
+`full-backup/<day>/<runId>.ext.<id>/<mailbox>.zip.enc`.
+
+Mounted folder with Docker Compose (the share is mounted on the host):
+
+```yaml
+services:
+  app:
+    environment:
+      BACKUP_COPY_PATH: /mnt/backup-copies
+    volumes:
+      - /mnt/nas/coremail-copies:/mnt/backup-copies
+```
+
+With the Helm chart: `app.backup.copyPath` plus the volume in `app.extraVolumes` / `app.extraVolumeMounts`.
+
+API: `GET /admin/backups/settings/copy-target` (everything but the secret, `folderPath`, and `elsewhere` = copies
+on a storage that is not the one set up now), `PUT` (checks, then saves) and `DELETE`. Answers of `PUT`:
+`400` with `code` `COPY_TARGET_INVALID`, `COPY_TARGET_INSECURE`, `COPY_TARGET_SECRET` or `COPY_TARGET_KEY`;
+`409` with `id` = the fingerprint of an SFTP server that is not confirmed yet — send it back as `hostKey` (with
+`code` `COPY_TARGET_HOST_CHANGED` when it replaces a confirmed one: the secret has to be sent again too);
+`409 COPY_TARGET_BUSY` while a copy is written (also for `DELETE`); `422` when the check failed, with `code`
+`COPY_TARGET_FAILED`, `COPY_TARGET_BROKEN`, `COPY_TARGET_VERSIONED` or `COPY_TARGET_NOT_MOUNTED`.
+`GET /admin/backups/settings/storage` names the target in `external` (`kind`, `mode`, `id`, `next` = the next copy
+goes there, `storedBytes`, `freeBytes`).
+
+## 5f. All backups on a storage of their own
+
+By default the backup bucket lies on the same object store as the mail data. When that store is not large enough,
+all backups — the nightly incremental store, system backups, manual backups and the monthly ZIP copy — can lie on
+another S3-compatible storage. This is set in the configuration, not in the BCP:
+
+| Setting | Meaning |
+|---|---|
+| `BACKUP_S3_ENDPOINT` | Address of the storage (`https://…`). Empty = the store of the mail data (`S3_ENDPOINT`), as before. Plain HTTP only with `BACKUP_STORAGE_ALLOW_INSECURE=true`. |
+| `BACKUP_S3_ACCESS_KEY`, `BACKUP_S3_SECRET_KEY` | Its own keys. Required with the address: the keys of the mail store are never sent to another address. Keys without the address stop the backups with a clear message instead of using the store of the mail data unseen. |
+| `BACKUP_S3_REGION` | Region, default `us-east-1`. |
+| `BACKUP_BUCKET` | Name of the bucket there, default `coremail-backups`. It must exist or the keys must be allowed to create it. |
+
+- Only an S3-compatible storage works here: the nightly store needs listings, versions and (optional) Object Lock.
+  A blob container, an SFTP server or a mounted folder can only take the monthly ZIP copy (section 5e).
+- Requests are path-style (`https://host/bucket/key`).
+- Object Lock, the clean-up of the store and its checks work as before, against the new storage.
+- **Existing backups are not moved.** Before switching, copy the whole old bucket to the new one with any S3 tool
+  (all keys unchanged, with their versions and lock dates when Object Lock is on), then set the address and restart
+  the backup service. Without the copy the old runs stay listed but cannot be restored, and the first nightly run
+  stores everything again.
+- The service notes where the backups lie (address and bucket). When that changes, the storage tab says since when,
+  and how many older backups are only there if they were copied over (`moved` in
+  `GET /admin/backups/settings/storage`). A backup whose archive is not on the new storage is never marked as
+  expired or deleted: deleting it there would delete nothing. It stays listed until it was copied over.
+- An external provider does not report its free space (section 5d): enter a limit in the BCP.
+- With the Helm chart: `app.backup.s3.endpoint`, `.region`, `.bucket`, and the keys from the secret named in
+  `app.backup.s3.secret` (`name`, `accessKeyKey`, `secretKeyKey`). `.bucket` only counts together with
+  `.endpoint`; `app.backup.allowInsecureStorage` sets `BACKUP_STORAGE_ALLOW_INSECURE`.
+
 ## 6. Tests
 
 - Incremental backup: `store/store.test.ts` (object names, object format, keys, schedule rules),

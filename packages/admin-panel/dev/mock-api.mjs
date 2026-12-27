@@ -408,6 +408,7 @@ function storageRoom() {
   return {
     storageBudgetBytes: limit, budgetBytes: budget, usedBytes, reserveBytes, detection: { ...detected, usedBytes, detectedAt: storageCheckedAt },
     copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes, storedBytes: 240e9 }, peakBytes: usedBytes + COPY_BYTES,
+    external: backupState.copyTarget ? { kind: backupState.copyTarget.kind, mode: backupState.copyTarget.mode, id: '0123456789', next: backupState.copyTarget.mode === 'always' || missingBytes > 0, storedBytes: 0, freeBytes: null } : null,
   };
 }
 
@@ -614,6 +615,17 @@ function backups(method, path, query, body) {
   if (path === '/settings/storage') {
     if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
     return storageRoom();
+  }
+  if (path === '/settings/copy-target') {
+    if (method === 'DELETE') s.copyTarget = null;
+    if (method === 'PUT') {
+      if (body.kind === 'sftp' && body.host === 'changed.ex.test' && !body.hostKey) return new Reply(409, { error: 'Mock: host key changed', code: 'COPY_TARGET_HOST_CHANGED', id: 'SHA256:AAAAg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' });
+      if (body.kind === 'sftp' && !body.hostKey) return new Reply(409, { error: 'Mock: host key', id: 'SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' });
+      if (body.kind === 's3' && body.bucket === 'fail') return new Reply(422, { error: 'Mock: not reachable or access denied', code: 'COPY_TARGET_FAILED' });
+      const { secret, ...shown } = body;
+      s.copyTarget = { hostKey: '', ...shown, hasSecret: !!secret || !!s.copyTarget?.hasSecret };
+    }
+    return { target: s.copyTarget ?? null, folderPath: process.env.MOCK_COPY_PATH ?? null, elsewhere: 0 };
   }
   if (path === '/settings/storage/detect') {
     storageCheckedAt = new Date().toISOString();

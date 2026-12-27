@@ -8,23 +8,25 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsx watch src/server.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --import ../storage/src/test-support/realtime-off.ts --test src/auth.test.ts src/retention/expiry.test.ts src/retention/worker.test.ts src/http-utils.test.ts src/export/mbox.test.ts src/export/folder-paging.test.ts src/scheduler/locks.test.ts src/crypto/backup-crypto.test.ts src/crypto/encrypt-stream.test.ts src/scheduler/schedule-input.test.ts src/scheduler/schedule-routes.test.ts src/restore/readers.test.ts src/restore/source.test.ts src/restore/restore-roundtrip.test.ts src/scheduler/automation.test.ts src/scheduler/system-backup-limits.test.ts src/restore/restore-review.test.ts src/restore/internal-date.test.ts src/upload/object-lock.test.ts src/scheduler/retention-purge.test.ts src/scheduler/retention-tiers.test.ts src/scheduler/overview.test.ts src/upload/s3-list.test.ts src/upload/lock-state-log.test.ts src/restore/items.test.ts src/restore/pim-items.test.ts src/store/store.test.ts src/store/snapshot.test.ts src/store/gc.test.ts src/store/import.test.ts src/scheduler/second-copy.test.ts src/scheduler/storage-detect.test.ts src/crypto/stored-share.test.ts",
+    "test": "node --import tsx --import ../storage/src/test-support/realtime-off.ts --test src/auth.test.ts src/retention/expiry.test.ts src/retention/worker.test.ts src/http-utils.test.ts src/export/mbox.test.ts src/export/folder-paging.test.ts src/scheduler/locks.test.ts src/crypto/backup-crypto.test.ts src/crypto/encrypt-stream.test.ts src/scheduler/schedule-input.test.ts src/scheduler/schedule-routes.test.ts src/restore/readers.test.ts src/restore/source.test.ts src/restore/restore-roundtrip.test.ts src/scheduler/automation.test.ts src/scheduler/system-backup-limits.test.ts src/restore/restore-review.test.ts src/restore/internal-date.test.ts src/upload/object-lock.test.ts src/scheduler/retention-purge.test.ts src/scheduler/retention-tiers.test.ts src/scheduler/overview.test.ts src/upload/s3-list.test.ts src/upload/lock-state-log.test.ts src/restore/items.test.ts src/restore/pim-items.test.ts src/store/store.test.ts src/store/snapshot.test.ts src/store/gc.test.ts src/store/import.test.ts src/scheduler/second-copy.test.ts src/scheduler/storage-detect.test.ts src/crypto/stored-share.test.ts src/upload/copy-target.test.ts src/upload/copy-target-routes.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {
-    "@coremail/core": "workspace:*",
-    "@coremail/storage": "workspace:*",
     "@aws-sdk/client-s3": "^3.600.0",
     "@aws-sdk/lib-storage": "^3.600.0",
+    "@coremail/core": "workspace:*",
+    "@coremail/storage": "workspace:*",
     "archiver": "^7.0.1",
     "cron": "^3.1.7",
     "express": "^4.22.3",
+    "ssh2": "^2.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/archiver": "^6.0.2",
     "@types/express": "^4.17.21",
     "@types/node": "^22.0.0",
+    "@types/ssh2": "^1.15.6",
     "tsx": "^4.16.0",
     "typescript": "^5.5.0"
   }

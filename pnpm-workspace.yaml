@@ -9,6 +9,9 @@ allowBuilds:
   msgpackr-extract: true
   prisma: true
   protobufjs: true
+  # pure JavaScript without their optional native speed-up
+  cpu-features: false
+  ssh2: false
 
 onlyBuiltDependencies:
   - '@prisma/client'

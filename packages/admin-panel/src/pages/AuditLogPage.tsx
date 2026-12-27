@@ -195,6 +195,8 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   'backup.import.archive':        { label: 'Alte ZIP-Sicherung übernommen', tone: 'update' },
   'backup.budget.update':         { label: 'Verfügbarer Speicher für Sicherungen geändert', tone: 'update' },
   'backup.storage.detect':        { label: 'Speicher für Sicherungen neu ermittelt', tone: 'update' },
+  'backup.copy-target.update':    { label: 'Externer Speicher für Sicherungen geändert', tone: 'update' },
+  'backup.copy-target.remove':    { label: 'Externer Speicher für Sicherungen entfernt', tone: 'delete' },
   'backup.full.trigger':          { label: 'Vollbackup gestartet',           tone: 'create' },
   'backup.mailbox.trigger':       { label: 'Mailbox-Backup gestartet',       tone: 'create' },
   'backup.mbox.import':           { label: 'MBOX-Import (Restore)',          tone: 'update' },

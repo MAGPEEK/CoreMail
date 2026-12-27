@@ -19,6 +19,7 @@ function matches(row: Row, where: Where = {}): boolean {
       if (op === 'not') return v !== x;
       if (op === 'notIn') return !(x as unknown[]).includes(v);
       if (op === 'has') return Array.isArray(v) && v.includes(x);
+      if (op === 'contains') return typeof v === 'string' && v.includes(x as string);
       if (op === 'gte') return v !== null && (time(v) as number) >= (time(x) as number);
       if (op === 'lt') return v !== null && (time(v) as number) < (time(x) as number);
       throw new Error(`fake-db: operator ${op}`);

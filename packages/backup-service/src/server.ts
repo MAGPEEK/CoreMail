@@ -12,10 +12,12 @@ import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
   previewRetentionExclusive, notifyStoreCheckProblem, notifyGcProblem, resumeStoreImport,
 } from './scheduler/index.js';
+import { isExternalKey } from './upload/copy-target.js';
+import { registerCopyTargetRoutes } from './upload/copy-target-routes.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
-  listBackups, ensureBackupBucket, openBackupDownload, backupKeyring, streamObject,
+  listBackups, ensureBackupBucket, recordStorePlace, openBackupDownload, backupKeyring, streamObject,
   bucketLockState, loadObjectLockSettings,
 } from './upload/s3.js';
 import { parseObjectLockInput } from './upload/object-lock.js';
@@ -176,6 +178,8 @@ app.put('/backup/admin/settings/storage', requireAdmin, async (req, res) => {
 app.post('/backup/admin/settings/storage/detect', requireAdmin, async (_req, res) => {
   res.json(await storageRoom(new Date(), { force: true }));
 });
+
+registerCopyTargetRoutes(app, requireAdmin);
 
 // PUT/DELETE /backup/admin/jobs/:id/pin — a pinned run survives every retention rule and cannot be deleted
 app.put('/backup/admin/jobs/:id/pin', requireAdmin, async (req, res) => {
@@ -359,6 +363,11 @@ app.get('/backup/admin/list', requireAdmin, async (req, res) => {
   const prefix = (req.query['prefix'] as string) ?? '';
   // `?limit=` (the BCP sends 50) is ignored on purpose: the BCP builds its restore sources from this list
   const backups = await listBackups(prefix);
+  // copies on the external storage are in no bucket listing: their jobs name them
+  if (!prefix || prefix.startsWith('full-backup')) {
+    const jobs = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext.' } }, select: { downloadUrl: true, sizeBytes: true, createdAt: true } });
+    for (const j of jobs) if (isExternalKey(j.downloadUrl) && j.downloadUrl!.startsWith(prefix)) backups.push({ key: j.downloadUrl!, size: Number(j.sizeBytes ?? 0n), lastModified: j.createdAt });
+  }
   res.json(backups);
 });
 
@@ -600,6 +609,7 @@ async function start() {
   // v3.18.26 bugfix: create the backup bucket idempotently — otherwise
   // listBackups() crashes with NoSuchBucket on every first start.
   await ensureBackupBucket();
+  await recordStorePlace().catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
 
   // Backups are encrypted — report the key situation at start (warning
   // for the derived fallback key; an invalid BACKUP_ENCRYPTION_KEY makes every

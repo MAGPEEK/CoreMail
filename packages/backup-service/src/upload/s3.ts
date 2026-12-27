@@ -6,6 +6,7 @@ import {
 import type { Readable } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
 import { stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createLogger } from '@coremail/core';
 import {
   HEADER_LENGTH, createEncryptedFileStream, downloadDescriptor, ENCRYPTED_SUFFIX, ENCRYPTION_METADATA, loadKeyring, openDecryptedStream, openEncryptedRange,
@@ -15,6 +16,7 @@ import { backupS3Options } from './config.js';
 import { INDEX_SUFFIX } from '../catalogue/index-file.js';
 import { DeleteUnansweredError, type BackupStore, type StoreIo } from '../store/io.js';
 import type { GcAccess, StoredObject } from '../store/gc.js';
+import { isExternalKey, targetOf } from './copy-target.js';
 import { isSnapshotKey, isStoreKey, OBJECTS_PREFIX, PIM_SUFFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { prisma } from '@coremail/storage';
 import {
@@ -36,6 +38,8 @@ export function backupKeyring(): BackupKeyring {
 }
 
 const BUCKET = process.env['BACKUP_BUCKET'] ?? 'coremail-backups';
+
+const externalOf = targetOf;
 
 const httpStatusOf = (err: unknown): number | undefined => (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
 
@@ -166,6 +170,7 @@ async function requireLock(key: string, client: S3Client): Promise<void> {
  * a delete must remove; null = the bucket has no Object Lock (no object can be locked, a plain delete does).
  */
 export async function assertDeletable(s3Key: string, client: S3Client = getClient()): Promise<KeyVersions | null> {
+  if (isExternalKey(s3Key)) return null; // no lock is set on the external storage
   const state = await bucketLockState();
   if (!state.available) {
     await checkDeletable(s3Key, async () => state, async () => 'gone');
@@ -192,9 +197,32 @@ async function removeKey(versions: KeyVersions | null, send: (versionId?: string
 
 /** The retention or legal hold (`until: null`) that still protects a stored object; null = none. */
 export async function objectRetention(s3Key: string, client: S3Client = getClient(), versionId?: string): Promise<{ until: Date | null; mode: string } | null> {
-  if (!(await bucketLockState()).available) return null;
+  if (isExternalKey(s3Key) || !(await bucketLockState()).available) return null;
   const r = activeRetention(await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key, ...(versionId ? { VersionId: versionId } : {}) }), shortLimit()));
   return r && { mode: r.mode, until: r.mode === 'LEGAL_HOLD' ? null : r.until };
+}
+
+let _moved: Date | null = null;
+
+/** Since when the backups lie on another storage than before (address or bucket changed); null = never. */
+export const storeMovedAt = (): Date | null => _moved;
+
+/**
+ * Called on service start: remembers where the backups lie and notes when that changes. Older backups stay on the
+ * previous storage unless they were copied over — the storage tab says so, and nothing expires them unseen.
+ */
+export async function recordStorePlace(env: Record<string, string | undefined> = process.env): Promise<void> {
+  let endpoint: string;
+  try { endpoint = backupS3Options(env).endpoint; } catch { return; }
+  const id = createHash('sha256').update(`${endpoint}\n${BUCKET}`).digest('hex').slice(0, 16);
+  const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeId: true, storeMovedAt: true } });
+  let moved = row?.storeMovedAt ?? null;
+  if (row?.storeId !== id) {
+    // no place noted yet (first start with this version): only a storage of their own can be new, and only with backups it matters
+    if (row?.storeId || ((env['BACKUP_S3_ENDPOINT'] ?? '').trim() && await prisma.backupJob.findFirst({ where: { downloadUrl: { not: null } }, select: { id: true } }))) moved = new Date();
+    await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeId: id, storeMovedAt: moved }, update: { storeId: id, storeMovedAt: moved } });
+  }
+  _moved = moved;
 }
 
 /** Does the backup bucket answer? (listBackups() and ensureBackupBucket() swallow errors.) */
@@ -268,6 +296,16 @@ export async function uploadToS3(
   const keyring = backupKeyring();
   const fileSize = (await stat(localPath)).size;
   const storedKey = `${s3Key}${ENCRYPTED_SUFFIX}`;
+  if (isExternalKey(s3Key)) {
+    log.info({ s3Key: storedKey, fileSize }, 'Storing encrypted backup on the external storage');
+    const body = createEncryptedFileStream(localPath, keyring.current);
+    try {
+      await (await externalOf(storedKey)).put(storedKey, body);
+    } finally {
+      body.destroy(); // also when the target failed before it read anything: the file must not stay open
+    }
+    return { key: storedKey, uri: `external:${storedKey}`, lock: {} };
+  }
   const lock = opts.lock ?? await lockParamsForUpload();
 
   log.info({ s3Key: storedKey, fileSize }, 'Uploading encrypted backup to S3');
@@ -380,6 +418,12 @@ export async function listBackups(prefix: string, client: Pick<S3Client, 'send'>
  * Express handler. Works without a presigned URL.
  */
 export async function streamObject(s3Key: string): Promise<{ stream: Readable; contentLength?: number; contentType?: string; plainContentType?: string }> {
+  if (isExternalKey(s3Key)) {
+    const target = await externalOf(s3Key);
+    const size = await target.size(s3Key);
+    if (size === null) throw Object.assign(new Error(`NoSuchKey: object ${s3Key} not found`), { name: 'NoSuchKey' });
+    return { stream: await target.get(s3Key), contentLength: size };
+  }
   const client = getClient();
   const result = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: s3Key }));
   const plain = result.Metadata?.['plain-content-type'];
@@ -581,6 +625,7 @@ export const backupStore = (): BackupStore => ({ io: backupStoreIo(), keyring: b
 
 /** Stored size of an object; null = it does not exist. */
 export async function objectSize(s3Key: string, client: S3Client = getClient(), options: { abortSignal?: AbortSignal } = {}): Promise<number | null> {
+  if (isExternalKey(s3Key)) return (await externalOf(s3Key)).size(s3Key);
   try {
     return (await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key }), options)).ContentLength ?? 0;
   } catch (err) {
@@ -598,7 +643,13 @@ export async function openPlainRange(s3Key: string, readAhead = 0): Promise<Plai
   const client = getClient();
   const size = await objectSize(s3Key);
   if (size === null) throw Object.assign(new Error(`NoSuchKey: object ${s3Key} not found`), { name: 'NoSuchKey' });
+  const external = isExternalKey(s3Key) ? await externalOf(s3Key) : null;
   const fetchBytes = async (start: number, end: number): Promise<Buffer> => {
+    if (external) {
+      const parts: Buffer[] = [];
+      for await (const chunk of await external.get(s3Key, { start, end })) parts.push(chunk as Buffer);
+      return Buffer.concat(parts);
+    }
     const out = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: s3Key, Range: `bytes=${start}-${end - 1}` }));
     return Buffer.from(await out.Body!.transformToByteArray());
   };
@@ -631,6 +682,11 @@ export async function readPlainRange(s3Key: string, offset: number, length: numb
 export async function deleteObject(s3Key: string): Promise<void> {
   // objects of the deduplicated store belong to many backups: only its collector may remove them
   if (isStoreKey(s3Key)) throw new Error(`refused to delete an object of the backup store: ${s3Key}`);
+  if (isExternalKey(s3Key)) {
+    // throws when the copy lies on a storage that was removed or replaced: its job keeps naming it
+    await (await externalOf(s3Key)).delete(s3Key);
+    return;
+  }
   const client = getClient();
   // 10.13: never "delete" a locked object; a plain delete on a lock bucket would only add a delete marker and free nothing
   await removeKey(await assertDeletable(s3Key, client), (id) => client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: s3Key, ...(id ? { VersionId: id } : {}) })));

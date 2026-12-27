@@ -20,6 +20,8 @@ import { runSystemBackup } from './system-backup.js';
 import { currentHost, JobHeartbeat } from './job-progress.js';
 import { dailyExpiry, expireRuns } from './backup-runs.js';
 import { gbText, storageRoom } from './storage-budget.js';
+import { externalKey } from '../upload/copy-target.js';
+import { ENCRYPTED_SUFFIX } from '../crypto/backup-crypto.js';
 import { resumeImport } from '../store/import.js';
 import { claimOne } from '../store/lease.js';
 import { startStoreCheck } from '../store/check.js';
@@ -632,14 +634,18 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
     try {
       // asked now, not from the cache: the free space of a few minutes ago does not go with what is stored now
       const room = opts.secondCopy ? await storageRoom(new Date(), { force: true }) : null;
-      if (room && !room.copy.fits) {
-        const errorMsg = `Zu wenig Speicher für die ZIP-Kopie: es fehlen ${gbText(room.copy.missingBytes)} (erwartete Größe ${gbText(room.copy.expectedBytes)}, belegt ${gbText(room.usedBytes)} von ${gbText(room.budgetBytes!)}, Reserve für die täglichen Sicherungen ${gbText(room.reserveBytes)})`;
+      // an external storage takes the copy (always, or when it does not fit here); it is never written to the main bucket instead
+      const ext = room?.external?.next ? room.external : null;
+      const extMissing = ext && ext.freeBytes !== null ? Math.max(0, room!.copy.expectedBytes - ext.freeBytes) : 0;
+      if (room && (ext ? extMissing > 0 : !room.copy.fits)) {
+        const missing = ext ? extMissing : room.copy.missingBytes;
+        const errorMsg = ext ? `Zu wenig Platz auf dem externen Speicher für die ZIP-Kopie: es fehlen ${gbText(missing)} (erwartete Größe ${gbText(room.copy.expectedBytes)}, frei ${gbText(ext.freeBytes!)})` : `Zu wenig Speicher für die ZIP-Kopie: es fehlen ${gbText(room.copy.missingBytes)} (erwartete Größe ${gbText(room.copy.expectedBytes)}, belegt ${gbText(room.usedBytes)} von ${gbText(room.budgetBytes!)}, Reserve für die täglichen Sicherungen ${gbText(room.reserveBytes)})`;
         const meta = hb.stop();
         await prisma.backupJob.update({
           where: { id: masterJob.id },
-          data: { status: 'SKIPPED', errorMsg, completedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), progressMeta: { ...meta, phase: 'skipped', missingBytes: room.copy.missingBytes } as never },
+          data: { status: 'SKIPPED', errorMsg, completedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), progressMeta: { ...meta, phase: 'skipped', missingBytes: missing } as never },
         });
-        log.warn({ masterJobId: masterJob.id, missingBytes: room.copy.missingBytes }, 'Monthly ZIP copy skipped: not enough room');
+        log.warn({ masterJobId: masterJob.id, missingBytes: missing, external: !!ext }, 'Monthly ZIP copy skipped: not enough room');
         return { jobId: masterJob.id, status: 'SKIPPED', total: 0, failed: 0, errorMsg };
       }
       if (format === 'snapshot') await assertSnapshotPossible();
@@ -691,8 +697,14 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
             const outPath = join(tmpdir(), `coremail-backup-${user.mailboxId}-${Date.now()}.zip`);
             const { messageCount, catalogue } = await exportZip(user.userId, null, outPath, user.mailboxId);
             await assertReadable(messageCount, catalogue.skipped, outPath);
-            const s3Key = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
+            const localKey = fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user);
+            const s3Key = ext ? externalKey(localKey, ext.id) : localKey;
             const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
+            if (ext) {
+              // nothing lists an external storage: the job names the archive before it is written, so a restart never leaves one nobody knows
+              const extraKeys = [`${s3Key}${ENCRYPTED_SUFFIX}`, `${s3Key}.index${ENCRYPTED_SUFFIX}`];
+              planned = { jobId: await saveChild({ status: 'RUNNING', progressMeta: { phase: 'upload', ...childMeta, extraKeys, host: currentHost(), heartbeatAt: new Date().toISOString() } }), extraKeys };
+            }
             // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
             const stored = await storeArchive(outPath, s3Key, 'application/zip', catalogue, async () => ({ mailboxId: user.mailboxId, userId: user.userId, owner: user.email }));
             if (opts.secondCopy) await assertReadBack(stored, () => hb.touch());
