@@ -5,7 +5,7 @@
  * Archives arrive encrypted; the target never needs the backup key.
  */
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import { dirname, resolve, sep } from 'node:path';
@@ -321,6 +321,8 @@ function folderTarget(root: string): CopyTarget {
     async put(key, body) {
       const path = at(key);
       await mounted(key);
+      // a recursive mkdir on a read-only share says ENOENT, not EROFS: the check asks first
+      if (key.startsWith('check/')) await access(base, constants.W_OK);
       await mkdir(dirname(path), { recursive: true });
       try {
         // flush: on the share before it is read back, not only in the cache of this host

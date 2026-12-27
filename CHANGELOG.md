@@ -13,6 +13,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [11.0.1] — 2026-12-27 — Corrections for the external backup storage
+
+### Fixed
+
+- Backups: the note in the storage tab after a change of the backup storage no longer names a number of runs. It counted every backup from before the change, also those that lie on the current storage. The list of runs marks each backup that is not there. The API field `moved.runs` is unchanged.
+- Backups: a discard that was refused (`DELETE /admin/backups/jobs/:id?discard=1`) is written to the audit log (`backup.job.discard`) as failed, with the reason. It was recorded as successful before.
+- Backups: a mounted folder the service may not write to (another owner, or mounted read-only) is named as the cause: `422` with the new code `COPY_TARGET_NOT_WRITABLE` (was `COPY_TARGET_FAILED`), and the admin panel says which user needs write access.
+- e2e: the step `backup-lock` discards the runs left on the lock bucket and takes back the note of the change.
+
+---
+
 ## [11.0.0] — 2026-12-27 — Log forwarding removed, backup settings as a page, storage found by the server
 
 > **BREAKING:** log forwarding is removed. If you use it, set up another way to collect the events before you upgrade (see "Migration" below).

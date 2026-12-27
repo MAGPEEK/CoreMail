@@ -503,7 +503,7 @@ adminBackupsRouter.delete('/archive', async (req: Request, res: Response) => {
 
 /** Why a discard was refused, for the audit log (the answer itself has gone to the client). */
 const discardRefusal = (status: number): string => (
-  status === 409 ? 'HTTP 409: the backup is pinned, or lies (also) on the current storage'
+  status === 409 ? 'HTTP 409: refused, the backup is pinned, in use, or not known to lie only on a former storage'
     : status === 403 ? 'HTTP 403: only the organization management discards entries'
       : status === 404 ? 'HTTP 404: no such job' : `HTTP ${status}`);
 

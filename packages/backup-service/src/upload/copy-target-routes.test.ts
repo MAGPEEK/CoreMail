@@ -86,19 +86,21 @@ test('check: an address of this host, a closed port and a wrong login give one a
   assert.deepEqual([folder.status, folder.json['code']], [422, 'COPY_TARGET_NOT_MOUNTED']);
   assert.deepEqual(await readdir(dir), []);
 
-  // mounted, but owned by another user than the one the service runs as: said plainly, nothing saved
+  // mounted, but owned by another user than the one the service runs as, or read-only: said plainly, nothing saved
   const fsp = (await import('node:fs')).promises;
   const { syncBuiltinESMExports } = await import('node:module');
-  const mkdir = fsp.mkdir;
-  fsp.mkdir = (async () => { throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); }) as typeof fsp.mkdir;
-  syncBuiltinESMExports();
-  try {
-    const denied = await local('PUT', { kind: 'folder' });
-    assert.deepEqual([denied.status, denied.json['code']], [422, 'COPY_TARGET_NOT_WRITABLE']);
-    assert.equal(settings.rows[0]?.['copyTarget'] ?? null, null);
-  } finally {
-    fsp.mkdir = mkdir;
+  for (const [fn, code] of [['mkdir', 'EACCES'], ['access', 'EROFS']] as const) {
+    const original = fsp[fn];
+    Object.assign(fsp, { [fn]: async () => { throw Object.assign(new Error(code), { code }); } });
     syncBuiltinESMExports();
+    try {
+      const denied = await local('PUT', { kind: 'folder' });
+      assert.deepEqual([denied.status, denied.json['code']], [422, 'COPY_TARGET_NOT_WRITABLE'], code);
+      assert.equal(settings.rows[0]?.['copyTarget'] ?? null, null);
+    } finally {
+      Object.assign(fsp, { [fn]: original });
+      syncBuiltinESMExports();
+    }
   }
 
   // something that answers "fine" to everything (any web server) is no storage, and gets the same answer as a closed port

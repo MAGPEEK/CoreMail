@@ -60,7 +60,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
         return;
       }
       log.warn({ err, kind: parsed.config.kind }, 'External storage did not pass its check');
-      // the folder comes from the configuration, so its state may be told: the usual cause is a share owned by another user
+      // the folder comes from the configuration, so its state may be told: the usual cause is a share owned by another user, or a read-only one
       if (parsed.config.kind === 'folder' && ['EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '')) {
         res.status(422).json({ error: 'Der Ordner ist für den Benutzer, unter dem der Dienst läuft, nicht schreibbar. Bitte geben Sie ihm Schreibrechte auf den Ordner.', code: 'COPY_TARGET_NOT_WRITABLE' });
         return;

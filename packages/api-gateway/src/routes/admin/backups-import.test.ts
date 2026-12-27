@@ -249,7 +249,7 @@ test('discarding the entries of a backup: the audit row says whether it happened
   const rows = (): Array<Record<string, unknown>> => audits.filter((a) => a['action'] === 'backup.job.discard');
   for (let i = 0; i < 50 && rows().length < 2; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(rows().map((a) => [a['targetId'], a['success'], a['errorMsg']]), [
-    ['j1', true, undefined], ['gone', false, 'HTTP 409: the backup is pinned, or lies (also) on the current storage'],
+    ['j1', true, undefined], ['gone', false, 'HTTP 409: refused, the backup is pinned, in use, or not known to lie only on a former storage'],
   ]);
   assert.ok(seen.some((s) => s.url === '/backup/admin/jobs/gone?discard=1'));
 });
