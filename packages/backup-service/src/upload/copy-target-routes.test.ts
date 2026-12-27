@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { day, fakeRedis, jobs, resetDb, settings } from '../test-support/fake-db.js';
-import { s3Lock, s3Objects, s3Versions } from '../test-support/fake-s3.js';
+import { s3Delete, s3Lock, s3Objects, s3Versions } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const { registerCopyTargetRoutes } = await import('./copy-target-routes.js');
@@ -39,6 +39,9 @@ const serve = async (deps?: Parameters<typeof registerCopyTargetRoutes>[2]) => {
 const real = await serve();
 const local = await serve({ allowed: () => true, mounted: async () => true });
 const eager = await serve({ allowed: () => true, mounted: async () => true, checkGapMs: 0 });
+/** While a check runs, something else happens to the stored target. */
+let meanwhile: (() => void) | null = null;
+const racing = await serve({ allowed: () => true, mounted: async () => { meanwhile?.(); return true; }, checkGapMs: 0 });
 
 let dir = '';
 beforeEach(async () => {
@@ -90,6 +93,37 @@ test('check on demand: each step is told once the storage let us in, one answer 
   // removed: its check goes with it
   assert.equal((await local('DELETE')).status, 200);
   assert.equal((await local('GET')).json['check'], null);
+});
+
+test('check: only a refused delete is missing rights; a target changed during its check keeps its own result; a failure of a replaced storage is not shown', async (t) => {
+  t.after(() => { s3Delete.hook = null; meanwhile = null; });
+  const check = async (via = eager) => { const r = await via('POST', undefined, 'settings/copy-target/check'); return [r.status, ((r.json['check'] ?? r.json) as Row)['code'], (r.json['check'] as Row | undefined)?.['delete']]; };
+  // a transfer the storage before this one did not take
+  jobs.add({ id: 'f0', scope: 'full', status: 'FAILED', errorMsg: 'Externer Speicher: nicht erreichbar', createdAt: new Date(Date.now() - 60_000) });
+  assert.equal((await local('PUT', s3())).status, 200);
+  assert.equal((await local('GET')).json['lastTransfer'], null);
+  const placedAt = stored()!['placedAt'];
+  assert.equal(typeof placedAt, 'string');
+  assert.equal((await local('GET')).json['target'] && 'placedAt' in ((await local('GET')).json['target'] as Row), false);
+  // a new secret for the same place keeps the date, and a failure since then is this storage's
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await local('PUT', { ...s3(), secret: 'other' })).status, 200);
+  assert.equal(stored()!['placedAt'], placedAt);
+  jobs.add({ id: 'f1', scope: 'full', status: 'FAILED', errorMsg: 'Externer Speicher: nicht erreichbar', createdAt: new Date(Date.now() + 1000) });
+  assert.equal(((await local('GET')).json['lastTransfer'] as Row)['ok'], false);
+
+  s3Delete.hook = () => 403;
+  assert.deepEqual(await check(), [200, 'COPY_TARGET_NO_DELETE', false]);
+  // no answer is not a missing right
+  s3Delete.hook = () => 503;
+  assert.deepEqual(await check(), [200, 'COPY_TARGET_FAILED', false]);
+  s3Delete.hook = null;
+
+  assert.equal((await racing('PUT', { kind: 'folder' })).status, 200);
+  const before = settings.rows[0]!['copyTargetCheck'];
+  meanwhile = () => { (stored() as Row)['mode'] = 'always'; };
+  assert.deepEqual((await check(racing)).slice(0, 2), [409, 'COPY_TARGET_CHANGED']);
+  assert.deepEqual(settings.rows[0]!['copyTargetCheck'], before);
 });
 
 test('only the organization management changes it; input is refused with its code before anything is saved', async () => {

@@ -9,14 +9,14 @@ import { tmpdir } from 'node:os';
 import { jobs, resetDb, settings } from '../test-support/fake-db.js';
 import type { DetectDeps } from './storage-detect.js';
 
-const { capacityFromMetrics, detectCapacity, isInternalHost, metricValue, probeCapacity, resetCapacityCache } = await import('./storage-detect.js');
+const { capacityFromMetrics, detectCapacity, hostFetch, isInternalHost, metricValue, probeCapacity, resetCapacityCache, SCALE_DOWN_MS } = await import('./storage-detect.js');
 const { detectedRoom, effectiveBudget, missingRoom, storageRoom } = await import('./storage-budget.js');
 
 const GB = 1024 ** 3;
 const NOW = Date.UTC(2026, 11, 27);
 const KEYS = { S3_ACCESS_KEY: 'test-access', S3_SECRET_KEY: 'test-secret-value' };
 
-interface Call { url: string; auth: string | null; redirect: string | undefined }
+interface Call { url: string; auth: string | null; redirect: string | undefined; host?: string | undefined }
 function deps(over: Partial<DetectDeps> & { answer?: (call: Call) => Response | Promise<Response> } = {}): DetectDeps & { calls: Call[] } {
   const calls: Call[] = [];
   return {
@@ -25,7 +25,7 @@ function deps(over: Partial<DetectDeps> & { answer?: (call: Call) => Response | 
     readFile: async () => { throw new Error('ENOENT'); },
     now: () => NOW,
     fetch: (async (url: URL, init: RequestInit) => {
-      const call = { url: String(url), auth: (init.headers as Record<string, string>)['authorization'] ?? null, redirect: init.redirect };
+      const call = { url: String(url), auth: (init.headers as Record<string, string>)['authorization'] ?? null, redirect: init.redirect, ...((init.headers as Record<string, string>)['host'] ? { host: (init.headers as Record<string, string>)['host'] } : {}) };
       calls.push(call);
       return (over.answer ?? (() => new Response('', { status: 404 })))(call);
     }) as unknown as typeof fetch,
@@ -164,6 +164,64 @@ test('metrics address: from the configuration, own token and names; the bundled 
   }
 });
 
+test('a node that leaves the name never adds room; a store made smaller on purpose counts after a day or when an admin asks again', async () => {
+  resetCapacityCache();
+  const free: Record<string, number> = { '10.0.0.1': 70, '10.0.0.2': 41, '10.0.0.3': 60 };
+  let now = NOW;
+  const d = deps({
+    env: { BACKUP_STORAGE_METRICS_URL: 'http://store-headless:3903/metrics' }, now: () => now, lookup: async () => Object.keys(free),
+    answer: ({ url }) => new Response(`garage_local_disk_total{volume="data"} ${200 * GB}\ngarage_local_disk_avail{volume="data"} ${free[new URL(url).hostname]! * GB}\n`),
+  });
+  assert.equal((await probeCapacity(d)).freeBytes, 41 * GB);
+  // the fullest node is not ready and drops out of the name: two of two answer, and 60 would be shown
+  delete free['10.0.0.2'];
+  const fewer = await probeCapacity(d);
+  assert.deepEqual([fewer.freeBytes, fewer.nodes], [41 * GB, { asked: 3, answered: 2 }]);
+  // down to one address: still asked as a node of the three
+  delete free['10.0.0.3'];
+  assert.deepEqual([(await probeCapacity(d)).freeBytes, d.calls.at(-1)!.url], [41 * GB, 'http://10.0.0.1:3903/metrics']);
+  free['10.0.0.3'] = 60;
+  now += SCALE_DOWN_MS - 1;
+  assert.equal((await probeCapacity(d)).freeBytes, 41 * GB);
+  now += 1;
+  const settled = await probeCapacity(d);
+  assert.deepEqual([settled.freeBytes, settled.nodes], [60 * GB, { asked: 2, answered: 2 }]);
+  // back to three, down to two again, and "Neu ermitteln" takes the two as they are
+  free['10.0.0.2'] = 41;
+  assert.equal((await detectCapacity({}, d)).freeBytes, 41 * GB);
+  delete free['10.0.0.2'];
+  now += 11_000;
+  assert.equal((await detectCapacity({ force: true }, d)).freeBytes, 60 * GB);
+});
+
+test('IPv4 and IPv6 addresses of one name are the same nodes: the family that answers counts, the other is no missing node', async () => {
+  resetCapacityCache();
+  const d = deps({
+    env: { BACKUP_STORAGE_METRICS_URL: 'http://store:3903/metrics' }, lookup: async () => ['10.0.0.1', '10.0.0.2', 'fd00::1', 'fd00::2'],
+    answer: ({ url }) => (url.includes('[') ? Promise.reject(new TypeError('fetch failed')) : new Response(`garage_local_disk_total{volume="data"} ${200 * GB}\ngarage_local_disk_avail{volume="data"} ${(url.includes('0.1') ? 50 : 40) * GB}\n`)),
+  });
+  const c = await probeCapacity(d);
+  assert.deepEqual([c.source, c.freeBytes, c.nodes], ['endpoint', 40 * GB, { asked: 2, answered: 2 }]);
+});
+
+test('a request with a Host header arrives with it, ends at a redirect and at the time limit', async () => {
+  const http = await import('node:http');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/moved') { res.writeHead(302, { location: 'http://other.test/' }).end(); return; }
+    if (req.url === '/slow') return; // never answers
+    res.end(req.headers.host);
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const at = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    assert.equal(await (await hostFetch(`${at}/`, { headers: { host: 'store.svc:3903' } })).text(), 'store.svc:3903');
+    await assert.rejects(hostFetch(`${at}/moved`, { headers: { host: 'store.svc' } }), /redirect/);
+    await assert.rejects(hostFetch(`${at}/slow`, { headers: { host: 'store.svc' }, signal: AbortSignal.timeout(50) }), (err: Error) => [err.name, (err.cause as Error | undefined)?.name].includes('TimeoutError'));
+  } finally {
+    server.closeAllConnections(); server.close();
+  }
+});
+
 test('a name that stands for several nodes: every one is asked and the fullest one counts; a silent node never adds room', async () => {
   // three nodes that each hold a copy of everything: 70, 41 and 42 GB free
   const free: Record<string, number | null> = { '10.0.0.1': 70, '10.0.0.2': 41, '10.0.0.3': 42 };
@@ -176,6 +234,8 @@ test('a name that stands for several nodes: every one is asked and the fullest o
   const all = await probeCapacity(d);
   assert.deepEqual([all.source, all.freeBytes, all.totalBytes, all.nodes], ['endpoint', 41 * GB, 150 * GB, { asked: 3, answered: 3 }]);
   assert.deepEqual(d.calls.map((c) => [c.url, c.auth]).sort(), ['10.0.0.1', '10.0.0.2', '10.0.0.3'].map((a) => [`http://${a}:3903/metrics`, 'Bearer tok']));
+  // asked by address, under the name that was configured
+  assert.deepEqual([...new Set(d.calls.map((c) => c.host))], ['store-headless.storage.svc.cluster.local:3903']);
 
   // the fullest node falls silent: the others have more, but what is shown stays at what all had together
   free['10.0.0.2'] = null;
@@ -185,10 +245,10 @@ test('a name that stands for several nodes: every one is asked and the fullest o
   free['10.0.0.3'] = 30;
   assert.equal((await probeCapacity(d)).freeBytes, 30 * GB);
 
-  // never all of them answered since the start (or the set of nodes changed): nothing is known rather than too much
+  // never all of them answered since the start: the smallest that answers is an upper bound, and one is told missing
   resetCapacityCache();
-  const unknown = await probeCapacity(d);
-  assert.deepEqual([unknown.source, unknown.freeBytes, unknown.detail], ['unknown', null, 'endpoint:nodes-2-of-3']);
+  const bound = await probeCapacity(d);
+  assert.deepEqual([bound.source, bound.freeBytes, bound.nodes], ['endpoint', 30 * GB, { asked: 3, answered: 2 }]);
   free['10.0.0.1'] = null; free['10.0.0.3'] = null;
   assert.equal((await probeCapacity(d)).detail, 'endpoint:http-503');
 
