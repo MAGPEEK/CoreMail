@@ -33,10 +33,11 @@ export function barSegments(room: BarRoom): BarSegment[] {
 
 /**
  * The one line under the figure: where the next monthly ZIP copy goes and whether it fits. `bytes` = what stays
- * free after it ('fits') or what is missing ('missing').
+ * free after it ('fits') or what is missing ('missing'). `check` = the last check of the external storage; one that
+ * was never checked has not failed.
  */
-export function forecast(room: Pick<StorageRoom, 'budgetBytes' | 'usedBytes' | 'copy'> & { external?: { next: boolean } | null }): { state: 'external' | 'unknown' | 'fits' | 'missing'; bytes: number } {
-  if (room.external?.next) return { state: 'external', bytes: 0 };
+export function forecast(room: Pick<StorageRoom, 'budgetBytes' | 'usedBytes' | 'copy'> & { external?: { next: boolean } | null }, check?: Pick<TargetCheck, 'ok'> | null): { state: 'external' | 'external-failed' | 'unknown' | 'fits' | 'missing'; bytes: number } {
+  if (room.external?.next) return { state: check?.ok === false ? 'external-failed' : 'external', bytes: 0 };
   if (room.budgetBytes === null) return { state: 'unknown', bytes: 0 };
   if (!room.copy.fits) return { state: 'missing', bytes: room.copy.missingBytes };
   return { state: 'fits', bytes: Math.max(0, room.budgetBytes - room.usedBytes - room.copy.expectedBytes) };

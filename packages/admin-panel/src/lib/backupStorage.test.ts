@@ -31,6 +31,10 @@ test('forecast: one answer about the next copy', () => {
   assert.deepEqual(forecast(r(null, true)), { state: 'unknown', bytes: 0 });
   assert.deepEqual(forecast(r(520, false, true)), { state: 'external', bytes: 0 });
   assert.equal(forecast(r(400, true)).bytes, 0); // never a negative rest
+  // the external storage failed its last check: said where the copy is announced, and only when it would go there
+  assert.equal(forecast(r(520, false, true), { ok: false }).state, 'external-failed');
+  for (const check of [{ ok: true }, null, undefined]) assert.equal(forecast(r(520, false, true), check).state, 'external');
+  assert.equal(forecast(r(1000, true), { ok: false }).state, 'fits');
 });
 
 test('limit: off = none, on = a number from 1 GB up, warned when below what is stored', () => {

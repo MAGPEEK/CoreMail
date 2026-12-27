@@ -19,6 +19,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 - Backups, tab "Speicher": **tidied up to two cards**. "Belegung und Prognose" shows the free space as one figure, one line that says whether the next monthly ZIP copy fits and what stays free after it, and one bar (backups, other data, next ZIP copy, free). The limit is one row; its field appears on demand. The explanatory texts, the three repeated figures and the card about the steps of a run are gone. What goes to the external storage is chosen directly on its card.
 
+### Fixed
+- Backups, tab "Speicher": the card "Belegung und Prognose" no longer announces the next ZIP copy with a green tick when it is meant for an external storage whose last check failed. It shows a warning that says so, also right after "Jetzt prüfen".
+
 ---
 
 ## [11.0.1] — 2026-12-27 — Corrections for the external backup storage

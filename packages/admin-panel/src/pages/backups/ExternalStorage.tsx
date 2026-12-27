@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
@@ -13,7 +13,7 @@ import {
 } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import type { Label } from '../../lib/backupOverview.js';
-import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_TEXT, useBackupWrite, useErrorText, useFmt } from './shared.js';
+import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_TEXT, useBackupWrite, useCopyTarget, useErrorText, useFmt } from './shared.js';
 
 const SECRET_KEYS = { s3: 'bkxt_secret_s3', azure: 'bkxt_secret_azure', sftp: 'bkxt_secret_sftp' } as const;
 
@@ -22,7 +22,7 @@ export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrit
   const t = useT();
   const id = useId();
   const [editing, setEditing] = useState(false);
-  const { data, isError, refetch } = useQuery<CopyTargetView>({ queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target') });
+  const { data, isError, refetch } = useCopyTarget();
   const state: Label | null = !data?.target || editing ? null
     : !data.check ? { tone: 'muted', key: 'bkxt_st_none' } : data.check.ok ? { tone: 'ok', key: 'bkxt_st_ok' } : { tone: 'error', key: 'bkxt_st_failed' };
   return (
