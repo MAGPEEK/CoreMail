@@ -9,7 +9,7 @@
  *      takes it), writes are refused (upload/s3.ts: `fenced`), a last pass copies the rest, and one update of the
  *      settings makes the new storage the one in use.
  *   3. Nothing is deleted at the old storage. An admin may clear it afterwards: only what lies on the new one with
- *      the same size goes, and nothing that is locked.
+ *      the same size goes.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
@@ -20,9 +20,8 @@ import { claimOne, claimStore, type Lease } from '../store/lease.js';
 import { OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { isExternalKey, loadCheck, loadTarget, STORE_KINDS, withIdleLimit } from './copy-target.js';
-import { BackupObjectLockedError } from './object-lock.js';
 import {
-  bucketLockState, clientAt, fixedByConfig, loadObjectLockSettings, objectSize, place, putRaw, removeFrom, resetPlace, storeIdOf, storePlace, storeSwitched, type Where,
+  clientAt, fixedByConfig, objectSize, place, putRaw, removeFrom, resetPlace, storeIdOf, storePlace, storeSwitched, type Where,
 } from './s3.js';
 
 const log = createLogger('backup:store-move');
@@ -54,7 +53,7 @@ export interface MoveState {
   left?: string;
   reached?: string;
   /** Clearing the old storage after the switch. `kept` = not on the new storage with the same size. */
-  cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; locked: number; by: string; at: string; error?: string };
+  cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; by: string; at: string; error?: string };
 }
 
 export interface MoveDeps { settleMs?: number; waitMs?: number; retryMs?: number; pageSize?: number }
@@ -91,26 +90,21 @@ export interface MainView {
   fixed: boolean;
   /** May all backups go to the external storage now? `why` says what is in the way. */
   can: boolean;
-  why?: 'config' | 'kind' | 'lock' | 'place' | 'check';
-  /** The bucket in use locks its objects; the external storage does not. */
-  lockLost: boolean;
+  why?: 'config' | 'kind' | 'place' | 'check';
   move: MoveState | null;
 }
 
 export async function mainView(): Promise<MainView> {
-  if (fixedByConfig()) return { where: 'default', fixed: true, can: false, why: 'config', lockLost: false, move: null };
-  const [{ main }, target, move, lock, check] = await Promise.all([place(true), loadTarget(), loadMove(), loadObjectLockSettings(), loadCheck()]);
+  if (fixedByConfig()) return { where: 'default', fixed: true, can: false, why: 'config', move: null };
+  const [{ main }, target, move, check] = await Promise.all([place(true), loadTarget(), loadMove(), loadCheck()]);
   const why = !target || !STORE_KINDS.includes(target.kind) ? 'kind' as const
-    : lock.enabled ? 'lock' as const
-      : await storePlace() !== 'same' ? 'place' as const
-        : !check?.ok ? 'check' as const : null;
-  // a storage that does not answer must not hold the settings page: the start of a move asks again, without a limit
-  const lockLost = main === 'default' && !why && (await Promise.race([bucketLockState().catch(() => null), sleep(5_000).then(() => null)]))?.available === true;
-  return { where: main, fixed: false, can: !why, ...(why ? { why } : {}), lockLost, move };
+    : await storePlace() !== 'same' ? 'place' as const
+      : !check?.ok ? 'check' as const : null;
+  return { where: main, fixed: false, can: !why, ...(why ? { why } : {}), move };
 }
 
-export type MoveRefusal = 'STORE_MOVE_ONE_PLACE' | 'STORE_MOVE_FIXED' | 'STORE_MOVE_KIND' | 'STORE_MOVE_LOCK' | 'STORE_MOVE_PLACE' | 'STORE_MOVE_CHECK' | 'STORE_MOVE_LOCK_LOST' | 'STORE_MOVE_RUNNING' | 'STORE_MOVE_SAME' | 'STORE_MOVE_NO_LIST';
-const REFUSAL: Record<NonNullable<MainView['why']>, MoveRefusal> = { config: 'STORE_MOVE_FIXED', kind: 'STORE_MOVE_KIND', lock: 'STORE_MOVE_LOCK', place: 'STORE_MOVE_PLACE', check: 'STORE_MOVE_CHECK' };
+export type MoveRefusal = 'STORE_MOVE_ONE_PLACE' | 'STORE_MOVE_FIXED' | 'STORE_MOVE_KIND' | 'STORE_MOVE_PLACE' | 'STORE_MOVE_CHECK' | 'STORE_MOVE_RUNNING' | 'STORE_MOVE_SAME' | 'STORE_MOVE_NO_LIST';
+const REFUSAL: Record<NonNullable<MainView['why']>, MoveRefusal> = { config: 'STORE_MOVE_FIXED', kind: 'STORE_MOVE_KIND', place: 'STORE_MOVE_PLACE', check: 'STORE_MOVE_CHECK' };
 
 /**
  * Are the external storage and the storage of the configuration one and the same place (the same bucket under
@@ -129,7 +123,7 @@ export async function onePlace(): Promise<boolean> {
 }
 
 /** Starts copying all backups to `to`, or goes on with a move there that failed. */
-export async function startMove(to: Where, by: string, opts: { acceptNoLock?: boolean } = {}, deps: MoveDeps = {}): Promise<{ ok: true } | { ok: false; code: MoveRefusal }> {
+export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Promise<{ ok: true } | { ok: false; code: MoveRefusal }> {
   const view = await mainView();
   const no = (code: MoveRefusal) => ({ ok: false as const, code });
   if (view.fixed) return no('STORE_MOVE_FIXED');
@@ -139,11 +133,6 @@ export async function startMove(to: Where, by: string, opts: { acceptNoLock?: bo
   if (view.where === to) return no('STORE_MOVE_SAME');
   // the way back needs no check of the external storage: the backups are read from it as they are
   if (to === 'target' ? view.why : view.why === 'kind' || view.why === 'place') return no(REFUSAL[view.why!]);
-  // also when the bucket does not say whether it locks: nobody loses a lock without having been told
-  if (to === 'target' && !opts.acceptNoLock) {
-    const lock = await bucketLockState(true);
-    if (lock.available || lock.reason === 'unreachable') return no('STORE_MOVE_LOCK_LOST');
-  }
   try {
     // all backups need a storage that says what it holds (a signature without the right to list does not)
     await clientAt(to, { maxAttempts: 1 }).send(new ListObjectsV2Command({ Bucket: '', MaxKeys: 1 }), { abortSignal: AbortSignal.timeout(20_000) });
@@ -400,13 +389,8 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
         await pool(COPIES, items.filter((o) => movable(o.key)), async (o) => {
           // only what the storage in use holds as well: nothing that exists here alone is ever removed
           if (await objectSize(o.key, main) !== o.size) { c.kept++; return; }
-          try {
-            await removeFrom(o.key, old);
-            c.deleted++;
-          } catch (err) {
-            if (!(err instanceof BackupObjectLockedError)) throw err;
-            c.locked++;
-          }
+          await removeFrom(o.key, old);
+          c.deleted++;
         });
         if (!(await save(m))) return;
       }
@@ -433,7 +417,7 @@ export async function startCleanup(by: string, deps: MoveDeps = {}): Promise<'ok
   const m = await loadMove();
   if (!m || m.state !== 'done') return 'none';
   if (m.cleanup?.state === 'running') { void kickCleanup(deps); return 'running'; }
-  m.cleanup = { state: 'running', deleted: 0, kept: 0, locked: 0, by, at: new Date().toISOString() };
+  m.cleanup = { state: 'running', deleted: 0, kept: 0, by, at: new Date().toISOString() };
   if (!(await save(m))) return 'none';
   void kickCleanup(deps);
   return 'ok';

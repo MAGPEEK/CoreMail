@@ -10,19 +10,15 @@ import { isSafeArchiveKey } from './http-utils.js';
 import { archiveKeys, deleteArchive } from './catalogue/build-index.js';
 import { jobElsewhere, ArchiveElsewhereError, StorePlaceUnknownError, deleteJobObjects, isArchivePinned, isJobPinned, jobObjectKeys, markExpired, metaOf } from './scheduler/backup-runs.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from './scheduler/job-progress.js';
-import { assertDeletable } from './upload/s3.js';
-import { BackupLockStateUnknownError, BackupObjectLockedError } from './upload/object-lock.js';
 
 const log = createLogger('backup:delete');
 
 function sendDeleteError(res: Response, err: unknown, ctx: Record<string, unknown>): void {
-  if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
   if (err instanceof ArchiveElsewhereError) { res.status(409).json({ error: err.message, code: 'BACKUP_ELSEWHERE' }); return; }
   if (err instanceof StorePlaceUnknownError) { res.status(503).json({ error: err.message, code: 'BACKUP_STORE_UNKNOWN' }); return; }
   log.error({ err, ...ctx }, 'Backup not deleted');
-  if (err instanceof BackupLockStateUnknownError) { res.status(503).json({ error: err.message, code: 'LOCK_STATE_UNKNOWN' }); return; }
   res.status(502).json({
-    error: 'Der Backup-Speicher hat das Löschen nicht (vollständig) ausgeführt — bitte die Rechte des Zugangskontos prüfen und erneut löschen',
+    error: 'Der Backup-Speicher hat das Löschen nicht (vollständig) ausgeführt. Die Sicherung ist im Speicher noch gesperrt, oder dem Zugangskonto fehlt das Recht zum Löschen — bitte prüfen und erneut löschen',
     code: 'BACKUP_DELETE_FAILED', detail: err instanceof Error ? err.message : String(err),
   });
 }
@@ -39,8 +35,6 @@ export function registerDeleteRoutes(app: Express, requireAdmin: RequestHandler)
       // its jobs name the companion too, so that what cannot be deleted now is not forgotten
       const jobs = (await prisma.backupJob.findMany({ where: { downloadUrl: key } }))
         .map((j) => ({ ...j, progressMeta: { ...metaOf(j), extraKeys: [...new Set([...jobObjectKeys(j), ...archiveKeys(key)])].filter((k) => k !== key) } }));
-      // 10.13: nothing goes while one of the objects is locked, or its lock state cannot be checked
-      for (const k of new Set([...archiveKeys(key), ...jobs.flatMap(jobObjectKeys)])) await assertDeletable(k);
       if (!jobs.length) await deleteArchive(key);
       const failed: unknown[] = [];
       for (const j of jobs) await deleteJobObjects(j).then(() => markExpired(j, new Date()), (err: unknown) => failed.push(err));
@@ -81,8 +75,6 @@ export function registerDeleteRoutes(app: Express, requireAdmin: RequestHandler)
       return;
     }
     try {
-      // 10.13: nothing goes while one of its objects is locked, or its lock state cannot be checked
-      for (const key of jobObjectKeys(job)) await assertDeletable(key);
       await deleteJobObjects(job);
     } catch (err) {
       sendDeleteError(res, err, { jobId: id });

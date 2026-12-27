@@ -27,10 +27,9 @@ import { claimOne } from '../store/lease.js';
 import { startStoreCheck } from '../store/check.js';
 import { GcRefusedError, startGc } from '../store/gc.js';
 import { startStoreVerify } from '../store/verify.js';
-import { holdStore, knownFromPrevious, runMailboxSnapshot, snapshotKeys, SnapshotRefusedError, type SnapshotTarget, type StoreHold } from '../store/snapshot.js';
+import { holdStore, knownFromPrevious, runMailboxSnapshot, snapshotKeys, type SnapshotTarget, type StoreHold } from '../store/snapshot.js';
 import type { BackupStore } from '../store/io.js';
-import { backupStore, bucketLockState, collectorAccess, ExternalStorageError, loadObjectLockSettings, openBackupDownload } from '../upload/s3.js';
-import { ObjectLockUnverifiedError, snapshotLocks, type ObjectLockSettings } from '../upload/object-lock.js';
+import { backupStore, collectorAccess, ExternalStorageError, openBackupDownload } from '../upload/s3.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
 export { runSystemBackup } from './system-backup.js';
@@ -178,7 +177,7 @@ const GC_RETRIES = 36; // 6 hours: a nightly backup still running at 04:30 must 
 
 /**
  * After the daily expiry: collector, data check, structure check, then the import of old ZIP backups that is not
- * finished (archives whose lock has ended). Nothing before the first incremental backup.
+ * finished. Nothing before the first incremental backup.
  */
 export async function dailyStoreCare(retryMs = GC_RETRY_MS): Promise<void> {
   if (!(await prisma.backupStoreRun.findFirst({ select: { id: true } }))) return;
@@ -226,14 +225,6 @@ const activeSignatures = new Map<string, string>();
 
 type ScheduleRow = ScheduleData & { id: string };
 
-/** Object Lock settings an incremental backup must apply, null = off. SnapshotRefusedError when they are on and the bucket cannot lock. */
-export async function assertSnapshotPossible(): Promise<ObjectLockSettings | null> {
-  const lock = await loadObjectLockSettings();
-  if (!lock.enabled) return null;
-  if (!(await bucketLockState()).available) throw new SnapshotRefusedError();
-  return lock;
-}
-
 /**
  * One mailbox into the deduplicated store; `zipKey` = the key its ZIP archive would have. Returns the
  * columns and progressMeta of its job. `plan` stores the keys on that job before the first of them is
@@ -242,14 +233,10 @@ export async function assertSnapshotPossible(): Promise<ObjectLockSettings | nul
 async function snapshotMailbox(
   t: SnapshotTarget, zipKey: string, caseReference: string | null, store: BackupStore, hold: StoreHold, plan: (extraKeys: string[]) => Promise<unknown>,
 ) {
-  const settings = await assertSnapshotPossible(); // per mailbox: Object Lock may be switched on during a full run
-  // one moment for all dates: a run that crosses the end of a lock period must not rely on the shorter locks of the last one
-  const created = new Date();
-  const locks = settings && snapshotLocks(settings, created);
   const keys = snapshotKeys(zipKey);
   try {
     const r = await runMailboxSnapshot(t, keys, store, {
-      created, locks, known: await knownFromPrevious(t, store, locks?.objects), caseReference, ...hold, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
+      known: await knownFromPrevious(t, store), caseReference, ...hold, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
     });
     return {
       columns: {
@@ -284,16 +271,13 @@ async function assertReadBack(stored: { key: string; sha256: string; extraKeys: 
     if (hash.digest('hex') !== stored.sha256) throw new Error('SHA-256 stimmt nicht überein');
   } catch (err) {
     const keys = [stored.key, ...stored.extraKeys];
-    // the failed job names what could not be deleted (Object Lock), so that expiry tries again
+    // the failed job names what could not be deleted, so that expiry tries again
     throw new CopyNotReadableError(err, await deleteArchive(stored.key).then(() => [], () => keys));
   }
 }
 
 /** Columns of a mailbox job whose backup lacks messages that could not be read. */
 const incomplete = (skipped: number) => (skipped ? { errorClass: 'PARTIAL', errorMsg: skippedNote(skipped) } : {});
-
-/** The archive an upload left behind whose lock could not be read back: its failed job names it, so that expiry deletes it. */
-const unverifiedKeys = (err: unknown): string[] | undefined => (err instanceof ObjectLockUnverifiedError ? [err.key] : undefined);
 
 /** An export without one readable message is no backup: its file goes, the job fails. */
 async function assertReadable(messages: number, skipped: number, outPath: string): Promise<void> {
@@ -420,7 +404,7 @@ export function notifyExpiryProblem(summary: string): Promise<number> {
     bodyText: [
       `Auf ${host} konnten abgelaufene Sicherungen nicht aus dem Backup-Speicher gelöscht werden: ${summary}.`,
       '',
-      'Sie bleiben gespeichert und belegen Platz; der nächste Durchgang versucht es erneut. Hat der Backup-Bucket eine Objektsperre (Object Lock), braucht das Zugangskonto die Rechte, Objektversionen aufzulisten, zu lesen und zu löschen sowie Aufbewahrungsfristen und rechtliche Sperren (Legal Hold) zu lesen.',
+      'Sie bleiben gespeichert und belegen Platz; der nächste Durchgang versucht es erneut. Lehnt der Speicher das Löschen ab, sind die Dateien dort entweder noch gesperrt (dann gehen sie nach Ablauf der Sperre), oder dem Zugangskonto fehlen Rechte: Objekte löschen, und bei einem Bucket mit Versionen auch Objektversionen auflisten und löschen.',
       'Details: BCP → Backup & Restore → Übersicht.',
     ].join('\n'),
   }));
@@ -612,8 +596,6 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
   const format = opts.format ?? 'zip';
   // the monthly ZIP copy: written only when it fits, every archive read back before it counts
   const copy = opts.secondCopy ? { secondCopy: true } : {};
-  // an admin gets the reason at once; a scheduled run becomes a failed run with a notice (below)
-  if (format === 'snapshot' && opts.triggeredBy !== 'CRON') await assertSnapshotPossible();
   const startedAt = new Date();
   const masterJob = await prisma.backupJob.create({
     data: {
@@ -648,7 +630,6 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
         log.warn({ masterJobId: masterJob.id, missingBytes: missing, external: !!ext }, 'Monthly ZIP copy skipped: not enough room');
         return { jobId: masterJob.id, status: 'SKIPPED', total: 0, failed: 0, errorMsg };
       }
-      if (format === 'snapshot') await assertSnapshotPossible();
       const store = format === 'snapshot' ? backupStore() : null; // one S3 client for the run
       if (store) hold = await holdStore(store, () => hb.update({ phase: 'wait' }));
       const users = await fullBackupMailboxes();
@@ -730,14 +711,12 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
           failed++;
           log.error({ err, userId: user.userId, mailboxId: user.mailboxId }, 'Mailbox backup failed');
           // the planned keys stay on the job: the clean-up after the error may have failed too
-          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys ?? (err instanceof CopyNotReadableError ? err.left : unverifiedKeys(err));
+          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys ?? (err instanceof CopyNotReadableError ? err.left : undefined);
           await saveChild({
             status: 'FAILED', errorMsg: err instanceof Error ? err.message : String(err), errorClass: classifyError(err), completedAt: new Date(),
             progressMeta: { phase: 'failed', ...childMeta, ...(extraKeys ? { extraKeys } : {}) },
             // its job may have been deleted meanwhile: the other mailboxes still get their backup
           }).catch((e: unknown) => log.error({ err: e, mailboxId: user.mailboxId }, 'Failed mailbox backup not recorded'));
-          // the same for every other mailbox, and each would leave a locked archive behind
-          if (err instanceof ObjectLockUnverifiedError) throw err;
           // the external storage does not take the copy: every other mailbox would wait for the same answer
           if (err instanceof ExternalStorageError) throw err;
         }
@@ -801,7 +780,6 @@ export async function runSingleMailboxBackup(opts: {
   /** 10.13: case reference of an admin export (validated by the caller), stored on the job and in the manifest. */
   caseReference?: string | null;
 }): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
-  if (opts.format === 'snapshot' && opts.triggeredBy !== 'CRON') await assertSnapshotPossible();
   const startedAt = new Date();
   const job = await prisma.backupJob.create({
     data: {
@@ -889,10 +867,9 @@ export async function runSingleMailboxBackup(opts: {
       });
       return completedOutcome(job.id, incomplete(skipped).errorMsg);
     } catch (err) {
-      const meta = hb.stop();
+      hb.stop();
       log.error({ err, jobId: job.id }, 'Single-mailbox backup failed');
       const errorMsg = err instanceof Error ? err.message : String(err);
-      const extraKeys = opts.format === 'snapshot' ? undefined : unverifiedKeys(err); // an incremental backup has named its keys already
       await prisma.backupJob.update({
         where: { id: job.id },
         data: {
@@ -900,7 +877,6 @@ export async function runSingleMailboxBackup(opts: {
           errorMsg,
           errorClass: classifyError(err),
           completedAt: new Date(),
-          ...(extraKeys ? { progressMeta: { ...meta, phase: 'failed', extraKeys } as never } : {}),
         },
       }).catch(() => undefined);
       return { jobId: job.id, status: 'FAILED', total: 1, failed: 1, errorMsg };

@@ -14,10 +14,8 @@ const MOVE_REFUSED: Record<MoveRefusal, string> = {
   STORE_MOVE_ONE_PLACE: 'Der externe Speicher ist derselbe Ort wie der bisherige Speicher der Sicherungen. Ein Umzug dorthin ist nicht möglich.',
   STORE_MOVE_FIXED: 'Der Speicher für alle Sicherungen ist in der Konfiguration festgelegt (BACKUP_S3_ENDPOINT) und lässt sich hier nicht ändern.',
   STORE_MOVE_KIND: 'Dieser Speicher kann nicht alle Sicherungen aufnehmen. Möglich sind ein S3-kompatibler Speicher, Azure Blob und ein eingebundener Ordner.',
-  STORE_MOVE_LOCK: 'Die Objektsperre ist eingeschaltet, und der externe Speicher kann nicht sperren. Schalten Sie die Objektsperre vorher aus.',
   STORE_MOVE_PLACE: 'Es ist nicht geklärt, auf welchem Speicher die bisherigen Sicherungen liegen. Klären Sie das zuerst.',
   STORE_MOVE_CHECK: 'Die letzte Prüfung des externen Speichers ist fehlgeschlagen. Prüfen Sie ihn zuerst.',
-  STORE_MOVE_LOCK_LOST: 'Der bisherige Speicher schützt Sicherungen mit einer Objektsperre. Auf dem externen Speicher gibt es sie nicht. Bestätigen Sie das, um fortzufahren.',
   STORE_MOVE_RUNNING: 'Die Sicherungen werden gerade in die andere Richtung umgezogen. Brechen Sie das zuerst ab.',
   STORE_MOVE_SAME: 'Die Sicherungen liegen bereits dort.',
   STORE_MOVE_NO_LIST: 'Der Speicher lässt sich nicht auflisten. Für alle Sicherungen braucht der Zugang auch das Recht zum Auflisten.',
@@ -82,6 +80,13 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
    * went only once the storage returned what was written to it, or where the target itself said what is wrong
    * (versions, a folder that is no mount or not writable); before that there is one answer and one failed step.
    */
+  /** The storage said no (not: it did not answer): only then the rights are what is missing. */
+  const refused = (err: unknown): boolean => {
+    const e = err as { $metadata?: { httpStatusCode?: number }; status?: number; code?: unknown; name?: string } | null;
+    const status = e?.$metadata?.httpStatusCode ?? e?.status;
+    return status === 401 || status === 403 || status === 405 || e?.name === 'AccessDenied' || e?.code === 3 /* SFTP: permission denied */ || e?.code === 'EACCES' || e?.code === 'EPERM';
+  };
+
   async function check(config: TargetConfig): Promise<{ check: TargetCheck; failed?: { error: string; code: string }; hostKey?: string }> {
     const steps: Pick<TargetCheck, 'write' | 'read' | 'delete'> = { write: null, read: null, delete: null };
     const at = new Date().toISOString();
@@ -93,7 +98,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
       log.warn({ err, kind: config.kind }, 'External storage did not pass its check');
       // the folder comes from the configuration, so its state may be told: the usual cause is a share owned by another user, or a read-only one
       const failed = config.kind === 'folder' && ['EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '') ? NOT_WRITABLE
-        : steps.read && !steps.delete ? NO_DELETE
+        : steps.read && !steps.delete && refused(err) ? NO_DELETE
           : CHECK_FAILED[err instanceof TargetError ? err.reason : 'failed'];
       const told = steps.read || failed.code !== 'COPY_TARGET_FAILED';
       return { check: { at, ok: false, ...(told ? steps : { write: false, read: null, delete: null }), code: failed.code }, failed };
@@ -122,14 +127,14 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     res.json(await view());
   });
 
-  // POST /backup/admin/settings/store-move { to: 'target' | 'default', acceptNoLock? } — copies all backups to the
+  // POST /backup/admin/settings/store-move { to: 'target' | 'default' } — copies all backups to the
   // external storage (or back) and switches over when everything is there (upload/store-move.ts). Also goes on with
   // a move that failed. DELETE stops a move before its switch. ORGANIZATION_MANAGEMENT only.
   app.post('/backup/admin/settings/store-move', requireAdmin, async (req, res) => {
     if (!orgOnly(req, res)) return;
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { to?: unknown; acceptNoLock?: unknown };
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { to?: unknown };
     if (body.to !== 'target' && body.to !== 'default') { res.status(400).json({ error: 'to muss target oder default sein', code: 'STORE_MOVE_INVALID' }); return; }
-    const started = await startMove(body.to as Where, (req as unknown as { userId: string }).userId, { acceptNoLock: body.acceptNoLock === true }, deps.move);
+    const started = await startMove(body.to as Where, (req as unknown as { userId: string }).userId, deps.move);
     if (!started.ok) { res.status(409).json({ error: MOVE_REFUSED[started.code], code: started.code }); return; }
     res.json(await view());
   });
@@ -166,7 +171,9 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     try {
       const result = await check(config);
       // only for the target that was checked: one that was changed or removed meanwhile keeps its own result
-      if (JSON.stringify(await loadTarget(true)) === JSON.stringify(config)) await saveCheck(result.check);
+      // (and the answer would show, and the gateway would audit, the result of the other one)
+      if (JSON.stringify(await loadTarget(true)) !== JSON.stringify(config)) { res.status(409).json({ error: 'Der externe Speicher wurde währenddessen geändert. Bitte prüfen Sie ihn erneut.', code: 'COPY_TARGET_CHANGED' }); return; }
+      await saveCheck(result.check);
       res.json(await view());
     } finally {
       checking = false;

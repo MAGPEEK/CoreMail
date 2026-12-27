@@ -10,6 +10,7 @@ import { useT } from '../../i18n/useT.js';
 import { useLanguageStore } from '../../store/language.js';
 import { ApiError, errorMessage } from '../../lib/errors.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
+import { moveLive, type CopyTargetView } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
@@ -89,6 +90,15 @@ export function useStorageRoom() {
   return useQuery<StorageRoom>({ queryKey: [BACKUPS_KEY, 'storage'], queryFn: fetchStorageRoom, staleTime: 30_000 });
 }
 
+/** The external storage with its last check. */
+export function useCopyTarget() {
+  return useQuery<CopyTargetView>({
+    queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target'),
+    // a move copies for hours: its progress and its end show without a reload
+    refetchInterval: (q) => (moveLive(q.state.data?.main) ? 4_000 : false),
+  });
+}
+
 /** Text of a failed request: the page's own text for a known code, else what the server says. */
 export function useErrorText(): (err: unknown) => string {
   const t = useT();
@@ -119,7 +129,7 @@ export function useFreshArchiveKeys(): () => Promise<string[]> {
   return async () => (await qc.fetchQuery({ queryKey: [BACKUPS_KEY, 'list'], queryFn: fetchArchives, staleTime: 0 })).map((o) => o.key);
 }
 
-/** Deletes one after the other and stops at the first refusal (e.g. a locked file). */
+/** Deletes one after the other and stops at the first refusal (e.g. the storage does not delete a file). */
 // shortcut: one request per archive (API limit 3000 per user in 15 min; a stopped delete can be repeated), use a server-side delete of the whole run above that
 export async function deleteArchives(keys: readonly string[]): Promise<void> {
   for (const k of keys) await deleteArchive(k);

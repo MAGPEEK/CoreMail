@@ -24,7 +24,8 @@ export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
 export type TargetMode = 'overflow' | 'always';
 type Field = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory';
 
-export type TargetConfig = { kind: TargetKind; mode: TargetMode; secret: string; hostKey: string } & Partial<Record<Field, string>>;
+/** `placedAt`: since when the storage is at this place (set when it is saved; a new secret or mode keeps it). */
+export type TargetConfig = { kind: TargetKind; mode: TargetMode; secret: string; hostKey: string; placedAt?: string } & Partial<Record<Field, string>>;
 
 export interface CopyTarget {
   /** Stores the whole stream; a broken upload never leaves an object under `key`. */
@@ -108,6 +109,9 @@ function s3ClientOf(c: TargetConfig, allowed: AddressRule, idleMs = 300_000, max
   // path style: works with every compatible store, with or without wildcard DNS
   return new S3Client({
     endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret }, ...(maxAttempts ? { maxAttempts } : {}),
+    // older S3 layers do not know the CRC32 checksums the SDK adds by default (headers here, a trailer for a stream);
+    // every archive is read back and compared after its upload anyway
+    requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
     // socketTimeout: a connection that stands still for five minutes ends its request (upload, read, HEAD, DELETE), so a
     // storage that hangs never holds a run for ever. (requestTimeout alone only logs a warning.)
     requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000, socketTimeout: idleMs },
@@ -667,7 +671,9 @@ export async function saveCheck(check: TargetCheck): Promise<void> {
 }
 
 export async function saveTarget(config: TargetConfig | null, updatedBy: string, check?: TargetCheck): Promise<void> {
-  const data = { copyTargetCheck: check ?? {}, copyTarget: config ? { ...config, secret: config.secret ? encryptPrivateKey(config.secret) : '' } : { kind: 'none' }, updatedBy }; // a JSON column takes no plain null; any unknown kind reads as none
+  const before = config && await loadTarget(true);
+  const placedAt = (before && config && targetId(before) === targetId(config) && before.placedAt) || new Date().toISOString();
+  const data = { copyTargetCheck: check ?? {}, copyTarget: config ? { ...config, placedAt, secret: config.secret ? encryptPrivateKey(config.secret) : '' } : { kind: 'none' }, updatedBy }; // a JSON column takes no plain null; any unknown kind reads as none
   await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data } as never, update: data as never });
   resetTargetCache();
 }
@@ -715,11 +721,13 @@ export async function targetView(env: Record<string, string | undefined> = proce
   const rows = await prisma.backupJob.findMany({ where: { downloadUrl: { contains: '.ext.' } }, select: { downloadUrl: true } });
   const elsewhere = rows.filter((r) => isExternalKey(r.downloadUrl) && !(here && r.downloadUrl!.includes(here))).length;
   if (!config) return { target: null, folderPath: folderPath(env), folder, elsewhere, check: null, lastTransfer: null };
-  const { secret, ...shown } = config;
-  // the newest archive that arrived there, or the newest one the storage did not take, whichever is later
+  const { secret, placedAt, ...shown } = config;
+  // the newest archive that arrived there, or the newest one the storage did not take, whichever is later; a
+  // failure does not name its storage, so only those since this one is at its place count
+  const since = placedAt ? { createdAt: { gte: new Date(placedAt) } } : {};
   const [sent, refused] = await Promise.all([
     prisma.backupJob.findFirst({ where: { downloadUrl: { contains: here! } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, completedAt: true } }),
-    prisma.backupJob.findFirst({ where: { status: 'FAILED', errorMsg: { contains: 'Externer Speicher:' } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, completedAt: true } }),
+    prisma.backupJob.findFirst({ where: { status: 'FAILED', errorMsg: { contains: 'Externer Speicher:' }, ...since }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, completedAt: true } }),
   ]);
   const when = (j: { createdAt: Date; completedAt: Date | null } | null): Date | null => (j ? j.completedAt ?? j.createdAt : null);
   const lastTransfer = when(refused) && (!when(sent) || when(refused)! > when(sent)!) ? { at: when(refused)!, ok: false } : when(sent) ? { at: when(sent)!, ok: true } : null;

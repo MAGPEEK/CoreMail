@@ -11,6 +11,8 @@
 import { createHmac } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { request } from 'node:http';
+import { Readable } from 'node:stream';
 import { readFile, statfs } from 'node:fs/promises';
 import { createLogger } from '@coremail/core';
 import { backupS3Options } from '../upload/config.js';
@@ -57,7 +59,7 @@ export interface DetectDeps {
 }
 
 const realDeps = (): DetectDeps => ({
-  env: process.env, statfs: (p) => statfs(p), fetch, readFile: (p) => readFile(p, 'utf8'), now: Date.now,
+  env: process.env, statfs: (p) => statfs(p), fetch: hostFetch, readFile: (p) => readFile(p, 'utf8'), now: Date.now,
   lookup: async (host) => (await lookup(host, { all: true })).map((a) => a.address),
 });
 
@@ -88,6 +90,29 @@ export function capacityFromMetrics(text: string, names: readonly MetricPair[] =
 }
 
 class DetectError extends Error {}
+const timedOut = (err: unknown): boolean => [err, (err as { cause?: unknown } | null)?.cause].some((e) => (e as { name?: string } | null | undefined)?.name === 'TimeoutError');
+
+/**
+ * fetch never sends a Host header of the caller. A request that carries one (a node of a store, asked by its
+ * address under the configured name; plain HTTP only) goes out through node:http. No redirects, as with fetch.
+ */
+export const hostFetch: typeof fetch = (input, init = {}) => {
+  const headers = init.headers as Record<string, string> | undefined;
+  if (!headers?.['host']) return fetch(input, init);
+  return new Promise((done, fail) => {
+    const req = request(String(input), { headers, ...(init.signal ? { signal: init.signal } : {}) }, (res) => {
+      const status = res.statusCode ?? 0;
+      try {
+        if (status >= 300 && status < 400) throw new TypeError('redirect');
+        done(new Response(Readable.toWeb(res) as never, { status }));
+      } catch (err) {
+        req.destroy();
+        fail(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    req.on('error', fail).end();
+  });
+};
 
 /** Only sizes that can be true: a wrong figure would skip a copy that fits, or start one that does not. */
 function plausible(total: number, free: number): { totalBytes: number; freeBytes: number } {
@@ -95,13 +120,14 @@ function plausible(total: number, free: number): { totalBytes: number; freeBytes
   return { totalBytes: Math.round(total), freeBytes: Math.round(free) };
 }
 
-async function fetchText(url: URL, token: string | null, deps: DetectDeps): Promise<string> {
+/** `host`: the name the address stands for, sent as Host header (a proxy in front of the nodes routes by it). */
+async function fetchText(url: URL, token: string | null, deps: DetectDeps, host?: string): Promise<string> {
   let res: Response;
   try {
     // no redirects: the answer comes from the configured address or not at all
-    res = await deps.fetch(url, { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS), headers: token ? { authorization: `Bearer ${token}` } : {} });
+    res = await deps.fetch(url, { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(host ? { host } : {}) } });
   } catch (err) {
-    throw new DetectError((err as { name?: string })?.name === 'TimeoutError' ? 'timeout' : 'unreachable');
+    throw new DetectError(timedOut(err) ? 'timeout' : 'unreachable');
   }
   if (!res.ok) { await res.body?.cancel().catch(() => undefined); throw new DetectError(`http-${res.status}`); }
   const chunks: Uint8Array[] = [];
@@ -113,7 +139,7 @@ async function fetchText(url: URL, token: string | null, deps: DetectDeps): Prom
       chunks.push(chunk);
     }
   } catch (err) {
-    throw err instanceof DetectError ? err : new DetectError((err as { name?: string })?.name === 'TimeoutError' ? 'timeout' : 'unreachable');
+    throw err instanceof DetectError ? err : new DetectError(timedOut(err) ? 'timeout' : 'unreachable');
   }
   return Buffer.concat(chunks).toString('utf8');
 }
@@ -147,48 +173,66 @@ async function fromVolume(path: string, deps: DetectDeps) {
 
 type Sizes = { totalBytes: number; freeBytes: number; nodes?: { asked: number; answered: number } };
 
-async function oneNode(url: URL, token: string | null, names: readonly MetricPair[], deps: DetectDeps): Promise<Sizes> {
-  const found = capacityFromMetrics(await fetchText(url, token, deps), names);
+async function oneNode(url: URL, token: string | null, names: readonly MetricPair[], deps: DetectDeps, host?: string): Promise<Sizes> {
+  const found = capacityFromMetrics(await fetchText(url, token, deps, host), names);
   if (!found) throw new DetectError('no-capacity-metrics');
   return plausible(found.total, found.free);
 }
 
 const MAX_NODES = 32;
-/** The smallest free space all nodes of an address had when every one of them answered: the ceiling while one is silent. */
-let allNodes: { key: string; freeBytes: number } | null = null;
+/** After this long with fewer nodes, all of them answering, the smaller set counts as the store (a scale-down). */
+export const SCALE_DOWN_MS = 24 * 3_600_000;
+/**
+ * The largest set of nodes of an address that answered completely, and the smallest free space they had then: the
+ * ceiling while fewer answer. `smallerSince`: since when fewer nodes are there and all of those answer.
+ */
+let allNodes: { host: string; count: number; freeBytes: number; smallerSince: number | null } | null = null;
 
 /**
  * Total and free bytes from a metrics address. A name that stands for several addresses (the nodes of a store, as
- * behind a headless service) is asked at every one of them, and the node with the least free space counts, with its
- * total: a store that keeps a copy on every node is full when its fullest node is. Asking one address at random
- * would show the room of whichever node answered.
- * A node that does not answer could be the fullest one. Then the smallest figure of the others counts, but never
- * more than what was free when all of them last answered; if they never all answered since the start, nothing is
- * known. Over HTTPS a name is asked as one address (the certificate is for the name).
+ * behind a headless service) is asked at every one of them, under the name that was configured, and the node with
+ * the least free space counts, with its total: a store that keeps a copy on every node is full when its fullest
+ * node is. Asking one address at random would show the room of whichever node answered.
+ * A node that does not answer, or that left the name (a headless service drops a pod that is not ready), could be
+ * the fullest one. While fewer nodes answer than the largest set that answered completely, the smallest figure of
+ * the others counts, but never more than what was free then. A store that was made smaller on purpose is taken as
+ * it is after SCALE_DOWN_MS, or when an admin asks again (`forgetNodes`). Before any complete answer (after a
+ * restart) the smallest answering node is an upper bound, and `nodes` tells that one is missing.
+ * IPv4 and IPv6 addresses of one name are the same nodes twice: the family that answers counts.
+ * Over HTTPS a name is asked as one address (the certificate is for the name).
  */
 async function fromMetrics(url: URL, token: string | null, names: readonly MetricPair[], deps: DetectDeps): Promise<Sizes> {
   const host = url.hostname.replace(/^\[|\]$/g, '');
+  const seen = allNodes?.host === url.host ? allNodes : null;
   let addresses: string[] = [];
   if (url.protocol === 'http:' && isIP(host) === 0 && deps.lookup) addresses = [...new Set(await inTime(deps.lookup(host)).catch(() => [] as string[]))].sort();
-  if (addresses.length < 2) return oneNode(url, token, names, deps);
+  if (addresses.length < 2 && !seen) return oneNode(url, token, names, deps);
   if (addresses.length > MAX_NODES) throw new DetectError('too-many-nodes');
-  const answers = await Promise.allSettled(addresses.map((address) => {
+  const settled = await Promise.allSettled(addresses.length ? addresses.map((address) => {
     const node = new URL(url);
     node.hostname = isIP(address) === 6 ? `[${address}]` : address;
-    return oneNode(node, token, names, deps);
-  }));
-  const good = answers.flatMap((a) => (a.status === 'fulfilled' ? [a.value] : []));
-  const nodes = { asked: addresses.length, answered: good.length };
-  const key = `${url.host}|${addresses.join(',')}`;
-  if (!good.length) throw answers[0]!.status === 'rejected' && answers[0]!.reason instanceof DetectError ? answers[0]!.reason : new DetectError('unreachable');
-  const least = good.reduce((a, b) => (b.freeBytes < a.freeBytes ? b : a));
-  if (good.length === addresses.length) {
-    allNodes = { key, freeBytes: least.freeBytes };
-    return { ...least, nodes };
+    return oneNode(node, token, names, deps, url.host);
+  }) : [oneNode(url, token, names, deps)]);
+  const family = (v: 4 | 6) => settled.filter((_, i) => isIP(addresses[i] ?? '') === v);
+  const count = (list: typeof settled): number => list.filter((x) => x.status === 'fulfilled').length;
+  const [v4, v6] = [family(4), family(6)];
+  const answers = v4.length && v6.length ? (count(v6) > count(v4) ? v6 : v4) : settled;
+  const good = answers.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
+  if (!good.length) { const first = answers[0]!; throw first.status === 'rejected' && first.reason instanceof DetectError ? first.reason : new DetectError('unreachable'); }
+  const least = good.reduce((x, y) => (y.freeBytes < x.freeBytes ? y : x));
+  const complete = good.length === answers.length;
+  const now = deps.now();
+  if (complete && seen && answers.length < seen.count) seen.smallerSince ??= now;
+  if (complete && (!seen || answers.length >= seen.count || now - seen.smallerSince! >= SCALE_DOWN_MS)) {
+    allNodes = { host: url.host, count: answers.length, freeBytes: least.freeBytes, smallerSince: null };
+    return { ...least, nodes: { asked: answers.length, answered: good.length } };
   }
-  if (allNodes?.key !== key) throw new DetectError(`nodes-${good.length}-of-${addresses.length}`);
-  return { totalBytes: least.totalBytes, freeBytes: Math.min(least.freeBytes, allNodes.freeBytes), nodes };
+  const nodes = { asked: Math.max(answers.length, seen?.count ?? 0), answered: good.length };
+  return { totalBytes: least.totalBytes, freeBytes: Math.min(least.freeBytes, seen?.freeBytes ?? Infinity), nodes };
 }
+
+/** An admin asked again: a store that got smaller on purpose is taken as it is now. */
+export function forgetNodes(): void { allNodes = null; }
 
 /** The token the bundled object store accepts for its metrics: signed with the credentials of the backups, valid a minute. */
 function bundledToken(accessKeyId: string, secretAccessKey: string, now: number): string {

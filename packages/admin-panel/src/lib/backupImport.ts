@@ -115,8 +115,7 @@ export interface StorageRoom {
   placeKnown?: boolean;
 }
 
-/** Monthly copies that exist at the same time while each is locked for `days` (0 = no Object Lock). */
-export const copiesAtOnce = (days: number): number => 1 + Math.ceil(days / 30);
+
 
 const GB = 1024 ** 3;
 

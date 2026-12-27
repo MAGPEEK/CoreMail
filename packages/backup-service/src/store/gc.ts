@@ -4,11 +4,11 @@
  *  - every index in the bucket was read completely and none lists it,
  *  - an earlier pass, at least the waiting time ago, already found it unlisted, and so did every pass since,
  *  - it was last stored before that pass (so it is itself older than the waiting time), also right before the delete,
- *  - the pass is the only user of the store (store/lease.ts) and stays below the brake,
- *  - no Object Lock protects it.
+ *  - the pass is the only user of the store (store/lease.ts) and stays below the brake.
  * Anything unclear ends the pass without deleting. Results are `BackupStoreRun` rows (kind "gc")
- * and one audit row per pass. On a bucket with Object Lock an object goes with all its versions, and versions
- * replaced longer than the waiting time ago go too, once their own lock is over.
+ * and one audit row per pass. On a bucket that keeps versions an object goes with all of them, and versions
+ * replaced longer than the waiting time ago go too. An object the storage refuses to
+ * delete counts as failed, a replaced version it refuses does not; the pass goes on.
  *
  * No delete may arrive after a backup was let in, because that backup may have stored the object again.
  * So a delete without an answer ends the pass, whose lock is then left to expire (Lease.abandon) and whose
@@ -21,9 +21,8 @@ import { createLogger } from '@coremail/core';
 import { readIndexRows } from '../catalogue/index-file.js';
 import { restoreTempDir } from '../restore/job.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
-import { BackupObjectLockedError } from '../upload/object-lock.js';
 import { objectState } from './verify.js';
-import { storeMovedAt, storePlace } from '../upload/s3.js';
+import { isLockedOrForbidden, storeMovedAt, storePlace } from '../upload/s3.js';
 import { LockLostError } from '../scheduler/locks.js';
 import { OBJECTS_PREFIX, objectNamer, ownObjects, PENDING_KEY, REPAIR_KEY } from './object-codec.js';
 import { DeleteUnansweredError, readWorkList, writeWorkList, type BackupStore } from './io.js';
@@ -93,7 +92,7 @@ export class GcAbortError extends Error {
 
 /** The pass was not started at all. */
 export class GcRefusedError extends Error {
-  constructor(readonly code: 'STORE_OBJECT_LOCK' | 'STORE_BUSY' | 'GC_CONFIRM_INVALID', message: string) { super(message); this.name = 'GcRefusedError'; }
+  constructor(readonly code: 'STORE_BUSY' | 'GC_CONFIRM_INVALID', message: string) { super(message); this.name = 'GcRefusedError'; }
 }
 
 export interface GcResult {
@@ -106,16 +105,16 @@ export interface GcResult {
   /** Unlisted now. */
   candidates: number;
   candidateBytes: number;
-  /** Candidates whose waiting time is over and that no Object Lock protects. */
+  /** Candidates whose waiting time is over. */
   due: number;
   dueBytes: number;
   deleted: number;
   deletedBytes: number;
-  /** Waiting time over, but protected by Object Lock: a later pass takes them. */
-  locked: number;
-  /** Replaced versions of objects and work lists deleted (bucket with Object Lock). */
+  /** Replaced versions of objects and work lists deleted (bucket that keeps versions). */
   versions: number;
   versionBytes: number;
+  /** Replaced versions the storage did not let go (a lock or a retention rule of the bucket): expected there, no failure of the pass. */
+  versionsRefused: number;
   /** Object the look at replaced versions got to when its time was over; null = it came to the end. */
   versionCursor: string | null;
   /** Stored again or gone since the listing: left alone. */
@@ -131,7 +130,7 @@ export interface GcResult {
 
 export const emptyGcResult = (): GcResult => ({
   objectsTotal: 0, ownObjects: 0, bytesTotal: 0, objectsReferenced: 0, snapshots: 0, candidates: 0, candidateBytes: 0, due: 0, dueBytes: 0,
-  deleted: 0, deletedBytes: 0, locked: 0, versions: 0, versionBytes: 0, versionCursor: null, changed: 0, failed: 0, unanswered: 0, braked: false, indexDigest: null,
+  deleted: 0, deletedBytes: 0, versions: 0, versionBytes: 0, versionsRefused: 0, versionCursor: null, changed: 0, failed: 0, unanswered: 0, braked: false, indexDigest: null,
 });
 
 /** Object keys one index lists; throws unless it was read completely. */
@@ -159,21 +158,17 @@ export interface Replaced { key: string; versions: Array<{ id: string; size: num
 export interface GcAccess {
   /**
    * Deletes one object unless it changed since it was listed (false). `mayDelete` is called right before
-   * the delete is sent and throws when it must not be. BackupObjectLockedError for a locked object,
+   * the delete is sent and throws when it must not be.
    * DeleteUnansweredError when the outcome is unknown; any other error = not deleted.
    */
   remove(o: StoredObject, mayDelete: () => void): Promise<boolean>;
-  /** Is the object (or one version of it) locked now? Always false on a bucket without Object Lock. */
-  locked(key: string, versionId?: string): Promise<boolean>;
   /**
-   * Versions of the store's keys a newer one replaced before the time `before`; none on a bucket without
-   * Object Lock. The work lists first, then the objects in key order, those after the key `after` only.
+   * Versions of the store's keys a newer one replaced before the time `before`; none on a bucket that
+   * keeps no versions. The work lists first, then the objects in key order, those after the key `after` only.
    */
   superseded(before: number, after: string | null): AsyncIterable<Replaced>;
-  /** Deletes one of those versions (asked `locked` before; the storage refuses a locked one itself); errors like `remove`. */
+  /** Deletes one of those versions; errors like `remove`. */
   removeVersion(key: string, id: string, mayDelete: () => void): Promise<void>;
-  /** Why nothing may be deleted at all; null = it may. */
-  refusal(): Promise<string | null>;
 }
 
 /**
@@ -226,16 +221,7 @@ export async function collect(
   }
 
   const plan = planSweep(objects, referenced, await readWorkList(store, PENDING_KEY) ?? {}, now, opts.graceMs);
-  // what is still locked is not tried, and must not hold up the pass at the brake for as long as it is locked
-  // shortcut: one request per locked object and pass; keep the lock dates in the list of pending objects if that gets slow
-  const due: StoredObject[] = [];
-  for (let i = 0; i < plan.due.length; i += DELETE_BATCH) {
-    if (lease && i % (DELETE_BATCH * 10) === 0) await lease.assertHeld();
-    await Promise.all(plan.due.slice(i, i + DELETE_BATCH).map(async (o) => {
-      // a lock that cannot be read is no reason to call it locked: `remove` reads it again and reports the failure
-      if (await access.locked(o.key).catch(() => false)) r.locked++; else due.push(o);
-    }));
-  }
+  const { due } = plan;
   const sizeOf = (list: readonly StoredObject[]): number => list.reduce((n, o) => n + o.size, 0);
   Object.assign(r, { candidates: plan.candidates.length, candidateBytes: sizeOf(plan.candidates), due: due.length, dueBytes: sizeOf(due) });
   r.braked = brakes(r.due, r.ownObjects, opts.maxDeletePercent, opts.confirmed?.due);
@@ -248,8 +234,6 @@ export async function collect(
   if (r.braked) {
     throw new GcAbortError(`Der Durchgang würde ${r.due} von ${r.ownObjects} Objekten löschen — mehr als die erlaubten ${opts.maxDeletePercent} %. Es wurde nichts gelöscht; bitte prüfen und bestätigen`);
   }
-  const refusal = await access.refusal(); // may have changed meanwhile
-  if (refusal) throw new GcAbortError(refusal);
   const added = due.length ? (await store.io.indexKeys()).find((k) => !indexes.has(k)) : undefined;
   if (added) throw new GcAbortError(`Während des Durchgangs ist eine Sicherung dazugekommen: ${added}`);
 
@@ -262,7 +246,6 @@ export async function collect(
       try {
         await one(o);
       } catch (err) {
-        if (err instanceof BackupObjectLockedError) { r.locked++; return; }
         if (err instanceof LockLostError) { lost = err; return; }
         r.failed++;
         if (err instanceof DeleteUnansweredError) r.unanswered++;
@@ -283,15 +266,22 @@ export async function collect(
   const removeReplaced = async ({ key, versions }: Replaced): Promise<void> => {
     const isList = key === PENDING_KEY || key === REPAIR_KEY;
     if (!isList && !isOwn(key)) return;
-    const free: Replaced['versions'] = [];
-    for (const v of versions) if (!(await access.locked(key, v.id))) free.push(v);
     // an older version may be the only good copy: it goes only when the current one was read and is intact
-    if (!free.length || (!isList && await objectState(store, key) !== 'ok')) return;
-    for (const v of free) {
-      await access.removeVersion(key, v.id, mayDelete);
+    if (!isList && await objectState(store, key) !== 'ok') return;
+    let failed: unknown;
+    for (const v of versions) {
+      try {
+        await access.removeVersion(key, v.id, mayDelete);
+      } catch (err) {
+        if (err instanceof LockLostError || err instanceof DeleteUnansweredError) throw err;
+        // says nothing about the other versions
+        if (isLockedOrForbidden(err)) r.versionsRefused++; else failed ??= err;
+        continue;
+      }
       r.versions++;
       r.versionBytes += v.size;
     }
+    if (failed) throw failed;
   };
   const sweepEnds = Date.now() + (opts.versionSweepMs ?? VERSION_SWEEP_MS);
   let batch: Replaced[] = [];
@@ -349,12 +339,10 @@ export interface GcOptions {
 }
 
 /**
- * Starts a pass in the background. GcRefusedError when it cannot start: unclear Object Lock, another user of
- * the store, or an id that confirms nothing.
+ * Starts a pass in the background. GcRefusedError when it cannot start: another user of the store,
+ * or an id that confirms nothing.
  */
 export async function startGc(store: BackupStore, access: GcAccess, o: GcOptions): Promise<{ runId: string; done: Promise<GcResult> }> {
-  const refusal = await access.refusal();
-  if (refusal) throw new GcRefusedError('STORE_OBJECT_LOCK', `${refusal} — der Speicher der inkrementellen Sicherungen wird nicht aufgeräumt`);
   const confirmed = o.confirm === undefined ? undefined : await confirmedNumbers(o.confirm);
   const busy = new GcRefusedError('STORE_BUSY', 'Der Sicherungsspeicher wird gerade benutzt (Sicherung, Prüfung, Wiederherstellung oder ein anderer Durchgang) — bitte später erneut versuchen');
   await liveStoreRuns(); // closes dead rows; once the lock is ours, a dead pass would look alive
@@ -380,7 +368,7 @@ export async function startGc(store: BackupStore, access: GcAccess, o: GcOptions
     beat.unref();
     try {
       await collect(store, access, o.dryRun ? null : lease, r, { ...(o.limits ?? gcLimits()), ...(confirmed === undefined ? {} : { confirmed }) });
-      if (r.failed) problem = `${r.failed} Objekt(e) konnten nicht gelöscht werden — der nächste Durchgang versucht es erneut`;
+      if (r.failed) problem = `${r.failed} Objekt(e) konnten nicht gelöscht werden (im Speicher noch gesperrt, oder dem Zugangskonto fehlt das Recht) — der nächste Durchgang versucht es erneut`;
     } catch (err) {
       problem = err instanceof Error ? err.message : String(err);
       log.error({ err, runId }, 'Collector pass ended early');
@@ -406,6 +394,7 @@ export async function startGc(store: BackupStore, access: GcAccess, o: GcOptions
       }
     }
     await auditPass(runId, o, r, problem).catch((err: unknown) => log.error({ err, runId }, 'Collector pass not audited'));
+    if (r.versionsRefused) log.warn({ runId, versionsRefused: r.versionsRefused }, 'The backup storage keeps replaced versions: still locked there, or the account may not delete versions');
     log.info({ runId, dryRun: o.dryRun, ...r, problem }, 'Collector pass finished');
     if (problem && !o.dryRun) await o.onProblem?.(problem);
     return r;
@@ -419,7 +408,7 @@ async function auditPass(runId: string, o: GcOptions, r: GcResult, problem: stri
     ...(o.actorId ? { actorId: o.actorId } : {}), actorEmail: actor?.email ?? 'System', action: 'backup.store.gc', targetType: 'backup', targetId: runId,
     changes: {
       dryRun: o.dryRun, ...(o.confirm ? { confirmed: o.confirm } : {}), objects: r.objectsTotal, candidates: r.candidates, due: r.due,
-      deleted: r.deleted, bytes: r.deletedBytes, locked: r.locked, ...(r.versions ? { versions: r.versions, versionBytes: r.versionBytes } : {}), changed: r.changed, failed: r.failed, ...(r.unanswered ? { unanswered: r.unanswered } : {}), ...(problem ? { aborted: problem } : {}),
+      deleted: r.deleted, bytes: r.deletedBytes, ...(r.versions ? { versions: r.versions, versionBytes: r.versionBytes } : {}), ...(r.versionsRefused ? { versionsRefused: r.versionsRefused } : {}), changed: r.changed, failed: r.failed, ...(r.unanswered ? { unanswered: r.unanswered } : {}), ...(problem ? { aborted: problem } : {}),
     },
     success: !problem, ...(problem ? { errorMsg: problem } : {}),
   };

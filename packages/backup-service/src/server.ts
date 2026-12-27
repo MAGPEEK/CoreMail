@@ -16,12 +16,11 @@ import { isExternalKey } from './upload/copy-target.js';
 import { registerCopyTargetRoutes } from './upload/copy-target-routes.js';
 import { resumeMove } from './upload/store-move.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
+import { forgetNodes } from './scheduler/storage-detect.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
   listBackups, ensureBackupBucket, recordStorePlace, storePlace, openBackupDownload, backupKeyring, streamObject,
-  bucketLockState, loadObjectLockSettings,
 } from './upload/s3.js';
-import { parseObjectLockInput } from './upload/object-lock.js';
 import { BackupDecryptError, BackupKeyConfigError, CIPHER_NAME, openDecryptedStream } from './crypto/backup-crypto.js';
 import { storedShare, type JobCounter } from './crypto/stored-share.js';
 import { prepareUploadedFile } from './restore/import-file.js';
@@ -36,7 +35,7 @@ import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfir
 import { registerDeleteRoutes } from './delete-routes.js';
 import { liveStoreRuns } from './store/runs.js';
 import { isSnapshotKey } from './store/object-codec.js';
-import { registerStoreRoutes, sendSnapshot, sendSnapshotRefusal } from './store/routes.js';
+import { registerStoreRoutes, sendSnapshot } from './store/routes.js';
 import { openForRestore } from './store/snapshot-read.js';
 import { registerItemRoutes, RESTORE_BUSY, RESTORE_LOCK_TTL_MS, sendRestoreError } from './restore/item-routes.js';
 import {
@@ -177,6 +176,8 @@ app.put('/backup/admin/settings/storage', requireAdmin, async (req, res) => {
 
 // POST /backup/admin/settings/storage/detect — ask the storage again how much room it has (no input: what is asked comes from the configuration)
 app.post('/backup/admin/settings/storage/detect', requireAdmin, async (_req, res) => {
+  // only an admin says that a smaller set of nodes is complete; the monthly copy asks again without that
+  forgetNodes();
   res.json(await storageRoom(new Date(), { force: true }));
 });
 
@@ -209,7 +210,6 @@ app.post('/backup/admin/full', requireAdmin, async (req, res) => {
     const { jobId } = await runFullBackup({ triggeredBy: 'MANUAL', format });
     res.status(202).json({ message: 'Full backup started', jobId, format });
   } catch (err) {
-    if (sendSnapshotRefusal(res, err)) return;
     log.error({ err }, 'Manual full backup failed to start');
     res.status(500).json({ error: 'Failed to start backup', detail: err instanceof Error ? err.message : String(err) });
   }
@@ -232,7 +232,6 @@ app.post('/backup/admin/mailbox/:userId', requireAdmin, async (req, res) => {
     const { jobId } = await runSingleMailboxBackup({ userId, format, triggeredBy: 'MANUAL', caseReference: caseRef.value });
     res.status(202).json({ message: 'Mailbox backup started', jobId, userEmail: user.email, caseReference: caseRef.value });
   } catch (err) {
-    if (sendSnapshotRefusal(res, err)) return;
     log.error({ err, userId }, 'Manual mailbox backup failed to start');
     res.status(500).json({ error: 'Failed to start backup', detail: err instanceof Error ? err.message : String(err) });
   }
@@ -256,39 +255,6 @@ app.get('/backup/admin/encryption', requireAdmin, async (_req, res) => {
   } catch (err) {
     res.json({ encrypted: false, keySource: null, error: err instanceof Error ? err.message : String(err), ...(stored ? { stored } : {}) });
   }
-});
-
-// 10.13 — S3 Object Lock for stored backups: settings + the bucket's capability.
-// `bucket.available=false` (reason not-enabled | unreachable) = the feature is unavailable;
-// CoreMail never enables Object Lock on an existing bucket.
-app.get('/backup/admin/object-lock', requireAdmin, async (_req, res) => {
-  const [settings, bucket] = await Promise.all([loadObjectLockSettings(), bucketLockState(true)]);
-  res.json({ settings, bucket });
-});
-
-// PUT — ORGANIZATION_MANAGEMENT only (COMPLIANCE mode cannot be shortened by anyone).
-// Switching it on needs a bucket with Object Lock (409 otherwise).
-app.put('/backup/admin/object-lock', requireAdmin, async (req, res) => {
-  if ((req as AuthedRequest).role !== 'ORGANIZATION_MANAGEMENT') {
-    res.status(403).json({ error: 'Die Objektsperre darf nur die Organisationsverwaltung ändern' });
-    return;
-  }
-  const parsed = parseObjectLockInput(req.body);
-  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
-  const bucket = await bucketLockState(true);
-  if (parsed.value.enabled && !bucket.available) {
-    res.status(409).json({
-      error: bucket.reason === 'not-enabled' && !bucket.unreadable
-        ? 'Der Backup-Bucket wurde ohne Objektsperre (Object Lock) angelegt — sie lässt sich nur für einen neuen Bucket einschalten'
-        : 'Der Sperrstatus des Backup-Buckets ist nicht lesbar (Speicher nicht erreichbar oder Rechte fehlen) — Objektsperre nicht prüfbar',
-      bucket,
-    });
-    return;
-  }
-  const v = parsed.value;
-  const data = { objectLockEnabled: v.enabled, objectLockMode: v.mode, objectLockDays: v.days, updatedBy: (req as AuthedRequest).userId };
-  await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data }, update: data });
-  res.json({ settings: v, bucket });
 });
 
 registerScheduleRoutes(app, requireAdmin);

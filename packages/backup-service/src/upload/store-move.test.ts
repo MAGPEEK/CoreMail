@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fakeRedis, jobs, resetDb, settings, type Row } from '../test-support/fake-db.js';
-import { s3Delete, s3List, s3Lock, s3Locked, s3Modified, s3Objects, s3Put, s3Requests, s3Versions } from '../test-support/fake-s3.js';
+import { s3Delete, s3List, s3Modified, s3Objects, s3Put, s3Requests, s3Versions } from '../test-support/fake-s3.js';
 
 const redis = fakeRedis();
 (globalThis as unknown as Record<string, unknown>)['__backupRedis'] = redis;
@@ -41,8 +41,8 @@ beforeEach(async () => {
   await moveIdle();
   resetDb(); resetTargetCache(); resetPlace();
   redis.keys.clear(); redis.users.clear();
-  s3Objects.clear(); s3Versions.clear(); s3Locked.clear(); s3Requests.length = 0;
-  Object.assign(s3Lock, { enabled: false }); Object.assign(s3List, { page: 1000, cut: false });
+  s3Objects.clear(); s3Versions.clear(); s3Modified.clear(); s3Requests.length = 0;
+  Object.assign(s3List, { page: 1000, cut: false });
   s3Put.hook = null; s3Delete.hook = null;
   dir = await mkdtemp(join(tmpdir(), 'store-move-'));
   process.env['BACKUP_COPY_PATH'] = dir;
@@ -55,7 +55,7 @@ beforeEach(async () => {
 
 test('to a folder: everything is copied and read back, then the folder is the storage; the bucket keeps what it had', async () => {
   const before = new Map(s3Objects);
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   const m = await loadMove();
   assert.deepEqual([m?.state, m?.to, m?.copied, m?.error], ['done', 'target', 5, undefined]);
@@ -96,7 +96,7 @@ test('to a folder: everything is copied and read back, then the folder is the st
 
 test('while it copies: what is written meanwhile follows, a delete reaches both storages, and the switch waits for a running backup', async () => {
   jobs.add({ id: 'run', status: 'RUNNING' });
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await until(async () => (await loadMove())?.waiting === true);
   assert.equal((await place(true)).dest, 'target');
   assert.equal(row()['mainOnTarget'], undefined);
@@ -141,7 +141,7 @@ test('a restart goes on behind the stored place and reads back what the broken p
   Object.assign(s3List, { page: 2 });
   for (const key of OBJECTS) await toFolder(key, Buffer.alloc(s3Objects.get(key)!.length, 9));
   row()['storeMove'] = { id: 'm1', to: 'target', state: 'copying', pass: 2, cursor: ARCHIVE, until: OBJECTS[1], seen: 1, copied: 1, bytes: 70_000, startedAt: '2026-12-27T10:00:00.000Z', updatedAt: '2026-12-27T10:00:00.000Z', by: 'admin' };
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   assert.equal((await loadMove())?.state, 'done');
   // nothing before the stored place was asked for again in that pass …
@@ -159,7 +159,7 @@ test('a copy that does not read back as it was read stops the move; nothing is s
   await toFolder(OBJECTS[0]!, 'the object');
   // the bucket stores something else than it was sent
   s3Put.hook = (key) => { queueMicrotask(() => s3Objects.set(key, Buffer.from('not it at all'))); return undefined; };
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   const failed = await loadMove();
   assert.deepEqual([failed?.state, failed?.error], ['failed', `Die Kopie von ${OBJECTS[0]} stimmt nicht mit dem Original überein`]);
@@ -167,18 +167,14 @@ test('a copy that does not read back as it was read stops the move; nothing is s
   assert.deepEqual([row()['mainOnTarget'], (await place(true)).dest], [true, null]);
 
   s3Put.hook = null;
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   assert.deepEqual([(await loadMove())?.state, row()['mainOnTarget'], row()['storeId']], ['done', false, await storeIdOf('default')]);
   assert.equal(s3Objects.get(OBJECTS[0]!)?.toString(), 'the object');
 });
 
-test('the old storage is cleared only when asked: what the storage in use holds as well, nothing locked, nothing else', async () => {
-  // the bucket locks its objects: that is lost on a folder, and nobody loses it without having said so
-  Object.assign(s3Lock, { enabled: true });
-  s3Locked.add(OBJECTS[0]!);
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: false, code: 'STORE_MOVE_LOCK_LOST' });
-  assert.deepEqual(await startMove('target', 'admin', { acceptNoLock: true }, fast), { ok: true });
+test('the old storage is cleared only when asked: what the storage in use holds as well, nothing else', async () => {
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   assert.equal((await loadMove())?.state, 'done');
   assert.equal(s3Objects.size, 5);
@@ -188,8 +184,8 @@ test('the old storage is cleared only when asked: what the storage in use holds 
   assert.equal(await startCleanup('admin', fast), 'ok');
   await moveIdle();
   const c = (await loadMove())?.cleanup;
-  assert.deepEqual([c?.state, c?.deleted, c?.locked, c?.kept, c?.error], ['done', 4, 1, 1, undefined]);
-  assert.deepEqual([...s3Objects.keys()].sort(), [OBJECTS[0], 'objects/ab/88/only-here']);
+  assert.deepEqual([c?.state, c?.deleted, c?.kept, c?.error], ['done', 5, 1, undefined]);
+  assert.deepEqual([...s3Objects.keys()], ['objects/ab/88/only-here']);
   for (const key of [...OBJECTS, ARCHIVE]) assert.ok(await inFolder(key), key);
 });
 
@@ -198,14 +194,14 @@ test('the external storage is the bucket of the backups under another name: noth
   const get = s3Objects.get.bind(s3Objects);
   s3Objects.get = ((key: string) => (key.endsWith('.same') ? Buffer.from('coremail') : get(key))) as typeof s3Objects.get;
   t.after(() => { s3Objects.get = get; });
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: false, code: 'STORE_MOVE_ONE_PLACE' });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: false, code: 'STORE_MOVE_ONE_PLACE' });
   assert.equal(await loadMove(), null);
   assert.equal((await readdirSafe(join(dir, 'check'))).length, 0); // the check object is gone again
 });
 
 test('an object repaired in place during the move (same key, same size) arrives as it is now', async () => {
   jobs.add({ id: 'run', scope: 'full', status: 'RUNNING' });
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await until(async () => (await loadMove())?.waiting === true);
   assert.ok((await inFolder(OBJECTS[0]!))?.equals(Buffer.alloc(300, 1)));
   s3Objects.set(OBJECTS[0]!, Buffer.alloc(300, 9));
@@ -219,14 +215,14 @@ test('an object repaired in place during the move (same key, same size) arrives 
 test('files of others in a shared bucket or folder are neither moved nor deleted, and their number is told', async () => {
   s3Objects.set('photos/a.jpg', Buffer.from('theirs'));
   await toFolder('docs/x.txt', 'theirs too');
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   assert.deepEqual([(await loadMove())?.state, (await loadMove())?.foreign, await inFolder('photos/a.jpg')], ['done', 1, null]);
   assert.equal(await startCleanup('admin', fast), 'ok');
   await moveIdle();
   assert.deepEqual([(await loadMove())?.cleanup?.state, s3Objects.has('photos/a.jpg'), s3Objects.has(OBJECTS[0]!)], ['done', true, false]);
   // the way back leaves the files of the folder's other users where they are
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   assert.deepEqual([(await loadMove())?.state, (await loadMove())?.foreign, s3Objects.has('docs/x.txt'), s3Objects.has(OBJECTS[0]!)], ['done', 1, false, true]);
   assert.equal(await startCleanup('admin', fast), 'ok');
@@ -235,9 +231,9 @@ test('files of others in a shared bucket or folder are neither moved nor deleted
 });
 
 test('clearing works on the two storages of the switch only: an external storage set up since is never "the old one"', async () => {
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   assert.equal((await loadMove())?.state, 'done');
   // another folder becomes the external storage, with a mirror of the backups someone keeps there
@@ -256,14 +252,14 @@ test('clearing works on the two storages of the switch only: an external storage
 });
 
 test('the way back: everything returns to the bucket, the copies that belong on the external storage stay there', async () => {
-  await startMove('target', 'admin', {}, fast);
+  await startMove('target', 'admin', fast);
   await moveIdle();
   const copy = `${externalKey('full-backup/2026-12-01/run_9/anna_at_ex.test.zip', targetId({ ...FOLDER }))}.enc`;
   await toFolder(copy, 'a monthly copy');
   await backupStoreIo().put('objects/ab/44/four', Buffer.from('four'));
   s3Objects.set(OBJECTS[2]!, Buffer.alloc(302, 99)); // the bucket was changed by something else while it was not in use
 
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: true });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   assert.deepEqual([(await loadMove())?.state, row()['mainOnTarget'], (await place(true)).main], ['done', false, 'default']);
   assert.equal(s3Objects.get('objects/ab/44/four')?.toString(), 'four');
@@ -278,32 +274,29 @@ test('the way back: everything returns to the bucket, the copies that belong on 
 });
 
 test('what stands in the way is said, and a move can be stopped before its switch', async () => {
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: false, code: 'STORE_MOVE_SAME' });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: false, code: 'STORE_MOVE_SAME' });
   row()['copyTargetCheck'] = { at: '2026-12-27T10:00:00.000Z', ok: false, write: false, read: null, delete: null, code: 'COPY_TARGET_FAILED' };
-  assert.deepEqual([(await mainView()).why, await startMove('target', 'admin', {}, fast)], ['check', { ok: false, code: 'STORE_MOVE_CHECK' }]);
+  assert.deepEqual([(await mainView()).why, await startMove('target', 'admin', fast)], ['check', { ok: false, code: 'STORE_MOVE_CHECK' }]);
   row()['copyTargetCheck'] = { at: '2026-12-27T10:00:00.000Z', ok: true, write: true, read: true, delete: true };
-  row()['objectLockEnabled'] = true;
-  assert.deepEqual(await startMove('target', 'admin', {}, fast), { ok: false, code: 'STORE_MOVE_LOCK' });
-  row()['objectLockEnabled'] = false;
   row()['copyTarget'] = { kind: 'sftp', mode: 'overflow', secret: '', hostKey: '', host: 'sftp.ex.test', port: '22', user: 'u', directory: '/b' };
   resetTargetCache();
-  assert.deepEqual([(await mainView()).can, await startMove('target', 'admin', {}, fast)], [false, { ok: false, code: 'STORE_MOVE_KIND' }]);
+  assert.deepEqual([(await mainView()).can, await startMove('target', 'admin', fast)], [false, { ok: false, code: 'STORE_MOVE_KIND' }]);
   row()['copyTarget'] = { ...FOLDER };
   resetTargetCache();
 
   // the configuration names the storage of all backups: nothing can be chosen
   Object.assign(process.env, { BACKUP_S3_ENDPOINT: 'https://s3.ex.test', BACKUP_S3_ACCESS_KEY: 'k', BACKUP_S3_SECRET_KEY: 's' });
   try {
-    assert.deepEqual([(await mainView()).fixed, await startMove('target', 'admin', {}, fast)], [true, { ok: false, code: 'STORE_MOVE_FIXED' }]);
+    assert.deepEqual([(await mainView()).fixed, await startMove('target', 'admin', fast)], [true, { ok: false, code: 'STORE_MOVE_FIXED' }]);
   } finally {
     for (const k of ['BACKUP_S3_ENDPOINT', 'BACKUP_S3_ACCESS_KEY', 'BACKUP_S3_SECRET_KEY']) delete process.env[k];
   }
 
   assert.equal(await cancelMove(), 'none');
   jobs.add({ id: 'run', status: 'RUNNING' });
-  await startMove('target', 'admin', {}, fast);
+  await startMove('target', 'admin', fast);
   await until(async () => (await loadMove())?.waiting === true);
-  assert.deepEqual(await startMove('default', 'admin', {}, fast), { ok: false, code: 'STORE_MOVE_RUNNING' });
+  assert.deepEqual(await startMove('default', 'admin', fast), { ok: false, code: 'STORE_MOVE_RUNNING' });
   assert.equal(await cancelMove(), 'ok');
   await moveIdle();
   assert.deepEqual([await loadMove(), row()['mainOnTarget'], (await place(true)).dest], [null, undefined, null]);

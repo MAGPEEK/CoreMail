@@ -1,6 +1,7 @@
 /** External storage for the ZIP copy: keys, settings, every kind that can run without a network, and the way through upload/s3.ts. */
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,6 +141,56 @@ test('mounted folder: write, read a range, delete; no key climbs out and no half
   await target.delete('a/b.bin');
   await target.delete('a/b.bin'); // twice is fine
   assert.equal(await target.size('a/b.bin'), null);
+});
+
+test('bucket: uploads carry no aws-chunked body, trailer or checksum header, small and in parts, over HTTP and HTTPS', async () => {
+  const { generateSelfSignedCert } = await import('@coremail/core');
+  const http = await import('node:http');
+  const https = await import('node:https');
+  const objects = new Map<string, Buffer>();
+  const parts = new Map<number, Buffer>();
+  const seen: Array<{ op: string; headers: import('node:http').IncomingHttpHeaders }> = [];
+  const handler: import('node:http').RequestListener = (req, res) => void (async () => {
+    const url = new URL(req.url!, 'http://s3');
+    const body = await bytes(req);
+    const part = Number(url.searchParams.get('partNumber'));
+    seen.push({ op: `${req.method}${url.searchParams.has('uploads') ? ' start' : part ? ' part' : url.searchParams.has('uploadId') ? ' end' : ''}`, headers: req.headers });
+    // kept as they arrive: chunk framing would be part of the object
+    if (part) parts.set(part, body);
+    else if (req.method === 'PUT') objects.set(url.pathname, body);
+    else if (url.searchParams.has('uploadId')) objects.set(url.pathname, Buffer.concat([...parts].sort(([a], [b]) => a - b).map(([, b]) => b)));
+    if (req.method === 'PUT') { res.setHeader('etag', '"x"').end(); return; }
+    res.setHeader('content-type', 'application/xml');
+    res.end(url.searchParams.has('uploads') ? '<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>' : '<CompleteMultipartUploadResult><ETag>"x"</ETag></CompleteMultipartUploadResult>');
+  })();
+  const cert = generateSelfSignedCert('127.0.0.1');
+  const trust = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+  process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0'; // for the certificate made above
+  try {
+    for (const [scheme, server] of [['http', http.createServer(handler)], ['https', https.createServer({ cert: cert.certPem, key: cert.keyPem }, handler)]] as const) {
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      const target = openTarget({ ...base, kind: 's3', endpoint: `${scheme}://127.0.0.1:${(server.address() as AddressInfo).port}`, region: 'eu-001', bucket: 'b', accessKey: 'k', secret: 's' }, { BACKUP_STORAGE_ALLOW_INSECURE: 'true' }, local);
+      try {
+        for (const [size, ops] of [[1_000, ['PUT']], [21 * 1024 * 1024, ['POST start', 'PUT part', 'PUT part', 'PUT part', 'POST end']]] as const) {
+          seen.length = 0; parts.clear();
+          const data = randomBytes(size);
+          await target.put('a.zip.enc', Readable.from([data.subarray(0, 700), data.subarray(700)]));
+          assert.deepEqual(seen.map((r) => r.op).sort(), [...ops].sort());
+          assert.ok(objects.get('/b/a.zip.enc')!.equals(data), `${scheme} ${size}: the exact bytes`);
+          for (const { op, headers } of seen) {
+            assert.deepEqual(Object.keys(headers).filter((h) => h === 'x-amz-trailer' || h.includes('checksum')), [], `${scheme} ${op}`);
+            assert.doesNotMatch(`${headers['x-amz-content-sha256']} ${headers['content-encoding']}`, /STREAMING|aws-chunked/, `${scheme} ${op}`);
+          }
+        }
+      } finally {
+        target.close!();
+        server.close();
+      }
+    }
+  } finally {
+    if (trust === undefined) delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+    else process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = trust;
+  }
 });
 
 /** A blob container in memory: block uploads, ranged reads, HEAD, DELETE. */
@@ -335,7 +386,6 @@ test('a copy on the external storage is stored, read back, restored from and del
   await writeFile(file, plain);
   const stored = await uploadToS3(file, externalKey('full-backup/2026-03-01/run1/anna_at_ex.test.zip', folderId()), 'application/zip');
   assert.equal(stored.key, `full-backup/2026-03-01/run1.ext.${folderId()}/anna_at_ex.test.zip.enc`);
-  assert.deepEqual(stored.lock, {});
   assert.ok((await objectSize(stored.key))! > plain.length); // encrypted on the target
   const dl = await openBackupDownload(stored.key);
   assert.deepEqual([dl.filename, dl.contentType], ['anna_at_ex.test.zip', 'application/zip']);

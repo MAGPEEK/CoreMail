@@ -53,7 +53,7 @@ export interface StorageRoom {
   budgetBytes: number | null;
   /** `source`: where the budget comes from; 'manual' = nothing detected, the entered value counts. */
   detection: { totalBytes: number | null; freeBytes: number | null; usedBytes: number; source: Capacity['source'] | 'manual'; detectedAt: Date; detail?: string };
-  /** Everything stored now, also the previous copy and copies under Object Lock. */
+  /** Everything stored now, also the previous copy and copies the storage did not delete. */
   usedBytes: number;
   reserveBytes: number;
   /** `storedBytes`: the monthly copies stored now; the previous one goes only after the new one was read back. */

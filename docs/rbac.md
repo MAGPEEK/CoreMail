@@ -241,14 +241,11 @@ Every route of `/settings` (except the public `GET /settings/public`),
 "Zertifikat einrichten"; area servers — read for the state, which read-only roles always get
 without the card, write for "Später"): **org**.
 
-10.13: `GET/PUT /backups/object-lock` (S3 Object Lock for stored backups) is part of `/backups` →
-**org**, area servers; the backup-service lets only ORGANIZATION_MANAGEMENT `PUT` it (a
-COMPLIANCE retention cannot be shortened by anyone). `POST /backups/mailbox/:userId` takes an
-optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
+10.13: `POST /backups/mailbox/:userId` takes an optional `caseReference` (≤ 100 characters) and `GET /backups/download/:jobId` writes its own
 audit row `backup.job.download` (job owner, case reference, archive SHA-256).
 
-Tab "Schutz" of the backup settings: no new route. `GET /backups/encryption` (added fields `cipher`, `stored`) and `GET /backups/object-lock` (added
-`bucket.unreadable`) stay part of `/backups` → **org**, area servers (read: ORGANIZATION_MANAGEMENT, SERVER_MANAGEMENT,
+Tab "Schutz" of the backup settings: no new route. `GET /backups/encryption` (added fields `cipher`, `stored`) stays
+part of `/backups` → **org**, area servers (read: ORGANIZATION_MANAGEMENT, SERVER_MANAGEMENT,
 VIEW_ONLY_ORG; not COMPLIANCE_MANAGEMENT, not scoped admins). `stored` counts the backup jobs of all mailboxes: less than
 `GET /backups/jobs` shows the same roles, so no scope filter. Reads write no audit row.
 

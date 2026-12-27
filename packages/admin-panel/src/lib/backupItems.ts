@@ -215,9 +215,7 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   BACKUP_STORE_UNKNOWN: 'bkp_err_store_unknown',
   BACKUP_NOT_ELSEWHERE: 'bkp_err_not_elsewhere',
   BACKUP_DELETE_FAILED: 'bkp_err_delete_failed',
-  LOCK_STATE_UNKNOWN: 'bkp_err_lock_unknown',
-  SNAPSHOT_OBJECT_LOCK: 'bkp_err_snapshot_lock',
-  STORE_OBJECT_LOCK: 'bkp_err_store_lock',
+
   STORE_BUSY: 'bkp_err_store_busy',
   STORE_CHECK_RUNNING: 'bkp_err_check_running',
   GC_CONFIRM_INVALID: 'bkp_err_gc_confirm',
@@ -243,10 +241,8 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   STORE_MOVE_FIXED: 'bkmv_why_config',
   STORE_MOVE_ONE_PLACE: 'bkmv_err_one_place',
   STORE_MOVE_KIND: 'bkmv_err_kind',
-  STORE_MOVE_LOCK: 'bkmv_why_lock',
   STORE_MOVE_PLACE: 'bkmv_why_place',
   STORE_MOVE_CHECK: 'bkmv_why_check',
-  STORE_MOVE_LOCK_LOST: 'bkmv_lock_lost',
   STORE_MOVE_RUNNING: 'bkmv_err_running',
   STORE_MOVE_SAME: 'bkmv_err_same',
   STORE_MOVE_NO_LIST: 'bkmv_err_no_list',
@@ -255,6 +251,7 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   STORE_MOVE_NONE: 'bkmv_err_none',
   STORE_MOVE_CONFIRM: 'bkmv_err_confirm',
   STORE_MOVE_INVALID: 'bkxt_err_invalid',
+  COPY_TARGET_CHANGED: 'bkxt_err_changed',
   COPY_TARGET_HOST_CHANGED: 'bkxt_hostkey_changed_title',
 };
 

@@ -33,10 +33,11 @@ export function barSegments(room: BarRoom): BarSegment[] {
 
 /**
  * The one line under the figure: where the next monthly ZIP copy goes and whether it fits. `bytes` = what stays
- * free after it ('fits') or what is missing ('missing').
+ * free after it ('fits') or what is missing ('missing'). `check` = the last check of the external storage; one that
+ * was never checked has not failed.
  */
-export function forecast(room: Pick<StorageRoom, 'budgetBytes' | 'usedBytes' | 'copy'> & { external?: { next: boolean } | null }): { state: 'external' | 'unknown' | 'fits' | 'missing'; bytes: number } {
-  if (room.external?.next) return { state: 'external', bytes: 0 };
+export function forecast(room: Pick<StorageRoom, 'budgetBytes' | 'usedBytes' | 'copy'> & { external?: { next: boolean } | null }, check?: Pick<TargetCheck, 'ok'> | null): { state: 'external' | 'external-failed' | 'unknown' | 'fits' | 'missing'; bytes: number } {
+  if (room.external?.next) return { state: check?.ok === false ? 'external-failed' : 'external', bytes: 0 };
   if (room.budgetBytes === null) return { state: 'unknown', bytes: 0 };
   if (!room.copy.fits) return { state: 'missing', bytes: room.copy.missingBytes };
   return { state: 'fits', bytes: Math.max(0, room.budgetBytes - room.usedBytes - room.copy.expectedBytes) };
@@ -71,10 +72,10 @@ export interface CopyTargetView {
 export interface StoreMove {
   id: string; to: 'target' | 'default'; state: 'copying' | 'pausing' | 'done' | 'failed'; pass: number; copied: number; bytes: number;
   waiting?: boolean; error?: string; doneAt?: string; foreign?: number;
-  cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; locked: number; at: string; error?: string };
+  cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; at: string; error?: string };
 }
 /** `fixed` = the configuration names the storage of all backups; `can` = they may go to the external one now, `why` says what is in the way. */
-export interface MainStore { where: 'default' | 'target'; fixed: boolean; can: boolean; why?: 'config' | 'kind' | 'lock' | 'place' | 'check'; lockLost: boolean; move: StoreMove | null }
+export interface MainStore { where: 'default' | 'target'; fixed: boolean; can: boolean; why?: 'config' | 'kind' | 'place' | 'check'; move: StoreMove | null }
 
 /** A move that is not over: it copies, switches, or stands still after an error. */
 export const activeMove = (main: MainStore | undefined): StoreMove | null => (main?.move && main.move.state !== 'done' ? main.move : null);
@@ -85,7 +86,7 @@ export function storeChoice(view: CopyTargetView): 'overflow' | 'always' | 'all'
   return (move ? move.to === 'target' : view.main?.where === 'target') ? 'all' : view.target?.mode ?? 'overflow';
 }
 
-export const WHY_KEYS = { config: 'bkmv_why_config', kind: 'bkmv_why_kind', lock: 'bkmv_why_lock', place: 'bkmv_why_place', check: 'bkmv_why_check' } as const;
+export const WHY_KEYS = { config: 'bkmv_why_config', kind: 'bkmv_why_kind', place: 'bkmv_why_place', check: 'bkmv_why_check' } as const;
 
 /** One sentence on what a move is doing now. */
 export function movePhase(m: StoreMove): 'bkmv_ph_failed' | 'bkmv_ph_switch' | 'bkmv_ph_waiting' | 'bkmv_ph_first' | 'bkmv_ph_rest' {
@@ -94,13 +95,15 @@ export function movePhase(m: StoreMove): 'bkmv_ph_failed' | 'bkmv_ph_switch' | '
 
 /** Something changes without the admin doing anything: the card asks again every few seconds. */
 export const moveLive = (main: MainStore | undefined): boolean => main?.move?.state === 'copying' || main?.move?.state === 'pausing' || main?.move?.cleanup?.state === 'running';
-export interface TargetForm { kind: TargetKind; mode: 'overflow' | 'always'; fields: Partial<Record<TargetField, string>>; secret: string }
+/** What the form offers: the kinds of the server, and Synology C2 as a preset that is saved as kind 's3'. */
+export type FormKind = TargetKind | 'c2';
+export interface TargetForm { kind: FormKind; mode: 'overflow' | 'always'; fields: Partial<Record<TargetField, string>>; secret: string }
 
-export const TARGET_KINDS: readonly TargetKind[] = ['s3', 'azure', 'sftp', 'folder'];
+export const FORM_KINDS: readonly FormKind[] = ['s3', 'c2', 'azure', 'sftp', 'folder'];
 export const TARGET_FIELDS: Record<TargetKind, readonly TargetField[]> = {
   s3: ['endpoint', 'region', 'bucket', 'accessKey'], azure: ['containerUrl'], sftp: ['host', 'port', 'user', 'directory'], folder: [],
 };
-export const KIND_KEYS: Record<TargetKind, TranslationKey> = { s3: 'bkxt_kind_s3', azure: 'bkxt_kind_azure', sftp: 'bkxt_kind_sftp', folder: 'bkxt_kind_folder' };
+export const KIND_KEYS: Record<FormKind, TranslationKey> = { s3: 'bkxt_kind_s3', c2: 'bkxt_kind_c2', azure: 'bkxt_kind_azure', sftp: 'bkxt_kind_sftp', folder: 'bkxt_kind_folder' };
 export const FIELD_KEYS: Record<TargetField, TranslationKey> = {
   endpoint: 'bkxt_f_endpoint', region: 'bkxt_f_region', bucket: 'bkxt_f_bucket', accessKey: 'bkxt_f_accessKey', containerUrl: 'bkxt_f_containerUrl',
   host: 'bkxt_f_host', port: 'bkxt_f_port', user: 'bkxt_f_user', directory: 'bkxt_f_directory',
@@ -108,6 +111,20 @@ export const FIELD_KEYS: Record<TargetField, TranslationKey> = {
 export const FIELD_HINTS: Partial<Record<TargetField, string>> = {
   endpoint: 'https://s3.example.com', region: 'us-east-1', containerUrl: 'https://account.blob.example.net/container', port: '22', directory: '/backups',
 };
+
+/** Regions of Synology C2 Object Storage in published client profiles; any other code is typed. */
+export const C2_REGIONS: ReadonlyArray<readonly [TranslationKey, readonly string[]]> = [
+  ['bkxt_c2_europe', ['eu-001', 'eu-002', 'eu-003', 'eu-004']], ['bkxt_c2_usa', ['us-001', 'us-002', 'us-003']], ['bkxt_c2_asia', ['tw-001']],
+];
+
+/** Endpoint and region of a code; no endpoint for something that is no code (it would name another host). */
+export const c2Fields = (code: string): { endpoint: string; region: string } => ({ endpoint: /^[a-z0-9-]+$/.test(code) ? `https://${code}.s3.synologyc2.net` : '', region: code });
+
+/** The code in an endpoint exactly as c2Fields writes it; null = another address. */
+export const c2Code = (endpoint: string | undefined): string | null => /^https:\/\/([a-z0-9-]+)\.s3\.synologyc2\.net$/.exec(endpoint ?? '')?.[1] ?? null;
+
+/** The entry of the form a stored target belongs to. */
+export const formKind = (t: Pick<StoredTarget, 'kind' | 'endpoint'>): FormKind => (t.kind === 's3' && c2Code(t.endpoint) ? 'c2' : t.kind);
 
 /** Where a target is, in one line and without anything secret. */
 export function targetPlace(t: StoredTarget, folderPath: string | null): string {
@@ -118,15 +135,16 @@ export function targetPlace(t: StoredTarget, folderPath: string | null): string 
 }
 
 export const formOf = (t: StoredTarget | null): TargetForm => ({
-  kind: t?.kind ?? 's3', mode: t?.mode ?? 'overflow', secret: '',
+  kind: t ? formKind(t) : 's3', mode: t?.mode ?? 'overflow', secret: '',
   fields: Object.fromEntries(TARGET_FIELDS[t?.kind ?? 's3'].map((f) => [f, t?.[f] ?? ''])),
 });
 
 /** Body of the save: only the fields of the chosen kind; the secret and a confirmed host key only when there is one. */
 export function targetBody(form: TargetForm, hostKey?: string): Record<string, string> {
+  const kind = form.kind === 'c2' ? 's3' : form.kind;
   return {
-    kind: form.kind, mode: form.mode,
-    ...Object.fromEntries(TARGET_FIELDS[form.kind].map((f) => [f, (form.fields[f] ?? '').trim()]).filter(([, v]) => v)),
+    kind, mode: form.mode,
+    ...Object.fromEntries(TARGET_FIELDS[kind].map((f) => [f, (form.fields[f] ?? '').trim()]).filter(([, v]) => v)),
     ...(form.kind !== 'folder' && form.secret.trim() ? { secret: form.secret.trim() } : {}),
     ...(form.kind === 'sftp' && hostKey ? { hostKey } : {}),
   };

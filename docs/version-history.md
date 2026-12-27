@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.0.0** — Breaking: Object Lock for backups removed. Synology C2 Object Storage as external storage, check of the external storage on demand, storage tab tidied to two cards, storage detection over all nodes of a store, deleted backups go with all versions on buckets that keep them ([release notes](releases/v12.0.0.md)).
 - **v11.0.1** — Fixes for the external backup storage: no wrong number in the note after a change of the storage, a refused discard is audited as failed, a folder without write access is named as the cause ([release notes](releases/v11.0.1.md)).
 - **v11.0.0** — Breaking: log forwarding removed. Backup settings as a page with the tabs schedules, retention, storage and protection; own schedules with a suggestion, the monthly ZIP copy as a schedule of its own; the server finds the storage available for backups by itself; system backup works with PostgreSQL 17 and 18 ([release notes](releases/v11.0.0.md)).
 - **v10.26.0** — Backup & Restore rebuilt: keep rules by day, week, month and year, pinning, guided restore of single messages, contacts, notes and tasks, incremental backup with a deduplicated store, monthly ZIP copy, import of old ZIP backups ([release notes](releases/v10.26.0.md)).

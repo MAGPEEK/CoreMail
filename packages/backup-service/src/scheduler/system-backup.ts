@@ -25,7 +25,6 @@ import { pipeline } from 'node:stream/promises';
 import { prisma, getObjectStore } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { uploadToS3 } from '../upload/s3.js';
-import { ObjectLockUnverifiedError } from '../upload/object-lock.js';
 import { runInBackground, classifyError, type JobOutcome } from './run-helpers.js';
 import { JobHeartbeat } from './job-progress.js';
 
@@ -238,7 +237,7 @@ export async function runSystemBackup(opts: RunOpts = {}): Promise<{ jobId: stri
       log.error({ err, jobId: job.id }, 'System backup failed');
       await prisma.backupJob.update({
         where: { id: job.id },
-        data: { status: 'FAILED', errorMsg, errorClass: classifyError(err), completedAt: new Date(), progressMeta: { ...meta, phase: 'failed', ...(err instanceof ObjectLockUnverifiedError ? { extraKeys: [err.key] } : {}) } as never },
+        data: { status: 'FAILED', errorMsg, errorClass: classifyError(err), completedAt: new Date(), progressMeta: { ...meta, phase: 'failed' } as never },
       }).catch(() => undefined);
       return { jobId: job.id, status: 'FAILED', total: 1, failed: 1, errorMsg };
     } finally {

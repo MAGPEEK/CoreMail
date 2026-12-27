@@ -321,7 +321,6 @@ const backupState = {
   storageBudgetBytes: null,
   importRun: null,
   importDryRun: null,
-  lock: { enabled: false, mode: 'GOVERNANCE', days: 14 },
   schedules: [
     { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(2), lastStatus: 'COMPLETED', lastJobId: 'full2' },
     { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(0, 0), lastStatus: 'FAILED', lastJobId: 'sysfail' },
@@ -348,7 +347,6 @@ for (let i = 1; i <= 24; i++) {
       failures: partial ? [{ userId: 'u2', email: 'ben@example.test', error: 'Object store: read timeout' }] : [],
       ...(i === 6 ? { result: 'failed', archives: 0, sizeBytes: 0, errorMsg: 'Backup store not reachable', keepReasons: [], expiresAt: null, mailboxes: { total: 3, failed: 3 } } : {}),
       ...(i === 3 ? { pin: { at: dayAt(2, 9), by: 'admin@example.test', note: 'Before the migration' }, keepReasons: ['age', 'pinned'], expiresAt: null } : {}),
-      ...(i === 2 ? { lock: { until: dayAt(-12), mode: 'GOVERNANCE' }, keepReasons: ['age', 'locked'] } : {}),
     }),
     mockRun(`sys${i}`, 'system', dayAt(i, 1.5), { scheduleId: 'bs2', scheduleName: 'Nightly system backup', keepReasons: ['age', 'daily'], expiresAt: i > 7 ? dayAt(i - 30, 1.5) : null }),
   );
@@ -417,22 +415,22 @@ function storageRoom() {
  * (MOCK_COPY_FREE=1: it reports free space); a bucket named "fail" does not pass a check, "nodelete" cannot delete.
  */
 const MOCK_COPY = process.env.MOCK_COPY;
-/** MOCK_MOVE: all backups on the external storage. copying|rest|waiting|pausing|failed = on their way, done|cleaned|cleanfailed = there, back = on their way back; fixed|lock|place|locklost = what is in the way. */
+/** MOCK_MOVE: all backups on the external storage. copying|rest|waiting|pausing|failed = on their way, done|cleaned|cleanfailed = there, back = on their way back; fixed|place = what is in the way. */
 const MOCK_MOVE = process.env.MOCK_MOVE;
 const MOVING = { copying: { state: 'copying', pass: 1 }, rest: { state: 'copying', pass: 3 }, waiting: { state: 'copying', pass: 4, waiting: true }, pausing: { state: 'pausing', pass: 5 }, failed: { state: 'failed', pass: 2, error: 'objects/4f/a1/…: AccessDenied' }, back: { state: 'copying', pass: 1, to: 'default' } };
 if (MOCK_MOVE in MOVING) backupState.move = { id: 'm1', to: 'target', copied: 48211, bytes: 61.3 * 2 ** 30, ...MOVING[MOCK_MOVE] };
 if (['done', 'cleaned', 'cleanfailed'].includes(MOCK_MOVE)) {
   backupState.move = {
     id: 'm1', to: 'target', state: 'done', pass: 5, copied: 51877, bytes: 64.9 * 2 ** 30, doneAt: dayAt(1, 4),
-    ...(MOCK_MOVE === 'cleaned' ? { cleanup: { state: 'done', deleted: 51862, kept: 3, locked: 12, at: dayAt(0, 9) } } : {}),
-    ...(MOCK_MOVE === 'cleanfailed' ? { cleanup: { state: 'failed', deleted: 20110, kept: 0, locked: 0, at: dayAt(0, 9), error: 'ECONNRESET' } } : {}),
+    ...(MOCK_MOVE === 'cleaned' ? { cleanup: { state: 'done', deleted: 51862, kept: 3, at: dayAt(0, 9) } } : {}),
+    ...(MOCK_MOVE === 'cleanfailed' ? { cleanup: { state: 'failed', deleted: 20110, kept: 0, at: dayAt(0, 9), error: 'ECONNRESET' } } : {}),
   };
 }
 function mainStore(s) {
   const done = s.move?.state === 'done';
   const where = MOCK_MOVE === 'back' || (done && s.move.to === 'target') ? 'target' : 'default';
-  const why = MOCK_MOVE === 'fixed' ? 'config' : !s.copyTarget ? undefined : s.copyTarget.kind === 'sftp' ? 'kind' : MOCK_MOVE === 'lock' ? 'lock' : MOCK_MOVE === 'place' ? 'place' : !s.copyCheck?.ok ? 'check' : undefined;
-  return { where, fixed: MOCK_MOVE === 'fixed', can: !!s.copyTarget && !why, ...(why ? { why } : {}), lockLost: MOCK_MOVE === 'locklost', move: s.move ?? null };
+  const why = MOCK_MOVE === 'fixed' ? 'config' : !s.copyTarget ? undefined : s.copyTarget.kind === 'sftp' ? 'kind' : MOCK_MOVE === 'place' ? 'place' : !s.copyCheck?.ok ? 'check' : undefined;
+  return { where, fixed: MOCK_MOVE === 'fixed', can: !!s.copyTarget && !why, ...(why ? { why } : {}), move: s.move ?? null };
 }
 if (MOCK_COPY) {
   backupState.copyTarget = { kind: 's3', mode: 'overflow', hostKey: '', endpoint: 'https://s3.example.net', region: 'eu-central-1', bucket: MOCK_COPY === 'failed' ? 'fail' : MOCK_COPY === 'nodelete' ? 'nodelete' : 'coremail-copies', accessKey: 'AKIAEXAMPLE', hasSecret: true };
@@ -460,7 +458,7 @@ function startMockImport(dryRun) {
     id: `imp${Date.now()}`, status: 'RUNNING', startedAt: new Date().toISOString(), finishedAt: null, triggeredBy: 'MANUAL:mock', stopping: false, errorMsg: null,
     done: 0, total: 9, imported: 0, bytesBefore: 0, bytesFreed: 0, skipped: { locked: 1, 'case-reference': 1, 'key-missing': 1 }, pending: 1, current: 'anna@example.test',
     items: [
-      { jobId: 'full2-m1', email: 'anna@example.test', createdAt: at(2), reason: 'locked', until: dayAt(-12) },
+      { jobId: 'full2-m1', email: 'anna@example.test', createdAt: at(2), reason: 'locked' },
       { jobId: 'man1', email: 'anna@example.test', createdAt: at(4), reason: 'case-reference' },
       { jobId: 'old1', email: 'ben@example.test', createdAt: at(60), reason: 'key-missing', detail: 'a1b2c3d4' },
     ],
@@ -626,28 +624,13 @@ function backups(method, path, query, body) {
   if (path === '/list') return backupObjects();
   if (path === '/users') return USERS.map(({ id, email, displayName }) => ({ id, email, displayName }));
   if (/^\/users\/[^/]+\/folders$/.test(path)) return [{ id: 'f1', name: 'INBOX', displayName: 'Inbox' }, { id: 'f2', name: 'Archive', displayName: 'Archive' }];
-  // Tab "Schutz". MOCK_BACKUP_KEY=own (default) | fallback | off, MOCK_BACKUP_BUCKET=ok (default) | none | unreadable | down;
-  // ?key=… / ?bucket=… on either request switch it while the mock runs. PUT /object-lock sets on/off, mode and days.
-  if (path === '/encryption' || path === '/object-lock') {
-    const p = (s.protection ??= { key: process.env['MOCK_BACKUP_KEY'] ?? 'own', bucket: process.env['MOCK_BACKUP_BUCKET'] ?? 'ok' });
+  // Tab "Schutz". MOCK_BACKUP_KEY=own (default) | fallback | off; ?key=… switches it while the mock runs.
+  if (path === '/encryption') {
+    const p = (s.protection ??= { key: process.env['MOCK_BACKUP_KEY'] ?? 'own' });
     if (query.get('key')) p.key = query.get('key');
-    if (query.get('bucket')) p.bucket = query.get('bucket');
-    if (path === '/encryption') {
-      const stored = p.key === 'own' ? { total: 42, unencrypted: 0, newestUnencryptedAt: null } : { total: 42, unencrypted: 3, newestUnencryptedAt: dayAt(400) };
-      if (p.key === 'off') return { encrypted: false, keySource: null, error: 'BACKUP_ENCRYPTION_KEY must be 32 bytes: 64 hex characters (openssl rand -hex 32) or base64 (openssl rand -base64 32)', stored };
-      return { encrypted: true, cipher: 'AES-256-GCM', keySource: p.key === 'own' ? 'env' : 'derived', keyId: p.key === 'own' ? 'fc7f9e7e04b1d2a6' : 'a1b2c3d4e5f60718', decryptKeys: p.key === 'own' ? 2 : 1, stored };
-    }
-    const bucket = {
-      ok: { available: true }, none: { available: false, reason: 'not-enabled' },
-      // rights missing: reads as not-enabled while the setting is off, as unreachable once it is on
-      unreadable: s.lock.enabled ? { available: false, reason: 'unreachable', detail: 'AccessDenied, HTTP 403' } : { available: false, reason: 'not-enabled', unreadable: true, detail: 'AccessDenied, HTTP 403' },
-      down: { available: false, reason: 'unreachable', detail: 'Error, ECONNREFUSED' },
-    }[p.bucket] ?? { available: true };
-    if (method === 'PUT') {
-      if (body.enabled && !bucket.available) return new Reply(409, { error: 'Der Backup-Bucket wurde ohne Objektsperre (Object Lock) angelegt — sie lässt sich nur für einen neuen Bucket einschalten', bucket });
-      s.lock = { enabled: body.enabled, mode: body.mode, days: body.days };
-    }
-    return { settings: s.lock, bucket };
+    const stored = p.key === 'own' ? { total: 42, unencrypted: 0, newestUnencryptedAt: null } : { total: 42, unencrypted: 3, newestUnencryptedAt: dayAt(400) };
+    if (p.key === 'off') return { encrypted: false, keySource: null, error: 'BACKUP_ENCRYPTION_KEY must be 32 bytes: 64 hex characters (openssl rand -hex 32) or base64 (openssl rand -base64 32)', stored };
+    return { encrypted: true, cipher: 'AES-256-GCM', keySource: p.key === 'own' ? 'env' : 'derived', keyId: p.key === 'own' ? 'fc7f9e7e04b1d2a6' : 'a1b2c3d4e5f60718', decryptKeys: p.key === 'own' ? 2 : 1, stored };
   }
   if (path === '/settings/retention') {
     if (method === 'PUT') s.manualRetentionDays = body.manualRetentionDays;
@@ -659,7 +642,7 @@ function backups(method, path, query, body) {
   }
   if (path === '/settings/store-move/cleanup') {
     if (!s.move || s.move.state !== 'done') return new Reply(409, { error: 'Mock: no move', code: 'STORE_MOVE_NONE' });
-    s.move.cleanup = { state: 'done', deleted: 18234, kept: 3, locked: 12, at: new Date().toISOString() };
+    s.move.cleanup = { state: 'done', deleted: 18234, kept: 3, at: new Date().toISOString() };
     return copyTargetView();
   }
   if (path === '/settings/store-move') {
@@ -668,7 +651,6 @@ function backups(method, path, query, body) {
       s.move = null;
       return copyTargetView();
     }
-    if (MOCK_MOVE === 'locklost' && !body.acceptNoLock) return new Reply(409, { error: 'Mock: lock lost', code: 'STORE_MOVE_LOCK_LOST' });
     s.move = { id: 'm1', to: body.to, state: 'copying', pass: 1, copied: 1200, bytes: 3.4 * 2 ** 30 };
     return copyTargetView();
   }

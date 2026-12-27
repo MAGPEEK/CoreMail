@@ -67,20 +67,14 @@ test('failed and emptied runs take no bucket; other mailbox sets do not compete'
   assert.equal(v.get('2026-05-03T02:00:00Z')!.due, true, 'age only');
 });
 
-test('pin, lock, newest archive', () => {
+test('pin, newest archive', () => {
   const now = new Date('2026-06-01T00:00:00Z');
   const v = evaluateRetention([
     run('2026-01-01T00:00:00Z', { pinned: true }),
     run('2026-01-02T00:00:00Z', { newest: true }),
-    run('2026-01-03T00:00:00Z', { lock: { until: new Date('2026-07-01T00:00:00Z') } }),
-    run('2026-01-04T00:00:00Z', { lock: { until: null } }),
-    run('2026-01-05T00:00:00Z', { lock: { until: new Date('2026-05-01T00:00:00Z') } }),
   ], P({}), now, SINCE);
   assert.deepEqual(v.get('2026-01-01T00:00:00Z'), { keepReasons: ['pinned'], due: false, expiresAt: null });
   assert.deepEqual(v.get('2026-01-02T00:00:00Z'), { keepReasons: ['newest'], due: true, expiresAt: null }, 'the caller keeps only the newest archives');
-  assert.deepEqual(v.get('2026-01-03T00:00:00Z'), { keepReasons: ['locked'], due: false, expiresAt: new Date('2026-07-01T00:00:00Z') });
-  assert.deepEqual(v.get('2026-01-04T00:00:00Z'), { keepReasons: ['locked'], due: false, expiresAt: null }, 'legal hold has no date');
-  assert.equal(v.get('2026-01-05T00:00:00Z')!.due, true, 'lock ended');
 });
 
 test('all keep rules null = age only, exactly retentionDays; nothing from before the first enforcement', () => {

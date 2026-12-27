@@ -33,8 +33,7 @@ import { openZip, openZipSource, ZipEntryTooLargeError, ZipFormatError, type Zip
 import { isJobPinned, jobObjectKeys, metaOf } from '../scheduler/backup-runs.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { LOCK_KEYS, withLock } from '../scheduler/locks.js';
-import { BackupObjectLockedError } from '../upload/object-lock.js';
-import { deleteObject, objectRetention, objectSize, openBackupDownload, openPlainRange } from '../upload/s3.js';
+import { deleteObject, isRefusal, objectSize, openBackupDownload, openPlainRange } from '../upload/s3.js';
 import { seal, sha256Of, objectReader, type BackupStore } from './io.js';
 import { backupRedis, claimOne, LEASE_TTL_MS, lockHeld } from './lease.js';
 import { encodeObject, objectNamer, OBJECT_HEADER_LENGTH, OBJECTS_PREFIX } from './object-codec.js';
@@ -44,7 +43,7 @@ import { holdStore, snapshotKeys, uploadConcurrency, type StoreHold } from './sn
 
 const log = createLogger('backup:import');
 
-/** Why an archive stays a ZIP file. The admin panel has a text for each (src/lib/backupImport.ts there). */
+/** Why an archive stays a ZIP file (`locked`: the storage refuses to delete it). The admin panel has a text for each (src/lib/backupImport.ts there). */
 export const IMPORT_SKIP_REASONS = [
   'mbox', 'schedule-zip', 'schedule-deleted', 'second-copy', 'case-reference', 'key-missing', 'too-large', 'expires-soon', 'locked', 'pinned',
   'shared-file', 'file-missing', 'damaged', 'changed', 'failed',
@@ -154,14 +153,12 @@ async function isRead(zipKey: string): Promise<boolean> {
   return running.some((r) => (metaOf(r)['source'] as { key?: unknown } | undefined)?.key === zipKey);
 }
 
-/** Pin, Object Lock, a restore that reads it, and other backups that name the same file (keys before 9.2 were not unique). Asked again right before the ZIP goes. */
+/** Pin, a restore that reads it, and other backups that name the same file (keys before 9.2 were not unique). Asked again right before the ZIP goes. */
 async function assertDeletableZip(j: Job, zipKey: string): Promise<void> {
   if (await isRead(zipKey)) throw new SkipError('changed', null, { cause: new Error('a restore reads this archive') });
   if (await isJobPinned(j)) throw new SkipError('pinned');
   const keys = [zipKey, snapshotKeys(zipKey).index];
   if (await prisma.backupJob.findFirst({ where: { downloadUrl: { in: keys }, id: { not: j.id } }, select: { id: true } })) throw new SkipError('shared-file');
-  const lock = await objectRetention(zipKey);
-  if (lock) throw new SkipError('locked', lock.until);
 }
 
 const storageGone = (err: unknown): boolean => {
@@ -173,7 +170,6 @@ const damaged = (why: string): SkipError => new SkipError('damaged', null, { cau
 /** Why this archive stays; anything that is not about the archive itself is 'failed' and tried again. */
 function asSkip(err: unknown): SkipError {
   if (err instanceof SkipError) return err;
-  if (err instanceof BackupObjectLockedError) return new SkipError('locked', err.retainUntil, { cause: err });
   const reason: ImportSkipReason = err instanceof BackupKeyMissingError ? 'key-missing'
     : err instanceof BackupDecryptError || err instanceof ZipFormatError || err instanceof ZipEntryTooLargeError ? 'damaged'
       : err instanceof RestoreTooLargeError ? 'too-large'
@@ -294,7 +290,7 @@ async function writeBackup(
       const raw = await zip.read(entry, entry.uncompressedSize);
       if (sha256Of(raw) !== sha256) throw new Error('the unpacked archive changed on disk');
       const sealed = await seal(await encodeObject(raw), keyring.current);
-      await io.put(key, sealed, { ifAbsent: !renew });
+      await io.put(key, sealed);
       if (hold.renew.has(key)) hold.renew.set(key, true);
       w.newObjects++;
       w.newBytes += sealed.length;
@@ -518,7 +514,10 @@ async function dropReplacedZip(j: Job, zipKey: string, hold: StoreHold): Promise
 /** Deletes the ZIP and its index, then the row stops naming them. The row already is the verified incremental backup. */
 async function dropZip(j: Job, zipKey: string): Promise<void> {
   const gone = [zipKey, indexKeyOf(zipKey)];
-  for (const key of gone) await deleteObject(key);
+  for (const key of gone) {
+    // no failure of the run: the other archives go on, and a later run asks again
+    await deleteObject(key).catch((err: unknown) => { throw isRefusal(err) ? new SkipError('locked', null, { cause: err }) : err; });
+  }
   const row = await prisma.backupJob.findUnique({ where: { id: j.id }, select: { progressMeta: true, downloadUrl: true } });
   if (!row) return;
   const extraKeys = jobObjectKeys(row).filter((k) => k !== row.downloadUrl && !gone.includes(k));
@@ -765,7 +764,7 @@ export async function stopImport(actorId: string): Promise<boolean> {
 }
 
 /**
- * Goes on with an import that was interrupted or that left archives for later (locked ones, failed ones), within
+ * Goes on with an import that was interrupted or that left archives for later (ZIP files the storage did not delete, failed ones), within
  * what the admin agreed to. Never after an admin stopped it, and never on its own.
  */
 export async function resumeImport(store: BackupStore, o: Pick<ImportOptions, 'onImported' | 'pollMs'> = {}): Promise<{ runId: string; done: Promise<ImportProgress> } | null> {

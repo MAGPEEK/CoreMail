@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.0.0** — Breaking: Objektsperre für Sicherungen entfernt. Synology C2 Object Storage als externer Speicher, Prüfung des externen Speichers auf Knopfdruck, Reiter „Speicher“ auf zwei Karten aufgeräumt, Speicher-Ermittlung über alle Knoten, gelöschte Sicherungen verschwinden auf Buckets mit Versionen samt allen Versionen ([Release Notes](releases/v12.0.0.md)).
 - **v11.0.1** — Korrekturen am externen Backup-Speicher: keine falsche Zahl mehr im Hinweis nach einem Speicherwechsel, ein abgelehntes Verwerfen steht als fehlgeschlagen im Audit-Log, ein nicht schreibbarer Ordner wird als Ursache genannt ([Release Notes](releases/v11.0.1.md)).
 - **v11.0.0** — Nicht abwärtskompatibel: Log-Weiterleitung entfernt. Backup-Einstellungen als eigene Seite mit den Reitern Zeitpläne, Aufbewahrung, Speicher und Schutz; eigene Zeitpläne mit Vorschlag, die monatliche ZIP-Kopie als eigener Zeitplan; der Server ermittelt den Speicher für Sicherungen selbst; die System-Sicherung funktioniert mit PostgreSQL 17 und 18 ([Release Notes](releases/v11.0.0.md)).
 - **v10.26.0** — Backup & Restore neu aufgebaut: Aufbewahrung nach Tag, Woche, Monat und Jahr, Anheften, geführte Wiederherstellung einzelner Nachrichten, Kontakte, Notizen und Aufgaben, inkrementelle Sicherung mit dedupliziertem Speicher, monatliche ZIP-Kopie, Übernahme alter ZIP-Sicherungen ([Release Notes](releases/v10.26.0.md)).

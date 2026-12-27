@@ -15,7 +15,7 @@ import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { audits, jobs, schedules, settings, storeRuns, fakeRedis, day } from '../test-support/fake-db.js';
-import { s3Hold, s3Lock, s3LockOf, s3Objects, s3Put, s3Requests } from '../test-support/fake-s3.js';
+import { s3Hold, s3Objects, s3Put, s3Requests } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const objects = new Map<string, Buffer>();
@@ -38,11 +38,11 @@ const empty = { findMany: async () => [], findFirst: async () => null };
 
 const { storeRawMessage } = await import('@coremail/storage');
 const { peekRedisClient } = await import('@coremail/core');
-const { runFullBackup, runSingleMailboxBackup, startScheduleBackup } = await import('../scheduler/index.js');
+const { runFullBackup, runSingleMailboxBackup } = await import('../scheduler/index.js');
 const { expireRuns, jobObjectKeys, loadRuns, previewExpiry, setRunPin } = await import('../scheduler/backup-runs.js');
 const { listRuns } = await import('../scheduler/run-list.js');
 const { buildOverview } = await import('../scheduler/overview.js');
-const { backupKeyring, backupStore, bucketLockState, deleteObject, listBackups } = await import('../upload/s3.js');
+const { backupKeyring, backupStore, deleteObject, listBackups } = await import('../upload/s3.js');
 const { loadKeyring } = await import('../crypto/backup-crypto.js');
 const { deleteArchive } = await import('../catalogue/build-index.js');
 const { readIndexRows, IndexFormatError } = await import('../catalogue/index-file.js');
@@ -53,7 +53,7 @@ const { knownFromPrevious, runMailboxSnapshot, snapshotKeys } = await import('./
 const { openForRestore, openSnapshot, sendSnapshotZip, snapshotHeader } = await import('./snapshot-read.js');
 const { objectNamer } = await import('./object-codec.js');
 const { checkStore, startStoreCheck } = await import('./check.js');
-const { registerStoreRoutes, sendSnapshot, sendSnapshotRefusal } = await import('./routes.js');
+const { registerStoreRoutes, sendSnapshot } = await import('./routes.js');
 const express = (await import('express')).default;
 
 const redis = fakeRedis();
@@ -356,14 +356,14 @@ test('expiry, pin, job delete and archive delete never touch objects/; the newes
   const objectsNow = storeKeys();
   assert.ok(before.every((k) => objectsNow.includes(k)));
 
-  const preview = await previewExpiry('s', { retentionDays: 7 }, new Date(), { since: day(0), retention: async () => null });
+  const preview = await previewExpiry('s', { retentionDays: 7 }, new Date(), { since: day(0) });
   const own = childrenOf(first).reduce((n, c) => n + Number(metaOf(c)['snapshotBytes']), 0);
   assert.equal(preview.runs.find((r) => r.id === first)!.expiringBytes, own, 'frees the index and pim archive, not the shared objects');
   assert.equal(preview.lastRunBytes, null);
   assert.ok(preview.growth!.dailyBytes! > 0);
   const secondMeta = childrenOf(second).map((c) => [c, c['progressMeta']] as const);
   for (const [c, meta] of secondMeta) c['progressMeta'] = { ...(meta as object), importedAt: day(3).toISOString() };
-  const without = await previewExpiry('s', { retentionDays: 7 }, new Date(), { since: day(0), retention: async () => null });
+  const without = await previewExpiry('s', { retentionDays: 7 }, new Date(), { since: day(0) });
   assert.ok(without.growth!.dailyBytes! < preview.growth!.dailyBytes!, 'a backup taken over from a ZIP is no daily growth');
   for (const [c, meta] of secondMeta) c['progressMeta'] = meta;
 
@@ -571,67 +571,18 @@ test('an index upload that failed but was stored: neither index nor pim archive 
   assert.ok(keys.every((k) => !s3Objects.has(k)));
 });
 
-test('a full run uses one storage client; Object Lock switched on in the middle stops the mailboxes after it', async () => {
+test('a full run uses one storage client', async () => {
   const clients = new Set<unknown>();
   const send = S3Client.prototype.send as (...a: unknown[]) => unknown;
   (S3Client.prototype as unknown as Row)['send'] = function (this: unknown, ...a: unknown[]) {
     if (a[0] instanceof PutObjectCommand) clients.add(this);
     return send.apply(this, a);
   };
-  s3Put.hook = (key) => {
-    if (key.endsWith('.snap.enc') && !settings.rows.length) settings.add({ id: 'singleton', objectLockEnabled: false });
-    return undefined;
-  };
   try {
     assert.equal((await (await runFullBackup({ format: 'snapshot' })).done).failed, 0);
     await checksDone();
     assert.equal(clients.size, 1);
-    s3Put.hook = (key) => { if (key.endsWith('.snap.enc')) settings.rows[0]!['objectLockEnabled'] = true; return undefined; };
-    const run = await runFullBackup({ format: 'snapshot' });
-    assert.equal((await run.done).failed, 1);
-    await checksDone();
-    const second = childrenOf(run.jobId)[1]!;
-    assert.deepEqual([second['status'], jobObjectKeys(second as never)], ['FAILED', []]);
-    assert.match(second['errorMsg'] as string, /Object Lock/);
   } finally {
-    s3Put.hook = null;
     S3Client.prototype.send = send as never;
-    settings.rows.length = 0;
   }
-});
-
-test('Object Lock on, but the bucket cannot lock: refused before a job exists; a scheduled run becomes a failed run; nothing is stored', async () => {
-  await bucketLockState(true);
-  settings.add({ id: 'singleton', objectLockEnabled: true, objectLockMode: 'GOVERNANCE', objectLockDays: 5, manualRetentionDays: null });
-  const [rows, stored] = [jobs.rows.length, s3Objects.size];
-  let status = 0;
-  let body: Row = {};
-  const res = { status: (s: number) => { status = s; return { json: (b: Row) => { body = b; } }; } };
-  await assert.rejects(runFullBackup({ format: 'snapshot' }), (err) => sendSnapshotRefusal(res as never, err));
-  assert.deepEqual([status, body['code']], [409, 'SNAPSHOT_OBJECT_LOCK']);
-  await assert.rejects(runSingleMailboxBackup({ userId: 'alice', format: 'snapshot' }), /Object Lock/);
-  assert.equal(jobs.rows.length, rows);
-  for (const scope of ['full', 'user'] as const) {
-    const started = (await startScheduleBackup({ id: 's2', name: 'n', cron: '0 2 * * *', scope, format: 'snapshot', targetUserId: scope === 'user' ? 'alice' : null, retentionDays: 30, enabled: true }, 'CRON'))!;
-    const outcome = await started.done;
-    assert.equal(outcome.status, 'FAILED');
-    assert.match(outcome.errorMsg!, /Object Lock/);
-    assert.equal(jobRow(started.jobId)['status'], 'FAILED');
-  }
-  assert.equal(s3Objects.size, stored);
-  // the same settings on a bucket with Object Lock
-  s3Lock.enabled = true;
-  await bucketLockState(true);
-  const run = await runFullBackup({ format: 'snapshot' });
-  assert.deepEqual([(await run.done).status, (await run.done).failed], ['COMPLETED', 0]);
-  await checksDone();
-  const keys = childrenOf(run.jobId).flatMap((j) => jobObjectKeys(j as never));
-  assert.ok(keys.some((k) => k.endsWith('.pim.zip.enc')));
-  const nameOf = objectNamer(backupKeyring().current);
-  const listed = (await Promise.all(keys.filter((k) => k.endsWith('.snap.enc')).map(rowsOf))).flatMap((m) => [...m.values()].map((r) => nameOf(r.sha256)));
-  assert.ok(listed.length > 1);
-  for (const key of [...keys, ...listed]) assert.ok((s3LockOf(key)?.until.getTime() ?? 0) > Date.now() + 4 * 86_400_000, key);
-  s3Lock.enabled = false;
-  await bucketLockState(true);
-  settings.rows.length = 0;
 });

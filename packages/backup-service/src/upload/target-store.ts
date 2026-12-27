@@ -1,11 +1,11 @@
 /**
  * An external target that is no bucket (blob container, mounted folder) as the storage of all backups: it answers
  * the few requests upload/s3.ts sends to a bucket, so everything written for the bucket works on it unchanged.
- * Such a storage has no versions and no Object Lock: both questions are answered with "not there".
+ * Such a storage has no versions.
  */
 import { Readable } from 'node:stream';
 import {
-  DeleteObjectCommand, GetObjectCommand, GetObjectLockConfigurationCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand,
+  DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand,
   type S3Client,
 } from '@aws-sdk/client-s3';
 import { TargetError, type StoreTarget } from './copy-target.js';
@@ -25,7 +25,6 @@ export function commandClient(t: StoreTarget): S3Client {
   const send = async (cmd: { input: Record<string, unknown> }): Promise<unknown> => {
     const i = cmd.input as { Key?: string; Range?: string; Body?: unknown; Prefix?: string; Delimiter?: string; ContinuationToken?: string; StartAfter?: string; VersionId?: string };
     if (cmd instanceof HeadBucketCommand) { await t.list('', { shallow: true }); return {}; }
-    if (cmd instanceof GetObjectLockConfigurationCommand) throw answer('ObjectLockConfigurationNotFoundError', 404);
     if (cmd instanceof HeadObjectCommand) {
       const h = await t.head(i.Key!);
       if (!h) throw answer('NotFound', 404);

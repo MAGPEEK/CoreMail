@@ -309,6 +309,33 @@ test('11.0: log forwarding stays removed (schema, code, admin API, admin panel)'
   assert.match(read('infra/docker/schema-sync-classify.mjs'), /^ {2}log_forwarding_settings: '.*11\.0\.0'/m);
 });
 
+test('12.0: Object Lock for backups stays removed (code, admin API, admin panel, e2e, settings, docs)', async () => {
+  // No setting, route, S3 lock call, panel text or e2e step may come back. Only the unused columns of
+  // BackupSettings, the 404 tests of the removed routes, the history files and the notes for
+  // operators with locked objects (docs/backup.md) name the feature.
+  const { existsSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const FORBIDDEN = /object[ _-]?lock|objektsperre|retain-?until|LOCK_STATE_UNKNOWN|BACKUP_LOCK_PERIOD|backup-lock|bpr_lock_|rte_lock_/i;
+  // file → the only lines in it that may match
+  const ALLOWED = {
+    'packages/storage/prisma/schema.prisma': /^\s*(\/\/ objectLock\*: unused since 12\.0|objectLock(Enabled|Mode|Days)\s)/,
+    'packages/api-gateway/src/routes/admin/backups-import.test.ts': /12\.0: the Object Lock routes are gone|backups\/object-lock`/,
+    'docs/backup.md': /before, only to one with Object Lock|\(Object Lock was removed\)|create a bucket, with versioning and object lock off/,
+    // the hint of the Synology C2 entry: leave the lock of the bucket itself off
+    'packages/admin-panel/src/i18n/ux/backups.ts': /Synology C2/,
+  };
+  const scope = ['packages/backup-service', 'packages/admin-panel', 'packages/storage/prisma', 'packages/storage/src', 'packages/api-gateway/src', 'packages/cli', 'scripts', 'infra', 'deploy', 'docs', '.env.example'];
+  const files = execFileSync('git', ['ls-files', '--', ...scope], { cwd: root, encoding: 'utf8' }).split('\n')
+    .filter((f) => /\.(ts|tsx|mjs|js|json|prisma|md|ya?ml|sh|py|tpl|example)$/.test(f) && f !== 'scripts/e2e/repo-hygiene.test.mjs' && !/^docs\/(releases|plans|version-history)/.test(f));
+  const offenders = [];
+  for (const f of files) {
+    if (!existsSync(join(root, f))) continue; // deleted, not committed yet
+    read(f).split(/\r?\n/).forEach((line, i) => { if (FORBIDDEN.test(line) && !ALLOWED[f]?.test(line)) offenders.push(`${f}:${i + 1}`); });
+  }
+  assert.deepEqual(offenders, []);
+  assert.match(read('packages/storage/prisma/schema.prisma'), /objectLockEnabled Boolean/);
+});
+
 test('10.6: nothing reads the deprecated UserMfa.webAuthnCredentials JSON outside the passkey backfill', async () => {
   // Passkeys / security keys live in WebAuthnCredential; every "has MFA?" decision
   // goes through getAuthFactors() / authFactorsOf() (storage). The JSON column stays
@@ -376,7 +403,7 @@ test('with an unchanged .env or values file every deployment file gives the back
     return lines[0].replace(/\$\{(\w+):-([^}]*)\}/g, (_, name, fallback) => env[name] || fallback);
   };
   const files = ['deploy/docker-compose.yml', 'infra/docker/docker-compose.yml', 'infra/docker/docker-compose.full.yml',
-    'infra/docker/docker-compose.minimal.yml', 'infra/docker/docker-compose.synology.yml', 'infra/docker/docker-compose.e2e.yml'];
+    'infra/docker/docker-compose.minimal.yml', 'infra/docker/docker-compose.synology.yml'];
   // an .env as it may exist today: BACKUP_BUCKET was documented, the keys of the mail store are always there
   const envs = [{}, { BACKUP_BUCKET: 'left-over' }, { BACKUP_BUCKET: 'left-over', MINIO_BUCKET_ATTACHMENTS: 'mail' }];
   let compared = 0;
@@ -388,7 +415,7 @@ test('with an unchanged .env or values file every deployment file gives the back
       if (old !== null) compared++;
     }
     // the new setting works in every file an installation uses
-    if (!f.endsWith('e2e.yml')) assert.equal(bucket(now, { BACKUP_S3_BUCKET: 'own' }), 'own', f);
+    assert.equal(bucket(now, { BACKUP_S3_BUCKET: 'own' }), 'own', f);
   }
   if (before('deploy/docker-compose.yml') !== null) assert.equal(compared, files.length * envs.length); // the tag is there: every file was compared with it
 
