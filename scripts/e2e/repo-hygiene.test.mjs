@@ -320,7 +320,9 @@ test('12.0: Object Lock for backups stays removed (code, admin API, admin panel,
   const ALLOWED = {
     'packages/storage/prisma/schema.prisma': /^\s*(\/\/ objectLock\*: unused since 12\.0|objectLock(Enabled|Mode|Days)\s)/,
     'packages/api-gateway/src/routes/admin/backups-import.test.ts': /12\.0: the Object Lock routes are gone|backups\/object-lock`/,
-    'docs/backup.md': /before, only to one with Object Lock|\(Object Lock was removed\)/,
+    'docs/backup.md': /before, only to one with Object Lock|\(Object Lock was removed\)|create a bucket, with versioning and object lock off/,
+    // the hint of the Synology C2 entry: leave the lock of the bucket itself off
+    'packages/admin-panel/src/i18n/ux/backups.ts': /Synology C2/,
   };
   const scope = ['packages/backup-service', 'packages/admin-panel', 'packages/storage/prisma', 'packages/storage/src', 'packages/api-gateway/src', 'packages/cli', 'scripts', 'infra', 'deploy', 'docs', '.env.example'];
   const files = execFileSync('git', ['ls-files', '--', ...scope], { cwd: root, encoding: 'utf8' }).split('\n')
