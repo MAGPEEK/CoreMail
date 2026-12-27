@@ -183,10 +183,20 @@ test('the old storage is cleared only when asked: what the storage in use holds 
 
   // written to the bucket by something else since: it is not on the folder, so it stays
   s3Objects.set('objects/ab/88/only-here', Buffer.from('only here'));
+  // a backup the database knows is missing at the folder: nothing is cleared while that is so
+  jobs.add({ id: 'known', scope: 'full', status: 'COMPLETED', downloadUrl: ARCHIVE });
+  const { rename } = await import('node:fs/promises');
+  await rename(join(dir, ARCHIVE), join(dir, 'lost'));
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.cleanup?.state, (await loadMove())?.cleanup?.deleted, s3Objects.size], ['failed', 0, 6]);
+  await rename(join(dir, 'lost'), join(dir, ARCHIVE));
+  // an archive that expired since the switch is gone at the folder: its copy at the old storage goes as well
+  s3Objects.set('full-backup/2026-11-01/run_0/old.zip.enc', Buffer.from('expired since'));
   assert.equal(await startCleanup('admin', fast), 'ok');
   await moveIdle();
   const c = (await loadMove())?.cleanup;
-  assert.deepEqual([c?.state, c?.deleted, c?.kept, c?.error], ['done', 5, 1, undefined]);
+  assert.deepEqual([c?.state, c?.deleted, c?.kept, c?.error], ['done', 6, 1, undefined]);
   assert.deepEqual([...s3Objects.keys()], ['objects/ab/88/only-here']);
   for (const key of [...OBJECTS, ARCHIVE]) assert.ok(await inFolder(key), key);
 });

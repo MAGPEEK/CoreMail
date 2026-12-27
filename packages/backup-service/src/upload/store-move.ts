@@ -9,8 +9,10 @@
  *      takes it), writes are refused (upload/s3.ts: `fenced`), a last pass copies the rest, and one update of the
  *      settings makes the new storage the one in use. Writes are refused for PAUSE_MS at most: a last pass that
  *      takes longer is broken off, backups run on, and the switch is tried again after the next pass.
- *   3. Nothing is deleted at the old storage. An admin may clear it afterwards: only what lies on the new one with
- *      the same size goes.
+ *   3. Nothing is deleted at the old storage. An admin may clear it afterwards. That starts only when the storage in
+ *      use holds every backup the database knows. Objects of the deduplicated store go when the storage in use
+ *      holds them with the same size; archives and indexes go in any case (one that is missing at the storage in
+ *      use has expired or was deleted since the switch, and must not come back with a later move).
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
@@ -18,7 +20,7 @@ import { GetObjectCommand, ListObjectsV2Command, type S3Client } from '@aws-sdk/
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { claimOne, claimStore, type Lease } from '../store/lease.js';
-import { OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
+import { isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { detectCapacity } from '../scheduler/storage-detect.js';
 import { storageRoom } from '../scheduler/storage-budget.js';
@@ -60,7 +62,7 @@ export interface MoveState {
   /** The storages the backups left and went to, as they were at the switch: the clean-up works on these two only. */
   left?: string;
   reached?: string;
-  /** Clearing the old storage after the switch. `kept` = not on the new storage with the same size. */
+  /** Clearing the old storage after the switch. `kept` = objects of the store that the new storage does not hold with the same size. */
   cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; by: string; at: string; error?: string };
 }
 
@@ -513,12 +515,22 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
       await sameTwo();
       if (await onePlace()) throw new Error('Der externe Speicher und der Speicher der Konfiguration sind derselbe Ort. Es wurde nichts gelöscht.');
       const [old, main] = [clientAt(other(m.to), { maxAttempts: 1 }), clientAt(m.to)];
+      // Everything was read back before the switch; what the storage in use lost since would have its last copy
+      // here. So first every backup the database knows must be there.
+      const known = (await prisma.backupJob.findMany({ where: { status: 'COMPLETED', downloadUrl: { not: null } }, select: { downloadUrl: true } })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k));
+      let missing = 0;
+      await pool(COPIES, known, async (key) => { if (await objectSize(key, main) === null) missing++; });
+      if (missing) throw new Error(`Am jetzigen Speicher fehlen ${missing} Sicherungen. Am vorherigen Speicher wurde nichts gelöscht.`);
+      const there = along(main, null, deps.pageSize);
       for await (const items of pages(old, null, deps.pageSize)) {
+        if (!items.length) continue;
         await lease.assertHeld();
         await sameTwo();
+        const sizes = await there(items.at(-1)!.key);
         await pool(COPIES, items.filter((o) => movable(o.key)), async (o) => {
-          // only what the storage in use holds as well: nothing that exists here alone is ever removed
-          if (await objectSize(o.key, main) !== o.size) { c.kept++; return; }
+          // An object of the store goes only when the storage in use holds it as well. An archive or index that is
+          // not there has expired or was deleted since the switch: it goes too, or a later move would bring it back.
+          if (isStoreKey(o.key) && (sizes.get(o.key) ?? await objectSize(o.key, main)) !== o.size) { c.kept++; return; }
           await removeFrom(o.key, old);
           c.deleted++;
         });
