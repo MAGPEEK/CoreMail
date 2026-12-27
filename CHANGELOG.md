@@ -11,6 +11,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- Backups, external storage: **all backups on the external storage** ("Alle Sicherungen" in the card "Externer Speicher", organization management only). The storage set up there (S3-compatible, Azure Blob or a mounted folder; not SFTP, and the card says so) takes every backup instead of only the monthly ZIP copy. See docs/backup.md, section 5g.
+  - "Umziehen" copies everything and reads it back, while backups keep running; the switch at the end refuses writes for five minutes at most, whatever the size. Progress shows in the card; the move survives a restart and can be stopped before the switch.
+  - Before it starts, the storage is checked again (write, read, delete; a bucket that keeps versions is refused), must not be the same place as the current one, and must have the room where it tells.
+  - Nothing is deleted at the storage the backups left. "Vorherigen Speicher leeren" is an action of its own with a confirmation, and runs only when the storage in use holds every known backup. The way back is the same move in the other direction.
+  - Restore, import, expiry, clean-up, structure check, overview and the monthly ZIP copy work on the storage in use. When it cannot be reached, a backup fails with "Externer Speicher: …"; nothing is written to the other storage instead.
+  - Only the five key prefixes of the backups are read; other data at the top level of a shared bucket or folder is named in the card and never touched.
+  - Admin API (additive): `POST` / `DELETE /api/v1/admin/backups/settings/store-move`, `POST …/store-move/cleanup`; `GET …/settings/copy-target` also returns `main` (where the backups lie and the state of a move). Audit labels `backup.store-move.start` / `.cancel` / `.cleanup`. Schema (additive): `backup_settings.mainOnTarget`, `backup_settings.storeMove`.
+  - Compatible: without the new choice nothing changes. Proven against two S3-compatible storages and a folder in containers (`scripts/store-move-proof.sh`); not tested against a blob container or a real provider.
+
 ---
 
 ## [12.0.0] — 2026-12-27 — Object Lock for backups removed, Synology C2 as external storage, storage tab tidied

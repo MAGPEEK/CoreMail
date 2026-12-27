@@ -885,22 +885,32 @@ The external storage of section 5e can hold **all** backups instead of only the 
 
 1. Every backup object of the current storage is copied to the external one and **read back and compared**. Only
    what this service stores is taken (`objects/`, `store/`, `full-backup/`, `mailbox/`, `system/`), without the
-   archive copies that already lie on the external storage. Files of others in a shared bucket or folder are
-   neither copied nor deleted; the card says how many there are.
-   Before anything starts, a check object is written to the external storage and looked for at the current one:
-   when it shows there, both are the same place (the same bucket under another name), and the move is refused
-   (`STORE_MOVE_ONE_PLACE`).
+   archive copies that already lie on the external storage. Only these five prefixes are listed; anything else at
+   the top level of a shared bucket or folder is never read, copied or deleted, and the card names it (up to 20
+   names), so that data which stays behind is visible.
+   Before anything starts, the external storage is checked again (write, read, delete; a bucket that keeps
+   versions is refused: `STORE_MOVE_CHECK`), and a check object is written to it and looked for at the current
+   storage: when it shows there, both are the same place (the same bucket under another name), and the move is
+   refused (`STORE_MOVE_ONE_PLACE`). Where the destination tells how much is free (a folder; a bucket or
+   container only with a limit entered, section 5d) and it holds no backups yet, less room than the backups use
+   refuses the move (`STORE_MOVE_SPACE`).
 2. Backups keep running on the current storage meanwhile. Further passes take what was added and compare again
    what changed since the move began (an object a backup repaired in place keeps its name and size); a delete
    during the move is done on both sides.
 3. When a pass finds nothing new and no backup, restore, check or clean-up runs, the service holds the store
-   exclusively, refuses writes for a few seconds (answered as a failed write, the job retries as usual), runs one
-   last pass and switches with one database update. From then on every part of the service uses the external
-   storage: nightly backups, system and manual backups, restore, structure check, clean-up and import.
+   exclusively, refuses writes (answered as a failed write, the job retries as usual), runs one
+   last pass and switches with one database update. The last pass compares the listings of both storages and
+   copies only what differs, so it takes seconds. It has **five minutes at most**, however large the store is: after
+   that writes are open again, backups run on, and the switch is tried again later (three times, then the move
+   stops with the reason and "Fortsetzen" goes on). From the switch on every part of the service uses the external
+   storage: nightly backups, system and manual backups, restore, expiry, structure check, clean-up, import,
+   overview and the monthly ZIP copy.
 4. **Nothing is deleted at the storage the backups left.** "Vorherigen Speicher leeren"
-   (`POST …/store-move/cleanup { confirm: true }`) is a separate action with a confirmation. It deletes there only
-   what the storage in use holds with the same size; the card shows how many were
-   deleted and kept. It works on the two storages of the switch only: when the external storage was set
+   (`POST …/store-move/cleanup { confirm: true }`) is a separate action with a confirmation. It first checks that
+   the storage in use holds every backup the database knows, and deletes nothing when one is missing. Then
+   archives and indexes go (one that the storage in use no longer holds has expired since the switch), and an
+   object of the incremental store goes when the storage in use holds it with the same size; the card shows how
+   many were deleted and kept. It works on the two storages of the switch only: when the external storage was set
    up anew since, or both turn out to be one place, it stops and deletes nothing. While it runs, the external
    storage cannot be changed or removed.
 
@@ -916,14 +926,22 @@ as part of the backups, not sent "out" a second time. The storage tab shows the 
 container does not report one, so enter a limit (section 5d).
 
 **Limits.**
+- **No silent way out.** When the external storage holds all backups and cannot be reached, a backup fails with
+  "Externer Speicher: …" and the usual notice. Nothing is written to the other storage instead.
 - A backup that expires after the switch is deleted on the storage in use only. Its files stay on the previous
-  storage, and "Vorherigen Speicher leeren" keeps them as well (the storage in use no longer holds them): remove
-  them there by hand. After a way back they lie there without an entry.
+  storage until "Vorherigen Speicher leeren" ran. Objects of the incremental store that the clean-up of section 4
+  removed since stay there as "kept"; a move back copies them again, and the next clean-up removes them.
+- A folder: an upload that broke off can leave a `*.part` file; it is never read as a backup.
 - A process that ends in the few seconds of the switch leaves writes refused until its lease runs out (at most
   15 minutes); the next start prepares the switch anew.
-- Refusal codes of the start: `STORE_MOVE_FIXED` (set by configuration), `_KIND`, `_LOCK`, `_LOCK_LOST`,
+- Refusal codes of the start: `STORE_MOVE_FIXED` (set by configuration), `_KIND`,
   `_PLACE` (it is not settled where the existing backups lie, section 5f), `_CHECK` (the storage has not passed
-  its check), `_NO_LIST`, `_RUNNING` (a move in the other direction), `_SAME`, `_ONE_PLACE`.
+  its check), `_NO_LIST`, `_SPACE`, `_RUNNING` (a move in the other direction), `_SAME`, `_ONE_PLACE`.
+
+Measured on one machine with both storages in containers (no network in between, 1 GB in 132 objects): 23 s per
+GB between two S3-compatible storages, 14 s per GB to a folder, each including the read-back. A real line is
+the limit in practice. `scripts/store-move-proof.sh` repeats this: backup, move, new backup, restore byte by
+byte, expiry, clean-up, clearing the old place and the way back, against real storages in containers.
 
 Schema (additive): `backup_settings.mainOnTarget`, `backup_settings.storeMove`.
 
@@ -933,6 +951,9 @@ Schema (additive): `backup_settings.mainOnTarget`, `backup_settings.storeMove`.
   `store/snapshot.test.ts` (uploads per run, run list, expiry, pin, delete, browse, item restore,
   download, check), `store/gc.test.ts` (clean-up: every condition and every abort,
   locks, random histories; buckets with versions, refused deletes; data check and repair) and the snapshot test in `restore/restore-roundtrip.test.ts`.
+- `upload/store-move.test.ts` (all backups on the external storage: every refusal, the bounded switch, take-over
+  by another process, clearing the old place, the way back, an unreachable storage); not in `npm test`:
+  `upload/store-move.proof.ts` through `scripts/store-move-proof.sh`.
 - `store/import.test.ts` (import of ZIP backups: every condition for deleting a ZIP, stops and restarts at every
   point), `scheduler/second-copy.test.ts` (monthly copy, budget). Admin panel: `lib/backup*.test.ts`; they read the
   codes from the source of the backup-service, so a new code without a text fails.
