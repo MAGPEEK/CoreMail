@@ -44,6 +44,8 @@ function IconBox({ children }: { children: ReactNode }) {
   return <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-line bg-surface-2 text-fg-muted">{children}</span>;
 }
 
+// "1 Tag", "90 Tage"
+
 // ─── Encryption ─────────────────────────────────────────────────────────────
 
 function KeyIdChip({ id }: { id: string }) {
@@ -53,7 +55,8 @@ function KeyIdChip({ id }: { id: string }) {
   return (
     <li className="badge-gray gap-1.5">
       <span>{t('bpr_enc_key_id')}:</span>
-      <code className="break-all font-mono text-fg">{id}</code>
+      {/* short form as a label; the copy button gives the whole id */}
+      <code className="font-mono text-fg">{id.slice(0, 8)}</code>
       <button type="button" className="btn-icon p-0.5" onClick={() => void copy()} title={t('bpr_enc_key_id_copy')} aria-label={t('bpr_enc_key_id_copy')}>
         <Copy size={14} aria-hidden="true" />
       </button>
