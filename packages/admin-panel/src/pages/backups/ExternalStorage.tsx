@@ -134,6 +134,7 @@ function TargetEditor({ view, onDone }: { view: CopyTargetView; onDone: () => vo
           <input id={`${id}-secret`} type="password" className="input" autoComplete="new-password" value={form.secret} aria-describedby={keepsSecret ? `${id}-keep` : undefined}
             onChange={(e) => change({ secret: e.target.value })} />
           {keepsSecret && <p id={`${id}-keep`} className="mt-1 text-xs text-fg-muted">{t('bkxt_secret_keep')}</p>}
+          {form.kind === 'azure' && <p className="mt-1 text-xs text-fg-muted">{t('bkxt_sas_hint')}</p>}
         </div>
       )}
       {form.kind === 'sftp' && (

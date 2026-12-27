@@ -73,7 +73,18 @@ test('settings: every kind is checked, and a stored secret never goes to another
   assert.ok(!parseTarget({ ...s3, endpoint: 'https://user:pw@s3.ex.test' }, null).ok);
   // the signature travels in the URL: HTTPS only, and never as part of the address
   assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'http://acc.blob.ex.test/copies', secret: 'sv=1' }, null).ok);
-  assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'https://acc.blob.ex.test/copies?sv=1', secret: 'sv=1' }, null).ok);
+  // the whole SAS URL in either field is taken apart: the address that is stored never holds the signature
+  for (const input of [
+    { containerUrl: 'https://acc.blob.ex.test/copies?sp=rwd&sig=a%2Bb' },
+    { secret: ' https://acc.blob.ex.test/copies?sp=rwd&sig=a%2Bb ' },
+    { containerUrl: 'https://acc.blob.ex.test/copies/', secret: 'https://acc.blob.ex.test/copies?sp=rwd&sig=a%2Bb' },
+    { containerUrl: 'https://acc.blob.ex.test/copies?sp=r&sig=old', secret: 'sp=rwd&sig=a%2Bb' },
+  ]) {
+    const whole = parseTarget({ kind: 'azure', ...input }, null);
+    assert.deepEqual(whole.ok && [whole.config.containerUrl, whole.config.secret], ['https://acc.blob.ex.test/copies', 'sp=rwd&sig=a%2Bb'], JSON.stringify(input));
+  }
+  assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'http://acc.blob.ex.test/copies?sv=1' }, null).ok);
+  assert.ok(!parseTarget({ kind: 'azure', containerUrl: 'https://acc.blob.ex.test/?sv=1&sig=x' }, null).ok); // a signature for the account, no container
   const azure = parseTarget({ kind: 'azure', containerUrl: 'https://acc.blob.ex.test/copies', secret: '?sv=1&sig=x' }, null);
   assert.ok(azure.ok && azure.config.secret === 'sv=1&sig=x');
 

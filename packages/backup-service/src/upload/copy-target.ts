@@ -468,8 +468,21 @@ export type TargetInputCode = 'COPY_TARGET_INVALID' | 'COPY_TARGET_INSECURE' | '
  */
 export function parseTarget(body: unknown, stored: TargetConfig | null, env: Record<string, string | undefined> = process.env): { ok: true; config: TargetConfig } | { ok: false; code: TargetInputCode; error: string } {
   const bad = (code: TargetInputCode, error: string) => ({ ok: false as const, code, error });
-  const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+  let b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const kind = b['kind'] as TargetKind;
+  if (kind === 'azure') {
+    // The whole "SAS URL" (address?signature) is what is usually at hand, pasted into either field: it is taken
+    // apart, so the stored address never carries the signature.
+    const parts = (v: unknown): [string, string] | null => {
+      const m = typeof v === 'string' ? /^\s*(https?:\/\/[^?\s]+)\?(\S+)\s*$/.exec(v) : null;
+      return m ? [m[1]!, m[2]!] : null;
+    };
+    const address = parts(b['containerUrl']);
+    const signature = parts(b['secret']);
+    const blank = (v: unknown): boolean => typeof v !== 'string' || !v.trim();
+    if (address) b = { ...b, containerUrl: address[0], ...(blank(b['secret']) ? { secret: address[1] } : {}) };
+    if (signature) b = { ...b, secret: signature[1], ...(blank(b['containerUrl']) ? { containerUrl: signature[0] } : {}) };
+  }
   if (!TARGET_KINDS.includes(kind)) return bad('COPY_TARGET_INVALID', 'Die Art des Speichers fehlt oder ist unbekannt');
   const mode = b['mode'] ?? 'overflow';
   if (mode !== 'overflow' && mode !== 'always') return bad('COPY_TARGET_INVALID', 'Die Angabe, wann der Speicher genutzt wird, ist ungültig');
