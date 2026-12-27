@@ -183,7 +183,7 @@ test('blob container: blocks first, the list makes the blob; a server error is t
 });
 
 /** An SFTP server in memory that keeps files in a Map. */
-function sftpServer(files: Map<string, Buffer>) {
+function sftpServer(files: Map<string, Buffer>, mute: Set<string> = new Set()) {
   const { OK, NO_SUCH_FILE, EOF } = ssh2.utils.sftp.STATUS_CODE;
   const host = ssh2.utils.generateKeyPairSync('ed25519');
   return new ssh2.Server({ hostKeys: [host.private] }, (client) => {
@@ -209,6 +209,7 @@ function sftpServer(files: Map<string, Buffer>) {
           })
           .on('WRITE', (id, h, _offset, data) => { handle(h).data!.push(Buffer.from(data)); sftp.status(id, OK); })
           .on('READ', (id, h, offset, length) => {
+            if (mute.has('READ')) return; // takes the request and never answers
             const f = files.get(handle(h).path)!;
             if (offset >= f.length) sftp.status(id, EOF);
             else sftp.data(id, f.subarray(offset, offset + length));
@@ -216,7 +217,7 @@ function sftpServer(files: Map<string, Buffer>) {
           .on('CLOSE', (id, h) => { const o = handle(h); if (o.data) files.set(o.path, Buffer.concat(o.data)); sftp.status(id, OK); })
           .on('FSTAT', (id, h) => stat(id, handle(h).path))
           .on('STAT', stat).on('LSTAT', stat)
-          .on('REMOVE', (id, path) => sftp.status(id, files.delete(path) ? OK : NO_SUCH_FILE))
+          .on('REMOVE', (id, path) => { if (!mute.has('REMOVE')) sftp.status(id, files.delete(path) ? OK : NO_SUCH_FILE); })
           .on('RENAME', (id, from, to) => { files.set(to, files.get(from)!); files.delete(from); sftp.status(id, OK); })
           .on('MKDIR', (id) => sftp.status(id, OK));
       })));
@@ -257,6 +258,30 @@ test('SFTP: an unconfirmed host key stops everything and is shown; the confirmed
     await assert.rejects(checkTarget({ ...trusted, secret: 'wrong' }, process.env, local), (e: Error) => !(e instanceof HostKeyError));
   } finally {
     await new Promise((done) => server.close(done));
+  }
+});
+
+test('SFTP: a server that keeps the connection but does not answer a read or a delete ends both instead of holding the run', async () => {
+  const key = 'full-backup/d/r.ext.0123456789/a.zip.enc';
+  const files = new Map<string, Buffer>([[`/copies/${key}`, Buffer.from('0123456789')]]);
+  const server = sftpServer(files, new Set(['READ', 'REMOVE']));
+  const sockets = new Set<import('node:net').Socket>();
+  (server as unknown as { _srv: import('node:net').Server })._srv.on('connection', (s) => sockets.add(s));
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const config: TargetConfig = { ...base, kind: 'sftp', host: '127.0.0.1', port: String((server.address() as AddressInfo).port), user: 'backup', directory: '/copies', secret: 'pw' };
+  const first = await checkTarget(config, process.env, local).then(() => null, (e: unknown) => e);
+  assert.ok(first instanceof HostKeyError);
+  const target = openTarget({ ...config, hostKey: first.fingerprint }, process.env, { ...local, idleMs: 500 });
+  const started = Date.now();
+  try {
+    await assert.rejects(bytes(await target.get(key)), /sent no data/);
+    await assert.rejects(target.delete(key), /did not answer/);
+    assert.equal(await target.size(key), 10, 'the next call opens a new connection');
+    assert.ok(Date.now() - started < 15_000);
+  } finally {
+    target.close!();
+    for (const s of sockets) s.destroy();
+    server.close();
   }
 });
 

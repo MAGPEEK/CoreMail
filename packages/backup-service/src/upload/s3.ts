@@ -214,18 +214,25 @@ export const storeMovedAt = (): Date | null => _moved;
  * known yet ('unknown': the storage has not answered since the first start with this version). While it is not known
  * nothing is deleted and nothing is taken as "lies elsewhere"; the question is asked again, at most once a minute.
  */
-export async function storePlace(env: Record<string, string | undefined> = process.env, probe?: StoreProbe): Promise<'same' | 'moved' | 'unknown'> {
-  if (_unknown && Date.now() - _asked >= 60_000) await recordStorePlace(env, probe).catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
+export async function storePlace(env: Record<string, string | undefined> = process.env, probe?: StoreProbe, now = Date.now()): Promise<'same' | 'moved' | 'unknown'> {
+  if (_unknown && now - _asked >= 60_000) await recordStorePlace(env, probe).catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
+  else if (_moved && now - _asked >= 60_000) {
+    // another process of the service may have taken the note back: what is stored decides, not what this one remembers
+    _asked = now;
+    const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeMovedAt: true } }).catch(() => undefined);
+    if (row !== undefined) _moved = row?.storeMovedAt ?? null;
+  }
   return _unknown ? 'unknown' : _moved ? 'moved' : 'same';
 }
 
 /** Since when the place is not known; null = it is known. */
 export const storeUnknownSince = (): Date | null => _unknown;
 
-type StoreProbe = (keys: string[]) => Promise<Array<number | null>>;
+/** Per key: its size, null = not there, undefined = the storage did not say (no answer, or refused). */
+type StoreProbe = (keys: string[]) => Promise<Array<number | null | undefined>>;
 const headAll: StoreProbe = (keys) => {
   const client = getClient({ maxAttempts: 1 });
-  return Promise.all(keys.map((k) => objectSize(k, client, { abortSignal: AbortSignal.timeout(10_000) })));
+  return Promise.all(keys.map((k) => objectSize(k, client, { abortSignal: AbortSignal.timeout(10_000) }).catch(() => undefined)));
 };
 
 /**
@@ -237,6 +244,9 @@ export async function recordStorePlace(env: Record<string, string | undefined> =
   let endpoint: string;
   try { endpoint = backupS3Options(env).endpoint; } catch { return; }
   _asked = Date.now();
+  // not known until this call has an answer AND has stored it: a failed read or write never ends as "the same storage"
+  const before = _unknown;
+  _unknown ??= new Date();
   const id = createHash('sha256').update(`${endpoint}\n${BUCKET}`).digest('hex').slice(0, 16);
   const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeId: true, storeMovedAt: true, storeUnknownSince: true } });
   let moved = row?.storeMovedAt ?? null;
@@ -252,10 +262,15 @@ export async function recordStorePlace(env: Record<string, string | undefined> =
     })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k)).slice(0, 3);
     try {
       const found = newest.length ? await probe(newest) : [];
-      changed = newest.length > 0 && found.every((size) => size === null);
+      // one backup that is there settles it, whatever the storage says about the others (a key without the right to
+      // list gets "forbidden" for an object that is missing)
+      if (!found.some((size) => typeof size === 'number')) {
+        if (found.some((size) => size === undefined)) throw new Error('the storage did not say whether the backups are there');
+        changed = newest.length > 0;
+      }
     } catch (err) {
       log.warn({ err }, 'Could not check whether the existing backups lie on this storage — nothing is deleted until it answers');
-      _unknown = since ?? new Date();
+      _unknown = since ?? before ?? _unknown;
       _moved = moved;
       if (!since) await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeUnknownSince: _unknown }, update: { storeUnknownSince: _unknown } });
       return;

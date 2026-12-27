@@ -17,7 +17,7 @@ import { registerCopyTargetRoutes } from './upload/copy-target-routes.js';
 import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
-  listBackups, ensureBackupBucket, recordStorePlace, openBackupDownload, backupKeyring, streamObject,
+  listBackups, ensureBackupBucket, recordStorePlace, storePlace, openBackupDownload, backupKeyring, streamObject,
   bucketLockState, loadObjectLockSettings,
 } from './upload/s3.js';
 import { parseObjectLockInput } from './upload/object-lock.js';
@@ -678,6 +678,8 @@ async function start() {
       const stalledCount = await failJobs(stalled.map((j) => j.id), 'UNKNOWN',
         `Watchdog: seit ${Math.round(stallMs / 60_000)} Min. kein Fortschritt (Job hängt) — abgebrochen.`);
       if (stalledCount > 0) log.warn({ count: stalledCount }, 'Stalled backup jobs (no progress) auto-FAILED by watchdog');
+      // a storage that did not answer at the start is asked again here, whether or not anything else asks
+      await storePlace();
     } catch (err) {
       log.error({ err }, 'Watchdog tick failed');
     }

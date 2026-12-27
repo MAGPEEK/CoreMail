@@ -293,8 +293,40 @@ test('the storage does not answer at the first start: not known is kept over res
     settings.rows.length = 0;
     await recordStorePlace(env, down);
     s3Objects.set('manual/2026-02-10/anna_at_ex.test.zip.enc', Buffer.from('x'));
-    await recordStorePlace(env);
-    assert.deepEqual([await storePlace(), storeMovedAt(), settings.rows[0]?.['storeUnknownSince']], ['same', null, null]);
+    // nobody has to open a page for it: the watchdog asks storePlace() every five minutes, which asks the storage
+    // again once a minute has passed
+    assert.equal(await storePlace(env), 'unknown', 'not again within the minute');
+    assert.equal(await storePlace(env, undefined, Date.now() + 61_000), 'same');
+    assert.deepEqual([storeMovedAt(), settings.rows[0]?.['storeUnknownSince'], !!settings.rows[0]?.['storeId']], [null, null, true]);
+
+    // one backup that is there settles it, even when the storage refuses to say anything about the others
+    settings.rows.length = 0;
+    await recordStorePlace(env, async () => [undefined, 10, undefined]);
+    assert.equal(await storePlace(), 'same');
+    settings.rows.length = 0;
+    await recordStorePlace(env, async () => [undefined, null, null]); // none found, one not told: not known
+    assert.equal(await storePlace(), 'unknown');
+
+    // the answer is "none of them is here", but it cannot be stored: never "the same storage", and nothing expires
+    settings.rows.length = 0;
+    s3Objects.clear();
+    const { prisma } = await import('@coremail/storage');
+    const table = prisma.backupSettings as unknown as { upsert: unknown };
+    const upsert = table.upsert;
+    table.upsert = async () => { throw new Error('database gone'); };
+    try {
+      await assert.rejects(recordStorePlace(env), /database gone/);
+      assert.equal(await storePlace(), 'unknown');
+      assert.equal(await expireRuns(S, { retentionDays: 30 }, day(41), { since: day(0), redis: fakeRedis() }), 0);
+      assert.equal(jobs.rows.find((j) => j.id === 'old')?.['status'], 'COMPLETED');
+    } finally {
+      table.upsert = upsert;
+    }
+    assert.equal(await storePlace(env, undefined, Date.now() + 61_000), 'moved');
+
+    // a second process of the service took the note back: this one reads what is stored, not what it remembers
+    settings.rows[0]!['storeMovedAt'] = null;
+    assert.equal(await storePlace(env, undefined, Date.now() + 200_000), 'same');
   } finally {
     jobs.rows.length = 0;
     settings.rows.length = 0;

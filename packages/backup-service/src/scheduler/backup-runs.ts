@@ -50,7 +50,7 @@ export async function jobElsewhere(
 ): Promise<boolean> {
   const external = jobObjectKeys(j).find(isExternalKey); // all keys of a job name the same storage
   if (external) return !(await onCurrentTarget(external));
-  const moved = storeMovedAt();
+  const moved = await storePlace() === 'moved' ? storeMovedAt() : null;
   if (!moved || !j.downloadUrl || j.createdAt >= moved) return false;
   // nothing of it is here: a companion that was copied over is still deleted the usual way
   for (const key of jobObjectKeys(j)) if (await onStore(key) !== false) return false;

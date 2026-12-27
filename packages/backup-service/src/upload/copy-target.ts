@@ -209,7 +209,7 @@ const NO_SUCH_FILE = 2;
 /** A private key (PEM, OpenSSH or PuTTY format) and not a password. */
 const isPrivateKey = (secret: string): boolean => /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|^PuTTY-User-Key-File-/.test(secret);
 
-function sftpTarget(c: TargetConfig, allowed: AddressRule): CopyTarget {
+function sftpTarget(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): CopyTarget {
   let conn: Promise<{ client: InstanceType<typeof ssh2.Client>; sftp: SFTPWrapper }> | null = null;
   let closed = false;
   const connect = async (): Promise<Awaited<NonNullable<typeof conn>>> => {
@@ -240,8 +240,18 @@ function sftpTarget(c: TargetConfig, allowed: AddressRule): CopyTarget {
     return (await (conn ??= connect().catch((err) => { conn = null; throw err; }))).sftp;
   };
   const at = (key: string): string => `${c.directory!.replace(/\/+$/, '')}/${key}`;
+  // A server that keeps the connection alive but does not answer a request would hold its caller for ever: after a
+  // minute the request fails and the connection is given up (the next call opens a new one).
+  const opMs = Math.min(idleMs, 60_000);
   const run = <T = void>(fn: (sftp: SFTPWrapper, cb: (err: Error | null | undefined, v?: T) => void) => void): Promise<T> =>
-    open().then((sftp) => new Promise<T>((done, fail) => fn(sftp, (err, v) => (err ? fail(err) : done(v as T)))));
+    open().then((sftp) => new Promise<T>((done, fail) => {
+      const timer = setTimeout(() => {
+        void conn?.then((x) => x.client.destroy(), () => undefined); // it does not answer: no polite goodbye to wait for
+        conn = null;
+        fail(new Error(`the SFTP server did not answer within ${Math.round(opMs / 1000)} seconds`));
+      }, opMs);
+      fn(sftp, (err, v) => { clearTimeout(timer); if (err) fail(err); else done(v as T); });
+    }));
   const missing = (err: unknown): boolean => (err as { code?: number })?.code === NO_SUCH_FILE;
   const self: CopyTarget = {
     async put(key, body) {
@@ -261,7 +271,7 @@ function sftpTarget(c: TargetConfig, allowed: AddressRule): CopyTarget {
     },
     async get(key, r) {
       if (await self.size(key) === null) throw noSuchKey(key);
-      return (await open()).createReadStream(at(key), r ? { start: r.start, end: r.end - 1 } : {});
+      return withIdleLimit((await open()).createReadStream(at(key), r ? { start: r.start, end: r.end - 1 } : {}), idleMs);
     },
     async size(key) {
       try {
@@ -357,7 +367,7 @@ export function openTarget(c: TargetConfig, env: Record<string, string | undefin
   const allowed = deps.allowed ?? addressAllowed;
   if (c.kind === 's3' && !httpUrl(c.endpoint!, !insecureAllowed(env))) throw new Error('the external storage is only reached over HTTPS');
   if (c.kind !== 'folder') assertHost(c.kind === 'sftp' ? c.host! : new URL(c.kind === 's3' ? c.endpoint! : c.containerUrl!).hostname, allowed);
-  const target = c.kind === 's3' ? s3Target(c, allowed, deps.idleMs) : c.kind === 'azure' ? { ...azureTarget(c, guardedFetch(allowed)), ownLimits: true as const } : c.kind === 'sftp' ? sftpTarget(c, allowed) : (() => {
+  const target = c.kind === 's3' ? s3Target(c, allowed, deps.idleMs) : c.kind === 'azure' ? { ...azureTarget(c, guardedFetch(allowed)), ownLimits: true as const } : c.kind === 'sftp' ? sftpTarget(c, allowed, deps.idleMs) : (() => {
     const path = folderPath(env);
     if (!path) throw new Error('BACKUP_COPY_PATH is not set');
     return folderTarget(path);

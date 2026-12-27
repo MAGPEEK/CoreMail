@@ -769,7 +769,9 @@ can change it (the server connects to the address that is entered).
 - An upload is first written under `<name>.part` on an SFTP server or in a folder. The job names both names before
   the upload starts, so what a crash leaves behind is removed with the job. An upload to an SFTP server or a
   folder that takes no byte for ten minutes fails; a connection to an S3-compatible storage or a blob container
-  that stands still ends its request (five and two minutes). The run of the copy then stops at once instead of
+  that stands still ends its request (five and two minutes). A read from an SFTP server that sends nothing for
+  five minutes ends, and any other SFTP request that is not answered within a minute. A mounted folder whose share
+  died has no such limit: the run ends when the system gives the call up, or with the watchdog. The run of the copy then stops at once instead of
   trying every other mailbox against a storage that does not answer.
 - A copy on a storage that was removed or replaced cannot be opened or deleted from here, and expiry leaves it
   alone. Its run is marked "lies on a former storage". When that storage is gone for good, the organization
@@ -851,13 +853,14 @@ another S3-compatible storage. This is set in the configuration, not in the BCP:
   before, and everything behaves as in 10.26.0. None is there: the storage counts as changed. No answer (the storage
   was not reachable yet): the place is **not known**. Then no backup expires, no backup can be deleted
   (`503 BACKUP_STORE_UNKNOWN`), and the clean-up stops at a missing index as it always did; the storage tab says so
-  (`placeKnown: false`). The service asks again, at most once a minute, and after every restart, until the storage
-  answers. The first unanswered start is stored (`backup_settings.storeUnknownSince`), so the late answer only
+  (`placeKnown: false`). The service asks again by itself every five minutes (and whenever something needs the answer, at
+  most once a minute) and after every restart, until the storage answers. One backup that is found settles it, even
+  when the storage refuses to say anything about the others. An answer that cannot be stored counts as not known. The first unanswered start is stored (`backup_settings.storeUnknownSince`), so the late answer only
   judges backups from before it — a backup written meanwhile never makes the old ones look present.
 - A change that was noted by mistake (for example because the newest backups had been removed from the bucket by
   hand) can be taken back by the organization management in the storage tab
   (`DELETE /admin/backups/settings/storage/moved`, audit `backup.store.moved.reset`). Older backups then expire
-  and are checked as usual again.
+  and are checked as usual again. Another running process of the backup service follows within a minute.
 - The structure check does not report backups that stayed on the former storage as unreadable.
 - An external provider does not report its free space (section 5d): enter a limit in the BCP.
 - With the Helm chart: `app.backup.s3.endpoint`, `.region`, `.bucket`, and the keys from the secret named in
