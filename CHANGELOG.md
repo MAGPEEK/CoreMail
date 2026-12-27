@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [10.26.0] — 2026-12-27 — Backup & Restore: keep rules, guided restore of single items, incremental backup
+
 ### Added
 
 - Backups: schedules can keep the last n backups and the newest backup of the last n days, weeks, months and years, in addition to the retention in days. The rules add up; without them a schedule keeps backups by age as before. A preview (`POST /admin/backups/schedules/:id/retention-preview`) shows what the rules would remove.
