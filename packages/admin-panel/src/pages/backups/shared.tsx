@@ -195,20 +195,9 @@ export function LoadError({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-// ─── Tabs of the settings panel ─────────────────────────────────────────────
+// ─── Anchors ────────────────────────────────────────────────────────────────
 
 export const scheduleCardId = (id: string): string => `bk-ret-${id}`;
-
-/** Shows a tab of the settings panel and moves to `targetId` in it. Also works right after opening the panel. */
-// shortcut: EditPanel cannot be told which tab to show, so its tab button is clicked; give it a prop once it may change
-export function openSettingsTab(tab: 'schedules' | 'retention', targetId?: string): void {
-  setTimeout(() => {
-    const button = document.querySelector<HTMLButtonElement>(`[role="tab"][id$="-tab-${tab}"]`);
-    button?.click();
-    button?.focus();
-    if (targetId) setTimeout(() => { const el = document.getElementById(targetId); el?.scrollIntoView({ block: 'start' }); el?.focus(); }, 0);
-  }, 0);
-}
 
 // ─── Actions of a stored archive ────────────────────────────────────────────
 

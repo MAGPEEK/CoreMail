@@ -1,11 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, CheckCircle2, KeyRound, MinusCircle, Plus, XCircle } from 'lucide-react';
+import { AlertCircle, Archive, CalendarDays, CheckCircle2, ChevronRight, Database, KeyRound, MinusCircle, Plus, Shield, XCircle, type LucideIcon } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../api/client.js';
 import { Can } from '../../components/Can.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
-import { EditPanel, useReportDirty } from '../../components/EditPanel.js';
+import { PAGE_CLASS } from '../../components/PageHeader.js';
+import { Tabs } from '../../components/Tabs.js';
 import { NumberInput } from '../../components/NumberInput.js';
 import { SaveBar } from '../../components/SaveBar.js';
 import { useT } from '../../i18n/useT.js';
@@ -13,14 +15,16 @@ import type { TranslationKey } from '../../i18n/translations.js';
 import { useAccessStore } from '../../store/access.js';
 import { backupCoverage, type CoverageState } from '../../lib/backupRestore.js';
 import { copiesAtOnce } from '../../lib/backupImport.js';
-import { fill } from '../../lib/backupOverview.js';
+import { backupCapabilities } from '../../lib/permissions.js';
+import { clearUnsaved, hasUnsaved } from '../../lib/unsaved.js';
+import { fill, settingsPath, settingsTabOf, utcToday, SETTINGS_TABS, type SettingsTab, type SuggestionKind } from '../../lib/backupOverview.js';
 import { ImportSection, IMPORT_SECTION_ID } from './ImportSection.js';
 import { RetentionTab } from './RetentionTab.js';
 import { ScheduleCard } from './ScheduleCard.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
 import { StorageBudget } from './StorageSettings.js';
 import {
-  openSettingsTab, scheduleCardId, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useFmt, useErrorText, useSchedules, useStorageRoom, type BackupSchedule,
+  scheduleCardId, ACTION_BTN, BACKUPS_KEY, LoadError, Notice, useBackupUsers, useBackupWrite, useFmt, useErrorText, useSchedules, useStorageRoom, type BackupSchedule,
 } from './shared.js';
 
 interface EncryptionState { encrypted: boolean; keySource: 'env' | 'derived' | null; keyId?: string; error?: string }
@@ -31,18 +35,84 @@ interface ObjectLockState {
   bucket: { available: true } | { available: false; reason: 'not-enabled' | 'unreachable'; detail?: string };
 }
 
-/** "Einstellungen" of the backups (area servers read; changes as noted per section). */
-export function SettingsPanel({ onClose, onStarted }: { onClose: () => void; onStarted: () => void }) {
+const TAB_UI: Record<SettingsTab, { label: TranslationKey; title: TranslationKey; desc: TranslationKey; icon: LucideIcon }> = {
+  schedules: { label: 'bkp_set_schedules', title: 'bkp_set_schedules', desc: 'bsc_page_schedules', icon: CalendarDays },
+  retention: { label: 'bsc_ret_title', title: 'bsc_ret_title', desc: 'bsc_ret_desc', icon: Archive },
+  storage: { label: 'bkp_set_storage', title: 'bsc_page_storage_title', desc: 'bsc_page_storage', icon: Database },
+  protection: { label: 'bkp_set_protection', title: 'bkp_set_protection', desc: 'bsc_page_protection', icon: Shield },
+};
+
+/** The editor that is open on the schedules tab: an existing schedule, a new one, or a new one of a kind. */
+type Editing = BackupSchedule | 'new' | SuggestionKind;
+
+/**
+ * "Einstellungen" of the backups (`/backups/settings/<tab>`; area servers read, changes as noted per section).
+ * Only the active tab is mounted, so leaving it with unsaved edits asks.
+ */
+export function BackupSettingsPage() {
   const t = useT();
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const caps = backupCapabilities(useAccessStore((s) => s.areas), useAccessStore((s) => s.actions));
   // these settings are changed by the organisation management only (API: 403 for everyone else)
   const orgAdmin = useAccessStore((s) => s.role) === 'ORGANIZATION_MANAGEMENT';
+  const tab = settingsTabOf(useParams()['tab']);
+  // the overview opens the editor with a suggestion
+  const [editing, setEditing] = useState<Editing | null>(() => (location.state as { create?: SuggestionKind } | null)?.create ?? null);
+
+  if (!caps.operations) return <Navigate to="/backups" replace />;
+  if (!tab) return <Navigate to={settingsPath('schedules')} replace />;
+
+  const leave = async (to: string) => {
+    if (hasUnsaved() && !(await confirm({ title: t('unsaved_leave_title'), message: t('unsaved_leave_message'), confirmLabel: t('unsaved_leave_confirm') }))) return;
+    clearUnsaved();
+    navigate(to);
+  };
+  const back = (e: MouseEvent<HTMLAnchorElement>) => {
+    if (!hasUnsaved() || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    void leave('/backups');
+  };
+  /** After "run now": the backup page shows today's runs. */
+  const showProgress = () => {
+    void qc.invalidateQueries({ queryKey: [BACKUPS_KEY] });
+    navigate(`/backups?day=${utcToday()}`);
+  };
+  const { title, desc, icon: TitleIcon } = TAB_UI[tab];
+
   return (
-    <EditPanel kind="backups" title={t('bkp_settings')} subtitle={t('nav_backups')} onClose={onClose} tabs={[
-      { id: 'schedules', label: t('bkp_set_schedules'), content: <Schedules onStarted={onStarted} /> },
-      { id: 'retention', label: t('bsc_ret_title'), content: <RetentionTab canWriteManual={orgAdmin} /> },
-      { id: 'storage', label: t('bkp_set_storage'), content: <StorageBudget canWrite={orgAdmin} /> },
-      { id: 'protection', label: t('bkp_set_protection'), content: <><Encryption /><ObjectLock canWrite={orgAdmin} /></> },
-    ]} />
+    <div className={PAGE_CLASS}>
+      <nav aria-label={t('bsc_breadcrumb')} className="mb-3 flex items-center gap-1 text-xs text-fg-muted">
+        <span>{t('bkp_settings')}</span>
+        <ChevronRight size={14} aria-hidden="true" />
+        <Link to="/backups" onClick={back} className="underline hover:no-underline">{t('nav_backups')}</Link>
+      </nav>
+      <header className="mb-4 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-2 text-xl font-semibold leading-tight tracking-tight text-fg">
+            <TitleIcon size={20} className="shrink-0" aria-hidden="true" />{t(title)}
+          </h1>
+          <p className="mt-1 text-sm text-fg-muted">{t(desc)}</p>
+        </div>
+        {tab === 'schedules' && (
+          <Can area="servers" access="write" mode="hide">
+            <button type="button" className={ACTION_BTN} onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" />{t('bsc_create')}</button>
+          </Can>
+        )}
+      </header>
+      <Tabs<SettingsTab> label={t('bkp_settings')} active={tab} onSelect={(id) => void leave(settingsPath(id))} panelClassName="space-y-4 pt-5"
+        tabs={SETTINGS_TABS.map((id) => {
+          const Icon = TAB_UI[id].icon;
+          return { id, label: <span className="inline-flex items-center gap-1.5"><Icon size={14} aria-hidden="true" />{t(TAB_UI[id].label)}</span> };
+        })}>
+        {tab === 'schedules' && <Schedules editing={editing} setEditing={setEditing} onStarted={showProgress} />}
+        {tab === 'retention' && <RetentionTab canWriteManual={orgAdmin} />}
+        {tab === 'storage' && <StorageBudget canWrite={orgAdmin} />}
+        {tab === 'protection' && <><Encryption /><ObjectLock canWrite={orgAdmin} /></>}
+      </Tabs>
+    </div>
   );
 }
 
@@ -58,13 +128,14 @@ function useNow(): Date {
   return now;
 }
 
-function Schedules({ onStarted }: { onStarted: () => void }) {
+function Schedules({ editing, setEditing, onStarted }: { editing: Editing | null; setEditing: (e: Editing | null) => void; onStarted: () => void }) {
   const t = useT();
   const confirm = useConfirm();
   const now = useNow();
   const { data: schedules, isError, refetch } = useSchedules(true);
   const { data: users = [] } = useBackupUsers();
-  const [editing, setEditing] = useState<BackupSchedule | 'new' | null>(null);
+  const navigate = useNavigate();
+  const toRetention = (id: string) => navigate(settingsPath('retention', scheduleCardId(id)));
   const [created, setCreated] = useState<string | null>(null);
   const runNow = useBackupWrite((id: string) => api.post(`/admin/backups/schedules/${id}/run-now`, {}), () => { onStarted(); return t('arx_bk_sched_triggered'); });
   const remove = useBackupWrite((id: string) => api.delete(`/admin/backups/schedules/${id}`), () => t('arx_bk_sched_deleted'));
@@ -81,39 +152,35 @@ function Schedules({ onStarted }: { onStarted: () => void }) {
   const askDelete = async (s: BackupSchedule) => {
     if (await confirm({ title: t('arx_bk_sched_delete_title').replace('{name}', s.name), message: t('arx_bk_sched_delete_msg'), confirmLabel: t('action_delete') })) remove.mutate(s.id);
   };
-  const create = (className: string) => (
-    <Can area="servers" access="write" mode="hide">
-      <button type="button" className={className} onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" />{t('bsc_create')}</button>
-    </Can>
-  );
-
   return (
     <>
       {created && (
-        <Notice tone="info" action={<button type="button" className="underline hover:no-underline" onClick={() => openSettingsTab('retention', scheduleCardId(created))}>{t('bsc_ret_set')}</button>}>
+        <Notice tone="info" action={<button type="button" className="underline hover:no-underline" onClick={() => toRetention(created)}>{t('bsc_ret_set')}</button>}>
           {t('bsc_ret_created')}
         </Notice>
       )}
       {schedules.length === 0 ? (
         <div className="card flex flex-col items-center gap-3 py-8 text-center">
           <p className="text-sm text-fg-muted">{t('bsc_empty')}</p>
-          {create('btn-primary')}
+          <Can area="servers" access="write" mode="hide">
+            <button type="button" className="btn-primary" onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" />{t('bsc_create')}</button>
+          </Can>
         </div>
       ) : (
-        <>
-          <div className="flex justify-end">{create('btn-secondary')}</div>
           <ul className="space-y-3">
             {schedules.map((s) => (
               <ScheduleCard key={s.id} schedule={s} users={users} now={now}
                 runBusy={runNow.isPending} removeBusy={remove.isPending} switchBusy={toIncremental.isPending}
-                onRun={() => runNow.mutate(s.id)} onEdit={() => setEditing(s)} onDelete={() => void askDelete(s)} onRetention={() => openSettingsTab('retention', scheduleCardId(s.id))} onSwitch={() => toIncremental.mutate(s)} />
+                onRun={() => runNow.mutate(s.id)} onEdit={() => setEditing(s)} onDelete={() => void askDelete(s)} onRetention={() => toRetention(s.id)} onSwitch={() => toIncremental.mutate(s)} />
             ))}
           </ul>
-        </>
       )}
       <ImportSection />
       <Coverage schedules={schedules} />
-      {editing && <ScheduleEditor initial={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onCreated={setCreated} />}
+      {editing && (
+        <ScheduleEditor initial={typeof editing === 'string' ? null : editing} {...(editing === 'full' || editing === 'system' ? { prefill: editing } : {})}
+          onClose={() => { setEditing(null); navigate(settingsPath('schedules'), { replace: true, state: null }); }} onCreated={setCreated} />
+      )}
     </>
   );
 }
@@ -185,7 +252,6 @@ function ObjectLock({ canWrite }: { canWrite: boolean }) {
     onSuccess: () => { toast.success(t('rte_lock_saved')); void qc.invalidateQueries({ queryKey }); },
   });
   const dirty = !!data && !!form && (form.enabled !== data.settings.enabled || form.mode !== data.settings.mode || form.days !== data.settings.days);
-  useReportDirty(dirty);
   if (!data || !form) return null;
   // enabling needs a lock-capable bucket; switching it off always works
   const locked = !canWrite || (!data.bucket.available && !data.settings.enabled);

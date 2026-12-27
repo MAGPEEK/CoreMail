@@ -18,6 +18,7 @@ import { DomainsPage } from './pages/DomainsPage.js';
 import { QueuesPage } from './pages/QueuesPage.js';
 import { LogsPage } from './pages/LogsPage.js';
 import { BackupsPage } from './pages/BackupsPage.js';
+import { BackupSettingsPage } from './pages/backups/BackupSettingsPage.js';
 import { ProtectionPage } from './pages/ProtectionPage.js';
 import { AttackProtectionPage } from './pages/AttackProtectionPage.js';
 import { ServersPage } from './pages/ServersPage.js';
@@ -301,6 +302,7 @@ createRoot(document.getElementById('root')!).render(
                   <Route path="/queues" element={<QueuesPage />} />
                   <Route path="/logs" element={<LogsPage />} />
                   <Route path="/backups" element={<BackupsPage />} />
+                  <Route path="/backups/settings/:tab?" element={<BackupSettingsPage />} />
                   <Route path="/protection" element={<ProtectionPage />} />
                   <Route path="/attack-protection" element={<AttackProtectionPage />} />
                   <Route path="/password-reset" element={<SsprPage />} />

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS,
   HEALTH_LABELS, KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
@@ -172,4 +172,13 @@ test('retention in words: the age rule, then every keep rule that is set', () =>
   const t = (key: string) => ({ bsc_say_days: 'all {days}d.', bsc_say_also: 'Also', bsc_say_daily: '{n} days', bsc_say_monthly: '{n} months' }[key] ?? key);
   assert.equal(retentionSentence(rules, t), 'all 30d. Also 7 days, 6 months.');
   assert.equal(retentionSentence({ ...rules, keepDaily: null, keepMonthly: null }, t), 'all 30d.');
+});
+
+test('settings page: tab and path in both directions, a health reason leads to its tab', () => {
+  for (const tab of SETTINGS_TABS) assert.equal(settingsTabOf(settingsPath(tab).split('/').pop()), tab);
+  assert.equal(settingsPath('retention', 'bk-ret-1'), '/backups/settings/retention#bk-ret-1');
+  assert.equal(settingsTabOf('manual'), null);
+  assert.equal(settingsTabOf(undefined), null);
+  assert.deepEqual(['key-derived', 'copy-missing', 'temp-space-low', 'expiry-failed', 'no-full-schedule'].map(settingsTabOfReason),
+    ['protection', 'storage', 'storage', 'retention', 'schedules']);
 });

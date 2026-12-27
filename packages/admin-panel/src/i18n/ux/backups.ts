@@ -479,6 +479,11 @@ export const backupsDe = {
   bsc_say_weekly:               'die neueste jeder Woche für {n} Wochen',
   bsc_say_monthly:              'die neueste jedes Monats für {n} Monate',
   bsc_say_yearly:               'die neueste jedes Jahres für {n} Jahre',
+  bsc_page_schedules:           'Legen Sie fest, wann automatisch gesichert wird.',
+  bsc_page_storage_title:       'Speicher für Sicherungen',
+  bsc_page_storage:             'Wie viel Platz die Sicherungen belegen dürfen.',
+  bsc_page_protection:          'Verschlüsselung und Löschschutz der Sicherungen.',
+  bsc_breadcrumb:               'Brotkrümelnavigation',
 };
 
 export const backupsEn: Record<keyof typeof backupsDe, string> = {
@@ -960,4 +965,9 @@ export const backupsEn: Record<keyof typeof backupsDe, string> = {
   bsc_say_weekly:               'the newest of each week for {n} weeks',
   bsc_say_monthly:              'the newest of each month for {n} months',
   bsc_say_yearly:               'the newest of each year for {n} years',
+  bsc_page_schedules:           'Set when backups run automatically.',
+  bsc_page_storage_title:       'Storage for backups',
+  bsc_page_storage:             'How much space the backups may use.',
+  bsc_page_protection:          'Encryption and deletion protection of the backups.',
+  bsc_breadcrumb:               'Breadcrumb',
 };

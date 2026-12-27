@@ -1,21 +1,21 @@
-/** Settings tab "Aufbewahrung": how long the backups of every schedule and the manual ones are kept. */
+/** Tab "Aufbewahrung" of the backup settings: how long the backups of every schedule and the manual ones are kept. */
 import { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Calendar, ChevronDown, History, Lock, type LucideIcon } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
-import { useReportDirty } from '../../components/EditPanel.js';
 import { WriteGuard } from '../../components/Can.js';
 import { useUnsavedChanges } from '../../hooks/useUnsavedChanges.js';
 import { useT } from '../../i18n/useT.js';
 import type { TranslationKey } from '../../i18n/translations.js';
 import { errorMessage } from '../../lib/errors.js';
 import {
-  cronIntervalDays, estimateKeptRuns, fill, keepForm, parseKeepForm, retentionSentence, KEEP_FIELDS, KEEP_REASON_KEYS,
+  cronIntervalDays, estimateKeptRuns, fill, keepForm, parseKeepForm, retentionSentence, settingsPath, KEEP_FIELDS, KEEP_REASON_KEYS,
   type KeepField, type KeepForm, type KeepRules, type RetentionPreview,
 } from '../../lib/backupOverview.js';
 import { ManualRetention } from './ManualRetention.js';
-import { openSettingsTab, scheduleCardId, BACKUPS_KEY, LoadError, useBackupWrite, useFmt, useSchedules, type BackupSchedule } from './shared.js';
+import { scheduleCardId, BACKUPS_KEY, LoadError, useBackupWrite, useFmt, useSchedules, type BackupSchedule } from './shared.js';
 
 const RULE_LABELS: Record<KeepField, TranslationKey> = {
   keepLast: 'bsc_ret_last', keepDaily: 'bsc_ret_daily', keepWeekly: 'bsc_ret_weekly', keepMonthly: 'bsc_ret_monthly', keepYearly: 'bsc_ret_yearly',
@@ -26,7 +26,7 @@ type Report = (id: string, dirty: boolean) => void;
 export function RetentionTab({ canWriteManual }: { canWriteManual: boolean }) {
   const t = useT();
   const { data: schedules, isError, refetch } = useSchedules(true);
-  // the panel keeps one unsaved flag per tab, so the cards are collected here
+  // one leave guard for all cards and the manual rule
   const [dirty, setDirty] = useState<ReadonlySet<string>>(new Set());
   const report = useCallback<Report>((id, isDirty) => setDirty((prev) => {
     if (prev.has(id) === isDirty) return prev;
@@ -34,27 +34,30 @@ export function RetentionTab({ canWriteManual }: { canWriteManual: boolean }) {
     if (isDirty) next.add(id); else next.delete(id);
     return next;
   }), []);
-  useReportDirty(dirty.size > 0);
   useUnsavedChanges(dirty.size > 0);
+  const navigate = useNavigate();
+  const { hash } = useLocation();
+  const loaded = !!schedules;
+  // "Ändern" of a schedule: its card, once it is there
+  useEffect(() => {
+    const el = loaded && hash ? document.getElementById(hash.slice(1)) : null;
+    el?.scrollIntoView({ block: 'start' });
+    el?.focus();
+  }, [loaded, hash]);
 
   return (
     <div className="space-y-6">
-      <div>
-        <h3 className="text-base font-semibold text-fg">{t('bsc_ret_title')}</h3>
-        <p className="mt-0.5 text-sm text-fg-muted">{t('bsc_ret_desc')}</p>
-      </div>
-
       <section aria-labelledby="bk-ret-schedules" className="space-y-3">
         <h4 id="bk-ret-schedules" className="text-sm font-semibold text-fg">{t('bkp_set_schedules')}</h4>
         {!schedules ? (isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>)
           : schedules.length === 0 ? (
             <p className="text-sm text-fg-muted">
               {t('bsc_ret_none')}{' '}
-              <button type="button" className="text-accent-fg underline hover:no-underline" onClick={() => openSettingsTab('schedules')}>{t('bsc_ret_to_schedules')}</button>
+              <button type="button" className="text-accent-fg underline hover:no-underline" onClick={() => navigate(settingsPath('schedules'))}>{t('bsc_ret_to_schedules')}</button>
             </p>
           ) : (
             <WriteGuard area="servers">
-              <ul className="space-y-3">
+              <ul className="grid grid-cols-1 items-start gap-3 xl:grid-cols-2">
                 {schedules.map((s) => <RetentionCard key={s.id} schedule={s} report={report} />)}
               </ul>
             </WriteGuard>
@@ -153,7 +156,7 @@ function RulesForm({ schedule: s, report }: { schedule: BackupSchedule; report: 
       <div key={k}>
         <label htmlFor={id} className="field-label">{label}</label>
         <div className="flex items-center gap-2">
-          <input id={id} {...(unit ? {} : { placeholder: t('bsc_ret_count') })} inputMode="numeric" autoComplete="off" className="input w-24 tabular-nums" value={keep[k]}
+          <input id={id} {...(unit ? {} : { placeholder: t('bsc_ret_count') })} inputMode="numeric" autoComplete="off" className={`input tabular-nums ${unit ? 'w-24' : 'w-full min-w-0'}`} value={keep[k]}
             onChange={(e) => setKeep({ ...keep, [k]: e.target.value })} aria-invalid={bad} {...(bad ? { 'aria-describedby': `${id}-err` } : {})} />
           {unit && <span className="text-fg-muted">{unit}</span>}
         </div>
@@ -168,7 +171,7 @@ function RulesForm({ schedule: s, report }: { schedule: BackupSchedule; report: 
       <button type="button" className="inline-flex items-center gap-1 text-accent-fg" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronDown size={14} className={open ? 'rotate-180' : ''} aria-hidden="true" />{t('bsc_ret_more')}
       </button>
-      {open && <div className="flex flex-wrap gap-3">{KEEP_FIELDS.map((k) => field(k, t(RULE_LABELS[k])))}</div>}
+      {open && <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-3">{KEEP_FIELDS.map((k) => field(k, t(RULE_LABELS[k])))}</div>}
       {rules && <p className="text-fg-muted">{retentionSentence(rules, t)}</p>}
       {kept !== null && <p className="text-xs text-fg-muted">{estimate(kept)}</p>}
       <div className="flex flex-wrap gap-2">

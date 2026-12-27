@@ -482,3 +482,19 @@ export function retentionSentence(r: KeepRules, t: (key: TranslationKey) => stri
     .flatMap(([field, key]) => (r[field] ? [fill(t(key), { n: r[field]! })] : []));
   return fill(t('bsc_say_days'), { days: r.retentionDays }) + (parts.length ? ` ${t('bsc_say_also')} ${parts.join(', ')}.` : '');
 }
+
+// ─── Address of the settings page ───────────────────────────────────────────
+
+export const SETTINGS_TABS = ['schedules', 'retention', 'storage', 'protection'] as const;
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
+
+export const settingsPath = (tab: SettingsTab, anchor?: string): string => `/backups/settings/${tab}${anchor ? `#${anchor}` : ''}`;
+
+export const settingsTabOf = (param: string | undefined): SettingsTab | null => SETTINGS_TABS.find((t) => t === param) ?? null;
+
+/** The tab in which something can be done about a health reason. */
+export function settingsTabOfReason(code: string): SettingsTab {
+  if (code.startsWith('key-')) return 'protection';
+  if (code.startsWith('copy-') || code === 'temp-space-low') return 'storage';
+  return code === 'expiry-failed' ? 'retention' : 'schedules';
+}

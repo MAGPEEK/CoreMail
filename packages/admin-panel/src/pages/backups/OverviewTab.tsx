@@ -6,12 +6,11 @@ import { useT } from '../../i18n/useT.js';
 import { fmtNum } from '../../lib/format.js';
 import {
   calendarKeyTarget, cronIntervalDays, fill, healthReasonKey, monthWeeks, scopeKey, shiftMonth, utcToday,
-  HEALTH_LABELS, RESULT_LABELS, type SuggestionKind, type BackupOverview, type BackupRun, type CalendarDay, type HealthReason,
+  HEALTH_LABELS, RESULT_LABELS, settingsTabOfReason, type SettingsTab, type SuggestionKind, type BackupOverview, type BackupRun, type CalendarDay, type HealthReason,
 } from '../../lib/backupOverview.js';
 import { dailyCopies } from '../../lib/backupImport.js';
 import { useImportState } from './ImportSection.js';
-import { ScheduleEditor } from './ScheduleEditor.js';
-import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_BOX, TONE_TEXT, useFmt, useSchedules, openSettingsTab, scheduleCardId, type Fmt } from './shared.js';
+import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_BOX, TONE_TEXT, useFmt, useSchedules, type Fmt } from './shared.js';
 
 const LINK = 'underline hover:no-underline';
 
@@ -31,18 +30,16 @@ export function OverviewTab(props: {
   onDay: (day: string) => void;
   onAllRuns: () => void;
   onMailboxes: (show: 'none' | 'failed' | null) => void;
-  onSettings: (() => void) | null;
+  /** Opens a tab of the settings, `create`: with the editor for a new schedule of that kind. */
+  onSettings: ((tab: SettingsTab, create?: SuggestionKind) => void) | null;
 }) {
   const t = useT();
   const fmt = useFmt();
   const [month, setMonth] = useState(() => utcToday().slice(0, 7));
   const { data, isError, refetch } = useOverview(month);
-  const [creating, setCreating] = useState<SuggestionKind | null>(null);
-  const [created, setCreated] = useState<string | null>(null);
   const running = props.runs.find((r) => r.result === 'running');
   // schedules and the import belong to the operation of the server, like the settings
-  const { data: loaded } = useSchedules(props.onSettings !== null);
-  const schedules = loaded ?? [];
+  const { data: schedules = [] } = useSchedules(props.onSettings !== null);
   const { data: imports } = useImportState(props.onSettings !== null);
   const importing = imports?.run?.status === 'RUNNING' ? imports.run : null;
   const copies = dailyCopies(schedules, cronIntervalDays);
@@ -59,14 +56,13 @@ export function OverviewTab(props: {
   const reasonAction = (r: HealthReason): ReactNode => {
     if (r.code === 'mailboxes-without-backup') return <button type="button" className={LINK} onClick={() => props.onMailboxes('none')}>{t('bkp_show_mailboxes')}</button>;
     if (r.code === 'no-full-schedule' || r.code === 'no-system-schedule') {
-      // the editor reads the schedules once: the suggestion needs them
-      if (props.canManage) return <button type="button" className={LINK} disabled={!loaded} onClick={() => setCreating(r.code === 'no-full-schedule' ? 'full' : 'system')}>{t('bsc_create')}</button>;
+      if (props.canManage && props.onSettings) return <button type="button" className={LINK} onClick={() => props.onSettings!('schedules', r.code === 'no-full-schedule' ? 'full' : 'system')}>{t('bsc_create')}</button>;
     } else if (r.code.startsWith('last-run') || r.code === 'full-backup-stale') {
       return <button type="button" className={LINK} onClick={props.onAllRuns}>{t('bkp_show_runs')}</button>;
     } else if (r.code.startsWith('store-check') || r.code === 'store-verify-failed' || r.code.startsWith('store-gc')) {
       return null; // nothing in the settings helps
     }
-    return props.onSettings && <button type="button" className={LINK} onClick={props.onSettings}>{t('bkp_open_settings')}</button>;
+    return props.onSettings && <button type="button" className={LINK} onClick={() => props.onSettings!(settingsTabOfReason(r.code))}>{t('bkp_open_settings')}</button>;
   };
 
   const { health, mailboxes, storage, lastRun, nextRunAt, failedRuns } = data;
@@ -102,13 +98,8 @@ export function OverviewTab(props: {
           </p>
         )}
       </section>
-      {created && props.onSettings && (
-        <Notice tone="info" action={<button type="button" className={LINK} onClick={() => { props.onSettings!(); openSettingsTab('retention', scheduleCardId(created)); }}>{t('bsc_ret_set')}</button>}>
-          {t('bsc_ret_created')}
-        </Notice>
-      )}
       {copies.length > 0 && (
-        <Notice tone="info" action={props.onSettings && <button type="button" className={LINK} onClick={props.onSettings}>{t('bkp_open_settings')}</button>}>
+        <Notice tone="info" action={props.onSettings && <button type="button" className={LINK} onClick={() => props.onSettings!('schedules')}>{t('bkp_open_settings')}</button>}>
           {fill(t('bkp_daily_copies'), { names: copies.map((s) => s.name).join(', ') })}
         </Notice>
       )}
@@ -141,7 +132,6 @@ export function OverviewTab(props: {
       <Calendar month={month} onMonth={setMonth} fmt={fmt} onDay={props.onDay}
         days={data.calendar.month === month ? data.calendar.days : null} />
       <button type="button" className="btn-secondary" onClick={props.onAllRuns}>{t('bkp_all_runs')}</button>
-      {creating && <ScheduleEditor initial={null} prefill={creating} onClose={() => setCreating(null)} onCreated={setCreated} />}
     </div>
   );
 }
