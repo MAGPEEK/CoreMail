@@ -172,6 +172,11 @@ app.put('/backup/admin/settings/storage', requireAdmin, async (req, res) => {
   res.json(await storageRoom());
 });
 
+// POST /backup/admin/settings/storage/detect — ask the storage again how much room it has (no input: what is asked comes from the configuration)
+app.post('/backup/admin/settings/storage/detect', requireAdmin, async (_req, res) => {
+  res.json(await storageRoom(new Date(), { force: true }));
+});
+
 // PUT/DELETE /backup/admin/jobs/:id/pin — a pinned run survives every retention rule and cannot be deleted
 app.put('/backup/admin/jobs/:id/pin', requireAdmin, async (req, res) => {
   const parsed = parsePinNote(req.body);

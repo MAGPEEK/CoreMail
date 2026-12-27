@@ -172,6 +172,11 @@ spec:
             # Backups: AES-256-GCM key (unset = derived from JWT_SECRET + PEPPER, warning)
             - name: BACKUP_ENCRYPTION_KEY
               valueFrom: { secretKeyRef: { name: {{ $secret }}, key: BACKUP_ENCRYPTION_KEY, optional: true } }
+            {{- with ($a.backup.storageMetricsTokenSecret | default dict).name }}
+            # Token for the metrics of the backup storage (docs/backup.md section 5d)
+            - name: BACKUP_STORAGE_METRICS_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: {{ $a.backup.storageMetricsTokenSecret.key | default "token" }} } }
+            {{- end }}
             # rspamd controller password the app sends (bundled rspamd gets the same key)
             - name: RSPAMD_CONTROLLER_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ $secret }}, key: RSPAMD_CONTROLLER_PASSWORD, optional: true } }

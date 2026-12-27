@@ -1,12 +1,14 @@
 /**
- * Room for the monthly ZIP copy. An object store does not say how much is left, so an admin can enter the
- * storage available for backups (BackupSettings.storageBudgetBytes; null = not known, nothing is checked).
+ * Room for the monthly ZIP copy. The storage available for backups is read from the storage where it tells
+ * (storage-detect.ts); what an admin entered (BackupSettings.storageBudgetBytes) is the fallback and an optional
+ * lower limit. Neither known = nothing is checked.
  * The copy never uses the reserve of the incremental backups and is skipped when it does not fit.
  */
 import { prisma } from '@coremail/storage';
 import { isSnapshotKey } from '../store/object-codec.js';
 import { dailyGrowth, isImported, metaOf } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
+import { detectCapacity, type Capacity } from './storage-detect.js';
 
 /** Size of a ZIP archive against the size of the messages in it (measured, docs/plans/backup-incremental.md). */
 const ZIP_RATIO = 0.78;
@@ -31,12 +33,31 @@ export const storeReserve = (budget: number, dailyBytes: number | null): number 
 export const missingRoom = (r: { budget: number | null; used: number; reserve: number }, needed: number): number =>
   (r.budget === null ? 0 : Math.max(0, r.used + needed + r.reserve - r.budget));
 
+/**
+ * What backups may fill as far as the storage tells: what they use now plus what is free there (the rest of the
+ * volume may belong to other data); null = the storage does not tell. `used` is on both sides of every check, so
+ * only the free space decides, also while the count of the used bytes is behind.
+ */
+export const detectedRoom = (c: Pick<Capacity, 'freeBytes'>, used: number): number | null => (c.freeBytes === null ? null : used + c.freeBytes);
+
+/** The smaller of what was detected and what an admin allows; one of them alone counts as it is. */
+export const effectiveBudget = (detected: number | null, limit: number | null): number | null =>
+  (detected === null ? limit : limit === null ? detected : Math.min(detected, limit));
+
 export interface StorageRoom {
+  /** What an admin entered: the limit, and the budget when the storage tells nothing. */
   storageBudgetBytes: number | null;
+  /** What the checks use (effectiveBudget); null = not known, nothing is checked. */
+  budgetBytes: number | null;
+  /** `source`: where the budget comes from; 'manual' = nothing detected, the entered value counts. */
+  detection: { totalBytes: number | null; freeBytes: number | null; usedBytes: number; source: Capacity['source'] | 'manual'; detectedAt: Date; detail?: string };
   /** Everything stored now, also the previous copy and copies under Object Lock. */
   usedBytes: number;
   reserveBytes: number;
-  copy: { expectedBytes: number; fits: boolean; missingBytes: number };
+  /** `storedBytes`: the monthly copies stored now; the previous one goes only after the new one was read back. */
+  copy: { expectedBytes: number; fits: boolean; missingBytes: number; storedBytes: number };
+  /** Most that is stored at once while the next monthly copy is written. */
+  peakBytes: number;
 }
 
 /**
@@ -55,8 +76,9 @@ async function expectedCopyBytes(): Promise<number> {
   return Math.max(Math.ceil(Number(logical) * ZIP_RATIO), last);
 }
 
-export async function storageRoom(now: Date = new Date()): Promise<StorageRoom> {
-  const [settings, archives, counted, runs, expectedBytes] = await Promise.all([
+export async function storageRoom(now: Date = new Date(), opts: { force?: boolean } = {}): Promise<StorageRoom> {
+  const [capacity, settings, archives, counted, runs, expectedBytes] = await Promise.all([
+    detectCapacity(opts),
     prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storageBudgetBytes: true } }),
     prisma.backupJob.findMany({ where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, select: { downloadUrl: true, sizeBytes: true, progressMeta: true } }),
     prisma.backupStoreRun.findFirst({ where: { kind: 'check', bytesTotal: { not: null } }, orderBy: { startedAt: 'desc' }, select: { bytesTotal: true } }),
@@ -66,11 +88,18 @@ export async function storageRoom(now: Date = new Date()): Promise<StorageRoom> 
     }),
     expectedCopyBytes(),
   ]);
-  const budget = settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes);
+  const limit = settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes);
   const used = archives.reduce((n, a) => n + archiveBytes(a, counted !== null), Number(counted?.bytesTotal ?? 0n));
+  const budget = effectiveBudget(detectedRoom(capacity, used), limit);
   const reserve = storeReserve(budget ?? 0, dailyGrowth(runs.filter((r) => !isImported(r)).map((r) => ({ createdAt: r.createdAt, sizeBytes: Number(r.sizeBytes ?? 0n) }))));
   const missingBytes = missingRoom({ budget, used, reserve }, expectedBytes);
-  return { storageBudgetBytes: budget, usedBytes: used, reserveBytes: reserve, copy: { expectedBytes, fits: missingBytes === 0, missingBytes } };
+  const { source, ...measured } = capacity;
+  return {
+    storageBudgetBytes: limit, budgetBytes: budget, usedBytes: used, reserveBytes: reserve,
+    detection: { ...measured, usedBytes: used, source: source === 'unknown' && limit !== null ? 'manual' : source },
+    copy: { expectedBytes, fits: missingBytes === 0, missingBytes, storedBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0) },
+    peakBytes: used + expectedBytes,
+  };
 }
 
 const MIN_BUDGET = 1024 ** 3;

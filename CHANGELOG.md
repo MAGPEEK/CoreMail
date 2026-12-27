@@ -11,6 +11,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- Backups: the server finds out by itself how much storage is available for backups. With the bundled object store (Docker Compose and the Helm chart) nothing has to be set. For another storage, new optional settings name a mounted directory (`BACKUP_STORAGE_PATH`) or a metrics address (`BACKUP_STORAGE_METRICS_URL`, with `BACKUP_STORAGE_METRICS_TOKEN` / `_TOKEN_FILE`, `BACKUP_STORAGE_METRICS_TOTAL` / `_FREE`, `BACKUP_STORAGE_ASK_ENDPOINT`); chart values `app.backup.storagePath`, `storageMetricsUrl`, `storageMetricsTokenSecret`. An external S3-compatible provider cannot be read; the page says so. Details: docs/backup.md section 5d.
+- Backups: `GET /admin/backups/settings/storage` also returns `budgetBytes`, `detection`, `copy.storedBytes` and `peakBytes`. `POST /admin/backups/settings/storage/detect` asks the storage again (write access on servers, audit `backup.storage.detect`).
+
+### Changed
+
+- Backups: the tab "Speicher" of the backup settings shows the storage that was found, with its source and the time of the last check, a bar with what is used, what the next monthly ZIP copy needs, the reserve and what is free, and what happens during a run. The value an administrator entered is now an optional upper limit: the smaller of it and the storage that was found counts. Where nothing can be read it is the available storage as before, so existing installations behave as before. Where the storage can be read and no limit is set, the monthly ZIP copy is now skipped when it does not fit into the free space; before, nothing was checked there.
+- Backups: the overview shows the storage available for backups also when it was read from the storage and no limit is set.
+
 ---
 
 ## [10.26.0] — 2026-12-27 — Backup & Restore: keep rules, guided restore of single items, incremental backup

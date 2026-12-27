@@ -385,8 +385,12 @@ GET  /api/v1/admin/backups/store/import       newest import and newest dry run
 POST /api/v1/admin/backups/store/import?dryRun=1      count only (202 { runId, dryRun: true })
 POST /api/v1/admin/backups/store/import       take over old ZIP backups (409 STORE_IMPORT_RUNNING while one runs)
 DELETE /api/v1/admin/backups/store/import     stop after the current archive (409 STORE_IMPORT_IDLE)
-GET  /api/v1/admin/backups/settings/storage   storage available and used, room for the monthly copy
+GET  /api/v1/admin/backups/settings/storage   storage available and used, room for the monthly copy; `storageBudgetBytes`
+                                              (the limit), `budgetBytes` (what is checked against), `detection`
+                                              { totalBytes, freeBytes, usedBytes, source: volume | endpoint | manual | unknown,
+                                              detectedAt, detail? }, `copy.storedBytes`, `peakBytes`
 PUT  /api/v1/admin/backups/settings/storage   { "storageBudgetBytes": number | null }, at least 1 GiB
+POST /api/v1/admin/backups/settings/storage/detect   ask the storage again (no body is used); answers like the GET
 ```
 
 - **Store** (in the backup bucket): `objects/<key id>/<aa>/<name>` holds one object per distinct
@@ -532,8 +536,9 @@ of the store. Only the newest copy is kept.
   its lock. A pinned copy stays.
 - So two copies exist during a run. With Object Lock, up to 1 + ⌈lock days / 30⌉ copies exist at the same time; the
   form of the Object Lock setting shows the number and the size.
-- An object store does not tell how much room it has. An administrator of the organisation can enter it (settings,
-  "Speicher"). A copy then starts only when used + expected copy + reserve fit. The reserve for the incremental
+- The storage available for backups is read from the storage where it tells (section 5d). An administrator of the
+  organisation can also set a limit (settings, "Speicher"); the smaller of the two counts, and where the storage tells
+  nothing the limit is the budget. A copy then starts only when used + expected copy + reserve fit. The reserve for the incremental
   backups is the growth of 30 days, at least 10 % of the budget; the first incremental run and backups taken over from
   a ZIP do not count as growth. Otherwise the run is `SKIPPED`, the previous copy
   stays, and the overview warns: `copy-skipped`, or `copy-missing` when there is no copy at all. The incremental
@@ -541,6 +546,93 @@ of the store. Only the newest copy is kept.
 - The expected size is that of the last complete copy, or of the newest one when that is larger; before the first
   complete one it is estimated from the messages.
 - The copy is in the same bucket as the other backups. It does not replace an off-site copy (section 5).
+
+## 5d. Storage available for backups
+
+The S3 protocol has no call for capacity or free space. CoreMail therefore asks up to three sources. All of them are
+named by the configuration of the backup-service only; nothing of a request reaches a path or an address.
+
+| Deployment | What is read without any setting | What it needs otherwise |
+|---|---|---|
+| Docker Compose with the bundled object store | total and free bytes, from the metrics of the bundled object store at `S3_ENDPOINT`, with the credentials the backups already use | nothing |
+| Kubernetes with the chart and the bundled object store | the same | nothing |
+| A self-hosted S3-compatible store that offers metrics in the Prometheus text format | nothing | `BACKUP_STORAGE_METRICS_URL` (and a token if the store wants one); the address must be reachable from the app container |
+| A store whose data directory is on a volume of the same host | nothing | mount that volume read-only into the app container and set `BACKUP_STORAGE_PATH` |
+| An external S3-compatible provider | nothing: it cannot be read | set the limit in the settings; the tab says that the size cannot be read |
+
+Settings (environment of the app container, all optional):
+
+| Variable | Meaning |
+|---|---|
+| `BACKUP_STORAGE_PATH` | Directory on the volume that holds the backups. Read with `statfs`: size of the volume or of its quota, and what is free. Asked first. |
+| `BACKUP_STORAGE_METRICS_URL` | `http://` or `https://` address that answers metrics in the Prometheus text format. Replaces the look at `S3_ENDPOINT`. No user name or password in the address. |
+| `BACKUP_STORAGE_METRICS_TOKEN`, `BACKUP_STORAGE_METRICS_TOKEN_FILE` | Bearer token for that address, as a value or as a file (for a mounted secret). |
+| `BACKUP_STORAGE_METRICS_TOTAL`, `BACKUP_STORAGE_METRICS_FREE` | Names of the two metrics (bytes) when the store uses other names than the known ones (`minio_cluster_capacity_usable_total_bytes` / `..._free_bytes`, `garage_local_disk_total` / `garage_local_disk_avail`). Set both. Each must have exactly one sample in the answer; a name with several samples (one per mount, for example) is not used. |
+| `BACKUP_STORAGE_ASK_ENDPOINT` | `true` = ask `S3_ENDPOINT` for the metrics of the bundled object store also when its address is not inside the own network (see the rules). |
+
+Rules:
+
+- The figures are those of the **whole** volume or storage. Where other data shares it (mail objects, another
+  application), the free space is shared too. The room for backups is therefore "used by backups + free": only the
+  free space decides whether the monthly copy fits. The tab says so next to the number.
+- Without a limit, an installation that was never checked before is checked now: the copy is skipped when it and the
+  reserve (at least 10 % of the room) do not fit into the free space.
+- A store with several nodes answers with the figures of the node that was asked (`garage_local_disk_*`: the data
+  directories of that node, added up). That is what the backups can use only when every node holds a full copy and
+  the nodes are equal in size; with another layout set the limit by hand or name metrics of the whole cluster.
+- `BACKUP_STORAGE_PATH` must be a mounted volume. When the mount is missing, the directory below it answers with the
+  size of the container's own disk.
+- Budget = the smaller of that room and the limit of the settings. Nothing readable: the limit alone, as before this
+  feature. Neither: nothing is checked, as before.
+- An answer is used only when it can be true (total > 0, 0 ≤ free ≤ total). The look takes at most 5 seconds per
+  source (also for a directory on a network mount that does not answer), reads at most 2 MB, follows no redirect and
+  is cached for 5 minutes. "Neu ermitteln" and the start of a monthly copy ask again, at most every 10 seconds. It
+  never fails a backup: what cannot be read is "unknown", logged once per change.
+- `detection.detail` of `GET /settings/storage` says why nothing was read: `path-not-readable`, `bad-address`,
+  `unreachable`, `timeout`, `http-<status>`, `answer-too-large`, `no-capacity-metrics`, `implausible`,
+  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`, each with its source in front
+  (`volume:`, `endpoint:`).
+- The look at `S3_ENDPOINT` sends a token that is signed with the secret key of the backups and valid for one
+  minute; the key itself is never sent. It is sent only to an address inside the own network: a name without a dot
+  (a Compose or Kubernetes service), a name ending in `.svc`, `.svc.cluster.local`, `.local`, `.internal`, `.lan`,
+  `.home.arpa` or `.localhost`, or a private or loopback IP address. Any other address is not asked (`not-asked`)
+  unless `BACKUP_STORAGE_ASK_ENDPOINT=true`. With `BACKUP_STORAGE_METRICS_URL` set, nothing derived from those
+  credentials goes anywhere.
+
+Example: a store in another namespace of the same cluster, metrics on port 3903 of its headless service.
+
+```yaml
+# 1. In the namespace of the store: let the CoreMail app pods reach the metrics port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-coremail-storage-metrics
+  namespace: <namespace of the store>
+spec:
+  podSelector:
+    matchLabels: { <labels of the store pods> }   # kubectl -n <namespace> get pods --show-labels
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: coremail }
+          podSelector:
+            matchLabels: { app.kubernetes.io/component: app }   # labels of the CoreMail app pod
+      ports:
+        - { port: 3903, protocol: TCP }
+```
+
+```yaml
+# 2. Chart values (or the same two variables in the environment of the container "coremail").
+app:
+  backup:
+    storageMetricsUrl: "http://<headless service>.<namespace>.svc.cluster.local:3903/metrics"
+    # only when the store asks for a token on its metrics:
+    storageMetricsTokenSecret: { name: coremail-storage-metrics, key: token }
+```
+
+Where the namespace of the store also restricts egress or the CoreMail namespace has its own egress policy, the same
+port must be allowed there. The chart's own policy leaves the egress of the app pod open.
 
 ## 5c. Taking over old ZIP backups
 

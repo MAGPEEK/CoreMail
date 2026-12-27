@@ -122,7 +122,7 @@ export function useRecommendedSetup() {
     isPending: setup.isPending,
     ask: async () => {
       const room = await qc.fetchQuery({ queryKey: [BACKUPS_KEY, 'storage'], queryFn: fetchStorageRoom }).catch(() => null);
-      const fits = !room || room.storageBudgetBytes === null ? t('bks_no_budget')
+      const fits = !room || room.budgetBytes === null ? t('bks_no_budget')
         : room.copy.fits ? t('bks_copy_fits') : fill(t('bks_copy_missing'), { size: fmt.bytes(room.copy.missingBytes) });
       if (await confirm({
         title: t('bkp_setup_title'), message: `${fill(t('bkp_setup_msg'), { size: fmt.bytes(room?.copy.expectedBytes ?? null) })} ${fits}`,

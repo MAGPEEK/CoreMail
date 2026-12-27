@@ -115,6 +115,12 @@ app:
   backup:
     schedule: "0 2 * * *"
     retentionDays: 30
+    # Storage available for backups (docs/backup.md section 5d). The bundled object store tells by
+    # itself; set these only for another storage.
+    storagePath: ""            # BACKUP_STORAGE_PATH: directory of a volume mounted with app.extraVolumeMounts
+    storageMetricsUrl: ""      # BACKUP_STORAGE_METRICS_URL: metrics in the Prometheus text format
+    # BACKUP_STORAGE_METRICS_TOKEN from an existing Secret (only when the storage wants a token)
+    storageMetricsTokenSecret: { name: "", key: token }
   retentionSchedule: "0 3 * * *"
   ldapAllowInsecure: false
   # JMAP_CORS_ORIGINS — comma-separated allow-list of browser origins

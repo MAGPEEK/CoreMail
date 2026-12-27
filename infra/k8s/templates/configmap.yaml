@@ -65,6 +65,12 @@ data:
   # Schedules (cron, UTC)
   BACKUP_SCHEDULE: {{ $a.backup.schedule | quote }}
   BACKUP_RETENTION_DAYS: {{ $a.backup.retentionDays | quote }}
+  {{- with $a.backup.storagePath }}
+  BACKUP_STORAGE_PATH: {{ . | quote }}
+  {{- end }}
+  {{- with $a.backup.storageMetricsUrl }}
+  BACKUP_STORAGE_METRICS_URL: {{ . | quote }}
+  {{- end }}
   RETENTION_SCHEDULE: {{ $a.retentionSchedule | quote }}
 
   {{- with $a.publicUrl }}

@@ -384,12 +384,24 @@ function startRun(scope, o = {}) {
 }
 
 const COPY_BYTES = 260e9;
-/** To try: a budget below 700 GB makes the ZIP copy not fit. */
+/**
+ * States to try. Detected (default): the storage reports 2 TB with 900 GB free. MOCK_STORAGE=unknown: it reports
+ * nothing, only a limit gives a budget. Limit set: switch it on in the tab. Copy does not fit: a limit below 750 GB.
+ */
+const STORAGE_DETECTED = process.env.MOCK_STORAGE !== 'unknown';
+let storageCheckedAt = new Date().toISOString();
 function storageRoom() {
-  const budget = backupState.storageBudgetBytes;
-  const [usedBytes, reserveBytes] = [410e9, Math.max((budget ?? 0) / 10, 9e9)];
+  const limit = backupState.storageBudgetBytes;
+  const usedBytes = 410e9;
+  const detected = STORAGE_DETECTED ? { totalBytes: 2000e9, freeBytes: 900e9, source: 'endpoint' } : { totalBytes: null, freeBytes: null, source: limit === null ? 'unknown' : 'manual', detail: 'endpoint:no-capacity-metrics' };
+  const room = detected.freeBytes === null ? null : usedBytes + detected.freeBytes;
+  const budget = room === null ? limit : limit === null ? room : Math.min(room, limit);
+  const reserveBytes = Math.max((budget ?? 0) / 10, 9e9);
   const missingBytes = budget === null ? 0 : Math.max(0, usedBytes + COPY_BYTES + reserveBytes - budget);
-  return { storageBudgetBytes: budget, usedBytes, reserveBytes, copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes } };
+  return {
+    storageBudgetBytes: limit, budgetBytes: budget, usedBytes, reserveBytes, detection: { ...detected, usedBytes, detectedAt: storageCheckedAt },
+    copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes, storedBytes: 240e9 }, peakBytes: usedBytes + COPY_BYTES,
+  };
 }
 
 /** Import of old ZIP backups: six archives, one second each; the counts of the skipped ones are fixed. */
@@ -574,6 +586,10 @@ function backups(method, path, query, body) {
   }
   if (path === '/settings/storage') {
     if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
+    return storageRoom();
+  }
+  if (path === '/settings/storage/detect') {
+    storageCheckedAt = new Date().toISOString();
     return storageRoom();
   }
   if (path === '/store/import') {
