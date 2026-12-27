@@ -180,8 +180,9 @@ test('VIEW_ONLY_ORG is rejected on every mutating admin route', async () => {
   // read tokens only — routes/mcp.test.ts); listed explicitly, nothing else is exempt.
   const personal = new Set(PERSONAL_ADMIN_WRITES.map((r) => r.replace(/:(\w+)\??/g, 'c0000000000000000000000x1')));
   assert.equal(personal.size, 2);
-  // a dry run that is a POST only because of its body: writes and deletes nothing
-  const dryRuns = new Set(['POST /api/v1/admin/backups/schedules/c0000000000000000000000x1/retention-preview']);
+  // dry runs that delete nothing; the collector without ?confirm= is one, with it ORGANIZATION_MANAGEMENT only
+  const dryRuns = new Set(['POST /api/v1/admin/backups/schedules/c0000000000000000000000x1/retention-preview', 'POST /api/v1/admin/backups/store/gc']);
+  assert.equal((await call('POST', '/api/v1/admin/backups/store/gc?confirm=r1', 'VIEW_ONLY_ORG')).status, 403);
   const failures: string[] = [];
   for (const r of enumerateRoutes()) {
     if (r.method === 'GET' || r.method === 'HEAD') continue;

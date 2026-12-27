@@ -35,8 +35,8 @@ const MAILBOX_DATA_LISTINGS: ReadonlyArray<RegExp> = [
 ];
 /** Pinning a backup (case work) is open to COMPLIANCE_MANAGEMENT as well. */
 const PIN_ROUTE = /^\/backup\/admin\/jobs\/[^/]+\/pin\/?$/;
-/** A dry run: POST because of its body, but only a read. */
-const PREVIEW_ROUTE = /^\/backup\/admin\/schedules\/[^/]+\/retention-preview\/?$/;
+/** Dry runs: POST, but only a read. The handler of /store/gc lets only ORGANIZATION_MANAGEMENT run a pass that deletes. */
+const PREVIEW_ROUTE = /^\/backup\/admin\/(schedules\/[^/]+\/retention-preview|store\/gc)\/?$/;
 
 /**
  * 9.1: also tested against the lower-cased path — a second guard next to the
@@ -53,7 +53,7 @@ export function isMailboxDataRoute(path: string): boolean {
  *  - ORGANIZATION_MANAGEMENT: everything
  *  - SERVER_MANAGEMENT: everything except mailbox content (per-mailbox backup, downloads, import)
  *  - COMPLIANCE_MANAGEMENT: mailbox content + the listings needed to use it, pinning
- *  - VIEW_ONLY_ORG: read-only listings and the retention preview, no downloads
+ *  - VIEW_ONLY_ORG: read-only listings and the dry runs, no downloads
  * `path` is the request path.
  */
 export function isBackupAdmin(role: string | undefined, method: string, path: string): boolean {

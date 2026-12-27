@@ -1,6 +1,6 @@
 import {
   S3Client, ListObjectsV2Command, HeadBucketCommand, CreateBucketCommand, DeleteObjectCommand, GetObjectCommand,
-  GetObjectLockConfigurationCommand, HeadObjectCommand, PutObjectCommand,
+  GetObjectLockConfigurationCommand, HeadObjectCommand, PutObjectCommand, type ListObjectsV2CommandOutput,
 } from '@aws-sdk/client-s3';
 import type { Readable } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -12,8 +12,9 @@ import {
 } from '../crypto/backup-crypto.js';
 import { backupS3Options } from './config.js';
 import { INDEX_SUFFIX } from '../catalogue/index-file.js';
-import type { BackupStore, StoreIo } from '../store/io.js';
-import { isStoreKey, PIM_SUFFIX } from '../store/object-codec.js';
+import { DeleteUnansweredError, type BackupStore, type StoreIo } from '../store/io.js';
+import type { GcAccess, StoredObject } from '../store/gc.js';
+import { isSnapshotKey, isStoreKey, OBJECTS_PREFIX, PIM_SUFFIX } from '../store/object-codec.js';
 import { prisma } from '@coremail/storage';
 import {
   activeRetention, checkDeletable, objectLockParams, objectLockSettingsOf,
@@ -22,8 +23,8 @@ import {
 
 const log = createLogger('backup:s3');
 
-function getClient(): S3Client {
-  return new S3Client(backupS3Options());
+function getClient(options: { maxAttempts?: number } = {}): S3Client {
+  return new S3Client({ ...backupS3Options(), ...options });
 }
 
 let _keyring: BackupKeyring | null = null;
@@ -322,6 +323,18 @@ export function backupStoreIo(): StoreIo {
   const client = getClient();
   // small objects: a request without an answer must not hold the run (and its schedule lock) forever
   const limit = () => ({ abortSignal: AbortSignal.timeout(10 * 60_000) });
+  /** One listing to its end; with a delimiter also the prefixes below. A listing cut off without a way to go on is an error. */
+  async function* pages(prefix: string, delimiter = false): AsyncGenerator<ListObjectsV2CommandOutput> {
+    let token: string | undefined;
+    do {
+      const page = await client.send(new ListObjectsV2Command({
+        Bucket: BUCKET, Prefix: prefix, ...(delimiter ? { Delimiter: '/' } : {}), ...(token ? { ContinuationToken: token } : {}),
+      }), limit());
+      yield page;
+      if (page.IsTruncated && (!page.NextContinuationToken || page.NextContinuationToken === token)) throw new Error('Die Liste des Backup-Speichers ist unvollständig');
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+  }
   return {
     // one client for the run: a new one per message would open a connection each time
     head: (key) => objectSize(key, client, limit()),
@@ -335,12 +348,67 @@ export function backupStoreIo(): StoreIo {
       return Buffer.from(await out.Body!.transformToByteArray());
     },
     async* list(prefix) {
-      let token: string | undefined;
-      do {
-        const result = await client.send(new ListObjectsV2Command({ Bucket: BUCKET, Prefix: prefix, ...(token ? { ContinuationToken: token } : {}) }), limit());
-        for (const obj of result.Contents ?? []) if (obj.Key) yield { key: obj.Key, size: obj.Size ?? 0 };
-        token = result.IsTruncated ? result.NextContinuationToken : undefined;
-      } while (token);
+      for await (const page of pages(prefix)) {
+        for (const obj of page.Contents ?? []) if (obj.Key) yield { key: obj.Key, size: obj.Size ?? 0, ...(obj.LastModified ? { modified: obj.LastModified } : {}) };
+      }
+    },
+    async indexKeys() {
+      const keys: string[] = [];
+      const below: string[] = [];
+      const add = (page: ListObjectsV2CommandOutput): void => { for (const o of page.Contents ?? []) if (o.Key && isSnapshotKey(o.Key)) keys.push(o.Key); };
+      for await (const page of pages('', true)) {
+        add(page);
+        for (const p of page.CommonPrefixes ?? []) if (p.Prefix && !isStoreKey(p.Prefix)) below.push(p.Prefix);
+      }
+      for (const p of below) for await (const page of pages(p)) add(page);
+      return keys;
+    },
+  };
+}
+
+/** Far shorter than the collector's lock (LEASE_TTL_MS). */
+export const DELETE_TIMEOUT_MS = 60_000;
+
+/**
+ * Deletes one object of the deduplicated store — for its collector (GcAccess.remove in store/gc.ts) only,
+ * which knows that no backup lists it. Refuses a locked object and one whose lock cannot be read; false =
+ * stored again or gone since the listing. `client` must not retry: an attempt without an answer may still
+ * be carried out, whatever the next one says.
+ */
+export async function deleteStoreObject(o: StoredObject, mayDelete: () => void, client: S3Client): Promise<boolean> {
+  const { key } = o;
+  if (!key.startsWith(OBJECTS_PREFIX)) throw new Error(`not an object of the backup store: ${key}`);
+  await assertDeletable(key);
+  const limit = () => ({ abortSignal: AbortSignal.timeout(DELETE_TIMEOUT_MS) });
+  try {
+    const { LastModified } = await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key }), limit());
+    // HEAD has whole seconds, the listing may have milliseconds; what is due is at least a day old
+    if (!LastModified || !o.modified || Math.abs(LastModified.getTime() - o.modified.getTime()) >= 2_000) return false;
+  } catch (err) {
+    if (httpStatusOf(err) === 404) return false;
+    throw err;
+  }
+  mayDelete();
+  try {
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }), limit());
+    return true;
+  } catch (err) {
+    const status = httpStatusOf(err) ?? 0;
+    if (status >= 400 && status < 500 && status !== 408) throw err; // refused
+    throw new DeleteUnansweredError(key, { cause: err });
+  }
+}
+
+/** What the collector needs besides the store: deletes over one client, and why it must not run (null = it may). */
+export function collectorAccess(): GcAccess {
+  const client = getClient({ maxAttempts: 1 });
+  return {
+    remove: (o, mayDelete) => deleteStoreObject(o, mayDelete, client),
+    async refusal() {
+      if ((await loadObjectLockSettings()).enabled) return 'Die Objektsperre (Object Lock) ist eingeschaltet';
+      const state = await bucketLockState(true);
+      if (state.available) return 'Der Backup-Bucket hat eine Objektsperre (Object Lock)';
+      return state.reason === 'unreachable' ? 'Der Sperrstatus des Backup-Buckets ist nicht lesbar' : null;
     },
   };
 }

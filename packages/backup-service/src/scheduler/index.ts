@@ -19,9 +19,13 @@ import { runSystemBackup } from './system-backup.js';
 import { currentHost, JobHeartbeat } from './job-progress.js';
 import { dailyExpiry, expireRuns } from './backup-runs.js';
 import { startStoreCheck } from '../store/check.js';
-import { assertSnapshotAllowed, knownFromPrevious, runMailboxSnapshot, snapshotKeys, type SnapshotTarget } from '../store/snapshot.js';
+import { GcRefusedError, startGc } from '../store/gc.js';
+import { shareStore, StoreBusyError, WAIT_MS, type Lease } from '../store/lease.js';
+import { collectorActive } from '../store/runs.js';
+import { startStoreVerify } from '../store/verify.js';
+import { assertSnapshotAllowed, knownFromPrevious, objectsToRenew, runMailboxSnapshot, snapshotKeys, type SnapshotTarget } from '../store/snapshot.js';
 import type { BackupStore } from '../store/io.js';
-import { backupStore, loadObjectLockSettings } from '../upload/s3.js';
+import { backupStore, collectorAccess, loadObjectLockSettings } from '../upload/s3.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
 export { runSystemBackup } from './system-backup.js';
@@ -154,13 +158,36 @@ export function startBackupScheduler() {
   const expiryJob = new CronJob('30 4 * * *', async () => {
     try {
       if (!(await claimSlot(lockRedis(), LOCK_KEYS.dailyExpirySlot))) return;
-      await dailyExpiry();
+      await dailyExpiry().catch((err: unknown) => log.error({ err }, 'Daily backup expiry failed'));
+      await dailyStoreCare();
     } catch (err) {
-      log.error({ err }, 'Daily backup expiry failed');
+      log.error({ err }, 'Daily care of the backup store failed');
     }
   }, null, true, 'UTC');
 
   return { scheduleReloader, retentionJob, expiryJob };
+}
+
+const GC_RETRY_MS = 10 * 60_000;
+const GC_RETRIES = 36; // 6 hours: a nightly backup still running at 04:30 must not keep the collector away for good
+
+/** After the daily expiry: collector, data check, structure check. Nothing before the first incremental backup. */
+export async function dailyStoreCare(retryMs = GC_RETRY_MS): Promise<void> {
+  if (!(await prisma.backupStoreRun.findFirst({ select: { id: true } }))) return;
+  const store = backupStore();
+  for (let i = 0; i <= GC_RETRIES; i++) {
+    try {
+      await (await startGc(store, collectorAccess(), { triggeredBy: 'CRON', dryRun: false, onProblem: notifyGcProblem })).done;
+      break;
+    } catch (err) {
+      const again = err instanceof GcRefusedError && err.code === 'STORE_BUSY' && i < GC_RETRIES;
+      if (!again) { log.warn({ err }, 'Collector of the backup store did not run today'); break; }
+      await new Promise((r) => setTimeout(r, retryMs));
+    }
+  }
+  const damaged = await (await startStoreVerify(store, 'CRON'))?.done ?? 0;
+  const recent = await prisma.backupStoreRun.findFirst({ where: { kind: 'check', status: { not: 'RUNNING' }, startedAt: { gte: new Date(Date.now() - 20 * 3_600_000) } }, select: { id: true } });
+  if (damaged || !recent) await (await startStoreCheck(store, 'CRON', notifyStoreCheckProblem))?.done;
 }
 
 /** 9.3: a clear start-up warning when no automatic mailbox backup is configured. */
@@ -183,19 +210,41 @@ export async function assertSnapshotPossible(): Promise<void> {
   assertSnapshotAllowed((await loadObjectLockSettings()).enabled);
 }
 
+/** A run's hold on the store, for all its mailboxes, and the objects it must store again (read after the lease: the list no longer changes). */
+interface StoreHold { lease: Lease; renew: Map<string, boolean> }
+
+const HOLD_POLL_MS = 2_000;
+
+/** Waits for the collector: for its lock, and for its row in the database should Redis have lost the lock. */
+async function holdStore(store: BackupStore, onWait: () => unknown): Promise<StoreHold> {
+  for (const until = Date.now() + WAIT_MS; ;) {
+    const lease = await shareStore({ onWait });
+    try {
+      if (!(await collectorActive())) return { lease, renew: await objectsToRenew(store) };
+    } catch (err) {
+      await lease.release();
+      throw err;
+    }
+    await lease.release();
+    if (Date.now() >= until) throw new StoreBusyError();
+    await onWait();
+    await new Promise((r) => setTimeout(r, HOLD_POLL_MS));
+  }
+}
+
 /**
  * One mailbox into the deduplicated store; `zipKey` = the key its ZIP archive would have. Returns the
  * columns and progressMeta of its job. `plan` stores the keys on that job before the first of them is
  * uploaded: if the process ends in between, deleting or expiring the job still removes them.
  */
 async function snapshotMailbox(
-  t: SnapshotTarget, zipKey: string, caseReference: string | null, store: BackupStore, plan: (extraKeys: string[]) => Promise<unknown>,
+  t: SnapshotTarget, zipKey: string, caseReference: string | null, store: BackupStore, hold: StoreHold, plan: (extraKeys: string[]) => Promise<unknown>,
 ) {
   await assertSnapshotPossible(); // per mailbox: Object Lock may be switched on during a full run
   const keys = snapshotKeys(zipKey);
   try {
     const r = await runMailboxSnapshot(t, keys, store, {
-      known: await knownFromPrevious(t, store), caseReference, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
+      known: await knownFromPrevious(t, store), caseReference, ...hold, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
     });
     return {
       columns: {
@@ -318,6 +367,24 @@ export function retentionFailureNotice(run: { runId: string | null; errors: stri
   return { subject: 'Aufbewahrungslauf fehlgeschlagen', bodyText: lines.join('\n') };
 }
 
+/** Pure: subject + text of the notice about a pass of the collector. */
+export function gcNotice(summary: string, host: string): { subject: string; bodyText: string } {
+  return {
+    subject: 'Backup-Speicher: Aufräumen nicht abgeschlossen',
+    bodyText: [
+      `Das Aufräumen des Sicherungsspeichers auf ${host} wurde nicht abgeschlossen: ${summary}.`,
+      '',
+      'Das Aufräumen löscht nur Daten, die keine Sicherung mehr verwendet. Nennt die Meldung einen fehlenden oder nicht lesbaren Index, lässt sich diese Sicherung nicht wiederherstellen, solange er fehlt.',
+      'Details: BCP → Backup & Restore → Übersicht.',
+    ].join('\n'),
+  };
+}
+
+/** A pass of the collector stopped early or could not delete everything → notice to the admins. */
+export function notifyGcProblem(summary: string): Promise<number> {
+  return notifyAdmins('backup:notify:store-gc', ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'], 'CoreMail Backup', (host) => gcNotice(summary, host));
+}
+
 /** The structure check of the deduplicated store found missing or damaged objects → notice to the admins. */
 export function notifyStoreCheckProblem(summary: string): Promise<number> {
   return notifyAdmins('backup:notify:store-check', ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'], 'CoreMail Backup', (host) => ({
@@ -325,7 +392,7 @@ export function notifyStoreCheckProblem(summary: string): Promise<number> {
     bodyText: [
       `Die Prüfung des Sicherungsspeichers auf ${host} hat Fehler gefunden: ${summary}.`,
       '',
-      'Alles Übrige lässt sich weiter wiederherstellen. Bitte den Backup-Speicher prüfen und eine neue inkrementelle Sicherung starten — sie lädt fehlende Nachrichten erneut hoch, solange sie noch im Postfach liegen.',
+      'Alles Übrige lässt sich weiter wiederherstellen. Bitte den Backup-Speicher prüfen und eine neue inkrementelle Sicherung starten — sie lädt fehlende Nachrichten erneut hoch, solange sie noch im Postfach liegen. Eine Sicherung mit nicht lesbarem Index kann sie nicht reparieren.',
     ].join('\n'),
   }));
 }
@@ -520,9 +587,11 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
     const hb = new JobHeartbeat(async (meta, progress) => {
       await prisma.backupJob.update({ where: { id: masterJob.id }, data: { progressMeta: meta as never, ...(progress !== undefined ? { progress } : {}) } });
     }, { phase: 'user-export' }).start();
+    let hold: StoreHold | null = null;
     try {
       if (format === 'snapshot') await assertSnapshotPossible();
       const store = format === 'snapshot' ? backupStore() : null; // one S3 client for the run
+      if (store) hold = await holdStore(store, () => hb.update({ phase: 'wait' }));
       const users = await fullBackupMailboxes();
       let total = 0;
       let failed = 0;
@@ -560,7 +629,7 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
         try {
           let part: { columns: SnapshotColumns; meta: Record<string, unknown> };
           if (store) {
-            part = await snapshotMailbox(user, fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user), null, store, async (extraKeys) => {
+            part = await snapshotMailbox(user, fullBackupMailboxKey(usedKeys, startedAt, masterJob.id, user), null, store, hold!, async (extraKeys) => {
               // host + heartbeat: the start-up cleanup and the watchdog know it like any running job
               const progressMeta = { phase: 'upload', ...childMeta, extraKeys, host: currentHost(), heartbeatAt: new Date().toISOString() };
               planned = { jobId: await saveChild({ status: 'RUNNING', progressMeta }), extraKeys };
@@ -637,6 +706,8 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
         },
       }).catch(() => undefined);
       return { jobId: masterJob.id, status: 'FAILED', total: 0, failed: 0, errorMsg };
+    } finally {
+      await (hold as StoreHold | null)?.lease.release();
     }
   };
   // v7.1.0: done settles when the backup has finished (scheduler run lock)
@@ -677,13 +748,15 @@ export async function runSingleMailboxBackup(opts: {
     const hb = new JobHeartbeat(async (meta) => {
       await prisma.backupJob.update({ where: { id: job.id }, data: { progressMeta: meta as never } });
     }, { phase: 'export' }).start();
+    let hold: StoreHold | null = null;
     try {
       if (opts.format === 'snapshot') {
         const box = await prisma.mailbox.findFirst({ where: { userId: opts.userId }, select: { id: true, user: { select: { email: true } } } });
         if (!box) throw new Error('Postfach nicht gefunden');
         const store = backupStore();
+        hold = await holdStore(store, () => hb.update({ phase: 'wait' }));
         const snap = await snapshotMailbox(
-          { mailboxId: box.id, userId: opts.userId, email: box.user?.email ?? '' }, `mailbox/${opts.userId}/${Date.now()}.zip`, opts.caseReference ?? null, store,
+          { mailboxId: box.id, userId: opts.userId, email: box.user?.email ?? '' }, `mailbox/${opts.userId}/${Date.now()}.zip`, opts.caseReference ?? null, store, hold,
           async (extraKeys) => {
             await hb.update({ phase: 'upload', extraKeys }); // for the next heartbeats; may skip this write
             await prisma.backupJob.update({ where: { id: job.id }, data: { progressMeta: hb.snapshot() as never } });
@@ -757,6 +830,8 @@ export async function runSingleMailboxBackup(opts: {
         },
       }).catch(() => undefined);
       return { jobId: job.id, status: 'FAILED', total: 1, failed: 1, errorMsg };
+    } finally {
+      await hold?.lease.release();
     }
   };
   const done = runInBackground(work, job.id);

@@ -88,7 +88,10 @@ export const settings = table([]);
 export const mailboxes = table([]);
 export const users = table([]);
 export const audits = table([]);
-export const storeRuns = table([], () => ({ startedAt: new Date(), finishedAt: null, bytesTotal: null, objectsMissing: null, objectsDamaged: null, progress: null, errorMsg: null }));
+export const storeRuns = table([], () => ({
+  startedAt: new Date(), finishedAt: null, dryRun: false, objectsTotal: null, bytesTotal: null, objectsDeleted: null, bytesDeleted: null, objectsMissing: null, objectsDamaged: null,
+  progress: null, errorMsg: null,
+}));
 
 export function resetDb(): void {
   for (const t of [jobs, schedules, settings, mailboxes, users, audits, storeRuns]) t.rows.length = 0;
@@ -99,17 +102,38 @@ export function resetDb(): void {
   backupJob: jobs.api, backupSchedule: schedules.api, backupSettings: settings.api, mailbox: mailboxes.api, user: users.api, auditLog: audits.api, backupStoreRun: storeRuns.api,
 };
 
-/** In-memory Redis with what the locks and the "enforced since" keys use. */
+/**
+ * In-memory Redis with what the locks, the store leases (store/lease.ts, told apart by the commands in
+ * their scripts) and the "enforced since" keys use. `users` = shared leases (token → expiry), `keys` = the rest.
+ */
 export function fakeRedis() {
   const m = new Map<string, string>();
+  const users = new Map<string, number>();
+  const alive = (token: string): boolean => (users.get(token) ?? 0) > Date.now();
   return {
+    keys: m,
+    users,
     get: async (k: string) => m.get(k) ?? null,
     set: async (k: string, v: string, ...opts: Array<string | number | undefined>) => {
       if (opts.includes('NX') && m.has(k)) return null;
       m.set(k, v);
       return 'OK' as const;
     },
-    eval: async (script: string, _n: number, k: string, token: string) => {
+    eval: async (script: string, n: number, k: string, ...rest: string[]) => {
+      const [token, ttl] = rest.slice(n - 1) as [string, string];
+      if (script === "return redis.call('exists', KEYS[1])") return m.has(k) ? 1 : 0;
+      if (script.includes("'zcard'")) {
+        if (m.has(k) || [...users.keys()].some(alive)) return 0;
+        m.set(k, token);
+        return 1;
+      }
+      if (script.includes("'zrem'")) return users.delete(token) ? 1 : 0;
+      if (script.includes("'zadd'")) {
+        if (script.includes("'zscore'") ? !alive(token) : m.has(k)) return 0;
+        users.set(token, Date.now() + Number(ttl));
+        return 1;
+      }
+      if (script.includes("'NX'")) { if (m.has(k)) return 0; m.set(k, token); return 1; }
       if (m.get(k) !== token) return 0;
       if (script.includes('"del"')) m.delete(k);
       return 1;

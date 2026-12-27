@@ -30,6 +30,7 @@ import { restoreAddressBook } from './address-book.js';
 import { restoreNotes } from './notes.js';
 import { restoreTasks } from './tasks.js';
 import { objectReader, type BackupStore } from '../store/io.js';
+import { shareStore, type Lease } from '../store/lease.js';
 import { fetchPim, snapshotHeader, snapshotItems } from '../store/snapshot-read.js';
 import { backupStore } from '../upload/s3.js';
 import { archiveKeyInfo, restoreFolderName, type ArchiveFormat, type RestoreMode } from './source.js';
@@ -438,10 +439,13 @@ export async function executeRestoreJob(
   run: (onProgress: (c: RestoreCounts) => Promise<void>) => Promise<RestoreCounts> = (onProgress) => restorePrepared(p, cfg, onProgress, signal),
 ): Promise<RestoreCounts | null> {
   const startedAt = Date.now();
+  let lease: Lease | null = null;
   const hb = new JobHeartbeat(async (meta) => {
     await prisma.backupJob.update({ where: { id: jobId }, data: { progressMeta: meta as never } });
   }, { phase: materialize ? 'download' : 'restore', mode: p.mode, targetFolder: p.mode === 'folder' ? null : p.rootName, source: p.source }).start();
   try {
+    // its messages are objects of the deduplicated store: the collector stays away while they are read
+    if (p.format === 'snapshot') lease = await shareStore({ onWait: () => hb.update({ phase: 'wait' }) });
     if (materialize) {
       p.sizeBytes = await materialize();
       await prisma.backupJob.update({ where: { id: jobId }, data: { sizeBytes: BigInt(p.sizeBytes) } }).catch(() => undefined);
@@ -486,6 +490,7 @@ export async function executeRestoreJob(
     }).catch(() => undefined);
     return null;
   } finally {
+    await lease?.release();
     // also after a failure: whatever was written counts against the quota now
     await refreshMailboxUsage(p.mailboxId).catch((err: unknown) => log.warn({ err, jobId }, 'Usage refresh after restore failed'));
     await rm(p.dir, { recursive: true, force: true }).catch(() => undefined);

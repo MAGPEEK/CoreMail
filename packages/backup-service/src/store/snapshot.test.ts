@@ -57,11 +57,12 @@ const { registerStoreRoutes, sendSnapshot, sendSnapshotRefusal } = await import(
 const express = (await import('express')).default;
 
 const redis = fakeRedis();
+(globalThis as Row)['__backupRedis'] = redis;
 const admin = ((req, _res, next) => { (req as unknown as Row)['userId'] = 'admin'; next(); }) as RequestHandler;
 const app = express();
 app.use(express.json());
 registerItemRoutes(app, admin, () => redis as never);
-registerStoreRoutes(app, admin, () => undefined);
+registerStoreRoutes(app, admin, () => undefined, () => undefined);
 const dl = { closed: false, done: false };
 app.get('/dl', (req, res) => {
   Object.assign(dl, { closed: false, done: false });

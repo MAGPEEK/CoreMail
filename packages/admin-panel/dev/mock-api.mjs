@@ -328,7 +328,7 @@ const backupState = {
 const mockRun = (id, scope, createdAt, o = {}) => ({
   id, scope, scheduleId: null, scheduleName: null, userId: null, userEmail: null, triggeredBy: 'CRON', result: 'ok', expired: false,
   createdAt, completedAt: new Date(Date.parse(createdAt) + 95_000).toISOString(), durationMs: 95_000, progress: 100, errorMsg: null,
-  mailboxes: null, messageCount: null, archives: 1, sizeBytes: 40e6, failures: [], keepReasons: [], expiresAt: null, pin: null, lock: null, ...o,
+  mailboxes: null, messageCount: null, archives: 1, sizeBytes: 40e6, damaged: 0, failures: [], keepReasons: [], expiresAt: null, pin: null, lock: null, ...o,
 });
 for (let i = 1; i <= 24; i++) {
   const expired = i > 14;
@@ -495,7 +495,9 @@ function backups(method, path, query, body) {
         box('m1', 'u1', 'anna@example.test', false, 14), box('m2', 'u2', 'ben@example.test', false, 11, 'Object store: read timeout'),
         box('m3', null, 'team@example.test', true, 13), box('m4', 'u9', 'new@example.test', false, 0),
       ] },
-      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 0), runs: own.filter((r) => r.archives).length },
+      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 310e6), runs: own.filter((r) => r.archives).length, store: {
+        bytes: 310e6, objects: 5120, dedupFactor: 7.4, lastCheckAt: dayAt(1), checkFailed: false, lastGc: { at: dayAt(1), status: 'COMPLETED', deletedBytes: 12e6, braked: false },
+      } },
       lastRun: own[0] ? { id: own[0].id, scope: own[0].scope, at: own[0].createdAt, result: own[0].result } : null,
       nextRunAt: dayAt(-1, 1.5), failedRuns: { days: 7, failed: 1, partial: 1 }, calendar: { month, days: [...days.values()] },
     };
@@ -536,7 +538,7 @@ function backups(method, path, query, body) {
         return { id: r.id, createdAt: r.createdAt, keepReasons: reasons, due: gone, expiresAt: null, archives: r.archives, sizeBytes: r.sizeBytes, expiringArchives: gone ? r.archives : 0, expiringBytes: gone ? r.sizeBytes : 0 };
       });
       const gone = runs.filter((r) => r.due);
-      return { runs, expiring: { runs: gone.length, archives: gone.reduce((n, r) => n + r.archives, 0), bytes: gone.reduce((n, r) => n + r.sizeBytes, 0) }, lastRunBytes: runs[0]?.sizeBytes ?? null };
+      return { runs, expiring: { runs: gone.length, archives: gone.reduce((n, r) => n + r.archives, 0), bytes: gone.reduce((n, r) => n + r.sizeBytes, 0) }, ...(schedule.format === 'snapshot' ? { lastRunBytes: null, growth: { storeBytes: 310e6, dailyBytes: 4e6 } } : { lastRunBytes: runs[0]?.sizeBytes ?? null, growth: null }) };
     }
     if (method === 'PUT') Object.assign(schedule, body);
     if (method === 'DELETE') s.schedules = s.schedules.filter((x) => x !== schedule);

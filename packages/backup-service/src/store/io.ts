@@ -13,7 +13,15 @@ export interface StoreIo {
   head(key: string): Promise<number | null>;
   put(key: string, data: Buffer): Promise<void>;
   get(key: string): Promise<Buffer>;
-  list(prefix: string): AsyncIterable<{ key: string; size: number }>;
+  /** Fails when the listing cannot be read to its end. `modified` missing = the store did not say. */
+  list(prefix: string): AsyncIterable<{ key: string; size: number; modified?: Date }>;
+  /** Every snapshot index in the bucket, also of backups no job knows. Fails like `list`. */
+  indexKeys(): Promise<string[]>;
+}
+
+/** A delete was sent but not answered: the store may still carry it out. */
+export class DeleteUnansweredError extends Error {
+  constructor(key: string, options?: ErrorOptions) { super(`no answer to the delete of ${key}`, options); this.name = 'DeleteUnansweredError'; }
 }
 
 export interface BackupStore { io: StoreIo; keyring: BackupKeyring }
@@ -30,6 +38,22 @@ export function seal(plain: Buffer, key: BackupKey): Promise<Buffer> {
 
 export async function unseal(sealed: Buffer, keyring: Pick<BackupKeyring, 'keys'>): Promise<Buffer> {
   return collect(await openDecryptedStream(Readable.from([sealed]), keyring));
+}
+
+/** Reads a sealed JSON work list of the store; null = there is none, or it is damaged (both only cost time). Any other error is thrown. */
+export async function readWorkList(store: BackupStore, key: string): Promise<Record<string, unknown> | null> {
+  if ((await store.io.head(key)) === null) return null;
+  const sealed = await store.io.get(key);
+  try {
+    const v = JSON.parse((await unseal(sealed, store.keyring)).toString('utf8')) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeWorkList(store: BackupStore, key: string, list: Record<string, unknown>): Promise<void> {
+  await store.io.put(key, await seal(Buffer.from(JSON.stringify(list)), store.keyring.current));
 }
 
 export const sha256Of = (data: Buffer): string => createHash('sha256').update(data).digest('hex');

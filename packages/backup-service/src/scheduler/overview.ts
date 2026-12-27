@@ -6,6 +6,7 @@ import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { prisma } from '@coremail/storage';
 import { archiveKeyInfo } from '../restore/source.js';
 import { isSnapshotKey } from '../store/object-codec.js';
+import { storeOverview } from '../store/check.js';
 import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
 import { backupHealth, type HealthInput, type HealthReason } from './backup-health.js';
 import { metaOf, runResult, type RunResult } from './backup-runs.js';
@@ -31,8 +32,18 @@ export interface OverviewMailbox {
 export interface Overview {
   health: { state: 'ok' | 'warning' | 'error'; reasons: HealthReason[]; lastFullBackupAt: Date | null };
   mailboxes: { total: number; protected: number; items: OverviewMailbox[] };
-  /** `bytes` = written by the stored runs; what the deduplicated store holds is in GET /store. */
-  storage: { bytes: number; runs: number };
+  /**
+   * `bytes` = ZIP and other archives + the index and pim archives of the incremental backups + the
+   * deduplicated store (before its first check: what the stored runs wrote to it). `store` = the deduplicated store as the newest structure check
+   * counted it, how many times more the stored incremental backups hold, and its last care; null without one.
+   */
+  storage: {
+    bytes: number; runs: number;
+    store: {
+      bytes: number | null; objects: number | null; dedupFactor: number | null; lastCheckAt: Date | null; checkFailed: boolean;
+      lastGc: { at: Date; status: string; deletedBytes: number; braked: boolean } | null;
+    } | null;
+  };
   lastRun: { id: string; scope: string; at: Date; result: RunResult } | null;
   nextRunAt: Date | null;
   failedRuns: { days: number; failed: number; partial: number };
@@ -110,13 +121,25 @@ export async function buildOverview(
     prisma.backupSchedule.findMany({ where: { enabled: true } }),
     prisma.backupJob.findMany({
       where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, orderBy: { createdAt: 'desc' },
-      select: { id: true, parentJobId: true, scope: true, userId: true, downloadUrl: true, sizeBytes: true, logicalBytes: true, createdAt: true },
+      select: { id: true, parentJobId: true, scope: true, userId: true, downloadUrl: true, sizeBytes: true, logicalBytes: true, createdAt: true, progressMeta: true },
     }),
     prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: utcRange(month)! }, select: RUN_SELECT }),
     prisma.backupJob.findMany({ where: { ...RUN_WHERE, ...finished, createdAt: { gte: new Date(now.getTime() - FAILED_DAYS * DAY_MS) } }, select: RUN_SELECT }),
     prisma.backupJob.findFirst({ where: { ...RUN_WHERE, ...finished }, orderBy: { createdAt: 'desc' }, select: RUN_SELECT }),
     prisma.backupJob.findFirst({ where: { scope: 'full', status: { in: ['COMPLETED', 'EXPIRED'] } }, orderBy: { createdAt: 'desc' }, select: RUN_SELECT }),
   ]);
+  const snapshots = archives.filter((a) => isSnapshotKey(a.downloadUrl ?? ''));
+  // the store outlives the backups in it until the collector has been there
+  const care = snapshots.length || await prisma.backupStoreRun.findFirst({ select: { id: true } }) ? await storeOverview() : null;
+  const newestGc = (status: 'COMPLETED' | { not: 'RUNNING' }) => prisma.backupStoreRun.findFirst({ where: { kind: 'gc', dryRun: false, status }, orderBy: { startedAt: 'desc' } });
+  const gc = care && await newestGc({ not: 'RUNNING' });
+  const lastGcAt = care ? (await newestGc('COMPLETED'))?.startedAt ?? null : null;
+  const measured = care?.store?.bytes;
+  const own = (a: (typeof archives)[number]): number => {
+    const total = Number(a.sizeBytes ?? 0n);
+    return measured !== undefined && isSnapshotKey(a.downloadUrl ?? '') ? Number(metaOf(a)['snapshotBytes'] ?? 0) : total;
+  };
+  const gcBraked = (gc?.progress as { braked?: boolean } | null | undefined)?.braked === true;
   const mailboxArchives = archives.filter((a) => a.scope !== 'system');
   const items = await loadMailboxes(mailboxArchives, now);
   const secured = items.filter((m) => m.backups > 0).length;
@@ -148,11 +171,22 @@ export async function buildOverview(
         mailboxesWithoutBackup: items.length - secured,
         // for the temp space: an incremental backup never writes a whole mailbox to disk
         largestArchiveBytes: archives.filter((a) => !isSnapshotKey(a.downloadUrl ?? '')).reduce((n, a) => Math.max(n, Number(a.sizeBytes ?? 0n)), 0),
+        store: care && snapshots.length ? {
+          check: care.lastCheck && { at: care.lastCheck.startedAt, failed: care.lastCheck.status === 'FAILED' },
+          verifyFailed: care.lastVerify?.status === 'FAILED', gcBraked, lastGcAt, since: snapshots.at(-1)!.createdAt,
+        } : null,
       }),
       lastFullBackupAt,
     },
     mailboxes: { total: items.length, protected: secured, items },
-    storage: { bytes: archives.reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0), runs: new Set(archives.map((a) => a.parentJobId ?? a.id)).size },
+    storage: {
+      bytes: archives.reduce((n, a) => n + own(a), measured ?? 0), runs: new Set(archives.map((a) => a.parentJobId ?? a.id)).size,
+      store: care && {
+        bytes: care.store?.bytes ?? null, objects: care.store?.objects ?? null, dedupFactor: care.dedupFactor,
+        lastCheckAt: care.lastCheck?.startedAt ?? null, checkFailed: care.lastCheck?.status === 'FAILED',
+        lastGc: gc && { at: gc.startedAt, status: gc.status, deletedBytes: Number(gc.bytesDeleted ?? 0n), braked: gcBraked },
+      },
+    },
     lastRun: lastRun ? { id: lastRun.id, scope: lastRun.scope, at: lastRun.createdAt, result: runResult(lastRun) } : null,
     nextRunAt: next.length ? new Date(Math.min(...next)) : null,
     failedRuns: { days: FAILED_DAYS, failed: recent.filter((r) => r === 'failed').length, partial: recent.filter((r) => r === 'partial').length },

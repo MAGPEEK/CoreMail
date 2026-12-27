@@ -12,7 +12,7 @@ import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
-  startScheduleBackup, finishScheduleRun, jobObjectKeys, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem,
+  startScheduleBackup, finishScheduleRun, jobObjectKeys, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem, notifyGcProblem,
 } from './scheduler/index.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
@@ -30,7 +30,7 @@ import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
 import { NO_BACKUP_SCOPES, RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
 import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfirmations } from './restore/source.js';
 import { deleteArchive } from './catalogue/build-index.js';
-import { failOrphanedStoreRuns } from './store/check.js';
+import { liveStoreRuns } from './store/runs.js';
 import { isSnapshotKey } from './store/object-codec.js';
 import { registerStoreRoutes, sendSnapshot, sendSnapshotRefusal } from './store/routes.js';
 import { openForRestore } from './store/snapshot-read.js';
@@ -572,7 +572,7 @@ function lockRedis(): LockRedis {
 
 // restore-points, archives/browse/*, restore-items, archives/download-items
 registerItemRoutes(app, requireAdmin, lockRedis);
-registerStoreRoutes(app, requireAdmin, notifyStoreCheckProblem);
+registerStoreRoutes(app, requireAdmin, notifyStoreCheckProblem, notifyGcProblem);
 
 async function checkTargetFolder(mailboxId: string, folderId: string | null): Promise<void> {
   if (!folderId) return;
@@ -801,7 +801,8 @@ async function start() {
   } catch (err) {
     log.error({ err }, 'Orphan-cleanup failed (non-fatal)');
   }
-  await failOrphanedStoreRuns().catch((err: unknown) => log.warn({ err }, 'Interrupted store checks not marked as failed'));
+  // only those whose lock is gone: another instance may be in the middle of a run
+  await liveStoreRuns().catch((err: unknown) => log.warn({ err }, 'Interrupted store checks not marked as failed'));
   await removeStaleTempDirs().catch((err: unknown) => log.warn({ err }, 'Temp directories of an earlier process not removed'));
 
   // v3.18.34 watchdog, 9.3: a job is stuck when its heartbeat (written every

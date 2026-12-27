@@ -329,6 +329,18 @@ export interface RetentionPreview {
   expiring: { runs: number; archives: number; bytes: number };
   /** Size of the newest completed run (storage estimate: every kept run is a full copy); null for an incremental one, where that is not so. */
   lastRunBytes: number | null;
+  /**
+   * Incremental schedules: what the store holds and what the runs of this schedule added per day
+   * (the first stored run is left out, it stored everything). null = not measured yet.
+   */
+  growth: { storeBytes: number | null; dailyBytes: number | null } | null;
+}
+
+/** Pure: bytes written per day by the runs after the oldest one; `runs` newest first. */
+export function dailyGrowth(runs: ReadonlyArray<{ createdAt: Date; sizeBytes: number }>): number | null {
+  const [newest, oldest] = [runs[0], runs.at(-1)];
+  const days = newest && oldest ? (newest.createdAt.getTime() - oldest.createdAt.getTime()) / 86_400_000 : 0;
+  return days >= 1 ? Math.round(runs.slice(0, -1).reduce((n, r) => n + r.sizeBytes, 0) / days) : null;
 }
 
 /** Dry run of the keep rules for a schedule; newest run first, nothing is written. */
@@ -354,6 +366,9 @@ export async function previewExpiry(
   });
   const expiring = out.filter((r) => r.expiringArchives > 0);
   const last = runs.find((r) => r.master?.status === 'COMPLETED');
+  const incremental = new Set(runs.filter((r) => r.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? ''))).map((r) => r.id));
+  const counted = incremental.size
+    ? await prisma.backupStoreRun.findFirst({ where: { kind: 'check', bytesTotal: { not: null } }, orderBy: { startedAt: 'desc' }, select: { bytesTotal: true } }) : null;
   return {
     runs: out,
     includesNextRun: false,
@@ -363,6 +378,7 @@ export async function previewExpiry(
       bytes: expiring.reduce((n, r) => n + r.expiringBytes, 0),
     },
     lastRunBytes: last && !last.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? '')) ? bytesOf(last.jobs.filter((j) => j.downloadUrl)) : null,
+    growth: incremental.size ? { storeBytes: counted ? Number(counted.bytesTotal) : null, dailyBytes: dailyGrowth(out.filter((r) => incremental.has(r.id))) } : null,
   };
 }
 

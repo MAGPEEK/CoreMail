@@ -84,6 +84,7 @@ test('object reader: wrong content under a name fails the hash check; a foreign 
     put: async (k: string, d: Buffer) => { bucket.set(k, d); },
     get: async (k: string) => { const d = bucket.get(k); if (!d) throw new Error(`NoSuchKey ${k}`); return d; },
     list: async function* () { /* unused */ },
+    indexKeys: async () => [],
   };
   const good = Buffer.from('the real message');
   const nameOf = objectNamer(ringA.current);

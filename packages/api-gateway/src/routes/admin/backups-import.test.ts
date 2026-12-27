@@ -238,6 +238,13 @@ test('backup lifecycle: runs, overview, pin, preview and manual retention per ro
   const preview = '/schedules/s1/retention-preview';
   assert.deepEqual([await call('POST', preview, view, { keepDaily: 7 }), await call('POST', preview, srvToken, {}), await call('POST', preview, comp, {})], [200, 200, 403]);
   assert.equal(await call('PUT', '/schedules/s1', view, {}), 403, 'reading the preview is not writing the schedule');
+  // collector: everyone who reads servers may see the dry run, only ORGANIZATION_MANAGEMENT may confirm a pass
+  assert.deepEqual([await call('POST', '/store/gc', view), await call('POST', '/store/gc?dryRun=1&confirm=r1', view), await call('POST', '/store/gc', comp)], [200, 200, 403]);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/store/gc?dryRun=1&confirm=r1');
+  const forwarded = seen.length;
+  assert.deepEqual([await call('POST', '/store/gc?confirm=r1', view), await call('POST', '/store/gc?confirm=r1', srvToken), await call('POST', '/store/check', view), seen.length], [403, 403, 403, forwarded]);
+  assert.equal(await call('POST', '/store/gc?confirm=r1&junk=1', token), 200);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/store/gc?confirm=r1');
   assert.deepEqual([await call('PUT', '/jobs/j1/pin', view, {}), await call('DELETE', '/jobs/j1/pin', view), await call('PUT', '/settings/retention', comp, {})], [403, 403, 403]);
 
   audits.length = 0;

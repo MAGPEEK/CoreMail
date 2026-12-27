@@ -3,7 +3,8 @@
  * docs/plans/backup-incremental.md section C). A message whose content the store already
  * holds is only listed in the run's index; new content is hashed, packed, encrypted and
  * stored once. Nothing in `objects/` is ever deleted here. The index is written last: a
- * run that stops earlier leaves objects a later run reuses, but no snapshot.
+ * run that stops earlier leaves objects a later run reuses, but no snapshot. The caller holds
+ * a lease of the store (store/lease.ts), which keeps the collector away until then.
  */
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,8 +15,9 @@ import { exportZip } from '../export/zip.js';
 import { folderMessages, indexHeadOf, internalDateOf, nothingReadable, skippedNote, uniqueFolderSegment } from '../export/mbox.js';
 import { readIndexRows, writeSnapshotIndex, type CatalogueRow } from '../catalogue/index-file.js';
 import { restoreTempDir } from '../restore/job.js';
-import { encodeObject, objectNamer, PIM_SUFFIX, SNAPSHOT_SUFFIX } from './object-codec.js';
-import { seal, sha256Of, type BackupStore } from './io.js';
+import { encodeObject, objectNamer, PENDING_KEY, PIM_SUFFIX, REPAIR_KEY, SNAPSHOT_SUFFIX } from './object-codec.js';
+import { objectReader, readWorkList, seal, sha256Of, type BackupStore } from './io.js';
+import type { Lease } from './lease.js';
 import { openSnapshot } from './snapshot-read.js';
 
 const log = createLogger('backup:snapshot');
@@ -101,6 +103,16 @@ export async function knownFromPrevious(t: SnapshotTarget, store: BackupStore): 
   }
 }
 
+/**
+ * Object keys a backup must store again although they exist: those the collector may delete next
+ * (no backup lists them yet; a new copy starts their waiting time again) and damaged ones. The value
+ * turns true when the run stored it.
+ */
+export async function objectsToRenew(store: BackupStore): Promise<Map<string, boolean>> {
+  const lists = await Promise.all([PENDING_KEY, REPAIR_KEY].map((key) => readWorkList(store, key)));
+  return new Map(lists.flatMap((l) => Object.keys(l ?? {}).map((key) => [key, false] as const)));
+}
+
 /** The message (or attachment) itself could not be read: it is left out. Anything else fails the backup of the mailbox. */
 class SourceError extends Error {}
 
@@ -110,12 +122,20 @@ export async function runMailboxSnapshot(
     known?: ReadonlySet<string>; caseReference?: string | null; concurrency?: number;
     /** Called before the first of the backup's own objects is stored; an error stops the backup. */
     beforeCommit?: () => Promise<void>;
+    /** Object keys to store again even if present (objectsToRenew), shared by the mailboxes of a run. */
+    renew?: Map<string, boolean>;
+    /** Asked right before the index is stored: a backup that lost the store must not appear. */
+    lease?: Pick<Lease, 'assertHeld'>;
   } = {},
 ): Promise<SnapshotResult> {
   const { io, keyring } = store;
   const created = new Date();
   const nameOf = objectNamer(keyring.current);
   const known = opts.known ?? new Set<string>();
+  const renew = opts.renew ?? new Map<string, boolean>();
+  const present = async (key: string): Promise<boolean> => renew.get(key) !== false && ((await io.head(key)) ?? 0) > HEADER_LENGTH;
+  // shortcut: a message larger than 1 GB is not read back from the store, raise with the mail size limit
+  const readBack = objectReader(io, keyring, keyring.current.id.toString('hex'), 1024 ** 3);
   const inFlight = new Map<string, Promise<{ sha256: string; size: number | null }>>();
   const warnings: string[] = [];
   let newObjects = 0;
@@ -126,6 +146,7 @@ export async function runMailboxSnapshot(
   const upload = async (key: string, raw: Buffer): Promise<void> => {
     const sealed = await seal(await encodeObject(raw), keyring.current);
     await io.put(key, sealed);
+    if (renew.has(key)) renew.set(key, true);
     newObjects++;
     newBytes += sealed.length;
   };
@@ -137,19 +158,24 @@ export async function runMailboxSnapshot(
    * returned — a backup must not lose it, nor put it under a wrong name.
    */
   const ensureObject = (sha256: string, content: () => Promise<Buffer>): Promise<{ sha256: string; size: number | null }> => {
-    if (known.has(sha256)) return Promise.resolve({ sha256, size: null });
+    if (known.has(sha256) && !renew.has(nameOf(sha256))) return Promise.resolve({ sha256, size: null });
     let p = inFlight.get(sha256);
     if (!p) {
       p = (async () => {
         const key = nameOf(sha256);
-        if (((await io.head(key)) ?? 0) > HEADER_LENGTH) return { sha256, size: null };
-        const raw = await content().catch((err: unknown) => { throw new SourceError('source unreadable', { cause: err }); });
+        if (await present(key)) return { sha256, size: null };
+        const raw = await content().catch(async (err: unknown) => {
+          // gone from the mail store, but perhaps intact in an object that only has to be renewed
+          const copy = renew.has(key) ? await readBack(sha256).catch(() => null) : null;
+          if (!copy) throw new SourceError('source unreadable', { cause: err });
+          return copy;
+        });
         const real = sha256Of(raw);
         if (real !== sha256) {
           mismatched++;
           log.warn({ mailboxId: t.mailboxId, sha256, real }, 'Snapshot: stored message differs from its content key — backed up as it is');
           // not through inFlight: two objects with swapped content would wait for each other
-          if (((await io.head(nameOf(real))) ?? 0) <= HEADER_LENGTH) await upload(nameOf(real), raw);
+          if (!(await present(nameOf(real)))) await upload(nameOf(real), raw);
           return { sha256: real, size: raw.length };
         }
         await upload(key, raw);
@@ -249,6 +275,14 @@ export async function runMailboxSnapshot(
     }, folders.map((f) => f.name), rows);
     const index = await readFile(path);
     const sealed = await seal(index, keyring.current);
+    // the collector had its eye on these: an index must never name one that is not there
+    const watched = [...new Set([...files, ...rows.map((r) => r.sha256)].map(nameOf))].filter((key) => renew.has(key));
+    for (let i = 0; i < watched.length; i += concurrency) {
+      await Promise.all(watched.slice(i, i + concurrency).map(async (key) => {
+        if (((await io.head(key)) ?? 0) <= HEADER_LENGTH) throw new Error(`Ein Objekt der Sicherung ist aus dem Backup-Speicher verschwunden: ${key}`);
+      }));
+    }
+    await opts.lease?.assertHeld();
     await io.put(keys.index, sealed); // the commit of this snapshot
     ownBytes += sealed.length;
     return {

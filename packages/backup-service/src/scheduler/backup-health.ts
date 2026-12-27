@@ -17,10 +17,25 @@ export interface HealthInput {
   /** Free space of the directory the archives are built in; null = unknown. */
   tempFreeBytes: number | null;
   largestArchiveBytes: number;
+  /** Deduplicated store; null = no incremental backup is stored. */
+  store: {
+    /** Newest finished structure check. */
+    check: { at: Date; failed: boolean } | null;
+    /** The newest data check could not read everything. */
+    verifyFailed: boolean;
+    /** Newest real pass of the collector: the brake stopped it. */
+    gcBraked: boolean;
+    /** Newest real pass of the collector that went through. */
+    lastGcAt: Date | null;
+    /** Oldest stored incremental backup (a store without any check is judged by it). */
+    since: Date;
+  } | null;
 }
 
 export type HealthReason =
   | { level: 'error'; code: 'store-unreachable' | 'key-invalid' | 'no-full-schedule' }
+  | { level: 'error'; code: 'store-check-failed' }
+  | { level: 'warning'; code: 'store-check-stale' | 'store-verify-failed' | 'store-gc-braked' | 'store-gc-stale' }
   | { level: 'error'; code: 'last-run-failed'; scheduleId: string; scheduleName: string }
   | { level: 'error'; code: 'full-backup-stale'; lastFullBackupAt: Date | null }
   | { level: 'warning'; code: 'last-run-partial'; scheduleId: string; scheduleName: string }
@@ -30,11 +45,15 @@ export type HealthReason =
 
 /** An archive is built in the temp directory before the upload and unpacked there for a restore. */
 const MIN_FREE_BYTES = 1024 ** 3;
+const CHECK_STALE_MS = 14 * 86_400_000;
+/** The collector runs every day. */
+const GC_STALE_MS = 3 * 86_400_000;
 
 export function backupHealth(i: HealthInput): { state: 'ok' | 'warning' | 'error'; reasons: HealthReason[] } {
   const reasons: HealthReason[] = [];
   if (!i.storeReachable) reasons.push({ level: 'error', code: 'store-unreachable' });
   if (!i.keySource) reasons.push({ level: 'error', code: 'key-invalid' });
+  if (i.store?.check?.failed) reasons.push({ level: 'error', code: 'store-check-failed' });
   const full = i.schedules.filter((s) => s.scope === 'full');
   if (!full.length) reasons.push({ level: 'error', code: 'no-full-schedule' });
   for (const s of i.schedules) {
@@ -49,6 +68,12 @@ export function backupHealth(i: HealthInput): { state: 'ok' | 'warning' | 'error
     if (s.lastResult === 'partial') reasons.push({ level: 'warning', code: 'last-run-partial', scheduleId: s.id, scheduleName: s.name });
   }
   if (i.mailboxesWithoutBackup > 0) reasons.push({ level: 'warning', code: 'mailboxes-without-backup', count: i.mailboxesWithoutBackup });
+  if (i.store) {
+    if (i.now.getTime() - (i.store.check?.at ?? i.store.since).getTime() > CHECK_STALE_MS) reasons.push({ level: 'warning', code: 'store-check-stale' });
+    if (i.store.verifyFailed) reasons.push({ level: 'warning', code: 'store-verify-failed' });
+    if (i.store.gcBraked) reasons.push({ level: 'warning', code: 'store-gc-braked' });
+    else if (i.now.getTime() - (i.store.lastGcAt ?? i.store.since).getTime() > GC_STALE_MS) reasons.push({ level: 'warning', code: 'store-gc-stale' });
+  }
   if (i.keySource === 'derived') reasons.push({ level: 'warning', code: 'key-derived' });
   if (!i.schedules.some((s) => s.scope === 'system')) reasons.push({ level: 'warning', code: 'no-system-schedule' });
   if (i.tempFreeBytes !== null && i.tempFreeBytes < Math.max(MIN_FREE_BYTES, 2 * i.largestArchiveBytes)) {

@@ -192,6 +192,7 @@ export function ResultCell({ run, job, onRetry, busy }: { run: BackupRun; job: B
       {run.messageCount !== null && <div className="text-xs text-fg-muted">{fill(t('bkp_messages'), { n: run.messageCount })}</div>}
       {restored && <div className="text-xs text-fg-muted">{restored}</div>}
       {skipped > 0 && <div className="text-xs text-warning-fg">{fill(t('bkr_skipped_result'), { n: skipped })}</div>}
+      {run.damaged > 0 && <div className="text-xs text-danger-fg">{fill(t('bkp_run_damaged'), { n: run.damaged })}</div>}
       {run.errorMsg && <div className="break-words text-xs text-danger-fg">{job?.errorClass ? `[${job.errorClass}] ` : ''}{run.errorMsg}</div>}
       {run.failures.length > 0 && (
         <details className="text-xs">

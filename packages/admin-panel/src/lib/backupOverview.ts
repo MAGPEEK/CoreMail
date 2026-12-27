@@ -30,6 +30,8 @@ export interface BackupRun {
   archives: number;
   format?: string;
   sizeBytes: number;
+  /** Messages of an incremental run that are lost in the store for good. */
+  damaged: number;
   failures: Array<{ userId: string | null; email: string | null; error: string | null }>;
   keepReasons: KeepReason[];
   expiresAt: string | null;
@@ -64,7 +66,14 @@ export interface CalendarDay { date: string; result: Exclude<RunResult, 'running
 export interface BackupOverview {
   health: { state: 'ok' | 'warning' | 'error'; reasons: HealthReason[]; lastFullBackupAt: string | null };
   mailboxes: { total: number; protected: number; items: OverviewMailbox[] };
-  storage: { bytes: number; runs: number };
+  storage: {
+    bytes: number; runs: number;
+    /** Deduplicated store of the incremental backups; null without one. Counted by its last check. */
+    store: {
+      bytes: number | null; objects: number | null; dedupFactor: number | null; lastCheckAt: string | null; checkFailed: boolean;
+      lastGc: { at: string; status: string; deletedBytes: number; braked: boolean } | null;
+    } | null;
+  };
   lastRun: { id: string; scope: string; at: string; result: RunResult } | null;
   nextRunAt: string | null;
   failedRuns: { days: number; failed: number; partial: number };
@@ -78,6 +87,8 @@ export interface RetentionPreview {
   }>;
   expiring: { runs: number; archives: number; bytes: number };
   lastRunBytes: number | null;
+  /** Incremental schedules: size of the store and what a day adds (null = not measured yet). */
+  growth: { storeBytes: number | null; dailyBytes: number | null } | null;
 }
 
 export type Tone = 'ok' | 'warn' | 'error' | 'info' | 'muted';
@@ -107,6 +118,11 @@ export const HEALTH_LABELS: Record<BackupOverview['health']['state'], Label> = {
 
 const HEALTH_REASONS: Record<string, TranslationKey> = {
   'store-unreachable': 'bkp_why_store_unreachable',
+  'store-check-failed': 'bkp_why_store_check_failed',
+  'store-check-stale': 'bkp_why_store_check_stale',
+  'store-verify-failed': 'bkp_why_store_verify_failed',
+  'store-gc-braked': 'bkp_why_store_gc_braked',
+  'store-gc-stale': 'bkp_why_store_gc_stale',
   'key-invalid': 'bkp_why_key_invalid',
   'no-full-schedule': 'bkp_why_no_full_schedule',
   'last-run-failed': 'bkp_why_last_run_failed',

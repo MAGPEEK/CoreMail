@@ -29,6 +29,8 @@ export interface RunItem {
   format: string;
   sizeBytes: number;
   logicalBytes: number | null;
+  /** Messages and attachments of an incremental run that the store lost and no mailbox has any more (structure check). */
+  damaged: number;
   failures: Array<{ userId: string | null; email: string | null; error: string | null }>;
   keepReasons: KeepReason[];
   expiresAt: Date | null;
@@ -106,6 +108,7 @@ export async function listRuns(
       messageCount: r.messageCount,
       archives: stored.length, format: r.format, sizeBytes: stored.reduce((n, j) => n + Number(j.sizeBytes ?? 0n), 0),
       logicalBytes: r.format === 'snapshot' ? stored.reduce((n, j) => n + Number(j.logicalBytes ?? 0n), 0) : null,
+      damaged: stored.reduce((n, j) => n + Number(metaOf(j)['damaged'] ?? 0), 0),
       failures: failed.filter((c) => c.parentJobId === r.id).slice(0, FAILURES_MAX).map((c) => {
         const email = metaOf(c)['email'];
         return { userId: c.userId, email: typeof email === 'string' ? email : emailOf(c.userId), error: c.errorMsg };

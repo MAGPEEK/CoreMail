@@ -266,6 +266,7 @@ rest of `/backups`:
 | `POST /backups/archives/download-items` | mailbox data, same two roles; audit `backup.download.items` |
 | `GET /backups/store` | **org**, read on servers: figures of the deduplicated store, no mailbox content |
 | `POST /backups/store/check` | **org**, write on servers; audit `backup.store.check` |
+| `POST /backups/store/gc` | **org**. Dry run: read on servers (VIEW_ONLY_ORG too). Real pass (`?confirm=<runId>`): ORGANIZATION_MANAGEMENT only. Audit `backup.store.gc` for both, not affected by the audit switch |
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP

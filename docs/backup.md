@@ -323,7 +323,7 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 
 ## 5a. Incremental backup (format `snapshot`, API only)
 
-A second backup format next to ZIP and MBOX, first stage of
+A second backup format next to ZIP and MBOX, stages 1 and 2 of
 [plans/backup-incremental.md](plans/backup-incremental.md): every message is stored **once**, and a
 later run uploads only what is new. The admin panel has no choice for it yet; the format is set
 through the admin API.
@@ -334,6 +334,8 @@ POST /api/v1/admin/backups/mailbox/:userId    { "format": "snapshot" }
 POST /api/v1/admin/backups/schedules          { …, "format": "snapshot" }   scope full or user
 GET  /api/v1/admin/backups/store              figures of the store, last check
 POST /api/v1/admin/backups/store/check        structure check (202 { runId }, 409 while one runs)
+POST /api/v1/admin/backups/store/gc           clean-up, dry run (202 { runId, dryRun: true })
+POST /api/v1/admin/backups/store/gc?confirm=<runId>   real clean-up, lifts the brake once
 ```
 
 - **Store** (in the backup bucket): `objects/<key id>/<aa>/<name>` holds one object per distinct
@@ -349,8 +351,7 @@ POST /api/v1/admin/backups/store/check        structure check (202 { runId }, 40
   pinning and the retention preview. `sizeBytes` = what the run wrote, `logicalBytes` = the size of
   all messages in it. Expiry, deleting the job and deleting the archive remove the index and the
   pim archive, never an object; the preview counts only what is really freed. The storage figure of
-  `/overview` counts the stored runs, so it also drops when a run expires; the real size of the
-  store is in `GET /backups/store`.
+  `/overview` contains the measured size of the store, so it does not drop when a run expires.
 - **Restore**: whole backup (`POST /backups/restore`), browsing and single messages work as for a
   ZIP. Every message is checked against its SHA-256; a missing or damaged one counts as failed.
 - **Download**: a ZIP archive in the layout of a ZIP backup, assembled on the fly. A missing or
@@ -367,16 +368,75 @@ POST /api/v1/admin/backups/store/check        structure check (202 { runId }, 40
   stored messages only when a clean check started after that backup; otherwise it looks up every one.
 - `BACKUP_UPLOAD_CONCURRENCY` (default 8, 1–64): messages checked and uploaded at a time.
 
+**Clean-up of the store.** Expiry and deleting remove only the index of a backup. The clean-up runs
+every day after the expiry (04:30 UTC) and deletes the objects no backup lists any more. An object is
+deleted only when all of this is true:
+
+- no index in the bucket lists it: every index counts, also of a pinned backup, of a run without a
+  job entry and of an expired backup whose index could not be deleted;
+- an earlier pass at least `BACKUP_GC_GRACE_DAYS` ago (default 7, 1–365) already found it unlisted,
+  and so did every pass since;
+- it was not stored again since then, so it is itself older than that; its date is read again right
+  before the delete. A run stores an object that
+  waits for its deletion again, so the wait starts from the beginning;
+- the pass deletes no more than `BACKUP_GC_MAX_DELETE_PERCENT` of the installation's objects (default 20, 1–100).
+  Above that it deletes nothing and notifies the administrators. An administrator of the
+  organisation then checks the numbers (`GET /backups/store` → `lastGc`, or a dry run) and confirms
+  with `?confirm=<id of that pass or dry run>`, at most 24 hours later. The confirmation covers the
+  number of objects that pass reported, not more. Later dry runs do not matter; it is void after another
+  real pass, after an incremental backup and when any index changed;
+- its name was made with a key of this installation; any other file under `objects/` stays.
+
+A pass ends without deleting anything when an index cannot be read, decrypted or is incomplete, when
+the index of a known backup is missing, when a listing fails or is cut off, or when a new index
+appears during the pass. When it loses its lock it stops before the next 20 objects. When the store
+does not answer a delete, it stops too and leaves its lock to expire (15 minutes), so that a late delete
+cannot meet a new backup; the database row of the pass blocks as well, should Redis lose its data. A
+backup looks up every object it renewed or reused from the clean-up list right before it writes its
+index, and fails when one is missing. It does not
+start while Object Lock is on (setting or bucket; 409 `STORE_OBJECT_LOCK`) or while a backup, check,
+data check or restore uses the store (409 `STORE_BUSY`; the daily pass tries again for six hours).
+Backups, checks and restores that start during a pass wait for it. The lock is in Redis: without
+Redis neither a pass nor an incremental backup starts. The row of a pass whose process is gone is closed
+after 30 minutes. A failed delete is tried again by the next
+pass. Every pass writes one audit row `backup.store.gc` (candidates, deleted objects and bytes, reason
+of an abort). A dry run writes its numbers to the database and the audit log, nothing to the bucket.
+
+**One installation per bucket.** Two CoreMail installations must never share a backup bucket. Each has
+its own Redis and database, so neither knows that the other is writing a backup. With the same backup key
+their objects have the same names: the clean-up of one could delete an object between the moment the
+other decides to reuse it and the moment that one writes its index. The date check before each delete
+makes this unlikely, not impossible. App containers of one installation (same database and Redis) may
+share the bucket.
+
+**Data check.** Every day a part of the store is downloaded, decrypted and compared with its name, so
+that every object is read once in `BACKUP_VERIFY_CYCLE_DAYS` (default 90, 0 = off). A missed day is
+caught up, seven at most at a time. Damaged objects go on a repair list: the next backup of a mailbox
+that still holds the content stores it again. A backup with damaged messages that no mailbox holds
+any more is marked: `damaged` in `/runs`, “n messages not readable” in the run list. An object that
+cannot be reached counts as an error of the check, not as damaged; objects of a removed key are only
+counted. The structure check also runs once
+a day.
+
+**State.** `/overview` reports the store in `storage.store` (size, objects, deduplication factor, last
+check, last clean-up) and these states: `store-check-failed` (error), `store-check-stale` (no check for
+14 days), `store-verify-failed`, `store-gc-braked` and `store-gc-stale` (no complete clean-up for 3 days)
+(warnings). `storage.bytes` = archives + index and pim archives of the incremental backups + the store
+as the last check measured it. The retention preview of an
+incremental schedule contains `growth`: size of the store and measured bytes per day, without the
+first run.
+
 Limits of this stage:
 
-- **Nothing in `objects/` is ever deleted**, so the store only grows until the clean-up of the next
-  stage exists.
+- A confirmation of the clean-up and the dry run have no button in the admin panel.
+- A lifecycle rule of the bucket must not delete below `objects/`: it would remove messages that
+  newer backups still need.
 - **Refused while Object Lock is on** (409 `SNAPSHOT_OBJECT_LOCK`; a scheduled run fails with a
   notice to the administrators). Use ZIP there.
 - The schedule form of the admin panel always sends ZIP for a full backup: saving an incremental
   schedule there turns it into a ZIP schedule. "Retry" of a failed mailbox also makes a ZIP backup.
-- Each message exists once in the store. Keep a ZIP full backup next to it (for example monthly)
-  until the data verification of a later stage exists.
+- Each message exists once in the store: one damaged object affects every backup that lists it. Keep a
+  ZIP full backup next to it (for example monthly).
 - `packages/backup-service/scripts/measure-store.mjs` measures how the configured store copes with
   many small objects. It has not been run yet; run it on a test installation before you use the
   format for large mailboxes.
@@ -385,7 +445,8 @@ Limits of this stage:
 
 - Incremental backup: `store/store.test.ts` (object names, object format, keys, schedule rules),
   `store/snapshot.test.ts` (uploads per run, run list, expiry, pin, delete, browse, item restore,
-  download, check, Object Lock refusal) and the snapshot test in `restore/restore-roundtrip.test.ts`.
+  download, check, Object Lock refusal), `store/gc.test.ts` (clean-up: every condition and every abort,
+  locks, random histories; data check and repair) and the snapshot test in `restore/restore-roundtrip.test.ts`.
 - `packages/backup-service`: `restore/restore-roundtrip.test.ts` (export → encrypt → restore into an
   empty mailbox, byte-exact, folders, flags, attachments, internal dates, contacts + groups,
   notes, task lists + tasks + task attachment bytes, second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator

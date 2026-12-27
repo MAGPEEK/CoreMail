@@ -18,6 +18,7 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import { promisify } from 'node:util';
 import { deflateRaw, inflateRaw } from 'node:zlib';
+import type { BackupKeyring } from '../crypto/backup-crypto.js';
 
 export const OBJECT_HEADER_LENGTH = 10;
 export const OBJECT_FORMAT = 1;
@@ -28,7 +29,19 @@ export const OBJECTS_PREFIX = 'objects/';
 export const SNAPSHOT_SUFFIX = '.snap.enc';
 /** The non-mail part next to a snapshot's index. */
 export const PIM_SUFFIX = '.pim.zip.enc';
-/** Keys of the deduplicated store itself (`store/` is reserved for its later stages). */
+/** Objects no backup lists, with the time the collector first saw them so. */
+const OBJECT_KEY_RE = /^objects\/([0-9a-f]{16})\/([0-9a-f]{2})\/\2[0-9a-f]{62}$/;
+
+/** Tells objects named with a configured key from everything else below `objects/` (a removed key, foreign files). */
+export function ownObjects(keyring: Pick<BackupKeyring, 'keys'>): (objectKey: string) => boolean {
+  const ids = new Set(keyring.keys.map((k) => k.id.toString('hex')));
+  return (objectKey) => ids.has(OBJECT_KEY_RE.exec(objectKey)?.[1] ?? '');
+}
+
+export const PENDING_KEY = 'store/gc-pending.enc';
+/** Damaged or missing objects the next backups store again. */
+export const REPAIR_KEY = 'store/repair.enc';
+/** Keys of the deduplicated store itself. */
 export const isStoreKey = (key: string): boolean => key.startsWith(OBJECTS_PREFIX) || key.startsWith('store/');
 export const isSnapshotKey = (key: string): boolean => key.endsWith(SNAPSHOT_SUFFIX);
 /** The pim archive of a snapshot lies next to its index. */

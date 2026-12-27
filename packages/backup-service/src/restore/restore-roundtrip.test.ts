@@ -737,6 +737,7 @@ test('snapshot: restore byte-exact with folders, flags, dates, address book, not
       put: async (k: string, d: Buffer) => { bucket.set(k, d); },
       get: async (k: string) => { const d = bucket.get(k); if (!d) throw notFound(k); return d; },
       list: async function* (prefix: string) { for (const [key, d] of bucket) if (key.startsWith(prefix)) yield { key, size: d.length }; },
+      indexKeys: async () => [],
     },
   };
   const target = { mailboxId: src.id, userId: 'alice', email: 'alice@x.test' };

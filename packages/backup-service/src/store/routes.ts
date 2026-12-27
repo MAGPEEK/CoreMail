@@ -1,5 +1,5 @@
 /**
- * Routes of the deduplicated store (GET /store, POST /store/check) and the download of
+ * Routes of the deduplicated store (GET /store, POST /store/check, POST /store/gc) and the download of
  * an incremental backup. Registered on the app with their full paths: requireAdmin
  * classifies by `req.path`.
  */
@@ -9,8 +9,9 @@ import type { Express, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@coremail/core';
 import { BackupDecryptError, BackupKeyConfigError } from '../crypto/backup-crypto.js';
 import { restoreTempDir } from '../restore/job.js';
-import { backupStore } from '../upload/s3.js';
+import { backupStore, collectorAccess } from '../upload/s3.js';
 import { startStoreCheck, storeOverview } from './check.js';
+import { GcRefusedError, startGc } from './gc.js';
 import { SNAPSHOT_SUFFIX } from './object-codec.js';
 import { fetchPim, openSnapshot, sendSnapshotZip } from './snapshot-read.js';
 import { SnapshotRefusedError } from './snapshot.js';
@@ -50,7 +51,9 @@ export async function sendSnapshot(res: Response, indexKey: string): Promise<voi
   }
 }
 
-export function registerStoreRoutes(app: Express, requireAdmin: RequestHandler, notifyProblem: (summary: string) => unknown): void {
+export function registerStoreRoutes(
+  app: Express, requireAdmin: RequestHandler, notifyProblem: (summary: string) => unknown, notifyGcProblem: (summary: string) => unknown,
+): void {
   // size of the store, stored incremental backups, deduplication, last structure check
   app.get('/backup/admin/store', requireAdmin, (_req, res, next) => {
     storeOverview().then((o) => res.json(o), next);
@@ -62,5 +65,21 @@ export function registerStoreRoutes(app: Express, requireAdmin: RequestHandler, 
       if (started) res.status(202).json({ runId: started.runId });
       else res.status(409).json({ error: 'Es läuft bereits eine Prüfung des Sicherungsspeichers', code: 'STORE_CHECK_RUNNING' });
     }, next);
+  });
+
+  // collector: a dry run unless ?confirm= names the newest dry run (or the pass the brake stopped);
+  // only that deletes, and only ORGANIZATION_MANAGEMENT may do it. Results: GET /store, lastGc
+  app.post('/backup/admin/store/gc', requireAdmin, (req: Request, res, next) => {
+    const { userId, role } = req as Request & { userId: string; role: string };
+    const { confirm, dryRun } = req.query;
+    if (confirm !== undefined && (typeof confirm !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(confirm))) { res.status(400).json({ error: 'confirm: run id expected' }); return; }
+    const real = confirm !== undefined && dryRun === undefined;
+    if (real && role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: 'Nur die Organisationsverwaltung darf den Sicherungsspeicher aufräumen' }); return; }
+    startGc(backupStore(), collectorAccess(), {
+      triggeredBy: `MANUAL:${userId}`, actorId: userId, dryRun: !real, ...(real ? { confirm } : {}), onProblem: notifyGcProblem,
+    }).then((started) => { res.status(202).json({ runId: started.runId, dryRun: !real }); }, (err: unknown) => {
+      if (err instanceof GcRefusedError) res.status(409).json({ error: err.message, code: err.code });
+      else next(err);
+    });
   });
 }

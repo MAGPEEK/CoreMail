@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Loader2, Minus } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { useT } from '../../i18n/useT.js';
+import { fmtNum } from '../../lib/format.js';
 import {
   calendarKeyTarget, fill, healthReasonKey, monthWeeks, scopeKey, shiftMonth, utcToday,
   HEALTH_LABELS, RESULT_LABELS, type BackupOverview, type BackupRun, type CalendarDay, type HealthReason,
@@ -50,12 +51,15 @@ export function OverviewTab(props: {
       if (props.canManage) return <button type="button" className={LINK} disabled={setup.isPending} onClick={() => setup.mutate()}>{t('arx_bk_setup_recommended')}</button>;
     } else if (r.code.startsWith('last-run') || r.code === 'full-backup-stale') {
       return <button type="button" className={LINK} onClick={props.onAllRuns}>{t('bkp_show_runs')}</button>;
+    } else if (r.code.startsWith('store-check') || r.code === 'store-verify-failed' || r.code.startsWith('store-gc')) {
+      return null; // nothing in the settings helps
     }
     return props.onSettings && <button type="button" className={LINK} onClick={props.onSettings}>{t('bkp_open_settings')}</button>;
   };
 
   const { health, mailboxes, storage, lastRun, nextRunAt, failedRuns } = data;
   const state = HEALTH_LABELS[health.state];
+  const { store } = storage;
   return (
     <div className="space-y-6">
       <section aria-label={t(state.key)} className={`rounded-lg border px-4 py-3 text-sm ${TONE_BOX[state.tone]}`}>
@@ -85,7 +89,13 @@ export function OverviewTab(props: {
         <Card title={t('bkp_card_mailboxes')} value={`${mailboxes.protected} / ${mailboxes.total}`}
           sub={fill(t('bkp_card_coverage'), { percent: mailboxes.total ? Math.floor((mailboxes.protected / mailboxes.total) * 100) : 0 })}
           action={{ label: t('bkp_show_mailboxes'), onClick: () => props.onMailboxes(mailboxes.protected < mailboxes.total ? 'none' : null) }} />
-        <Card title={t('bkp_card_storage')} value={fmt.bytes(storage.bytes)} sub={fill(t('bkp_card_storage_runs'), { n: storage.runs })} />
+        <Card title={t('bkp_card_storage')} value={fmt.bytes(storage.bytes)}
+          sub={<>
+            <span className="block">{fill(t('bkp_card_storage_runs'), { n: storage.runs })}</span>
+            {store && store.bytes !== null && <span className="block">{fill(t('bkp_card_store'), { size: fmt.bytes(store.bytes), factor: fmtNum(store.dedupFactor ?? 1) })}</span>}
+            {store?.lastCheckAt && <span className="block">{fill(t(store.checkFailed ? 'bkp_card_store_check_failed' : 'bkp_card_store_check'), { date: fmt.date(store.lastCheckAt) })}</span>}
+            {store?.lastGc && <span className="block">{fill(t(store.lastGc.status === 'COMPLETED' ? 'bkp_card_store_gc' : 'bkp_card_store_gc_failed'), { date: fmt.date(store.lastGc.at), size: fmt.bytes(store.lastGc.deletedBytes) })}</span>}
+          </>} />
         <Card title={t('bkp_card_last')}
           value={lastRun ? <span className="text-base"><StateText label={RESULT_LABELS[lastRun.result]} /></span> : t('bkp_card_last_none')}
           sub={<>

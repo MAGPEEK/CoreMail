@@ -8,6 +8,7 @@ import { addFullRun, day, jobs, mailboxes, resetDb, schedules, users } from '../
 import { backupHealth, type HealthInput } from './backup-health.js';
 
 const { buildOverview, cachedOverview, clearOverviewCache, cronTimes } = await import('./overview.js');
+const { dailyGrowth } = await import('./backup-runs.js');
 const { listRuns, utcRange } = await import('./run-list.js');
 beforeEach(resetDb);
 
@@ -18,7 +19,7 @@ const sched = (over: Partial<HealthInput['schedules'][number]> = {}): HealthInpu
 const sys = sched({ id: 'd', name: 'DB', scope: 'system' });
 const good: HealthInput = {
   now: NOW, storeReachable: true, keySource: 'env', schedules: [sched(), sys], lastFullBackupAt: day(9, 2),
-  mailboxesWithoutBackup: 0, tempFreeBytes: 50 * 1024 ** 3, largestArchiveBytes: 1024 ** 3,
+  mailboxesWithoutBackup: 0, tempFreeBytes: 50 * 1024 ** 3, largestArchiveBytes: 1024 ** 3, store: null,
 };
 const codes = (over: Partial<HealthInput>): [string, string[]] => {
   const h = backupHealth({ ...good, ...over });
@@ -26,6 +27,24 @@ const codes = (over: Partial<HealthInput>): [string, string[]] => {
 };
 
 test('health: all fine', () => assert.deepEqual(codes({}), ['ok', []]));
+
+test('health: deduplicated store', () => {
+  const store = { check: { at: day(1), failed: false }, verifyFailed: false, gcBraked: false, lastGcAt: day(9), since: day(0) };
+  assert.deepEqual(codes({ store }), ['ok', []]);
+  assert.deepEqual(codes({ store: { ...store, check: { at: day(9), failed: true } } }), ['error', ['store-check-failed']]);
+  assert.deepEqual(codes({ store: { ...store, lastGcAt: day(15) }, now: day(15, 1), lastFullBackupAt: day(15) }), ['warning', ['store-check-stale']]);
+  assert.deepEqual(codes({ store: { ...store, lastGcAt: day(6) } }), ['warning', ['store-gc-stale']]);
+  assert.deepEqual(codes({ store: { ...store, lastGcAt: null } }), ['warning', ['store-gc-stale']], 'never went through');
+  assert.deepEqual(codes({ store: { ...store, check: null, lastGcAt: null, since: day(9) } }), ['ok', []], 'the first check and the first pass have time');
+  assert.deepEqual(codes({ store: { ...store, verifyFailed: true, gcBraked: true } }), ['warning', ['store-verify-failed', 'store-gc-braked']]);
+});
+
+test('daily growth: the first stored run is left out, nothing before a day has passed', () => {
+  const r = (n: number, sizeBytes: number, hour = 0) => ({ createdAt: day(n, hour), sizeBytes });
+  assert.equal(dailyGrowth([]), null);
+  assert.equal(dailyGrowth([r(1, 10, 5), r(1, 1000)]), null);
+  assert.equal(dailyGrowth([r(4, 30), r(3, 10), r(2, 1000)]), 20);
+});
 
 test('health: every error rule', () => {
   assert.deepEqual(codes({ schedules: [sys] }), ['error', ['no-full-schedule']]);
@@ -80,7 +99,7 @@ test('/overview: coverage, storage, last and failed runs, calendar', async () =>
   assert.deepEqual(o.mailboxes.items.map((m) => [m.email, m.backups, m.lastBackupBytes, m.lastError]), [
     ['a@ex.test', 2, 100, null], ['b@ex.test', 0, null, 'boom'], ["te'am@ex.test", 1, 50, null],
   ]);
-  assert.deepEqual(o.storage, { bytes: 250, runs: 2 });
+  assert.deepEqual(o.storage, { bytes: 250, runs: 2, store: null });
   assert.deepEqual(o.lastRun, { id: 'dead', scope: 'full', at: day(8, 5), result: 'failed' });
   assert.deepEqual(o.failedRuns, { days: 7, failed: 1, partial: 1 });
   assert.deepEqual(o.calendar, { month: '2026-01', days: [

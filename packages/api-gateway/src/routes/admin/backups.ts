@@ -10,6 +10,7 @@
  *   POST /backup/admin/full            — trigger a full backup job (body format: zip | snapshot)
  *   GET  /backup/admin/store           — deduplicated store of the incremental backups: figures, last check
  *   POST /backup/admin/store/check     — start a structure check of that store
+ *   POST /backup/admin/store/gc?dryRun=&confirm= — collector of that store: dry run, or the confirmed pass
  *   GET  /backup/admin/list?limit=     — list S3 backup objects
  *   GET  /backup/admin/jobs?limit=     — list BackupJob records from the DB
  *   POST /backup/admin/import/:userId?mode=&folderId= — restore an uploaded file (ZIP/MBOX, also .enc; raw bytes) as a job
@@ -63,9 +64,9 @@ const complianceBackupAccess = (role: string, req: Request): boolean =>
       && (/^\/(jobs|list|users|runs|overview)\/?$/.test(req.path) || /^\/users\/[^/]+\/folders\/?$/.test(req.path)))
     || ((req.method === 'PUT' || req.method === 'DELETE') && /^\/jobs\/[^/]+\/pin\/?$/.test(req.path)));
 
-/** The retention preview is a dry run: POST because of its body, but readers of the area may use it. */
+/** Dry runs are POST, but readers of the area may use them (the /store/gc handler checks who may delete). */
 const previewAccess = (role: string, req: Request): boolean =>
-  req.method === 'POST' && /^\/schedules\/[^/]+\/retention-preview\/?$/.test(req.path) && canAccess(role, 'servers', 'GET');
+  req.method === 'POST' && /^\/(schedules\/[^/]+\/retention-preview|store\/gc)\/?$/.test(req.path) && canAccess(role, 'servers', 'GET');
 
 const mailboxDataGuard = requireAction('backupMailboxData'); // ORGANIZATION_MANAGEMENT + COMPLIANCE_MANAGEMENT (lib/rbac.ts)
 
@@ -222,6 +223,16 @@ adminBackupsRouter.get('/store', async (req: Request, res: Response) => {
 adminBackupsRouter.post('/store/check', async (req: Request, res: Response) => {
   audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.store.check', targetType: 'backup', ...auditContext(req) });
   await forward(req, res, 'POST', '/backup/admin/store/check');
+});
+
+// Collector of the store: a dry run (readers of the area), or with ?confirm=<id of the newest dry run or
+// braked pass> the pass that deletes. The backup-service checks the role too and writes the audit row of the pass
+adminBackupsRouter.post('/store/gc', async (req: Request, res: Response) => {
+  if (req.query['confirm'] !== undefined && req.query['dryRun'] === undefined && req.apiUser!.role !== 'ORGANIZATION_MANAGEMENT') {
+    res.status(403).json({ error: 'Nur die Organisationsverwaltung darf den Sicherungsspeicher aufräumen' });
+    return;
+  }
+  await forward(req, res, 'POST', `/backup/admin/store/gc${pickQuery(req, ['dryRun', 'confirm'])}`);
 });
 
 // v3.18.26 — per-mailbox backup

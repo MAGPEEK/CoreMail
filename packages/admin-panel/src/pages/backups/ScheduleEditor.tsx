@@ -72,7 +72,7 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
   const rulesChanged = !!initial && !!rules && (['retentionDays', ...KEEP_FIELDS] as const).some((k) => rules[k] !== initial[k]);
   const missing = !name.trim() ? 'bkp_err_name' : !cron ? 'bkp_err_cron' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
 
-  // stored rules: only for the size of the last run
+  // stored rules: only for the size of the last run and the growth
   const { data: stored } = useQuery<RetentionPreview>({
     queryKey: [BACKUPS_KEY, 'retention-preview', initial?.id], queryFn: () => previewOf(initial!.id, {}),
     enabled: !!initial, staleTime: Infinity, meta: { silentError: true },
@@ -108,6 +108,14 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
   const interval = cronIntervalDays(cron);
   const kept = rules && interval ? estimateKeptRuns(rules, interval) : null;
   const lastSize = stored?.lastRunBytes ?? null;
+  const growth = stored?.growth;
+  const estimate = (n: number): string => {
+    if (sentFormat === 'snapshot') {
+      return growth?.storeBytes && growth.dailyBytes !== null
+        ? fill(t('bkp_estimate_growth'), { n, size: fmt.bytes(growth.storeBytes), growth: fmt.bytes(growth.dailyBytes) }) : fill(t('bkp_estimate_shared'), { n });
+    }
+    return lastSize ? fill(t('bkp_estimate'), { n, size: fmt.bytes(lastSize), total: fmt.bytes(n * lastSize) }) : fill(t('bkp_estimate_count'), { n });
+  };
 
   return (
     <Modal onClose={onClose} labelledBy={titleId} closeOnBackdrop={false}
@@ -231,7 +239,7 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
           </div>
           {kept !== null && (
             <p className="text-sm text-fg-muted">
-              {lastSize ? fill(t('bkp_estimate'), { n: kept, size: fmt.bytes(lastSize), total: fmt.bytes(kept * lastSize) }) : fill(t('bkp_estimate_count'), { n: kept })}
+              {estimate(kept)}
             </p>
           )}
           {initial && (
