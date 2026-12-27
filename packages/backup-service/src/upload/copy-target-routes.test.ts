@@ -106,13 +106,15 @@ test('all backups on the external storage: only the organization management, ref
   const move = (method: string, body?: object, sub = '') => quick(method, body, `settings/store-move${sub}`);
   const code = async (r: Promise<{ status: number; json: Row }>) => { const a = await r; return [a.status, a.json['code']]; };
   role = 'SERVER_MANAGEMENT';
-  assert.deepEqual([(await move('POST', { to: 'target' })).status, (await move('DELETE')).status, (await move('POST', { confirm: true }, '/cleanup')).status], [403, 403, 403]);
+  assert.deepEqual([(await move('POST', { to: 'target' })).status, (await move('DELETE')).status, (await move('POST', { confirm: true }, '/cleanup')).status, (await move('POST', { confirm: true }, '/leave')).status], [403, 403, 403, 403]);
   role = 'ORGANIZATION_MANAGEMENT';
   assert.deepEqual(await code(move('POST', { to: 'elsewhere' })), [400, 'STORE_MOVE_INVALID']);
   assert.deepEqual(await code(move('POST', { to: 'target' })), [409, 'STORE_MOVE_KIND']); // nothing is set up
   assert.deepEqual(await code(move('DELETE')), [404, 'STORE_MOVE_NONE']);
   assert.deepEqual(await code(move('POST', { confirm: 'yes' }, '/cleanup')), [400, 'STORE_MOVE_CONFIRM']);
   assert.deepEqual(await code(move('POST', { confirm: true }, '/cleanup')), [409, 'STORE_MOVE_NONE']);
+  assert.deepEqual(await code(move('POST', {}, '/leave')), [400, 'STORE_MOVE_CONFIRM']);
+  assert.deepEqual(await code(move('POST', { confirm: true }, '/leave')), [409, 'STORE_MOVE_NONE']); // the backups do not lie there
 
   assert.equal((await quick('PUT', { kind: 'folder' })).status, 200);
   settings.rows[0]!['storeId'] = await storeIdOf('default');
@@ -123,6 +125,8 @@ test('all backups on the external storage: only the organization management, ref
   await moveIdle();
   const main = (await quick('GET')).json['main'] as Row;
   assert.deepEqual([main['where'], (main['move'] as Row)['state'], (main['move'] as Row)['copied']], ['target', 'done', 1]);
+  // the storage answers: the backups move back, they are not left behind
+  assert.deepEqual(await code(move('POST', { confirm: true }, '/leave')), [409, 'STORE_MOVE_ANSWERS']);
   // the place all backups lie on is neither removed nor swapped; the same place may get new access data
   assert.deepEqual(await code(quick('DELETE')), [409, 'STORE_MOVE_IN_USE']);
   assert.deepEqual(await code(quick('PUT', s3())), [409, 'STORE_MOVE_IN_USE']);
@@ -567,13 +571,18 @@ test('the booked size of a storage that tells none: what is free is worked out, 
   const { storageRoom } = await import('../scheduler/storage-budget.js');
   const { resetPlace } = await import('./s3.js');
   jobs.add({ id: 'snap', scope: 'full', format: 'snapshot', status: 'COMPLETED', logicalBytes: 1000n, sizeBytes: 500n });
-  assert.deepEqual([(await local('PUT', { ...s3(), sizeGb: '0' })).status, (await local('PUT', { ...s3(), sizeGb: '1,5' })).status], [400, 400]);
+  assert.deepEqual([(await local('PUT', { ...s3(), sizeGb: '0' })).status, (await local('PUT', { ...s3(), sizeGb: '1,5' })).status, (await local('PUT', { ...s3(), sizeGb: 1.5 })).status], [400, 400, 400]);
+  // a JSON number is taken like the text, not dropped
+  assert.equal((await local('PUT', { ...s3(), sizeGb: 500 })).status, 200);
+  assert.equal(stored()!['sizeGb'], '500');
   assert.equal((await local('PUT', s3())).status, 200);
   assert.deepEqual([(await storageRoom()).external?.freeBytes, 'sizeGb' in stored()!], [null, false]);
   assert.equal((await local('PUT', { ...s3(), sizeGb: '10' })).status, 200);
   const { targetId, loadTarget } = await import('./copy-target.js');
   jobs.add({ id: 'c', scope: 'user', status: 'COMPLETED', downloadUrl: `full-backup/2026-12-01/r.ext.${targetId((await loadTarget())!)}/a.zip.enc`, sizeBytes: BigInt(1024 ** 3) });
   jobs.add({ id: 'h', scope: 'user', status: 'COMPLETED', downloadUrl: 'full-backup/2026-12-01/r/a.zip.enc', sizeBytes: BigInt(2 * 1024 ** 3) });
+  // a copy on a storage that was set up before this one takes none of its room
+  jobs.add({ id: 'former', scope: 'user', status: 'COMPLETED', downloadUrl: 'full-backup/2026-11-01/r.ext.0123456789/a.zip.enc', sizeBytes: BigInt(5 * 1024 ** 3) });
   const gb = (n: number | null | undefined): number | null => (n == null ? null : n / 1024 ** 3);
   const look = async () => { const r = await storageRoom(); return [gb(r.external?.freeBytes), gb(r.external?.storedBytes), gb(r.detection.totalBytes), gb(r.detection.freeBytes)]; };
   assert.deepEqual(await look(), [9, 1, null, null], 'the main storage is not sized by it');

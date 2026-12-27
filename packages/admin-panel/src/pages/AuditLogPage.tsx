@@ -202,6 +202,7 @@ const ACTION_MAP: Record<string, ActionMeta> = {
   'backup.store-move.start':      { label: 'Umzug aller Sicherungen auf einen anderen Speicher gestartet', tone: 'update' },
   'backup.store-move.cancel':     { label: 'Umzug aller Sicherungen abgebrochen', tone: 'update' },
   'backup.store-move.cleanup':    { label: 'Sicherungen am bisherigen Speicher gelöscht', tone: 'delete' },
+  'backup.store-move.leave':      { label: 'Externen Speicher mit den Sicherungen aufgegeben', tone: 'update' },
   'backup.full.trigger':          { label: 'Vollbackup gestartet',           tone: 'create' },
   'backup.mailbox.trigger':       { label: 'Mailbox-Backup gestartet',       tone: 'create' },
   'backup.mbox.import':           { label: 'MBOX-Import (Restore)',          tone: 'update' },

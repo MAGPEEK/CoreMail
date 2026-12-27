@@ -4,13 +4,14 @@ import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { COPY_RUN, storageRoom } from '../scheduler/storage-budget.js';
 import { clearStoreMoved, storeMovedAt, type Where } from './s3.js';
-import { cancelMove, mainView, startCleanup, startMove, type MoveDeps, type MoveRefusal } from './store-move.js';
+import { cancelMove, leaveTarget, mainView, startCleanup, startMove, type MoveDeps, type MoveRefusal } from './store-move.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { checkTarget, HostKeyError, loadTarget, parseTarget, saveCheck, saveTarget, targetId, TargetError, targetView, type TargetCheck, type TargetConfig, type TargetDeps } from './copy-target.js';
 
 const log = createLogger('backup:copy-target');
 
 const MOVE_REFUSED: Record<MoveRefusal, string> = {
+  STORE_MOVE_FOREIGN: 'Auf einem der beiden Speicher liegen Sicherungen einer anderen Installation. Geben Sie dieser Installation einen eigenen Bucket oder Ordner.',
   STORE_MOVE_ONE_PLACE: 'Der externe Speicher ist derselbe Ort wie der bisherige Speicher der Sicherungen. Ein Umzug dorthin ist nicht möglich.',
   STORE_MOVE_FIXED: 'Der Speicher für alle Sicherungen ist in der Konfiguration festgelegt (BACKUP_S3_ENDPOINT) und lässt sich hier nicht ändern.',
   STORE_MOVE_KIND: 'Dieser Speicher kann nicht alle Sicherungen aufnehmen. Möglich sind ein S3-kompatibler Speicher, Azure Blob und ein eingebundener Ordner.',
@@ -92,7 +93,10 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     const steps: Pick<TargetCheck, 'write' | 'read' | 'delete'> = { write: null, read: null, delete: null };
     const at = new Date().toISOString();
     try {
-      await checkTarget(config, process.env, deps, steps);
+      // while all backups lie on the storage or move there, a folder must still hold the marker of its first check
+      const main = await mainView();
+      const inUse = main.where === 'target' || (!!main.move && main.move.state !== 'done' && main.move.to === 'target');
+      await checkTarget(config, process.env, { ...deps, inUse }, steps);
       return { check: { at, ok: true, ...steps } };
     } catch (err) {
       if (err instanceof HostKeyError) return { check: { at, ok: false, write: false, read: null, delete: null, code: 'COPY_TARGET_HOST_CHANGED' }, hostKey: err.fingerprint };
@@ -156,6 +160,19 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     if (!orgOnly(req, res)) return;
     if ((req.body as { confirm?: unknown } | undefined)?.confirm !== true) { res.status(400).json({ error: 'Das Löschen am alten Speicher muss bestätigt werden', code: 'STORE_MOVE_CONFIRM' }); return; }
     if (await startCleanup((req as unknown as { userId: string }).userId, deps.move) === 'none') { res.status(409).json({ error: 'Es gibt keinen abgeschlossenen Umzug, dessen alter Speicher geleert werden könnte', code: 'STORE_MOVE_NONE' }); return; }
+    res.json(await view());
+  });
+
+  // POST /backup/admin/settings/store-move/leave { confirm: true } — the way out when the external storage with all
+  // backups is gone for good: the storage of the configuration is used again, without the backups that lie there.
+  // Refused while the external storage answers (then the backups move back). Nothing is deleted. ORGANIZATION_MANAGEMENT only.
+  app.post('/backup/admin/settings/store-move/leave', requireAdmin, async (req, res) => {
+    if (!orgOnly(req, res)) return;
+    if ((req.body as { confirm?: unknown } | undefined)?.confirm !== true) { res.status(400).json({ error: 'Das muss bestätigt werden', code: 'STORE_MOVE_CONFIRM' }); return; }
+    const left = await leaveTarget();
+    if (left === 'answers') { res.status(409).json({ error: 'Der externe Speicher antwortet. Ziehen Sie die Sicherungen zurück, statt sie dort zurückzulassen.', code: 'STORE_MOVE_ANSWERS' }); return; }
+    if (left === 'running') { res.status(409).json({ error: 'Es läuft gerade ein Umzug oder das Leeren eines Speichers', code: 'STORE_MOVE_RUNNING' }); return; }
+    if (left === 'none') { res.status(409).json({ error: 'Die Sicherungen liegen nicht auf dem externen Speicher', code: 'STORE_MOVE_NONE' }); return; }
     res.json(await view());
   });
 

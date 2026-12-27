@@ -9,7 +9,7 @@ import { fill } from '../../lib/backupOverview.js';
 import { fmtNum } from '../../lib/format.js';
 import type { StorageRoom } from '../../lib/backupImport.js';
 import {
-  activeMove, C2_REGIONS, c2Code, c2Fields, FIELD_HINTS, FIELD_KEYS, FORM_KINDS, formKind, formOf, KIND_KEYS, mayClean, movePhase, storeChoice, TARGET_FIELDS, targetBody, targetPlace, WHY_KEYS,
+  activeMove, C2_REGIONS, c2Code, c2Fields, FIELD_HINTS, FIELD_KEYS, FORM_KINDS, formKind, formOf, KIND_KEYS, mayClean, mayLeave, movePhase, storeChoice, TARGET_FIELDS, targetBody, targetPlace, WHY_KEYS,
   type CopyTargetView, type FormKind, type MainStore, type StoredTarget, type TargetField, type TargetForm,
 } from '../../lib/backupStorage.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
@@ -73,7 +73,7 @@ function CheckStep({ name, result }: { name: string; result: boolean | null }) {
 const MODES = [['overflow', 'bkxt_mode_overflow'], ['always', 'bkxt_mode_always'], ['all', 'bkxt_mode_all']] as const;
 type Choice = typeof MODES[number][0];
 
-/** Start, stop and clean-up of the move of all backups; each answer is the card as it is afterwards. */
+/** Start, stop, clean-up and giving up of the move of all backups; each answer is the card as it is afterwards. */
 function useStoreMove() {
   const t = useT();
   const qc = useQueryClient();
@@ -92,7 +92,8 @@ function useStoreMove() {
   });
   const cancel = useMutation({ mutationFn: () => api.delete<CopyTargetView>('/admin/backups/settings/store-move'), onSuccess: (v) => shown(v, t('bkmv_stopped')), onError });
   const clean = useMutation({ mutationFn: () => api.post<CopyTargetView>('/admin/backups/settings/store-move/cleanup', { confirm: true }), onSuccess: (v) => shown(v, t('bkmv_clean_started')), onError });
-  return { start, cancel, clean, confirm };
+  const leave = useMutation({ mutationFn: () => api.post<CopyTargetView>('/admin/backups/settings/store-move/leave', { confirm: true }), onSuccess: (v) => shown(v, t('bkmv_left')), onError });
+  return { start, cancel, clean, leave, confirm };
 }
 
 /** The move of all backups to the other storage: what it does now, and what is left to do when it is over. */
@@ -163,12 +164,15 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
   const onRemove = async () => {
     if (await confirm({ title: t('bkxt_remove_title'), message: t('bkxt_remove_text'), confirmLabel: t('bkxt_remove'), tone: 'danger' })) remove.mutate();
   };
-  const { start, cancel } = useStoreMove();
+  const { start, cancel, leave } = useStoreMove();
   const choice = storeChoice(view);
   const move = activeMove(view.main);
   // while all backups lie there or are on their way, the storage cannot be taken away
   const inUse = !!move || view.main?.where === 'target';
   const allOff = choice !== 'all' && !move && !view.main?.can;
+  const onLeave = async () => {
+    if (await confirm({ title: t('bkmv_leave_title'), message: t('bkmv_leave_text'), confirmLabel: t('bkmv_leave_go'), tone: 'danger' })) leave.mutate();
+  };
   const choose = async (next: Choice) => {
     if (next === choice) return;
     const stop = () => confirm({ title: t('bkmv_cancel_title'), message: t('bkmv_cancel_text'), confirmLabel: t('bkmv_cancel'), tone: 'primary' });
@@ -190,7 +194,7 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
   };
   const last = view.lastTransfer;
   const failedKey = view.check && !view.check.ok ? restoreErrorKey(view.check.code) ?? 'bkxt_err_failed' : null;
-  const busy = check.isPending || setMode.isPending || remove.isPending || start.isPending || cancel.isPending;
+  const busy = check.isPending || setMode.isPending || remove.isPending || start.isPending || cancel.isPending || leave.isPending;
   return (
     <div className="space-y-4">
       <p className="break-words text-sm text-fg-muted">{t(KIND_KEYS[formKind(target)])} · <span className="text-fg">{targetPlace(target, view.folderPath)}</span></p>
@@ -231,6 +235,7 @@ function TargetSummary({ target, view, room, canWrite, onEdit }: { target: Store
           <button type="button" className="btn-primary" disabled={busy} onClick={() => check.mutate()}>{t('bkxt_check_now')}</button>
           <button type="button" className="btn-secondary" disabled={busy} onClick={onEdit}>{t('bkxt_access')}</button>
           {!inUse && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onRemove()}>{t('bkxt_remove')}</button>}
+          {mayLeave(view) && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onLeave()}>{t('bkmv_leave')}</button>}
           {(check.isPending || setMode.isPending) && <span role="status" className="text-sm text-fg-muted">{t('bkxt_checking')}</span>}
         </div>
       )}

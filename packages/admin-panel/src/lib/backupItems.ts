@@ -251,6 +251,8 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   STORE_MOVE_LATE: 'bkmv_err_late',
   STORE_MOVE_NONE: 'bkmv_err_none',
   STORE_MOVE_CONFIRM: 'bkmv_err_confirm',
+  STORE_MOVE_FOREIGN: 'bkmv_err_foreign',
+  STORE_MOVE_ANSWERS: 'bkmv_err_answers',
   STORE_MOVE_INVALID: 'bkxt_err_invalid',
   COPY_TARGET_CHANGED: 'bkxt_err_changed',
   COPY_TARGET_HOST_CHANGED: 'bkxt_hostkey_changed_title',

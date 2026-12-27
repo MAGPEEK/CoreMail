@@ -428,7 +428,7 @@ if (['done', 'cleaned', 'cleanfailed'].includes(MOCK_MOVE)) {
 }
 function mainStore(s) {
   const done = s.move?.state === 'done';
-  const where = MOCK_MOVE === 'back' || (done && s.move.to === 'target') ? 'target' : 'default';
+  const where = (MOCK_MOVE === 'back' && !s.left) || (done && s.move.to === 'target') ? 'target' : 'default';
   const why = MOCK_MOVE === 'fixed' ? 'config' : !s.copyTarget ? undefined : s.copyTarget.kind === 'sftp' ? 'kind' : MOCK_MOVE === 'place' ? 'place' : !s.copyCheck?.ok ? 'check' : undefined;
   return { where, fixed: MOCK_MOVE === 'fixed', can: !!s.copyTarget && !why, ...(why ? { why } : {}), move: s.move ?? null };
 }
@@ -643,6 +643,12 @@ function backups(method, path, query, body) {
   if (path === '/settings/store-move/cleanup') {
     if (!s.move || s.move.state !== 'done') return new Reply(409, { error: 'Mock: no move', code: 'STORE_MOVE_NONE' });
     s.move.cleanup = { state: 'done', deleted: 18234, kept: 3, at: new Date().toISOString() };
+    return copyTargetView();
+  }
+  if (path === '/settings/store-move/leave') {
+    if (s.copyCheck?.ok) return new Reply(409, { error: 'Mock: answers', code: 'STORE_MOVE_ANSWERS' });
+    s.move = null;
+    s.left = true; // MOCK_MOVE=back would still say 'target'
     return copyTargetView();
   }
   if (path === '/settings/store-move') {

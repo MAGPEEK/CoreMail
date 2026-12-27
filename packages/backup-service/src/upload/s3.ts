@@ -56,6 +56,8 @@ export async function place(fresh = false): Promise<Place> {
   const failed = move?.state === 'failed';
   const moving = move?.state === 'copying' || move?.state === 'pausing' || failed;
   const value: Place = { main: row?.mainOnTarget ? 'target' : 'default', dest: moving && (move.to === 'target' || move.to === 'default') ? move.to : null, pausing: move?.state === 'pausing', ...(failed ? { failed } : {}) };
+  // the storage in use changed: whether older backups stayed behind is asked anew, not in a minute
+  if (_place && _place.value.main !== value.main) _asked = 0;
   _place = { at, value };
   return value;
 }
@@ -139,12 +141,29 @@ export class StoreMovingError extends Error {
  * (upload/store-move.ts waits longer than the answer here may be old before it reads the storage for the last time).
  */
 async function fenced<T>(write: () => Promise<T>): Promise<T> {
-  const before = await place();
+  let before = await place();
+  // the switch is over within minutes (store-move.ts PAUSE_MS): a backup that starts meanwhile waits for it
+  for (const end = Date.now() + switchLimits.waitMs; before.pausing && Date.now() < end;) {
+    await new Promise((go) => { setTimeout(go, switchLimits.pollMs); });
+    before = await place(true);
+  }
   if (before.pausing) throw new StoreMovingError();
   const out = await write();
-  const after = await place();
+  const after = await placeAfter();
   if (after.pausing || after.main !== before.main) throw new StoreMovingError();
   return out;
+}
+/** Waiting times around a switch; tests shorten them. */
+export const switchLimits = { waitMs: 6 * 60_000, pollMs: 2_000, mirrorMs: 60_000 };
+
+/** The place after a write or delete was done: a database that is away for a moment must not turn it into a failure. */
+async function placeAfter(fresh = false): Promise<Place> {
+  for (let i = 0; ; i++) {
+    try { return await place(fresh); } catch (err) {
+      if (i >= 4) throw err;
+      await new Promise((go) => { setTimeout(go, switchLimits.pollMs / 2); });
+    }
+  }
 }
 
 /**
@@ -155,10 +174,16 @@ async function mirrored(remove: (client: S3Client) => Promise<unknown>, own?: S3
   const before = await place();
   if (before.pausing) throw new StoreMovingError();
   await remove(own ?? clientAt(before.main));
-  const after = await place(true);
+  const after = await placeAfter(true);
   const other = after.main !== before.main ? after.main : after.dest;
+  if (!other) return;
+  // a storage that hangs must not hold the caller (and the lock of the store it may have) for longer than a delete may take
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('Der andere Speicher des Umzugs antwortet nicht')), switchLimits.mirrorMs); });
   // the destination of a move that stopped may be the very thing that is broken: it must not stop an expiry
-  if (other) await remove(clientAt(other)).catch((err: unknown) => { if (!after.failed) throw err; log.warn({ err: (err as Error).name }, 'Not deleted at the storage of the stopped move'); });
+  await Promise.race([remove(clientAt(other)), late])
+    .catch((err: unknown) => { if (!after.failed) throw err; log.warn({ err: (err as Error).name }, 'Not deleted at the storage of the stopped move'); })
+    .finally(() => clearTimeout(timer));
 }
 
 let _keyring: BackupKeyring | null = null;
@@ -298,7 +323,7 @@ export const storeMovedAt = (): Date | null => _moved;
  */
 export async function storePlace(env: Record<string, string | undefined> = process.env, probe?: StoreProbe, now = Date.now()): Promise<'same' | 'moved' | 'unknown'> {
   if (_unknown && now - _asked >= 60_000) await recordStorePlace(env, probe).catch((err: unknown) => log.warn({ err }, 'Place of the backup storage not recorded'));
-  else if (_moved && now - _asked >= 60_000) {
+  else if (now - _asked >= 60_000) {
     // another process of the service may have taken the note back: what is stored decides, not what this one remembers
     _asked = now;
     const row = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storeMovedAt: true } }).catch(() => undefined);
@@ -373,6 +398,13 @@ export async function clearStoreMoved(): Promise<void> {
 }
 
 /** The backups were copied to another storage and switched over (upload/store-move.ts): they all lie there, nothing stayed behind. */
+/** The storage with all backups is given up (upload/store-move.ts): what was made before `at` lies on another storage. */
+export function storeLeft(at: Date): void {
+  _moved = at;
+  _unknown = null;
+  resetPlace();
+}
+
 export function storeSwitched(): void {
   _moved = null;
   _unknown = null;

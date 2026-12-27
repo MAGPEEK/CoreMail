@@ -8,7 +8,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { access, constants, mkdir, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
-import { dirname, resolve, sep } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -56,7 +56,11 @@ export interface ListPage { items: Array<{ key: string; size: number; modified: 
 export type StoreTarget = CopyTarget & Required<Pick<CopyTarget, 'head' | 'list'>>;
 
 /** What tests replace: which addresses may be connected to, and whether a folder is a mount of its own. */
-export interface TargetDeps { allowed?: AddressRule; mounted?: (path: string) => Promise<boolean>; idleMs?: number; /** least time between two checks on demand */ checkGapMs?: number }
+export interface TargetDeps {
+  allowed?: AddressRule; mounted?: (path: string) => Promise<boolean>; idleMs?: number; /** least time between two checks on demand */ checkGapMs?: number;
+  /** All backups lie on the storage or move there: a folder must hold the marker of its first check, and no check writes it anew. */
+  inUse?: boolean;
+}
 
 /** A target that answers but cannot be used as it is; `reason` is what the admin is told. */
 export class TargetError extends Error {
@@ -451,6 +455,11 @@ function folderTarget(root: string): StoreTarget {
     async delete(key) {
       await mounted(key);
       await rm(at(key), { force: true });
+      // a job names the unfinished upload of a copy as <key>.part; it is written as <key>.<random>.part
+      if (key.endsWith('.part')) {
+        const [dir, name] = [dirname(at(key)), basename(key).slice(0, -'part'.length)];
+        for (const f of await readdir(dir).catch(() => [])) if (f.startsWith(name) && /^[0-9a-f]{12}\.part$/.test(f.slice(name.length))) await rm(resolve(dir, f), { force: true });
+      }
     },
     async free() {
       if (freePending) return null;
@@ -517,6 +526,9 @@ const ownMount = async (path: string): Promise<boolean> => (await stat(path)).de
 export async function checkTarget(c: TargetConfig, env: Record<string, string | undefined> = process.env, deps: TargetDeps = {}, steps: Pick<TargetCheck, 'write' | 'read' | 'delete'> = { write: null, read: null, delete: null }): Promise<void> {
   // before anything is written: the folder is never created and never marked on the local disk
   if (c.kind === 'folder' && !(await (deps.mounted ?? ownMount)(resolve(folderPath(env) ?? '')).catch(() => false))) throw new TargetError('not-mounted', 'the folder does not exist or is no mount of its own');
+  // A share that is not mounted is an empty folder of the server (in a container it even looks like a mount of its
+  // own). While the backups lie there, a check must not make that folder pass for the share by writing the marker.
+  if (c.kind === 'folder' && deps.inUse && !(await stat(resolve(folderPath(env)!, MARKER)).catch(() => null))) throw new TargetError('not-mounted', 'the folder does not hold the marker of its check: is the share mounted?');
   const target = openTarget(c, env, deps);
   const key = `check/${randomBytes(8).toString('hex')}.tmp`;
   const data = randomBytes(64);
@@ -534,7 +546,7 @@ export async function checkTarget(c: TargetConfig, env: Record<string, string | 
         await target.delete(key);
         if (await target.size(key) !== null) throw new TargetError('broken', 'the test object could not be deleted');
         steps.delete = true;
-        if (c.kind === 'folder') await writeFile(resolve(folderPath(env)!, MARKER), 'external storage for backup copies; checked\n');
+        if (c.kind === 'folder' && !deps.inUse) await writeFile(resolve(folderPath(env)!, MARKER), 'external storage for backup copies; checked\n');
       })(),
       new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('no answer within 30 seconds')), CHECK_MS); }),
     ]);
@@ -615,7 +627,9 @@ export function parseTarget(body: unknown, stored: TargetConfig | null, env: Rec
   if (mode !== 'overflow' && mode !== 'always') return bad('COPY_TARGET_INVALID', 'Die Angabe, wann der Speicher genutzt wird, ist ungültig');
   const config: TargetConfig = { kind, mode, secret: '', hostKey: '' };
   for (const f of FIELDS[kind]) {
-    const given = typeof b[f] === 'string' ? (b[f] as string).trim() : '';
+    // the booked size may come as a JSON number; one that is no whole number fails below instead of being dropped
+    const raw = f === 'sizeGb' && typeof b[f] === 'number' ? String(b[f]) : b[f];
+    const given = typeof raw === 'string' ? raw.trim() : '';
     if (f === 'sizeGb' && !given) continue;
     const v = f === 'endpoint' || f === 'containerUrl' ? given.replace(/\/+$/, '') : given || (f === 'port' ? '22' : f === 'region' ? 'us-east-1' : '');
     if (f === 'endpoint' && !insecureAllowed(env) && v.startsWith('http://') && VALID[f](v, true)) return bad('COPY_TARGET_INSECURE', 'Die Adresse muss mit https:// beginnen');

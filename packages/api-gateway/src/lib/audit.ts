@@ -92,11 +92,11 @@ async function isAuditEnabled(): Promise<boolean> {
 // 'backup.job.discard' removes the entry of a backup that lies on a former storage (its files stay there).
 // 'backup.store.moved.reset': older backups expire again although they were noted as lying on a former storage.
 // 'backup.copy-target.*' decides where the monthly ZIP copy goes: the server connects to that address.
-// 'backup.store-move.*' puts all backups on another storage, and deletes them at the one they left.
+// 'backup.store-move.*' puts all backups on another storage, and deletes them at the one they left; '.leave' gives up the external storage with the backups on it.
 // 'backup.store.gc' (a pass over the deduplicated store, which deletes objects no backup lists any more).
 // 'backup.archive.browse' (senders and subjects of a backup were listed) and 'backup.download.items'
 // (messages of a backup downloaded) read mailbox content; 'backup.restore.items' is covered by 'backup.restore'.
-export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.retention\.|sso\.|backups?\.(jobs?|archive|schedules?)\.delete$|backup\.job\.discard$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|archive\.browse|download\.items|pin|unpin|expire|retention\.update|budget\.update|store\.moved\.reset|copy-target\.(update|remove|check)|store-move\.(start|cancel|cleanup)|store\.gc(\.post)?|store\.import\.(post|delete))$)/i;
+export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.retention\.|sso\.|backups?\.(jobs?|archive|schedules?)\.delete$|backup\.job\.discard$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|archive\.browse|download\.items|pin|unpin|expire|retention\.update|budget\.update|store\.moved\.reset|copy-target\.(update|remove|check)|store-move\.(start|cancel|cleanup|leave)|store\.gc(\.post)?|store\.import\.(post|delete))$)/i;
 
 /**
  * Write an audit log entry asynchronously (fire-and-forget).

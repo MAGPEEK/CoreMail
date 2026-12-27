@@ -74,7 +74,7 @@ test('external storage: only the fields of the chosen kind are sent, a secret on
 });
 
 test('all backups on the external storage: the choice follows where they lie or go, and every state has its text', async () => {
-  const { activeMove, mayClean, moveLive, movePhase, storeChoice, WHY_KEYS } = await import('./backupStorage.ts');
+  const { activeMove, mayClean, mayLeave, moveLive, movePhase, storeChoice, WHY_KEYS } = await import('./backupStorage.ts');
   const target = { kind: 's3', mode: 'always', hostKey: '', hasSecret: true } as const;
   const main = (where: 'default' | 'target', move: object | null = null) => ({ where, fixed: false, can: true, move }) as never;
   const m = { id: 'm', to: 'target', state: 'copying', pass: 1, copied: 0, bytes: 0 };
@@ -94,6 +94,11 @@ test('all backups on the external storage: the choice follows where they lie or 
   // clearing the previous storage: offered again while something is left of it
   assert.deepEqual([undefined, { state: 'running', kept: 0 }, { state: 'done', kept: 0 }, { state: 'done', kept: 3 }, { state: 'failed', kept: 0 }].map((cleanup) => mayClean({ ...m, state: 'done', ...(cleanup ? { cleanup } : {}) } as never)),
     [true, false, false, true, true]);
+  // giving up the external storage: only while all lie there, its check failed and nothing is under way
+  const may = (where: 'default' | 'target', move: object | null, check: object | null = { ok: false }) => mayLeave({ target, folderPath: null, check, main: main(where, move) } as never);
+  assert.deepEqual([null, { ...m, state: 'done' }, { ...m, to: 'default', state: 'failed' }].map((x) => may('target', x)), [true, true, true]);
+  assert.deepEqual([may('target', null, { ok: true }), may('target', null, null), may('default', null), may('target', m), may('target', { ...m, state: 'pausing' }), may('target', { ...m, state: 'done', cleanup: { state: 'running' } })],
+    [false, false, false, false, false, false]);
   for (const k of [...Object.values(WHY_KEYS), ...phases]) assert.ok(backupsDe[k] && backupsEn[k], k);
 });
 

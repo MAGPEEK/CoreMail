@@ -79,6 +79,7 @@ const upstream = http.createServer((req, res) => {
       res.end('{"main":{"where":"default"}}');
       return;
     }
+    if (req.url === '/backup/admin/settings/store-move/leave') { res.statusCode = Buffer.concat(chunks).includes('"confirm":true') ? 409 : 400; res.end(Buffer.concat(chunks).includes('"confirm":true') ? '{"code":"STORE_MOVE_ANSWERS"}' : '{"code":"STORE_MOVE_CONFIRM"}'); return; }
     if (req.url === '/backup/admin/settings/store-move/cleanup') { res.statusCode = Buffer.concat(chunks).includes('"confirm":true') ? 200 : 400; res.end('{"code":"STORE_MOVE_CONFIRM"}'); return; }
     if (req.url === '/backup/admin/settings/copy-target' && Buffer.concat(chunks).includes('refused')) { res.statusCode = 422; res.end('{"code":"COPY_TARGET_FAILED"}'); return; }
     if (req.url === '/backup/admin/schedules' && Buffer.concat(chunks).includes('taken')) { res.statusCode = 409; res.end('{"code":"BACKUP_COPY_EXISTS"}'); return; }
@@ -262,6 +263,12 @@ test('check of the external storage: the audit row carries what the check found,
   assert.deepEqual(rows().map((a) => [a['success'], a['errorMsg']]), [[true, undefined], [false, 'COPY_TARGET_NO_DELETE'], [false, 'HTTP 429']]);
 });
 
+test('external storage: a booked size sent as a JSON number goes on instead of being dropped', async () => {
+  const r = await fetch(`${base}/api/v1/admin/backups/settings/copy-target`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ kind: 's3', bucket: 'b', sizeGb: 500 }) });
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { kind: 's3', bucket: 'b', sizeGb: '500' });
+});
+
 test('all backups on the external storage: start, stop and clean-up are audited with their result and the reason of a refusal', async () => {
   audits.length = 0;
   const call = (method: string, path: string, body?: unknown) => fetch(`${base}/api/v1/admin/backups/settings/store-move${path}`, {
@@ -270,12 +277,14 @@ test('all backups on the external storage: start, stop and clean-up are audited 
   assert.deepEqual([
     (await call('POST', '', { to: 'target', secret: 'never forwarded' })).status,
     (await call('DELETE', '')).status, (await call('POST', '/cleanup', { confirm: 'yes' })).status, (await call('POST', '/cleanup', { confirm: true })).status,
-  ], [200, 409, 400, 200]);
+    (await call('POST', '/leave', { confirm: 1, to: 'elsewhere' })).status, (await call('POST', '/leave', { confirm: true })).status,
+  ], [200, 409, 400, 200, 400, 409]);
   const rows = (): Array<Record<string, unknown>> => audits.filter((a) => String(a['action']).startsWith('backup.store-move.'));
-  for (let i = 0; i < 50 && rows().length < 4; i++) await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 50 && rows().length < 6; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(rows().map((a) => [a['action'], a['success'], a['errorMsg']]), [
     ['backup.store-move.start', true, undefined],
     ['backup.store-move.cancel', false, 'HTTP 409: STORE_MOVE_LATE'], ['backup.store-move.cleanup', false, 'HTTP 400: STORE_MOVE_CONFIRM'], ['backup.store-move.cleanup', true, undefined],
+    ['backup.store-move.leave', false, 'HTTP 400: STORE_MOVE_CONFIRM'], ['backup.store-move.leave', false, 'HTTP 409: STORE_MOVE_ANSWERS'],
   ]);
   assert.deepEqual(rows()[0]!['changes'], { to: 'target' });
   assert.ok(!seen.some((s) => s.body?.includes('never forwarded')));

@@ -225,6 +225,8 @@ adminBackupsRouter.get('/settings/copy-target', async (req: Request, res: Respon
 
 adminBackupsRouter.put('/settings/copy-target', async (req: Request, res: Response) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  // the booked size may come as a JSON number: it goes on as text, and the backup-service judges it
+  if (typeof body['sizeGb'] === 'number') body['sizeGb'] = String(body['sizeGb']);
   const changes = Object.fromEntries(TARGET_FIELDS.filter((f) => typeof body[f] === 'string').map((f) => [f, body[f]]));
   const secret = typeof body['secret'] === 'string' ? { secret: body['secret'] } : {};
   const status = await forward(req, res, 'PUT', '/backup/admin/settings/copy-target', JSON.stringify({ ...changes, ...secret }));
@@ -281,6 +283,13 @@ adminBackupsRouter.post('/settings/store-move/cleanup', async (req: Request, res
   let body = '';
   const status = await forward(req, res, 'POST', '/backup/admin/settings/store-move/cleanup', JSON.stringify({ confirm: (req.body as { confirm?: unknown } | undefined)?.confirm === true }), undefined, (text) => { body = text; });
   auditMove(req, 'backup.store-move.cleanup', status, body);
+});
+
+// the way out when the external storage is gone: only the confirmation goes on, nothing else of the request
+adminBackupsRouter.post('/settings/store-move/leave', async (req: Request, res: Response) => {
+  let body = '';
+  const status = await forward(req, res, 'POST', '/backup/admin/settings/store-move/leave', JSON.stringify({ confirm: (req.body as { confirm?: unknown } | undefined)?.confirm === true }), undefined, (text) => { body = text; });
+  auditMove(req, 'backup.store-move.leave', status, body);
 });
 
 adminBackupsRouter.delete('/settings/copy-target', async (req: Request, res: Response) => {

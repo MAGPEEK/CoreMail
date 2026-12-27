@@ -731,8 +731,9 @@ can change it (the server connects to the address that is entered).
   folder with too little free space ends it `SKIPPED` with the reason. The check of a mounted folder leaves the
   file `.coremail-copies` in it; in a folder without that file (a share that is not mounted) nothing is written,
   read or deleted, and no copy counts as gone.
-- An upload is first written under `<name>.part` on an SFTP server or in a folder. The job names both names before
-  the upload starts, so what a crash leaves behind is removed with the job. An upload to an SFTP server or a
+- An upload is first written under `<name>.part` on an SFTP server and under `<name>.<random>.part` in a folder.
+  The job names `<name>` and `<name>.part` before the upload starts, and a folder removes its random names with
+  `<name>.part`, so what a crash leaves behind is removed with the job. An upload to an SFTP server or a
   folder that takes no byte for ten minutes fails; a connection to an S3-compatible storage or a blob container
   that stands still ends its request (five and two minutes). A read from an SFTP server that sends nothing for
   five minutes ends, and any other SFTP request that is not answered within a minute. A mounted folder whose share
@@ -897,8 +898,12 @@ The external storage of section 5e can hold **all** backups instead of only the 
    versions is refused: `STORE_MOVE_CHECK`), and a check object is written to it and looked for at the current
    storage: when it shows there, both are the same place (the same bucket under another name), and the move is
    refused (`STORE_MOVE_ONE_PLACE`). Where the destination tells how much is free (a folder; a bucket or
-   container only with a limit entered, section 5d) and it holds no backups yet, less room than the backups use
-   refuses the move (`STORE_MOVE_SPACE`).
+   container only with its booked size entered, section 5e) and it holds no backups yet, less room than the backups use
+   refuses the move (`STORE_MOVE_SPACE`). A destination that holds backups of another installation under the five
+   prefixes is refused (`STORE_MOVE_FOREIGN`): an object of the store named with a key this installation does not
+   have, or an archive no job knows whose header names such a key. The first 200 objects per prefix are looked at.
+   Objects named with a foreign key are never moved or cleared at the storage the backups leave either; archives
+   of another installation there cannot be told apart, so give every installation a bucket or folder of its own.
 2. Backups keep running on the current storage meanwhile. Further passes take what was added and compare again
    what changed since the move began (an object a backup repaired in place keeps its name and size); a delete
    during the move is done on both sides.
@@ -907,7 +912,11 @@ The external storage of section 5e can hold **all** backups instead of only the 
    last pass and switches with one database update. The last pass compares the listings of both storages and
    copies only what differs, so it takes seconds. It has **five minutes at most**, however large the store is: after
    that writes are open again, backups run on, and the switch is tried again later (three times, then the move
-   stops with the reason and "Fortsetzen" goes on). From the switch on every part of the service uses the external
+   stops with the reason and "Fortsetzen" goes on). A backup that starts during the switch waits for its end.
+   The switch happens only when both storages are still the ones the move began with and the new one holds every
+   backup the database knows; a backup that is listed but was missing already stops it, so delete its entry first.
+   A request to a storage that hangs does not keep the store locked: backups run on at once, and the move stops
+   with the reason after a minute. From the switch on every part of the service uses the external
    storage: nightly backups, system and manual backups, restore, expiry, structure check, clean-up, import,
    overview and the monthly ZIP copy.
 4. **Nothing is deleted at the storage the backups left.** "Vorherigen Speicher leeren"
@@ -929,9 +938,21 @@ same move in the other direction: choose one of the other two options.
 **While all backups lie there**, the external storage cannot be removed or pointed elsewhere
 (`409 STORE_MOVE_IN_USE`); only its access data can change. The monthly ZIP copy is then written to that storage
 as part of the backups, not sent "out" a second time. The storage tab shows the size of a folder; a bucket or a
-container does not report one, so enter a limit (section 5d).
+container does not report one, so enter its booked size (section 5e). A limit entered in the BCP (section 5d)
+is not tied to a storage: one that was meant for the previous storage still applies after a move and can skip the
+monthly copy, so set it anew.
 
 **Limits.**
+- **When the external storage is gone for good.** The way back needs it, so there is a way out without it:
+  "Ohne diese Sicherungen weiterarbeiten" (`POST …/store-move/leave { confirm: true }`), offered and accepted only
+  while the storage gives no answer (`409 STORE_MOVE_ANSWERS` otherwise). New backups go to the storage of the
+  configuration again. Nothing is deleted; every backup made until then counts as lying on another storage, as
+  after a change by configuration (section 5f): marked in the list, never expired, not checked. When the storage
+  comes back, say so in the storage tab ("the backups lie here") only after moving them over by hand.
+- **A mounted folder in use** must hold `.coremail-copies`, the marker of its first check. "Jetzt prüfen" and the
+  start of a move never write it while all backups lie there or move there: an empty folder of the server (a share
+  that is not mounted; in a container it looks like a mount of its own) cannot pass and take the backups.
+- Errors of a move or a clean-up shown in the card name no address and no key; the log of the backup-service does.
 - **No silent way out.** When the external storage holds all backups and cannot be reached, a backup fails with
   "Externer Speicher: …" and the usual notice. Nothing is written to the other storage instead.
 - A backup that expires after the switch is deleted on the storage in use only. Its files stay on the previous
@@ -947,7 +968,7 @@ container does not report one, so enter a limit (section 5d).
   15 minutes); the next start prepares the switch anew.
 - Refusal codes of the start: `STORE_MOVE_FIXED` (set by configuration), `_KIND`,
   `_PLACE` (it is not settled where the existing backups lie, section 5f), `_CHECK` (the storage has not passed
-  its check), `_NO_LIST`, `_SPACE`, `_RUNNING` (a move in the other direction), `_SAME`, `_ONE_PLACE`.
+  its check), `_NO_LIST`, `_SPACE`, `_FOREIGN`, `_RUNNING` (a move in the other direction), `_SAME`, `_ONE_PLACE`.
 
 Measured on one machine with both storages in containers (no network in between, 1 GB in 132 objects): 23 s per
 GB between two S3-compatible storages, 14 s per GB to a folder, each including the read-back. A real line is

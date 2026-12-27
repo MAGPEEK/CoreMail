@@ -136,7 +136,9 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
   ]);
   // copies on the external storage take no room here
   const archives = all.filter((a) => !isExternalKey(a.downloadUrl));
-  const externalBytes = all.filter((a) => isExternalKey(a.downloadUrl)).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0);
+  // only the copies on the storage that is set up now: what lies on a former one takes none of its room
+  const here = target ? `.ext.${targetId(target)}/` : null;
+  const externalBytes = all.filter((a) => here && isExternalKey(a.downloadUrl) && a.downloadUrl!.includes(here)).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0);
   const limit = settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes);
   const used = archives.reduce((n, a) => n + archiveBytes(a, counted !== null), Number(counted?.bytesTotal ?? 0n));
   const thereBytes = externalBytes + (onTarget ? used : 0);

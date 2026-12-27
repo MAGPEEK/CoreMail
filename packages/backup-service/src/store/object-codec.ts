@@ -38,6 +38,12 @@ export function ownObjects(keyring: Pick<BackupKeyring, 'keys'>): (objectKey: st
   return (objectKey) => ids.has(OBJECT_KEY_RE.exec(objectKey)?.[1] ?? '');
 }
 
+/** Tells objects another installation named with its own key (a shared bucket or folder): they are never moved or deleted. */
+export function foreignObjects(keyring: Pick<BackupKeyring, 'keys'>): (objectKey: string) => boolean {
+  const ids = new Set(keyring.keys.map((k) => k.id.toString('hex')));
+  return (objectKey) => { const id = OBJECT_KEY_RE.exec(objectKey)?.[1]; return !!id && !ids.has(id); };
+}
+
 export const STORE_LISTS_PREFIX = 'store/';
 export const PENDING_KEY = `${STORE_LISTS_PREFIX}gc-pending.enc`;
 /** Damaged or missing objects the next backups store again. */

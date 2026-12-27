@@ -93,6 +93,9 @@ export const WHY_KEYS = { config: 'bkmv_why_config', kind: 'bkmv_why_kind', plac
 /** The previous storage may be cleared, again after a clean-up that failed or left something. */
 export const mayClean = ({ cleanup: c }: StoreMove): boolean => !c || c.state === 'failed' || (c.state === 'done' && c.kept > 0);
 
+/** The external storage with all backups may be given up: its last check failed and nothing moves or is cleared. */
+export const mayLeave = ({ main, check }: CopyTargetView): boolean => main?.where === 'target' && check?.ok === false && !moveLive(main);
+
 /** One sentence on what a move is doing now. */
 export function movePhase(m: StoreMove): 'bkmv_ph_failed' | 'bkmv_ph_switch' | 'bkmv_ph_waiting' | 'bkmv_ph_first' | 'bkmv_ph_rest' {
   return m.state === 'failed' ? 'bkmv_ph_failed' : m.state === 'pausing' ? 'bkmv_ph_switch' : m.waiting ? 'bkmv_ph_waiting' : m.pass <= 1 ? 'bkmv_ph_first' : 'bkmv_ph_rest';

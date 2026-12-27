@@ -5,7 +5,7 @@
  */
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
@@ -17,9 +17,13 @@ const redis = fakeRedis();
 (globalThis as unknown as Record<string, unknown>)['__backupRedis'] = redis;
 
 const { azureTarget, externalKey, openTarget, resetTargetCache, targetId } = await import('./copy-target.js');
-const { backupStoreIo, deleteObject, ExternalStorageError, listBackups, objectSize, openBackupDownload, place, resetPlace, storeIdOf, StoreMovingError, uploadToS3 } = await import('./s3.js');
+const { backupStoreIo, clearStoreMoved, deleteObject, ExternalStorageError, listBackups, objectSize, openBackupDownload, place, resetPlace, storeIdOf, StoreMovingError, storePlace, switchLimits, uploadToS3 } = await import('./s3.js');
+const { checkTarget, TargetError } = await import('./copy-target.js');
+const { claimStore } = await import('../store/lease.js');
+const { seal } = await import('../store/io.js');
+const { loadKeyring } = await import('../crypto/backup-crypto.js');
 const { commandClient } = await import('./target-store.js');
-const { cancelMove, loadMove, mainView, moveIdle, startCleanup, startMove } = await import('./store-move.js');
+const { cancelMove, leaveTarget, loadMove, mainView, moveIdle, startCleanup, startMove } = await import('./store-move.js');
 const { storageRoom } = await import('../scheduler/storage-budget.js');
 
 const FOLDER = { kind: 'folder', mode: 'overflow', secret: '', hostKey: '' } as const;
@@ -46,6 +50,7 @@ beforeEach(async () => {
   s3Objects.clear(); s3Versions.clear(); s3Modified.clear(); s3Requests.length = 0;
   Object.assign(s3List, { page: 1000, cut: false });
   s3Put.hook = null; s3Delete.hook = null; s3Get.hook = null; s3Hold.clear();
+  Object.assign(switchLimits, { waitMs: 0, pollMs: 5, mirrorMs: 60_000 });
   dir = await mkdtemp(join(tmpdir(), 'store-move-'));
   process.env['BACKUP_COPY_PATH'] = dir;
   await writeFile(join(dir, '.coremail-copies'), 'checked\n');
@@ -164,7 +169,8 @@ test('a copy that does not read back as it was read stops the move; nothing is s
   assert.deepEqual(await startMove('default', 'admin', fast), { ok: true });
   await moveIdle();
   const failed = await loadMove();
-  assert.deepEqual([failed?.state, failed?.error], ['failed', `Die Kopie von ${OBJECTS[0]} stimmt nicht mit dem Original überein`]);
+  // the card names no key (a key holds the address of a mailbox); the log does
+  assert.deepEqual([failed?.state, failed?.error], ['failed', 'Eine Kopie stimmt nicht mit dem Original überein. Welche, steht im Protokoll des Sicherungsdienstes.']);
   assert.ok(!s3Objects.has(OBJECTS[0]!), 'the wrong copy is gone');
   // what is deleted while the move stands still is deleted at its destination too, so nothing comes back when it goes on
   assert.deepEqual([row()['mainOnTarget'], (await place(true)).dest], [true, 'default']);
@@ -296,6 +302,171 @@ test('the switch refuses writes for a limited time only: a last pass that takes 
   assert.deepEqual([m?.state, m?.pauses, row()['mainOnTarget'], (await inFolder('objects/ab/66/six'))?.toString()], ['done', 1, true, 'six']);
 });
 
+test('a last pass that hangs for good: the store is free for backups at once, and the move stops instead of waiting', async () => {
+  jobs.add({ id: 'run', scope: 'full', status: 'RUNNING' });
+  assert.deepEqual(await startMove('target', 'admin', { ...fast, pauseMs: 60, hangMs: 400 }), { ok: true });
+  await until(async () => (await loadMove())?.waiting === true);
+  const list = 'store/gc-pending.enc';
+  let release = (): void => undefined;
+  const gate = new Promise<void>((go) => { release = go; });
+  s3Get.hook = (key) => { if (key === list && (row()['storeMove'] as Row | undefined)?.['state'] === 'pausing') s3Hold.set(key, gate); return undefined; };
+  jobs.rows.find((j) => j['id'] === 'run')!['status'] = 'COMPLETED';
+  await until(() => s3Hold.has(list));
+  await until(async () => (await loadMove())?.state === 'copying');
+  // the request still hangs, yet an incremental backup gets the store (without the fix the lock stays until the hang ends)
+  const mine = await Promise.race([claimStore(), new Promise<null>((go) => setTimeout(() => go(null), 200))]);
+  assert.ok(mine, 'the lock of the store is free while the broken-off pass still hangs');
+  await mine.release();
+  await until(async () => (await loadMove())?.state === 'failed');
+  assert.match((await loadMove())!.error!, /antwortet nicht mehr/);
+  assert.deepEqual([row()['mainOnTarget'], (await place(true)).pausing], [undefined, false]);
+  // when the request comes back after all, the pass it belongs to writes and stores nothing more
+  const puts = s3Requests.length;
+  s3Get.hook = null; s3Hold.clear(); release();
+  await moveIdle();
+  await new Promise((go) => setTimeout(go, 50));
+  assert.deepEqual([(await loadMove())?.state, s3Requests.slice(puts).filter((r) => r.method === 'PUT').length], ['failed', 0]);
+});
+
+test('a delete that gets no answer at the other storage of a move ends with a time limit', async () => {
+  row()['mainOnTarget'] = true;
+  row()['storeId'] = await storeIdOf('target');
+  row()['storeMove'] = { id: 'm1', to: 'default', state: 'copying', pass: 2, cursor: null, until: null };
+  resetPlace();
+  await toFolder(ARCHIVE, 'archive');
+  switchLimits.mirrorMs = 40;
+  let release = (): void => undefined;
+  s3Hold.set(`DELETE ${ARCHIVE}`, new Promise<void>((go) => { release = go; }));
+  await assert.rejects(deleteObject(ARCHIVE), /antwortet nicht/);
+  release();
+  row()['storeMove'] = {};
+});
+
+test('one of the two storages is another one when the move goes on: nothing is switched', async () => {
+  // the address of the storage the backups are read from changed (or the external one was set up anew) since the start
+  for (const pinned of [{ src: 'another-storage' }, { dst: 'another-storage' }]) {
+    row()['storeMove'] = { id: 'm1', to: 'target', state: 'copying', pass: 2, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: '2026-12-27T10:00:00.000Z', updatedAt: '2026-12-27T10:00:00.000Z', by: 'admin', dst: await storeIdOf('target'), src: await storeIdOf('default'), ...pinned };
+    resetPlace();
+    assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+    await moveIdle();
+    const m = await loadMove();
+    assert.deepEqual([m?.state, m?.error, row()['mainOnTarget'] ?? false], ['failed', 'Ein Speicher des Umzugs wurde währenddessen geändert. Es wurde nicht umgeschaltet.', false]);
+  }
+  // a new move notes both
+  row()['storeMove'] = {};
+  resetPlace();
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  const done = await loadMove();
+  assert.deepEqual([done?.state, done?.dst, done?.src], ['done', await storeIdOf('target'), await storeIdOf('default')]);
+});
+
+test('a storage that came back empty lists nothing to copy: without the known backups at the new one nothing is switched', async () => {
+  jobs.add({ id: 'known', scope: 'full', status: 'COMPLETED', downloadUrl: ARCHIVE });
+  s3Objects.clear();
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  const m = await loadMove();
+  assert.deepEqual([m?.state, row()['mainOnTarget'] ?? false, row()['storeMovedAt'] ?? null], ['failed', false, null]);
+  assert.match(m!.error!, /^Am neuen Speicher fehlen 1 Sicherungen/);
+});
+
+test('what was changed in place while a pass was broken off is compared again: only a pass that ran to its end moves the window', async () => {
+  // pass 2 ran to its end three hours ago; pass 3 began a minute ago and was broken off before it reached the object
+  const ago = (min: number): string => new Date(Date.now() - min * 60_000).toISOString();
+  for (const key of [...OBJECTS, ARCHIVE, 'store/gc-pending.enc']) { await toFolder(key, s3Objects.get(key)!); s3Modified.set(key, new Date(Date.now() - 86_400_000)); }
+  // repaired in place 90 minutes ago: same key, same size, other content than the copy
+  s3Objects.set(OBJECTS[2]!, Buffer.alloc(302, 9));
+  s3Modified.set(OBJECTS[2]!, new Date(Date.now() - 90 * 60_000));
+  row()['storeMove'] = { id: 'm1', to: 'target', state: 'copying', pass: 3, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: ago(600), prevAt: ago(180), passAt: ago(1), updatedAt: ago(1), by: 'admin' };
+  resetPlace();
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.state, (await inFolder(OBJECTS[2]!))?.[0]], ['done', 9]);
+});
+
+test('a folder that is not the share: while the backups lie there or move there, no check makes it pass by writing the marker', async () => {
+  const mounted = { mounted: async () => true }; // in a container the path is always a mount of its own
+  await rm(join(dir, '.coremail-copies'));
+  await assert.rejects(checkTarget({ ...FOLDER }, process.env, { ...mounted, inUse: true }), (err: unknown) => err instanceof TargetError && err.reason === 'not-mounted');
+  assert.equal(await inFolder('.coremail-copies'), null, 'the marker is not written');
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: false, code: 'STORE_MOVE_CHECK' });
+  assert.equal(await inFolder('.coremail-copies'), null);
+  // setting it up (nothing lies there yet) writes the marker; a check while in use keeps it as it is
+  await checkTarget({ ...FOLDER }, process.env, mounted);
+  assert.ok(await inFolder('.coremail-copies'));
+  await writeFile(join(dir, '.coremail-copies'), 'mine\n');
+  await checkTarget({ ...FOLDER }, process.env, { ...mounted, inUse: true });
+  assert.equal((await inFolder('.coremail-copies'))?.toString(), 'mine\n');
+});
+
+test('backups of another installation: a destination that holds them is refused; its objects in a shared bucket are neither moved nor cleared', async () => {
+  const theirs = `objects/${'0'.repeat(16)}/ab/ab${'c'.repeat(62)}`;
+  await toFolder(theirs, 'their object');
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: false, code: 'STORE_MOVE_FOREIGN' });
+  await rm(join(dir, 'objects'), { recursive: true });
+  // an archive under one of our prefixes, sealed with a key this installation does not have
+  const other = loadKeyring({ BACKUP_ENCRYPTION_KEY: 'd'.repeat(64) }).current;
+  await toFolder('mailbox/x/1.zip.enc', await seal(Buffer.from('their archive'), other));
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: false, code: 'STORE_MOVE_FOREIGN' });
+  assert.equal(await loadMove(), null);
+  await rm(join(dir, 'mailbox'), { recursive: true });
+  // in the bucket the backups leave: it stays where it is, through the move and the clearing
+  s3Objects.set(theirs, Buffer.from('their object'));
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.equal(await inFolder(theirs), null);
+  assert.equal(await startCleanup('admin', fast), 'ok');
+  await moveIdle();
+  assert.deepEqual([(await loadMove())?.cleanup?.state, [...s3Objects.keys()]], ['done', [theirs]]);
+});
+
+test('the external storage is gone for good: the previous storage is used again without the backups there, which stay listed and never expire', async () => {
+  jobs.add({ id: 'old', scope: 'full', status: 'COMPLETED', downloadUrl: ARCHIVE, createdAt: new Date(Date.now() - 86_400_000) });
+  assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
+  await moveIdle();
+  assert.equal((await place(true)).main, 'target');
+  // while it answers there is a better way: move back
+  assert.equal(await leaveTarget(), 'answers');
+  await rm(join(dir, '.coremail-copies')); // the share is gone
+  await assert.rejects(backupStoreIo().put('objects/ab/66/x', Buffer.from('x')), ExternalStorageError);
+  const before = (await readdirSafe(join(dir, 'objects', 'ab'))).length;
+  assert.equal(await leaveTarget(), 'ok');
+  assert.deepEqual([(await place(true)).main, row()['storeId'], await loadMove(), await storePlace()], ['default', await storeIdOf('default'), null, 'moved']);
+  assert.ok((row()['storeMovedAt'] as Date).getTime() > Date.now() - 5_000);
+  // new backups go to the bucket; nothing was deleted at the folder
+  await backupStoreIo().put('objects/ab/66/x', Buffer.from('x'));
+  assert.ok(s3Objects.has('objects/ab/66/x'));
+  assert.equal((await readdirSafe(join(dir, 'objects', 'ab'))).length, before);
+  assert.equal(await leaveTarget(), 'none');
+  await clearStoreMoved(); // what this process remembers, for the tests that follow
+});
+
+test('a backup that starts during the switch waits for its end; a database that is away for a moment does not fail a stored upload', async () => {
+  const io = backupStoreIo();
+  switchLimits.waitMs = 5_000;
+  row()['storeMove'] = { id: 'm1', to: 'target', state: 'pausing' };
+  resetPlace();
+  const put = io.put('objects/ab/66/x', Buffer.from('x'));
+  await new Promise((go) => setTimeout(go, 40));
+  assert.ok(!s3Objects.has('objects/ab/66/x'), 'nothing is written during the switch');
+  row()['storeMove'] = {};
+  await put;
+  assert.ok(s3Objects.has('objects/ab/66/x'));
+
+  const api = settings.api as unknown as Record<string, (a: unknown) => Promise<unknown>>;
+  const find = api['findUnique']!;
+  let down = 0;
+  s3Put.hook = () => { down = 2; resetPlace(); return undefined; };
+  api['findUnique'] = async (a) => { if (down-- > 0) throw new Error('database away'); return find(a); };
+  try {
+    await io.put('objects/ab/77/y', Buffer.from('y'));
+  } finally {
+    api['findUnique'] = find;
+  }
+  assert.ok(s3Objects.has('objects/ab/77/y'));
+});
+
 test('a switch that fails again and again gives up instead of refusing writes for ever', async () => {
   // copying works every time; only the last pass of the switch fails
   s3Get.hook = (key) => (key === 'store/gc-pending.enc' && (row()['storeMove'] as Row | undefined)?.['state'] === 'pausing' ? 403 : undefined);
@@ -329,7 +500,7 @@ test('an object that is listed but cannot be read stops the move instead of bein
   assert.deepEqual(await startMove('target', 'admin', fast), { ok: true });
   await moveIdle();
   const m = await loadMove();
-  assert.deepEqual([m?.state, m?.error, row()['mainOnTarget'] ?? false], ['failed', `${OBJECTS[0]} ist am Speicher gelistet, lässt sich aber nicht lesen`, false]);
+  assert.deepEqual([m?.state, m?.error, row()['mainOnTarget'] ?? false], ['failed', 'Ein Objekt ist am Speicher gelistet, lässt sich aber nicht lesen. Welches, steht im Protokoll des Sicherungsdienstes.', false]);
 });
 
 test('a failed copy stops the page: nothing goes on copying behind a pass that ended', async () => {
@@ -380,6 +551,13 @@ test('a folder: two writers of one key never share a half-written file, and a sh
   const stored = (await inFolder('objects/ab/11/same'))!;
   assert.ok(stored.length === 50_000 && stored.every((b) => b === 1));
   assert.deepEqual(await readdirSafe(join(dir, 'objects/ab/11')), ['same']);
+
+  // the unfinished upload of a monthly copy after a crash: the job names it <key>.part, it was written as <key>.<random>.part
+  const copy = 'full-backup/2026-12-01/run_1.ext.abc/anna.zip.enc';
+  await toFolder(`${copy}.0123456789ab.part`, 'half');
+  await toFolder(`${copy}.index.enc`, 'another file of the run');
+  await t.delete(`${copy}.part`);
+  assert.deepEqual(await readdirSafe(join(dir, dirname(copy))), ['anna.zip.enc.index.enc']);
 
   const hangs = commandClient({ ...t, head: () => new Promise(() => undefined) } as never);
   await assert.rejects(hangs.send(new HeadObjectCommand({ Bucket: '', Key: 'x' }), { abortSignal: AbortSignal.timeout(30) }), /timeout|aborted/i);

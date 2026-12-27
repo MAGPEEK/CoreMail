@@ -20,14 +20,15 @@ import { GetObjectCommand, ListObjectsV2Command, type S3Client } from '@aws-sdk/
 import { createLogger } from '@coremail/core';
 import { prisma } from '@coremail/storage';
 import { claimOne, claimStore, type Lease } from '../store/lease.js';
-import { isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
+import { foreignObjects, isStoreKey, OBJECTS_PREFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
+import { BackupDecryptError, BackupKeyMissingError, openDecryptedStream } from '../crypto/backup-crypto.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { jobObjectKeys } from '../scheduler/backup-runs.js';
 import { detectCapacity } from '../scheduler/storage-detect.js';
 import { storageRoom } from '../scheduler/storage-budget.js';
 import { checkTarget, isExternalKey, loadCheck, loadTarget, STORE_KINDS, withIdleLimit, type TargetDeps } from './copy-target.js';
 import {
-  clientAt, fixedByConfig, objectSize, place, putRaw, removeFrom, resetPlace, storeIdOf, storePlace, storeSwitched, type Where,
+  backupKeyring, clientAt, fixedByConfig, objectSize, place, putRaw, removeFrom, resetPlace, storeIdOf, storeLeft, storePlace, storeSwitched, type Where,
 } from './s3.js';
 
 const log = createLogger('backup:store-move');
@@ -56,8 +57,9 @@ export interface MoveState {
   /** When this pass and the one before it began: what changed since the one before is compared again. */
   passAt?: string;
   prevAt?: string;
-  /** Identifies the storage the move began to copy to. */
+  /** Identify the storage the move began to copy to, and the one it reads from. */
   dst?: string;
+  src?: string;
   /** How often the switch was broken off because it took too long. */
   pauses?: number;
   /** What lies at the top of the storage the backups leave and is no backup of this service: it stays there. */
@@ -69,7 +71,15 @@ export interface MoveState {
   cleanup?: { state: 'running' | 'done' | 'failed'; deleted: number; kept: number; by: string; at: string; error?: string };
 }
 
-export interface MoveDeps { settleMs?: number; waitMs?: number; retryMs?: number; pageSize?: number; pauseMs?: number; target?: TargetDeps }
+/** An error whose text is ours and names no address or key: it may be shown as it is. */
+class MoveError extends Error {}
+/** What the card shows of an error: our own text, or only the kind of what a storage or the system said. */
+const shown = (err: unknown): string => (err instanceof MoveError ? err.message
+  : `Der Speicher hat einen Fehler gemeldet (${String((err as { code?: unknown } | null)?.code ?? (err as { name?: unknown } | null)?.name ?? 'unbekannt').slice(0, 60)}). Einzelheiten stehen im Protokoll des Sicherungsdienstes.`);
+
+export interface MoveDeps {
+  /** how long a pass that was broken off may take to stop before the move gives up */
+  hangMs?: number; settleMs?: number; waitMs?: number; retryMs?: number; pageSize?: number; pauseMs?: number; target?: TargetDeps }
 
 /** Longer than an answer of `place()` may be old (upload/s3.ts), with room for a slow clock. */
 const SETTLE_MS = 5_000;
@@ -82,6 +92,7 @@ const PAUSES = 3;
 class Cancelled extends Error {}
 /** The last pass did not end within PAUSE_MS. */
 class PauseOver extends Error {}
+class Hung extends Error {}
 /** The switch is stored already (its answer never came). */
 class Switched extends Error {}
 
@@ -123,7 +134,7 @@ export async function mainView(): Promise<MainView> {
   return { where: main, fixed: false, can: !why, ...(why ? { why } : {}), move };
 }
 
-export type MoveRefusal = 'STORE_MOVE_ONE_PLACE' | 'STORE_MOVE_FIXED' | 'STORE_MOVE_KIND' | 'STORE_MOVE_PLACE' | 'STORE_MOVE_CHECK' | 'STORE_MOVE_SPACE' | 'STORE_MOVE_RUNNING' | 'STORE_MOVE_SAME' | 'STORE_MOVE_NO_LIST';
+export type MoveRefusal = 'STORE_MOVE_FOREIGN' | 'STORE_MOVE_ONE_PLACE' | 'STORE_MOVE_FIXED' | 'STORE_MOVE_KIND' | 'STORE_MOVE_PLACE' | 'STORE_MOVE_CHECK' | 'STORE_MOVE_SPACE' | 'STORE_MOVE_RUNNING' | 'STORE_MOVE_SAME' | 'STORE_MOVE_NO_LIST';
 const REFUSAL: Record<NonNullable<MainView['why']>, MoveRefusal> = { config: 'STORE_MOVE_FIXED', kind: 'STORE_MOVE_KIND', place: 'STORE_MOVE_PLACE', check: 'STORE_MOVE_CHECK' };
 
 /**
@@ -167,7 +178,7 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
   if (to === 'target') {
     try {
       // now, not only when it was set up: write, read back, delete, and a bucket that keeps versions is refused
-      await checkTarget((await loadTarget(true))!, process.env, deps.target);
+      await checkTarget((await loadTarget(true))!, process.env, { ...deps.target, inUse: true });
     } catch (err) {
       log.warn({ err: (err as Error).name }, 'The external storage did not pass its check before the move');
       return no('STORE_MOVE_CHECK');
@@ -201,16 +212,63 @@ export async function startMove(to: Where, by: string, deps: MoveDeps = {}): Pro
     const free = to === 'target' ? room?.external?.freeBytes ?? null : (await detectCapacity().catch(() => null))?.freeBytes ?? null;
     if (free !== null && room && free < room.usedBytes) return no('STORE_MOVE_SPACE');
   }
+  // a bucket or folder shared with another installation: its backups are not ours to move, overwrite or clear
+  if (!active && await foreignAt(to).catch((err: unknown) => { log.warn({ err: (err as Error).name }, 'Not checked for backups of another installation'); return false; })) return no('STORE_MOVE_FOREIGN');
   const now = new Date().toISOString();
   const move: MoveState = active?.to === to
     ? { ...active, state: 'copying', by, updatedAt: now }
-    : { id: randomUUID(), to, dst: await storeIdOf(to), state: 'copying', pass: 1, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: now, updatedAt: now, by };
+    : { id: randomUUID(), to, dst: await storeIdOf(to), src: await storeIdOf(other(to)), state: 'copying', pass: 1, cursor: null, until: null, seen: 0, copied: 0, bytes: 0, startedAt: now, updatedAt: now, by };
   delete move.error;
   delete move.pauses;
   await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', storeMove: move } as never, update: { storeMove: move } as never });
   resetPlace();
   kickMove(deps);
   return { ok: true };
+}
+
+/**
+ * Does a storage hold backups of another installation under the prefixes of this one? Looked at per prefix: the
+ * first objects. An object of the store tells by its name; an archive or index no job knows by the key its header names
+ * (a file that is no encrypted backup at all proves nothing and passes).
+ */
+async function foreignAt(where: Where): Promise<boolean> {
+  const client = clientAt(where, { maxAttempts: 1 });
+  const foreign = foreignObjects(backupKeyring());
+  const known = new Set((await prisma.backupJob.findMany({ where: { downloadUrl: { not: null } }, select: { downloadUrl: true, progressMeta: true } })).flatMap((j) => jobObjectKeys(j)));
+  for (const root of OWN_ROOTS) {
+    const page = await client.send(new ListObjectsV2Command({ Bucket: '', Prefix: root, MaxKeys: 200 }), { abortSignal: AbortSignal.timeout(20_000) });
+    const keys = (page.Contents ?? []).map((o) => o.Key ?? '').filter((k) => movable(k));
+    if (keys.some(foreign)) return true;
+    if (root === OBJECTS_PREFIX) continue;
+    for (const key of keys.filter((k) => !known.has(k) && k.endsWith('.enc')).slice(0, 3)) {
+      const o = await open(client, key);
+      if (!o) continue;
+      try { (await openDecryptedStream(o.body, backupKeyring())).destroy(); } catch (err) { if (err instanceof BackupKeyMissingError) return true; if (!(err instanceof BackupDecryptError)) throw err; } finally { o.body.destroy(); }
+    }
+  }
+  return false;
+}
+
+/**
+ * The external storage with all backups on it is gone for good: the storage of the configuration is used again,
+ * without them. Only when the external one gives no answer. Nothing is deleted; what was made until now counts as
+ * lying on another storage (it stays in the lists, marked, and never expires), exactly as after a change of the
+ * storage by configuration.
+ */
+export async function leaveTarget(): Promise<'ok' | 'none' | 'running' | 'answers'> {
+  if (fixedByConfig() || (await place(true)).main !== 'target') return 'none';
+  const m = await loadMove();
+  if (m?.state === 'copying' || m?.state === 'pausing' || m?.cleanup?.state === 'running') return 'running';
+  try { await tops(clientAt('target', { maxAttempts: 1 })); return 'answers'; } catch { /* no answer: the way out is open */ }
+  const at = new Date();
+  const { count } = await prisma.backupSettings.updateMany({
+    where: { id: 'singleton', mainOnTarget: true } as never,
+    data: { mainOnTarget: false, storeId: await storeIdOf('default'), storeMovedAt: at, storeUnknownSince: null, storeMove: {} } as never,
+  });
+  if (!count) return 'none';
+  storeLeft(at);
+  log.warn('The external storage with all backups was given up: the storage of the configuration is used again');
+  return 'ok';
 }
 
 /** Stops a move before its switch. What was copied stays at the other storage. */
@@ -278,7 +336,7 @@ async function copyOne(src: S3Client, dst: S3Client, to: Where, o: Listed, known
   const from = await open(src, o.key);
   if (!from) {
     // deleted since the listing; an object that is still listed but cannot be read must not be passed over
-    if (await objectSize(o.key, src) !== null) throw new Error(`${o.key} ist am Speicher gelistet, lässt sich aber nicht lesen`);
+    if (await objectSize(o.key, src) !== null) { log.warn({ key: o.key }, 'Listed, but not readable'); throw new MoveError('Ein Objekt ist am Speicher gelistet, lässt sich aber nicht lesen. Welches, steht im Protokoll des Sicherungsdienstes.'); }
     return false;
   }
   mine(); // a process that stood still and lost the move writes and deletes nothing more
@@ -295,7 +353,8 @@ async function copyOne(src: S3Client, dst: S3Client, to: Where, o: Listed, known
   if (await digest(dst, o.key) !== hash.digest('hex')) {
     mine();
     await removeFrom(o.key, dst).catch(() => undefined); // written by this very step
-    throw new Error(`Die Kopie von ${o.key} stimmt nicht mit dem Original überein`);
+    log.warn({ key: o.key }, 'The copy does not read back as the original');
+    throw new MoveError('Eine Kopie stimmt nicht mit dem Original überein. Welche, steht im Protokoll des Sicherungsdienstes.');
   }
   // deleted at the old storage while it was copied: the delete could not know of this copy yet
   if (await objectSize(o.key, src) === null) {
@@ -338,7 +397,7 @@ async function* pages(client: S3Client, startAfter: string | null, pageSize?: nu
       const page = await client.send(new ListObjectsV2Command({ Bucket: '', Prefix: root, ...(token ? { ContinuationToken: token } : within ? { StartAfter: startAfter! } : {}), ...(pageSize ? { MaxKeys: pageSize } : {}) }));
       yield (page.Contents ?? []).flatMap((o) => (o.Key ? [{ key: o.Key, size: o.Size ?? 0, modified: o.LastModified }] : []));
       if (!page.IsTruncated) break;
-      if (!page.NextContinuationToken || page.NextContinuationToken === token) throw new Error('Die Liste des Speichers ist unvollständig');
+      if (!page.NextContinuationToken || page.NextContinuationToken === token) throw new MoveError('Die Liste des Speichers ist unvollständig');
       token = page.NextContinuationToken;
     }
   }
@@ -384,6 +443,7 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
   const since = new Date(m.prevAt ?? m.startedAt).getTime() - CLOCK_SLACK_MS;
   const late = (): void => { if (until && Date.now() > until) throw new PauseOver(); };
   const there = along(dst, m.cursor, deps.pageSize);
+  const foreign = foreignObjects(backupKeyring());
   for await (const items of pages(src, m.cursor, deps.pageSize)) {
     if (!items.length) continue;
     late();
@@ -392,7 +452,7 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
     if (!(await save(m))) throw new Cancelled();
     const verify = m.pass === 1 || unsure;
     const sizes = await there(m.until);
-    await pool(COPIES, items.filter((o) => movable(o.key)), async (o) => {
+    await pool(COPIES, items.filter((o) => movable(o.key) && !foreign(o.key)), async (o) => {
       late();
       if (await copyOne(src, dst, m.to, o, sizes.get(o.key), verify, since, () => lease.assertRecent())) { copied++; m.copied++; m.bytes += o.size; }
       m.seen++;
@@ -404,11 +464,19 @@ async function pass(m: MoveState, lease: Lease, resumed: boolean, deps: MoveDeps
   return copied;
 }
 
-/** The storage the move goes to is still the one it began with (the external one cannot be set up anew meanwhile). */
+/** Both storages are still the ones the move began with: a changed address or bucket is another storage, whatever lies there. */
 async function sameDst(m: MoveState): Promise<void> {
-  if (!m.dst) return;
+  if (!m.dst && !m.src) return;
   await loadTarget(true);
-  if (await storeIdOf(m.to) !== m.dst) throw new Error('Der Speicher, auf den die Sicherungen umziehen, wurde während des Umzugs geändert.');
+  if ((m.dst && await storeIdOf(m.to) !== m.dst) || (m.src && await storeIdOf(other(m.to)) !== m.src)) throw new MoveError('Ein Speicher des Umzugs wurde währenddessen geändert. Es wurde nicht umgeschaltet.');
+}
+
+/** How many backups the database knows are not on a storage. */
+async function missingAt(client: S3Client): Promise<number> {
+  const known = (await prisma.backupJob.findMany({ where: { status: 'COMPLETED', downloadUrl: { not: null } }, select: { downloadUrl: true } })).map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k));
+  let missing = 0;
+  await pool(COPIES, known, async (key) => { if (await objectSize(key, client) === null) missing++; });
+  return missing;
 }
 
 /** Is a backup, a restore or an import at work? They are not all behind the lease of the store. */
@@ -457,6 +525,9 @@ async function runMove(deps: MoveDeps): Promise<void> {
             // every write that was answered "done" before now is on the old storage when the last pass reads it
             await sleep(deps.settleMs ?? SETTLE_MS);
             await pass(m, lease, false, deps, until);
+            // a storage that came back empty, or was read wrongly, lists nothing to copy: the backups must be there all the same
+            const missing = await missingAt(clientAt(m.to));
+            if (missing) throw new MoveError(`Am neuen Speicher fehlen ${missing} Sicherungen, die verzeichnet sind. Es wurde nicht umgeschaltet. Fehlt eine Sicherung schon am bisherigen Speicher, löschen Sie ihren Eintrag in der Liste der Sicherungen.`);
           })();
           let timer: NodeJS.Timeout | undefined;
           const over = new Promise<'over'>((go) => { timer = setTimeout(() => go('over'), Math.max(0, until - Date.now())); });
@@ -466,7 +537,10 @@ async function runMove(deps: MoveDeps): Promise<void> {
             m.state = 'copying';
             if (!(await save(m))) return;
             resetPlace();
-            await last.catch(() => undefined);
+            // the store is free for backups before the broken-off pass has ended: a request that hangs must not hold it
+            await quiet.release();
+            const hangs = await Promise.race([last.then(() => false, () => false), sleep(deps.hangMs ?? 60_000).then(() => true)]);
+            if (hangs) throw new Hung();
             throw new PauseOver();
           }
           await quiet.assertHeld();
@@ -482,6 +556,15 @@ async function runMove(deps: MoveDeps): Promise<void> {
         }
       } catch (err) {
         if (err instanceof Cancelled) return;
+        if (err instanceof Hung) {
+          // the pass still runs somewhere inside a request: no second one beside it. It can write nothing more once the
+          // lease is released (it asks before every put and delete).
+          m.state = 'failed';
+          m.error = 'Der Speicher antwortet nicht mehr. Der Umzug wurde angehalten, die Sicherungen laufen weiter wie bisher.';
+          await save(m).catch(() => true);
+          resetPlace();
+          return;
+        }
         if (err instanceof Switched) {
           const done: MoveState = { ...m, state: 'done', doneAt: m.doneAt ?? new Date().toISOString(), cursor: null, until: null, left: await storeIdOf(other(m.to)), reached: await storeIdOf(m.to) };
           delete done.error;
@@ -501,13 +584,13 @@ async function runMove(deps: MoveDeps): Promise<void> {
             m.cursor = m.until = null;
             continue;
           }
-          err = new Error(`Das Umschalten hat ${PAUSES}-mal länger gedauert als erlaubt und wurde abgebrochen. Die Sicherungen laufen weiter wie bisher.`);
+          err = new MoveError(`Das Umschalten hat ${PAUSES}-mal länger gedauert als erlaubt und wurde abgebrochen. Die Sicherungen laufen weiter wie bisher.`);
         } else log.warn({ err, pass: m.pass }, 'Copying the backups to the other storage failed');
         // a switch that fails again and again must not refuse writes for ever: its failures are never forgotten
         if (switching) switches++;
         if (++failures >= 3 || switches >= 3 || err instanceof Error && m.pauses === PAUSES) {
           m.state = 'failed';
-          m.error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+          m.error = shown(err).slice(0, 300);
         }
         if (!(await save(m).catch(() => true))) return;
         resetPlace();
@@ -542,28 +625,27 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
       const sameTwo = async (): Promise<void> => {
         await loadTarget(true);
         if ((await place(true)).main !== m.to || !m.left || !m.reached || await storeIdOf(other(m.to)).catch(() => null) !== m.left || await storeIdOf(m.to).catch(() => null) !== m.reached) {
-          throw new Error('Die Speicher sind nicht mehr die des Umzugs. Es wurde nichts weiter gelöscht.');
+          throw new MoveError('Die Speicher sind nicht mehr die des Umzugs. Es wurde nichts weiter gelöscht.');
         }
       };
       await sameTwo();
-      if (await onePlace(m.to)) throw new Error('Der externe Speicher und der Speicher der Konfiguration sind derselbe Ort. Es wurde nichts gelöscht.');
+      if (await onePlace(m.to)) throw new MoveError('Der externe Speicher und der Speicher der Konfiguration sind derselbe Ort. Es wurde nichts gelöscht.');
       const [old, main] = [clientAt(other(m.to), { maxAttempts: 1 }), clientAt(m.to)];
       // Everything was read back before the switch; what the storage in use lost since would have its last copy
       // here. So first every backup the database knows must be there.
       const jobs = await prisma.backupJob.findMany({ where: { status: { not: 'EXPIRED' }, downloadUrl: { not: null } }, select: { status: true, downloadUrl: true, progressMeta: true } });
-      const known = jobs.filter((j) => j.status === 'COMPLETED').map((j) => j.downloadUrl!).filter((k) => !isExternalKey(k));
       // with the files beside an archive (address book, manifest), which a job names before it uploads them
       const wanted = new Set(jobs.flatMap((j) => jobObjectKeys(j)));
-      let missing = 0;
-      await pool(COPIES, known, async (key) => { if (await objectSize(key, main) === null) missing++; });
-      if (missing) throw new Error(`Am jetzigen Speicher fehlen ${missing} Sicherungen. Am vorherigen Speicher wurde nichts gelöscht.`);
+      const missing = await missingAt(main);
+      if (missing) throw new MoveError(`Am jetzigen Speicher fehlen ${missing} Sicherungen. Am vorherigen Speicher wurde nichts gelöscht.`);
+      const foreign = foreignObjects(backupKeyring());
       const there = along(main, null, deps.pageSize);
       for await (const items of pages(old, null, deps.pageSize)) {
         if (!items.length) continue;
         await lease.assertHeld();
         await sameTwo();
         const sizes = await there(items.at(-1)!.key);
-        await pool(COPIES, items.filter((o) => movable(o.key)), async (o) => {
+        await pool(COPIES, items.filter((o) => movable(o.key) && !foreign(o.key)), async (o) => {
           // What the storage in use holds with the same size goes. An object of the store stays otherwise. An archive
           // or index stays when the storage in use holds it with another size, or lacks it although a job names it;
           // one that no job names has expired or was deleted since the switch and goes, or a later move brings it back.
@@ -579,7 +661,7 @@ async function runCleanup(deps: MoveDeps): Promise<void> {
     } catch (err) {
       log.warn({ err }, 'Clearing the old backup storage failed');
       c.state = 'failed';
-      c.error = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      c.error = shown(err).slice(0, 300);
     }
     c.at = new Date().toISOString();
     await save(m);

@@ -129,6 +129,9 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (req.method === 'DELETE') {
+      // a delete that gets no answer
+      const wait = s3Hold.get(`DELETE ${key}`);
+      if (wait) { void wait.then(() => { s3Objects.delete(key); res.statusCode = 204; res.end(); }); return; }
       const status = s3Delete.hook?.(key);
       if (status) { fail(status, 'Refused'); return; }
       if (!s3Versioning.enabled) {
