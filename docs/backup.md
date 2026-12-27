@@ -907,10 +907,11 @@ The external storage of section 5e can hold **all** backups instead of only the 
    either ours or not. Ours are the configured keys, the keys every move before noted (also one that was stopped,
    or given up), and every other one that the index of a listed incremental backup names, on either storage
    (`BACKUP_ENCRYPTION_KEY` was replaced since). Their objects move, and are cleared, together with their
-   indexes. A folder under any other key is never moved; the card names it, it does not stand in the way of the
-   way back, and it blocks the clearing of that storage (`409 STORE_MOVE_SHARED`, nothing is deleted): archives
+   indexes. A folder under any other key is never moved; the card names it, and it blocks the clearing of that storage (`409 STORE_MOVE_SHARED`, nothing is deleted): archives
    and indexes of another installation there cannot be told from expired ones of this one. Give every
-   installation a bucket or folder of its own.
+   installation a bucket or folder of its own: a neighbour's indexes also refuse the way back, and one with ZIP
+   archives only is not recognised. With no other installation there, such a folder is a rest of an earlier key
+   whose backups have all expired: delete the folder the card names (`objects/<id>/`) by hand, then clear.
 2. Backups keep running on the current storage meanwhile. Further passes take what was added and compare again
    what changed since the move began (an object a backup repaired in place keeps its name and size); a delete
    during the move is done on both sides.
