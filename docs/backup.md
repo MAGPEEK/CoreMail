@@ -636,9 +636,22 @@ Rules:
   free space decides whether the monthly copy fits. The tab says so next to the number.
 - Without a limit, an installation that was never checked before is checked now: the copy is skipped when it and the
   reserve (at least 10 % of the room) do not fit into the free space.
-- A store with several nodes answers with the figures of the node that was asked (`garage_local_disk_*`: the data
-  directories of that node, added up). That is what the backups can use only when every node holds a full copy and
-  the nodes are equal in size; with another layout set the limit by hand or name metrics of the whole cluster.
+- **A store with several nodes.** A metrics address whose name stands for several addresses (the nodes of a store,
+  as behind a headless service) is asked at every one of them (plain HTTP only, at most 32), and the node with the
+  least free space counts, with its total: a store that keeps a copy of everything on every node is full when its
+  fullest node is. One request to the name would show whichever node answered. With fewer copies than nodes the
+  figure is lower than the truth, never higher. A node that does not answer could be the fullest one: then the
+  smallest figure of the others counts, but never more than what was free when all of them last answered, and the
+  tab says how many answer (`detection.nodes`: `asked`, `answered`). If they never all answered since the service
+  started, or the set of nodes changed, nothing is shown (`nodes-<answered>-of-<asked>`) and the limit of the
+  settings counts. Over HTTPS, or with a name that stands for one address, the address is asked as it is written.
+  The figures are those of the disks the nodes write to. With volumes that are a directory of the node disk, the
+  size named in the volume claim says nothing, and the free space is that of the whole node disk.
+- **Recommended per deployment.** Docker Compose with the bundled store: nothing to set. Docker Compose with a
+  store of your own: mount its data volume read-only and set `BACKUP_STORAGE_PATH`, or name its metrics with
+  `BACKUP_STORAGE_METRICS_URL`. Kubernetes: set `BACKUP_STORAGE_METRICS_URL` to the metrics port of the **headless**
+  service of the store, so every node is asked; a normal service answers with one node at random. No access to the
+  cluster API, to the node agents or to the container runtime is used or needed.
 - `BACKUP_STORAGE_PATH` must be a mounted volume. When the mount is missing, the directory below it answers with the
   size of the container's own disk.
 - Budget = the smaller of that room and the limit of the settings. Nothing readable: the limit alone, as before this
@@ -649,7 +662,8 @@ Rules:
   never fails a backup: what cannot be read is "unknown", logged once per change.
 - `detection.detail` of `GET /settings/storage` says why nothing was read: `path-not-readable`, `bad-address`,
   `unreachable`, `timeout`, `http-<status>`, `answer-too-large`, `no-capacity-metrics`, `implausible`,
-  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`, each with its source in front
+  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`, `nodes-<n>-of-<m>`,
+  `too-many-nodes`, each with its source in front
   (`volume:`, `endpoint:`).
 - The look at `S3_ENDPOINT` sends a token that is signed with the secret key of the backups and valid for one
   minute; the key itself is never sent. It is sent only to an address inside the own network: a name without a dot

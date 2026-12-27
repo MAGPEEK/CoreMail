@@ -189,6 +189,11 @@ function UsageCard({ room, canWrite, form }: { room: StorageRoom; canWrite: bool
           {fill(t(FORECAST[next.state].key), { size: fmt.bytes(next.bytes) })}
         </p>
         {!detected && room.budgetBytes === null && <p className="mt-1 text-sm text-fg-muted">{t('bkst_unknown_short')}</p>}
+        {detection.nodes && detection.nodes.answered < detection.nodes.asked && (
+          <p className={`mt-1 inline-flex items-start gap-1.5 text-sm ${TONE_TEXT.warn}`}>
+            <span className="mt-0.5"><ToneIcon tone="warn" /></span>{fill(t('bkst_nodes_silent'), { n: detection.nodes.answered, m: detection.nodes.asked })}
+          </p>
+        )}
       </div>
       {segments.length > 0 && <UsageBar segments={segments} label={alt} />}
       <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">

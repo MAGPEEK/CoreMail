@@ -102,7 +102,7 @@ export interface StorageRoom {
   /** What the server checks against: the smaller of what it read from the storage and the limit; null = not known. */
   budgetBytes: number | null;
   /** Total and free bytes are those of the whole storage, also where other data shares it. */
-  detection: { totalBytes: number | null; freeBytes: number | null; usedBytes: number; source: 'volume' | 'endpoint' | 'manual' | 'unknown'; detectedAt: string; detail?: string };
+  detection: { totalBytes: number | null; freeBytes: number | null; usedBytes: number; source: 'volume' | 'endpoint' | 'manual' | 'unknown'; detectedAt: string; detail?: string; nodes?: { asked: number; answered: number } };
   usedBytes: number;
   reserveBytes: number;
   copy: { expectedBytes: number; fits: boolean; missingBytes: number; storedBytes: number };

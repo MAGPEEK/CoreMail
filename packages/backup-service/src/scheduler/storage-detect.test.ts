@@ -164,6 +164,42 @@ test('metrics address: from the configuration, own token and names; the bundled 
   }
 });
 
+test('a name that stands for several nodes: every one is asked and the fullest one counts; a silent node never adds room', async () => {
+  // three nodes that each hold a copy of everything: 70, 41 and 42 GB free
+  const free: Record<string, number | null> = { '10.0.0.1': 70, '10.0.0.2': 41, '10.0.0.3': 42 };
+  const node = (total: number, gb: number): string => `garage_local_disk_total{volume="data"} ${total * GB}\ngarage_local_disk_avail{volume="data"} ${gb * GB}\n`;
+  const d = deps({
+    env: { BACKUP_STORAGE_METRICS_URL: 'http://store-headless.storage.svc.cluster.local:3903/metrics', BACKUP_STORAGE_METRICS_TOKEN: 'tok' },
+    lookup: async () => Object.keys(free),
+    answer: ({ url }) => { const gb = free[new URL(url).hostname]; return gb == null ? new Response('', { status: 503 }) : new Response(node(new URL(url).hostname === '10.0.0.2' ? 150 : 200, gb)); },
+  });
+  const all = await probeCapacity(d);
+  assert.deepEqual([all.source, all.freeBytes, all.totalBytes, all.nodes], ['endpoint', 41 * GB, 150 * GB, { asked: 3, answered: 3 }]);
+  assert.deepEqual(d.calls.map((c) => [c.url, c.auth]).sort(), ['10.0.0.1', '10.0.0.2', '10.0.0.3'].map((a) => [`http://${a}:3903/metrics`, 'Bearer tok']));
+
+  // the fullest node falls silent: the others have more, but what is shown stays at what all had together
+  free['10.0.0.2'] = null;
+  const part = await probeCapacity(d);
+  assert.deepEqual([part.freeBytes, part.nodes], [41 * GB, { asked: 3, answered: 2 }]);
+  // a node that answers got fuller meanwhile: that counts
+  free['10.0.0.3'] = 30;
+  assert.equal((await probeCapacity(d)).freeBytes, 30 * GB);
+
+  // never all of them answered since the start (or the set of nodes changed): nothing is known rather than too much
+  resetCapacityCache();
+  const unknown = await probeCapacity(d);
+  assert.deepEqual([unknown.source, unknown.freeBytes, unknown.detail], ['unknown', null, 'endpoint:nodes-2-of-3']);
+  free['10.0.0.1'] = null; free['10.0.0.3'] = null;
+  assert.equal((await probeCapacity(d)).detail, 'endpoint:http-503');
+
+  // one address, an address written as numbers, or HTTPS: asked as it is written
+  for (const [url, addresses] of [['http://store:3903/metrics', ['10.0.0.9']], ['http://10.0.0.9:3903/metrics', ['10.0.0.1', '10.0.0.2']], ['https://store.ex.test/metrics', ['10.0.0.1', '10.0.0.2']]] as const) {
+    const one = deps({ env: { BACKUP_STORAGE_METRICS_URL: url }, lookup: async () => [...addresses], answer: () => new Response(node(200, 50)) });
+    assert.equal((await probeCapacity(one)).freeBytes, 50 * GB);
+    assert.deepEqual(one.calls.map((c) => c.url), [url]);
+  }
+});
+
 test('cache: five minutes, a refresh on demand asks again, and a failure is cached too', async () => {
   let at = NOW;
   let free = 40 * GB;

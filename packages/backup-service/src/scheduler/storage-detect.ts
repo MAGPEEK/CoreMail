@@ -9,6 +9,7 @@
  * waits long: what cannot be read is 'unknown', and the budget then falls back to what an admin entered.
  */
 import { createHmac } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { readFile, statfs } from 'node:fs/promises';
 import { createLogger } from '@coremail/core';
@@ -23,6 +24,8 @@ export interface Capacity {
   detectedAt: Date;
   /** Why nothing was read, as a short code (docs/backup.md). */
   detail?: string;
+  /** The metrics address stands for several nodes: how many there are and how many answered now. */
+  nodes?: { asked: number; answered: number };
 }
 
 const TIMEOUT_MS = 5_000;
@@ -49,9 +52,14 @@ export interface DetectDeps {
   fetch: typeof fetch;
   readFile: (path: string) => Promise<string>;
   now: () => number;
+  /** Every address a name stands for; without it a name is asked as one address. */
+  lookup?: (host: string) => Promise<string[]>;
 }
 
-const realDeps = (): DetectDeps => ({ env: process.env, statfs: (p) => statfs(p), fetch, readFile: (p) => readFile(p, 'utf8'), now: Date.now });
+const realDeps = (): DetectDeps => ({
+  env: process.env, statfs: (p) => statfs(p), fetch, readFile: (p) => readFile(p, 'utf8'), now: Date.now,
+  lookup: async (host) => (await lookup(host, { all: true })).map((a) => a.address),
+});
 
 /** The samples of one metric as one figure; null = it is not there, not a size, or (`one`) there twice. Samples of a metadata directory do not count. */
 export function metricValue(text: string, name: string, many: MetricPair[2] = 'sum'): number | null {
@@ -137,10 +145,49 @@ async function fromVolume(path: string, deps: DetectDeps) {
   return plausible(Number(s.blocks) * Number(s.bsize), Number(s.bavail) * Number(s.bsize));
 }
 
-async function fromMetrics(url: URL, token: string | null, names: readonly MetricPair[], deps: DetectDeps) {
+type Sizes = { totalBytes: number; freeBytes: number; nodes?: { asked: number; answered: number } };
+
+async function oneNode(url: URL, token: string | null, names: readonly MetricPair[], deps: DetectDeps): Promise<Sizes> {
   const found = capacityFromMetrics(await fetchText(url, token, deps), names);
   if (!found) throw new DetectError('no-capacity-metrics');
   return plausible(found.total, found.free);
+}
+
+const MAX_NODES = 32;
+/** The smallest free space all nodes of an address had when every one of them answered: the ceiling while one is silent. */
+let allNodes: { key: string; freeBytes: number } | null = null;
+
+/**
+ * Total and free bytes from a metrics address. A name that stands for several addresses (the nodes of a store, as
+ * behind a headless service) is asked at every one of them, and the node with the least free space counts, with its
+ * total: a store that keeps a copy on every node is full when its fullest node is. Asking one address at random
+ * would show the room of whichever node answered.
+ * A node that does not answer could be the fullest one. Then the smallest figure of the others counts, but never
+ * more than what was free when all of them last answered; if they never all answered since the start, nothing is
+ * known. Over HTTPS a name is asked as one address (the certificate is for the name).
+ */
+async function fromMetrics(url: URL, token: string | null, names: readonly MetricPair[], deps: DetectDeps): Promise<Sizes> {
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  let addresses: string[] = [];
+  if (url.protocol === 'http:' && isIP(host) === 0 && deps.lookup) addresses = [...new Set(await inTime(deps.lookup(host)).catch(() => [] as string[]))].sort();
+  if (addresses.length < 2) return oneNode(url, token, names, deps);
+  if (addresses.length > MAX_NODES) throw new DetectError('too-many-nodes');
+  const answers = await Promise.allSettled(addresses.map((address) => {
+    const node = new URL(url);
+    node.hostname = isIP(address) === 6 ? `[${address}]` : address;
+    return oneNode(node, token, names, deps);
+  }));
+  const good = answers.flatMap((a) => (a.status === 'fulfilled' ? [a.value] : []));
+  const nodes = { asked: addresses.length, answered: good.length };
+  const key = `${url.host}|${addresses.join(',')}`;
+  if (!good.length) throw answers[0]!.status === 'rejected' && answers[0]!.reason instanceof DetectError ? answers[0]!.reason : new DetectError('unreachable');
+  const least = good.reduce((a, b) => (b.freeBytes < a.freeBytes ? b : a));
+  if (good.length === addresses.length) {
+    allNodes = { key, freeBytes: least.freeBytes };
+    return { ...least, nodes };
+  }
+  if (allNodes?.key !== key) throw new DetectError(`nodes-${good.length}-of-${addresses.length}`);
+  return { totalBytes: least.totalBytes, freeBytes: Math.min(least.freeBytes, allNodes.freeBytes), nodes };
 }
 
 /** The token the bundled object store accepts for its metrics: signed with the credentials of the backups, valid a minute. */
@@ -167,7 +214,7 @@ export function isInternalHost(hostname: string): boolean {
 /** One uncached look at every configured source, in order; the first that answers with usable figures wins. */
 export async function probeCapacity(deps: DetectDeps = realDeps()): Promise<Capacity> {
   const env = (name: string): string => (deps.env[name] ?? '').trim();
-  const sources: Array<{ source: 'volume' | 'endpoint'; read: () => Promise<{ totalBytes: number; freeBytes: number }> }> = [];
+  const sources: Array<{ source: 'volume' | 'endpoint'; read: () => Promise<Sizes> }> = [];
   if (env('BACKUP_STORAGE_PATH')) sources.push({ source: 'volume', read: () => fromVolume(env('BACKUP_STORAGE_PATH'), deps) });
   if (env('BACKUP_STORAGE_METRICS_URL')) {
     sources.push({
@@ -234,6 +281,7 @@ export function detectCapacity(opts: { force?: boolean } = {}, deps: DetectDeps 
 /** For tests. */
 export function resetCapacityCache(): void {
   cached = null;
+  allNodes = null;
   lastLogged = undefined;
   statPending = null;
 }
