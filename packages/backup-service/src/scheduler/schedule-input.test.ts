@@ -69,6 +69,32 @@ test('keep rules: 1..3650 or null, only the ones sent', () => {
   assert.equal(c.data.keepLast, 3);
 });
 
+test('monthly ZIP copy: fixed values on create, contradictions refused, only name, time and enabled change later', () => {
+  const base = { name: 'Kopie', cron: '0 5 1 * *', secondCopy: true };
+  const fixed = { scope: 'full', format: 'zip', targetUserId: null, retentionDays: 1, keepLast: 1 };
+  const made = parseScheduleInput(base);
+  assert.deepEqual(made, { ok: true, data: { ...base, ...fixed, enabled: true } });
+  assert.deepEqual(parseScheduleInput({ ...base, ...fixed, keepDaily: null }), { ok: true, data: { ...base, ...fixed, keepDaily: null, enabled: true } }, 'repeating them is fine');
+  const code = (b: object, current?: ScheduleData) => { const r = parseScheduleInput(b, current); return r.ok ? 'ok' : r.code ?? 'plain'; };
+  const contradictions = [{ scope: 'user', targetUserId: 'u1' }, { scope: 'system' }, { targetUserId: 'u1' }, { format: 'snapshot' }, { format: 'mbox' }, { retentionDays: 30 }, { keepLast: 2 }, { keepLast: null }, { keepMonthly: 6 }];
+  for (const x of contradictions) assert.equal(code({ ...base, ...x }), 'BACKUP_COPY_FIXED', JSON.stringify(x));
+  for (const secondCopy of ['true', 1, null, {}]) assert.equal(code({ ...base, secondCopy }), 'plain', String(secondCopy));
+  for (const cron of ['0 5 * * *', '0 5 * * 1', '0 5 1,15 * *', '0 5 31 * *', '0 5 0 * *', '* 5 1 * *', '0 5 1 1 *', '0 0 5 1 * *']) assert.equal(code({ ...base, cron }), 'BACKUP_COPY_MONTHLY', cron);
+  assert.equal(code({ ...base, cron: '30 23 28 * *' }), 'ok');
+  assert.deepEqual(parseScheduleInput({ name: 'x', cron: '0 2 * * *', secondCopy: false }), parseScheduleInput({ name: 'x', cron: '0 2 * * *' }));
+
+  const copy = { ...base, ...fixed, enabled: true } as ScheduleData;
+  for (const x of contradictions) assert.equal(code(x, copy), 'BACKUP_COPY_FIXED', JSON.stringify(x));
+  assert.equal(code({ cron: '0 5 * * *' }, copy), 'BACKUP_COPY_MONTHLY');
+  assert.deepEqual(parseScheduleInput({ name: 'neu', cron: '0 6 2 * *', enabled: false }, copy), { ok: true, data: { name: 'neu', cron: '0 6 2 * *', enabled: false } });
+  assert.equal(code({ ...copy }, copy), 'ok', 'the stored row sent back');
+  assert.equal(code({ cron: '0 5 * * 0', retentionDays: 9 }, { ...copy, cron: '0 5 * * 0', retentionDays: 9 }), 'ok', 'also one stored before the values were fixed');
+  assert.equal(code({ secondCopy: false }, copy), 'BACKUP_COPY_SWITCH');
+  assert.equal(code({ secondCopy: true }, stored), 'BACKUP_COPY_SWITCH');
+  assert.equal(code({ secondCopy: 'no' }, stored), 'plain');
+  assert.equal(code({ secondCopy: false }, stored), 'ok');
+});
+
 test('fullBackupUserKey: two full backups on the same day never share an object key (live BCP test 9.2)', async () => {
   const { fullBackupUserKey } = await import('./schedule-input.js');
   const d = new Date('2026-11-16T18:05:00Z');

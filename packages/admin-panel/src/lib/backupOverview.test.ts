@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS,
   HEALTH_LABELS, KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
@@ -181,4 +181,12 @@ test('settings page: tab and path in both directions, a health reason leads to i
   assert.equal(settingsTabOf(undefined), null);
   assert.deepEqual(['key-derived', 'copy-missing', 'temp-space-low', 'expiry-failed', 'no-full-schedule'].map(settingsTabOfReason),
     ['protection', 'storage', 'storage', 'retention', 'schedules']);
+});
+
+test('monthly ZIP copy: the body carries only what can be chosen, one copy at most', () => {
+  const form = { name: ' Copy ', day: 28, hour: 5, minute: 30, enabled: true };
+  assert.deepEqual(copyScheduleBody(form, true), { name: 'Copy', cron: '30 5 28 * *', enabled: true, secondCopy: true });
+  assert.deepEqual(copyScheduleBody(form, false), { name: 'Copy', cron: '30 5 28 * *', enabled: true });
+  assert.equal(copyTaken([{}, { secondCopy: false }]), false);
+  assert.equal(copyTaken([{ secondCopy: true }]), true);
 });

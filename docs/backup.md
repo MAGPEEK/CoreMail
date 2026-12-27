@@ -525,7 +525,20 @@ Limits of this stage:
 ## 5b. Monthly ZIP copy and storage budget
 
 The recommended setup adds a schedule with `secondCopy`: a complete ZIP of every mailbox once a month, independent
-of the store. Only the newest copy is kept.
+of the store. Only the newest copy is kept. The schedule can also be created on its own:
+
+```
+POST /api/v1/admin/backups/schedules   { "name": "Monthly ZIP copy", "cron": "0 5 1 * *", "secondCopy": true }
+```
+
+- Scope `full`, format `zip`, no target, `retentionDays` 1 and `keepLast` 1 are set by the server. A body that names
+  another value is refused (400 `BACKUP_COPY_FIXED`), on create and on update; name, time and `enabled` can be changed.
+- It runs once a month: `cron` is one time on one day from 1 to 28 (400 `BACKUP_COPY_MONTHLY`).
+- Only one such schedule can exist, a disabled one counts (409 `BACKUP_COPY_EXISTS`). Creating it, also with the
+  recommended setup, needs Redis (503 `SCHEDULE_LOCK_UNAVAILABLE`, try again later).
+- When the schedule is deleted, its newest copy stays. After a new schedule has written a copy, the daily pass removes
+  the old one; a pinned or locked copy stays, and so does the newest archive of a mailbox the new copy does not have.
+- `secondCopy` cannot be switched on an existing schedule (400 `BACKUP_COPY_SWITCH`). The schedule list returns it.
 
 - The previous copy of a mailbox is removed only after the new archive of that mailbox was read back with the right
   SHA-256. A mailbox whose copy failed keeps its previous one. A locked copy is removed by the first daily pass after

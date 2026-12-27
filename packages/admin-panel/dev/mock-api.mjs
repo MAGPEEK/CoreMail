@@ -364,6 +364,8 @@ backupState.runs.push(
 
 backupState.runs.push(mockRun('sysfail', 'system', dayAt(0, 0), { scheduleId: 'bs2', result: 'failed', archives: 0, sizeBytes: 0, errorMsg: 'pg_dump: connection to the database failed' }));
 
+const MONTHLY = /^\d{1,2} \d{1,2} ([1-9]|1\d|2[0-8]) \* \*$/;
+
 function backupObjects() {
   const out = [];
   for (const r of backupState.runs) {
@@ -595,6 +597,12 @@ function backups(method, path, query, body) {
   }
   if (path === '/schedules') {
     if (method !== 'POST') return s.schedules;
+    if (body.secondCopy) {
+      if (s.schedules.some((x) => x.secondCopy)) return new Reply(409, { error: 'Mock: copy exists', code: 'BACKUP_COPY_EXISTS' });
+      if (['scope', 'format', 'targetUserId', 'retentionDays', 'keepLast'].some((k) => body[k] !== undefined)) return new Reply(400, { error: 'Mock: fixed values', code: 'BACKUP_COPY_FIXED' });
+      if (!MONTHLY.test(body.cron)) return new Reply(400, { error: 'Mock: not monthly', code: 'BACKUP_COPY_MONTHLY' });
+      Object.assign(body, { scope: 'full', format: 'zip', targetUserId: null, retentionDays: 1, keepLast: 1 });
+    }
     const created = { ...NO_KEEP, retentionDays: 30, lastRunAt: null, lastStatus: null, ...body, id: `bs${Date.now()}` };
     s.schedules.push(created);
     return created;
@@ -618,7 +626,11 @@ function backups(method, path, query, body) {
       const gone = runs.filter((r) => r.due);
       return { runs, expiring: { runs: gone.length, archives: gone.reduce((n, r) => n + r.archives, 0), bytes: gone.reduce((n, r) => n + r.sizeBytes, 0) }, ...(schedule.format === 'snapshot' ? { lastRunBytes: null, growth: { storeBytes: 310e6, dailyBytes: 4e6 } } : { lastRunBytes: runs[0]?.sizeBytes ?? null, growth: null }) };
     }
-    if (method === 'PUT') Object.assign(schedule, body);
+    if (method === 'PUT') {
+      if (body.secondCopy !== undefined && body.secondCopy !== !!schedule.secondCopy) return new Reply(400, { error: 'Mock: cannot switch', code: 'BACKUP_COPY_SWITCH' });
+      if (schedule.secondCopy && body.cron !== undefined && body.cron !== schedule.cron && !MONTHLY.test(body.cron)) return new Reply(400, { error: 'Mock: not monthly', code: 'BACKUP_COPY_MONTHLY' });
+      Object.assign(schedule, body);
+    }
     if (method === 'DELETE') s.schedules = s.schedules.filter((x) => x !== schedule);
     return schedule;
   }

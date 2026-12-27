@@ -1,10 +1,10 @@
 import { useId, useState } from 'react';
-import { X } from 'lucide-react';
+import { Info, X } from 'lucide-react';
 import { api } from '../../api/client.js';
 import { Modal } from '../../components/Modal.js';
 import { useT } from '../../i18n/useT.js';
-import { cadenceCron, fill, parseCadence, suggestSchedule, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
-import { scheduleFormat } from '../../lib/backupRestore.js';
+import { cadenceCron, fill, parseCadence, suggestSchedule, copyScheduleBody, copyTaken, KEEP_FIELDS, type Cadence, type Suggestion, type SuggestionKind } from '../../lib/backupOverview.js';
+import { formatLabel, scheduleFormat } from '../../lib/backupRestore.js';
 import { WEEKDAYS, WEEK_ORDER } from './ScheduleCard.js';
 import { Notice, useBackupUsers, useBackupWrite, useFmt, useSchedules, useStorageRoom, type BackupSchedule } from './shared.js';
 
@@ -37,7 +37,21 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
   // the suggestion that was used: a new schedule takes its retention from it
   const [applied, setApplied] = useState(first);
 
-  const suggestion = !initial && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, schedules) } : null;
+  // the monthly ZIP copy: always all mailboxes, only the newest one is kept; fixed once saved
+  const [copy, setCopy] = useState(initial?.secondCopy === true);
+  const taken = !initial && copyTaken(schedules);
+  const chooseCopy = (on: boolean) => {
+    setCopy(on);
+    setFreq(on ? 'monthly' : 'daily');
+    setDay(1);
+    setHour(on ? 5 : 2);
+    setMinute(0);
+    const copyName = t('bsc_name_copy');
+    if (on && !name.trim()) setName(copyName);
+    if (!on && name === copyName) setName('');
+  };
+
+  const suggestion = !initial && !copy && (scope === 'full' || scope === 'system') ? { kind: scope as SuggestionKind, ...suggestSchedule(scope, schedules) } : null;
   const applySuggestion = (sg: Suggestion & { kind: SuggestionKind }) => {
     setName(t(sg.nameKey));
     setFreq('daily');
@@ -47,14 +61,17 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
   };
 
   const sentFormat = scheduleFormat(initial, scope);
-  // the monthly ZIP copy: always all mailboxes, only the newest one is kept
-  const copy = initial?.secondCopy === true;
   const cron = freq === 'custom' ? customCron.trim() : cadenceCron({ kind: freq, minute, hour, weekdays, day });
   const missing = !name.trim() ? 'bkp_err_name' : freq === 'weekly' && !weekdays.length ? 'bsc_err_days' : !cron ? 'bkp_err_cron' : scope === 'user' && !targetUserId ? 'bkp_err_mailbox' : null;
 
   // retention: an existing schedule sends its stored values back unchanged (the tab "Aufbewahrung" sets them);
   // a new one without a used suggestion gets the server's default
   const save = useBackupWrite(async (_: void) => {
+    if (copy) {
+      const body = copyScheduleBody({ name, day, hour, minute, enabled }, !initial);
+      if (initial) { await api.put(`/admin/backups/schedules/${initial.id}`, body); return null; }
+      return (await api.post<{ id: string }>('/admin/backups/schedules', body)).id;
+    }
     const body = {
       name: name.trim(), cron, scope, enabled,
       format: sentFormat,
@@ -105,16 +122,43 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
 
         <div>
           <label htmlFor="bk-sched-scope" className="field-label">{t('arx_bk_what')}</label>
-          <select id="bk-sched-scope" className="input" value={scope} disabled={copy} onChange={(e) => setScope(e.target.value)}>
+          <select id="bk-sched-scope" className="input" value={scope} disabled={initial?.secondCopy === true}
+            onChange={(e) => { if (copy) chooseCopy(false); setScope(e.target.value); }}>
             <option value="full">{t('arx_bk_scope_full')}</option>
             <option value="user">{t('arx_bk_scope_single')}</option>
             <option value="system">{t('arx_bk_scope_system')}</option>
           </select>
-          <p className="mt-1 text-xs text-fg-muted">
-            {copy ? t('bkp_copy_form') : scope === 'system' ? t('arx_bk_system_is_dump')
-              : sentFormat === 'snapshot' ? t('bkp_start_full_hint') : fill(t('bkp_sched_keeps_format'), { format: sentFormat.toUpperCase() })}
-          </p>
+          {scope !== 'full' && (
+            <p className="mt-1 text-xs text-fg-muted">
+              {scope === 'system' ? t('arx_bk_system_is_dump')
+                : sentFormat === 'snapshot' ? t('bkp_start_full_hint') : fill(t('bkp_sched_keeps_format'), { format: sentFormat.toUpperCase() })}
+            </p>
+          )}
         </div>
+        {scope === 'full' && (
+          <fieldset disabled={!!initial} className="space-y-2">
+            <legend className="field-label">{t('bsc_kind')}</legend>
+            {[false, true].map((isCopy) => {
+              // the stored kind of an existing schedule cannot be switched
+              if (initial && isCopy !== copy) return null;
+              const off = isCopy && taken;
+              return (
+                <label key={String(isCopy)} className={`flex items-start gap-3 rounded-lg border p-3 text-sm ${copy === isCopy ? 'border-accent-fg bg-surface-2' : 'border-line'} ${off ? '' : 'cursor-pointer'}`}>
+                  <input type="radio" name="bk-sched-kind" className="mt-1 accent-accent" checked={copy === isCopy} disabled={off} onChange={() => chooseCopy(isCopy)} />
+                  <span>
+                    <span className="block font-medium text-fg">
+                      {isCopy ? t('bsc_kind_copy') : sentFormat === 'snapshot' ? t('bkp_fmt_snapshot') : fill(t('bkp_fmt_full_copy'), { format: formatLabel(sentFormat, '') })}
+                    </span>
+                    <span className="block text-fg-muted">
+                      {isCopy ? t('bsc_kind_copy_text') : sentFormat === 'snapshot' ? t('bkp_start_full_hint') : fill(t('bkp_sched_keeps_format'), { format: sentFormat.toUpperCase() })}
+                    </span>
+                    {off && <span className="mt-1 flex items-start gap-1.5 text-fg"><Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />{t('bsc_kind_taken')}</span>}
+                  </span>
+                </label>
+              );
+            })}
+          </fieldset>
+        )}
         {scope === 'user' && (
           <div>
             <label htmlFor="bk-sched-user" className="field-label">{t('arx_bk_mailbox')}</label>
@@ -126,7 +170,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
         )}
 
         <div className="grid grid-cols-1 gap-3 rounded-lg border border-line p-4 sm:grid-cols-2">
-          <div>
+          {!copy && <div>
             <label htmlFor="bk-sched-freq" className="field-label">{t('arx_bk_how_often')}</label>
             <select id="bk-sched-freq" className="input" value={freq} onChange={(e) => { setCustomCron(cron); setFreq(e.target.value as Cadence['kind']); }}>
               <option value="hourly">{t('arx_bk_hourly')}</option>
@@ -135,7 +179,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
               <option value="monthly">{t('arx_bk_monthly')}</option>
               <option value="custom">{t('arx_bk_custom')}</option>
             </select>
-          </div>
+          </div>}
           {freq === 'weekly' && (
             <fieldset className="sm:col-span-2">
               <legend className="field-label">{t('bsc_weekdays')}</legend>
@@ -157,8 +201,9 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
             <div>
               <label htmlFor="bk-sched-day" className="field-label">{t('arx_bk_day_of_month')}</label>
               <select id="bk-sched-day" className="input" value={day} onChange={(e) => setDay(Number(e.target.value))}>
-                {Array.from({ length: Math.max(28, day) }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{d}.</option>)}
+                {Array.from({ length: copy ? 28 : Math.max(28, day) }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{d}.</option>)}
               </select>
+              {copy && <p className="mt-1 text-xs text-fg-muted">{t('bsc_day_hint')}</p>}
             </div>
           )}
           {freq !== 'custom' && freq !== 'hourly' && (
@@ -186,7 +231,7 @@ export function ScheduleEditor({ initial, prefill, onClose, onCreated }: {
         <p className="text-xs text-fg-muted">{t('arx_bk_active_cron')}: <code className="font-mono">{cron}</code></p>
 
         {copy && <CopyRoom />}
-        {!initial && <p className="text-sm text-fg-muted">{t('bsc_ret_later')}</p>}
+        {!initial && !copy && <p className="text-sm text-fg-muted">{t('bsc_ret_later')}</p>}
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">

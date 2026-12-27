@@ -483,6 +483,19 @@ export function retentionSentence(r: KeepRules, t: (key: TranslationKey) => stri
   return fill(t('bsc_say_days'), { days: r.retentionDays }) + (parts.length ? ` ${t('bsc_say_also')} ${parts.join(', ')}.` : '');
 }
 
+// ─── The monthly ZIP copy ───────────────────────────────────────────────────
+
+/** There is at most one copy schedule; a switched off one counts too. */
+export const copyTaken = (schedules: ReadonlyArray<{ secondCopy?: boolean | undefined }>): boolean => schedules.some((s) => s.secondCopy);
+
+/** Request body of a copy schedule: the server fixes everything else. `secondCopy` is set on create only. */
+export function copyScheduleBody(form: { name: string; day: number; hour: number; minute: number; enabled: boolean }, create: boolean): {
+  name: string; cron: string; enabled: boolean; secondCopy?: true;
+} {
+  const cron = cadenceCron({ kind: 'monthly', day: form.day, hour: form.hour, minute: form.minute, weekdays: [] });
+  return { name: form.name.trim(), cron, enabled: form.enabled, ...(create ? { secondCopy: true as const } : {}) };
+}
+
 // ─── Address of the settings page ───────────────────────────────────────────
 
 export const SETTINGS_TABS = ['schedules', 'retention', 'storage', 'protection'] as const;
