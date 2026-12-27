@@ -14,6 +14,8 @@ export interface HealthInput {
   /** Newest completed full backup (a partial one counts). */
   lastFullBackupAt: Date | null;
   mailboxesWithoutBackup: number;
+  /** The storage did not delete (all of) an expired backup. */
+  expiryFailed: boolean;
   /** Free space of the directory the archives are built in; null = unknown. */
   tempFreeBytes: number | null;
   largestArchiveBytes: number;
@@ -40,7 +42,7 @@ export type HealthReason =
   | { level: 'error'; code: 'full-backup-stale'; lastFullBackupAt: Date | null }
   | { level: 'warning'; code: 'last-run-partial'; scheduleId: string; scheduleName: string }
   | { level: 'warning'; code: 'mailboxes-without-backup'; count: number }
-  | { level: 'warning'; code: 'key-derived' | 'no-system-schedule' }
+  | { level: 'warning'; code: 'key-derived' | 'no-system-schedule' | 'expiry-failed' }
   | { level: 'warning'; code: 'temp-space-low'; freeBytes: number };
 
 /** An archive is built in the temp directory before the upload and unpacked there for a restore. */
@@ -74,6 +76,7 @@ export function backupHealth(i: HealthInput): { state: 'ok' | 'warning' | 'error
     if (i.store.gcBraked) reasons.push({ level: 'warning', code: 'store-gc-braked' });
     else if (i.now.getTime() - (i.store.lastGcAt ?? i.store.since).getTime() > GC_STALE_MS) reasons.push({ level: 'warning', code: 'store-gc-stale' });
   }
+  if (i.expiryFailed) reasons.push({ level: 'warning', code: 'expiry-failed' });
   if (i.keySource === 'derived') reasons.push({ level: 'warning', code: 'key-derived' });
   if (!i.schedules.some((s) => s.scope === 'system')) reasons.push({ level: 'warning', code: 'no-system-schedule' });
   if (i.tempFreeBytes !== null && i.tempFreeBytes < Math.max(MIN_FREE_BYTES, 2 * i.largestArchiveBytes)) {

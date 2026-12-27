@@ -9,7 +9,7 @@ import { isSnapshotKey } from '../store/object-codec.js';
 import { storeOverview } from '../store/check.js';
 import { backupKeyring, backupStoreReachable } from '../upload/s3.js';
 import { backupHealth, type HealthInput, type HealthReason } from './backup-health.js';
-import { metaOf, runResult, type RunResult } from './backup-runs.js';
+import { DELETE_FAILED, metaOf, runResult, type RunResult } from './backup-runs.js';
 import { utcRange } from './run-list.js';
 
 const DAY_MS = 86_400_000;
@@ -169,6 +169,7 @@ export async function buildOverview(
         now, storeReachable, keySource: probes.key(), lastFullBackupAt, tempFreeBytes,
         schedules: schedules.map((s, i) => ({ id: s.id, name: s.name, scope: s.scope, createdAt: s.createdAt, intervalMs: times[i]?.intervalMs ?? null, lastResult: lastResults[i] ?? null })),
         mailboxesWithoutBackup: items.length - secured,
+        expiryFailed: await prisma.backupJob.findFirst({ where: { keepReasons: { has: DELETE_FAILED } }, select: { id: true } }) !== null,
         // for the temp space: an incremental backup never writes a whole mailbox to disk
         largestArchiveBytes: archives.filter((a) => !isSnapshotKey(a.downloadUrl ?? '')).reduce((n, a) => Math.max(n, Number(a.sizeBytes ?? 0n)), 0),
         store: care && snapshots.length ? {

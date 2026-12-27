@@ -18,7 +18,7 @@ import { SnapshotRefusedError } from './snapshot.js';
 
 const log = createLogger('backup:store');
 
-/** 409 for an incremental backup next to Object Lock; false = another error. */
+/** 409 for an incremental backup that could not be locked although Object Lock is on; false = another error. */
 export function sendSnapshotRefusal(res: Response, err: unknown): boolean {
   if (!(err instanceof SnapshotRefusedError)) return false;
   res.status(409).json({ error: err.message, code: 'SNAPSHOT_OBJECT_LOCK' });

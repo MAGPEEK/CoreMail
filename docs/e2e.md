@@ -98,7 +98,7 @@ node scripts/e2e/run.mjs imap pop3       # single steps (state is kept in state.
 node --test scripts/e2e/repo-hygiene.test.mjs   # static regression checks (no stack needed)
 ```
 
-Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations admin tls tls-multi legacy-clients backup branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
+Steps: `setup users smtp imap pop3 jmap dav dav-tasks contacts eas eas-body eas-commands eas-legacy eas-pim rest webmail conversations admin tls tls-multi legacy-clients backup backup-lock branding profile-photo mfa live protocols policies scopes mapi passkeys lockout attack restart storage schema-upgrade`.
 `attack` (10.6): a fresh account is locked by 11 wrong IMAPS logins (the 11th is refused as locked, the correct
 password too); `GET /api/v1/admin/security/protection/locks` lists the account lock (protocol `imap`, remaining
 time, 10 failures), the attack summary counts IMAP events and an `AUTH_LOCKOUT` event names the account; the
@@ -217,6 +217,12 @@ nothing (duplicates); HELP_DESK gets 403; „Empfohlene Sicherung einrichten" cr
 system schedules once, the system schedule's run-now writes a `pg_dump` (`PGDMP`) to `system/…`;
 the created schedules are deleted again. Skipped with `E2E_STORAGE=filesystem` (no MinIO, no
 backup bucket). See [backup.md](backup.md).
+`backup-lock`: creates the bucket `coremail-e2e-lock` with Object Lock, recreates the `coremail` container on
+it (`BACKUP_BUCKET`) and switches the lock on (GOVERNANCE, one day). After an incremental and a ZIP backup of B
+every stored version is locked for a day, deleting the job or the archive answers 409 with the date, and the
+job stays. With the setting off again a deleted backup leaves neither a version nor a delete marker. The step
+ends on the former bucket with the setting off; the locked objects stay until the volumes are removed.
+Skipped with `E2E_STORAGE=filesystem`.
 `admin` (9.3) starts with `GET /api/v1/admin/security/capabilities`: on the standard stack (both
 storage modes include rspamd and ClamAV) rspamd must be `available` and ClamAV `available` or
 `unavailable` (still loading its signatures), never `absent`; no host name or URL in the reply.

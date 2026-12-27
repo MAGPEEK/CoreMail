@@ -23,9 +23,10 @@ import { GcRefusedError, startGc } from '../store/gc.js';
 import { shareStore, StoreBusyError, WAIT_MS, type Lease } from '../store/lease.js';
 import { collectorActive } from '../store/runs.js';
 import { startStoreVerify } from '../store/verify.js';
-import { assertSnapshotAllowed, knownFromPrevious, objectsToRenew, runMailboxSnapshot, snapshotKeys, type SnapshotTarget } from '../store/snapshot.js';
+import { knownFromPrevious, objectsToRenew, runMailboxSnapshot, snapshotKeys, SnapshotRefusedError, type SnapshotTarget } from '../store/snapshot.js';
 import type { BackupStore } from '../store/io.js';
-import { backupStore, collectorAccess, loadObjectLockSettings } from '../upload/s3.js';
+import { backupStore, bucketLockState, collectorAccess, loadObjectLockSettings } from '../upload/s3.js';
+import { ObjectLockUnverifiedError, snapshotLocks, type ObjectLockSettings } from '../upload/object-lock.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
 export { runSystemBackup } from './system-backup.js';
@@ -158,7 +159,7 @@ export function startBackupScheduler() {
   const expiryJob = new CronJob('30 4 * * *', async () => {
     try {
       if (!(await claimSlot(lockRedis(), LOCK_KEYS.dailyExpirySlot))) return;
-      await dailyExpiry().catch((err: unknown) => log.error({ err }, 'Daily backup expiry failed'));
+      await dailyExpiry(new Date(), { onProblem: notifyExpiryProblem }).catch((err: unknown) => log.error({ err }, 'Daily backup expiry failed'));
       await dailyStoreCare();
     } catch (err) {
       log.error({ err }, 'Daily care of the backup store failed');
@@ -205,9 +206,12 @@ const activeSignatures = new Map<string, string>();
 
 type ScheduleRow = ScheduleData & { id: string };
 
-/** SnapshotRefusedError while Object Lock is on. */
-export async function assertSnapshotPossible(): Promise<void> {
-  assertSnapshotAllowed((await loadObjectLockSettings()).enabled);
+/** Object Lock settings an incremental backup must apply, null = off. SnapshotRefusedError when they are on and the bucket cannot lock. */
+export async function assertSnapshotPossible(): Promise<ObjectLockSettings | null> {
+  const lock = await loadObjectLockSettings();
+  if (!lock.enabled) return null;
+  if (!(await bucketLockState()).available) throw new SnapshotRefusedError();
+  return lock;
 }
 
 /** A run's hold on the store, for all its mailboxes, and the objects it must store again (read after the lease: the list no longer changes). */
@@ -240,11 +244,14 @@ async function holdStore(store: BackupStore, onWait: () => unknown): Promise<Sto
 async function snapshotMailbox(
   t: SnapshotTarget, zipKey: string, caseReference: string | null, store: BackupStore, hold: StoreHold, plan: (extraKeys: string[]) => Promise<unknown>,
 ) {
-  await assertSnapshotPossible(); // per mailbox: Object Lock may be switched on during a full run
+  const settings = await assertSnapshotPossible(); // per mailbox: Object Lock may be switched on during a full run
+  // one moment for all dates: a run that crosses the end of a lock period must not rely on the shorter locks of the last one
+  const created = new Date();
+  const locks = settings && snapshotLocks(settings, created);
   const keys = snapshotKeys(zipKey);
   try {
     const r = await runMailboxSnapshot(t, keys, store, {
-      known: await knownFromPrevious(t, store), caseReference, ...hold, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
+      created, locks, known: await knownFromPrevious(t, store, locks?.objects), caseReference, ...hold, beforeCommit: async () => { await plan([keys.index, keys.pim]); },
     });
     return {
       columns: {
@@ -266,6 +273,9 @@ async function snapshotMailbox(
 
 /** Columns of a mailbox job whose backup lacks messages that could not be read. */
 const incomplete = (skipped: number) => (skipped ? { errorClass: 'PARTIAL', errorMsg: skippedNote(skipped) } : {});
+
+/** The archive an upload left behind whose lock could not be read back: its failed job names it, so that expiry deletes it. */
+const unverifiedKeys = (err: unknown): string[] | undefined => (err instanceof ObjectLockUnverifiedError ? [err.key] : undefined);
 
 /** An export without one readable message is no backup: its file goes, the job fails. */
 async function assertReadable(messages: number, skipped: number, outPath: string): Promise<void> {
@@ -319,7 +329,7 @@ export async function finishScheduleRun(schedule: ScheduleRow, outcome: JobOutco
         where: { id: schedule.id },
         select: { name: true, retentionDays: true, keepLast: true, keepDaily: true, keepWeekly: true, keepMonthly: true, keepYearly: true },
       });
-      if (cur) await expireRuns({ id: schedule.id, name: cur.name }, cur);
+      if (cur) await expireRuns({ id: schedule.id, name: cur.name }, cur, new Date(), { onProblem: notifyExpiryProblem });
     } catch (err) {
       log.warn({ err, scheduleId: schedule.id }, 'Backup retention cleanup failed');
     }
@@ -383,6 +393,19 @@ export function gcNotice(summary: string, host: string): { subject: string; body
 /** A pass of the collector stopped early or could not delete everything → notice to the admins. */
 export function notifyGcProblem(summary: string): Promise<number> {
   return notifyAdmins('backup:notify:store-gc', ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'], 'CoreMail Backup', (host) => gcNotice(summary, host));
+}
+
+/** Expired backups the storage did not delete → notice to the admins: without it a missing right would only show as a bucket that keeps growing. */
+export function notifyExpiryProblem(summary: string): Promise<number> {
+  return notifyAdmins('backup:notify:expiry', ['ORGANIZATION_MANAGEMENT', 'SERVER_MANAGEMENT'], 'CoreMail Backup', (host) => ({
+    subject: 'Backup: abgelaufene Sicherungen nicht gelöscht',
+    bodyText: [
+      `Auf ${host} konnten abgelaufene Sicherungen nicht aus dem Backup-Speicher gelöscht werden: ${summary}.`,
+      '',
+      'Sie bleiben gespeichert und belegen Platz; der nächste Durchgang versucht es erneut. Hat der Backup-Bucket eine Objektsperre (Object Lock), braucht das Zugangskonto die Rechte, Objektversionen aufzulisten, zu lesen und zu löschen sowie Aufbewahrungsfristen und rechtliche Sperren (Legal Hold) zu lesen.',
+      'Details: BCP → Backup & Restore → Übersicht.',
+    ].join('\n'),
+  }));
 }
 
 /** The structure check of the deduplicated store found missing or damaged objects → notice to the admins. */
@@ -662,12 +685,14 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
           failed++;
           log.error({ err, userId: user.userId, mailboxId: user.mailboxId }, 'Mailbox backup failed');
           // the planned keys stay on the job: the clean-up after the error may have failed too
-          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys;
+          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys ?? unverifiedKeys(err);
           await saveChild({
             status: 'FAILED', errorMsg: err instanceof Error ? err.message : String(err), errorClass: classifyError(err), completedAt: new Date(),
             progressMeta: { phase: 'failed', ...childMeta, ...(extraKeys ? { extraKeys } : {}) },
             // its job may have been deleted meanwhile: the other mailboxes still get their backup
           }).catch((e: unknown) => log.error({ err: e, mailboxId: user.mailboxId }, 'Failed mailbox backup not recorded'));
+          // the same for every other mailbox, and each would leave a locked archive behind
+          if (err instanceof ObjectLockUnverifiedError) throw err;
         }
       }
 
@@ -817,9 +842,10 @@ export async function runSingleMailboxBackup(opts: {
       });
       return completedOutcome(job.id, incomplete(skipped).errorMsg);
     } catch (err) {
-      hb.stop();
+      const meta = hb.stop();
       log.error({ err, jobId: job.id }, 'Single-mailbox backup failed');
       const errorMsg = err instanceof Error ? err.message : String(err);
+      const extraKeys = opts.format === 'snapshot' ? undefined : unverifiedKeys(err); // an incremental backup has named its keys already
       await prisma.backupJob.update({
         where: { id: job.id },
         data: {
@@ -827,6 +853,7 @@ export async function runSingleMailboxBackup(opts: {
           errorMsg,
           errorClass: classifyError(err),
           completedAt: new Date(),
+          ...(extraKeys ? { progressMeta: { ...meta, phase: 'failed', extraKeys } as never } : {}),
         },
       }).catch(() => undefined);
       return { jobId: job.id, status: 'FAILED', total: 1, failed: 1, errorMsg };

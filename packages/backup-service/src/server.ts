@@ -12,24 +12,24 @@ import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
-  startScheduleBackup, finishScheduleRun, jobObjectKeys, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem, notifyGcProblem,
+  startScheduleBackup, finishScheduleRun, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem, notifyGcProblem,
 } from './scheduler/index.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
-  listBackups, ensureBackupBucket, openBackupDownload, deleteObject, backupKeyring, streamObject,
-  bucketLockState, loadObjectLockSettings, assertDeletable,
+  listBackups, ensureBackupBucket, openBackupDownload, backupKeyring, streamObject,
+  bucketLockState, loadObjectLockSettings,
 } from './upload/s3.js';
-import { BackupLockStateUnknownError, BackupObjectLockedError, parseObjectLockInput } from './upload/object-lock.js';
+import { parseObjectLockInput } from './upload/object-lock.js';
 import { BackupDecryptError, BackupKeyConfigError, openDecryptedStream } from './crypto/backup-crypto.js';
 import { prepareUploadedFile } from './restore/import-file.js';
 import { KEEP_FIELDS, parseRetentionDays, parseScheduleInput, recommendedSchedules, type ScheduleData } from './scheduler/schedule-input.js';
-import { backfillParentJobIds, parsePinNote, isArchivePinned, isJobPinned, previewExpiry, setManualRetention, setRunPin } from './scheduler/backup-runs.js';
+import { backfillParentJobIds, parsePinNote, previewExpiry, setManualRetention, setRunPin } from './scheduler/backup-runs.js';
 import { listRuns, utcRange } from './scheduler/run-list.js';
 import { cachedOverview, clearOverviewCache } from './scheduler/overview.js';
 import { withLock, LOCK_KEYS, type LockRedis } from './scheduler/locks.js';
-import { NO_BACKUP_SCOPES, RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
+import { RUNNING_STATUSES, isStale, isStalled, stallTimeoutMs, isOrphanAtStartup, currentHost } from './scheduler/job-progress.js';
 import { parseRestoreRequest, parseUploadQuery, restoreFolderName, restoreConfirmations } from './restore/source.js';
-import { deleteArchive } from './catalogue/build-index.js';
+import { registerDeleteRoutes } from './delete-routes.js';
 import { liveStoreRuns } from './store/runs.js';
 import { isSnapshotKey } from './store/object-codec.js';
 import { registerStoreRoutes, sendSnapshot, sendSnapshotRefusal } from './store/routes.js';
@@ -278,7 +278,7 @@ app.get('/backup/admin/schedules', requireAdmin, async (_req, res) => {
   res.json(schedules);
 });
 
-/** True = answered with 409: an incremental backup cannot run next to Object Lock yet. */
+/** True = answered with 409: Object Lock is switched on, but the bucket cannot lock an incremental backup. */
 async function refuseSnapshot(res: express.Response): Promise<boolean> {
   try {
     await assertSnapshotPossible();
@@ -443,61 +443,7 @@ app.get('/backup/admin/archive/download', requireAdmin, async (req, res) => {
   await sendBackup(res, key, { key });
 });
 
-// v3.18.29 — delete a backup archive (S3 object). Additionally looks for
-// matching BackupJob records and nulls their downloadUrl (so the job does not
-// appear in the UI with a broken link).
-app.delete('/backup/admin/archive', requireAdmin, async (req, res) => {
-  const key = typeof req.query['key'] === 'string' ? req.query['key'] : '';
-  if (!key) { res.status(400).json({ error: 'key query param required' }); return; }
-  if (!isSafeArchiveKey(key)) { res.status(400).json({ error: 'Invalid archive key' }); return; }
-  if (await isArchivePinned(key)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
-  try {
-    await deleteArchive(key); // 10.13: refuses an object under Object Lock retention
-    // Null out BackupJob records with this downloadUrl (cosmetic, optional)
-    await prisma.backupJob.updateMany({
-      where: { downloadUrl: key },
-      data: { downloadUrl: null, status: 'EXPIRED' },
-    }).catch(() => undefined);
-    log.info({ key }, 'Archive object deleted');
-    res.json({ ok: true });
-  } catch (err) {
-    if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
-    if (err instanceof BackupLockStateUnknownError) { res.status(503).json({ error: err.message, code: 'LOCK_STATE_UNKNOWN' }); return; }
-    log.error({ err, key }, 'Archive delete failed');
-    res.status(500).json({ error: 'Delete failed', detail: err instanceof Error ? err.message : String(err) });
-  }
-});
-
-// v3.18.28 — delete a backup job (DB + S3 object)
-app.delete('/backup/admin/jobs/:id', requireAdmin, async (req, res) => {
-  const { id } = req.params as { id: string };
-  const job = await prisma.backupJob.findUnique({ where: { id } });
-  if (!job) { res.status(404).json({ error: 'Job nicht gefunden' }); return; }
-  // a running restore keeps writing into the mailbox — deleting its row would only hide it
-  if (NO_BACKUP_SCOPES.includes(job.scope) && (RUNNING_STATUSES as readonly string[]).includes(job.status)) {
-    res.status(409).json({ error: 'Der Vorgang läuft noch — der Job kann erst nach seinem Ende gelöscht werden' });
-    return;
-  }
-  if (await isJobPinned(job)) { res.status(409).json({ error: 'Die Sicherung ist angeheftet — zuerst die Anheftung lösen', code: 'BACKUP_PINNED' }); return; }
-  // 10.13: a job whose objects are still under Object Lock retention is not deleted at all;
-  // review: neither when the lock state cannot be checked (fail-closed, 503)
-  try {
-    for (const key of jobObjectKeys(job)) await assertDeletable(key);
-  } catch (err) {
-    if (err instanceof BackupObjectLockedError) { res.status(409).json({ error: err.message, retainUntil: err.retainUntil }); return; }
-    log.warn({ err, jobId: id }, 'Object Lock state not checkable — job not deleted');
-    res.status(503).json({ error: err instanceof BackupLockStateUnknownError ? err.message : 'Der Sperrstatus der Sicherung ist nicht prüfbar — es wird nichts gelöscht', code: 'LOCK_STATE_UNKNOWN' });
-    return;
-  }
-  // Delete the S3 object(s) if present (best-effort, no throw on errors; 9.3: + companion objects)
-  for (const key of jobObjectKeys(job)) {
-    try { await deleteObject(key); }
-    catch (err) { log.warn({ err, jobId: id, s3Key: key }, 'S3 delete failed — continuing with DB delete'); }
-  }
-  await prisma.backupJob.delete({ where: { id } });
-  log.info({ jobId: id }, 'Backup job deleted');
-  res.json({ ok: true });
-});
+registerDeleteRoutes(app, requireAdmin);
 
 // GET /backup/admin/users — list of all users for the mailbox backup picker
 app.get('/backup/admin/users', requireAdmin, async (_req, res) => {

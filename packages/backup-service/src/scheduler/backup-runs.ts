@@ -20,6 +20,12 @@ const log = createLogger('backup:expiry');
 /** Rows of expired and failed backups are kept this long (backup calendar). */
 export const JOB_ROW_DAYS = 400;
 const INDEX_JOB_DAYS = 7;
+/**
+ * In `keepReasons` of a job row: objects of the backup should be gone, but the storage did not delete them, and
+ * not because of their lock. Set on the master job by every expiry pass, or on the job whose archive is gone
+ * already. The overview warns while there is one.
+ */
+export const DELETE_FAILED = 'delete-failed';
 
 const JOB_SELECT = {
   id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
@@ -200,16 +206,56 @@ export function expiringJobs(run: BackupRun, keep: Set<string>): JobRow[] {
 /** What a deletion frees. Of an incremental backup only its index and pim archive go, never the objects it wrote. */
 const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + Number(metaOf(j)['snapshotBytes'] ?? j.sizeBytes ?? 0n), 0);
 
-/** The job row after its objects are gone: a failed run stays FAILED (backup calendar). */
-async function markExpired(j: JobRow, now: Date): Promise<void> {
+type DeletableJob = Pick<JobRow, 'id' | 'status' | 'downloadUrl' | 'progressMeta'>;
+
+/** The job row after its objects are gone (all but `left`): a failed run stays FAILED (backup calendar). */
+export async function markExpired(j: DeletableJob, now: Date, left: string[] = [], why = DELETE_FAILED): Promise<void> {
   const { extraKeys: _gone, ...meta } = metaOf(j);
   await prisma.backupJob.update({
     where: { id: j.id },
     data: {
       ...(j.status === 'COMPLETED' ? { status: 'EXPIRED' as const } : {}),
-      downloadUrl: null, progressMeta: meta as never, keepReasons: [], expiresAt: now,
+      downloadUrl: null, progressMeta: { ...meta, ...(left.length ? { extraKeys: left } : {}) } as never, keepReasons: left.length ? [why] : [], expiresAt: now,
     },
   }).catch((err: unknown) => log.warn({ err, jobId: j.id }, 'Expired backup job could not be marked — retried on the next pass'));
+}
+
+/**
+ * Deletes every object of a job; throws the first error. While the archive itself cannot be deleted nothing
+ * changes. When only a companion fails, the row stops naming the archive — a named index that is gone would
+ * keep the collector from running — and keeps the rest, which dailyExpiry() tries again.
+ */
+export async function deleteJobObjects(j: DeletableJob, now: Date = new Date(), del: (key: string) => Promise<void> = deleteObject): Promise<void> {
+  const keys = jobObjectKeys(j);
+  const left: string[] = [];
+  let failed: unknown;
+  for (const key of keys) {
+    try {
+      await del(key);
+    } catch (err) {
+      if (key === j.downloadUrl) throw err;
+      left.push(key);
+      failed ??= err;
+    }
+  }
+  if (!left.length) return;
+  const locked = failed instanceof BackupObjectLockedError;
+  if (left.length < keys.length || !locked) await markExpired(j, now, left, locked ? 'locked' : DELETE_FAILED);
+  throw failed;
+}
+
+/** What expiry could not delete, for the notice to the admins; a lock that still runs is no problem. */
+class ExpiryProblems {
+  private n = 0;
+  private first: unknown;
+  add(err: unknown): boolean {
+    if (err instanceof BackupObjectLockedError) return false;
+    if (!this.n++) this.first = err;
+    return true;
+  }
+  async report(to: ExpiryDeps['onProblem']): Promise<void> {
+    if (this.n) await to?.(`${this.n} Sicherung(en) nicht gelöscht: ${this.first instanceof Error ? this.first.message : String(this.first)}`);
+  }
 }
 
 async function auditExpiry(schedule: { id: string | null; name: string | null }, run: BackupRun, gone: JobRow[]): Promise<void> {
@@ -227,7 +273,7 @@ async function auditExpiry(schedule: { id: string | null; name: string | null },
   }
 }
 
-interface ExpiryDeps { since?: Date; deleteObject?: (key: string) => Promise<void>; redis?: SinceRedis & LockRedis }
+interface ExpiryDeps { since?: Date; deleteObject?: (key: string) => Promise<void>; redis?: SinceRedis & LockRedis; onProblem?: (summary: string) => unknown }
 
 /**
  * One expiry pass over the runs of a schedule (`id: null` = manual backups);
@@ -253,10 +299,12 @@ async function expireRunsLocked(
   const loaded = await loadRuns(schedule.id);
   const verdicts = verdictsOf(loaded, policy, now, since);
   let removed = 0;
+  const problems = new ExpiryProblems();
 
   for (const run of loaded.runs) {
     let { keepReasons, expiresAt } = verdicts.get(run.id)!;
     const gone: JobRow[] = [];
+    let refused = false;
     if (verdicts.get(run.id)!.due) {
       for (const j of expiringJobs(run, loaded.keep)) {
         const pinned = await prisma.backupJob.findFirst({
@@ -267,9 +315,12 @@ async function expireRunsLocked(
           expiresAt = null;
           break;
         }
+        let archiveGone = false;
         try {
-          for (const key of jobObjectKeys(j)) await del(key);
+          await deleteJobObjects(j, now, async (key) => { await del(key); if (key === j.downloadUrl) archiveGone = true; });
         } catch (err) {
+          if (archiveGone) gone.push(j); // a companion is left, dailyExpiry() goes on with it
+          if (problems.add(err)) refused = true;
           log.warn({ err, jobId: j.id }, 'Expired backup object could not be deleted — kept');
           if (err instanceof BackupObjectLockedError && !keepReasons.includes('locked')) {
             keepReasons = [...keepReasons, 'locked'];
@@ -290,30 +341,56 @@ async function expireRunsLocked(
       }
     }
     const m = run.master;
-    if (!m || (m.keepReasons.join() === keepReasons.join() && m.expiresAt?.getTime() === expiresAt?.getTime())) continue;
-    await prisma.backupJob.update({ where: { id: m.id }, data: { keepReasons, expiresAt } })
+    const reasons = refused ? [...keepReasons, DELETE_FAILED] : keepReasons;
+    if (!m || (m.keepReasons.join() === reasons.join() && m.expiresAt?.getTime() === expiresAt?.getTime())) continue;
+    await prisma.backupJob.update({ where: { id: m.id }, data: { keepReasons: reasons, expiresAt } })
       .catch((err: unknown) => log.warn({ err, jobId: m.id }, 'Retention state of a backup not stored'));
   }
   if (removed > 0) log.info({ scheduleId: schedule.id, removed }, 'Expired backups removed');
+  await problems.report(deps.onProblem);
   return removed;
 }
 
 /**
  * Once a day: manual backups older than BackupSettings.manualRetentionDays (null =
- * kept until deleted), job rows without an archive after JOB_ROW_DAYS and the rows
- * of index jobs after INDEX_JOB_DAYS.
+ * kept until deleted), what is left of backups that could not be deleted completely,
+ * job rows without an archive after JOB_ROW_DAYS and the rows of index jobs after INDEX_JOB_DAYS.
  */
 export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {}): Promise<number> {
   const settings = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
   const days = settings?.manualRetentionDays;
   const removed = days ? await expireRuns({ id: null, name: null }, { retentionDays: days }, now, deps) : 0;
-  await prisma.backupJob.deleteMany({
+  const cutoff = new Date(now.getTime() - JOB_ROW_DAYS * 86_400_000);
+  const rows = await prisma.backupJob.findMany({
     where: {
-      createdAt: { lt: new Date(now.getTime() - JOB_ROW_DAYS * 86_400_000) },
       scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: null, pinnedAt: null,
-      OR: [{ status: 'EXPIRED' }, { status: 'FAILED', scheduleId: { not: null } }],
+      OR: [
+        { status: 'EXPIRED', createdAt: { lt: cutoff } }, { status: 'FAILED', scheduleId: { not: null }, createdAt: { lt: cutoff } },
+        { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: DELETE_FAILED } },
+        { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: 'locked' } },
+      ],
     },
+    select: { id: true, status: true, createdAt: true, downloadUrl: true, progressMeta: true, parentJobId: true },
   });
+  const problems = new ExpiryProblems();
+  const old: string[] = [];
+  for (const j of rows) {
+    if (jobObjectKeys(j).length) {
+      if (await isJobPinned(j)) continue;
+      try {
+        await deleteJobObjects(j, now, deps.deleteObject);
+      } catch (err) {
+        // the row stays: nothing else names what is left
+        log.warn({ err, jobId: j.id }, 'Rest of an old backup could not be deleted — kept');
+        problems.add(err);
+        continue;
+      }
+      await markExpired(j, now);
+    }
+    if (j.createdAt < cutoff) old.push(j.id);
+  }
+  await prisma.backupJob.deleteMany({ where: { id: { in: old } } });
+  await problems.report(deps.onProblem);
   await prisma.backupJob.deleteMany({ where: { scope: 'index', createdAt: { lt: new Date(now.getTime() - INDEX_JOB_DAYS * 86_400_000) } } });
   return removed;
 }

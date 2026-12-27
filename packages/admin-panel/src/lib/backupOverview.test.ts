@@ -11,7 +11,7 @@ import type { RestoreSource } from './backupRestore.ts';
 const CODES = [
   'store-unreachable', 'key-invalid', 'no-full-schedule', 'last-run-failed', 'full-backup-stale', 'last-run-partial',
   'mailboxes-without-backup', 'key-derived', 'no-system-schedule', 'temp-space-low',
-  'store-check-failed', 'store-check-stale', 'store-verify-failed', 'store-gc-braked', 'store-gc-stale',
+  'store-check-failed', 'store-check-stale', 'store-verify-failed', 'store-gc-braked', 'store-gc-stale', 'expiry-failed',
 ];
 
 test('every API value has a German and an English text of its own', () => {

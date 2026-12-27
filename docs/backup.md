@@ -308,6 +308,29 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 - Deleting a locked backup (schedule expiry, job or archive delete in the BCP) is refused with the
   date until which it is locked (409) — in both modes, also when the storage would let a privileged
   user bypass GOVERNANCE. Schedule expiry skips locked objects and removes them on a later run.
+- **Changed:** a bucket with Object Lock always keeps versions. Deleting a backup there, by hand or by the keep
+  rules, removes **every version** of its objects for good, the older ones first, and their delete markers.
+  This applies to ZIP and MBOX backups too, and also while the setting is off. One locked version refuses the
+  whole delete. Earlier releases only added a delete marker: backups deleted that way still use space in the
+  bucket and can only be removed with the tools of the storage.
+- CoreMail never shortens or removes a lock and never asks the storage to bypass one.
+- On such a bucket the storage account needs, besides reading, writing, listing and deleting objects, the
+  rights to
+  - read the Object Lock configuration of the bucket,
+  - list object versions, read them and delete them,
+  - read and set object retention, and read legal holds.
+
+  **Check this before an upgrade**: earlier releases deleted ZIP backups without the rights on versions.
+- Without the right to read retentions the storage leaves the lock out of its answers. The first locked upload
+  of every backup is therefore read back; when no lock is shown, the whole run fails. What it had stored is
+  named in the failed job and removed with it.
+- When the storage refuses to delete a backup, the job stays and the request answers an error (502
+  `BACKUP_DELETE_FAILED`). If only a companion file (index, contacts and calendars) is left over, the job
+  is `EXPIRED`, still names that file, and the daily expiry tries again.
+- When the keep rules cannot delete a backup, other than because of a running lock, the organisation and server
+  administrators get a notice (at most one every 6 hours) and the overview warns (`expiry-failed`) until it
+  works. A job row is only removed after 400 days when nothing it names is stored any more.
+- Incremental backups share objects; how these are locked is in section 5a.
 - When the lock state cannot be checked (store unreachable, bucket or object head not readable),
   nothing is deleted: job and archive deletes answer 503 `LOCK_STATE_UNKNOWN` and keep the job row
   (fail-closed; try again once the store answers).
@@ -323,7 +346,7 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 
 ## 5a. Incremental backup (format `snapshot`, API only)
 
-A second backup format next to ZIP and MBOX, stages 1 and 2 of
+A second backup format next to ZIP and MBOX, stages 1 to 3 of
 [plans/backup-incremental.md](plans/backup-incremental.md): every message is stored **once**, and a
 later run uploads only what is new. The admin panel has no choice for it yet; the format is set
 through the admin API.
@@ -368,6 +391,30 @@ POST /api/v1/admin/backups/store/gc?confirm=<runId>   real clean-up, lifts the b
   stored messages only when a clean check started after that backup; otherwise it looks up every one.
 - `BACKUP_UPLOAD_CONCURRENCY` (default 8, 1–64): messages checked and uploaded at a time.
 
+**Object Lock.** With Object Lock on (section 4a) an incremental backup is protected like a ZIP backup:
+
+- Index and pim archive are locked until the creation of the backup + lock days. Everything they list is
+  locked at least as long: until the end of the current lock period + lock days, at most 3650 days from
+  the backup. A lock period is a fixed window of `BACKUP_LOCK_PERIOD_DAYS` (default 30, 1–365).
+- New objects are locked in the upload itself, so none is ever stored without its lock.
+- The first backup of a mailbox in a lock period extends the lock of every object it lists (three requests
+  per message); later ones only that of objects the previous backup did not list. A longer lock time, a
+  stricter mode, or a previous backup without a lock or without a clean check after it, also makes a
+  backup look at every object.
+- An existing lock is never shortened or weakened: the later date and the stricter mode of both win. After a
+  change from GOVERNANCE to COMPLIANCE, objects with a long GOVERNANCE lock therefore keep their
+  date in COMPLIANCE. A storage that refuses to change the mode of a locked object gets a second copy with
+  the new lock, so for a while every message is stored twice.
+- When two backups lock the same object at the same time, each looks at the current copy again after its
+  change, so that copy ends up with the later date of both.
+- When a lock cannot be set or extended, the backup of that mailbox fails and leaves no index; the next
+  backup starts over. Locks extended so far stay.
+- When the setting is on and the bucket has no Object Lock (or does not answer), no incremental backup
+  runs: 409 `SNAPSHOT_OBJECT_LOCK`; a scheduled run fails with a notice to the administrators.
+- The lock covers the lock days, not the keep rules: a backup that is pinned or kept longer by its schedule is
+  unprotected after its date, as a ZIP backup is. Only a later backup of the same messages extends their lock.
+- Deleted messages stay in the bucket for up to lock days + one lock period after their last backup.
+
 **Clean-up of the store.** Expiry and deleting remove only the index of a backup. The clean-up runs
 every day after the expiry (04:30 UTC) and deletes the objects no backup lists any more. An object is
 deleted only when all of this is true:
@@ -385,7 +432,16 @@ deleted only when all of this is true:
   with `?confirm=<id of that pass or dry run>`, at most 24 hours later. The confirmation covers the
   number of objects that pass reported, not more. Later dry runs do not matter; it is void after another
   real pass, after an incremental backup and when any index changed;
-- its name was made with a key of this installation; any other file under `objects/` stays.
+- its name was made with a key of this installation; any other file under `objects/` stays;
+- no Object Lock protects any of its versions. An object whose current version is locked is only
+  counted (`locked`), not towards the limit above; a later pass takes it.
+
+On a bucket with Object Lock the clean-up deletes an object with all its versions. It also deletes copies
+that a newer one of the same object, or of the clean-up's own lists, replaced more than
+`BACKUP_GC_GRACE_DAYS` ago, once their lock is over (`versions` and `versionBytes` in the result) —
+of a message only after the current copy was read and found intact. These are not part of the
+limit and not of a dry run. A pass spends at most about an hour on them, so that backups do not wait too
+long; the next pass goes on where it stopped (`versionCursor`).
 
 A pass ends without deleting anything when an index cannot be read, decrypted or is incomplete, when
 the index of a known backup is missing, when a listing fails or is cut off, or when a new index
@@ -394,7 +450,8 @@ does not answer a delete, it stops too and leaves its lock to expire (15 minutes
 cannot meet a new backup; the database row of the pass blocks as well, should Redis lose its data. A
 backup looks up every object it renewed or reused from the clean-up list right before it writes its
 index, and fails when one is missing. It does not
-start while Object Lock is on (setting or bucket; 409 `STORE_OBJECT_LOCK`) or while a backup, check,
+start while it is unclear what is locked (state of the bucket unreadable, or Object Lock switched on for a
+bucket without it; 409 `STORE_OBJECT_LOCK`) or while a backup, check,
 data check or restore uses the store (409 `STORE_BUSY`; the daily pass tries again for six hours).
 Backups, checks and restores that start during a pass wait for it. The lock is in Redis: without
 Redis neither a pass nor an incremental backup starts. The row of a pass whose process is gone is closed
@@ -431,8 +488,6 @@ Limits of this stage:
 - A confirmation of the clean-up and the dry run have no button in the admin panel.
 - A lifecycle rule of the bucket must not delete below `objects/`: it would remove messages that
   newer backups still need.
-- **Refused while Object Lock is on** (409 `SNAPSHOT_OBJECT_LOCK`; a scheduled run fails with a
-  notice to the administrators). Use ZIP there.
 - The schedule form of the admin panel always sends ZIP for a full backup: saving an incremental
   schedule there turns it into a ZIP schedule. "Retry" of a failed mailbox also makes a ZIP backup.
 - Each message exists once in the store: one damaged object affects every backup that lists it. Keep a
@@ -446,7 +501,7 @@ Limits of this stage:
 - Incremental backup: `store/store.test.ts` (object names, object format, keys, schedule rules),
   `store/snapshot.test.ts` (uploads per run, run list, expiry, pin, delete, browse, item restore,
   download, check, Object Lock refusal), `store/gc.test.ts` (clean-up: every condition and every abort,
-  locks, random histories; data check and repair) and the snapshot test in `restore/restore-roundtrip.test.ts`.
+  locks, random histories; Object Lock: dates, extension, versions; data check and repair) and the snapshot test in `restore/restore-roundtrip.test.ts`.
 - `packages/backup-service`: `restore/restore-roundtrip.test.ts` (export → encrypt → restore into an
   empty mailbox, byte-exact, folders, flags, attachments, internal dates, contacts + groups,
   notes, task lists + tasks + task attachment bytes, second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator

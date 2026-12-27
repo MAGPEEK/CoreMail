@@ -434,7 +434,7 @@ losing. The price is that a pass reads every live index (see costs).
 - On a versioned (lock-enabled) bucket the collector deletes the **object version**, not the
   key, and also removes superseded versions of live keys once unlocked. Otherwise deleted data
   would stay billed behind delete markers. (Whether today's archive delete already does this is
-  to be checked in stage 3 and fixed there if not.)
+  to be checked in stage 3 and fixed there if not. Checked: it did not; fixed in stage 3.)
 - The form of the lifecycle plan that warns "lock shorter than the longest tier" stays valid:
   the lock protects a snapshot for lock days, the tier may keep it longer unprotected.
 
@@ -866,7 +866,7 @@ whoever ships second adapts the shared index reader.
 - **3**: lock date arithmetic (period borders, cap, never earlier than an existing date);
   first run of a period extends all, second only the new ones; failed extension fails the
   mailbox; collector deletes versions and leaves locked ones; test against a lock-enabled bucket
-  of the bundled store in e2e.
+  of the bundled store in e2e (step `backup-lock`).
 - **4, EML download**: bytes equal the stored original for one message, several, a folder; the
   same message downloaded from a ZIP backup and from a snapshot is byte-identical; stored and
   deflated objects; damaged object, wrong hash, wrong raw length → not delivered, listed in

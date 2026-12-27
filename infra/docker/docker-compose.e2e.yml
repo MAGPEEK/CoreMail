@@ -26,6 +26,8 @@ services:
       MAPI_ALLOW_PLAIN_HTTP: "true"
       # No CA certificate in the e2e stack: let Autodiscover announce mapiHttp (docs/mapi.md).
       MAPI_HTTPS_TRUSTED: "true"
+      # The step backup-lock runs the app on a bucket with Object Lock for a while.
+      BACKUP_BUCKET: ${BACKUP_BUCKET:-coremail-backups}
     ports: !override
       - "127.0.0.1:12525:25"
       - "127.0.0.1:12465:465"

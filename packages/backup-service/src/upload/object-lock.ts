@@ -46,6 +46,14 @@ export class BackupLockStateUnknownError extends Error {
   }
 }
 
+/** A stored object shows no lock although it was uploaded with one: the account may not read retentions, or the storage ignored it. */
+export class ObjectLockUnverifiedError extends Error {
+  constructor(readonly key: string) {
+    super(`Die Objektsperre von ${key} ist im Speicher nicht nachweisbar — dem Zugangskonto fehlt vermutlich das Recht, Aufbewahrungsfristen zu lesen. Sicherung nicht abgeschlossen`);
+    this.name = 'ObjectLockUnverifiedError';
+  }
+}
+
 type HeadLike = Parameters<typeof activeRetention>[0];
 
 /**
@@ -95,6 +103,54 @@ export function objectLockParams(
 ): { ObjectLockMode?: ObjectLockMode; ObjectLockRetainUntilDate?: Date } {
   if (!settings.enabled || !bucket.available) return {};
   return { ObjectLockMode: settings.mode, ObjectLockRetainUntilDate: new Date(now.getTime() + settings.days * 86_400_000) };
+}
+
+// ── Incremental backups: objects many backups share (docs/plans/backup-incremental.md, section F) ──
+
+const DAY_MS = 86_400_000;
+
+/** Protection of one stored object. */
+export interface ObjectLock { mode: ObjectLockMode; until: Date }
+
+/** Length of a lock period in days (BACKUP_LOCK_PERIOD_DAYS, 1–365). */
+export function lockPeriodDays(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env['BACKUP_LOCK_PERIOD_DAYS'] || NaN);
+  return Number.isInteger(n) && n >= 1 && n <= 365 ? n : 30;
+}
+
+/** Whole seconds, rounded up: a store that keeps no milliseconds must not seem to hold an earlier date. */
+const inSeconds = (ms: number): Date => new Date(Math.ceil(ms / 1000) * 1000);
+
+/**
+ * Locks of an incremental backup created at `created`: `run` for its index and pim archive, `objects` for
+ * everything they list. Objects get one date per period (end of the period + lock days), so a later backup of
+ * the same period need not extend them again; it is never earlier than that of the run.
+ */
+export function snapshotLocks(s: ObjectLockSettings, created: Date, periodDays = lockPeriodDays()): { run: ObjectLock; objects: ObjectLock } {
+  const at = created.getTime();
+  const period = periodDays * DAY_MS;
+  const periodEnd = (Math.floor(at / period) + 1) * period;
+  // shortcut: at the cap the date moves with every run, which then extends everything; a smaller lock time avoids it
+  const objects = Math.min(periodEnd + s.days * DAY_MS, at + OBJECT_LOCK_MAX_DAYS * DAY_MS);
+  return { run: { mode: s.mode, until: inSeconds(at + s.days * DAY_MS) }, objects: { mode: s.mode, until: inSeconds(objects) } };
+}
+
+const strength = (mode: ObjectLockMode): number => OBJECT_LOCK_MODES.indexOf(mode);
+
+/** Does `held` protect at least as long and as strictly as `wanted`? */
+export const lockCovers = (held: ObjectLock | null | undefined, wanted: ObjectLock): boolean =>
+  !!held && strength(held.mode) >= strength(wanted.mode) && held.until.getTime() >= wanted.until.getTime();
+
+/** The later date and the stricter mode of both: what is written never protects less than what was there. */
+export function strongestLock(a: ObjectLock | null, b: ObjectLock | null): ObjectLock | null {
+  if (!a || !b) return a ?? b;
+  return { mode: strength(a.mode) >= strength(b.mode) ? a.mode : b.mode, until: a.until >= b.until ? a.until : b.until };
+}
+
+/** The active retention of an object (HeadObject), without a legal hold. */
+export function heldLock(head: HeadLike): ObjectLock | null {
+  const r = activeRetention({ ObjectLockRetainUntilDate: head.ObjectLockRetainUntilDate, ObjectLockMode: head.ObjectLockMode });
+  return r && { mode: r.mode as ObjectLockMode, until: r.until };
 }
 
 /** The retention of an object (HeadObject) that still blocks a delete, or null. */

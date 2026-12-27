@@ -15,7 +15,7 @@ import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { audits, jobs, schedules, settings, storeRuns, fakeRedis, day } from '../test-support/fake-db.js';
-import { s3Hold, s3Lock, s3Objects, s3Put, s3Requests } from '../test-support/fake-s3.js';
+import { s3Hold, s3Lock, s3LockOf, s3Objects, s3Put, s3Requests } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const objects = new Map<string, Buffer>();
@@ -594,8 +594,7 @@ test('a full run uses one storage client; Object Lock switched on in the middle 
   }
 });
 
-test('Object Lock on: refused before a job exists; a scheduled run becomes a failed run; nothing is stored', async () => {
-  s3Lock.enabled = true;
+test('Object Lock on, but the bucket cannot lock: refused before a job exists; a scheduled run becomes a failed run; nothing is stored', async () => {
   await bucketLockState(true);
   settings.add({ id: 'singleton', objectLockEnabled: true, objectLockMode: 'GOVERNANCE', objectLockDays: 5, manualRetentionDays: null });
   const [rows, stored] = [jobs.rows.length, s3Objects.size];
@@ -614,6 +613,18 @@ test('Object Lock on: refused before a job exists; a scheduled run becomes a fai
     assert.equal(jobRow(started.jobId)['status'], 'FAILED');
   }
   assert.equal(s3Objects.size, stored);
+  // the same settings on a bucket with Object Lock
+  s3Lock.enabled = true;
+  await bucketLockState(true);
+  const run = await runFullBackup({ format: 'snapshot' });
+  assert.deepEqual([(await run.done).status, (await run.done).failed], ['COMPLETED', 0]);
+  await checksDone();
+  const keys = childrenOf(run.jobId).flatMap((j) => jobObjectKeys(j as never));
+  assert.ok(keys.some((k) => k.endsWith('.pim.zip.enc')));
+  const nameOf = objectNamer(backupKeyring().current);
+  const listed = (await Promise.all(keys.filter((k) => k.endsWith('.snap.enc')).map(rowsOf))).flatMap((m) => [...m.values()].map((r) => nameOf(r.sha256)));
+  assert.ok(listed.length > 1);
+  for (const key of [...keys, ...listed]) assert.ok((s3LockOf(key)?.until.getTime() ?? 0) > Date.now() + 4 * 86_400_000, key);
   s3Lock.enabled = false;
   await bucketLockState(true);
   settings.rows.length = 0;

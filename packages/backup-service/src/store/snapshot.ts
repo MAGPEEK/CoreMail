@@ -18,20 +18,17 @@ import { restoreTempDir } from '../restore/job.js';
 import { encodeObject, objectNamer, PENDING_KEY, PIM_SUFFIX, REPAIR_KEY, SNAPSHOT_SUFFIX } from './object-codec.js';
 import { objectReader, readWorkList, seal, sha256Of, type BackupStore } from './io.js';
 import type { Lease } from './lease.js';
+import { lockCovers, type ObjectLock, type ObjectLockMode, type snapshotLocks } from '../upload/object-lock.js';
 import { openSnapshot } from './snapshot-read.js';
 
 const log = createLogger('backup:snapshot');
 
-/** Stage 1 writes no retention onto store objects, so it must not run next to Object Lock. */
+/** Object Lock is switched on, but the bucket cannot lock: no backup rather than an unprotected one. */
 export class SnapshotRefusedError extends Error {
   constructor() {
-    super('Die inkrementelle Sicherung ist noch nicht möglich, solange die Objektsperre (Object Lock) eingeschaltet ist — bitte das Format ZIP verwenden');
+    super('Die Objektsperre (Object Lock) ist eingeschaltet, aber der Backup-Bucket unterstützt sie nicht oder ist nicht erreichbar — die inkrementelle Sicherung wird nicht ausgeführt');
     this.name = 'SnapshotRefusedError';
   }
-}
-
-export function assertSnapshotAllowed(objectLockEnabled: boolean): void {
-  if (objectLockEnabled) throw new SnapshotRefusedError();
 }
 
 /** Index and pim key of a mailbox's part of a run, from the key its ZIP would have had. */
@@ -72,9 +69,11 @@ export interface SnapshotResult {
  * The hashes the newest completed snapshot of this mailbox lists, or an empty set. Only
  * saves existence checks: a hash that is not in the set is looked up in the store. Empty
  * unless the newest store check started after that snapshot was complete and found nothing
- * missing or damaged, so an object that got lost is noticed and stored again.
+ * missing or damaged, so an object that got lost is noticed and stored again. With `lock` (what the
+ * objects of the new backup need) also empty unless that snapshot already locked them as long and as
+ * strictly: the first backup of a lock period then extends every object it lists.
  */
-export async function knownFromPrevious(t: SnapshotTarget, store: BackupStore): Promise<Set<string>> {
+export async function knownFromPrevious(t: SnapshotTarget, store: BackupStore, lock?: ObjectLock): Promise<Set<string>> {
   try {
     const check = await prisma.backupStoreRun.findFirst({
       where: { kind: 'check', objectsMissing: { not: null } }, orderBy: { startedAt: 'desc' }, select: { startedAt: true, objectsMissing: true, objectsDamaged: true },
@@ -91,6 +90,7 @@ export async function knownFromPrevious(t: SnapshotTarget, store: BackupStore): 
       const { path, header } = await openSnapshot(prev.downloadUrl, store, dir);
       // after a key change nothing is in the new key's part of the store yet
       if (header.mailboxId !== t.mailboxId || header.keyId !== store.keyring.current.id.toString('hex')) return new Set();
+      if (lock && !lockCovers(header.lock && { mode: header.lock.mode as ObjectLockMode, until: new Date(header.lock.until) }, lock)) return new Set();
       const known = new Set(header.files);
       for await (const row of readIndexRows(path)) known.add(row.sha256);
       return known;
@@ -126,14 +126,24 @@ export async function runMailboxSnapshot(
     renew?: Map<string, boolean>;
     /** Asked right before the index is stored: a backup that lost the store must not appear. */
     lease?: Pick<Lease, 'assertHeld'>;
+    created?: Date;
+    /** Object Lock of this backup, computed from the same `created` (snapshotLocks); null = none. */
+    locks?: ReturnType<typeof snapshotLocks> | null;
   } = {},
 ): Promise<SnapshotResult> {
   const { io, keyring } = store;
-  const created = new Date();
+  const created = opts.created ?? new Date();
+  const locks = opts.locks ?? null;
   const nameOf = objectNamer(keyring.current);
   const known = opts.known ?? new Set<string>();
   const renew = opts.renew ?? new Map<string, boolean>();
-  const present = async (key: string): Promise<boolean> => renew.get(key) !== false && ((await io.head(key)) ?? 0) > HEADER_LENGTH;
+  /** Can the backup rely on this object? With Object Lock only when it is locked long enough; a lock that cannot be extended fails the backup. */
+  const present = async (key: string): Promise<boolean> => {
+    if (renew.get(key) === false) return false;
+    const size = locks ? await io.extendLock(key, locks.objects) : await io.head(key);
+    if (size === 'store-again') { renew.set(key, false); return false; }
+    return (size ?? 0) > HEADER_LENGTH;
+  };
   // shortcut: a message larger than 1 GB is not read back from the store, raise with the mail size limit
   const readBack = objectReader(io, keyring, keyring.current.id.toString('hex'), 1024 ** 3);
   const inFlight = new Map<string, Promise<{ sha256: string; size: number | null }>>();
@@ -142,10 +152,9 @@ export async function runMailboxSnapshot(
   let newBytes = 0;
   let mismatched = 0;
 
-  // shortcut: a plain PUT (two runs may write the same object, the content is equal); conditional PUT when Object Lock comes (stage 3)
   const upload = async (key: string, raw: Buffer): Promise<void> => {
     const sealed = await seal(await encodeObject(raw), keyring.current);
-    await io.put(key, sealed);
+    await io.put(key, sealed, { lock: locks?.objects, ifAbsent: !renew.has(key) });
     if (renew.has(key)) renew.set(key, true);
     newObjects++;
     newBytes += sealed.length;
@@ -261,7 +270,7 @@ export async function runMailboxSnapshot(
       const plain = await readFile(path);
       pim = { sha256: sha256Of(plain), size: plain.length };
       const sealed = await seal(plain, keyring.current);
-      await io.put(keys.pim, sealed);
+      await io.put(keys.pim, sealed, { lock: locks?.run });
       ownBytes += sealed.length;
     }
     if (skipped) warnings.push(skippedNote(skipped));
@@ -271,7 +280,7 @@ export async function runMailboxSnapshot(
     await writeSnapshotIndex(path, {
       archiveKey: keys.index, created: created.toISOString(), mailboxId: t.mailboxId, userId: t.userId, owner: t.email, skipped,
       keyId: keyring.current.id.toString('hex'), pim, files, totals: { messages: rows.length, logicalBytes, newObjects, newBytes },
-      caseReference: opts.caseReference ?? null, warnings,
+      caseReference: opts.caseReference ?? null, warnings, ...(locks ? { lock: { mode: locks.objects.mode, until: locks.objects.until.toISOString() } } : {}),
     }, folders.map((f) => f.name), rows);
     const index = await readFile(path);
     const sealed = await seal(index, keyring.current);
@@ -283,7 +292,7 @@ export async function runMailboxSnapshot(
       }));
     }
     await opts.lease?.assertHeld();
-    await io.put(keys.index, sealed); // the commit of this snapshot
+    await io.put(keys.index, sealed, { lock: locks?.run }); // the commit of this snapshot
     ownBytes += sealed.length;
     return {
       indexKey: keys.index, pimKey: pim ? keys.pim : null, messages: rows.length, logicalBytes, newObjects,

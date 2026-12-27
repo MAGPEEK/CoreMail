@@ -4,7 +4,7 @@
  * moving the dates of the objects and of the pending list back.
  * Run: node --import tsx --test src/store/gc.test.ts  (in packages/backup-service)
  */
-import { test, after, beforeEach } from 'node:test';
+import { test, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -13,7 +13,9 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { audits, day, fakeRedis, jobs, schedules, settings, storeRuns, users } from '../test-support/fake-db.js';
-import { s3Delete, s3List, s3Lock, s3Locked, s3Modified, s3Objects, s3Put } from '../test-support/fake-s3.js';
+import {
+  s3Conditional, s3Delete, s3List, s3Lock, s3Locked, s3LockOf, s3Modified, s3Objects, s3Put, s3Requests, s3Retention, s3Versions, versionsOf,
+} from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const DAY = 86_400_000;
@@ -37,13 +39,15 @@ const empty = { findMany: async () => [], findFirst: async () => null };
 let redis = fakeRedis();
 
 const { storeRawMessage } = await import('@coremail/storage');
-const { peekRedisClient } = await import('@coremail/core');
-const { backupKeyring, backupStore, bucketLockState, collectorAccess, DELETE_TIMEOUT_MS, deleteStoreObject } = await import('../upload/s3.js');
+const { getRedisClient, peekRedisClient } = await import('@coremail/core');
+const { backupKeyring, backupStore, bucketLockState, collectorAccess, DELETE_TIMEOUT_MS, deleteObject, deleteStoreObject } = await import('../upload/s3.js');
+const { BackupLockStateUnknownError, BackupObjectLockedError, ObjectLockUnverifiedError, snapshotLocks } = await import('../upload/object-lock.js');
 const { loadKeyring } = await import('../crypto/backup-crypto.js');
 const { deleteArchive } = await import('../catalogue/build-index.js');
 const { readIndexRows } = await import('../catalogue/index-file.js');
 const { executeRestoreJob, restoreConfig, restoreTempDir } = await import('../restore/job.js');
-const { runSingleMailboxBackup, dailyStoreCare, gcNotice } = await import('../scheduler/index.js');
+const { runFullBackup, runSingleMailboxBackup, dailyStoreCare, finishScheduleRun, gcNotice } = await import('../scheduler/index.js');
+const { DELETE_FAILED, dailyExpiry, deleteJobObjects, expireRuns, jobObjectKeys } = await import('../scheduler/backup-runs.js');
 const { listRuns } = await import('../scheduler/run-list.js');
 const { objectReader, readWorkList, seal, unseal, writeWorkList } = await import('./io.js');
 const { LockLostError } = await import('../scheduler/locks.js');
@@ -57,12 +61,15 @@ const { startStoreCheck, storeOverview } = await import('./check.js');
 const { nextParts, partOf, startStoreVerify, verifyCycleDays } = await import('./verify.js');
 const { brakes, collect, emptyGcResult, gcLimits, GcRefusedError, planSweep, startGc } = await import('./gc.js');
 const { registerStoreRoutes } = await import('./routes.js');
+const { registerDeleteRoutes } = await import('../delete-routes.js');
 const express = (await import('express')).default;
 
 const tmp = mkdtempSync(join(tmpdir(), 'cm-gc-'));
 let role = 'ORGANIZATION_MANAGEMENT';
 const app = express();
-registerStoreRoutes(app, ((req, _res, next) => { Object.assign(req, { userId: 'admin', role }); next(); }) as RequestHandler, () => undefined, () => undefined);
+const admin: RequestHandler = (req, _res, next) => { Object.assign(req, { userId: 'admin', role }); next(); };
+registerStoreRoutes(app, admin, () => undefined, () => undefined);
+registerDeleteRoutes(app, admin);
 const server = app.listen(0, '127.0.0.1');
 await new Promise((r) => server.once('listening', r));
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/backup/admin/store`;
@@ -111,7 +118,9 @@ const pending = async (): Promise<Record<string, number>> => (await readWorkList
 async function pass(days: number): Promise<void> {
   const list = await pending();
   if (s3Objects.has(PENDING_KEY)) await writeWorkList(backupStore(), PENDING_KEY, Object.fromEntries(Object.entries(list).map(([k, t]) => [k, t - days * DAY])));
-  for (const k of s3Objects.keys()) s3Modified.set(k, new Date((s3Modified.get(k) ?? new Date()).getTime() - days * DAY));
+  const ago = (d: Date): Date => new Date(d.getTime() - days * DAY);
+  for (const [k, list] of s3Versions) for (const v of versionsOf(k) && list) Object.assign(v, { modified: ago(v.modified), ...(v.until ? { until: ago(v.until) } : {}) });
+  for (const k of s3Objects.keys()) s3Modified.set(k, ago(s3Modified.get(k) ?? new Date()));
 }
 const gc = async (o: Partial<Parameters<typeof startGc>[2]> = {}) => {
   const problems: string[] = [];
@@ -138,7 +147,10 @@ async function orphan(): Promise<{ kept: string; expired: string }> {
 }
 
 beforeEach(async () => {
-  s3Objects.clear(); s3Modified.clear(); s3Locked.clear(); objects.clear();
+  s3Objects.clear(); s3Modified.clear(); s3Locked.clear(); s3Versions.clear(); objects.clear();
+  s3Requests.length = 0;
+  Object.assign(s3Retention, { hook: null, modeChange: false, hidden: false });
+  s3Conditional.status = null;
   Object.assign(s3List, { page: 1000, cut: false });
   s3Lock.enabled = false;
   s3Delete.hook = s3Put.hook = null;
@@ -498,15 +510,11 @@ test('notice: does not promise that no backup is affected', () => {
   assert.match(bodyText, /nicht wiederherstellen/);
 });
 
-test('Object Lock on in the settings, on the bucket, or unreadable: refused', async () => {
+test('Object Lock on, but the bucket has none, or its state is unreadable: refused', async () => {
   await orphan();
-  const refused = (): Promise<void> => assert.rejects(gc(), (e) => (e as { code: string }).code === 'STORE_OBJECT_LOCK');
   settings.add({ id: 'singleton', objectLockEnabled: true });
-  await refused();
+  await assert.rejects(gc(), (e) => (e as { code: string }).code === 'STORE_OBJECT_LOCK');
   settings.rows.length = 0;
-  s3Lock.enabled = true;
-  await refused();
-  s3Lock.enabled = false;
   await gc();
   await assert.rejects(startGc(backupStore(), { ...collectorAccess(), refusal: async () => 'nicht lesbar' }, { triggeredBy: 'CRON', dryRun: true }), GcRefusedError);
 });
@@ -761,4 +769,572 @@ test('POST /store/gc: a dry run without a confirmation; only ORGANIZATION_MANAGE
   assert.deepEqual([audits.rows.at(-1)!['actorId'], audits.rows.at(-1)!['actorEmail']], ['admin', 'admin@x.test']);
   settings.add({ id: 'singleton', objectLockEnabled: true });
   assert.deepEqual((await post()).map((x) => (typeof x === 'number' ? x : x['code'])), [409, 'STORE_OBJECT_LOCK']);
+});
+
+// ── Object Lock ──────────────────────────────────────────────────────────────
+type LockSettings = Parameters<typeof snapshotLocks>[0];
+const LOCK: LockSettings = { enabled: true, mode: 'GOVERNANCE', days: 30 };
+/** The bucket has Object Lock; with `s` it is switched on in the settings too. */
+async function lockOn(s?: LockSettings): Promise<void> {
+  s3Lock.enabled = true;
+  settings.rows.length = 0;
+  if (s) settings.add({ id: 'singleton', objectLockEnabled: s.enabled, objectLockMode: s.mode, objectLockDays: s.days });
+  await bucketLockState(true);
+}
+/** A backup with Object Lock; `trust` = the next one may rely on its index (a completed job, then a clean check). */
+async function lockedBackup(box = 'a', s = LOCK, opts: { created?: Date; trust?: boolean } & Parameters<typeof runMailboxSnapshot>[3] = {}): Promise<string> {
+  const { trust = true, ...rest } = opts;
+  const created = opts.created ?? new Date();
+  const locks = snapshotLocks(s, created);
+  const t = { mailboxId: `mb-${box}`, userId: null, email: `${box}@x.test` };
+  const indexKey = await backup(box, { created, locks, known: await knownFromPrevious(t, backupStore(), locks.objects), ...rest });
+  if (trust) {
+    const at = new Date();
+    jobs.rows.splice(0);
+    jobs.add({ id: `j${indexKey}`, format: 'snapshot', downloadUrl: indexKey, progressMeta: { mailboxId: t.mailboxId }, createdAt: at, completedAt: at });
+    storeRuns.add({ id: `c${indexKey}`, kind: 'check', status: 'COMPLETED', startedAt: at, finishedAt: at, objectsMissing: 0, objectsDamaged: 0 });
+  }
+  return indexKey;
+}
+const retentions = (): string[] => s3Requests.filter((q) => q.op === 'retention').map((q) => q.key);
+const ends = (key: string): number => s3LockOf(key)?.until.getTime() ?? 0;
+/** The index and everything it lists are locked at least until the date of the run. */
+async function assertProtected(indexKey: string, s = LOCK): Promise<void> {
+  const dir = await restoreTempDir();
+  const { path, header } = await openSnapshot(indexKey, backupStore(), dir);
+  const { run } = snapshotLocks(s, new Date(header.created));
+  const keys = [indexKey, ...header.files.map(nameOf)];
+  for await (const row of readIndexRows(path)) keys.push(nameOf(row.sha256));
+  for (const k of keys) {
+    // any version counts: what a store refuses to change is stored again next to the old one
+    assert.ok(versionsOf(k).some((v) => v.data && (v.until?.getTime() ?? 0) >= run.until.getTime() && (s.mode === 'GOVERNANCE' || v.mode === 'COMPLIANCE')), `${indexKey}: ${k} not locked until ${run.until.toISOString()}`);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+/** Every lock ends now. */
+const expireLocks = (): void => { for (const list of s3Versions.values()) for (const v of list) if (v.until) v.until = new Date(Date.now() - 1000); };
+
+test('Object Lock: every upload of a backup carries its lock, so there is no moment without one', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  await addMessage('a', 'two');
+  await assertProtected(await lockedBackup());
+  const puts = s3Requests.filter((q) => q.method === 'PUT' && !q.op);
+  assert.equal(puts.length, 3);
+  assert.ok(puts.every((q) => q.lockUntil && q.lockMode === 'GOVERNANCE'));
+  assert.deepEqual(retentions(), []);
+});
+
+test('Object Lock: the first backup of a period extends every object, later ones only what the previous index lacks', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  await addMessage('a', 'two');
+  const period = 30 * DAY;
+  const start = Math.floor(Date.now() / period) * period; // of this period
+  await lockedBackup('a', LOCK, { created: new Date(start + 1000) });
+  await addMessage('b', 'three');
+  await lockedBackup('b', LOCK, { created: new Date(start - period), trust: false });
+  await addMessage('a', 'three'); // in the store already, with the date of the last period
+  s3Requests.length = 0;
+  await assertProtected(await lockedBackup('a', LOCK, { created: new Date(start + period - 1000) }));
+  assert.deepEqual(retentions(), [keyOf('three')]);
+  s3Requests.length = 0;
+  await assertProtected(await lockedBackup('a', LOCK, { created: new Date(start + period) }));
+  assert.deepEqual(retentions().sort(), ['one', 'two', 'three'].map(keyOf).sort(), 'a new period');
+  s3Requests.length = 0;
+  await assertProtected(await lockedBackup('a', { ...LOCK, days: 40 }, { created: new Date(start + period + 5) }), { ...LOCK, days: 40 });
+  assert.equal(retentions().length, 3, 'a longer lock time');
+  s3Requests.length = 0;
+  s3Retention.modeChange = true;
+  await assertProtected(await lockedBackup('a', { ...LOCK, mode: 'COMPLIANCE' }, { created: new Date(start + period + 6) }), { ...LOCK, mode: 'COMPLIANCE' });
+  assert.equal(retentions().length, 3, 'a stricter mode');
+  assert.equal(stored().every((k) => versionsOf(k).length === 1), true, 'nothing was uploaded again');
+});
+
+test('Object Lock switched on later: an index without a lock is no reason to skip an object', async () => {
+  await lockOn();
+  await addMessage('a', 'one');
+  await lockedBackup('a', LOCK, { locks: null });
+  assert.equal(ends(keyOf('one')), 0);
+  await lockOn(LOCK);
+  await assertProtected(await lockedBackup());
+});
+
+test('Object Lock: a backup that uses an object again never shortens or weakens its lock', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  await addMessage('b', 'one');
+  const long: LockSettings = { ...LOCK, mode: 'COMPLIANCE', days: 300 };
+  const older = await lockedBackup('a', long);
+  const before = s3LockOf(keyOf('one'));
+  await assertProtected(await lockedBackup('b', { ...LOCK, days: 1 }), { ...LOCK, days: 1 });
+  assert.deepEqual([s3LockOf(keyOf('one')), versionsOf(keyOf('one')).length], [before, 1]);
+  await assertProtected(older, long);
+});
+
+test('Object Lock: an extension that fails halfway fails the backup; it leaves no index, and the next one starts over', async () => {
+  await lockOn(LOCK);
+  for (const m of ['one', 'two', 'three']) await addMessage('a', m);
+  await lockedBackup('a', { ...LOCK, days: 1 });
+  let n = 0;
+  for (const status of [403, 503]) {
+    const indexes = await backupStore().io.indexKeys();
+    n = 0;
+    s3Retention.hook = () => (++n > 1 ? status : undefined);
+    await assert.rejects(lockedBackup('a', LOCK, { concurrency: 1 }));
+    assert.deepEqual(await backupStore().io.indexKeys(), indexes);
+  }
+  // the same through the real entry point: the job fails and says so
+  settings.rows[0]!['objectLockDays'] = 200;
+  const failed = await (await runSingleMailboxBackup({ userId: 'a', format: 'snapshot' })).done;
+  assert.equal(failed.status, 'FAILED');
+  s3Retention.hook = null;
+  await assertProtected(await lockedBackup());
+});
+
+test('Object Lock: a store that refuses another mode gets a new copy with the stricter mode and the longer date', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  await addMessage('a', 'two');
+  await lockedBackup('a', { ...LOCK, days: 300 });
+  const until = ends(keyOf('one'));
+  const old = versionsOf(keyOf('one'))[0]!;
+  objects.delete([...objects].find(([, d]) => d.equals(eml('two')))![0]); // the mail store lost one: its copy in the backup will do
+  const strict: LockSettings = { ...LOCK, mode: 'COMPLIANCE' };
+  const index = await lockedBackup('a', strict);
+  await assertProtected(index, strict);
+  await assertRestorable(index);
+  assert.deepEqual(s3LockOf(keyOf('one')), { mode: 'COMPLIANCE', until: new Date(until) });
+  assert.deepEqual([versionsOf(keyOf('one')).length, versionsOf(keyOf('one'))[0]], [2, old], 'the old copy stays as it was');
+  assert.equal(versionsOf(keyOf('two')).length, 2);
+});
+
+test('Object Lock: an object stored again keeps the longer lock of the copy it covers — also when the setting is off', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  for (const locks of [snapshotLocks({ ...LOCK, days: 1 }, new Date()), null]) {
+    await lockedBackup('a', { ...LOCK, days: 300 });
+    const until = ends(keyOf('one'));
+    await writeWorkList(backupStore(), REPAIR_KEY, { [keyOf('one')]: Date.now() });
+    const copies = versionsOf(keyOf('one')).length;
+    await backup('a', { locks });
+    assert.deepEqual([versionsOf(keyOf('one')).length, ends(keyOf('one'))], [copies + 1, until]);
+    s3Objects.delete(REPAIR_KEY);
+  }
+});
+
+test('Object Lock: two backups store the same object at once — one copy with the longer lock, with or without conditional writes', async () => {
+  await lockOn(LOCK);
+  const { io } = backupStore();
+  const lock = (days: number) => snapshotLocks({ ...LOCK, days }, new Date()).objects;
+  const data = Buffer.alloc(100);
+  await io.put('objects/x', data, { lock: lock(9), ifAbsent: true });
+  await io.put('objects/x', data, { lock: lock(5), ifAbsent: true });
+  assert.deepEqual([versionsOf('objects/x').length, ends('objects/x')], [1, lock(9).until.getTime()]);
+  await io.put('objects/x', data, { lock: lock(20), ifAbsent: true });
+  assert.deepEqual([versionsOf('objects/x').length, ends('objects/x')], [1, lock(20).until.getTime()]);
+  s3Conditional.status = 501;
+  await io.put('objects/x', data, { lock: lock(5), ifAbsent: true });
+  assert.deepEqual([versionsOf('objects/x').length, ends('objects/x')], [2, lock(20).until.getTime()]);
+  // stored in spite of an error answer: the attempt after it finds the object
+  s3Conditional.status = null;
+  s3Objects.set('objects/stub', Buffer.alloc(3));
+  await io.put('objects/stub', data, { lock: lock(5), ifAbsent: true });
+  assert.equal(s3Objects.get('objects/stub')!.length, 100, 'a cut object is replaced');
+});
+
+test('Object Lock: a backup that runs over the end of a lock period does not rely on the shorter locks of the old one', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  const period = 30 * DAY;
+  const end = (Math.floor(Date.now() / period) + 1) * period;
+  mock.timers.enable({ apis: ['Date'], now: end - 60_000 });
+  try {
+    const first = await runSingleMailboxBackup({ userId: 'a', format: 'snapshot' });
+    assert.equal((await first.done).status, 'COMPLETED');
+    mock.timers.setTime(end - 30_000);
+    storeRuns.add({ id: 'clean', kind: 'check', status: 'COMPLETED', startedAt: new Date(), finishedAt: new Date(), objectsMissing: 0, objectsDamaged: 0 });
+    s3Requests.length = 0;
+    // the clock passes the border when the backup reads its predecessor
+    const { api } = storeRuns as { api: Record<string, (a: never) => Promise<unknown>> };
+    const findFirst = api['findFirst']!;
+    api['findFirst'] = async (a) => { const row = await findFirst(a); if ((a as Row)['where'] && ((a as Row)['where'] as Row)['kind'] === 'check') mock.timers.setTime(end + 60_000); return row; };
+    try {
+      const run2 = await runSingleMailboxBackup({ userId: 'a', format: 'snapshot' });
+      assert.equal((await run2.done).status, 'COMPLETED');
+    } finally { api['findFirst'] = findFirst; }
+    const index = jobs.rows.at(-1)!['downloadUrl'] as string;
+    await assertProtected(index);
+    assert.ok(ends(keyOf('one')) >= ends(index), 'no object ends before the index that lists it');
+  } finally { mock.timers.reset(); }
+});
+
+test('Object Lock: the collector does not try what is locked, nor lets it trip the brake; afterwards the object goes with every version', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'keep');
+  await addMessage('a', 'gone');
+  await addMessage('a', 'gone2');
+  const expired = await lockedBackup('a', { ...LOCK, days: 40 }, { trust: false });
+  await writeWorkList(backupStore(), REPAIR_KEY, { [keyOf('gone')]: Date.now() });
+  await lockedBackup('a', { ...LOCK, days: 40 }, { trust: false }).then((k) => { s3Objects.delete(k); s3Versions.delete(k); });
+  s3Objects.delete(REPAIR_KEY);
+  removeMessage('a', 'gone');
+  removeMessage('a', 'gone2');
+  const kept = await lockedBackup('a', { ...LOCK, days: 300 });
+  await assert.rejects(deleteArchive(expired), BackupObjectLockedError);
+  s3Objects.delete(expired); s3Versions.delete(expired); // as if its own lock were over
+  await gc();
+  await pass(8);
+  s3Requests.length = 0;
+  const brake = { graceMs: 7 * DAY, maxDeletePercent: 1 };
+  for (const dryRun of [true, false]) {
+    const r = await gc({ limits: brake, dryRun });
+    assert.deepEqual([r.due, r.locked, r.deleted, r.failed, r.braked, r.row['status']], [0, 2, 0, 0, false, 'COMPLETED']);
+  }
+  assert.equal(s3Requests.filter((q) => q.method === 'DELETE' && q.key.startsWith('objects/')).length, 0);
+  await pass(80);
+  assert.equal(versionsOf(keyOf('gone')).length, 2);
+  const r = await gc();
+  assert.deepEqual([r.deleted, r.locked, r.failed], [2, 0, 0]);
+  for (const m of ['gone', 'gone2']) assert.deepEqual(versionsOf(keyOf(m)), [], 'no version, no delete marker');
+  await assertRestorable(kept);
+  await assertProtected(kept, { ...LOCK, days: 200 });
+});
+
+test('Object Lock: replaced versions go when their lock and the waiting time are over and the current copy is intact', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  await lockedBackup('a', { ...LOCK, days: 20 }, { created: new Date(Date.now() - 1000), trust: false });
+  await writeWorkList(backupStore(), REPAIR_KEY, { [keyOf('one')]: Date.now() });
+  const index = await lockedBackup('a', LOCK, { trust: false });
+  const versions = (): number => versionsOf(keyOf('one')).length;
+  assert.equal(versions(), 2);
+  await pass(3);
+  expireLocks();
+  assert.deepEqual([(await gc()).versions, versions()], [0, 2], 'replaced a short while ago');
+  await pass(8);
+  const old = versionsOf(keyOf('one'))[0]!;
+  old.mode = 'GOVERNANCE';
+  old.until = new Date(Date.now() + DAY);
+  await gc();
+  assert.equal(versions(), 2, 'its own lock runs');
+  old.until = new Date(0);
+  const good = s3Objects.get(keyOf('one'))!;
+  const current = versionsOf(keyOf('one'))[1]!;
+  const damaged = Buffer.from(good);
+  damaged[60]! ^= 1;
+  current.data = damaged;
+  s3Objects.set(keyOf('one'), damaged);
+  await gc();
+  assert.equal(versions(), 2, 'the only good copy');
+  current.data = good;
+  s3Objects.set(keyOf('one'), good);
+  const r = await gc();
+  assert.ok(r.versions >= 1);
+  assert.equal(versions(), 1);
+  assert.equal(versionsOf(keyOf('one'))[0], current);
+  await pass(8);
+  assert.ok((await gc()).versions > 0, 'the work lists too');
+  assert.ok(versionsOf(PENDING_KEY).length <= 2);
+  await assertRestorable(index);
+  // somebody deleted the current copy: what lies below it is all there is
+  const long = new Date(Date.now() - 30 * DAY);
+  s3Versions.set(keyOf('one'), [{ id: 'old', data: good, modified: long }, { ...current, modified: long }, { id: 'marker', data: null, modified: long }]);
+  s3Objects.delete(keyOf('one'));
+  await gc();
+  assert.equal(versions(), 3);
+});
+
+test('Object Lock: a delete that breaks off never brings an older version back', async () => {
+  await lockOn();
+  await io3('mailbox/a/9.zip.enc');
+  let n = 0;
+  s3Delete.hook = () => (++n === 2 ? 403 : undefined);
+  await assert.rejects(deleteObject('mailbox/a/9.zip.enc'));
+  assert.equal(s3Objects.get('mailbox/a/9.zip.enc')!.toString(), 'v3');
+  s3Delete.hook = null;
+  await deleteObject('mailbox/a/9.zip.enc');
+  assert.deepEqual(versionsOf('mailbox/a/9.zip.enc'), []);
+});
+/** Three versions of a key. */
+async function io3(key: string): Promise<void> {
+  for (const v of ['v1', 'v2', 'v3']) await backupStore().io.put(key, Buffer.from(v));
+}
+
+test('Object Lock: deleting an archive removes its versions and markers, not those of a longer key; one locked or unreadable version refuses it', async () => {
+  await lockOn();
+  const key = 'mailbox/a/9.zip.enc';
+  await io3(key);
+  await io3(`${key}.other`);
+  versionsOf(key).push({ id: 'marker', data: null, modified: new Date() }); // an earlier release deleted it this way
+  s3Objects.delete(key);
+  const oldest = versionsOf(key)[0]!;
+  Object.assign(oldest, { mode: 'GOVERNANCE', until: new Date(Date.now() + DAY) });
+  s3List.page = 1;
+  await assert.rejects(deleteObject(key), BackupObjectLockedError);
+  oldest.until = new Date(0);
+  s3List.cut = true;
+  s3List.page = 1000;
+  await assert.rejects(deleteObject(key), BackupLockStateUnknownError);
+  s3List.cut = false;
+  assert.equal(versionsOf(key).length, 4);
+  s3List.page = 1;
+  await deleteObject(key);
+  assert.deepEqual([versionsOf(key).length, versionsOf(`${key}.other`).length], [0, 3]);
+  s3Requests.length = 0;
+  await deleteObject('mailbox/a/never.zip.enc');
+  assert.equal(s3Requests.filter((q) => q.method === 'DELETE').length, 0, 'no marker for a key that never was');
+});
+
+test('Object Lock: a failed backup whose index was stored keeps what is locked; its job names it until the lock is over', async () => {
+  await lockOn({ ...LOCK, days: 5 });
+  await addMessage('a', 'one');
+  s3Put.hook = (key) => (key.endsWith('.snap.enc') ? 400 : undefined);
+  const started = await runSingleMailboxBackup({ userId: 'a', format: 'snapshot', scheduleId: 's' });
+  assert.equal((await started.done).status, 'FAILED');
+  s3Put.hook = null;
+  const keys = jobObjectKeys(jobs.rows.find((j) => j.id === started.jobId) as never);
+  assert.equal(keys.length, 2);
+  assert.ok(keys.every((k) => s3Objects.has(k)));
+  await assertProtected(keys.find((k) => k.endsWith('.snap.enc'))!, { ...LOCK, days: 5 });
+  // the job is older than the time rows are kept, its objects are still locked
+  const row = jobs.rows.find((j) => j.id === started.jobId)!;
+  row['createdAt'] = new Date(Date.now() - 500 * DAY);
+  const deps = { since: new Date(0), redis: redis as never };
+  const expiry = async (): Promise<void> => { await expireRuns({ id: 's', name: 'x' }, { retentionDays: 7 }, new Date(), deps); await dailyExpiry(new Date(), deps); };
+  await expiry();
+  assert.ok(jobs.rows.includes(row), 'the row stays as long as it names objects');
+  assert.ok(keys.every((k) => s3Objects.has(k)));
+  expireLocks();
+  await expiry();
+  assert.ok(keys.every((k) => !versionsOf(k).length));
+  assert.ok(!jobs.rows.includes(row));
+});
+
+test('Object Lock: a longer key with the same prefix is not touched when the key itself does not exist', async () => {
+  await lockOn();
+  await io3('mailbox/a/9.zip.enc.other');
+  s3Requests.length = 0;
+  await deleteObject('mailbox/a/9.zip.enc');
+  assert.equal(s3Requests.filter((q) => q.method === 'DELETE').length, 0);
+  assert.equal(versionsOf('mailbox/a/9.zip.enc.other').length, 3);
+});
+
+// two runs over a period border: each interleaving on its own
+for (const when of ['before the new copy is stored', 'after'] as const) {
+  test(`Object Lock: another run extends the replaced copy ${when} — the current copy gets the longer date`, async () => {
+    await lockOn(LOCK);
+    const { io } = backupStore();
+    const lock = (days: number) => ({ mode: 'GOVERNANCE' as const, until: new Date(Math.floor(Date.now() / 1000) * 1000 + days * DAY) });
+    const [short, long] = [lock(9), lock(39)];
+    await io.put('objects/x', Buffer.alloc(100), { lock: short });
+    let once = true;
+    if (when === 'after') {
+      // this run is the one that extends: a copy with the shorter date lands on the version it has just looked at
+      s3Retention.hook = () => {
+        if (once) { once = false; s3Objects.set('objects/x', Buffer.alloc(100, 1)); Object.assign(versionsOf('objects/x').at(-1)!, short); }
+        return undefined;
+      };
+      await io.put('objects/x', Buffer.alloc(100), { lock: long, ifAbsent: true });
+    } else {
+      s3Put.hook = () => { if (once) { once = false; versionsOf('objects/x')[0]!.until = long.until; } return undefined; };
+      await io.put('objects/x', Buffer.alloc(100), { lock: short });
+    }
+    assert.equal(once, false);
+    assert.deepEqual([versionsOf('objects/x').length, ends('objects/x')], [2, long.until.getTime()]);
+  });
+}
+
+test('Object Lock: locks that cannot be read back fail the run at its first upload; the job names what was stored', async () => {
+  await lockOn(LOCK);
+  for (const m of ['one', 'two', 'three', 'four']) await addMessage('a', m);
+  await addMessage('b', 'five');
+  s3Retention.hidden = true;
+  for (const format of ['snapshot', 'zip'] as const) {
+    s3Requests.length = 0;
+    jobs.rows.length = 0;
+    const started = await runSingleMailboxBackup({ userId: 'a', format });
+    const o = await started.done;
+    assert.equal(o.status, 'FAILED', format);
+    assert.match(o.errorMsg ?? '', /Aufbewahrungsfristen zu lesen/);
+    assert.equal(s3Requests.filter((q) => q.method === 'PUT' && !q.op).length, 1, `${format}: nothing after the first upload`);
+    const keys = jobObjectKeys(jobs.rows[0] as never);
+    if (format === 'zip') assert.deepEqual(keys, [...s3Objects.keys()].filter((k) => k.startsWith('mailbox/')));
+    jobs.rows.length = 0;
+    const full = await (await runFullBackup({ format })).done;
+    assert.deepEqual([full.status, /Aufbewahrungsfristen zu lesen/.test(full.errorMsg ?? '')], ['FAILED', true]);
+    assert.equal(jobs.rows.filter((j) => j['scope'] !== 'full').length, 1, `${format}: the other mailboxes are not tried`);
+  }
+  // a lock that only has to be extended: the storage takes it, but does not show it
+  s3Retention.hidden = false;
+  const { io } = backupStore();
+  const { objects: lock } = snapshotLocks(LOCK, new Date());
+  await io.put('objects/x', Buffer.alloc(100));
+  s3Retention.hidden = true;
+  await assert.rejects(backupStore().io.put('objects/x', Buffer.alloc(100), { lock, ifAbsent: true }), ObjectLockUnverifiedError);
+  await assert.rejects(backupStore().io.extendLock('objects/x', lock), ObjectLockUnverifiedError);
+});
+
+/** DELETE of a job or an archive, as the panel sends it. */
+const remove = async (path: string): Promise<[number, string | undefined]> => {
+  const r = await fetch(`${base.replace('/store', '')}/${path}`, { method: 'DELETE' });
+  return [r.status, (await r.json() as Row)['code'] as string | undefined];
+};
+const jobRow = (id: string): Row | undefined => jobs.rows.find((j) => j.id === id);
+
+test('deleting a job or an archive the storage refuses to delete: an error, and the job stays', async () => {
+  await lockOn(LOCK);
+  await addMessage('a', 'one');
+  const index = await lockedBackup();
+  const id = `j${index}`;
+  Object.assign(jobRow(id)!, { progressMeta: { extraKeys: [index.replace('.snap.enc', '.pim.enc')] } });
+  s3Retention.hidden = true; // the check before the delete sees no lock, the storage knows better
+  const before = structuredClone(jobRow(id));
+  assert.deepEqual(await remove(`jobs/${encodeURIComponent(id)}`), [502, 'BACKUP_DELETE_FAILED']);
+  assert.deepEqual(await remove(`archive?key=${encodeURIComponent(index)}`), [502, 'BACKUP_DELETE_FAILED']);
+  assert.deepEqual(jobRow(id), before);
+  assert.ok(s3Objects.has(index));
+  s3Retention.hidden = false;
+  assert.deepEqual(await remove(`jobs/${encodeURIComponent(id)}`), [409, undefined]);
+  assert.ok(jobRow(id));
+  expireLocks();
+  assert.deepEqual(await remove(`jobs/${encodeURIComponent(id)}`), [200, undefined]);
+  assert.equal(jobRow(id), undefined);
+});
+
+test('a delete that gets the archive but not its companion: an error, no job names the archive, and the rest goes later', async () => {
+  const zip = 'mailbox/a/1.zip.enc';
+  const companion = 'mailbox/a/1.zip.index.enc';
+  // the last job does not know its companion: storing that one had answered an error
+  for (const [path, extraKeys] of [['jobs/z', [companion]], [`archive?key=${encodeURIComponent(zip)}`, [companion]], [`archive?key=${encodeURIComponent(zip)}`, []]] as const) {
+    jobs.rows.length = 0;
+    jobs.add({ id: 'z', downloadUrl: zip, createdAt: new Date(), progressMeta: { extraKeys } });
+    for (const k of [zip, companion]) s3Objects.set(k, Buffer.from('x'));
+    s3Delete.hook = (key) => (key === companion ? 403 : undefined);
+    assert.deepEqual(await remove(path), [502, 'BACKUP_DELETE_FAILED'], path);
+    assert.deepEqual([jobRow('z')!['downloadUrl'], jobRow('z')!['status'], jobRow('z')!['keepReasons'], jobObjectKeys(jobRow('z') as never)], [null, 'EXPIRED', [DELETE_FAILED], [companion]]);
+    const problems: string[] = [];
+    const daily = () => dailyExpiry(new Date(), { redis: redis as never, onProblem: (p) => problems.push(p) });
+    await daily();
+    assert.equal(problems.length, 1);
+    s3Delete.hook = null;
+    await daily();
+    assert.deepEqual([problems.length, s3Objects.size, jobRow('z')!['keepReasons'], jobObjectKeys(jobRow('z') as never)], [1, 0, [], []], 'tried again the next day, the row stays for the calendar');
+  }
+});
+
+test('a companion that is still locked: nothing is deleted by hand; left over anyway, it goes when its lock is over', async () => {
+  await lockOn();
+  const [zip, companion] = ['mailbox/a/1.zip.enc', 'mailbox/a/1.zip.index.enc'];
+  jobs.add({ id: 'z', downloadUrl: zip, createdAt: new Date(), progressMeta: { extraKeys: [companion] } });
+  for (const k of [zip, companion]) s3Objects.set(k, Buffer.from('x'));
+  Object.assign(versionsOf(companion)[0]!, { mode: 'GOVERNANCE', until: new Date(Date.now() + DAY) });
+  assert.deepEqual(await remove('jobs/z'), [409, undefined]);
+  assert.deepEqual(await remove(`archive?key=${encodeURIComponent(zip)}`), [409, undefined]);
+  assert.deepEqual([s3Objects.has(zip), jobRow('z')!['downloadUrl']], [true, zip]);
+  await assert.rejects(deleteJobObjects(jobRow('z') as never), BackupObjectLockedError);
+  assert.deepEqual([jobRow('z')!['downloadUrl'], jobRow('z')!['keepReasons']], [null, ['locked']], 'no reason for a warning');
+  expireLocks();
+  await dailyExpiry(new Date(), { redis: redis as never });
+  assert.deepEqual([s3Objects.size, jobObjectKeys(jobRow('z') as never)], [0, []]);
+});
+
+test('expiry the storage refuses: notice and warning until it works; a running lock is neither', async () => {
+  await lockOn(LOCK);
+  const now = new Date();
+  const probes = { store: async () => true, key: () => 'env' as const, tempFree: async () => null };
+  const warned = async (): Promise<boolean> => (await buildOverview('2026-01', now, probes)).health.reasons.some((r) => r.code === 'expiry-failed');
+  schedules.rows.length = 0;
+  schedules.add({ id: 's', name: 'Nightly', retentionDays: 7, createdAt: now });
+  const [old, recent] = ['mailbox/a/1.zip.enc', 'mailbox/a/2.zip.enc'];
+  for (const [k, ago] of [[old, 30], [recent, 1]] as const) {
+    s3Objects.set(k, Buffer.from('x'));
+    jobs.add({ id: k, scheduleId: 's', userId: 'a', downloadUrl: k, createdAt: new Date(now.getTime() - ago * DAY) });
+  }
+  const oldest = versionsOf(old)[0]!;
+  Object.assign(oldest, { mode: 'GOVERNANCE', until: new Date(now.getTime() + DAY) });
+  const notices: string[] = [];
+  // the locks and the notices use the shared client; null = this notice was sent already
+  Object.assign(getRedisClient(), {
+    set: async (k: string) => { notices.push(k); return k.startsWith('backup:notify') ? null : 'OK'; }, get: async () => new Date(0).toISOString(), eval: async () => 1,
+  });
+  const finish = () => finishScheduleRun({ id: 's', name: 'Nightly', scope: 'full' } as never, { jobId: 'x', status: 'COMPLETED', total: 1, failed: 0, errorMsg: null }, 'MANUAL');
+  const pass1 = () => expireRuns({ id: 's', name: 'x' }, { retentionDays: 7 }, now, { since: new Date(0), redis: redis as never, onProblem: (p) => notices.push(p) });
+  await pass1();
+  assert.deepEqual([notices, await warned(), jobRow(old)!['downloadUrl']], [[], false, old], 'only locked');
+  s3Retention.hidden = true;
+  await pass1();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!, /1 Sicherung/);
+  assert.deepEqual([await warned(), jobRow(old)!['downloadUrl'], s3Objects.has(old)], [true, old, true]);
+  notices.length = 0;
+  await finish();
+  assert.deepEqual(notices.filter((k) => k.startsWith('backup:notify')), ['backup:notify:expiry']);
+  oldest.until = new Date(0);
+  await pass1();
+  assert.deepEqual([await warned(), jobRow(old)!['downloadUrl'], s3Objects.has(old)], [false, null, false]);
+});
+
+test('expiry that gets the archive but not its companion: the backup is gone, audited once, and the rest goes later', async () => {
+  const now = new Date();
+  for (const [id, ago] of [['old', 30], ['new', 1]] as const) {
+    jobs.add({ id, scheduleId: 's', userId: 'a', downloadUrl: `mailbox/a/${id}.zip.enc`, createdAt: new Date(now.getTime() - ago * DAY), progressMeta: { extraKeys: [`mailbox/a/${id}.zip.index.enc`] } });
+    for (const k of [`mailbox/a/${id}.zip.enc`, `mailbox/a/${id}.zip.index.enc`]) s3Objects.set(k, Buffer.from('x'));
+  }
+  s3Delete.hook = (key) => (key.endsWith('.index.enc') ? 403 : undefined);
+  const deps = { since: new Date(0), redis: redis as never };
+  const expire = () => expireRuns({ id: 's', name: 'x' }, { retentionDays: 7 }, now, deps);
+  assert.equal(await expire(), 1);
+  assert.deepEqual([jobRow('old')!['downloadUrl'], jobRow('old')!['keepReasons']], [null, [DELETE_FAILED]]);
+  s3Delete.hook = null;
+  await expire();
+  await dailyExpiry(now, deps);
+  assert.deepEqual([...s3Objects.keys()], ['mailbox/a/new.zip.enc', 'mailbox/a/new.zip.index.enc']);
+  assert.deepEqual(audits.rows.map((r) => r['action']), ['backup.expire']);
+});
+
+test('job rows older than 400 days: what they still name is deleted first; pinned ones and those with a locked object stay', async () => {
+  await lockOn();
+  const old = new Date(Date.now() - 500 * DAY);
+  const rows = {
+    archiveDeleted: { status: 'EXPIRED' }, failedWithoutRules: { status: 'FAILED', scheduleId: 's' }, locked: { status: 'EXPIRED' }, pinned: { status: 'EXPIRED', pinnedAt: old },
+    ofPinnedRun: { status: 'EXPIRED', parentJobId: 'pinned' },
+  };
+  for (const [id, r] of Object.entries(rows)) {
+    jobs.add({ id, createdAt: old, progressMeta: { extraKeys: [`mailbox/a/${id}.index.enc`] }, ...r });
+    s3Objects.set(`mailbox/a/${id}.index.enc`, Buffer.from('x'));
+  }
+  Object.assign(versionsOf('mailbox/a/locked.index.enc')[0]!, { mode: 'GOVERNANCE', until: new Date(Date.now() + DAY) });
+  await dailyExpiry(new Date(), { redis: redis as never });
+  assert.deepEqual(jobs.rows.map((j) => j.id), ['locked', 'pinned', 'ofPinnedRun']);
+  assert.deepEqual([...s3Objects.keys()].sort(), ['locked', 'ofPinnedRun', 'pinned'].map((id) => `mailbox/a/${id}.index.enc`));
+  expireLocks();
+  await dailyExpiry(new Date(), { redis: redis as never });
+  assert.deepEqual(jobs.rows.map((j) => j.id), ['pinned', 'ofPinnedRun']);
+});
+
+test('Object Lock: the look at replaced versions stops when its time is over; the next pass goes on there', async () => {
+  await lockOn();
+  const subjects = Array.from({ length: 10 }, (_, i) => `m${i}`);
+  for (const m of subjects) await addMessage('a', m);
+  await lockedBackup('a', LOCK, { locks: null });
+  for (const k of stored()) { s3Objects.set(k, Buffer.from(s3Objects.get(k)!)); versionsOf(k); } // a second copy of everything
+  const twice = (): number => stored().filter((k) => versionsOf(k).length > 1).length;
+  await pass(8);
+  assert.equal(twice(), 10);
+  const limits = { ...NO_BRAKE, versionSweepMs: 0 };
+  const left: number[] = [];
+  let r = await gc({ limits });
+  const place = r.versionCursor;
+  assert.deepEqual([r.row['status'], twice(), typeof place], ['COMPLETED', 6, 'string']);
+  await gc({ dryRun: true });
+  // what is before the place waits for the next round, or every pass would only see the first ones
+  const first = stored()[0]!;
+  s3Objects.set(first, Buffer.from(s3Objects.get(first)!));
+  versionsOf(first).forEach((v) => { v.modified = new Date(0); });
+  s3Modified.set(first, new Date(0));
+  for (let i = 0; i < 2; i++) { r = await gc({ limits }); left.push(twice()); }
+  assert.deepEqual([left, r.versionCursor], [[3, 1], null]);
+  await gc({ limits });
+  assert.equal(twice(), 0);
 });

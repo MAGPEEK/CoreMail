@@ -16,7 +16,7 @@ process.env['PEPPER'] ??= 'test-pepper-0123456789abcdef0123456789abcd';
 
 const { objectNamer, encodeObject, decodeObject, ObjectFormatError, METHOD_DEFLATE, METHOD_STORED, OBJECT_HEADER_LENGTH, pimKeyOf } = await import('./object-codec.js');
 const { seal, unseal, objectReader } = await import('./io.js');
-const { assertSnapshotAllowed, SnapshotRefusedError, snapshotKeys, uploadConcurrency } = await import('./snapshot.js');
+const { snapshotKeys, uploadConcurrency } = await import('./snapshot.js');
 const { checkProblem } = await import('./check.js');
 const { loadKeyring } = await import('../crypto/backup-crypto.js');
 const { isSafeArchiveKey } = await import('../http-utils.js');
@@ -81,6 +81,7 @@ test('object reader: wrong content under a name fails the hash check; a foreign 
   const bucket = new Map<string, Buffer>();
   const io = {
     head: async (k: string) => bucket.get(k)?.length ?? null,
+    extendLock: async () => null,
     put: async (k: string, d: Buffer) => { bucket.set(k, d); },
     get: async (k: string) => { const d = bucket.get(k); if (!d) throw new Error(`NoSuchKey ${k}`); return d; },
     list: async function* () { /* unused */ },
@@ -95,11 +96,6 @@ test('object reader: wrong content under a name fails the hash check; a foreign 
   assert.ok((await read(sha(good))).equals(good));
   assert.throws(() => objectReader(io, ringB, ringA.current.id.toString('hex'), MAX), /Schlüssel/);
   await assert.rejects(unseal(bucket.get(nameOf(sha(good)))!, ringB));
-});
-
-test('incremental backup is refused while Object Lock is on', () => {
-  assert.doesNotThrow(() => assertSnapshotAllowed(false));
-  assert.throws(() => assertSnapshotAllowed(true), SnapshotRefusedError);
 });
 
 test('keys: snapshot and pim key of a run; store objects are no archive keys; restore sources', () => {

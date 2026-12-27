@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   objectLockParams, activeRetention, parseObjectLockInput, objectLockSettingsOf, BackupObjectLockedError, DEFAULT_OBJECT_LOCK,
-  checkDeletable, BackupLockStateUnknownError,
+  checkDeletable, BackupLockStateUnknownError, heldLock, lockCovers, lockPeriodDays, snapshotLocks, strongestLock,
 } from './object-lock.js';
 
 const now = new Date('2026-12-18T00:00:00Z');
@@ -18,6 +18,35 @@ test('retention is applied only when switched on AND the bucket has Object Lock'
   });
   assert.deepEqual(objectLockParams(on, { available: false, reason: 'not-enabled' }, now), {});
   assert.deepEqual(objectLockParams({ ...on, enabled: false }, { available: true }, now), {});
+});
+
+test('incremental backups: one date per lock period for objects, never before that of the run, capped, in whole seconds', () => {
+  const DAY = 86_400_000;
+  const s = { enabled: true, mode: 'GOVERNANCE' as const, days: 10 };
+  const start = 30 * DAY * 700; // periods count from 1970
+  const at = (ms: number, days = 10) => snapshotLocks({ ...s, days }, new Date(ms), 30);
+  assert.deepEqual(at(start), { run: { mode: 'GOVERNANCE', until: new Date(start + 10 * DAY) }, objects: { mode: 'GOVERNANCE', until: new Date(start + 40 * DAY) } });
+  assert.deepEqual(at(start + 30 * DAY - 1000).objects, at(start).objects, 'the same date until the last second of the period');
+  assert.deepEqual(at(start + 30 * DAY).objects.until, new Date(start + 70 * DAY), 'the next period');
+  assert.deepEqual(at(start + 1).run.until, new Date(start + 10 * DAY + 1000), 'rounded up');
+  assert.deepEqual(at(start, 3650).objects.until, new Date(start + 3650 * DAY), 'capped');
+  for (const days of [1, 10, 3640, 3650]) {
+    for (const ms of [0, 1, 999, 15 * DAY, 30 * DAY - 1]) assert.ok(at(start + ms, days).objects.until >= at(start + ms, days).run.until, `${days} ${ms}`);
+  }
+  assert.deepEqual(['1', '365', '0', '366', '1.5', '', undefined].map((v) => lockPeriodDays({ BACKUP_LOCK_PERIOD_DAYS: v })), [1, 365, 30, 30, 30, 30, 30]);
+});
+
+test('incremental backups: a lock counts only when it is long and strict enough; two locks combine to the stronger of both', () => {
+  const lock = (mode: 'GOVERNANCE' | 'COMPLIANCE', day: number) => ({ mode, until: new Date(Date.UTC(2027, 0, day)) });
+  assert.equal(lockCovers(lock('GOVERNANCE', 5), lock('GOVERNANCE', 5)), true);
+  assert.equal(lockCovers(lock('GOVERNANCE', 4), lock('GOVERNANCE', 5)), false);
+  assert.equal(lockCovers(lock('GOVERNANCE', 9), lock('COMPLIANCE', 5)), false);
+  assert.equal(lockCovers(lock('COMPLIANCE', 5), lock('GOVERNANCE', 5)), true);
+  for (const none of [null, undefined, { mode: 'other' as never, until: new Date(Date.UTC(2030, 0, 1)) }, { mode: 'GOVERNANCE' as const, until: new Date('x') }]) assert.equal(lockCovers(none, lock('GOVERNANCE', 5)), false);
+  assert.deepEqual(strongestLock(lock('GOVERNANCE', 9), lock('COMPLIANCE', 5)), lock('COMPLIANCE', 9));
+  assert.deepEqual(strongestLock(lock('COMPLIANCE', 9), lock('GOVERNANCE', 5)), lock('COMPLIANCE', 9));
+  assert.deepEqual([strongestLock(null, lock('GOVERNANCE', 1)), strongestLock(lock('GOVERNANCE', 1), null), strongestLock(null, null)], [lock('GOVERNANCE', 1), lock('GOVERNANCE', 1), null]);
+  assert.equal(heldLock({ ObjectLockMode: 'GOVERNANCE', ObjectLockRetainUntilDate: new Date(0) }), null, 'an expired lock is none');
 });
 
 test('a delete is refused while the retention runs or a legal hold is set', () => {

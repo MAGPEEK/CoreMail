@@ -19,7 +19,7 @@ const sched = (over: Partial<HealthInput['schedules'][number]> = {}): HealthInpu
 const sys = sched({ id: 'd', name: 'DB', scope: 'system' });
 const good: HealthInput = {
   now: NOW, storeReachable: true, keySource: 'env', schedules: [sched(), sys], lastFullBackupAt: day(9, 2),
-  mailboxesWithoutBackup: 0, tempFreeBytes: 50 * 1024 ** 3, largestArchiveBytes: 1024 ** 3, store: null,
+  mailboxesWithoutBackup: 0, expiryFailed: false, tempFreeBytes: 50 * 1024 ** 3, largestArchiveBytes: 1024 ** 3, store: null,
 };
 const codes = (over: Partial<HealthInput>): [string, string[]] => {
   const h = backupHealth({ ...good, ...over });
@@ -59,6 +59,7 @@ test('health: every error rule', () => {
 
 test('health: every warning rule; an error wins', () => {
   assert.deepEqual(codes({ schedules: [sched({ lastResult: 'partial' }), sys] }), ['warning', ['last-run-partial']]);
+  assert.deepEqual(codes({ expiryFailed: true }), ['warning', ['expiry-failed']]);
   assert.deepEqual(codes({ mailboxesWithoutBackup: 2 }), ['warning', ['mailboxes-without-backup']]);
   assert.deepEqual(codes({ keySource: 'derived' }), ['warning', ['key-derived']]);
   assert.deepEqual(codes({ schedules: [sched()] }), ['warning', ['no-system-schedule']]);

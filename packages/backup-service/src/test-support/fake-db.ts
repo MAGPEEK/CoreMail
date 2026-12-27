@@ -18,6 +18,7 @@ function matches(row: Row, where: Where = {}): boolean {
       if (op === 'in') return (x as unknown[]).includes(v);
       if (op === 'not') return v !== x;
       if (op === 'notIn') return !(x as unknown[]).includes(v);
+      if (op === 'has') return Array.isArray(v) && v.includes(x);
       if (op === 'gte') return v !== null && (time(v) as number) >= (time(x) as number);
       if (op === 'lt') return v !== null && (time(v) as number) < (time(x) as number);
       throw new Error(`fake-db: operator ${op}`);
@@ -64,6 +65,7 @@ function table(rows: Row[], defaults: () => Omit<Row, 'id'> = () => ({})): Table
         return {};
       },
       update: async (a: Args) => { if (!(await updateMany(a)).count) throw new Error('not found'); return {}; },
+      delete: async (a: Args) => { const i = rows.findIndex((r) => matches(r, a.where)); if (i < 0) throw new Error('not found'); return rows.splice(i, 1)[0]!; },
       create: async (a: Args) => {
         const row = { id: `row${rows.length}`, createdAt: new Date(), ...defaults(), ...a.data };
         rows.push(row);

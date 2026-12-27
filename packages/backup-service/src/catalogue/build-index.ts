@@ -24,13 +24,13 @@ export async function uploadIndex(file: string, archiveKey: string, lock: Awaite
  * not a job knows them. An incremental backup loses its index and pim archive; the messages stay in the store.
  */
 export async function deleteArchive(key: string): Promise<void> {
-  await deleteObject(key);
-  if (isSnapshotKey(key)) {
-    await deleteObject(pimKeyOf(key)).catch((err: unknown) => log.warn({ err, key }, 'Pim archive of a deleted snapshot not deleted'));
-    return;
-  }
-  if (archiveKeyInfo(key).format !== 'zip') return;
-  await deleteObject(indexKeyOf(key)).catch((err: unknown) => log.warn({ err, key }, 'Index of a deleted archive not deleted'));
+  for (const k of archiveKeys(key)) await deleteObject(k);
+}
+
+/** An archive and the companion that is stored with it, whether or not its job names that one. */
+export function archiveKeys(key: string): string[] {
+  if (isSnapshotKey(key)) return [key, pimKeyOf(key)];
+  return archiveKeyInfo(key).format === 'zip' ? [key, indexKeyOf(key)] : [key];
 }
 
 /**

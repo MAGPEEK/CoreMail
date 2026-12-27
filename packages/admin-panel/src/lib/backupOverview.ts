@@ -123,6 +123,7 @@ const HEALTH_REASONS: Record<string, TranslationKey> = {
   'store-verify-failed': 'bkp_why_store_verify_failed',
   'store-gc-braked': 'bkp_why_store_gc_braked',
   'store-gc-stale': 'bkp_why_store_gc_stale',
+  'expiry-failed': 'bkp_why_expiry_failed',
   'key-invalid': 'bkp_why_key_invalid',
   'no-full-schedule': 'bkp_why_no_full_schedule',
   'last-run-failed': 'bkp_why_last_run_failed',

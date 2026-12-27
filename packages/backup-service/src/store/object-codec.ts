@@ -38,11 +38,12 @@ export function ownObjects(keyring: Pick<BackupKeyring, 'keys'>): (objectKey: st
   return (objectKey) => ids.has(OBJECT_KEY_RE.exec(objectKey)?.[1] ?? '');
 }
 
-export const PENDING_KEY = 'store/gc-pending.enc';
+export const STORE_LISTS_PREFIX = 'store/';
+export const PENDING_KEY = `${STORE_LISTS_PREFIX}gc-pending.enc`;
 /** Damaged or missing objects the next backups store again. */
-export const REPAIR_KEY = 'store/repair.enc';
+export const REPAIR_KEY = `${STORE_LISTS_PREFIX}repair.enc`;
 /** Keys of the deduplicated store itself. */
-export const isStoreKey = (key: string): boolean => key.startsWith(OBJECTS_PREFIX) || key.startsWith('store/');
+export const isStoreKey = (key: string): boolean => key.startsWith(OBJECTS_PREFIX) || key.startsWith(STORE_LISTS_PREFIX);
 export const isSnapshotKey = (key: string): boolean => key.endsWith(SNAPSHOT_SUFFIX);
 /** The pim archive of a snapshot lies next to its index. */
 export const pimKeyOf = (indexKey: string): string => `${indexKey.slice(0, -SNAPSHOT_SUFFIX.length)}${PIM_SUFFIX}`;

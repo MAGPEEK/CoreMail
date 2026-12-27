@@ -1,24 +1,25 @@
 import {
   S3Client, ListObjectsV2Command, HeadBucketCommand, CreateBucketCommand, DeleteObjectCommand, GetObjectCommand,
-  GetObjectLockConfigurationCommand, HeadObjectCommand, PutObjectCommand, type ListObjectsV2CommandOutput,
+  GetObjectLockConfigurationCommand, HeadObjectCommand, ListObjectVersionsCommand, PutObjectCommand, PutObjectRetentionCommand,
+  type HeadObjectCommandOutput, type ListObjectsV2CommandOutput,
 } from '@aws-sdk/client-s3';
 import type { Readable } from 'node:stream';
 import { Upload } from '@aws-sdk/lib-storage';
 import { stat } from 'node:fs/promises';
 import { createLogger } from '@coremail/core';
 import {
-  createEncryptedFileStream, downloadDescriptor, ENCRYPTED_SUFFIX, ENCRYPTION_METADATA, loadKeyring, openDecryptedStream, openEncryptedRange,
+  HEADER_LENGTH, createEncryptedFileStream, downloadDescriptor, ENCRYPTED_SUFFIX, ENCRYPTION_METADATA, loadKeyring, openDecryptedStream, openEncryptedRange,
   type BackupKeyring, type PlainRangeReader,
 } from '../crypto/backup-crypto.js';
 import { backupS3Options } from './config.js';
 import { INDEX_SUFFIX } from '../catalogue/index-file.js';
 import { DeleteUnansweredError, type BackupStore, type StoreIo } from '../store/io.js';
 import type { GcAccess, StoredObject } from '../store/gc.js';
-import { isSnapshotKey, isStoreKey, OBJECTS_PREFIX, PIM_SUFFIX } from '../store/object-codec.js';
+import { isSnapshotKey, isStoreKey, OBJECTS_PREFIX, PIM_SUFFIX, STORE_LISTS_PREFIX } from '../store/object-codec.js';
 import { prisma } from '@coremail/storage';
 import {
-  activeRetention, checkDeletable, objectLockParams, objectLockSettingsOf,
-  type BucketLockState, type ObjectLockSettings,
+  activeRetention, BackupLockStateUnknownError, checkDeletable, heldLock, lockCovers, objectLockParams, objectLockSettingsOf, ObjectLockUnverifiedError, strongestLock,
+  type BucketLockState, type ObjectLock, type ObjectLockSettings,
 } from './object-lock.js';
 
 const log = createLogger('backup:s3');
@@ -88,26 +89,100 @@ async function lockParamsForUpload(): Promise<ReturnType<typeof objectLockParams
   return objectLockParams(settings, state);
 }
 
+/** Attempts to lock an object other runs store or extend at the same time. */
+const LOCK_TRIES = 5;
+
+/** Far shorter than the collector's lock (LEASE_TTL_MS). */
+export const DELETE_TIMEOUT_MS = 60_000;
+const shortLimit = () => ({ abortSignal: AbortSignal.timeout(DELETE_TIMEOUT_MS) });
+
+/** One key of a versioned bucket. */
+interface KeyVersions {
+  key: string;
+  /** Newest first. */
+  data: Array<{ id: string; size: number; modified: Date | undefined }>;
+  markers: string[];
+}
+
+/** Every key below `prefix` (after the key `after`) with all its versions. Fails when the listing cannot be read to its end. */
+async function* versionsBelow(prefix: string, client: S3Client, after?: string | null): AsyncGenerator<KeyVersions> {
+  const open = new Map<string, KeyVersions>();
+  const of = (key: string): KeyVersions => {
+    let k = open.get(key);
+    if (!k) open.set(key, k = { key, data: [], markers: [] });
+    return k;
+  };
+  let at: { KeyMarker?: string; VersionIdMarker?: string } = after ? { KeyMarker: after } : {};
+  for (;;) {
+    const page = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET, Prefix: prefix, ...at }), shortLimit());
+    for (const v of page.Versions ?? []) if (v.Key && v.VersionId) of(v.Key).data.push({ id: v.VersionId, size: v.Size ?? 0, modified: v.LastModified });
+    for (const m of page.DeleteMarkers ?? []) if (m.Key && m.VersionId) of(m.Key).markers.push(m.VersionId);
+    if (!page.IsTruncated) break;
+    const { NextKeyMarker: KeyMarker, NextVersionIdMarker: VersionIdMarker } = page;
+    if (!KeyMarker || (KeyMarker === at.KeyMarker && VersionIdMarker === at.VersionIdMarker)) throw new Error('Die Liste des Backup-Speichers ist unvollständig');
+    at = { KeyMarker, ...(VersionIdMarker ? { VersionIdMarker } : {}) };
+    // the last key of a page may go on in the next one
+    for (const [key, k] of open) if (key !== KeyMarker) { open.delete(key); yield k; }
+  }
+  yield* open.values();
+}
+
+async function versionsOfKey(key: string, client: S3Client): Promise<KeyVersions> {
+  // the prefix also finds longer keys
+  for await (const k of versionsBelow(key, client)) if (k.key === key) return k;
+  return { key, data: [], markers: [] };
+}
+
+/** HeadObject (of one version); 'gone' = there is none. */
+async function headOf(key: string, client: S3Client, versionId?: string): Promise<HeadObjectCommandOutput | 'gone'> {
+  try {
+    return await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key, ...(versionId ? { VersionId: versionId } : {}) }), shortLimit());
+  } catch (err) {
+    if (httpStatusOf(err) === 404) return 'gone';
+    throw err;
+  }
+}
+
+/** Throws unless the lock an object was just uploaded with can be read back: without that, no later run would know what it must not shorten. */
+async function requireLock(key: string, client: S3Client): Promise<void> {
+  const head = await headOf(key, client);
+  if (head === 'gone' || !heldLock(head)) throw new ObjectLockUnverifiedError(key);
+}
+
 /**
- * 10.13: throws BackupObjectLockedError while the object is under retention or a
- * legal hold. Only asked when the bucket has Object Lock (otherwise no object can be locked).
+ * 10.13: throws BackupObjectLockedError while any version of the object is under retention or a
+ * legal hold, BackupLockStateUnknownError when that cannot be read (fail-closed). Returns the versions
+ * a delete must remove; null = the bucket has no Object Lock (no object can be locked, a plain delete does).
  */
-export async function assertDeletable(s3Key: string): Promise<void> {
-  // 10.13 review: fail-closed — an unreadable lock state refuses the delete (checkDeletable)
-  await checkDeletable(s3Key, () => bucketLockState(), async () => {
-    try {
-      return await getClient().send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key }));
-    } catch (err) {
-      if (httpStatusOf(err) === 404) return 'gone' as const; // gone already
-      throw err;
-    }
-  });
+export async function assertDeletable(s3Key: string, client: S3Client = getClient()): Promise<KeyVersions | null> {
+  const state = await bucketLockState();
+  if (!state.available) {
+    await checkDeletable(s3Key, async () => state, async () => 'gone');
+    return null;
+  }
+  let found: KeyVersions;
+  try {
+    found = await versionsOfKey(s3Key, client);
+  } catch (err) {
+    throw new BackupLockStateUnknownError(s3Key, err instanceof Error ? err.message : String(err));
+  }
+  for (const v of found.data) await checkDeletable(s3Key, async () => state, () => headOf(s3Key, client, v.id));
+  return found;
+}
+
+/**
+ * Deletes a key for good. With versions: the older ones first and the current one after them, so a delete that
+ * breaks off never brings an old version back; delete markers last. `send` deletes one of them (undefined = the key).
+ */
+async function removeKey(versions: KeyVersions | null, send: (versionId?: string) => Promise<unknown>): Promise<void> {
+  if (!versions) { await send(); return; }
+  for (const id of [...versions.data.map((v) => v.id).reverse(), ...versions.markers]) await send(id);
 }
 
 /** The retention or legal hold (`until: null`) that still protects a stored object; null = none. */
-export async function objectRetention(s3Key: string): Promise<{ until: Date | null; mode: string } | null> {
+export async function objectRetention(s3Key: string, client: S3Client = getClient(), versionId?: string): Promise<{ until: Date | null; mode: string } | null> {
   if (!(await bucketLockState()).available) return null;
-  const r = activeRetention(await getClient().send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key })));
+  const r = activeRetention(await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: s3Key, ...(versionId ? { VersionId: versionId } : {}) }), shortLimit()));
   return r && { mode: r.mode, until: r.mode === 'LEGAL_HOLD' ? null : r.until };
 }
 
@@ -169,7 +244,8 @@ export async function ensureBackupBucket(): Promise<void> {
  * connection) so the job fails instead of staying RUNNING; `opts.onProgress`
  * reports uploaded bytes (job heartbeat progress). `opts.lock` replaces the Object
  * Lock parameters of the settings: a companion object gets those of its archive
- * (returned as `lock`), so both can be deleted from the same moment on.
+ * (returned as `lock`), so both can be deleted from the same moment on. ObjectLockUnverifiedError
+ * when the stored archive shows no lock although it was uploaded with one.
  */
 export async function uploadToS3(
   localPath: string,
@@ -232,6 +308,8 @@ export async function uploadToS3(
   } else {
     await upload.done();
   }
+
+  if (lock.ObjectLockMode && !opts.lock) await requireLock(storedKey, client);
 
   const s3Uri = `s3://${BUCKET}/${storedKey}`;
   log.info({ s3Uri }, 'Upload complete');
@@ -335,13 +413,79 @@ export function backupStoreIo(): StoreIo {
       token = page.IsTruncated ? page.NextContinuationToken : undefined;
     } while (token);
   }
+  /** Until the current version is seen to have the lock: another run may put a new one on top of the version extended here. */
+  async function extendLock(key: string, lock: ObjectLock): Promise<number | null | 'store-again'> {
+    let extended: string | undefined;
+    for (let i = 0; i < LOCK_TRIES; i++) {
+      const head = await headOf(key, client);
+      if (head === 'gone') return null;
+      const held = heldLock(head);
+      if (lockCovers(held, lock)) return head.ContentLength ?? 0;
+      if (i > 0 && head.VersionId === extended) throw new ObjectLockUnverifiedError(key);
+      extended = head.VersionId;
+      const { mode: Mode, until: RetainUntilDate } = strongestLock(held, lock)!;
+      try {
+        await client.send(new PutObjectRetentionCommand({
+          Bucket: BUCKET, Key: key, ...(head.VersionId ? { VersionId: head.VersionId } : {}), Retention: { Mode, RetainUntilDate },
+        }), limit());
+      } catch (err) {
+        const status = httpStatusOf(err) ?? 0;
+        if (head.ObjectLockMode && head.ObjectLockMode !== Mode && status >= 400 && status < 500) return 'store-again';
+        throw err;
+      }
+    }
+    throw new Error(`Die Objektsperre von ${key} lässt sich nicht verlängern: das Objekt wird laufend neu gespeichert`);
+  }
+  let hasLock: Promise<BucketLockState> | undefined;
+  async function store(key: string, data: Buffer, lock: ObjectLock | null, ifAbsent: boolean): Promise<void> {
+    const send = (l: ObjectLock | null, condition: { IfNoneMatch?: string } = {}) => client.send(new PutObjectCommand({
+      Bucket: BUCKET, Key: key, Body: data, ContentType: 'application/octet-stream', Metadata: { encryption: ENCRYPTION_METADATA },
+      ...(l ? { ObjectLockMode: l.mode, ObjectLockRetainUntilDate: l.until } : {}), ...condition,
+    }), limit());
+    if (lock && ifAbsent) {
+      try {
+        // another run may store the same object now; a second version on top could have the shorter lock
+        await send(lock, { IfNoneMatch: '*' });
+        return;
+      } catch (err) {
+        const status = httpStatusOf(err) ?? 0;
+        if (status === 412) {
+          const size = await extendLock(key, lock);
+          if (typeof size === 'number' && size > HEADER_LENGTH) return;
+        } else if (!((status >= 400 && status < 500) || status === 501)) throw err; // else: no conditional writes here
+      }
+    }
+    // on a bucket with Object Lock a new version must not protect less than the ones it covers, whatever the setting says now
+    const held = lock || (await (hasLock ??= bucketLockState())).available ? await headOf(key, client) : 'gone';
+    let want = strongestLock(lock, held === 'gone' ? null : heldLock(held));
+    for (let i = 0; i < LOCK_TRIES; i++) {
+      const { VersionId: own } = await send(want);
+      if (!want) return;
+      // meanwhile another run may have extended one of the versions below, or stored its own
+      const { data: versions } = await versionsOfKey(key, client);
+      const sent = want;
+      for (const v of versions) {
+        const head = v.id === own ? 'gone' : await headOf(key, client, v.id);
+        if (head !== 'gone') want = strongestLock(want, heldLock(head));
+      }
+      if (versions[0]?.id === own && lockCovers(sent, want!)) return;
+      if (typeof await extendLock(key, want!) === 'number') return;
+    }
+    throw new Error(`Die Objektsperre von ${key} lässt sich nicht sicherstellen: das Objekt wird laufend neu gespeichert`);
+  }
+  let firstLocked: Promise<void> | undefined;
   return {
     // one client for the run: a new one per message would open a connection each time
     head: (key) => objectSize(key, client, limit()),
-    async put(key, data) {
-      await client.send(new PutObjectCommand({
-        Bucket: BUCKET, Key: key, Body: data, ContentType: 'application/octet-stream', Metadata: { encryption: ENCRYPTION_METADATA },
-      }), limit());
+    extendLock,
+    async put(key, data, { lock, ifAbsent = false } = {}) {
+      if (!lock) return store(key, data, null, ifAbsent);
+      // the first locked upload of a run shows whether locks can be read back; the others wait for it
+      if (firstLocked) { await firstLocked; return store(key, data, lock, ifAbsent); }
+      const first = store(key, data, lock, ifAbsent).then(() => requireLock(key, client));
+      firstLocked = first.catch((err: unknown) => { if (err instanceof ObjectLockUnverifiedError) throw err; firstLocked = undefined; });
+      firstLocked.catch(() => undefined); // there may be no other upload
+      return first;
     },
     async get(key) {
       const out = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }), limit());
@@ -366,32 +510,11 @@ export function backupStoreIo(): StoreIo {
   };
 }
 
-/** Far shorter than the collector's lock (LEASE_TTL_MS). */
-export const DELETE_TIMEOUT_MS = 60_000;
-
-/**
- * Deletes one object of the deduplicated store — for its collector (GcAccess.remove in store/gc.ts) only,
- * which knows that no backup lists it. Refuses a locked object and one whose lock cannot be read; false =
- * stored again or gone since the listing. `client` must not retry: an attempt without an answer may still
- * be carried out, whatever the next one says.
- */
-export async function deleteStoreObject(o: StoredObject, mayDelete: () => void, client: S3Client): Promise<boolean> {
-  const { key } = o;
-  if (!key.startsWith(OBJECTS_PREFIX)) throw new Error(`not an object of the backup store: ${key}`);
-  await assertDeletable(key);
-  const limit = () => ({ abortSignal: AbortSignal.timeout(DELETE_TIMEOUT_MS) });
-  try {
-    const { LastModified } = await client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key }), limit());
-    // HEAD has whole seconds, the listing may have milliseconds; what is due is at least a day old
-    if (!LastModified || !o.modified || Math.abs(LastModified.getTime() - o.modified.getTime()) >= 2_000) return false;
-  } catch (err) {
-    if (httpStatusOf(err) === 404) return false;
-    throw err;
-  }
+/** One delete of the collector; `client` must not retry: an attempt without an answer may still be carried out, whatever the next one says. */
+async function sendStoreDelete(key: string, versionId: string | undefined, mayDelete: () => void, client: S3Client): Promise<void> {
   mayDelete();
   try {
-    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }), limit());
-    return true;
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key, ...(versionId ? { VersionId: versionId } : {}) }), shortLimit());
   } catch (err) {
     const status = httpStatusOf(err) ?? 0;
     if (status >= 400 && status < 500 && status !== 408) throw err; // refused
@@ -399,16 +522,45 @@ export async function deleteStoreObject(o: StoredObject, mayDelete: () => void, 
   }
 }
 
+/**
+ * Deletes one object of the deduplicated store — for its collector (GcAccess.remove in store/gc.ts) only,
+ * which knows that no backup lists it — with all its versions on a bucket with Object Lock. Refuses it when one
+ * of them is locked or cannot be read; false = stored again or gone since the listing. `client`: see sendStoreDelete.
+ */
+export async function deleteStoreObject(o: StoredObject, mayDelete: () => void, client: S3Client): Promise<boolean> {
+  const { key } = o;
+  if (!key.startsWith(OBJECTS_PREFIX)) throw new Error(`not an object of the backup store: ${key}`);
+  const versions = await assertDeletable(key, client);
+  const head = await headOf(key, client);
+  if (head === 'gone') return false;
+  // HEAD has whole seconds, the listing may have milliseconds; what is due is at least a day old
+  if (!head.LastModified || !o.modified || Math.abs(head.LastModified.getTime() - o.modified.getTime()) >= 2_000) return false;
+  await removeKey(versions, (id) => sendStoreDelete(key, id, mayDelete, client));
+  return true;
+}
+
 /** What the collector needs besides the store: deletes over one client, and why it must not run (null = it may). */
 export function collectorAccess(): GcAccess {
   const client = getClient({ maxAttempts: 1 });
   return {
     remove: (o, mayDelete) => deleteStoreObject(o, mayDelete, client),
+    locked: async (key, versionId) => (await objectRetention(key, client, versionId)) !== null,
+    async* superseded(before, after) {
+      if (!(await bucketLockState()).available) return;
+      // the few work lists first and always, `after` is the place among the objects
+      for (const prefix of [STORE_LISTS_PREFIX, OBJECTS_PREFIX]) {
+        for await (const { key, data } of versionsBelow(prefix, client, prefix === OBJECTS_PREFIX ? after : null)) {
+          const old = data.filter((_, i) => i > 0 && (data[i - 1]!.modified?.getTime() ?? Infinity) <= before);
+          if (old.length) yield { key, versions: old };
+        }
+      }
+    },
+    removeVersion: (key, id, mayDelete) => sendStoreDelete(key, id, mayDelete, client),
     async refusal() {
-      if ((await loadObjectLockSettings()).enabled) return 'Die Objektsperre (Object Lock) ist eingeschaltet';
       const state = await bucketLockState(true);
-      if (state.available) return 'Der Backup-Bucket hat eine Objektsperre (Object Lock)';
-      return state.reason === 'unreachable' ? 'Der Sperrstatus des Backup-Buckets ist nicht lesbar' : null;
+      if (state.available) return null;
+      if (state.reason === 'unreachable') return 'Der Sperrstatus des Backup-Buckets ist nicht lesbar';
+      return (await loadObjectLockSettings()).enabled ? 'Die Objektsperre (Object Lock) ist eingeschaltet, aber der Backup-Bucket unterstützt sie nicht' : null;
     },
   };
 }
@@ -468,8 +620,7 @@ export async function readPlainRange(s3Key: string, offset: number, length: numb
 export async function deleteObject(s3Key: string): Promise<void> {
   // objects of the deduplicated store belong to many backups: only its collector may remove them
   if (isStoreKey(s3Key)) throw new Error(`refused to delete an object of the backup store: ${s3Key}`);
-  // 10.13: never "delete" a locked object (on a lock bucket it would only get a delete marker)
-  await assertDeletable(s3Key);
   const client = getClient();
-  await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: s3Key }));
+  // 10.13: never "delete" a locked object; a plain delete on a lock bucket would only add a delete marker and free nothing
+  await removeKey(await assertDeletable(s3Key, client), (id) => client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: s3Key, ...(id ? { VersionId: id } : {}) })));
 }
