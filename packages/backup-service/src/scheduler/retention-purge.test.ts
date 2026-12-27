@@ -9,7 +9,6 @@ import { addFullRun, audits, day, fakeRedis, jobs, resetDb, schedules, settings,
 
 const { dailyExpiry, expireRuns, isArchivePinned, isJobPinned, parsePinNote, previewExpiry, setManualRetention, setRunPin } = await import('./backup-runs.js');
 const { finishScheduleRun } = await import('./index.js');
-const { BackupObjectLockedError } = await import('../upload/object-lock.js');
 
 const S = { id: 's', name: 'Nightly' };
 const job = (id: string): Row | undefined => jobs.rows.find((j) => j.id === id);
@@ -37,19 +36,22 @@ test('10.10.2: all expired jobs go in one run; each mailbox keeps its newest arc
   assert.equal(deleted.length, removed);
 });
 
-test('10.13: an expired backup still under Object Lock retention is kept (job row and object)', async () => {
-  jobs.add({ id: 'old-locked', scheduleId: 's', userId: 'u1', createdAt: day(1), downloadUrl: 'k/locked.zip' });
+test('an expired backup the storage refuses to delete is kept (job row and object), the others go, the next pass tries again', async () => {
+  jobs.add({ id: 'old-refused', scheduleId: 's', userId: 'u1', createdAt: day(1), downloadUrl: 'k/refused.zip' });
   jobs.add({ id: 'old-free', scheduleId: 's', userId: 'u2', createdAt: day(1), downloadUrl: 'k/free.zip' });
   jobs.add({ id: 'new-1', scheduleId: 's', userId: 'u1', createdAt: day(40), downloadUrl: 'k/n1.zip' });
   jobs.add({ id: 'new-2', scheduleId: 's', userId: 'u2', createdAt: day(40), downloadUrl: 'k/n2.zip' });
+  const problems: string[] = [];
   const removed = await expireRuns(S, { retentionDays: 30 }, day(41), {
-    ...deps,
-    deleteObject: async (k) => { if (k === 'k/locked.zip') throw new BackupObjectLockedError(k, day(60), 'COMPLIANCE'); },
+    ...deps, onProblem: (p) => problems.push(p),
+    deleteObject: async (k) => { if (k === 'k/refused.zip') throw Object.assign(new Error('Access Denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); },
   });
   assert.equal(removed, 1);
-  assert.equal(job('old-locked')!['downloadUrl'], 'k/locked.zip', 'locked backup kept until its retention ends');
-  assert.deepEqual([job('old-locked')!['keepReasons'], job('old-locked')!['expiresAt']], [['locked'], day(60)]);
+  assert.equal(job('old-refused')!['downloadUrl'], 'k/refused.zip');
+  assert.deepEqual([job('old-refused')!['status'], job('old-refused')!['keepReasons'], problems.length], ['COMPLETED', ['delete-failed'], 1]);
   assert.deepEqual([job('old-free')!['status'], job('old-free')!['downloadUrl']], ['EXPIRED', null], 'the row stays for the calendar, without its archive');
+  assert.equal(await expireRuns(S, { retentionDays: 30 }, day(42), deps), 1);
+  assert.deepEqual([job('old-refused')!['downloadUrl'], deleted], [null, ['k/refused.zip']]);
 });
 
 test('a whole run expires: archives, master job, one audit row; the kept run gets reasons and a date', async () => {
@@ -182,13 +184,11 @@ test('a failed run expires nothing', async () => {
 test('preview: what would go and why the rest stays; writes and deletes nothing', async () => {
   for (const d of [1, 2, 3, 40]) addFullRun(`r${d}`, day(d, 2), ['a', 'b']);
   const before = JSON.stringify(jobs.rows, (_k, v) => (typeof v === 'bigint' ? String(v) : v));
-  const p = await previewExpiry('s', { retentionDays: 1, keepLast: 2 }, day(41), {
-    since: day(0), retention: async (k) => (k.includes('/r1/') ? { until: null, mode: 'LEGAL_HOLD' } : null),
-  });
+  const p = await previewExpiry('s', { retentionDays: 1, keepLast: 2 }, day(41), { since: day(0) });
   assert.deepEqual(p.runs.map((r) => [r.id, r.keepReasons, r.expiringArchives]), [
-    ['r40', ['last', 'age', 'newest'], 0], ['r3', ['last'], 0], ['r2', [], 2], ['r1', ['locked'], 0],
+    ['r40', ['last', 'age', 'newest'], 0], ['r3', ['last'], 0], ['r2', [], 2], ['r1', [], 2],
   ]);
-  assert.deepEqual(p.expiring, { runs: 1, archives: 2, bytes: 200 });
+  assert.deepEqual(p.expiring, { runs: 2, archives: 4, bytes: 400 });
   assert.equal(p.lastRunBytes, 200);
   assert.equal(p.includesNextRun, false, 'only stored runs are judged');
   assert.equal(JSON.stringify(jobs.rows, (_k, v) => (typeof v === 'bigint' ? String(v) : v)), before);

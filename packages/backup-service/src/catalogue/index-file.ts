@@ -81,8 +81,6 @@ export interface SnapshotMeta extends Omit<IndexMeta, 'archiveSha256'> {
   totals: { messages: number; logicalBytes: number; newObjects: number; newBytes: number };
   caseReference: string | null;
   warnings: string[];
-  /** Object Lock every listed object had when the index was written; missing = none was asked for. */
-  lock?: { mode: string; until: string };
   /** The ZIP archive this backup was taken over from, and its SHA-256. */
   importedFrom?: { key: string; sha256: string };
 }

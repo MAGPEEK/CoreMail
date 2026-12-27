@@ -99,7 +99,7 @@ export function BackupSettingsPage() {
         {tab === 'schedules' && <Schedules editing={editing} setEditing={setEditing} onStarted={showProgress} />}
         {tab === 'retention' && <RetentionTab canWriteManual={orgAdmin} />}
         {tab === 'storage' && <StorageBudget canWrite={orgAdmin} />}
-        {tab === 'protection' && <ProtectionTab canWrite={orgAdmin} />}
+        {tab === 'protection' && <ProtectionTab />}
       </Tabs>
     </div>
   );

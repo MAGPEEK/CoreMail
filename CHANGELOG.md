@@ -18,6 +18,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Changed
 - Backups, tab "Speicher": **tidied up to two cards**. "Belegung und Prognose" shows the free space as one figure, one line that says whether the next monthly ZIP copy fits and what stays free after it, and one bar (backups, other data, next ZIP copy, free). The limit is one row; its field appears on demand. The explanatory texts, the three repeated figures and the card about the steps of a run are gone. What goes to the external storage is chosen directly on its card.
+- Backups: **on a bucket that keeps versions, a deleted backup goes with all its versions**, also when the bucket has no Object Lock. Before, such a bucket kept the deleted backups as old versions. The storage account needs the rights to list and to delete object versions there; when the versions cannot be listed, nothing is deleted. See `docs/backup.md` 4a.
+- Backups: a delete the storage refuses stops nothing else. The backup stays listed and is tried again with the next run, the others go, and the notice to the administrators names both causes (still locked in the storage, or a missing right). The import of old ZIP backups takes such a backup over and deletes its ZIP file later.
+
+### Removed
+- **BREAKING:** **Object Lock for backups** ("Objektsperre", added in 10.13.0) completely:
+  - Admin panel: the card in the tab "Schutz", the lock state in the list of runs. The tab keeps the state of the encryption.
+  - Admin API: `GET` / `PUT /api/v1/admin/backups/object-lock` answer 404. `GET /admin/backups/runs` no longer returns `lock`, and the keep reason `locked` is gone. The codes `SNAPSHOT_OBJECT_LOCK`, `STORE_OBJECT_LOCK` and `LOCK_STATE_UNKNOWN` and the answer 409 with `retainUntil` no longer exist: a delete the storage refuses answers 502 `BACKUP_DELETE_FAILED`.
+  - Setting `BACKUP_LOCK_PERIOD_DAYS`, the extension of locks by later backups, and the e2e step `backup-lock`.
+  - Stays: the columns `backup_settings.objectLockEnabled`, `objectLockMode` and `objectLockDays`, unused, so that the update drops no data. The external storage still refuses a bucket that keeps versions (`COPY_TARGET_VERSIONED`).
+  - **If you used it:** new backups are no longer locked. Locks already set on objects run in the storage until their date; CoreMail cannot lift or shorten them. Until then the storage refuses to delete these backups, the administrators get a notice, and they go by themselves with the first run after the date. While many objects are locked, the clean-up of the incremental store may ask for a confirmation (more than 20 % of the objects due). If backups must stay protected against deletion, set a retention rule on the bucket in the storage itself.
 
 ---
 

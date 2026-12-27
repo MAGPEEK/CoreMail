@@ -15,7 +15,7 @@ import { PassThrough } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { audits, jobs, schedules, settings, fakeRedis, day } from '../test-support/fake-db.js';
-import { s3Hold, s3Lock, s3Objects, s3Requests } from '../test-support/fake-s3.js';
+import { s3Hold, s3Objects, s3Requests } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const objects = new Map<string, Buffer>();
@@ -41,7 +41,7 @@ const { runFullBackup, runSingleMailboxBackup } = await import('../scheduler/ind
 const { dailyExpiry, expireRuns, loadRuns, setRunPin } = await import('../scheduler/backup-runs.js');
 const { listRuns } = await import('../scheduler/run-list.js');
 const { LOCK_KEYS } = await import('../scheduler/locks.js');
-const { readPlainRange, streamObject, backupKeyring, bucketLockState, uploadToS3 } = await import('../upload/s3.js');
+const { readPlainRange, streamObject, backupKeyring, uploadToS3 } = await import('../upload/s3.js');
 const { HEADER_LENGTH, openDecryptedStream } = await import('../crypto/backup-crypto.js');
 const { deleteArchive } = await import('../catalogue/build-index.js');
 const { indexKeyOf, readIndexRows } = await import('../catalogue/index-file.js');
@@ -570,7 +570,7 @@ test('an old archive (no index, no manifest) is indexed by a job on the first op
   assert.deepEqual([m.items[0].subject, m.items[0].from, m.items[0].received], ['Akte', { name: 'Carol', address: 'carol@x.test' }, '2026-11-04T10:00:00.000Z']);
 
   assert.ok(![...(await loadRuns(null)).runs].some((r) => r.id === first.jobId));
-  assert.ok(!(await listRuns({}, new Date(), { since: day(0), retention: async () => null })).items.some((r) => r.scope === 'index'));
+  assert.ok(!(await listRuns({}, new Date(), { since: day(0) })).items.some((r) => r.scope === 'index'));
   assert.equal(await setRunPin(first.jobId, { userId: 'admin', note: null }), 'not-found');
   row['createdAt'] = day(0);
   await dailyExpiry(day(30), { redis: redis as never });
@@ -617,24 +617,16 @@ test('deleting an archive by its key removes its index', async () => {
   assert.ok(!s3Objects.has(key) && !s3Objects.has(indexKeyOf(key)));
 });
 
-test('full backup: every archive has its index with the same Object Lock date; expiry removes both', async () => {
-  s3Lock.enabled = true;
-  await bucketLockState(true);
-  settings.add({ id: 'singleton', objectLockEnabled: true, objectLockMode: 'GOVERNANCE', objectLockDays: 5, manualRetentionDays: null });
-  s3Requests.length = 0;
+test('full backup: every archive has its index; expiry removes both', async () => {
   const full = await runFullBackup({ scheduleId: 's-exp' });
   assert.equal((await full.done).status, 'COMPLETED');
   const children = jobs.rows.filter((j) => j['parentJobId'] === full.jobId);
   assert.equal(children.length, 3);
   for (const c of children) {
     const key = c['downloadUrl'] as string;
-    const puts = [key, indexKeyOf(key)].map((k) => s3Requests.find((q) => q.method === 'PUT' && q.key === k)?.lockUntil);
-    assert.ok(puts[0] && puts[0] === puts[1], `${puts.join()}`);
+    assert.ok(s3Objects.has(key) && s3Objects.has(indexKeyOf(key)));
     assert.equal(c['sha256'], createHash('sha256').update(await plainOf(key)).digest('hex'), 'ties the index to this archive');
   }
-  s3Lock.enabled = false;
-  await bucketLockState(true);
-  settings.rows.length = 0;
 
   for (const j of [jobRow(full.jobId), ...children]) j['createdAt'] = day(1);
   const newer = await runFullBackup({ scheduleId: 's-exp' });

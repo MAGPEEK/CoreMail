@@ -1,6 +1,6 @@
-/** GET /backup/admin/runs: backup runs with result, retention state, pin and lock. */
+/** GET /backup/admin/runs: backup runs with result, retention state and pin. */
 import { prisma } from '@coremail/storage';
-import { jobElsewhere, jobObjectKeys, DELETE_FAILED, ELSEWHERE, loadRuns, metaOf, retentionEnforcedSince, runLocks, runResult, verdictsOf, type RunResult } from './backup-runs.js';
+import { jobElsewhere, jobObjectKeys, DELETE_FAILED, ELSEWHERE, loadRuns, metaOf, retentionEnforcedSince, runResult, verdictsOf, type RunResult } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { objectOnStore } from '../upload/s3.js';
 import type { KeepReason, RetentionPolicy, RetentionVerdict } from './retention-tiers.js';
@@ -36,7 +36,6 @@ export interface RunItem {
   keepReasons: KeepReason[];
   expiresAt: Date | null;
   pin: { at: Date; by: string | null; note: string | null } | null;
-  lock: { until: Date | null; mode: string } | null;
 }
 
 /** UTC range of `YYYY-MM-DD` (day) or `YYYY-MM` (month), or null when invalid. */
@@ -56,7 +55,7 @@ export function utcRange(value: string): { gte: Date; lt: Date } | null {
  */
 export async function listRuns(
   q: { scheduleId?: string; cursor?: string; day?: { gte: Date; lt: Date } }, now: Date = new Date(),
-  deps: { since?: Date; retention?: Parameters<typeof runLocks>[1] } = {},
+  deps: { since?: Date } = {},
 ): Promise<{ items: RunItem[]; nextCursor: string | null }> {
   const page = await prisma.backupJob.findMany({
     where: {
@@ -79,7 +78,6 @@ export async function listRuns(
   const settings = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
 
   const parts = rows.map((r) => [r, ...children.filter((c) => c.parentJobId === r.id)].filter((j) => j.downloadUrl));
-  const locks = await runLocks(rows.map((r, i) => ({ id: r.id, key: r.scope === 'restore' ? null : parts[i]!.at(-1)?.downloadUrl ?? null })), deps.retention);
   // told by one job of the run that names something (also a failed copy); a look at the storage only after it was changed
   const elsewhere = await Promise.all(rows.map((r) => {
     const named = r.scope === 'restore' ? undefined : [r, ...children.filter((c) => c.parentJobId === r.id)].filter((j) => jobObjectKeys(j).length).at(-1);
@@ -91,7 +89,7 @@ export async function listRuns(
     const policy: RetentionPolicy | null = id ? schedules.get(id) ?? null
       : settings?.manualRetentionDays ? { retentionDays: settings.manualRetentionDays } : null;
     const since = deps.since ?? await retentionEnforcedSince(id, now, false);
-    for (const [run, v] of verdictsOf(await loadRuns(id), policy, now, since, locks)) verdicts.set(run, v);
+    for (const [run, v] of verdictsOf(await loadRuns(id), policy, now, since)) verdicts.set(run, v);
   }
 
   // an incomplete mailbox (messages that could not be read) is listed with its reason too
@@ -123,7 +121,6 @@ export async function listRuns(
       keepReasons: [...v?.keepReasons ?? [], ...(r.keepReasons.includes(DELETE_FAILED) ? [DELETE_FAILED] : []), ...(elsewhere[i] ? [ELSEWHERE] : [])],
       expiresAt: elsewhere[i] ? null : v?.expiresAt ?? null,
       pin: r.pinnedAt ? { at: r.pinnedAt, by: emailOf(r.pinnedBy), note: r.pinNote } : null,
-      lock: locks.get(r.id) ?? null,
     };
   });
   return { items, nextCursor: page.length > RUNS_PAGE ? rows.at(-1)!.id : null };

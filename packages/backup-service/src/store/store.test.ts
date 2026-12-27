@@ -1,6 +1,6 @@
 /**
  * Deduplicated backup store, pure parts: object names, object codec, and the
- * rules around the new format (keys, schedules, Object Lock refusal).
+ * rules around the new format (keys, schedules).
  * The run itself is in snapshot.test.ts and restore/restore-roundtrip.test.ts.
  * Run: node --import tsx --test src/store/store.test.ts  (in packages/backup-service)
  */
@@ -81,7 +81,6 @@ test('object reader: wrong content under a name fails the hash check; a foreign 
   const bucket = new Map<string, Buffer>();
   const io = {
     head: async (k: string) => bucket.get(k)?.length ?? null,
-    extendLock: async () => null,
     put: async (k: string, d: Buffer) => { bucket.set(k, d); },
     get: async (k: string) => { const d = bucket.get(k); if (!d) throw new Error(`NoSuchKey ${k}`); return d; },
     list: async function* () { /* unused */ },

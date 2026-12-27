@@ -335,7 +335,6 @@ test('a copy on the external storage is stored, read back, restored from and del
   await writeFile(file, plain);
   const stored = await uploadToS3(file, externalKey('full-backup/2026-03-01/run1/anna_at_ex.test.zip', folderId()), 'application/zip');
   assert.equal(stored.key, `full-backup/2026-03-01/run1.ext.${folderId()}/anna_at_ex.test.zip.enc`);
-  assert.deepEqual(stored.lock, {});
   assert.ok((await objectSize(stored.key))! > plain.length); // encrypted on the target
   const dl = await openBackupDownload(stored.key);
   assert.deepEqual([dl.filename, dl.contentType], ['anna_at_ex.test.zip', 'application/zip']);

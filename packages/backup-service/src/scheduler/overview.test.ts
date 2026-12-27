@@ -137,31 +137,30 @@ test('/overview is cached per month until something changes', async () => {
   clearOverviewCache();
 });
 
-test('/runs: state, reasons, pin, lock, failures; a day also lists its restores', async () => {
+test('/runs: state, reasons, pin, failures; a day also lists its restores', async () => {
   seed();
-  const deps = { since: day(0), retention: async (k: string) => (k.includes('/r1/') ? { until: day(50), mode: 'GOVERNANCE' } : null) };
+  const deps = { since: day(0) };
   const { items, nextCursor } = await listRuns({}, NOW, deps);
   assert.equal(nextCursor, null);
   assert.deepEqual(items.map((r) => [r.id, r.result, r.expired, r.archives, r.sizeBytes, r.keepReasons]), [
     ['dead', 'failed', false, 0, 0, []],
     ['r2', 'partial', false, 2, 150, ['age', 'pinned', 'newest']],
-    ['r1', 'ok', false, 1, 100, ['age', 'locked']],
+    ['r1', 'ok', false, 1, 100, ['age']],
     ['r0', 'ok', true, 0, 0, []],
   ]);
-  const [, r2, r1] = items;
+  const [, r2] = items;
   assert.deepEqual(r2!.pin, { at: day(8, 9), by: 'adm@ex.test', note: 'case' });
   assert.deepEqual(r2!.failures, [{ userId: 'b', email: 'b@ex.test', error: 'boom' }]);
   assert.deepEqual([r2!.scheduleName, r2!.mailboxes, r2!.expiresAt], ['Nightly', { total: 3, failed: 1 }, null]);
-  assert.deepEqual([r1!.lock, r1!.expiresAt], [{ until: day(50), mode: 'GOVERNANCE' }, day(50)]);
   const onDay = await listRuns({ day: utcRange('2026-01-09')! }, NOW, deps);
   assert.deepEqual(onDay.items.map((r) => r.id), ['res', 'dead', 'r2']);
 });
 
 test('/runs pages by cursor; dates are validated', async () => {
   for (let d = 0; d < 60; d++) addFullRun(`r${d}`, day(d), ['a']);
-  const one = await listRuns({ scheduleId: 's' }, day(61), { since: day(0), retention: async () => null });
+  const one = await listRuns({ scheduleId: 's' }, day(61), { since: day(0) });
   assert.equal(one.items.length, 50);
-  const two = await listRuns({ cursor: one.nextCursor! }, day(61), { since: day(0), retention: async () => null });
+  const two = await listRuns({ cursor: one.nextCursor! }, day(61), { since: day(0) });
   assert.deepEqual([two.items.length, two.items[0]!.id, two.nextCursor], [10, 'r9', null]);
   assert.deepEqual(one.items[0]!.keepReasons, [], 'the schedule is gone: no rule, kept until deleted');
   for (const bad of ['2026-02-30', '2026-13', 'x', '2026-1-1']) assert.equal(utcRange(bad), null, bad);

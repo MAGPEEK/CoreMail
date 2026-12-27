@@ -15,8 +15,8 @@ import { indexKeyOf, placeRows, positionOf, writeIndexFile, type Catalogue, type
 const log = createLogger('backup:index');
 
 /** Uploads a written index next to its archive; returns the stored key. */
-export async function uploadIndex(file: string, archiveKey: string, lock: Awaited<ReturnType<typeof uploadToS3>>['lock']): Promise<string> {
-  return (await uploadToS3(file, `${archiveKey.replace(/\.enc$/, '')}.index`, 'application/gzip', { lock })).key;
+export async function uploadIndex(file: string, archiveKey: string): Promise<string> {
+  return (await uploadToS3(file, `${archiveKey.replace(/\.enc$/, '')}.index`, 'application/gzip')).key;
 }
 
 /**
@@ -34,8 +34,7 @@ export function archiveKeys(key: string): string[] {
 }
 
 /**
- * Uploads a finished export and, for a ZIP, its index with the same Object Lock
- * date; removes the plaintext file. An index that cannot be written never fails
+ * Uploads a finished export and, for a ZIP, its index; removes the plaintext file. An index that cannot be written never fails
  * the backup: it is built when the backup is opened for the first time.
  */
 export async function storeArchive(
@@ -52,7 +51,7 @@ export async function storeArchive(
       await zip.close(); // only the directory is needed
       const rows = placeRows(catalogue.rows, zip.entries);
       await writeIndexFile(file, { archiveKey: stored.key, archiveSha256: sha256, created: catalogue.createdAt.toISOString(), skipped: catalogue.skipped, ...await owner() }, rows);
-      return { key: stored.key, sha256, extraKeys: [await uploadIndex(file, stored.key, stored.lock)] };
+      return { key: stored.key, sha256, extraKeys: [await uploadIndex(file, stored.key)] };
     } catch (err) {
       log.warn({ err, key: stored.key }, 'Backup index not stored — built when the backup is opened');
       return { key: stored.key, sha256, extraKeys: [] };

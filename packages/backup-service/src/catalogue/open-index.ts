@@ -160,8 +160,7 @@ async function buildIndex(archive: ArchiveRef, stream: Readable, size: number, o
         });
       }
     }
-    // no Object Lock: it holds nothing the locked archive does not, and must not outlive the archive's lock
-    await uploadIndex(file, archive.key, {});
+    await uploadIndex(file, archive.key);
     if (await objectSize(archive.key) === null) await deleteObject(indexKey); // the archive went meanwhile
     return rows.length;
   } finally {

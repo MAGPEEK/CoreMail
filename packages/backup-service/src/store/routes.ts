@@ -15,18 +15,10 @@ import { GcRefusedError, startGc } from './gc.js';
 import { importState, startImport, stopImport } from './import.js';
 import { SNAPSHOT_SUFFIX } from './object-codec.js';
 import { fetchPim, openSnapshot, sendSnapshotZip } from './snapshot-read.js';
-import { SnapshotRefusedError } from './snapshot.js';
 
 const log = createLogger('backup:store');
 
 const IMPORT_FORBIDDEN = 'Nur die Organisationsverwaltung darf alte Sicherungen in den neuen Speicher übernehmen';
-
-/** 409 for an incremental backup that could not be locked although Object Lock is on; false = another error. */
-export function sendSnapshotRefusal(res: Response, err: unknown): boolean {
-  if (!(err instanceof SnapshotRefusedError)) return false;
-  res.status(409).json({ error: err.message, code: 'SNAPSHOT_OBJECT_LOCK' });
-  return true;
-}
 
 /**
  * Sends an incremental backup as a ZIP archive in the layout of a classic ZIP backup,

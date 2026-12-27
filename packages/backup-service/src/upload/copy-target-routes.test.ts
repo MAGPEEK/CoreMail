@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { RequestHandler } from 'express';
 import { day, fakeRedis, jobs, resetDb, settings } from '../test-support/fake-db.js';
-import { s3Lock, s3Objects, s3Versions } from '../test-support/fake-s3.js';
+import { s3Objects, s3Versioning, s3Versions } from '../test-support/fake-s3.js';
 
 type Row = Record<string, unknown>;
 const { registerCopyTargetRoutes } = await import('./copy-target-routes.js');
@@ -42,7 +42,7 @@ const eager = await serve({ allowed: () => true, mounted: async () => true, chec
 
 let dir = '';
 beforeEach(async () => {
-  resetDb(); resetTargetCache(); s3Objects.clear(); s3Versions.clear(); s3Lock.enabled = false; role = 'ORGANIZATION_MANAGEMENT';
+  resetDb(); resetTargetCache(); s3Objects.clear(); s3Versions.clear(); s3Versioning.enabled = false; role = 'ORGANIZATION_MANAGEMENT';
   dir = await mkdtemp(join(tmpdir(), 'copy-routes-'));
   process.env['BACKUP_COPY_PATH'] = dir;
   process.env['BACKUP_STORAGE_ALLOW_INSECURE'] = 'true'; // the object store of the tests speaks plain HTTP
@@ -152,12 +152,12 @@ test('check: an address of this host, a closed port and a wrong login give one a
   web.close();
   assert.deepEqual(anyWeb.json, blocked.json);
 
-  s3Lock.enabled = true; // the bucket keeps versions: a deleted copy would only be hidden
+  s3Versioning.enabled = true; // the bucket keeps versions: a deleted copy would only be hidden
   const versioned = await local('PUT', s3());
   assert.deepEqual([versioned.status, versioned.json['code']], [422, 'COPY_TARGET_VERSIONED']);
   assert.equal(settings.rows.length, 0);
 
-  s3Lock.enabled = false;
+  s3Versioning.enabled = false;
   const ok = await local('PUT', s3());
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.json['target'], { kind: 's3', mode: 'overflow', hostKey: '', endpoint: process.env['S3_ENDPOINT'], region: 'us-east-1', bucket: 'copies', accessKey: 'AK', hasSecret: true });

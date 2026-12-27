@@ -7,21 +7,11 @@ import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { encryptReadable, openDecryptedStream, type BackupKey, type BackupKeyring } from '../crypto/backup-crypto.js';
 import { decodeObject, objectNamer } from './object-codec.js';
-import type { ObjectLock } from '../upload/object-lock.js';
 
 export interface StoreIo {
   /** Stored size in bytes; null = no such object. */
   head(key: string): Promise<number | null>;
-  /**
-   * Stores `data`, locked from the first moment on. A lock the key already has is carried over when it is longer
-   * or stricter. `ifAbsent` = the caller found no such object: one stored meanwhile is kept and locked instead.
-   */
-  put(key: string, data: Buffer, opts?: { lock?: ObjectLock | undefined; ifAbsent?: boolean }): Promise<void>;
-  /**
-   * Like `head`, and the object is locked at least like `lock` afterwards. 'store-again' = the storage does not
-   * let its lock be changed (another mode): only a new copy can have the lock. Anything else that fails is thrown.
-   */
-  extendLock(key: string, lock: ObjectLock): Promise<number | null | 'store-again'>;
+  put(key: string, data: Buffer): Promise<void>;
   get(key: string): Promise<Buffer>;
   /** Fails when the listing cannot be read to its end. `modified` missing = the store did not say. */
   list(prefix: string): AsyncIterable<{ key: string; size: number; modified?: Date }>;

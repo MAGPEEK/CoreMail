@@ -44,7 +44,7 @@ test('German and English texts use the same placeholders', () => {
 
 test('retention state of a run', () => {
   const now = new Date('2026-12-26T12:00:00Z');
-  const run = (o: object) => retentionChips({ expired: false, archives: 1, keepReasons: [], expiresAt: null, pin: null, lock: null, ...o }, now).map((c) => c.key);
+  const run = (o: object) => retentionChips({ expired: false, archives: 1, keepReasons: [], expiresAt: null, pin: null, ...o }, now).map((c) => c.key);
   assert.deepEqual(run({ expired: true, archives: 0 }), ['bkp_state_expired']);
   assert.deepEqual(run({ archives: 0 }), []);
   assert.deepEqual(run({}), ['bkp_state_until_deleted']);
@@ -53,12 +53,8 @@ test('retention state of a run', () => {
   assert.deepEqual(run({ keepReasons: ['delete-failed'], expiresAt: '2026-12-20T00:00:00Z' }), ['bkp_state_delete_failed']);
   assert.deepEqual(run({ keepReasons: ['daily', 'elsewhere'], expiresAt: null }), ['bkp_state_elsewhere']);
   assert.deepEqual(run({ keepReasons: ['newest'] }), ['bkp_state_newest']);
-  assert.deepEqual(run({ keepReasons: ['locked'], lock: { until: '2027-01-01T00:00:00Z', mode: 'GOVERNANCE' }, expiresAt: '2027-01-01T00:00:00Z' }),
-    ['bkp_state_locked', 'bkp_state_expires']);
-  assert.deepEqual(run({ lock: { until: null, mode: 'LEGAL_HOLD' } }), ['bkp_state_locked_open']);
-  assert.deepEqual(run({ lock: { until: '2026-12-01T00:00:00Z', mode: 'GOVERNANCE' } }), ['bkp_state_until_deleted'], 'an ended lock is no lock');
   const chips = retentionChips({
-    expired: false, archives: 2, keepReasons: ['daily', 'weekly', 'age', 'pinned'] as KeepReason[], expiresAt: null, lock: null,
+    expired: false, archives: 2, keepReasons: ['daily', 'weekly', 'age', 'pinned'] as KeepReason[], expiresAt: null,
     pin: { at: '2026-12-01T00:00:00Z', by: null, note: null },
   }, now);
   assert.deepEqual(chips.map((c) => c.key), ['bkp_state_pinned', 'bkp_state_keep']);

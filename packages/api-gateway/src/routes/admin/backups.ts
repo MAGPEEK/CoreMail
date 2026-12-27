@@ -384,22 +384,6 @@ adminBackupsRouter.get('/encryption', async (req: Request, res: Response) => {
   await forward(req, res, 'GET', '/backup/admin/encryption');
 });
 
-// 10.13 — S3 Object Lock for stored backups (settings + bucket capability); the
-// backup-service lets only ORGANIZATION_MANAGEMENT change it
-adminBackupsRouter.get('/object-lock', async (req: Request, res: Response) => {
-  await forward(req, res, 'GET', '/backup/admin/object-lock');
-});
-
-adminBackupsRouter.put('/object-lock', async (req: Request, res: Response) => {
-  const b = (req.body ?? {}) as Record<string, unknown>;
-  const changes = { enabled: b['enabled'], mode: b['mode'], days: b['days'] };
-  const status = await forward(req, res, 'PUT', '/backup/admin/object-lock', JSON.stringify(changes));
-  // audited only once the backup-service accepted it (a refused PUT changed nothing)
-  if (status >= 200 && status < 300) {
-    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.object-lock.update', targetType: 'backup_settings', changes, ...auditContext(req) });
-  }
-});
-
 // v3.18.26 — backup schedules CRUD
 adminBackupsRouter.get('/schedules', async (req: Request, res: Response) => {
   await forward(req, res, 'GET', '/backup/admin/schedules');
