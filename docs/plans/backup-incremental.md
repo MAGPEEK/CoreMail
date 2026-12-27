@@ -290,6 +290,8 @@ too, as a small change of its own that does not depend on any stage of this plan
 - `scripts/decrypt-backup.mjs` gets the same check, so the offline path also hands out the
   plain file; an older copy of the script hands out a `.gz` that any tool unpacks —
   `docs/backup.md` says so.
+- The recorded hash of an MBOX backup (`BackupJob.sha256`, used with a case reference) stays
+  the hash of the plain file that is handed out, taken before compression.
 - Expected saving: as for mail in general, about a fifth to a quarter for MBOX; the object list
   (text lines of keys and hashes) shrinks by more than half. Not measured.
 - Tests: round trip for both; old uncompressed object still restores; the download is
@@ -685,6 +687,9 @@ room has to be told to CoreMail.
      incremental backups are never touched by this.
   Never done: deleting the previous copy first to make room (decision 17), and
   never a partial copy presented as complete.
+  The same holds when the external target has no room either (its own budget or the free space
+  it reports): the copy is skipped with the warning and is **not** written to the main bucket.
+  While no copy has ever succeeded, the Übersicht says "Keine zweite Kopie vorhanden" instead.
 - **Without a budget** (setting empty, nothing reported): the copy runs as planned and the form
   says that CoreMail cannot see how much room is left.
 - The same check guards "Empfohlene Sicherung einrichten" and the Object Lock form: both show
@@ -725,7 +730,9 @@ makes it a better second copy: other hardware, other credentials.
   are encrypted as everywhere; the target never needs the key.
 - Target unreachable at run time → the run fails with that reason and is retried by the normal
   rule; it does **not** fall back to the main bucket (that would fill it unasked).
-- Object Lock on the external bucket is honoured with the same rules; a folder has none.
+- Object Lock on the external bucket is honoured with the same rules; a folder and WebDAV have
+  none. The form says so when such a target is chosen: "Kopien auf diesem Ziel sind nicht
+  schreibgeschützt" — also when Object Lock is on for the main bucket.
 - Not included: the incremental store on the external target, more than one external target.
 
 Data model (additive): `BackupSettings.storageBudgetBytes BigInt?`, `BackupSettings.copyTarget
@@ -970,7 +977,7 @@ whoever ships second adapts the shared index reader.
    format is compressed before encryption (section "Compression").
 5. **2026-12-26 — no format field; new schedules back up only what is new.** Asked whether the
    form "Neuer Zeitplan" gets a field "Art der Sicherung", the user answered "Nur neues". Read
-   as (the lead session's reading, not the user's words): no choice field in the BCP; a new
+   as (the reading of the sibling session that planned the backup page, not the user's words): no choice field in the BCP; a new
    schedule is always incremental; the classic ZIP full copy runs only as the monthly second
    copy. Existing ZIP schedules, the API and the CLI keep working — section K.
 6. **2026-12-26 — the existing compression is enough.** Asked whether "compressed" means the
@@ -1017,7 +1024,7 @@ whoever ships second adapts the shared index reader.
     ("Ja, komprimieren"). Compressed in storage, handed out uncompressed as before (section
     "Compression"); a small change of its own, MINOR.
 
-## Contradictions between the decisions (checked after decision 15)
+## Contradictions between the decisions (checked after decision 21)
 
 - *Space rule ↔ monthly ZIP copy, Object Lock on ZIP until stage 3, no automatic switch of old
   schedules*: three places where the user knowingly chose safety or stability over space
@@ -1035,6 +1042,50 @@ whoever ships second adapts the shared index reader.
 - *Import (decision 11) ↔ Object Lock (decision 13)*: an installation with Object Lock has
   locked ZIPs; they are imported only after their date. Consistent, but for such installations
   the saving comes late.
+- *Skip with a warning (decision 17) ↔ the copy as safety net (decisions 3, 8) and incremental
+  as default (decision 2)*: the copy can get older month after month, and when even the first
+  one does not fit there is no second copy at all — while the store holds every message once.
+  The user chose this over a full bucket. The Übersicht therefore tells "Zweite Kopie
+  ausgesetzt" (with its age) apart from "Keine zweite Kopie vorhanden"; both stay until a copy
+  has succeeded (section N).
+- *External storage (decision 18) ↔ Object Lock (decision 13, section F)*: only an object store
+  target can lock. A copy on WebDAV or in a mounted folder is not write-protected, also when
+  Object Lock is on for the main bucket. No contradiction, but the form has to say it (added
+  to section N).
+- *External storage ↔ skip (decision 17)*: the plan did not say what happens when the external
+  target is full as well. Now: skipped with the same warning, never back to the main bucket
+  (added to section N).
+- *External storage ↔ "only the newest copy" (decision 9)*: a copy goes to the external target
+  only when it does not fit in the main bucket, so the previous copy can lie in the other
+  place. It is removed there after the new one is verified, as in section L; the job row
+  records the place. Consistent.
+- *External storage ↔ encryption*: archives are encrypted before they leave, the target never
+  gets the key, and its address and secret are set by ORGANIZATION_MANAGEMENT only. Consistent.
+  The copy on other hardware helps after a loss only when the backup key is kept apart from the
+  server too — the existing rule of `docs/backup.md`.
+- *"Everything a network storage box can do" (decision 18) ↔ what is offered*: SFTP is left out
+  by the user (decision 19). Plain FTP and WebDAV without TLS are left out by this plan, not by
+  a decision (password and data unprotected on the wire); SMB and NFS only through a mounted
+  folder. Three limits to "everything", the last two for safety.
+- *Manual ZIPs are imported (decision 20) ↔ evidence, pins, the independent copy*: archives
+  with a case reference stay files, so no recorded evidence hash loses its file. A pinned
+  manual ZIP without a case reference is imported; the pin stays on the same job row, but the
+  one file with one fixed hash is gone — its old hash is kept in the row, and a later download
+  is built on the fly and has no fixed hash (per-message hashes stay). And after the import a
+  manual backup depends on the shared store like every snapshot: the monthly copy is then the
+  only copy that does not. Known consequences of the decision, not contradictions.
+- *Compressed MBOX (decision 21) ↔ import (decisions 11, 20)*: MBOX backups are never imported,
+  old or new, manual or scheduled; they stay files. Old uncompressed ones are not rewritten and
+  go by their expiry — a small, shrinking exception to the space rule.
+- *Compressed MBOX ↔ evidence hash*: an MBOX export can carry a case reference. Its recorded
+  hash must stay the hash of the file that is handed out, not of the compressed object (added
+  to section "Compression").
+- *Compressed MBOX ↔ "the existing compression is enough" (decision 6)*: gzip is deflate.
+  Consistent.
+- *EML download (decision 16)*: reads only. Works for imported backups (they are snapshots),
+  for ZIP copies on the external target (the target interface has a ranged read), under Object
+  Lock, and with the same role and audit as every item download. What an MBOX backup offers is
+  defined in the lifecycle plan. No conflict found.
 - Nothing else found.
 
 ## Open questions for the user
