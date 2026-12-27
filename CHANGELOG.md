@@ -16,11 +16,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Backups, storage detection: **a store with several nodes is asked at every node**. A metrics address whose name stands for several addresses (a headless service) is asked at each of them, and the node with the least free space counts. Until now one address at random answered, so the tab showed the room of whichever node that was. A node that does not answer never adds room: at most what was free on all of them counts, and the tab says how many answer. Recommended settings per deployment are in docs/backup.md, section 5d.
 
+- Backups, external storage: **Synology C2 Object Storage** as an entry of its own. A region is chosen instead of typing endpoint and region; it is saved as S3-compatible storage (kind `s3`), and a stored one is recognised by its address. Not tested against the real service. See docs/backup.md, section 5e.
+
 ### Changed
 - Backups, tab "Speicher": **tidied up to two cards**. "Belegung und Prognose" shows the free space as one figure, one line that says whether the next monthly ZIP copy fits and what stays free after it, and one bar (backups, other data, next ZIP copy, free). The limit is one row; its field appears on demand. The explanatory texts, the three repeated figures and the card about the steps of a run are gone. What goes to the external storage is chosen directly on its card.
 
 ### Fixed
 - Backups, tab "Speicher": the card "Belegung und Prognose" no longer announces the next ZIP copy with a green tick when it is meant for an external storage whose last check failed. It shows a warning that says so, also right after "Jetzt prüfen".
+- Backups, external storage (S3-compatible): uploads no longer carry the additional CRC32 checksum headers of the SDK, which older S3 layers do not know. Each archive is still read back and compared with its SHA-256.
 
 ---
 

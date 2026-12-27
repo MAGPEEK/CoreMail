@@ -96,6 +96,9 @@ function s3Target(c: TargetConfig, allowed: AddressRule, idleMs = 300_000): Copy
   // path style: works with every compatible store, with or without wildcard DNS
   const client = new S3Client({
     endpoint: c.endpoint!, region: c.region!, forcePathStyle: true, credentials: { accessKeyId: c.accessKey!, secretAccessKey: c.secret },
+    // older S3 layers do not know the CRC32 checksums the SDK adds by default (headers here, a trailer for a stream);
+    // every archive is read back and compared after its upload anyway
+    requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
     // socketTimeout: a connection that stands still for five minutes ends its request (upload, read, HEAD, DELETE), so a
     // storage that hangs never holds a run for ever. (requestTimeout alone only logs a warning.)
     requestHandler: { httpsAgent: new HttpsAgent({ lookup, keepAlive: true }), httpAgent: new HttpAgent({ lookup, keepAlive: true }), connectionTimeout: 15_000, socketTimeout: idleMs },
