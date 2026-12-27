@@ -11,21 +11,25 @@ import {
   FIELD_HINTS, FIELD_KEYS, formOf, KIND_KEYS, TARGET_FIELDS, TARGET_KINDS, targetBody, targetPlace,
   type CopyTargetView, type StoredTarget, type TargetField, type TargetForm, type TargetKind,
 } from '../../lib/backupStorage.js';
-import { BACKUPS_KEY, LoadError, Notice, useBackupWrite, useErrorText, useFmt } from './shared.js';
+import { restoreErrorKey } from '../../lib/backupItems.js';
+import type { Label } from '../../lib/backupOverview.js';
+import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_TEXT, useBackupWrite, useErrorText, useFmt } from './shared.js';
 
 const SECRET_KEYS = { s3: 'bkxt_secret_s3', azure: 'bkxt_secret_azure', sftp: 'bkxt_secret_sftp' } as const;
 
-/** "Externer Speicher": a second place for the monthly ZIP copy, for when the main storage is not enough. */
+/** "Externer Speicher": a second place for backups, with what the last check of it found. */
 export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrite: boolean }) {
   const t = useT();
   const id = useId();
   const [editing, setEditing] = useState(false);
   const { data, isError, refetch } = useQuery<CopyTargetView>({ queryKey: [BACKUPS_KEY, 'copy-target'], queryFn: () => api.get('/admin/backups/settings/copy-target') });
+  const state: Label | null = !data?.target || editing ? null
+    : !data.check ? { tone: 'muted', key: 'bkxt_st_none' } : data.check.ok ? { tone: 'ok', key: 'bkxt_st_ok' } : { tone: 'error', key: 'bkxt_st_failed' };
   return (
     <section aria-labelledby={`${id}-title`} className="card space-y-4">
-      <div>
-        <h4 id={`${id}-title`} className="text-base font-semibold text-fg">{t('bkxt_title')}</h4>
-        <p className="mt-1 text-sm text-fg-muted">{t('bkxt_intro')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h3 id={`${id}-title`} className="text-base font-semibold text-fg">{t('bkxt_title')}</h3>
+        {state && <p role="status" className="text-sm font-medium"><StateText label={state} /></p>}
       </div>
       {!!data?.elsewhere && <Notice tone="warn">{fill(t('bkxt_elsewhere'), { n: data.elsewhere })}</Notice>}
       {!data ? (isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>)
@@ -33,7 +37,7 @@ export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrit
           : data.target ? <TargetSummary target={data.target} view={data} room={room} canWrite={canWrite} onEdit={() => setEditing(true)} />
             : (
               <div className="space-y-3">
-                <p className="text-sm text-fg">{t('bkxt_none')}</p>
+                <p className="text-sm text-fg-muted">{t('bkxt_intro')}</p>
                 {canWrite && <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>{t('bkxt_add')}</button>}
               </div>
             )}
@@ -41,37 +45,93 @@ export function ExternalStorage({ room, canWrite }: { room: StorageRoom; canWrit
   );
 }
 
+function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <div>
+      <dt className="text-xs text-fg-muted">{label}</dt>
+      <dd className="text-lg font-semibold tabular-nums text-fg">{value}</dd>
+      {note && <dd className="text-xs text-fg-muted">{note}</dd>}
+    </div>
+  );
+}
+
+const STEPS = [['write', 'bkxt_step_write'], ['read', 'bkxt_step_read'], ['delete', 'bkxt_step_delete']] as const;
+
+/** One step of the check: its name with an icon, and the result in words for those who do not see the icon. */
+function CheckStep({ name, result }: { name: string; result: boolean | null }) {
+  const t = useT();
+  const tone = result === null ? 'muted' : result ? 'ok' : 'error';
+  return (
+    <li className={`inline-flex items-center gap-1 ${TONE_TEXT[tone]}`}>
+      <ToneIcon tone={tone} />
+      <span>{name}<span className="sr-only">: {t(result === null ? 'bkxt_step_skipped' : result ? 'bkxt_step_ok' : 'bkxt_step_failed')}</span></span>
+    </li>
+  );
+}
+
+const MODES = [['overflow', 'bkxt_mode_overflow'], ['always', 'bkxt_mode_always']] as const;
+
 function TargetSummary({ target, view, room, canWrite, onEdit }: { target: StoredTarget; view: CopyTargetView; room: StorageRoom; canWrite: boolean; onEdit: () => void }) {
   const t = useT();
   const fmt = useFmt();
+  const id = useId();
   const confirm = useConfirm();
+  const qc = useQueryClient();
+  const errorText = useErrorText();
+  const shown = (v: CopyTargetView): void => { qc.setQueryData([BACKUPS_KEY, 'copy-target'], v); };
   const remove = useBackupWrite((_: void) => api.delete('/admin/backups/settings/copy-target'), () => t('bkxt_removed'));
+  // the check answers 200 also when it failed: the card shows what it found
+  const check = useMutation({
+    mutationFn: () => api.post<CopyTargetView>('/admin/backups/settings/copy-target/check', {}),
+    onSuccess: (v) => { shown(v); void qc.invalidateQueries({ queryKey: [BACKUPS_KEY, 'storage'] }); },
+    onError: (err: Error) => { toast.error(errorText(err)); },
+  });
+  // the same place and the stored secret, only used differently; the server checks the storage again before it saves
+  const setMode = useMutation({
+    mutationFn: (mode: StoredTarget['mode']) => api.put<CopyTargetView>('/admin/backups/settings/copy-target', targetBody({ ...formOf(target), mode }, target.hostKey || undefined)),
+    onSuccess: (v) => { shown(v); toast.success(t('bkxt_saved')); void qc.invalidateQueries({ queryKey: [BACKUPS_KEY] }); },
+    onError: (err: Error) => { toast.error(errorText(err)); },
+  });
   const onRemove = async () => {
     if (await confirm({ title: t('bkxt_remove_title'), message: t('bkxt_remove_text'), confirmLabel: t('bkxt_remove'), tone: 'danger' })) remove.mutate();
   };
-  const rows: Array<[string, string]> = [
-    [t('bkxt_sum_kind'), t(KIND_KEYS[target.kind])],
-    [t('bkxt_sum_place'), targetPlace(target, view.folderPath)],
-    [t('bkxt_sum_mode'), t(target.mode === 'always' ? 'bkxt_mode_always' : 'bkxt_mode_overflow')],
-    ...(room.external ? [[t('bkxt_sum_stored'), fmt.bytes(room.external.storedBytes)] as [string, string]] : []),
-    ...(room.external && room.external.freeBytes !== null ? [[t('bkxt_sum_free'), fmt.bytes(room.external.freeBytes)] as [string, string]] : []),
-  ];
+  const last = view.lastTransfer;
+  const failedKey = view.check && !view.check.ok ? restoreErrorKey(view.check.code) ?? 'bkxt_err_failed' : null;
+  const busy = check.isPending || setMode.isPending || remove.isPending;
   return (
-    <div className="space-y-3">
-      <dl className="grid gap-x-4 gap-y-1 text-sm [grid-template-columns:max-content_1fr]">
-        {rows.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="text-fg-muted">{label}</dt>
-            <dd className="min-w-0 break-words text-fg">{value}</dd>
-          </div>
-        ))}
+    <div className="space-y-4">
+      <p className="break-words text-sm text-fg-muted">{t(KIND_KEYS[target.kind])} · <span className="text-fg">{targetPlace(target, view.folderPath)}</span></p>
+      <dl className="grid gap-x-4 gap-y-3 [grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr))]">
+        {room.external?.freeBytes != null
+          ? <Figure label={t('bkxt_fig_free')} value={fmt.bytes(room.external.freeBytes)} />
+          : <Figure label={t('bkxt_fig_free')} value="—" note={t('bkxt_fig_free_none')} />}
+        <Figure label={t('bkxt_fig_stored')} value={fmt.bytes(room.external?.storedBytes ?? 0)} />
+        <Figure label={t('bkxt_fig_last')} value={last ? t(last.ok ? 'bkxt_last_ok' : 'bkxt_last_failed') : t('bkxt_last_none')} {...(last ? { note: fmt.date(last.at) } : {})} />
       </dl>
-      {room.external && <p className="text-sm text-fg">{t(room.external.next ? 'bkxt_next_ext' : room.budgetBytes === null ? 'bkxt_next_unknown' : 'bkxt_next_main')}</p>}
-      <p className="text-sm text-fg-muted">{t('bkxt_no_lock')}</p>
+      {view.check && (
+        <div className="space-y-2 text-sm">
+          <ul aria-label={fill(t('bkxt_checked'), { date: fmt.date(view.check.at) })} className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <li aria-hidden="true" className="text-fg-muted">{fill(t('bkxt_checked'), { date: fmt.date(view.check.at) })}</li>
+            {STEPS.map(([step, key]) => <CheckStep key={step} name={t(key)} result={view.check![step]} />)}
+          </ul>
+          {failedKey && <Notice tone="error">{t(failedKey)}</Notice>}
+        </div>
+      )}
+      <fieldset disabled={!canWrite || busy} className="space-y-1.5">
+        <legend className="field-label">{t('bkxt_mode')}</legend>
+        {MODES.map(([mode, key]) => (
+          <label key={mode} htmlFor={`${id}-${mode}`} className="flex items-start gap-2 text-sm text-fg">
+            <input id={`${id}-${mode}`} type="radio" name={`${id}-mode`} className="mt-1" checked={target.mode === mode} onChange={() => setMode.mutate(mode)} />
+            <span>{t(key)}</span>
+          </label>
+        ))}
+      </fieldset>
       {canWrite && (
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-secondary" onClick={onEdit}>{t('bkxt_change')}</button>
-          <button type="button" className="btn-secondary" disabled={remove.isPending} onClick={() => void onRemove()}>{t('bkxt_remove')}</button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => check.mutate()}>{t('bkxt_check_now')}</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={onEdit}>{t('bkxt_access')}</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => void onRemove()}>{t('bkxt_remove')}</button>
+          {(check.isPending || setMode.isPending) && <span role="status" className="text-sm text-fg-muted">{t('bkxt_checking')}</span>}
         </div>
       )}
     </div>

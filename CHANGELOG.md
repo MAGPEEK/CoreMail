@@ -11,6 +11,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+- Backups, external storage: **check on demand with a result per step**. The card "Externer Speicher" shows whether the storage is connected, how much is free there (where it tells), how much the backups use, the last transfer and its result, and when the storage was last checked with writing, reading and deleting each marked as fine or failed. "Jetzt prüfen" checks again (`POST /admin/backups/settings/copy-target/check`, organization management, at most once in ten seconds, audited as `backup.copy-target.check` with its result). A storage that takes and returns files but does not delete them says so (`COPY_TARGET_NO_DELETE`).
+
+### Changed
+- Backups, tab "Speicher": **tidied up to two cards**. "Belegung und Prognose" shows the free space as one figure, one line that says whether the next monthly ZIP copy fits and what stays free after it, and one bar (backups, other data, next ZIP copy, free). The limit is one row; its field appears on demand. The explanatory texts, the three repeated figures and the card about the steps of a run are gone. What goes to the external storage is chosen directly on its card.
+
 ---
 
 ## [11.0.1] — 2026-12-27 — Corrections for the external backup storage

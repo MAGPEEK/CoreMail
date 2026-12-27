@@ -813,8 +813,21 @@ on a storage that is not the one set up now), `PUT` (checks, then saves) and `DE
 `code` `COPY_TARGET_HOST_CHANGED` when it replaces a confirmed one: the secret has to be sent again too);
 `409 COPY_TARGET_BUSY` while a copy is written (also for `DELETE`); `422` when the check failed, with `code`
 `COPY_TARGET_FAILED` (not reachable, refused, or no storage at all — one answer for all of them),
-`COPY_TARGET_VERSIONED`, `COPY_TARGET_NOT_MOUNTED` or `COPY_TARGET_NOT_WRITABLE`. `GET` also returns `folder` (size and free space of what
+`COPY_TARGET_VERSIONED`, `COPY_TARGET_NOT_MOUNTED`, `COPY_TARGET_NOT_WRITABLE` or `COPY_TARGET_NO_DELETE` (the
+storage took the test file and returned it, but did not delete it). `GET` also returns `folder` (size and free space of what
 lies at `BACKUP_COPY_PATH`).
+
+**Check on demand.** `POST /admin/backups/settings/copy-target/check` (organization management) checks the storage
+that is set up again: it writes a small file, reads it back and deletes it. It answers `200` with the view also when
+the check failed; `check` in it tells: `at`, `ok`, the steps `write`, `read`, `delete` (true, false, or null = not
+reached or not told) and the `code` of a failure. The result is stored (saving a storage stores the check that
+saving ran), so `GET` shows it after a reload, together with `lastTransfer` (`at`, `ok`): the newest archive that
+arrived there, or the newest one the storage did not take. At most one check in ten seconds
+(`429 COPY_TARGET_CHECK_SOON`); `404 COPY_TARGET_NONE` without a storage. Every check is in the audit log as
+`backup.copy-target.check` with its result.
+The steps are told one by one only once the storage returned what was written to it, or where the target itself
+said what is wrong (versions, a folder that is no mount or cannot be written). Before that the answer is one failed
+step and `COPY_TARGET_FAILED`, whatever happened: it must not tell what runs at an address.
 `GET /admin/backups/settings/storage` names the target in `external` (`kind`, `mode`, `id`, `next` = the next copy
 goes there, `storedBytes`, `freeBytes`).
 
