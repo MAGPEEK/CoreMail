@@ -272,6 +272,8 @@ rest of `/backups`:
 | `DELETE /backups/store/import` | **org**, ORGANIZATION_MANAGEMENT only; audit `backup.import.stop` |
 | `GET /backups/settings/storage` | read on servers |
 | `PUT /backups/settings/storage` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.budget.update` |
+| `GET /backups/settings/copy-target` | read on servers; the secret is never returned |
+| `PUT /backups/settings/copy-target`, `DELETE /backups/settings/copy-target` | **org**, write on servers at the gateway and ORGANIZATION_MANAGEMENT only in the backup-service (the server connects to the address that is entered; not COMPLIANCE_MANAGEMENT). Only the known fields are forwarded. Audit `backup.copy-target.update` (fields without the secret, `secretChanged`) and `backup.copy-target.remove` |
 | `POST /backups/settings/storage/detect` | **org**, write on servers (not VIEW_ONLY_ORG, not COMPLIANCE_MANAGEMENT): asks the storage again how much room it has. No body or query is forwarded; path and address come from the configuration of the backup-service. Audit `backup.storage.detect` |
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`

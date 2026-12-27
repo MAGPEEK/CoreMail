@@ -68,6 +68,9 @@ data:
   {{- with $a.backup.storagePath }}
   BACKUP_STORAGE_PATH: {{ . | quote }}
   {{- end }}
+  {{- with $a.backup.copyPath }}
+  BACKUP_COPY_PATH: {{ . | quote }}
+  {{- end }}
   {{- with $a.backup.storageMetricsUrl }}
   BACKUP_STORAGE_METRICS_URL: {{ . | quote }}
   {{- end }}

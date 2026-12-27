@@ -1654,6 +1654,8 @@ model BackupSettings {
   manualRetentionDays Int?
   /// Room for all backups (the store does not tell how much it has); null = unknown, nothing is checked
   storageBudgetBytes BigInt?
+  /// External storage for the monthly ZIP copy (kind, address, encrypted secret); null = none
+  copyTarget        Json?
   updatedAt         DateTime @updatedAt
   updatedBy         String?
 

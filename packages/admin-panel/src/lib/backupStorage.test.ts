@@ -40,3 +40,26 @@ test('every segment and source has its own German and English text', () => {
   for (const k of keys) assert.ok(backupsDe[k] && backupsEn[k], k);
   assert.equal(new Set(keys.map((k) => backupsDe[k])).size, keys.length);
 });
+
+test('external storage: only the fields of the chosen kind are sent, a secret only when one was typed', async () => {
+  const { FIELD_KEYS, formOf, KIND_KEYS, targetBody, targetPlace } = await import('./backupStorage.ts');
+  const stored = { kind: 'sftp', mode: 'always', hostKey: 'SHA256:x', hasSecret: true, host: 'nas.ex.test', port: '2222', user: 'backup', directory: '/copies' } as const;
+  const form = formOf(stored);
+  assert.deepEqual(form, { kind: 'sftp', mode: 'always', secret: '', fields: { host: 'nas.ex.test', port: '2222', user: 'backup', directory: '/copies' } });
+  // unchanged: no secret goes out, the server keeps its own
+  assert.deepEqual(targetBody(form), { kind: 'sftp', mode: 'always', host: 'nas.ex.test', port: '2222', user: 'backup', directory: '/copies' });
+  assert.deepEqual(targetBody({ ...form, secret: ' pw ' }, 'SHA256:y'), { kind: 'sftp', mode: 'always', host: 'nas.ex.test', port: '2222', user: 'backup', directory: '/copies', secret: 'pw', hostKey: 'SHA256:y' });
+  // fields left over from another kind and a host key never go with a bucket; a folder has neither fields nor a secret
+  assert.deepEqual(targetBody({ kind: 's3', mode: 'overflow', secret: 's', fields: { endpoint: 'https://s3.ex.test', bucket: 'b', accessKey: 'a', host: 'old' } }, 'SHA256:y'),
+    { kind: 's3', mode: 'overflow', endpoint: 'https://s3.ex.test', bucket: 'b', accessKey: 'a', secret: 's' });
+  assert.deepEqual(targetBody({ kind: 'folder', mode: 'overflow', secret: 's', fields: { directory: '/etc' } }), { kind: 'folder', mode: 'overflow' });
+  assert.deepEqual(formOf(null), { kind: 's3', mode: 'overflow', secret: '', fields: { endpoint: '', region: '', bucket: '', accessKey: '' } });
+
+  // deleting a run finds its archives on the external storage too
+  const { fullRunKeys } = await import('./backupOverview.ts');
+  assert.deepEqual(fullRunKeys('r1', ['full-backup/d/r1.ext/a.zip.enc', 'full-backup/d/r1/b.zip.enc', 'full-backup/d/r10.ext/c.zip.enc']), ['full-backup/d/r1.ext/a.zip.enc', 'full-backup/d/r1/b.zip.enc']);
+  assert.equal(targetPlace(stored, null), 'backup@nas.ex.test:2222/copies');
+  assert.equal(targetPlace({ kind: 's3', mode: 'overflow', hostKey: '', hasSecret: true, endpoint: 'https://s3.ex.test', bucket: 'b' }, null), 'https://s3.ex.test/b');
+  assert.equal(targetPlace({ kind: 'folder', mode: 'overflow', hostKey: '', hasSecret: false }, '/mnt/copies'), '/mnt/copies');
+  for (const k of [...Object.values(KIND_KEYS), ...Object.values(FIELD_KEYS)] as Array<keyof typeof backupsDe>) assert.ok(backupsDe[k] && backupsEn[k], k);
+});

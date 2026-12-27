@@ -118,6 +118,7 @@ app:
     # Storage available for backups (docs/backup.md section 5d). The bundled object store tells by
     # itself; set these only for another storage.
     storagePath: ""            # BACKUP_STORAGE_PATH: directory of a volume mounted with app.extraVolumeMounts
+    copyPath: ""               # BACKUP_COPY_PATH: mounted folder as external storage for the monthly ZIP copy (docs/backup.md 5e)
     storageMetricsUrl: ""      # BACKUP_STORAGE_METRICS_URL: metrics in the Prometheus text format
     # BACKUP_STORAGE_METRICS_TOKEN from an existing Secret (only when the storage wants a token)
     storageMetricsTokenSecret: { name: "", key: token }

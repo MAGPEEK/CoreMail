@@ -192,3 +192,38 @@ test('expected size, used space and reserve', async () => {
   assert.deepEqual(parseStorageBudget({ storageBudgetBytes: 2 * GB }), { ok: true, bytes: 2 * GB });
   for (const v of [undefined, 0, -1, GB - 1, 1.5 * GB + 0.5, '5', Infinity, 2 ** 60]) assert.equal(parseStorageBudget({ storageBudgetBytes: v }).ok, false, String(v));
 });
+
+test('does not fit, but an external storage is set up: the copy goes there, is read back there, and the older one goes from there', async () => {
+  const { mkdtemp, readdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { checkTarget, resetTargetCache } = await import('../upload/copy-target.js');
+  const dir = await mkdtemp(join(tmpdir(), 'copy-ext-'));
+  process.env['BACKUP_COPY_PATH'] = dir;
+  const onTarget = async (): Promise<string[]> => (await readdir(dir, { recursive: true })).map((p) => p.replace(/\\/g, '/')).filter((p) => p.endsWith('.zip.enc')).sort();
+  try {
+    const first = await runCopy(ago(62));
+    jobs.rows.find((j) => j.id === first.id)!['sizeBytes'] = BigInt(5 * GB);
+    settings.add({ id: 'singleton', storageBudgetBytes: BigInt(5 * GB), copyTarget: { kind: 'folder', mode: 'overflow', secret: '', hostKey: '' } });
+    resetTargetCache();
+    await checkTarget({ kind: 'folder', mode: 'overflow', secret: '', hostKey: '' });
+    const inBucket = archives(first.id);
+
+    const second = await runCopy(ago(31));
+    assert.equal(second.status, 'COMPLETED');
+    assert.deepEqual(archives(second.id), [], 'nothing of it in the main bucket');
+    assert.equal((await onTarget()).filter((p) => p.includes(`/${second.id}.ext/`)).length, 2);
+    const children = jobs.rows.filter((j) => j['parentJobId'] === second.id);
+    assert.ok(children.length === 2 && children.every((j) => String(j['downloadUrl']).includes(`/${second.id}.ext/`) && j['sha256']));
+    assert.deepEqual(archives(first.id), [], 'the copy before it went once the new one was read back');
+    assert.ok(inBucket.length === 2);
+
+    const third = await runCopy(ago(0));
+    assert.equal(third.status, 'COMPLETED');
+    assert.ok((await onTarget()).every((p) => p.includes(`/${third.id}.ext/`)), 'only the newest copy stays on the external storage');
+  } finally {
+    delete process.env['BACKUP_COPY_PATH'];
+    resetTargetCache();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

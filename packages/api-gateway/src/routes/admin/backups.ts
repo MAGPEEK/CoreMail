@@ -207,6 +207,31 @@ adminBackupsRouter.put('/settings/storage', async (req: Request, res: Response) 
   }
 });
 
+// External storage for the monthly ZIP copy; the backup-service lets only ORGANIZATION_MANAGEMENT change it.
+// Only the known fields go on, and the audit row never holds the secret.
+const TARGET_FIELDS = ['kind', 'mode', 'endpoint', 'region', 'bucket', 'accessKey', 'containerUrl', 'host', 'port', 'user', 'directory', 'hostKey'] as const;
+
+adminBackupsRouter.get('/settings/copy-target', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', '/backup/admin/settings/copy-target');
+});
+
+adminBackupsRouter.put('/settings/copy-target', async (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const changes = Object.fromEntries(TARGET_FIELDS.filter((f) => typeof body[f] === 'string').map((f) => [f, body[f]]));
+  const secret = typeof body['secret'] === 'string' ? { secret: body['secret'] } : {};
+  const status = await forward(req, res, 'PUT', '/backup/admin/settings/copy-target', JSON.stringify({ ...changes, ...secret }));
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.copy-target.update', targetType: 'backup_settings', changes: { ...changes, secretChanged: 'secret' in secret }, ...auditContext(req) });
+  }
+});
+
+adminBackupsRouter.delete('/settings/copy-target', async (req: Request, res: Response) => {
+  const status = await forward(req, res, 'DELETE', '/backup/admin/settings/copy-target');
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.copy-target.remove', targetType: 'backup_settings', ...auditContext(req) });
+  }
+});
+
 // Asks the storage again; no body and no query go on: what is asked is in the configuration of the backup-service
 adminBackupsRouter.post('/settings/storage/detect', async (req: Request, res: Response) => {
   const status = await forward(req, res, 'POST', '/backup/admin/settings/storage/detect');

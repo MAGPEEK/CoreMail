@@ -259,6 +259,10 @@ format, token from `app.backup.storageMetricsTokenSecret`) or `app.backup.storag
 mounted with `app.extraVolumes` / `app.extraVolumeMounts`); an external provider cannot be read and
 gets a limit in the BCP. Details and a NetworkPolicy example: docs/backup.md section 5d.
 
+External storage for the monthly ZIP copy is set in the BCP; only its kind "mounted folder" needs the
+chart: `app.backup.copyPath` plus the volume in `app.extraVolumes` / `app.extraVolumeMounts`
+(docs/backup.md section 5e).
+
 The `objects` PVC is not `chown`ed (the image entrypoint, which does that in
 Docker, is skipped and the pod runs as non-root): it must be writable by uid
 1000. Volume types that support `fsGroup` (most CSI/block volumes) get that from

@@ -107,6 +107,8 @@ export interface StorageRoom {
   reserveBytes: number;
   copy: { expectedBytes: number; fits: boolean; missingBytes: number; storedBytes: number };
   peakBytes: number;
+  /** External storage for the ZIP copy; null = none. `next` = the next copy goes there; `freeBytes` null = it does not tell. */
+  external?: { kind: 's3' | 'azure' | 'sftp' | 'folder'; mode: 'overflow' | 'always'; next: boolean; storedBytes: number; freeBytes: number | null } | null;
 }
 
 /** Monthly copies that exist at the same time while each is locked for `days` (0 = no Object Lock). */

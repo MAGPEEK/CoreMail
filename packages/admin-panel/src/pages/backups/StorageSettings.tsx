@@ -12,6 +12,7 @@ import { useT } from '../../i18n/useT.js';
 import { fill, healthReasonKey, utcToday, type HealthReason } from '../../lib/backupOverview.js';
 import { budgetText, type StorageRoom } from '../../lib/backupImport.js';
 import { barSegments, limitInput, SEGMENT_KEYS, SOURCE_KEYS, type BarSegment, type SegmentId } from '../../lib/backupStorage.js';
+import { ExternalStorage } from './ExternalStorage.js';
 import { useOverview } from './OverviewTab.js';
 import { BACKUPS_KEY, LoadError, Notice, useBackupWrite, useErrorText, useFmt, useStorageRoom } from './shared.js';
 
@@ -61,7 +62,10 @@ function StorageView({ room, canWrite }: { room: StorageRoom; canWrite: boolean 
     <>
       <StorageWarnings />
       <div className={COLUMNS}>
-        <AvailableCard room={room} canWrite={canWrite} form={{ on, text, bad, belowUsed: limit.belowUsed, setOn, setText }} />
+        <div className="space-y-4">
+          <AvailableCard room={room} canWrite={canWrite} form={{ on, text, bad, belowUsed: limit.belowUsed, setOn, setText }} />
+          <ExternalStorage room={room} canWrite={canWrite} />
+        </div>
         <div className="space-y-4">
           <UsageCard room={room} />
           <RunStepsCard room={room} />

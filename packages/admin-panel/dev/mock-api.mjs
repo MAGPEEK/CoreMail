@@ -401,6 +401,7 @@ function storageRoom() {
   return {
     storageBudgetBytes: limit, budgetBytes: budget, usedBytes, reserveBytes, detection: { ...detected, usedBytes, detectedAt: storageCheckedAt },
     copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes, storedBytes: 240e9 }, peakBytes: usedBytes + COPY_BYTES,
+    external: backupState.copyTarget ? { kind: backupState.copyTarget.kind, mode: backupState.copyTarget.mode, next: backupState.copyTarget.mode === 'always' || missingBytes > 0, storedBytes: 0, freeBytes: null } : null,
   };
 }
 
@@ -587,6 +588,16 @@ function backups(method, path, query, body) {
   if (path === '/settings/storage') {
     if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
     return storageRoom();
+  }
+  if (path === '/settings/copy-target') {
+    if (method === 'DELETE') s.copyTarget = null;
+    if (method === 'PUT') {
+      if (body.kind === 'sftp' && !body.hostKey) return new Reply(409, { error: 'Mock: host key', id: 'SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8' });
+      if (body.kind === 's3' && body.bucket === 'fail') return new Reply(422, { error: 'Der Speicher hat die Prüfung nicht bestanden: Mock: access denied' });
+      const { secret, ...shown } = body;
+      s.copyTarget = { hostKey: '', ...shown, hasSecret: !!secret || !!s.copyTarget?.hasSecret };
+    }
+    return { target: s.copyTarget ?? null, folderPath: process.env.MOCK_COPY_PATH ?? null };
   }
   if (path === '/settings/storage/detect') {
     storageCheckedAt = new Date().toISOString();

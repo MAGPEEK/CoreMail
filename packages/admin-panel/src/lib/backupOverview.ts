@@ -363,5 +363,5 @@ export function mailboxSources(m: Pick<OverviewMailbox, 'mailboxId' | 'userId' |
 
 /** Keys of all archives of a full backup run. */
 export function fullRunKeys(runId: string, keys: readonly string[]): string[] {
-  return keys.filter((k) => k.startsWith('full-backup/') && k.split('/').length >= 4 && k.split('/')[2] === runId);
+  return keys.filter((k) => k.startsWith('full-backup/') && k.split('/').length >= 4 && [runId, `${runId}.ext`].includes(k.split('/')[2]!)); // .ext: the copy lies on the external storage
 }

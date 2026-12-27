@@ -664,6 +664,68 @@ reader of the servers area can run it; only ORGANIZATION_MANAGEMENT can start an
   itself within what was agreed to, unless it was stopped. An archive that was half done is read and checked again.
 - Audit: `backup.import.start`, `backup.import.stop` and one `backup.import.archive` per archive.
 
+## 5e. External storage for the monthly ZIP copy
+
+When the storage for backups is not enough, the monthly ZIP copy can be kept in a second place. The nightly
+incremental backups and their store always stay in the main bucket.
+
+Set in the BCP: Backup & Restore → Einstellungen → Speicher → "Externer Speicher". Only ORGANIZATION_MANAGEMENT
+can change it (the server connects to the address that is entered).
+
+| Kind | What is entered | Free space known | Notes |
+|---|---|---|---|
+| Object storage (S3-compatible API) | endpoint, region, bucket, access key, secret key | no | path-style requests; any compatible store |
+| Blob container (Azure Blob REST API) | address of the container (`https://…/container`), shared access signature | no | HTTPS only; the signature needs read, write, delete and create on the container; block blobs of 16 MB, so one archive can be up to 800 GB |
+| SFTP server | server, port, user, folder, password or private key | no | the host key is pinned: the first check shows its SHA-256 fingerprint, an admin confirms it, any other key is refused afterwards |
+| Mounted folder | nothing — the folder is `BACKUP_COPY_PATH` of the configuration | yes (`statfs`) | for a NAS share (SMB, NFS): mount it on the host or as a volume and hand the path in; a request never names a path |
+
+**When it is used** — one setting of the target:
+
+- *Only when the main storage is not enough* (default): a copy that fits the main storage is written there as before;
+  one that does not fit (section 5d) goes to the external storage instead of being skipped.
+- *Always*: every monthly copy goes to the external storage — a second copy on other hardware with other credentials.
+
+**Rules**
+
+- Saving checks the target first: a small object is written, read back (also a range of it) and deleted. Only a target
+  that passed is saved.
+- The secret is stored encrypted (like the private keys of certificates), is never returned by the API and never
+  written to the audit log. Left empty in the form, the stored one is kept — only while kind and address are the
+  same; it is never sent to another address.
+- A copy is written, read back and compared with its SHA-256 there exactly as in the main bucket; only then the
+  previous copy is removed, wherever it lies. Download, browse and restore of such a copy read from the external
+  storage. Archives are encrypted before they leave the server; the target never needs the backup key.
+- The copy is never written to the main bucket instead: a target that cannot be reached fails the run, and a mounted
+  folder with too little free space ends it `SKIPPED` with the reason. The check of a mounted folder leaves the
+  file `.coremail-copies` in it; a folder without that file (a share that is not mounted) takes no copy.
+- **No Object Lock** is set on the external storage. A lock or a retention rule the target has by itself is not
+  known to CoreMail: deleting the previous copy then fails and is tried again by the daily expiry.
+- Copies on the external storage do not count as used storage of the main bucket.
+- Removing or replacing the target leaves its files where they are. Jobs of copies that lay there can then no longer
+  be downloaded or restored and go with the normal expiry.
+- Not included: the nightly incremental store on the external storage, more than one external storage, a budget
+  for targets that do not report their free space.
+
+Keys of such copies carry `.ext` after the run id: `full-backup/<day>/<runId>.ext/<mailbox>.zip.enc`.
+
+Mounted folder with Docker Compose (the share is mounted on the host):
+
+```yaml
+services:
+  app:
+    environment:
+      BACKUP_COPY_PATH: /mnt/backup-copies
+    volumes:
+      - /mnt/nas/coremail-copies:/mnt/backup-copies
+```
+
+With the Helm chart: `app.backup.copyPath` plus the volume in `app.extraVolumes` / `app.extraVolumeMounts`.
+
+API: `GET /admin/backups/settings/copy-target` (everything but the secret, and `folderPath`),
+`PUT` (checks, then saves; `409` with `id` = the fingerprint of an SFTP server that is not confirmed yet — send it
+back as `hostKey`; `422` when the check failed) and `DELETE`. `GET /admin/backups/settings/storage` names the
+target in `external` (`kind`, `mode`, `next` = the next copy goes there, `storedBytes`, `freeBytes`).
+
 ## 6. Tests
 
 - Incremental backup: `store/store.test.ts` (object names, object format, keys, schedule rules),

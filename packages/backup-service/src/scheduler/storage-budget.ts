@@ -9,6 +9,7 @@ import { isSnapshotKey } from '../store/object-codec.js';
 import { dailyGrowth, isImported, metaOf } from './backup-runs.js';
 import { NO_BACKUP_SCOPES } from './job-progress.js';
 import { detectCapacity, type Capacity } from './storage-detect.js';
+import { copyTarget, isExternalKey, loadTarget, type TargetKind, type TargetMode } from '../upload/copy-target.js';
 
 /** Size of a ZIP archive against the size of the messages in it (measured, docs/plans/backup-incremental.md). */
 const ZIP_RATIO = 0.78;
@@ -58,6 +59,23 @@ export interface StorageRoom {
   copy: { expectedBytes: number; fits: boolean; missingBytes: number; storedBytes: number };
   /** Most that is stored at once while the next monthly copy is written. */
   peakBytes: number;
+  /** External storage for the ZIP copy; null = none. `next` = the next copy goes there; `freeBytes` null = the target does not tell. */
+  external: { kind: TargetKind; mode: TargetMode; next: boolean; storedBytes: number; freeBytes: number | null } | null;
+}
+
+/** Free bytes of the external storage; null when it does not tell or does not answer in time. */
+async function externalFree(): Promise<number | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      copyTarget().then((t) => t?.free?.() ?? null),
+      new Promise<null>((done) => { timer = setTimeout(() => done(null), 5_000); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -77,7 +95,7 @@ async function expectedCopyBytes(): Promise<number> {
 }
 
 export async function storageRoom(now: Date = new Date(), opts: { force?: boolean } = {}): Promise<StorageRoom> {
-  const [capacity, settings, archives, counted, runs, expectedBytes] = await Promise.all([
+  const [capacity, settings, all, counted, runs, expectedBytes, target] = await Promise.all([
     detectCapacity(opts),
     prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { storageBudgetBytes: true } }),
     prisma.backupJob.findMany({ where: { scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: { not: null } }, select: { downloadUrl: true, sizeBytes: true, progressMeta: true } }),
@@ -87,18 +105,27 @@ export async function storageRoom(now: Date = new Date(), opts: { force?: boolea
       orderBy: { createdAt: 'desc' }, select: { createdAt: true, sizeBytes: true, progressMeta: true },
     }),
     expectedCopyBytes(),
+    loadTarget(),
   ]);
+  // copies on the external storage take no room here
+  const archives = all.filter((a) => !isExternalKey(a.downloadUrl));
   const limit = settings?.storageBudgetBytes == null ? null : Number(settings.storageBudgetBytes);
   const used = archives.reduce((n, a) => n + archiveBytes(a, counted !== null), Number(counted?.bytesTotal ?? 0n));
   const budget = effectiveBudget(detectedRoom(capacity, used), limit);
   const reserve = storeReserve(budget ?? 0, dailyGrowth(runs.filter((r) => !isImported(r)).map((r) => ({ createdAt: r.createdAt, sizeBytes: Number(r.sizeBytes ?? 0n) }))));
   const missingBytes = missingRoom({ budget, used, reserve }, expectedBytes);
   const { source, ...measured } = capacity;
+  const next = !!target && (target.mode === 'always' || missingBytes > 0);
+  const external = target && {
+    kind: target.kind, mode: target.mode, next, freeBytes: await externalFree(),
+    storedBytes: all.filter((a) => isExternalKey(a.downloadUrl)).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0),
+  };
   return {
     storageBudgetBytes: limit, budgetBytes: budget, usedBytes: used, reserveBytes: reserve,
     detection: { ...measured, usedBytes: used, source: source === 'unknown' && limit !== null ? 'manual' : source },
     copy: { expectedBytes, fits: missingBytes === 0, missingBytes, storedBytes: archives.filter((a) => metaOf(a)['secondCopy']).reduce((n, a) => n + Number(a.sizeBytes ?? 0n), 0) },
-    peakBytes: used + expectedBytes,
+    peakBytes: used + (next ? 0 : expectedBytes),
+    external,
   };
 }
 

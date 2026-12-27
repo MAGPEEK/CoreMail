@@ -36,3 +36,47 @@ export function limitInput(on: boolean, text: string, usedBytes: number): { byte
   const bytes = parseBudget(text) ?? undefined; // switched on, an empty field is no limit
   return { bytes, belowUsed: bytes !== undefined && bytes < usedBytes };
 }
+
+// ── External storage for the ZIP copy ──
+
+export type TargetKind = 's3' | 'azure' | 'sftp' | 'folder';
+export type TargetField = 'endpoint' | 'region' | 'bucket' | 'accessKey' | 'containerUrl' | 'host' | 'port' | 'user' | 'directory';
+export type StoredTarget = { kind: TargetKind; mode: 'overflow' | 'always'; hostKey: string; hasSecret: boolean } & Partial<Record<TargetField, string>>;
+export interface CopyTargetView { target: StoredTarget | null; folderPath: string | null }
+export interface TargetForm { kind: TargetKind; mode: 'overflow' | 'always'; fields: Partial<Record<TargetField, string>>; secret: string }
+
+export const TARGET_KINDS: readonly TargetKind[] = ['s3', 'azure', 'sftp', 'folder'];
+export const TARGET_FIELDS: Record<TargetKind, readonly TargetField[]> = {
+  s3: ['endpoint', 'region', 'bucket', 'accessKey'], azure: ['containerUrl'], sftp: ['host', 'port', 'user', 'directory'], folder: [],
+};
+export const KIND_KEYS: Record<TargetKind, TranslationKey> = { s3: 'bkxt_kind_s3', azure: 'bkxt_kind_azure', sftp: 'bkxt_kind_sftp', folder: 'bkxt_kind_folder' };
+export const FIELD_KEYS: Record<TargetField, TranslationKey> = {
+  endpoint: 'bkxt_f_endpoint', region: 'bkxt_f_region', bucket: 'bkxt_f_bucket', accessKey: 'bkxt_f_accessKey', containerUrl: 'bkxt_f_containerUrl',
+  host: 'bkxt_f_host', port: 'bkxt_f_port', user: 'bkxt_f_user', directory: 'bkxt_f_directory',
+};
+export const FIELD_HINTS: Partial<Record<TargetField, string>> = {
+  endpoint: 'https://s3.example.com', region: 'us-east-1', containerUrl: 'https://account.blob.example.net/container', port: '22', directory: '/backups',
+};
+
+/** Where a target is, in one line and without anything secret. */
+export function targetPlace(t: StoredTarget, folderPath: string | null): string {
+  if (t.kind === 's3') return `${t.endpoint ?? ''}/${t.bucket ?? ''}`;
+  if (t.kind === 'azure') return t.containerUrl ?? '';
+  if (t.kind === 'sftp') return `${t.user ?? ''}@${t.host ?? ''}${t.port && t.port !== '22' ? `:${t.port}` : ''}${t.directory ?? ''}`;
+  return folderPath ?? '';
+}
+
+export const formOf = (t: StoredTarget | null): TargetForm => ({
+  kind: t?.kind ?? 's3', mode: t?.mode ?? 'overflow', secret: '',
+  fields: Object.fromEntries(TARGET_FIELDS[t?.kind ?? 's3'].map((f) => [f, t?.[f] ?? ''])),
+});
+
+/** Body of the save: only the fields of the chosen kind; the secret and a confirmed host key only when there is one. */
+export function targetBody(form: TargetForm, hostKey?: string): Record<string, string> {
+  return {
+    kind: form.kind, mode: form.mode,
+    ...Object.fromEntries(TARGET_FIELDS[form.kind].map((f) => [f, (form.fields[f] ?? '').trim()]).filter(([, v]) => v)),
+    ...(form.kind !== 'folder' && form.secret.trim() ? { secret: form.secret.trim() } : {}),
+    ...(form.kind === 'sftp' && hostKey ? { hostKey } : {}),
+  };
+}
