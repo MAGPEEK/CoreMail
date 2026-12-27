@@ -51,6 +51,13 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
    * went only once the storage returned what was written to it, or where the target itself said what is wrong
    * (versions, a folder that is no mount or not writable); before that there is one answer and one failed step.
    */
+  /** The storage said no (not: it did not answer): only then the rights are what is missing. */
+  const refused = (err: unknown): boolean => {
+    const e = err as { $metadata?: { httpStatusCode?: number }; status?: number; code?: unknown; name?: string } | null;
+    const status = e?.$metadata?.httpStatusCode ?? e?.status;
+    return status === 401 || status === 403 || status === 405 || e?.name === 'AccessDenied' || e?.code === 3 /* SFTP: permission denied */ || e?.code === 'EACCES' || e?.code === 'EPERM';
+  };
+
   async function check(config: TargetConfig): Promise<{ check: TargetCheck; failed?: { error: string; code: string }; hostKey?: string }> {
     const steps: Pick<TargetCheck, 'write' | 'read' | 'delete'> = { write: null, read: null, delete: null };
     const at = new Date().toISOString();
@@ -62,7 +69,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
       log.warn({ err, kind: config.kind }, 'External storage did not pass its check');
       // the folder comes from the configuration, so its state may be told: the usual cause is a share owned by another user, or a read-only one
       const failed = config.kind === 'folder' && ['EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '') ? NOT_WRITABLE
-        : steps.read && !steps.delete ? NO_DELETE
+        : steps.read && !steps.delete && refused(err) ? NO_DELETE
           : CHECK_FAILED[err instanceof TargetError ? err.reason : 'failed'];
       const told = steps.read || failed.code !== 'COPY_TARGET_FAILED';
       return { check: { at, ok: false, ...(told ? steps : { write: false, read: null, delete: null }), code: failed.code }, failed };
@@ -105,7 +112,9 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
     try {
       const result = await check(config);
       // only for the target that was checked: one that was changed or removed meanwhile keeps its own result
-      if (JSON.stringify(await loadTarget(true)) === JSON.stringify(config)) await saveCheck(result.check);
+      // (and the answer would show, and the gateway would audit, the result of the other one)
+      if (JSON.stringify(await loadTarget(true)) !== JSON.stringify(config)) { res.status(409).json({ error: 'Der externe Speicher wurde währenddessen geändert. Bitte prüfen Sie ihn erneut.', code: 'COPY_TARGET_CHANGED' }); return; }
+      await saveCheck(result.check);
       res.json(await targetView());
     } finally {
       checking = false;

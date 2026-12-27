@@ -575,18 +575,23 @@ Rules:
 
 - The figures are those of the **whole** volume or storage. Where other data shares it (mail objects, another
   application), the free space is shared too. The room for backups is therefore "used by backups + free": only the
-  free space decides whether the monthly copy fits. The tab says so next to the number.
+  free space decides whether the monthly copy fits.
 - Without a limit, an installation that was never checked before is checked now: the copy is skipped when it and the
   reserve (at least 10 % of the room) do not fit into the free space.
 - **A store with several nodes.** A metrics address whose name stands for several addresses (the nodes of a store,
   as behind a headless service) is asked at every one of them (plain HTTP only, at most 32), and the node with the
   least free space counts, with its total: a store that keeps a copy of everything on every node is full when its
   fullest node is. One request to the name would show whichever node answered. With fewer copies than nodes the
-  figure is lower than the truth, never higher. A node that does not answer could be the fullest one: then the
-  smallest figure of the others counts, but never more than what was free when all of them last answered, and the
-  tab says how many answer (`detection.nodes`: `asked`, `answered`). If they never all answered since the service
-  started, or the set of nodes changed, nothing is shown (`nodes-<answered>-of-<asked>`) and the limit of the
-  settings counts. Over HTTPS, or with a name that stands for one address, the address is asked as it is written.
+  figure is lower than the truth, never higher. A node that does not answer, or that left the name (a
+  headless service drops a pod that is not ready), could be the fullest one. While fewer nodes answer than the
+  largest set that answered completely, the smallest figure of the others counts, but never more than what was free
+  then, and the tab says how many answer (`detection.nodes`: `asked`, `answered`). A store that was made smaller
+  on purpose is taken as it is after 24 hours in which all remaining nodes answer, or at once with "Neu ermitteln".
+  The set is kept in memory: after a restart of the backup service the smallest node that answers is an upper
+  bound (with the same note in the tab while one is silent), and a node that is missing from the name at that
+  moment is not known to be missing. Each node is asked by its address with the configured name as `Host` header.
+  IPv4 and IPv6 addresses of one name count as the same nodes: the address family that answers is used.
+  Over HTTPS, or with a name that stands for one address, the address is asked as it is written.
   The figures are those of the disks the nodes write to. With volumes that are a directory of the node disk, the
   size named in the volume claim says nothing, and the free space is that of the whole node disk.
 - **Recommended per deployment.** Docker Compose with the bundled store: nothing to set. Docker Compose with a
@@ -598,13 +603,14 @@ Rules:
   size of the container's own disk.
 - Budget = the smaller of that room and the limit of the settings. Nothing readable: the limit alone, as before this
   feature. Neither: nothing is checked, as before.
-- An answer is used only when it can be true (total > 0, 0 ≤ free ≤ total). The look takes at most 5 seconds per
-  source (also for a directory on a network mount that does not answer), reads at most 2 MB, follows no redirect and
+- An answer is used only when it can be true (total > 0, 0 ≤ free ≤ total). Each step of the look takes at most 5 seconds
+  (a directory, also on a network mount that does not answer; the lookup of a name; each request, with all nodes
+  asked at the same time), reads at most 2 MB, follows no redirect and
   is cached for 5 minutes. "Neu ermitteln" and the start of a monthly copy ask again, at most every 10 seconds. It
   never fails a backup: what cannot be read is "unknown", logged once per change.
 - `detection.detail` of `GET /settings/storage` says why nothing was read: `path-not-readable`, `bad-address`,
   `unreachable`, `timeout`, `http-<status>`, `answer-too-large`, `no-capacity-metrics`, `implausible`,
-  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`, `nodes-<n>-of-<m>`,
+  `token-file-not-readable`, `bad-metric-names`, `not-asked`, `storage-not-configured`,
   `too-many-nodes`, each with its source in front
   (`volume:`, `endpoint:`).
 - The look at `S3_ENDPOINT` sends a token that is signed with the secret key of the backups and valid for one
@@ -802,7 +808,12 @@ arrived there, or the newest one the storage did not take. At most one check in 
 `backup.copy-target.check` with its result.
 The steps are told one by one only once the storage returned what was written to it, or where the target itself
 said what is wrong (versions, a folder that is no mount or cannot be written). Before that the answer is one failed
-step and `COPY_TARGET_FAILED`, whatever happened: it must not tell what runs at an address.
+step and `COPY_TARGET_FAILED`, whatever happened: it must not tell what runs at an address. The one exception is
+an SFTP server that shows another key than the confirmed one (`COPY_TARGET_HOST_CHANGED`). A delete that is not
+answered in time is a failed step; only a delete the storage refuses is `COPY_TARGET_NO_DELETE`. A storage that
+was changed or removed while its check ran answers `409 COPY_TARGET_CHANGED`, and nothing is noted.
+"Letzte Übertragung" counts archives that arrived at the storage set up now and failures since it was saved at
+this place; a failure at a storage that was replaced is not shown for the new one.
 `GET /admin/backups/settings/storage` names the target in `external` (`kind`, `mode`, `id`, `next` = the next copy
 goes there, `storedBytes`, `freeBytes`).
 

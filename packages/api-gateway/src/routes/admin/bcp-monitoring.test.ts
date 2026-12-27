@@ -154,7 +154,7 @@ test('audit-log: filter validation and paging clamps', async () => {
 });
 
 test('ALWAYS_AUDIT covers the action names the middleware really writes', () => {
-  for (const a of ['mailboxes.delete', 'domains.delete', 'settings.security.put', 'audit.disabled', 'audit-log.export.csv.get', 'backup.copy-target.update', 'backup.copy-target.remove']) {
+  for (const a of ['mailboxes.delete', 'domains.delete', 'settings.security.put', 'audit.disabled', 'audit-log.export.csv.get', 'backup.copy-target.update', 'backup.copy-target.remove', 'backup.copy-target.check']) {
     assert.ok(ALWAYS_AUDIT.test(a), a);
   }
   assert.equal(ALWAYS_AUDIT.test('mailboxes.put'), false);
