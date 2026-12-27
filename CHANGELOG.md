@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [11.0.0] — 2026-12-27 — Log forwarding removed, backup settings as a page, storage found by the server
+
 > **BREAKING:** log forwarding is removed. If you use it, set up another way to collect the events before you upgrade (see "Migration" below).
 >
 > New system backups (database) need `pg_restore` 18 or newer: the bundled PostgreSQL 16 container cannot restore them. How to restore them with a one-off container: docs/backup.md, section 4 "System backup (database)".
