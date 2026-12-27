@@ -13,7 +13,7 @@ import type { StorageRoom } from '../../lib/backupImport.js';
 import { restoreErrorKey } from '../../lib/backupItems.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
-import type { KeepRules, Label, Tone } from '../../lib/backupOverview.js';
+import { fill, type KeepRules, type Label, type Tone } from '../../lib/backupOverview.js';
 
 export interface BackupJob extends JobLite {
   errorClass: string | null;
@@ -45,6 +45,9 @@ export const BACKUPS_KEY = 'admin-backups';
  */
 export const ACTION_BTN = 'btn bg-accent text-white hover:bg-accent-hover active:bg-accent-active disabled:opacity-50 disabled:cursor-not-allowed';
 const ICON_BTN = 'btn-icon p-1.5 disabled:opacity-50';
+
+/** "1 Tag" / "5 Tage". */
+export const daysText = (t: ReturnType<typeof useT>, n: number): string => (n === 1 ? t('arx_rt_day_one') : fill(t('arx_rt_days'), { n }));
 
 // ─── Queries ────────────────────────────────────────────────────────────────
 

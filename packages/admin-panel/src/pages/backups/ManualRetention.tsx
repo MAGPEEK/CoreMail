@@ -9,7 +9,7 @@ import { useT } from '../../i18n/useT.js';
 import { useLanguageStore } from '../../store/language.js';
 import { errorMessage } from '../../lib/errors.js';
 import { fill, needsRetentionConfirm, retentionCutoffDate } from '../../lib/backupOverview.js';
-import { BACKUPS_KEY, LoadError, useBackupWrite } from './shared.js';
+import { daysText, BACKUPS_KEY, LoadError, useBackupWrite } from './shared.js';
 
 interface RetentionSettings { manualRetentionDays: number | null }
 
@@ -30,6 +30,8 @@ function ManualRetentionForm({ stored, canWrite, report }: { stored: number | nu
   const t = useT();
   const locale = useLanguageStore((s) => s.lang) === 'de' ? 'de-DE' : 'en-GB';
   const confirm = useConfirm();
+  /** "nach 1 Tag" / "nach 5 Tagen" */
+  const after = (n: number): string => fill(t(n === 1 ? 'bsc_man_after_one' : 'bsc_man_after'), { n });
   const [on, setOn] = useState(stored !== null);
   const [days, setDays] = useState(stored ?? 90);
   const value = on ? days : null;
@@ -39,7 +41,7 @@ function ManualRetentionForm({ stored, canWrite, report }: { stored: number | nu
   const save = useBackupWrite((v: number | null) => api.put('/admin/backups/settings/retention', { manualRetentionDays: v }), () => t('bkp_manual_saved'));
   const onSave = async () => {
     if (value !== null && needsRetentionConfirm(stored, value)
-      && !(await confirm({ title: t('bkp_manual_confirm_title'), message: fill(t('bkp_manual_warn'), { days: value }), confirmLabel: t('bkp_manual_confirm_ok') }))) return;
+      && !(await confirm({ title: t('bkp_manual_confirm_title'), message: fill(t('bkp_manual_warn'), { after: after(value) }), confirmLabel: t('bkp_manual_confirm_ok') }))) return;
     save.mutate(value);
   };
 
@@ -57,7 +59,7 @@ function ManualRetentionForm({ stored, canWrite, report }: { stored: number | nu
         <p>
           <span className={`gap-1.5 rounded-full ${stored === null ? 'badge-gray' : 'badge-green'}`}>
             {stored === null ? <Shield size={14} aria-hidden="true" /> : <CalendarClock size={14} aria-hidden="true" />}
-            {stored === null ? t('bsc_man_keep_title') : fill(t('bsc_man_current_days'), { days: stored })}
+            {stored === null ? t('bsc_man_keep_title') : fill(t('bsc_man_current_days'), { after: after(stored) })}
           </span>
         </p>
       </div>
@@ -77,7 +79,7 @@ function ManualRetentionForm({ stored, canWrite, report }: { stored: number | nu
                 <label htmlFor="bk-manual-days" className="field-label">{t('bsc_man_duration')}</label>
                 <div className="flex items-center gap-2">
                   <NumberInput id="bk-manual-days" className="input w-28" min={1} max={3650} value={days} onValueChange={setDays} />
-                  <span className="text-fg-muted">{t('bsc_man_unit')}</span>
+                  <span className="text-fg-muted">{t(days === 1 ? 'bsc_man_unit_one' : 'bsc_man_unit')}</span>
                 </div>
               </div>
               <div role="group" aria-label={t('bsc_man_quick')} className="flex flex-wrap gap-2">
@@ -96,7 +98,7 @@ function ManualRetentionForm({ stored, canWrite, report }: { stored: number | nu
               <div className="flex flex-wrap items-center gap-2 text-xs text-fg">
                 <span>{t('bsc_man_day_first')}</span>
                 <span aria-hidden="true" className="h-px min-w-4 flex-1 bg-line-strong" />
-                <span className="text-fg-muted">{fill(t('bsc_man_span'), { days })}</span>
+                <span className="text-fg-muted">{fill(t('bsc_man_span'), { days: daysText(t, days) })}</span>
                 <span aria-hidden="true" className="flex min-w-4 flex-1 items-center text-fg-muted"><span className="h-px flex-1 bg-line-strong" /><ArrowRight size={14} /></span>
                 <span>{fill(t('bsc_man_day_last'), { day: days + 1 })}</span>
               </div>

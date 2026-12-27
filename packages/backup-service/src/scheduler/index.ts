@@ -214,7 +214,7 @@ async function warnWithoutSchedules(): Promise<void> {
   try {
     const n = await prisma.backupSchedule.count({ where: { enabled: true, scope: 'full' } });
     if (n === 0) {
-      log.warn('No automatic full backup is configured — BCP → Backup & Restore → Zeitpläne → "Empfohlene Sicherung einrichten"');
+      log.warn('No automatic full backup is configured — BCP → Backup & Restore → Einstellungen → Zeitpläne → "Zeitplan erstellen"');
     }
   } catch { /* informational only */ }
 }

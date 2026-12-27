@@ -213,7 +213,7 @@ is switched off again. See [legacy-tls.md](legacy-tls.md), [device-relay.md](dev
 a mailbox backup of B (encrypted ZIP in the bucket) is restored from the STORED archive into A
 (`mode: subfolder`) and A must see `Wiederhergestellt <date>.E2E-Backup` over IMAP with both
 messages byte-exact and their flags; a second restore and an upload of the downloaded ZIP add
-nothing (duplicates); HELP_DESK gets 403; „Empfohlene Sicherung einrichten" creates the full +
+nothing (duplicates); HELP_DESK gets 403; `POST /backups/schedules/recommended` creates the full +
 system schedules once, the system schedule's run-now writes a `pg_dump` (`PGDMP`) to `system/…`;
 the created schedules are deleted again. Skipped with `E2E_STORAGE=filesystem` (no MinIO, no
 backup bucket). See [backup.md](backup.md).

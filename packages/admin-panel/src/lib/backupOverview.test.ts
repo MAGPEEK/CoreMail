@@ -181,6 +181,9 @@ test('settings page: tab and path in both directions, a health reason leads to i
   assert.equal(settingsTabOf(undefined), null);
   assert.deepEqual(['key-derived', 'copy-missing', 'temp-space-low', 'expiry-failed', 'no-full-schedule'].map(settingsTabOfReason),
     ['protection', 'storage', 'storage', 'retention', 'schedules']);
+  const store = CODES.filter((c) => c.startsWith('store-'));
+  assert.ok(store.length > 0);
+  for (const code of store) assert.equal(settingsTabOfReason(code), 'storage', code);
 });
 
 test('monthly ZIP copy: the body carries only what can be chosen, one copy at most', () => {

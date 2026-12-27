@@ -508,6 +508,6 @@ export const settingsTabOf = (param: string | undefined): SettingsTab | null => 
 /** The tab in which something can be done about a health reason. */
 export function settingsTabOfReason(code: string): SettingsTab {
   if (code.startsWith('key-')) return 'protection';
-  if (code.startsWith('copy-') || code === 'temp-space-low') return 'storage';
+  if (code.startsWith('copy-') || code.startsWith('store-') || code === 'temp-space-low') return 'storage';
   return code === 'expiry-failed' ? 'retention' : 'schedules';
 }

@@ -150,7 +150,7 @@ services:
       SMARTHOST_TLS_INSECURE: ${SMARTHOST_TLS_INSECURE:-false}
 
       # ── Schedules (cron, UTC) ────────────────────────────────────────────────
-      BACKUP_SCHEDULE:       ${BACKUP_SCHEDULE:-0 2 * * *}   # default of "Empfohlene Sicherung einrichten" (BCP), docs/backup.md
+      BACKUP_SCHEDULE:       ${BACKUP_SCHEDULE:-0 2 * * *}   # default of the API route /backups/schedules/recommended, docs/backup.md
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
       RETENTION_SCHEDULE:    ${RETENTION_SCHEDULE:-0 3 * * *} # retention policies
 

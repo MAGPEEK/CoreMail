@@ -68,6 +68,7 @@ const upstream = http.createServer((req, res) => {
       return;
     }
     if (req.url?.startsWith('/backup/admin/jobs/gone')) { res.statusCode = 409; res.end('{}'); return; }
+    if (req.url === '/backup/admin/schedules' && Buffer.concat(chunks).includes('taken')) { res.statusCode = 409; res.end('{"code":"BACKUP_COPY_EXISTS"}'); return; }
     if (req.url === '/backup/admin/restore') { res.end(JSON.stringify({ jobId: 'rj1', targetUserId: 'u-owner', targetEmail: 'owner@ex.com' })); return; }
     if (req.url === '/backup/admin/encryption') { res.end(JSON.stringify(ENCRYPTION)); return; }
     if (req.url === '/backup/admin/object-lock' && req.method === 'GET') { res.end(JSON.stringify(LOCK)); return; }
@@ -228,6 +229,16 @@ test('9.3 recommended schedules: servers write (ORG / SERVER_MANAGEMENT), not CO
   const n = seen.length;
   assert.equal((await postJson('/api/v1/admin/backups/schedules/recommended', {}, comp)).status, 403);
   assert.equal(seen.length, n);
+});
+
+test('schedule create: the audit row carries the real outcome', async () => {
+  audits.length = 0;
+  assert.equal((await postJson('/api/v1/admin/backups/schedules', { name: 'nightly' }, srvToken)).status, 200);
+  assert.equal((await postJson('/api/v1/admin/backups/schedules', { name: 'taken', secondCopy: true }, srvToken)).status, 409);
+  for (let i = 0; i < 50 && audits.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(audits.map((a) => [a['action'], (a['changes'] as { name: string }).name, a['success'], a['errorMsg']]), [
+    ['backup.schedule.create', 'nightly', true, undefined], ['backup.schedule.create', 'taken', false, 'HTTP 409'],
+  ]);
 });
 
 test('backup lifecycle: runs, overview, pin, preview and manual retention per role; pin audited only when accepted', async () => {

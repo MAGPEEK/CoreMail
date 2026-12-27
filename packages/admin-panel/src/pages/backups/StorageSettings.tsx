@@ -206,12 +206,12 @@ function UsageCard({ room }: { room: StorageRoom }) {
 
 function RunStep({ text, size, last = false }: { text: string; size: string | null; last?: boolean }) {
   return (
-    <li className="flex min-w-[8rem] flex-1 items-start gap-2">
-      <div className="flex-1 text-sm">
+    <li className="flex items-start gap-2">
+      <div className="min-w-0 flex-1 text-sm">
         <p className="text-fg">{text}</p>
         {size && <p className="tabular-nums text-fg-muted">{size}</p>}
       </div>
-      {!last && <ArrowRight size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-fg-subtle" />}
+      {!last && <ArrowRight size={16} aria-hidden="true" className="mt-0.5 hidden shrink-0 text-fg-subtle [@container_(min-width:32rem)]:block" />}
     </li>
   );
 }
@@ -224,10 +224,11 @@ function RunStepsCard({ room }: { room: StorageRoom }) {
   // sizes only for a previous copy that exists: before the first one there are no two copies
   const size = (bytes: number, sign = ''): string | null => (storedBytes > 0 ? `${sign}${fmt.bytes(bytes)}` : null);
   return (
-    <section aria-labelledby={`${id}-title`} className="card space-y-3">
+    <section aria-labelledby={`${id}-title`} className="card space-y-3 [container-type:inline-size]">
       <h3 id={`${id}-title`} className={CARD_TITLE}>{t('bkst_run_title')}</h3>
       <p className="text-sm text-fg-muted">{t('bkst_run_intro')}</p>
-      <ol className="flex flex-wrap gap-x-2 gap-y-3">
+      {/* by the width of the card: four columns with arrows, or a list without them */}
+      <ol className="grid gap-x-2 gap-y-3 [@container_(min-width:32rem)]:grid-cols-4">
         <RunStep text={t('bkst_step_1')} size={size(storedBytes)} />
         <RunStep text={t('bkst_step_2')} size={size(expectedBytes, '+ ')} />
         <RunStep text={t('bkst_step_3')} size={size(storedBytes + expectedBytes)} />

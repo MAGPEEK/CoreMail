@@ -167,7 +167,7 @@ function RulesForm({ schedule: s, report }: { schedule: BackupSchedule; report: 
 
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (rules && dirty) save.mutate(rules); }}>
-      {field('retentionDays', t('bsc_ret_for'), t('bsc_man_unit'))}
+      {field('retentionDays', t('bsc_ret_for'), t(keep.retentionDays.trim() === '1' ? 'bsc_man_unit_one' : 'bsc_man_unit'))}
       <button type="button" className="inline-flex items-center gap-1 text-accent-fg" aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronDown size={14} className={open ? 'rotate-180' : ''} aria-hidden="true" />{t('bsc_ret_more')}
       </button>

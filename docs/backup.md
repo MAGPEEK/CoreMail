@@ -15,25 +15,30 @@ certificate private keys ([certificates.md](certificates.md#private-keys-at-rest
 
 ## 1. Automation (schedules)
 
-Nothing is backed up automatically until a schedule exists. **BCP → Backup & Restore →
-Zeitpläne → „Empfohlene Sicherung einrichten"** creates (only what is missing, never silently):
+Nothing is backed up automatically until a schedule exists. Create the schedules in **BCP → Backup & Restore →
+Einstellungen → Zeitpläne → "Zeitplan erstellen"**. For all mailboxes and for the database the dialog offers a suggestion
+("Vorschlag") that fills in the values below. **A new installation needs at least the first two**:
 
-| Schedule | Scope | Default time (UTC) | Retention |
+| Schedule | Scope | Suggested time (UTC) | Suggested retention |
 |---|---|---|---|
-| Empfohlen: Tägliche System-Sicherung (Datenbank) | `system` | 30 minutes before the full backup (01:30) | `BACKUP_RETENTION_DAYS` (compose default 30, else 14) |
-| Empfohlen: Tägliche Sicherung aller Postfächer | `full`, incremental (section 5a) | `BACKUP_SCHEDULE` (default `0 2 * * *`) | same |
-| Empfohlen: Monatliche ZIP-Kopie aller Postfächer | `full`, ZIP | first of the month | only the newest copy (section 5b) |
+| Mailbox backup (all mailboxes) | `full`, incremental (section 5a) | daily 02:00 | 7 days, plus 7 daily, 4 weekly and 6 monthly backups (section 1a) |
+| System backup (database) | `system` (section 4) | daily 01:30 | 30 days |
+| Monthly ZIP copy (optional) | `full`, ZIP | one day of the month | only the newest copy (section 5b) |
 
-The first two also keep 7 daily, 4 weekly and 6 monthly backups (section 1a). Schedules that already exist
-are not changed. The monthly copy is left out while an enabled schedule writes full ZIP backups; it is offered again
-once that schedule is incremental. The button first asks and names the room the copy needs.
+When a schedule of the kind exists, the suggestion is 30 minutes after the latest one. The monthly ZIP copy is a kind of its own in
+the dialog ("Art der Sicherung"); the dialog names the room it needs. Retention is changed in the tab "Aufbewahrung".
+
+For scripts, `POST /api/v1/admin/backups/schedules/recommended` still creates what is missing of the three at once, and never
+changes a schedule that exists. Its times and retention: system backup 30 minutes before the mailbox backup, mailbox backup at
+`BACKUP_SCHEDULE` (default `0 2 * * *`), both kept for `BACKUP_RETENTION_DAYS` (compose default 30, else 14) plus the 7 daily,
+4 weekly and 6 monthly backups, the copy on the first of the month. The copy is left out while an enabled schedule writes full ZIP backups.
 
 The admin panel creates incremental schedules and backups only. A schedule that writes ZIP or MBOX keeps its format,
 also when it is edited; the settings show what its backups take and the button "Auf inkrementell umstellen". Nothing is
 switched by an update. "Postfach als Datei exportieren" still makes a ZIP or MBOX file, with a case reference if wanted.
 The API and the CLI keep the choice of the format, and ZIP as the default.
 
-`BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of this button (before 9.3
+`BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of that API route, not of the dialog (before 9.3
 they were documented as "daily full backup" but nothing read them). The Zeitpläne tab shows what
 the configured schedules cover and what they do not. The page warns when no enabled full backup
 schedule exists; the backup-service logs the same warning at start.
@@ -345,7 +350,7 @@ If only mailboxes are lost, a restore from the mailbox backups (section 3) is en
 
 ## 4a. Object Lock (S3, 10.13)
 
-BCP → Backup & Restore → Zeitpläne → "Objektsperre für Sicherungen" (`GET/PUT
+BCP → Backup & Restore → Einstellungen → Schutz → "Objektsperre" (`GET/PUT
 /api/v1/admin/backups/object-lock`; reading needs area servers, changing it ORGANIZATION_MANAGEMENT;
 audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `GOVERNANCE` or
 `COMPLIANCE`, period 1–3650 days.
@@ -566,8 +571,8 @@ Limits of this stage:
 
 ## 5b. Monthly ZIP copy and storage budget
 
-The recommended setup adds a schedule with `secondCopy`: a complete ZIP of every mailbox once a month, independent
-of the store. Only the newest copy is kept. The schedule can also be created on its own:
+A schedule with `secondCopy` (in the dialog: "Monatliche ZIP-Kopie") writes a complete ZIP of every mailbox once a month, independent
+of the store. Only the newest copy is kept. Over the API:
 
 ```
 POST /api/v1/admin/backups/schedules   { "name": "Monthly ZIP copy", "cron": "0 5 1 * *", "secondCopy": true }
@@ -576,8 +581,8 @@ POST /api/v1/admin/backups/schedules   { "name": "Monthly ZIP copy", "cron": "0 
 - Scope `full`, format `zip`, no target, `retentionDays` 1 and `keepLast` 1 are set by the server. A body that names
   another value is refused (400 `BACKUP_COPY_FIXED`), on create and on update; name, time and `enabled` can be changed.
 - It runs once a month: `cron` is one time on one day from 1 to 28 (400 `BACKUP_COPY_MONTHLY`).
-- Only one such schedule can exist, a disabled one counts (409 `BACKUP_COPY_EXISTS`). Creating it, also with the
-  recommended setup, needs Redis (503 `SCHEDULE_LOCK_UNAVAILABLE`, try again later).
+- Only one such schedule can exist, a disabled one counts (409 `BACKUP_COPY_EXISTS`). Creating it, also with
+  `/schedules/recommended`, needs Redis (503 `SCHEDULE_LOCK_UNAVAILABLE`, try again later).
 - When the schedule is deleted, its newest copy stays. After a new schedule has written a copy, the daily pass removes
   the old one; a pinned or locked copy stays, and so does the newest archive of a mailbox the new copy does not have.
 - `secondCopy` cannot be switched on an existing schedule (400 `BACKUP_COPY_SWITCH`). The schedule list returns it.

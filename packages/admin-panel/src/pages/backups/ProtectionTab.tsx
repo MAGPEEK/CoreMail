@@ -23,7 +23,7 @@ import {
   type EncryptionState, type LockMode, type ObjectLockSettings, type ObjectLockState,
 } from '../../lib/backupProtection.js';
 import { copyToClipboard } from '../../utils/clipboard.js';
-import { BACKUPS_KEY, LoadError, Notice, useErrorText, useFmt, useStorageRoom } from './shared.js';
+import { daysText, BACKUPS_KEY, LoadError, Notice, useErrorText, useFmt, useStorageRoom } from './shared.js';
 
 const LOCK_QUERY = [BACKUPS_KEY, 'object-lock'];
 const PILL: Partial<Record<Tone, { className: string; icon: typeof CheckCircle2 }>> = {
@@ -33,9 +33,6 @@ const PILL: Partial<Record<Tone, { className: string; icon: typeof CheckCircle2 
   muted: { className: 'badge-gray', icon: MinusCircle },
 };
 const HELP_KEYS: TranslationKey[] = ['bpr_lock_help_1', 'bpr_lock_help_2', 'bpr_lock_help_3', 'bpr_lock_help_4', 'bpr_lock_help_5'];
-
-/** "1 Tag" / "5 Tage". */
-const daysText = (t: ReturnType<typeof useT>, n: number): string => (n === 1 ? t('arx_rt_day_one') : fill(t('arx_rt_days'), { n }));
 
 /** State word with an icon: never told by colour alone. */
 function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {

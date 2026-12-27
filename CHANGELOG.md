@@ -12,15 +12,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ## [Unreleased]
 
 > **BREAKING:** log forwarding is removed. If you use it, set up another way to collect the events before you upgrade (see "Migration" below).
+>
+> New system backups (database) need `pg_restore` 18 or newer: the bundled PostgreSQL 16 container cannot restore them. How to restore them with a one-off container: docs/backup.md, section 4 "System backup (database)".
 
 ### Added
 
+- Admin panel: the backup settings are a page of their own with an address per tab (`/bcp/backups/settings/schedules`, `/retention`, `/storage`, `/protection`) instead of a side panel.
+- Admin panel: the tab "Aufbewahrung" sets how long the backups of every schedule and the manual backups are kept, with a preview.
+- Admin panel: the dialog for a new backup schedule offers a suggestion for the mailbox backup and the system backup, and a choice of the kind: incremental backup or monthly ZIP copy.
 - Backups: the schedule of the monthly ZIP copy can be created on its own (`"secondCopy": true` on `POST /admin/backups/schedules`), not only with the recommended setup. Scope, format and retention are fixed, it runs once a month, and only one can exist (409 `BACKUP_COPY_EXISTS`).
 - Backups: the server finds out by itself how much storage is available for backups. With the bundled object store (Docker Compose and the Helm chart) nothing has to be set. For another storage, new optional settings name a mounted directory (`BACKUP_STORAGE_PATH`) or a metrics address (`BACKUP_STORAGE_METRICS_URL`, with `BACKUP_STORAGE_METRICS_TOKEN` / `_TOKEN_FILE`, `BACKUP_STORAGE_METRICS_TOTAL` / `_FREE`, `BACKUP_STORAGE_ASK_ENDPOINT`); chart values `app.backup.storagePath`, `storageMetricsUrl`, `storageMetricsTokenSecret`. An external S3-compatible provider cannot be read; the page says so. Details: docs/backup.md section 5d.
 - Backups: `GET /admin/backups/settings/storage` also returns `budgetBytes`, `detection`, `copy.storedBytes` and `peakBytes`. `POST /admin/backups/settings/storage/detect` asks the storage again (write access on servers, audit `backup.storage.detect`).
 
 ### Changed
 
+- Admin panel: backup schedules are shown as cards with the next and the last run.
 - Backups: the fixed values of the monthly ZIP copy can no longer be changed. `PUT /admin/backups/schedules/:id` answers 400 for another scope, format, target or retention (for example `retentionDays`) and for a time that is not once a month; 10.26.0 accepted some of these. Name, time in the month and `enabled` can still be changed.
 - Backups: `POST /admin/backups/schedules/recommended` now needs Redis and answers 503 `SCHEDULE_LOCK_UNAVAILABLE` when it is not available.
 - Backups: the tab "Speicher" of the backup settings shows the storage that was found, with its source and the time of the last check, a bar with what is used, what the next monthly ZIP copy needs, the reserve and what is free, and what happens during a run. The value an administrator entered is now an optional upper limit: the smaller of it and the storage that was found counts. Where nothing can be read it is the available storage as before, so existing installations behave as before. Where the storage can be read and no limit is set, the monthly ZIP copy is now skipped when it does not fit into the free space; before, nothing was checked there.
@@ -30,6 +36,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Removed
 
+- Admin panel: the button "Empfohlene Sicherung einrichten" and the notice that offered to add keep rules to existing schedules. Create the schedules with "Zeitplan erstellen" and set the rules in the tab "Aufbewahrung". The API route `POST /admin/backups/schedules/recommended` stays.
 - **Log forwarding** (syslog and HTTPS webhook, added in 10.13.0) completely:
   - Admin panel: the page "Log-Weiterleitung" (`/bcp/log-forwarding`; old bookmarks open the audit log).
   - Admin API: `GET` / `PUT /api/v1/admin/compliance/log-forwarding` and `POST /api/v1/admin/compliance/log-forwarding/test` answer 404.
@@ -44,6 +51,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Fixed
 
+- Audit log: creating a backup schedule is recorded with its real result. A refused request (for example 400, 409 or 503) no longer leaves an entry that looks like a created schedule.
 - Backups: the system backup (database) and the pre-migration dump of the schema step work with a PostgreSQL 17 or 18 server. The image now ships the database client 18 instead of 16; before, both stopped with a version mismatch on such a server. A system backup written by it needs `pg_restore` 18 or newer: the bundled database container (PostgreSQL 16) cannot read it. The restore with a one-off container is in docs/backup.md, section 4 "System backup (database)".
 - Backups: when the schedule of the monthly ZIP copy was deleted and created again, the last copy of the old schedule stayed forever. It is now removed once a newer copy exists, unless it is pinned or locked.
 
