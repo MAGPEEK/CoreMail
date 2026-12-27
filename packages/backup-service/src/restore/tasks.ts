@@ -16,6 +16,8 @@
  *    time), a task is identified by its iCal UID (`uid`, or the task id when it has none),
  *    which the restored task keeps; a task with that UID in the target is a duplicate (its
  *    attachments are skipped too).
+ *  - Picked tasks (`ItemRestore`, restore/pim-items.ts) follow the same rules, but only the
+ *    lists they need are created, and a subtask finds its parent in the target.
  *  - Not restored: comments and assignees (both refer to other people of a shared list).
  */
 import { createHash } from 'node:crypto';
@@ -25,8 +27,8 @@ import {
   normTaskRrule, TASK_RRULE_PATTERN, TASK_STATUSES, type TaskColumns, type TaskProgressPatch,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { openZip, type ZipFile, type ZipEntry } from './zip-reader.js';
-import { restoreShares } from './notes.js';
+import { openZip, SourceReadError, type ZipFile, type ZipEntry } from './zip-reader.js';
+import { restoreShares, type ItemRestore } from './notes.js';
 
 const log = createLogger('backup:restore-tasks');
 
@@ -51,6 +53,9 @@ export function emptyTasksCounts(): TasksCounts {
 export function isTasksEntry(name: string): boolean {
   return name.startsWith('tasks/');
 }
+
+/** A task itself, not the task lists and no attachment. */
+export const isTaskEntry = (name: string): boolean => name.startsWith('tasks/') && name.toLowerCase().endsWith('.json') && name !== TASK_LISTS_ENTRY;
 
 // the caps of the REST task routes (api-gateway routes/tasks.ts, routes/task-lists.ts)
 const dateStr = z.string().max(40).refine((s) => !Number.isNaN(Date.parse(s))).transform((s) => new Date(s));
@@ -90,43 +95,48 @@ const ListEntry = z.object({
   shares: z.unknown().optional(),
 });
 
-/** Archive list id → target list id. */
-async function restoreLists(zip: ZipFile, userId: string, counts: TasksCounts): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
+/** The task lists of the archive (null = an invalid one); rejects when their entry is unreadable. */
+export async function readTaskLists(zip: ZipFile): Promise<Array<z.infer<typeof ListEntry> | null>> {
   const entry = zip.entries.find((e) => e.name === TASK_LISTS_ENTRY);
-  if (!entry) return map;
-  let raw: unknown[] = [];
-  try {
-    const parsed = JSON.parse((await zip.read(entry, MAX_LISTS_ENTRY_BYTES)).toString('utf8')) as unknown;
-    if (Array.isArray(parsed)) raw = parsed;
-  } catch (err) {
-    counts.tasksFailed++;
-    log.warn({ err }, 'Restore: task lists entry unreadable — tasks go to the default list');
-    return map;
-  }
+  if (!entry) return [];
+  const raw = JSON.parse((await zip.read(entry, MAX_LISTS_ENTRY_BYTES)).toString('utf8')) as unknown;
+  return Array.isArray(raw) ? raw.map((item) => ListEntry.safeParse(item).data ?? null) : [];
+}
+
+/** An archived task, checked; rejects when the entry is unreadable or invalid. */
+export async function readTask(zip: ZipFile, entry: ZipEntry): Promise<TaskEntry> {
+  const parsed = TaskEntry.safeParse(JSON.parse((await zip.read(entry, MAX_TASK_ENTRY_BYTES)).toString('utf8')));
+  if (!parsed.success) throw new Error('invalid task entry');
+  return parsed.data;
+}
+
+/** Where the user has a task with this iCal UID (or id, when it has none). */
+const sameTask = (userId: string, uid: string) => ({ userId, OR: [{ uid }, { id: uid, uid: null }] });
+
+/** Adds archive list id → target list id to `map`. */
+async function restoreLists(archived: ReadonlyArray<z.infer<typeof ListEntry> | null>, map: Map<string, string>, userId: string, counts: TasksCounts, shares = true): Promise<void> {
+  if (!archived.length) return;
   const def = await ensureDefaultTaskList(userId);
-  for (const item of raw) {
-    const l = ListEntry.safeParse(item);
-    if (!l.success) { counts.tasksFailed++; continue; }
+  for (const l of archived) {
+    if (!l) { counts.tasksFailed++; continue; }
     try {
       // shares only onto lists this run creates: the target's default list and an existing list
       // matched by name are the target user's own and never get the archive's grants
-      if (l.data.isDefault === true) { map.set(l.data.id, def.id); continue; }
-      const same = await prisma.taskList.findFirst({ where: { userId, name: l.data.name }, select: { id: true } });
-      if (same) { map.set(l.data.id, same.id); continue; }
+      if (l.isDefault === true) { map.set(l.id, def.id); continue; }
+      const same = await prisma.taskList.findFirst({ where: { userId, name: l.name }, select: { id: true } });
+      if (same) { map.set(l.id, same.id); continue; }
       const created = await createTaskList(userId, {
-        name: l.data.name,
-        ...(l.data.color ? { color: l.data.color } : {}),
-        ...(l.data.icon !== undefined ? { icon: l.data.icon } : {}),
+        name: l.name,
+        ...(l.color ? { color: l.color } : {}),
+        ...(l.icon !== undefined ? { icon: l.icon } : {}),
       });
-      map.set(l.data.id, created.id);
-      await restoreShares(userId, created.id, l.data.shares, 'taskList');
+      map.set(l.id, created.id);
+      if (shares) await restoreShares(userId, created.id, l.shares, 'taskList');
     } catch (err) {
       counts.tasksFailed++;
-      log.warn({ err, list: l.data.id }, 'Restore: task list could not be restored');
+      log.warn({ err, list: l.id }, 'Restore: task list could not be restored');
     }
   }
-  return map;
 }
 
 /** Task columns + progress patch of an archived task (list / parent resolved by the caller). */
@@ -159,47 +169,77 @@ function columnsOf(t: TaskEntry): { columns: TaskColumns; patch: TaskProgressPat
 }
 
 /**
- * Restores the task lists, tasks and attachments of the ZIP at `path` for `userId`. Never
- * throws for a single bad entry (counted as failed). `maxFileBytes` caps one attachment.
+ * Restores the task lists, tasks and attachments of a ZIP (its path, or an opened one, which
+ * is closed here) for `userId`. Never throws for a single bad entry (counted as failed).
+ * `maxFileBytes` caps one attachment.
  */
 export async function restoreTasks(
-  path: string,
+  source: string | ZipFile,
   userId: string,
   counts: TasksCounts,
   maxFileBytes: number,
   isAborted: () => boolean = () => false,
   /** Attachment bytes that are not in the archive (snapshot: they lie in the deduplicated store). */
   loadFile?: (sha256: string) => Promise<Buffer>,
+  items?: ItemRestore,
 ): Promise<void> {
-  const zip = await openZip(path);
+  const zip = typeof source === 'string' ? await openZip(source) : source;
   const created: string[] = [];
   try {
-    const entries = zip.entries.filter((e) => e.name.startsWith('tasks/') && e.name.toLowerCase().endsWith('.json') && e.name !== TASK_LISTS_ENTRY);
+    const entries = zip.entries.filter((e) => isTaskEntry(e.name) && (!items?.only || items.only.has(e.name)));
     if (!entries.length && !zip.entries.some((e) => e.name === TASK_LISTS_ENTRY)) return;
-    const lists = await restoreLists(zip, userId, counts);
+    const lists = new Map<string, string>();
+    let archived: Awaited<ReturnType<typeof readTaskLists>> = [];
+    try {
+      archived = await readTaskLists(zip);
+    } catch (err) {
+      if (err instanceof SourceReadError) throw err; // the next try would find the tasks in the wrong list
+      counts.tasksFailed++;
+      log.warn({ err }, 'Restore: task lists entry unreadable — tasks go to the default list');
+    }
+    if (!items?.only) await restoreLists(archived, lists, userId, counts, items?.shares);
+    const asked = new Set<string>(); // lists picked tasks needed so far
     const files = new Map(zip.entries.filter((e) => e.name.startsWith(TASK_FILES_PREFIX)).map((e) => [e.name.slice(TASK_FILES_PREFIX.length), e]));
+    const later: ZipEntry[] = []; // subtasks: after their parents
+    const unread = new Set<string>(); // the storage did not deliver them, the next try may bring them
     const tasks = new Map<string, string>(); // archive task id → target task id (restored or duplicate)
+
+    /** The task in the target that a picked subtask belongs to, although it was not picked itself. */
+    const parentInTarget = async (id: string): Promise<string | undefined> => {
+      const entry = zip.entries.find((e) => e.name === `tasks/${id}.json`);
+      const parent = entry ? await readTask(zip, entry).catch((err: unknown) => { if (err instanceof SourceReadError) throw err; return null; }) : null;
+      if (!parent) return undefined;
+      const row = await prisma.task.findFirst({ where: { ...sameTask(userId, parent.uid ?? parent.id), parentId: null }, select: { id: true } });
+      if (row) tasks.set(id, row.id);
+      return row?.id;
+    };
 
     const restoreOne = async (entry: ZipEntry, subtasks: boolean): Promise<void> => {
       let t: TaskEntry;
       try {
-        const parsed = TaskEntry.safeParse(JSON.parse((await zip.read(entry, MAX_TASK_ENTRY_BYTES)).toString('utf8')));
-        if (!parsed.success) throw new Error('invalid task entry');
-        t = parsed.data;
+        t = await readTask(zip, entry);
       } catch (err) {
-        if (!subtasks) { counts.tasksFailed++; log.warn({ err, ref: entry.name }, 'Restore: task entry unreadable'); }
+        if (err instanceof SourceReadError) unread.add(entry.name);
+        counts.tasksFailed++;
+        log.warn({ err, ref: entry.name }, 'Restore: task entry unreadable');
         return;
       }
-      if (!!t.parentId !== subtasks) return; // parents first, subtasks in the second pass
+      if (t.parentId && !subtasks) { later.push(entry); return; }
       try {
         const { columns, patch } = columnsOf(t);
-        const same = await prisma.task.findFirst({ where: { userId, OR: [{ uid: columns.uid! }, { id: columns.uid!, uid: null }] }, select: { id: true } });
+        const same = await prisma.task.findFirst({ where: sameTask(userId, columns.uid!), select: { id: true } });
         if (same) {
           tasks.set(t.id, same.id);
           counts.tasksDuplicates++;
           return;
         }
-        const parentId = t.parentId ? tasks.get(t.parentId) : undefined;
+        // as a task of its own it would be a duplicate for the next try and never return below its parent
+        if (unread.has(`tasks/${t.parentId}.json`)) throw new SourceReadError('parent task not read');
+        const parentId = t.parentId ? tasks.get(t.parentId) ?? (items ? await parentInTarget(t.parentId) : undefined) : undefined;
+        if (items?.only && !parentId && t.listId && !asked.has(t.listId)) {
+          asked.add(t.listId);
+          await restoreLists(archived.filter((l) => l?.id === t.listId), lists, userId, counts, items.shares);
+        }
         const listId = lists.get(t.listId ?? '');
         const task = await createTaskWithRules(userId, t.subject, {
           ...columns,
@@ -229,7 +269,7 @@ export async function restoreTasks(
     };
 
     for (const subtasks of [false, true]) {
-      for (const entry of entries) {
+      for (const entry of subtasks ? later : entries) {
         if (isAborted()) return;
         await restoreOne(entry, subtasks);
       }

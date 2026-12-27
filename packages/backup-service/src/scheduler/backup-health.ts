@@ -2,7 +2,7 @@
  * Overall state of the backups ("is my backup fine?"). Pure, unit-tested. The
  * reasons are codes with parameters; the admin panel has the texts.
  */
-import type { RunResult } from './backup-runs.js';
+import type { EndResult } from './backup-runs.js';
 
 export interface HealthInput {
   now: Date;
@@ -10,8 +10,10 @@ export interface HealthInput {
   /** null = no usable key: every backup fails. */
   keySource: 'env' | 'derived' | null;
   /** Enabled schedules; `intervalMs` = longest gap between two runs (null = unreadable cron). */
-  schedules: ReadonlyArray<{ id: string; name: string; scope: string; createdAt: Date; intervalMs: number | null; lastResult: Exclude<RunResult, 'running'> | null }>;
-  /** Newest completed full backup (a partial one counts). */
+  schedules: ReadonlyArray<{ id: string; name: string; scope: string; createdAt: Date; intervalMs: number | null; lastResult: EndResult | null; secondCopy?: boolean }>;
+  /** The monthly ZIP copy when its newest run was skipped for lack of room; `lastCopyAt` = the copy that is still there. */
+  copySkipped?: { missingBytes: number; lastCopyAt: Date | null } | null;
+  /** Newest completed full backup (a partial one counts), the monthly ZIP copy left out. */
   lastFullBackupAt: Date | null;
   mailboxesWithoutBackup: number;
   /** The storage did not delete (all of) an expired backup. */
@@ -29,12 +31,20 @@ export interface HealthInput {
     gcBraked: boolean;
     /** Newest real pass of the collector that went through. */
     lastGcAt: Date | null;
-    /** Oldest stored incremental backup (a store without any check is judged by it). */
+    /** When the store began to be used (one without any check is judged by it). */
     since: Date;
   } | null;
 }
 
-export type HealthReason =
+/** Every code a reason can have; the admin panel needs a text for each. */
+export const HEALTH_CODES = [
+  'store-unreachable', 'key-invalid', 'no-full-schedule', 'store-check-failed', 'store-check-stale', 'store-verify-failed', 'store-gc-braked', 'store-gc-stale',
+  'last-run-failed', 'full-backup-stale', 'last-run-partial', 'mailboxes-without-backup', 'key-derived', 'no-system-schedule', 'expiry-failed', 'temp-space-low',
+  'copy-skipped', 'copy-missing',
+] as const;
+type Coded<T extends { code: typeof HEALTH_CODES[number] }> = T;
+
+export type HealthReason = Coded<
   | { level: 'error'; code: 'store-unreachable' | 'key-invalid' | 'no-full-schedule' }
   | { level: 'error'; code: 'store-check-failed' }
   | { level: 'warning'; code: 'store-check-stale' | 'store-verify-failed' | 'store-gc-braked' | 'store-gc-stale' }
@@ -43,7 +53,10 @@ export type HealthReason =
   | { level: 'warning'; code: 'last-run-partial'; scheduleId: string; scheduleName: string }
   | { level: 'warning'; code: 'mailboxes-without-backup'; count: number }
   | { level: 'warning'; code: 'key-derived' | 'no-system-schedule' | 'expiry-failed' }
-  | { level: 'warning'; code: 'temp-space-low'; freeBytes: number };
+  | { level: 'warning'; code: 'temp-space-low'; freeBytes: number }
+  | { level: 'warning'; code: 'copy-skipped'; missingBytes: number; lastCopyAt: Date }
+  | { level: 'warning'; code: 'copy-missing'; missingBytes: number }
+>;
 
 /** An archive is built in the temp directory before the upload and unpacked there for a restore. */
 const MIN_FREE_BYTES = 1024 ** 3;
@@ -56,7 +69,7 @@ export function backupHealth(i: HealthInput): { state: 'ok' | 'warning' | 'error
   if (!i.storeReachable) reasons.push({ level: 'error', code: 'store-unreachable' });
   if (!i.keySource) reasons.push({ level: 'error', code: 'key-invalid' });
   if (i.store?.check?.failed) reasons.push({ level: 'error', code: 'store-check-failed' });
-  const full = i.schedules.filter((s) => s.scope === 'full');
+  const full = i.schedules.filter((s) => s.scope === 'full' && !s.secondCopy);
   if (!full.length) reasons.push({ level: 'error', code: 'no-full-schedule' });
   for (const s of i.schedules) {
     if (s.lastResult === 'failed') reasons.push({ level: 'error', code: 'last-run-failed', scheduleId: s.id, scheduleName: s.name });
@@ -75,6 +88,10 @@ export function backupHealth(i: HealthInput): { state: 'ok' | 'warning' | 'error
     if (i.store.verifyFailed) reasons.push({ level: 'warning', code: 'store-verify-failed' });
     if (i.store.gcBraked) reasons.push({ level: 'warning', code: 'store-gc-braked' });
     else if (i.now.getTime() - (i.store.lastGcAt ?? i.store.since).getTime() > GC_STALE_MS) reasons.push({ level: 'warning', code: 'store-gc-stale' });
+  }
+  if (i.copySkipped) {
+    const { missingBytes, lastCopyAt } = i.copySkipped;
+    reasons.push(lastCopyAt ? { level: 'warning', code: 'copy-skipped', missingBytes, lastCopyAt } : { level: 'warning', code: 'copy-missing', missingBytes });
   }
   if (i.expiryFailed) reasons.push({ level: 'warning', code: 'expiry-failed' });
   if (i.keySource === 'derived') reasons.push({ level: 'warning', code: 'key-derived' });

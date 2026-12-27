@@ -1,5 +1,5 @@
 /**
- * Routes of the deduplicated store (GET /store, POST /store/check, POST /store/gc) and the download of
+ * Routes of the deduplicated store (GET /store, POST /store/check, POST /store/gc, /store/import) and the download of
  * an incremental backup. Registered on the app with their full paths: requireAdmin
  * classifies by `req.path`.
  */
@@ -12,11 +12,14 @@ import { restoreTempDir } from '../restore/job.js';
 import { backupStore, collectorAccess } from '../upload/s3.js';
 import { startStoreCheck, storeOverview } from './check.js';
 import { GcRefusedError, startGc } from './gc.js';
+import { importState, startImport, stopImport } from './import.js';
 import { SNAPSHOT_SUFFIX } from './object-codec.js';
 import { fetchPim, openSnapshot, sendSnapshotZip } from './snapshot-read.js';
 import { SnapshotRefusedError } from './snapshot.js';
 
 const log = createLogger('backup:store');
+
+const IMPORT_FORBIDDEN = 'Nur die Organisationsverwaltung darf alte Sicherungen in den neuen Speicher übernehmen';
 
 /** 409 for an incremental backup that could not be locked although Object Lock is on; false = another error. */
 export function sendSnapshotRefusal(res: Response, err: unknown): boolean {
@@ -81,5 +84,34 @@ export function registerStoreRoutes(
       if (err instanceof GcRefusedError) res.status(409).json({ error: err.message, code: err.code });
       else next(err);
     });
+  });
+
+  // import of old ZIP backups: newest run and newest dry run
+  app.get('/backup/admin/store/import', requireAdmin, (_req, res, next) => {
+    importState().then((s) => res.json(s), next);
+  });
+
+  // ?dryRun=1 counts and writes nothing; without it old ZIP files are deleted, so ORGANIZATION_MANAGEMENT only
+  app.post('/backup/admin/store/import', requireAdmin, (req: Request, res, next) => {
+    const { userId, role } = req as Request & { userId: string; role: string };
+    const dryRun = req.query['dryRun'] !== undefined;
+    if (!dryRun && role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: IMPORT_FORBIDDEN }); return; }
+    const store = backupStore();
+    startImport(store, {
+      triggeredBy: `MANUAL:${userId}`, actorId: userId, dryRun, onImported: () => startStoreCheck(store, 'AFTER_RUN', notifyProblem),
+    }).then((started) => {
+      if (started) res.status(202).json({ runId: started.runId, dryRun });
+      else res.status(409).json({ error: 'Alte Sicherungen werden bereits übernommen oder geprüft', code: 'STORE_IMPORT_RUNNING' });
+    }, next);
+  });
+
+  // ends after the current archive; what is left stays as it is until somebody starts the import again
+  app.delete('/backup/admin/store/import', requireAdmin, (req: Request, res, next) => {
+    const { userId, role } = req as Request & { userId: string; role: string };
+    if (role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: IMPORT_FORBIDDEN }); return; }
+    stopImport(userId).then((stopped) => {
+      if (stopped) res.status(202).json({ stopping: true });
+      else res.status(409).json({ error: 'Es werden gerade keine alten Sicherungen übernommen', code: 'STORE_IMPORT_IDLE' });
+    }, next);
   });
 }

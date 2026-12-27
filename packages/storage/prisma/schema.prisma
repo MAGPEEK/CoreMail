@@ -74,6 +74,7 @@ enum JobStatus {
   FAILED
   ABORTED          // manually aborted by the user
   EXPIRED          // snapshot was deleted by retention
+  SKIPPED          // not started on purpose: the second ZIP copy does not fit into the storage budget
 }
 
 enum AuthSource {
@@ -1651,14 +1652,16 @@ model BackupSettings {
   objectLockDays    Int      @default(30)
   /// Manual backups older than this expire once a day; null = kept until deleted
   manualRetentionDays Int?
+  /// Room for all backups (the store does not tell how much it has); null = unknown, nothing is checked
+  storageBudgetBytes BigInt?
   updatedAt         DateTime @updatedAt
   updatedBy         String?
 
   @@map("backup_settings")
 }
 
-/// Runs over the deduplicated backup store (objects/): the structure check; collector,
-/// data verification and import of old archives are meant to use the same table.
+/// Runs over the deduplicated backup store (objects/): structure check, collector,
+/// data verification and import of old ZIP archives.
 model BackupStoreRun {
   id                String    @id @default(cuid())
   kind              String    // check | gc | verify | import
@@ -1689,7 +1692,8 @@ model BackupSchedule {
   cron         String                              // cron expression, e.g. "0 2 * * *"
   enabled      Boolean   @default(true)
   scope        String    @default("full")          // user | full | domain
-  format       String    @default("zip")           // mbox | zip | eml
+  format       String    @default("zip")           // mbox | zip | snapshot | pgdump
+  secondCopy   Boolean   @default(false)           // monthly ZIP copy next to the incremental backups: read back, checked against the budget
   targetUserId String?                              // null = all users
   retentionDays Int      @default(30)              // everything younger than this many days is kept
   // Keep rules (UTC calendar buckets, they add up); all null = retentionDays only

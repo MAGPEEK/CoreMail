@@ -4,24 +4,33 @@
  */
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { LEASE_TTL_MS, lockHeld } from './lease.js';
+import { LEASE_TTL_MS, lockHeld, type LockKind } from './lease.js';
 
 const log = createLogger('backup:store-runs');
 
 /** A row without its lock and without a sign of life for this long belongs to a process that is gone. */
 export const DEAD_MS = 2 * LEASE_TTL_MS;
 
-interface RunProgress { beatAt?: string; fencedUntil?: string }
+/** `errorMsg` of a running import an admin asked to stop: it ends after the current archive, and does not go on by itself. */
+export const STOP_REQUESTED = 'stop-requested';
 
-/** Rows of runs that are alive. Those of dead ones are closed: they would keep the collector and the backups away for good. */
-export async function liveStoreRuns(): Promise<Array<{ id: string; kind: string; dryRun: boolean }>> {
+interface RunProgress { beatAt?: string; fencedUntil?: string; current?: unknown }
+
+const lockOf = (r: { kind: string; dryRun: boolean }): LockKind => (r.kind === 'gc' || r.kind === 'import' ? (r.dryRun ? `${r.kind}-dry` : r.kind) : 'check');
+
+/** Rows of runs that are alive. Those of dead ones are closed: they would keep the collector and the backups away for good. `idle` = an import between two archives. */
+export async function liveStoreRuns(): Promise<Array<{ id: string; kind: string; dryRun: boolean; idle: boolean }>> {
   const live = [];
-  for (const r of await prisma.backupStoreRun.findMany({ where: { status: 'RUNNING' }, select: { id: true, kind: true, dryRun: true, startedAt: true, progress: true } })) {
+  for (const r of await prisma.backupStoreRun.findMany({ where: { status: 'RUNNING' }, select: { id: true, kind: true, dryRun: true, startedAt: true, progress: true, errorMsg: true } })) {
     const beat = Date.parse((r.progress as RunProgress | null)?.beatAt ?? '') || r.startedAt.getTime();
-    if (Date.now() - beat <= DEAD_MS || await lockHeld(r.kind !== 'gc' ? 'check' : r.dryRun ? 'gc-dry' : 'gc')) { live.push(r); continue; }
+    if (Date.now() - beat <= DEAD_MS || await lockHeld(lockOf(r))) {
+      live.push({ id: r.id, kind: r.kind, dryRun: r.dryRun, idle: r.kind === 'import' && !(r.progress as RunProgress | null)?.current });
+      continue;
+    }
     log.warn({ runId: r.id, kind: r.kind }, 'Store run without a lock and a sign of life marked as failed');
     await prisma.backupStoreRun.updateMany({
-      where: { id: r.id, status: 'RUNNING' }, data: { status: 'FAILED', finishedAt: new Date(), errorMsg: 'Der Dienst wurde währenddessen beendet' },
+      where: { id: r.id, status: 'RUNNING' },
+      data: { status: r.errorMsg === STOP_REQUESTED ? 'ABORTED' : 'FAILED', finishedAt: new Date(), errorMsg: 'Der Dienst wurde währenddessen beendet' },
     });
   }
   return live;

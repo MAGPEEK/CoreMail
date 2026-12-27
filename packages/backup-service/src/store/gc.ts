@@ -330,7 +330,7 @@ async function confirmedNumbers(runId: string): Promise<Confirmed> {
 async function storeInUse(): Promise<boolean> {
   const running = { in: [...RUNNING_STATUSES] };
   return !!(await prisma.backupJob.findFirst({ where: { status: running, OR: [{ format: 'snapshot' }, { scope: 'restore' }] }, select: { id: true } }))
-    || (await liveStoreRuns()).some((r) => !r.dryRun) || await collectorActive();
+    || (await liveStoreRuns()).some((r) => !r.dryRun && !r.idle) || await collectorActive();
 }
 
 export interface GcOptions {

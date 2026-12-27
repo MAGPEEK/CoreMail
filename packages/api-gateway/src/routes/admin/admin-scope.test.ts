@@ -442,7 +442,7 @@ test('message trace (mail-flow log): only flows of the scope; retention organisa
 
 test('server-wide areas are closed to scoped admins (also through narrow actions)', async () => {
   for (const [actor, p] of [['voA', '/servers/settings'], ['voA', '/logs'], ['voA', '/certificates'], ['voA', '/settings'],
-    ['voA', '/ldap'], ['coA', '/backups/jobs'], ['coA', '/backups/runs'], ['voA', '/backups/overview'], ['voA', '/protocol-access'], ['voA', '/organisation/role-assignments'], ['rmA', '/ems/mailboxes']] as const) {
+    ['voA', '/ldap'], ['coA', '/backups/jobs'], ['coA', '/backups/runs'], ['coA', '/backups/archives/browse/messages?job=j1&kind=contacts'], ['voA', '/backups/overview'], ['voA', '/protocol-access'], ['voA', '/organisation/role-assignments'], ['rmA', '/ems/mailboxes']] as const) {
     const r = await call(actor, 'GET', p);
     assert.equal(r.status, 403, `${actor} GET ${p}`);
   }

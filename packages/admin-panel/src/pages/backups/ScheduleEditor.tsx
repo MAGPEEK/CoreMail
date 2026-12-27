@@ -12,7 +12,7 @@ import {
   type KeepField, type KeepForm, type KeepRules, type RetentionPreview,
 } from '../../lib/backupOverview.js';
 import { scheduleFormat } from '../../lib/backupRestore.js';
-import { BACKUPS_KEY, useBackupWrite, useFmt, type BackupSchedule, type UserItem } from './shared.js';
+import { BACKUPS_KEY, Notice, useBackupWrite, useFmt, useStorageRoom, type BackupSchedule, type UserItem } from './shared.js';
 
 type ScheduleFreq = 'hourly' | 'daily' | 'weekly' | 'monthly' | 'custom';
 
@@ -58,13 +58,14 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
   const [day, setDay] = useState(parsed.day);
   const [customCron, setCustomCron] = useState(initial?.cron ?? '0 2 * * *');
   const [scope, setScope] = useState(initial?.scope ?? 'full');
-  const [format, setFormat] = useState(initial?.format ?? 'zip');
   const [targetUserId, setTargetUserId] = useState(initial?.targetUserId ?? '');
   const [enabled, setEnabled] = useState(initial?.enabled !== false);
   // a new schedule starts with the recommended stages, like the recommended setup
   const [keep, setKeep] = useState<KeepForm>(() => keepForm(initial ?? { ...KEEP_PRESETS[1]!.rules }));
 
-  const sentFormat = scheduleFormat(initial, scope, format);
+  const sentFormat = scheduleFormat(initial, scope);
+  // the monthly ZIP copy: always all mailboxes, only the newest one is kept
+  const copy = initial?.secondCopy === true;
   const cron = buildCron(freq, minute, hour, weekday, day, customCron);
   const keepResult = parseKeepForm(keep);
   const rules = 'rules' in keepResult ? keepResult.rules : null;
@@ -134,26 +135,17 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
           <input type="checkbox" className="accent-accent" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />{t('arx_enabled')}
         </label>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label htmlFor="bk-sched-scope" className="field-label">{t('arx_bk_what')}</label>
-            <select id="bk-sched-scope" className="input" value={scope} onChange={(e) => setScope(e.target.value)}>
-              <option value="full">{t('arx_bk_scope_full')}</option>
-              <option value="user">{t('arx_bk_scope_single')}</option>
-              <option value="system">{t('arx_bk_scope_system')}</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="bk-sched-format" className="field-label">{t('bk_col_format')}</label>
-            <select id="bk-sched-format" className="input" value={sentFormat}
-              onChange={(e) => setFormat(e.target.value)} disabled={scope !== 'user' || sentFormat === 'snapshot'}
-              title={scope === 'full' && sentFormat !== 'snapshot' ? t('arx_bk_full_is_zip') : scope === 'system' ? t('arx_bk_system_is_dump') : undefined}>
-              <option value="zip">ZIP</option>
-              <option value="mbox">MBOX</option>
-              {sentFormat === 'snapshot' && <option value="snapshot">{t('bkp_fmt_snapshot')}</option>}
-              {scope === 'system' && <option value="pgdump">{t('arx_bk_db_dump')}</option>}
-            </select>
-          </div>
+        <div>
+          <label htmlFor="bk-sched-scope" className="field-label">{t('arx_bk_what')}</label>
+          <select id="bk-sched-scope" className="input" value={scope} disabled={copy} onChange={(e) => setScope(e.target.value)}>
+            <option value="full">{t('arx_bk_scope_full')}</option>
+            <option value="user">{t('arx_bk_scope_single')}</option>
+            <option value="system">{t('arx_bk_scope_system')}</option>
+          </select>
+          <p className="mt-1 text-xs text-fg-muted">
+            {copy ? t('bkp_copy_form') : scope === 'system' ? t('arx_bk_system_is_dump')
+              : sentFormat === 'snapshot' ? t('bkp_start_full_hint') : fill(t('bkp_sched_keeps_format'), { format: sentFormat.toUpperCase() })}
+          </p>
         </div>
         {scope === 'user' && (
           <div>
@@ -216,7 +208,7 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
         </div>
         <p className="text-xs text-fg-muted">{t('arx_bk_active_cron')}: <code className="font-mono">{cron}</code></p>
 
-        <fieldset className="space-y-3 border-t border-line pt-4" aria-describedby="bk-rules-hint">
+        {copy ? <CopyRoom /> : <fieldset className="space-y-3 border-t border-line pt-4" aria-describedby="bk-rules-hint">
           <legend className="float-left mb-1 w-full text-sm font-semibold text-fg">{t('bkp_rules_title')}</legend>
           <p id="bk-rules-hint" className="clear-both text-sm text-fg-muted">{t('bkp_rules_hint')}</p>
           <div role="group" aria-label={t('bkp_presets')} className="flex flex-wrap gap-2">
@@ -249,7 +241,7 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
             {preview.isError && <p className="text-sm text-danger-fg">{t('bkp_preview_failed')} {errorMessage(preview.error)}</p>}
             {preview.data && <PreviewList preview={preview.data} />}
           </div>
-        </fieldset>
+        </fieldset>}
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-surface-2 px-5 py-3">
@@ -260,6 +252,20 @@ export function ScheduleEditor({ initial, users, onClose }: { initial: BackupSch
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** Size of the monthly ZIP copy: two exist while a run writes and checks the new one. */
+function CopyRoom() {
+  const t = useT();
+  const fmt = useFmt();
+  const { data } = useStorageRoom();
+  if (!data) return null;
+  return (
+    <div className="space-y-2 border-t border-line pt-4 text-sm text-fg-muted">
+      <p>{t('bks_copy')}: <span className="tabular-nums text-fg">{fmt.bytes(data.copy.expectedBytes)}</span>. {t('bks_copy_two')}</p>
+      {data.storageBudgetBytes === null ? <p>{t('bks_no_budget')}</p> : !data.copy.fits && <Notice tone="warn">{fill(t('bks_copy_missing'), { size: fmt.bytes(data.copy.missingBytes) })}</Notice>}
+    </div>
   );
 }
 

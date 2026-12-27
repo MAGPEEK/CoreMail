@@ -245,6 +245,17 @@ test('backup lifecycle: runs, overview, pin, preview and manual retention per ro
   assert.deepEqual([await call('POST', '/store/gc?confirm=r1', view), await call('POST', '/store/gc?confirm=r1', srvToken), await call('POST', '/store/check', view), seen.length], [403, 403, 403, forwarded]);
   assert.equal(await call('POST', '/store/gc?confirm=r1&junk=1', token), 200);
   assert.equal(seen.at(-1)!.url, '/backup/admin/store/gc?confirm=r1');
+  // import of old ZIP backups: the same rule; a dry run in any spelling never becomes a real one
+  assert.deepEqual([await call('GET', '/store/import', view), await call('GET', '/store/import', comp), await call('POST', '/store/import?dryRun=1', view), await call('POST', '/store/import?dryRun=1', comp)], [200, 403, 200, 403]);
+  assert.equal(await call('POST', '/store/import?dryRun=', token), 200);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/store/import?dryRun=1');
+  const before = seen.length;
+  for (const t of [view, srvToken, comp]) assert.deepEqual([await call('POST', '/store/import', t), await call('DELETE', '/store/import', t)], [403, 403]);
+  assert.equal(seen.length, before);
+  assert.deepEqual([await call('POST', '/store/import', token), await call('DELETE', '/store/import', token)], [200, 200]);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/store/import');
+  assert.deepEqual([await call('GET', '/settings/storage', view), await call('PUT', '/settings/storage', view, {}), await call('GET', '/settings/storage', comp)], [200, 403, 403]);
+
   assert.deepEqual([await call('PUT', '/jobs/j1/pin', view, {}), await call('DELETE', '/jobs/j1/pin', view), await call('PUT', '/settings/retention', comp, {})], [403, 403, 403]);
 
   audits.length = 0;
@@ -253,9 +264,12 @@ test('backup lifecycle: runs, overview, pin, preview and manual retention per ro
   assert.equal(await call('PUT', '/jobs/gone/pin', comp, {}), 409);
   assert.equal(await call('DELETE', '/jobs/j1/pin', srvToken), 200);
   assert.equal(await call('PUT', '/settings/retention', token, { manualRetentionDays: 90 }), 200);
-  for (let i = 0; i < 50 && audits.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await call('PUT', '/settings/storage', token, { storageBudgetBytes: 5e11, junk: 1 }), 200);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { storageBudgetBytes: 5e11 });
+  for (let i = 0; i < 50 && audits.length < 4; i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(audits.map((a) => [a['action'], a['targetId'], a['changes']]), [
     ['backup.pin', 'j1', { note: 'case 7' }], ['backup.unpin', 'j1', undefined], ['backup.retention.update', undefined, { manualRetentionDays: 90 }],
+    ['backup.budget.update', undefined, { storageBudgetBytes: 5e11 }],
   ]);
 });
 
@@ -282,9 +296,14 @@ test('messages of a backup: ORG + COMPLIANCE only, every casing; one browse row 
   assert.equal((await get('/archives/browse/folders?job=j1')).status, 200);
   assert.equal((await get('/archives/browse/messages?job=j1&folder=0&q=a%26b&from=2026-01-01&to=2026-01-02&cursor=100&junk=1')).status, 200);
   assert.equal(seen.at(-1)!.url, '/backup/admin/archives/browse/messages?job=j1&folder=0&q=a%26b&from=2026-01-01&to=2026-01-02&cursor=100');
+  // the contacts of the backup are another look into it
+  assert.equal((await get('/archives/browse/messages?job=j1&kind=contacts&q=a')).status, 200);
+  assert.equal(seen.at(-1)!.url, '/backup/admin/archives/browse/messages?job=j1&kind=contacts&q=a');
+  assert.equal((await get('/archives/browse/messages?job=j1&kind=contacts&cursor=100')).status, 200);
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(audits.map((a) => [a['action'], a['targetId'], a['changes']]), [
     ['backup.archive.browse', 'mailbox/u1/1.zip.enc', { jobId: 'j1', mailbox: 'owner@ex.com' }],
+    ['backup.archive.browse', 'mailbox/u1/1.zip.enc', { jobId: 'j1', mailbox: 'owner@ex.com', kind: 'contacts' }],
   ]);
 });
 
@@ -314,6 +333,14 @@ test('restore-items / download-items: known fields only, audited with backup, ma
   assert.equal((await refused.json() as { code: string }).code, 'BACKUP_PREPARING');
   await waitAudit(3);
   assert.equal(audits[2]!['success'], false);
+
+  assert.equal((await postJson(`${P}/restore-items`, { job: 'j1', kind: 'tasks', all: true, target: 'original' }, comp)).status, 202);
+  assert.deepEqual(JSON.parse(seen.at(-1)!.body.toString()), { job: 'j1', kind: 'tasks', all: true, target: 'original' });
+  await waitAudit(4);
+  assert.deepEqual([(audits[3]!['changes'] as Record<string, unknown>)['kind'], (audits[3]!['changes'] as Record<string, unknown>)['count']], ['tasks', 2]);
+  // the backup-service refuses a kind here; dropped, `all` would mean every message
+  await postJson(`${P}/archives/download-items`, { job: 'j1', kind: 'tasks', all: true }, comp);
+  assert.equal(JSON.parse(seen.at(-1)!.body.toString()).kind, 'tasks');
 });
 
 test('9.3 system dumps: archive download only for ORGANIZATION_MANAGEMENT', async () => {

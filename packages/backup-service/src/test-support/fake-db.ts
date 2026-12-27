@@ -85,7 +85,7 @@ export const jobs = table([], () => ({
   progressMeta: null, parentJobId: null, pinnedAt: null, pinnedBy: null, pinNote: null, keepReasons: [], expiresAt: null,
   completedAt: null, durationMs: null, progress: 100, messageCount: null, triggeredBy: 'CRON',
 }));
-export const schedules = table([], () => ({ enabled: true, scope: 'full', cron: '0 2 * * *', retentionDays: 30 }));
+export const schedules = table([], () => ({ enabled: true, scope: 'full', format: 'zip', secondCopy: false, cron: '0 2 * * *', retentionDays: 30 }));
 export const settings = table([]);
 export const mailboxes = table([]);
 export const users = table([]);

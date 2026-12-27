@@ -21,18 +21,25 @@ Zeitpläne → „Empfohlene Sicherung einrichten"** creates (only what is missi
 | Schedule | Scope | Default time (UTC) | Retention |
 |---|---|---|---|
 | Empfohlen: Tägliche System-Sicherung (Datenbank) | `system` | 30 minutes before the full backup (01:30) | `BACKUP_RETENTION_DAYS` (compose default 30, else 14) |
-| Empfohlen: Tägliches Vollbackup aller Postfächer | `full` | `BACKUP_SCHEDULE` (default `0 2 * * *`) | same |
+| Empfohlen: Tägliche Sicherung aller Postfächer | `full`, incremental (section 5a) | `BACKUP_SCHEDULE` (default `0 2 * * *`) | same |
+| Empfohlen: Monatliche ZIP-Kopie aller Postfächer | `full`, ZIP | first of the month | only the newest copy (section 5b) |
 
-Both also keep 7 daily, 4 weekly and 6 monthly backups (section 1a). Schedules that already exist
-are not changed.
+The first two also keep 7 daily, 4 weekly and 6 monthly backups (section 1a). Schedules that already exist
+are not changed. The monthly copy is left out while an enabled schedule writes full ZIP backups; it is offered again
+once that schedule is incremental. The button first asks and names the room the copy needs.
+
+The admin panel creates incremental schedules and backups only. A schedule that writes ZIP or MBOX keeps its format,
+also when it is edited; the settings show what its backups take and the button "Auf inkrementell umstellen". Nothing is
+switched by an update. "Postfach als Datei exportieren" still makes a ZIP or MBOX file, with a case reference if wanted.
+The API and the CLI keep the choice of the format, and ZIP as the default.
 
 `BACKUP_SCHEDULE` and `BACKUP_RETENTION_DAYS` are only the defaults of this button (before 9.3
 they were documented as "daily full backup" but nothing read them). The Zeitpläne tab shows what
 the configured schedules cover and what they do not. The page warns when no enabled full backup
 schedule exists; the backup-service logs the same warning at start.
 
-Scopes: `full` (one encrypted ZIP per mailbox: every user mailbox, also of deactivated users, and
-every shared mailbox — since 10.9.3; before: active users only), `user` (one mailbox, ZIP or MBOX), `system`
+Scopes: `full` (one encrypted archive per mailbox: every user mailbox, also of deactivated users, and
+every shared mailbox — since 10.9.3; before: active users only), `user` (one mailbox), `system`
 (database dump + object-store manifest). Schedules run once per cron fire across all instances
 (Redis lock).
 
@@ -61,7 +68,8 @@ that no rule keeps are removed. The rules add up — one of them is enough to ke
 The `keep…` fields are 1–3650 or `null` (rule off); all `null` = `retentionDays` alone. Days, weeks,
 months and years are UTC, like the schedules. A partial run (some mailboxes failed or incomplete) takes the place of
 a day, week, month or year only when that has no complete run; a run whose main job was deleted is
-treated like a partial one. A failed run is kept by `retentionDays` only. Every kept run is a full copy.
+treated like a partial one. A failed run is kept by `retentionDays` only. Every kept ZIP or MBOX run is a full copy; incremental
+runs share their messages (section 5a).
 
 A mailbox is **incomplete** when messages of it could not be read: its backup is stored without them,
 the job stays `COMPLETED` with `errorClass` `PARTIAL` and says how many are missing, and `/runs` counts
@@ -219,7 +227,7 @@ Rules:
 - MBOX cannot represent a message without a final line break; such messages come back with CRLF
   appended (messages received over SMTP/IMAP always end with one).
 
-### Single messages and folders
+### Single messages, folders, contacts, notes and tasks
 
 Messages can be picked from a ZIP backup instead of restoring all of it. All paths below
 `/api/v1/admin/backups`; a backup is named by `job` (job id) or `key` (archive key):
@@ -229,8 +237,9 @@ Messages can be picked from a ZIP backup instead of restoring all of it. All pat
 | `GET /restore-points?mailboxId=` | the backups that contain a mailbox (id of the mailbox or its user), newest first; also for a deleted mailbox |
 | `GET /archives/browse/folders` | folders with message counts; 202 `{ status: "preparing", jobId, progress }` while the index is being built |
 | `GET /archives/browse/messages?folder=&q=&from=&to=&cursor=` | 100 messages per page, newest first; `q` searches subject, sender and recipients, `from` / `to` are UTC days (both included) of the received time |
-| `POST /restore-items` | `{ job \| key, paths \| folder \| all, target }` → 202 with the restore job |
-| `POST /archives/download-items` | the same selection: one message as `.eml`, several as a ZIP of `.eml` files in their folders |
+| `POST /restore-items` | `{ job \| key, paths \| folder \| all, target, kind? }` → 202 with the restore job |
+| `GET /archives/browse/messages?kind=&q=&cursor=` | with `kind` = `contacts`, `notes` or `tasks`: these entries by title, with their notebook, list or address; `q` searches what is listed |
+| `POST /archives/download-items` | the same selection of messages: one message as `.eml`, several as a ZIP of `.eml` files in their folders |
 
 - **Target** (required): `original` = the original folders, missing ones are created again;
   `restore-folder` = `Wiederhergestellt <date of the backup>` in the original mailbox; `mailbox` with
@@ -242,18 +251,33 @@ Messages can be picked from a ZIP backup instead of restoring all of it. All pat
   `skipped` in the folder list, in the result of a restore of a folder or everything, and in the header
   `X-Backup-Skipped` of a download.
 - The rules above apply unchanged (original bytes, received time, flags, no duplicates, one restore per
-  mailbox, quota check with `force`). Only messages are restored: `all` does not bring back contacts, notes
-  or tasks — use the restore of the whole archive for that.
+  mailbox, quota check with `force`). Without `kind` only messages are restored: `all` does not bring back
+  contacts, notes or tasks.
+- **Contacts, notes and tasks** (`kind`, ZIP and incremental backups): `paths` or `all`, target `original` or
+  `mailbox`; `folder` and `restore-folder` do not exist for them (400). They are written like in a restore of the
+  whole archive: a contact or task with the same UID, or a note with the same subject and creation time, is
+  skipped and counted, **even if it was changed after the backup**; nothing is overwritten or deleted. A note
+  that lies in the trash of the target does not count as existing. Only the notebooks and task lists the
+  selected entries need are created (`all`: every one of the backup), and shares of a new notebook or list are set again only with `original`.
+  A subtask returns below its parent task when that exists in the target, otherwise as a task of its own.
+  A contact list keeps its members, but contacts it refers to appear in it only when they exist in the target,
+  so select them as well. Contacts, notes, tasks and task attachments do not count towards the mailbox quota.
+  Calendars are not restored. A shared mailbox has none of these: 409 `TARGET_NOT_PERSONAL`. An entry that
+  cannot be read is left out and counted (`skipped` in the list, failed in the restore). More than 256 MiB
+  of one kind (attachments not counted): 413 `ITEM_LIST_TOO_LARGE`, restore the whole archive instead. Only one
+  such list or restore reads a backup at a time; another one waits up to 20 seconds, then the answer is
+  409 `RESTORE_BUSY`.
 - Every message is compared with the SHA-256 in the index before it is stored or delivered. A
   download that meets a changed message is broken off, so an incomplete file never looks complete.
 - At most 1000 single messages per request; a folder or `all` has no such limit, only
   `BACKUP_RESTORE_MAX_BYTES`. A restore of up to 100 messages reads them one by one from the
   backup storage, a larger one downloads the archive once; a download to the browser always reads one by one.
 - MBOX backups cannot be browsed; restore them as a whole.
-- **Privacy:** listing a backup shows senders and subjects to an administrator. Only
-  ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT can do it, there is no route that shows message
-  text, and every look is in the audit log (`backup.archive.browse`, one row per administrator, backup
-  and hour), like every restore (`backup.restore.items`) and download (`backup.download.items`). Where a
+- **Privacy:** listing a backup shows senders and subjects, the titles of notes and tasks, or the names,
+  e-mail addresses, companies and phone numbers of contacts to an administrator. Only
+  ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT can do it, there is no route that shows the text
+  of a message, note or task, and every look is in the audit log (`backup.archive.browse`, one row per administrator, backup,
+  kind and hour), like every restore (`backup.restore.items`) and download (`backup.download.items`). Where a
   works council exists, agree with it on who may browse backups and on what occasion.
 
 ### API of the whole-archive restore
@@ -344,12 +368,10 @@ audit `backup.object-lock.update`). Settings in `BackupSettings`: on/off, mode `
 | An off-site copy of the backups | With bundled MinIO the bucket is on the same host: copy `miniodata` off-site or use an external `S3_ENDPOINT` |
 | Redis (sessions, greylisting, outbound queue) | Optional, see docker-compose.md |
 
-## 5a. Incremental backup (format `snapshot`, API only)
+## 5a. Incremental backup (format `snapshot`)
 
-A second backup format next to ZIP and MBOX, stages 1 to 3 of
-[plans/backup-incremental.md](plans/backup-incremental.md): every message is stored **once**, and a
-later run uploads only what is new. The admin panel has no choice for it yet; the format is set
-through the admin API.
+The format the admin panel uses ([plans/backup-incremental.md](plans/backup-incremental.md)): every message
+is stored **once**, and a later run uploads only what is new. Through the API it is chosen with `format`.
 
 ```
 POST /api/v1/admin/backups/full               { "format": "snapshot" }
@@ -359,6 +381,12 @@ GET  /api/v1/admin/backups/store              figures of the store, last check
 POST /api/v1/admin/backups/store/check        structure check (202 { runId }, 409 while one runs)
 POST /api/v1/admin/backups/store/gc           clean-up, dry run (202 { runId, dryRun: true })
 POST /api/v1/admin/backups/store/gc?confirm=<runId>   real clean-up, lifts the brake once
+GET  /api/v1/admin/backups/store/import       newest import and newest dry run
+POST /api/v1/admin/backups/store/import?dryRun=1      count only (202 { runId, dryRun: true })
+POST /api/v1/admin/backups/store/import       take over old ZIP backups (409 STORE_IMPORT_RUNNING while one runs)
+DELETE /api/v1/admin/backups/store/import     stop after the current archive (409 STORE_IMPORT_IDLE)
+GET  /api/v1/admin/backups/settings/storage   storage available and used, room for the monthly copy
+PUT  /api/v1/admin/backups/settings/storage   { "storageBudgetBytes": number | null }, at least 1 GiB
 ```
 
 - **Store** (in the backup bucket): `objects/<key id>/<aa>/<name>` holds one object per distinct
@@ -488,13 +516,61 @@ Limits of this stage:
 - A confirmation of the clean-up and the dry run have no button in the admin panel.
 - A lifecycle rule of the bucket must not delete below `objects/`: it would remove messages that
   newer backups still need.
-- The schedule form of the admin panel always sends ZIP for a full backup: saving an incremental
-  schedule there turns it into a ZIP schedule. "Retry" of a failed mailbox also makes a ZIP backup.
-- Each message exists once in the store: one damaged object affects every backup that lists it. Keep a
-  ZIP full backup next to it (for example monthly).
+- Each message exists once in the store: one damaged object affects every backup that lists it. That is what
+  the monthly ZIP copy is for (section 5b).
 - `packages/backup-service/scripts/measure-store.mjs` measures how the configured store copes with
   many small objects. It has not been run yet; run it on a test installation before you use the
   format for large mailboxes.
+
+## 5b. Monthly ZIP copy and storage budget
+
+The recommended setup adds a schedule with `secondCopy`: a complete ZIP of every mailbox once a month, independent
+of the store. Only the newest copy is kept.
+
+- The previous copy of a mailbox is removed only after the new archive of that mailbox was read back with the right
+  SHA-256. A mailbox whose copy failed keeps its previous one. A locked copy is removed by the first daily pass after
+  its lock. A pinned copy stays.
+- So two copies exist during a run. With Object Lock, up to 1 + ⌈lock days / 30⌉ copies exist at the same time; the
+  form of the Object Lock setting shows the number and the size.
+- An object store does not tell how much room it has. An administrator of the organisation can enter it (settings,
+  "Speicher"). A copy then starts only when used + expected copy + reserve fit. The reserve for the incremental
+  backups is the growth of 30 days, at least 10 % of the budget; the first incremental run and backups taken over from
+  a ZIP do not count as growth. Otherwise the run is `SKIPPED`, the previous copy
+  stays, and the overview warns: `copy-skipped`, or `copy-missing` when there is no copy at all. The incremental
+  backups go on. Without a budget nothing is checked.
+- The expected size is that of the last complete copy, or of the newest one when that is larger; before the first
+  complete one it is estimated from the messages.
+- The copy is in the same bucket as the other backups. It does not replace an off-site copy (section 5).
+
+## 5c. Taking over old ZIP backups
+
+After a schedule was switched, its old ZIP backups can be moved into the store (settings, "Alte Sicherungen
+übernehmen"). The dry run comes first and says how many archives, how much room is freed and which ones stay. Every
+reader of the servers area can run it; only ORGANIZATION_MANAGEMENT can start and stop the import.
+
+- Taken over: ZIP backups of schedules that are incremental now, and manual ZIP backups. The entry keeps its id, date,
+  retention and place in its run; only the archive behind it changes.
+- **A ZIP is deleted only when** its hash and every file in it match its manifest, the new index, every object it
+  lists and the contacts, calendars, notes and tasks were read back completely and match, and the ZIP is at that
+  moment not pinned, not locked, not read by a restore and not used by another backup. The entry points to the new backup before the ZIP is
+  deleted, so at every moment one of the two is complete.
+- Left alone and listed with the reason:
+
+| Reason | Meaning |
+|---|---|
+| `mbox` | MBOX has no folders and flags |
+| `schedule-zip`, `schedule-deleted`, `second-copy` | the schedule still writes ZIP, no longer exists, or is the monthly copy |
+| `case-reference` | the file itself is the evidence |
+| `pinned`, `locked` | pinned; under Object Lock (taken over after its end) |
+| `key-missing`, `damaged`, `file-missing`, `too-large`, `shared-file` | cannot be read completely, or belongs to several backups |
+| `expires-soon` | goes by itself within 7 days |
+| `changed`, `failed` | changed meanwhile, or an error; tried again |
+
+- One archive after the other; it uses the same lock of the store as a backup, so the clean-up cannot remove what was
+  just stored, and it gives way to backups and to a restore that reads the same archive. Archives that failed are tried
+  last. After a restart (up to 35 minutes later: until then the old process may still be alive), and daily for archives whose lock ended, it goes on by
+  itself within what was agreed to, unless it was stopped. An archive that was half done is read and checked again.
+- Audit: `backup.import.start`, `backup.import.stop` and one `backup.import.archive` per archive.
 
 ## 6. Tests
 
@@ -502,6 +578,9 @@ Limits of this stage:
   `store/snapshot.test.ts` (uploads per run, run list, expiry, pin, delete, browse, item restore,
   download, check, Object Lock refusal), `store/gc.test.ts` (clean-up: every condition and every abort,
   locks, random histories; Object Lock: dates, extension, versions; data check and repair) and the snapshot test in `restore/restore-roundtrip.test.ts`.
+- `store/import.test.ts` (import of ZIP backups: every condition for deleting a ZIP, stops and restarts at every
+  point), `scheduler/second-copy.test.ts` (monthly copy, budget). Admin panel: `lib/backup*.test.ts`; they read the
+  codes from the source of the backup-service, so a new code without a text fails.
 - `packages/backup-service`: `restore/restore-roundtrip.test.ts` (export → encrypt → restore into an
   empty mailbox, byte-exact, folders, flags, attachments, internal dates, contacts + groups,
   notes, task lists + tasks + task attachment bytes, second run deduplicated), `restore/internal-date.test.ts` (internal date order, mbox separator

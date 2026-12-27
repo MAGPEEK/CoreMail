@@ -1,11 +1,13 @@
 /**
- * Routes that list a stored backup and restore or download single messages.
+ * Routes that list a stored backup and restore or download single messages; with `kind`
+ * its contacts, notes or tasks (pim-items.ts), which are restored the same way.
  * They expose mailbox data: ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT only
  * (isMailboxDataRoute in http-utils.ts). Registered on the app with their full
  * paths: requireAdmin classifies by `req.path`.
  */
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Readable } from 'node:stream';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
@@ -26,6 +28,8 @@ import {
   assertRestoreQuota, assertTargetConfirmed, createRestoreJob, decryptErrorMessage, executeRestoreJob, resolveArchive, resolveTarget,
   restoreConfig, RestoreHttpError, restoreTempDir, RestoreTooLargeError, writeCapped, type ArchiveRef, type PreparedRestore,
 } from './job.js';
+import { listPimItems, openPim, parseKind, pickPimItems, PIM_KINDS, restorePimItems, type PimKind } from './pim-items.js';
+import type { ZipFile } from './zip-reader.js';
 import { archiveKeyInfo, restoreConfirmations, restoreFolderName } from './source.js';
 
 const log = createLogger('backup:items');
@@ -118,16 +122,34 @@ async function restorePoints(id: string): Promise<Record<string, unknown>> {
 
 const TARGETS = ['original', 'restore-folder', 'mailbox'] as const;
 
-/** Where the messages go. There is no default: the admin decides every time. */
-async function itemTarget(archive: ArchiveRef, index: OpenIndex, body: Record<string, unknown>): Promise<{ mode: 'original' | 'subfolder'; target: Awaited<ReturnType<typeof resolveTarget>> }> {
+type Target = Awaited<ReturnType<typeof resolveTarget>>;
+
+/** `kind` of a query or body; undefined = messages. */
+function kindOf(src: Record<string, unknown>): PimKind | undefined {
+  const kind = parseKind(src['kind']);
+  if (kind === null) throw bad(`kind must be one of ${PIM_KINDS.join(', ')}`);
+  return kind;
+}
+
+/** Contacts, notes and tasks belong to a person: a shared mailbox has none. */
+function assertPersonal(kind: PimKind | undefined, target: Target): void {
+  if (kind && !target.userId) {
+    throw new RestoreHttpError(409, 'Ein freigegebenes Postfach hat keine eigenen Kontakte, Notizen und Aufgaben — bitte ein anderes Ziel wählen', { code: 'TARGET_NOT_PERSONAL' });
+  }
+}
+
+/** Where the selection goes. There is no default: the admin decides every time. */
+async function itemTarget(archive: ArchiveRef, index: OpenIndex, body: Record<string, unknown>, itemKind: PimKind | undefined): Promise<{ mode: 'original' | 'subfolder'; target: Target }> {
   const kind = body['target'] as (typeof TARGETS)[number];
   if (!TARGETS.includes(kind)) throw bad(`target must be one of ${TARGETS.join(', ')}`);
+  if (itemKind && kind === 'restore-folder') throw bad('target restore-folder is only for messages');
   const id = body['mailboxId'];
   if (kind === 'mailbox') {
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw bad('mailboxId required for target mailbox');
     const box = await prisma.mailbox.findFirst({ where: { OR: [{ id }, { userId: id }] }, select: { id: true, userId: true } });
     if (!box) throw new RestoreHttpError(404, 'Zielpostfach nicht gefunden');
     const target = await resolveTarget(box.userId, box.id);
+    assertPersonal(itemKind, target);
     const own = await originalMailbox(archive, index.header.mailboxId);
     if (!own?.exact || own.mailboxId !== target.mailboxId) {
       await assertTargetConfirmed({
@@ -144,6 +166,7 @@ async function itemTarget(archive: ArchiveRef, index: OpenIndex, body: Record<st
     throw new RestoreHttpError(409, 'Das ursprüngliche Postfach gibt es nicht mehr — bitte ein anderes Postfach als Ziel wählen', { code: 'ORIGINAL_MAILBOX_GONE' });
   }
   const target = await resolveTarget(box.userId, box.mailboxId);
+  assertPersonal(itemKind, target);
   if (!box.exact) await assertTargetConfirmed({ emailGuess: archive.ownerEmailGuess }, target, restoreConfirmations(body).confirmTarget);
   return { mode: kind === 'original' ? 'original' : 'subfolder', target };
 }
@@ -151,52 +174,87 @@ async function itemTarget(archive: ArchiveRef, index: OpenIndex, body: Record<st
 /** Unreadable messages of the backup that a selection of a folder or everything may be missing. */
 const skippedOf = (selection: Selection, index: OpenIndex): number => ('paths' in selection ? 0 : index.header.skipped);
 
+type Run = (onProgress: (c: RestoreCounts) => Promise<void>) => Promise<RestoreCounts>;
+/** What a restore job does: `download` = the archive it needs on disk first. */
+interface Work { run: (prepared: PreparedRestore) => Run; download?: Readable }
+
 async function restoreSelected(req: Request, res: Response, redis: LockRedis): Promise<void> {
   const body = bodyOf(req);
   const selection = parseSelection(body);
   if (!selection.ok) throw bad(selection.error);
-  const { archive, index } = await openToRead(req);
+  const kind = kindOf(body);
+  if (kind && 'folder' in selection.value) throw bad('folder is only for messages');
+  const opened = await openToRead(req);
+  const { archive, index } = opened;
   const cfg = restoreConfig();
-  const { mode, target } = await itemTarget(archive, index, body);
-  const picked = await pickRows(index, selection.value, cfg.maxArchiveBytes);
-  const { force } = restoreConfirmations(body);
-  const skipped = skippedOf(selection.value, index);
+  const { mode: place, target } = await itemTarget(archive, index, body, kind);
+  const mode = kind ? 'original' : place;
+  const rootName = restoreFolderName(new Date(index.header.created));
 
-  const out = await withLock(redis, LOCK_KEYS.restore(target.mailboxId), async (lockSignal) => {
-    const bytes = bytesOf(picked);
-    await assertRestoreQuota(target.mailboxId, bytes, force);
-    // both check the key before a job exists
-    const ranged = archive.format === 'snapshot' || picked.length <= RANGED_MAX ? await messageReader({ archive, index }, cfg.maxMessageBytes) : null;
-    const whole = ranged ? null : (await openBackupDownload(archive.key)).stream;
-    const dir = await restoreTempDir();
-    const rootName = restoreFolderName(new Date(index.header.created));
-    const prepared: PreparedRestore = {
-      path: join(dir, 'archive.zip'), dir, format: archive.format, sizeBytes: bytes, targetUserId: target.userId, mailboxId: target.mailboxId,
-      mode, folderId: null, rootName, source: { kind: 'items', key: archive.key, jobId: archive.jobId, ownerUserId: archive.ownerUserId, count: picked.length },
-    };
-    let jobId: string;
-    try {
-      jobId = await createRestoreJob(prepared, actorOf(req));
-    } catch (err) {
-      whole?.destroy();
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      throw err;
+  let count: number;
+  let bytes: number;
+  let skipped = 0;
+  let zip: ZipFile | null = null;
+  /** Checks the key of the backup, before a job exists. */
+  let prepare: (signal: AbortSignal) => Promise<Work>;
+  try {
+    if (kind) {
+      const pim = zip = await openPim(archive, index, kind);
+      const picked = pickPimItems(pim, kind, selection.value);
+      ({ count, bytes } = picked);
+      // people who had access to a notebook or list get it back only where they had it
+      const items = { only: picked.only, shares: body['target'] === 'original' };
+      prepare = async (signal) => ({ run: () => () => restorePimItems(pim!, index, kind, items, target.userId!, cfg.maxMessageBytes, signal) });
+    } else {
+      const picked = await pickRows(index, selection.value, cfg.maxArchiveBytes);
+      count = picked.length;
+      bytes = bytesOf(picked);
+      skipped = skippedOf(selection.value, index);
+      prepare = async (signal) => {
+        const ranged = archive.format === 'snapshot' || count <= RANGED_MAX ? await messageReader(opened, cfg.maxMessageBytes) : null;
+        return {
+          ...(ranged ? {} : { download: (await openBackupDownload(archive.key)).stream }),
+          run: (prepared) => (onProgress) => {
+            const counts = { ...emptyCounts(), ...(skipped ? { skipped } : {}) };
+            const items = ranged ? rangedItems(ranged, picked) : archiveItems(prepared.path, picked, cfg, counts);
+            return restoreItems(items, { mailboxId: target.mailboxId, mode, rootName, maxFolders: cfg.maxFolders }, counts, onProgress, signal);
+          },
+        };
+      };
     }
-    res.status(202).json({
-      jobId, count: picked.length, bytes, target: body['target'], targetUserId: target.userId, targetMailboxId: target.mailboxId, targetEmail: target.email,
-      targetFolder: mode === 'subfolder' ? rootName : null, skipped, archive: archiveInfo(archive, index),
-    });
-    const run = async (onProgress: (c: RestoreCounts) => Promise<void>): Promise<RestoreCounts> => {
-      const counts = { ...emptyCounts(), ...(skipped ? { skipped } : {}) };
-      const items = ranged ? rangedItems(ranged, picked) : archiveItems(prepared.path, picked, cfg, counts);
-      return restoreItems(items, { mailboxId: target.mailboxId, mode, rootName, maxFolders: cfg.maxFolders }, counts, onProgress, lockSignal);
-    };
-    await executeRestoreJob(jobId, prepared, cfg, whole ? () => writeCapped(whole, prepared.path, cfg.maxArchiveBytes) : undefined, lockSignal, run);
-  }, { ttlMs: RESTORE_LOCK_TTL_MS, onRenewError: (err) => log.warn({ err }, 'Restore lock renewal failed') });
-  if (!out.ran) throw new RestoreHttpError(409, RESTORE_BUSY, { code: 'RESTORE_BUSY' });
+    const { force } = restoreConfirmations(body);
+
+    const out = await withLock(redis, LOCK_KEYS.restore(target.mailboxId), async (lockSignal) => {
+      if (!kind) await assertRestoreQuota(target.mailboxId, bytes, force); // the quota counts messages only
+      const { run, download } = await prepare(lockSignal);
+      const dir = await restoreTempDir();
+      const prepared: PreparedRestore = {
+        path: join(dir, 'archive.zip'), dir, format: archive.format, sizeBytes: bytes, targetUserId: target.userId, mailboxId: target.mailboxId,
+        mode, folderId: null, rootName, source: { kind: 'items', key: archive.key, jobId: archive.jobId, ownerUserId: archive.ownerUserId, count, ...(kind ? { itemKind: kind } : {}) },
+      };
+      let jobId: string;
+      try {
+        jobId = await createRestoreJob(prepared, actorOf(req));
+      } catch (err) {
+        download?.destroy();
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        throw err;
+      }
+      res.status(202).json({
+        jobId, count, bytes, ...(kind ? { kind } : {}), target: body['target'], targetUserId: target.userId, targetMailboxId: target.mailboxId, targetEmail: target.email,
+        targetFolder: mode === 'subfolder' ? rootName : null, skipped, archive: archiveInfo(archive, index),
+      });
+      await executeRestoreJob(jobId, prepared, cfg, download ? () => writeCapped(download, prepared.path, cfg.maxArchiveBytes) : undefined, lockSignal, run(prepared));
+    }, { ttlMs: RESTORE_LOCK_TTL_MS, onRenewError: (err) => log.warn({ err }, 'Restore lock renewal failed') });
+    if (!out.ran) throw new RestoreHttpError(409, RESTORE_BUSY, { code: 'RESTORE_BUSY' });
+  } finally {
+    await zip?.close(); // also when no job came of it
+  }
 }
 
 async function downloadSelected(req: Request, res: Response): Promise<void> {
+  // refused, not ignored: `all` would deliver every message instead
+  if (bodyOf(req)['kind'] !== undefined) throw bad('only messages can be downloaded');
   const selection = parseSelection(bodyOf(req));
   if (!selection.ok) throw bad(selection.error);
   const { archive, index } = await openToRead(req);
@@ -261,9 +319,13 @@ export function registerItemRoutes(app: Express, requireAdmin: RequestHandler, l
   app.get('/backup/admin/archives/browse/messages', requireAdmin, handle(async (req, res) => {
     const q = parseMessageQuery(req.query);
     if (!q.ok) throw bad(q.error);
+    const kind = kindOf(req.query);
+    if (kind && [q.value.folder, q.value.from, q.value.to].some((v) => v !== null)) throw bad('folder, from and to are only for messages');
     const opened = await openToBrowse(req, res);
     if (!opened) return;
-    res.json({ status: 'ready', archive: { ...archiveInfo(opened.archive, opened.index), owner: opened.index.header.owner }, ...await listMessages(opened.index, q.value) });
+    const { archive, index } = opened;
+    const page = kind ? { kind, ...await listPimItems(archive, index, kind, q.value) } : await listMessages(index, q.value);
+    res.json({ status: 'ready', archive: { ...archiveInfo(archive, index), owner: index.header.owner }, ...page });
   }));
 
   app.post('/backup/admin/restore-items', requireAdmin, handle((req, res) => restoreSelected(req, res, lockRedis())));

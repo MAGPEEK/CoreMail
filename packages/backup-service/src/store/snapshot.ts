@@ -17,7 +17,8 @@ import { readIndexRows, writeSnapshotIndex, type CatalogueRow } from '../catalog
 import { restoreTempDir } from '../restore/job.js';
 import { encodeObject, objectNamer, PENDING_KEY, PIM_SUFFIX, REPAIR_KEY, SNAPSHOT_SUFFIX } from './object-codec.js';
 import { objectReader, readWorkList, seal, sha256Of, type BackupStore } from './io.js';
-import type { Lease } from './lease.js';
+import { shareStore, StoreBusyError, WAIT_MS, type Lease } from './lease.js';
+import { collectorActive } from './runs.js';
 import { lockCovers, type ObjectLock, type ObjectLockMode, type snapshotLocks } from '../upload/object-lock.js';
 import { openSnapshot } from './snapshot-read.js';
 
@@ -31,9 +32,9 @@ export class SnapshotRefusedError extends Error {
   }
 }
 
-/** Index and pim key of a mailbox's part of a run, from the key its ZIP would have had. */
+/** Index and pim key of a mailbox's part of a run, from the key its ZIP would have had (or has, when it is imported). */
 export function snapshotKeys(zipKey: string): { index: string; pim: string } {
-  const base = zipKey.replace(/\.zip$/, '');
+  const base = zipKey.replace(/\.zip(\.enc)?$/, '');
   return { index: `${base}${SNAPSHOT_SUFFIX}`, pim: `${base}${PIM_SUFFIX}` };
 }
 
@@ -82,9 +83,11 @@ export async function knownFromPrevious(t: SnapshotTarget, store: BackupStore, l
     const prev = await prisma.backupJob.findFirst({
       where: { format: 'snapshot', scope: 'user', status: 'COMPLETED', downloadUrl: { not: null }, progressMeta: { path: ['mailboxId'], equals: t.mailboxId } },
       orderBy: { createdAt: 'desc' },
-      select: { downloadUrl: true, completedAt: true },
+      select: { downloadUrl: true, completedAt: true, progressMeta: true },
     });
-    if (!prev?.downloadUrl || !prev.completedAt || check.startedAt < prev.completedAt) return new Set();
+    // an imported backup keeps its old date, but its objects are in the store only since the import
+    const importedAt = (prev?.progressMeta as { importedAt?: string } | null | undefined)?.importedAt;
+    if (!prev?.downloadUrl || !prev.completedAt || check.startedAt < (importedAt ? new Date(importedAt) : prev.completedAt)) return new Set();
     const dir = await restoreTempDir();
     try {
       const { path, header } = await openSnapshot(prev.downloadUrl, store, dir);
@@ -111,6 +114,28 @@ export async function knownFromPrevious(t: SnapshotTarget, store: BackupStore, l
 export async function objectsToRenew(store: BackupStore): Promise<Map<string, boolean>> {
   const lists = await Promise.all([PENDING_KEY, REPAIR_KEY].map((key) => readWorkList(store, key)));
   return new Map(lists.flatMap((l) => Object.keys(l ?? {}).map((key) => [key, false] as const)));
+}
+
+/** A run's hold on the store, for all its mailboxes, and the objects it must store again (read after the lease: the list no longer changes). */
+export interface StoreHold { lease: Lease; renew: Map<string, boolean> }
+
+const HOLD_POLL_MS = 2_000;
+
+/** Waits for the collector: for its lock, and for its row in the database should Redis have lost the lock. */
+export async function holdStore(store: BackupStore, onWait: () => unknown): Promise<StoreHold> {
+  for (const until = Date.now() + WAIT_MS; ;) {
+    const lease = await shareStore({ onWait });
+    try {
+      if (!(await collectorActive())) return { lease, renew: await objectsToRenew(store) };
+    } catch (err) {
+      await lease.release();
+      throw err;
+    }
+    await lease.release();
+    if (Date.now() >= until) throw new StoreBusyError();
+    await onWait();
+    await new Promise((r) => setTimeout(r, HOLD_POLL_MS));
+  }
 }
 
 /** The message (or attachment) itself could not be read: it is left out. Anything else fails the backup of the mailbox. */

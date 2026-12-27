@@ -32,6 +32,8 @@ export interface ScheduleLite {
   cron: string;
   retentionDays: number;
   targetUserId?: string | null;
+  /** The monthly ZIP copy next to the incremental backups. */
+  secondCopy?: boolean;
 }
 
 export type ArchiveKind = 'mailbox' | 'full' | 'system' | 'other';
@@ -45,14 +47,13 @@ export function formatLabel(format: string, incremental: string): string {
 }
 
 /**
- * Format a saved schedule is sent with. An incremental schedule (set up through the API) stays
- * incremental, and a full-backup schedule keeps the format it has.
+ * Format a saved schedule is sent with: a new one is incremental, an existing one keeps the format it has
+ * (all mailboxes cannot be MBOX). Only the button "Auf inkrementell umstellen" changes it.
  */
-export function scheduleFormat(initial: { scope: string; format: string } | null, scope: string, format: string): string {
+export function scheduleFormat(initial: { scope: string; format: string } | null, scope: string): string {
   if (scope === 'system') return 'pgdump';
-  if (format === 'snapshot') return 'snapshot';
-  if (scope === 'full') return initial?.scope === 'full' ? initial.format : 'zip';
-  return format === 'pgdump' ? 'zip' : format;
+  if (!initial || initial.format === 'pgdump') return 'snapshot';
+  return scope === 'full' && initial.format === 'mbox' ? 'zip' : initial.format;
 }
 
 export interface KeyInfo {
@@ -250,12 +251,18 @@ export function restoreSummary(meta: unknown): string | null {
   if (n('failed')) mail.push(`${n('failed')} fehlgeschlagen`);
   const folder = typeof m['targetFolder'] === 'string' && m['targetFolder'] ? ` → „${m['targetFolder']}“` : '';
   // The target folder belongs to the messages; the address book has no folder.
-  const parts = [mail.join(' · ') + folder];
+  // A restore of contacts, notes or tasks only has no messages to report.
+  const itemsOnly = !!(m['source'] as { itemKind?: unknown } | undefined)?.itemKind;
+  const parts = itemsOnly ? [] : [mail.join(' · ') + folder];
   const addressBook = addressBookSummary(n);
   if (addressBook) parts.push(addressBook);
   if (n('addressBookFailed')) parts.push(`${n('addressBookFailed')} Kontakte/Kontaktlisten fehlgeschlagen`);
+  for (const [name, key] of [['Notizen', 'notes'], ['Aufgaben', 'tasks']] as const) {
+    if (n(`${key}Imported`) || n(`${key}Duplicates`)) parts.push(`${name} wiederhergestellt: ${n(`${key}Imported`)}, übersprungen (bereits vorhanden): ${n(`${key}Duplicates`)}`);
+    if (n(`${key}Failed`)) parts.push(`${n(`${key}Failed`)} ${name} fehlgeschlagen`);
+  }
   if (n('otherEntries')) parts.push(`${n('otherEntries')} Kalender-/sonstige Dateien nicht übernommen`);
-  return parts.join(' · ');
+  return parts.join(' · ') || null;
 }
 
 /** 9.5: restored contacts / contact lists of a restore job, or null when the archive held none. */
@@ -297,10 +304,13 @@ export function describeCron(cron: string): string {
   return cron;
 }
 
-/** True when no enabled schedule backs up all mailboxes or the system (database). */
+/**
+ * True when "Empfohlene Sicherung einrichten" would add something: a schedule for all mailboxes or the system
+ * (database), or the monthly ZIP copy when no schedule writes full ZIP backups (backup-service recommendedSchedules).
+ */
 export function needsRecommendedSetup(schedules: readonly ScheduleLite[]): boolean {
-  const has = (scope: string): boolean => schedules.some((s) => s.enabled && s.scope === scope);
-  return !has('full') || !has('system');
+  const has = (scope: string): boolean => schedules.some((s) => s.enabled && s.scope === scope && !s.secondCopy);
+  return !has('full') || !has('system') || !schedules.some((s) => s.secondCopy || (s.enabled && s.scope === 'full' && s.format !== 'snapshot'));
 }
 
 export type CoverageState = 'covered' | 'partial' | 'missing' | 'manual';
@@ -316,7 +326,7 @@ export interface CoverageItem {
  * BCP so nobody mistakes the mailbox backups for a complete server backup).
  */
 export function backupCoverage(schedules: readonly ScheduleLite[]): CoverageItem[] {
-  const enabled = schedules.filter((s) => s.enabled);
+  const enabled = schedules.filter((s) => s.enabled && !s.secondCopy);
   const first = (scope: string): ScheduleLite | undefined => enabled.find((s) => s.scope === scope);
   const when = (s: ScheduleLite): string => `${describeCron(s.cron)}, ${s.retentionDays} Tage aufbewahrt`;
   const full = first('full');

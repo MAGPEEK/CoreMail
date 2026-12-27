@@ -5,10 +5,12 @@ import { api } from '../../api/client.js';
 import { useT } from '../../i18n/useT.js';
 import { fmtNum } from '../../lib/format.js';
 import {
-  calendarKeyTarget, fill, healthReasonKey, monthWeeks, scopeKey, shiftMonth, utcToday,
+  calendarKeyTarget, cronIntervalDays, fill, healthReasonKey, monthWeeks, scopeKey, shiftMonth, utcToday,
   HEALTH_LABELS, RESULT_LABELS, type BackupOverview, type BackupRun, type CalendarDay, type HealthReason,
 } from '../../lib/backupOverview.js';
-import { BACKUPS_KEY, LoadError, StateText, ToneIcon, TONE_BOX, TONE_TEXT, useFmt, useRecommendedSetup, type Fmt } from './shared.js';
+import { dailyCopies } from '../../lib/backupImport.js';
+import { useImportState } from './ImportSection.js';
+import { BACKUPS_KEY, LoadError, Notice, StateText, ToneIcon, TONE_BOX, TONE_TEXT, useFmt, useRecommendedSetup, useSchedules, type Fmt } from './shared.js';
 
 const LINK = 'underline hover:no-underline';
 
@@ -36,6 +38,11 @@ export function OverviewTab(props: {
   const { data, isError, refetch } = useOverview(month);
   const setup = useRecommendedSetup();
   const running = props.runs.find((r) => r.result === 'running');
+  // schedules and the import belong to the operation of the server, like the settings
+  const { data: schedules = [] } = useSchedules(props.onSettings !== null);
+  const { data: imports } = useImportState(props.onSettings !== null);
+  const importing = imports?.run?.status === 'RUNNING' ? imports.run : null;
+  const copies = dailyCopies(schedules, cronIntervalDays);
 
   if (!data) {
     return isError ? <LoadError onRetry={() => void refetch()} />
@@ -44,11 +51,12 @@ export function OverviewTab(props: {
 
   const reasonText = (r: HealthReason): string => fill(t(healthReasonKey(r)), {
     name: r.scheduleName ?? '—', date: fmt.date(r.lastFullBackupAt ?? null), count: r.count ?? 0, size: fmt.bytes(r.freeBytes ?? null),
+    missing: fmt.bytes(r.missingBytes ?? null), copyDate: fmt.date(r.lastCopyAt ?? null),
   });
   const reasonAction = (r: HealthReason): ReactNode => {
     if (r.code === 'mailboxes-without-backup') return <button type="button" className={LINK} onClick={() => props.onMailboxes('none')}>{t('bkp_show_mailboxes')}</button>;
     if (r.code === 'no-full-schedule' || r.code === 'no-system-schedule') {
-      if (props.canManage) return <button type="button" className={LINK} disabled={setup.isPending} onClick={() => setup.mutate()}>{t('arx_bk_setup_recommended')}</button>;
+      if (props.canManage) return <button type="button" className={LINK} disabled={setup.isPending} onClick={() => void setup.ask()}>{t('arx_bk_setup_recommended')}</button>;
     } else if (r.code.startsWith('last-run') || r.code === 'full-backup-stale') {
       return <button type="button" className={LINK} onClick={props.onAllRuns}>{t('bkp_show_runs')}</button>;
     } else if (r.code.startsWith('store-check') || r.code === 'store-verify-failed' || r.code.startsWith('store-gc')) {
@@ -83,7 +91,18 @@ export function OverviewTab(props: {
             {fill(t('bkp_health_running'), { what: t(scopeKey(running.scope)), date: fmt.date(running.createdAt) })} · {running.progress} %
           </p>
         )}
+        {importing && (
+          <p className="mt-2 flex items-center gap-2">
+            <ToneIcon tone="info" />
+            {fill(t('bki_running'), { done: importing.done, total: importing.total, size: fmt.bytes(importing.bytesFreed) })}
+          </p>
+        )}
       </section>
+      {copies.length > 0 && (
+        <Notice tone="info" action={props.onSettings && <button type="button" className={LINK} onClick={props.onSettings}>{t('bkp_open_settings')}</button>}>
+          {fill(t('bkp_daily_copies'), { names: copies.map((s) => s.name).join(', ') })}
+        </Notice>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card title={t('bkp_card_mailboxes')} value={`${mailboxes.protected} / ${mailboxes.total}`}
@@ -92,6 +111,8 @@ export function OverviewTab(props: {
         <Card title={t('bkp_card_storage')} value={fmt.bytes(storage.bytes)}
           sub={<>
             <span className="block">{fill(t('bkp_card_storage_runs'), { n: storage.runs })}</span>
+            {storage.budgetBytes !== null && <span className="block">{fill(t('bkp_card_budget'), { size: fmt.bytes(storage.budgetBytes) })}</span>}
+            {storage.copyBytes > 0 && <span className="block">{fill(t('bkp_card_copy'), { size: fmt.bytes(storage.copyBytes) })}</span>}
             {store && store.bytes !== null && <span className="block">{fill(t('bkp_card_store'), { size: fmt.bytes(store.bytes), factor: fmtNum(store.dedupFactor ?? 1) })}</span>}
             {store?.lastCheckAt && <span className="block">{fill(t(store.checkFailed ? 'bkp_card_store_check_failed' : 'bkp_card_store_check'), { date: fmt.date(store.lastCheckAt) })}</span>}
             {store?.lastGc && <span className="block">{fill(t(store.lastGc.status === 'COMPLETED' ? 'bkp_card_store_gc' : 'bkp_card_store_gc_failed'), { date: fmt.date(store.lastGc.at), size: fmt.bytes(store.lastGc.deletedBytes) })}</span>}

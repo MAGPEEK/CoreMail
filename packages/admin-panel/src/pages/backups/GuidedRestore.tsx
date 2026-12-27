@@ -12,7 +12,7 @@ import {
   deletedOwners, reachableStep, restoreItemsBody, sourceFields, targetsFor, NEW_FLOW, NO_FILTER,
   type BrowseFolders, type Confirmed, type RestoreFlow, type RestorePoint, type Selection, type Step, type Target,
 } from '../../lib/backupItems.js';
-import { MessageStep, useSelectionSize } from './MessageStep.js';
+import { KIND_NAMES, MessageStep, useSelectionSize } from './MessageStep.js';
 import { useOverview } from './OverviewTab.js';
 import { ResultCell, useRuns } from './RunsPanel.js';
 import { RadioCard, StepNav, useBrowseFolders, useRestoreErrorText, type UpdateFlow } from './restoreParts.js';
@@ -28,7 +28,7 @@ const STEPS: ReadonlyArray<{ step: Step; name: TranslationKey; question: Transla
 
 const useMailboxes = () => useOverview(utcToday().slice(0, 7));
 
-/** Guided restore of single messages, a folder or all mail of a backup: one question per step. */
+/** Guided restore of messages, contacts, notes or tasks of a backup, single ones or all: one question per step. */
 export function GuidedRestore({ flow, update, sources }: { flow: RestoreFlow; update: UpdateFlow; sources: readonly RestoreSource[] }) {
   const t = useT();
   const headingId = useId();
@@ -37,7 +37,7 @@ export function GuidedRestore({ flow, update, sources }: { flow: RestoreFlow; up
   const reachable = reachableStep(flow);
   const folders = useBrowseFolders(sourceFields(flow), reachable >= 3 && !flow.run);
   const browse = folders.data?.status === 'ready' ? folders.data : null;
-  const allowed = browse ? targetsFor(browse.owner.exists) : null;
+  const allowed = browse ? targetsFor(browse.owner.exists, flow.kind) : null;
   // a target from the address that this backup does not offer is no answer
   const step: Step = reachable === 5 && allowed && !allowed.includes(flow.target!) ? 4 : reachable;
 
@@ -216,6 +216,9 @@ const TARGET_TEXTS: Record<Target, { title: TranslationKey; hint: TranslationKey
   mailbox: { title: 'bkr_to_mailbox', hint: 'bkr_to_mailbox_hint' },
 };
 
+/** Contacts, notes and tasks have no mail folders. */
+const ENTRY_TARGET_HINTS: Partial<Record<Target, TranslationKey>> = { original: 'bkr_to_original_kind_hint', mailbox: 'bkr_to_mailbox_kind_hint' };
+
 function TargetStep({ flow, update, browse, labelledBy, onBack, onNext }: {
   flow: RestoreFlow; update: UpdateFlow; browse: BrowseFolders; labelledBy: string; onBack: () => void; onNext: () => void;
 }) {
@@ -223,9 +226,9 @@ function TargetStep({ flow, update, browse, labelledBy, onBack, onNext }: {
   const pickerId = useId();
   const { data, isError, refetch } = useMailboxes();
   const { exists, mailboxId } = browse.owner;
-  const allowed = targetsFor(exists);
+  const allowed = targetsFor(exists, flow.kind);
   const target = flow.target && allowed.includes(flow.target) ? flow.target : null;
-  const options = (data?.mailboxes.items ?? []).filter((m) => m.mailboxId !== mailboxId)
+  const options = (data?.mailboxes.items ?? []).filter((m) => m.mailboxId !== mailboxId && !(flow.kind && m.shared))
     .map((m) => ({ id: m.mailboxId, email: m.email, badge: m.shared ? 'bkp_mb_shared' as const : null, hint: null }));
   const folder = { folder: browse.restoreFolder };
   return (
@@ -234,7 +237,7 @@ function TargetStep({ flow, update, browse, labelledBy, onBack, onNext }: {
       <div role="radiogroup" aria-labelledby={labelledBy} className="space-y-2">
         {allowed.map((x) => (
           <RadioCard key={x} name="restore-target-kind" checked={target === x} onSelect={() => update({ target: x, to: null })}
-            title={fill(t(TARGET_TEXTS[x].title), folder)} hint={fill(t(TARGET_TEXTS[x].hint), folder)} />
+            title={fill(t(TARGET_TEXTS[x].title), folder)} hint={fill(t((flow.kind && ENTRY_TARGET_HINTS[x]) || TARGET_TEXTS[x].hint), folder)} />
         ))}
       </div>
       {target === 'mailbox' && (
@@ -281,17 +284,18 @@ function CheckStep({ flow, update, browse, selection, target, onBack }: {
   const retry = failure?.code === 'RESTORE_OVER_QUOTA' ? { label: 'bkr_force' as const, extra: { force: true as const } }
     : failure?.code === 'RESTORE_TARGET_MISMATCH' && failure.existingId ? { label: 'bkr_confirm_target' as const, extra: { confirmTarget: failure.existingId } } : null;
   const wholeFolder = 'folder' in selection ? browse.folders.find((f) => f.id === selection.folder)?.name : undefined;
+  const kindName = t(KIND_NAMES[flow.kind ?? 'mail']);
   const rows: Array<{ label: TranslationKey; value: string; strong?: boolean }> = [
     { label: 'bkr_sum_backup', value: fill(t('bkr_sum_backup_of'), { date: fmt.date(browse.archive.createdAt), email: browse.owner.email ?? t('bkp_unknown') }) },
     {
       label: 'bkr_sum_what',
       value: [
-        ...('all' in selection ? [t('bkr_sel_all')] : wholeFolder ? [fill(t('bkr_sel_folder'), { name: wholeFolder })] : []),
-        fill(t('bkr_sum_messages'), { n: size.count ?? '…', size: fmt.bytes(size.bytes) }),
+        ...('all' in selection ? [fill(t('bkr_sel_all'), { kind: kindName })] : wholeFolder ? [fill(t('bkr_sel_folder'), { name: wholeFolder })] : []),
+        fill(t('bkr_sum_messages'), { kind: kindName, n: size.count ?? '…', size: fmt.bytes(size.bytes) }),
       ].join(' · '),
     },
     { label: 'bkr_sum_mailbox', value: address ?? t('bkp_unknown'), strong: other },
-    { label: 'bkr_sum_folder', value: target === 'original' ? t('bkr_sum_original') : browse.restoreFolder },
+    ...(flow.kind ? [] : [{ label: 'bkr_sum_folder' as const, value: target === 'original' ? t('bkr_sum_original') : browse.restoreFolder }]),
   ];
 
   return (
@@ -304,7 +308,7 @@ function CheckStep({ flow, update, browse, selection, target, onBack }: {
           </div>
         ))}
       </dl>
-      <p className="text-sm text-fg-muted">{t('bkr_sum_hint')}</p>
+      <p className="text-sm text-fg-muted">{t('bkr_sum_hint')}{flow.kind && ` ${t('bkr_sum_hint_changed')}`}</p>
       {isError && !data && <LoadError onRetry={() => void refetch()} />}
       {start.isError && (
         <Notice tone={retry ? 'warn' : 'error'} action={retry && <button type="button" className="btn-secondary" onClick={() => send({ ...confirmed, ...retry.extra })}>{t(retry.label)}</button>}>

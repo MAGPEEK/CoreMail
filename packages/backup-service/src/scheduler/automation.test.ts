@@ -47,22 +47,50 @@ test('recommended schedules: only what is missing; env defaults (BACKUP_SCHEDULE
   const none = recommendedSchedules([], {});
   assert.deepEqual(none.map((s) => [s.scope, s.cron, s.retentionDays, s.format, s.enabled]), [
     ['system', '30 1 * * *', 14, 'pgdump', true],
-    ['full', '0 2 * * *', 14, 'zip', true],
+    ['full', '0 2 * * *', 14, 'snapshot', true],
+    ['full', '0 5 1 * *', 1, 'zip', true],
   ]);
-  for (const s of none) assert.deepEqual([s.keepLast, s.keepDaily, s.keepWeekly, s.keepMonthly, s.keepYearly], [undefined, 7, 4, 6, undefined]);
+  assert.deepEqual(none.map((s) => [s.secondCopy === true, s.keepLast]), [[false, undefined], [false, undefined], [true, 1]], 'only the newest copy is kept');
+  for (const s of none.slice(0, 2)) assert.deepEqual([s.keepLast, s.keepDaily, s.keepWeekly, s.keepMonthly, s.keepYearly], [undefined, 7, 4, 6, undefined]);
   const env = recommendedSchedules([], { BACKUP_SCHEDULE: '15 3 * * *', BACKUP_RETENTION_DAYS: '30' });
-  assert.deepEqual(env.map((s) => [s.scope, s.cron, s.retentionDays]), [['system', '45 2 * * *', 30], ['full', '15 3 * * *', 30]]);
+  assert.deepEqual(env.map((s) => [s.scope, s.cron, s.retentionDays]), [['system', '45 2 * * *', 30], ['full', '15 3 * * *', 30], ['full', '15 6 1 * *', 1]]);
   const bad = recommendedSchedules([], { BACKUP_SCHEDULE: 'nonsense', BACKUP_RETENTION_DAYS: '0' }, () => false);
-  assert.deepEqual(bad.map((s) => [s.cron, s.retentionDays]), [['30 1 * * *', 14], ['0 2 * * *', 14]]);
-  assert.deepEqual(recommendedSchedules([{ scope: 'full', enabled: true }], {}).map((s) => s.scope), ['system']);
-  assert.deepEqual(recommendedSchedules([{ scope: 'full', enabled: false }], {}).map((s) => s.scope), ['system', 'full'], 'a disabled schedule does not count');
-  assert.equal(recommendedSchedules([{ scope: 'full', enabled: true }, { scope: 'system', enabled: true }], {}).length, 0);
+  assert.deepEqual(bad.map((s) => [s.cron, s.retentionDays]), [['30 1 * * *', 14], ['0 2 * * *', 14], ['0 5 1 * *', 1]]);
+  const plan = (...existing: Parameters<typeof recommendedSchedules>[0]) => recommendedSchedules(existing, {}).map((s) => (s.secondCopy ? 'copy' : `${s.scope}:${s.format}`));
+  const zip = { scope: 'full', enabled: true, format: 'zip' } as const;
+  const inc = { ...zip, format: 'snapshot' } as const;
+  const copy = { ...zip, secondCopy: true } as const;
+  const sys = { scope: 'system', enabled: true, format: 'pgdump' } as const;
+  assert.deepEqual(plan(zip), ['system:pgdump'], 'an existing ZIP schedule stays as it is, and its archives are full copies already');
+  assert.deepEqual(plan({ ...zip, enabled: false }), ['system:pgdump', 'full:snapshot', 'copy'], 'a disabled schedule does not count');
+  assert.deepEqual(plan(sys, inc), ['copy'], 'after the switch to incremental');
+  assert.deepEqual(plan(sys, copy), ['full:snapshot'], 'the monthly copy is no nightly backup');
+  assert.deepEqual(plan(sys, inc, copy), []);
+  assert.deepEqual(plan(sys, inc, { ...copy, enabled: false }), [], 'no second one next to a copy that is switched off');
   assert.equal(systemCronBefore('10 0 * * *'), '40 23 * * *');
   assert.equal(systemCronBefore('0 2 * * 1'), '30 1 * * *');
   for (const s of none) assert.ok(parseScheduleInput(s).ok, 'recommended rows pass the normal validation');
 });
 
+test('schedule input: a ZIP schedule keeps its format in an edit, the switch changes only the format; the monthly copy stays a ZIP; API defaults unchanged', () => {
+  const zip: ScheduleData = { name: 'n', cron: '0 2 * * *', scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, enabled: true };
+  assert.deepEqual(parseScheduleInput({ name: 'neu', keepDaily: 3 }, zip), { ok: true, data: { name: 'neu', keepDaily: 3 } });
+  assert.deepEqual(parseScheduleInput({ format: 'snapshot' }, zip), { ok: true, data: { format: 'snapshot' } });
+  const copy = { ...zip, secondCopy: true };
+  assert.equal(parseScheduleInput({ format: 'snapshot' }, copy).ok, false);
+  assert.equal(parseScheduleInput({ scope: 'system' }, copy).ok, false);
+  assert.ok(parseScheduleInput({ cron: '0 6 1 * *', enabled: false }, copy).ok);
+  const created = (body: object) => { const r = parseScheduleInput({ name: 'x', cron: '0 2 * * *', ...body }); return r.ok ? r.data : r.error; };
+  assert.equal((created({}) as ScheduleData).format, 'zip');
+  assert.equal((created({ format: 'zip' }) as ScheduleData).format, 'zip');
+  assert.equal((created({ scope: 'user', targetUserId: 'u', format: 'mbox' }) as ScheduleData).format, 'mbox');
+  assert.ok(!('secondCopy' in (created({ secondCopy: true }) as ScheduleData)), 'never taken from a request');
+});
+
 test('failure notice text (German, no secrets)', () => {
+  const s = failureNotice({ name: 'Monat', scope: 'full' }, { jobId: 'j0', status: 'SKIPPED', total: 0, failed: 0, errorMsg: 'es fehlen 5,0 GB' }, 'mail.ex.com');
+  assert.equal(s.subject, 'Backup ausgesetzt: Monat');
+  assert.match(s.bodyText, /es fehlen 5,0 GB\nDie vorige Kopie bleibt gespeichert/);
   const n = failureNotice({ name: 'Nacht', scope: 'full' }, { jobId: 'j1', status: 'COMPLETED', total: 10, failed: 2, errorMsg: '2 von 10 Postfach-Sicherungen fehlgeschlagen' }, 'mail.ex.com');
   assert.equal(n.subject, 'Backup unvollständig: Nacht');
   assert.match(n.bodyText, /Postfächer: 10, davon fehlgeschlagen oder unvollständig: 2/);
@@ -83,6 +111,7 @@ test('run outcome and schedule status', () => {
   assert.equal(scheduleStatusOf({ status: 'COMPLETED', failed: 0 }), 'COMPLETED');
   assert.equal(scheduleStatusOf({ status: 'COMPLETED', failed: 2 }), 'PARTIAL');
   assert.equal(scheduleStatusOf({ status: 'FAILED', failed: 1 }), 'FAILED');
+  assert.equal(scheduleStatusOf({ status: 'SKIPPED', failed: 0 }), 'SKIPPED');
   assert.deepEqual(jobObjectKeys({ downloadUrl: 'system/d/j/coremail-db.dump.enc', progressMeta: { extraKeys: ['system/d/j/objects-manifest.tsv.enc', 5] } }),
     ['system/d/j/coremail-db.dump.enc', 'system/d/j/objects-manifest.tsv.enc']);
   assert.deepEqual(jobObjectKeys({ downloadUrl: null, progressMeta: null }), []);

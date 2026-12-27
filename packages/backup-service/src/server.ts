@@ -12,8 +12,9 @@ import { parseLimit, isSafeArchiveKey, canDownloadBackup } from './http-utils.js
 import { authenticateBackupRequest, mayUseBackupAdmin } from './auth.js';
 import {
   runFullBackup, runSingleMailboxBackup, startBackupScheduler, startRetentionRun,
-  startScheduleBackup, finishScheduleRun, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem, notifyGcProblem,
+  startScheduleBackup, finishScheduleRun, previewRetentionExclusive, assertSnapshotPossible, notifyStoreCheckProblem, notifyGcProblem, resumeStoreImport,
 } from './scheduler/index.js';
+import { parseStorageBudget, storageRoom } from './scheduler/storage-budget.js';
 import { parseCaseReference } from './export/manifest.js';
 import {
   listBackups, ensureBackupBucket, openBackupDownload, backupKeyring, streamObject,
@@ -152,6 +153,23 @@ app.put('/backup/admin/settings/retention', requireAdmin, async (req, res) => {
   if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
   await setManualRetention(parsed.days, (req as AuthedRequest).userId);
   res.json({ manualRetentionDays: parsed.days });
+});
+
+// GET/PUT /backup/admin/settings/storage — storage available for backups, what is used, and whether the next monthly ZIP copy fits
+app.get('/backup/admin/settings/storage', requireAdmin, async (_req, res) => {
+  res.json(await storageRoom());
+});
+
+app.put('/backup/admin/settings/storage', requireAdmin, async (req, res) => {
+  if ((req as AuthedRequest).role !== 'ORGANIZATION_MANAGEMENT') {
+    res.status(403).json({ error: 'Den verfügbaren Speicher für Sicherungen darf nur die Organisationsverwaltung ändern' });
+    return;
+  }
+  const parsed = parseStorageBudget(req.body);
+  if (!parsed.ok) { res.status(400).json({ error: parsed.error }); return; }
+  const data = { storageBudgetBytes: parsed.bytes === null ? null : BigInt(parsed.bytes), updatedBy: (req as AuthedRequest).userId };
+  await prisma.backupSettings.upsert({ where: { id: 'singleton' }, create: { id: 'singleton', ...data }, update: data });
+  res.json(await storageRoom());
 });
 
 // PUT/DELETE /backup/admin/jobs/:id/pin — a pinned run survives every retention rule and cannot be deleted
@@ -377,10 +395,11 @@ app.post('/backup/admin/schedules/:id/run-now', requireAdmin, async (req, res) =
 });
 
 // 9.3 — POST /backup/admin/schedules/recommended — "Empfohlene Sicherung einrichten":
-// creates the missing nightly system + full backup schedules (explicit admin action)
+// creates what is missing of nightly system backup, nightly incremental backup, monthly ZIP copy (explicit admin action)
 app.post('/backup/admin/schedules/recommended', requireAdmin, async (req, res) => {
-  const existing = await prisma.backupSchedule.findMany({ select: { scope: true, enabled: true } });
-  const plan = recommendedSchedules(existing as Array<Pick<ScheduleData, 'scope' | 'enabled'>>, process.env, validCron);
+  const existing = await prisma.backupSchedule.findMany({ select: { scope: true, enabled: true, format: true, secondCopy: true } });
+  const plan = recommendedSchedules(existing as Array<Pick<ScheduleData, 'scope' | 'enabled' | 'format' | 'secondCopy'>>, process.env, validCron);
+  if (plan.some((s) => s.format === 'snapshot') && await refuseSnapshot(res)) return;
   const actorId = (req as AuthedRequest).userId;
   const created = [];
   for (const s of plan) {
@@ -776,6 +795,13 @@ async function start() {
   }, WATCHDOG_INTERVAL_MS);
 
   startBackupScheduler();
+  // an import that was interrupted goes on; the process that ended counts as alive for 30 minutes (store/runs.ts DEAD_MS)
+  const RESUME_RETRY_MS = 5 * 60_000;
+  const resume = async (left: number): Promise<void> => {
+    const again = await resumeStoreImport().then((started) => !started, (err: unknown) => { log.warn({ err }, 'Import of old backups not continued'); return true; });
+    if (again && left > 0) setTimeout(() => { void resume(left - 1); }, RESUME_RETRY_MS).unref();
+  };
+  void resume(7);
 
   // v6: internal service — loopback by default (INTERNAL_BIND_HOST overrides)
   const host = resolveBindHost();

@@ -18,6 +18,9 @@ export class ZipFormatError extends Error {
   constructor(message: string) { super(message); this.name = 'ZipFormatError'; }
 }
 
+/** The storage did not deliver a part of the archive: says nothing about the entry, another try may work. */
+export class SourceReadError extends Error {}
+
 export class ZipEntryTooLargeError extends Error {
   constructor(readonly entryName: string, readonly size: number, readonly max: number) {
     super(`ZIP entry ${entryName} is too large (${size} bytes, max ${max})`);
@@ -76,7 +79,10 @@ export function crc32(buf: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-async function readAt(fh: FileHandle, position: number, length: number): Promise<Buffer> {
+/** Random access to an archive that is not a local file. */
+export interface ZipSource { size: number; read(offset: number, length: number): Promise<Buffer>; close(): Promise<void> }
+
+async function readFileAt(fh: FileHandle, position: number, length: number): Promise<Buffer> {
   const buf = Buffer.alloc(length);
   let done = 0;
   while (done < length) {
@@ -146,15 +152,23 @@ export async function readEntryAt(
 }
 
 export async function openZip(path: string, limits: ZipLimits = {}): Promise<ZipFile> {
+  const fh = await open(path, 'r');
+  let size: number;
+  try { size = (await fh.stat()).size; } catch (err) { await fh.close().catch(() => undefined); throw err; }
+  return openZipSource({ size, read: (offset, length) => readFileAt(fh, offset, length), close: () => fh.close() }, limits);
+}
+
+/** Like openZip; `src` is closed with the archive, also when it cannot be opened. */
+export async function openZipSource(src: ZipSource, limits: ZipLimits = {}): Promise<ZipFile> {
   const maxEntries = limits.maxEntries ?? 1_000_000;
   const maxCd = limits.maxCentralDirectoryBytes ?? 256 * 1024 * 1024;
   const maxTotal = limits.maxTotalUncompressedBytes ?? 64 * 1024 ** 3;
-  const fh = await open(path, 'r');
+  const readAt = (offset: number, length: number): Promise<Buffer> => src.read(offset, length);
   try {
-    const size = (await fh.stat()).size;
+    const { size } = src;
     if (size < EOCD_MIN) throw new ZipFormatError('not a ZIP archive (file too small)');
     const tailLen = Math.min(size, EOCD_MIN + MAX_COMMENT);
-    const tail = await readAt(fh, size - tailLen, tailLen);
+    const tail = await readAt(size - tailLen, tailLen);
     let eocd = -1;
     for (let i = tail.length - EOCD_MIN; i >= 0; i--) {
       if (tail.readUInt32LE(i) === SIG_EOCD) { eocd = i; break; }
@@ -166,10 +180,10 @@ export async function openZip(path: string, limits: ZipLimits = {}): Promise<Zip
     let cdOffset = tail.readUInt32LE(eocd + 16);
     if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
       if (eocdPos < 20) throw new ZipFormatError('ZIP64 locator missing');
-      const loc = await readAt(fh, eocdPos - 20, 20);
+      const loc = await readAt(eocdPos - 20, 20);
       if (loc.readUInt32LE(0) !== SIG_ZIP64_LOCATOR) throw new ZipFormatError('ZIP64 locator missing');
       const z64Pos = u64(loc, 8);
-      const z64 = await readAt(fh, z64Pos, 56);
+      const z64 = await readAt(z64Pos, 56);
       if (z64.readUInt32LE(0) !== SIG_ZIP64_EOCD) throw new ZipFormatError('ZIP64 end of central directory missing');
       count = u64(z64, 32);
       cdSize = u64(z64, 40);
@@ -182,7 +196,7 @@ export async function openZip(path: string, limits: ZipLimits = {}): Promise<Zip
     // small directory is refused before anything is allocated.
     if (count * 46 > cdSize) throw new ZipFormatError(`corrupt ZIP central directory (${count} entries in ${cdSize} bytes)`);
 
-    const cd = await readAt(fh, cdOffset, cdSize);
+    const cd = await readAt(cdOffset, cdSize);
     const entries: ZipEntry[] = [];
     const nameLens: number[] = [];
     let p = 0;
@@ -246,20 +260,20 @@ export async function openZip(path: string, limits: ZipLimits = {}): Promise<Zip
       if (entry.flags & 0x0001) throw new ZipFormatError(`ZIP entry ${entry.name} is encrypted`);
       assertReadable(entry, maxBytes);
       if (consumed + entry.uncompressedSize > maxTotal) throw new ZipFormatError(`ZIP archive expands to more than ${maxTotal} bytes`);
-      const lh = await readAt(fh, entry.localHeaderOffset, 30);
+      const lh = await readAt(entry.localHeaderOffset, 30);
       if (lh.readUInt32LE(0) !== SIG_LOCAL) throw new ZipFormatError(`ZIP entry ${entry.name}: bad local header`);
       const dataStart = entry.localHeaderOffset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
       if (dataStart + entry.compressedSize > cdOffset) throw new ZipFormatError(`ZIP entry ${entry.name} is truncated`);
-      const data = entry.compressedSize ? await readAt(fh, dataStart, entry.compressedSize) : Buffer.alloc(0);
+      const data = entry.compressedSize ? await readAt(dataStart, entry.compressedSize) : Buffer.alloc(0);
       const out = await inflateEntry(entry, data, maxBytes);
       if (crc32(out) !== entry.crc32) throw new ZipFormatError(`ZIP entry ${entry.name}: CRC mismatch`);
       consumed += out.length;
       return out;
     };
 
-    return { entries, read, close: () => fh.close() };
+    return { entries, read, close: () => src.close() };
   } catch (err) {
-    await fh.close().catch(() => undefined);
+    await src.close().catch(() => undefined);
     throw err;
   }
 }

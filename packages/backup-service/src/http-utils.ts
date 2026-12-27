@@ -36,7 +36,7 @@ const MAILBOX_DATA_LISTINGS: ReadonlyArray<RegExp> = [
 /** Pinning a backup (case work) is open to COMPLIANCE_MANAGEMENT as well. */
 const PIN_ROUTE = /^\/backup\/admin\/jobs\/[^/]+\/pin\/?$/;
 /** Dry runs: POST, but only a read. The handler of /store/gc lets only ORGANIZATION_MANAGEMENT run a pass that deletes. */
-const PREVIEW_ROUTE = /^\/backup\/admin\/(schedules\/[^/]+\/retention-preview|store\/gc)\/?$/;
+const PREVIEW_ROUTE = /^\/backup\/admin\/(schedules\/[^/]+\/retention-preview|store\/(gc|import))\/?$/;
 
 /**
  * 9.1: also tested against the lower-cased path — a second guard next to the

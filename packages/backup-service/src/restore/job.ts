@@ -389,7 +389,14 @@ export async function restoreRootDate(path: string, format: ArchiveFormat, fallb
 }
 
 /** Final job status from the counts: nothing restored although messages failed → FAILED. */
-export function restoreOutcome(c: RestoreCounts): { status: 'COMPLETED' | 'FAILED'; errorMsg: string | null } {
+export function restoreOutcome(c: RestoreCounts, itemKind?: unknown): { status: 'COMPLETED' | 'FAILED'; errorMsg: string | null } {
+  // only contacts, notes or tasks were restored (restore/pim-items.ts): the message counts say nothing
+  const pimFailed = c.addressBookFailed + c.notesFailed + c.tasksFailed;
+  const pimThere = c.contactsImported + c.contactsDuplicates + c.contactGroupsImported + c.contactGroupsDuplicates
+    + c.notesImported + c.notesDuplicates + c.tasksImported + c.tasksDuplicates;
+  if (itemKind && pimFailed > 0 && pimThere === 0) {
+    return { status: 'FAILED', errorMsg: `Kein Eintrag wiederhergestellt (${pimFailed} fehlgeschlagen)` };
+  }
   if (c.failed > 0 && c.imported === 0 && c.duplicates === 0) {
     return { status: 'FAILED', errorMsg: `Keine Nachricht wiederhergestellt (${c.failed} fehlgeschlagen)` };
   }
@@ -457,7 +464,7 @@ export async function executeRestoreJob(
       await hb.update({ targetFolder: p.rootName });
     }
     const counts = await run((c) => hb.update({ ...c }));
-    const outcome = restoreOutcome(counts);
+    const outcome = restoreOutcome(counts, p.source['itemKind']);
     const meta = hb.stop();
     await prisma.backupJob.update({
       where: { id: jobId },
@@ -466,7 +473,7 @@ export async function executeRestoreJob(
         progress: 100,
         completedAt: new Date(),
         durationMs: Date.now() - startedAt,
-        messageCount: counts.imported,
+        messageCount: p.source['itemKind'] ? null : counts.imported,
         errorMsg: outcome.errorMsg,
         ...(outcome.status === 'FAILED' ? { errorClass: 'CORRUPT' } : {}),
         progressMeta: { ...meta, phase: 'done', ...counts } as never,

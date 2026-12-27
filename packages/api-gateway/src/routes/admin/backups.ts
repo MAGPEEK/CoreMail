@@ -11,6 +11,10 @@
  *   GET  /backup/admin/store           — deduplicated store of the incremental backups: figures, last check
  *   POST /backup/admin/store/check     — start a structure check of that store
  *   POST /backup/admin/store/gc?dryRun=&confirm= — collector of that store: dry run, or the confirmed pass
+ *   GET  /backup/admin/store/import    — import of old ZIP backups into that store: newest run and newest dry run
+ *   POST /backup/admin/store/import?dryRun= — start it (deletes each ZIP after its check), or count only
+ *   DELETE /backup/admin/store/import  — stop it after the current archive
+ *   GET/PUT /backup/admin/settings/storage — storage available for backups, and whether the monthly ZIP copy fits
  *   GET  /backup/admin/list?limit=     — list S3 backup objects
  *   GET  /backup/admin/jobs?limit=     — list BackupJob records from the DB
  *   POST /backup/admin/import/:userId?mode=&folderId= — restore an uploaded file (ZIP/MBOX, also .enc; raw bytes) as a job
@@ -64,9 +68,9 @@ const complianceBackupAccess = (role: string, req: Request): boolean =>
       && (/^\/(jobs|list|users|runs|overview)\/?$/.test(req.path) || /^\/users\/[^/]+\/folders\/?$/.test(req.path)))
     || ((req.method === 'PUT' || req.method === 'DELETE') && /^\/jobs\/[^/]+\/pin\/?$/.test(req.path)));
 
-/** Dry runs are POST, but readers of the area may use them (the /store/gc handler checks who may delete). */
+/** Dry runs are POST, but readers of the area may use them (the handlers of /store/gc and /store/import check who may delete). */
 const previewAccess = (role: string, req: Request): boolean =>
-  req.method === 'POST' && /^\/(schedules\/[^/]+\/retention-preview|store\/gc)\/?$/.test(req.path) && canAccess(role, 'servers', 'GET');
+  req.method === 'POST' && /^\/(schedules\/[^/]+\/retention-preview|store\/(gc|import))\/?$/.test(req.path) && canAccess(role, 'servers', 'GET');
 
 const mailboxDataGuard = requireAction('backupMailboxData'); // ORGANIZATION_MANAGEMENT + COMPLIANCE_MANAGEMENT (lib/rbac.ts)
 
@@ -189,6 +193,19 @@ adminBackupsRouter.put('/settings/retention', async (req: Request, res: Response
   }
 });
 
+// Storage available for backups; the backup-service lets only ORGANIZATION_MANAGEMENT change it
+adminBackupsRouter.get('/settings/storage', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', '/backup/admin/settings/storage');
+});
+
+adminBackupsRouter.put('/settings/storage', async (req: Request, res: Response) => {
+  const changes = { storageBudgetBytes: (req.body as { storageBudgetBytes?: unknown } | undefined)?.storageBudgetBytes };
+  const status = await forward(req, res, 'PUT', '/backup/admin/settings/storage', JSON.stringify(changes));
+  if (status >= 200 && status < 300) {
+    audit({ actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email, action: 'backup.budget.update', targetType: 'backup_settings', changes, ...auditContext(req) });
+  }
+});
+
 // Dry run of the keep rules of a schedule
 adminBackupsRouter.post('/schedules/:id/retention-preview', async (req: Request, res: Response) => {
   const { id } = req.params as { id: string };
@@ -233,6 +250,29 @@ adminBackupsRouter.post('/store/gc', async (req: Request, res: Response) => {
     return;
   }
   await forward(req, res, 'POST', `/backup/admin/store/gc${pickQuery(req, ['dryRun', 'confirm'])}`);
+});
+
+// Import of old ZIP backups into the store. A dry run is a read; starting and stopping is for
+// ORGANIZATION_MANAGEMENT. The backup-service checks the role too and writes the audit rows
+adminBackupsRouter.get('/store/import', async (req: Request, res: Response) => {
+  await forward(req, res, 'GET', '/backup/admin/store/import');
+});
+
+const mayImport = (req: Request, res: Response): boolean => {
+  if (req.apiUser!.role === 'ORGANIZATION_MANAGEMENT') return true;
+  res.status(403).json({ error: 'Nur die Organisationsverwaltung darf alte Sicherungen in den neuen Speicher übernehmen' });
+  return false;
+};
+
+adminBackupsRouter.post('/store/import', async (req: Request, res: Response) => {
+  // present in any form = dry run: a real one deletes files
+  const dryRun = req.query['dryRun'] !== undefined;
+  if (!dryRun && !mayImport(req, res)) return;
+  await forward(req, res, 'POST', `/backup/admin/store/import${dryRun ? '?dryRun=1' : ''}`);
+});
+
+adminBackupsRouter.delete('/store/import', async (req: Request, res: Response) => {
+  if (mayImport(req, res)) await forward(req, res, 'DELETE', '/backup/admin/store/import');
 });
 
 // v3.18.26 — per-mailbox backup
@@ -494,7 +534,9 @@ adminBackupsRouter.post('/restore', async (req: Request, res: Response) => {
 const sourceOf = (src: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(['job', 'key'].flatMap((k) => (typeof src[k] === 'string' ? [[k, (src[k] as string).slice(0, 1024)]] : [])));
 
-const ITEM_FIELDS = ['job', 'key', 'paths', 'folder', 'all'] as const;
+// kind = contacts, notes or tasks instead of messages
+const ITEM_FIELDS = ['job', 'key', 'kind', 'paths', 'folder', 'all'] as const;
+const kindOf = (src: Record<string, unknown>): { kind?: string } => (src['kind'] === undefined ? {} : { kind: String(src['kind']).slice(0, 32) });
 const knownFields = (body: unknown, names: readonly string[]): Record<string, unknown> => {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   return Object.fromEntries(names.flatMap((k) => (b[k] === undefined ? [] : [[k, b[k]]])));
@@ -511,7 +553,7 @@ adminBackupsRouter.get('/restore-points', async (req: Request, res: Response) =>
 // Folders / messages of a stored backup; 202 while its index is being built
 adminBackupsRouter.get('/archives/browse/folders', async (req: Request, res: Response) => { await browse(req, res, 'folders', ['job', 'key']); });
 adminBackupsRouter.get('/archives/browse/messages', async (req: Request, res: Response) => {
-  await browse(req, res, 'messages', ['job', 'key', 'folder', 'q', 'from', 'to', 'cursor']);
+  await browse(req, res, 'messages', ['job', 'key', 'kind', 'folder', 'q', 'from', 'to', 'cursor']);
 });
 
 async function browse(req: Request, res: Response, what: 'folders' | 'messages', params: readonly string[]): Promise<void> {
@@ -528,15 +570,16 @@ async function browse(req: Request, res: Response, what: 'folders' | 'messages',
   }
 }
 
-/** One row per admin, archive and hour: paging and searching belong to the same look into a backup. */
+/** One row per admin, archive, kind and hour: paging and searching belong to the same look into a backup. */
 async function auditBrowse(req: Request, text: string): Promise<void> {
   const out = JSON.parse(text) as { archive: { key: string; jobId: string | null; owner?: string | null }; owner?: { email: string | null } };
-  const claim = `backup:browse-audit:${req.apiUser!.userId}:${out.archive.key}`;
+  const kind = kindOf(req.query);
+  const claim = `backup:browse-audit:${req.apiUser!.userId}:${out.archive.key}${kind.kind ? `:${kind.kind}` : ''}`;
   if (!await claimShared(claim, 3600)) return;
   await auditNow({
     actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
     action: 'backup.archive.browse', targetType: 'backup_archive', targetId: out.archive.key,
-    changes: { jobId: out.archive.jobId, mailbox: out.owner?.email ?? out.archive.owner ?? null },
+    changes: { jobId: out.archive.jobId, mailbox: out.owner?.email ?? out.archive.owner ?? null, ...kind },
     ...auditContext(req),
   }).catch(async (err: unknown) => {
     log.error({ err }, 'Audit row of a backup listing not written');
@@ -560,7 +603,7 @@ adminBackupsRouter.post('/restore-items', async (req: Request, res: Response) =>
       action: 'backup.restore.items', targetType: 'mailbox', ...(typeof mailboxId === 'string' ? { targetId: mailboxId } : {}),
       ...(typeof out['targetEmail'] === 'string' ? { targetName: out['targetEmail'] } : {}),
       changes: {
-        ...sourceOf(body), selection: selectionKind(body), target: String(body['target']).slice(0, 32), ...(body['force'] === true ? { force: true } : {}), status: upstream.status,
+        ...sourceOf(body), ...kindOf(body), selection: selectionKind(body), target: String(body['target']).slice(0, 32), ...(body['force'] === true ? { force: true } : {}), status: upstream.status,
         ...(upstream.ok ? { count: out['count'], bytes: out['bytes'], targetFolder: out['targetFolder'], restoreJobId: out['jobId'] } : { code: out['code'] }),
       },
       success: upstream.ok,
@@ -588,7 +631,7 @@ adminBackupsRouter.post('/archives/download-items', async (req: Request, res: Re
       actorId: req.apiUser!.userId, actorEmail: req.apiUser!.email,
       action: 'backup.download.items', targetType: 'backup_archive', ...(key ? { targetId: key } : {}),
       changes: {
-        ...sourceOf(body), selection: selectionKind(body), status: upstream.status,
+        ...sourceOf(body), ...kindOf(body), selection: selectionKind(body), status: upstream.status,
         ...(upstream.ok ? { mailbox: header('X-Backup-Owner'), count: Number(header('X-Backup-Items')) } : {}),
       },
       success: upstream.ok,

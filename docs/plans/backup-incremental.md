@@ -535,6 +535,8 @@ old runs), and the ZIP is deleted. 17 old full copies shrink to about one.
     keyring is imported and stored under the current key.)
   - **archives with a case reference** (evidence exports): the recorded hash is the hash of that
     file; deleting the file would make the record unverifiable;
+  - **pinned archives**: a pin means "keep this file", so the import never deletes it. Skipped with the
+    reason "angeheftet"; an archive that is unpinned is taken over by the next import;
   - archives larger than the restore limit (`BACKUP_RESTORE_MAX_BYTES`) and archives that
     expire within 7 days anyway.
 - **Under Object Lock**: a locked ZIP cannot be deleted before its date. Importing it earlier
@@ -1018,7 +1020,7 @@ whoever ships second adapts the shared index reader.
 19. **2026-12-26 — no SFTP for now** ("Erst mal ohne SFTP"). External storage ships with
     object store API, WebDAV and mounted folder; SFTP can be added later without a format change.
 20. **2026-12-26 — manual ZIP backups are imported too** ("Ja, mit übernehmen"). Section M as
-    written: only archives with a case reference stay files. The backup stays restorable and
+    written: only archives with a case reference, and pinned ones, stay files. The backup stays restorable and
     downloadable as a ZIP built on the fly; the original file is gone.
 21. **2026-12-26 — MBOX backups and the object list of the system backup are compressed too**
     ("Ja, komprimieren"). Compressed in storage, handed out uncompressed as before (section
@@ -1069,7 +1071,8 @@ whoever ships second adapts the shared index reader.
   folder. Three limits to "everything", the last two for safety.
 - *Manual ZIPs are imported (decision 20) ↔ evidence, pins, the independent copy*: archives
   with a case reference stay files, so no recorded evidence hash loses its file. A pinned
-  manual ZIP without a case reference is imported; the pin stays on the same job row, but the
+  ZIP stays a file too: whoever pinned it asked for this backup to be kept, and the file with its
+  fixed hash may be the only copy, so no automatic step deletes it. For every other manual ZIP the
   one file with one fixed hash is gone — its old hash is kept in the row, and a later download
   is built on the fly and has no fixed hash (per-message hashes stay). And after the import a
   manual backup depends on the shared store like every snapshot: the monthly copy is then the

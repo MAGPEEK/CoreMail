@@ -88,11 +88,13 @@ async function isAuditEnabled(): Promise<boolean> {
 // 'backup.restore' / 'backup.mbox.import'); 'ldap.' = LDAP connection changes (who may sign in, which accounts
 // the sync deactivates), manual syncs and the forced sync 'ldap.sync.force'.
 // 'backup.pin' / 'backup.unpin' / 'backup.retention.update' decide which backups are deleted.
+// 'backup.budget.update' decides whether the monthly ZIP copy is written; 'backup.import.*' (old ZIP backups taken
+// over, each ZIP deleted) is covered by 'backup.import'.
 // 'backup.store.gc' (a pass over the deduplicated store, which deletes objects no backup lists any more).
 // 'backup.archive.browse' (senders and subjects of a backup were listed) and 'backup.download.items'
 // (messages of a backup downloaded) read mailbox content; 'backup.restore.items' is covered by 'backup.restore'.
 // 10.13: 'compliance.log-forwarding.' (where audit / security / mail-flow events are sent, test sends).
-export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.(retention|log-forwarding)\.|sso\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|archive\.browse|download\.items|object-lock\.update|pin|unpin|expire|retention\.update|store\.gc(\.post)?)$)/i;
+export const ALWAYS_AUDIT = /^(settings\.|audit\.|audit-log\.|user\.role|mailbox(es)?\.delete|domains?\.delete|mcp\.|setup\.(secrets|certificate)\.|server\.restart|security\.(lock|ip|ip-rule|protection)\.|auth\.register\.|auth\.(password-reset|recovery-email|password-change)|passkey\.|mailbox\.(passkey-policy|mfa|passkeys)\.|mfa\.|user\.mfa\.|compliance\.(retention|log-forwarding)\.|sso\.|backups?\.(jobs?|archive|schedules?)\.delete$|backups?\.(restore|import|mbox\.import)(\.|$)|ldap\.|backups?\.(mailbox\.trigger|job\.download|archive\.download|archive\.browse|download\.items|object-lock\.update|pin|unpin|expire|retention\.update|budget\.update|store\.gc(\.post)?|store\.import\.(post|delete))$)/i;
 
 /**
  * Write an audit log entry asynchronously (fire-and-forget).

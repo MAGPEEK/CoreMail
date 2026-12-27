@@ -317,11 +317,15 @@ const dayAt = (ago, h = 2) => new Date(Math.floor(Date.now() / DAY) * DAY - ago 
 const NO_KEEP = { keepLast: null, keepDaily: null, keepWeekly: null, keepMonthly: null, keepYearly: null };
 const backupState = {
   manualRetentionDays: null,
+  storageBudgetBytes: null,
+  importRun: null,
+  importDryRun: null,
   lock: { enabled: false, mode: 'GOVERNANCE', days: 14 },
   schedules: [
     { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(1), lastStatus: 'PARTIAL' },
     { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(1, 1), lastStatus: 'COMPLETED' },
     { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 30, ...NO_KEEP, lastRunAt: dayAt(1, 4), lastStatus: 'COMPLETED' },
+    { id: 'bs4', name: 'Monthly ZIP copy', cron: '0 5 1 * *', enabled: true, scope: 'full', format: 'zip', secondCopy: true, targetUserId: null, retentionDays: 1, ...NO_KEEP, keepLast: 1, lastRunAt: null, lastStatus: null },
   ],
   runs: [],
 };
@@ -379,6 +383,37 @@ function startRun(scope, o = {}) {
   return { jobId: r.id };
 }
 
+const COPY_BYTES = 260e9;
+/** To try: a budget below 700 GB makes the ZIP copy not fit. */
+function storageRoom() {
+  const budget = backupState.storageBudgetBytes;
+  const [usedBytes, reserveBytes] = [410e9, Math.max((budget ?? 0) / 10, 9e9)];
+  const missingBytes = budget === null ? 0 : Math.max(0, usedBytes + COPY_BYTES + reserveBytes - budget);
+  return { storageBudgetBytes: budget, usedBytes, reserveBytes, copy: { expectedBytes: COPY_BYTES, fits: missingBytes === 0, missingBytes } };
+}
+
+/** Import of old ZIP backups: six archives, one second each; the counts of the skipped ones are fixed. */
+function startMockImport(dryRun) {
+  const at = (daysAgo) => dayAt(daysAgo, 2);
+  const run = {
+    id: `imp${Date.now()}`, status: 'RUNNING', startedAt: new Date().toISOString(), finishedAt: null, triggeredBy: 'MANUAL:mock', stopping: false, errorMsg: null,
+    done: 0, total: 9, imported: 0, bytesBefore: 0, bytesFreed: 0, skipped: { locked: 1, 'case-reference': 1, 'key-missing': 1 }, pending: 1, current: 'anna@example.test',
+    items: [
+      { jobId: 'full2-m1', email: 'anna@example.test', createdAt: at(2), reason: 'locked', until: dayAt(-12) },
+      { jobId: 'man1', email: 'anna@example.test', createdAt: at(4), reason: 'case-reference' },
+      { jobId: 'old1', email: 'ben@example.test', createdAt: at(60), reason: 'key-missing', detail: 'a1b2c3d4' },
+    ],
+  };
+  backupState[dryRun ? 'importDryRun' : 'importRun'] = run;
+  const timer = setInterval(() => {
+    if (run.stopping) Object.assign(run, { status: 'ABORTED' });
+    else if (run.done < 9) Object.assign(run, { done: run.done + 1, ...(run.done >= 3 ? { imported: run.imported + 1, bytesBefore: run.bytesBefore + 90e9, bytesFreed: run.bytesFreed + 80e9 } : {}) });
+    else Object.assign(run, { status: 'COMPLETED', ...(dryRun ? { bytesFreedMin: run.bytesFreed * 0.8 } : {}) });
+    if (run.status !== 'RUNNING') { clearInterval(timer); Object.assign(run, { finishedAt: new Date().toISOString(), stopping: false, current: null }); }
+  }, dryRun ? 300 : 1000);
+  return new Reply(202, { runId: run.id, dryRun });
+}
+
 /** An answer that is not 200 with JSON; `raw` + `headers` = a file. */
 class Reply {
   constructor(status, json, raw = null, headers = {}) { Object.assign(this, { status, json, raw, headers }); }
@@ -396,6 +431,12 @@ const MOCK_MAIL = MOCK_FOLDERS.flatMap((f) => Array.from({ length: f.messages },
   size: 4_000 + i * 1_733, attachments: i % 3 === 0,
 }))).sort((a, b) => (b.received ?? '').localeCompare(a.received ?? ''));
 const preparing = new Map(); // job → number of polls
+
+const MOCK_ENTRIES = {
+  contacts: Array.from({ length: 130 }, (_, i) => ({ path: `contacts/c${i}.vcf`, type: i ? 'contact' : 'group', title: i ? `Kontakt ${String(i).padStart(3, '0')}` : 'Alle Lieferanten', detail: i ? `kontakt${i}@example.org · Beispiel GmbH` : 'info@example.org', date: null, trashed: false, size: 420 })),
+  notes: ['Besprechung', 'Einkaufsliste', 'Zugang Gebäude'].map((title, i) => ({ path: `notes/n${i}.json`, type: 'note', title, detail: 'Notizen', date: dayAt(3 + i), trashed: i === 1, size: 900 })),
+  tasks: ['Angebot prüfen', 'Rechnung senden', 'Rückruf'].map((title, i) => ({ path: `tasks/t${i}.json`, type: 'task', title, detail: i ? 'Aufgaben' : 'Release · Version 11', date: i ? dayAt(-i) : null, trashed: false, size: 700 })),
+};
 
 function itemRoutes(method, path, query, body) {
   const error = (status, code, extra = {}) => new Reply(status, { error: `Mock: ${code}`, code, ...extra });
@@ -434,6 +475,13 @@ function itemRoutes(method, path, query, body) {
   if (path === '/archives/browse/folders') {
     return { status: 'ready', archive, owner, restoreFolder, messages: MOCK_MAIL.length, skipped: unreadable, folders: MOCK_FOLDERS };
   }
+  const kind = method === 'GET' ? query.get('kind') : body.kind;
+  if (path === '/archives/browse/messages' && kind) {
+    const q = (query.get('q') ?? '').toLowerCase();
+    const hits = MOCK_ENTRIES[kind].filter((e) => `${e.title} ${e.detail}`.toLowerCase().includes(q));
+    const at = Number(query.get('cursor') ?? 0);
+    return { status: 'ready', archive: { ...archive, owner: owner.email }, kind, items: hits.slice(at, at + 100), total: hits.length, totalBytes: hits.reduce((n, e) => n + e.size, 0), nextCursor: at + 100 < hits.length ? String(at + 100) : null, skipped: unreadable };
+  }
   if (path === '/archives/browse/messages') {
     const [folder, q, from, to] = ['folder', 'q', 'from', 'to'].map((k) => query.get(k));
     const hits = MOCK_MAIL.filter((m) => (folder === null || m.folder === Number(folder)) && (!q || `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(q.toLowerCase()))
@@ -441,7 +489,8 @@ function itemRoutes(method, path, query, body) {
     const at = Number(query.get('cursor') ?? 0);
     return { status: 'ready', archive: { ...archive, owner: owner.email }, items: hits.slice(at, at + 100), total: hits.length, totalBytes: hits.reduce((n, m) => n + m.size, 0), nextCursor: at + 100 < hits.length ? String(at + 100) : null };
   }
-  const chosen = body.all ? MOCK_MAIL : MOCK_MAIL.filter((m) => (body.paths ? body.paths.includes(m.path) : m.folder === body.folder));
+  const all = kind ? MOCK_ENTRIES[kind] : MOCK_MAIL;
+  const chosen = body.all ? all : all.filter((m) => (body.paths ? body.paths.includes(m.path) : m.folder === body.folder));
   if (!chosen.length) return error(400, 'ITEMS_NOT_FOUND');
   if (path === '/archives/download-items') {
     const eml = Buffer.from(`From: ${chosen[0].from.address}\r\nSubject: ${chosen[0].subject}\r\n\r\nMock message\r\n`);
@@ -490,12 +539,13 @@ function backups(method, path, query, body) {
       health: { state: 'warning', lastFullBackupAt: dayAt(2), reasons: [
         { level: 'warning', code: 'last-run-partial', scheduleId: 'bs1', scheduleName: 'Nightly full backup' },
         { level: 'warning', code: 'mailboxes-without-backup', count: 1 }, { level: 'warning', code: 'key-derived' },
+        ...(storageRoom().copy.fits ? [] : [{ level: 'warning', code: 'copy-missing', missingBytes: storageRoom().copy.missingBytes }]),
       ] },
       mailboxes: { total: 4, protected: 3, items: [
         box('m1', 'u1', 'anna@example.test', false, 14), box('m2', 'u2', 'ben@example.test', false, 11, 'Object store: read timeout'),
         box('m3', null, 'team@example.test', true, 13), box('m4', 'u9', 'new@example.test', false, 0),
       ] },
-      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 310e6), runs: own.filter((r) => r.archives).length, store: {
+      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 310e6), runs: own.filter((r) => r.archives).length, copyBytes: 0, budgetBytes: s.storageBudgetBytes, store: {
         bytes: 310e6, objects: 5120, dedupFactor: 7.4, lastCheckAt: dayAt(1), checkFailed: false, lastGc: { at: dayAt(1), status: 'COMPLETED', deletedBytes: 12e6, braked: false },
       } },
       lastRun: own[0] ? { id: own[0].id, scope: own[0].scope, at: own[0].createdAt, result: own[0].result } : null,
@@ -521,6 +571,20 @@ function backups(method, path, query, body) {
   if (path === '/settings/retention') {
     if (method === 'PUT') s.manualRetentionDays = body.manualRetentionDays;
     return { manualRetentionDays: s.manualRetentionDays };
+  }
+  if (path === '/settings/storage') {
+    if (method === 'PUT') s.storageBudgetBytes = body.storageBudgetBytes;
+    return storageRoom();
+  }
+  if (path === '/store/import') {
+    const busy = s.importRun?.status === 'RUNNING' || s.importDryRun?.status === 'RUNNING';
+    if (method === 'POST') return busy ? new Reply(409, { error: 'Mock: import running', code: 'STORE_IMPORT_RUNNING' }) : startMockImport(query.has('dryRun'));
+    if (method === 'DELETE') {
+      if (s.importRun?.status !== 'RUNNING') return new Reply(409, { error: 'Mock: no import', code: 'STORE_IMPORT_IDLE' });
+      s.importRun.stopping = true;
+      return new Reply(202, { stopping: true });
+    }
+    return { run: s.importRun, dryRun: s.importDryRun };
   }
   if (path === '/schedules/recommended') return { created: [] };
   if (path === '/schedules') {
@@ -550,8 +614,8 @@ function backups(method, path, query, body) {
     return { jobId: m[1], pinned: method === 'PUT', note: body.note ?? null };
   }
   if ((m = path.match(/^\/jobs\/([^/]+)$/)) && method === 'DELETE') { s.runs = s.runs.filter((r) => r.id !== m[1]); return { ok: true }; }
-  if (path === '/full') return startRun('full', { mailboxes: { total: 3, failed: 0 } });
-  if ((m = path.match(/^\/mailbox\/([^/]+)$/))) return { ...startRun('user', { userId: m[1], userEmail: emailOf(m[1]) }), userEmail: emailOf(m[1]) };
+  if (path === '/full') return startRun('full', { mailboxes: { total: 3, failed: 0 }, format: body.format ?? 'zip' });
+  if ((m = path.match(/^\/mailbox\/([^/]+)$/))) return { ...startRun('user', { userId: m[1], userEmail: emailOf(m[1]), format: body.format ?? 'zip' }), userEmail: emailOf(m[1]) };
   const item = itemRoutes(method, path, query, body);
   if (item) return item;
   if (path === '/restore' || path.startsWith('/import/')) return { ...startRun('restore', { triggeredBy: 'RESTORE', userId: 'u1', userEmail: 'anna@example.test' }), targetFolder: 'Restored', format: 'zip' };

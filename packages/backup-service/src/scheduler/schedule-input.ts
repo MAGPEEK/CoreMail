@@ -18,6 +18,8 @@ export interface ScheduleData extends Partial<Record<KeepField, number | null>> 
   targetUserId: string | null;
   retentionDays: number;
   enabled: boolean;
+  /** The monthly ZIP copy of the recommended setup; never taken from a request. */
+  secondCopy?: boolean;
 }
 
 export type ScheduleInput = { ok: true; data: Partial<ScheduleData> } | { ok: false; error: string };
@@ -93,6 +95,9 @@ export function parseScheduleInput(body: unknown, current?: ScheduleData): Sched
     const forced = scope === 'system' ? 'pgdump' : wanted === 'snapshot' ? 'snapshot' : 'zip';
     if (out.scope !== undefined || out.format !== undefined || current?.format !== forced) out.format = forced;
     if (target) out.targetUserId = null;
+  }
+  if (current?.secondCopy && ((out.scope ?? 'full') !== 'full' || (out.format ?? 'zip') !== 'zip')) {
+    return { ok: false, error: 'Die monatliche ZIP-Kopie ist immer eine vollständige ZIP-Sicherung aller Postfächer' };
   }
   if (create) {
     out.scope = scope;
@@ -172,15 +177,17 @@ export function fullBackupMailboxKey(used: Set<string>, date: Date, runId: strin
 /**
  * 9.3: "Empfohlene Sicherung einrichten" (BCP, explicit one click — never
  * created silently). Returns the schedules to create so that the installation
- * has (1) a nightly full backup of every mailbox and (2) a nightly system
- * backup (database dump + object-store manifest). Only what is missing is
- * returned (an existing enabled schedule of the same scope counts).
+ * has (1) a nightly incremental backup of every mailbox, (2) a nightly system
+ * backup (database dump + object-store manifest) and (3) a monthly ZIP full
+ * backup, an independent second copy of what the deduplicated store holds once.
+ * Only what is missing is returned: an existing enabled schedule of the same scope
+ * counts, and one that writes ZIP full backups makes the second copy needless.
  * BACKUP_SCHEDULE (cron of the full backup, compose default "0 2 * * *") and
  * BACKUP_RETENTION_DAYS (compose default 30) set the defaults — before 9.3
  * these variables were documented but never read.
  */
 export function recommendedSchedules(
-  existing: ReadonlyArray<Pick<ScheduleData, 'scope' | 'enabled'>>,
+  existing: ReadonlyArray<Pick<ScheduleData, 'scope' | 'enabled' | 'secondCopy'> & { format?: string }>,
   env: Record<string, string | undefined> = process.env,
   isValidCron: (cron: string) => boolean = (c) => /^\S+(\s+\S+){4}$/.test(c.trim()),
 ): ScheduleData[] {
@@ -188,7 +195,7 @@ export function recommendedSchedules(
   const fullCron = envCron && isValidCron(envCron) ? envCron : '0 2 * * *';
   const days = Number(env['BACKUP_RETENTION_DAYS']);
   const retentionDays = Number.isInteger(days) && days >= RETENTION_MIN && days <= RETENTION_MAX ? days : 14;
-  const has = (scope: ScheduleData['scope']): boolean => existing.some((s) => s.enabled && s.scope === scope);
+  const has = (scope: ScheduleData['scope']): boolean => existing.some((s) => s.enabled && s.scope === scope && !s.secondCopy);
   const keep = { keepDaily: 7, keepWeekly: 4, keepMonthly: 6 };
   const out: ScheduleData[] = [];
   if (!has('system')) {
@@ -199,8 +206,16 @@ export function recommendedSchedules(
   }
   if (!has('full')) {
     out.push({
-      name: 'Empfohlen: Tägliches Vollbackup aller Postfächer', cron: fullCron, scope: 'full',
-      format: 'zip', targetUserId: null, retentionDays, ...keep, enabled: true,
+      name: 'Empfohlen: Tägliche Sicherung aller Postfächer', cron: fullCron, scope: 'full',
+      format: 'snapshot', targetUserId: null, retentionDays, ...keep, enabled: true,
+    });
+  }
+  // a copy that is switched off was switched off on purpose
+  if (!existing.some((s) => s.secondCopy || (s.enabled && s.scope === 'full' && s.format !== 'snapshot'))) {
+    // only the newest one: the age rule must not keep the previous copy as well
+    out.push({
+      name: 'Empfohlen: Monatliche ZIP-Kopie aller Postfächer', cron: monthlyCronAfter(fullCron), scope: 'full',
+      format: 'zip', targetUserId: null, retentionDays: 1, keepLast: 1, enabled: true, secondCopy: true,
     });
   }
   return out;
@@ -214,6 +229,12 @@ export function systemCronBefore(fullCron: string): string {
   return `${total % 60} ${Math.floor(total / 60)} * * *`;
 }
 
+/** First of the month, three hours after a simple daily "M H * * *" full backup, else 05:00 UTC. */
+export function monthlyCronAfter(fullCron: string): string {
+  const m = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*$/.exec(fullCron.trim());
+  return m ? `${m[1]} ${(Number(m[2]) + 3) % 24} 1 * *` : '0 5 1 * *';
+}
+
 /** Text of the failure notice to the admins (internal notification into their INBOX). */
 export function failureNotice(
   schedule: { name: string; scope: string },
@@ -222,6 +243,20 @@ export function failureNotice(
 ): { subject: string; bodyText: string } {
   const what = schedule.scope === 'full' ? 'Vollbackup aller Postfächer'
     : schedule.scope === 'system' ? 'System-Sicherung (Datenbank)' : 'Postfach-Sicherung';
+  if (outcome.status === 'SKIPPED') {
+    return {
+      subject: `Backup ausgesetzt: ${schedule.name}`,
+      bodyText: [
+        `Die monatliche ZIP-Kopie „${schedule.name}“ auf ${hostname} wurde nicht geschrieben.`,
+        '',
+        outcome.errorMsg ?? '',
+        'Die vorige Kopie bleibt gespeichert. Die täglichen Sicherungen laufen unverändert weiter.',
+        `Job: ${outcome.jobId}`,
+        '',
+        'Abhilfe: Speicher erweitern und den Wert unter BCP → Backup & Restore → Einstellungen → „Verfügbarer Speicher für Sicherungen“ anpassen.',
+      ].join('\n'),
+    };
+  }
   const partial = outcome.status === 'COMPLETED' && outcome.failed > 0;
   const subject = partial
     ? `Backup unvollständig: ${schedule.name}`

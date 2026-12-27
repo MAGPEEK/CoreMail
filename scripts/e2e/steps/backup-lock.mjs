@@ -1,7 +1,7 @@
 // Step: backups in a bucket with Object Lock.
 //  - creates the bucket BACKUP_BUCKET=coremail-e2e-lock with Object Lock and restarts the app on it
 //  - incremental and ZIP backup of B with a lock of one day: every version in the bucket is locked, deleting is
-//    refused (409) and the job stays
+//    refused (409) and the job stays; the import of old ZIP backups leaves the locked ZIP alone
 //  - with the setting off again: deleting a backup leaves neither a version nor a delete marker of it
 //  - at the end the app runs on its former bucket again; the locked bucket stays until the volumes are removed
 // Needs the backup bucket (bundled MinIO) — skipped with E2E_STORAGE=filesystem (no MinIO there).
@@ -111,6 +111,21 @@ export async function run(state) {
         return `${all.length} locked versions`;
       });
     }
+
+    await check('backup-lock: the import of old backups leaves a locked ZIP alone', async () => {
+      const zip = async () => ((await http('GET', `${B_URL}/jobs?limit=200`, { token: admin })).json ?? []).find((j) => j.id === made[1]);
+      const before = await zip();
+      const r = await http('POST', `${B_URL}/store/import`, { token: admin, body: {} });
+      assert(r.status === 202, `${r.status} ${r.text.slice(0, 200)}`);
+      const run = await waitFor(async () => {
+        const s = (await http('GET', `${B_URL}/store/import`, { token: admin })).json?.run;
+        return s?.id === r.json.runId && s.status !== 'RUNNING' ? s : null;
+      }, { timeout: 300000, interval: 2000, what: 'import' });
+      assert(run.items.some((i) => i.jobId === before.id && i.reason === 'locked' && i.until), JSON.stringify(run).slice(0, 400));
+      const after = await zip();
+      assert(after.format === 'zip' && after.downloadUrl === before.downloadUrl && versions(before.downloadUrl).length >= 1, JSON.stringify(after).slice(0, 300));
+      return `locked until ${run.items.find((i) => i.jobId === before.id).until}`;
+    });
 
     await check('backup-lock: a backup without a lock is deleted with all its versions', async () => {
       await setLock(false);

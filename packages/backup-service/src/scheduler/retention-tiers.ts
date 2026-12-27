@@ -12,9 +12,14 @@ import { retentionCutoff, type KeepField } from './schedule-input.js';
 
 export type RetentionPolicy = { retentionDays: number } & { [K in KeepField]?: number | null };
 
-/** `preexisting`: made before retention was first enforced on this installation, never expires. */
-export type KeepReason =
-  | 'last' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'age' | 'pinned' | 'newest' | 'locked' | 'preexisting';
+/**
+ * Every value `keepReasons` of a run can have; the admin panel needs a text for each. `preexisting`: made before
+ * retention was first enforced on this installation, never expires. `delete-failed`: see backup-runs.ts.
+ */
+export const KEEP_REASONS = [
+  'last', 'daily', 'weekly', 'monthly', 'yearly', 'age', 'pinned', 'newest', 'locked', 'preexisting', 'delete-failed',
+] as const;
+export type KeepReason = typeof KEEP_REASONS[number];
 
 export interface RetentionRun {
   id: string;

@@ -109,7 +109,7 @@ Item-level restore:
 - Incremental or deduplicated backups — wanted by the user, but as a plan of its own
   (`docs/plans/backup-incremental.md`).
 - Browsing MBOX archives, system backups or uploaded files.
-- Restoring calendar files; single-item restore of contacts, notes and tasks (later stage).
+- Restoring calendar files. Single-item restore of contacts, notes and tasks came with stage 5.
 - End-user self-service restore in the webmail (see open questions).
 - Search across all backups at once.
 - An MCP tool for browsing or restoring (mailbox content stays out of the MCP surface).
@@ -486,7 +486,7 @@ removed or renamed; `retentionDays` and every existing route keep their meaning.
 | 2 | Pinning, manual-backup retention, `backup.expire` audit, docs fix for the 365-day rule | MINOR (can merge into 1) |
 | 3 | Catalogue written with every new ZIP backup, index job for older archives, ranged read, browse API + BCP panel (read only) | MINOR |
 | 4 | Item and folder restore (`restore-items`), audit, e2e | MINOR |
-| 5 (optional) | Item restore for contacts, notes, tasks from the same panel | MINOR |
+| 5 | Item restore for contacts, notes, tasks from the same panel (built) | MINOR |
 
 Stages 1–2 and 3–4 do not depend on each other; lifecycle first is recommended because every
 kept backup then also gets an index from its first day.
@@ -551,7 +551,7 @@ kept backup then also gets an index from its first day.
 8. Item restore target: no default, the admin chooses the mode every time.
 9. The mailbox owner is not notified; the audit log is the record.
 10. Older backups get an index on demand per backup ("Index erstellen"), no background backfill.
-11. Mail only. Stage 5 (contacts, notes, tasks) stays an idea, not scheduled.
+11. Mail only at first. Stage 5 (contacts, notes, tasks) was asked for later and is built.
 12. No self-service restore in the webmail; backups stay an admin matter.
 13. A backup dashboard: the figures go into the existing BCP Overview page as a widget group
     "Sicherung"; the Backup & Restore page gets a first tab "Status" with the full cards. Ships

@@ -8,9 +8,9 @@ import { fill } from '../../lib/backupOverview.js';
 import { Drawer } from './Drawer.js';
 import { ACTION_BTN, useBackupUsers, useBackupWrite, useSchedules } from './shared.js';
 
-type What = 'full' | 'user' | 'system';
+type What = 'full' | 'user' | 'system' | 'export';
 
-/** "Sicherung starten": all mailboxes, one mailbox or the system. */
+/** "Sicherung starten": all mailboxes, one mailbox or the system; and one mailbox as a file to hand out. */
 export function StartPanel({ onClose, onStarted }: { onClose: () => void; onStarted: () => void }) {
   const t = useT();
   const caps = backupCapabilities(useAccessStore((s) => s.areas), useAccessStore((s) => s.actions));
@@ -25,15 +25,15 @@ export function StartPanel({ onClose, onStarted }: { onClose: () => void; onStar
 
   const start = useBackupWrite(async (_: void) => {
     if (what === 'full') {
-      const r = await api.post<{ jobId: string }>('/admin/backups/full', {});
+      const r = await api.post<{ jobId: string }>('/admin/backups/full', { format: 'snapshot' });
       return t('arx_bk_full_started').replace('{id}', r.jobId.slice(0, 8));
     }
     if (what === 'system') {
       await api.post(`/admin/backups/schedules/${system!.id}/run-now`, {});
       return t('bkp_started');
     }
-    const ref = caseReference.trim();
-    const r = await api.post<{ userEmail: string }>(`/admin/backups/mailbox/${userId}`, { format, ...(ref ? { caseReference: ref } : {}) });
+    const ref = what === 'export' ? caseReference.trim() : '';
+    const r = await api.post<{ userEmail: string }>(`/admin/backups/mailbox/${userId}`, { format: what === 'export' ? format : 'snapshot', ...(ref ? { caseReference: ref } : {}) });
     return t('arx_bk_mailbox_started').replace('{email}', r.userEmail);
   }, (text) => { onStarted(); return text; });
 
@@ -50,11 +50,12 @@ export function StartPanel({ onClose, onStarted }: { onClose: () => void; onStar
         <fieldset className="space-y-2">
           <legend className="field-label">{t('bkp_start_what')}</legend>
           {caps.manage && option('full', t('bkp_scope_full'), t('bkp_start_full_hint'))}
-          {caps.mailboxData && option('user', t('bkp_scope_user'), t('arx_bk_mailbox_desc'))}
+          {caps.mailboxData && option('user', t('bkp_scope_user'), t('bkp_start_user_hint'))}
           {caps.manage && option('system', t('bkp_scope_system'),
             system ? fill(t('bkp_start_system_hint'), { name: system.name }) : t('bkp_start_system_none'), !system)}
+          {caps.mailboxData && option('export', t('bkp_start_export'), t('bkp_start_export_hint'))}
         </fieldset>
-        {what === 'user' && (
+        {(what === 'user' || what === 'export') && (
           <div className="space-y-3">
             <div>
               <label htmlFor="bk-mailbox-user" className="field-label">{t('arx_bk_mailbox')}</label>
@@ -63,6 +64,7 @@ export function StartPanel({ onClose, onStarted }: { onClose: () => void; onStar
                 {users.map((u) => <option key={u.id} value={u.id}>{u.displayName ? `${u.displayName} — ${u.email}` : u.email}</option>)}
               </select>
             </div>
+            {what === 'export' && <>
             <div>
               <label htmlFor="bk-mailbox-format" className="field-label">{t('bk_col_format')}</label>
               <select id="bk-mailbox-format" className="input" value={format} onChange={(e) => setFormat(e.target.value)}>
@@ -75,9 +77,10 @@ export function StartPanel({ onClose, onStarted }: { onClose: () => void; onStar
               <input id="bk-mailbox-case" className="input" maxLength={100} value={caseReference} onChange={(e) => setCaseReference(e.target.value)} aria-describedby="bk-mailbox-case-hint" />
               <p id="bk-mailbox-case-hint" className="mt-1 text-xs text-fg-muted">{t('rte_case_reference_hint')}</p>
             </div>
+            </>}
           </div>
         )}
-        <button type="submit" className={ACTION_BTN} disabled={start.isPending || (what === 'user' && !userId)}>
+        <button type="submit" className={ACTION_BTN} disabled={start.isPending || ((what === 'user' || what === 'export') && !userId)}>
           {start.isPending ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
           {start.isPending ? t('arx_bk_starting') : t('bkp_start_go')}
         </button>

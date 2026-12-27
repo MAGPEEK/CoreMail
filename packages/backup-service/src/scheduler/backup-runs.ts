@@ -25,7 +25,7 @@ const INDEX_JOB_DAYS = 7;
  * not because of their lock. Set on the master job by every expiry pass, or on the job whose archive is gone
  * already. The overview warns while there is one.
  */
-export const DELETE_FAILED = 'delete-failed';
+export const DELETE_FAILED = 'delete-failed' as const;
 
 const JOB_SELECT = {
   id: true, userId: true, scope: true, status: true, createdAt: true, downloadUrl: true, sizeBytes: true,
@@ -85,13 +85,16 @@ export function metaOf(job: { progressMeta?: unknown }): Record<string, unknown>
     ? job.progressMeta as Record<string, unknown> : {};
 }
 
-export type RunResult = 'running' | 'ok' | 'partial' | 'failed';
+export type RunResult = 'running' | 'ok' | 'partial' | 'failed' | 'skipped';
+/** Result of a run that did something and has ended. */
+export type EndResult = Exclude<RunResult, 'running' | 'skipped'>;
 
 /** Result of a run; an expired run was a good one (a failed run stays FAILED). */
 export function runResult(job: Pick<JobRow, 'status' | 'errorClass' | 'progressMeta'>): RunResult {
   if ((RUNNING_STATUSES as readonly string[]).includes(job.status)) return 'running';
+  if (job.status === 'SKIPPED') return 'skipped';
   if (job.status !== 'COMPLETED' && job.status !== 'EXPIRED') return 'failed';
-  return job.errorClass === 'PARTIAL' || Number(metaOf(job)['failed'] ?? 0) > 0 ? 'partial' : 'ok';
+  return job.errorClass === 'PARTIAL' || ['failed', 'addressBookFailed', 'notesFailed', 'tasksFailed'].some((k) => Number(metaOf(job)[k] ?? 0) > 0) ? 'partial' : 'ok';
 }
 
 /**
@@ -209,7 +212,7 @@ const bytesOf = (jobs: readonly JobRow[]): number => jobs.reduce((n, j) => n + N
 type DeletableJob = Pick<JobRow, 'id' | 'status' | 'downloadUrl' | 'progressMeta'>;
 
 /** The job row after its objects are gone (all but `left`): a failed run stays FAILED (backup calendar). */
-export async function markExpired(j: DeletableJob, now: Date, left: string[] = [], why = DELETE_FAILED): Promise<void> {
+export async function markExpired(j: DeletableJob, now: Date, left: string[] = [], why: string = DELETE_FAILED): Promise<void> {
   const { extraKeys: _gone, ...meta } = metaOf(j);
   await prisma.backupJob.update({
     where: { id: j.id },
@@ -352,20 +355,22 @@ async function expireRunsLocked(
 }
 
 /**
- * Once a day: manual backups older than BackupSettings.manualRetentionDays (null =
+ * Once a day: the monthly ZIP copies (an older one may have been locked when the newest was written, and the next
+ * run is a month away), manual backups older than BackupSettings.manualRetentionDays (null =
  * kept until deleted), what is left of backups that could not be deleted completely,
  * job rows without an archive after JOB_ROW_DAYS and the rows of index jobs after INDEX_JOB_DAYS.
  */
 export async function dailyExpiry(now: Date = new Date(), deps: ExpiryDeps = {}): Promise<number> {
   const settings = await prisma.backupSettings.findUnique({ where: { id: 'singleton' }, select: { manualRetentionDays: true } });
   const days = settings?.manualRetentionDays;
-  const removed = days ? await expireRuns({ id: null, name: null }, { retentionDays: days }, now, deps) : 0;
+  let removed = days ? await expireRuns({ id: null, name: null }, { retentionDays: days }, now, deps) : 0;
+  for (const s of await prisma.backupSchedule.findMany({ where: { secondCopy: true } })) removed += await expireRuns({ id: s.id, name: s.name }, s, now, deps);
   const cutoff = new Date(now.getTime() - JOB_ROW_DAYS * 86_400_000);
   const rows = await prisma.backupJob.findMany({
     where: {
       scope: { notIn: NO_BACKUP_SCOPES }, downloadUrl: null, pinnedAt: null,
       OR: [
-        { status: 'EXPIRED', createdAt: { lt: cutoff } }, { status: 'FAILED', scheduleId: { not: null }, createdAt: { lt: cutoff } },
+        { status: 'EXPIRED', createdAt: { lt: cutoff } }, { status: 'FAILED', scheduleId: { not: null }, createdAt: { lt: cutoff } }, { status: 'SKIPPED', createdAt: { lt: cutoff } },
         { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: DELETE_FAILED } },
         { status: { in: ['EXPIRED', 'FAILED'] }, keepReasons: { has: 'locked' } },
       ],
@@ -413,6 +418,9 @@ export interface RetentionPreview {
   growth: { storeBytes: number | null; dailyBytes: number | null } | null;
 }
 
+/** Taken over from a ZIP: its size says nothing about what a day adds. */
+export const isImported = (j: { progressMeta?: unknown }): boolean => !!metaOf(j)['importedAt'];
+
 /** Pure: bytes written per day by the runs after the oldest one; `runs` newest first. */
 export function dailyGrowth(runs: ReadonlyArray<{ createdAt: Date; sizeBytes: number }>): number | null {
   const [newest, oldest] = [runs[0], runs.at(-1)];
@@ -444,6 +452,7 @@ export async function previewExpiry(
   const expiring = out.filter((r) => r.expiringArchives > 0);
   const last = runs.find((r) => r.master?.status === 'COMPLETED');
   const incremental = new Set(runs.filter((r) => r.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? ''))).map((r) => r.id));
+  const imported = new Set(runs.filter((r) => r.jobs.some(isImported)).map((r) => r.id));
   const counted = incremental.size
     ? await prisma.backupStoreRun.findFirst({ where: { kind: 'check', bytesTotal: { not: null } }, orderBy: { startedAt: 'desc' }, select: { bytesTotal: true } }) : null;
   return {
@@ -455,7 +464,7 @@ export async function previewExpiry(
       bytes: expiring.reduce((n, r) => n + r.expiringBytes, 0),
     },
     lastRunBytes: last && !last.jobs.some((j) => isSnapshotKey(j.downloadUrl ?? '')) ? bytesOf(last.jobs.filter((j) => j.downloadUrl)) : null,
-    growth: incremental.size ? { storeBytes: counted ? Number(counted.bytesTotal) : null, dailyBytes: dailyGrowth(out.filter((r) => incremental.has(r.id))) } : null,
+    growth: incremental.size ? { storeBytes: counted ? Number(counted.bytesTotal) : null, dailyBytes: dailyGrowth(out.filter((r) => incremental.has(r.id) && !imported.has(r.id))) } : null,
   };
 }
 

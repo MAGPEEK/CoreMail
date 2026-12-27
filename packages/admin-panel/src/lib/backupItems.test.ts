@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backupsDe, backupsEn } from '../i18n/ux/backups.ts';
 import {
-  deletedOwners, downloadBody, flowAddress, isFiltered, pickMessages, reachableStep, readFlow, restoreErrorKey, restoreItemsBody, skippedCount, targetsFor,
+  chooseKind, deletedOwners, downloadBody, flowAddress, isFiltered, listFields, pickMessages, reachableStep, readFlow, restoreErrorKey, restoreItemsBody, skippedCount, targetsFor,
   MAX_ITEMS, NEW_FLOW, NO_FILTER, type RestoreFlow,
 } from './backupItems.ts';
 import type { RestoreSource } from './backupRestore.ts';
+import { backendErrorCodes } from '../../dev/backupBackend.ts';
 
 const flow: RestoreFlow = {
   ...NEW_FLOW, step: 5, mailbox: 'm1', job: 'j1', folder: 0, filter: { q: 'invoice', from: '2026-12-01', to: '' },
@@ -13,7 +14,7 @@ const flow: RestoreFlow = {
 };
 
 test('restore flow: a reload keeps every answer', () => {
-  for (const f of [NEW_FLOW, flow, { ...flow, job: null, key: 'full-backup/x/a_at_b.zip.enc' }, { ...flow, run: 'r1' }, { ...NEW_FLOW, view: 'file' as const }]) {
+  for (const f of [NEW_FLOW, flow, { ...flow, job: null, key: 'full-backup/x/a_at_b.zip.enc' }, { ...flow, run: 'r1' }, { ...flow, folder: null, kind: 'contacts' as const }, { ...NEW_FLOW, view: 'file' as const }]) {
     const { params, state } = flowAddress(f);
     assert.deepEqual(readFlow(new URLSearchParams(params), JSON.parse(JSON.stringify(state))), f);
   }
@@ -25,7 +26,7 @@ test('restore flow: archive key, search text and message paths stay out of the U
 });
 
 test('restore flow: broken addresses fall back to the first step', () => {
-  const f = readFlow(new URLSearchParams('step=9&mailbox=a/b&folder=-1&target=x&view=y'), null);
+  const f = readFlow(new URLSearchParams('step=9&mailbox=a/b&folder=-1&target=x&view=y&kind=calendar'), null);
   assert.deepEqual(f, NEW_FLOW);
   assert.equal(readFlow(new URLSearchParams('step=2.5'), 'x').step, 1);
 });
@@ -43,8 +44,17 @@ test('restore flow: no step beyond an open question', () => {
 });
 
 test('restore flow: a deleted mailbox offers only another mailbox', () => {
-  assert.deepEqual(targetsFor(true), ['original', 'restore-folder', 'mailbox']);
-  assert.deepEqual(targetsFor(false), ['mailbox']);
+  assert.deepEqual(targetsFor(true, null), ['original', 'restore-folder', 'mailbox']);
+  assert.deepEqual(targetsFor(false, null), ['mailbox']);
+});
+
+test('restore flow: contacts, notes and tasks', () => {
+  assert.deepEqual([targetsFor(true, 'notes'), targetsFor(false, 'notes')], [['original', 'mailbox'], ['mailbox']], 'no mail folder as target');
+  const tasks = { ...flow, ...chooseKind('tasks') };
+  assert.deepEqual([tasks.job, tasks.folder, tasks.filter, tasks.selection, tasks.target, tasks.to], ['j1', null, NO_FILTER, null, null, null]);
+  assert.equal(reachableStep(tasks), 3, 'another kind asks again');
+  assert.deepEqual([listFields(flow), listFields(tasks)], [{ job: 'j1' }, { job: 'j1', kind: 'tasks' }]);
+  assert.deepEqual(restoreItemsBody(tasks, { items: [{ path: 'tasks/1.json', size: 1 }] }, 'original', {}), { job: 'j1', kind: 'tasks', paths: ['tasks/1.json'], target: 'original' });
 });
 
 test('restore flow: owners without a mailbox are listed once', () => {
@@ -86,11 +96,9 @@ test('filter: only real input counts', () => {
   assert.equal(isFiltered({ ...NO_FILTER, to: '2026-12-01' }), true);
 });
 
-test('every error code of the item routes has its own German and English text', () => {
-  const codes = [
-    'ITEMS_NOT_FOUND', 'ARCHIVE_NOT_FOUND', 'BACKUP_NOT_BROWSABLE', 'BACKUP_PREPARING', 'RESTORE_TARGET_MISMATCH', 'RESTORE_OVER_QUOTA',
-    'RESTORE_BUSY', 'ORIGINAL_MAILBOX_GONE', 'SELECTION_TOO_LARGE', 'BACKUP_INDEX_FAILED', 'ITEM_UNREADABLE',
-  ];
+test('every error code of the backup-service has its own German and English text', () => {
+  const codes = backendErrorCodes();
+  assert.ok(codes.includes('ITEMS_NOT_FOUND') && codes.includes('STORE_BUSY') && codes.includes('STORE_IMPORT_RUNNING'), codes.join());
   const keys = codes.map((c) => restoreErrorKey(c) as keyof typeof backupsDe);
   assert.equal(new Set(keys).size, codes.length);
   for (const k of keys) { assert.ok(backupsDe[k], k); assert.ok(backupsEn[k], k); assert.notEqual(backupsDe[k], backupsEn[k]); }

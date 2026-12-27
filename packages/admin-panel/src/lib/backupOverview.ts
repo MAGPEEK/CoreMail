@@ -6,9 +6,9 @@
 import type { TranslationKey } from '../i18n/translations.js';
 import type { RestoreSource } from './backupRestore.js';
 
-export type RunResult = 'running' | 'ok' | 'partial' | 'failed';
+export type RunResult = 'running' | 'ok' | 'partial' | 'failed' | 'skipped';
 export type KeepReason =
-  | 'last' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'age' | 'pinned' | 'newest' | 'locked' | 'preexisting';
+  | 'last' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'age' | 'pinned' | 'newest' | 'locked' | 'preexisting' | 'delete-failed';
 
 export interface BackupRun {
   id: string;
@@ -47,6 +47,8 @@ export interface HealthReason {
   lastFullBackupAt?: string | null;
   count?: number;
   freeBytes?: number;
+  missingBytes?: number;
+  lastCopyAt?: string;
 }
 
 export interface OverviewMailbox {
@@ -61,13 +63,17 @@ export interface OverviewMailbox {
   lastError: string | null;
 }
 
-export interface CalendarDay { date: string; result: Exclude<RunResult, 'running'>; runs: number; failed: number }
+export interface CalendarDay { date: string; result: Exclude<RunResult, 'running' | 'skipped'>; runs: number; failed: number }
 
 export interface BackupOverview {
   health: { state: 'ok' | 'warning' | 'error'; reasons: HealthReason[]; lastFullBackupAt: string | null };
   mailboxes: { total: number; protected: number; items: OverviewMailbox[] };
   storage: {
     bytes: number; runs: number;
+    /** Monthly ZIP copies among them. */
+    copyBytes: number;
+    /** Storage available for backups; null = not entered. */
+    budgetBytes: number | null;
     /** Deduplicated store of the incremental backups; null without one. Counted by its last check. */
     store: {
       bytes: number | null; objects: number | null; dedupFactor: number | null; lastCheckAt: string | null; checkFailed: boolean;
@@ -108,6 +114,7 @@ export const RESULT_LABELS: Record<RunResult, Label> = {
   ok: { key: 'bkp_result_ok', tone: 'ok' },
   partial: { key: 'bkp_result_partial', tone: 'warn' },
   failed: { key: 'bkp_result_failed', tone: 'error' },
+  skipped: { key: 'bkp_result_skipped', tone: 'warn' },
 };
 
 export const HEALTH_LABELS: Record<BackupOverview['health']['state'], Label> = {
@@ -133,6 +140,8 @@ const HEALTH_REASONS: Record<string, TranslationKey> = {
   'key-derived': 'bkp_why_key_derived',
   'no-system-schedule': 'bkp_why_no_system_schedule',
   'temp-space-low': 'bkp_why_temp_space_low',
+  'copy-skipped': 'bkp_why_copy_skipped',
+  'copy-missing': 'bkp_why_copy_missing',
 };
 
 export function healthReasonKey(r: Pick<HealthReason, 'code' | 'lastFullBackupAt'>): TranslationKey {
@@ -151,6 +160,7 @@ export const KEEP_REASON_KEYS: Record<KeepReason, TranslationKey> = {
   newest: 'bkp_keep_newest',
   locked: 'bkp_keep_locked',
   preexisting: 'bkp_keep_preexisting',
+  'delete-failed': 'bkp_keep_delete_failed',
 };
 
 export function scopeKey(scope: string): TranslationKey {
@@ -178,6 +188,7 @@ export function scheduleStatusLabel(status: string | null): Label {
     case 'COMPLETED': return RESULT_LABELS.ok;
     case 'PARTIAL': return RESULT_LABELS.partial;
     case 'FAILED': return RESULT_LABELS.failed;
+    case 'SKIPPED': return RESULT_LABELS.skipped;
     case 'RUNNING': return RESULT_LABELS.running;
     case 'INVALID_CRON': return { key: 'bkp_sched_invalid_cron', tone: 'error' };
     case 'INVALID': return { key: 'bkp_sched_invalid', tone: 'error' };
@@ -214,7 +225,8 @@ export function retentionChips(
   if (rules.length) chips.push({ key: 'bkp_state_keep', tone: 'ok', reasons: rules.map((r) => KEEP_REASON_KEYS[r]) });
   if (run.keepReasons.includes('newest')) chips.push({ key: 'bkp_state_newest', tone: 'ok' });
   if (run.keepReasons.includes('preexisting')) chips.push({ key: 'bkp_state_preexisting', tone: 'muted' });
-  if (run.expiresAt) {
+  if (run.keepReasons.includes('delete-failed')) chips.push({ key: 'bkp_state_delete_failed', tone: 'warn' });
+  else if (run.expiresAt) {
     chips.push(new Date(run.expiresAt) > now
       ? { key: 'bkp_state_expires', tone: 'muted', date: run.expiresAt }
       : { key: 'bkp_state_due', tone: 'warn' });

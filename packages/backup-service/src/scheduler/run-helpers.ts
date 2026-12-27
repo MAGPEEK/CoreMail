@@ -6,7 +6,8 @@ const log = createLogger('backup:scheduler');
 /** Result of one backup run (full / mailbox / system), resolved when the job ended. */
 export interface JobOutcome {
   jobId: string;
-  status: 'COMPLETED' | 'FAILED';
+  /** SKIPPED = not started on purpose (the monthly ZIP copy does not fit into the storage). */
+  status: 'COMPLETED' | 'FAILED' | 'SKIPPED';
   /** Mailboxes (full backup) or 1. */
   total: number;
   /** Failed mailboxes (full backup) or 0/1. */

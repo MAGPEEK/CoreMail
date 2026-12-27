@@ -2,7 +2,7 @@
 import { rm, unlink } from 'node:fs/promises';
 import { parseRawMessage, findBodyStart } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { MANIFEST_NAME, maxManifestBytes, parseManifest, sha256Hex } from '../export/manifest.js';
+import { MANIFEST_NAME, maxManifestBytes, parseManifest, sha256Hex, type ManifestLookup } from '../export/manifest.js';
 import { entryPathFolder, isMailEntry } from '../restore/engine.js';
 import { headerDates } from '../restore/internal-date.js';
 import { fileSha256 } from '../restore/job.js';
@@ -10,7 +10,7 @@ import { openZip } from '../restore/zip-reader.js';
 import { archiveKeyInfo } from '../restore/source.js';
 import { isSnapshotKey, pimKeyOf } from '../store/object-codec.js';
 import { deleteObject, uploadToS3 } from '../upload/s3.js';
-import { indexKeyOf, placeRows, positionOf, writeIndexFile, type Catalogue, type IndexMeta, type PlacedRow } from './index-file.js';
+import { indexKeyOf, placeRows, positionOf, writeIndexFile, type Catalogue, type CatalogueRow, type IndexMeta, type PlacedRow } from './index-file.js';
 
 const log = createLogger('backup:index');
 
@@ -64,6 +64,20 @@ export async function storeArchive(
   }
 }
 
+/** Row of a message in an archive; `row` = its line in the manifest (none: folder from the path, flags unknown). */
+export async function rowOfEntry(name: string, raw: Buffer, sha256: string, row: ManifestLookup | undefined): Promise<CatalogueRow> {
+  const text = raw.toString('latin1');
+  const head = await parseRawMessage(raw.subarray(0, findBodyStart(text, 0, text.length)));
+  const uid = Number(/(\d+)\.eml$/i.exec(name)?.[1] ?? NaN);
+  return {
+    path: name, folder: row?.folder ?? entryPathFolder(name) ?? 'INBOX', uid: Number.isSafeInteger(uid) ? uid : null,
+    flags: row?.flags ?? null, internalDate: row?.internalDate ?? null, date: headerDates(raw).date,
+    size: raw.length, sha256, messageId: head.messageId, subject: head.subject, from: head.fromAddr, fromName: head.fromName, to: head.toAddrs,
+    // shortcut: attachments without a disposition are not marked, a full MIME parse if admins miss them
+    attachments: /^content-disposition:[ \t]*attachment/im.test(text),
+  };
+}
+
 /**
  * Rows of an archive without index: ZIP directory, manifest (when there is one;
  * otherwise folders from the paths) and the header section of every message. An
@@ -85,17 +99,7 @@ export async function rowsFromArchive(path: string, maxMessageBytes: number, onP
         const sha256 = sha256Hex(raw);
         const row = manifest?.get(entry.name);
         if (row?.sha256 && row.sha256 !== sha256) throw new Error('content differs from the manifest');
-        const text = raw.toString('latin1');
-        const head = await parseRawMessage(raw.subarray(0, findBodyStart(text, 0, text.length)));
-        const uid = Number(/(\d+)\.eml$/i.exec(entry.name)?.[1] ?? NaN);
-        rows.push({
-          path: entry.name, folder: row?.folder ?? entryPathFolder(entry.name) ?? 'INBOX', uid: Number.isSafeInteger(uid) ? uid : null,
-          flags: row?.flags ?? null, internalDate: row?.internalDate ?? null, date: headerDates(raw).date,
-          size: raw.length, sha256, messageId: head.messageId, subject: head.subject, from: head.fromAddr, fromName: head.fromName, to: head.toAddrs,
-          // shortcut: attachments without a disposition are not marked, a full MIME parse if admins miss them
-          attachments: /^content-disposition:[ \t]*attachment/im.test(text),
-          ...positionOf(entry),
-        });
+        rows.push({ ...await rowOfEntry(entry.name, raw, sha256, row), ...positionOf(entry) });
       } catch (err) {
         log.warn({ err, entry: entry.name }, 'Message of an old backup not readable — left out of its index');
       }

@@ -9,6 +9,9 @@
  *  - Notes keep subject, text / rich text, colour, categories, pin, trash state and their
  *    creation time. A note whose notebook is missing lands in the default notebook.
  *  - Idempotent: a note with the same subject and creation time is a duplicate.
+ *  - Picked items (`ItemRestore`, restore/pim-items.ts) follow the same rules, but only the
+ *    notebooks they need are created, and a note that lies in the target's trash does not
+ *    keep the backed-up one out.
  */
 import {
   prisma, announceUserEvent, createNote, createNotebook, ensureDefaultNotebook, normalizeCategories,
@@ -16,7 +19,7 @@ import {
   MAX_NOTE_HTML_BYTES, type ShareKind,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { openZip, type ZipFile } from './zip-reader.js';
+import { openZip, SourceReadError, type ZipEntry, type ZipFile } from './zip-reader.js';
 
 const log = createLogger('backup:restore-notes');
 
@@ -40,6 +43,17 @@ export function emptyNotesCounts(): NotesCounts {
 export function isNotesEntry(name: string): boolean {
   return name.startsWith('notes/') && name.toLowerCase().endsWith('.json');
 }
+
+/** Restore of picked items instead of a whole archive. */
+export interface ItemRestore {
+  /** Entry names; null = all of the kind. */
+  only: ReadonlySet<string> | null;
+  /** Give the people of the backup their access to a notebook or list created again. */
+  shares: boolean;
+}
+
+/** A note itself, not the list of notebooks. */
+export const isNoteEntry = (name: string): boolean => isNotesEntry(name) && name !== NOTEBOOKS_ENTRY;
 
 type Json = Record<string, unknown>;
 const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.length <= max ? v : null);
@@ -81,25 +95,44 @@ export async function restoreShares(userId: string, notebookId: string, raw: unk
   }
 }
 
-/** Archive notebook id → target notebook id (parents before children). */
-async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCounts): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
-  let books: Json[] = [];
-  try {
-    const raw = await readJson(zip, NOTEBOOKS_ENTRY, MAX_NOTEBOOKS_ENTRY_BYTES);
-    if (Array.isArray(raw)) books = raw.filter((b): b is Json => !!b && typeof b === 'object');
-  } catch (err) {
-    counts.notesFailed++;
-    log.warn({ err }, 'Restore: notebooks entry unreadable — notes go to the default notebook');
-    return map;
-  }
+/** The notebooks of the archive; rejects when their entry is unreadable. */
+export async function readNotebooks(zip: ZipFile): Promise<Json[]> {
+  const raw = await readJson(zip, NOTEBOOKS_ENTRY, MAX_NOTEBOOKS_ENTRY_BYTES);
+  return Array.isArray(raw) ? raw.filter((b): b is Json => !!b && typeof b === 'object') : [];
+}
+
+/** The columns of an archived note, checked; rejects when the entry is unreadable. */
+export async function readNote(zip: ZipFile, entry: ZipEntry) {
+  const n = JSON.parse((await zip.read(entry, MAX_NOTE_ENTRY_BYTES)).toString('utf8')) as Json;
+  return {
+    subject: str(n['subject'], 1000)?.trim() || 'Notiz',
+    bodyHtml: str(n['bodyHtml'], MAX_NOTE_HTML_BYTES),
+    body: str(n['body'], MAX_NOTE_HTML_BYTES) ?? '',
+    createdAt: date(n['createdAt']),
+    updatedAt: date(n['updatedAt']),
+    categories: Array.isArray(n['categories']) ? n['categories'].filter((c): c is string => typeof c === 'string' && c.length <= 50).slice(0, 20) : [],
+    color: str(n['color'], 40),
+    notebookId: str(n['notebookId'], 64) ?? '',
+    trashed: date(n['deletedAt']) !== null,
+    pinnedAt: date(n['pinnedAt']),
+  };
+}
+
+/** Notebook `id` and the one it lies in. */
+const withParent = (books: readonly Json[], id: string): Json[] => {
+  const parentId = books.find((b) => b['id'] === id)?.['parentId'];
+  return books.filter((b) => b['id'] === id || (typeof parentId === 'string' && b['id'] === parentId));
+};
+
+/** Adds archive notebook id → target notebook id to `map` (parents before children). */
+async function restoreNotebooks(books: readonly Json[], map: Map<string, string>, userId: string, counts: NotesCounts, shares = true): Promise<void> {
   const def = await ensureDefaultNotebook(userId);
   for (const top of [true, false]) {
     for (const b of books) {
       const id = str(b['id'], 64);
       const name = str(b['name'], 100)?.trim();
       const parentArchiveId = str(b['parentId'], 64);
-      if (!id || (parentArchiveId === null) !== top) continue;
+      if (!id || map.has(id) || (parentArchiveId === null) !== top) continue;
       // shares only onto notebooks this run creates: the target's default notebook and an existing
       // one matched by name are the target user's own and never get the archive's grants
       if (b['isDefault'] === true) { map.set(id, def.id); continue; }
@@ -114,50 +147,59 @@ async function restoreNotebooks(zip: ZipFile, userId: string, counts: NotesCount
           name, ...(parentId ? { parentId } : {}), ...(color && /^#[0-9A-Fa-f]{6}$/.test(color) ? { color } : {}),
         });
         map.set(id, target.id);
-        await restoreShares(userId, target.id, b['shares']);
+        if (shares) await restoreShares(userId, target.id, b['shares']);
       } catch (err) {
         counts.notesFailed++;
         log.warn({ err, notebook: id }, 'Restore: notebook could not be restored');
       }
     }
   }
-  return map;
 }
 
 /**
- * Restores the notebooks and notes of the ZIP at `path` for `userId`. Never throws for a
- * single bad entry (counted as failed).
+ * Restores the notebooks and notes of a ZIP (its path, or an opened one, which is closed
+ * here) for `userId`. Never throws for a single bad entry (counted as failed).
  */
 export async function restoreNotes(
-  path: string,
+  source: string | ZipFile,
   userId: string,
   counts: NotesCounts,
   isAborted: () => boolean = () => false,
+  items?: ItemRestore,
 ): Promise<void> {
-  const zip = await openZip(path);
+  const zip = typeof source === 'string' ? await openZip(source) : source;
   const created: string[] = [];
   try {
-    const entries = zip.entries.filter((e) => isNotesEntry(e.name) && e.name !== NOTEBOOKS_ENTRY);
+    const entries = zip.entries.filter((e) => isNoteEntry(e.name) && (!items?.only || items.only.has(e.name)));
     if (!entries.length && !zip.entries.some((e) => e.name === NOTEBOOKS_ENTRY)) return;
-    const books = await restoreNotebooks(zip, userId, counts);
+    const books = new Map<string, string>();
+    let archived: Json[] = [];
+    try {
+      archived = await readNotebooks(zip);
+    } catch (err) {
+      if (err instanceof SourceReadError) throw err; // the next try would find the notes in the wrong notebook
+      counts.notesFailed++;
+      log.warn({ err }, 'Restore: notebooks entry unreadable — notes go to the default notebook');
+    }
+    if (!items?.only) await restoreNotebooks(archived, books, userId, counts, items?.shares);
+    const asked = new Set<string>(); // notebooks picked notes needed so far
     for (const entry of entries) {
       if (isAborted()) return;
       try {
-        const n = JSON.parse((await zip.read(entry, MAX_NOTE_ENTRY_BYTES)).toString('utf8')) as Json;
-        const subject = str(n['subject'], 1000)?.trim() || 'Notiz';
-        const bodyHtml = str(n['bodyHtml'], MAX_NOTE_HTML_BYTES);
-        const body = str(n['body'], MAX_NOTE_HTML_BYTES) ?? '';
-        const createdAt = date(n['createdAt']);
-        const categories = Array.isArray(n['categories']) ? n['categories'].filter((c): c is string => typeof c === 'string' && c.length <= 50).slice(0, 20) : [];
-        const color = str(n['color'], 40);
-        const notebookId = books.get(str(n['notebookId'], 64) ?? '');
-        if (createdAt && await prisma.note.findFirst({ where: { userId, subject, createdAt }, select: { id: true } })) {
+        const n = await readNote(zip, entry);
+        const { subject, bodyHtml, body, createdAt, categories, color, pinnedAt } = n;
+        const live = items && !n.trashed ? { deletedAt: null } : {};
+        if (createdAt && await prisma.note.findFirst({ where: { userId, subject, createdAt, ...live }, select: { id: true } })) {
           counts.notesDuplicates++;
           continue;
         }
+        if (items?.only && n.notebookId && !asked.has(n.notebookId)) {
+          asked.add(n.notebookId);
+          await restoreNotebooks(withParent(archived, n.notebookId), books, userId, counts, items.shares);
+        }
+        const notebookId = books.get(n.notebookId);
         // a trashed note restarts its 30-day trash time, or the hourly purger would delete it right away
-        const deletedAt = date(n['deletedAt']) ? new Date() : undefined;
-        const pinnedAt = date(n['pinnedAt']);
+        const deletedAt = n.trashed ? new Date() : undefined;
         const note = await createNote(userId, {
           subject, categories: normalizeCategories(categories),
           ...(bodyHtml ? { bodyHtml } : { body }),

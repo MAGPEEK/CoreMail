@@ -10,6 +10,8 @@ export const s3Lock = { enabled: false };
 export const s3Put: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** When an object was stored; tests set it to age objects. */
 export const s3Modified = new Map<string, Date>();
+/** A returned status answers the download of a key with an error. */
+export const s3Get: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** A returned status answers the delete of a key with an error; it stays. */
 export const s3Delete: { hook: ((key: string) => number | undefined) | null } = { hook: null };
 /** Keys with an active retention (HEAD answers it when the bucket has Object Lock). */
@@ -171,6 +173,8 @@ const server = http.createServer((req, res) => {
     }
     const data = versionId ? addressed?.data : s3Objects.get(key);
     if (!data) { fail(404, 'NoSuchKey'); return; }
+    const refused = req.method === 'GET' ? s3Get.hook?.(key) : undefined;
+    if (refused) { fail(refused, 'Refused'); return; }
     const m = /^bytes=(\d+)-(\d+)$/.exec(range ?? '');
     const part = m ? data.subarray(Number(m[1]), Number(m[2]) + 1) : data;
     if (s3Retention.hidden) { /* HEAD leaves them out, without an error */ } else if (s3Locked.has(key)) res.setHeader('x-amz-object-lock-mode', 'GOVERNANCE').setHeader('x-amz-object-lock-retain-until-date', new Date(Date.now() + 86_400_000).toISOString());

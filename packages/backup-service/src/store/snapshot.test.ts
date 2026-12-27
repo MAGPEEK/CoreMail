@@ -360,6 +360,12 @@ test('expiry, pin, job delete and archive delete never touch objects/; the newes
   const own = childrenOf(first).reduce((n, c) => n + Number(metaOf(c)['snapshotBytes']), 0);
   assert.equal(preview.runs.find((r) => r.id === first)!.expiringBytes, own, 'frees the index and pim archive, not the shared objects');
   assert.equal(preview.lastRunBytes, null);
+  assert.ok(preview.growth!.dailyBytes! > 0);
+  const secondMeta = childrenOf(second).map((c) => [c, c['progressMeta']] as const);
+  for (const [c, meta] of secondMeta) c['progressMeta'] = { ...(meta as object), importedAt: day(3).toISOString() };
+  const without = await previewExpiry('s', { retentionDays: 7 }, new Date(), { since: day(0), retention: async () => null });
+  assert.ok(without.growth!.dailyBytes! < preview.growth!.dailyBytes!, 'a backup taken over from a ZIP is no daily growth');
+  for (const [c, meta] of secondMeta) c['progressMeta'] = meta;
 
   assert.deepEqual(await setRunPin(second, { userId: 'admin', note: null }), { jobId: second });
   const firstKeys = childrenOf(first).flatMap((c) => [c['downloadUrl'] as string, ...(metaOf(c)['extraKeys'] as string[])]);

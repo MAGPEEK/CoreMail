@@ -261,12 +261,17 @@ rest of `/backups`:
 | `GET /backups/settings/retention` | read on servers |
 | `PUT /backups/settings/retention` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.retention.update` |
 | `GET /backups/restore-points` | mailbox data: ORGANIZATION_MANAGEMENT and COMPLIANCE_MANAGEMENT only |
-| `GET /backups/archives/browse/folders`, `GET /backups/archives/browse/messages` | mailbox data (senders and subjects), same two roles although it is a GET; audit `backup.archive.browse`, one row per admin, archive and hour |
-| `POST /backups/restore-items` | mailbox data, same two roles; audit `backup.restore.items` |
+| `GET /backups/archives/browse/folders`, `GET /backups/archives/browse/messages` | mailbox data (senders and subjects; with `kind` the titles of notes and tasks, or the names, e-mail addresses, companies and phone numbers of contacts), same two roles although it is a GET; audit `backup.archive.browse`, one row per admin, archive, kind and hour |
+| `POST /backups/restore-items` | mailbox data (messages, or with `kind` contacts, notes, tasks), same two roles; audit `backup.restore.items` |
 | `POST /backups/archives/download-items` | mailbox data, same two roles; audit `backup.download.items` |
 | `GET /backups/store` | **org**, read on servers: figures of the deduplicated store, no mailbox content |
 | `POST /backups/store/check` | **org**, write on servers; audit `backup.store.check` |
 | `POST /backups/store/gc` | **org**. Dry run: read on servers (VIEW_ONLY_ORG too). Real pass (`?confirm=<runId>`): ORGANIZATION_MANAGEMENT only. Audit `backup.store.gc` for both, not affected by the audit switch |
+| `GET /backups/store/import` | **org**, read on servers: progress and the list of archives that stay, with mailbox addresses |
+| `POST /backups/store/import` | **org**. Dry run (`?dryRun=1`): read on servers (VIEW_ONLY_ORG too). Real run: ORGANIZATION_MANAGEMENT only, it deletes ZIP files. Audit `backup.import.start` and one `backup.import.archive` per archive, not affected by the audit switch |
+| `DELETE /backups/store/import` | **org**, ORGANIZATION_MANAGEMENT only; audit `backup.import.stop` |
+| `GET /backups/settings/storage` | read on servers |
+| `PUT /backups/settings/storage` | ORGANIZATION_MANAGEMENT only (enforced by the backup-service); audit `backup.budget.update` |
 
 10.12: `PUT /smtp-config/settings` (area servers) also writes `ServerSettings.maxMessageSizeMb`
 together with `SmtpSettings.maxMessageSizeMb` — one shared maximum message size for SMTP, IMAP

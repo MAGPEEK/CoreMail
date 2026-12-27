@@ -13,10 +13,13 @@ import type { TranslationKey } from '../../i18n/translations.js';
 import { useAccessStore } from '../../store/access.js';
 import { errorMessage } from '../../lib/errors.js';
 import { backupCoverage, describeCron, formatLabel, needsRecommendedSetup, type CoverageState } from '../../lib/backupRestore.js';
-import { fill, scheduleStatusLabel, withoutTiers, KEEP_FIELDS, KEEP_REASON_KEYS, RECOMMENDED_TIERS, type KeepField, type KeepReason } from '../../lib/backupOverview.js';
+import { copiesAtOnce, isSwitchable, switchFigures } from '../../lib/backupImport.js';
+import { fill, scheduleStatusLabel, withoutTiers, KEEP_FIELDS, KEEP_REASON_KEYS, RECOMMENDED_TIERS, type KeepField, type KeepReason, type RetentionPreview } from '../../lib/backupOverview.js';
+import { ImportSection, IMPORT_SECTION_ID } from './ImportSection.js';
 import { ScheduleEditor } from './ScheduleEditor.js';
+import { StorageBudget } from './StorageSettings.js';
 import {
-  BACKUPS_KEY, LoadError, Notice, StateText, useBackupUsers, useBackupWrite, useFmt, useRecommendedSetup, useSchedules, type BackupSchedule,
+  BACKUPS_KEY, LoadError, Notice, StateText, useBackupUsers, useBackupWrite, useFmt, useErrorText, useRecommendedSetup, useSchedules, useStorageRoom, type BackupSchedule,
 } from './shared.js';
 
 interface EncryptionState { encrypted: boolean; keySource: 'env' | 'derived' | null; keyId?: string; error?: string }
@@ -31,12 +34,13 @@ interface RetentionSettings { manualRetentionDays: number | null }
 /** "Einstellungen" of the backups (area servers read; changes as noted per section). */
 export function SettingsPanel({ onClose, onStarted }: { onClose: () => void; onStarted: () => void }) {
   const t = useT();
-  // both settings are changed by the organisation management only (API: 403 for everyone else)
+  // these settings are changed by the organisation management only (API: 403 for everyone else)
   const orgAdmin = useAccessStore((s) => s.role) === 'ORGANIZATION_MANAGEMENT';
   return (
     <EditPanel kind="backups" title={t('bkp_settings')} subtitle={t('nav_backups')} onClose={onClose} tabs={[
       { id: 'schedules', label: t('bkp_set_schedules'), content: <Schedules onStarted={onStarted} /> },
       { id: 'manual', label: t('bkp_set_manual'), content: <ManualRetention canWrite={orgAdmin} /> },
+      { id: 'storage', label: t('bkp_set_storage'), content: <StorageBudget canWrite={orgAdmin} /> },
       { id: 'protection', label: t('bkp_set_protection'), content: <><Encryption /><ObjectLock canWrite={orgAdmin} /></> },
     ]} />
   );
@@ -60,9 +64,17 @@ function Schedules({ onStarted }: { onStarted: () => void }) {
   const applyTiers = useBackupWrite(async (list: BackupSchedule[]) => {
     for (const s of list) await api.put(`/admin/backups/schedules/${s.id}`, RECOMMENDED_TIERS);
   }, () => t('bkp_tiers_applied'));
+  // future runs only; what the old ZIP backups would free is counted right away and shown below
+  const toIncremental = useBackupWrite(async (s: BackupSchedule) => {
+    await api.put(`/admin/backups/schedules/${s.id}`, { format: 'snapshot' });
+    await api.post('/admin/backups/store/import?dryRun=1', {}).catch(() => undefined); // the section offers it again
+  }, (_, s) => {
+    document.getElementById(IMPORT_SECTION_ID)?.scrollIntoView({ block: 'nearest' });
+    return fill(t('bkp_switched'), { name: s.name });
+  });
 
   if (!schedules) return isError ? <LoadError onRetry={() => void refetch()} /> : <p role="status" className="text-sm text-fg-muted">{t('bkp_loading')}</p>;
-  const ageOnly = schedules.filter(withoutTiers);
+  const ageOnly = schedules.filter((s) => !s.secondCopy && withoutTiers(s));
   const rulesText = (s: BackupSchedule) => [
     fill(t('bkp_rules_short'), { days: s.retentionDays }), ...KEEP_FIELDS.filter((k) => s[k]).map((k) => `${s[k]} ${t(KEEP_REASON_KEYS[KEEP_REASON_OF[k]])}`),
   ].join(', ');
@@ -93,12 +105,13 @@ function Schedules({ onStarted }: { onStarted: () => void }) {
               <p className="text-fg-muted">
                 {s.scope === 'full' ? t('arx_bk_scope_full') : s.scope === 'system' ? t('arx_bk_scope_system')
                   : t('arx_bk_scope_user').replace('{email}', users.find((u) => u.id === s.targetUserId)?.email ?? s.targetUserId ?? '—')}
-                {s.scope !== 'system' && ` · ${formatLabel(s.format, t('bkp_fmt_snapshot'))}`} · {describeCron(s.cron)} <code className="font-mono text-xs">({s.cron})</code>
+                {s.scope !== 'system' && ` · ${s.secondCopy ? t('bkp_fmt_copy') : s.format === 'snapshot' ? t('bkp_fmt_snapshot') : fill(t('bkp_fmt_full_copy'), { format: formatLabel(s.format, '') })}`} · {describeCron(s.cron)} <code className="font-mono text-xs">({s.cron})</code>
               </p>
-              <p className="text-fg-muted">{t('bkp_col_keep')}: {rulesText(s)}</p>
+              <p className="text-fg-muted">{t('bkp_col_keep')}: {s.secondCopy ? t('bkp_copy_keep') : rulesText(s)}</p>
               <p className="flex flex-wrap items-center gap-2 text-fg-muted">
                 {t('arx_rt_last_run')}: {s.lastRunAt && <span className="tabular-nums">{fmt.date(s.lastRunAt)}</span>} <StateText label={scheduleStatusLabel(s.lastStatus)} />
               </p>
+              {isSwitchable(s) && <SwitchOffer schedule={s} busy={toIncremental.isPending} onSwitch={() => toIncremental.mutate(s)} />}
             </div>
             <Can area="servers" access="write" mode="hide">
               <div className="flex">
@@ -114,13 +127,35 @@ function Schedules({ onStarted }: { onStarted: () => void }) {
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn-secondary" onClick={() => setEditing('new')}><Plus size={14} aria-hidden="true" /> {t('arx_bk_sched_new')}</button>
           {needsRecommendedSetup(schedules) && (
-            <button type="button" className="btn-secondary" disabled={setup.isPending} onClick={() => setup.mutate()}>{t('arx_bk_setup_recommended')}</button>
+            <button type="button" className="btn-secondary" disabled={setup.isPending} onClick={() => void setup.ask()}>{t('arx_bk_setup_recommended')}</button>
           )}
         </div>
       </Can>
+      <ImportSection />
       <Coverage schedules={schedules} />
       {editing && <ScheduleEditor initial={editing === 'new' ? null : editing} users={users} onClose={() => setEditing(null)} />}
     </>
+  );
+}
+
+/** A schedule that writes a complete copy every time: what it uses and the button to change it. */
+function SwitchOffer({ schedule, busy, onSwitch }: { schedule: BackupSchedule; busy: boolean; onSwitch: () => void }) {
+  const t = useT();
+  const fmt = useFmt();
+  const { data } = useQuery<RetentionPreview>({
+    queryKey: [BACKUPS_KEY, 'retention-preview', schedule.id], queryFn: () => api.post<RetentionPreview>(`/admin/backups/schedules/${schedule.id}/retention-preview`, {}),
+    staleTime: 5 * 60_000, meta: { silentError: true },
+  });
+  const figures = data ? switchFigures(data) : null;
+  return (
+    <div className="space-y-1 pt-1">
+      <p className="text-fg-muted">
+        {figures ? fill(t('bkp_switch_saving'), { n: figures.n, total: fmt.bytes(figures.total), one: fmt.bytes(figures.one) }) : t('bkp_switch_hint')}
+      </p>
+      <Can area="servers" access="write" mode="hide">
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onSwitch} aria-label={`${t('bkp_switch')}: ${schedule.name}`}>{t('bkp_switch')}</button>
+      </Can>
+    </div>
   );
 }
 
@@ -234,6 +269,9 @@ function ObjectLock({ canWrite }: { canWrite: boolean }) {
   const { data } = useQuery<ObjectLockState>({
     queryKey, queryFn: () => api.get<ObjectLockState>('/admin/backups/object-lock'), staleTime: 60_000, meta: { silentError: true },
   });
+  const errorText = useErrorText();
+  const fmt = useFmt();
+  const { data: room } = useStorageRoom();
   const [form, setForm] = useState<ObjectLockSettings | null>(null);
   useEffect(() => { if (data) setForm(data.settings); }, [data]);
   const save = useMutation({
@@ -274,9 +312,15 @@ function ObjectLock({ canWrite }: { canWrite: boolean }) {
           </div>
         </div>
         {form.enabled && form.mode === 'COMPLIANCE' && <p className="text-sm text-warning-fg">{t('rte_lock_compliance_warn')}</p>}
+        {form.enabled && daysValid && room && (
+          <p className="text-sm text-fg-muted">
+            {fill(t('bks_lock_copies'), { n: copiesAtOnce(form.days), one: fmt.bytes(room.copy.expectedBytes), size: fmt.bytes(copiesAtOnce(form.days) * room.copy.expectedBytes) })}
+            {room.storageBudgetBytes !== null && ` ${fill(t('bks_lock_budget'), { size: fmt.bytes(room.storageBudgetBytes), used: fmt.bytes(room.usedBytes) })}`}
+          </p>
+        )}
       </fieldset>
       {dirty && (
-        <SaveBar count={1} saving={save.isPending} canWrite={canWrite && daysValid} error={save.error ? errorMessage(save.error) : null}
+        <SaveBar count={1} saving={save.isPending} canWrite={canWrite && daysValid} error={save.error ? errorText(save.error) : null}
           onSave={() => save.mutate(form)} onDiscard={() => { save.reset(); setForm(data.settings); }} />
       )}
     </section>

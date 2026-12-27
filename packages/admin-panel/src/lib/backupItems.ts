@@ -45,13 +45,28 @@ export interface BrowseMessage {
   size: number;
   attachments: boolean;
 }
-export interface BrowseMessages { status: 'ready'; items: BrowseMessage[]; total: number; totalBytes: number; nextCursor: string | null }
+/** A contact, note or task of a backup. */
+export interface BrowseEntry {
+  path: string;
+  type: 'contact' | 'group' | 'note' | 'task';
+  title: string;
+  detail: string;
+  /** Last change of a note, due date of a task. */
+  date: string | null;
+  trashed: boolean;
+  size: number;
+}
+export type BrowseItem = BrowseMessage | BrowseEntry;
+/** `skipped` = unreadable entries, only with a kind (messages: BrowseFolders). */
+export interface BrowseMessages { status: 'ready'; items: BrowseItem[]; total: number; totalBytes: number; nextCursor: string | null; skipped?: number }
 
 // ─── State of the flow and its place in the address ─────────────────────────
 
 export type Step = 1 | 2 | 3 | 4 | 5;
 export type Target = 'original' | 'restore-folder' | 'mailbox';
 export interface Filter { q: string; from: string; to: string }
+/** What is restored instead of messages. */
+export type ItemKind = 'contacts' | 'notes' | 'tasks';
 export type PickedMessage = Pick<BrowseMessage, 'path' | 'size'>;
 export type Selection = { all: true } | { folder: number } | { items: PickedMessage[] };
 
@@ -64,6 +79,8 @@ export interface RestoreFlow {
   job: string | null;
   /** Archive key, used when the flow is opened from a stored file. */
   key: string | null;
+  /** null = messages. */
+  kind: ItemKind | null;
   folder: number | null;
   filter: Filter;
   selection: Selection | null;
@@ -76,8 +93,9 @@ export interface RestoreFlow {
 
 export const NO_FILTER: Filter = { q: '', from: '', to: '' };
 export const NEW_FLOW: RestoreFlow = {
-  view: 'guided', step: 1, mailbox: null, job: null, key: null, folder: null, filter: NO_FILTER, selection: null, target: null, to: null, run: null,
+  view: 'guided', step: 1, mailbox: null, job: null, key: null, kind: null, folder: null, filter: NO_FILTER, selection: null, target: null, to: null, run: null,
 };
+export const ITEM_KINDS: readonly ItemKind[] = ['contacts', 'notes', 'tasks'];
 const TARGETS: readonly Target[] = ['original', 'restore-folder', 'mailbox'];
 
 /**
@@ -89,7 +107,7 @@ export function flowAddress(f: RestoreFlow): { params: Record<string, string>; s
   if (f.view !== 'guided') params['view'] = f.view;
   else if (f.step > 1) params['step'] = String(f.step);
   const put = (name: string, v: string | number | null): void => { if (v !== null) params[name] = String(v); };
-  put('mailbox', f.mailbox); put('backup', f.job); put('folder', f.folder); put('target', f.target); put('to', f.to); put('run', f.run);
+  put('mailbox', f.mailbox); put('backup', f.job); put('kind', f.kind); put('folder', f.folder); put('target', f.target); put('to', f.to); put('run', f.run);
   return { params, state: { key: f.key, filter: f.filter, selection: f.selection } };
 }
 
@@ -103,6 +121,7 @@ export function readFlow(params: Pick<URLSearchParams, 'get'>, state: unknown): 
     view: view === 'file' || view === 'archive' ? view : 'guided',
     step: step >= 2 && step <= 5 && Number.isInteger(step) ? step as Step : 1,
     mailbox: id('mailbox'), job: id('backup'), key: s.key ?? null,
+    kind: ITEM_KINDS.find((k) => k === params.get('kind')) ?? null,
     folder: folder !== null && /^\d{1,7}$/.test(folder) ? Number(folder) : null,
     filter: s.filter ?? NO_FILTER, selection: s.selection ?? null,
     target: TARGETS.find((x) => x === params.get('target')) ?? null, to: id('to'), run: id('run'),
@@ -118,9 +137,12 @@ export function reachableStep(f: RestoreFlow): Step {
   return step === 2 && !f.mailbox ? 1 : step; // opened from a stored file: the backups of no mailbox cannot be listed
 }
 
-/** Answers for "Wohin?": a deleted mailbox has no original place any more. */
-export function targetsFor(ownerExists: boolean): readonly Target[] {
-  return ownerExists ? TARGETS : ['mailbox'];
+/** Another kind has other entries and targets: the answers from "Was?" on start again. */
+export const chooseKind = (kind: ItemKind | null): Partial<RestoreFlow> => ({ kind, folder: null, filter: NO_FILTER, selection: null, target: null, to: null });
+
+/** Answers for "Wohin?": a deleted mailbox has no original place any more; a folder of its own is for messages only. */
+export function targetsFor(ownerExists: boolean, kind: ItemKind | null): readonly Target[] {
+  return ownerExists ? TARGETS.filter((x) => !kind || x !== 'restore-folder') : ['mailbox'];
 }
 
 /** Owners of stored backups whose mailbox is gone (known by their user id). */
@@ -149,6 +171,9 @@ export const isFiltered = (f: Filter): boolean => !!(f.q.trim() || f.from || f.t
 /** `job` or `key` of a request. */
 export const sourceFields = (f: Pick<RestoreFlow, 'job' | 'key'>): Record<string, string> => (f.job ? { job: f.job } : f.key ? { key: f.key } : {});
 
+/** What is listed: the backup and, unless messages are meant, the kind. */
+export const listFields = (f: Pick<RestoreFlow, 'job' | 'key' | 'kind'>): Record<string, string> => ({ ...sourceFields(f), ...(f.kind ? { kind: f.kind } : {}) });
+
 /** Body of POST /archives/download-items. */
 export function downloadBody(f: Pick<RestoreFlow, 'job' | 'key'>, sel: Selection): Record<string, unknown> {
   return { ...sourceFields(f), ...('items' in sel ? { paths: sel.items.map((m) => m.path) } : sel) };
@@ -158,8 +183,8 @@ export function downloadBody(f: Pick<RestoreFlow, 'job' | 'key'>, sel: Selection
 export interface Confirmed { confirmTarget?: string; force?: true }
 
 /** Body of POST /restore-items. */
-export function restoreItemsBody(f: Pick<RestoreFlow, 'job' | 'key' | 'to'>, sel: Selection, target: Target, confirmed: Confirmed): Record<string, unknown> {
-  return { ...downloadBody(f, sel), target, ...(target === 'mailbox' ? { mailboxId: f.to } : {}), ...confirmed };
+export function restoreItemsBody(f: Pick<RestoreFlow, 'job' | 'key' | 'kind' | 'to'>, sel: Selection, target: Target, confirmed: Confirmed): Record<string, unknown> {
+  return { ...downloadBody(f, sel), ...(f.kind ? { kind: f.kind } : {}), target, ...(target === 'mailbox' ? { mailboxId: f.to } : {}), ...confirmed };
 }
 
 /** Number of unreadable messages: a field of an answer or job, or the header X-Backup-Skipped. 0 when absent. */
@@ -182,6 +207,19 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   SELECTION_TOO_LARGE: 'bkr_err_too_large',
   BACKUP_INDEX_FAILED: 'bkr_err_index_failed',
   ITEM_UNREADABLE: 'bkr_err_unreadable',
+  ITEM_LIST_TOO_LARGE: 'bkr_err_list_too_large',
+  ITEM_LIST_UNREADABLE: 'bkr_err_list_unreadable',
+  TARGET_NOT_PERSONAL: 'bkr_err_not_personal',
+  BACKUP_PINNED: 'bkp_err_pinned',
+  BACKUP_DELETE_FAILED: 'bkp_err_delete_failed',
+  LOCK_STATE_UNKNOWN: 'bkp_err_lock_unknown',
+  SNAPSHOT_OBJECT_LOCK: 'bkp_err_snapshot_lock',
+  STORE_OBJECT_LOCK: 'bkp_err_store_lock',
+  STORE_BUSY: 'bkp_err_store_busy',
+  STORE_CHECK_RUNNING: 'bkp_err_check_running',
+  GC_CONFIRM_INVALID: 'bkp_err_gc_confirm',
+  STORE_IMPORT_RUNNING: 'bkp_err_import_running',
+  STORE_IMPORT_IDLE: 'bkp_err_import_idle',
 };
 
 /** Text of an error code; null = no known code, the message of the server says more. */

@@ -20,7 +20,7 @@ import {
   findContactUidOwner, isGroupVcard, vcardUidKey, type ContactGroupMember,
 } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
-import { openZip, type ZipEntry, type ZipFile } from './zip-reader.js';
+import { openZip, SourceReadError, type ZipEntry, type ZipFile } from './zip-reader.js';
 import { MANIFEST_NAME, maxManifestBytes, parseManifestContactGroups } from '../export/manifest.js';
 
 const log = createLogger('backup:restore-contacts');
@@ -49,22 +49,24 @@ export function isAddressBookEntry(name: string): boolean {
 }
 
 /** The vCard of an entry, or null when it is unreadable, too large or not exactly one vCard. */
-async function readVcard(zip: ZipFile, entry: ZipEntry): Promise<string | null> {
+export async function readVcard(zip: ZipFile, entry: ZipEntry): Promise<string | null> {
   try {
     const text = (await zip.read(entry, MAX_VCARD_BYTES)).toString('utf8');
     return countVcards(text) === 1 && parseVcard(text) ? text : null;
   } catch (err) {
+    if (err instanceof SourceReadError) throw err;
     log.warn({ err, ref: entry.name }, 'Restore: vCard entry unreadable');
     return null;
   }
 }
 
-async function namedMembers(zip: ZipFile): Promise<Map<string, ContactGroupMember[]>> {
+export async function namedMembers(zip: ZipFile): Promise<Map<string, ContactGroupMember[]>> {
   const m = zip.entries.find((e) => e.name === MANIFEST_NAME);
   if (!m) return new Map();
   try {
     return parseManifestContactGroups((await zip.read(m, maxManifestBytes(zip.entries.length))).toString('utf8'));
-  } catch {
+  } catch (err) {
+    if (err instanceof SourceReadError) throw err;
     return new Map();
   }
 }
@@ -80,19 +82,21 @@ async function alreadyStored(userId: string, vcard: string, kind: 'contact' | 'g
 }
 
 /**
- * Restores the address book entries of the ZIP at `path` into the address book
- * of `userId`. Never throws for a single bad entry (counted as failed).
+ * Restores the address book entries of a ZIP (its path, or an opened one, which is closed
+ * here) into the address book of `userId`. Never throws for a single bad entry (counted as
+ * failed). `only` = just these entries.
  */
 export async function restoreAddressBook(
-  path: string,
+  source: string | ZipFile,
   userId: string,
   counts: AddressBookCounts,
   isAborted: () => boolean = () => false,
+  only: ReadonlySet<string> | null = null,
 ): Promise<void> {
-  const zip = await openZip(path);
+  const zip = typeof source === 'string' ? await openZip(source) : source;
   const created: string[] = [];
   try {
-    const entries = zip.entries.filter((e) => isAddressBookEntry(e.name));
+    const entries = zip.entries.filter((e) => isAddressBookEntry(e.name) && (!only || only.has(e.name)));
     if (!entries.length) return;
     const memberNames = await namedMembers(zip);
     // Two passes (contacts, then groups) instead of holding every vCard in memory.

@@ -68,6 +68,9 @@ export class BackupDecryptError extends Error {
   constructor(message: string) { super(message); this.name = 'BackupDecryptError'; }
 }
 
+/** The key the backup was written with is not in the keyring. */
+export class BackupKeyMissingError extends BackupDecryptError {}
+
 export interface BackupKey {
   key: Buffer;
   /** 8-byte key id stored in every file header. */
@@ -219,7 +222,7 @@ function openHeader(h: Buffer, keyring: Pick<BackupKeyring, 'keys'>): FileCipher
   const id = h.subarray(26, 34);
   const key = keyring.keys.find((k) => k.id.length === id.length && timingSafeEqual(k.id, id));
   if (!key) {
-    throw new BackupDecryptError(`backup was encrypted with a different key (key id ${id.toString('hex')}); `
+    throw new BackupKeyMissingError(`backup was encrypted with a different key (key id ${id.toString('hex')}); `
       + 'set BACKUP_ENCRYPTION_KEY to the key that was active when the backup was made');
   }
   return { header: Buffer.from(h), fk: fileKey(key.key, h.subarray(10, 26)), frameSize, keySource: key.source };

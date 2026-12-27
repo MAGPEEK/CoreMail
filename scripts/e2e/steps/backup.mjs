@@ -6,6 +6,9 @@
 //    downloaded ZIP uploaded again adds nothing
 //  - B deletes both messages over IMAP; they are picked from the backup and restored to their folder:
 //    byte-exact, flags and INTERNALDATE as before; one of them is downloaded as .eml
+//  - a second ZIP backup of B and one with a case reference, import into the store: both plain ZIPs become
+//    snapshots with their date, the files are gone, the one with the case reference stays; messages deleted in B
+//    come back byte-exact from the older one
 //  - RBAC (HELP_DESK 403, SERVER_MANAGEMENT 403 on restore, COMPLIANCE_MANAGEMENT 403 on the
 //    system dump download), validation (mode folder without folderId → 400)
 //  - "Empfohlene Sicherung einrichten" creates the nightly system + full schedule once; the system
@@ -273,6 +276,58 @@ export async function run(state) {
     return `${store.store.objects} objects, ${store.snapshots.count} snapshots, factor ${store.dedupFactor}`;
   });
 
+  await check('backup: import of old ZIP backups — dry run changes nothing, the import replaces the ZIPs, the older one restores byte-exact', async () => {
+    const jobOf = async (id) => ((await http('GET', `${B_URL}/jobs?limit=200`, { token: admin })).json ?? []).find((j) => j.id === id);
+    const zipOf = async (body) => {
+      const r = await http('POST', `${B_URL}/mailbox/${B.id}`, { token: admin, body: { format: 'zip', ...body } });
+      assert(r.status === 202, `${r.status} ${r.text.slice(0, 200)}`);
+      return waitJob(admin, r.json.jobId, 'ZIP backup');
+    };
+    const newer = await zipOf({});
+    const evidence = await zipOf({ caseReference: `E2E-${token}` });
+    const importRun = async (dryRun) => {
+      const r = await http('POST', `${B_URL}/store/import${dryRun ? '?dryRun=1' : ''}`, { token: admin, body: {} });
+      assert(r.status === 202 && r.json.dryRun === dryRun, `${r.status} ${r.text.slice(0, 200)}`);
+      const run = await waitFor(async () => {
+        const s = (await http('GET', `${B_URL}/store/import`, { token: admin })).json?.[dryRun ? 'dryRun' : 'run'];
+        return s?.id === r.json.runId && s.status !== 'RUNNING' ? s : null;
+      }, { timeout: 600000, interval: 2000, what: 'import' });
+      assert(run.status === 'COMPLETED' && run.skipped['case-reference'] >= 1, JSON.stringify(run).slice(0, 400));
+      return run;
+    };
+    const before = await jobOf(backupJob.id);
+    const plan = await importRun(true);
+    assert(plan.imported >= 2 && (await jobOf(backupJob.id)).downloadUrl === before.downloadUrl, `dry run: ${JSON.stringify(plan).slice(0, 300)}`);
+    const done = await importRun(false);
+    assert(done.imported >= 2, JSON.stringify(done).slice(0, 400));
+    const keys = ((await http('GET', `${B_URL}/list`, { token: admin })).json ?? []).map((o) => o.key);
+    for (const old of [before, newer]) {
+      const now = await jobOf(old.id);
+      assert(now.format === 'snapshot' && now.createdAt === old.createdAt && now.downloadUrl.endsWith('.snap.enc'), JSON.stringify(now).slice(0, 300));
+      assert(!keys.includes(old.downloadUrl), `${old.downloadUrl} is still there`);
+    }
+    assert((await jobOf(evidence.id)).downloadUrl === evidence.downloadUrl && keys.includes(evidence.downloadUrl), 'the backup with a case reference changed');
+
+    const s = await imapLogin(B.email, c.userB);
+    try {
+      for (const cmd of [`SELECT ${imapQuote(SRC)}`, 'STORE 1:* +FLAGS.SILENT (\\Deleted)', 'EXPUNGE']) {
+        const r = await imapCmd(s, cmd);
+        assert(r.status === 'OK', `${cmd}: ${r.text}`);
+      }
+    } finally { s.close(); }
+    const list = await http('GET', `${B_URL}/archives/browse/messages?job=${backupJob.id}&q=${token}`, { token: admin });
+    assert(list.status === 200 && list.json.total === 2, `browse ${list.status} ${list.text.slice(0, 200)}`);
+    const r = await http('POST', `${B_URL}/restore-items`, { token: admin, body: { job: backupJob.id, paths: list.json.items.map((i) => i.path), target: 'original' } });
+    assert(r.status === 202, `${r.status} ${r.text.slice(0, 200)}`);
+    await waitJob(admin, r.json.jobId, 'restore from the imported backup');
+    const msgs = await folderMessages(B.email, c.userB, SRC);
+    for (const [subject, raw] of sourceRaw) {
+      const hit = msgs.find((m) => m.raw.toString('latin1').includes(subject));
+      assert(hit && sha(hit.raw) === sha(raw), `"${subject}" missing or different after the import`);
+    }
+    return `${done.imported} imported, ${done.bytesFreed} bytes freed`;
+  });
+
   let systemJobId;
   await check('backup: "Empfohlene Sicherung einrichten" + system backup (pg_dump) run-now', async () => {
     const before = (await http('GET', `${B_URL}/schedules`, { token: admin })).json ?? [];
@@ -282,6 +337,7 @@ export async function run(state) {
     try {
       const all = (await http('GET', `${B_URL}/schedules`, { token: admin })).json ?? [];
       assert(all.some((s) => s.enabled && s.scope === 'full') && all.some((s) => s.enabled && s.scope === 'system'), 'full + system schedules enabled');
+      for (const s of created.filter((x) => x.scope === 'full')) assert(s.format === (s.secondCopy ? 'zip' : 'snapshot'), `created ${JSON.stringify(s).slice(0, 200)}`);
       const again = await http('POST', `${B_URL}/schedules/recommended`, { token: admin, body: {} });
       assert(again.status === 200 && again.json.alreadyConfigured === true, `second call: ${again.status} ${again.text.slice(0, 200)}`);
       const sys = all.find((s) => s.enabled && s.scope === 'system');

@@ -57,11 +57,18 @@ export async function openSnapshot(indexKey: string, store: BackupStore, dir: st
   return { path, header: await snapshotHeader(path, indexKey) };
 }
 
-/** Writes the snapshot's pim archive (plaintext ZIP) to `path`; false = the snapshot has none. */
-export async function fetchPim(header: SnapshotHeader, store: BackupStore, path: string): Promise<boolean> {
-  if (!header.pim) return false;
+/** The snapshot's pim archive (plaintext ZIP); null = the snapshot has none. */
+export async function readPim(header: SnapshotHeader, store: BackupStore): Promise<Buffer | null> {
+  if (!header.pim) return null;
   const pim = await unseal(await store.io.get(pimKeyOf(header.archiveKey)), store.keyring);
   if (sha256Of(pim) !== header.pim.sha256) throw new Error('pim archive of the snapshot does not match its hash');
+  return pim;
+}
+
+/** Writes the snapshot's pim archive (plaintext ZIP) to `path`; false = the snapshot has none. */
+export async function fetchPim(header: SnapshotHeader, store: BackupStore, path: string): Promise<boolean> {
+  const pim = await readPim(header, store);
+  if (!pim) return false;
   await writeFile(path, pim, { mode: 0o600 });
   return true;
 }
@@ -112,7 +119,8 @@ export async function sendSnapshotZip(
     for await (const m of readIndexRows(snap.path)) {
       const raw = await read(m.sha256);
       await append(raw, m.path);
-      manifest.add(m.path, folderOf(header, m), m.flags ?? [], new Date(m.date ?? 0), raw.length, new Date(m.internalDate ?? m.date ?? 0), m.sha256);
+      // an old backup without these facts is restored the same way from this file: read, dated by its header
+      manifest.add(m.path, folderOf(header, m), m.flags ?? ['\\Seen'], new Date(m.date ?? 0), raw.length, m.internalDate ? new Date(m.internalDate) : undefined, m.sha256);
     }
     if (pimPath) {
       const zip = await openZip(pimPath);

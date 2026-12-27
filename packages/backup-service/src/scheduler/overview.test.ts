@@ -68,6 +68,14 @@ test('health: every warning rule; an error wins', () => {
   assert.deepEqual(codes({ storeReachable: false, keySource: 'derived' }), ['error', ['store-unreachable', 'key-derived']]);
 });
 
+test('health: the monthly ZIP copy says nothing about the nightly backup; a skipped one warns, with and without an older copy', () => {
+  const copy = sched({ id: 'c', name: 'Copy', secondCopy: true, intervalMs: 31 * 24 * H });
+  assert.deepEqual(codes({ schedules: [copy, sys] }), ['error', ['no-full-schedule']]);
+  assert.deepEqual(codes({ schedules: [sched(), copy, sys], lastFullBackupAt: day(7) }), ['error', ['full-backup-stale']]);
+  assert.deepEqual(codes({ copySkipped: { missingBytes: 5, lastCopyAt: day(1) } }), ['warning', ['copy-skipped']]);
+  assert.deepEqual(codes({ copySkipped: { missingBytes: 5, lastCopyAt: null } }), ['warning', ['copy-missing']]);
+});
+
 test('cron interval: the longest gap, so a weekday schedule is not stale on Monday', () => {
   assert.equal(cronTimes('0 2 * * *')!.intervalMs, 24 * H);
   assert.equal(cronTimes('0 2 * * 1-5')!.intervalMs, 72 * H);
@@ -100,7 +108,7 @@ test('/overview: coverage, storage, last and failed runs, calendar', async () =>
   assert.deepEqual(o.mailboxes.items.map((m) => [m.email, m.backups, m.lastBackupBytes, m.lastError]), [
     ['a@ex.test', 2, 100, null], ['b@ex.test', 0, null, 'boom'], ["te'am@ex.test", 1, 50, null],
   ]);
-  assert.deepEqual(o.storage, { bytes: 250, runs: 2, store: null });
+  assert.deepEqual(o.storage, { bytes: 250, runs: 2, copyBytes: 0, budgetBytes: null, store: null });
   assert.deepEqual(o.lastRun, { id: 'dead', scope: 'full', at: day(8, 5), result: 'failed' });
   assert.deepEqual(o.failedRuns, { days: 7, failed: 1, partial: 1 });
   assert.deepEqual(o.calendar, { month: '2026-01', days: [

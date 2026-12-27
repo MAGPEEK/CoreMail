@@ -7,14 +7,13 @@ import {
   HEALTH_LABELS, KEEP_PRESETS, KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
+import { backendList } from '../../dev/backupBackend.ts';
 
-const CODES = [
-  'store-unreachable', 'key-invalid', 'no-full-schedule', 'last-run-failed', 'full-backup-stale', 'last-run-partial',
-  'mailboxes-without-backup', 'key-derived', 'no-system-schedule', 'temp-space-low',
-  'store-check-failed', 'store-check-stale', 'store-verify-failed', 'store-gc-braked', 'store-gc-stale', 'expiry-failed',
-];
+// read from the backup-service: a new value there without a text here fails
+const CODES = backendList('scheduler/backup-health.ts', 'HEALTH_CODES');
 
 test('every API value has a German and an English text of its own', () => {
+  assert.deepEqual(Object.keys(KEEP_REASON_KEYS).sort(), backendList('scheduler/retention-tiers.ts', 'KEEP_REASONS').sort());
   const groups = [
     Object.values(RESULT_LABELS).map((l) => l.key),
     Object.values(HEALTH_LABELS).map((l) => l.key),
@@ -22,7 +21,7 @@ test('every API value has a German and an English text of its own', () => {
     Object.values(KEEP_REASON_KEYS),
     ['full', 'user', 'system', 'restore'].map(scopeKey),
     ['CRON', 'MANUAL', 'RESTORE'].map(triggerKey),
-    ['COMPLETED', 'PARTIAL', 'FAILED', 'RUNNING', 'INVALID_CRON', 'INVALID', null].map((s) => scheduleStatusLabel(s).key),
+    ['COMPLETED', 'PARTIAL', 'FAILED', 'RUNNING', 'SKIPPED', 'INVALID_CRON', 'INVALID', null].map((s) => scheduleStatusLabel(s).key),
     KEEP_PRESETS.map((p) => p.key),
   ];
   for (const keys of groups) {
@@ -39,7 +38,7 @@ test('every API value has a German and an English text of its own', () => {
 
 test('German and English texts use the same placeholders', () => {
   const marks = (s: string) => [...s.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort().join();
-  for (const k of Object.keys(translations.de).filter((x) => x.startsWith('bkp_')) as Array<keyof typeof translations.de>) {
+  for (const k of Object.keys(translations.de).filter((x) => /^bk[prsi]_/.test(x)) as Array<keyof typeof translations.de>) {
     assert.equal(marks(translations.de[k]), marks(translations.en[k]), k);
   }
 });
@@ -52,6 +51,7 @@ test('retention state of a run', () => {
   assert.deepEqual(run({}), ['bkp_state_until_deleted']);
   assert.deepEqual(run({ keepReasons: ['age'], expiresAt: '2027-01-02T00:00:00Z' }), ['bkp_state_expires']);
   assert.deepEqual(run({ expiresAt: '2026-12-20T00:00:00Z' }), ['bkp_state_due']);
+  assert.deepEqual(run({ keepReasons: ['delete-failed'], expiresAt: '2026-12-20T00:00:00Z' }), ['bkp_state_delete_failed']);
   assert.deepEqual(run({ keepReasons: ['newest'] }), ['bkp_state_newest']);
   assert.deepEqual(run({ keepReasons: ['locked'], lock: { until: '2027-01-01T00:00:00Z', mode: 'GOVERNANCE' }, expiresAt: '2027-01-01T00:00:00Z' }),
     ['bkp_state_locked', 'bkp_state_expires']);

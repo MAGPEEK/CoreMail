@@ -8,7 +8,10 @@ import { useConfirm } from '../../components/ConfirmDialog.js';
 import { Can } from '../../components/Can.js';
 import { useT } from '../../i18n/useT.js';
 import { useLanguageStore } from '../../store/language.js';
-import { errorMessage } from '../../lib/errors.js';
+import { ApiError, errorMessage } from '../../lib/errors.js';
+import type { StorageRoom } from '../../lib/backupImport.js';
+import { restoreErrorKey } from '../../lib/backupItems.js';
+import { fill } from '../../lib/backupOverview.js';
 import { backupFileName, contentDispositionName } from '../../lib/backupNames.js';
 import type { ArchiveObjectLite, JobLite } from '../../lib/backupRestore.js';
 import type { KeepRules, Label, Tone } from '../../lib/backupOverview.js';
@@ -28,6 +31,7 @@ export interface BackupSchedule extends KeepRules {
   targetUserId: string | null;
   lastRunAt: string | null;
   lastStatus: string | null;
+  secondCopy?: boolean;
 }
 
 export interface UserItem { id: string; email: string; displayName: string | null }
@@ -75,23 +79,57 @@ export function useSchedules(enabled: boolean) {
   });
 }
 
+const fetchStorageRoom = () => api.get<StorageRoom>('/admin/backups/settings/storage');
+
+/** Storage used, storage available and the room the monthly ZIP copy needs. */
+export function useStorageRoom() {
+  return useQuery<StorageRoom>({ queryKey: [BACKUPS_KEY, 'storage'], queryFn: fetchStorageRoom, staleTime: 30_000 });
+}
+
+/** Text of a failed request: the page's own text for a known code, else what the server says. */
+export function useErrorText(): (err: unknown) => string {
+  const t = useT();
+  return (err) => {
+    const key = restoreErrorKey(err instanceof ApiError ? err.code : undefined);
+    const text = key ? t(key) : '{';
+    return text.includes('{') ? errorMessage(err) : text; // texts with placeholders belong to the guided restore
+  };
+}
+
 /** A write of this page: success text, everything on the page is loaded again, errors as a toast. */
 export function useBackupWrite<V, R = unknown>(write: (vars: V) => Promise<R>, done?: (result: R, vars: V) => string | void) {
   const qc = useQueryClient();
+  const errorText = useErrorText();
   return useMutation({
     mutationFn: write,
     onSuccess: (r, vars) => { const text = done?.(r, vars); if (text) toast.success(text); },
-    onError: (err: Error) => toast.error(errorMessage(err)),
+    onError: (err: Error) => toast.error(errorText(err)),
     onSettled: () => qc.invalidateQueries({ queryKey: [BACKUPS_KEY] }),
   });
 }
 
+/** Asks with the room the monthly ZIP copy needs, then creates the schedules that are missing. */
 export function useRecommendedSetup() {
   const t = useT();
-  return useBackupWrite(
+  const fmt = useFmt();
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const setup = useBackupWrite(
     (_: void) => api.post<{ created: unknown[] }>('/admin/backups/schedules/recommended', {}),
     (r) => (r.created.length ? t('arx_bk_recommended_created').replace('{n}', String(r.created.length)) : t('arx_bk_recommended_exists')),
   );
+  return {
+    isPending: setup.isPending,
+    ask: async () => {
+      const room = await qc.fetchQuery({ queryKey: [BACKUPS_KEY, 'storage'], queryFn: fetchStorageRoom }).catch(() => null);
+      const fits = !room || room.storageBudgetBytes === null ? t('bks_no_budget')
+        : room.copy.fits ? t('bks_copy_fits') : fill(t('bks_copy_missing'), { size: fmt.bytes(room.copy.missingBytes) });
+      if (await confirm({
+        title: t('bkp_setup_title'), message: `${fill(t('bkp_setup_msg'), { size: fmt.bytes(room?.copy.expectedBytes ?? null) })} ${fits}`,
+        confirmLabel: t('bkp_setup_ok'), tone: 'primary',
+      })) setup.mutate();
+    },
+  };
 }
 
 const deleteArchive = (key: string) => api.delete(`/admin/backups/archive?key=${encodeURIComponent(key)}`);

@@ -2,6 +2,7 @@ import { CronJob } from 'cron';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { prisma, notifyUserInbox, recalculateAllUsedBytes } from '@coremail/storage';
 import { runRetentionPolicies, previewRetentionPolicy, type RetentionRunResult, type RetentionPreview } from '../retention/worker.js';
 import { createLogger, getRedisClient } from '@coremail/core';
@@ -18,14 +19,15 @@ import { runInBackground, classifyError, type JobOutcome } from './run-helpers.j
 import { runSystemBackup } from './system-backup.js';
 import { currentHost, JobHeartbeat } from './job-progress.js';
 import { dailyExpiry, expireRuns } from './backup-runs.js';
+import { gbText, storageRoom } from './storage-budget.js';
+import { resumeImport } from '../store/import.js';
+import { claimOne } from '../store/lease.js';
 import { startStoreCheck } from '../store/check.js';
 import { GcRefusedError, startGc } from '../store/gc.js';
-import { shareStore, StoreBusyError, WAIT_MS, type Lease } from '../store/lease.js';
-import { collectorActive } from '../store/runs.js';
 import { startStoreVerify } from '../store/verify.js';
-import { knownFromPrevious, objectsToRenew, runMailboxSnapshot, snapshotKeys, SnapshotRefusedError, type SnapshotTarget } from '../store/snapshot.js';
+import { holdStore, knownFromPrevious, runMailboxSnapshot, snapshotKeys, SnapshotRefusedError, type SnapshotTarget, type StoreHold } from '../store/snapshot.js';
 import type { BackupStore } from '../store/io.js';
-import { backupStore, bucketLockState, collectorAccess, loadObjectLockSettings } from '../upload/s3.js';
+import { backupStore, bucketLockState, collectorAccess, loadObjectLockSettings, openBackupDownload } from '../upload/s3.js';
 import { ObjectLockUnverifiedError, snapshotLocks, type ObjectLockSettings } from '../upload/object-lock.js';
 
 export { classifyError, type JobOutcome } from './run-helpers.js';
@@ -172,10 +174,29 @@ export function startBackupScheduler() {
 const GC_RETRY_MS = 10 * 60_000;
 const GC_RETRIES = 36; // 6 hours: a nightly backup still running at 04:30 must not keep the collector away for good
 
-/** After the daily expiry: collector, data check, structure check. Nothing before the first incremental backup. */
+/**
+ * After the daily expiry: collector, data check, structure check, then the import of old ZIP backups that is not
+ * finished (archives whose lock has ended). Nothing before the first incremental backup.
+ */
 export async function dailyStoreCare(retryMs = GC_RETRY_MS): Promise<void> {
   if (!(await prisma.backupStoreRun.findFirst({ select: { id: true } }))) return;
   const store = backupStore();
+  // an import in progress pauses between two archives while this is held
+  const wanted = await claimOne('gc-wanted').catch(() => null);
+  try { await collect(store, retryMs); } finally { await wanted?.release(); }
+  const damaged = await (await startStoreVerify(store, 'CRON'))?.done ?? 0;
+  const recent = await prisma.backupStoreRun.findFirst({ where: { kind: 'check', status: { not: 'RUNNING' }, startedAt: { gte: new Date(Date.now() - 20 * 3_600_000) } }, select: { id: true } });
+  if (damaged || !recent) await (await startStoreCheck(store, 'CRON', notifyStoreCheckProblem))?.done;
+  await resumeStoreImport();
+}
+
+/** Goes on with an interrupted import, or with what it left for later; the structure check follows it. */
+export async function resumeStoreImport(): Promise<boolean> {
+  const store = backupStore();
+  return (await resumeImport(store, { onImported: () => startStoreCheck(store, 'AFTER_RUN', notifyStoreCheckProblem) })) !== null;
+}
+
+async function collect(store: BackupStore, retryMs: number): Promise<void> {
   for (let i = 0; i <= GC_RETRIES; i++) {
     try {
       await (await startGc(store, collectorAccess(), { triggeredBy: 'CRON', dryRun: false, onProblem: notifyGcProblem })).done;
@@ -186,9 +207,6 @@ export async function dailyStoreCare(retryMs = GC_RETRY_MS): Promise<void> {
       await new Promise((r) => setTimeout(r, retryMs));
     }
   }
-  const damaged = await (await startStoreVerify(store, 'CRON'))?.done ?? 0;
-  const recent = await prisma.backupStoreRun.findFirst({ where: { kind: 'check', status: { not: 'RUNNING' }, startedAt: { gte: new Date(Date.now() - 20 * 3_600_000) } }, select: { id: true } });
-  if (damaged || !recent) await (await startStoreCheck(store, 'CRON', notifyStoreCheckProblem))?.done;
 }
 
 /** 9.3: a clear start-up warning when no automatic mailbox backup is configured. */
@@ -212,28 +230,6 @@ export async function assertSnapshotPossible(): Promise<ObjectLockSettings | nul
   if (!lock.enabled) return null;
   if (!(await bucketLockState()).available) throw new SnapshotRefusedError();
   return lock;
-}
-
-/** A run's hold on the store, for all its mailboxes, and the objects it must store again (read after the lease: the list no longer changes). */
-interface StoreHold { lease: Lease; renew: Map<string, boolean> }
-
-const HOLD_POLL_MS = 2_000;
-
-/** Waits for the collector: for its lock, and for its row in the database should Redis have lost the lock. */
-async function holdStore(store: BackupStore, onWait: () => unknown): Promise<StoreHold> {
-  for (const until = Date.now() + WAIT_MS; ;) {
-    const lease = await shareStore({ onWait });
-    try {
-      if (!(await collectorActive())) return { lease, renew: await objectsToRenew(store) };
-    } catch (err) {
-      await lease.release();
-      throw err;
-    }
-    await lease.release();
-    if (Date.now() >= until) throw new StoreBusyError();
-    await onWait();
-    await new Promise((r) => setTimeout(r, HOLD_POLL_MS));
-  }
 }
 
 /**
@@ -271,6 +267,26 @@ async function snapshotMailbox(
   }
 }
 
+/** An archive of the monthly copy that does not read back; `left` = its objects that could not be deleted. */
+class CopyNotReadableError extends Error {
+  constructor(cause: unknown, readonly left: string[]) {
+    super(`Die Kopie ließ sich nach dem Schreiben nicht fehlerfrei zurücklesen — die vorige bleibt (${cause instanceof Error ? cause.message : String(cause)})`, { cause });
+  }
+}
+
+/** Reads an archive back from the storage, decrypted, and compares it with the hash taken while it was written. */
+async function assertReadBack(stored: { key: string; sha256: string; extraKeys: string[] }, onProgress: () => unknown): Promise<void> {
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of (await openBackupDownload(stored.key)).stream) { hash.update(chunk as Buffer); void onProgress(); }
+    if (hash.digest('hex') !== stored.sha256) throw new Error('SHA-256 stimmt nicht überein');
+  } catch (err) {
+    const keys = [stored.key, ...stored.extraKeys];
+    // the failed job names what could not be deleted (Object Lock), so that expiry tries again
+    throw new CopyNotReadableError(err, await deleteArchive(stored.key).then(() => [], () => keys));
+  }
+}
+
 /** Columns of a mailbox job whose backup lacks messages that could not be read. */
 const incomplete = (skipped: number) => (skipped ? { errorClass: 'PARTIAL', errorMsg: skippedNote(skipped) } : {});
 
@@ -292,7 +308,7 @@ async function checkStoreAfterRun(store: BackupStore): Promise<void> {
 
 /** Starts the backup of a schedule (scope full / user / system); null for an invalid row. */
 export async function startScheduleBackup(schedule: ScheduleRow, triggeredBy: 'CRON' | 'MANUAL'): Promise<{ jobId: string; done: Promise<JobOutcome> } | null> {
-  if (schedule.scope === 'full') return runFullBackup({ triggeredBy, scheduleId: schedule.id, format: schedule.format === 'snapshot' ? 'snapshot' : 'zip' });
+  if (schedule.scope === 'full') return runFullBackup({ triggeredBy, scheduleId: schedule.id, format: schedule.format === 'snapshot' ? 'snapshot' : 'zip', secondCopy: schedule.secondCopy === true });
   if (schedule.scope === 'system') return runSystemBackup({ triggeredBy, scheduleId: schedule.id });
   if (schedule.scope === 'user' && schedule.targetUserId) {
     return runSingleMailboxBackup({
@@ -305,9 +321,9 @@ export async function startScheduleBackup(schedule: ScheduleRow, triggeredBy: 'C
   return null;
 }
 
-/** lastStatus of a schedule for a finished run: COMPLETED, PARTIAL (some mailboxes failed) or FAILED. */
-export function scheduleStatusOf(o: Pick<JobOutcome, 'status' | 'failed'>): 'COMPLETED' | 'PARTIAL' | 'FAILED' {
-  if (o.status === 'FAILED') return 'FAILED';
+/** lastStatus of a schedule for a finished run: COMPLETED, PARTIAL (some mailboxes failed), FAILED or SKIPPED. */
+export function scheduleStatusOf(o: Pick<JobOutcome, 'status' | 'failed'>): 'COMPLETED' | 'PARTIAL' | 'FAILED' | 'SKIPPED' {
+  if (o.status !== 'COMPLETED') return o.status;
   return o.failed > 0 ? 'PARTIAL' : 'COMPLETED';
 }
 
@@ -323,7 +339,7 @@ export async function finishScheduleRun(schedule: ScheduleRow, outcome: JobOutco
     where: { id: schedule.id },
     data: { lastRunAt: new Date(), lastStatus: status, lastJobId: outcome.jobId },
   }).catch((err: unknown) => log.warn({ err, scheduleId: schedule.id }, 'Schedule status update failed'));
-  if (status !== 'FAILED') {
+  if (status !== 'FAILED' && status !== 'SKIPPED') {
     try {
       const cur = await prisma.backupSchedule.findUnique({
         where: { id: schedule.id },
@@ -590,8 +606,10 @@ export async function fullBackupMailboxes(): Promise<FullBackupMailbox[]> {
  * v3.18.26 fix: writes ONE master job upfront with status=RUNNING, then
  * child jobs per mailbox. The frontend immediately sees a RUNNING job.
  */
-export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot' } = {}): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
+export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot'; secondCopy?: boolean } = {}): Promise<{ jobId: string; done: Promise<JobOutcome> }> {
   const format = opts.format ?? 'zip';
+  // the monthly ZIP copy: written only when it fits, every archive read back before it counts
+  const copy = opts.secondCopy ? { secondCopy: true } : {};
   // an admin gets the reason at once; a scheduled run becomes a failed run with a notice (below)
   if (format === 'snapshot' && opts.triggeredBy !== 'CRON') await assertSnapshotPossible();
   const startedAt = new Date();
@@ -609,9 +627,20 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
   const work = async (): Promise<JobOutcome> => {
     const hb = new JobHeartbeat(async (meta, progress) => {
       await prisma.backupJob.update({ where: { id: masterJob.id }, data: { progressMeta: meta as never, ...(progress !== undefined ? { progress } : {}) } });
-    }, { phase: 'user-export' }).start();
+    }, { phase: 'user-export', ...copy }).start();
     let hold: StoreHold | null = null;
     try {
+      const room = opts.secondCopy ? await storageRoom() : null;
+      if (room && !room.copy.fits) {
+        const errorMsg = `Zu wenig Speicher für die ZIP-Kopie: es fehlen ${gbText(room.copy.missingBytes)} (erwartete Größe ${gbText(room.copy.expectedBytes)}, belegt ${gbText(room.usedBytes)} von ${gbText(room.storageBudgetBytes!)}, Reserve für die täglichen Sicherungen ${gbText(room.reserveBytes)})`;
+        const meta = hb.stop();
+        await prisma.backupJob.update({
+          where: { id: masterJob.id },
+          data: { status: 'SKIPPED', errorMsg, completedAt: new Date(), durationMs: Date.now() - startedAt.getTime(), progressMeta: { ...meta, phase: 'skipped', missingBytes: room.copy.missingBytes } as never },
+        });
+        log.warn({ masterJobId: masterJob.id, missingBytes: room.copy.missingBytes }, 'Monthly ZIP copy skipped: not enough room');
+        return { jobId: masterJob.id, status: 'SKIPPED', total: 0, failed: 0, errorMsg };
+      }
       if (format === 'snapshot') await assertSnapshotPossible();
       const store = format === 'snapshot' ? backupStore() : null; // one S3 client for the run
       if (store) hold = await holdStore(store, () => hb.update({ phase: 'wait' }));
@@ -633,7 +662,7 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
         );
 
         const childStarted = new Date();
-        const childMeta = { parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email };
+        const childMeta = { parentJobId: masterJob.id, mailboxId: user.mailboxId, email: user.email, ...copy };
         let planned: { jobId: string; extraKeys: string[] } | null = null;
         /** The mailbox's job: created when it ends, for an incremental backup already before its first upload. */
         const saveChild = async (data: ChildColumns): Promise<string> => {
@@ -665,6 +694,7 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
             const fileSize = (await stat(outPath).catch(() => null))?.size ?? 0;
             // Stored encrypted under <s3Key>.enc; the plaintext temp file is removed even on failure
             const stored = await storeArchive(outPath, s3Key, 'application/zip', catalogue, async () => ({ mailboxId: user.mailboxId, userId: user.userId, owner: user.email }));
+            if (opts.secondCopy) await assertReadBack(stored, () => hb.touch());
             part = {
               columns: { downloadUrl: stored.key, sizeBytes: BigInt(fileSize), messageCount, sha256: stored.sha256, ...incomplete(catalogue.skipped) },
               meta: stored.extraKeys.length ? { extraKeys: stored.extraKeys } : {},
@@ -685,7 +715,7 @@ export async function runFullBackup(opts: RunOpts & { format?: 'zip' | 'snapshot
           failed++;
           log.error({ err, userId: user.userId, mailboxId: user.mailboxId }, 'Mailbox backup failed');
           // the planned keys stay on the job: the clean-up after the error may have failed too
-          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys ?? unverifiedKeys(err);
+          const extraKeys = (planned as { extraKeys: string[] } | null)?.extraKeys ?? (err instanceof CopyNotReadableError ? err.left : unverifiedKeys(err));
           await saveChild({
             status: 'FAILED', errorMsg: err instanceof Error ? err.message : String(err), errorClass: classifyError(err), completedAt: new Date(),
             progressMeta: { phase: 'failed', ...childMeta, ...(extraKeys ? { extraKeys } : {}) },

@@ -86,6 +86,11 @@ test('jobs list: restore summary, scope labels, restore / download rules', () =>
   assert.equal(restoreSummary({ imported: 0, duplicates: 0, contactsImported: 0, contactGroupsImported: 0, contactsDuplicates: 2, addressBookFailed: 1 }),
     '0 wiederhergestellt · Kontakte wiederhergestellt: 0, Kontaktlisten: 0, übersprungen (bereits vorhanden): 2 · 1 Kontakte/Kontaktlisten fehlgeschlagen');
   assert.ok(!String(restoreSummary({ imported: 1, duplicates: 0, contactsImported: 0 })).includes('Kontakte'), 'no address book line for an archive without one');
+  assert.equal(restoreSummary({ imported: 1, duplicates: 0, notesImported: 2, tasksImported: 0, tasksDuplicates: 3, tasksFailed: 1 }),
+    '1 wiederhergestellt · Notizen wiederhergestellt: 2, übersprungen (bereits vorhanden): 0 · Aufgaben wiederhergestellt: 0, übersprungen (bereits vorhanden): 3 · 1 Aufgaben fehlgeschlagen');
+  // a restore of notes only says nothing about messages
+  assert.equal(restoreSummary({ imported: 0, duplicates: 0, targetFolder: 'x', notesImported: 1, source: { kind: 'items', itemKind: 'notes' } }), 'Notizen wiederhergestellt: 1, übersprungen (bereits vorhanden): 0');
+  assert.equal(restoreSummary({ imported: 0, duplicates: 0, source: { kind: 'items', itemKind: 'notes' } }), null);
   assert.equal(restoreSummary({ phase: 'done', current: 3 }), null);
   assert.equal(restoreSummary(null), null);
   assert.equal(canRestoreJob({ status: 'COMPLETED', downloadUrl: 'mailbox/u1/1.zip.enc', scope: 'user' }), true);
@@ -111,6 +116,12 @@ test('automation: recommended setup needed until full + system schedules are ena
   assert.equal(needsRecommendedSetup([full]), true);
   assert.equal(needsRecommendedSetup([full, { ...system, enabled: false }]), true);
   assert.equal(needsRecommendedSetup([full, system]), false);
+  const copy = { ...full, cron: '0 5 1 * *', format: 'zip', secondCopy: true };
+  assert.equal(needsRecommendedSetup([copy, system]), true, 'the monthly copy is no nightly backup');
+  assert.equal(needsRecommendedSetup([{ ...full, format: 'snapshot' }, system]), true, 'the second copy is missing');
+  assert.equal(needsRecommendedSetup([{ ...full, format: 'snapshot' }, system, copy]), false);
+  assert.equal(needsRecommendedSetup([{ ...full, format: 'snapshot' }, system, { ...copy, enabled: false }]), false, 'a copy that is switched off is not offered again');
+  assert.equal(backupCoverage([copy])[0]!.state, 'missing');
 
   const none = backupCoverage([]);
   assert.deepEqual(none.map((c) => c.state), ['missing', 'missing', 'missing', 'manual', 'manual', 'manual']);
@@ -152,11 +163,14 @@ test('incremental backups: key, source size and label, schedule format kept', ()
   assert.equal(canRestoreJob(job), true);
   assert.equal(formatLabel('snapshot', 'Incremental'), 'Incremental');
   assert.equal(formatLabel('mbox', 'Incremental'), 'MBOX');
-  const full = { scope: 'full', format: 'snapshot' };
-  assert.equal(scheduleFormat(full, 'full', 'snapshot'), 'snapshot');
-  assert.equal(scheduleFormat(full, 'user', 'snapshot'), 'snapshot');
-  assert.equal(scheduleFormat(full, 'system', 'snapshot'), 'pgdump');
-  assert.equal(scheduleFormat(null, 'full', 'zip'), 'zip');
-  assert.equal(scheduleFormat({ scope: 'user', format: 'mbox' }, 'full', 'mbox'), 'zip');
-  assert.equal(scheduleFormat({ scope: 'system', format: 'pgdump' }, 'user', 'pgdump'), 'zip');
+});
+
+test('a new schedule is incremental, editing an existing one keeps its format', () => {
+  assert.deepEqual(['full', 'user', 'system'].map((scope) => scheduleFormat(null, scope)), ['snapshot', 'snapshot', 'pgdump']);
+  assert.equal(scheduleFormat({ scope: 'full', format: 'zip' }, 'full'), 'zip');
+  assert.equal(scheduleFormat({ scope: 'user', format: 'mbox' }, 'user'), 'mbox');
+  assert.equal(scheduleFormat({ scope: 'full', format: 'snapshot' }, 'user'), 'snapshot');
+  assert.equal(scheduleFormat({ scope: 'full', format: 'zip' }, 'system'), 'pgdump');
+  assert.equal(scheduleFormat({ scope: 'user', format: 'mbox' }, 'full'), 'zip');
+  assert.equal(scheduleFormat({ scope: 'system', format: 'pgdump' }, 'user'), 'snapshot');
 });
