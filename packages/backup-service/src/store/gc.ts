@@ -22,7 +22,7 @@ import { readIndexRows } from '../catalogue/index-file.js';
 import { restoreTempDir } from '../restore/job.js';
 import { RUNNING_STATUSES } from '../scheduler/job-progress.js';
 import { objectState } from './verify.js';
-import { isRefusal, storeMovedAt, storePlace } from '../upload/s3.js';
+import { isLockedOrForbidden, storeMovedAt, storePlace } from '../upload/s3.js';
 import { LockLostError } from '../scheduler/locks.js';
 import { OBJECTS_PREFIX, objectNamer, ownObjects, PENDING_KEY, REPAIR_KEY } from './object-codec.js';
 import { DeleteUnansweredError, readWorkList, writeWorkList, type BackupStore } from './io.js';
@@ -275,7 +275,7 @@ export async function collect(
       } catch (err) {
         if (err instanceof LockLostError || err instanceof DeleteUnansweredError) throw err;
         // says nothing about the other versions
-        if (isRefusal(err)) r.versionsRefused++; else failed ??= err;
+        if (isLockedOrForbidden(err)) r.versionsRefused++; else failed ??= err;
         continue;
       }
       r.versions++;
@@ -394,6 +394,7 @@ export async function startGc(store: BackupStore, access: GcAccess, o: GcOptions
       }
     }
     await auditPass(runId, o, r, problem).catch((err: unknown) => log.error({ err, runId }, 'Collector pass not audited'));
+    if (r.versionsRefused) log.warn({ runId, versionsRefused: r.versionsRefused }, 'The backup storage keeps replaced versions: still locked there, or the account may not delete versions');
     log.info({ runId, dryRun: o.dryRun, ...r, problem }, 'Collector pass finished');
     if (problem && !o.dryRun) await o.onProblem?.(problem);
     return r;

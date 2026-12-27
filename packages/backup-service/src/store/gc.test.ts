@@ -825,6 +825,13 @@ test('versions: replaced ones go when the waiting time is over, the storage lets
   const refused = await gc();
   assert.deepEqual([versions(), refused.failed, refused.versionsRefused, refused.row['status'], refused.problems.length], [2, 0, 1, 'COMPLETED', 0]);
   old.refused = false;
+  // a store that answers 400 for a lock; 429 is a failure, not a lock
+  for (const [status, want] of [[400, [0, 1, 'COMPLETED']], [429, [1, 0, 'FAILED']]] as const) {
+    s3Delete.hook = () => status;
+    const r = await gc();
+    assert.deepEqual([r.failed, r.versionsRefused, r.row['status'], versions()], [...want, 2]);
+  }
+  s3Delete.hook = null;
   const good = s3Objects.get(keyOf('one'))!;
   const current = versionsOf(keyOf('one'))[1]!;
   const damaged = Buffer.from(good);

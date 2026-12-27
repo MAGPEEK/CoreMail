@@ -45,6 +45,9 @@ export function isRefusal(err: unknown): boolean {
   return status >= 400 && status < 500 && status !== 408;
 }
 
+/** The storage does not let a version go: 403, some stores answer 400 for a lock. Not 401 or 429: those are failures. */
+export const isLockedOrForbidden = (err: unknown): boolean => [400, 403].includes(httpStatusOf(err) ?? 0);
+
 let _versioning: { at: number; keeps: boolean } | null = null;
 const VERSIONING_TTL_MS = 5 * 60_000;
 let _versioningUnreadable = false; // logged once, not once per deleted key

@@ -455,14 +455,15 @@ deleted only when all of this is true:
   real pass, after an incremental backup and when any index changed;
 - its name was made with a key of this installation; any other file under `objects/` stays.
 
-What the storage refuses to delete is counted (`failed`) and reported; the pass goes on with the others and a later one
+An object the storage refuses to delete is counted (`failed`) and reported; the pass goes on with the others and a later one
 tries again. Until then such objects count towards the limit above.
 
 On a bucket that keeps versions the clean-up deletes an object with all its versions. It also deletes copies
 that a newer one of the same object, or of the clean-up's own lists, replaced more than
 `BACKUP_GC_GRACE_DAYS` ago (`versions` and `versionBytes` in the result) —
 of a message only after the current copy was read and found intact. These are not part of the
-limit and not of a dry run. A pass spends at most about an hour on them, so that backups do not wait too
+limit and not of a dry run. Those the storage does not let go (a lock or a retention rule of the bucket, or a missing
+right) are counted in `versionsRefused` with one warning in the log; the pass does not fail because of them. A pass spends at most about an hour on them, so that backups do not wait too
 long; the next pass goes on where it stopped (`versionCursor`).
 
 A pass ends without deleting anything when an index cannot be read, decrypted or is incomplete, when
