@@ -4,6 +4,7 @@
  * docs/webmail-policies.md.
  *
  *   GET|PUT /api/v1/admin/webmail-policies                 server level
+ *   GET     /api/v1/admin/webmail-policies/exceptions      domains and mailboxes with own values
  *   GET|PUT /api/v1/admin/webmail-policies/domains/:id     domain level
  *   GET|PUT /api/v1/admin/webmail-policies/users/:id       user level
  *
@@ -22,13 +23,14 @@ import { Router, type Router as RouterType, type Request, type Response } from '
 import { z } from 'zod';
 import { createLogger } from '@coremail/core';
 import {
-  prisma, readWebmailPolicyLevel, updateWebmailPolicy, WEBMAIL_FEATURES, SWITCH_SETTINGS, EXTERNAL_IMAGE_MODES,
+  prisma, readWebmailPolicyLevel, listWebmailPolicyExceptions, updateWebmailPolicy, WEBMAIL_FEATURES, SWITCH_SETTINGS, EXTERNAL_IMAGE_MODES,
   CONTENT_KEYS, MAX_UPLOAD_MB_LIMIT,
   type PolicyScope, type WebmailPolicyLevel, type WebmailPolicyPatch, type WebmailPolicyView,
 } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { canAccess, canManageAccount } from '../../lib/rbac.js';
-import { requireInScope } from '../../middleware/admin-scope.js';
+import { requireInScope, scopeOf } from '../../middleware/admin-scope.js';
+import { isScoped, scopeDomainIds } from '../../lib/admin-scope.js';
 import { audit, auditContext } from '../../lib/audit.js';
 
 const log = createLogger('admin:webmail-policies');
@@ -124,6 +126,15 @@ adminWebmailPoliciesRouter.get('/', serversArea, async (_req: Request, res: Resp
 
 adminWebmailPoliciesRouter.put('/', serversArea, async (req: Request, res: Response) => {
   await update(req, res, { level: 'global' }, 'server');
+});
+
+// Needs the server area; mailbox addresses only for readers of the recipients area.
+adminWebmailPoliciesRouter.get('/exceptions', serversArea, async (req: Request, res: Response) => {
+  const scope = scopeOf(req);
+  const all = await listWebmailPolicyExceptions(scopeDomainIds(scope));
+  const seesMailboxes = canAccess(req.apiUser!.role, 'recipients', 'GET', isScoped(scope));
+  const items = seesMailboxes ? all : all.filter((e) => e.level === 'domain');
+  res.json({ total: all.length, items });
 });
 
 // ── Domain level ──────────────────────────────────────────────────────────────

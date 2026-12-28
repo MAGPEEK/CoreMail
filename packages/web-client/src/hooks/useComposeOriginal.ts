@@ -94,10 +94,11 @@ export function useOriginalAsAttachment(o: {
         done = true;
         add.current([new File([blob], originalEmlName(subject), { type: 'message/rfc822' })]);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
         done = true;
-        toast.error(translate('settings_quote_attach_failed'));
+        const blocked = translate('attachment_type_blocked');
+        toast.error(err instanceof Error && err.message === blocked ? blocked : translate('settings_quote_attach_failed'));
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => {

@@ -29,7 +29,7 @@ import { prisma } from './prisma/index.js';
 import { authRedis } from './auth/redis.js';
 import { publishUserAuthChange } from './auth/invalidation.js';
 import { announceUserEvent } from './realtime/announce.js';
-import { normalizeExtensionList } from './file-types.js';
+import { invalidExtensions, normalizeExtensionList } from './file-types.js';
 import {
   SWITCH_SETTINGS, SERVER_SWITCH_SETTINGS, inheritAllSwitches, mapKeys, resolveSwitch, resolveValue,
   switchFromColumn, switchToColumn,
@@ -179,6 +179,9 @@ export function assertPolicyPatch(level: PolicyScope['level'], patch: WebmailPol
     const v = c[key];
     if (v === null && level === 'global') throw new RangeError(`${key}: the server level needs a list`);
     if (v !== undefined && v !== null && !Array.isArray(v)) throw new RangeError(`${key}: a list of file extensions is required`);
+    // refused, not dropped: the admin would believe the type is blocked
+    const bad = Array.isArray(v) ? invalidExtensions(v) : [];
+    if (bad.length > 0) throw new RangeError(`${key}: '${bad[0]}' is not a file extension`);
   }
   if (c.maxUploadMb !== undefined && c.maxUploadMb !== null
     && (!Number.isInteger(c.maxUploadMb) || c.maxUploadMb < 1 || c.maxUploadMb > MAX_UPLOAD_MB_LIMIT)) {
@@ -391,6 +394,43 @@ export async function readWebmailPolicyLevel(scope: PolicyScope): Promise<Webmai
     effective: resolved.effective,
     sources: resolved.sources,
   };
+}
+
+/** A domain or mailbox with own values: the settings it does not inherit. */
+export interface WebmailPolicyException {
+  level: 'domain' | 'user';
+  id: string;
+  /** Domain name or mailbox address. */
+  name: string;
+  features: Partial<Record<WebmailFeature, 'on' | 'off'>>;
+  content: ContentKey[];
+}
+
+/** Domains (first) and mailboxes that set own values, by name; `domainIds` limits them (null = all). */
+export async function listWebmailPolicyExceptions(domainIds: readonly string[] | null = null): Promise<WebmailPolicyException[]> {
+  const rows = (await prisma.webmailPolicy.findMany() as unknown as PolicyRow[]).filter((r) => r.id !== GLOBAL_WEBMAIL_POLICY_ID);
+  const own = rows.map((row) => ({ row, level: levelOf(row) })).filter(({ level }) =>
+    WEBMAIL_FEATURES.some((f) => level.features[f] !== 'inherit') || CONTENT_KEYS.some((k) => level.content[k] !== null));
+  const ids = (key: 'domainId' | 'userId') => own.map(({ row }) => row[key]).filter((id): id is string => !!id);
+  const [domains, users] = await Promise.all([
+    prisma.domain.findMany({ where: { id: { in: ids('domainId') } }, select: { id: true, name: true } }),
+    prisma.user.findMany({ where: { id: { in: ids('userId') } }, select: { id: true, email: true, domainId: true } }),
+  ]);
+  const inScope = (domainId: string) => domainIds === null || domainIds.includes(domainId);
+  const names = new Map<string, string>([
+    ...domains.filter((d) => inScope(d.id)).map((d) => [d.id, d.name] as const),
+    ...users.filter((u) => inScope(u.domainId)).map((u) => [u.id, u.email] as const),
+  ]);
+  return own.flatMap(({ row, level }): WebmailPolicyException[] => {
+    const id = row.userId ?? row.domainId;
+    const name = id ? names.get(id) : undefined;
+    if (!id || !name) return [];
+    return [{
+      level: row.userId ? 'user' : 'domain', id, name,
+      features: Object.fromEntries(Object.entries(level.features).filter(([, v]) => v !== 'inherit')),
+      content: CONTENT_KEYS.filter((k) => level.content[k] !== null),
+    }];
+  }).sort((a, b) => a.level.localeCompare(b.level) || a.name.localeCompare(b.name));
 }
 
 async function usersInScope(scope: PolicyScope): Promise<Array<{ id: string; domainId: string }>> {

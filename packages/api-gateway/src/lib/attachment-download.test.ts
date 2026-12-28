@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable, Writable } from 'node:stream';
 import {
-  readableMailboxWhere, createAttachmentDownloadHandler, contentDisposition, safeContentType, attachmentVerdict,
+  readableMailboxWhere, createAttachmentDownloadHandler, contentDisposition, safeContentType, attachmentVerdict, refuseBlockedRaw,
   type AttachmentPolicy, type DownloadableAttachment,
 } from './attachment-download.js';
 
@@ -185,6 +185,45 @@ test('policy: an unreadable policy fails closed (503)', async () => {
   await handler({ apiUser: { userId: 'u1' }, params: { id: 'a1' }, query: {} } as never, res as never);
   await res.done;
   assert.equal(res.statusCode, 503);
+});
+
+/** A mail with one attachment. */
+const mailWith = (filename: string, mimeType: string, body: Buffer): Buffer => Buffer.from([
+  'From: a@x.test', 'To: b@x.test', 'Subject: t', 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary=b1', '',
+  '--b1', 'Content-Type: text/plain', '', 'hello',
+  '--b1', `Content-Type: ${mimeType}; name="${filename}"`, `Content-Disposition: attachment; filename="${filename}"`,
+  ...(mimeType === 'message/rfc822' ? ['', body.toString('latin1')] : ['Content-Transfer-Encoding: base64', '', body.toString('base64')]),
+  '--b1--', '',
+].join('\r\n'), 'latin1');
+
+test('policy: the whole message is refused when it carries a blocked type, also inside an attached mail', async () => {
+  const raw = async (mail: Buffer, policyFor: () => Promise<AttachmentPolicy>) => {
+    const answer: { status?: number; code?: unknown } = {};
+    const res = { status(s: number) { answer.status = s; return res; }, json(b: Record<string, unknown>) { answer.code = b['code']; } };
+    const refused = await refuseBlockedRaw({} as never, res as never, mail, { policyFor, warn: () => undefined });
+    return { refused, ...answer };
+  };
+  const blocked = async () => ({ ...NONE, blockedExtensions: ['exe'] });
+  const refusal = { refused: true, status: 403, code: 'ATTACHMENT_BLOCKED' };
+  const exe = mailWith('a.exe', 'application/octet-stream', Buffer.from('MZ'));
+  assert.deepEqual(await raw(exe, blocked), refusal);
+  assert.deepEqual(await raw(mailWith('a.pdf', 'application/pdf', Buffer.from('MZ\x90\0')), blocked), refusal, 'disguised as a PDF');
+  assert.deepEqual(await raw(mailWith('fwd.eml', 'message/rfc822', exe), blocked), refusal, 'attached mail');
+  assert.deepEqual(await raw(mailWith('fwd.eml', 'application/octet-stream', exe), blocked), refusal, 'attached mail by name');
+  assert.deepEqual(await raw(mailWith('a.pdf', 'application/pdf', Buffer.from('%PDF')), blocked), { refused: false });
+  assert.deepEqual(await raw(exe, async () => NONE), { refused: false });
+  assert.equal((await raw(exe, async () => { throw new Error('db down'); })).status, 503);
+});
+
+test('policy: an attached mail is downloaded byte-exact, or refused when it carries a blocked type', async () => {
+  const eml = { ...pdf, filename: 'fwd.eml', mimeType: 'message/rfc822' };
+  const policy = { ...NONE, blockedExtensions: ['exe'] };
+  const bad = await callWithPolicy(eml, mailWith('a.exe', 'application/octet-stream', Buffer.from('MZ')), policy);
+  assert.equal(bad.statusCode, 403);
+  const good = mailWith('a.pdf', 'application/pdf', Buffer.from('%PDF'));
+  const ok = await callWithPolicy(eml, good, policy);
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.body.toString('latin1'), good.toString('latin1'));
 });
 
 test('contentDisposition strips control characters and quotes', () => {

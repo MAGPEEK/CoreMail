@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useAuthStore, takeLegacyRefreshToken } from '../store/auth.js';
 import toast from 'react-hot-toast';
+import { translate } from '../i18n/useT.js';
 import { apiErrorFromBody } from '../lib/errors.js';
 import { isWebmailDisabled, refreshFailureVerdict, refreshBackoffMs, shouldRefreshOn401 } from '../lib/authRetry.js';
 import { enrolmentRedirectTarget, isMfaEnrolmentRequired } from '../lib/mfaEnforcement.js';
@@ -261,17 +262,22 @@ export async function fetchEventTicket(): Promise<string | null> {
 
 // ── Binary / text downloads without tokens in URLs ───────────────────────────
 
+async function downloadError(res: Response): Promise<Error> {
+  const body = await res.json().catch(() => null) as { code?: string } | null;
+  return new Error(body?.code === 'ATTACHMENT_BLOCKED' ? translate('attachment_type_blocked') : `HTTP ${res.status}`);
+}
+
 /** Fetches an authenticated API resource as a Blob (Authorization header, no `?token=`). */
 export async function fetchBlob(path: string): Promise<Blob> {
   const res = await apiFetch(path);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await downloadError(res);
   return res.blob();
 }
 
 /** Fetches an authenticated API resource as text. */
 export async function fetchText(path: string): Promise<string> {
   const res = await apiFetch(path, { headers: { Accept: 'text/plain, message/rfc822, */*' } });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw await downloadError(res);
   return res.text();
 }
 

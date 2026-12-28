@@ -22,8 +22,7 @@ server  →  domain  →  mailbox (user)
 - **Upload limit**: a domain or mailbox value is capped by the server value (the server decides
   then). The global maximum message size still caps every message.
 
-Every effective value comes with its **source** — `default`, `global`, `domain` or `user` — which
-the BCP shows as "Grund".
+Every effective value comes with its **source** in the API — `default`, `global`, `domain` or `user`.
 
 Storage: table `webmail_policies` (one row per level — id `global`, or `domainId` / `userId`;
 deleted with the domain or user) and `trusted_image_senders`. The schema change is additive.
@@ -33,9 +32,9 @@ deleted with the domain or user) and `trusted_image_senders`. The schema change 
 | Switch            | Webmail (hidden)                                    | Enforced on the server                                                |
 |-------------------|-----------------------------------------------------|-----------------------------------------------------------------------|
 | `calendar`        | rail entry, page, calendar settings                 | `/api/v1/calendar/*`; CalDAV calendars `/dav/calendars/<id>/<calendar>/` (403; the calendar home stays open while tasks are on and then lists only the task list); ActiveSync MeetingResponse (Status 2, nothing written) |
-| `contacts`        | rail entry, page                                    | `/api/v1/contacts/*` (the compose autocomplete `GET /contacts?q=` stays and returns address-list entries only); CardDAV `/dav/addressbooks/*` (403); ActiveSync ResolveRecipients without personal contacts |
-| `tasks`           | rail entry, page, task reminders                    | `/api/v1/tasks/*`; CalDAV task list `/dav/calendars/<id>/tasks/` (403, not listed in the calendar home; 9.5) |
-| `notes`           | rail entry, page                                    | `/api/v1/notes/*`                                                     |
+| `contacts`        | rail entry, page                                    | `/api/v1/contacts/*` (the compose autocomplete `GET /contacts?q=` stays and returns address-list entries only); CardDAV `/dav/addressbooks/*` (403); ActiveSync ResolveRecipients without personal contacts and no contacts folder |
+| `tasks`           | rail entry, page, task reminders                    | `/api/v1/tasks/*`; CalDAV task list `/dav/calendars/<id>/tasks/` (403, not listed in the calendar home; 9.5); no ActiveSync tasks folder |
+| `notes`           | rail entry, page                                    | `/api/v1/notes/*`; no ActiveSync notes folder                         |
 | `rules`           | settings section, "Regeln" in the message menu      | `/api/v1/user/rules/*`                                                |
 | `signatures`      | settings section, signatures in compose             | `/api/v1/user/signature(s)`, signature defaults in `/user/preferences` |
 | `categories`      | settings section, "Kategorisieren" menus            | `/api/v1/categories/*`                                                |
@@ -65,16 +64,16 @@ an app-password id): live mail connections that logged in with an app password e
 credential caches drop the account. Switching the module on again makes the stored app passwords
 work again (they are not deleted).
 
-Mail data only: ActiveSync and JMAP serve the Email class only (FolderSync announces mail folders,
-JMAP has no calendar / contact capabilities), so there is nothing else to filter there. Sending as a
+ActiveSync offers calendar, contacts, tasks and notes only while the module is on; JMAP has none of
+them, so there is nothing to filter there. Sending as a
 Shared Mailbox from compose is a permission of the mailbox, not part of `sharedMailboxes`.
 
 ## Attachments and content
 
 | Value                    | Meaning                                                                                       |
 |--------------------------|-----------------------------------------------------------------------------------------------|
-| `blockedExtensions`      | File types that cannot be downloaded in the webmail: `GET /api/v1/mail/attachments/:id` → 403 `ATTACHMENT_BLOCKED`. |
-| `downloadOnlyExtensions` | "Nur speichern": always `Content-Disposition: attachment`, never shown inline — `?inline=1` → 403 `INLINE_PREVIEW_DISABLED`, the webmail shows no inline image of that type. |
+| `blockedExtensions`      | File types that cannot be downloaded in the webmail: `GET /api/v1/mail/attachments/:id` → 403 `ATTACHMENT_BLOCKED`, and the whole message (`…/messages/:id/raw`) when it carries one. Attached mails are looked into, archives are not. |
+| `downloadOnlyExtensions` | "Nur herunterladen": always `Content-Disposition: attachment`, never shown inline — `?inline=1` → 403 `INLINE_PREVIEW_DISABLED`, the webmail shows no inline image of that type. |
 | `maxUploadMb`            | Max. size of one uploaded attachment (compose, drafts): 413 `ATTACHMENT_TOO_LARGE`. Server level `null` = no own limit. |
 | `externalImages`         | `ask` (default): banner, the reader decides · `contacts`: loaded for senders in the reader's contacts (with the contacts module on) and trusted senders · `block`: never loaded, the image proxy answers 403 `EXTERNAL_IMAGES_BLOCKED`. |
 
@@ -89,8 +88,9 @@ Before the extension is taken, the name is NFKC-folded (full-width `ｅｘｅ` �
 format / control characters (bidi overrides, zero-width spaces, NUL) are removed. The contents of
 archives are **not** inspected (block `zip`, `7z`, `rar`, … themselves to keep them out). The block
 list is a webmail rule: it applies to the attachment download of the webmail
-(`/api/v1/mail/attachments/:id`, own / shared / delegated mailboxes), not to the mail protocols
-(IMAP, POP3, ActiveSync, JMAP) nor to the message source (`…/raw`); inbound filtering of file types
+(`/api/v1/mail/attachments/:id`, own / shared / delegated mailboxes) and to the whole message
+(`…/raw`: source view, "save as .eml", attaching the original), not to the mail protocols
+(IMAP, POP3, ActiveSync, JMAP); inbound filtering of file types
 is `SecuritySettings.attachmentBlockedExt`.
 Shared code: `packages/storage/src/file-types.ts`.
 
@@ -128,19 +128,25 @@ settings at once.
 
 ## Administration
 
-**BCP**: *Infrastruktur → Webmail-Richtlinien* (server level), and a section in *Domain bearbeiten*
-and in the mailbox edit dialog — built like the protocol editor: Erben / An / Aus per module, the
-values with an "Erben" option, each row with the effective value and its source ("Grund").
+**BCP**: *Infrastruktur → Webmail-Richtlinien* (server level) has one switch per module and names the
+domains and mailboxes with own values. The tab *Webmail* of a domain or mailbox offers "Wie Server" /
+"Wie Domain" with the inherited value, An and Aus; own values are bold. Switching app passwords off
+asks first. Rules that exist keep running while the module is off.
 
 **Admin API**:
 
 ```
 GET|PUT /api/v1/admin/webmail-policies                 server level
+GET     /api/v1/admin/webmail-policies/exceptions      domains and mailboxes with own values
 GET|PUT /api/v1/admin/webmail-policies/domains/:id     domain level
 GET|PUT /api/v1/admin/webmail-policies/users/:id       user level
 PUT body: { "features": { "calendar": "off", … }, "content": { "blockedExtensions": ["exe"], "maxUploadMb": 20, … } }
 Answer:   { level, id?, features, settings, inherited, effective, sources, users? }
 ```
+
+`exceptions` answers `{ total, items: [{ level, id, name, features, content }] }`; mailboxes are listed only
+for readers of the area *recipients*, `total` counts them all. A list entry that is no file extension
+(`tar.gz`) is a `400`; `*.exe` and `.exe` mean `exe`.
 
 RBAC like the protocol switches: server and domain level need write access to the area *servers*
 (readers of *domains* may read the domain level), the user level the area *recipients* — policies

@@ -15,9 +15,13 @@
  * refused (403 ATTACHMENT_BLOCKED) — matched by file name, declared type and
  * the content's magic bytes (storage file-types.ts); a "save only" type is
  * never served for inline display (403 INLINE_PREVIEW_DISABLED for
- * `?inline=1`), only as a download.
+ * `?inline=1`), only as a download. An attached mail is refused when it carries
+ * a blocked type itself.
  */
+import { Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
 import type { Request, Response } from 'express';
+import { parseRawMessage } from '@coremail/storage/mime';
 import { candidateExtensions, matchExtensionList, SNIFF_BYTES } from '@coremail/storage/file-types';
 import { peekStream } from './stream-peek.js';
 
@@ -100,6 +104,49 @@ export function attachmentVerdict(
   return { kind: 'allow', downloadOnly: matchExtensionList(candidates, policy.downloadOnlyExtensions) !== null };
 }
 
+/** An attached mail: declared as one, or named like one. */
+const isMail = (att: { filename: string; mimeType: string | null | undefined }): boolean =>
+  (att.mimeType ?? '').toLowerCase().startsWith('message/rfc822') || /\.eml$/i.test(att.filename ?? '');
+
+/** Mails nested deeper than this are not looked into: blocked. */
+const MAX_NESTED_MAILS = 10;
+
+/** The first blocked type a mail carries, attached mails included, or null. */
+export async function blockedTypeInMail(raw: Buffer, policy: AttachmentPolicy, depth = 0): Promise<string | null> {
+  if (policy.blockedExtensions.length === 0) return null;
+  if (depth > MAX_NESTED_MAILS) return 'eml';
+  for (const att of (await parseRawMessage(raw)).attachments) {
+    const verdict = attachmentVerdict(att, att.buffer.subarray(0, SNIFF_BYTES), policy);
+    if (verdict.kind === 'blocked') return verdict.extension;
+    const nested = isMail(att) ? await blockedTypeInMail(att.buffer, policy, depth + 1) : null;
+    if (nested) return nested;
+  }
+  return null;
+}
+
+const refuseBlockedMail = (res: Response, extension: string): void => {
+  res.status(403).json({ error: 'Die Nachricht enthält einen gesperrten Dateityp', code: 'ATTACHMENT_BLOCKED', extension });
+};
+
+/**
+ * The whole message (.eml, source view) carries its attachments: refused like the
+ * single download when one of them is of a blocked type. Looks at the octets that
+ * would be sent, not at the attachment rows. True = answered.
+ */
+export async function refuseBlockedRaw(
+  req: Request, res: Response, raw: Buffer, deps: Required<Pick<AttachmentDownloadDeps, 'policyFor' | 'warn'>>,
+): Promise<boolean> {
+  try {
+    const extension = await blockedTypeInMail(raw, await deps.policyFor(req));
+    if (extension) refuseBlockedMail(res, extension);
+    return extension !== null;
+  } catch (err) {
+    deps.warn('attachment policy check failed', err);
+    res.status(503).json({ error: 'Message source temporarily unavailable' });
+    return true;
+  }
+}
+
 export function createAttachmentDownloadHandler(deps: AttachmentDownloadDeps) {
   return async (req: Request, res: Response): Promise<void> => {
     const userId = req.apiUser?.userId;
@@ -120,17 +167,24 @@ export function createAttachmentDownloadHandler(deps: AttachmentDownloadDeps) {
     const wantsInline = req.query['disposition'] === 'inline' || req.query['inline'] === '1';
     if (deps.policyFor) {
       let verdict: PolicyVerdict;
+      let nested: string | null = null;
       try {
         const policy = await deps.policyFor(req);
         const peeked = await peekStream(stream, SNIFF_BYTES);
         stream = peeked.stream;
         verdict = attachmentVerdict(att, peeked.head, policy);
+        if (verdict.kind === 'allow' && policy.blockedExtensions.length > 0 && isMail(att)) {
+          const mail = await buffer(stream);
+          nested = await blockedTypeInMail(mail, policy);
+          stream = Readable.from([mail]);
+        }
       } catch (err) {
         deps.warn?.('attachment policy check failed', err);
         destroyQuietly(stream);
         res.status(503).json({ error: 'Attachment temporarily unavailable' });
         return;
       }
+      if (nested) { refuseBlockedMail(res, nested); return; }
       if (verdict.kind === 'blocked') {
         destroyQuietly(stream);
         res.status(403).json({ error: 'Dieser Dateityp ist für den Download gesperrt', code: 'ATTACHMENT_BLOCKED', extension: verdict.extension });

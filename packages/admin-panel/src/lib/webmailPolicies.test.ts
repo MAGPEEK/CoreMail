@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  WEBMAIL_FEATURES, draftFromView, formatExtensions, isEmptyPatch, parseExtensionText, patchFromDraft,
+  FEATURE_GROUPS, WEBMAIL_FEATURES, addTyped, draftFromView, formatExtensions, parseExtensionText, patchFromDraft, patchSize, turnsOffAppPasswords,
   type WebmailPolicyView,
 } from './webmailPolicies.ts';
 
@@ -21,8 +21,32 @@ function view(level: WebmailPolicyView['level'], settings: Partial<WebmailPolicy
   };
 }
 
-test('extension lists: parsed tolerant, formatted for the text field', () => {
-  assert.deepEqual(parseExtensionText(' EXE, .js;bat  exe ,, a/b'), ['exe', 'js', 'bat']);
+test('every switch is in exactly one group', () => {
+  assert.deepEqual(FEATURE_GROUPS.flatMap((g) => g.features).sort(), [...WEBMAIL_FEATURES].sort());
+});
+
+test('extension lists: "*.exe" counts, an unusable entry is reported and never saved', () => {
+  assert.deepEqual(parseExtensionText(' *.EXE, .js;bat  exe ,, a/b tar.gz'), { valid: ['exe', 'js', 'bat'], invalid: ['a/b', 'tar.gz'] });
+  assert.deepEqual(addTyped({ inherit: true, list: ['exe'], typing: 'js, exe tar.gz' }), { inherit: false, list: ['exe', 'js'], typing: 'tar.gz' });
+  const v = view('global');
+  const d = draftFromView(v);
+  d.blockedExtensions.typing = 'tar.gz';
+  assert.deepEqual(patchFromDraft(v, d), { ok: false, error: 'blockedExtensions' });
+  d.blockedExtensions.typing = 'js';
+  assert.deepEqual(patchFromDraft(v, d), { ok: true, patch: { content: { blockedExtensions: ['exe', 'js'] } } }, 'typed but not confirmed is saved too');
+});
+
+test('app passwords: a confirmation only when they go from on to off', () => {
+  const v = view('user');
+  const d = draftFromView(v);
+  assert.equal(turnsOffAppPasswords(v, d), false);
+  d.features.appPasswords = 'off';
+  assert.equal(turnsOffAppPasswords(v, d), true);
+  const off = { ...v, effective: { ...v.effective, features: all(false) } };
+  assert.equal(turnsOffAppPasswords(off, d), false);
+});
+
+test('extension lists: formatted for reading', () => {
   assert.equal(formatExtensions(['exe', 'js']), 'exe, js');
 });
 
@@ -30,16 +54,16 @@ test('an untouched draft sends nothing — server, domain and mailbox level', ()
   for (const level of ['global', 'domain', 'user'] as const) {
     const v = view(level);
     const r = patchFromDraft(v, draftFromView(v));
-    assert.ok(r.ok && isEmptyPatch(r.patch), level);
+    assert.ok(r.ok && patchSize(r.patch) === 0, level);
   }
 });
 
 test('below the server level: inherit shows the broader value, an own value is sent', () => {
   const v = view('domain');
   const d = draftFromView(v);
-  assert.deepEqual(d.blockedExtensions, { inherit: true, text: 'exe' });
+  assert.deepEqual(d.blockedExtensions, { inherit: true, list: ['exe'], typing: '' });
   assert.equal(d.externalImages, 'inherit');
-  d.blockedExtensions = { inherit: false, text: 'exe, js' };
+  d.blockedExtensions = { inherit: false, list: ['exe', 'js'], typing: '' };
   d.externalImages = 'block';
   d.features.calendar = 'off';
   const r = patchFromDraft(v, d);

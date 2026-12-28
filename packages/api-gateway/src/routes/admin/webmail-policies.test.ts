@@ -117,6 +117,26 @@ test('review: switching app passwords off records how many accounts lost them', 
   assert.equal((await call('PUT', '/domains/d1', 'srv', { features: { appPasswords: 'inherit' } })).status, 200);
 });
 
+test('exceptions: only levels with own values; addresses only for recipient readers', async () => {
+  await db.domain.create({ data: { id: 'd2', name: 'two.test' } });
+  assert.equal((await call('PUT', '/domains/d2', 'srv', { features: { notes: 'on' } })).status, 200);
+  assert.equal((await call('PUT', '/domains/d2', 'srv', { features: { notes: 'inherit' } })).status, 200);
+  const r = await call('GET', '/exceptions', 'org');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body['items'].map((e: { name: string }) => e.name), ['one.test', 'bob@one.test'], 'a row that inherits everything is none');
+  assert.deepEqual(r.body['items'][1], { level: 'user', id: 'bob', name: 'bob@one.test', features: { calendar: 'off' }, content: ['externalImages'] });
+  const srv = await call('GET', '/exceptions', 'srv');
+  assert.equal(srv.body['total'], 2);
+  assert.equal(srv.body['items'].some((e: { level: string }) => e.level === 'user'), false);
+  assert.equal((await call('GET', '/exceptions', 'rcp')).status, 403);
+});
+
+test('an unusable file type is refused instead of dropped; "*.exe" means exe', async () => {
+  assert.equal((await call('PUT', '', 'org', { content: { blockedExtensions: ['exe', 'tar.gz'] } })).status, 400);
+  const ok = await call('PUT', '', 'org', { content: { blockedExtensions: ['*.EXE', '.js'] } });
+  assert.deepEqual(ok.body['effective'].content.blockedExtensions, ['exe', 'js']);
+});
+
 test('RBAC and validation', async () => {
   assert.equal((await call('PUT', '/domains/d1', 'rcp', { features: { notes: 'on' } })).status, 403);
   assert.equal((await call('GET', '/domains/d1', 'rcp')).status, 200, 'domain readers see the domain level');

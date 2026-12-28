@@ -1,9 +1,6 @@
-import { Link, useNavigate } from 'react-router-dom';
-import type { MouseEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
-import { useT } from '../i18n/useT.js';
-import { clearUnsaved, hasUnsaved } from '../lib/unsaved.js';
-import { useConfirm } from './ConfirmDialog.js';
+import { useLeaveGuard } from '../hooks/useLeaveGuard.js';
 
 export interface SubNavItem<Id extends string> {
   id: Id;
@@ -29,16 +26,7 @@ interface SubNavProps<Id extends string> {
  * "Verweise"); items with `to` link to the page where that setting lives.
  */
 export function SubNav<Id extends string>({ label, groups, active, onSelect }: SubNavProps<Id>) {
-  const t = useT();
-  const navigate = useNavigate();
-  const confirm = useConfirm();
-  // a reference link leaves the page: ask first when an editor holds unsaved changes
-  const guard = (to: string) => (e: MouseEvent<HTMLAnchorElement>) => {
-    if (!hasUnsaved() || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-    e.preventDefault();
-    void confirm({ title: t('unsaved_leave_title'), message: t('unsaved_leave_message'), confirmLabel: t('unsaved_leave_confirm') })
-      .then((ok) => { if (ok) { clearUnsaved(); navigate(to); } });
-  };
+  const guard = useLeaveGuard();
   return (
     <nav aria-label={label} className="w-48 shrink-0 bg-surface-2 border-r border-line h-full overflow-y-auto py-2">
       {groups.map((g, gi) => (

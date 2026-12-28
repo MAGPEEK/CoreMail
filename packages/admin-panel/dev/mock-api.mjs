@@ -40,7 +40,7 @@ const folderEntries = (id) => (id === 'f-inbox'
 const folderOverview = (grants) => FOLDERS.map((f) => ({ ...f, entries: grants ? folderEntries(f.id) : [SYSTEM('default'), { ...SYSTEM('anonymous'), fixed: true }] }));
 
 const PROTOCOLS = ['imap', 'pop3', 'smtp', 'activesync', 'jmap', 'dav', 'webmail', 'mapi'];
-const FEATURES = ['calendar', 'contacts', 'tasks', 'notes', 'rules', 'signatures', 'categories', 'recoverItems', 'changePassword', 'themes', 'externalClients', 'appPasswords', 'sharedMailboxes'];
+const FEATURES = ['calendar', 'contacts', 'tasks', 'notes', 'rules', 'signatures', 'categories', 'recoverItems', 'changePassword', 'themes', 'externalClients', 'appPasswords', 'sharedMailboxes', 'profilePhoto'];
 const record = (keys, v) => Object.fromEntries(keys.map((k) => [k, v]));
 const protocolView = (level, id) => ({
   level, id, protocols: PROTOCOLS, settings: record(PROTOCOLS, level === 'global' ? 'on' : 'inherit'),
@@ -53,6 +53,11 @@ const policyView = (level, id) => ({
   effective: { features: record(FEATURES, true), content: { blockedExtensions: ['exe'], downloadOnlyExtensions: [], maxUploadMb: 25, externalImages: 'ask' } },
   sources: { features: record(FEATURES, 'default'), content: { blockedExtensions: 'default', downloadOnlyExtensions: 'default', maxUploadMb: 'default', externalImages: 'default' } },
 });
+const webmailPolicy = { features: record(FEATURES, 'on'), content: { blockedExtensions: ['exe', 'js', 'bat'], downloadOnlyExtensions: [], maxUploadMb: null, externalImages: 'ask' } };
+const globalPolicy = () => {
+  const plain = { features: Object.fromEntries(FEATURES.map((k) => [k, webmailPolicy.features[k] === 'on'])), content: webmailPolicy.content };
+  return { ...policyView('global'), settings: structuredClone(webmailPolicy), effective: plain };
+};
 const mailFlow = () => ({ hiddenFromGal: false, forwardTo: null, forwardKeepCopy: false, acceptFrom: [], rejectFrom: [], maxReceiveSizeMb: null, maxSendSizeMb: null, maxRecipients: null });
 
 const jwt = () => {
@@ -313,6 +318,16 @@ function route(method, url, body) {
   if (/\/delegates$/.test(path)) return [];
   if (/\/mail-flow$/.test(path)) return method === 'PUT' ? { ...mailFlow(), ...body } : mailFlow();
   if (path.startsWith('/admin/protocol-access/')) return protocolView(path.includes('/users/') ? 'user' : 'domain', 'x');
+  if (path === '/admin/webmail-policies') {
+    if (method === 'PUT') { Object.assign(webmailPolicy.features, body.features); Object.assign(webmailPolicy.content, body.content); }
+    return globalPolicy();
+  }
+  if (path === '/admin/webmail-policies/exceptions') {
+    return { total: 2, items: [
+      { level: 'domain', id: 'd1', name: 'firma.test', features: { profilePhoto: 'off' }, content: ['externalImages'] },
+      { level: 'user', id: 'u1', name: 'anna@firma.test', features: { calendar: 'on', contacts: 'on', tasks: 'on', notes: 'on' }, content: [] },
+    ] };
+  }
   if (path.startsWith('/admin/webmail-policies/')) return policyView(path.includes('/users/') ? 'user' : 'domain', 'x');
   if (path === '/admin/self-registration/settings') {
     if (method === 'PUT') Object.assign(state.selfReg, body);

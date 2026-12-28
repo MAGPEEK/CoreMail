@@ -16,6 +16,7 @@ import {
 import { getOutboundJobOptions } from '@coremail/storage/queue-options';
 import {
   createAttachmentDownloadHandler, contentDisposition,
+  refuseBlockedRaw,
 } from '../lib/attachment-download.js';
 import { getRedisClient, createBullMqConnection, CHANNEL_MAIL_NEW, createLogger } from '@coremail/core';
 import { protocolSubject, requireAuth } from '../middleware/auth.js';
@@ -709,13 +710,13 @@ mailRouter.delete('/messages/:id/snooze', async (req: Request, res: Response) =>
 
 // GET /api/v1/mail/attachments/:id — attachment download (own, shared, delegated
 // mailboxes; streamed from object storage; see lib/attachment-download.ts)
-mailRouter.get('/attachments/:id', createAttachmentDownloadHandler({
-  findAttachment: findReadableAttachment,
+// 9.4: blocked / save-only types of the reader's webmail policy (also used for shared / delegated mailboxes)
+export const attachmentPolicyDeps = {
   openStream: getObjectStream,
-  // 9.4: blocked / save-only types of the reader's webmail policy
-  policyFor: async (req) => (await effectiveWebmailPolicy(protocolSubject(req.apiUser!))).content,
-  warn: (msg, err) => log.warn({ err }, msg),
-}));
+  policyFor: async (req: Request) => (await effectiveWebmailPolicy(protocolSubject(req.apiUser!))).content,
+  warn: (msg: string, err: unknown) => log.warn({ err }, msg),
+};
+mailRouter.get('/attachments/:id', createAttachmentDownloadHandler({ findAttachment: findReadableAttachment, ...attachmentPolicyDeps }));
 
 // GET /api/v1/mail/image-proxy?url=<http(s) URL> — external images for "show images"
 // (8.0.x; SSRF-safe, image types only, per-user rate limit — lib/image-proxy.ts)
@@ -745,6 +746,7 @@ mailRouter.get('/messages/:id/raw', async (req: Request, res: Response) => {
   // The original RFC 5322 octets (legacy rows: deterministic, sanitized reconstruction).
   try {
     const raw = await loadRawMessage(msg);
+    if (await refuseBlockedRaw(req, res, raw, attachmentPolicyDeps)) return;
     res.setHeader('Content-Type', 'message/rfc822');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', contentDisposition('attachment', `${msg.subject || 'message'}.eml`));

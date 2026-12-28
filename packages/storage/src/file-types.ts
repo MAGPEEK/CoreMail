@@ -15,9 +15,16 @@
  * bytes may be a .jar).
  */
 
-/** 'EXE' / '.exe' / ' exe ' → 'exe'; '' for garbage. */
+/** 'EXE' / '.exe' / '*.exe' / ' exe ' → 'exe'. */
 export function normalizeExtension(ext: string): string {
-  return ext.trim().toLowerCase().replace(/^\.+/, '');
+  return ext.trim().toLowerCase().replace(/^[*.]+/, '');
+}
+
+const EXTENSION = /^[a-z0-9][a-z0-9_+-]{0,19}$/;
+
+/** Entries that are no single file extension ('tar.gz', 'a/b'); blank ones do not count. */
+export function invalidExtensions(list: readonly string[]): string[] {
+  return list.filter((raw) => raw.trim() !== '' && !EXTENSION.test(normalizeExtension(raw)));
 }
 
 /** A cleaned, de-duplicated extension list (empty entries and entries with separators dropped). */
@@ -25,7 +32,7 @@ export function normalizeExtensionList(list: readonly string[]): string[] {
   const out = new Set<string>();
   for (const raw of list) {
     const ext = normalizeExtension(raw);
-    if (/^[a-z0-9][a-z0-9_+-]{0,19}$/.test(ext)) out.add(ext);
+    if (EXTENSION.test(ext)) out.add(ext);
   }
   return [...out];
 }

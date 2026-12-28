@@ -4,7 +4,7 @@
  * the PUT body, extension lists. Tri-state switches resolve like the
  * protocol switches (lib/protocolAccess.ts).
  */
-import type { ProtocolSetting } from './protocolAccess.ts';
+import { effectiveOf, type ProtocolSetting } from './protocolAccess.ts';
 
 export const WEBMAIL_FEATURES = [
   'calendar', 'contacts', 'tasks', 'notes', 'rules', 'signatures', 'categories', 'recoverItems',
@@ -49,14 +49,31 @@ export interface WebmailPolicyView {
 /** Largest accepted upload limit (MB) — same as the server. */
 export const MAX_UPLOAD_MB = 10_240;
 
-/** "EXE, .js; bat" → ['exe', 'js', 'bat'] (lower case, no dots, no duplicates, no garbage). */
-export function parseExtensionText(text: string): string[] {
-  const out = new Set<string>();
+/** The switches as the editor groups them. */
+export const FEATURE_GROUPS: ReadonlyArray<{ id: 'areas' | 'mail' | 'account'; features: readonly WebmailFeature[] }> = [
+  { id: 'areas', features: ['calendar', 'contacts', 'tasks', 'notes', 'sharedMailboxes'] },
+  { id: 'mail', features: ['rules', 'signatures', 'categories', 'recoverItems'] },
+  { id: 'account', features: ['changePassword', 'profilePhoto', 'themes', 'externalClients', 'appPasswords'] },
+];
+
+/** GET /admin/webmail-policies/exceptions: domains and mailboxes with own values. */
+export interface PolicyExceptions {
+  /** Includes mailboxes the admin may not see. */
+  total: number;
+  items: Array<{ level: 'domain' | 'user'; id: string; name: string; features: Partial<Record<WebmailFeature, 'on' | 'off'>>; content: ContentKey[] }>;
+}
+
+/** "*.EXE, .js; tar.gz" → valid ['exe', 'js'], invalid ['tar.gz'] (same rule as the server). */
+export function parseExtensionText(text: string): { valid: string[]; invalid: string[] } {
+  const valid = new Set<string>();
+  const invalid: string[] = [];
   for (const raw of text.split(/[\s,;]+/)) {
-    const ext = raw.trim().toLowerCase().replace(/^\.+/, '');
-    if (/^[a-z0-9][a-z0-9_+-]{0,19}$/.test(ext)) out.add(ext);
+    if (!raw) continue;
+    const ext = raw.toLowerCase().replace(/^[*.]+/, '');
+    if (/^[a-z0-9][a-z0-9_+-]{0,19}$/.test(ext)) valid.add(ext);
+    else invalid.push(raw);
   }
-  return [...out];
+  return { valid: [...valid], invalid };
 }
 
 export function formatExtensions(list: readonly string[]): string {
@@ -65,17 +82,24 @@ export function formatExtensions(list: readonly string[]): string {
 
 /** A content value in the editor: inherited (below the server level), or an own value as text. */
 export interface ValueDraft { inherit: boolean; text: string }
+/** A list of file types; `typing` = still in the input field, not added yet. */
+export interface ListDraft { inherit: boolean; list: string[]; typing: string }
+
+/** Moves the usable types from the input field into the list; the rest stays in the field. */
+export function addTyped(draft: ListDraft): ListDraft {
+  const { valid, invalid } = parseExtensionText(draft.typing);
+  return { inherit: false, list: [...new Set([...draft.list, ...valid])], typing: invalid.join(' ') };
+}
 
 export interface PolicyDraft {
   features: Record<WebmailFeature, ProtocolSetting>;
-  blockedExtensions: ValueDraft;
-  downloadOnlyExtensions: ValueDraft;
+  blockedExtensions: ListDraft;
+  downloadOnlyExtensions: ListDraft;
   maxUploadMb: ValueDraft;
   externalImages: ExternalImageMode | 'inherit';
 }
 
-const listDraft = (v: string[] | null, inherited: string[]): ValueDraft =>
-  (v === null ? { inherit: true, text: formatExtensions(inherited) } : { inherit: false, text: formatExtensions(v) });
+const listDraft = (v: string[] | null, inherited: string[]): ListDraft => ({ inherit: v === null, list: [...(v ?? inherited)], typing: '' });
 
 /** The editor state of a level view. */
 export function draftFromView(view: WebmailPolicyView): PolicyDraft {
@@ -98,20 +122,22 @@ export interface PolicyPatch {
   content?: Partial<ContentSettings>;
 }
 
-export type PatchResult = { ok: true; patch: PolicyPatch } | { ok: false; error: 'maxUploadMb' };
+export type PatchResult = { ok: true; patch: PolicyPatch } | { ok: false; error: ContentKey };
 
 function sameList(a: readonly string[] | null, b: readonly string[] | null): boolean {
   return a === b || (!!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]));
 }
 
-/** The PUT body: only what differs from the stored level; an invalid upload limit is refused. */
+/** The PUT body: only what differs from the stored level; an invalid upload limit or file type is refused. */
 export function patchFromDraft(view: WebmailPolicyView, draft: PolicyDraft): PatchResult {
   const features: Partial<Record<WebmailFeature, ProtocolSetting>> = {};
   for (const f of WEBMAIL_FEATURES) if (draft.features[f] !== view.settings.features[f]) features[f] = draft.features[f];
   const stored = view.settings.content;
   const content: Partial<ContentSettings> = {};
   for (const key of ['blockedExtensions', 'downloadOnlyExtensions'] as const) {
-    const next = draft[key].inherit ? null : parseExtensionText(draft[key].text);
+    const typed = addTyped(draft[key]);
+    if (!draft[key].inherit && typed.typing) return { ok: false, error: key };
+    const next = draft[key].inherit ? null : typed.list;
     if (!sameList(next, stored[key])) content[key] = next;
   }
   let upload: number | null = null;
@@ -130,6 +156,11 @@ export function patchFromDraft(view: WebmailPolicyView, draft: PolicyDraft): Pat
   return { ok: true, patch };
 }
 
-export function isEmptyPatch(p: PolicyPatch): boolean {
-  return !p.features && !p.content;
+export function patchSize(p: PolicyPatch): number {
+  return Object.keys(p.features ?? {}).length + Object.keys(p.content ?? {}).length;
+}
+
+/** Does the draft take the app passwords away (existing ones stop working at once)? */
+export function turnsOffAppPasswords(view: WebmailPolicyView, draft: PolicyDraft): boolean {
+  return view.effective.features.appPasswords && !effectiveOf(draft.features.appPasswords, view.inherited.features.appPasswords);
 }

@@ -70,7 +70,7 @@ import { announceFolderListChange, renewFolders } from '@coremail/storage';
 import { imageDecisionFor } from '../lib/webmail-features.js';
 import { getForeignMailbox } from '../lib/mailbox-access.js';
 import { checkFolderParent, type FolderLookup } from '../lib/folder-tree.js';
-import { contentDisposition } from '../lib/attachment-download.js';
+import { contentDisposition, refuseBlockedRaw } from '../lib/attachment-download.js';
 import { deleteFolder, folderDeleteFailure, folderDeleteOptions, folderDeleteRefusal } from '../lib/folder-delete.js';
 import { emptyFolder } from '../lib/empty-folder.js';
 import { auditForeignOpen, auditForeignWrite, type ForeignAuditAction, type ForeignAuditTarget } from '../lib/foreign-audit.js';
@@ -81,7 +81,7 @@ import {
   parseSearchQuery, buildSearchConditions, resolveFolderScope, searchChips, hasCriteria,
   MAX_QUERY_LENGTH, type FolderRef,
 } from '../lib/search-query.js';
-import { MESSAGE_SUMMARY_SELECT, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter, rejectRecoverableTarget, toggleFlag } from './mail.js';
+import { MESSAGE_SUMMARY_SELECT, attachmentPolicyDeps, SYSTEM_FOLDER_NAMES, ThreadActionSchema, parsePaging, suggestRateLimiter, rejectRecoverableTarget, toggleFlag } from './mail.js';
 import { isHiddenThreadFolder, listConversations, loadThread, threadIdsInFolder, withThreadId } from '../lib/conversations.js';
 import { EMPTY_SUGGESTIONS, loadSuggestions, normalizeSuggestQuery, type SuggestDb } from '../lib/search-suggest.js';
 import { isWebmailFeatureEnabled } from '@coremail/storage';
@@ -569,6 +569,7 @@ export function createForeignMailboxRouter(kind: Kind): RouterType {
     if (!msg) return;
     try {
       const raw = await loadRawMessage(msg, { persist: false });
+      if (await refuseBlockedRaw(req, res, raw, attachmentPolicyDeps)) return;
       res.setHeader('Content-Type', 'message/rfc822');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', contentDisposition('attachment', `${msg.subject || 'message'}.eml`));

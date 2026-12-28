@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.5.0** — Webmail policies: clearer page, exceptions of domains and mailboxes visible, blocked file types also blocked inside a saved message ([release notes](releases/v12.5.0.md)).
 - **v12.4.0** — Clearer pages for permissions, queues, certificates, backup, MCP and self-registration; role and area saved together; queue fixes; new MCP revision ([release notes](releases/v12.4.0.md)).
 - **v12.3.0** — Audit log by day in plain words, with views, one search and details with old and new values ([release notes](releases/v12.3.0.md)).
 - **v12.2.0** — System logs by day in plain words, with views and grouped refusals; retention runs no longer end with a transaction timeout ([release notes](releases/v12.2.0.md)).

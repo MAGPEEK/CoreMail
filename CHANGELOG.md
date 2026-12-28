@@ -13,6 +13,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.5.0] — 2026-12-28 — Webmail policies
+
+### Added
+- `GET /admin/webmail-policies/exceptions`: domains and mailboxes with values of their own. The page names them, because
+  they keep their value whatever is set for the server (the upload size is capped by it).
+
+### Changed
+- Admin panel, webmail policies: switches in three groups instead of a table of selection lists; in a domain or
+  mailbox own values are bold. The columns "effective" and "reason" are gone.
+- Switching app passwords off asks first: signed-in mail programs are disconnected at once.
+- An entry that is no file type (`tar.gz`) is refused with `400` instead of being dropped; `*.exe` means `exe`, also in the
+  blocked attachment types for incoming mail, where such an entry had no effect before.
+
+### Security
+- Blocked file types: the whole message (`…/messages/:id/raw`, "save as .eml", message source, attaching the original)
+  is refused with `403 ATTACHMENT_BLOCKED` when it carries such an attachment, and so is an attached mail that carries one. Before, the block could be passed this way.
+
+---
+
 ## [12.4.0] — 2026-12-28 — Clearer admin pages, new MCP revision
 
 ### Added
