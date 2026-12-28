@@ -144,7 +144,7 @@ export function AuditLogPage() {
     const p = new URLSearchParams();
     if (view === 'failed') p.set('success', 'false');
     else if (view) p.set('category', view);
-    if (actor) p.set('actorEmail', actor);
+    if (actor) p.set('actor', actor);
     if (q.trim()) {
       p.set('searchText', q.trim());
       // shortcut: at most 200 action codes per search (URL length, limit of the API), more only with a far longer list of actions
@@ -197,16 +197,18 @@ export function AuditLogPage() {
   }
 
   const line = (e: AuditEntry) => {
+    const who = e.actorEmail || e.actorId || t('aud_system');
     const when = new Date(e.timestamp);
     const fact = (key: TranslationKey, value: string | null, mono?: boolean): Fact[] => (value ? [{ label: t(key), value, mono }] : []);
     const facts: Fact[] = [
       ...fact('slg_f_time', when.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'medium' })),
-      ...fact('aud_col_actor', e.actorEmail || t('aud_system')),
+      ...fact('aud_col_actor', who),
       ...fact('aud_col_target', e.targetName),
       ...fact('aud_f_error', e.success ? null : e.errorMsg),
       ...changeLines(e.changes, lang),
       ...fact('slg_f_ip', e.ipAddress, true),
       ...fact('aud_f_agent', e.userAgent, true),
+      ...fact('aud_f_target_type', e.targetType, true),
       ...fact('aud_f_target_id', e.targetId, true),
       ...fact('aud_f_actor_id', e.actorId, true),
       ...fact('aud_f_code', e.action, true),
@@ -217,7 +219,7 @@ export function AuditLogPage() {
         colSpan={6} detailClass="pl-[5.25rem]" action={<CopyFacts facts={facts} />}
         after={<>
           <td className="truncate px-3 text-fg-muted" title={e.targetName ?? undefined}>{e.targetName}</td>
-          <td className="truncate px-3 text-fg-muted" title={e.actorEmail ?? undefined}>{e.actorEmail || t('aud_system')}</td>
+          <td className="truncate px-3 text-fg-muted" title={who}>{who}</td>
           <td className="truncate px-3 text-right font-medium text-danger-fg">{e.success ? null : t('aud_v_failed')}</td>
         </>}>
         {auditActionLabel(e.action, lang)}

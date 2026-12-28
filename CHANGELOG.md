@@ -14,13 +14,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Added
 - Audit log: views for failed actions, access to other people's mailboxes and the AI interface, a filter by person, and
   a search that also finds the words shown on the page and IP addresses.
-- API: `GET /admin/audit-log/filters` (actions and actors that occur), `category=ai` and `searchActions` for the list
-  and the exports.
+- API: `GET /admin/audit-log/filters` (actions and actors that occur), `category=ai`, `actor` (exact address) and
+  `searchActions` for the list and the exports.
 
 ### Changed
 - The audit log page shows the list first, divided by days, one line per action in plain words (German and English);
   a click shows the details with old and new values. Exports and the signature check are in one menu. The info box, the
-  number cards and the two rankings are gone. The page starts with the last 30 days, and an export covers the period
+  number cards, the two rankings and the filters by target type, IP field and "successful" are gone (the target type is
+  in the details, the search finds IP addresses). The page starts with the last 30 days, and an export covers the period
   and filters in view.
 
 ---

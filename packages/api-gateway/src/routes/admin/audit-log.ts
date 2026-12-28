@@ -76,12 +76,14 @@ adminAuditLogRouter.post(
 export interface AuditFilters {
   actorId?: string;
   actorEmail?: string;
+  /** 12.3: the exact e-mail address of the actor (`actorEmail` finds parts of it). */
+  actor?: string;
   action?: string;
   targetType?: string;
   targetId?: string;
   ipAddress?: string;
   searchText?: string;
-  /** 12.3: exact action codes that also match a `searchText` (the BCP searches their plain-word names). */
+  /** 12.3: action codes that also match a `searchText` (the BCP searches their plain-word names); one `*` = any part. */
   searchActions?: string[];
   /** 9.4: 'mailbox-access' = the mailbox access audit (mailbox.foreign.*); 12.3: 'ai' = the AI interface (mcp.*). */
   category?: string;
@@ -94,6 +96,7 @@ function parseFilters(q: Record<string, string | undefined>): AuditFilters {
   const out: AuditFilters = {};
   if (q['actorId']) out.actorId = q['actorId'];
   if (q['actorEmail']) out.actorEmail = q['actorEmail'];
+  if (q['actor']) out.actor = q['actor'];
   if (q['action']) out.action = q['action'];
   if (q['targetType']) out.targetType = q['targetType'];
   if (q['targetId']) out.targetId = q['targetId'];
@@ -118,11 +121,21 @@ export function auditCategoryWhere(category: string | undefined): { action: { st
   return category ? (AUDIT_CATEGORIES[category] ?? null) : null;
 }
 
+/** Start and end of a code of `searchActions` with a `*`; null for a plain code. */
+function actionPattern(code: string): { startsWith: string; endsWith: string } | null {
+  const i = code.indexOf('*');
+  return i < 0 ? null : { startsWith: code.slice(0, i), endsWith: code.slice(i + 1) };
+}
+
+/** 12.3: the route codes of queue jobs carry the job id; they count as one action in the filter choices. */
+export const collapseAction = (action: string): string => action.replace(/^queues\.jobs\..+\.(retry\.post|delete)$/, 'queues.jobs.*.$1');
+
 function buildWhere(filters: AuditFilters): Record<string, unknown> {
   const where: Record<string, unknown> = {};
 
   if (filters.actorId) where['actorId'] = filters.actorId;
-  if (filters.actorEmail) where['actorEmail'] = { contains: filters.actorEmail, mode: 'insensitive' };
+  if (filters.actor) where['actorEmail'] = filters.actor;
+  else if (filters.actorEmail) where['actorEmail'] = { contains: filters.actorEmail, mode: 'insensitive' };
   if (filters.action) where['action'] = { contains: filters.action, mode: 'insensitive' };
   // free-text field in the BCP ("mail" finds "mailboxes")
   if (filters.targetType) where['targetType'] = { contains: filters.targetType, mode: 'insensitive' };
@@ -148,7 +161,7 @@ function buildWhere(filters: AuditFilters): Record<string, unknown> {
       { actorEmail: { contains: filters.searchText, mode: 'insensitive' } },
       { errorMsg: { contains: filters.searchText, mode: 'insensitive' } },
       { ipAddress: { contains: filters.searchText, mode: 'insensitive' } },
-      ...(filters.searchActions ? [{ action: { in: filters.searchActions } }] : []),
+      ...(filters.searchActions ?? []).map((code) => ({ action: actionPattern(code) ?? code })),
     ];
   }
 
@@ -211,7 +224,7 @@ export function redactAuditEntry<T extends AuditAddressColumns>(r: AddressRedact
 }
 
 /** The request filters that match text which may name addresses (actor, free-text search). */
-const hasTextFilter = (f: AuditFilters): boolean => !!f.actorEmail || !!f.searchText;
+const hasTextFilter = (f: AuditFilters): boolean => !!f.actor || !!f.actorEmail || !!f.searchText;
 
 /**
  * Pure: the text filters of buildWhere (actor e-mail, free-text search over
@@ -221,8 +234,12 @@ const hasTextFilter = (f: AuditFilters): boolean => !!f.actorEmail || !!f.search
  */
 export function matchesAuditText(e: Pick<AuditAddressColumns, 'actorEmail' | 'targetName' | 'errorMsg'> & { action: string; ipAddress?: string | null }, f: AuditFilters): boolean {
   const has = (value: string | null, needle: string): boolean => !!value && value.toLowerCase().includes(needle.toLowerCase());
-  if (f.actorEmail && !has(e.actorEmail, f.actorEmail)) return false;
-  if (f.searchText && !f.searchActions?.includes(e.action)
+  if (f.actor ? e.actorEmail !== f.actor : f.actorEmail && !has(e.actorEmail, f.actorEmail)) return false;
+  const listed = (code: string): boolean => {
+    const p = actionPattern(code);
+    return p ? e.action.startsWith(p.startsWith) && e.action.endsWith(p.endsWith) : e.action === code;
+  };
+  if (f.searchText && !f.searchActions?.some(listed)
     && ![e.action, e.targetName, e.actorEmail, e.errorMsg, e.ipAddress ?? null].some((v) => has(v, f.searchText!))) return false;
   return true;
 }
@@ -280,7 +297,7 @@ async function readEntries(
     ]);
     return { entries: rows.map((e) => redactAuditEntry(redactor, e)), total, truncated: false };
   }
-  const { actorEmail: _actor, searchText: _search, ...dbFilters } = filters;
+  const { actor: _exact, actorEmail: _actor, searchText: _search, ...dbFilters } = filters;
   const rows = await prisma.auditLog.findMany({
     where: andWhere(buildWhere(dbFilters), auditScopeWhere(targets)),
     orderBy: { timestamp: 'desc' },
@@ -353,7 +370,7 @@ adminAuditLogRouter.get('/filters', async (req: Request, res: Response) => {
   ]);
   const redactor = await redactorOf(req);
   const names = actors.map((a) => (redactor.active ? redactor.optionalText(a.actorEmail) : a.actorEmail));
-  res.json({ actions: actions.map((a) => a.action), actors: [...new Set(names.filter((n): n is string => !!n))] });
+  res.json({ actions: [...new Set(actions.map((a) => collapseAction(a.action)))], actors: [...new Set(names.filter((n): n is string => !!n))] });
 });
 
 // ─── GET /api/v1/admin/audit-log/stats ───────────────────────────────────────
@@ -584,7 +601,7 @@ adminAuditLogRouter.get('/export.jsonl', async (req: Request, res: Response) => 
   const limit = jsonlLimit(q['limit']);
   // scoped admins: text filters run on the redacted entries (no oracle), like readEntries
   const textInMemory = !!targets && hasTextFilter(filters);
-  const { actorEmail: _actor, searchText: _search, ...withoutText } = filters;
+  const { actor: _exact, actorEmail: _actor, searchText: _search, ...withoutText } = filters;
   let where = andWhere(buildWhere(textInMemory ? withoutText : filters), cursor);
   if (targets) where = andWhere(where, auditScopeWhere(targets));
   const rows = await prisma.auditLog.findMany({ where, orderBy: [{ timestamp: 'asc' }, { id: 'asc' }], take: limit });
@@ -650,7 +667,8 @@ adminAuditLogRouter.get('/export.pdf', async (req: Request, res: Response) => {
   if (filters.from) filterParts.push(`Von: ${filters.from}`);
   if (filters.to) filterParts.push(`Bis: ${filters.to}`);
   if (filters.action) filterParts.push(`Aktion: ${filters.action}`);
-  if (filters.actorEmail) filterParts.push(`Akteur: ${filters.actorEmail}`);
+  if (filters.actor ?? filters.actorEmail) filterParts.push(`Akteur: ${filters.actor ?? filters.actorEmail}`);
+  if (filters.category) filterParts.push(`Ansicht: ${filters.category}`);
   if (filters.targetType) filterParts.push(`Zieltyp: ${filters.targetType}`);
   if (filters.ipAddress) filterParts.push(`IP: ${filters.ipAddress}`);
   if (filters.searchText) filterParts.push(`Suche: ${filters.searchText}`);

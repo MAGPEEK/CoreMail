@@ -12,7 +12,7 @@ const VERBS: Record<string, Text> = {
   post: ['angelegt', 'created'], create: ['angelegt', 'created'],
   put: ['geändert', 'changed'], patch: ['geändert', 'changed'], update: ['geändert', 'changed'], updated: ['geändert', 'changed'],
   delete: ['gelöscht', 'deleted'], remove: ['entfernt', 'removed'], revoke: ['widerrufen', 'revoked'],
-  get: ['abgerufen', 'viewed'],
+  get: ['abgerufen', 'viewed'], leave: ['verlassen', 'left'],
 };
 
 const THINGS: Record<string, Text> = {
@@ -81,7 +81,7 @@ const THINGS: Record<string, Text> = {
   'shared-mailboxes.folders.permissions': ['Ordnerberechtigung', 'Folder permission'],
   'mailbox.folder.permission': ['Ordnerberechtigung', 'Folder permission'],
   'shared-mailboxes': ['Freigegebenes Postfach', 'Shared mailbox'],
-  aliases: ['E-Mail-Alias', 'Email alias'],
+  aliases: ['E-Mail-Alias', 'Email alias'], 'mailboxes.aliases': ['E-Mail-Alias', 'Email alias'], 'shared-mailboxes.aliases': ['E-Mail-Alias', 'Email alias'],
   domains: ['Domain', 'Domain'], domain: ['Domain', 'Domain'], 'ems.accepted-domains': ['Domain', 'Domain'],
   'organisation.address-lists': ['Adressliste', 'Address list'],
   'organisation.sharing-policies': ['Freigaberegel', 'Sharing policy'],
@@ -113,6 +113,7 @@ const THINGS: Record<string, Text> = {
   'compliance.retention.tags': ['Aufbewahrungs-Tag', 'Retention tag'], 'retention.tags': ['Aufbewahrungs-Tag', 'Retention tag'], tags: ['Aufbewahrungs-Tag', 'Retention tag'],
   'compliance.retention.assignments': ['Zuordnung einer Aufbewahrungsregel', 'Assignment of a retention policy'],
   // users
+  'tasks.list.share': ['Freigabe einer Aufgabenliste', 'Share of a task list'], 'notes.notebook.share': ['Freigabe eines Notizbuchs', 'Share of a notebook'],
   'calendar.share': ['Kalenderfreigabe', 'Calendar share'],
   rule: ['Regel', 'Rule'],
   roles: ['Rolle', 'Role'],
@@ -204,7 +205,7 @@ const EXACT: Record<string, Text> = {
   'logs.acknowledge.post': ['Meldungen im Systemprotokoll bestätigt', 'System log entries acknowledged'],
   'logs.purge.delete': ['Systemprotokoll bereinigt', 'System log cleaned up'],
   'logs.levels.delete': ['Protokollstufe zurückgesetzt', 'Log level reset'],
-  'queues.flush.post': ['Warteschlange angestoßen', 'Queue flushed'],
+  'queues.flush.post': ['Nachrichten aus der Warteschlange gelöscht', 'Queued messages deleted'],
   'queues.retry.post': ['Warteschlange erneut versucht', 'Queue retried'],
   'queues.jobs.retry.post': ['Nachricht erneut gesendet', 'Message retried'],
   'queues.retry-failed.post': ['Fehlgeschlagene Nachrichten erneut gesendet', 'Failed messages retried'],
@@ -226,7 +227,7 @@ const EXACT: Record<string, Text> = {
   'certificates.https-check.post': ['HTTPS-Erreichbarkeit geprüft', 'HTTPS reachability checked'],
   'certificates.letsencrypt.post': ["Zertifikat von Let's Encrypt angefordert", "Certificate requested from Let's Encrypt"], 'letsencrypt.post': ["Zertifikat von Let's Encrypt angefordert", "Certificate requested from Let's Encrypt"],
   'certificates.preflight.post': ['Zertifikat vorab geprüft', 'Certificate pre-checked'],
-  'certificates.renew.post': ['Zertifikat erneuert', 'Certificate renewed'], 'renew.post': ['Zertifikat erneuert', 'Certificate renewed'],
+  'certificates.renew.post': ['Erneuerung des Zertifikats gestartet', 'Certificate renewal started'], 'renew.post': ['Erneuerung des Zertifikats gestartet', 'Certificate renewal started'],
   'certificates.self-signed.post': ['Selbst signiertes Zertifikat erzeugt', 'Self-signed certificate created'], 'self-signed.post': ['Selbst signiertes Zertifikat erzeugt', 'Self-signed certificate created'],
   'certificates.upload.post': ['Zertifikat hochgeladen', 'Certificate uploaded'], 'upload.post': ['Zertifikat hochgeladen', 'Certificate uploaded'],
   // domains
@@ -264,13 +265,14 @@ const EXACT: Record<string, Text> = {
   'calendar.share.create': ['Kalender freigegeben', 'Calendar shared'],
   'calendar.share.delete': ['Kalenderfreigabe entzogen', 'Calendar share revoked'],
   'calendar.share.self_remove': ['Kalenderfreigabe verlassen', 'Calendar share left'],
-  'tasks.assign': ['Aufgabe zugewiesen', 'Task assigned'], 'tasks.list.share': ['Aufgabenliste freigegeben', 'Task list shared'],
-  'notes.notebook.share': ['Notizbuch freigegeben', 'Notebook shared'],
+  'tasks.assign': ['Aufgabe zugewiesen', 'Task assigned'],
   'mobile.devices.status.patch': ['Status eines Mobilgeräts geändert', 'Status of a mobile device changed'],
-  'mobile.devices.wipe.post': ['Mobilgerät gelöscht (Fernlöschung)', 'Mobile device wiped'],
+  'mobile.devices.wipe.post': ['Fernlöschung eines Mobilgeräts ausgelöst', 'Remote wipe of a mobile device requested'],
   // mail flow, protection
   'transport-rules.reorder.post': ['Reihenfolge der Transportregeln geändert', 'Order of transport rules changed'],
   'transport-rules.toggle.patch': ['Transportregel ein- oder ausgeschaltet', 'Transport rule turned on or off'],
+  'quarantine.delete': ['Nachrichten in der Quarantäne gelöscht', 'Quarantined messages deleted'],
+  'security.attacks.delete': ['Einträge im Angriffsschutz gelöscht', 'Attack protection entries deleted'],
   'quarantine.release': ['Nachricht aus Quarantäne freigegeben', 'Message released from quarantine'], 'quarantine.release.post': ['Nachricht aus Quarantäne freigegeben', 'Message released from quarantine'],
   'mail.send.rate-limited': ['Senden begrenzt: zu viele Nachrichten', 'Sending limited: too many messages'],
   'security.ip.autoblock': ['IP-Adresse automatisch gesperrt', 'IP address blocked automatically'],
@@ -283,17 +285,18 @@ const EXACT: Record<string, Text> = {
   'backups.post': ['Sicherung gestartet', 'Backup started'], 'jobs.post': ['Sicherung gestartet', 'Backup started'],
   'backup.full.trigger': ['Sicherung aller Postfächer gestartet', 'Backup of all mailboxes started'], 'backups.full.post': ['Sicherung aller Postfächer gestartet', 'Backup of all mailboxes started'], 'full.post': ['Sicherung aller Postfächer gestartet', 'Backup of all mailboxes started'],
   'backup.mailbox.trigger': ['Sicherung eines Postfachs gestartet', 'Backup of a mailbox started'], 'backups.mailbox.post': ['Sicherung eines Postfachs gestartet', 'Backup of a mailbox started'], 'mailbox.post': ['Sicherung eines Postfachs gestartet', 'Backup of a mailbox started'],
-  'backup.restore': ['Sicherung wiederhergestellt', 'Backup restored'], 'backups.restore.post': ['Sicherung wiederhergestellt', 'Backup restored'],
-  'backup.restore.items': ['Einzelne Elemente wiederhergestellt', 'Single items restored'], 'backups.restore-items.post': ['Einzelne Elemente wiederhergestellt', 'Single items restored'],
+  'backup.restore': ['Wiederherstellung einer Sicherung gestartet', 'Restore of a backup started'], 'backups.restore.post': ['Wiederherstellung einer Sicherung gestartet', 'Restore of a backup started'],
+  'backup.restore.items': ['Wiederherstellung einzelner Elemente gestartet', 'Restore of single items started'], 'backups.restore-items.post': ['Wiederherstellung einzelner Elemente gestartet', 'Restore of single items started'],
   'backup.download.items': ['Einzelne Elemente heruntergeladen', 'Single items downloaded'], 'backups.archives.download-items.post': ['Einzelne Elemente heruntergeladen', 'Single items downloaded'],
   'backup.archive.browse': ['Inhalt einer Sicherung angesehen', 'Content of a backup viewed'],
   'backup.archive.download': ['Sicherung heruntergeladen', 'Backup downloaded'], 'backups.archive.download.get': ['Sicherung heruntergeladen', 'Backup downloaded'], 'backup.job.download': ['Sicherung heruntergeladen', 'Backup downloaded'], 'backups.download.get': ['Sicherung heruntergeladen', 'Backup downloaded'],
+  'backups.jobs.delete': ['Sicherung gelöscht oder ihr Eintrag verworfen', 'Backup deleted or its entry discarded'],
   'backup.job.discard': ['Eintrag einer Sicherung verworfen', 'Backup entry discarded'],
   'backup.expire': ['Abgelaufene Sicherungen gelöscht', 'Expired backups deleted'],
   'backup.pin': ['Sicherung vor dem Löschen geschützt', 'Backup protected from deletion'], 'backups.jobs.pin.put': ['Sicherung vor dem Löschen geschützt', 'Backup protected from deletion'],
   'backup.unpin': ['Löschschutz einer Sicherung aufgehoben', 'Backup protection lifted'], 'backups.jobs.pin.delete': ['Löschschutz einer Sicherung aufgehoben', 'Backup protection lifted'],
   'backup.mbox.import': ['Postfach-Datei eingespielt', 'Mailbox file imported'], 'backup.import': ['Sicherungsdatei eingespielt', 'Backup file imported'], 'backups.import.post': ['Sicherungsdatei eingespielt', 'Backup file imported'],
-  'backup.import.start': ['Übernahme alter Sicherungen gestartet', 'Import of old backups started'], 'backups.store.import.post': ['Übernahme alter Sicherungen gestartet', 'Import of old backups started'],
+  'backup.import.start': ['Übernahme alter Sicherungen gestartet', 'Import of old backups started'], 'backups.store.import.post': ['Übernahme alter Sicherungen geprüft oder gestartet', 'Import of old backups checked or started'],
   'backup.import.stop': ['Übernahme alter Sicherungen angehalten', 'Import of old backups stopped'], 'backups.store.import.delete': ['Übernahme alter Sicherungen angehalten', 'Import of old backups stopped'],
   'backup.import.archive': ['Alte ZIP-Sicherung übernommen', 'Old ZIP backup imported'],
   'backup.schedule.recommended': ['Empfohlener Sicherungsplan eingerichtet', 'Recommended backup schedule set up'], 'backups.schedules.recommended.post': ['Empfohlener Sicherungsplan eingerichtet', 'Recommended backup schedule set up'],
@@ -303,13 +306,16 @@ const EXACT: Record<string, Text> = {
   'backup.storage.detect': ['Speicher für Sicherungen neu ermittelt', 'Backup storage detected again'], 'backups.settings.storage.detect.post': ['Speicher für Sicherungen neu ermittelt', 'Backup storage detected again'],
   'backup.store.moved.reset': ['Vermerkten Speicherwechsel aufgehoben', 'Recorded storage change cleared'], 'backups.settings.storage.moved.delete': ['Vermerkten Speicherwechsel aufgehoben', 'Recorded storage change cleared'],
   'backup.store.check': ['Sicherungsspeicher geprüft', 'Backup storage checked'], 'backups.store.check.post': ['Sicherungsspeicher geprüft', 'Backup storage checked'],
-  'backup.store.gc': ['Sicherungsspeicher aufgeräumt', 'Backup storage cleaned up'], 'backups.store.gc.post': ['Sicherungsspeicher aufgeräumt', 'Backup storage cleaned up'],
+  'backup.store.gc': ['Aufräumlauf im Sicherungsspeicher', 'Clean-up run in the backup storage'], 'backups.store.gc.post': ['Aufräumen des Sicherungsspeichers geprüft oder gestartet', 'Clean-up of the backup storage checked or started'],
   'backup.store-move.start': ['Umzug der Sicherungen gestartet', 'Move of the backups started'], 'backups.settings.store-move.post': ['Umzug der Sicherungen gestartet', 'Move of the backups started'],
   'backup.store-move.cancel': ['Umzug der Sicherungen abgebrochen', 'Move of the backups cancelled'], 'backups.settings.store-move.delete': ['Umzug der Sicherungen abgebrochen', 'Move of the backups cancelled'],
   'backup.store-move.cleanup': ['Vorherigen Sicherungsspeicher geleert', 'Previous backup storage cleared'], 'backups.settings.store-move.cleanup.post': ['Vorherigen Sicherungsspeicher geleert', 'Previous backup storage cleared'],
   'backup.store-move.leave': ['Externen Speicher mit Sicherungen aufgegeben', 'External storage with backups given up'], 'backups.settings.store-move.leave.post': ['Externen Speicher mit Sicherungen aufgegeben', 'External storage with backups given up'],
   // retention
   'retention.run': ['Aufbewahrung ausgeführt', 'Retention run'], 'compliance.retention.run.post': ['Aufbewahrung ausgeführt', 'Retention run'],
+  // the same code for the tag itself and for its link to a policy
+  'compliance.retention.tags.post': ['Aufbewahrungs-Tag angelegt oder zugeordnet', 'Retention tag created or assigned'],
+  'compliance.retention.tags.delete': ['Aufbewahrungs-Tag gelöscht oder Zuordnung entfernt', 'Retention tag deleted or assignment removed'],
   'retention.batch.delete': ['Nachrichten nach Aufbewahrungsregel gelöscht', 'Messages deleted by retention'],
   'retention.batch.move': ['Nachrichten nach Aufbewahrungsregel verschoben', 'Messages moved by retention'],
   'retention.batch.mark': ['Nachrichten nach Aufbewahrungsregel markiert', 'Messages marked by retention'],
@@ -336,9 +342,11 @@ const find = (table: Record<string, Text>, key: string): Text | undefined => (Ob
 /** What the action did, in words; an unknown code is returned as it is. */
 export function auditActionLabel(action: string, lang: AuditLang): string {
   const i = lang === 'de' ? 0 : 1;
-  // these routes carry a service name (or "*") or a queue id in the path
+  // these routes carry a service name (or "*"), a queue id, an image slot or a permission in the path
   const code = action.replace(/^logs\.levels\..+\.(put|delete)$/, 'logs.levels.$1')
-    .replace(/^queues\.jobs\..+\.(retry\.post|delete)$/, 'queues.jobs.$1');
+    .replace(/^queues\.jobs\..+\.(retry\.post|delete)$/, 'queues.jobs.$1')
+    .replace(/^services\.listeners\.[^.]+\.((?:restore-defaults\.)?post)$/, 'services.listeners.$1')
+    .replace(/^(branding\.assets|shared-mailboxes\.permissions)\.[^.]+\.(post|delete)$/, '$1.$2');
   const exact = find(EXACT, code);
   if (exact) return exact[i];
   if (code.startsWith('mcp.tool.')) {
@@ -378,12 +386,15 @@ function valueText(key: string, v: unknown, lang: AuditLang): string {
   if (typeof v === 'boolean') return v ? (lang === 'de' ? 'ja' : 'yes') : (lang === 'de' ? 'nein' : 'no');
   if (typeof v === 'number') {
     const locale = lang === 'de' ? 'de-DE' : 'en-GB';
-    return /Bytes$/.test(key) && v >= 1024 ** 2 ? `${(v / 1024 ** 3).toLocaleString(locale, { maximumFractionDigits: 2 })} GB` : v.toLocaleString(locale);
+    // no thousands separator: a number can be a port or a status code
+    const n = (x: number): string => x.toLocaleString(locale, { maximumFractionDigits: 2, useGrouping: false });
+    if (!/bytes$/i.test(key) || v < 1024 ** 2) return n(v);
+    return v < 1024 ** 3 ? `${n(v / 1024 ** 2)} MB` : `${n(v / 1024 ** 3)} GB`;
   }
   if (typeof v === 'string') return find(SWITCHES, v)?.[lang === 'de' ? 0 : 1] ?? v;
   if (Array.isArray(v)) return v.length ? v.map((x) => valueText(key, x, lang)).join(', ') : '–';
-  const name = (v as Record<string, unknown>)['name'];
-  return typeof name === 'string' ? name : JSON.stringify(v);
+  const { name, id, ...rest } = v as Record<string, unknown>;
+  return typeof name === 'string' && typeof id === 'string' && Object.keys(rest).length === 0 ? `${name} (${id})` : JSON.stringify(v);
 }
 
 /**
@@ -412,6 +423,10 @@ export function changeLines(changes: unknown, lang: AuditLang): Array<{ label: s
     if ('before' in changes) add('before', before, 0);
     if ('after' in changes) add('after', after, 0);
   }
-  for (const [k, v] of Object.entries(rest)) add(k, v, 0);
+  for (const [k, v] of Object.entries(rest)) {
+    // a lone `from` is the sender of a message, not an old value
+    if (k === 'from' && !('to' in rest)) out.push({ label: lang === 'de' ? 'Absender' : 'Sender', value: valueText(k, v, lang) });
+    else add(k, v, 0);
+  }
   return out;
 }

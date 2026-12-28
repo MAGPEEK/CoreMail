@@ -110,7 +110,7 @@ installFakePrisma(models);
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { mountAdminRoutes } = await import('./index.js');
-const { redactAuditEntry, matchesAuditText } = await import('./audit-log.js');
+const { collapseAction, redactAuditEntry, matchesAuditText } = await import('./audit-log.js');
 const { quarantineSearchWhere, redactQuarantineItem } = await import('./quarantine.js');
 const { addressRedactor, scopeFromRows, NO_REDACTION } = await import('../../lib/admin-scope.js');
 
@@ -182,6 +182,13 @@ test('audit log: search by action code and IP address, filter choices (12.3)', a
     assert.deepEqual((r.json['entries'] as Row[]).map((e) => e['id']), ['auChanges'], who);
   }
   assert.equal((await call('coA', '/audit-log?searchActions=mailbox.delegate.grant')).json['total'], 3);
+  for (const who of ['coA', 'org']) assert.equal((await call(who, '/audit-log?searchText=no-such-text&searchActions=mailbox.*.grant')).json['total'], 1, who);
+  // `actor` is the whole address; a scoped admin cannot probe for a hidden one
+  assert.equal((await call('org', '/audit-log?actor=boss%40b.example')).json['total'], 1);
+  assert.equal((await call('org', '/audit-log?actor=oss%40b.example')).json['total'], 0);
+  assert.equal((await call('coA', '/audit-log?actor=boss%40b.example')).json['total'], 0);
+  assert.equal((await call('coA', '/audit-log/export.jsonl?actor=boss%40b.example')).text.trim(), '');
+  assert.equal(collapseAction('queues.jobs.api-1.2-x.retry.post'), 'queues.jobs.*.retry.post');
   const f = await call('coA', '/audit-log/filters');
   assert.equal(f.status, 200);
   assert.ok((f.json['actions'] as string[]).includes('mailbox.delegate.grant'));

@@ -841,7 +841,7 @@ function audit(p) {
   const text = (p.get('searchText') ?? '').toLowerCase();
   const codes = (p.get('searchActions') ?? '').split(',');
   const prefix = { ai: 'mcp.', 'mailbox-access': 'mailbox.foreign.' }[p.get('category')] ?? '';
-  const entries = AUDIT.filter((e) => e.action.startsWith(prefix) && (!p.get('success') || !e.success) && (!p.get('actorEmail') || e.actorEmail === p.get('actorEmail'))
+  const entries = AUDIT.filter((e) => e.action.startsWith(prefix) && (!p.get('success') || !e.success) && (!p.get('actor') || e.actorEmail === p.get('actor'))
     && (!p.get('from') || e.timestamp >= p.get('from')) && (!p.get('to') || e.timestamp <= p.get('to'))
     && (!text || codes.includes(e.action) || [e.action, e.targetName, e.actorEmail, e.ipAddress].some((v) => v?.toLowerCase().includes(text))));
   return { total: entries.length, limit: 100, offset: 0, entries };

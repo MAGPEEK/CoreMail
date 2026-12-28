@@ -10,6 +10,12 @@ test('action codes in plain words, both spellings of one action alike', () => {
   assert.equal(auditActionLabel('logs.levels.smtp-server.delete', 'de'), 'Protokollstufe zurückgesetzt');
   assert.equal(auditActionLabel('logs.levels.*.delete', 'de'), 'Protokollstufe zurückgesetzt');
   assert.equal(auditActionLabel('queues.jobs.api-1f-2.retry.post', 'en'), 'Message retried');
+  assert.equal(auditActionLabel('queues.jobs.*.delete', 'de'), 'Nachricht in der Warteschlange gelöscht');
+  assert.equal(auditActionLabel('services.listeners.smtp.post', 'de'), 'Dienst-Port angelegt');
+  assert.equal(auditActionLabel('services.listeners.smtp.restore-defaults.post', 'de'), 'Dienst-Ports auf Standard gesetzt');
+  assert.equal(auditActionLabel('branding.assets.logo.delete', 'de'), 'Branding-Bild gelöscht');
+  assert.equal(auditActionLabel('shared-mailboxes.permissions.SEND_AS.delete', 'de'), 'Zugriff auf freigegebenes Postfach entzogen');
+  assert.equal(auditActionLabel('tasks.list.share.leave', 'de'), 'Freigabe einer Aufgabenliste verlassen');
 });
 
 test('an unknown code is shown as it is', () => {
@@ -28,8 +34,10 @@ test('changes as lines: every stored form', () => {
   assert.deepEqual(v({ switches: { mapi: { before: 'off', after: 'on' } }, changedUsers: 0 }), ['mapi: aus → ein', 'Betroffene Postfächer: 0']);
   assert.deepEqual(v({ allowLegacyTls: { to: true, from: false } }), ['allowLegacyTls: nein → ja']);
   assert.deepEqual(v({ storageBudgetBytes: 16106127360 }), ['Speicherplatz: 15 GB']);
-  assert.deepEqual(v({ from: [{ id: 'a', name: 'alt' }], to: { id: 'b', name: 'neu' } }), ['Vorher: alt', 'Nachher: neu']);
+  assert.deepEqual(v({ from: [{ id: 'a', name: 'alt' }], to: { id: 'b', name: 'neu' } }), ['Vorher: alt (a)', 'Nachher: neu (b)']);
   assert.deepEqual(v({ before: null, after: { a: 1 } }), ['before: –', 'after: {"a":1}']);
+  assert.deepEqual(v({ from: 'x@y.test' }), ['Absender: x@y.test'], 'a sender is not an old value');
+  assert.deepEqual(v({ sizeBytes: 3 * 1024 ** 2, port: 2525 }), ['sizeBytes: 3 MB', 'port: 2525']);
   assert.deepEqual(v({ list: [] }), ['list: –']);
   for (const c of [null, undefined, 'x', []]) assert.deepEqual(v(c), []);
 });
