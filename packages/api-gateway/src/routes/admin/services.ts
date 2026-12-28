@@ -79,6 +79,9 @@ const ListenerSchema = z.object({
   allowLegacyTls: z.boolean().optional(),
 });
 
+/** PUT: an absent `active` keeps the state, so a stale form never opens a closed port. */
+const ListenerUpdateSchema = ListenerSchema.extend({ active: z.boolean().optional() });
+
 /** Redis channel of the HTTPS proxy (tls-proxy.ts) — rebuilds its TLS contexts. */
 const TLS_PROXY_RELOAD_CHANNEL = 'coremail:tls:reload';
 
@@ -203,19 +206,19 @@ adminServicesRouter.post('/listeners/:service', async (req: Request, res: Respon
 // ── PUT /listeners/:id ────────────────────────────────────────────────────────
 adminServicesRouter.put('/listeners/:id', async (req: Request, res: Response) => {
   const id = req.params['id'] ?? '';
-  const parsed = ListenerSchema.safeParse(req.body);
+  const parsed = ListenerUpdateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: invalidInputMessage(parsed.error), details: parsed.error.issues });
     return;
   }
-  const existing = await prisma.serviceListener.findUnique({ where: { id }, select: { service: true, allowLegacyTls: true } });
+  const existing = await prisma.serviceListener.findUnique({ where: { id }, select: { service: true, port: true, allowLegacyTls: true } });
   if (!existing) { res.status(404).json({ error: 'Listener not found' }); return; }
-  if (await refuseTakenPort(res, existing.service as SvcType, parsed.data.port, id)) return;
-  const { allowLegacyTls, ...fields } = parsed.data;
+  if (parsed.data.port !== existing.port && await refuseTakenPort(res, existing.service as SvcType, parsed.data.port, id)) return;
+  const { allowLegacyTls, active, ...fields } = parsed.data;
   try {
     const listener = await prisma.serviceListener.update({
       where: { id },
-      data:  { ...fields, ...(allowLegacyTls !== undefined ? { allowLegacyTls } : {}) },
+      data:  { ...fields, ...(active !== undefined ? { active } : {}), ...(allowLegacyTls !== undefined ? { allowLegacyTls } : {}) },
     });
     log.info({ id }, 'Listener updated');
     auditLegacyTls(req, listenerTarget(listener), existing.allowLegacyTls === true, listener.allowLegacyTls === true);
@@ -229,11 +232,13 @@ adminServicesRouter.put('/listeners/:id', async (req: Request, res: Response) =>
 // ── PATCH /listeners/:id/toggle ───────────────────────────────────────────────
 adminServicesRouter.patch('/listeners/:id/toggle', async (req: Request, res: Response) => {
   const id = req.params['id'] ?? '';
+  const body = z.object({ active: z.boolean().optional() }).safeParse(req.body ?? {});
+  if (!body.success) { res.status(400).json({ error: invalidInputMessage(body.error) }); return; }
   try {
     const existing = await prisma.serviceListener.findUniqueOrThrow({ where: { id } });
     const listener = await prisma.serviceListener.update({
       where: { id },
-      data:  { active: !existing.active },
+      data:  { active: body.data.active ?? !existing.active }, // without a wanted state: the other one
     });
     log.info({ id, active: listener.active }, 'Listener toggled');
 
@@ -280,6 +285,11 @@ adminServicesRouter.post('/listeners/:service/restore-defaults', async (req: Req
       res.status(400).json({ error: 'No defaults defined for this service' });
       return;
     }
+
+    const foreign = LISTENING.includes(svc) && await prisma.serviceListener.findFirst({
+      where: { service: { in: LISTENING.filter((s) => s !== svc) }, port: { in: defs.map((d) => d.port) } }, select: { port: true },
+    });
+    if (foreign) { res.status(409).json({ error: `Port ${foreign.port} ist bereits vergeben` }); return; }
 
     // Delete all existing listeners, then create defaults with active=true
     await prisma.serviceListener.deleteMany({ where: { service: svc } });

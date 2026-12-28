@@ -6,8 +6,8 @@ import {
 
 test('listener payload carries the legacy-TLS flag and a numeric port', () => {
   assert.deepEqual(
-    listenerPayload({ address: ' 0.0.0.0 ', port: '993', ssl: true, active: true, allowLegacyTls: true }),
-    { address: '0.0.0.0', port: 993, ssl: true, active: true, allowLegacyTls: true },
+    listenerPayload({ address: ' 0.0.0.0 ', port: '993', ssl: true, allowLegacyTls: true }),
+    { address: '0.0.0.0', port: 993, ssl: true, allowLegacyTls: true },
   );
 });
 

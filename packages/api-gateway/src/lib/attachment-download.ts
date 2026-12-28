@@ -21,8 +21,9 @@
 import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import type { Request, Response } from 'express';
+import { parseMimeTree, type MimeNode } from '@coremail/storage/mime/tree';
 import { parseRawMessage } from '@coremail/storage/mime';
-import { candidateExtensions, matchExtensionList, SNIFF_BYTES } from '@coremail/storage/file-types';
+import { candidateExtensions, fileExtension, matchExtensionList, SNIFF_BYTES } from '@coremail/storage/file-types';
 import { peekStream } from './stream-peek.js';
 
 function destroyQuietly(stream: NodeJS.ReadableStream): void {
@@ -106,10 +107,33 @@ export function attachmentVerdict(
 
 /** An attached mail: declared as one, or named like one. */
 const isMail = (att: { filename: string; mimeType: string | null | undefined }): boolean =>
-  (att.mimeType ?? '').toLowerCase().startsWith('message/rfc822') || /\.eml$/i.test(att.filename ?? '');
+  /^message\/(rfc822|global)\b/i.test(att.mimeType ?? '') || fileExtension(att.filename ?? '') === 'eml';
 
 /** Mails nested deeper than this are not looked into: blocked. */
 const MAX_NESTED_MAILS = 10;
+
+/**
+ * Parts the mail parser takes for body text, as mails of their own: a text part with a
+ * file name (declared as an attachment here) and the untyped mails of a multipart/digest.
+ */
+function partsShownAsText(raw: Buffer): Buffer[] {
+  const out: Buffer[] = [];
+  const walk = (node: MimeNode, inDigest: boolean): void => {
+    const untyped = !node.headers.some((h) => h.name.toLowerCase() === 'content-type');
+    if (inDigest && untyped) out.push(raw.subarray(node.bodyStart, node.end));
+    const params = [...node.params, ...(node.disposition?.params ?? [])];
+    if (node.type === 'text' && node.disposition?.value !== 'attachment' && params.some(([k]) => /^(file)?name\b/.test(k))) {
+      const keep = node.headers.filter((h) => h.name.toLowerCase() !== 'content-disposition').map((h) => raw.subarray(h.start, h.end));
+      const own = node.headers.find((h) => h.name.toLowerCase() === 'content-disposition')?.value ?? '';
+      const semicolon = own.indexOf(';');
+      const disposition = `Content-Disposition: attachment${semicolon < 0 ? '' : own.slice(semicolon)}\r\n`;
+      out.push(Buffer.concat([Buffer.from(disposition, 'latin1'), ...keep, Buffer.from('\r\n'), raw.subarray(node.bodyStart, node.end)]));
+    }
+    for (const child of node.children) walk(child, node.subtype === 'digest');
+  };
+  walk(parseMimeTree(raw), false);
+  return out;
+}
 
 /** The first blocked type a mail carries, attached mails included, or null. */
 export async function blockedTypeInMail(raw: Buffer, policy: AttachmentPolicy, depth = 0): Promise<string | null> {
@@ -120,6 +144,10 @@ export async function blockedTypeInMail(raw: Buffer, policy: AttachmentPolicy, d
     if (verdict.kind === 'blocked') return verdict.extension;
     const nested = isMail(att) ? await blockedTypeInMail(att.buffer, policy, depth + 1) : null;
     if (nested) return nested;
+  }
+  for (const part of partsShownAsText(raw)) {
+    const hidden = await blockedTypeInMail(part, policy, depth + 1);
+    if (hidden) return hidden;
   }
   return null;
 }

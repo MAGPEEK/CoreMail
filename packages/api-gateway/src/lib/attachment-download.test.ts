@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable, Writable } from 'node:stream';
 import {
-  readableMailboxWhere, createAttachmentDownloadHandler, contentDisposition, safeContentType, attachmentVerdict, refuseBlockedRaw,
+  readableMailboxWhere, createAttachmentDownloadHandler, contentDisposition, safeContentType, attachmentVerdict, blockedTypeInMail, refuseBlockedRaw,
   type AttachmentPolicy, type DownloadableAttachment,
 } from './attachment-download.js';
 
@@ -213,6 +213,22 @@ test('policy: the whole message is refused when it carries a blocked type, also 
   assert.deepEqual(await raw(mailWith('a.pdf', 'application/pdf', Buffer.from('%PDF')), blocked), { refused: false });
   assert.deepEqual(await raw(exe, async () => NONE), { refused: false });
   assert.equal((await raw(exe, async () => { throw new Error('db down'); })).status, 503);
+});
+
+test('policy: nothing slips past as body text, digest or oddly named mail', async () => {
+  const policy = { blockedExtensions: ['exe', 'js', 'hta'], downloadOnlyExtensions: [] };
+  const multi = (kind: string, ...parts: string[]) => Buffer.from(
+    `MIME-Version: 1.0\r\nSubject: x\r\nContent-Type: multipart/${kind}; boundary=b${kind}\r\n\r\n${parts.map((p) => `--b${kind}\r\n${p}\r\n`).join('')}--b${kind}--\r\n`);
+  const exe = multi('mixed', 'Content-Type: application/octet-stream; name="a.exe"\r\nContent-Disposition: attachment; filename="a.exe"\r\n\r\nx').toString();
+  const found = (...parts: string[]) => blockedTypeInMail(multi('mixed', 'Content-Type: text/plain\r\n\r\nhello', ...parts), policy);
+  assert.equal(await found(`Content-Type: message/global\r\n\r\n${exe}`), 'exe');
+  assert.equal(await found(`Content-Type: application/octet-stream; name="f.eml."\r\nContent-Disposition: attachment; filename="f.eml."\r\n\r\n${exe}`), 'exe');
+  assert.equal(await found('Content-Type: text/plain; name="a.js"\r\n\r\nx'), 'js');
+  assert.equal(await found('Content-Type: text/html\r\nContent-Disposition: inline;\r\n filename="=?utf-8?B?YS5odGE=?="\r\n\r\nx'), 'hta');
+  assert.equal(await found("Content-Type: text/plain\r\nContent-Disposition: inline; filename*=utf-8''a%2Ejs\r\n\r\nx"), 'js');
+  assert.equal(await blockedTypeInMail(multi('digest', `\r\n${exe}`), policy), 'exe');
+  assert.equal(await blockedTypeInMail(multi('digest', `Content-Type: message/rfc822\r\n\r\n${exe}`), policy), 'exe');
+  assert.equal(await found('Content-Type: text/plain; name="note.txt"\r\n\r\nx'), null);
 });
 
 test('policy: an attached mail is downloaded byte-exact, or refused when it carries a blocked type', async () => {

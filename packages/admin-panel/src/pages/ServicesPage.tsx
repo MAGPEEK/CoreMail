@@ -28,8 +28,9 @@ import { LoadError } from './backups/shared.js';
 
 const OVERVIEW_KEY = ['protocol-overview'] as const;
 const LISTENING_KEY = ['protocol-listening'] as const;
-/** The mail services need a moment to open or close a changed port. */
-const PORT_SETTLE_MS = 3_000;
+/** A changed port opens after a moment; a busy one is tried again for about 15 s (core net/listen.ts). */
+const PORT_CHECKS_MS = [3_000, 18_000];
+const SUBMISSION_PORTS = [465, 587];
 
 const NAMES: Record<Protocol, TranslationKey> = {
   smtp: 'pcx_smtp', imap: 'proto_label_imap', pop3: 'proto_label_pop3', activesync: 'proto_label_activesync',
@@ -94,11 +95,14 @@ function Group({ title, note, children }: { title: string; note?: string; childr
   );
 }
 
+const HTTPS_TLS_PATH = '/admin/services/https-tls';
+const useOption = (path: string) => useQuery<Record<string, boolean>>({ queryKey: ['services-option', path], queryFn: () => api.get(path) });
+
 /** A switch with a label and a short hint, for the rare options in an opened row. */
 function Option({ label, hint, path, field }: { label: string; hint: string; path: string; field: string }) {
   const t = useT();
   const qc = useQueryClient();
-  const { data, isError, refetch } = useQuery<Record<string, boolean>>({ queryKey: ['services-option', path], queryFn: () => api.get(path) });
+  const { data, isError, refetch } = useOption(path);
   const save = useMutation({
     mutationFn: (next: boolean) => api.put<Record<string, boolean>>(path, { [field]: next }),
     onSuccess: (saved) => { qc.setQueryData(['services-option', path], saved); toast.success(t('pcx_saved')); },
@@ -129,23 +133,24 @@ function PortDialog({ service, port, saving, onSave, onClose }: {
   const id = useId();
   const [form, setForm] = useState<ListenerForm>({
     address: port?.address ?? '0.0.0.0', port: port ? String(port.port) : '', ssl: port?.ssl ?? false,
-    active: port?.active ?? true, allowLegacyTls: port?.allowLegacyTls ?? false,
+    allowLegacyTls: port?.allowLegacyTls ?? false,
   });
+  const [encChosen, setEncChosen] = useState(false);
+  const [more, setMore] = useState(form.address !== '0.0.0.0' || form.allowLegacyTls);
   const [tried, setTried] = useState(false);
   const number = /^\d{1,5}$/.test(form.port.trim()) ? Number(form.port) : 0;
   const portError = tried && (number < 1 || number > 65535);
   const addressError = tried && !form.address.trim();
   const usual = usualTls(number);
   const mode = (tls: boolean) => t(tls ? 'pcx_f_enc_tls' : 'pcx_f_enc_starttls');
-  const setPort = (value: string) => {
-    const tls = usualTls(Number(value));
-    setForm({ ...form, port: value, ...(tls === null ? {} : { ssl: tls }) });
-  };
+  // a new port number brings its usual encryption, unless one was chosen here
+  const ssl = encChosen || number === port?.port ? form.ssl : usual ?? form.ssl;
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setTried(true);
+    if (!form.address.trim()) setMore(true);
     if (number < 1 || number > 65535 || !form.address.trim()) return;
-    onSave(form);
+    onSave({ ...form, ssl });
   };
   return (
     <Modal onClose={onClose} labelledBy={`${id}-title`} closeOnBackdrop={false} className="w-full max-w-md rounded-lg bg-surface p-6 shadow-xl">
@@ -155,7 +160,7 @@ function PortDialog({ service, port, saving, onSave, onClose }: {
           <div>
             <label htmlFor={`${id}-port`} className="mb-1 block text-sm text-fg">{t('pcx_f_port')}</label>
             <input id={`${id}-port`} type="text" inputMode="numeric" autoComplete="off" className="input w-28" value={form.port}
-              aria-invalid={portError} aria-describedby={`${id}-port-hint`} onChange={(e) => setPort(e.target.value)} />
+              aria-invalid={portError} aria-describedby={`${id}-port-hint`} onChange={(e) => setForm({ ...form, port: e.target.value })} />
             <div id={`${id}-port-hint`} className="mt-1 text-xs text-fg-subtle">
               {portError ? <p role="alert" className="text-danger-fg">{t('pcx_f_port_invalid')}</p> : (
                 <>
@@ -167,16 +172,16 @@ function PortDialog({ service, port, saving, onSave, onClose }: {
           </div>
           <div>
             <label htmlFor={`${id}-enc`} className="mb-1 block text-sm text-fg">{t('pcx_f_enc')}</label>
-            <select id={`${id}-enc`} className="input w-full" value={form.ssl ? 'tls' : 'starttls'} aria-describedby={`${id}-enc-note`}
-              onChange={(e) => setForm({ ...form, ssl: e.target.value === 'tls' })}>
+            <select id={`${id}-enc`} className="input w-full" value={ssl ? 'tls' : 'starttls'} aria-describedby={`${id}-enc-note`}
+              onChange={(e) => { setEncChosen(true); setForm({ ...form, ssl: e.target.value === 'tls' }); }}>
               <option value="tls">{mode(true)}</option>
               <option value="starttls">{mode(false)}</option>
             </select>
             <p id={`${id}-enc-note`} role="status" className="mt-1 text-xs text-warning-fg">
-              {usual !== null && usual !== form.ssl && text('pcx_f_enc_unusual', { port: number, mode: mode(usual) })}
+              {usual !== null && usual !== ssl && text('pcx_f_enc_unusual', { port: number, mode: mode(usual) })}
             </p>
           </div>
-          <details open={addressError || form.address !== '0.0.0.0' || form.allowLegacyTls || undefined}>
+          <details open={more} onToggle={(e) => setMore(e.currentTarget.open)}>
             <summary className="cursor-pointer text-sm text-accent-fg">{t('pcx_f_more')}</summary>
             <div className="mt-3 space-y-4">
               <div>
@@ -196,6 +201,7 @@ function PortDialog({ service, port, saving, onSave, onClose }: {
               </div>
             </div>
           </details>
+          {port?.active && <p className="text-xs text-fg-subtle">{t('pcx_f_reconnect')}</p>}
         </div>
         <div className="mt-6 flex justify-end gap-2">
           <button type="button" className="btn-secondary" onClick={onClose}>{t('action_cancel')}</button>
@@ -223,7 +229,7 @@ function Ports({ ports, service, inbound = false }: { ports: OverviewPort[]; ser
       // what was measured before the change no longer counts
       void qc.cancelQueries({ queryKey: LISTENING_KEY });
       qc.setQueryData(LISTENING_KEY, {});
-      setTimeout(() => { void qc.invalidateQueries({ queryKey: LISTENING_KEY }); }, PORT_SETTLE_MS);
+      for (const ms of PORT_CHECKS_MS) setTimeout(() => { void qc.invalidateQueries({ queryKey: LISTENING_KEY }); }, ms);
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -232,7 +238,12 @@ function Ports({ ports, service, inbound = false }: { ports: OverviewPort[]; ser
     const body = listenerPayload(f);
     const old = dialog === 'add' ? null : dialog;
     if (old?.active && old.port !== body.port && !(await confirm({
-      title: text('pcx_port_move_title', { port: old.port, next: body.port }), message: lost(old), confirmLabel: t('pcx_port_move_confirm'),
+      title: text('pcx_port_move_title', { port: old.port, next: body.port }),
+      message: [
+        lost(old),
+        ...(service === 'SMTP_RECEIVE' && !inbound && !SUBMISSION_PORTS.includes(body.port) ? [text('pcx_port_leaves_smtp', { next: body.port })] : []),
+      ].join(' '),
+      confirmLabel: t('pcx_port_move_confirm'),
     }))) return;
     write.mutate({
       run: () => (old ? api.put(`/admin/services/listeners/${old.id}`, body) : api.post(`/admin/services/listeners/${listenerSlug(service)}`, body)),
@@ -241,7 +252,7 @@ function Ports({ ports, service, inbound = false }: { ports: OverviewPort[]; ser
   };
   const toggle = async (p: OverviewPort) => {
     if (p.active && !(await confirm({ title: text('pcx_port_off_title', { port: p.port }), message: lost(p), confirmLabel: t('pcx_off_confirm') }))) return;
-    write.mutate({ run: () => api.patch(`/admin/services/listeners/${p.id}/toggle`, {}), done: text('pcx_port_saved', { port: p.port }) });
+    write.mutate({ run: () => api.patch(`/admin/services/listeners/${p.id}/toggle`, { active: !p.active }), done: text('pcx_port_saved', { port: p.port }) });
   };
   const remove = async (p: OverviewPort) => {
     if (!(await confirm({ title: text('pcx_port_delete_title', { port: p.port }), ...(p.active ? { message: lost(p) } : {}), confirmLabel: t('pcx_port_delete') }))) return;
@@ -407,12 +418,14 @@ function InboundRow({ ports }: { ports: OverviewPort[] }) {
 
 function HttpsRow({ https }: { https: HttpsState }) {
   const t = useT();
+  const { data: tls } = useOption(HTTPS_TLS_PATH);
   return (
-    <Row name="HTTPS" info={`${https.port} · ${t(https.active ? 'pcx_https_versions' : 'pcx_https_off')}`} toggle={<span className="w-11" />}>
+    <Row name="HTTPS" info={`${https.port} · ${t(https.active ? 'pcx_https_versions' : 'pcx_https_off')}`}
+      problem={tls?.['allowLegacyTls'] ? t('pcx_legacy_on') : null} toggle={<span className="w-11" />}>
       <p className="text-sm text-fg-muted">
         {t('pcx_https_cert')}: <Link to="/certificates" className="text-accent-fg hover:underline">{https.cert?.name ?? t('pcx_https_cert_none')}</Link>
       </p>
-      <Option label={t('pcx_legacy')} hint={t('pcx_legacy_hint')} path="/admin/services/https-tls" field="allowLegacyTls" />
+      <Option label={t('pcx_legacy')} hint={t('pcx_legacy_hint')} path={HTTPS_TLS_PATH} field="allowLegacyTls" />
     </Row>
   );
 }

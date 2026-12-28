@@ -344,9 +344,9 @@ function route(method, url, body) {
   if (path.startsWith('/admin/services/listeners/')) {
     const [slug, action] = path.replace('/admin/services/listeners/', '').split('/');
     const l = listeners.find((x) => x.id === slug);
-    if (method === 'POST') listeners.push({ id: `l${body.port}`, service: slug.toUpperCase().replace(/-/g, '_'), ...body });
+    if (method === 'POST') listeners.push({ id: `l${body.port}`, service: slug.toUpperCase().replace(/-/g, '_'), active: true, ...body });
     else if (method === 'DELETE') listeners.splice(listeners.indexOf(l), 1);
-    else if (action === 'toggle') l.active = !l.active;
+    else if (action === 'toggle') l.active = body.active;
     else Object.assign(l, body);
     return {};
   }

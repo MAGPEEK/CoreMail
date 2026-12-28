@@ -27,6 +27,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - Switching off a protocol or a port, deleting an active port or changing its number asks first and names the effect; for
   port 25: no mail from outside any more.
 - A port that another mail service or the server itself uses is refused with `409`. Before, IMAP could be put on port 25.
+- `PUT /admin/services/listeners/:id` without `active` keeps the state (it used to switch the port on);
+  `PATCH …/toggle` accepts the wanted state `{ active }`.
 - Admin panel, webmail policies: switches in three groups instead of a table of selection lists; in a domain or
   mailbox own values are bold. The columns "effective" and "reason" are gone.
 - Switching app passwords off asks first: signed-in mail programs are disconnected at once.

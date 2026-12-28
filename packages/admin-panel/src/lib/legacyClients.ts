@@ -8,19 +8,17 @@ export interface ListenerForm {
   address: string;
   port: string;
   ssl: boolean;
-  active: boolean;
   allowLegacyTls: boolean;
 }
 
-/** Request body for POST/PUT /admin/services/listeners. */
+/** Request body for POST/PUT /admin/services/listeners (without `active`: new = on, edited = unchanged). */
 export function listenerPayload(form: ListenerForm): {
-  address: string; port: number; ssl: boolean; active: boolean; allowLegacyTls: boolean;
+  address: string; port: number; ssl: boolean; allowLegacyTls: boolean;
 } {
   return {
     address: form.address.trim(),
     port: Number(form.port),
     ssl: form.ssl,
-    active: form.active,
     allowLegacyTls: form.allowLegacyTls,
   };
 }

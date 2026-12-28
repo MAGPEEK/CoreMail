@@ -46,10 +46,11 @@ installFakePrisma({
     findFirst: (a) => {
       const w = (a as { where: Row }).where;
       const services = (w['service'] as { in?: string[] }).in ?? [w['service']];
-      return listeners.find((l) => services.includes(l['service'] as string) && l['port'] === w['port']
+      return listeners.find((l) => services.includes(l['service'] as string) && ((w['port'] as { in?: unknown[] }).in ?? [w['port']]).includes(l['port'])
         && (w['active'] === undefined || l['active'] === w['active'])
         && l['id'] !== (w['NOT'] as Row | undefined)?.['id']) ?? null;
     },
+    findUniqueOrThrow: (a) => ({ ...listeners.find((l) => l['id'] === (a as { where: Row }).where['id'])! }),
     findUnique: (a) => { const r = listeners.find((l) => l['id'] === (a as { where: Row }).where['id']); return r ? { ...r } : null; },
     create: (a) => { const r = { id: `new${listeners.length}`, active: true, ...(a as { data: Row }).data }; listeners.push(r); return r; },
     update: (a) => { const q = a as { where: Row; data: Row }; const r = listeners.find((l) => l['id'] === q.where['id'])!; Object.assign(r, q.data); return { ...r }; },
@@ -142,6 +143,21 @@ test('12.5: a port is used once on the server, whatever the service', async () =
   const move = await call('PUT', '/api/v1/admin/services/listeners/l993', 'SERVER_MANAGEMENT', { address: '0.0.0.0', port: 25, ssl: true });
   assert.equal(move.status, 409);
   assert.equal((await add('smtp-send', 25)).status, 201, 'sending rows never listen');
+});
+
+test('12.5: switching a port off twice leaves it off, an edit without active keeps the state', async () => {
+  const url = '/api/v1/admin/services/listeners/l993';
+  for (let i = 0; i < 2; i++) assert.equal((await call('PATCH', `${url}/toggle`, 'SERVER_MANAGEMENT', { active: false })).json['active'], false);
+  assert.equal((await call('PUT', url, 'SERVER_MANAGEMENT', { address: '0.0.0.0', port: 993, ssl: true })).json['active'], false);
+  assert.equal((await call('PATCH', `${url}/toggle`, 'SERVER_MANAGEMENT')).json['active'], true, 'without a body: the other state');
+});
+
+test('12.5: old rows that share a port stay editable, defaults never take a foreign port', async () => {
+  listeners.push({ id: 'old', service: 'POP3', address: '0.0.0.0', port: 143, ssl: false, active: true, allowLegacyTls: false },
+    { id: 'old2', service: 'IMAP', address: '0.0.0.0', port: 143, ssl: false, active: true, allowLegacyTls: false });
+  assert.equal((await call('PUT', '/api/v1/admin/services/listeners/old2', 'SERVER_MANAGEMENT', { address: '0.0.0.0', port: 143, ssl: true })).status, 200);
+  assert.equal((await call('POST', '/api/v1/admin/services/listeners/imap/restore-defaults', 'SERVER_MANAGEMENT')).status, 409);
+  listeners.splice(-2);
 });
 
 test('listener flag must be a boolean', async () => {

@@ -88,7 +88,7 @@ The body is read as text whatever the `Content-Type` says (some device clients s
 ### Endpoints follow the enabled listeners
 
 Host names and ports come from BCP → Server (IMAP/SMTP/POP3 host + port + SSL), checked against
-the listeners in BCP → Dienste:
+the ports in BCP → Protokolle & Clients:
 
 * no listener row uses the configured port → announced unchanged (a NAT or port mapping may
   translate it);

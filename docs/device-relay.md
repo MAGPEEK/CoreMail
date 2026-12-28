@@ -11,7 +11,7 @@ Configured in **BCP → SMTP-Konfiguration → Geräte-Relay** (default: off).
 | Geräte-Relay aktiv | Master switch. Off = port 25 behaves as before (local recipients only). |
 | Erlaubte Netze | IP addresses / CIDR ranges of the devices, one per line. Ranges broader than `/8` (IPv4) or `/32` (IPv6) are refused (`0.0.0.0/0` would be the whole internet). An IPv4-mapped IPv6 range (`::ffff:c0a8:a00/120`) is stored as the IPv4 range it denotes (`192.168.10.0/24`) and checked against the IPv4 limit; an IPv6 range never matches IPv4 clients. The SMTP server ignores a too broad entry as well, should one reach the database by another way. |
 | Erlaubte Absender-Domains | Domains the devices may send as. Only domains hosted on this server. |
-| Listener-Port | `25` or a dedicated port (e.g. `2525`). Not 465/587 — those require SMTP AUTH. A dedicated port needs an SMTP inbound listener (**BCP → Dienste → SMTP Inbound**); the page warns while none is active. |
+| Listener-Port | `25` or a dedicated port (e.g. `2525`). Not 465/587 — those require SMTP AUTH. A dedicated port needs an SMTP inbound listener (**BCP → Protokolle & Clients → Mail von anderen Servern**); the page warns while none is active. |
 | Max. Nachrichten pro Minute und Gerät | Rate limit per source IP (default 30). |
 
 The relay is active only when it is switched on **and** at least one network and one sender

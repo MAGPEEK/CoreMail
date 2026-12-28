@@ -3,6 +3,7 @@
  * what should run: a port that cannot be bound is given up, and an address this
  * server does not have falls back to all interfaces (core net/listen.ts).
  */
+import { isIPv6 } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { hostPort, httpServiceDefs, probeHost, tcpProbe } from './service-health.js';
 
@@ -19,10 +20,16 @@ const defaults: ListenerCheckDeps = {
   localAddresses: () => Object.values(networkInterfaces()).flatMap((i) => (i ?? []).map((a) => a.address)),
 };
 
+/** One spelling per address: IPv6 lower case and shortened, without the zone. */
+function canonical(address: string): string {
+  const a = address.trim().replace(/%.*$/, '');
+  return isIPv6(a) ? new URL(`http://[${a}]`).hostname.slice(1, -1) : a;
+}
+
 export async function checkListener(l: { address: string; port: number }, deps: ListenerCheckDeps = defaults): Promise<ListenState> {
-  const host = probeHost(l.address, '127.0.0.1');
+  const host = probeHost(canonical(l.address), '127.0.0.1');
   // never probe an address of another machine: its answer would look like ours
-  const unknown = host !== '127.0.0.1' && !deps.localAddresses().includes(host);
+  const unknown = !host.startsWith('127.') && !deps.localAddresses().map(canonical).includes(host);
   if (!(await deps.probe(unknown ? '127.0.0.1' : host, l.port))) return 'closed';
   return unknown ? 'fallback' : 'ok';
 }

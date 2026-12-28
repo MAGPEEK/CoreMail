@@ -46,7 +46,7 @@ installFakePrisma({
     findFirst: (a) => {
       const w = (a as { where: Row }).where;
       const not = (w['NOT'] as Row | undefined)?.['id'];
-      return listeners.find((l) => l['service'] === w['service'] && l['port'] === w['port'] && l['id'] !== not) ?? null;
+      return listeners.find((l) => ((w['service'] as { in?: unknown[] }).in ?? [w['service']]).includes(l['service']) && l['port'] === w['port'] && l['id'] !== not) ?? null;
     },
     findUnique: (a) => listeners.find((l) => l['id'] === (a as { where: Row }).where['id']) ?? null,
     create: (a) => { const r = { id: `l${nextId++}`, ...(a as { data: Row }).data }; listeners.push(r); return r; },
