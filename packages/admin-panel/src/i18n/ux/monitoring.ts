@@ -3,20 +3,6 @@ export const monitoringDe = {
   // Shared confirmations
   mox_sessions_end_message:  'Alle Web-Sitzungen dieses Kontos werden beendet.',
 
-  // Warteschlangen
-  mox_q_desc:                'Ausgehende Nachrichten, Wiederholungen und unzustellbare Nachrichten überwachen; die Ansicht aktualisiert sich alle 5 Sekunden.',
-  mox_q_col_status:          'Status',
-  mox_q_col_age:             'Alter',
-  mox_q_col_details:         'Details',
-  mox_q_col_actions:         'Aktionen',
-  mox_q_job_id:              'Auftrags-ID:',
-  mox_q_discard_title:       'Nachricht verwerfen?',
-  mox_q_discard_message:     'Die Nachricht wird dauerhaft entfernt und kann nicht wiederhergestellt werden.',
-  mox_q_flush:               'Warteschlange leeren',
-  mox_q_flush_title:         'Warteschlange leeren?',
-  mox_q_flush_message:       'Alle Nachrichten in diesem Bereich werden dauerhaft entfernt.',
-  mox_q_load_error:          'Die Nachrichten konnten nicht geladen werden',
-
   // Systemprotokolle
   mox_logs_load_error:       'Die Protokolleinträge konnten nicht geladen werden',
 
@@ -44,12 +30,6 @@ export const monitoringDe = {
   mox_mt_status_quarantine:  'Quarantäne',
 
   // Berechtigungen
-  mox_rbac_desc:             'Rollen und Verwaltungsbereiche der Konten festlegen.',
-  mox_rbac_role_title:       'Rolle ändern?',
-  mox_rbac_role_confirm:     'Rolle ändern',
-  mox_rbac_scope_title:      'Verwaltungsbereich ändern?',
-  mox_rbac_scope_confirm:    'Bereich ändern',
-  mox_rbac_domain_search:    'Domäne suchen…',
 
   // Serverzustand
   mox_srv_desc:              'Öffentliche Adresse, Client-URLs und den Zustand der Dienste verwalten.',
@@ -105,18 +85,6 @@ export const monitoringDe = {
 export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
   mox_sessions_end_message:  'All web sessions of this account end.',
 
-  mox_q_desc:                'Monitor outbound messages, retries and undeliverable messages; the view refreshes every 5 seconds.',
-  mox_q_col_status:          'Status',
-  mox_q_col_age:             'Age',
-  mox_q_col_details:         'Details',
-  mox_q_col_actions:         'Actions',
-  mox_q_job_id:              'Task ID:',
-  mox_q_discard_title:       'Discard the message?',
-  mox_q_discard_message:     'The message is removed permanently and cannot be recovered.',
-  mox_q_flush:               'Flush queue',
-  mox_q_flush_title:         'Flush the queue?',
-  mox_q_flush_message:       'All messages in this section are removed permanently.',
-  mox_q_load_error:          'The messages could not be loaded',
 
   mox_logs_load_error:       'The log entries could not be loaded',
 
@@ -142,12 +110,6 @@ export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
   mox_mt_status_deferred:    'Deferred',
   mox_mt_status_quarantine:  'Quarantine',
 
-  mox_rbac_desc:             'Set the roles and management scopes of the accounts.',
-  mox_rbac_role_title:       'Change the role?',
-  mox_rbac_role_confirm:     'Change role',
-  mox_rbac_scope_title:      'Change the management scope?',
-  mox_rbac_scope_confirm:    'Change scope',
-  mox_rbac_domain_search:    'Search domain…',
 
   mox_srv_desc:              'Manage the public address, the client URLs and the state of the services.',
   mox_srv_tab_addresses:     'Hostname & addresses',

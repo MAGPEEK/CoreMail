@@ -2,7 +2,7 @@
  * 9.3: the certificate each mail port really serves (GET /admin/certificates/served)
  * — pure helpers for the SSL/TLS page and the dashboard warning (unit-tested).
  * w2b: per-service status chips for the certificate overview (certServiceChips)
- * and, 10.9, the protocol badges that are the switches of a row (protocolBadges).
+ * and, 10.9, the state and explanation of each protocol of a row (protocolBadges).
  */
 import {
   CERT_PROTOCOLS, MAIL_PROTOCOLS, protocolHolder, protocolList, protocolLockReason, protocolsOf, type CertProtocol,
@@ -386,11 +386,9 @@ export interface ProtocolBadge {
   /** Off badge only: a name of the certificate that fits the protocol (the certificate does not serve it). */
   nameHint: string | null;
   look: BadgeLook;
-  /** Accessible name of the badge button: what a click does. */
-  actionLabel: string;
-  /** Why the badge cannot be clicked (same rules as the dialog switches); null = clickable. */
+  /** Why the switch cannot be changed (same rules as the dialog switches); null = it can. */
   lockReason: string | null;
-  /** Tooltip lines: state, who holds the protocol now, served-port details, lock reason. */
+  /** Explanation lines: state, who holds the protocol now, served-port details, lock reason. */
   lines: string[];
 }
 
@@ -438,8 +436,8 @@ export function protocolBadges(
         : look === 'sni' ? `${protocol}: wird für die Namen dieses Zertifikats ausgeliefert`
         : look === 'off' ? `${protocol}: nicht diesem Zertifikat zugewiesen`
         : chip ? chipLabel(chip) : `${protocol}: diesem Zertifikat zugewiesen`,
-      ...(state === 'default' ? [`Standard für ${protocol} – zum Ändern bei einem anderen Zertifikat „Als Standard setzen“.`] : []),
-      ...(nameHint ? [`Der Name ${nameHint} passt zu ${protocol} – ${protocol} liefert dieses Zertifikat aber nicht aus. Klicken zum Einschalten.`] : []),
+      ...(state === 'default' ? [`Standard für ${protocol} – zum Ändern ${protocol} bei einem anderen Zertifikat als Standard einschalten.`] : []),
+      ...(nameHint ? [`Der Name ${nameHint} passt zu ${protocol} – ${protocol} liefert dieses Zertifikat aber nicht aus. Einschalten unter „Ausliefern per Name“.`] : []),
       ...(state !== 'off' ? servedNamesLines(cert, protocol, https.httpsNames) : []),
       ...(fix ? [fixSuggestionLine(fix, protocol)] : []),
       ...(byProxy ? [byProxy] : []),
@@ -453,8 +451,6 @@ export function protocolBadges(
     ];
     return {
       protocol, assigned, state, nameHint, look, lockReason, lines,
-      actionLabel: state === 'default' ? `${protocol} ist Standard dieses Zertifikats`
-        : state === 'sni' ? `${protocol}: Ausliefern per Name ausschalten` : `${protocol}: Ausliefern per Name einschalten`,
     };
   });
 }
@@ -477,6 +473,21 @@ export function httpsNameRow(n: PublicHttpsResult): { hostname: string; mark: st
   const [mark, text] = n.outcome === 'valid' ? ['✓', 'gültig']
     : n.outcome === 'invalid' ? ['⚠', `ungültig${n.reason ? ` (${n.reason})` : ''}`] : ['–', 'nicht prüfbar'];
   return { hostname: n.hostname, mark, text, certName: n.certName ?? '–', invalid: n.outcome === 'invalid' };
+}
+
+/**
+ * The one-line statement over the HTTPS names. 'ok' only when every name was checked
+ * and is valid; null = nothing to claim (no names, or the public check itself is not ok).
+ */
+export function httpsNamesSummary(
+  data: { httpsNames?: readonly PublicHttpsResult[]; httpsNamesTotal?: number; httpsTrust?: 'ok' | 'problem' | 'unknown' } | null | undefined,
+): { kind: 'ok'; count: number } | { kind: 'partial'; valid: number; total: number } | null {
+  const names = data?.httpsNames ?? [];
+  if (names.length === 0) return null;
+  const valid = names.filter((n) => n.outcome === 'valid').length;
+  const total = Math.max(data?.httpsNamesTotal ?? 0, names.length);
+  if (valid < total) return { kind: 'partial', valid, total };
+  return data?.httpsTrust && data.httpsTrust !== 'ok' ? null : { kind: 'ok', count: total };
 }
 
 // ── 10.9.2: a protocol certificate for imap.<domain> / smtp.<domain> only ────

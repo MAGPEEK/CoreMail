@@ -220,6 +220,14 @@ adminDomainsRouter.post('/:id/make-primary', async (req: Request, res: Response)
 });
 
 // ── DELETE /:id ───────────────────────────────────────────────────────────────
+const DOMAIN_SCOPES_ADMINS = {
+  error: 'Admins are limited to this domain — change their management scope first', code: 'DOMAIN_SCOPES_ADMINS',
+} as const;
+/** Scope rows of these roles limit nobody (left over from an earlier role): they go with the domain. */
+const UNSCOPED_ROLES = ['USER', 'ORGANIZATION_MANAGEMENT'] as const;
+const countScopedAdmins = (db: Pick<typeof prisma, 'adminScope'>, domainId: string): Promise<number> =>
+  db.adminScope.count({ where: { domainId, user: { role: { notIn: [...UNSCOPED_ROLES] } } } });
+
 adminDomainsRouter.delete('/:id', async (req: Request, res: Response) => {
   const id = req.params['id'] ?? '';
   const domain = await prisma.domain.findUnique({ where: { id } });
@@ -232,12 +240,12 @@ adminDomainsRouter.delete('/:id', async (req: Request, res: Response) => {
     prisma.sharedMailbox.count({ where: { domainId: id } }),
     prisma.ldapConfig.count({ where: { domainId: id } }),
     prisma.oidcProvider.count({ where: { domainId: id } }),
-    prisma.adminScope.count({ where: { domainId: id } }),
+    countScopedAdmins(prisma, id),
   ]);
   // 9.5: an admin limited to this domain would otherwise lose its last scope row
   // and silently become organisation-wide (the FK is Restrict for that reason).
   if (scopeCount > 0) {
-    res.status(409).json({ error: 'Admins are limited to this domain — change their management scope first', code: 'DOMAIN_SCOPES_ADMINS' });
+    res.status(409).json(DOMAIN_SCOPES_ADMINS);
     return;
   }
   if (userCount > 0) { res.status(409).json({ error: 'Domain has active mailboxes' }); return; }
@@ -245,7 +253,15 @@ adminDomainsRouter.delete('/:id', async (req: Request, res: Response) => {
   if (ldapCount > 0 || oidcCount > 0) {
     res.status(409).json({ error: 'Domain has an LDAP or SSO configuration — remove it first' }); return;
   }
-  await prisma.domain.delete({ where: { id } });
+  const deleted = await prisma.$transaction(async (tx) => {
+    // a parallel role change of an account with a leftover row (lib/role-assignment.ts) goes first or waits
+    await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" IN (SELECT "userId" FROM "admin_scopes" WHERE "domainId" = ${id}) ORDER BY "id" FOR NO KEY UPDATE`;
+    if (await countScopedAdmins(tx, id) > 0) return false;
+    await tx.adminScope.deleteMany({ where: { domainId: id, user: { role: { in: [...UNSCOPED_ROLES] } } } });
+    await tx.domain.delete({ where: { id } });
+    return true;
+  });
+  if (!deleted) { res.status(409).json(DOMAIN_SCOPES_ADMINS); return; }
   log.info({ id, name: domain.name }, 'Domain deleted');
   res.json({ ok: true });
 });

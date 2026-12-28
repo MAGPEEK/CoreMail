@@ -355,7 +355,7 @@ adminBackupsRouter.post('/store/check', async (req: Request, res: Response) => {
 // braked pass> the pass that deletes. The backup-service checks the role too and writes the audit row of the pass
 adminBackupsRouter.post('/store/gc', async (req: Request, res: Response) => {
   if (req.query['confirm'] !== undefined && req.query['dryRun'] === undefined && req.apiUser!.role !== 'ORGANIZATION_MANAGEMENT') {
-    res.status(403).json({ error: 'Nur die Organisationsverwaltung darf den Sicherungsspeicher aufräumen' });
+    res.status(403).json({ error: 'Nur ein Konto mit Vollzugriff darf den Sicherungsspeicher aufräumen' });
     return;
   }
   await forward(req, res, 'POST', `/backup/admin/store/gc${pickQuery(req, ['dryRun', 'confirm'])}`);
@@ -369,7 +369,7 @@ adminBackupsRouter.get('/store/import', async (req: Request, res: Response) => {
 
 const mayImport = (req: Request, res: Response): boolean => {
   if (req.apiUser!.role === 'ORGANIZATION_MANAGEMENT') return true;
-  res.status(403).json({ error: 'Nur die Organisationsverwaltung darf alte Sicherungen in den neuen Speicher übernehmen' });
+  res.status(403).json({ error: 'Nur ein Konto mit Vollzugriff darf alte Sicherungen in den neuen Speicher übernehmen' });
   return false;
 };
 
@@ -514,7 +514,7 @@ adminBackupsRouter.get('/archive/download', async (req: Request, res: Response) 
   // 9.3: system backups (database dump: password hashes, DKIM/TLS keys) — ORGANIZATION_MANAGEMENT
   // only (the backup-service enforces it as well, also for /download/:jobId of system jobs)
   if (key.startsWith('system/') && req.apiUser!.role !== 'ORGANIZATION_MANAGEMENT') {
-    res.status(403).json({ error: 'System-Sicherungen darf nur die Organisationsverwaltung herunterladen' });
+    res.status(403).json({ error: 'System-Sicherungen darf nur ein Konto mit Vollzugriff herunterladen' });
     return;
   }
   // The generic audit middleware records the GET (AUDIT_SENSITIVE_GET), but not the key.

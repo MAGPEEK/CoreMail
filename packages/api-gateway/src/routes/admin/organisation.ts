@@ -5,6 +5,7 @@
  * GET/POST/PUT/DELETE /api/v1/admin/organisation/address-lists
  * GET                 /api/v1/admin/organisation/gal            — global address list (live query)
  * GET                 /api/v1/admin/organisation/role-assignments — users + roles + scopes (RBAC page)
+ * PUT                 /api/v1/admin/organisation/role-assignments/:id   — role + management scope
  * PUT                 /api/v1/admin/organisation/role-assignments/:id/scope — 9.5 management scope
  */
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
@@ -13,84 +14,101 @@ import { patchSchema } from '../../lib/zod-compat.js';
 import { prisma } from '@coremail/storage';
 import { createLogger } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
-import { revokeAllSessions } from '@coremail/storage/auth';
-import { scopeAssignmentError } from '../../lib/rbac.js';
+import { getAuthFactorsMany, revokeAllSessions } from '@coremail/storage/auth';
+import { scopeAssignmentError, USER_ROLES, type UserRoleName } from '../../lib/rbac.js';
+import { LAST_ORG_ADMIN, auditRoleAndScope, lockAccount, removesLastOrgAdmin } from '../../lib/role-assignment.js';
 import { scopeFromRows, scopeView } from '../../lib/admin-scope.js';
-import { audit, auditContext } from '../../lib/audit.js';
 
 const log = createLogger('admin:organisation');
 export const adminOrganisationRouter: RouterType = Router();
 adminOrganisationRouter.use(requireArea('organisation'));
 
 // ─── Role assignments (RBAC page) ─────────────────────────────────────────────
-// GET /api/v1/admin/organisation/role-assignments — who holds which role. The BCP
-// RBAC page is in the organisation area; it used to load GET /mailboxes (area
-// recipients), so SERVER_MANAGEMENT could open the page but never load it. Only the
-// fields the page needs (no quota/usage/login data). Role changes still go through
-// PUT /mailboxes/:id (ORGANIZATION_MANAGEMENT only, audited as user.role).
-// 9.5: every row carries the account's management scope (`scope`, lib/admin-scope.ts).
-adminOrganisationRouter.get('/role-assignments', async (_req: Request, res: Response) => {
+// GET /api/v1/admin/organisation/role-assignments — who holds which role, with the
+// management scope (`scope`, lib/admin-scope.ts). Only the fields the page needs (no
+// quota/usage/login data): every organisation reader may load it.
+// `secondFactor` (admin accounts, ORGANIZATION_MANAGEMENT readers only: it says which
+// admin is easier to attack): enrolled in the sense of the admin MFA rule. null = an
+// account of an external identity provider without a factor here — the provider may ask for one.
+adminOrganisationRouter.get('/role-assignments', async (req: Request, res: Response) => {
   const users = await prisma.user.findMany({
     select: {
-      id: true, email: true, displayName: true, role: true, active: true, domainId: true,
+      id: true, email: true, displayName: true, role: true, active: true, domainId: true, authSource: true,
       adminScopes: { select: { domain: { select: { id: true, name: true } } } },
     },
     orderBy: { email: 'asc' },
   });
-  res.json(users.map(({ adminScopes, ...u }) => ({
-    ...u,
-    scope: scopeView(scopeFromRows(String(u.role), (adminScopes ?? []).map((s) => s.domain))),
-  })));
+  const factors = req.apiUser!.role === 'ORGANIZATION_MANAGEMENT'
+    ? await getAuthFactorsMany(users.filter((u) => u.role !== 'USER').map((u) => u.id))
+    : null;
+  res.json(users.map(({ adminScopes, authSource, ...u }) => {
+    const f = factors?.get(u.id);
+    return {
+      ...u,
+      scope: scopeView(scopeFromRows(String(u.role), (adminScopes ?? []).map((s) => s.domain))),
+      ...(f ? { secondFactor: f.enrolled || (authSource === 'OIDC' ? null : false) } : {}),
+    };
+  }));
 });
 
-// ─── Management scopes (9.5) ──────────────────────────────────────────────────
+// PUT /api/v1/admin/organisation/role-assignments/:id        { role, domainIds: string[] }
 // PUT /api/v1/admin/organisation/role-assignments/:id/scope  { domainIds: string[] }
-// Limits the admin role of the account to these domains; [] = organisation-wide.
+// Role and management scope in one transaction: a limited admin is never
+// organisation-wide in between. [] = organisation-wide, so `domainIds` is required.
 // ORGANIZATION_MANAGEMENT only (organisation write + scopeAssignmentError) — it is
-// organisation-wide itself, so no admin can hand out more than it holds. A scope
-// change is audited (`user.role.scope`, always logged) and revokes the account's
-// web/API sessions like a role change (publishUserAuthChange).
+// organisation-wide itself, so no admin can hand out more than it holds. Audited as
+// `user.role.change` / `user.role.scope` (always logged); ends the account's web/API sessions.
 const ScopeSchema = z.object({ domainIds: z.array(z.string().min(1).max(64)).max(500) }).strict();
+const AssignmentSchema = ScopeSchema.extend({ role: z.enum(USER_ROLES) }).strict();
+
+type Refusal = { status: number; body: { error: string; code?: string } };
+
+async function assign(req: Request, res: Response, input: { role?: UserRoleName; domainIds: string[] }): Promise<void> {
+  const id = req.params['id'] ?? '';
+  const domainIds = [...new Set(input.domainIds)];
+  const actor = req.apiUser!;
+  const r = await prisma.$transaction(async (tx) => {
+    const refuse = (status: number, error: string, code?: string): { refusal: Refusal } => ({ refusal: { status, body: { error, ...(code ? { code } : {}) } } });
+    const before = await lockAccount(tx, id);
+    if (!before) return refuse(404, 'User not found');
+    const role = input.role ?? (before.role as UserRoleName);
+    const refusal = scopeAssignmentError(actor.role, role, domainIds);
+    if (refusal === 'FORBIDDEN_ROLE') return refuse(403, 'Only Organization Management may assign roles and management scopes', refusal);
+    if (refusal === 'ROLE_NOT_SCOPABLE') return refuse(400, 'This role cannot be limited to domains', refusal);
+    if (await removesLastOrgAdmin(before, { role }, tx)) return refuse(409, LAST_ORG_ADMIN.error, LAST_ORG_ADMIN.code);
+    const domains = await tx.domain.findMany({ where: { id: { in: domainIds } }, select: { id: true, name: true } });
+    if (domains.length !== domainIds.length) return refuse(400, 'Unknown domain', 'UNKNOWN_DOMAIN');
+
+    const roleChanged = role !== before.role;
+    const scopeChanged = before.domains.length !== domainIds.length || before.domains.some((d) => !domainIds.includes(d.id));
+    if (roleChanged) await tx.user.update({ where: { id }, data: { role } });
+    if (scopeChanged) {
+      await tx.adminScope.deleteMany({ where: { userId: id } });
+      await tx.adminScope.createMany({ data: domainIds.map((domainId) => ({ userId: id, domainId, grantedBy: actor.userId })) });
+    }
+    return { refusal: null, before, role, domains, roleChanged, scopeChanged };
+  });
+  if (r.refusal) { res.status(r.refusal.status).json(r.refusal.body); return; }
+  const { before, role, domains, roleChanged, scopeChanged } = r;
+  if (roleChanged || scopeChanged) {
+    auditRoleAndScope(req, before, { role, domains });
+    // role and scope travel with every admin check (cached per user): end the sessions and drop the caches
+    await revokeAllSessions(id, { reason: roleChanged ? 'role-change' : 'scope-change' });
+    log.info({ userId: id, role, domains: domains.map((d) => d.name) }, 'Admin role or management scope changed');
+  }
+  res.json({ id, role, scope: scopeView(scopeFromRows(role, domains)), changed: roleChanged || scopeChanged });
+}
+
+adminOrganisationRouter.put('/role-assignments/:id', async (req: Request, res: Response) => {
+  const parsed = AssignmentSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid input', details: parsed.error.issues }); return; }
+  await assign(req, res, parsed.data);
+});
 
 adminOrganisationRouter.put('/role-assignments/:id/scope', async (req: Request, res: Response) => {
-  const id = req.params['id'] ?? '';
   const parsed = ScopeSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid input', details: parsed.error.issues }); return; }
-  const domainIds = [...new Set(parsed.data.domainIds)];
-  const user = await prisma.user.findUnique({ where: { id }, select: { id: true, email: true, role: true } });
-  if (!user) { res.status(404).json({ error: 'User not found' }); return; }
-  const actor = req.apiUser!;
-  const refusal = scopeAssignmentError(actor.role, String(user.role), domainIds);
-  if (refusal === 'FORBIDDEN_ROLE') {
-    res.status(403).json({ error: 'Only Organization Management may assign management scopes', code: refusal }); return;
-  }
-  if (refusal === 'ROLE_NOT_SCOPABLE') {
-    res.status(400).json({ error: 'This role cannot be limited to domains', code: refusal }); return;
-  }
-  const domains = await prisma.domain.findMany({ where: { id: { in: domainIds } }, select: { id: true, name: true } });
-  if (domains.length !== domainIds.length) { res.status(400).json({ error: 'Unknown domain', code: 'UNKNOWN_DOMAIN' }); return; }
-
-  const before = await prisma.adminScope.findMany({ where: { userId: id }, select: { domain: { select: { id: true, name: true } } } });
-  const beforeNames = before.map((s) => s.domain.name).sort();
-  const afterNames = domains.map((d) => d.name).sort();
-  const changed = beforeNames.join() !== afterNames.join();
-  if (changed) {
-    await prisma.$transaction([
-      prisma.adminScope.deleteMany({ where: { userId: id } }),
-      prisma.adminScope.createMany({ data: domainIds.map((domainId) => ({ userId: id, domainId, grantedBy: actor.userId })) }),
-    ]);
-    audit({
-      actorId: actor.userId, actorEmail: actor.email,
-      action: 'user.role.scope', targetType: 'user', targetId: id, targetName: user.email,
-      changes: { role: user.role, before: { domains: beforeNames }, after: { domains: afterNames } },
-      ...auditContext(req),
-    });
-    // the scope travels with every admin check (cached per user): end the sessions
-    // and drop the caches like a role change does
-    await revokeAllSessions(id, { reason: 'scope-change' });
-    log.info({ userId: id, before: beforeNames, after: afterNames }, 'Admin management scope changed');
-  }
-  res.json({ id, role: user.role, scope: scopeView(scopeFromRows(String(user.role), domains)), changed });
+  await assign(req, res, parsed.data);
 });
 
 // ─── Sharing Policies ─────────────────────────────────────────────────────────

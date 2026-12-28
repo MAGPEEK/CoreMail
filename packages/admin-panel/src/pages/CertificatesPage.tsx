@@ -1,44 +1,47 @@
 /**
  * SSL/TLS certificate management
  *
- * Lists all certificates, allows:
+ * Lists all certificates grouped by domain (lib/certGroups.ts), allows:
  * - Requesting Let's Encrypt (ACME HTTP-01)
  * - Uploading your own certificate (PEM)
  * - Generating a self-signed certificate
  * - Renewing / deleting certificates
  * - 10.9: four switches per certificate — SMTP, IMAP, POP3, HTTPS (one
  *   certificate per protocol; lib/mailProtocols.ts)
- * - 10.12: the status messages above the list sit in one banner (CertStatusBanner); a running issuance has its own box
+ * - 10.12: the status messages above the list sit in one banner (CertStatusBanner); a running issuance has its own box.
+ *   With nothing to report there is only one quiet HTTPS line
  */
 import { useEffect, useId, useState } from 'react';
 import { Modal as AccessibleModal } from '../components/Modal.js';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  ShieldCheck, Plus, RefreshCw, Trash2, Upload,
-  ChevronDown, ChevronUp, X, Loader2, AlertCircle,
-  Pencil,
-  CheckCircle2, AlertTriangle, XCircle, ListChecks,
+  ShieldCheck, Plus, RefreshCw,
+  ChevronDown, ChevronRight, X, Loader2, AlertCircle,
+  CheckCircle2, AlertTriangle, XCircle, ListChecks, MoreHorizontal,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
+import { LoadError } from './backups/shared.js';
 import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from '../components/Can.js';
-import { DataTable, type Column } from '../components/DataTable.js';
+import { ActionMenu } from '../components/ActionMenu.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
 import {
-  acmeActionLabel, acmeErrorHint, canStartAcme, CHECK_LABELS, parseDomainList,
+  acmeErrorHint, canStartAcme, CHECK_LABELS, parseDomainList,
   type CertStatus, type CheckStatus, type PreflightCheck, type PreflightReport,
 } from '../lib/certStatus.js';
 import {
   evidenceText, hintEvidence, joinList, providedByText, renderProxyHint, renderProxyHints, type FrontInfo, type HttpsProvidedBy, type Translate,
 } from '../lib/proxyHints.js';
 import { useLanguageStore } from '../store/language.js';
+import type { TranslationKey } from '../i18n/translations.js';
 import {
-  CertServiceChips, HttpsNamesList, PartialCoverageInfo, PublicHttpsStatus, ServedCertWarning, useCertProtocolMutation, useCertSniMutation,
-  useRecheckServedSoon, useServedCertWarns,
+  CertServiceFacts, CertServiceLine, HttpsBannerItems, HttpsQuietLine, PartialCoverageInfo, ServedCertWarning, useCertProtocolMutation,
+  useCertSniMutation, useRecheckServedSoon, useServedCertWarns,
 } from '../components/ServedCert.js';
+import { certState, groupCerts, type CertGroup, type CertState } from '../lib/certGroups.js';
 import type { AcmePrefill } from '../lib/servedCert.js';
 import { Toggle } from '../components/Toggle.js';
 import {
@@ -77,6 +80,8 @@ interface Certificate {
   updatedAt?:       string;
   /** 10.9: only on the row holding HTTPS — what stands in front of CoreMail (lib/proxyHints.ts) */
   front?:           FrontInfo | null;
+  /** Domains of the names (Public Suffix List), the first name's first — the list groups by it. */
+  groupDomains:     string[];
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -255,8 +260,7 @@ function CertStatusBanner({ certs, onRequestBoth }: { certs: Certificate[]; onRe
         {/* 9.3: warnings only when a port (w2b: also HTTPS) serves the wrong certificate; the
             per-service status (incl. "HTTPS aktiv") is the chip in the list */}
         <ServedCertWarning bare />
-        <PublicHttpsStatus bare />
-        <HttpsNamesList bare />
+        <HttpsBannerItems />
         <PartialCoverageInfo allCerts={certs} onRequestBoth={onRequestBoth} bare />
       </ul>
     </div>
@@ -288,39 +292,26 @@ function AcmeRunningBanner({ certs }: { certs: Certificate[] }) {
 
 type ModalMode = 'letsencrypt' | 'upload' | 'selfsigned' | null;
 
-// ── TLS proxy status types ────────────────────────────────────────────────────
-
-interface TlsProxyInfo {
-  port:       number;
-  activeCert: { id: string; name: string; domains: string[]; status: string } | null;
-}
-
 // ── Main component ────────────────────────────────────────────────────────────
 
 export function CertificatesPage() {
   const t = useT();
   const qc = useQueryClient();
   const confirm = useConfirm();
-  const { can } = usePermissions();
-  const canWrite = can('servers', 'write');
   const [modal, setModal] = useState<ModalMode>(null);
   // 10.9.2: "Zertifikat für beide Namen anfordern" opens the Let's Encrypt dialog prefilled
   const [lePrefill, setLePrefill] = useState<AcmePrefill | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingCert, setEditingCert] = useState<Certificate | null>(null);
+  const [query, setQuery] = useState('');
+  // collapsed, not open: a new domain starts open
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
-  const { data: certs = [], isLoading, isFetching, refetch } = useQuery<Certificate[]>({
+  const { data: certs = [], isLoading, isError, refetch } = useQuery<Certificate[]>({
     queryKey: ['admin-certificates'],
     queryFn: () => api.get<Certificate[]>('/admin/certificates'),
     refetchInterval: 10_000,
   });
-
-  const { data: tlsInfo } = useQuery<TlsProxyInfo>({
-    queryKey: ['admin-certificates-tls-info'],
-    queryFn: () => api.get<TlsProxyInfo>('/admin/certificates/tls-proxy-info'),
-    refetchInterval: 15_000,
-  });
-  const httpsPort = tlsInfo?.port ?? 443;
 
   const renewMutation = useMutation({
     mutationFn: (id: string) => api.post(`/admin/certificates/${id}/renew`),
@@ -334,237 +325,90 @@ export function CertificatesPage() {
     onError: (err: Error) => toast.error(err.message || t('cox_cert_delete_failed')),
   });
 
-  // 10.9: one protocol switch in the expanded row — applied right away (PUT); shared with the list badges
-  const protocolMutation = useCertProtocolMutation();
-  const sniMutation = useCertSniMutation();
-
-  async function confirmDelete(cert: Certificate): Promise<boolean> {
+  async function confirmDelete(cert: Certificate): Promise<void> {
     const activeFor = protocolsOf(cert).filter((p) => p === 'HTTPS' ? cert.isActiveHttps : cert.isActiveProtocol);
     const message = activeFor.length > 0
       ? fill(t('cox_cert_delete_active'), { list: joinList(activeFor, t as Translate) })
       : t('cox_cert_delete_message');
-    if (!(await confirm({ title: fill(t('cox_cert_delete_title'), { name: cert.name }), message, confirmLabel: t('tb_delete') }))) return false;
-    deleteMutation.mutate(cert.id);
-    return true;
+    if (await confirm({ title: fill(t('cox_cert_delete_title'), { name: cert.name }), message, confirmLabel: t('tb_delete') })) {
+      deleteMutation.mutate(cert.id);
+    }
   }
 
   const openLetsEncrypt = (prefill: AcmePrefill | null) => { setLePrefill(prefill); setModal('letsencrypt'); };
-
-  const columns: Column<Certificate>[] = [
-    {
-      key: 'name', header: t('cert_col_name'), sortValue: (c) => c.name,
-      cell: (cert) => (
-        <div className="flex items-start gap-2">
-          <span className="mt-0.5 text-fg-subtle shrink-0" aria-hidden="true">
-            {expandedId === cert.id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          </span>
-          <div>
-            <p className="font-medium text-fg text-sm">{cert.name}</p>
-            <p className="text-xs text-fg-subtle mt-0.5">{cert.domains.slice(0, 2).join(', ')}{cert.domains.length > 2 ? ` +${cert.domains.length - 2}` : ''}</p>
-          </div>
-        </div>
-      ),
-    },
-    { key: 'type', header: t('cert_col_type'), sortValue: (c) => c.type, cell: (cert) => <TypeBadge type={cert.type} staging={cert.acmeStaging} /> },
-    { key: 'status', header: t('cert_col_status'), sortValue: (c) => c.status, cell: (cert) => <StatusBadge status={cert.status} expiresAt={cert.expiresAt} /> },
-    {
-      key: 'expires', header: t('cert_col_expires'), sortValue: (c) => (c.expiresAt ? new Date(c.expiresAt) : null),
-      className: 'text-xs text-fg-subtle whitespace-nowrap',
-      cell: (cert) => (cert.expiresAt ? new Date(cert.expiresAt).toLocaleDateString() : '–'),
-    },
-    {
-      key: 'services', header: t('cert_col_services'),
-      // w2b: per service the status of what the ports really serve
-      cell: (cert) => <CertServiceChips cert={cert} allCerts={certs} />,
-    },
-    {
-      key: 'actions', header: t('mbox_col_actions'), srOnlyHeader: true, className: 'text-right',
-      cell: (cert) => (
-        <Can area="servers" access="write">
-          <div className="flex items-center justify-end gap-1">
-                        {cert.type === 'LETSENCRYPT' && (() => {
-                          // 9.2.x: a retry is possible after every failure and for runs left
-                          // over by a server restart; never while a live run is in progress.
-                          const label = acmeActionLabel(cert);
-                          const startable = canStartAcme(cert);
-                          const running = (cert.status === 'RENEWING' || cert.status === 'PENDING') && !startable;
-                          return (
-                            <button aria-label={label}
-                              onClick={() => renewMutation.mutate(cert.id)}
-                              disabled={!startable || renewMutation.isPending}
-                              title={label}
-                              className={`p-1.5 rounded transition-colors disabled:opacity-40 hover:text-info-fg hover:bg-info-bg ${
-                                cert.status === 'EXPIRED' || cert.status === 'ERROR' || (startable && (cert.status === 'PENDING' || cert.status === 'RENEWING')) ? 'text-danger-fg'
-                                : cert.status === 'EXPIRING' ? 'text-warning-fg'
-                                : 'text-fg-subtle'}`}>
-                              <RefreshCw size={14} className={running ? 'animate-spin' : ''} />
-                            </button>
-                          );
-                        })()}
-                        <button
-                          onClick={() => setEditingCert(cert)}
-                          title={t('cox_cert_edit_hint')} aria-label={`${t('tb_edit')}: ${cert.name}`}
-                          className="p-1.5 text-fg-subtle hover:text-info-fg hover:bg-info-bg rounded transition-colors">
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          onClick={() => void confirmDelete(cert)}
-                          title={t('tb_delete')} aria-label={`${t('tb_delete')}: ${cert.name}`}
-                          className="p-1.5 text-fg-subtle hover:text-danger-fg hover:bg-danger-bg rounded transition-colors">
-                          <Trash2 size={14} />
-                        </button>
-          </div>
-        </Can>
-      ),
-    },
-  ];
+  // while searching every match shows open; the choice stays as it was
+  const toggleDomain = (domain: string) => !searching && setCollapsed((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(domain)) next.add(domain);
+    return next;
+  });
+  const searching = query.trim() !== '';
+  const groups = groupCerts(certs, query);
 
   return (
     <div className={PAGE_CLASS}>
-      <PageHeader titleKey="nav_certificates" description={t('cox_cert_desc')} />
+      <PageHeader titleKey="nav_certificates" description={t('cox_cert_desc')} action={
+        <Can area="servers" access="write">
+          <ActionMenu label={t('certg_add')} className="btn-primary flex items-center gap-2" items={[
+            { label: "Let's Encrypt", onSelect: () => openLetsEncrypt(null) },
+            { label: t('cox_cert_upload'), onSelect: () => setModal('upload') },
+            { label: t('cox_cert_type_self'), onSelect: () => setModal('selfsigned') },
+          ]}>
+            <Plus size={16} aria-hidden="true" /> {t('certg_add')} <ChevronDown size={16} aria-hidden="true" />
+          </ActionMenu>
+        </Can>
+      } />
 
       <AcmeRunningBanner certs={certs} />
+      {isError && <div className="mb-3"><LoadError onRetry={() => { void refetch(); }} /></div>}
       <CertStatusBanner certs={certs} onRequestBoth={openLetsEncrypt} />
+      <HttpsQuietLine />
 
-      {/* List — client-side search/sort/paging (the API returns every certificate) */}
-      <DataTable<Certificate>
-        caption="SSL/TLS"
-        rows={certs}
-        columns={columns}
-        rowKey={(c) => c.id}
-        loading={isLoading}
-        initialSort={{ key: 'name', dir: 'asc' }}
-        search={{ text: (c) => [c.name, c.type, c.status, ...c.domains, ...c.services] }}
-        selectable={canWrite}
-        onActivate={(c) => setExpandedId(expandedId === c.id ? null : c.id)}
-        activeKey={expandedId}
-        emptyText={
-          <span className="inline-flex flex-col items-center gap-2">
+      {certs.length > 0 && (
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder={t('dt_search')} aria-label={t('dt_search')} className="input mb-3 w-full sm:max-w-xs" />
+      )}
+      {/* no overflow-hidden: it would clip the row menus */}
+      <div className="rounded-xl border border-line bg-surface">
+        {isLoading ? (
+          <p className="flex justify-center p-8 text-fg-subtle"><Loader2 size={16} className="animate-spin" aria-label={t('dt_loading')} /></p>
+        ) : isError && certs.length === 0 ? (
+          <p className="p-8 text-center text-fg-subtle">—</p>
+        ) : groups.length === 0 ? (
+          <p className="flex flex-col items-center gap-2 p-8 text-sm text-fg-subtle">
             <ShieldCheck size={32} className="opacity-30" aria-hidden="true" />
-            {t('cox_cert_empty')}
-          </span>
-        }
-        renderExpanded={(cert) => expandedId === cert.id ? (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-                          <div>
-                            <p className="text-xs text-fg-subtle mb-1">{t('cox_cert_all_domains')}</p>
-                            <div className="flex flex-wrap gap-1">
-                              {cert.domains.map(d => (
-                                <span key={d} className="px-2 py-0.5 bg-surface border border-line rounded text-xs font-mono">{d}</span>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                              <p className="text-xs text-fg-subtle">{t('cox_cert_issued')}</p>
-                              <p className="text-fg-muted">{cert.issuedAt ? new Date(cert.issuedAt).toLocaleDateString() : '–'}</p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-fg-subtle">{t('cert_col_expires')}</p>
-                              <p className="text-fg-muted">{cert.expiresAt ? new Date(cert.expiresAt).toLocaleDateString() : '–'}</p>
-                            </div>
-                            <div>
-                              <p className="text-xs text-fg-subtle">{t('cox_cert_auto_renew')}</p>
-                              <p className="text-fg-muted">{cert.autoRenew ? t('cox_cert_yes') : t('cox_cert_no')}</p>
-                            </div>
-                            {/* 10.9: the four protocol switches — applied right away */}
-                            <div className="sm:col-span-2">
-                              <ProtocolSwitches
-                                title={t('cox_cert_default_for')}
-                                on={protocolsOf(cert)}
-                                allCerts={certs}
-                                currentCertId={cert.id}
-                                showTaken={false}
-                                busy={!canWrite || protocolMutation.isPending}
-                                disabled={protocolSwitchesLocked(cert)}
-                                onChange={(next, changed, value) => protocolMutation.mutate({
-                                  cert, next, changed, value, previous: value ? protocolHolder(certs, changed, cert.id) : null,
-                                })}
-                              />
-                              <ProtocolStateHint cert={cert} />
-                              {/* 10.9.9: served by name (SNI) — applied right away */}
-                              <div className="mt-3">
-                                <ProtocolSwitches
-                                  title={t('cox_cert_sni_legend')}
-                                  on={sniOf(cert)}
-                                  showTaken={false}
-                                  busy={!canWrite || sniMutation.isPending}
-                                  onChange={(next, changed, value) => sniMutation.mutate({ cert, next, changed, value })}
-                                />
-                                <p className="mt-1 text-xs text-fg-subtle">{t('cox_cert_sni_hint_row')}</p>
-                              </div>
-                            </div>
-                            {cert.acmeEmail && (
-                              <div>
-                                <p className="text-xs text-fg-subtle">{t('cox_cert_acme_email')}</p>
-                                <p className="text-fg-muted">{cert.acmeEmail}</p>
-                              </div>
-                            )}
-                            {cert.type === 'LETSENCRYPT' && (
-                              <div>
-                                <p className="text-xs text-fg-subtle">{t('cox_cert_le_env')}</p>
-                                <p className={cert.acmeStaging ? 'text-warning-fg' : 'text-fg-muted'}>
-                                  {cert.acmeStaging ? t('cox_cert_env_staging') : t('cox_cert_env_prod')}
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                          {cert.lastError && (
-                            <div className="md:col-span-2 p-3 bg-danger-bg border border-danger-line rounded">
-                              <p className="text-xs font-semibold text-danger-fg mb-1 flex items-center gap-1">
-                                <AlertCircle size={12} /> {t('cox_cert_error_msg')}
-                              </p>
-                              {acmeErrorHint(cert.lastErrorCode) && (
-                                <p className="text-sm text-danger-fg mb-2">{acmeErrorHint(cert.lastErrorCode)}</p>
-                              )}
-                              <pre className="text-xs text-danger-fg whitespace-pre-wrap break-words font-mono leading-relaxed">{cert.lastError}</pre>
-                              {cert.type === 'LETSENCRYPT' && canStartAcme(cert) && (
-                                <Can area="servers" access="write">
-                                  <button type="button" onClick={() => renewMutation.mutate(cert.id)} disabled={renewMutation.isPending}
-                                    className="btn-secondary mt-2 flex items-center gap-1.5 text-xs disabled:opacity-40">
-                                    <RefreshCw size={13} aria-hidden="true" /> {t('cox_cert_retry')}
-                                  </button>
-                                </Can>
-                              )}
-                            </div>
-                          )}
-                        </div>
-        ) : null}
-        toolbar={({ selectedRows, clearSelection }) => (
-          <>
-            <Can area="servers" access="write">
-              <button onClick={() => openLetsEncrypt(null)} className="btn-primary flex items-center gap-1.5">
-                <Plus size={14} aria-hidden="true" /> Let's Encrypt
-              </button>
-            </Can>
-            <Can area="servers" access="write">
-              <button onClick={() => setModal('upload')} className="btn-secondary flex items-center gap-1.5 text-xs">
-                <Upload size={13} aria-hidden="true" /> {t('cox_cert_upload')}
-              </button>
-            </Can>
-            <Can area="servers" access="write">
-              <button onClick={() => setModal('selfsigned')} className="btn-secondary flex items-center gap-1.5 text-xs">
-                <Plus size={13} aria-hidden="true" /> {t('cox_cert_type_self')}
-              </button>
-            </Can>
-            <Can area="servers" access="write">
-              <button className="btn-secondary flex items-center gap-1.5 text-xs disabled:opacity-40" disabled={selectedRows.length !== 1}
-                onClick={() => selectedRows[0] && setEditingCert(selectedRows[0])}>
-                <Pencil size={13} aria-hidden="true" /> {t('tb_edit')}
-              </button>
-            </Can>
-            <Can area="servers" access="write">
-              <button className="btn-secondary flex items-center gap-1.5 text-xs text-danger-fg disabled:opacity-40" disabled={selectedRows.length !== 1}
-                onClick={async () => { if (selectedRows[0] && await confirmDelete(selectedRows[0])) clearSelection(); }}>
-                <Trash2 size={13} aria-hidden="true" /> {t('tb_delete')}
-              </button>
-            </Can>
-            <button onClick={() => void refetch()} className="btn-secondary flex items-center gap-1.5 text-xs">
-              <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} aria-hidden="true" /> {t('tb_refresh')}
-            </button>
-          </>
-        )}
-      />
+            {t(certs.length === 0 ? 'cox_cert_empty' : 'certg_no_match')}
+          </p>
+        ) : groups.map((group) => {
+          const open = searching || !collapsed.has(group.domain);
+          return (
+            <section key={group.domain}
+              className="border-t border-line first:border-t-0 first:[&>h2>button]:rounded-t-xl last:[&>h2>button[aria-expanded=false]]:rounded-b-xl last:[&>ul>li:last-child>div:last-child]:rounded-b-xl">
+              <h2>
+                <button type="button" aria-expanded={open} onClick={() => toggleDomain(group.domain)}
+                  className="flex w-full flex-wrap items-center gap-x-2 px-4 py-3 text-left text-sm outline-none hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-fg">
+                  <ChevronRight size={16} aria-hidden="true" className={`text-fg-subtle ${open ? 'rotate-90' : ''}`} />
+                  <span className="min-w-0 break-all font-semibold text-fg">{group.domain}</span>
+                  <GroupSummary group={group} />
+                </button>
+              </h2>
+              {open && (
+                <ul>
+                  {group.certs.map((cert) => (
+                    <CertRow key={cert.id} cert={cert} certs={certs} open={expandedId === cert.id}
+                      onToggle={() => setExpandedId(expandedId === cert.id ? null : cert.id)}
+                      onOpen={() => setExpandedId(cert.id)}
+                      onEdit={() => setEditingCert(cert)}
+                      onDelete={() => void confirmDelete(cert)}
+                      onRenew={() => renewMutation.mutate(cert.id)}
+                      renewing={renewMutation.isPending} />
+                  ))}
+                </ul>
+              )}
+            </section>
+          );
+        })}
+      </div>
 
       {/* Modals — pass certs for exclusivity display */}
       {modal === 'letsencrypt' && <LetsEncryptModal onClose={() => setModal(null)} allCerts={certs} prefill={lePrefill} />}
@@ -574,9 +418,199 @@ export function CertificatesPage() {
         <EditCertModal
           cert={editingCert}
           allCerts={certs}
-          httpsPort={httpsPort}
           onClose={() => setEditingCert(null)}
         />
+      )}
+    </div>
+  );
+}
+
+// ── List ──────────────────────────────────────────────────────────────────────
+
+const STATE_TONE: Record<CertState, string> = {
+  failed: 'text-danger-fg', expired: 'text-danger-fg', expiring: 'text-warning-fg', running: 'text-info-fg', ok: 'text-fg-subtle',
+};
+
+/** "2 Zertifikate, gültig", or what is wrong. */
+function GroupSummary({ group }: { group: CertGroup<Certificate> }) {
+  const t = useT();
+  const count = (key: string, n: number) => t(`certg_${key}_${n === 1 ? 'one' : 'many'}` as TranslationKey).replace('{n}', String(n));
+  return (
+    <span className={`ml-auto text-xs ${STATE_TONE[group.state]}`}>
+      {group.state === 'ok' ? count('count', group.total) : group.counts.map((c) => count(`n_${c.state}`, c.n)).join(', ')}
+    </span>
+  );
+}
+
+const useLocale = () => (useLanguageStore((s) => s.lang) === 'de' ? 'de-DE' : 'en-GB');
+
+function ExpiryText({ cert }: { cert: Certificate }) {
+  const t = useT();
+  const locale = useLocale();
+  const state = certState(cert);
+  const days = daysUntil(cert.expiresAt);
+  const date = cert.expiresAt ? new Date(cert.expiresAt).toLocaleDateString(locale) : null;
+  const left = date === null || days === null || days < 0 ? date
+    : `${date} (${t(days === 1 ? 'certg_days_one' : 'certg_days_many').replace('{n}', String(days))})`;
+  const text = state === 'running' ? t('certg_running')
+    : state === 'failed' ? [t('certg_failed'), left].filter(Boolean).join(' · ')
+    : state === 'expired' || (days !== null && days < 0) ? t('certg_expired_on').replace('{date}', date ?? '–')
+    : state === 'expiring' ? [t('certg_expiring'), left].filter(Boolean).join(': ')
+    : left ?? '–';
+  return <span className={`text-xs tabular-nums ${state === 'ok' ? 'text-fg-muted' : STATE_TONE[state]}`}>{text}</span>;
+}
+
+function CertRow({ cert, certs, open, onToggle, onOpen, onEdit, onDelete, onRenew, renewing }: {
+  cert: Certificate; certs: Certificate[]; open: boolean; renewing: boolean;
+  onToggle: () => void; onOpen: () => void; onEdit: () => void; onDelete: () => void; onRenew: () => void;
+}) {
+  const t = useT();
+  const sameName = cert.domains.length === 1 && cert.domains[0] === cert.name;
+  const items = [
+    ...(cert.type === 'LETSENCRYPT'
+      ? [{ label: t(certState(cert) === 'failed' ? 'cox_cert_retry' : 'certg_renew'), onSelect: onRenew, disabled: !canStartAcme(cert) || renewing }] : []),
+    { label: t('tb_edit'), onSelect: onEdit },
+    { label: t('tb_delete'), onSelect: onDelete, danger: true },
+  ];
+  return (
+    <li className="border-t border-line">
+      <div
+        onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) onToggle(); }}
+        className={`grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 pl-10 pr-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1.5fr)_2rem] ${open ? 'bg-surface-2' : 'hover:bg-surface-2'}`}>
+        <div className="min-w-0">
+          <button type="button" aria-expanded={open} onClick={onToggle}
+            className="max-w-full break-all rounded text-left text-sm font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-accent-fg">
+            {cert.name}
+          </button>
+          {!sameName && (
+            <p className="break-all text-xs text-fg-subtle">
+              {cert.domains.slice(0, 2).join(', ')}{cert.domains.length > 2 ? ` +${cert.domains.length - 2}` : ''}
+            </p>
+          )}
+          {cert.groupDomains.length > 1 && (
+            <p className="text-xs text-fg-subtle">{t('certg_also').replace('{list}', cert.groupDomains.slice(1).join(', '))}</p>
+          )}
+        </div>
+        <div className="col-start-1 md:col-start-2 md:row-start-1">
+          <CertServiceLine cert={cert} allCerts={certs} onDetails={onOpen} />
+        </div>
+        <div className="col-start-1 md:col-start-3 md:row-start-1"><ExpiryText cert={cert} /></div>
+        <div className="col-start-2 row-start-1 md:col-start-4">
+          <Can area="servers" access="write">
+            <ActionMenu label={t('certg_actions').replace('{name}', cert.name)} items={items}
+              className="rounded p-2 text-fg-subtle outline-none hover:bg-surface-3 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent-fg">
+              <MoreHorizontal size={16} aria-hidden="true" />
+            </ActionMenu>
+          </Can>
+        </div>
+      </div>
+      {open && <CertDetails cert={cert} certs={certs} onRenew={onRenew} renewing={renewing} />}
+    </li>
+  );
+}
+
+function CertDetails({ cert, certs, onRenew, renewing }: {
+  cert: Certificate; certs: Certificate[]; onRenew: () => void; renewing: boolean;
+}) {
+  const t = useT();
+  const locale = useLocale();
+  const { can } = usePermissions();
+  const canWrite = can('servers', 'write');
+  // 10.9: one protocol switch — applied right away (PUT)
+  const protocolMutation = useCertProtocolMutation();
+  const sniMutation = useCertSniMutation();
+  return (
+    <div className="grid grid-cols-1 gap-4 bg-surface-2 px-4 pb-4 pt-2 text-sm md:grid-cols-2 md:pl-10">
+      <div className="space-y-4">
+        <div>
+          <p className="text-xs text-fg-subtle mb-1">{t('cox_cert_all_domains')}</p>
+          <div className="flex flex-wrap gap-1">
+            {cert.domains.map(d => (
+              <span key={d} className="px-2 py-1 bg-surface border border-line rounded text-xs font-mono break-all">{d}</span>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <p className="text-xs text-fg-subtle">{t('certg_type')}</p>
+            <TypeBadge type={cert.type} staging={cert.acmeStaging} />
+          </div>
+          <div>
+            <p className="text-xs text-fg-subtle">{t('cox_cert_issued')}</p>
+            <p className="text-fg-muted">{cert.issuedAt ? new Date(cert.issuedAt).toLocaleDateString(locale) : '–'}</p>
+          </div>
+          <div>
+            <p className="text-xs text-fg-subtle">{t('cert_col_expires')}</p>
+            <p className="text-fg-muted">{cert.expiresAt ? new Date(cert.expiresAt).toLocaleDateString(locale) : '–'}</p>
+          </div>
+          <div>
+            <p className="text-xs text-fg-subtle">{t('cox_cert_auto_renew')}</p>
+            <p className="text-fg-muted">{cert.autoRenew ? t('cox_cert_yes') : t('cox_cert_no')}</p>
+          </div>
+          {cert.acmeEmail && (
+            <div>
+              <p className="text-xs text-fg-subtle">{t('cox_cert_acme_email')}</p>
+              <p className="text-fg-muted break-all">{cert.acmeEmail}</p>
+            </div>
+          )}
+          {cert.type === 'LETSENCRYPT' && (
+            <div>
+              <p className="text-xs text-fg-subtle">{t('cox_cert_le_env')}</p>
+              <p className={cert.acmeStaging ? 'text-warning-fg' : 'text-fg-muted'}>
+                {cert.acmeStaging ? t('cox_cert_env_staging') : t('cox_cert_env_prod')}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+      {/* 10.9: the four protocol switches — applied right away */}
+      <div>
+        <ProtocolSwitches
+          title={t('cox_cert_default_for')}
+          on={protocolsOf(cert)}
+          allCerts={certs}
+          currentCertId={cert.id}
+          showTaken={false}
+          busy={!canWrite || protocolMutation.isPending}
+          disabled={protocolSwitchesLocked(cert)}
+          onChange={(next, changed, value) => protocolMutation.mutate({
+            cert, next, changed, value, previous: value ? protocolHolder(certs, changed, cert.id) : null,
+          })}
+        />
+        <ProtocolStateHint cert={cert} />
+        {/* 10.9.9: served by name (SNI) — applied right away */}
+        <div className="mt-3">
+          <ProtocolSwitches
+            title={t('cox_cert_sni_legend')}
+            on={sniOf(cert)}
+            showTaken={false}
+            busy={!canWrite || sniMutation.isPending}
+            onChange={(next, changed, value) => sniMutation.mutate({ cert, next, changed, value })}
+          />
+          <p className="mt-1 text-xs text-fg-subtle">{t('cox_cert_sni_hint_row')}</p>
+        </div>
+      </div>
+      <div className="md:col-span-2">
+        <CertServiceFacts cert={cert} allCerts={certs} />
+      </div>
+      {cert.lastError && (
+        <div className="md:col-span-2 p-3 bg-danger-bg border border-danger-line rounded">
+          <p className="text-xs font-semibold text-danger-fg mb-1 flex items-center gap-1">
+            <AlertCircle size={14} /> {t('cox_cert_error_msg')}
+          </p>
+          {acmeErrorHint(cert.lastErrorCode) && (
+            <p className="text-sm text-danger-fg mb-2">{acmeErrorHint(cert.lastErrorCode)}</p>
+          )}
+          <pre className="text-xs text-danger-fg whitespace-pre-wrap break-words font-mono leading-relaxed">{cert.lastError}</pre>
+          {cert.type === 'LETSENCRYPT' && canStartAcme(cert) && (
+            <Can area="servers" access="write">
+              <button type="button" onClick={onRenew} disabled={renewing}
+                className="btn-secondary mt-2 flex items-center gap-2 text-xs disabled:opacity-40">
+                <RefreshCw size={14} aria-hidden="true" /> {t('cox_cert_retry')}
+              </button>
+            </Can>
+          )}
+        </div>
       )}
     </div>
   );
@@ -963,7 +997,6 @@ function SelfSignedModal({ onClose, allCerts }: { onClose: () => void; allCerts:
 function EditCertModal({ cert, allCerts, onClose }: {
   cert:      Certificate;
   allCerts:  Certificate[];
-  httpsPort: number;
   onClose:   () => void;
 }) {
   const qc = useQueryClient();

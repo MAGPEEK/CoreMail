@@ -32,6 +32,8 @@ const auditRows: Record<string, unknown>[] = [];
 (db as unknown as Record<string, unknown>)['taskListShare'] = { findMany: async () => [] };
 (db as unknown as Record<string, unknown>)['notebookShare'] = { findMany: async () => [] };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
+// PUT /admin/mailboxes/:id locks and writes in one transaction (lib/role-assignment.ts)
+Object.assign(db, { $queryRaw: async () => [], $transaction: (fn: (tx: unknown) => unknown) => fn(db) });
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 (globalThis as Record<string, unknown>)['__realtimeRedis'] = null;
 

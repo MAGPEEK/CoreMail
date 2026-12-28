@@ -158,7 +158,7 @@ const ERROR_TEXT: Record<string, string> = {
   OWNER_GRANTEE: 'Der Postfachinhaber hat immer alle Rechte',
   INVALID_RIGHTS: 'Ungültige Berechtigungen',
   TOO_MANY_ENTRIES: 'Zu viele Einträge',
-  FORBIDDEN_GRANTEE: 'Nur die Organisationsverwaltung darf sich selbst oder „Standard“ Rechte geben',
+  FORBIDDEN_GRANTEE: 'Nur ein Konto mit Vollzugriff darf sich selbst oder „Standard“ Rechte geben',
   SUBFOLDERS_NOT_ADMINISTERED: 'Keine Berechtigung für die Unterordner dieses Ordners',
 };
 

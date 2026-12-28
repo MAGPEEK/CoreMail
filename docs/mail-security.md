@@ -238,7 +238,7 @@ recommended `clamd.conf` limits: [antivirus.md](antivirus.md).
 | `OUTBOUND_ALLOW_PRIVATE_MX` | `false` | MX / implicit-MX hosts that resolve to loopback, private, link-local, CGNAT or reserved addresses are refused with a permanent `5.4.4` (no connection to internal port 25). The connection goes to the checked address (no DNS rebinding). `true` only for lab setups with internal MX hosts. The admin-configured smarthost is not affected. |
 | `OUTBOUND_DELAY_DSN_HOURS` | `4` | When a message is still being retried after this many hours, the sender gets one delay notification (RFC 3464 `Action: delayed`, `Status: 4.4.7`, `Will-Retry-Until`). `0` disables it. |
 
-Message expiry stays time-based through BCP → Queues →
+Message expiry stays time-based through BCP → Queues → Settings →
 `outboundRetentionHours` (default 48 h). Since 9.0 a transient failure is
 retried for the whole window: first after
 `retryBackoffDelaySec` (default 60 s), then after 5 min, 15 min and then every
@@ -249,11 +249,21 @@ minimum — each job gets at least enough attempts to cover the window. The dela
 DSN above is unchanged. Loop detection rejects messages with more than 100
 `Received:` fields (`554 5.4.6`).
 
-**Retry of a dead letter** (BCP → Queues → Retry, 9.0): the retry window starts
+**Retry of a dead letter** (BCP → Queues → Send now, 9.0): the retry window starts
 again at the moment of the retry (job field `expiryBaseMs`) and the attempt
 counter is reset — an expired message is really delivered again instead of
 failing at once. Recipients already delivered are skipped; recipients that
 already got the final NDR are tried again but never get a second NDR.
+
+**Queue page and API** (`/api/v1/admin/queues`, area servers). One list, newest first, of all mail
+not delivered yet. `GET /jobs?state=` takes all, waiting, active, retry (failed once, waits for the
+next attempt), scheduled (scheduled send or undo-send hold), delayed (both), failed (dead
+letters), completed, or a comma list; each job carries its state, and counts has retry and
+scheduled (split and listed for up to 10,000 jobs per state). delivered says how many hours
+completed jobs are kept and whether their count is at its cap of 100. `GET /stats` and `GET /jobs`
+answer 503 when the queue cannot be read. `POST /flush` takes state retry (retries only); delayed
+also removes scheduled mail. Removing a job marks a still pending scheduled message as cancelled
+(never ran) or failed.
 
 Regex patterns of transport rules (`regex` condition) and sender blacklist
 entries (`patternType: REGEX`) run on the same linear-time matcher as inbox

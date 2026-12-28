@@ -42,12 +42,21 @@ ORGANIZATION_MANAGEMENT assigns roles and changes admin accounts
 - Scopable roles: HELP_DESK, RECIPIENT_MANAGEMENT, COMPLIANCE_MANAGEMENT,
   HYGIENE_MANAGEMENT, VIEW_ONLY_ORG. SERVER_MANAGEMENT works only on
   server-wide areas, a scope would leave it nothing to write; it is refused
-  (`400 ROLE_NOT_SCOPABLE`). An account whose role changes keeps its rows; they
-  only ever restrict (a scoped SERVER_MANAGEMENT keeps the dashboard and the
-  domains of its scope).
+  (`400 ROLE_NOT_SCOPABLE`).
+- `PUT /organisation/role-assignments/:id` sets role and scope together, in one
+  transaction. On `PUT /mailboxes/:id { role }`, which has no domain choice, the
+  rows are deleted when the new role is USER or ORGANIZATION_MANAGEMENT and kept
+  otherwise: a limited admin is never widened silently (a limited account that
+  becomes SERVER_MANAGEMENT this way keeps only the dashboard and the domains of
+  its scope until the scope is cleared).
+- Last admin: demoting, deactivating or deleting the last active ORGANIZATION_MANAGEMENT
+  account is refused (`409 LAST_ORG_ADMIN`). These routes lock the rows of these
+  accounts (`lib/role-assignment.ts`), so two admins who demote or delete each other at the
+  same time cannot leave none.
 - A user's rows are deleted with the user. A domain that still scopes an admin
   cannot be deleted (`409 DOMAIN_SCOPES_ADMINS`, FK `Restrict`): a vanished last
-  row would silently widen the admin to the whole organisation.
+  row would silently widen the admin to the whole organisation. Rows left on USER
+  or ORGANIZATION_MANAGEMENT accounts limit nobody and are deleted with the domain.
 
 ### What a scoped admin can do
 
@@ -116,13 +125,20 @@ user) and puts it on `req.apiUser.adminScope` — never from the token.
 | Method | Path | Who | What |
 |---|---|---|---|
 | GET | `/api/v1/admin/me/permissions` | every admin | `{ role, areas, actions, scope, mfaVerified }` — `scope` = `{ kind: 'organisation' }` or `{ kind: 'domains', domains: [{ id, name }] }`; areas / actions without the server-wide ones for scoped admins |
-| GET | `/api/v1/admin/organisation/role-assignments` | organisation readers | every account with `role` and `scope` |
+| GET | `/api/v1/admin/organisation/role-assignments` | organisation readers | every account with `role` and `scope`; for ORGANIZATION_MANAGEMENT readers admin accounts also have `secondFactor` (below) |
+| PUT | `/api/v1/admin/organisation/role-assignments/:id` | ORGANIZATION_MANAGEMENT | body `{ role, domainIds }`, both required (`[]` = organisation-wide); `400 ROLE_NOT_SCOPABLE` / `UNKNOWN_DOMAIN`, `409 LAST_ORG_ADMIN`; answers `{ id, role, scope, changed }` |
 | PUT | `/api/v1/admin/organisation/role-assignments/:id/scope` | ORGANIZATION_MANAGEMENT | body `{ domainIds: string[] }` (`[]` = organisation-wide); `400 ROLE_NOT_SCOPABLE` / `UNKNOWN_DOMAIN`; answers `{ id, role, scope, changed }` |
 
-A scope change is audited as `user.role.scope` (always logged, also with the
-audit log switched off; `changes: { role, before: { domains }, after: { domains } }`)
-and revokes the admin's web/API sessions like a role change
-(`revokeAllSessions(id, { reason: 'scope-change' })` → `publishUserAuthChange`;
+`secondFactor` says whether the account has what the admin MFA rule accepts: an
+authenticator app, a passkey or a security key (`getAuthFactorsMany()`; backup codes
+alone do not count). `null` = an account of an external identity provider (OIDC)
+without a factor in CoreMail: the provider may ask for one, CoreMail cannot know. Other
+readers do not get the field, it would tell them which admin is easier to attack.
+
+A role change is audited as `user.role.change`, a scope change as
+`user.role.scope` (always logged, also with the audit log switched off; `changes: { role,
+before: { domains }, after: { domains } }`). Both end the admin's web/API sessions
+(`revokeAllSessions`, reason `role-change` / `scope-change` → `publishUserAuthChange`;
 mail-protocol logins are not affected).
 
 CLI (`packages/cli`, docs/cli.md): `coremail role list [--admins]`,
@@ -140,9 +156,9 @@ CLI (`packages/cli`, docs/cli.md): `coremail role list [--admins]`,
   audit-log statistics are not loaded.
 - Domain pickers (mailbox / shared-mailbox dialogs) list `/admin/domains`,
   which the API already limits to the scope.
-- RBAC page: a "Verwaltungsbereich" column; ORGANIZATION_MANAGEMENT edits the
-  domains of scopable admin accounts (confirmation: the account's web sessions
-  end).
+- Permissions page ("Berechtigungen"): lists only accounts with an admin role, with
+  role, area and a hint for a missing second factor. ORGANIZATION_MANAGEMENT (shown
+  as "Vollzugriff" / "Full access") adds, changes and removes admins in one dialog.
 
 ## Route decisions
 
@@ -186,7 +202,7 @@ matrix already limits the route to ORGANIZATION_MANAGEMENT (never scoped) ·
 |---|---|
 | `GET /domains` | filter (count and list) |
 | `GET /domains/:id`, `/:id/dkim-record`, `/:id/dns-check` | 404 |
-| `POST /domains`, `PUT/DELETE /domains/:id`, `PATCH /:id/toggle`, `POST /:id/make-primary`, `/:id/regenerate-dkim` | role (write = ORGANIZATION_MANAGEMENT); `DELETE` → 409 `DOMAIN_SCOPES_ADMINS` while an admin is scoped to the domain |
+| `POST /domains`, `PUT/DELETE /domains/:id`, `PATCH /:id/toggle`, `POST /:id/make-primary`, `/:id/regenerate-dkim` | role (write = ORGANIZATION_MANAGEMENT); `DELETE` → 409 `DOMAIN_SCOPES_ADMINS` while an admin is scoped to the domain (leftover rows of USER / ORGANIZATION_MANAGEMENT accounts are deleted) |
 | `GET /protocol-access/domains/:id`, `GET /webmail-policies/domains/:id` | domains readers: read inside the scope, 404 outside; `PUT` needs servers write (org) |
 | `/ems/accepted-domains` | org |
 

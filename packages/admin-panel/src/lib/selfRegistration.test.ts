@@ -1,15 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inviteFormError, sameIds } from './selfRegistration.ts';
+import { needsDomain, sameIds } from './selfRegistration.ts';
 import { areaForPath } from './adminAreas.ts';
 
-test('invite form bounds match the server', () => {
-  assert.equal(inviteFormError(14, 1), null);
-  assert.equal(inviteFormError(0, 1), 'days');
-  assert.equal(inviteFormError(366, 1), 'days');
-  assert.equal(inviteFormError(1.5, 1), 'days');
-  assert.equal(inviteFormError(1, 0), 'uses');
-  assert.equal(inviteFormError(1, 1001), 'uses');
+test('switched on without an allowed active domain is not enough', () => {
+  const domains = [{ id: 'a', name: 'a.test', active: true }, { id: 'b', name: 'b.test', active: false }];
+  assert.equal(needsDomain(true, ['a'], domains), false);
+  assert.equal(needsDomain(true, [], domains), true);
+  assert.equal(needsDomain(true, ['b'], domains), true);
+  assert.equal(needsDomain(false, [], domains), false);
 });
 
 test('domain selection compares as a set', () => {

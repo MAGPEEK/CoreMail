@@ -250,7 +250,8 @@ coremail role me                                               # own role, areas
 
 `role set` and `role scope` are ORGANIZATION_MANAGEMENT only (the API refuses everyone else); a
 change is audited and ends the web sessions of that account. Scopable roles: HELP_DESK,
-RECIPIENT_MANAGEMENT, COMPLIANCE_MANAGEMENT, HYGIENE_MANAGEMENT, VIEW_ONLY_ORG. A scoped admin's CLI
+RECIPIENT_MANAGEMENT, COMPLIANCE_MANAGEMENT, HYGIENE_MANAGEMENT, VIEW_ONLY_ORG. `role set` keeps the
+domains of a limited admin; `USER` and `ORGANIZATION_MANAGEMENT` clear them. A scoped admin's CLI
 sees only its domains. Details: [rbac.md](rbac.md).
 
 ## Behavior and exit codes

@@ -18,7 +18,7 @@ import { fetchPim, openSnapshot, sendSnapshotZip } from './snapshot-read.js';
 
 const log = createLogger('backup:store');
 
-const IMPORT_FORBIDDEN = 'Nur die Organisationsverwaltung darf alte Sicherungen in den neuen Speicher übernehmen';
+const IMPORT_FORBIDDEN = 'Nur ein Konto mit Vollzugriff darf alte Sicherungen in den neuen Speicher übernehmen';
 
 /**
  * Sends an incremental backup as a ZIP archive in the layout of a classic ZIP backup,
@@ -69,7 +69,7 @@ export function registerStoreRoutes(
     const { confirm, dryRun } = req.query;
     if (confirm !== undefined && (typeof confirm !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(confirm))) { res.status(400).json({ error: 'confirm: run id expected' }); return; }
     const real = confirm !== undefined && dryRun === undefined;
-    if (real && role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: 'Nur die Organisationsverwaltung darf den Sicherungsspeicher aufräumen' }); return; }
+    if (real && role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: 'Nur ein Konto mit Vollzugriff darf den Sicherungsspeicher aufräumen' }); return; }
     startGc(backupStore(), collectorAccess(), {
       triggeredBy: `MANUAL:${userId}`, actorId: userId, dryRun: !real, ...(real ? { confirm } : {}), onProblem: notifyGcProblem,
     }).then((started) => { res.status(202).json({ runId: started.runId, dryRun: !real }); }, (err: unknown) => {

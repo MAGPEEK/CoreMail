@@ -24,6 +24,8 @@ const auditRows: Record<string, unknown>[] = [];
   create: async (a: { data: Record<string, unknown> }) => { auditRows.push(a.data); return a.data; },
 };
 (globalThis as Record<string, unknown>)['__prisma'] = db;
+// PUT /admin/mailboxes/:id locks and writes in one transaction (lib/role-assignment.ts)
+Object.assign(db, { $queryRaw: async () => [], $transaction: (fn: (tx: unknown) => unknown) => fn(db) });
 (globalThis as Record<string, unknown>)['__authRedis'] = redis;
 
 const express = (await import('express')).default;

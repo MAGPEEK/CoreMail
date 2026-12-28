@@ -13,6 +13,41 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [12.4.0] — 2026-12-28 — Clearer admin pages, new MCP revision
+
+### Added
+- Permissions: `PUT /admin/organisation/role-assignments/:id` sets role and management scope in one step; the list
+  tells full-access admins which administrators have no second factor (`secondFactor`).
+- MCP: revision 2026-07-28 (stateless, `server/discover`) next to the session-based revisions; 2025-11-25 can be negotiated.
+- Queues API: `state` per job, the filters and counts `retry` and `scheduled`, flush state `retry`.
+- Certificates API: `groupDomains` per certificate.
+
+### Changed
+- Admin panel: the pages permissions, queues, certificates, backup overview, MCP and self-registration are rebuilt with
+  less text; details, actions and explanations appear where they are needed. Gone with that: the refresh buttons (the
+  pages reload themselves), accounts without an admin role in the permissions list, the number of open MCP sessions,
+  sorting and selecting certificates by column, and the note "via invite code" on registrations. Shorter role names ("Vollzugriff", "Full access").
+- Self-registration cannot be switched on in the panel without an active allowed domain.
+- `GET /admin/queues/stats` and `/jobs` answer `503` when the queue cannot be read (before: `200` with zeros).
+
+### Deprecated
+- Invite codes for self-registration: gone from the admin panel, the API stays until the next major version. An
+  installation that requires a code keeps requiring it.
+
+### Fixed
+- Queues: wrong time of the next attempt after a retry; scheduled mail was shown as a retry and deleted with them; a
+  held mail removed by an admin stayed "scheduled" in the sent folder; one Redis connection leaked per request.
+- Start page: an unreachable queue no longer looks like an empty one.
+- Leftover domain limits of accounts without an admin role no longer block deleting a domain.
+
+### Security
+- Two full-access administrators could take the role from each other at the same moment and leave none; role changes now run one after the other.
+- A new domain-limited administrator was organisation-wide until the scope was saved in a second step.
+- MCP: a password nested in tool arguments was written to the audit log; NUL and broken characters in client data could
+  keep the audit entry from being written.
+
+---
+
 ## [12.3.0] — 2026-12-28 — Audit log in plain words
 
 ### Added

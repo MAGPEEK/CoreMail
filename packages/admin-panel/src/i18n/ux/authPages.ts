@@ -16,9 +16,7 @@ export const authPagesDe = {
   aux_sspr_desc:                 'Benutzer setzen ein vergessenes Passwort selbst über einen Link per E-Mail zurück.',
   aux_pkp_desc:                  'Passkeys ersetzen das Passwort: Die Anmeldung erfolgt per Fingerabdruck, Gesichtserkennung oder Geräte-PIN.',
   aux_pkp_note:                  'Ein Passkey zählt auch als zweiter Faktor (Admin-MFA, MFA-Pflicht); Mailprogramme brauchen danach App-Passwörter.',
-  aux_mcp_desc:                  'Administratoren verwalten den Server mit einem MCP-Client (Model Context Protocol).',
-  aux_mcp_note:                  'Jedes Werkzeug läuft mit der Rolle und dem Verwaltungsbereich des Administrators, dem das Token gehört.',
-  aux_sr_desc:                   'Benutzer legen ihr Postfach selbst auf der Anmeldeseite des Webmails an (standardmäßig aus).',
+  aux_mcp_desc:                  'KI-Programme verwalten den Server mit Ihren Rechten',
 
   // Globale Einstellungen
   aux_settings_desc:             'Organisation, Sicherheitsrichtlinien und Wartungsmodus des gesamten Servers.',
@@ -36,7 +34,6 @@ export const authPagesDe = {
   aux_mcp_revoke_message:        'Clients mit diesem Token verlieren sofort den Zugriff.',
 
   // Selbstregistrierung
-  aux_sr_invite_revoke_message:  'Mit diesem Code kann sich danach niemand mehr registrieren.',
   aux_sr_reject_title:           'Registrierung ablehnen?',
   aux_sr_reject_message:         'Das Konto wird gelöscht.',
 
@@ -195,9 +192,7 @@ export const authPagesEn: Record<keyof typeof authPagesDe, string> = {
   aux_sspr_desc:                 'Users reset a forgotten password themselves with a link sent by e-mail.',
   aux_pkp_desc:                  'Passkeys replace the password: users sign in by fingerprint, face recognition or device PIN.',
   aux_pkp_note:                  'A passkey also counts as a second factor (admin MFA, MFA requirement); mail programs then need app passwords.',
-  aux_mcp_desc:                  'Administrators manage the server with an MCP client (Model Context Protocol).',
-  aux_mcp_note:                  'Every tool runs with the role and management scope of the admin who owns the token.',
-  aux_sr_desc:                   'Users create their own mailbox on the webmail sign-in page (off by default).',
+  aux_mcp_desc:                  'AI programs administer the server with your rights',
 
   aux_settings_desc:             'Organisation, security policies and maintenance mode of the whole server.',
   aux_settings_saved:            'Settings saved',
@@ -211,7 +206,6 @@ export const authPagesEn: Record<keyof typeof authPagesDe, string> = {
   aux_mcp_revoke_title:          'Revoke the token?',
   aux_mcp_revoke_message:        'Clients using this token lose access immediately.',
 
-  aux_sr_invite_revoke_message:  'Nobody can register with this code afterwards.',
   aux_sr_reject_title:           'Reject this registration?',
   aux_sr_reject_message:         'The account is deleted.',
 

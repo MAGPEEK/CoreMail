@@ -35,13 +35,13 @@ test('invalid: real reason, presented certificate, and a hint that fits the topo
   assert.match(switchedOn.reason, /selbstsigniert/);
   assert.match(switchedOn.presented, new RegExp(`CN=${HOST.replace(/\./g, '\\.')}`));
   assert.match(switchedOn.presented, /15\.03\.2027/);
-  assert.doesNotMatch(switchedOn.hint, /Schloss-Schalter/, 'never "switch on" a certificate that is already switched on');
+  assert.doesNotMatch(switchedOn.hint, /in dessen Details/, 'never "switch on" a certificate that is already switched on');
   assert.match(switchedOn.hint, /eingeschaltet/);
 
   const off = httpsProblemView(report({
     httpsTrust: 'problem', publicHttps: selfSigned, httpsHint: 'switch-on', httpsSuggestedCert: { id: 'le1', name: HOST, isActiveHttps: false },
   }), tDe, 'de')!;
-  assert.match(off.hint, /Schloss-Schalter/);
+  assert.match(off.hint, /in dessen Details/);
 
   const itself = httpsProblemView(report({
     httpsTrust: 'problem', publicHttps: pub({ outcome: 'invalid', reason: 'incomplete-chain' }), httpsHint: 'replace',
@@ -56,7 +56,7 @@ test('invalid: real reason, presented certificate, and a hint that fits the topo
   }), tEn, 'en')!;
   assert.match(ingress.reason, /expired/);
   assert.match(ingress.hint, /ingress/);
-  assert.doesNotMatch(ingress.hint, /lock switch/);
+  assert.doesNotMatch(ingress.hint, /in its details/);
   assert.match(ingress.presented, /Test Issuing CA/);
 });
 
@@ -161,5 +161,5 @@ test('10.9: terminated and the proxy certificate is invalid — the warning name
   assert.match(v.reason, /das Traefik über HTTPS/);
   assert.match(v.reason, /selbstsigniert/);
   assert.match(v.hint, /liefert Traefik aus, nicht CoreMail/);
-  assert.doesNotMatch(v.hint, /Let’s-Encrypt-Zertifikat anfordern|Schloss-Schalter/);
+  assert.doesNotMatch(v.hint, /Let’s-Encrypt-Zertifikat anfordern|in dessen Details/);
 });

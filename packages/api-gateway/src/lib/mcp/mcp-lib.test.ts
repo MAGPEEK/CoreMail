@@ -46,6 +46,34 @@ test('version negotiation and headers', () => {
   assert.equal(protocol.isJsonContentType('text/plain'), false);
 });
 
+test('era of a message: _meta version, else the header; initialize is always legacy', () => {
+  const V = 'io.modelcontextprotocol/protocolVersion';
+  const msg = (method: string, version?: unknown) =>
+    protocol.classifyMessage({ jsonrpc: '2.0', id: 1, method, params: version === undefined ? {} : { _meta: { [V]: version } } });
+  const modern = protocol.isModernMessage;
+  assert.equal(modern(msg('tools/list', '2026-07-28'), undefined), true);
+  assert.equal(modern(msg('tools/list', '1900-01-01'), undefined), true, 'unknown version → modern error');
+  assert.equal(modern(msg('tools/list'), '2026-07-28'), true);
+  assert.equal(modern(msg('tools/list'), '2025-11-25'), false);
+  assert.equal(modern(msg('tools/list'), undefined), false);
+  assert.equal(modern(msg('tools/list', '2025-06-18'), '2025-06-18'), false);
+  assert.equal(modern(msg('initialize', '2026-07-28'), '2026-07-28'), false);
+  assert.ok(!protocol.SUPPORTED_PROTOCOL_VERSIONS.includes(protocol.MODERN_PROTOCOL_VERSION), 'not negotiable');
+  assert.equal(protocol.headerVersionSupported('2026-07-28'), false, 'nor valid inside a session');
+});
+
+test('Mcp-Name decoding and the client name for the audit log', () => {
+  assert.equal(protocol.decodeHeaderValue('list_domains'), 'list_domains');
+  assert.equal(protocol.decodeHeaderValue('=?base64?SGVsbG8sIOS4lueVjA==?='), 'Hello, 世界');
+  assert.equal(protocol.decodeHeaderValue('=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?='), '=?base64?literal?=');
+  assert.equal(protocol.decodeHeaderValue('=?base64?SGVs bG8?='), null, 'not Base64');
+  assert.equal(protocol.decodeHeaderValue('n\u00e4me'), null, 'not ASCII');
+  assert.equal(protocol.decodeHeaderValue(undefined), undefined);
+  assert.equal(protocol.clientNameOf({ name: 'a\u0000\r\nb', version: '1' }), 'ab 1');
+  assert.equal(protocol.clientNameOf({ name: 'x'.repeat(500) }).length, 100);
+  for (const bad of [undefined, null, 'x', [], { name: 5 }]) assert.equal(protocol.clientNameOf(bad), '');
+});
+
 test('IP allowlist: validation, canonical form, IPv4 / IPv6 / mapped addresses', () => {
   assert.deepEqual(net.normalizeAllowlist([' 10.0.0.0/8 ', '192.0.2.7', '192.0.2.7/32', '2001:db8::/32']),
     { ok: true, entries: ['10.0.0.0/8', '192.0.2.7', '2001:db8::/32'] });
@@ -92,6 +120,10 @@ test('stripSecrets removes secret fields at any depth; capResult keeps the size 
   assert.equal(scalar.truncated, true);
   assert.deepEqual(result.redactArguments({ email: 'a@b.test', password: 'secret', quotaBytes: 5, list: ['x'] }),
     { email: 'a@b.test', password: '[redacted]', quotaBytes: 5, list: '["x"]' });
+  assert.deepEqual(result.redactArguments({ arguments: { email: 'a@b.test', password: 'secret' } }),
+    { arguments: '{"email":"a@b.test","password":"[redacted]"}' }, 'nested secrets too');
+  const deep = JSON.parse('['.repeat(20_000) + ']'.repeat(20_000)) as unknown;
+  assert.deepEqual(result.redactArguments({ list: deep }), { list: '[unserialisable]' }, 'the call is still audited');
 });
 
 test('tool catalogue: read tokens see read tools only, roles see what they can use', () => {

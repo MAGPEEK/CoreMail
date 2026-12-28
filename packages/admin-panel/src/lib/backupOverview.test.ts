@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { translations } from '../i18n/translations.ts';
 import {
   calendarKeyTarget, cronIntervalDays, estimateKeptRuns, fill, fullRunKeys, healthReasonKey, keepForm, mailboxLabel, mailboxSources,
-  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS,
-  HEALTH_LABELS, KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
+  monthWeeks, parseKeepForm, retentionChips, scheduleStatusLabel, scopeKey, shiftMonth, triggerKey, cadenceCron, nextRun, parseCadence, suggestSchedule, dayOffset, needsRetentionConfirm, retentionCutoffDate, retentionSentence, copyScheduleBody, copyTaken, settingsPath, settingsTabOf, settingsTabOfReason, SETTINGS_TABS, relativeDay, storeCareIssues,
+  KEEP_REASON_KEYS, RESULT_LABELS, type KeepReason,
 } from './backupOverview.ts';
 import type { RestoreSource } from './backupRestore.ts';
 import { backendList } from '../../dev/backupBackend.ts';
@@ -16,7 +16,6 @@ test('every API value has a German and an English text of its own', () => {
   assert.deepEqual(Object.keys(KEEP_REASON_KEYS).sort(), backendList('scheduler/retention-tiers.ts', 'KEEP_REASONS').sort());
   const groups = [
     Object.values(RESULT_LABELS).map((l) => l.key),
-    Object.values(HEALTH_LABELS).map((l) => l.key),
     [...CODES.map((code) => healthReasonKey({ code, lastFullBackupAt: '2026-12-01T00:00:00Z' })), healthReasonKey({ code: 'full-backup-stale' })],
     Object.values(KEEP_REASON_KEYS),
     ['full', 'user', 'system', 'restore'].map(scopeKey),
@@ -189,4 +188,30 @@ test('monthly ZIP copy: the body carries only what can be chosen, one copy at mo
   assert.deepEqual(copyScheduleBody(form, false), { name: 'Copy', cron: '30 5 28 * *', enabled: true });
   assert.equal(copyTaken([{}, { secondCopy: false }]), false);
   assert.equal(copyTaken([{ secondCopy: true }]), true);
+});
+
+test('today, tomorrow, yesterday in the local zone: day change, month change, DST', () => {
+  const zone = process.env['TZ'];
+  process.env['TZ'] = 'Europe/Berlin';
+  try {
+    const at = (iso: string, now: string) => relativeDay(new Date(iso), new Date(now));
+    assert.equal(new Date('2026-12-01T00:00:00Z').getHours(), 1, 'the time zone took effect');
+    assert.equal(at('2026-12-27T23:30:00Z', '2026-12-28T08:00:00Z'), 'today', 'the 27th in UTC, the 28th here');
+    assert.equal(at('2026-12-27T22:30:00Z', '2026-12-28T08:00:00Z'), 'yesterday');
+    assert.equal(at('2027-01-01T01:00:00Z', '2026-12-31T12:00:00Z'), 'tomorrow');
+    assert.equal(at('2026-03-29T22:30:00Z', '2026-03-28T23:30:00Z'), 'tomorrow', '23 hours, the day of the time change');
+    assert.equal(at('2026-12-30T12:00:00Z', '2026-12-28T12:00:00Z'), null);
+  } finally {
+    if (zone === undefined) delete process.env['TZ']; else process.env['TZ'] = zone;
+  }
+});
+
+test('a failed check or clean-up of the store is told once', () => {
+  const store = (checkFailed: boolean, status: string) => ({
+    bytes: 1, objects: 1, dedupFactor: 1, lastCheckAt: null, checkFailed, lastGc: { at: '', status, deletedBytes: 0, braked: false },
+  });
+  assert.deepEqual(storeCareIssues(store(true, 'FAILED'), []), ['check', 'gc']);
+  assert.deepEqual(storeCareIssues(store(true, 'FAILED'), [{ code: 'store-check-failed' }, { code: 'store-gc-stale' }]), []);
+  assert.deepEqual(storeCareIssues(store(false, 'COMPLETED'), []), []);
+  assert.deepEqual(storeCareIssues(null, []), []);
 });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  STALE_IN_PROGRESS_MS, acmeActionLabel, acmeErrorHint, canStartAcme, isStaleInProgress, parseDomainList,
+  STALE_IN_PROGRESS_MS, acmeErrorHint, canStartAcme, isStaleInProgress, parseDomainList,
 } from './certStatus.ts';
 
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -15,14 +15,6 @@ test('retry is possible after a failure and for runs left over by a restart, nev
   assert.equal(canStartAcme({ type: 'CUSTOM', status: 'ERROR' }, NOW), false);
   assert.equal(isStaleInProgress({ type: 'LETSENCRYPT', status: 'ERROR', updatedAt: ago(1e9) }, NOW), false);
   assert.equal(isStaleInProgress({ type: 'LETSENCRYPT', status: 'RENEWING', updatedAt: null }, NOW), false);
-});
-
-test('button label distinguishes first issuance from renewal failures and stale runs', () => {
-  assert.match(acmeActionLabel({ type: 'LETSENCRYPT', status: 'ERROR', issuedAt: null }, NOW), /Ausstellung fehlgeschlagen/);
-  assert.match(acmeActionLabel({ type: 'LETSENCRYPT', status: 'ERROR', issuedAt: ago(1) }, NOW), /Erneuerung fehlgeschlagen/);
-  assert.match(acmeActionLabel({ type: 'LETSENCRYPT', status: 'PENDING', updatedAt: ago(10_000) }, NOW), /läuft/);
-  assert.match(acmeActionLabel({ type: 'LETSENCRYPT', status: 'RENEWING', updatedAt: ago(STALE_IN_PROGRESS_MS * 2) }, NOW), /erneut versuchen/);
-  assert.match(acmeActionLabel({ type: 'LETSENCRYPT', status: 'EXPIRING', expiresAt: new Date(NOW + 5 * 86_400_000 + 1000).toISOString(), autoRenew: true }, NOW), /5 Tagen.*Auto-Renew/);
 });
 
 test('every server error code has a hint; unknown codes have none; no RFC numbers in texts', () => {

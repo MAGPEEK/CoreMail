@@ -1,5 +1,6 @@
 /**
- * Admin MCP interface (10.3) — protocol sessions (`Mcp-Session-Id`).
+ * Admin MCP interface (10.3) — protocol sessions (`Mcp-Session-Id`) of the
+ * legacy revisions; requests of revision 2026-07-28 never touch this module.
  *
  * A session is created by `initialize` and bound to the MCP token that created
  * it: a request with the id of another token's session gets 404 like an

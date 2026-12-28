@@ -11,7 +11,7 @@ import { useBranding } from '../hooks/useBranding.js';
 import { BrandLogo } from './BrandLogo.js';
 
 // ── JWT payload without jsonwebtoken (base64 decode only, no verify) ──────────
-function decodeJwtPayload(token: string): { email?: string; role?: string; sub?: string } {
+export function decodeJwtPayload(token: string): { email?: string; role?: string; sub?: string } {
   try {
     const payload = token.split('.')[1] ?? '';
     return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as {

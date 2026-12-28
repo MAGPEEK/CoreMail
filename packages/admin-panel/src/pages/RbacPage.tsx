@@ -1,329 +1,134 @@
-import { useRef, useState } from 'react';
-import { usePopoverDismiss } from '../components/usePopoverDismiss.js';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown } from 'lucide-react';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Loader2, MoreHorizontal, Plus } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api } from '../api/client.js';
+import { api, getToken } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
-import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { ActionMenu } from '../components/ActionMenu.js';
+import { AdminRoleDialog, useRoleError } from '../components/AdminRoleDialog.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
-import { DataTable, type Column } from '../components/DataTable.js';
+import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
+import { decodeJwtPayload } from '../components/TopBar.js';
 import { usePermissions } from '../hooks/usePermissions.js';
-import { canAssignRoles, isScopableRole, isScoped, parseScope, scopeDomainIds, type AdminScope } from '../lib/permissions.js';
+import { ADMIN_ROLES, adminRows, areaOf, matchesAccount, type RoleAccount } from '../lib/adminRoles.js';
+import { canAssignRoles } from '../lib/permissions.js';
 
-// ─── Types ────────────────────────────────────────────────────────────────────
+/** The search appears above this number of admins. */
+const SEARCH_FROM = 10;
+const cell = 'block sm:table-cell sm:py-2 sm:pr-3 text-fg-muted';
 
-const ROLES = [
-  'ORGANIZATION_MANAGEMENT', 'RECIPIENT_MANAGEMENT', 'SERVER_MANAGEMENT',
-  'COMPLIANCE_MANAGEMENT', 'HYGIENE_MANAGEMENT', 'HELP_DESK', 'VIEW_ONLY_ORG', 'USER',
-] as const;
-type UserRole = typeof ROLES[number];
-
-interface AdminUser {
-  id: string;
-  email: string;
-  displayName: string;
-  role: UserRole;
-  active: boolean;
-  domainId: string;
-  /** 9.5: management scope (missing on older backends → organisation-wide) */
-  scope?: unknown;
-}
-
-interface DomainOption { id: string; name: string }
-/** The scope editor's domains: the first page of GET /admin/domains (max 200) and the full count. */
-interface DomainList { items: DomainOption[]; total: number }
-
-// ─── Role Metadata (labels/descriptions via i18n role_label_* / role_desc_*) ──
-
-const ROLE_COLOR: Record<UserRole, string> = {
-  ORGANIZATION_MANAGEMENT: 'bg-danger-bg text-danger-fg',
-  RECIPIENT_MANAGEMENT:    'bg-warning-bg text-warning-fg',
-  SERVER_MANAGEMENT:       'bg-warning-bg text-warning-fg',
-  COMPLIANCE_MANAGEMENT:   'bg-info-bg text-info-fg',
-  HYGIENE_MANAGEMENT:      'bg-info-bg text-info-fg',
-  HELP_DESK:               'bg-info-bg text-info-fg',
-  VIEW_ONLY_ORG:           'bg-surface-2 text-fg-muted',
-  USER:                    'bg-surface-2 text-fg-subtle',
-};
-
-function RoleBadge({ role }: { role: UserRole }) {
-  const t = useT();
-  return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${ROLE_COLOR[role] ?? ROLE_COLOR.USER}`}>
-      {ROLES.includes(role) ? t(`role_label_${role}`) : role}
-    </span>
-  );
-}
-
-// ─── Role Selector ────────────────────────────────────────────────────────────
-
-function RoleSelector({ userId, currentRole }: { userId: string; currentRole: UserRole }) {
-  const t = useT();
-  const confirm = useConfirm();
-  const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  usePopoverDismiss(open, () => setOpen(false), triggerRef, menuRef);
-
-  const update = useMutation({
-    mutationFn: (role: UserRole) => api.put(`/admin/mailboxes/${userId}`, { role }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin-rbac-users'] });
-      void qc.invalidateQueries({ queryKey: ['admin-mailboxes'] });
-      void qc.invalidateQueries({ queryKey: ['admin-mailbox-detail'] });
-      toast.success(t('rbac_role_updated'));
-      setOpen(false);
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
-
-  const pick = async (r: UserRole) => {
-    if (r === currentRole) { setOpen(false); return; }
-    // A role change ends the account's web sessions (server side).
-    if (!(await confirm({
-      title: t('mox_rbac_role_title'), message: t('mox_sessions_end_message'), confirmLabel: t('mox_rbac_role_confirm'),
-    }))) return;
-    update.mutate(r);
-  };
-
-  return (
-    <div className="relative inline-block">
-      <button ref={triggerRef} type="button" onClick={() => setOpen(o => !o)} disabled={update.isPending}
-        aria-haspopup="menu" aria-expanded={open} aria-label={`${t('rbac_change_aria')}: ${t(`role_label_${currentRole}`)}`}
-        className="flex items-center gap-1.5 px-2 py-1 rounded border border-line hover:border-accent hover:bg-accent/5 transition-colors disabled:cursor-wait">
-        <RoleBadge role={currentRole} />
-        <ChevronDown size={11} className="text-fg-subtle" aria-hidden="true" />
-      </button>
-
-      {open && <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} aria-hidden="true" />}
-      {open && (
-        <div ref={menuRef} role="menu" aria-label={t('rbac_pick_aria')} className="absolute right-0 top-full mt-1 w-72 bg-surface rounded-lg border border-line shadow-lg z-20 py-1 overflow-hidden">
-          {ROLES.map(r => (
-            <button key={r} type="button" role="menuitemradio" aria-checked={r === currentRole} onClick={() => { void pick(r); }}
-              className={`w-full text-left px-4 py-2.5 hover:bg-surface-2 flex items-start gap-3 ${r === currentRole ? 'bg-accent/5' : ''}`}>
-              <div className="pt-0.5"><RoleBadge role={r} /></div>
-              <p className="text-xs text-fg-subtle">{t(`role_desc_${r}`)}</p>
-              {r === currentRole && <span className="ml-auto text-accent-fg text-xs" aria-hidden="true">✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── Management scope (9.5) ───────────────────────────────────────────────────
-
-function ScopeBadges({ scope }: { scope: AdminScope }) {
-  const t = useT();
-  if (!isScoped(scope)) return <span className="text-xs text-fg-subtle">{t('rbac_scope_org')}</span>;
-  return (
-    <span className="inline-flex flex-wrap justify-end gap-1">
-      {scope.domains.map((d) => (
-        <span key={d.id} className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-info-bg text-info-fg">{d.name}</span>
-      ))}
-    </span>
-  );
-}
-
-/**
- * Domain checklist for one admin account (ORGANIZATION_MANAGEMENT only, the
- * server enforces it): PUT /admin/organisation/role-assignments/:id/scope.
- */
-function ScopeEditor({ user, scope, domains }: { user: AdminUser; scope: AdminScope; domains: DomainList }) {
-  const t = useT();
-  const confirm = useConfirm();
-  const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [filter, setFilter] = useState('');
-  const fq = filter.trim().toLowerCase();
-  const shown = fq ? domains.items.filter((d) => d.name.toLowerCase().includes(fq)) : domains.items;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  usePopoverDismiss(open, () => setOpen(false), triggerRef, panelRef);
-
-  const save = useMutation({
-    mutationFn: (domainIds: string[]) => api.put(`/admin/organisation/role-assignments/${user.id}/scope`, { domainIds }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['admin-rbac-users'] });
-      toast.success(t('rbac_scope_updated'));
-      setOpen(false);
-    },
-    onError: (e: Error) => toast.error(e.message),
-  });
-
-  const toggleOpen = () => {
-    if (!open) setPicked(scopeDomainIds(scope));
-    setOpen((o) => !o);
-  };
-  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-  const apply = async () => {
-    if (!(await confirm({
-      title: t('mox_rbac_scope_title'), message: t('mox_sessions_end_message'), confirmLabel: t('mox_rbac_scope_confirm'),
-    }))) return;
-    save.mutate(picked);
-  };
-
-  return (
-    <div className="relative inline-block">
-      <button ref={triggerRef} type="button" onClick={toggleOpen} disabled={save.isPending}
-        aria-haspopup="dialog" aria-expanded={open} aria-label={`${t('rbac_scope_edit_aria')} ${user.email}`}
-        className="px-2 py-1 rounded border border-line text-xs text-fg-muted hover:border-accent hover:bg-accent/5 transition-colors disabled:cursor-wait">
-        {t('rbac_scope_edit')}
-      </button>
-      {open && (
-        <div ref={panelRef} role="dialog" aria-label={`${t('rbac_scope_edit_aria')} ${user.email}`}
-          className="absolute right-0 top-full mt-1 w-72 bg-surface rounded-lg border border-line shadow-lg z-20 p-3 text-left">
-          <p className="text-xs text-fg-subtle mb-2">{t('rbac_scope_hint')}</p>
-          <input type="search" className="input w-full mb-2 text-sm" value={filter} onChange={(e) => setFilter(e.target.value)}
-            placeholder={t('mox_rbac_domain_search')} aria-label={t('mox_rbac_domain_search')} />
-          {domains.total > domains.items.length && (
-            <p className="text-xs text-fg-subtle mb-2">{t('list_capped_note').replace('{n}', String(domains.items.length))}</p>
-          )}
-          <div className="max-h-56 overflow-y-auto space-y-1 mb-3">
-            {shown.map((d) => (
-              <label key={d.id} className="flex items-center gap-2 text-sm text-fg cursor-pointer">
-                <input type="checkbox" checked={picked.includes(d.id)} onChange={() => toggle(d.id)} />
-                {d.name}
-              </label>
-            ))}
-          </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setOpen(false)} className="btn-secondary text-xs">{t('rbac_scope_cancel')}</button>
-            <button type="button" onClick={() => { void apply(); }} disabled={save.isPending} className="btn-primary text-xs">{t('rbac_scope_save')}</button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ScopeCell({ user, mayAssign, domains }: { user: AdminUser; mayAssign: boolean; domains: DomainList }) {
-  const t = useT();
-  if (user.role === 'USER') return null;
-  const scope = parseScope(user.scope);
-  const editable = mayAssign && (isScopableRole(user.role) || isScoped(scope));
-  return (
-    <div className="flex items-center justify-end gap-2" {...(mayAssign && !editable ? { title: t('rbac_scope_not_scopable') } : {})}>
-      <ScopeBadges scope={scope} />
-      {editable && <ScopeEditor user={user} scope={scope} domains={domains} />}
-    </div>
-  );
-}
-
-// ─── Main Page ────────────────────────────────────────────────────────────────
-
+/** Permissions: the accounts with an admin role. Only full access (server: ORGANIZATION_MANAGEMENT) changes them. */
 export function RbacPage() {
   const t = useT();
-  const { role: actorRole } = usePermissions();
-  // Server: only ORGANIZATION_MANAGEMENT may assign roles (canAssignRole); every
-  // other role sees the badges read-only instead of a selector that would fail.
-  const mayAssign = canAssignRoles(actorRole);
-  const [roleFilter, setRoleFilter] = useState<UserRole | 'ALL' | 'ADMINS'>('ALL');
+  const confirm = useConfirm();
+  const errorText = useRoleError();
+  const qc = useQueryClient();
+  const mayAssign = canAssignRoles(usePermissions().role);
+  const token = getToken();
+  const ownId = token ? decodeJwtPayload(token).sub : undefined;
+  const [query, setQuery] = useState('');
+  const [dialog, setDialog] = useState<'add' | RoleAccount | null>(null);
 
-  // Organisation-area endpoint (the page's own area): every role that can open
-  // the page can load it — GET /admin/mailboxes needs the recipients area.
-  const { data: users = [], isLoading, isError, error } = useQuery<AdminUser[]>({
+  const list = useQuery<RoleAccount[]>({
     queryKey: ['admin-rbac-users'],
-    queryFn: () => api.get<AdminUser[]>('/admin/organisation/role-assignments').then((r) => (Array.isArray(r) ? r : [])),
+    queryFn: () => api.get<RoleAccount[]>('/admin/organisation/role-assignments').then((r) => (Array.isArray(r) ? r : [])),
   });
-  // 9.5: domains for the scope editor (only ORGANIZATION_MANAGEMENT assigns scopes)
-  const { data: domains = { items: [], total: 0 } } = useQuery<DomainList>({
-    queryKey: ['admin-rbac-domains'],
-    queryFn: () => api.get<{ domains?: DomainOption[]; total?: number }>('/admin/domains?limit=200')
-      .then((r) => ({ items: r.domains ?? [], total: r.total ?? r.domains?.length ?? 0 })),
-    enabled: mayAssign,
+  const accounts = list.data ?? [];
+  const admins = adminRows(accounts);
+  const searchable = admins.length > SEARCH_FROM;
+  const rows = searchable ? admins.filter((a) => matchesAccount(a, query)) : admins;
+
+  const saved = (text: string) => {
+    for (const key of ['admin-rbac-users', 'admin-mailboxes', 'admin-mailbox-detail']) void qc.invalidateQueries({ queryKey: [key] });
+    toast.success(text);
+  };
+  const revokeRole = useMutation({
+    mutationFn: (id: string) => api.put(`/admin/organisation/role-assignments/${id}`, { role: 'USER', domainIds: [] }),
+    onSuccess: () => saved(t('rbac_revoked')),
+    onError: (e) => toast.error(errorText(e)),
   });
-
-  const filtered = users.filter(u => {
-    if (roleFilter === 'ADMINS' && u.role === 'USER') return false;
-    if (roleFilter !== 'ALL' && roleFilter !== 'ADMINS' && u.role !== roleFilter) return false;
-    return true;
-  });
-
-  const adminCount = users.filter(u => u.role !== 'USER').length;
-
-  const columns: Column<AdminUser>[] = [
-    {
-      key: 'user', header: t('rbac_col_user'),
-      sortValue: (u) => (u.displayName || u.email).toLowerCase(),
-      cell: (u) => (
-        <>
-          <p className="font-medium text-fg">{u.displayName}</p>
-          <p className="text-xs text-fg-subtle">{u.email}</p>
-        </>
-      ),
-    },
-    {
-      key: 'status', header: t('rbac_col_status'),
-      sortValue: (u) => (u.active ? 0 : 1),
-      cell: (u) => (
-        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-          u.active ? 'bg-success-bg text-success-fg' : 'bg-surface-2 text-fg-subtle'
-        }`}>
-          {u.active ? t('status_active') : t('status_inactive')}
-        </span>
-      ),
-    },
-    {
-      key: 'scope', header: t('rbac_col_scope'), headerClassName: 'text-right', className: 'text-right',
-      cell: (u) => <ScopeCell user={u} mayAssign={mayAssign} domains={domains} />,
-    },
-    {
-      key: 'role', header: mayAssign ? t('rbac_col_change') : t('rbac_col_role'), headerClassName: 'text-right', className: 'text-right',
-      sortValue: (u) => ROLES.indexOf(u.role),
-      cell: (u) => (mayAssign ? <RoleSelector userId={u.id} currentRole={u.role} /> : <RoleBadge role={u.role} />),
-    },
-  ];
+  const revoke = async (a: RoleAccount) => {
+    if (await confirm({
+      title: t('rbac_revoke_title').replace('{name}', () => a.displayName || a.email),
+      message: [...(a.id === ownId ? [t('rbac_own_warning')] : []), t('mox_sessions_end_message')].join(' '),
+      confirmLabel: t('rbac_revoke'),
+    })) revokeRole.mutate(a.id);
+  };
 
   return (
     <div className={PAGE_CLASS}>
-      <PageHeader titleKey="nav_rbac" description={t('mox_rbac_desc')} />
+      <PageHeader titleKey="nav_rbac" description={t('rbac_desc')} action={mayAssign && (
+        <button type="button" className="btn-primary flex items-center gap-2" disabled={!list.data} onClick={() => setDialog('add')}>
+          <Plus size={16} aria-hidden="true" /> {t('rbac_add')}
+        </button>
+      )} />
+      {!mayAssign && <p className="mb-3 text-sm text-fg-subtle">{t('rbac_readonly_hint')}</p>}
 
-      {/* Role legend */}
-      <div className="bg-surface rounded-lg border border-line p-4 mb-4">
-        <p className="text-xs font-semibold text-fg-subtle mb-3">{t('rbac_legend')}</p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {ROLES.filter((r) => r !== 'USER').map((role) => (
-            <div key={role} className="flex items-start gap-2">
-              <span className="whitespace-nowrap"><RoleBadge role={role} /></span>
-              <span className="text-xs text-fg-subtle">{t(`role_desc_${role}`)}</span>
-            </div>
-          ))}
-        </div>
-        {!mayAssign && <p className="mt-3 text-xs text-fg-subtle">{t('rbac_readonly_hint')}</p>}
+      {searchable && (
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder={t('rbac_search')} aria-label={t('rbac_search')} className="input mb-3 w-full sm:max-w-xs" />
+      )}
+      {/* no overflow-hidden: it would clip the row menus */}
+      <div className="rounded-xl border border-line bg-surface px-4">
+        {!list.data ? (list.isError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 py-4 text-sm text-danger-fg">
+            <span>{t('mcp_load_failed')}</span>
+            <button type="button" className="btn-secondary" onClick={() => { void list.refetch(); }}>{t('mcp_retry')}</button>
+          </div>
+        ) : (
+          <p className="flex justify-center p-8 text-fg-subtle"><Loader2 size={16} role="status" className="animate-spin" aria-label={t('dt_loading')} /></p>
+        )) : rows.length === 0 ? (
+          <p className="py-8 text-center text-sm text-fg-subtle">{t('rbac_no_match')}</p>
+        ) : (
+          <table className="block sm:table w-full text-sm">
+            <thead className="sr-only sm:not-sr-only">
+              <tr className="text-left text-xs text-fg-subtle border-b border-line">
+                <th className="py-2 pr-3 font-medium">{t('rbac_account')}</th>
+                <th className="py-2 pr-3 font-medium">{t('rbac_role')}</th>
+                <th className="py-2 pr-3 font-medium">{t('rbac_area')}</th>
+                {mayAssign && <th className="py-2"><span className="sr-only">{t('rbac_change')}</span></th>}
+              </tr>
+            </thead>
+            <tbody className="block sm:table-row-group divide-y divide-line">
+              {rows.map((a) => {
+                const area = areaOf(a);
+                const role = ADMIN_ROLES.find((r) => r === a.role);
+                return (
+                  <tr key={a.id} className="relative block sm:table-row py-3 sm:py-0 align-top">
+                    <td className="block sm:table-cell sm:py-2 sm:pr-3 pr-10 break-words">
+                      <span className="font-medium text-fg">{a.displayName || a.email}</span>
+                      <span className="block text-xs text-fg-subtle break-all">{a.email}</span>
+                    </td>
+                    <td className={cell}>
+                      {role ? t(`role_label_${role}`) : a.role}
+                      {!a.active ? <span className="block text-xs text-fg-subtle">{t('rbac_inactive')}</span>
+                        : a.secondFactor === false && <span className="block text-xs text-warning-fg">{t('rbac_no_factor')}</span>}
+                    </td>
+                    <td className={`${cell} break-words`} title={area?.full}>{area ? area.text : t('rbac_all_domains')}</td>
+                    {mayAssign && (
+                      <td className="absolute right-0 top-2 sm:static sm:table-cell sm:py-1 sm:w-10">
+                        <ActionMenu label={t('rbac_actions').replace('{name}', () => a.displayName || a.email)}
+                          className="rounded p-2 text-fg-subtle outline-none hover:bg-surface-3 hover:text-fg focus-visible:ring-2 focus-visible:ring-accent-fg"
+                          items={[
+                            { label: t('rbac_change'), onSelect: () => setDialog(a) },
+                            { label: t('rbac_revoke'), onSelect: () => { void revoke(a); }, danger: true, disabled: revokeRole.isPending },
+                          ]}>
+                          <MoreHorizontal size={16} aria-hidden="true" />
+                        </ActionMenu>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
 
-      <p className="text-sm text-fg-subtle mb-2">
-        {users.length} {t('rbac_users')} · {adminCount} {t('rbac_with_admin')}
-      </p>
-
-      {isError && (
-        <p role="alert" className="mb-3 text-sm text-danger-fg">
-          {t('rbac_load_error')}{error instanceof Error && error.message ? `: ${error.message}` : ''}
-        </p>
+      {dialog && (
+        <AdminRoleDialog admin={dialog === 'add' ? null : dialog} accounts={accounts} ownId={ownId}
+          onSaved={() => saved(t('rbac_saved'))} onClose={() => setDialog(null)} />
       )}
-
-      <DataTable<AdminUser>
-        rows={filtered}
-        columns={columns}
-        rowKey={(u) => u.id}
-        caption={t('nav_rbac')}
-        loading={isLoading}
-        search={{ placeholder: t('rbac_search_ph'), text: (u) => [u.displayName, u.email] }}
-        emptyText={t('rbac_empty')}
-        filters={(
-          <select value={roleFilter} onChange={e => setRoleFilter(e.target.value as UserRole | 'ALL' | 'ADMINS')}
-            aria-label={t('rbac_col_role')} className="input w-auto">
-            <option value="ALL">{t('rbac_filter_all')}</option>
-            <option value="ADMINS">{t('rbac_filter_admins')}</option>
-            {ROLES.map(r => <option key={r} value={r}>{t(`role_label_${r}`)}</option>)}
-          </select>
-        )}
-      />
     </div>
   );
 }

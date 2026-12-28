@@ -1,9 +1,9 @@
 import { Router, type Router as RouterType, type Request, type Response } from 'express';
-import { Queue } from 'bullmq';
 import { prisma } from '@coremail/storage';
-import { createBullMqConnection, createLogger } from '@coremail/core';
+import { createLogger } from '@coremail/core';
 import { requireArea } from '../../middleware/auth.js';
 import { areaAccess } from '../../lib/rbac.js';
+import { withQueue, withTimeout } from './queues.js';
 import { scopeOf } from '../../middleware/admin-scope.js';
 import { domainIdWhere, domainRowWhere, isScoped } from '../../lib/admin-scope.js';
 import os from 'node:os';
@@ -73,15 +73,6 @@ adminDashboardRouter.get('/version', async (_req: Request, res: Response) => {
     bootedAt: PROCESS_STARTED_AT.toISOString(),
   });
 });
-
-// ── BullMQ outbound queue reference ───────────────────────────────────────────
-let _queue: Queue | null = null;
-function getOutboundQueue(): Queue {
-  if (!_queue) {
-    _queue = new Queue('smtp-outbound', { connection: createBullMqConnection() }); // BullMQ v5: no ':', maxRetriesPerRequest: null
-  }
-  return _queue;
-}
 
 // ── Message statistics (10.9.6) ─────────────────────────────────────────────
 // Counting the whole messages table on every 30 s dashboard refresh loads the
@@ -204,9 +195,7 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
       }).catch(() => [] as never[]),
 
       // BullMQ queue status
-      getOutboundQueue().getJobCounts('waiting', 'active', 'failed', 'delayed', 'completed').catch(() => ({
-        waiting: 0, active: 0, failed: 0, delayed: 0, completed: 0,
-      })),
+      withTimeout(withQueue((q) => q.getJobCounts('waiting', 'active', 'failed', 'delayed', 'completed'))).catch(() => null),
 
       // Active sessions (not expired)
       prisma.session.count({ where: { expiresAt: { gt: now } } }).catch(() => 0),
@@ -316,11 +305,13 @@ adminDashboardRouter.get('/', async (req: Request, res: Response) => {
       groups:        groupTotal,
       sharedMailboxes: sharedMailboxTotal,
       queues: {
-        waiting:   queueCounts.waiting,
-        active:    queueCounts.active,
-        failed:    queueCounts.failed,
-        delayed:   queueCounts.delayed,
-        completed: queueCounts.completed,
+        waiting:   queueCounts?.['waiting'] ?? 0,
+        active:    queueCounts?.['active'] ?? 0,
+        failed:    queueCounts?.['failed'] ?? 0,
+        delayed:   queueCounts?.['delayed'] ?? 0,
+        completed: queueCounts?.['completed'] ?? 0,
+        // the zeros above are not real counts then
+        ...(queueCounts ? {} : { unreadable: true }),
       },
       recentErrors,
       recentAuditEvents,

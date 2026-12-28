@@ -39,7 +39,7 @@ const CODE_MESSAGES: Record<string, string> = {
   TOTP_INVALID_CODE:       'Der Code passt nicht. Prüfen Sie die Uhrzeit des Geräts und verwenden Sie den neuesten Code.',
   TOTP_SETUP_REPLACED:     'Diese Einrichtung wurde durch eine neuere ersetzt. Bitte löschen Sie den Eintrag in der App und beginnen Sie erneut.',
   TOTP_NO_SETUP:           'Es läuft keine Einrichtung. Bitte beginnen Sie erneut.',
-  MFA_NOT_OFFERED:         'Die Zwei-Faktor-Anmeldung wird für dieses Konto nicht angeboten. Bitte wenden Sie sich an einen Administrator mit Organisationsrechten.',
+  MFA_NOT_OFFERED:         'Die Zwei-Faktor-Anmeldung wird für dieses Konto nicht angeboten. Bitte wenden Sie sich an einen Administrator mit Vollzugriff.',
 };
 
 /**

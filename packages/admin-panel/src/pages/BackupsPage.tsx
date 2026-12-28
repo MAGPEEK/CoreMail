@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useIsFetching, useQueryClient } from '@tanstack/react-query';
-import { Play, RefreshCw, Settings } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Play, Settings } from 'lucide-react';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { Tabs, type TabItem } from '../components/Tabs.js';
 import { useT } from '../i18n/useT.js';
@@ -20,7 +20,7 @@ import { StartPanel } from './backups/StartPanel.js';
 type Tab = 'overview' | 'mailboxes' | 'restore';
 
 /**
- * Backup & Restore: overview (state, cards, calendar), mailboxes and restore. The tab,
+ * Backup & Restore: overview (state, facts, calendar), mailboxes and restore. The tab,
  * the opened day (`day=2026-12-26`, `day=all`), the mailbox filter and the answers of the
  * guided restore (lib/backupItems.ts) are in the address.
  *
@@ -35,7 +35,6 @@ export function BackupsPage() {
   const [params, setParams] = useSearchParams();
   const [panel, setPanel] = useState<'start' | null>(null);
   const navigate = useNavigate();
-  const fetching = useIsFetching({ queryKey: [BACKUPS_KEY] }) > 0;
   const runsQuery = useRuns(null);
   const runs = runsQuery.data?.pages[0]?.items ?? [];
 
@@ -69,9 +68,6 @@ export function BackupsPage() {
     <div className={PAGE_CLASS}>
       <PageHeader titleKey="nav_backups" description={t('bkp_desc')} action={
         <>
-          <button type="button" className="btn-ghost" onClick={() => void qc.invalidateQueries({ queryKey: [BACKUPS_KEY] })}>
-            <RefreshCw size={14} className={fetching ? 'animate-spin' : ''} aria-hidden="true" />{t('action_refresh')}
-          </button>
           {caps.operations && (
             <button type="button" className="btn-ghost" onClick={() => navigate(settingsPath('schedules'))}><Settings size={14} aria-hidden="true" />{t('bkp_settings')}</button>
           )}

@@ -1,314 +1,240 @@
 /**
- * 10.3: BCP → Infrastruktur → MCP. The switch, the endpoint
- * URL, an example client configuration, the optional client IP allowlist, the
- * admin's own MCP tokens (Organization Management: everyone's) and a short
- * security note. Server: api-gateway routes/admin/mcp.ts, docs/mcp.md.
+ * 10.3: BCP → Infrastruktur → MCP. One card (switch, endpoint URL, client IP
+ * allowlist) and the admin's own MCP tokens (Organization Management: everyone's).
+ * Server: api-gateway routes/admin/mcp.ts, docs/mcp.md.
  *
  * Visible to every admin role (own tokens); the switch and the allowlist are
  * editable with write access to the servers area only (`canManage`), the
  * allowlist is shown with read access to it (the server omits it otherwise).
  */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Loader2, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { Toggle } from '../components/Toggle.js';
 import { PageHeader, PAGE_CLASS } from '../components/PageHeader.js';
 import { SaveBar } from '../components/SaveBar.js';
 import { useConfirm } from '../components/ConfirmDialog.js';
+import { CopyButton, McpTokenDialog } from '../components/McpTokenDialog.js';
 import { useT } from '../i18n/useT.js';
+import { useLanguageStore } from '../store/language.js';
+import { fmtDate } from '../lib/format.js';
+import { localDay } from '../lib/logEntries.js';
 import {
-  EXPIRY_CHOICES, TOKEN_PLACEHOLDER, clientConfigJson, expiresSoon, parseAllowlistText, sortTokens, validTokenName,
-  type McpSettingsView, type McpTokenMode, type McpTokenView,
+  expiresSoon, settingsChanges, shortAllowlist, visibleTokens,
+  type McpDraft, type McpSettingsView, type McpTokenView,
 } from '../lib/mcp.js';
 
-interface CreatedToken { token: string; id: string; name: string }
+const POLL_MS = 60_000;
+const LINK_CLASS = 'text-sm text-accent-fg hover:underline';
 
-const fmt = (iso: string | null): string => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
-
-function CopyButton({ text, label }: { text: string; label: string }) {
+function LoadFailed({ onRetry }: { onRetry: () => void }) {
   const t = useT();
   return (
-    <button
-      type="button" aria-label={label} title={label}
-      onClick={() => { void navigator.clipboard.writeText(text).then(() => toast.success(t('mcp_copied'))); }}
-      className="p-1.5 text-fg-subtle hover:text-accent-fg shrink-0"
-    >
-      <Copy size={13} />
-    </button>
+    <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-danger-fg">
+      <span>{t('mcp_load_failed')}</span>
+      <button type="button" className="btn-secondary" onClick={onRetry}>{t('mcp_retry')}</button>
+    </div>
   );
+}
+
+function Spinner() {
+  const t = useT();
+  return <Loader2 size={16} role="status" aria-label={t('action_loading')} className="animate-spin text-fg-subtle" />;
 }
 
 export function McpPage() {
   const t = useT();
+  const lang = useLanguageStore((x) => x.lang);
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [showAll, setShowAll] = useState(false);
-  // 10.12: the switch and the allowlist are a draft, saved via the SaveBar (tokens stay immediate actions)
-  const [allowText, setAllowText] = useState('');
-  const [enabled, setEnabled] = useState(false);
-  const [name, setName] = useState('');
-  const [mode, setMode] = useState<McpTokenMode>('read');
-  const [days, setDays] = useState(90);
-  // re-authentication for a new token (server: verifyReauth), never kept after the request
-  const [password, setPassword] = useState('');
-  // admins without a password (passkey / SSO sign-in) answer with an authenticator code
-  const [mfaCode, setMfaCode] = useState('');
-  const [created, setCreated] = useState<CreatedToken | null>(null);
+  const [showEnded, setShowEnded] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [editingIps, setEditingIps] = useState(false);
+  // 10.12: the switch and the allowlist are a draft, saved via the SaveBar; only edited fields are held
+  const [draft, setDraft] = useState<McpDraft>({});
 
-  const { data: s, refetch: refetchSettings } = useQuery<McpSettingsView>({
+  const settings = useQuery<McpSettingsView>({
     queryKey: ['admin-mcp-settings'],
     queryFn: () => api.get('/admin/mcp/settings'),
+    refetchInterval: POLL_MS,
   });
-  const { data: tokenData, refetch: refetchTokens } = useQuery<{ tokens: McpTokenView[] }>({
+  const tokenList = useQuery<{ tokens: McpTokenView[] }>({
     queryKey: ['admin-mcp-tokens', showAll],
     queryFn: () => api.get(`/admin/mcp/tokens${showAll ? '?all=true' : ''}`),
+    refetchInterval: POLL_MS,
   });
+  const s = settings.data;
 
-  const resetDraft = (v: McpSettingsView) => { setEnabled(v.enabled); if (v.allowedIps) setAllowText(v.allowedIps.join('\n')); };
-  // keyed on the editable values: a refetch (open sessions) keeps the draft
-  useEffect(() => { if (s) resetDraft(s); }, [s?.enabled, s?.allowedIps?.join('\n')]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (s) setDays(s.limits.tokenDefaultDays);
-  }, [s?.limits.tokenDefaultDays]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  const discard = () => { setDraft({}); setEditingIps(false); saveSettings.reset(); };
   const saveSettings = useMutation({
-    mutationFn: (patch: { enabled?: boolean; allowedIps?: string[] }) => api.put('/admin/mcp/settings', patch),
-    onSuccess: () => { toast.success(t('mcp_saved')); void qc.invalidateQueries({ queryKey: ['admin-mcp-settings'] }); },
-    onError: (e: Error) => toast.error(e.message),
-  });
-  const createToken = useMutation({
-    mutationFn: () => api.post<CreatedToken>('/admin/mcp/tokens', { name: name.trim(), mode, expiresInDays: days, ...(password ? { currentPassword: password } : {}), ...(mfaCode ? { mfaCode } : {}) }),
-    onSuccess: (r) => {
-      setCreated({ token: r.token, id: r.id, name: r.name });
-      setName('');
-      void qc.invalidateQueries({ queryKey: ['admin-mcp-tokens'] });
+    mutationFn: (patch: { enabled?: boolean; allowedIps?: string[] }) =>
+      api.put<Partial<McpSettingsView>>('/admin/mcp/settings', patch),
+    onSuccess: async (saved) => {
+      toast.success(t('mcp_saved'));
+      await qc.cancelQueries({ queryKey: ['admin-mcp-settings'] });
+      qc.setQueryData<McpSettingsView>(['admin-mcp-settings'], (old) => (old ? { ...old, ...saved } : old));
+      setDraft({});
+      setEditingIps(false);
+      void qc.invalidateQueries({ queryKey: ['admin-mcp-settings'] });
     },
-    onError: (e: Error) => toast.error(e.message),
-    onSettled: () => { setPassword(''); setMfaCode(''); },
   });
   const revokeToken = useMutation({
     mutationFn: (id: string) => api.delete(`/admin/mcp/tokens/${encodeURIComponent(id)}`),
-    onSuccess: (_r, id) => {
+    onSuccess: () => {
       toast.success(t('mcp_revoked'));
-      if (created?.id === id) setCreated(null);
       void qc.invalidateQueries({ queryKey: ['admin-mcp-tokens'] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
-
-  if (!s) return <div className="p-6 text-sm text-fg-subtle">…</div>;
-
-  const allow = parseAllowlistText(allowText);
-  const allowChanged = s.allowedIps !== undefined && allow.entries.join('\n') !== s.allowedIps.join('\n');
-  const patch = {
-    ...(enabled !== s.enabled ? { enabled } : {}),
-    ...(allowChanged ? { allowedIps: allow.entries } : {}),
+  const revoke = async (id: string) => {
+    if (await confirm({ title: t('aux_mcp_revoke_title'), message: t('aux_mcp_revoke_message'), confirmLabel: t('mcp_revoke') })) revokeToken.mutate(id);
   };
-  const count = Object.keys(patch).length;
-  const allowError = allow.invalid.length > 0 ? `${t('mcp_allowlist_invalid')} ${allow.invalid.join(', ')}` : null;
-  const tokens = sortTokens(tokenData?.tokens ?? []);
-  const config = clientConfigJson(s.endpointUrl, created?.token ?? TOKEN_PLACEHOLDER);
-  const nameOk = validTokenName(name);
-  const statusLabel = (st: McpTokenView['status']) =>
-    st === 'active' ? t('mcp_status_active') : st === 'revoked' ? t('mcp_status_revoked') : t('mcp_status_expired');
+
+  const { patch, count, invalid } = s ? settingsChanges(s, draft) : { patch: {}, count: 0, invalid: [] };
+  const saveError = invalid.length > 0
+    ? `${t('mcp_allowlist_invalid')} ${invalid.join(', ')}`
+    : saveSettings.error?.message ?? null;
+  const { rows, ended } = visibleTokens(tokenList.data?.tokens ?? [], showEnded);
+  const ips = s?.allowedIps;
+
+  const lastUsed = (iso: string): string => {
+    const d = new Date(iso);
+    return localDay(d) === localDay(new Date())
+      ? `${t('slg_today')}, ${d.toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' })}`
+      : fmtDate(d, lang);
+  };
+  // below `sm` the table rows stack and each cell names itself
+  const cellLabel = (text: string) => <span className="sm:hidden text-fg-subtle">{text}: </span>;
+  const cell = 'block sm:table-cell sm:py-2 sm:pr-3 text-fg-muted';
 
   return (
-    <div className={`${PAGE_CLASS} space-y-4`}>
-      <PageHeader titleKey="nav_mcp" description={t('aux_mcp_desc')}
-        action={(
-          <button
-            type="button" aria-label={t('action_refresh')} title={t('action_refresh')}
-            onClick={() => { void refetchSettings(); void refetchTokens(); }}
-            className="p-2 text-fg-subtle border border-line-strong rounded hover:bg-surface-2"
-          >
-            <RefreshCw size={13} aria-hidden="true" />
-          </button>
-        )} />
+    <div className={`${PAGE_CLASS} space-y-6`}>
+      <PageHeader titleKey="nav_mcp" description={t('aux_mcp_desc')} />
 
-      <p className="-mt-4 text-sm text-fg-muted">{t('aux_mcp_note')}</p>
-
-      {/* Interface: switch + endpoint */}
-      <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="mcp-switch">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <h2 id="mcp-switch" className="text-sm font-semibold text-fg">{t('mcp_switch_title')}</h2>
-            <p className="text-xs text-fg-subtle mt-0.5">{t('mcp_switch_hint')}</p>
+      {!s ? (settings.isError ? <LoadFailed onRetry={() => { void settings.refetch(); }} /> : <Spinner />) : (
+        <section className="bg-surface border border-line rounded divide-y divide-line">
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <h2 className="text-sm font-medium text-fg">{t('mcp_switch_label')}</h2>
+            <div className="flex items-center gap-3 shrink-0">
+              <span className="text-sm text-fg-subtle">{s.enabled ? t('mcp_status_on') : t('mcp_status_off')}</span>
+              <Toggle
+                active={draft.enabled ?? s.enabled}
+                disabled={!s.canManage || saveSettings.isPending}
+                label={t('mcp_switch_label')}
+                onToggle={() => setDraft((d) => ({ ...d, enabled: !(d.enabled ?? s.enabled) }))}
+              />
+            </div>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <span className={`text-xs px-2 py-0.5 rounded-full ${s.enabled ? 'bg-success-bg text-success-fg' : 'bg-surface-2 text-fg-subtle'}`}>
-              {s.enabled ? t('mcp_status_on') : t('mcp_status_off')}
-            </span>
-            <Toggle
-              active={enabled}
-              disabled={!s.canManage || saveSettings.isPending}
-              label={t('mcp_switch_label')}
-              onToggle={() => setEnabled((x) => !x)}
-            />
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4 px-4 py-2">
+            <h2 className="text-sm font-medium text-fg shrink-0">{t('mcp_endpoint')}</h2>
+            <div className="flex items-center gap-2 min-w-0">
+              <code className="font-mono text-sm text-fg-muted truncate" title={s.endpointUrl}>{s.endpointUrl}</code>
+              <CopyButton text={s.endpointUrl} label={t('mcp_copy_url')} />
+            </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2 text-sm">
-          <span className="text-fg-subtle shrink-0">{t('mcp_endpoint')}:</span>
-          <code className="font-mono text-fg-muted bg-surface-2 px-2 py-0.5 rounded truncate" title={s.endpointUrl}>{s.endpointUrl}</code>
-          <CopyButton text={s.endpointUrl} label={t('mcp_copy')} />
-          {s.openSessions !== undefined && (
-            <span className="ml-auto text-xs text-fg-subtle shrink-0">{t('mcp_open_sessions')}: {s.openSessions}</span>
+          {ips !== undefined && (
+            <div className="px-4 py-3 space-y-2">
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <h2 className="text-sm font-medium text-fg shrink-0">{t('mcp_allowed_for')}</h2>
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="text-sm text-fg-muted truncate" title={ips.join(', ')}>
+                    {ips.length === 0
+                      ? t('mcp_all_ips')
+                      : `${ips.length} ${ips.length === 1 ? t('mcp_address_one') : t('mcp_address_many')}: ${shortAllowlist(ips)}`}
+                  </span>
+                  {/* an untouched field can be closed again; with edits the SaveBar decides */}
+                  {s.canManage && (!editingIps || count === 0) && (
+                    <button type="button" className={`${LINK_CLASS} shrink-0`} aria-expanded={editingIps}
+                      onClick={() => {
+                        setDraft(({ allowText: _, ...rest }) => rest);
+                        setEditingIps((x) => !x);
+                      }}>
+                      {editingIps ? t('action_close') : ips.length === 0 ? t('mcp_restrict') : t('mcp_change')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {editingIps && s.canManage && (
+                <>
+                  <textarea
+                    ref={focusOnMount}
+                    value={draft.allowText ?? ips.join('\n')}
+                    onChange={(e) => setDraft((d) => ({ ...d, allowText: e.target.value }))}
+                    readOnly={saveSettings.isPending}
+                    rows={4}
+                    aria-label={t('mcp_allowlist_title')}
+                    aria-describedby="mcp-allow-hint"
+                    aria-invalid={invalid.length > 0}
+                    className="input font-mono"
+                  />
+                  <p id="mcp-allow-hint" className="text-xs text-fg-subtle">{t('mcp_allowlist_hint')}</p>
+                </>
+              )}
+            </div>
           )}
-        </div>
-      </section>
-
-      {/* Client IP allowlist (servers area) */}
-      {s.allowedIps !== undefined && (
-        <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="mcp-allow">
-          <div>
-            <h2 id="mcp-allow" className="text-sm font-semibold text-fg">{t('mcp_allowlist_title')}</h2>
-            <p className="text-xs text-fg-subtle mt-0.5">{t('mcp_allowlist_hint')}</p>
-          </div>
-          <textarea
-            value={allowText}
-            onChange={(e) => setAllowText(e.target.value)}
-            readOnly={!s.canManage}
-            rows={4}
-            aria-label={t('mcp_allowlist_title')}
-            className="w-full font-mono text-sm bg-surface-2 border border-line-strong rounded px-3 py-2 text-fg"
-          />
-          {allowError && <p className="text-xs text-danger-fg" role="alert">{allowError}</p>}
         </section>
       )}
 
-      {/* Tokens */}
-      <section className="bg-surface border border-line rounded p-5 space-y-4" aria-labelledby="mcp-tokens">
-        <div className="flex items-center justify-between gap-4">
-          <h2 id="mcp-tokens" className="text-sm font-semibold text-fg">{showAll ? t('mcp_tokens_title') : t('mcp_tokens_mine')}</h2>
-          {s.canSeeAllTokens && (
-            <label className="flex items-center gap-2 text-xs text-fg-muted">
-              <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} aria-label={t('mcp_tokens_all')} />
-              {t('mcp_tokens_all')}
-            </label>
-          )}
+      <section className="space-y-3" aria-labelledby="mcp-tokens">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="mcp-tokens" className="text-sm font-semibold text-fg">{showAll ? t('mcp_tokens_all') : t('mcp_tokens_mine')}</h2>
+          <button type="button" className="btn-primary" disabled={!s} onClick={() => setCreating(true)}>
+            <Plus size={14} aria-hidden="true" />{t('mcp_token_create')}
+          </button>
         </div>
 
-        <form
-          className="flex flex-wrap items-end gap-3"
-          onSubmit={(e) => { e.preventDefault(); if (nameOk && (password || mfaCode)) createToken.mutate(); }}
-        >
-          <label className="flex flex-col gap-1 text-xs text-fg-muted">
-            {t('mcp_token_name')}
-            <input
-              value={name} onChange={(e) => setName(e.target.value)} maxLength={64} aria-label={t('mcp_token_name')}
-              className="w-56 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-fg-muted">
-            {t('mcp_token_mode')}
-            <select
-              value={mode} onChange={(e) => setMode(e.target.value as McpTokenMode)} aria-label={t('mcp_token_mode')}
-              className="text-sm bg-surface-2 border border-line-strong rounded px-2 py-1.5 text-fg"
-            >
-              <option value="read">{t('mcp_mode_read')}</option>
-              <option value="write" disabled={!s.canCreateWriteTokens}>{t('mcp_mode_write')}</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-fg-muted">
-            {t('mcp_token_expiry')}
-            <select
-              value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label={t('mcp_token_expiry')}
-              className="text-sm bg-surface-2 border border-line-strong rounded px-2 py-1.5 text-fg"
-            >
-              {EXPIRY_CHOICES.filter((d) => d <= s.limits.tokenMaxDays).map((d) => (
-                <option key={d} value={d}>{d} {t('mcp_days')}</option>
-              ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-fg-muted">
-            {t('mfa_setup_password')}
-            <input
-              type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)}
-              aria-label={t('mfa_setup_password')}
-              className="w-48 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-fg-muted">
-            {t('mcp_reauth_code')}
-            <input
-              inputMode="numeric" autoComplete="one-time-code" maxLength={9} value={mfaCode} onChange={(e) => setMfaCode(e.target.value.trim())}
-              aria-label={t('mcp_reauth_code')}
-              className="w-40 text-sm bg-surface-2 border border-line-strong rounded px-3 py-1.5 text-fg"
-            />
-          </label>
-          <button
-            type="submit" disabled={!nameOk || !(password || mfaCode) || createToken.isPending}
-            className="flex items-center gap-2 px-4 py-2 bg-accent text-white rounded text-sm font-medium hover:bg-accent/90 disabled:opacity-40"
-          >
-            <Plus size={14} /> {t('mcp_token_create')}
-          </button>
-          {name !== '' && !nameOk && <span className="text-xs text-danger-fg">{t('mcp_name_invalid')}</span>}
-        </form>
-        {!s.canCreateWriteTokens && <p className="text-xs text-fg-subtle">{t('mcp_write_not_allowed')}</p>}
-
-        {created && (
-          <div className="border border-warning-line bg-warning-bg rounded p-4 space-y-2" role="status">
-            <div className="flex items-center gap-2 text-sm font-semibold text-fg">
-              <KeyRound size={14} /> {t('mcp_token_created_title')} — {created.name}
-            </div>
-            <div className="flex items-center gap-2">
-              <code className="font-mono text-xs text-fg bg-surface px-2 py-1 rounded break-all">{created.token}</code>
-              <CopyButton text={created.token} label={t('mcp_copy')} />
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-xs text-fg-muted">{t('mcp_token_created_hint')}</p>
-              <button type="button" onClick={() => setCreated(null)} className="text-xs text-fg-subtle hover:text-fg">{t('mcp_token_dismiss')}</button>
-            </div>
-          </div>
-        )}
-
-        {tokens.length === 0 ? (
+        {!tokenList.data ? (tokenList.isError ? <LoadFailed onRetry={() => { void tokenList.refetch(); }} /> : <Spinner />) : rows.length === 0 ? (
           <p className="text-sm text-fg-subtle">{t('mcp_no_tokens')}</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
+          <div className="bg-surface border border-line rounded px-4">
+            <table className="block sm:table w-full text-sm">
+              <thead className="sr-only sm:not-sr-only">
                 <tr className="text-left text-xs text-fg-subtle border-b border-line">
                   <th className="py-2 pr-3 font-medium">{t('mcp_token_name')}</th>
                   {showAll && <th className="py-2 pr-3 font-medium">{t('mcp_col_owner')}</th>}
                   <th className="py-2 pr-3 font-medium">{t('mcp_token_mode')}</th>
-                  <th className="py-2 pr-3 font-medium">{t('mcp_col_status')}</th>
                   <th className="py-2 pr-3 font-medium">{t('mcp_col_expires')}</th>
                   <th className="py-2 pr-3 font-medium">{t('mcp_col_last_used')}</th>
-                  <th className="py-2" aria-label={t('mcp_revoke')} />
+                  <th className="py-2"><span className="sr-only">{t('mcp_revoke')}</span></th>
                 </tr>
               </thead>
-              <tbody>
-                {tokens.map((tok) => (
-                  <tr key={tok.id} className="border-b border-line last:border-0 align-top">
-                    <td className="py-2 pr-3">
-                      <div className="text-fg">{tok.name}</div>
-                      <code className="font-mono text-xs text-fg-subtle">{tok.prefix}…</code>
+              <tbody className="block sm:table-row-group divide-y divide-line">
+                {rows.map((tok) => (
+                  <tr key={tok.id} className="relative block sm:table-row py-3 sm:py-0 align-top">
+                    <td className="block sm:table-cell sm:py-2 sm:pr-3 pr-10 break-words">
+                      <span className="font-medium text-fg">{tok.name}</span>
+                      <code className="block font-mono text-xs text-fg-subtle">{tok.prefix}…</code>
                     </td>
-                    {showAll && <td className="py-2 pr-3 text-fg-muted">{tok.owner ?? '—'}</td>}
-                    <td className="py-2 pr-3 text-fg-muted">{tok.mode === 'write' ? t('mcp_mode_write') : t('mcp_mode_read')}</td>
-                    <td className="py-2 pr-3">
-                      <span className={`text-xs px-1.5 py-0.5 rounded-full ${tok.status === 'active' ? 'bg-success-bg text-success-fg' : 'bg-surface-2 text-fg-subtle'}`}>
-                        {statusLabel(tok.status)}
-                      </span>
-                      {expiresSoon(tok) && <span className="ml-2 text-xs text-warning-fg">{t('mcp_expires_soon')}</span>}
+                    {showAll && <td className={`${cell} break-all`}>{cellLabel(t('mcp_col_owner'))}{tok.owner ?? '—'}</td>}
+                    <td className={cell}>{cellLabel(t('mcp_token_mode'))}{tok.mode === 'write' ? t('mcp_mode_write') : t('mcp_mode_read')}</td>
+                    <td className={cell}>
+                      {cellLabel(t('mcp_col_expires'))}{fmtDate(new Date(tok.expiresAt), lang)}
+                      {tok.status !== 'active' && (
+                        <span className="block text-xs text-fg-subtle">{tok.status === 'revoked' ? t('mcp_status_revoked') : t('mcp_status_expired')}</span>
+                      )}
+                      {expiresSoon(tok) && <span className="block text-xs text-warning-fg">{t('mcp_expires_soon')}</span>}
                     </td>
-                    <td className="py-2 pr-3 text-fg-muted whitespace-nowrap">{fmt(tok.expiresAt)}</td>
-                    <td className="py-2 pr-3 text-fg-muted whitespace-nowrap">
-                      {tok.lastUsedAt ? <>{fmt(tok.lastUsedAt)}{tok.lastUsedIp ? <span className="block text-xs text-fg-subtle">{tok.lastUsedIp}</span> : null}</> : t('mcp_never_used')}
+                    <td className={cell}>
+                      {cellLabel(t('mcp_col_last_used'))}
+                      {tok.lastUsedAt ? (
+                        <span title={tok.lastUsedIp ?? undefined}>
+                          {lastUsed(tok.lastUsedAt)}
+                          {tok.lastUsedIp && <span className="block text-xs text-fg-subtle">{tok.lastUsedIp}</span>}
+                        </span>
+                      ) : t('mcp_never_used')}
                     </td>
-                    <td className="py-2 text-right">
+                    <td className="absolute right-0 top-2 sm:static sm:table-cell sm:py-1 text-right">
                       {tok.status === 'active' && (
                         <button
                           type="button" aria-label={`${t('mcp_revoke')}: ${tok.name}`} title={t('mcp_revoke')}
                           disabled={revokeToken.isPending}
-                          onClick={() => { void (async () => {
-                            if (await confirm({ title: t('aux_mcp_revoke_title'), message: t('aux_mcp_revoke_message'), confirmLabel: t('mcp_revoke') })) revokeToken.mutate(tok.id);
-                          })(); }}
-                          className="p-1.5 text-fg-subtle hover:text-danger-fg disabled:opacity-40"
+                          onClick={() => { void revoke(tok.id); }}
+                          className="p-2 rounded text-fg-subtle hover:text-danger-fg hover:bg-surface-2 disabled:opacity-40"
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={14} aria-hidden="true" />
                         </button>
                       )}
                     </td>
@@ -318,36 +244,32 @@ export function McpPage() {
             </table>
           </div>
         )}
-      </section>
 
-      {/* Example client configuration */}
-      <section className="bg-surface border border-line rounded p-5 space-y-3" aria-labelledby="mcp-config">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 id="mcp-config" className="text-sm font-semibold text-fg">{t('mcp_config_title')}</h2>
-            <p className="text-xs text-fg-subtle mt-0.5">{t('mcp_config_hint')}</p>
-          </div>
-          <CopyButton text={config} label={t('mcp_copy')} />
+        <div className="flex flex-wrap gap-4">
+          {ended > 0 && (
+            <button type="button" className={LINK_CLASS} onClick={() => setShowEnded((x) => !x)}>
+              {showEnded ? t('mcp_ended_hide') : t('mcp_ended_show').replace('{n}', String(ended))}
+            </button>
+          )}
+          {s?.canSeeAllTokens && (
+            <button type="button" className={LINK_CLASS} onClick={() => setShowAll((x) => !x)}>
+              {showAll ? t('mcp_show_mine') : t('mcp_tokens_all')}
+            </button>
+          )}
         </div>
-        <pre className="font-mono text-xs text-fg bg-surface-2 border border-line rounded p-3 overflow-x-auto">{config}</pre>
       </section>
 
-      {/* Security note */}
-      <section className="bg-surface border border-line rounded p-5 space-y-2" aria-labelledby="mcp-security">
-        <h2 id="mcp-security" className="text-sm font-semibold text-fg flex items-center gap-2">
-          <ShieldCheck size={14} /> {t('mcp_security_title')}
-        </h2>
-        <ul className="list-disc pl-5 text-xs text-fg-muted space-y-1">
-          <li>{t('mcp_security_1')}</li>
-          <li>{t('mcp_security_2')}</li>
-          <li>{t('mcp_security_3')}</li>
-          <li>{t('mcp_security_4')}</li>
-          <li>{t('mcp_security_5')}</li>
-        </ul>
-      </section>
+      {s && (
+        <SaveBar count={count} saving={saveSettings.isPending} canWrite={s.canManage && invalid.length === 0} error={count > 0 ? saveError : null}
+          onSave={() => saveSettings.mutate(patch)} onDiscard={discard} />
+      )}
 
-      <SaveBar count={count} saving={saveSettings.isPending} canWrite={s.canManage}
-        onSave={() => { if (!allowError) saveSettings.mutate(patch); }} onDiscard={() => resetDraft(s)} />
+      {creating && s && (
+        <McpTokenDialog settings={s} onClose={() => setCreating(false)}
+          onCreated={() => { void qc.invalidateQueries({ queryKey: ['admin-mcp-tokens'] }); }} />
+      )}
     </div>
   );
 }
+
+const focusOnMount = (el: HTMLTextAreaElement | null) => el?.focus();

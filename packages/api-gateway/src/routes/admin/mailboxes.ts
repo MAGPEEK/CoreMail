@@ -13,6 +13,7 @@ import { requireArea } from '../../middleware/auth.js';
 import { canAssignRole, canManageAccount, refuseManageAccount, hasAdminAction, mailboxUpdateFields, USER_ROLES } from '../../lib/rbac.js';
 import { ensureMailboxProvisioned } from '../../lib/provision-mailbox.js';
 import { audit, auditContext } from '../../lib/audit.js';
+import { LAST_ORG_ADMIN, auditRoleAndScope, lockAccount, removesLastOrgAdmin, unlessLastOrgAdmin } from '../../lib/role-assignment.js';
 import { quotaLevelError, quotaLevelPatchError } from '../../lib/quota-levels.js';
 import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
 import { addressCollision } from '../../lib/address-collision.js';
@@ -101,29 +102,6 @@ function forbidden(res: Response, error: string): void {
   res.status(403).json({ error, code: 'FORBIDDEN_ROLE' });
 }
 
-/**
- * Lock-out guard: true when the change would leave no active ORGANIZATION_MANAGEMENT
- * account (demoting, deactivating or deleting the last one). Only that role can
- * assign roles, so the organisation could not be administered any more.
- */
-export async function removesLastOrgAdmin(
-  user: { id: string; role: string; active: boolean },
-  change: { role?: string | undefined; active?: boolean | undefined; deleted?: boolean },
-): Promise<boolean> {
-  if (user.role !== 'ORGANIZATION_MANAGEMENT' || !user.active) return false;
-  const losesRole = change.deleted === true
-    || (change.role !== undefined && change.role !== 'ORGANIZATION_MANAGEMENT')
-    || change.active === false;
-  if (!losesRole) return false;
-  const others = await prisma.user.count({
-    where: { role: 'ORGANIZATION_MANAGEMENT', active: true, id: { not: user.id } },
-  });
-  return others === 0;
-}
-export const LAST_ORG_ADMIN = {
-  error: 'This is the last active Organization Management account — assign the role to another account first.',
-  code: 'LAST_ORG_ADMIN',
-} as const;
 export const SELF_DELETE = { error: 'You cannot delete your own account', code: 'SELF_DELETE' } as const;
 
 // ── Helper: compute real storage from messages ───────────────────────────────
@@ -355,7 +333,6 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
   if (revokeAppPasswords && !password) {
     res.status(400).json({ error: 'revokeAppPasswords is only valid together with password' }); return;
   }
-  if (await removesLastOrgAdmin(user, { role, active })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   // 8.1: partial updates are validated against the stored levels
   const levelError = quotaLevelPatchError({ quotaBytes, quotaWarningBytes, quotaProhibitSendBytes }, user);
   if (levelError) { res.status(400).json({ error: levelError }); return; }
@@ -364,20 +341,33 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
     const policyError = await checkPasswordPolicy(password);
     if (policyError) { res.status(400).json({ error: policyError }); return; }
   }
-  const updated = await prisma.user.update({
-    where: { id },
-    data: {
-      ...(displayName ? { displayName } : {}),
-      ...(role ? { role } : {}),
-      // 10.12.1: an admin's decision on `active` is never undone by the LDAP sync
-      ...(active !== undefined ? { active, ...(active !== user.active ? { deactivatedBySync: false, deactivatedAt: active ? null : new Date() } : {}) } : {}),
-      ...(quotaBytes !== undefined ? { quotaBytes: BigInt(quotaBytes) } : {}),
-      ...(quotaWarningBytes !== undefined ? { quotaWarningBytes: quotaWarningBytes === null ? null : BigInt(quotaWarningBytes) } : {}),
-      ...(quotaProhibitSendBytes !== undefined ? { quotaProhibitSendBytes: quotaProhibitSendBytes === null ? null : BigInt(quotaProhibitSendBytes) } : {}),
-      ...(password ? { passwordHash: await hashPassword(password) } : {}),
-    },
-    select: { id: true, email: true, displayName: true, role: true, active: true },
+  const passwordHash = password ? await hashPassword(password) : null; // slow: not inside the transaction
+  const newRole = role !== user.role ? role : undefined;
+  const result = await prisma.$transaction(async (tx) => {
+    const before = newRole || active === false ? await lockAccount(tx, id) : null;
+    if (before && await removesLastOrgAdmin(before, { role: newRole, active }, tx)) return null;
+    // These roles have no management scope. SERVER_MANAGEMENT keeps the rows: this
+    // route has no domain choice, dropping them would widen the admin silently.
+    const dropScope = newRole === 'USER' || newRole === 'ORGANIZATION_MANAGEMENT';
+    if (dropScope) await tx.adminScope.deleteMany({ where: { userId: id } });
+    const updated = await tx.user.update({
+      where: { id },
+      data: {
+        ...(displayName ? { displayName } : {}),
+        ...(newRole ? { role: newRole } : {}),
+        // 10.12.1: an admin's decision on `active` is never undone by the LDAP sync
+        ...(active !== undefined ? { active, ...(active !== user.active ? { deactivatedBySync: false, deactivatedAt: active ? null : new Date() } : {}) } : {}),
+        ...(quotaBytes !== undefined ? { quotaBytes: BigInt(quotaBytes) } : {}),
+        ...(quotaWarningBytes !== undefined ? { quotaWarningBytes: quotaWarningBytes === null ? null : BigInt(quotaWarningBytes) } : {}),
+        ...(quotaProhibitSendBytes !== undefined ? { quotaProhibitSendBytes: quotaProhibitSendBytes === null ? null : BigInt(quotaProhibitSendBytes) } : {}),
+        ...(passwordHash ? { passwordHash } : {}),
+      },
+      select: { id: true, email: true, displayName: true, role: true, active: true },
+    });
+    return { updated, before, domains: dropScope ? [] : before?.domains ?? [] };
   });
+  if (!result) { res.status(409).json(LAST_ORG_ADMIN); return; }
+  const { updated, before, domains } = result;
   // 9.4: a quota change reaches the user's open webmail
   if (quotaBytes !== undefined || quotaWarningBytes !== undefined || quotaProhibitSendBytes !== undefined) {
     announceUserEvent(id, { type: 'quota' });
@@ -387,17 +377,10 @@ adminMailboxesRouter.put('/:id', async (req: Request, res: Response) => {
   // v7.0.0: an admin password reset or a deactivation ends all web/API sessions
   // (app passwords are kept unless revokeAppPasswords is set; inactive users
   // cannot use them anyway).
-  const roleChanged = !!role && role !== user.role;
-  if (roleChanged) {
-    // always logged (ALWAYS_AUDIT matches user.role), with the old/new role diff —
-    // the generic middleware entry is only `mailboxes.put`
-    audit({
-      actorId: actor.userId, actorEmail: actor.email,
-      action: 'user.role.change', targetType: 'user', targetId: id, targetName: user.email,
-      changes: { before: { role: user.role }, after: { role } },
-      ...auditContext(req),
-    });
-  }
+  const roleChanged = !!newRole && newRole !== before?.role;
+  // always logged (ALWAYS_AUDIT matches user.role), with the old/new role diff —
+  // the generic middleware entry is only `mailboxes.put`
+  if (newRole && before) auditRoleAndScope(req, before, { role: newRole, domains });
   if (password || (active === false && user.active)) {
     const r = await revokeAllSessions(id, {
       reason: password ? 'admin-password-reset' : 'deactivated',
@@ -442,10 +425,9 @@ adminMailboxesRouter.delete('/:id', async (req: Request, res: Response) => {
   if (req.apiUser?.userId === id) {
     res.status(409).json(SELF_DELETE); return;
   }
-  if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   const objectKeys = await userMessageObjectKeys(id);
   const grantees = await ownerMailboxGrantees(id); // before the cascade removes the grants
-  await prisma.user.delete({ where: { id } });
+  if (!await unlessLastOrgAdmin(user, { deleted: true }, (db) => db.user.delete({ where: { id } }))) { res.status(409).json(LAST_ORG_ADMIN); return; }
   void releaseMessageObjectsQuietly(objectKeys);
   // v7.1.0: access tokens + cached mail logins of the deleted user end now
   // (session rows are already gone via cascade; this sets the revocation mark).

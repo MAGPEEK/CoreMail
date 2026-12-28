@@ -50,7 +50,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
 
   const orgOnly = (req: Request, res: Response): boolean => {
     if ((req as { role?: string }).role === 'ORGANIZATION_MANAGEMENT') return true;
-    res.status(403).json({ error: 'Den externen Speicher darf nur die Organisationsverwaltung ändern' });
+    res.status(403).json({ error: 'Den externen Speicher darf nur ein Konto mit Vollzugriff ändern' });
     return false;
   };
 
@@ -208,7 +208,7 @@ export function registerCopyTargetRoutes(app: Express, requireAdmin: RequestHand
   // lie here. Older backups then expire and are checked as usual again. ORGANIZATION_MANAGEMENT only.
   app.delete('/backup/admin/settings/storage/moved', requireAdmin, async (req, res) => {
     if ((req as { role?: string }).role !== 'ORGANIZATION_MANAGEMENT') {
-      res.status(403).json({ error: 'Den vermerkten Speicherwechsel darf nur die Organisationsverwaltung aufheben' });
+      res.status(403).json({ error: 'Den vermerkten Speicherwechsel darf nur ein Konto mit Vollzugriff aufheben' });
       return;
     }
     if (storeMovedAt()) await clearStoreMoved();

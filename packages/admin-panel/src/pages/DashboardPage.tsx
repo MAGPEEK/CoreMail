@@ -37,7 +37,7 @@ interface DashboardData {
   };
   groups:         number;
   sharedMailboxes: number;
-  queues:  { waiting: number; active: number; failed: number; delayed: number; completed: number };
+  queues:  { waiting: number; active: number; failed: number; delayed: number; completed: number; unreadable?: boolean };
   recentErrors: { id: string; timestamp: string; level: string; service: string; message: string }[];
   recentAuditEvents: { id: string; timestamp: string; actorEmail: string; action: string; targetType: string; targetName: string; success: boolean }[];
   server: {
@@ -746,6 +746,7 @@ export function DashboardPage() {
     'queue-status': (
       <div className="card">
         <SectionTitle icon={Layers} title={t('dash_queue_status_title')} />
+        {queues.unreadable ? <p role="status" className="text-sm text-danger-fg">{t('dash_queue_unreadable')}</p> : <>
         <div className="grid grid-cols-2 gap-3">
           <QueueBadge label={t('dash_queue_waiting')} value={queues.waiting}
             variant={queues.waiting > 100 ? 'warn' : 'default'} />
@@ -770,6 +771,7 @@ export function DashboardPage() {
             : <><CheckCircle size={13} /> {t('dash_queue_normal')}</>
           }
         </div>
+        </>}
       </div>
     ),
     'mails-chart': (
@@ -1002,7 +1004,7 @@ export function DashboardPage() {
             </div>
             <div>
               <p className="text-xs text-fg-subtle">{t('dash_strip_queue')}</p>
-              <p className="text-base font-semibold text-fg tabular-nums">{fmtNum(totalQueueItems)}</p>
+              <p className="text-base font-semibold text-fg tabular-nums">{queues.unreadable ? '—' : fmtNum(totalQueueItems)}</p>
             </div>
           </div>
           <div className="card flex items-center gap-3 py-3">
@@ -1011,7 +1013,7 @@ export function DashboardPage() {
             </div>
             <div>
               <p className="text-xs text-fg-subtle">{t('dash_strip_delivered')}</p>
-              <p className="text-base font-semibold text-fg tabular-nums">{fmtNum(queues.completed)}</p>
+              <p className="text-base font-semibold text-fg tabular-nums">{queues.unreadable ? '—' : fmtNum(queues.completed)}</p>
             </div>
           </div>
           <div className="card flex items-center gap-3 py-3">

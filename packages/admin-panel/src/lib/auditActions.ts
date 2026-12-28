@@ -165,6 +165,7 @@ const EXACT: Record<string, Text> = {
   'user.role': ['Rolle geändert', 'Role changed'],
   'user.role.change': ['Rolle geändert', 'Role changed'],
   'user.role.scope': ['Zuständigkeit eines Admins geändert', 'Scope of an admin changed'],
+  'organisation.role-assignments.put': ['Rolle geändert', 'Role changed'],
   'organisation.role-assignments.scope.put': ['Zuständigkeit eines Admins geändert', 'Scope of an admin changed'],
   'user.mfa.totp.enable': ['Authenticator-App eingerichtet', 'Authenticator app set up'],
   'user.mfa.totp.disable': ['Authenticator-App entfernt', 'Authenticator app removed'],

@@ -6,19 +6,19 @@
  *   verwenden" (10.9.2: moves only the warning mail protocols); also when
  *   the private key of a certificate in use cannot be read (w1), and when the
  *   integrated HTTPS server serves a wrong certificate (w2b).
- * CertServiceChips  — w2b: per service a certificate holds (SMTP, IMAP, POP3,
- *   HTTPS) a status chip in the certificate overview; the tooltip lists the ports.
- * PublicHttpsStatus — 10.8.2: status line of the public HTTPS check + "Jetzt prüfen".
+ * CertServiceLine / CertServiceFacts — the protocols of a certificate row: quiet text in
+ *   the list (warnings stay visible), per-port explanation in the opened row.
+ * HttpsBannerItems / HttpsQuietLine — 10.8.2: the public HTTPS check + "Jetzt prüfen".
  * PartialCoverageInfo — 10.9.2: info line when a protocol certificate covers only
  *   imap.<domain> / smtp.<domain>, not the public host name.
  * 10.8.2: the HTTPS warning and the HTTPS chip follow the public HTTPS check
  *   (lib/publicHttps.ts) when the server provides it.
  */
-import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { AlertTriangle, Check, CheckCircle2, HelpCircle, Info, Loader2, RefreshCw, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, HelpCircle, Info, Loader2, RefreshCw } from 'lucide-react';
 import { api } from '../api/client.js';
 import { useT } from '../i18n/useT.js';
 import { useLanguageStore } from '../store/language.js';
@@ -31,13 +31,14 @@ import { usePermissions } from '../hooks/usePermissions.js';
 import { Can } from './Can.js';
 import {
   bothNamesPrefill, certServiceChips, fixActionText, fixBody, fixButtonText, fixToast, httpsServedProblem, httpsSwitchName, httpsWarningText,
-  httpsNameRow, mailBannerFix, partialCoverageNotes, protocolBadges, protocolFixes, rowFix, unreadableKeyText, warningSummary, type AcmePrefill,
-  type BadgeLook, type ProtocolBadge, type ProtocolFix, type ServedPort, type ServedReport, type UnreadableKeyCert,
+  httpsNameRow, httpsNamesSummary, mailBannerFix, partialCoverageNotes, protocolBadges, protocolFixes, rowFix, unreadableKeyText, warningSummary, type AcmePrefill,
+  type ProtocolFix, type ServedPort, type ServedReport, type UnreadableKeyCert,
 } from '../lib/servedCert.js';
 import {
-  isCertUsable, isStagingCert, protocolBody, protocolHolder, protocolMoveToast, protocolsOf, sniOf, toggleProtocol, type CertProtocol,
+  isCertUsable, isStagingCert, protocolBody, protocolMoveToast, type CertProtocol,
   type LockableCert, type ProtocolCert,
 } from '../lib/mailProtocols.js';
+import { servedProtocols } from '../lib/certGroups.js';
 
 export const SERVED_CERT_QUERY_KEY = ['admin-certificates-served'] as const;
 
@@ -91,8 +92,7 @@ export interface ProtocolChange {
 
 /**
  * 10.9: one protocol switch of a certificate, applied right away (PUT
- * { services, https }) — shared by the badges in the certificate list and the
- * switches in the expanded row of the SSL/TLS page.
+ * { services, https }) — the switches in the opened row of the SSL/TLS page.
  */
 export function useCertProtocolMutation() {
   const qc = useQueryClient();
@@ -111,7 +111,7 @@ export function useCertProtocolMutation() {
 
 /**
  * 10.9.9: one "served by name (SNI)" switch of a certificate, applied right away
- * (PUT { sniProtocols }) — shared by the list badges and the expanded row.
+ * (PUT { sniProtocols }) — opened row of the SSL/TLS page.
  */
 export function useCertSniMutation() {
   const qc = useQueryClient();
@@ -208,12 +208,8 @@ function PublicHttpsWarning({ view, linkToCertificates, bare }: { view: HttpsPro
   );
 }
 
-/**
- * 10.8.2: status line of the public HTTPS check on the SSL/TLS page (valid, valid via
- * a proxy / ingress in front, not verifiable, checking) with "Jetzt prüfen". An invalid
- * result is the warning banner above. Nothing on servers before 10.8.2.
- */
-export function PublicHttpsStatus({ bare = false }: { bare?: boolean }) {
+/** The public HTTPS check (10.8.2), the names of the mail domains (10.9.9) and "Jetzt prüfen". */
+function useHttpsStatus() {
   const { can } = usePermissions();
   const { data } = useServedCert(can('servers', 'read'));
   const t = useT() as Translate;
@@ -224,76 +220,146 @@ export function PublicHttpsStatus({ bare = false }: { bare?: boolean }) {
     onSuccess: () => { void qc.invalidateQueries({ queryKey: SERVED_CERT_QUERY_KEY }); },
     onError: (err: unknown) => toast.error((err as { message?: string })?.message ?? t('https_check_failed')),
   });
-  const line = publicHttpsLine(data, t, lang);
-  // 10.9: what stands in front of CoreMail (standalone / passthrough: a neutral line; terminated: an info box
-  // that replaces the "valid" line — the proxy's certificate is what clients see)
-  const front = frontStatus(data, t, lang);
-  if (!line && !front) return null;
-  const showLine = line && !(front?.kind === 'terminated' && line.kind === 'valid');
-  const Icon = line?.kind === 'valid' ? CheckCircle2 : HelpCircle;
+  const rows = (data?.httpsNames ?? []).map(httpsNameRow);
+  return {
+    data, t, rows,
+    invalid: rows.filter((r) => r.invalid),
+    // 10.9: front = what stands in front of CoreMail (standalone / passthrough: a neutral line; terminated: an
+    // info box that replaces the "valid" line — the proxy's certificate is what clients see)
+    line: publicHttpsLine(data, t, lang),
+    front: frontStatus(data, t, lang),
+    check,
+  };
+}
+
+function CheckNowButton({ check, t }: { check: ReturnType<typeof useHttpsStatus>['check']; t: Translate }) {
   return (
-    <Box bare={bare} bareClass="text-xs" box="mb-4 flex items-start gap-2 text-xs">
-      <div className="flex-1 space-y-1">
-        {front?.kind === 'terminated' && (
-          <div role="status" className="px-3 py-2 bg-info-bg border border-info-line rounded-lg flex items-start gap-2 text-info-fg">
-            <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <div className="space-y-0.5">
-              <p className="font-medium">{front.text}</p>
-              <p>{front.mail}</p>
-            </div>
-          </div>
-        )}
-        {showLine && (
-          <p role="status" className={`flex items-start gap-1.5 ${line.kind === 'valid' ? 'text-success-fg' : 'text-fg-muted'}`}>
-            <Icon size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <span>{line.text}</span>
-          </p>
-        )}
-        {front && front.kind !== 'terminated' && <p className="text-fg-muted">{front.text}</p>}
-      </div>
-      <Can area="servers" access="write">
-        <button type="button" className="btn-secondary text-xs flex items-center gap-1 shrink-0 disabled:opacity-40"
-          disabled={check.isPending} onClick={() => check.mutate()}>
-          {check.isPending
-            ? <Loader2 size={12} className="animate-spin" aria-hidden="true" />
-            : <RefreshCw size={12} aria-hidden="true" />}
-          {t('https_check_now')}
-        </button>
-      </Can>
-    </Box>
+    <Can area="servers" access="write">
+      <button type="button" className="btn-secondary text-xs flex items-center gap-1 shrink-0 disabled:opacity-40"
+        disabled={check.isPending} onClick={() => check.mutate()}>
+        {check.isPending
+          ? <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+          : <RefreshCw size={14} aria-hidden="true" />}
+        {t('https_check_now')}
+      </button>
+    </Can>
   );
 }
 
-/**
- * 10.9.9: the public HTTPS check per host name of the mail domains — warning style when
- * one is invalid, collapsed (details/summary) when all are valid. Nothing while empty.
- * 10.25.0: with an invalid name only the invalid ones are listed; the summary gives the count.
- */
-export function HttpsNamesList({ bare = false }: { bare?: boolean }) {
-  const { can } = usePermissions();
-  const { data } = useServedCert(can('servers', 'read'));
-  const rows = (data?.httpsNames ?? []).map(httpsNameRow);
-  if (rows.length === 0) return null;
-  const invalid = rows.filter((r) => r.invalid);
-  const bad = invalid.length > 0;
-  const list = (
-    <details open={bad} className={bare ? 'text-xs' : `mb-4 text-xs rounded-lg border px-3 py-2 ${bad ? 'bg-warning-bg border-warning-line text-warning-fg' : 'border-line text-fg-muted'}`}>
-      <summary className="cursor-pointer font-medium">
-        {bad ? `HTTPS-Namen: ${invalid.length} von ${rows.length} ohne gültiges Zertifikat (die übrigen sind gültig)` : `HTTPS-Namen (${rows.length}) – alle gültig`}
-        {(data?.httpsNamesTotal ?? 0) > rows.length ? ` · ${rows.length} von ${data?.httpsNamesTotal} geprüft (weitere folgen bei den nächsten Prüfungen)` : ''}
-      </summary>
-      <ul className="mt-1 space-y-0.5">
-        {(bad ? invalid : rows).map((r) => (
+function PublicLine({ line, front }: Pick<ReturnType<typeof useHttpsStatus>, 'line' | 'front'>) {
+  const showLine = line && !(front?.kind === 'terminated' && line.kind === 'valid');
+  const Icon = line?.kind === 'valid' ? CheckCircle2 : HelpCircle;
+  return (
+    <>
+      {showLine && (
+        <p role="status" className={`flex items-start gap-2 ${line.kind === 'valid' ? 'text-success-fg' : 'text-fg-muted'}`}>
+          <Icon size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span>{line.text}</span>
+        </p>
+      )}
+      {front && front.kind !== 'terminated' && <p className="text-fg-muted">{front.text}</p>}
+    </>
+  );
+}
+
+function NameRows({ rows, total }: { rows: ReturnType<typeof useHttpsStatus>['rows']; total: number }) {
+  return (
+    <>
+      <ul className="space-y-1">
+        {rows.map((r) => (
           <li key={r.hostname} className="flex flex-wrap gap-x-2">
-            <span className="font-mono">{r.hostname}</span>
+            <span className="font-mono break-all">{r.hostname}</span>
             <span><span aria-hidden="true">{r.mark} </span>{r.text}</span>
             <span>· {r.certName}</span>
           </li>
         ))}
       </ul>
-    </details>
+      {total > rows.length && <p>{rows.length} von {total} geprüft (weitere folgen bei den nächsten Prüfungen)</p>}
+    </>
   );
-  return bare ? <li>{list}</li> : list;
+}
+
+/**
+ * The HTTPS messages that belong to the status banner: the proxy box and, with an invalid
+ * name, the names list (10.25.0: only the invalid ones) with the public check.
+ */
+export function HttpsBannerItems() {
+  const { data, t, rows, invalid, line, front, check } = useHttpsStatus();
+  return (
+    <>
+      {front?.kind === 'terminated' && (
+        <li>
+          <div role="status" className="flex items-start gap-2 text-xs px-3 py-2 bg-info-bg border border-info-line rounded-lg text-info-fg">
+            <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-medium">{front.text}</p>
+              <p>{front.mail}</p>
+            </div>
+          </div>
+        </li>
+      )}
+      {invalid.length > 0 && (
+        <li className="flex flex-wrap items-start gap-3 text-xs">
+          <div className="flex-1 min-w-0 space-y-1">
+            <PublicLine line={line} front={front} />
+            <details open>
+              <summary className="cursor-pointer font-medium">
+                HTTPS-Namen: {invalid.length} von {rows.length} ohne gültiges Zertifikat{data?.httpsNames?.every((n) => n.outcome !== 'unverifiable') ? ' (die übrigen sind gültig)' : ''}
+              </summary>
+              <div className="mt-1 space-y-1"><NameRows rows={invalid} total={0} /></div>
+              {(data?.httpsNamesTotal ?? 0) > rows.length && <p>{rows.length} von {data?.httpsNamesTotal} geprüft (weitere folgen bei den nächsten Prüfungen)</p>}
+            </details>
+          </div>
+          <CheckNowButton check={check} t={t} />
+        </li>
+      )}
+    </>
+  );
+}
+
+/** Everything fine (or not verifiable): one quiet line; the names and the public certificate open below it. */
+export function HttpsQuietLine() {
+  const { data, t, rows, invalid, line, front, check } = useHttpsStatus();
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  if (invalid.length > 0 || (!rows.length && !line && !front)) return null;
+  const summary = httpsNamesSummary(data);
+  const terminated = front?.kind === 'terminated';
+  const [Icon, tone, text] = summary?.kind === 'ok'
+    ? [CheckCircle2, 'text-success-fg', t(summary.count === 1 ? 'certg_names_ok_one' : 'certg_names_ok_many').replace('{n}', String(summary.count))] as const
+    : summary
+      ? [HelpCircle, 'text-fg-muted', t('certg_names_partial').replace('{valid}', String(summary.valid)).replace('{total}', String(summary.total))] as const
+      : line && !(terminated && line.kind === 'valid')
+        ? [line.kind === 'valid' ? CheckCircle2 : HelpCircle, line.kind === 'valid' ? 'text-success-fg' : 'text-fg-muted', line.text] as const
+        : [null, 'text-fg-muted', ''] as const;
+  const more = rows.length > 0 || (front !== null && !terminated);
+  return (
+    <div className="mb-4 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {text && (
+          <p role="status" className={`flex min-w-0 items-start gap-2 ${tone}`}>
+            {Icon && <Icon size={14} className="mt-0.5 shrink-0" aria-hidden="true" />}
+            <span>{text}</span>
+          </p>
+        )}
+        {more && (
+          <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((o) => !o)}
+            className="flex items-center gap-1 rounded text-fg-muted hover:text-fg outline-none focus-visible:ring-2 focus-visible:ring-accent-fg">
+            {t(rows.length > 0 ? 'certg_names' : 'certg_details')}
+            <ChevronDown size={14} aria-hidden="true" className={open ? 'rotate-180' : ''} />
+          </button>
+        )}
+        <CheckNowButton check={check} t={t} />
+      </div>
+      {more && (
+        <div id={panelId} hidden={!open} className="mt-2 space-y-2 rounded-lg border border-line px-3 py-2 text-fg-muted">
+          <NameRows rows={rows} total={data?.httpsNamesTotal ?? 0} />
+          {/* the public certificate (issuer, expiry) — the line above shows it already when there are no names */}
+          {summary ? <PublicLine line={line} front={front} /> : front && !terminated && <p>{front.text}</p>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -339,7 +405,7 @@ function HttpsServedWarning({ data, https, linkToCertificates, bare }: { data: S
         </p>
         <p className="text-xs">{httpsWarningText(data, https)}</p>
         {data.suggestedCert
-          ? <p className="text-xs">Passendes Zertifikat vorhanden: <span className="font-mono">{data.suggestedCert.name}</span> — mit dem Schloss-Schalter in seiner Zeile für HTTPS einschalten.</p>
+          ? <p className="text-xs">Passendes Zertifikat vorhanden: <span className="font-mono">{data.suggestedCert.name}</span> — in dessen Details für HTTPS einschalten.</p>
           : <p className="text-xs">Kein vertrauenswürdiges Zertifikat für {data.hostname} vorhanden — bitte ein Let's Encrypt-Zertifikat anfordern.</p>}
       </div>
       {linkToCertificates && (
@@ -395,115 +461,14 @@ function ServedPortsWarning({ data, linkToCertificates, bare }: { data: ServedRe
   );
 }
 
-const BADGE_LOOK: Record<BadgeLook, { Icon: LucideIcon | null; className: string }> = {
-  ok:      { Icon: CheckCircle2,  className: 'bg-success-bg text-success-fg border-success-line' },
-  warning: { Icon: AlertTriangle, className: 'bg-warning-bg text-warning-fg border-warning-line' },
-  off:     { Icon: null,          className: 'bg-surface-2 text-fg-muted border-line' },
-  pending: { Icon: null,          className: 'bg-surface-2 text-fg-muted border-line border-dashed' },
-  // 10.9.9: served by name only — outline, not filled, with a check (not by colour alone)
-  sni:     { Icon: Check,         className: 'bg-transparent text-success-fg border-success-line' },
-};
-
 /**
- * 10.9: one protocol badge of a certificate row (icon + name, state not by
- * colour alone). For admins with servers write access it is the switch itself
- * (aria-pressed = assigned; aria-disabled with the reason in the tooltip where
- * the dialog switch is locked), for read-only admins a plain badge. The tooltip
- * opens on hover and keyboard focus, stays open while hovered, closes with
- * Escape; it is positioned fixed so the scrolling table does not clip it.
+ * Per protocol (SMTP, IMAP, POP3, HTTPS) of a certificate row: its state and explanation, from
+ * what the ports really serve (served-certificate probe). 10.9.2: `fix` is set on the row of a
+ * suggested certificate only — a row never offers to move its protocols elsewhere.
  */
-function ProtocolBadgeChip({ badge, interactive, busy, onToggle, onMakeDefault }: {
-  badge:         ProtocolBadge;
-  interactive:   boolean;
-  busy:          boolean;
-  /** Switches "served by name" on / off (not for the default badge). */
-  onToggle:      () => void;
-  /** Served-by-name badge: "Als Standard setzen". */
-  onMakeDefault: () => void;
-}) {
-  const tipId = useId();
-  const wrapRef = useRef<HTMLSpanElement>(null);
-  const [pos, setPos] = useState<CSSProperties | null>(null);
-  const open = () => {
-    const r = wrapRef.current?.getBoundingClientRect();
-    if (r) setPos({ top: r.bottom, left: r.left });
-  };
-  const close = () => setPos(null);
-
-  useEffect(() => {
-    if (!pos) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPos(null); };
-    const onScroll = () => setPos(null);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [pos]);
-
-  const { Icon, className } = BADGE_LOOK[badge.look];
-  const isDefault = badge.state === 'default';
-  const locked = badge.lockReason !== null || isDefault;
-  const base = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-fg ${className}`;
-  const label = <>
-    {Icon && <Icon size={12} aria-hidden="true" />}{badge.protocol}{isDefault && ' · Standard'}
-    {badge.nameHint && <Info size={11} aria-hidden="true" />}
-  </>;
-  const lines = interactive && !locked ? [...badge.lines, `Klicken: ${badge.actionLabel}`] : badge.lines;
-  // blur only closes the tooltip when the focus leaves the whole chip (the tooltip holds a button)
-  const blur = (e: React.FocusEvent) => { if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) close(); };
-  return (
-    <span ref={wrapRef} className="inline-flex" onMouseEnter={open} onMouseLeave={close}>
-      {interactive ? (
-        <button type="button" aria-pressed={isDefault || badge.state === 'sni'} aria-label={badge.actionLabel} aria-describedby={tipId}
-          aria-disabled={locked || busy || undefined} onFocus={open} onBlur={blur}
-          onClick={() => { if (!locked && !busy) onToggle(); }}
-          className={`${base} ${locked || busy ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-          {label}
-        </button>
-      ) : (
-        <span tabIndex={0} aria-describedby={tipId} onFocus={open} onBlur={blur} className={base}>
-          {label}
-        </span>
-      )}
-      {/* pt-1: the gap below the badge belongs to the tooltip, so it stays open while the pointer moves onto it */}
-      <div id={tipId} role="tooltip" hidden={!pos} style={pos ?? undefined} className="fixed z-50 pt-1">
-        <div className="max-w-sm px-3 py-2 bg-surface border border-line rounded-lg shadow-lg text-xs text-fg text-left">
-          <p className="font-semibold mb-1">{lines[0]}</p>
-          <ul className="space-y-0.5">
-            {lines.slice(1).map((d) => <li key={d}>{d}</li>)}
-          </ul>
-          {interactive && badge.state === 'sni' && (
-            <button type="button" className="btn-secondary text-xs mt-2" disabled={busy}
-              onClick={() => { close(); onMakeDefault(); }}>Als Standard setzen</button>
-          )}
-        </div>
-      </div>
-    </span>
-  );
-}
-
-/**
- * The services column of a certificate row: 10.9 — four protocol badges
- * (SMTP, IMAP, POP3, HTTPS) that are the switches of the certificate; an
- * assigned protocol shows what its ports really serve (served-certificate
- * probe). 10.9.2: in the row of a suggested certificate "Für IMAP verwenden" —
- * moves exactly the warning protocols it does not hold yet to it; the row whose
- * badge warns names the suggestion in the badge tooltip instead (no button that
- * moves its protocols elsewhere).
- */
-export function CertServiceChips({ cert, allCerts }: {
-  /** 10.9: `front` only on the row holding HTTPS (GET /admin/certificates) */
-  cert:      LockableCert & { isActiveHttps: boolean; front?: FrontInfo | null };
-  allCerts?: readonly LockableCert[];
-}) {
+function useCertBadges(cert: RowCert, allCerts: readonly RowCert[]) {
   const { can } = usePermissions();
-  const canWrite = can('servers', 'write');
   const { data } = useServedCert(can('servers', 'read'));
-  const assign = useApplyFix();
-  const toggle = useCertProtocolMutation();
-  const sniToggle = useCertSniMutation();
   const t = useT() as Translate;
   const lang = useLanguageStore((s) => s.lang);
   // 10.8.2: the HTTPS chip follows the public HTTPS check when the server provides one;
@@ -511,9 +476,8 @@ export function CertServiceChips({ cert, allCerts }: {
   const holderTrusted = cert.type !== 'SELF_SIGNED' && !isStagingCert(cert) && isCertUsable(cert.status, cert.expiresAt);
   const chips = certServiceChips(cert, data)
     .map((c) => (c.service === 'HTTPS' ? publicHttpsChip(cert.id, data, t, lang, holderTrusted) ?? c : c));
-  // 10.9: a proxy terminates HTTPS — every HTTPS badge names it; the row holding HTTPS warns that clients get the proxy's certificate
+  // 10.9: a proxy terminates HTTPS — every HTTPS explanation names it; the row holding HTTPS warns that clients get the proxy's certificate
   const rowHint = cert.front?.hint?.key === 'front.https_assigned_but_proxy_answers' ? cert.front.hint : null;
-  // 10.9.2: the fix button sits only in the row of the certificate the protocols move to
   const fixes = protocolFixes(data, allCerts);
   const badges = protocolBadges(cert, allCerts, chips, Date.now(), {
     byProxy: httpsByProxyText(reportFront(data), t),
@@ -521,33 +485,71 @@ export function CertServiceChips({ cert, allCerts }: {
     fixes,
     httpsNames: data?.httpsNames ?? [],
   });
-  const fix = rowFix(cert.id, fixes);
-  const onToggle = (b: ProtocolBadge) => {
-    const value = b.state === 'off';
-    sniToggle.mutate({ cert, changed: b.protocol, value, next: toggleProtocol(sniOf(cert), b.protocol, value) });
-  };
-  // "Als Standard setzen": the default-switch mutation with value true (toast and move as in the expanded row)
-  const onMakeDefault = (b: ProtocolBadge) => toggle.mutate({
-    cert, changed: b.protocol, value: true,
-    next: toggleProtocol(protocolsOf(cert), b.protocol, true),
-    previous: protocolHolder(allCerts, b.protocol, cert.id),
-  });
+  return { badges, fix: rowFix(cert.id, fixes), t };
+}
+
+type RowCert = LockableCert & { domains: readonly string[]; isActiveHttps: boolean; front?: FrontInfo | null };
+
+/**
+ * The services of a certificate row as quiet text: the protocols it really serves. A warning
+ * stays visible (icon, tone, explanation as title and accessible text) and opens the details.
+ */
+export function CertServiceLine({ cert, allCerts, onDetails }: {
+  cert: RowCert; allCerts: readonly RowCert[]; onDetails: () => void;
+}) {
+  const { badges, fix, t } = useCertBadges(cert, allCerts);
+  const assign = useApplyFix();
+  const served = servedProtocols(cert, allCerts);
+  const shown = badges.filter((b) => b.look === 'warning' || served.includes(b.protocol));
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {badges.map((b) => (
-        <ProtocolBadgeChip key={b.protocol} badge={b} interactive={canWrite} busy={toggle.isPending || sniToggle.isPending}
-          onToggle={() => onToggle(b)} onMakeDefault={() => onMakeDefault(b)} />
-      ))}
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+      <span className="flex flex-wrap items-center">
+        {shown.length === 0 && <span className="text-fg-subtle">{t('certg_unused')}</span>}
+        {shown.map((b, i) => (
+          <span key={b.protocol} className="inline-flex items-center">
+            {b.look === 'warning' ? (
+              <button type="button" onClick={onDetails} title={b.lines.join('\n')} aria-label={b.lines.join('. ')}
+                className="inline-flex items-center gap-1 rounded font-medium text-warning-fg outline-none focus-visible:ring-2 focus-visible:ring-accent-fg">
+                <AlertTriangle size={14} aria-hidden="true" />{b.protocol}
+              </button>
+            ) : b.protocol}
+            {i < shown.length - 1 && <span className="mr-1">,</span>}
+          </span>
+        ))}
+      </span>
       {fix && (
         <Can area="servers" access="write">
           <button type="button" className="btn-secondary text-xs flex items-center gap-1 disabled:opacity-40"
             aria-label={fixActionText(fix)} title={fixActionText(fix)}
             disabled={assign.isPending} onClick={() => assign.mutate({ fix })}>
-            {assign.isPending && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+            {assign.isPending && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
             {fixButtonText(fix)}
           </button>
         </Can>
       )}
+    </div>
+  );
+}
+
+const SERVICE_STATE = { ok: 'certg_svc_default', sni: 'certg_svc_sni', off: 'certg_svc_off', pending: 'certg_svc_pending' } as const;
+
+/** Opened row: one line per protocol; only a warning explains itself. */
+export function CertServiceFacts({ cert, allCerts }: { cert: RowCert; allCerts: readonly RowCert[] }) {
+  const { badges, t } = useCertBadges(cert, allCerts);
+  return (
+    <div>
+      <p className="text-xs text-fg-subtle mb-1">{t('certg_services')}</p>
+      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        {badges.map((b) => (
+          <li key={b.protocol} className={b.look === 'warning' ? 'text-warning-fg' : 'text-fg-muted'}>
+            <p className="flex items-center gap-1 font-medium">
+              {b.look === 'warning' && <AlertTriangle size={14} aria-hidden="true" />}
+              {b.look === 'warning' ? b.lines[0] : `${b.protocol}: ${t(SERVICE_STATE[b.look])}`}
+            </p>
+            {b.look === 'warning' && b.lines.slice(1).map((line) => <p key={line} className="break-words">{line}</p>)}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

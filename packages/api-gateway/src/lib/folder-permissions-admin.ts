@@ -96,7 +96,7 @@ export function putFolderPermissionsHandler(kind: FolderPermissionTargetKind) {
     if (!hit) return;
     // Same rule as other changes of an account: admin mailboxes are ORGANIZATION_MANAGEMENT-only.
     if (hit.target.role !== null && !canManageAccount(req.apiUser!.role, hit.target.role)) {
-      res.status(403).json({ error: 'Nur die Organisationsverwaltung darf Admin-Postfächer ändern', code: 'FORBIDDEN' });
+      res.status(403).json({ error: 'Nur ein Konto mit Vollzugriff darf Admin-Postfächer ändern', code: 'FORBIDDEN' });
       return;
     }
     await replaceFolderPermissions(req, res, hit.folder, hit.target.ownerUserId, 'admin', {

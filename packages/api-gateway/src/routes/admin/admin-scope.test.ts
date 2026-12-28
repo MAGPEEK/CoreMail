@@ -108,12 +108,14 @@ models['mailFlowPolicy'] = {
 };
 models['mailbox'] = { findUnique: (a) => ({ id: `mb-${String((a as { where: Row }).where['userId'])}` }) };
 models['mailboxDelegate']!['upsert'] = (a) => ({ id: 'del', ...(a as { create: Row }).create });
-// AdminScope rows embed their domain (the memory model has no relations)
+// AdminScope rows embed their domain and account (the memory model has no relations)
+const userRow = (id: unknown): Row => db['user']!.find((u) => u['id'] === id)!;
+for (const s of db['adminScope']!) s['user'] = userRow(s['userId']);
 models['adminScope']!['createMany'] = (a) => {
   const data = (a as { data: Row[] }).data;
   for (const d of data) {
     const dom = db['domain']!.find((x) => x['id'] === d['domainId'])!;
-    db['adminScope']!.push({ id: `sc-${Math.random()}`, ...d, domain: { id: dom['id'], name: dom['name'] } });
+    db['adminScope']!.push({ id: `sc-${Math.random()}`, ...d, domain: { id: dom['id'], name: dom['name'] }, user: userRow(d['userId']) });
   }
   return { count: data.length };
 };
@@ -509,6 +511,115 @@ test('scope assignment: audited, sessions revoked, the admin sees the new scope 
   assert.deepEqual((await call('hdA', 'GET', '/shared-mailboxes/smB')).json, NOT_FOUND);
 });
 
+const RA = '/organisation/role-assignments';
+const scopeRowsOf = (id: string): Row[] => db['adminScope']!.filter((s) => s['userId'] === id);
+const audited = (action: string, id: string): Row[] => db['auditLog']!.filter((e) => e['action'] === action && e['targetId'] === id);
+
+test('role + scope in one request: rules, audit, sessions ended once', async () => {
+  for (const [actor, id, body, status, code] of [
+    ['rmOrg', 'ua1', { role: 'HELP_DESK', domainIds: [] }, 403, undefined],
+    ['org', 'nope', { role: 'HELP_DESK', domainIds: [] }, 404, undefined],
+    ['org', 'ua1', { role: 'HELP_DESK' }, 400, undefined], // a missing area is never "organisation-wide"
+    ['org', 'ua1', { role: 'SERVER_MANAGEMENT', domainIds: ['dA'] }, 400, 'ROLE_NOT_SCOPABLE'],
+    ['org', 'ua1', { role: 'HELP_DESK', domainIds: ['nope'] }, 400, 'UNKNOWN_DOMAIN'],
+    ['org', 'org', { role: 'USER', domainIds: [] }, 409, 'LAST_ORG_ADMIN'],
+  ] as const) {
+    const r = await call(actor, 'PUT', `${RA}/${id}`, body);
+    assert.equal(r.status, status, JSON.stringify(body));
+    if (code) assert.equal(r.json['code'], code);
+  }
+  assert.equal(roleOf('ua1'), 'USER');
+  assert.equal(roleOf('org'), 'ORGANIZATION_MANAGEMENT');
+
+  events.length = 0;
+  const add = await call('org', 'PUT', `${RA}/ua1`, { role: 'HELP_DESK', domainIds: ['dB'] });
+  assert.deepEqual([add.status, add.json['role'], add.json['changed']], [200, 'HELP_DESK', true]);
+  assert.deepEqual(add.json['scope'], { kind: 'domains', domains: [{ id: 'dB', name: 'b.example' }] });
+  assert.equal(audited('user.role.change', 'ua1').length, 1);
+  assert.equal(audited('user.role.scope', 'ua1').length, 1);
+  assert.deepEqual(events.filter((e) => e.userId === 'ua1').map((e) => e.reason), ['role-change']);
+
+  events.length = 0;
+  assert.equal((await call('org', 'PUT', `${RA}/ua1`, { role: 'HELP_DESK', domainIds: ['dB'] })).json['changed'], false);
+  assert.deepEqual(events, [], 'nothing changed: sessions stay');
+
+  const revoke = await call('org', 'PUT', `${RA}/ua1`, { role: 'USER', domainIds: [] });
+  assert.equal(revoke.status, 200);
+  assert.deepEqual(scopeRowsOf('ua1'), [], 'no invisible rows left');
+});
+
+test('PUT /mailboxes/:id { role }: scope rows never survive invisibly and never vanish silently', async () => {
+  const set = (role: string) => call('org', 'PUT', '/mailboxes/ua1', { role });
+  await call('org', 'PUT', `${RA}/ua1`, { role: 'HELP_DESK', domainIds: ['dA'] });
+  assert.equal((await set('RECIPIENT_MANAGEMENT')).status, 200);
+  assert.equal(scopeRowsOf('ua1').length, 1, 'still limited');
+  assert.equal((await set('SERVER_MANAGEMENT')).status, 200);
+  assert.equal(scopeRowsOf('ua1').length, 1, 'not widened without a choice of domains');
+  assert.equal((await set('USER')).status, 200);
+  assert.equal(scopeRowsOf('ua1').length, 0);
+  await call('org', 'PUT', `${RA}/ua1`, { role: 'HELP_DESK', domainIds: ['dA'] });
+  assert.equal((await set('ORGANIZATION_MANAGEMENT')).status, 200);
+  assert.equal(scopeRowsOf('ua1').length, 0);
+  assert.equal((await set('USER')).status, 200);
+});
+
+test('two organisation admins demoting each other at the same time: one stays', async () => {
+  const body = { role: 'USER', domainIds: [] };
+  const count = models['user']!['count']!;
+  // a slow count: without the lock both requests count before either writes
+  models['user']!['count'] = async (a) => { const n = count(a); await new Promise((r) => setTimeout(r, 100)); return n; };
+  for (const path of [RA, '/mailboxes']) {
+    db['user']!.push(user('org2', 'ORGANIZATION_MANAGEMENT', dA));
+    const statements: string[] = [];
+    models['$raw'] = { queryRaw: (s) => { statements.push((s as string[]).join('?')); return []; } };
+    const both = await Promise.all([
+      call('org', 'PUT', `${path}/org2`, path === RA ? body : { role: 'USER' }),
+      call('org2', 'PUT', `${path}/org`, path === RA ? body : { role: 'USER' }),
+    ]);
+    delete models['$raw'];
+    assert.equal(db['user']!.filter((u) => u['role'] === 'ORGANIZATION_MANAGEMENT').length, 1, path);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], path);
+    assert.match(statements[0] ?? '', /'ORGANIZATION_MANAGEMENT'.*FOR NO KEY UPDATE/, 'the accounts are locked');
+    userRow('org')['role'] = 'ORGANIZATION_MANAGEMENT';
+    db['user']!.splice(db['user']!.findIndex((u) => u['id'] === 'org2'), 1);
+    core.dispatchAuthInvalidation({ userId: 'org', reason: 'role-change' });
+  }
+  models['user']!['count'] = count;
+});
+
+test('deleting or disabling the other organisation admin at the same time: one stays', async () => {
+  const count = models['user']!['count']!;
+  models['user']!['count'] = async (a) => { const n = count(a); await new Promise((r) => setTimeout(r, 100)); return n; };
+  const active = () => db['user']!.filter((u) => u['role'] === 'ORGANIZATION_MANAGEMENT' && u['active'] !== false).length;
+  for (const [method, path, body] of [['DELETE', '/mailboxes', undefined], ['PUT', '/ems/mailboxes', { IsEnabled: false }]] as const) {
+    const users = db['user']!.slice();
+    db['user']!.push(user('org2', 'ORGANIZATION_MANAGEMENT', dA));
+    const both = await Promise.all([call('org', method, `${path}/org2`, body), call('org2', method, `${path}/org`, body)]);
+    assert.equal(active(), 1, path);
+    assert.equal(both.filter((r) => r.status === 409).length, 1, JSON.stringify(both));
+    db['user']!.splice(0, db['user']!.length, ...users);
+    userRow('org')['active'] = true;
+    core.dispatchAuthInvalidation({ userId: 'org', reason: 'role-change' });
+  }
+  models['user']!['count'] = count;
+});
+
+test('secondFactor: admin accounts only, ORGANIZATION_MANAGEMENT readers only, unknown for an external provider', async () => {
+  let queries = 0;
+  models['userMfa'] = { findMany: () => { queries++; return [{ userId: 'hyA', totpEnabled: true }]; } };
+  models['webAuthnCredential'] = { findMany: () => { queries++; return [{ userId: 'coA', kind: 'PASSKEY', backupState: false, credentialId: 'c' }]; } };
+  userRow('voA')['authSource'] = 'OIDC';
+  const list = (await call('org', 'GET', RA)).json;
+  const of = (id: string): Row => list.find((u) => u['id'] === id) as Row;
+  assert.deepEqual(['hyA', 'coA', 'hdA', 'voA'].map((id) => of(id)['secondFactor']), [true, true, false, null]);
+  assert.equal('secondFactor' in of('ub1'), false);
+  assert.equal('authSource' in of('voA'), false);
+  assert.equal(queries, 2, 'no query per account');
+  const other = (await call('adminA', 'GET', RA)).json;
+  assert.equal(other.some((u) => 'secondFactor' in u), false, 'a server admin does not learn which admin is weak');
+  delete models['userMfa']; delete models['webAuthnCredential'];
+});
+
 test('event stream: scoped admins never join the organisation-wide admin feed (security:attack)', async () => {
   const { EventEmitter } = await import('node:events');
   const { createSseHandler } = await import('../../sse.js');
@@ -536,10 +647,15 @@ test('a domain that still scopes an admin cannot be deleted', async () => {
   const r = await call('org', 'DELETE', '/domains/dB');
   // dB has mailboxes too; drop them from the check by asking for a domain only an admin scope references
   db['domain']!.push({ id: 'dC', name: 'c.example', active: true, primary: false, dkimSelector: 'coremail', dkimPrivateKey: 'k', createdAt: new Date() });
-  db['adminScope']!.push({ id: 'sc-x', userId: 'voA', domainId: 'dC', domain: { id: 'dC', name: 'c.example' } });
+  db['adminScope']!.push({ id: 'sc-x', userId: 'voA', domainId: 'dC', domain: { id: 'dC', name: 'c.example' }, user: userRow('voA') });
   const c = await call('org', 'DELETE', '/domains/dC');
   assert.deepEqual([c.status, c.json['code']], [409, 'DOMAIN_SCOPES_ADMINS']);
   assert.equal(r.status, 409);
+  // rows left over from an earlier role limit nobody: they go with the domain
+  scopeRowsOf('voA').filter((s) => s['domainId'] === 'dC').forEach((s) => { s['userId'] = 'ua1'; s['user'] = userRow('ua1'); });
+  assert.equal((await call('org', 'DELETE', '/domains/dC')).status, 200);
+  assert.equal(db['adminScope']!.some((s) => s['domainId'] === 'dC'), false);
+  assert.equal(scopeRowsOf('voA').length, 1, 'other domains untouched');
 });
 
 test('10.9.6 dashboard: the message-table statistics are cached for 5 minutes', async () => {

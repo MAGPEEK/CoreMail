@@ -1,7 +1,11 @@
 /**
  * Admin MCP interface (10.3, docs/mcp.md) — JSON-RPC 2.0 framing of the Model
- * Context Protocol, revision 2025-06-18, Streamable HTTP transport. Pure
- * helpers, no I/O.
+ * Context Protocol, Streamable HTTP transport. Pure helpers, no I/O.
+ *
+ * Two eras on one endpoint (specification 2026-07-28, basic/versioning):
+ *   legacy  2025-03-26 … 2025-11-25: `initialize` opens a session;
+ *   modern  2026-07-28: no handshake and no session, every request declares its
+ *           version and capabilities in `params._meta`, mirrored into headers.
  *
  * The server answers every JSON-RPC request with one `application/json`
  * response (no SSE stream; GET /mcp → 405 as the transport allows), accepts
@@ -9,14 +13,21 @@
  * batches (removed in 2025-06-18).
  */
 
-/** The revision this server implements (answered to clients asking for it or for an unknown one). */
-export const MCP_PROTOCOL_VERSION = '2025-06-18';
+/** The latest legacy revision (answered to an `initialize` asking for it or for an unknown one). */
+export const MCP_PROTOCOL_VERSION = '2025-11-25';
 
 /**
- * Revisions a client may negotiate. 2025-03-26 differs only in features this
- * server does not use (batching, which is refused either way).
+ * Revisions a client may negotiate with `initialize`. They differ only in
+ * features this server does not use (batching, which is refused either way;
+ * tasks, icons, elicitation).
  */
-export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = ['2025-06-18', '2025-03-26'];
+export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [MCP_PROTOCOL_VERSION, '2025-06-18', '2025-03-26'];
+
+/** The modern revision — never negotiable with `initialize`. */
+export const MODERN_PROTOCOL_VERSION = '2026-07-28';
+
+/** Every revision, as named by `server/discover` and the unsupported-version error. */
+export const ALL_PROTOCOL_VERSIONS: readonly string[] = [MODERN_PROTOCOL_VERSION, ...SUPPORTED_PROTOCOL_VERSIONS];
 
 /** Revision assumed when a request carries no MCP-Protocol-Version header (transport spec). */
 export const HEADER_DEFAULT_VERSION = '2025-03-26';
@@ -29,6 +40,10 @@ export const JSONRPC_ERRORS = {
   INTERNAL_ERROR: -32603,
   /** Server-defined (-32000…-32099): refused by a server policy (rate limit, origin). */
   SERVER_REFUSED: -32000,
+  /** Modern: a required header is missing or differs from the body. */
+  HEADER_MISMATCH: -32020,
+  /** Modern. (-32021, missing client capability, is never sent: no tool needs one.) */
+  UNSUPPORTED_VERSION: -32022,
 } as const;
 
 export type JsonRpcId = string | number;
@@ -78,6 +93,84 @@ export function headerVersionSupported(header: string | undefined): boolean {
   return header === undefined || header === '' || SUPPORTED_PROTOCOL_VERSIONS.includes(header.trim());
 }
 
+/** Pure: does the MCP-Protocol-Version header name a modern revision (newer than every legacy one)? */
+export function isModernVersionHeader(header: string | undefined): boolean {
+  return (header ?? '') > MCP_PROTOCOL_VERSION; // ISO dates order as strings
+}
+
+const META = 'io.modelcontextprotocol/';
+const metaOf = (params: Record<string, unknown>): Record<string, unknown> => (isObject(params['_meta']) ? params['_meta'] : {});
+
+/**
+ * Pure: is this message served without a session (modern era)? `initialize`
+ * always selects the legacy era; otherwise the version declared in `_meta`, or
+ * the header, decides. A legacy version in `_meta` stays legacy.
+ */
+export function isModernMessage(msg: ClassifiedMessage, versionHeader: string | undefined): boolean {
+  if (msg.kind === 'request' && msg.method === 'initialize') return false;
+  if (isModernVersionHeader(versionHeader)) return true;
+  const declared = 'params' in msg ? metaOf(msg.params)[`${META}protocolVersion`] : undefined;
+  return declared !== undefined && !SUPPORTED_PROTOCOL_VERSIONS.includes(declared as string);
+}
+
+/** Pure: an `Mcp-Name` value, Base64 sentinel form decoded; null when malformed. */
+export function decodeHeaderValue(value: string | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (/[^\t\x20-\x7e]/.test(value)) return null;
+  if (!value.startsWith('=?base64?') || !value.endsWith('?=')) return value;
+  const encoded = value.slice('=?base64?'.length, -'?='.length);
+  const bytes = Buffer.from(encoded, 'base64');
+  return bytes.toString('base64') === encoded ? bytes.toString('utf8') : null;
+}
+
+export interface ModernRefusal { code: number; message: string; data?: unknown }
+
+/**
+ * Pure: the header and `_meta` rules of a modern message; null = acceptable.
+ * Every refusal is a 400. The headers are only compared — the body decides what
+ * runs. For notifications the revision defines the version header only.
+ */
+export function modernRefusal(
+  msg: Extract<ClassifiedMessage, { kind: 'request' | 'notification' }>, header: (name: string) => string | undefined,
+): ModernRefusal | null {
+  const mismatch = (name: string): ModernRefusal =>
+    ({ code: JSONRPC_ERRORS.HEADER_MISMATCH, message: `Header mismatch: ${name} is missing or does not match the request body` });
+  const invalid = (key: string): ModernRefusal =>
+    ({ code: JSONRPC_ERRORS.INVALID_PARAMS, message: `Invalid params: _meta["${META}${key}"] is missing or malformed` });
+  const meta = metaOf(msg.params);
+  const declared = meta[`${META}protocolVersion`];
+  const version = header('mcp-protocol-version');
+  if (declared !== undefined && typeof declared !== 'string') return invalid('protocolVersion');
+  if (version === undefined || (declared !== undefined && declared !== version)) return mismatch('MCP-Protocol-Version');
+  if (version !== MODERN_PROTOCOL_VERSION) {
+    return {
+      code: JSONRPC_ERRORS.UNSUPPORTED_VERSION, message: 'Unsupported protocol version',
+      data: { supported: ALL_PROTOCOL_VERSIONS, requested: version.slice(0, 100) },
+    };
+  }
+  if (msg.kind === 'notification') return null;
+  if (declared === undefined) return invalid('protocolVersion');
+  if (!isObject(meta[`${META}clientCapabilities`])) return invalid('clientCapabilities');
+  if (header('mcp-method') !== msg.method) return mismatch('Mcp-Method');
+  if (msg.method === 'tools/call') {
+    const name = decodeHeaderValue(header('mcp-name'));
+    if (typeof name !== 'string' || name !== msg.params['name']) return mismatch('Mcp-Name');
+  }
+  return null;
+}
+
+/** Pure: "name version" of a self-reported clientInfo for the audit log — no control characters, at most 100 characters. */
+export function clientNameOf(info: unknown): string {
+  if (!isObject(info) || typeof info['name'] !== 'string') return '';
+  const name = `${info['name']}${typeof info['version'] === 'string' ? ` ${info['version']}` : ''}`;
+  return name.replace(/\p{Cc}/gu, '').slice(0, 100);
+}
+
+/** Pure: the client name a modern request reports about itself. */
+export function modernClientName(params: Record<string, unknown>): string {
+  return clientNameOf(metaOf(params)[`${META}clientInfo`]);
+}
+
 /** Pure: may the response be `application/json`? A missing Accept header is accepted. */
 export function acceptsJson(accept: string | undefined): boolean {
   if (!accept) return true;
@@ -96,6 +189,12 @@ export function rpcResult(id: JsonRpcId, result: unknown): Record<string, unknow
   return { jsonrpc: '2.0', id, result };
 }
 
-export function rpcError(id: JsonRpcId | null, code: number, message: string, data?: unknown): Record<string, unknown> {
+/** Pure: a modern result — its type and the server identity, which replace the handshake's. */
+export function modernResult(result: Record<string, unknown>, serverInfo: unknown): Record<string, unknown> {
+  return { resultType: 'complete', ...result, _meta: { [`${META}serverInfo`]: serverInfo } };
+}
+
+/** `id` undefined → left out (modern: an error that answers no request has no id). */
+export function rpcError(id: JsonRpcId | null | undefined, code: number, message: string, data?: unknown): Record<string, unknown> {
   return { jsonrpc: '2.0', id, error: { code, message, ...(data !== undefined ? { data } : {}) } };
 }

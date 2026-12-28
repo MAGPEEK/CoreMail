@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { Fragment, useId, useState, type CSSProperties } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -7,6 +7,8 @@ import { Can } from '../../components/Can.js';
 import { useConfirm } from '../../components/ConfirmDialog.js';
 import { SaveBar } from '../../components/SaveBar.js';
 import { useT } from '../../i18n/useT.js';
+import type { TranslationKey } from '../../i18n/translations.js';
+import { fmtNum } from '../../lib/format.js';
 import { fill, healthReasonKey, utcToday, type HealthReason } from '../../lib/backupOverview.js';
 import { budgetText, type StorageRoom } from '../../lib/backupImport.js';
 import { barSegments, forecast, limitInput, SEGMENT_KEYS, type BarSegment, type SegmentId } from '../../lib/backupStorage.js';
@@ -207,6 +209,36 @@ function UsageCard({ room, canWrite, form }: { room: StorageRoom; canWrite: bool
       <div className="border-t border-line pt-3">
         <LimitRow room={room} canWrite={canWrite} form={form} />
       </div>
+      <UsageDetails />
     </section>
+  );
+}
+
+/** Technical figures of the stored backups, closed by default. */
+function UsageDetails() {
+  const t = useT();
+  const fmt = useFmt();
+  const { data } = useOverview(utcToday().slice(0, 7));
+  if (!data) return null;
+  const { runs, copyBytes, store } = data.storage;
+  const facts: Array<[TranslationKey, string]> = [['bkp_detail_runs', fmtNum(runs)]];
+  if (copyBytes > 0) facts.push(['bkp_detail_copy', fmt.bytes(copyBytes)]);
+  if (store && store.bytes !== null) facts.push(['bkp_detail_store', store.dedupFactor === null ? fmt.bytes(store.bytes) : fill(t('bkp_detail_store_value'), { size: fmt.bytes(store.bytes), factor: fmtNum(store.dedupFactor) })]);
+  if (store?.lastCheckAt) facts.push(['bkp_detail_check', fill(t(store.checkFailed ? 'bkp_detail_check_failed' : 'bkp_detail_check_ok'), { date: fmt.date(store.lastCheckAt) })]);
+  if (store?.lastGc) {
+    facts.push(['bkp_detail_gc', fill(t(store.lastGc.status === 'COMPLETED' ? 'bkp_detail_gc_ok' : 'bkp_detail_gc_failed'), { date: fmt.date(store.lastGc.at), size: fmt.bytes(store.lastGc.deletedBytes) })]);
+  }
+  return (
+    <details className="border-t border-line pt-3 text-sm">
+      <summary className="cursor-pointer text-fg-muted">{t('bkp_detail')}</summary>
+      <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[max-content_minmax(0,1fr)]">
+        {facts.map(([key, value]) => (
+          <Fragment key={key}>
+            <dt className="text-fg-muted">{t(key)}</dt>
+            <dd className="tabular-nums text-fg">{value}</dd>
+          </Fragment>
+        ))}
+      </dl>
+    </details>
   );
 }

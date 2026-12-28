@@ -47,25 +47,22 @@ Rules:
   certificate to take over). Any certificate an admin assigns for HTTPS — that same self-signed
   one included — and every install from before 10.9 keep the redirect.
 
-The BCP shows the state per certificate: the **Dienste** column of the certificate list has one
-badge per protocol — **SMTP**, **IMAP**, **POP3**, **HTTPS**, always in this order — and the badges
-are the switches:
+The BCP lists the certificates grouped by the domain of their first name (Organizational Domain,
+Public Suffix List; `groupDomains` in `GET /api/v1/admin/certificates`). Failed and expired groups come
+first, then expiring ones, then running issuances, then the rest; a certificate for several domains
+sits under the first one with a note. **Zertifikat hinzufügen** offers Let's Encrypt, upload and
+self-signed; renew, edit and delete are in the menu of each row.
 
-- **green** = the protocol is assigned to this certificate (amber when a port serves something
-  else, see [What the ports really serve](#what-the-ports-really-serve)); **grey** = not assigned;
-  a protocol claimed by a Let's Encrypt order that is not issued yet is shown as pending.
-- **Click** a grey badge: the protocol moves to this certificate. Click a green badge: the protocol
-  goes back to the self-signed default. A toast names the move (for example
-  `IMAP: jetzt „Let's Encrypt 2027“ (vorher „Upload 2026“)`; switched off:
-`IMAP: zurück auf das selbstsignierte Zertifikat`).
-- The tooltip names the state, the certificate that holds the protocol now and the served ports. A
-  badge that cannot be switched (a protocol of the self-signed default, mail protocols of a staging
-  certificate, a certificate that is neither valid nor pending) is disabled and the tooltip says
-  why — the same rules as the switches. Roles without write access to `servers` see the badges
-  without the switch function.
+A row names the protocols the certificate really serves (**SMTP**, **IMAP**, **POP3**, **HTTPS**, as
+default or by name), or "nicht in Verwendung". A protocol with a warning (a port serves something
+else, see [What the ports really serve](#what-the-ports-really-serve)) is amber with a warning icon.
 
-The expanded row and the edit dialog keep the four switches (the switches in the expanded row apply
-at once).
+Protocols are switched in the opened row (click the row) and in the edit dialog. The opened row has
+the switches for the default and for serving by name (applied at once; a toast names the move, for
+example `IMAP: jetzt „Let's Encrypt 2027“ (vorher „Upload 2026“)`) and, per protocol, who holds it,
+the served ports and why a switch is locked (a protocol of the self-signed default, mail protocols of
+a staging certificate, a certificate that is neither valid nor pending). Roles without write access
+to `servers` see the switches disabled.
 
 API: `PUT /api/v1/admin/certificates/:id` with `services` (the mail protocols the certificate
 should hold — omitted = unchanged) and `https` (`true` / `false`, omitted = unchanged). Create
@@ -206,23 +203,22 @@ One CoreMail can carry many mail domains, each with its own host names and certi
 example `imap.heybuddy.example`, `imap.second.example` and `imap.third.example` all on port 993.
 The certificate is chosen per connection from the name the client asks for (SNI).
 
-Every certificate has, per protocol, one of three states. The chips in the services column of the
-SSL/TLS page show them:
+Every certificate has, per protocol, one of three states. The switches of the opened row in the
+SSL/TLS page set them:
 
-| Chip | State | What the protocol serves |
+| State | Switches | What the protocol serves |
 |---|---|---|
-| `✓ IMAP · Standard` (filled) | **Default** — `services` / `isActiveHttps` (above) | this certificate to clients without a name or with a name no switched-on certificate covers, and for its own names |
-| `✓ IMAP` (outline) | **Served by name** — not in `sniDisabled` | this certificate when a client asks for one of its names |
-| `IMAP` (grey) | **Off** — in `sniDisabled` | never this certificate |
+| **Default** — `services` / `isActiveHttps` (above) | "Standard für" on | this certificate to clients without a name or with a name no switched-on certificate covers, and for its own names |
+| **Served by name** — not in `sniDisabled` | "Ausliefern per Name" on | this certificate when a client asks for one of its names |
+| **Off** — in `sniDisabled` | both off | never this certificate |
 
 - **Exactly one default per protocol**; any number of certificates per protocol can be served by
-  name. A click on a grey chip switches it on, a click on an outline chip switches it off;
-  "Als Standard setzen" in the chip's tooltip makes it the default.
+  name.
 - **New certificates** are pre-selected from their names: `imap.<…>` → IMAP, `smtp.<…>` → SMTP,
   `pop.<…>` / `pop3.<…>` → POP3; a certificate with any other name (`mail.`, `webmail.`,
   `autodiscover.`, a wildcard, the bare domain) is served on all four. The dialogs show the
-  pre-selection; it can be changed before saving. A grey chip whose certificate name fits the
-  protocol carries a hint.
+  pre-selection; it can be changed before saving. In the opened row, a protocol that is off although
+  a name of the certificate fits it says so.
 - **Upgrade:** certificates from before 10.9.9 are served by name on all four protocols, which is
   what 10.9.5 – 10.9.8 did — nothing changes until a switch is turned off.
 - **API:** every certificate row carries `sniProtocols` (the protocols that serve it by name).
@@ -272,14 +268,13 @@ public host name are checked (a name pointing elsewhere is not this server's), f
 the background together with the public check (every 6 h, and on **Jetzt prüfen**); the request
 never waits for them.
 
-In the certificate list of the SSL/TLS page the assigned protocol badges of a row show this
-state: **green** when every reachable port of the service serves this certificate, **amber** when
+In the certificate list of the SSL/TLS page a protocol of a row turns **amber** when
 a port serves another, self-signed, name-mismatched or expired certificate (or the HTTPS server
-does not run) — the badge's tooltip lists the ports. Unreachable
-ports are listed but do not turn a chip into a warning. The SSL/TLS page and the dashboard show a
+does not run) — the opened row lists the ports. Unreachable
+ports are listed but do not turn a protocol into a warning. The SSL/TLS page and the dashboard show a
 warning banner only when a mail port serves a self-signed, name-mismatched or expired certificate,
 with **Jetzt zuweisen** (assigns the newest trusted certificate covering the public host name);
-the same action appears next to a warning chip.
+the same action appears in the row of the suggested certificate.
 
 ## Operating modes (Betriebsarten)
 
@@ -305,7 +300,7 @@ What CoreMail does in each mode:
   bereitgestellt“** with the issuer and expiry of the proxy's certificate. CoreMail does not
   preselect HTTPS in the order form, does not assign HTTPS automatically after an issuance, hides
   the dashboard card „Zertifikat einrichten“, and the setup wizard orders for SMTP/IMAP/POP3 only.
-  An admin can still assign HTTPS to a CoreMail certificate; the HTTPS badge then turns amber with
+  An admin can still assign HTTPS to a CoreMail certificate; HTTPS in that row then turns amber with
   „HTTPS ist „…“ zugewiesen, aber Clients erhalten das Zertifikat von &lt;proxy&gt;“. The proxy must
   still forward port 80 of every mail name to CoreMail (`/.well-known/acme-challenge/`), so the
   mail certificate can be issued. Set `TRUST_PROXY` for port 3000

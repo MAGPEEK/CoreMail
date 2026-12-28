@@ -21,6 +21,7 @@ import { z } from 'zod';
 import { prisma, encryptPrivateKey, unreadableInUseCertKeys } from '@coremail/storage';
 import { loadMailPick, mailNameCoverage } from '../../lib/client-mail-hosts.js';
 import { createLogger, extractCertHostnames } from '@coremail/core';
+import { organizationalDomain } from '@coremail/core/domain-alignment';
 import { requireArea } from '../../middleware/auth.js';
 
 import {
@@ -172,6 +173,18 @@ function view<T extends { services?: unknown; isActiveHttps?: unknown; sniDisabl
     protocols: protocolsOf({ services: (c.services ?? []) as string[], isActiveHttps: c.isActiveHttps === true }),
     sniProtocols: sniProtocolsOf({ sniDisabled: (sniDisabled ?? []) as string[] }),
   };
+}
+
+/**
+ * The domains the certificate list groups by: the Organizational Domain of each name
+ * (the name itself when it has none), the first name's one first; no names: the certificate name.
+ */
+export function certGroupDomains(name: string, domains: unknown): string[] {
+  const all = (Array.isArray(domains) ? domains as string[] : []).map((d) => {
+    const bare = d.replace(/^\*\./, '');
+    return organizationalDomain(bare) ?? bare;
+  });
+  return all.length > 0 ? [...new Set(all)] : [name];
 }
 
 // ── GET /tls-proxy-info ───────────────────────────────────────────────────────
@@ -441,7 +454,7 @@ adminCertificatesRouter.get('/', async (_req: Request, res: Response) => {
   // the response stays an array; other rows have no `front`.
   const front = publicHttpsFront();
   res.json(certs.map(c => {
-    const row = view({ ...c, status: recomputeStatus(c.status, c.expiresAt, now) });
+    const row = { ...view({ ...c, status: recomputeStatus(c.status, c.expiresAt, now) }), groupDomains: certGroupDomains(c.name, c.domains) };
     return c.isActiveHttps ? { ...row, front: apiFront(front, c) } : row;
   }));
 });

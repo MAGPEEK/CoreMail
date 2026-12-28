@@ -1,6 +1,7 @@
 /**
- * Admin MCP interface (10.3) — the `/mcp` endpoint (Model Context Protocol
- * 2025-06-18, Streamable HTTP transport). docs/mcp.md.
+ * Admin MCP interface (10.3) — the `/mcp` endpoint (Model Context Protocol,
+ * Streamable HTTP transport; legacy revisions with sessions and the stateless
+ * revision 2026-07-28, chosen per request — protocol.ts). docs/mcp.md.
  *
  * Order of the checks on every request:
  *   1. switch (ServerSettings.mcpEnabled) off           → 404, same body as any unknown path
@@ -9,7 +10,9 @@
  *   4. client IP locked by the shared login lockout     → 429
  *   5. bearer MCP token (lib/mcp/tokens.ts)             → 401 + `WWW-Authenticate: Bearer`
  *      (unknown / malformed tokens count against the client IP like failed logins)
- *   6. POST: JSON-RPC message; DELETE: end the session; GET: 405 (no server stream)
+ *   6. POST: JSON-RPC message; DELETE: end the session (legacy); GET: 405 (no server stream)
+ * Steps 1–5 are the same for both eras; a modern request has nothing else that
+ * could outlive a revocation, so it ends with the next request.
  *
  * Authorization is not done with OAuth (MCP authorization is optional for HTTP
  * servers): the endpoint publishes no authorization-server metadata and accepts
@@ -24,13 +27,14 @@ import { createUserRateLimiter, envInt } from '../user-rate-limit.js';
 import { audit } from '../audit.js';
 import { isScoped } from '../admin-scope.js';
 import {
-  JSONRPC_ERRORS, MCP_PROTOCOL_VERSION, acceptsJson, classifyMessage, headerVersionSupported, isJsonContentType,
-  negotiateVersion, rpcError, rpcResult, type JsonRpcId,
+  ALL_PROTOCOL_VERSIONS, JSONRPC_ERRORS, SUPPORTED_PROTOCOL_VERSIONS, acceptsJson, classifyMessage, clientNameOf,
+  headerVersionSupported, isJsonContentType, isModernMessage, isModernVersionHeader, modernClientName, modernRefusal,
+  modernResult, negotiateVersion, rpcError, rpcResult, type ClassifiedMessage, type JsonRpcId,
 } from './protocol.js';
 import { ipAllowed, originAllowed } from './net.js';
 import { allowedOrigins, getMcpSettings } from './settings.js';
 import { verifyMcpToken, type VerifiedMcpToken } from './tokens.js';
-import { createSession, endSession, getSession, type McpSession } from './sessions.js';
+import { createSession, endSession, getSession } from './sessions.js';
 import { describeTool, toolsFor, ToolError, type McpTool } from './tools.js';
 import { dispatchAdmin } from './dispatch.js';
 import { capResult, redactArguments, stripSecrets } from './result.js';
@@ -63,6 +67,26 @@ const SERVER_INFO = { name: 'coremail-admin', title: 'CoreMail administration', 
 const INSTRUCTIONS = 'Administration of a CoreMail mail server. Every tool runs with the role and management scope of the '
   + 'admin who owns the token; objects outside that scope are reported as not found. Mailboxes and domains cannot be '
   + 'deleted through this interface, and no tool returns passwords or keys.';
+
+/**
+ * Freshness hint of modern `server/discover` and `tools/list` results. Short: a
+ * role or scope change alters the list and there is no change notification (a
+ * stale list only misleads the client — every call is authorised again).
+ */
+const MODERN_TTL_MS = 60_000;
+/** Private: the list depends on the token's role, scope and mode; discover names the server version behind the login. */
+const MODERN_CACHE = { ttlMs: MODERN_TTL_MS, cacheScope: 'private' } as const;
+
+/** What PostgreSQL refuses in text / jsonb: NUL and unpaired surrogates (also those a length cap cut in half). */
+const UNSTORABLE = /[\0\p{Cs}]/gu;
+
+/** Replaces them at any depth, so that no client value can make the audit write fail. */
+function storable(value: unknown): unknown {
+  if (typeof value === 'string') return value.replace(UNSTORABLE, '\uFFFD');
+  if (Array.isArray(value)) return value.map(storable);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [storable(k), storable(v)]));
+}
 
 const notFound = (res: Response): void => { res.status(404).json({ error: 'Not found' }); };
 
@@ -132,11 +156,14 @@ function jsonBody(req: Request, res: Response, next: NextFunction): void {
 interface CallContext {
   req: Request;
   token: VerifiedMcpToken;
-  session: McpSession | null;
+  /** Self-reported by the client (audit only). */
+  clientName: string;
+  /** 2026-07-28: a closed connection cancels the call (legacy revisions: it does not). */
+  cancelOnClose: boolean;
 }
 
 /** tools/call: validation, rate limit, run, audit. Returns a JSON-RPC result or error object. */
-async function callTool(id: JsonRpcId, params: Record<string, unknown>, c: CallContext, res: Response): Promise<Record<string, unknown> | null> {
+async function callTool(id: JsonRpcId, params: Record<string, unknown>, c: CallContext, res: Response): Promise<Record<string, unknown>> {
   const name = typeof params['name'] === 'string' ? params['name'] : '';
   const rawArgs = params['arguments'] ?? {};
   const scoped = isScoped(c.token.scope);
@@ -154,7 +181,7 @@ async function callTool(id: JsonRpcId, params: Record<string, unknown>, c: CallC
   const userAgent = c.req.get('user-agent') ?? '';
   const argsForAudit = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? redactArguments(rawArgs as Record<string, unknown>) : {};
   const writeAudit = (success: boolean, extra: { target?: { type: string; id?: string; name?: string }; error?: string; fields?: Record<string, unknown> }): void => {
-    audit({
+    audit(storable({
       actorId: c.token.userId,
       actorEmail: c.token.email,
       action: `mcp.tool.${tool.name}`,
@@ -168,12 +195,12 @@ async function callTool(id: JsonRpcId, params: Record<string, unknown>, c: CallC
         tokenName: c.token.tokenName,
         mode: tool.mode,
         arguments: argsForAudit,
-        ...(c.session ? { client: c.session.clientName || undefined } : {}),
+        ...(c.clientName ? { client: c.clientName } : {}),
         ...(extra.fields ?? {}),
       },
       success,
       ...(extra.error ? { errorMsg: extra.error.slice(0, 500) } : {}),
-    });
+    }) as Parameters<typeof audit>[0]);
   };
 
   const parsed = tool.input.safeParse(rawArgs);
@@ -191,6 +218,7 @@ async function callTool(id: JsonRpcId, params: Record<string, unknown>, c: CallC
     call: (r: Parameters<typeof dispatchAdmin>[1]) => {
       // defence in depth: a read token never reaches a mutating route
       if (c.token.mode !== 'write' && r.method !== 'GET') return Promise.reject(new ToolError('Read-only token', 403));
+      if (c.cancelOnClose && res.destroyed) return Promise.reject(new ToolError('Cancelled: the client closed the connection'));
       return dispatchAdmin(
         { userId: c.token.userId, email: c.token.email, role: c.token.role, domainId: c.token.domainId, mfaVerified: c.token.mfaVerified },
         r, { ip, userAgent: `mcp/${userAgent}` },
@@ -216,6 +244,38 @@ async function callTool(id: JsonRpcId, params: Record<string, unknown>, c: CallC
   }
 }
 
+/** A message of the stateless revision 2026-07-28 (no session is read, created or named). */
+async function handleModern(
+  msg: Exclude<ClassifiedMessage, { kind: 'invalid' }>, token: VerifiedMcpToken, req: Request, res: Response,
+): Promise<void> {
+  if (msg.kind === 'response') {
+    res.status(400).json(rpcError(undefined, JSONRPC_ERRORS.INVALID_REQUEST, 'JSON-RPC responses are not accepted'));
+    return;
+  }
+  const id = msg.kind === 'request' ? msg.id : undefined;
+  const refusal = modernRefusal(msg, (name) => req.get(name));
+  if (refusal) { res.status(400).json(rpcError(id, refusal.code, refusal.message, refusal.data)); return; }
+  if (msg.kind === 'notification') { res.status(202).end(); return; }
+
+  const reply = (result: Record<string, unknown>): void => { res.json(rpcResult(msg.id, modernResult(result, SERVER_INFO))); };
+  switch (msg.method) {
+    case 'server/discover':
+      reply({ supportedVersions: ALL_PROTOCOL_VERSIONS, capabilities: { tools: { listChanged: false } }, instructions: INSTRUCTIONS, ...MODERN_CACHE });
+      return;
+    case 'tools/list':
+      reply({ tools: toolsFor(token.mode, token.role, isScoped(token.scope)).map(describeTool), ...MODERN_CACHE });
+      return;
+    case 'tools/call': {
+      const out = await callTool(msg.id, msg.params, { req, token, clientName: modernClientName(msg.params), cancelOnClose: true }, res);
+      if ('result' in out) reply(out['result'] as Record<string, unknown>);
+      else res.json(out);
+      return;
+    }
+    default:
+      res.status(404).json(rpcError(msg.id, JSONRPC_ERRORS.METHOD_NOT_FOUND, `Method not found: ${msg.method.slice(0, 100)}`));
+  }
+}
+
 async function handlePost(req: Request, res: Response): Promise<void> {
   const { token, authStartedAt } = res.locals['mcp'] as McpRequestState;
   if (!acceptsJson(req.get('accept'))) {
@@ -225,11 +285,12 @@ async function handlePost(req: Request, res: Response): Promise<void> {
   const msg = classifyMessage(req.body);
   if (msg.kind === 'invalid') { res.status(400).json(rpcError(msg.id, JSONRPC_ERRORS.INVALID_REQUEST, msg.message)); return; }
 
-  // initialize opens a session; everything else needs one
+  if (isModernMessage(msg, req.get('mcp-protocol-version'))) { await handleModern(msg, token, req, res); return; }
+
+  // legacy era: initialize opens a session; everything else needs one
   if (msg.kind === 'request' && msg.method === 'initialize') {
     const version = negotiateVersion(msg.params['protocolVersion']);
-    const clientInfo = msg.params['clientInfo'] as { name?: unknown; version?: unknown } | undefined;
-    const clientName = typeof clientInfo?.name === 'string' ? `${clientInfo.name}${typeof clientInfo.version === 'string' ? ` ${clientInfo.version}` : ''}` : '';
+    const clientName = clientNameOf(msg.params['clientInfo']);
     const session = createSession({ tokenId: token.tokenId, userId: token.userId, protocolVersion: version, clientName, authStartedAt });
     res.setHeader('Mcp-Session-Id', session.id);
     res.json(rpcResult(msg.id, {
@@ -253,7 +314,7 @@ async function handlePost(req: Request, res: Response): Promise<void> {
   }
   if (!headerVersionSupported(req.get('mcp-protocol-version'))) {
     res.status(400).json(rpcError(msg.kind === 'request' ? msg.id : null, JSONRPC_ERRORS.INVALID_REQUEST,
-      `Bad Request: unsupported MCP-Protocol-Version (supported: ${MCP_PROTOCOL_VERSION})`));
+      `Bad Request: unsupported MCP-Protocol-Version (supported: ${SUPPORTED_PROTOCOL_VERSIONS.join(', ')})`));
     return;
   }
   if (msg.kind !== 'request') { res.status(202).end(); return; } // notifications + client responses
@@ -267,8 +328,7 @@ async function handlePost(req: Request, res: Response): Promise<void> {
       res.json(rpcResult(msg.id, { tools: toolsFor(token.mode, token.role, scoped).map(describeTool) }));
       return;
     case 'tools/call': {
-      const out = await callTool(msg.id, msg.params, { req, token, session }, res);
-      if (out) res.json(out);
+      res.json(await callTool(msg.id, msg.params, { req, token, clientName: session.clientName, cancelOnClose: false }, res));
       return;
     }
     default:
@@ -283,6 +343,11 @@ export function createMcpRouter(): Router {
   router.post('/', jsonBody, (req, res, next) => { handlePost(req, res).catch(next); });
   router.delete('/', (req, res) => {
     const { token } = res.locals['mcp'] as McpRequestState;
+    if (isModernVersionHeader(req.get('mcp-protocol-version'))) { // no sessions in that revision
+      res.setHeader('Allow', 'POST');
+      res.status(405).json({ error: 'Method not allowed' });
+      return;
+    }
     const id = req.get('mcp-session-id');
     if (!id) { res.status(400).json({ error: 'Mcp-Session-Id header is required' }); return; }
     if (!endSession(id, token.tokenId)) { res.status(404).json({ error: 'Session not found' }); return; }

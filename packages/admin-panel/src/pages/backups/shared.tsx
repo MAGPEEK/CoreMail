@@ -72,7 +72,7 @@ export function useArchives() {
 
 export function useBackupUsers() {
   return useQuery<UserItem[]>({
-    queryKey: [BACKUPS_KEY, 'users'], queryFn: () => api.get<UserItem[]>('/admin/backups/users'), staleTime: 5 * 60_000,
+    queryKey: [BACKUPS_KEY, 'users'], queryFn: () => api.get<UserItem[]>('/admin/backups/users'), staleTime: 60_000,
   });
 }
 

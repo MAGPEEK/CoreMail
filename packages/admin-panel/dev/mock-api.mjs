@@ -12,6 +12,15 @@ const USERS = [
   { id: 'u1', email: 'anna@example.test', displayName: 'Anna Beispiel', role: 'USER', active: true, quotaBytes: 5 * 2 ** 30, usedBytes: 1.2 * 2 ** 30, domainId: 'd1', createdAt: '2026-01-02T00:00:00Z', lastLoginAt: null, quotaWarningBytes: null, quotaProhibitSendBytes: null },
   { id: 'u2', email: 'ben@example.test', displayName: 'Ben Muster', role: 'USER', active: true, quotaBytes: 5 * 2 ** 30, usedBytes: 2 ** 20, domainId: 'd1', createdAt: '2026-01-03T00:00:00Z', lastLoginAt: null },
 ];
+// Permissions page: more domains, admins (limited / deactivated / without a second factor) and enough accounts to search
+const MORE_DOMAINS = ['firma.test', 'verein.test', 'praxis.test', 'archiv.test'].map((name, i) => ({ ...DOMAIN, id: `d${i + 2}`, name, primary: false, _count: { users: 0 } }));
+const roleAccount = (id, email, displayName, role = 'USER', extra = {}) => ({ ...USERS[0], id, email, displayName, role, ...extra });
+USERS.push(
+  roleAccount('admin1', 'admin@example.test', 'Alex Admin', 'ORGANIZATION_MANAGEMENT', { secondFactor: true }),
+  roleAccount('r1', 'hilfe@example.test', 'Helga Hilfe', 'HELP_DESK', { secondFactor: false, scopeIds: ['d1', 'd2', 'd3', 'd4', 'd5'] }),
+  roleAccount('r2', 'frueher@example.test', 'Fritz Früher', 'RECIPIENT_MANAGEMENT', { secondFactor: false, active: false }),
+  ...Array.from({ length: 30 }, (_, i) => roleAccount(`n${i + 1}`, `konto${i + 1}@example.test`, `Konto ${i + 1}`)),
+);
 const SHARED = [
   { id: 's1', email: 'team@example.test', displayName: 'Team-Postfach', domainId: 'd1', quotaBytes: 2 ** 30, usedBytes: 0, active: true, createdAt: '2026-01-04T00:00:00Z', permissions: [] },
 ];
@@ -53,20 +62,35 @@ const jwt = () => {
 
 /** MOCK_NO_GRANTS=1 answers the folder overview without any grant (empty state of the folder list). */
 const grants = process.env['MOCK_NO_GRANTS'] !== '1';
+const mockToken = (id, name, status, days, extra = {}) => ({
+  id, userId: 'me', name, prefix: 'cm_mcp_Ab12Cd', mode: 'read', mfaVerified: true,
+  expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(), lastUsedAt: null, lastUsedIp: null,
+  createdAt: '2026-11-01T00:00:00Z', revokedAt: null, revokedReason: null, status, owner: 'admin@example.test', ...extra,
+});
 const state = {
   users: structuredClone(USERS), shared: structuredClone(SHARED), domain: structuredClone(DOMAIN),
+  selfReg: { enabled: false, domainIds: [], mode: 'approval', inviteOnly: false, domains: [
+    { id: 'd1', name: 'example.test', active: true }, { id: 'd2', name: 'muster.example', active: true }, { id: 'd3', name: 'alt.example', active: false },
+  ] },
+  selfRegPending: [
+    { id: 'r1', email: 'anna@example.test', displayName: 'Anna Beispiel', domain: 'example.test', createdAt: new Date(Date.now() - 3_600_000).toISOString(), ipAddress: '192.0.2.10', viaInvite: false },
+    { id: 'r2', email: 'max@example.test', displayName: 'Max Mustermann', domain: 'example.test', createdAt: new Date(Date.now() - 90_000_000).toISOString(), ipAddress: '', viaInvite: false },
+  ],
   mcp: { enabled: false, allowedIps: [] },
-  mcpTokens: [{
-    id: 't0', userId: 'me', name: 'Notebook', prefix: 'cm_mcp_Ab12Cd', mode: 'read', mfaVerified: true,
-    expiresAt: '2027-02-01T00:00:00Z', lastUsedAt: '2026-11-19T09:12:00Z', lastUsedIp: '192.0.2.10',
-    createdAt: '2026-11-01T00:00:00Z', revokedAt: null, revokedReason: null, status: 'active', owner: 'admin@example.test',
-  }],
+  mcpTokens: [
+    mockToken('t0', 'Notebook', 'active', 200, { lastUsedAt: new Date().toISOString(), lastUsedIp: '192.0.2.10' }),
+    mockToken('t1', 'Nightly report', 'active', 6),
+    mockToken('t2', 'Old laptop', 'revoked', 100, { revokedAt: new Date().toISOString(), revokedReason: 'owner' }),
+    mockToken('t3', 'Test client', 'expired', -20),
+  ],
 };
 
 // 10.9: SSL/TLS page — one certificate per protocol (SMTP / IMAP / POP3 / HTTPS)
 const MAIL = ['SMTP', 'IMAP', 'POP3'];
-const certRow = (id, name, type, days, services, https) => ({
-  id, name, domains: [name], services, type, status: 'ACTIVE', issuedAt: '2026-12-10T00:00:00Z',
+const certRow = (id, name, type, days, services, https, domains = [name]) => ({
+  id, name, domains, services, type, status: 'ACTIVE',
+  // example domains only: the last two labels are the group (the server uses the Public Suffix List)
+  groupDomains: [...new Set(domains.map((d) => d.split('.').slice(-2).join('.')))], sniProtocols: ['SMTP', 'IMAP', 'POP3', 'HTTPS'], issuedAt: '2026-12-10T00:00:00Z',
   expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(), autoRenew: type === 'LETSENCRYPT',
   isActiveHttps: https, isActiveProtocol: services.length > 0, acmeEmail: type === 'LETSENCRYPT' ? 'admin@example.test' : null,
   acmeStaging: false, lastError: null, createdAt: '2026-12-10T00:00:00Z',
@@ -78,7 +102,20 @@ const certRow = (id, name, type, days, services, https) => ({
 // names the suggestion; the banner button reads "„mail.example.test“ für IMAP verwenden".
 const split = process.env['MOCK_CERTS'] === 'split';
 const amber = process.env['MOCK_CERTS'] === 'amber';
-const certs = split ? [
+// MOCK_CERTS=many — nine certificates over five domains: one expiring, one failed, one for two domains
+const many = process.env['MOCK_CERTS'] === 'many';
+const certs = many ? [
+  certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'IMAP', 'POP3'], true),
+  certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
+  certRow('www', 'www.example.org', 'LETSENCRYPT', 61, [], false),
+  certRow('wild', 'Wildcard example.org', 'CUSTOM', 210, [], false, ['*.example.org', 'example.org']),
+  { ...certRow('soon', 'mail.beispiel.example', 'LETSENCRYPT', 12, [], false), status: 'EXPIRING' },
+  certRow('bimap', 'imap.beispiel.example', 'LETSENCRYPT', 70, [], false),
+  { ...certRow('fail', 'mail.example.net', 'LETSENCRYPT', 0, [], false), status: 'ERROR', issuedAt: null, expiresAt: null,
+    lastErrorCode: 'dns', lastError: 'DNS problem: NXDOMAIN looking up A for mail.example.net' },
+  certRow('shop', 'shop.muster.example', 'LETSENCRYPT', 45, [], false, ['shop.muster.example', 'shop.example.org']),
+  certRow('int', 'intern.muster.example', 'CUSTOM', 300, [], false),
+] : split ? [
   certRow('le', 'mail.example.test', 'LETSENCRYPT', 88, ['SMTP', 'POP3'], true),
   certRow('imap', 'imap.example.test', 'LETSENCRYPT', 85, ['IMAP'], false),
   certRow('self', 'mail.example.test', 'SELF_SIGNED', 3648, [], false),
@@ -196,6 +233,10 @@ function route(method, url, body) {
     const le = certs.find((c) => c.id === 'le');
     return {
       hostname: HOST, ports, problem, suggestedCert: problem ? { id: le.id, name: le.name } : null, unreadableKeys: [], https: undefined,
+      ...(many ? {
+        httpsNames: certs.filter((c) => c.status !== 'ERROR' && c.type !== 'SELF_SIGNED').flatMap((c) => c.domains.filter((d) => !d.startsWith('*.'))
+          .map((hostname) => ({ hostname, outcome: 'valid', certId: c.id, certName: c.name }))),
+      } : {}),
       publicHttps: publicHttps(mode), httpsTrust: 'ok', httpsHint: null, httpsSuggestedCert: null, front: frontInfo(mode),
     };
   }
@@ -215,6 +256,7 @@ function route(method, url, body) {
   if ((m = path.match(/^\/admin\/certificates\/([^/]+)$/)) && method === 'PUT') {
     const c = certs.find((x) => x.id === m[1]);
     if (body.name) c.name = body.name;
+    if (body.sniProtocols) c.sniProtocols = body.sniProtocols;
     const mail = body.services ?? c.services;
     setProtocols(c, [...mail.filter((s) => MAIL.includes(s)), ...((body.https ?? c.isActiveHttps) ? ['HTTPS'] : [])]);
     return { ...certView(c), protocolApplied: true };
@@ -242,7 +284,22 @@ function route(method, url, body) {
     if (method === 'PUT') { Object.assign(u, body); return u; }
     return u;
   }
-  if (path === '/admin/domains') return { domains: [state.domain], total: 1, page: 1, limit: 200 };
+  if (path === '/admin/domains') {
+    const q = (new URLSearchParams(url.split('?')[1]).get('search') ?? '').toLowerCase();
+    const domains = [state.domain, ...MORE_DOMAINS].filter((d) => d.name.includes(q));
+    return { domains, total: domains.length, page: 1, limit: 200 };
+  }
+  const roleView = ({ id, email, displayName, role, active, domainId, scopeIds = [], secondFactor = false }) => ({
+    id, email, displayName, role, active, domainId,
+    scope: scopeIds.length ? { kind: 'domains', domains: [state.domain, ...MORE_DOMAINS].filter((d) => scopeIds.includes(d.id)).map((d) => ({ id: d.id, name: d.name })) } : { kind: 'organisation' },
+    ...(role === 'USER' ? {} : { secondFactor }),
+  });
+  if (path === '/admin/organisation/role-assignments') return state.users.map(roleView);
+  if ((m = path.match(/^\/admin\/organisation\/role-assignments\/([^/]+)$/)) && method === 'PUT') {
+    const u = state.users.find((x) => x.id === m[1]);
+    Object.assign(u, { role: body.role, scopeIds: body.domainIds });
+    return { ...roleView(u), changed: true };
+  }
   if ((m = path.match(/^\/admin\/domains\/([^/]+)$/)) && method === 'PUT') { Object.assign(state.domain, body); return state.domain; }
   if (path === '/admin/shared-mailboxes') return { items: state.shared, total: state.shared.length };
   if ((m = path.match(/^\/admin\/shared-mailboxes\/([^/]+)$/)) && method === 'PUT') { Object.assign(state.shared[0], body); return state.shared[0]; }
@@ -257,7 +314,17 @@ function route(method, url, body) {
   if (/\/mail-flow$/.test(path)) return method === 'PUT' ? { ...mailFlow(), ...body } : mailFlow();
   if (path.startsWith('/admin/protocol-access/')) return protocolView(path.includes('/users/') ? 'user' : 'domain', 'x');
   if (path.startsWith('/admin/webmail-policies/')) return policyView(path.includes('/users/') ? 'user' : 'domain', 'x');
+  if (path === '/admin/self-registration/settings') {
+    if (method === 'PUT') Object.assign(state.selfReg, body);
+    return state.selfReg;
+  }
+  if (path === '/admin/self-registration/pending') return { pending: state.selfRegPending };
+  if ((m = path.match(/^\/admin\/self-registration\/pending\/([^/]+)\/(approve|reject)$/))) {
+    state.selfRegPending = state.selfRegPending.filter((x) => x.id !== m[1]);
+    return { ok: true };
+  }
   // 10.3: MCP interface page
+  if (path === '/auth/passkeys') return { ready: true, passkeys: [{ id: 'p1', kind: 'passkey' }] };
   if (path === '/admin/mcp/settings') {
     if (method === 'PUT') Object.assign(state.mcp, body);
     return {
@@ -284,6 +351,7 @@ function route(method, url, body) {
   }
   if (path.startsWith('/admin/backups/')) return backups(method, path.slice('/admin/backups'.length), new URLSearchParams(url.split('?')[1]), body);
   if (path === '/admin/dashboard') return dashboard();
+  if (path.startsWith('/admin/queues/')) return queues(method, path.slice('/admin/queues'.length), new URLSearchParams(url.split('?')[1]), body);
   if (path === '/admin/security/attacks/summary') {
     const ago = (h) => new Date(Date.now() - h * 3600_000).toISOString();
     const ev = (id, h, type, ip, country, protocol) => ({ id, timestamp: ago(h), type, ip, country, target: null, service: protocol, protocol, detail: {} });
@@ -328,8 +396,8 @@ const backupState = {
   importRun: null,
   importDryRun: null,
   schedules: [
-    { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(2), lastStatus: 'COMPLETED', lastJobId: 'full2' },
-    { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: true, scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(0, 0), lastStatus: 'FAILED', lastJobId: 'sysfail' },
+    { id: 'bs1', name: 'Nightly full backup', cron: '0 2 * * *', enabled: true, scope: 'full', format: process.env.MOCK_BACKUP === 'ok' ? 'snapshot' : 'zip', targetUserId: null, retentionDays: 14, ...NO_KEEP, lastRunAt: dayAt(2), lastStatus: 'COMPLETED', lastJobId: 'full2' },
+    { id: 'bs2', name: 'Nightly system backup', cron: '30 1 * * *', enabled: process.env.MOCK_BACKUP === 'ok', scope: 'system', format: 'pgdump', targetUserId: null, retentionDays: 30, ...NO_KEEP, keepDaily: 7, lastRunAt: dayAt(0, 0), lastStatus: 'FAILED', lastJobId: 'sysfail' },
     { id: 'bs3', name: 'Incremental (anna)', cron: '0 4 * * *', enabled: true, scope: 'user', format: 'snapshot', targetUserId: 'u1', retentionDays: 7, ...NO_KEEP, keepDaily: 7, keepWeekly: 4, keepMonthly: 6, lastRunAt: dayAt(2, 4), lastStatus: 'COMPLETED', lastJobId: 'snap1' },
     { id: 'bs4', name: 'Monthly ZIP copy', cron: '0 5 1 * *', enabled: true, scope: 'full', format: 'zip', secondCopy: true, targetUserId: null, retentionDays: 1, ...NO_KEEP, keepLast: 1, lastRunAt: null, lastStatus: null },
     { id: 'bs5', name: 'Paused export', cron: '*/30 6 * * *', enabled: false, scope: 'full', format: 'zip', targetUserId: null, retentionDays: 30, ...NO_KEEP, lastRunAt: dayAt(9), lastStatus: 'PARTIAL', lastJobId: 'full9' },
@@ -367,6 +435,9 @@ backupState.runs.push(
 );
 
 backupState.runs.push(mockRun('sysfail', 'system', dayAt(0, 0), { scheduleId: 'bs2', result: 'failed', archives: 0, sizeBytes: 0, errorMsg: 'pg_dump: connection to the database failed' }));
+if (process.env.MOCK_BACKUP === 'ok') {
+  for (const r of backupState.runs) Object.assign(r, { result: 'ok', errorMsg: null, failures: [], ...(r.mailboxes ? { mailboxes: { ...r.mailboxes, failed: 0 } } : {}) });
+}
 
 const MONTHLY = /^\d{1,2} \d{1,2} ([1-9]|1\d|2[0-8]) \* \*$/;
 
@@ -626,23 +697,26 @@ function backups(method, path, query, body) {
       days.set(date, d);
     }
     const box = (mailboxId, userId, email, shared, n, error = null) => ({ mailboxId, userId, email, shared, backups: n, lastBackupAt: n ? dayAt(1) : null, lastBackupBytes: n ? 90e6 : null, lastError: error });
+    // MOCK_BACKUP=ok: nothing to report
+    const fine = process.env.MOCK_BACKUP === 'ok';
+    const reasons = fine ? [] : [
+      ...['full', 'system'].filter((scope) => !s.schedules.some((x) => x.enabled && x.scope === scope && !x.secondCopy))
+        .map((scope) => ({ level: scope === 'full' ? 'error' : 'warning', code: `no-${scope}-schedule` })),
+      { level: 'warning', code: 'mailboxes-without-backup', count: 1 }, { level: 'warning', code: 'key-derived' },
+      ...(storageRoom().copy.fits ? [] : [{ level: 'warning', code: 'copy-missing', missingBytes: storageRoom().copy.missingBytes }]),
+    ];
     return {
-      health: { state: 'warning', lastFullBackupAt: dayAt(2), reasons: [
-        ...['full', 'system'].filter((scope) => !s.schedules.some((x) => x.enabled && x.scope === scope && !x.secondCopy))
-          .map((scope) => ({ level: 'warning', code: `no-${scope}-schedule` })),
-        { level: 'warning', code: 'last-run-failed', scheduleId: 'bs2', scheduleName: 'Nightly system backup' },
-        { level: 'warning', code: 'mailboxes-without-backup', count: 1 }, { level: 'warning', code: 'key-derived' },
-        ...(storageRoom().copy.fits ? [] : [{ level: 'warning', code: 'copy-missing', missingBytes: storageRoom().copy.missingBytes }]),
+      health: { state: reasons.some((r) => r.level === 'error') ? 'error' : reasons.length ? 'warning' : 'ok', lastFullBackupAt: dayAt(2), reasons },
+      mailboxes: { total: 4, protected: fine ? 4 : 3, items: [
+        box('m1', 'u1', 'anna@example.test', false, 14), box('m2', 'u2', 'ben@example.test', false, 11, fine ? null : 'Object store: read timeout'),
+        box('m3', null, 'team@example.test', true, 13), box('m4', 'u9', 'new@example.test', false, fine ? 9 : 0),
       ] },
-      mailboxes: { total: 4, protected: 3, items: [
-        box('m1', 'u1', 'anna@example.test', false, 14), box('m2', 'u2', 'ben@example.test', false, 11, 'Object store: read timeout'),
-        box('m3', null, 'team@example.test', true, 13), box('m4', 'u9', 'new@example.test', false, 0),
-      ] },
-      storage: { bytes: own.reduce((n, r) => n + r.sizeBytes, 310e6), runs: own.filter((r) => r.archives).length, copyBytes: 0, budgetBytes: storageRoom().budgetBytes, store: {
+      storage: { bytes: storageRoom().usedBytes, runs: own.filter((r) => r.archives).length, copyBytes: 0, budgetBytes: storageRoom().budgetBytes, store: {
         bytes: 310e6, objects: 5120, dedupFactor: 7.4, lastCheckAt: dayAt(1), checkFailed: false, lastGc: { at: dayAt(1), status: 'COMPLETED', deletedBytes: 12e6, braked: false },
       } },
       lastRun: own[0] ? { id: own[0].id, scope: own[0].scope, at: own[0].createdAt, result: own[0].result } : null,
-      nextRunAt: dayAt(-1, 1.5), failedRuns: { days: 7, failed: 1, partial: 1 }, calendar: { month, days: [...days.values()] },
+      nextRunAt: dayAt(-1, 1.5), failedRuns: { days: 7, failed: fine ? 0 : 1, partial: fine ? 0 : 1 },
+      calendar: { month, days: [...days.values()] },
     };
   }
   if (path === '/jobs') {
@@ -776,6 +850,36 @@ function backups(method, path, query, body) {
   return { ok: true };
 }
 
+// MOCK_QUEUE=many: one job per state plus one with several recipients; MOCK_QUEUE=error: the queue is unreadable.
+const queueAt = (min) => new Date(Date.now() + min * 60_000).toISOString();
+const queueJob = (id, state, age, more = {}) => ({ id, state, messageId: `<${id}@example.test>`, from: 'anna@example.test', to: ['ben@example.net'], attemptsMade: 0, createdAt: queueAt(-age), dkimDomain: 'example.test', ...more });
+let queueJobs = process.env.MOCK_QUEUE === 'many' ? [
+  queueJob('q1', 'active', 1, { processedAt: queueAt(0) }),
+  queueJob('q2', 'waiting', 2),
+  queueJob('q6', 'waiting', 3, { to: ['team@example.org', 'carla@example.net', 'dora@example.net'] }),
+  queueJob('q3', 'retry', 40, { attemptsMade: 3, processedAt: queueAt(-12), nextRunAt: queueAt(18), failedReason: '451 4.7.1 Greylisting in action, please try again later' }),
+  queueJob('q4', 'scheduled', 90, { nextRunAt: queueAt(60 * 20) }),
+  queueJob('q5', 'failed', 60 * 26, { to: ['unknown.person.with.a.very.long.address@subdomain.example.net'], attemptsMade: 12, processedAt: queueAt(-30), failedReason: '550 5.1.1 The email account that you tried to reach does not exist', stacktrace: ['Error: 550 5.1.1\n    at relayMessage (relay.js:120:11)'] }),
+] : [];
+const queueSettings = { maxRetryAttempts: 10, retryBackoffDelaySec: 60, deadLetterRetentionDays: 7, outboundRetentionHours: 48, completedRetentionHours: 24, autoFlushDead: false, notifyOnDeadLetter: true };
+
+function queues(method, path, query, body) {
+  if (path === '/settings') return Object.assign(queueSettings, method === 'PUT' ? body : {});
+  if (process.env.MOCK_QUEUE === 'error') return new Reply(503, { error: 'Warteschlange nicht erreichbar' });
+  let m;
+  if (path === '/jobs') {
+    const wanted = (query.get('state') ?? 'all').split(',');
+    const jobs = queueJobs.filter((j) => wanted.includes('all') || wanted.includes(j.state));
+    const counts = Object.fromEntries(['waiting', 'active', 'retry', 'scheduled', 'failed'].map((s) => [s, queueJobs.filter((j) => j.state === s).length]));
+    return { jobs, total: jobs.length, page: 1, limit: 50, counts: { ...counts, delayed: counts.retry + counts.scheduled, completed: 57 }, delivered: { hours: queueSettings.completedRetentionHours, capped: false } };
+  }
+  if (path === '/retry-failed') { const failed = queueJobs.filter((j) => j.state === 'failed'); failed.forEach((j) => { j.state = 'waiting'; }); return { retried: failed.length }; }
+  if (path === '/flush') { queueJobs = queueJobs.filter((j) => j.state !== body.state); return { ok: true }; }
+  if ((m = path.match(/^\/jobs\/([^/]+)\/retry$/))) { const job = queueJobs.find((j) => j.id === m[1]); if (job) Object.assign(job, { state: 'waiting', nextRunAt: undefined }); return { ok: true }; }
+  if ((m = path.match(/^\/jobs\/([^/]+)$/)) && method === 'DELETE') { queueJobs = queueJobs.filter((j) => j.id !== m[1]); return { ok: true }; }
+  return new Reply(404, { error: 'Not found' });
+}
+
 function dashboard() {
   const now = Date.now();
   const iso = (minAgo) => new Date(now - minAgo * 60_000).toISOString();
@@ -786,7 +890,7 @@ function dashboard() {
     messages: { total: 18234, newDay: 57, newWeek: 410, mailsChart: days },
     storage: { totalUsedBytes: 12.4 * 2 ** 30, topUsers: USERS.map((u) => ({ id: u.id, email: u.email, displayName: u.displayName, domainName: 'example.test', usedBytes: u.usedBytes, quotaBytes: u.quotaBytes, usedPercent: Math.round((u.usedBytes / u.quotaBytes) * 100) })) },
     groups: 0, sharedMailboxes: 1,
-    queues: { waiting: 2, active: 0, failed: 1, delayed: 0, completed: 980 },
+    queues: { waiting: 2, active: 0, failed: 1, delayed: 0, completed: 980, ...(process.env['MOCK_QUEUE'] === 'error' ? { unreadable: true } : {}) },
     recentErrors: [{ id: 'e1', timestamp: iso(12), level: 'error', service: 'smtp-server', message: 'Relay to mx.example.net failed: 451 try again later' }],
     recentAuditEvents: [{ id: 'a1', timestamp: iso(30), actorEmail: 'admin@example.test', action: 'settings.put', targetType: 'settings', targetName: 'server', success: true }],
     server: { version: '10.12.1', hostname: 'mail.example.test', platform: 'linux', arch: 'x64', nodeVersion: 'v22', pid: 1, uptimeSeconds: 86_400 * 3 + 3600, startedAt: iso(4380),

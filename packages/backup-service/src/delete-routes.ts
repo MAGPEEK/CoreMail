@@ -60,7 +60,7 @@ export function registerDeleteRoutes(app: Express, requireAdmin: RequestHandler)
     if (req.query['discard'] === '1') {
       // Its archives lie on a storage this server no longer uses: the entries go, the files stay where they are.
       // Only for a run of which nothing can be reached from here, and only for the organization management.
-      if ((req as { role?: string }).role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: 'Einträge verwerfen darf nur die Organisationsverwaltung' }); return; }
+      if ((req as { role?: string }).role !== 'ORGANIZATION_MANAGEMENT') { res.status(403).json({ error: 'Einträge verwerfen darf nur ein Konto mit Vollzugriff' }); return; }
       // also a failed copy that only names what it may have left behind
       const parts = [job, ...await prisma.backupJob.findMany({ where: { parentJobId: id } })].filter((j) => jobObjectKeys(j).length);
       const gone = await Promise.all(parts.map((j) => jobElsewhere(j).catch(() => false)));

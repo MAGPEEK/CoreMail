@@ -87,7 +87,7 @@ export function capResult(value: unknown, maxBytes: number): string {
 /** Argument names whose value is never written to the audit log. */
 const SECRET_ARGUMENTS = /pass(word)?|secret|token|key/i;
 
-/** Pure: tool arguments for the audit log — secrets replaced, long strings cut. */
+/** Pure: tool arguments for the audit log — secrets replaced (at any depth), long strings cut. */
 export function redactArguments(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
@@ -95,7 +95,13 @@ export function redactArguments(args: Record<string, unknown>): Record<string, u
     if (SECRET_ARGUMENTS.test(k)) { out[k] = '[redacted]'; continue; }
     if (typeof v === 'string') out[k] = v.length > 200 ? `${v.slice(0, 200)}…` : v;
     else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
-    else out[k] = JSON.stringify(v).slice(0, 200);
+    else {
+      try {
+        out[k] = JSON.stringify(v, (key, x: unknown) => (SECRET_ARGUMENTS.test(key) ? '[redacted]' : x)).slice(0, 200);
+      } catch { // nested too deep for the call stack: the call must still be audited
+        out[k] = '[unserialisable]';
+      }
+    }
   }
   return out;
 }

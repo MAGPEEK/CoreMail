@@ -125,13 +125,10 @@ test('protocolMoveToast names the move', () => {
   assert.equal(protocolMoveToast('SMTP', true, 'neu', 'alt', true), 'SMTP: wird nach der Ausstellung „neu“ zugewiesen');
 });
 
-test('certificate list: the protocol badges are the switches; no HTTPS lock / server quick actions', async () => {
+test('certificate list: protocols are switched in the details only; no HTTPS lock / server quick actions', async () => {
   const { readFileSync } = await import('node:fs');
   const page = readFileSync(new URL('../pages/CertificatesPage.tsx', import.meta.url), 'utf8');
-  const component = readFileSync(new URL('../components/ServedCert.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /\bLockOpen\b|httpsSwitchLabel|mailSwitchLabel|activate-https|activateProtocolMutation/);
-  assert.match(page, /useCertProtocolMutation\(\)/, 'the expanded row shares the badge mutation');
-  assert.match(component, /aria-pressed=\{isDefault \|\| badge\.state === 'sni'\}/);
-  assert.match(component, /aria-label=\{badge\.actionLabel\}/);
-  assert.match(component, /protocolBadges\(cert, allCerts, chips[,)]/);
+  assert.match(page, /useCertProtocolMutation\(\)/);
+  assert.match(page, /useCertSniMutation\(\)/);
 });

@@ -5,7 +5,7 @@
  * (initialize → tools/list → tools/call), read tokens, management scope and
  * redaction through the real admin routes, Origin check, IP allowlist, per-token
  * rate limit, forced admin 2FA, audit entries, and token revocation / expiry /
- * role loss.
+ * role loss; the stateless revision 2026-07-28 next to the session revisions.
  * Run: node --import tsx --test --test-force-exit src/routes/mcp.test.ts
  */
 import { test, before, after } from 'node:test';
@@ -463,6 +463,11 @@ test('audit: explicit passwords are never logged', async () => {
   await settle();
   const row = auditRows('mcp.tool.create_mailbox').find((a) => (a['changes'] as Row)['arguments'] && ((a['changes'] as Row)['arguments'] as Row)['email'] === 'pw@a.example')!;
   assert.equal(((row['changes'] as Row)['arguments'] as Row)['password'], '[redacted]');
+  // a client that wraps the arguments twice is refused — and its password is not logged either
+  const wrapped = await callTool(token, sid, 'create_mailbox', { arguments: { email: 'pw2@a.example', password: 'Sup3r-Secret-Pw!' } });
+  assert.equal(wrapped.isError, true);
+  await settle();
+  assert.ok(auditRows('mcp.tool.create_mailbox').some((a) => JSON.stringify(a).includes('pw2@a.example')), 'audited');
   assert.ok(!JSON.stringify(db['auditLog']).includes('Sup3r-Secret-Pw!'));
 });
 
@@ -609,6 +614,299 @@ test('a deactivated admin or a lost admin role refuses the token even without an
   }
 });
 
+// ── revision 2026-07-28 (stateless) ───────────────────────────────────────────
+
+const MODERN = '2026-07-28';
+const ALL_VERSIONS = [MODERN, '2025-11-25', '2025-06-18', '2025-03-26'];
+const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
+const CAPS_KEY = 'io.modelcontextprotocol/clientCapabilities';
+const modernMeta = (extra: Row = {}): Row => ({
+  [VERSION_KEY]: MODERN, [CAPS_KEY]: {}, 'io.modelcontextprotocol/clientInfo': { name: 'modern-client', version: '2.0' }, ...extra,
+});
+/** A conforming modern request; `headers` override (undefined = leave the header out), `meta` overrides `_meta`. */
+function modern(
+  token: string | null, method: string, params: Row = {}, headers: Record<string, string | undefined> = {}, meta: Row = {},
+): Promise<McpReply> {
+  const all: Record<string, string | undefined> = {
+    'mcp-protocol-version': MODERN, 'mcp-method': method,
+    ...(typeof params['name'] === 'string' ? { 'mcp-name': params['name'] } : {}), ...headers,
+  };
+  const sent = Object.fromEntries(Object.entries(all).filter((e): e is [string, string] => e[1] !== undefined));
+  return post(token, { jsonrpc: '2.0', id: ++rpcId, method, params: { ...params, _meta: modernMeta(meta) } }, sent);
+}
+const resultOf = (r: McpReply): Row => r.json['result'] as Row;
+const refused = (r: McpReply): unknown[] => [r.status, (r.json['error'] as Row | undefined)?.['code']];
+const toolNames = (r: McpReply): unknown[] => (resultOf(r)['tools'] as Row[]).map((t) => t['name']);
+
+test('modern: server/discover, tools/list and tools/call without a handshake or a session', async () => {
+  const { token, id: tokenId } = await newToken('org', 'write');
+  const open = sessionCount();
+  const serverInfo = (r: McpReply) => (resultOf(r)['_meta'] as Row)['io.modelcontextprotocol/serverInfo'] as Row;
+
+  const discover = await modern(token, 'server/discover');
+  assert.equal(discover.status, 200, JSON.stringify(discover.json));
+  assert.equal(discover.json['id'], rpcId);
+  assert.deepEqual(resultOf(discover)['supportedVersions'], ALL_VERSIONS);
+  assert.deepEqual(resultOf(discover)['capabilities'], { tools: { listChanged: false } });
+  assert.ok(String(resultOf(discover)['instructions']).length > 0);
+
+  const list = await modern(token, 'tools/list');
+  assert.ok(toolNames(list).includes('create_mailbox'));
+  assert.deepEqual(toolNames(await modern(token, 'tools/list')), toolNames(list), 'deterministic order');
+  for (const r of [discover, list]) {
+    assert.equal(resultOf(r)['cacheScope'], 'private');
+    assert.equal(resultOf(r)['ttlMs'], 60_000);
+  }
+
+  // an unknown session id is ignored, not looked up
+  const call = await modern(token, 'tools/call', { name: 'list_domains', arguments: {} }, { 'mcp-session-id': 'no-such-session' });
+  assert.equal(call.status, 200);
+  assert.equal(resultOf(call)['isError'], false);
+  assert.match((resultOf(call)['content'] as Array<{ text: string }>)[0]!.text, /a\.example/);
+  const badArgs = await modern(token, 'tools/call', { name: 'list_domains', arguments: { limit: 'many' } });
+  assert.equal(resultOf(badArgs)['isError'], true, 'input validation is a tool result');
+  for (const r of [discover, list, call, badArgs]) {
+    assert.equal(resultOf(r)['resultType'], 'complete');
+    assert.equal(serverInfo(r)['name'], 'coremail-admin');
+    assert.equal(r.headers.get('mcp-session-id'), null);
+  }
+  assert.equal(sessionCount(), open, 'no session was opened');
+
+  await settle();
+  const row = auditRows('mcp.tool.list_domains').find((a) => (a['changes'] as Row)['tokenId'] === tokenId)!;
+  assert.equal((row['changes'] as Row)['client'], 'modern-client 2.0');
+});
+
+test('modern: protocol errors (-32020, -32022, -32601, -32602) with their HTTP status', async () => {
+  const { token, id: tokenId } = await newToken('org', 'write');
+  // -32022: names every revision, also when the header alone names a future one
+  for (const v of ['1900-01-01', '2027-01-01']) {
+    const r = await modern(token, 'tools/list', {}, { 'mcp-protocol-version': v }, { [VERSION_KEY]: v });
+    assert.deepEqual(refused(r), [400, -32022], v);
+    assert.deepEqual((r.json['error'] as Row)['data'], { supported: ALL_VERSIONS, requested: v });
+    assert.equal(r.json['id'], rpcId);
+  }
+  const headerOnly = await post(token, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { 'mcp-protocol-version': '2027-01-01' });
+  assert.deepEqual(refused(headerOnly), [400, -32022]);
+
+  // -32602: required _meta fields
+  assert.deepEqual(refused(await modern(token, 'tools/list', {}, {}, { [VERSION_KEY]: undefined })), [400, -32602]);
+  assert.deepEqual(refused(await modern(token, 'tools/list', {}, {}, { [VERSION_KEY]: 5 })), [400, -32602]);
+  assert.deepEqual(refused(await modern(token, 'tools/list', {}, {}, { [CAPS_KEY]: undefined })), [400, -32602]);
+  assert.deepEqual(refused(await modern(token, 'tools/list', {}, {}, { [CAPS_KEY]: [] })), [400, -32602]);
+
+  // -32020: version, method, name — missing or different
+  const call = { name: 'list_domains', arguments: {} };
+  const headers: Array<[string, Record<string, string | undefined>]> = [
+    ['no version', { 'mcp-protocol-version': undefined }],
+    ['a legacy version', { 'mcp-protocol-version': '2025-06-18' }],
+    ['no method', { 'mcp-method': undefined }],
+    ['another method', { 'mcp-method': 'tools/list' }],
+    ['method in another case', { 'mcp-method': 'Tools/Call' }],
+    ['no name', { 'mcp-name': undefined }],
+    ['another name', { 'mcp-name': 'server_status' }],
+    ['malformed Base64', { 'mcp-name': '=?base64?bGlzdF9kb21haW5z!?=' }],
+  ];
+  for (const [what, h] of headers) assert.deepEqual(refused(await modern(token, 'tools/call', call, h)), [400, -32020], what);
+  const legacyBody = await modern(token, 'tools/call', call, {}, { [VERSION_KEY]: '2025-06-18' });
+  assert.deepEqual(refused(legacyBody), [400, -32020], 'modern header, legacy version in the body');
+  const encoded = `=?base64?${Buffer.from('list_domains').toString('base64')}?=`;
+  assert.equal(resultOf(await modern(token, 'tools/call', call, { 'mcp-name': encoded }))['isError'], false, 'Base64 form');
+
+  // the tool of the body is never run (nor audited) when a header names another one
+  const before = db['user']!.length;
+  const sneaky = await modern(token, 'tools/call', { name: 'create_mailbox', arguments: { email: 'sneaky@a.example', displayName: 'S' } }, { 'mcp-name': 'list_domains' });
+  assert.deepEqual(refused(sneaky), [400, -32020]);
+  assert.equal(db['user']!.length, before);
+  await settle();
+  const mine = db['auditLog']!.filter((a) => (a['changes'] as Row | undefined)?.['tokenId'] === tokenId);
+  assert.deepEqual(mine.map((a) => a['action']), ['mcp.tool.list_domains'], 'only the accepted call');
+
+  // -32601 → 404: also the methods this revision removed or this server does not offer
+  for (const m of ['ping', 'resources/list', 'subscriptions/listen']) assert.deepEqual(refused(await modern(token, m)), [404, -32601], m);
+  assert.deepEqual(refused(await modern(token, 'tools/call', { name: 'delete_everything' })), [200, -32602], 'unknown tool');
+  assert.deepEqual(refused(await modern(token, 'tools/call', {})), [400, -32020], 'no tool name');
+});
+
+test('modern: notifications 202, client responses 400, no DELETE / GET', async () => {
+  const { token, id } = await newToken('srv', 'read');
+  const h = { 'mcp-protocol-version': MODERN };
+  assert.equal((await post(token, { jsonrpc: '2.0', method: 'notifications/anything' }, h)).status, 202);
+  const bad = await post(token, { jsonrpc: '2.0', method: 'notifications/anything', params: { _meta: { [VERSION_KEY]: '2027-01-01' } } }, h);
+  assert.deepEqual(refused(bad), [400, -32020]);
+  assert.ok(!('id' in bad.json), 'an error for a notification has no id');
+  assert.deepEqual(refused(await post(token, { jsonrpc: '2.0', id: 1, result: {} }, h)), [400, -32600]);
+  for (const method of ['DELETE', 'GET']) {
+    const r = await fetch(`${base}/mcp`, { method, headers: { ...h, authorization: `Bearer ${token}`, 'mcp-session-id': 'x' } });
+    assert.equal(r.status, 405, method);
+  }
+  await bcp('srv', 'DELETE', `/mcp/tokens/${id}`);
+});
+
+test('modern: the gate is the same — Origin, IP allowlist, lockout, 401, forced MFA', async () => {
+  const { token, id } = await newToken('srv', 'read');
+  assert.equal((await modern(token, 'server/discover', {}, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await modern(token, 'server/discover', {}, { origin: 'https://mail.a.example' })).status, 200);
+  assert.equal((await modern(null, 'server/discover')).status, 401, 'discover needs a token too');
+
+  await bcp('srv', 'PUT', '/mcp/settings', { allowedIps: ['10.0.0.0/8'] });
+  try {
+    const other = await modern(token, 'server/discover');
+    assert.deepEqual([other.status, other.json], [404, { error: 'Not found' }]);
+    assert.equal((await modern(token, 'server/discover', {}, { 'x-forwarded-for': '10.1.2.3' })).status, 200);
+  } finally {
+    await bcp('srv', 'PUT', '/mcp/settings', { allowedIps: [] });
+  }
+
+  const ip = { 'x-forwarded-for': '198.51.100.28' };
+  for (let i = 0; i < 3; i++) assert.equal((await modern(`cm_mcp_${String(i).repeat(43)}`, 'server/discover', {}, ip)).status, 401);
+  assert.equal((await modern(token, 'server/discover', {}, ip)).status, 429);
+
+  const { invalidateMfaEnforcementCache } = await import('@coremail/storage/auth');
+  settings['requireMfaForAdmins'] = true;
+  invalidateMfaEnforcementCache();
+  try {
+    const r = await modern(token, 'tools/list');
+    assert.deepEqual([r.status, r.json['code']], [403, 'MFA_REQUIRED']);
+  } finally {
+    settings['requireMfaForAdmins'] = false;
+    invalidateMfaEnforcementCache();
+  }
+  await bcp('srv', 'DELETE', `/mcp/tokens/${id}`);
+});
+
+test('modern: read token, management scope and rate limit', async () => {
+  const ro = await newToken('rmA', 'read');
+  assert.ok(!toolNames(await modern(ro.token, 'tools/list')).includes('create_mailbox'));
+  const before = db['user']!.length;
+  const write = await modern(ro.token, 'tools/call', { name: 'create_mailbox', arguments: { email: 'ro@a.example', displayName: 'RO' } });
+  assert.deepEqual(refused(write), [200, -32602]);
+  assert.equal(db['user']!.length, before);
+
+  // scoped to a.example
+  assert.ok(!toolNames(await modern(ro.token, 'tools/list')).includes('list_certificates'));
+  const foreign = resultOf(await modern(ro.token, 'tools/call', { name: 'get_mailbox', arguments: { mailbox: 'ub1@b.example' } }));
+  assert.equal(foreign['isError'], true);
+  assert.match(JSON.stringify(foreign['content']), /not found/i);
+  const own = resultOf(await modern(ro.token, 'tools/call', { name: 'get_mailbox', arguments: { mailbox: 'ua1@a.example' } }));
+  assert.equal(own['isError'], false);
+
+  // both eras share the token's budget of 10 calls (two used above)
+  const sid = await initialize(ro.token);
+  for (let i = 0; i < 4; i++) {
+    assert.equal((await callTool(ro.token, sid, 'list_mailboxes')).status, 200);
+    assert.equal((await modern(ro.token, 'tools/call', { name: 'list_mailboxes' })).status, 200);
+  }
+  const limited = await modern(ro.token, 'tools/call', { name: 'list_mailboxes' });
+  assert.deepEqual(refused(limited), [429, -32000]);
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  await bcp('rmA', 'DELETE', `/mcp/tokens/${ro.id}`);
+});
+
+test('modern: a revoked or expired token and a lost role end access with the next request', async () => {
+  const revoked = await newToken('voA', 'read');
+  assert.equal((await modern(revoked.token, 'tools/list')).status, 200);
+  await bcp('voA', 'DELETE', `/mcp/tokens/${revoked.id}`);
+  assert.equal((await modern(revoked.token, 'tools/list')).status, 401);
+
+  const expired = await newToken('voA', 'read');
+  assert.equal((await modern(expired.token, 'tools/list')).status, 200);
+  db['mcpToken']!.find((x) => x['id'] === expired.id)!['expiresAt'] = new Date(Date.now() - 1000);
+  assert.equal((await modern(expired.token, 'tools/list')).status, 401);
+
+  const lost = await newToken('coA', 'read');
+  assert.equal((await modern(lost.token, 'tools/list')).status, 200);
+  assert.equal((await bcp('org', 'PUT', '/mailboxes/coA', { role: 'USER' })).status, 200);
+  assert.equal((await modern(lost.token, 'tools/list')).status, 401);
+});
+
+test('both eras on one endpoint: fallback to initialize, mixed traffic with one token', async () => {
+  const { token, id } = await newToken('srv', 'read');
+  // a client that knows 2025-11-25 only as its newest legacy revision
+  const init = async (protocolVersion: string, headers: Record<string, string> = {}) =>
+    post(token, { jsonrpc: '2.0', id: ++rpcId, method: 'initialize', params: { protocolVersion, capabilities: {} } }, headers);
+  const first = await init('2025-11-25');
+  assert.equal(resultOf(first)['protocolVersion'], '2025-11-25');
+  assert.equal(resultOf(first)['resultType'], undefined, 'legacy results are unchanged');
+  assert.equal(resultOf(first)['_meta'], undefined);
+  const sid = first.headers.get('mcp-session-id')!;
+
+  // initialize selects the legacy era whatever else the request says; the modern revision is not negotiable
+  const mixed = await init(MODERN, { 'mcp-protocol-version': MODERN });
+  assert.equal(mixed.status, 200);
+  assert.equal(resultOf(mixed)['protocolVersion'], '2025-11-25');
+  assert.ok(mixed.headers.get('mcp-session-id'));
+
+  assert.equal((await modern(token, 'tools/list', {}, { 'mcp-session-id': sid })).status, 200);
+  const legacy = await rpc(token, sid, 'tools/list', { _meta: { progressToken: 1 } }, { 'mcp-protocol-version': '2025-11-25' });
+  assert.deepEqual(Object.keys(resultOf(legacy)), ['tools'], 'other _meta keys do not select the modern era');
+  assert.deepEqual((await rpc(token, sid, 'ping')).json['result'], {});
+  // server/discover without modern metadata: no recognised modern error → such a client falls back
+  assert.deepEqual(refused(await post(token, { jsonrpc: '2.0', id: 1, method: 'server/discover' })), [400, -32600]);
+  // a legacy version in _meta is not a modern request either (→ initialize)
+  assert.deepEqual(refused(await modern(token, 'tools/list', {}, { 'mcp-protocol-version': '2025-11-25' }, { [VERSION_KEY]: '2025-11-25' })), [400, -32600]);
+  await bcp('srv', 'DELETE', `/mcp/tokens/${id}`);
+});
+
+test('modern: a client that disconnects cancels the call before the change', async () => {
+  const { token, id } = await newToken('org', 'write');
+  const domainModel = models['domain']!;
+  const findMany = domainModel['findMany']!;
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((r) => { entered = r; });
+  const gateOpen = new Promise<void>((r) => { release = r; });
+  domainModel['findMany'] = async (...a: unknown[]) => { entered(); await gateOpen; return findMany(...a); };
+  const abort = new AbortController();
+  try {
+    const pending = fetch(`${base}/mcp`, {
+      method: 'POST', signal: abort.signal,
+      headers: {
+        'content-type': 'application/json', authorization: `Bearer ${token}`,
+        'mcp-protocol-version': MODERN, 'mcp-method': 'tools/call', 'mcp-name': 'create_mailbox',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'create_mailbox', arguments: { email: 'gone@a.example', displayName: 'G' }, _meta: modernMeta() },
+      }),
+    }).catch(() => null);
+    await started;
+    abort.abort();
+    await pending;
+    await settle();
+    release();
+    await settle();
+  } finally {
+    domainModel['findMany'] = findMany;
+  }
+  assert.ok(!db['user']!.some((u) => u['email'] === 'gone@a.example'), 'no mailbox was created');
+  const row = auditRows('mcp.tool.create_mailbox').find((a) => (a['changes'] as Row)['tokenId'] === id)!;
+  assert.deepEqual([row['success'], row['errorMsg']], [false, 'Cancelled: the client closed the connection']);
+  await bcp('org', 'DELETE', `/mcp/tokens/${id}`);
+});
+
+test('audit: client text PostgreSQL cannot store (NUL, unpaired surrogates) never costs the entry', async () => {
+  const { token, id } = await newToken('srv', 'read');
+  // the 100-character cap would cut the emoji in half
+  const name = `bad\u0000\u001b[31m${'x'.repeat(92)}\u{1F600}`;
+  const init = await post(token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name } } });
+  await callTool(token, init.headers.get('mcp-session-id')!, 'list_domains', { search: 'nul\u0000' });
+  await modern(token, 'tools/call', { name: 'list_domains', arguments: { 'k\u0000': `${'y'.repeat(199)}\u{1F600}` } }, {}, { 'io.modelcontextprotocol/clientInfo': { name } });
+  await settle();
+  const rows = auditRows('mcp.tool.list_domains').filter((a) => (a['changes'] as Row)['tokenId'] === id);
+  assert.equal(rows.length, 2);
+  const texts: string[] = [];
+  const collect = (v: unknown): void => {
+    if (typeof v === 'string') texts.push(v);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { texts.push(k); collect(x); }
+  };
+  rows.forEach(collect);
+  assert.ok(texts.includes('nul\uFFFD') && texts.includes('k\uFFFD'));
+  assert.ok(texts.every((t) => !/[\0\p{Cs}]/u.test(t)));
+  for (const r of rows) assert.match(String((r['changes'] as Row)['client']), /^bad\[31mx+/, 'control characters removed');
+  await bcp('srv', 'DELETE', `/mcp/tokens/${id}`);
+});
+
 // ── switch off ends sessions (last: leaves the endpoint off) ───────────────────
 
 test('switching the interface off ends every open session; /mcp is 404 again', async () => {
@@ -619,6 +917,8 @@ test('switching the interface off ends every open session; /mcp is 404 again', a
   assert.equal(off.status, 200);
   assert.equal(sessionCount(), 0, 'all sessions ended immediately');
   assert.equal((await rpc(t.token, sid, 'tools/list')).status, 404);
+  const stateless = await modern(t.token, 'server/discover');
+  assert.deepEqual([stateless.status, stateless.json], [404, { error: 'Not found' }], 'also for modern requests');
   // another instance: a reload message alone ends the sessions too
   settings['mcpEnabled'] = true;
   invalidateMcpSettings();

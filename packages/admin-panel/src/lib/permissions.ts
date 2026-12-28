@@ -75,7 +75,7 @@ export function isScopableRole(role: string): boolean {
   return SCOPABLE_ROLES.includes(role);
 }
 
-/** Domain ids of a scope (empty = organisation-wide) — the body of PUT …/role-assignments/:id/scope. */
+/** Domain ids of a scope (empty = organisation-wide). */
 export function scopeDomainIds(scope: AdminScope): string[] {
   return isScoped(scope) ? scope.domains.map((d) => d.id) : [];
 }

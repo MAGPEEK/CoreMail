@@ -44,7 +44,7 @@ export function sendRateCapError(
     over.push(`höchstens ${global.recipientsPerHour} Empfänger pro Stunde`);
   }
   return over.length
-    ? `Domänen-Administratoren dürfen das Sendelimit eines Postfachs nicht über den globalen Wert anheben (${over.join(', ')}). Das darf nur die Organisationsverwaltung.`
+    ? `Domänen-Administratoren dürfen das Sendelimit eines Postfachs nicht über den globalen Wert anheben (${over.join(', ')}). Das darf nur ein Konto mit Vollzugriff.`
     : null;
 }
 
@@ -193,7 +193,7 @@ export function putMailFlowHandler(kind: MailFlowKind) {
     const actor = req.apiUser!;
     // Same rule as other changes of an account: admin mailboxes are ORGANIZATION_MANAGEMENT-only.
     if (target.role !== null && !canManageAccount(actor.role, target.role)) {
-      res.status(403).json({ error: 'Nur die Organisationsverwaltung darf Admin-Postfächer ändern', code: 'FORBIDDEN' });
+      res.status(403).json({ error: 'Nur ein Konto mit Vollzugriff darf Admin-Postfächer ändern', code: 'FORBIDDEN' });
       return;
     }
     const parsed = parseMailFlowPatch(req.body, kind, target.addresses);
@@ -202,7 +202,7 @@ export function putMailFlowHandler(kind: MailFlowKind) {
     // mailbox they hold a permission on — under any spelling (ORGANIZATION_MANAGEMENT excepted).
     if (parsed.patch.forwardTo && actor.role !== 'ORGANIZATION_MANAGEMENT'
       && (await Promise.all((await forwardRecipients(parsed.patch.forwardTo)).map((r) => reachesActor(r, actor.userId)))).some(Boolean)) {
-      res.status(403).json({ error: 'Nur die Organisationsverwaltung darf an die eigene Adresse oder ein Postfach mit eigenem Zugriff weiterleiten', code: 'FORWARD_TO_SELF' });
+      res.status(403).json({ error: 'Nur ein Konto mit Vollzugriff darf an die eigene Adresse oder ein Postfach mit eigenem Zugriff weiterleiten', code: 'FORWARD_TO_SELF' });
       return;
     }
     // 10.5 review: a domain-scoped admin caps the per-mailbox send rate at the global value

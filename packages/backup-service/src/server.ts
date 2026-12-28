@@ -147,7 +147,7 @@ app.get('/backup/admin/settings/retention', requireAdmin, async (_req, res) => {
 
 app.put('/backup/admin/settings/retention', requireAdmin, async (req, res) => {
   if ((req as AuthedRequest).role !== 'ORGANIZATION_MANAGEMENT') {
-    res.status(403).json({ error: 'Die Aufbewahrung manueller Sicherungen darf nur die Organisationsverwaltung ändern' });
+    res.status(403).json({ error: 'Die Aufbewahrung manueller Sicherungen darf nur ein Konto mit Vollzugriff ändern' });
     return;
   }
   const days = (req.body as { manualRetentionDays?: unknown } | undefined)?.manualRetentionDays;
@@ -164,7 +164,7 @@ app.get('/backup/admin/settings/storage', requireAdmin, async (_req, res) => {
 
 app.put('/backup/admin/settings/storage', requireAdmin, async (req, res) => {
   if ((req as AuthedRequest).role !== 'ORGANIZATION_MANAGEMENT') {
-    res.status(403).json({ error: 'Den verfügbaren Speicher für Sicherungen darf nur die Organisationsverwaltung ändern' });
+    res.status(403).json({ error: 'Den verfügbaren Speicher für Sicherungen darf nur ein Konto mit Vollzugriff ändern' });
     return;
   }
   const parsed = parseStorageBudget(req.body);
@@ -265,7 +265,7 @@ app.get('/backup/admin/download/:jobId', requireAdmin, async (req, res) => {
   const job = await prisma.backupJob.findUnique({ where: { id: jobId } });
   if (!job?.downloadUrl) { res.status(404).json({ error: 'Backup nicht gefunden' }); return; }
   if (!canDownloadBackup((req as AuthedRequest).role, job.downloadUrl, job.scope)) {
-    res.status(403).json({ error: 'System-Sicherungen darf nur die Organisationsverwaltung herunterladen' });
+    res.status(403).json({ error: 'System-Sicherungen darf nur ein Konto mit Vollzugriff herunterladen' });
     return;
   }
   await sendBackup(res, job.downloadUrl, { jobId });
@@ -307,7 +307,7 @@ app.get('/backup/admin/archive/download', requireAdmin, async (req, res) => {
   if (!key) { res.status(400).json({ error: 'key query param required' }); return; }
   if (!isSafeArchiveKey(key)) { res.status(400).json({ error: 'Invalid archive key' }); return; }
   if (!canDownloadBackup((req as AuthedRequest).role, key)) {
-    res.status(403).json({ error: 'System-Sicherungen darf nur die Organisationsverwaltung herunterladen' });
+    res.status(403).json({ error: 'System-Sicherungen darf nur ein Konto mit Vollzugriff herunterladen' });
     return;
   }
   await sendBackup(res, key, { key });

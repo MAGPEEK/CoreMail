@@ -20,11 +20,12 @@ setTestEnv();
 type Row = Record<string, unknown>;
 const created: Row[] = [];
 const updates: Row[] = [];
+const listed: Row[] = [];
 installFakePrisma({
   user: { findUnique: () => ({ role: 'ORGANIZATION_MANAGEMENT', active: true }) },
   certificate: {
     create: (a) => { const d = (a as { data: Row }).data; created.push(d); return { id: `c${created.length}`, ...d }; },
-    findMany: () => [],
+    findMany: () => listed,
     updateMany: () => ({ count: 0 }),
     update: (a) => {
       const { where, data } = a as { where: { id: string }; data: Row };
@@ -48,7 +49,7 @@ installFakePrisma({
 const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { requireAuth } = await import('../../middleware/auth.js');
-const { adminCertificatesRouter, pemKeyMismatch, probeServername } = await import('./certificates.js');
+const { adminCertificatesRouter, certGroupDomains, pemKeyMismatch, probeServername } = await import('./certificates.js');
 const { mailNameCoverage } = await import('../../lib/client-mail-hosts.js');
 const { decryptPrivateKey } = await import('@coremail/storage');
 /** The plain PEMs of a created row (keyPem is stored encrypted at rest). */
@@ -272,4 +273,16 @@ test('10.9.9: PUT sniProtocols stores the switched-off protocols and answers the
   assert.deepEqual(updates[0]!['sniDisabled'], ['SMTP', 'POP3']);
   assert.deepEqual(r.json['sniProtocols'], ['IMAP', 'HTTPS']);
   assert.equal((await call('PUT', '/custom1', { sniProtocols: ['FTP'] })).status, 400);
+});
+
+test('12.4 certificate list: grouped by the Organizational Domain of each name (Public Suffix List)', async () => {
+  assert.deepEqual(certGroupDomains('c', ['a.b.example.co.uk', 'mail.example.co.uk']), ['example.co.uk']);
+  assert.deepEqual(certGroupDomains('c', ['*.example.org', 'shop.example.net']), ['example.org', 'example.net']);
+  assert.deepEqual(certGroupDomains('c', ['mail.localhost']), ['mail.localhost']);
+  assert.deepEqual(certGroupDomains('c', ['localhost', '192.0.2.1']), ['localhost', '192.0.2.1']);
+  assert.deepEqual(certGroupDomains('Upload', []), ['Upload']);
+  listed.push({ id: 'l1', name: 'x', domains: ['mail.example.com'], services: [], status: 'PENDING', expiresAt: null, isActiveHttps: false, sniDisabled: [] });
+  const r = await call('GET', '');
+  listed.length = 0;
+  assert.deepEqual((r.json as unknown as Row[])[0]!['groupDomains'], ['example.com']);
 });

@@ -25,7 +25,8 @@ import { addressCollision } from '../../lib/address-collision.js';
 import { quotaLevelPatchError } from '../../lib/quota-levels.js';
 import { ownerMailboxGrantees, publishPermissionChange } from '../../lib/permission-events.js';
 // 10.9.3: the cmdlet bridge enforces the same rules as the regular mailbox routes
-import { LAST_ORG_ADMIN, SELF_DELETE, removesLastOrgAdmin } from './mailboxes.js';
+import { SELF_DELETE } from './mailboxes.js';
+import { LAST_ORG_ADMIN, unlessLastOrgAdmin } from '../../lib/role-assignment.js';
 
 export const adminEmsRouter: RouterType = Router();
 // v6 RBAC: the EMS bridge spans several areas — guard per cmdlet family.
@@ -172,11 +173,10 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
   if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may modify admin accounts', scopeOf(req))) return;
 
   const { DisplayName, ProhibitSendQuota, IsEnabled } = parsed.data;
-  if (await removesLastOrgAdmin(user, { active: IsEnabled })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   // ProhibitSendQuota maps to quotaBytes; checked against the stored levels like PUT /admin/mailboxes/:id
   const levelError = quotaLevelPatchError({ quotaBytes: ProhibitSendQuota }, user);
   if (levelError) { res.status(400).json({ error: levelError }); return; }
-  await prisma.user.update({
+  const updated = await unlessLastOrgAdmin(user, { active: IsEnabled }, (db) => db.user.update({
     where: { id: user.id },
     data: {
       ...(DisplayName !== undefined ? { displayName: DisplayName } : {}),
@@ -184,7 +184,8 @@ adminEmsRouter.put('/mailboxes/:identity', async (req: Request, res: Response) =
       // 10.12.1: an admin's decision on `active` is never undone by the LDAP sync
       ...(IsEnabled !== undefined ? { active: IsEnabled, ...(IsEnabled !== user.active ? { deactivatedBySync: false, deactivatedAt: IsEnabled ? null : new Date() } : {}) } : {}),
     },
-  });
+  }));
+  if (!updated) { res.status(409).json(LAST_ORG_ADMIN); return; }
   // v7.1.0: same semantics as PUT /admin/mailboxes/:id — disabling ends all
   // sessions; any change of the enabled state drops cached logins.
   if (IsEnabled === false && user.active) await revokeAllSessions(user.id, { reason: 'deactivated' });
@@ -201,10 +202,9 @@ adminEmsRouter.delete('/mailboxes/:identity', async (req: Request, res: Response
   if (!user) { res.status(404).json({ error: `Mailbox '${identity}' not found.` }); return; }
   if (await refuseManageAccount(res, req.apiUser?.role, user, 'Only Organization Management may delete admin accounts', scopeOf(req))) return;
   if (req.apiUser?.userId === user.id) { res.status(409).json(SELF_DELETE); return; }
-  if (await removesLastOrgAdmin(user, { deleted: true })) { res.status(409).json(LAST_ORG_ADMIN); return; }
   const objectKeys = await userMessageObjectKeys(user.id);
   const grantees = await ownerMailboxGrantees(user.id); // before the cascade removes the grants
-  await prisma.user.delete({ where: { id: user.id } });
+  if (!await unlessLastOrgAdmin(user, { deleted: true }, (db) => db.user.delete({ where: { id: user.id } }))) { res.status(409).json(LAST_ORG_ADMIN); return; }
   void releaseMessageObjectsQuietly(objectKeys);
   await revokeAllSessions(user.id, { reason: 'deleted' });
   await publishPermissionChange(grantees);

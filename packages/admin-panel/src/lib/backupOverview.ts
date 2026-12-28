@@ -117,12 +117,6 @@ export const RESULT_LABELS: Record<RunResult, Label> = {
   skipped: { key: 'bkp_result_skipped', tone: 'warn' },
 };
 
-export const HEALTH_LABELS: Record<BackupOverview['health']['state'], Label> = {
-  ok: { key: 'bkp_health_ok', tone: 'ok' },
-  warning: { key: 'bkp_health_warning', tone: 'warn' },
-  error: { key: 'bkp_health_error', tone: 'error' },
-};
-
 const HEALTH_REASONS: Record<string, TranslationKey> = {
   'store-unreachable': 'bkp_why_store_unreachable',
   'store-check-failed': 'bkp_why_store_check_failed',
@@ -401,6 +395,24 @@ export function dayOffset(at: Date, now: Date, utc: boolean): number {
     ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
     : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   return Math.round((day(at) - day(now)) / DAY_MS);
+}
+
+export type RelativeDay = 'today' | 'tomorrow' | 'yesterday';
+
+/** Judged in the browser's time zone, the one in which the page prints times. */
+export function relativeDay(at: Date, now: Date = new Date()): RelativeDay | null {
+  return ({ [-1]: 'yesterday', 0: 'today', 1: 'tomorrow' } as const)[dayOffset(at, now, false)] ?? null;
+}
+
+/** A failed check or clean-up of the store that no health reason tells (yet). */
+export function storeCareIssues(
+  store: BackupOverview['storage']['store'], reasons: ReadonlyArray<Pick<HealthReason, 'code'>>,
+): Array<'check' | 'gc'> {
+  const told = (...codes: string[]) => reasons.some((r) => codes.includes(r.code));
+  const issues: Array<'check' | 'gc'> = [];
+  if (store?.checkFailed && !told('store-check-failed')) issues.push('check');
+  if (store?.lastGc && store.lastGc.status !== 'COMPLETED' && !told('store-gc-braked', 'store-gc-stale')) issues.push('gc');
+  return issues;
 }
 
 // ─── Retention of manual backups ────────────────────────────────────────────

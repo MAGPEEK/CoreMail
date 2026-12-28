@@ -1,23 +1,23 @@
 # Admin MCP interface (`/mcp`)
 
 Since 10.3 administrators can manage a CoreMail server with any client that speaks the
-**Model Context Protocol** (MCP, revision `2025-06-18`, Streamable HTTP transport). The
-interface is **off by default**. Every tool runs as the admin who owns the token — with that
+**Model Context Protocol** (MCP, revisions `2025-03-26` to `2026-07-28`, Streamable HTTP
+transport — see [Protocol](#protocol)). The interface is **off by default**. Every tool runs as the admin who owns the token — with that
 admin's current role and management scope — through the same admin API the BCP uses.
 
 ## Setup
 
-1. **Switch it on** — BCP → *Infrastruktur* → *MCP* → *MCP-Endpunkt
-   aktivieren* (needs write access to the servers area: SERVER_MANAGEMENT or
+1. **Switch it on** — BCP → *Infrastruktur* → *MCP* → *Zugriff
+   über MCP* (needs write access to the servers area: SERVER_MANAGEMENT or
    ORGANIZATION_MANAGEMENT). Off → `/mcp` answers `404` like any unknown path and every open MCP
    session ends at once (all gateway instances, via `CHANNEL_SETTINGS_RELOAD {type:'mcp'}`).
-2. *(optional)* **Restrict the client IPs** — one IP address or CIDR range per line
+2. *(optional)* **Restrict the client IPs** (recommended: known networks only) — one IP address or CIDR range per line
    (`192.0.2.10`, `10.0.0.0/8`, `2001:db8::/32`; at most 100). Empty = every address. Other
    addresses get `404`. The client IP is `req.ip`, so behind a reverse proxy set `TRUST_PROXY`
    (see [api-gateway-security.md](api-gateway-security.md)).
 3. **Create a token** on the same page: name, rights (*Nur lesen* = `read`, *Lesen und ändern* =
    `write`) and validity (30 / 90 / 180 / 365 days; the API accepts 1–365, default 90). The token
-   is shown **once** — copy it into the client configuration.
+   is shown **once**, with the ready client configuration. Treat it like a password.
 4. **Configure the client** with the endpoint URL (shown on the page, e.g.
    `https://mail.example.com/mcp`) and the token as a bearer header. Generic example (the exact
    structure and file depend on the client):
@@ -67,14 +67,65 @@ Admin API (BCP): `GET/PUT /api/v1/admin/mcp/settings`, `GET/POST /api/v1/admin/m
 ## Protocol
 
 - `POST /mcp` — one JSON-RPC 2.0 message per request (no batches). Requests get one
-  `application/json` response; notifications and client responses get `202`.
+  `application/json` response, notifications `202`. `GET /mcp` → `405` — the server sends no
+  server-initiated messages (capability `tools` with `listChanged: false` only).
+- Tools, checks, limits and audit are the same for every revision; only the framing differs.
+
+### Revisions and how one is chosen
+
+| Era | Revisions | How it works |
+|---|---|---|
+| modern | `2026-07-28` | no handshake, no session: every request is complete in itself |
+| legacy | `2025-11-25`, `2025-06-18`, `2025-03-26` | `initialize` opens a session |
+
+The server decides per request, so both kinds of client can use the endpoint — and the same token —
+at the same time:
+
+1. `initialize` → always legacy. The requested revision is negotiated; an unknown one (also
+   `2026-07-28`, which has no handshake) is answered with `2025-11-25`.
+2. `_meta["io.modelcontextprotocol/protocolVersion"]` names anything but a legacy revision, or the
+   `MCP-Protocol-Version` header names a revision newer than `2025-11-25` → modern.
+3. Everything else → legacy.
+
+A client that supports both eras can start with a modern request or with `initialize`.
+
+### Modern revision (`2026-07-28`)
+
+- Every request carries in `params._meta` the keys `io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities` (may be `{}`), and should carry
+  `io.modelcontextprotocol/clientInfo` (written to the audit entry, never trusted).
+- Headers: `MCP-Protocol-Version` and `Mcp-Method` always, `Mcp-Name` for `tools/call` (plain ASCII
+  or `=?base64?…?=`). They are only compared with the body; the **body** decides which tool is
+  authorised, run and audited.
+- Methods: `server/discover`, `tools/list`, `tools/call`. There is no `ping`, and
+  `subscriptions/listen` is not offered (the server has no change notifications).
+- Results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`;
+  `server/discover` and `tools/list` also `ttlMs: 60000` and `cacheScope: "private"`. Private, because
+  the tool list depends on the token's role, scope and mode; one minute, because a role can change
+  and nothing announces it. A stale list gives no access — every call is authorised again.
+- `Mcp-Session-Id` is ignored and never sent; `DELETE /mcp` → `405`. The token is verified on every
+  request, so a revocation, an expiry or the switch takes effect with the next one.
+- A client that closes the connection cancels its call: no further admin route is started (one that
+  is already running completes).
+
+| Refusal | HTTP | Code |
+|---|---|---|
+| required header missing, or header ≠ body | 400 | `-32020` |
+| revision not supported (`data.supported` lists all revisions) | 400 | `-32022` |
+| required `_meta` field missing or malformed | 400 | `-32602` |
+| unknown method | 404 | `-32601` |
+| unknown tool | 200 | `-32602` |
+
+`-32021` (missing client capability) is never sent: no tool needs a client capability.
+
+### Legacy revisions
+
 - `initialize` opens a session: the response carries `Mcp-Session-Id`. Every later request needs
   that header (`400` without, `404` for an unknown, ended or foreign session — a session belongs
   to the token that created it; idle timeout `MCP_SESSION_IDLE_MINUTES`, default 30).
-- `MCP-Protocol-Version`: `2025-06-18` and `2025-03-26` are accepted (absent = `2025-03-26`, per
-  the transport spec); anything else → `400`.
-- `DELETE /mcp` with `Mcp-Session-Id` ends the session (`204`). `GET /mcp` → `405` — the server
-  sends no server-initiated messages (capability `tools` with `listChanged: false` only).
+- `MCP-Protocol-Version`: a legacy revision (absent = `2025-03-26`, per the transport spec);
+  anything else → `400`.
+- `DELETE /mcp` with `Mcp-Session-Id` ends the session (`204`). Client responses get `202`.
 - Methods: `initialize`, `ping`, `tools/list`, `tools/call`; anything else → `-32601`.
 
 ### Authorization
@@ -141,7 +192,8 @@ client can correct itself.
   and marked `truncated`).
 - **Audit.** Every tool call writes `mcp.tool.<name>` (actor = the admin, target, client IP and
   user agent, `changes.tokenId` / `tokenName` / `mode` / arguments with every password replaced by
-  `[redacted]`, success or the error). Token and switch changes write `mcp.token.create`,
+  `[redacted]`, the client name, success or the error; characters the database cannot store are
+  replaced by `U+FFFD`). Token and switch changes write `mcp.token.create`,
   `mcp.token.revoke`, `mcp.settings.update`. `mcp.*` is always audited, even with the audit
   toggle off. The admin routes write their own entries as for the BCP (e.g. `user.role.change`).
 - **Limits.** Tool calls per token: `MCP_RATE_LIMIT_PER_MINUTE` (default 60, `429` +
@@ -154,7 +206,7 @@ client can correct itself.
   separated origins); otherwise `403`. Requests without `Origin` (non-browser clients) pass. The
   endpoint sends no CORS headers, so browser pages of other origins cannot call it at all.
 - **Order of checks:** switch → IP allowlist (both `404`) → Origin (`403`) → IP lockout (`429`) →
-  token (`401` / `403` MFA) → session / protocol.
+  token (`401` / `403` MFA) → protocol (legacy: session) → tool of the token → rate limit.
 
 ## Configuration (environment)
 
@@ -175,15 +227,17 @@ client can correct itself.
   filter, size cap, audit arguments); `routes/admin/mcp.ts` (BCP API).
 - storage `auth/mcp-tokens.ts` (format, hash, `revokeMcpTokensOfUser`), called by
   `revokeAllSessions()`; schema `McpToken`, `ServerSettings.mcpEnabled` / `mcpAllowedIps`.
-- BCP `pages/McpPage.tsx`, `lib/mcp.ts`.
-- Tests: `api-gateway/src/routes/mcp.test.ts` (switch, tokens, auth + lockout, full handshake,
+- BCP `pages/McpPage.tsx`, `components/McpTokenDialog.tsx`, `lib/mcp.ts`.
+- Tests: `api-gateway/src/routes/mcp.test.ts` (switch, tokens, auth + lockout, full handshake, revision 2026-07-28, mixed eras,
   read tokens, scope + redaction, Origin, allowlist, rate limit, 2FA, audit, revocation / expiry
   / role loss), `src/lib/mcp/mcp-lib.test.ts`, `admin-panel/src/lib/mcp.test.ts`, storage
   `auth/auth.test.ts` (revocation with "revoke all").
 
 ## Known limits
 
-- MCP sessions live in the gateway process (the chart runs one replica). With several gateway
+- MCP sessions (legacy revisions) live in the gateway process (the chart runs one replica). With several gateway
   instances behind a load balancer without stickiness a client re-initializes when it reaches
-  another instance; tokens, switch and revocations apply on every instance.
+  another instance; tokens, switch and revocations apply on every instance. Modern
+  requests need no session and work on any instance; the BCP counter of open sessions does not
+  include them.
 - No server-initiated messages (no SSE stream), no resources or prompts — tools only.

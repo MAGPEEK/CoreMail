@@ -37,17 +37,14 @@ export interface McpTokenView {
   owner?: string | null;
 }
 
-/** Placeholder shown in the example configuration until a token was just created. */
-export const TOKEN_PLACEHOLDER = '<token>';
-
 /** Expiry choices of the create form (days); the server allows 1–365. */
 export const EXPIRY_CHOICES: readonly number[] = [30, 90, 180, 365];
 
 /**
- * Pure: the example client configuration — generic JSON with the endpoint URL
+ * Pure: the client configuration — generic JSON with the endpoint URL
  * and the bearer header (`mcpServers` is the common key of MCP client configs).
  */
-export function clientConfigJson(endpointUrl: string, token: string = TOKEN_PLACEHOLDER): string {
+export function clientConfigJson(endpointUrl: string, token: string): string {
   return JSON.stringify({
     mcpServers: {
       coremail: {
@@ -121,4 +118,38 @@ export function expiresSoon(t: Pick<McpTokenView, 'status' | 'expiresAt'>, now =
 export function sortTokens(tokens: readonly McpTokenView[]): McpTokenView[] {
   const rank = (s: McpTokenStatus) => (s === 'active' ? 0 : 1);
   return [...tokens].sort((a, b) => rank(a.status) - rank(b.status) || b.createdAt.localeCompare(a.createdAt));
+}
+
+/** The unsaved edits of the settings card; a missing field follows the server. */
+export interface McpDraft { enabled?: boolean; allowText?: string }
+
+/**
+ * Pure: what the draft changes. Invalid entries count as a change (so that saving
+ * can be refused visibly) but are never part of the patch — a list of only
+ * invalid entries would otherwise be sent as "every address".
+ */
+export function settingsChanges(
+  saved: Pick<McpSettingsView, 'enabled' | 'allowedIps'>, draft: McpDraft,
+): { patch: { enabled?: boolean; allowedIps?: string[] }; count: number; invalid: string[] } {
+  const patch: { enabled?: boolean; allowedIps?: string[] } = {};
+  if (draft.enabled !== undefined && draft.enabled !== saved.enabled) patch.enabled = draft.enabled;
+  let invalid: string[] = [];
+  if (draft.allowText !== undefined && saved.allowedIps !== undefined) {
+    const parsed = parseAllowlistText(draft.allowText);
+    invalid = parsed.invalid;
+    if (invalid.length === 0 && parsed.entries.join('\n') !== saved.allowedIps.join('\n')) patch.allowedIps = parsed.entries;
+  }
+  return { patch, count: Object.keys(patch).length + (invalid.length > 0 ? 1 : 0), invalid };
+}
+
+/** Pure: the first `max` entries of the allowlist, "…" when there are more. */
+export function shortAllowlist(entries: readonly string[], max = 2): string {
+  return entries.slice(0, max).join(', ') + (entries.length > max ? ', …' : '');
+}
+
+/** Pure: the rows of the token list (revoked and expired ones on request) and how many have ended. */
+export function visibleTokens(tokens: readonly McpTokenView[], showEnded: boolean): { rows: McpTokenView[]; ended: number } {
+  const sorted = sortTokens(tokens);
+  const active = sorted.filter((t) => t.status === 'active');
+  return { rows: showEnded ? sorted : active, ended: sorted.length - active.length };
 }

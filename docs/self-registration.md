@@ -17,10 +17,10 @@ and `SelfRegistrationInvite` (additive).
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Selbstregistrierung erlauben | off | Shows "Konto erstellen" on the sign-in page. |
-| Freigegebene Domains | none | Hosted domains in which accounts may be created. **No allowed (active) domain = registration impossible**, even with the switch on. |
-| Freigabe | Admin-Freigabe | `approval`: a new account is created **inactive** and cannot sign in until an admin approves it. `immediate`: the account is active at once. |
-| Einladungscode erforderlich | off | Registration needs an admin-generated invite code. |
+| Öffentliche Registrierung | off | Shows "Konto erstellen" on the sign-in page. The other settings appear once it is on. |
+| Erlaubte Domains | none | Hosted domains in which accounts may be created. **No allowed (active) domain = registration impossible**, even with the switch on; the page does not save the switch without one. |
+| Neue Konten erst freigeben | on | On = `approval`: a new account is created **inactive** and cannot sign in until an admin approves it. Off = `immediate`: the account is active at once. |
+| Einladungscode erforderlich | off | Registration needs an invite code. Shown only while it is switched on, so that it can be switched off (see *Invite codes*). |
 
 Only organisation-wide admins with write access to the recipients area
 (ORGANIZATION_MANAGEMENT, RECIPIENT_MANAGEMENT without a domain scope) change
@@ -62,7 +62,7 @@ probe addresses at all.
 ## Approval
 
 In approval mode the BCP page lists the accounts waiting for approval
-(name, address, time, client IP, whether an invite code was used). Admins with
+(name, address, time, client IP); the list appears only when there are any. Admins with
 write access to the recipients area approve (the account becomes active,
 `auth.register.approve`) or reject (the account is deleted,
 `auth.register.reject`). A domain-scoped admin sees and decides only the
@@ -83,7 +83,11 @@ the BCP list always shows all of them.
 
 ## Invite codes
 
-Codes are created on the BCP page with an optional label, a validity (1–365
+**Deprecated since 12.4.0:** the BCP no longer creates or lists invite codes; the
+admin API below keeps working until the next major version. An installation that
+requires a code keeps requiring it until an admin switches that off.
+
+Codes are created with `POST /invites` and an optional label, a validity (1–365
 days, default 14) and a number of uses (1–1000, default 1). The code (16
 characters, e.g. `7KQ2-M9XA-…`, 80 bits) is shown **once** — only its sha256 and
 the last four characters are stored. A code is valid while it is not revoked,

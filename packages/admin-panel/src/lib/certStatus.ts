@@ -34,24 +34,6 @@ export function canStartAcme(cert: RetryableCert, now: number = Date.now()): boo
   return true;
 }
 
-/** Tooltip / aria label of the renew-or-retry button. */
-export function acmeActionLabel(cert: RetryableCert & { expiresAt?: string | null; autoRenew?: boolean }, now: number = Date.now()): string {
-  if (cert.status === 'PENDING' || cert.status === 'RENEWING') {
-    return isStaleInProgress(cert, now)
-      ? 'Vorgang hängt (Server-Neustart?) — erneut versuchen'
-      : cert.status === 'PENDING' ? 'Let\'s Encrypt-Anfrage läuft — bitte warten' : 'Erneuerung läuft…';
-  }
-  if (cert.status === 'ERROR') {
-    return cert.issuedAt ? 'Letzte Erneuerung fehlgeschlagen — erneut versuchen' : 'Ausstellung fehlgeschlagen — erneut versuchen';
-  }
-  if (cert.status === 'EXPIRED') return 'Abgelaufen — jetzt erneuern';
-  if (cert.status === 'EXPIRING') {
-    const days = cert.expiresAt ? Math.floor((new Date(cert.expiresAt).getTime() - now) / 86_400_000) : null;
-    return `Läuft in ${days ?? '?'} Tagen ab — jetzt erneuern${cert.autoRenew ? ' (Auto-Renew aktiv)' : ''}`;
-  }
-  return 'Jetzt erneuern';
-}
-
 /** What the admin should do, per classified error code (German, like the page). */
 const HINTS: Record<string, string> = {
   'connection':          'Let\'s Encrypt erreicht den Server nicht auf Port 80. Prüfen: Port 80 in Firewall/Router freigegeben und auf CoreMail weitergeleitet (Docker: Host-Port 80 → Container-Port 3000).',

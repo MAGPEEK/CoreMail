@@ -6,6 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
+- **v12.4.0** — Übersichtlichere Seiten für Berechtigungen, Warteschlangen, Zertifikate, Backup, MCP und Selbstregistrierung; Rolle und Bereich in einem Schritt; Fehler der Warteschlange behoben; neuer MCP-Standard ([Release Notes](releases/v12.4.0.md)).
 - **v12.3.0** — Audit-Log nach Tagen und in klaren Worten, mit Ansichten, einer Suche und Details mit altem und neuem Wert ([Release Notes](releases/v12.3.0.md)).
 - **v12.2.0** — Systemprotokolle nach Tagen und in klaren Worten, mit Ansichten und zusammengefassten Abweisungen; der Aufbewahrungslauf bricht nicht mehr an der Zeitgrenze ab ([Release Notes](releases/v12.2.0.md)).
 - **v12.1.0** — Alle Sicherungen auf dem externen Speicher (S3-kompatibel, Azure Blob oder eingebundener Ordner): Umzug mit Gegenlesen und Fortschritt, Rückweg, Leeren des alten Speichers als eigener Schritt ([Release Notes](releases/v12.1.0.md)).
