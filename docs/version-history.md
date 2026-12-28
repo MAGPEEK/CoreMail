@@ -6,6 +6,7 @@ Highlights of each CoreMail release, newest first. Every change is listed in the
 
 ## Recent releases
 
+- **v12.3.0** — Audit log by day in plain words, with views, one search and details with old and new values ([release notes](releases/v12.3.0.md)).
 - **v12.2.0** — System logs by day in plain words, with views and grouped refusals; retention runs no longer end with a transaction timeout ([release notes](releases/v12.2.0.md)).
 - **v12.1.0** — All backups on the external storage (S3-compatible, Azure Blob or mounted folder): move with read-back and progress, way back, clearing the old storage as a step of its own ([release notes](releases/v12.1.0.md)).
 - **v12.0.0** — Breaking: Object Lock for backups removed. Synology C2 Object Storage as external storage, check of the external storage on demand, storage tab tidied to two cards, storage detection over all nodes of a store, deleted backups go with all versions on buckets that keep them ([release notes](releases/v12.0.0.md)).

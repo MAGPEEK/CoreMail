@@ -11,6 +11,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+---
+
+## [12.3.0] — 2026-12-28 — Audit log in plain words
+
 ### Added
 - Audit log: views for failed actions, access to other people's mailboxes and the AI interface, a filter by person, and
   a search that also finds the words shown on the page and IP addresses.
