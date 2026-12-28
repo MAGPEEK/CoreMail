@@ -18,7 +18,6 @@ export const monitoringDe = {
   mox_q_load_error:          'Die Nachrichten konnten nicht geladen werden',
 
   // Systemprotokolle
-  mox_logs_desc:             'Protokolleinträge aller Dienste durchsuchen und die Protokollstufe je Dienst festlegen.',
   mox_logs_load_error:       'Die Protokolleinträge konnten nicht geladen werden',
 
   // Nachrichtenverfolgung
@@ -119,7 +118,6 @@ export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
   mox_q_flush_message:       'All messages in this section are removed permanently.',
   mox_q_load_error:          'The messages could not be loaded',
 
-  mox_logs_desc:             'Search the log entries of all services and set the log level per service.',
   mox_logs_load_error:       'The log entries could not be loaded',
 
   mox_mt_desc:               'Trace the delivery path of individual messages.',

@@ -14,6 +14,7 @@ export const LOG_LEVEL_SERVICES: ReadonlyArray<{ key: string; aliases: readonly 
   { key: 'imap-server',     aliases: ['imap'] },
   { key: 'pop3-server',     aliases: ['pop3'] },
   { key: 'jmap-server',     aliases: ['jmap'] },
+  { key: 'mapi-server',     aliases: ['mapi'] },
   { key: 'activesync',      aliases: ['eas'] },
   { key: 'caldav-server',   aliases: ['caldav', 'carddav', 'dav'] },
   { key: 'autodiscover',    aliases: [] },

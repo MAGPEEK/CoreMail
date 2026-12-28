@@ -12,6 +12,7 @@ import { logRetentionDe, logRetentionEn } from './ux/logRetention.ts';
 import { retentionEvidenceDe, retentionEvidenceEn } from './ux/retentionEvidence.ts';
 import { displayScaleDe, displayScaleEn } from './ux/displayScale.ts';
 import { mailFlowLogDe, mailFlowLogEn } from './ux/mailFlowLog.ts';
+import { systemLogsDe, systemLogsEn } from './ux/systemLogs.ts';
 import { mfaSetupDe, mfaSetupEn } from './ux/mfaSetup.ts';
 import { backupsDe, backupsEn } from './ux/backups.ts';
 
@@ -370,6 +371,7 @@ const de = {
   ...retentionEvidenceDe,
   ...displayScaleDe,
   ...mailFlowLogDe,
+  ...systemLogsDe,
   ...mfaSetupDe,
   ...httpsCheckDe,
   ...proxyHintsDe,
@@ -781,24 +783,12 @@ const de = {
   domain_edit_title_btn:    'Domain bearbeiten',
 
   // ── Logs (LogsPage) ───────────────────────────────────────────────────────
-  log_page_title:           'System-Protokolle',
-  log_filter_all_levels:    'Alle Level',
-  log_filter_service:       'Service filtern…',
-  log_filter_message:       'Nachricht suchen…',
-  log_entries:              'Einträge',
-  log_col_time:             'Zeit',
-  log_col_level:            'Level',
-  log_col_service:          'Service',
-  log_col_message:          'Nachricht',
   log_empty:                'Keine Protokolleinträge',
   log_filter_ack:           'Bestätigungsstatus',
-  log_filter_ack_all:       'Alle',
   log_filter_ack_open:      'Offen',
   log_filter_ack_done:      'Bestätigt',
   log_ack_badge:            'Bestätigt',
   log_ack_by:               'Bestätigt von',
-  log_levels_title:         'Log-Level pro Dienst',
-  log_levels_hint:          'Gilt sofort für den laufenden Dienst. „Standard" = Wert aus LOG_LEVEL bzw. der Einstellung für alle Dienste; nach dem Zurücksetzen gilt ein entfernter Wert bis zum Neustart des Dienstes weiter, falls kein anderer greift.',
   log_levels_default:       'Standard',
   log_levels_all_services:  'Alle Dienste (*)',
   log_levels_reset:         'Zurücksetzen',
@@ -2077,6 +2067,7 @@ const en: { [K in keyof DE]: string } = {
   ...retentionEvidenceEn,
   ...displayScaleEn,
   ...mailFlowLogEn,
+  ...systemLogsEn,
   ...mfaSetupEn,
   ...httpsCheckEn,
   ...proxyHintsEn,
@@ -2487,24 +2478,12 @@ const en: { [K in keyof DE]: string } = {
   domain_edit_title_btn:    'Edit domain',
 
   // ── Logs (LogsPage) ───────────────────────────────────────────────────────
-  log_page_title:           'System Logs',
-  log_filter_all_levels:    'All levels',
-  log_filter_service:       'Filter by service…',
-  log_filter_message:       'Search message…',
-  log_entries:              'entries',
-  log_col_time:             'Time',
-  log_col_level:            'Level',
-  log_col_service:          'Service',
-  log_col_message:          'Message',
   log_empty:                'No log entries',
   log_filter_ack:           'Acknowledgement status',
-  log_filter_ack_all:       'All',
   log_filter_ack_open:      'Open',
   log_filter_ack_done:      'Acknowledged',
   log_ack_badge:            'Acknowledged',
   log_ack_by:               'Acknowledged by',
-  log_levels_title:         'Log level per service',
-  log_levels_hint:          'Applies to the running service at once. "Default" = LOG_LEVEL or the all-services value; after a reset a removed value stays in effect until the service restarts if no other value applies.',
   log_levels_default:       'Default',
   log_levels_all_services:  'All services (*)',
   log_levels_reset:         'Reset',

@@ -15,7 +15,9 @@ type Row = Record<string, unknown>;
 const upserts: Row[] = [];
 const logQueries: Row[] = [];
 const auditToggle = { on: true };
+const rawCalls: unknown[][] = [];
 installFakePrisma({
+  $raw: { queryRawUnsafe: (...a: unknown[]) => { rawCalls.push(a); return [{ day: '2026-12-27', reason: 'connect-block', count: 38n, first: new Date(0), last: new Date(1), ips: 3n, ip: '192.0.2.1', reply: '421' }]; } },
   user: {
     findUnique: (a) => {
       const q = a as { where: Row; select?: Row };
@@ -76,7 +78,7 @@ const express = (await import('express')).default;
 const core = await import('@coremail/core');
 const { mountAdminRoutes } = await import('./index.js');
 const { dashboardSections } = await import('./dashboard.js');
-const { buildLogsWhere, LogsQuerySchema } = await import('./logs.js');
+const { buildLogsWhere, LogsQuerySchema, wantsGroups } = await import('./logs.js');
 const { auditFilterError, auditPage } = await import('./audit-log.js');
 const { pageFiltered, tracePage, traceWhere } = await import('./message-trace.js');
 const { ALWAYS_AUDIT, auditNow, buildAction, invalidateAuditCache } = await import('../../lib/audit.js');
@@ -131,6 +133,32 @@ test('logs: MAIL_FLOW entries only with compliance access; free-text service fil
   assert.equal(LogsQuerySchema.safeParse({ from: 'yesterday-ish' }).success, false);
   assert.equal(LogsQuerySchema.safeParse({ limit: '0' }).success, false);
   assert.equal(LogsQuerySchema.safeParse({ offset: '-5' }).success, false);
+});
+
+test('12.2 logs: views, reason, search in the client address', () => {
+  const where = (q: Row, mail = true) => buildLogsWhere(LogsQuerySchema.parse(q), mail);
+  assert.deepEqual(where({ view: 'problems' }), { level: { in: ['ERROR', 'WARN'] } });
+  assert.deepEqual(where({ view: 'problems' }, false)['category'], { notIn: ['MAIL_FLOW', 'SMTP_REJECT'] });
+  assert.deepEqual(where({ view: 'rejected' })['category'], { in: ['SMTP_REJECT'] });
+  for (const view of ['rejected', 'mail']) assert.deepEqual(where({ view }, false)['category'], { in: [] }, 'mail data stays hidden');
+  assert.deepEqual(where({ view: 'security' }, false)['category'], { in: ['SECURITY', 'AUTODISCOVER_AUTH'] });
+  assert.deepEqual(where({ reason: 'quota' })['metadata'], { path: ['reason'], equals: 'quota' });
+  assert.equal((where({ q: '192.0.2.1' })['OR'] as Row[]).length, 2);
+  assert.equal(LogsQuerySchema.safeParse({ groupTz: "UTC'; drop" }).success, false);
+  assert.equal(wantsGroups(LogsQuerySchema.parse({ groupTz: 'Europe/Berlin' }), true), true);
+  assert.equal(wantsGroups(LogsQuerySchema.parse({ groupTz: 'Europe/Berlin' }), false), false);
+  assert.equal(wantsGroups(LogsQuerySchema.parse({ groupTz: 'Europe/Berlin', q: 'x' }), true), false);
+});
+
+test('12.2 logs route: rejections as groups only with compliance access', async () => {
+  rawCalls.length = 0; logQueries.length = 0;
+  const org = await call('GET', '/logs?groupTz=Europe/Berlin', 'ORGANIZATION_MANAGEMENT');
+  assert.equal((org.json['rejections'] as Row[])[0]!['count'], 38);
+  assert.deepEqual((logQueries[0]!['where'] as Row)['category'], { not: 'SMTP_REJECT' });
+  const view = await call('GET', '/logs?groupTz=Europe/Berlin', 'VIEW_ONLY_ORG');
+  assert.equal(view.status, 200);
+  assert.equal('rejections' in view.json, false);
+  assert.equal(rawCalls.length, 1);
 });
 
 test('logs route: invalid date → 400 (not a Prisma 500); VIEW_ONLY_ORG query hides MAIL_FLOW', async () => {

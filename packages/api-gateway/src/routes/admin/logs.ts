@@ -13,6 +13,15 @@ const LEVELS = ['ERROR', 'WARN', 'INFO', 'DEBUG'] as const;
 /** An ISO date / date-time string that parses to a valid Date. */
 const dateParam = z.string().refine((s) => !Number.isNaN(new Date(s).getTime()), 'Invalid date');
 
+/** An IANA time zone name the runtime knows ("Europe/Berlin"). */
+const timeZone = z.string().max(64).refine((tz) => {
+  try { new Intl.DateTimeFormat('en', { timeZone: tz }); return /^[A-Za-z]/.test(tz); } catch { return false; }
+}, 'Invalid time zone');
+
+/** 12.2: the views of the log page. */
+const VIEWS = ['problems', 'rejected', 'mail', 'security'] as const;
+const SECURITY_CATEGORIES = ['SECURITY', 'AUTODISCOVER_AUTH'];
+
 export const LogsQuerySchema = z.object({
   service: z.string().max(64).optional(),
   level: z.enum(LEVELS).optional(),
@@ -24,6 +33,12 @@ export const LogsQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
   // 10.12: open = not acknowledged yet, acknowledged = acknowledged, all = both
   ack: z.enum(['open', 'acknowledged', 'all']).default('all'),
+  view: z.enum(VIEWS).optional(),
+  // reason class of an SMTP rejection (storage smtp-rejections.ts)
+  reason: z.string().max(40).optional(),
+  // 12.2: a time zone asks for the SMTP rejections as one line per day and reason (`rejections`) instead of
+  // one entry each; only without a filter that looks for single entries
+  groupTz: timeZone.optional(),
 });
 
 /**
@@ -32,6 +47,8 @@ export const LogsQuerySchema = z.object({
  */
 export const MAIL_DATA_CATEGORIES = ['MAIL_FLOW', 'SMTP_REJECT'] as const;
 const HIDDEN_MAIL_DATA = { notIn: [...MAIL_DATA_CATEGORIES] };
+const SMTP_REJECT = 'SMTP_REJECT';
+const ACK_LEVELS: Array<'ERROR' | 'WARN'> = ['ERROR', 'WARN'];
 
 /**
  * Prisma `where` for the log viewer. MAIL_FLOW entries name sender, recipient
@@ -44,11 +61,16 @@ export function buildLogsWhere(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlo
   if (q.service) where['service'] = { contains: q.service, mode: 'insensitive' };
   if (q.level) where['level'] = q.level;
   if (q.category) where['category'] = q.category;
+  if (q.view === 'problems') where['level'] = { in: ACK_LEVELS };
+  const inView = q.view === 'rejected' ? [SMTP_REJECT] : q.view === 'mail' ? ['MAIL_FLOW'] : q.view === 'security' ? SECURITY_CATEGORIES : null;
+  if (inView) where['category'] = { in: canSeeMailFlow || q.view === 'security' ? inView : [] };
+  if (q.reason) where['metadata'] = { path: ['reason'], equals: q.reason };
   if (!canSeeMailFlow) {
     if ((MAIL_DATA_CATEGORIES as readonly string[]).includes(q.category ?? '')) where['category'] = { in: [] };
-    else if (!q.category) where['category'] = HIDDEN_MAIL_DATA;
+    else if (!q.category && !inView) where['category'] = HIDDEN_MAIL_DATA;
   }
-  if (q.q) where['message'] = { contains: q.q, mode: 'insensitive' };
+  // the client address of a mail stands only in the metadata
+  if (q.q) where['OR'] = [{ message: { contains: q.q, mode: 'insensitive' } }, { metadata: { path: ['client', 'ip'], string_contains: q.q } }];
   if (q.ack === 'open') where['acknowledgedAt'] = null;
   else if (q.ack === 'acknowledged') where['acknowledgedAt'] = { not: null };
   if (q.from || q.to) {
@@ -60,6 +82,56 @@ export function buildLogsWhere(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlo
   return where;
 }
 
+/** SMTP rejections are shown in groups only where nothing asks for single entries. */
+export function wantsGroups(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlow: boolean): boolean {
+  return !!q.groupTz && canSeeMailFlow && !q.view && !q.category && !q.level && !q.q && !q.reason && q.ack === 'all';
+}
+
+export interface RejectionGroup {
+  /** Day in the time zone of the request (YYYY-MM-DD). */
+  day: string;
+  reason: string;
+  count: number;
+  first: Date;
+  last: Date;
+  /** Number of client addresses, the most frequent one and the most frequent reply. */
+  ips: number;
+  ip: string | null;
+  reply: string | null;
+}
+
+// $1 time zone, $2 from, $3 to, $4 service pattern, $5 since, $6 before (each may be null, except $1)
+const REJECTION_GROUPS_SQL = `
+  SELECT day, reason, sum(n)::bigint AS count, min(ts) AS first, max(ts) AS last,
+         count(DISTINCT ip) AS ips, mode() WITHIN GROUP (ORDER BY ip) AS ip, mode() WITHIN GROUP (ORDER BY reply) AS reply
+  FROM (
+    SELECT timestamp AS ts, to_char(timestamp AT TIME ZONE 'UTC' AT TIME ZONE $1::text, 'YYYY-MM-DD') AS day,
+           coalesce(metadata->>'reason', 'other') AS reason,
+           CASE WHEN jsonb_typeof(metadata->'suppressed') = 'number' THEN (metadata->>'suppressed')::numeric ELSE 1 END AS n,
+           metadata#>>'{source,ip}' AS ip, metadata->>'reply' AS reply
+    FROM system_logs
+    WHERE category = 'SMTP_REJECT'
+      AND ($2::timestamp IS NULL OR timestamp >= $2::timestamp)
+      AND ($3::timestamp IS NULL OR timestamp <= $3::timestamp)
+      AND ($4::text IS NULL OR service ILIKE $4::text)
+  ) r
+  GROUP BY day, reason
+  HAVING ($5::timestamp IS NULL OR max(ts) >= $5::timestamp) AND ($6::timestamp IS NULL OR max(ts) < $6::timestamp)
+  ORDER BY max(ts) DESC`;
+
+/**
+ * The SMTP rejections per day and reason whose last entry lies in [since, before). A summary row of the recorder
+ * ("N more not stored") counts as N. The timestamps are stored in UTC without a zone.
+ */
+export async function rejectionGroups(q: z.infer<typeof LogsQuerySchema>, since: Date | null, before: Date | null): Promise<RejectionGroup[]> {
+  const rows = await prisma.$queryRawUnsafe<Array<Omit<RejectionGroup, 'count' | 'ips'> & { count: bigint; ips: bigint }>>(
+    REJECTION_GROUPS_SQL, q.groupTz,
+    q.from ? new Date(q.from) : null, q.to ? new Date(q.to) : null,
+    q.service ? `%${q.service.replace(/[\\%_]/g, '\\$&')}%` : null, since, before,
+  );
+  return rows.map((r) => ({ ...r, count: Number(r.count), ips: Number(r.ips) }));
+}
+
 // GET /api/v1/admin/logs
 adminLogsRouter.get('/', async (req: Request, res: Response) => {
   const parsed = LogsQuerySchema.safeParse(req.query);
@@ -68,17 +140,27 @@ adminLogsRouter.get('/', async (req: Request, res: Response) => {
     return;
   }
   const { limit, offset } = parsed.data;
-  const where = buildLogsWhere(parsed.data, areaAccess(req.apiUser?.role, 'compliance') !== null);
+  const canSeeMailFlow = areaAccess(req.apiUser?.role, 'compliance') !== null;
+  const where = buildLogsWhere(parsed.data, canSeeMailFlow);
+  const grouped = wantsGroups(parsed.data, canSeeMailFlow);
+  if (grouped) where['category'] = { not: SMTP_REJECT };
 
-  const [logs, total] = await Promise.all([
+  // grouped: also the entry before this page, the upper bound of the groups that belong to it
+  const lead = grouped && offset > 0 ? 1 : 0;
+  const [found, total] = await Promise.all([
     prisma.systemLog.findMany({
       where,
-      orderBy: { timestamp: 'desc' },
-      take: limit,
-      skip: offset,
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      take: limit + lead,
+      skip: offset - lead,
     }),
     prisma.systemLog.count({ where }),
   ]);
+  const logs = found.slice(lead);
+  const lastPage = offset + limit >= total;
+  const rejections = grouped
+    ? await rejectionGroups(parsed.data, lastPage ? null : logs.at(-1)?.timestamp ?? null, lead ? found[0]?.timestamp ?? null : null)
+    : undefined;
   // "who acknowledged": the acknowledging admin's email (null once the account is gone)
   const ackIds = [...new Set(logs.map((l) => l.acknowledgedById).filter((id): id is string => !!id))];
   const emails = new Map<string, string>();
@@ -89,15 +171,20 @@ adminLogsRouter.get('/', async (req: Request, res: Response) => {
   res.json({
     logs: logs.map((l) => ({ ...l, acknowledgedBy: l.acknowledgedById ? emails.get(l.acknowledgedById) ?? null : null })),
     total, limit, offset,
+    ...(rejections ? { rejections } : {}),
   });
+});
+
+// GET /api/v1/admin/logs/services: the services that have entries the caller may see (choices of the filter)
+adminLogsRouter.get('/services', async (req: Request, res: Response) => {
+  const rows = await prisma.systemLog.groupBy({ by: ['service'], where: visibleWhere(req), orderBy: { service: 'asc' } });
+  res.json({ services: rows.map((r) => r.service) });
 });
 
 // ── 10.12: acknowledge ERROR/WARN entries (dashboard "Letzte Fehler") ─────────
 // Write access to the servers area (router guard). An admin acknowledges only
 // entries the log viewer shows them: MAIL_FLOW entries need compliance access.
 // Idempotent: `acknowledgedAt: null` in every update keeps the first acknowledger.
-
-const ACK_LEVELS: Array<'ERROR' | 'WARN'> = ['ERROR', 'WARN'];
 
 export const AcknowledgeBodySchema = z.union([
   z.object({ ids: z.array(z.string().min(1).max(64)).min(1).max(100) }).strict(),

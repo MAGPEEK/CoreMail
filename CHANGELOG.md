@@ -11,6 +11,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- System logs: views for errors and warnings, refused mail, messages and security events; one search over the text and the client address; a period and a service filter. `GET /admin/logs` takes `view`, `reason` and `groupTz`, new `GET /admin/logs/services`.
+- System logs: refused connections and messages are one line per day and reason with the count, the most frequent address and reply; "Einzeln anzeigen" lists them.
+
+### Changed
+
+- System logs: the list is divided by days, every entry is one line in plain words and opens its details. The log levels moved behind the button "Protokollstufen" and include `mapi-server`.
+
 ---
 
 ## [12.1.0] — 2026-12-27 — All backups on the external storage

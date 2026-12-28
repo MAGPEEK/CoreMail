@@ -13,5 +13,6 @@ test('effective log level: exact name, then alias, then wildcard', () => {
 test('every service with a runtime log level is listed once', () => {
   const keys = LOG_LEVEL_SERVICES.map((s) => s.key);
   assert.equal(new Set(keys).size, keys.length);
+  assert.ok(keys.includes('mapi-server'));
   assert.ok(keys.includes('api-gateway') && keys.includes('backup-service'));
 });

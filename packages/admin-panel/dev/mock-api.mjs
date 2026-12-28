@@ -230,6 +230,10 @@ function route(method, url, body) {
     const actions = { recipients: ['resetPassword', 'toggleActive', 'revokeSessions'], servers: ['backupMailboxData'] };
     return { role: 'ORGANIZATION_MANAGEMENT', areas, actions, scope: { kind: 'organisation' }, mfaVerified: true };
   }
+  if (path === '/admin/logs/levels') return { '*': 'info', smtp: 'debug' };
+  if (path === '/admin/logs/services') return { services: ['api-gateway', 'autodiscover', 'smtp-server'] };
+  if (path.startsWith('/admin/logs/') && path.endsWith('/acknowledge')) { state.acked = true; return { ok: true }; }
+  if (path === '/admin/logs') return logs(new URLSearchParams(url.split('?')[1]));
   if (path === '/admin/mailboxes') return state.users;
   if ((m = path.match(/^\/admin\/mailboxes\/([^/]+)$/))) {
     const u = state.users.find((x) => x.id === m[1]);
@@ -496,6 +500,32 @@ const MOCK_ENTRIES = {
   notes: ['Besprechung', 'Einkaufsliste', 'Zugang Gebäude'].map((title, i) => ({ path: `notes/n${i}.json`, type: 'note', title, detail: 'Notizen', date: dayAt(3 + i), trashed: i === 1, size: 900 })),
   tasks: ['Angebot prüfen', 'Rechnung senden', 'Rückruf'].map((title, i) => ({ path: `tasks/t${i}.json`, type: 'task', title, detail: i ? 'Aufgaben' : 'Release · Version 11', date: i ? dayAt(-i) : null, trashed: false, size: 700 })),
 };
+
+/** System log page (12.2): one entry of every kind, rejections grouped unless they are asked for. */
+function logs(params) {
+  const ago = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const e = (id, h, level, category, message, metadata, service = 'smtp-server') => ({
+    id, timestamp: ago(h), level, service, category, message, metadata, acknowledgedAt: null, acknowledgedBy: null });
+  const mail = (from, to, status, subject) => ({ status, envelope: { from }, email: { to: { address: [to] }, subject }, trace: { id: '0f3c9a' } });
+  const all = [
+    e('l1', 0.2, 'INFO', 'MAIL_FLOW', 'delivered', mail('anna@example.org', 'info@firma.test', 'DELIVERED', 'Angebot für das zweite Quartal')),
+    { ...e('l2', 0.6, 'ERROR', 'SYSTEM', 'Log retention run failed: connection terminated unexpectedly', null, 'api-gateway'), ...(state.acked ? { acknowledgedAt: ago(0), acknowledgedBy: 'admin@firma.test' } : {}) },
+    e('l3', 1.1, 'WARN', 'SECURITY', 'Address 203.0.113.9 locked for 60 minutes after 12 failed sign-ins', { client: { ip: '203.0.113.9' } }),
+    e('l4', 26, 'INFO', 'MAIL_FLOW', 'accepted', mail('newsletter-with-a-very-long-local-part@mailing.some-long-domain.example', 'buchhaltung-und-rechnungswesen@firma.test', 'JUNK', 'Newsletter')),
+    e('l5', 27, 'INFO', 'AUTODISCOVER_AUTH', 'Sign-in refused for info@firma.test', { client: { ip: '198.51.100.4' } }, 'autodiscover'),
+    ...[50, 51, 52].map((h, i) => e(`r${i}`, h, 'INFO', 'SMTP_REJECT', '421 4.7.0 Service not available', { reason: 'connect-block', reply: '421 4.7.0 Service not available', source: { ip: '192.0.2.77' }, helo: 'mail.example.net' })),
+  ];
+  const view = params.get('view'), reason = params.get('reason'), q = (params.get('q') ?? '').toLowerCase();
+  const cats = { rejected: ['SMTP_REJECT'], mail: ['MAIL_FLOW'], security: ['SECURITY', 'AUTODISCOVER_AUTH'] }[view];
+  const grouped = !q && !reason && (!view || view === 'rejected') && params.has('groupTz');
+  const list = all.filter((x) => (!cats || cats.includes(x.category)) && (view !== 'problems' || x.level !== 'INFO')
+    && (!grouped || x.category !== 'SMTP_REJECT') && (!q || JSON.stringify(x).toLowerCase().includes(q)));
+  const day = (h) => new Date(Date.now() - h * 3_600_000).toLocaleDateString('sv-SE');
+  const group = (h, why, count, reply) => ({ day: day(h), reason: why, count, first: ago(h), last: ago(h), ips: 9, ip: '192.0.2.77', reply });
+  return { logs: list, total: list.length, ...(grouped ? { rejections: [
+    group(0.4, 'connect-block', 38, '421 4.7.0 Service not available'), group(0.9, 'greylisting', 6, '451 4.7.1 Try again later'),
+    group(25, 'connect-block', 1204, '421 4.7.0 Service not available'), group(50, 'suppressed', 312, null)] } : {}) };
+}
 
 function itemRoutes(method, path, query, body) {
   const error = (status, code, extra = {}) => new Reply(status, { error: `Mock: ${code}`, code, ...extra });
