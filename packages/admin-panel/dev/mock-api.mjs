@@ -512,7 +512,7 @@ function logs(params) {
     { ...e('l2', 0.6, 'ERROR', 'SYSTEM', 'Log retention run failed: connection terminated unexpectedly', null, 'api-gateway'), ...(state.acked ? { acknowledgedAt: ago(0), acknowledgedBy: 'admin@firma.test' } : {}) },
     e('l3', 1.1, 'WARN', 'SECURITY', 'Address 203.0.113.9 locked for 60 minutes after 12 failed sign-ins', { client: { ip: '203.0.113.9' } }),
     e('l4', 26, 'INFO', 'MAIL_FLOW', 'accepted', mail('newsletter-with-a-very-long-local-part@mailing.some-long-domain.example', 'buchhaltung-und-rechnungswesen@firma.test', 'JUNK', 'Newsletter')),
-    e('l5', 27, 'INFO', 'AUTODISCOVER_AUTH', 'Sign-in refused for info@firma.test', { client: { ip: '198.51.100.4' } }, 'autodiscover'),
+    e('l5', 27, 'INFO', 'AUTODISCOVER_AUTH', 'Sign-in refused for info@firma.test', { ip: '198.51.100.4' }, 'autodiscover'),
     ...[50, 51, 52].map((h, i) => e(`r${i}`, h, 'INFO', 'SMTP_REJECT', '421 4.7.0 Service not available', { reason: 'connect-block', reply: '421 4.7.0 Service not available', source: { ip: '192.0.2.77' }, helo: 'mail.example.net' })),
   ];
   const view = params.get('view'), reason = params.get('reason'), q = (params.get('q') ?? '').toLowerCase();

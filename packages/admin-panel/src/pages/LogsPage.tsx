@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { ChevronDown, ChevronLeft, ChevronRight, Loader2, RotateCcw, Search, X } from 'lucide-react';
@@ -155,7 +155,13 @@ export function LogsPage() {
       if (only) {
         const { from, to } = dayBounds(only.day);
         params.set('from', from); params.set('to', to); params.set('reason', only.reason);
-      } else if (LOG_RANGES[range]) params.set('from', new Date(Date.now() - LOG_RANGES[range] * 86_400_000).toISOString());
+      } else if (range === '24h') params.set('from', new Date(Date.now() - 86_400_000).toISOString());
+      else if (LOG_RANGES[range]) {
+        // whole days, so the count of a grouped line is the count of its day
+        const start = new Date();
+        start.setDate(start.getDate() - LOG_RANGES[range]);
+        params.set('from', dayBounds(localDay(start)).from);
+      }
       return api.get<LogsResponse>(`/admin/logs?${params}`);
     },
     refetchInterval: 15_000,
@@ -176,6 +182,10 @@ export function LogsPage() {
   });
 
   const total = data?.total ?? 0;
+  // the list got shorter than the page in view (entries acknowledged or expired): back to its last page
+  useEffect(() => {
+    if (data && offset > 0 && offset >= data.total) setOffset(Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1) * PAGE_SIZE);
+  }, [data, offset]);
   const days = logDays(data?.logs ?? [], data?.rejections ?? []);
   const toggle = (key: string) => setOpen((o) => (o === key ? null : key));
   const time = (iso: string) => new Date(iso).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });

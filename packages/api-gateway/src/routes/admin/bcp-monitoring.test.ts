@@ -143,7 +143,7 @@ test('12.2 logs: views, reason, search in the client address', () => {
   for (const view of ['rejected', 'mail']) assert.deepEqual(where({ view }, false)['category'], { in: [] }, 'mail data stays hidden');
   assert.deepEqual(where({ view: 'security' }, false)['category'], { in: ['SECURITY', 'AUTODISCOVER_AUTH'] });
   assert.deepEqual(where({ reason: 'quota' })['metadata'], { path: ['reason'], equals: 'quota' });
-  assert.equal((where({ q: '192.0.2.1' })['OR'] as Row[]).length, 2);
+  assert.equal((where({ q: '192.0.2.1' })['OR'] as Row[]).length, 3);
   assert.equal(LogsQuerySchema.safeParse({ groupTz: "UTC'; drop" }).success, false);
   assert.equal(wantsGroups(LogsQuerySchema.parse({ groupTz: 'Europe/Berlin' }), true), true);
   assert.equal(wantsGroups(LogsQuerySchema.parse({ groupTz: 'Europe/Berlin' }), false), false);

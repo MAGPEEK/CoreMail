@@ -18,6 +18,7 @@ test('entry in words: mail, rejection, warning, unknown metadata', () => {
   const warn = describeEntry(entry({ level: 'WARN', category: 'MAIL_FLOW', metadata: null }));
   assert.deepEqual([warn.tone, warn.type, warn.text], ['warning', 'slg_warning', 'raw']);
   assert.equal(describeEntry(entry({ metadata: 'text' })).text, 'raw');
+  assert.equal(describeEntry(entry({ category: 'AUTODISCOVER_AUTH', metadata: { ip: '192.0.2.9' } })).facts[0]!.value, '192.0.2.9');
 });
 
 test('days: entries and groups in one order; a day with groups only is shown', () => {

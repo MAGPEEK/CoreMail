@@ -11,7 +11,7 @@ import { loadPreferences } from './preferences-store.js';
 const log = createLogger('api:empty-folder');
 export const TRASH_FOLDER = 'Trash';
 
-/** 10.9.6: one short transaction per batch — a single one hit the 5 s interactive timeout. */
+/** 10.9.6: one short transaction per batch — a single one would hit the interactive timeout. */
 export const EMPTY_FOLDER_BATCH = 500;
 
 /**

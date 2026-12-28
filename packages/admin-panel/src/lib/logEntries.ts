@@ -57,7 +57,7 @@ export function describeEntry(e: LogEntry): EntryText {
   const from = at(m, 'envelope', 'from') || at(m, 'email', 'from', 'address');
   const to = at(m, 'email', 'to', 'address');
   const route = to ? `${from || '<>'} → ${to}` : from;
-  const ip = at(m, 'source', 'ip') || at(m, 'client', 'ip');
+  const ip = at(m, 'source', 'ip') || at(m, 'client', 'ip') || at(m, 'ip');
   const reject = e.category === 'SMTP_REJECT';
   const reason = at(m, 'reason');
   const suppressed = reason === 'suppressed';

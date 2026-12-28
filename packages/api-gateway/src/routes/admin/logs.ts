@@ -70,7 +70,7 @@ export function buildLogsWhere(q: z.infer<typeof LogsQuerySchema>, canSeeMailFlo
     else if (!q.category && !inView) where['category'] = HIDDEN_MAIL_DATA;
   }
   // the client address of a mail stands only in the metadata
-  if (q.q) where['OR'] = [{ message: { contains: q.q, mode: 'insensitive' } }, { metadata: { path: ['client', 'ip'], string_contains: q.q } }];
+  if (q.q) where['OR'] = [{ message: { contains: q.q, mode: 'insensitive' } }, { metadata: { path: ['client', 'ip'], string_contains: q.q } }, { metadata: { path: ['ip'], string_contains: q.q } }];
   if (q.ack === 'open') where['acknowledgedAt'] = null;
   else if (q.ack === 'acknowledged') where['acknowledgedAt'] = { not: null };
   if (q.from || q.to) {
@@ -111,12 +111,12 @@ const REJECTION_GROUPS_SQL = `
            metadata#>>'{source,ip}' AS ip, metadata->>'reply' AS reply
     FROM system_logs
     WHERE category = 'SMTP_REJECT'
-      AND ($2::timestamp IS NULL OR timestamp >= $2::timestamp)
-      AND ($3::timestamp IS NULL OR timestamp <= $3::timestamp)
+      AND ($2::timestamptz IS NULL OR timestamp >= $2::timestamptz AT TIME ZONE 'UTC')
+      AND ($3::timestamptz IS NULL OR timestamp <= $3::timestamptz AT TIME ZONE 'UTC')
       AND ($4::text IS NULL OR service ILIKE $4::text)
   ) r
   GROUP BY day, reason
-  HAVING ($5::timestamp IS NULL OR max(ts) >= $5::timestamp) AND ($6::timestamp IS NULL OR max(ts) < $6::timestamp)
+  HAVING ($5::timestamptz IS NULL OR max(ts) >= $5::timestamptz AT TIME ZONE 'UTC') AND ($6::timestamptz IS NULL OR max(ts) < $6::timestamptz AT TIME ZONE 'UTC')
   ORDER BY max(ts) DESC`;
 
 /**
