@@ -202,7 +202,7 @@ in `GET /auth/sessions` the client address HAProxy logged, never HAProxy's own; 
 runner sends straight to 18443 (a peer that is not listed) closes the connection without a byte and
 without a TLS handshake; direct TLS without a header still works. Tear down with the same three `-f` files.
 `legacy-clients`: the IMAPS listener refuses a TLS 1.0 client by default, accepts TLS 1.0/1.1 a few
-seconds after „Zusätzlich veraltete TLS-Versionen 1.0/1.1 zulassen (optional)" is switched on (no container restart) and refuses it again
+seconds after „Auch TLS 1.0 und 1.1 zulassen" is switched on (no container restart) and refuses it again
 after switching off; Autodiscover answers 401 Basic first, then IMAP/SMTP with an explicit
 `<Encryption>` (mixed-case path); the device relay refuses an external recipient while off, refuses
 `0.0.0.0/0` and `::ffff:0:0/96`, then (private networks + `<E2E_DOMAIN>`) accepts the external RCPT for that

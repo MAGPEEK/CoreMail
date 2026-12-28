@@ -8,6 +8,7 @@
  * PATCH  /api/v1/admin/services/listeners/:id/toggle              — enable/disable listener
  * DELETE /api/v1/admin/services/listeners/:id                     — delete listener
  * POST   /api/v1/admin/services/listeners/:service/restore-defaults — restore default ports
+ * GET    /api/v1/admin/services/listening                         — 12.5: does every active port really listen?
  * GET    /api/v1/admin/services/https-tls                         — HTTPS proxy TLS policy
  * PUT    /api/v1/admin/services/https-tls                         — allow TLS 1.0/1.1 on HTTPS
  * GET    /api/v1/admin/services/imap-namespaces                   — 10.24: IMAP shared-namespace delimiter
@@ -23,6 +24,8 @@ import { prisma } from '@coremail/storage';
 import { requireArea } from '../../middleware/auth.js';
 import { invalidInputMessage } from '../../lib/zod-message.js';
 import { audit, auditContext } from '../../lib/audit.js';
+import { checkListener, internalPorts } from '../../lib/listener-check.js';
+import { httpsServerState } from '../../tls-proxy.js';
 import { createLogger, getRedisClient, CHANNEL_SERVICE_LISTENERS_RELOAD, CHANNEL_SETTINGS_RELOAD } from '@coremail/core';
 
 const log = createLogger('admin:services');
@@ -33,16 +36,32 @@ adminServicesRouter.use(requireArea('servers'));
 const SERVICE_TYPES = ['SMTP_RECEIVE', 'SMTP_SEND', 'IMAP', 'POP3'] as const;
 type SvcType = typeof SERVICE_TYPES[number];
 
-// Slug → DB enum (URL uses hyphens, DB underscores)
-/** Another listener of the same service already uses this port (409). */
+/** Services that open a port of their own, all in one container (SMTP_SEND rows never listen). */
+const LISTENING: SvcType[] = ['SMTP_RECEIVE', 'IMAP', 'POP3'];
+
+/** Another listener, of any mail service, already uses this port (409). */
 export async function portTaken(service: SvcType, port: number, exceptId?: string): Promise<boolean> {
   const other = await prisma.serviceListener.findFirst({
-    where: { service, port, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+    where: { service: LISTENING.includes(service) ? { in: LISTENING } : service, port, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
     select: { id: true },
   });
   return other !== null;
 }
 
+/** Refuses a port that is in use on this server (409, answered = true). */
+async function refuseTakenPort(res: Response, service: SvcType, port: number, exceptId?: string): Promise<boolean> {
+  if (LISTENING.includes(service) && internalPorts(httpsServerState().port).has(port)) {
+    res.status(409).json({ error: `Port ${port} nutzt der Server selbst` });
+    return true;
+  }
+  if (await portTaken(service, port, exceptId)) {
+    res.status(409).json({ error: `Port ${port} ist bereits vergeben` });
+    return true;
+  }
+  return false;
+}
+
+// Slug → DB enum (URL uses hyphens, DB underscores)
 function slugToEnum(slug: string): SvcType | null {
   const upper = slug.toUpperCase().replace(/-/g, '_');
   return (SERVICE_TYPES as readonly string[]).includes(upper) ? upper as SvcType : null;
@@ -170,10 +189,7 @@ adminServicesRouter.post('/listeners/:service', async (req: Request, res: Respon
     res.status(400).json({ error: invalidInputMessage(parsed.error), details: parsed.error.issues });
     return;
   }
-  if (await portTaken(svc, parsed.data.port)) {
-    res.status(409).json({ error: `Port ${parsed.data.port} ist für diesen Dienst bereits konfiguriert` });
-    return;
-  }
+  if (await refuseTakenPort(res, svc, parsed.data.port)) return;
   const { allowLegacyTls, ...fields } = parsed.data;
   const listener = await prisma.serviceListener.create({
     data: { service: svc, ...fields, allowLegacyTls: allowLegacyTls ?? false },
@@ -194,10 +210,7 @@ adminServicesRouter.put('/listeners/:id', async (req: Request, res: Response) =>
   }
   const existing = await prisma.serviceListener.findUnique({ where: { id }, select: { service: true, allowLegacyTls: true } });
   if (!existing) { res.status(404).json({ error: 'Listener not found' }); return; }
-  if (await portTaken(existing.service as SvcType, parsed.data.port, id)) {
-    res.status(409).json({ error: `Port ${parsed.data.port} ist für diesen Dienst bereits konfiguriert` });
-    return;
-  }
+  if (await refuseTakenPort(res, existing.service as SvcType, parsed.data.port, id)) return;
   const { allowLegacyTls, ...fields } = parsed.data;
   try {
     const listener = await prisma.serviceListener.update({
@@ -287,6 +300,16 @@ adminServicesRouter.post('/listeners/:service/restore-defaults', async (req: Req
     log.error({ err, service: svc }, 'Failed to restore listener defaults');
     res.status(500).json({ error: 'Internal server error' });
   }
+});
+
+// ── GET /listening ────────────────────────────────────────────────────────────
+/** { [listenerId]: 'ok' | 'closed' | 'fallback' } for every active mail port. */
+adminServicesRouter.get('/listening', async (_req: Request, res: Response) => {
+  const rows = await prisma.serviceListener.findMany({
+    where: { active: true, service: { in: LISTENING } }, select: { id: true, address: true, port: true },
+  });
+  const states = await Promise.all(rows.map(async (l) => [l.id, await checkListener(l)] as const));
+  res.set('Cache-Control', 'no-store').json(Object.fromEntries(states));
 });
 
 // ── HTTPS proxy TLS policy ────────────────────────────────────────────────────

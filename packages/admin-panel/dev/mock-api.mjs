@@ -53,6 +53,25 @@ const policyView = (level, id) => ({
   effective: { features: record(FEATURES, true), content: { blockedExtensions: ['exe'], downloadOnlyExtensions: [], maxUploadMb: 25, externalImages: 'ask' } },
   sources: { features: record(FEATURES, 'default'), content: { blockedExtensions: 'default', downloadOnlyExtensions: 'default', maxUploadMb: 'default', externalImages: 'default' } },
 });
+const listeners = [['SMTP_RECEIVE', 25, false], ['SMTP_RECEIVE', 465, true], ['SMTP_RECEIVE', 587, false], ['IMAP', 143, false], ['IMAP', 993, true], ['POP3', 110, false], ['POP3', 995, true]]
+  .map(([service, port, ssl]) => ({ id: `l${port}`, service, port, ssl, address: port === 143 ? '10.0.0.9' : '0.0.0.0', active: true, allowLegacyTls: port === 110 }));
+const access = { imap: 'on', pop3: 'on', smtp: 'on', activesync: 'on', jmap: 'off', dav: 'on', webmail: 'on', mapi: 'on' };
+const protocolOverview = () => {
+  const none = { total: 0, differing: 0, entries: [] };
+  const ports = (service, keep) => listeners.filter((l) => l.service === service && keep(l.port)).map((l) => ({ ...l, tlsMode: l.ssl ? 'tls' : 'starttls' }));
+  const submission = (p) => p === 465 || p === 587;
+  const own = { smtp: ports('SMTP_RECEIVE', submission), imap: ports('IMAP', () => true), pop3: ports('POP3', () => true) };
+  return {
+    protocols: Object.keys(access).map((protocol) => ({
+      protocol, transport: own[protocol] ? 'listener' : 'http', listenerService: { smtp: 'SMTP_RECEIVE', imap: 'IMAP', pop3: 'POP3' }[protocol] ?? null,
+      server: access[protocol], ports: own[protocol] ?? [], activePorts: [], enabledAnywhere: true, warnings: [], notices: [],
+      overrides: { domains: none, users: protocol === 'jmap' ? { total: 1, differing: 1, entries: [{ id: 'u1', name: 'anna@firma.test', setting: 'on', differs: true }] } : none },
+    })),
+    smtpInbound: { ports: ports('SMTP_RECEIVE', (p) => !submission(p)), activePorts: [] },
+    https: { active: true, port: 443, cert: { id: 'c1', name: 'mail.firma.test', trusted: true } }, warnings: [], notices: [],
+  };
+};
+const serviceOptions = { 'https-tls': { allowLegacyTls: false }, 'imap-namespaces': { sharedDotDelimiter: true } };
 const webmailPolicy = { features: record(FEATURES, 'on'), content: { blockedExtensions: ['exe', 'js', 'bat'], downloadOnlyExtensions: [], maxUploadMb: null, externalImages: 'ask' } };
 const globalPolicy = () => {
   const plain = { features: Object.fromEntries(FEATURES.map((k) => [k, webmailPolicy.features[k] === 'on'])), content: webmailPolicy.content };
@@ -317,6 +336,20 @@ function route(method, url, body) {
   if (/\/aliases$/.test(path)) return [];
   if (/\/delegates$/.test(path)) return [];
   if (/\/mail-flow$/.test(path)) return method === 'PUT' ? { ...mailFlow(), ...body } : mailFlow();
+  if (path === '/admin/protocol-access/overview') return protocolOverview();
+  if (path === '/admin/protocol-access' && method === 'PUT') { Object.assign(access, body); return { changedUsers: 42 }; }
+  if (path === '/admin/services/listening') return Object.fromEntries(listeners.filter((l) => l.active).map((l) => [l.id, { 143: 'fallback', 995: 'closed' }[l.port] ?? 'ok']));
+  const option = serviceOptions[path.replace('/admin/services/', '')];
+  if (option) return method === 'PUT' ? Object.assign(option, body) : option;
+  if (path.startsWith('/admin/services/listeners/')) {
+    const [slug, action] = path.replace('/admin/services/listeners/', '').split('/');
+    const l = listeners.find((x) => x.id === slug);
+    if (method === 'POST') listeners.push({ id: `l${body.port}`, service: slug.toUpperCase().replace(/-/g, '_'), ...body });
+    else if (method === 'DELETE') listeners.splice(listeners.indexOf(l), 1);
+    else if (action === 'toggle') l.active = !l.active;
+    else Object.assign(l, body);
+    return {};
+  }
   if (path.startsWith('/admin/protocol-access/')) return protocolView(path.includes('/users/') ? 'user' : 'domain', 'x');
   if (path === '/admin/webmail-policies') {
     if (method === 'PUT') { Object.assign(webmailPolicy.features, body.features); Object.assign(webmailPolicy.content, body.content); }

@@ -74,12 +74,7 @@ export const monitoringDe = {
   mox_srv_col_status:        'Status',
 
   // Protokolle & Clients
-  mox_services_desc:         'Ports und serverweiten Zugriff je Protokoll festlegen.',
-  mox_port_delete_title:     'Port {port} löschen?',
-  mox_port_delete_message:   'Programme können sich über diesen Port nicht mehr verbinden.',
-  mox_webmail_off_title:     'Webmail serverweit ausschalten?',
   mox_webmail_off_message:   'Konten ohne Administratorrolle können sich nicht mehr im Webmail anmelden; Administratoren behalten den Zugang zur Verwaltung.',
-  mox_webmail_off_confirm:   'Ausschalten',
 };
 
 export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
@@ -152,10 +147,5 @@ export const monitoringEn: Record<keyof typeof monitoringDe, string> = {
   mox_srv_col_description:   'Description',
   mox_srv_col_status:        'Status',
 
-  mox_services_desc:         'Set the ports and the server-wide access per protocol.',
-  mox_port_delete_title:     'Delete port {port}?',
-  mox_port_delete_message:   'Programs can no longer connect through this port.',
-  mox_webmail_off_title:     'Switch off webmail server-wide?',
   mox_webmail_off_message:   'Accounts without an admin role can no longer sign in to webmail; admins keep access to the admin panel.',
-  mox_webmail_off_confirm:   'Switch off',
 };

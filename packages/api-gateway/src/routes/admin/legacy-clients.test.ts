@@ -45,7 +45,8 @@ installFakePrisma({
     count: () => 1,
     findFirst: (a) => {
       const w = (a as { where: Row }).where;
-      return listeners.find((l) => l['service'] === w['service'] && l['port'] === w['port']
+      const services = (w['service'] as { in?: string[] }).in ?? [w['service']];
+      return listeners.find((l) => services.includes(l['service'] as string) && l['port'] === w['port']
         && (w['active'] === undefined || l['active'] === w['active'])
         && l['id'] !== (w['NOT'] as Row | undefined)?.['id']) ?? null;
     },
@@ -132,6 +133,15 @@ test('edit listener: an absent flag keeps it, switching it off is audited', asyn
   assert.equal(off.json['allowLegacyTls'], false);
   await flush();
   assert.ok(lastAudit('settings.legacy-tls.disabled'));
+});
+
+test('12.5: a port is used once on the server, whatever the service', async () => {
+  const add = (slug: string, port: number) => call('POST', `/api/v1/admin/services/listeners/${slug}`, 'SERVER_MANAGEMENT', { address: '0.0.0.0', port });
+  assert.equal((await add('imap', 25)).status, 409, 'port of SMTP');
+  assert.equal((await add('imap', 3005)).status, 409, 'port of an internal service');
+  const move = await call('PUT', '/api/v1/admin/services/listeners/l993', 'SERVER_MANAGEMENT', { address: '0.0.0.0', port: 25, ssl: true });
+  assert.equal(move.status, 409);
+  assert.equal((await add('smtp-send', 25)).status, 201, 'sending rows never listen');
 });
 
 test('listener flag must be a boolean', async () => {

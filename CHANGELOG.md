@@ -13,13 +13,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [12.5.0] — 2026-12-28 — Webmail policies
+## [12.5.0] — 2026-12-28 — Webmail policies, protocols and clients
 
 ### Added
 - `GET /admin/webmail-policies/exceptions`: domains and mailboxes with values of their own. The page names them, because
   they keep their value whatever is set for the server (the upload size is capped by it).
+- `GET /admin/services/listening`: does every active mail port really listen? The page "Protocols & clients" says when a
+  port does not answer, or when its IP address does not exist on this server and the port is open on all addresses instead.
 
 ### Changed
+- Admin panel, protocols & clients: one row per protocol with its switch, in three groups; ports, own settings of domains
+  and mailboxes and rare options appear when a row is opened. A new port gets the encryption programs expect on it.
+- Switching off a protocol or a port, deleting an active port or changing its number asks first and names the effect; for
+  port 25: no mail from outside any more.
+- A port that another mail service or the server itself uses is refused with `409`. Before, IMAP could be put on port 25.
 - Admin panel, webmail policies: switches in three groups instead of a table of selection lists; in a domain or
   mailbox own values are bold. The columns "effective" and "reason" are gone.
 - Switching app passwords off asks first: signed-in mail programs are disconnected at once.

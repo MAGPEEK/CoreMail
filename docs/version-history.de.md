@@ -6,7 +6,7 @@ Die Höhepunkte jeder CoreMail-Version, neueste zuerst. Jede Änderung steht im 
 
 ## Letzte Versionen
 
-- **v12.5.0** — Webmail-Richtlinien: übersichtlichere Seite, Ausnahmen von Domains und Postfächern sichtbar, gesperrte Dateitypen auch in der gespeicherten Mail gesperrt ([Release Notes](releases/v12.5.0.md)).
+- **v12.5.0** — Protokolle & Clients: übersichtlichere Seite, die auch die Ports prüft; Webmail-Richtlinien: übersichtlichere Seite, Ausnahmen von Domains und Postfächern sichtbar, gesperrte Dateitypen auch in der gespeicherten Mail gesperrt ([Release Notes](releases/v12.5.0.md)).
 - **v12.4.0** — Übersichtlichere Seiten für Berechtigungen, Warteschlangen, Zertifikate, Backup, MCP und Selbstregistrierung; Rolle und Bereich in einem Schritt; Fehler der Warteschlange behoben; neuer MCP-Standard ([Release Notes](releases/v12.4.0.md)).
 - **v12.3.0** — Audit-Log nach Tagen und in klaren Worten, mit Ansichten, einer Suche und Details mit altem und neuem Wert ([Release Notes](releases/v12.3.0.md)).
 - **v12.2.0** — Systemprotokolle nach Tagen und in klaren Worten, mit Ansichten und zusammengefassten Abweisungen; der Aufbewahrungslauf bricht nicht mehr an der Zeitgrenze ab ([Release Notes](releases/v12.2.0.md)).

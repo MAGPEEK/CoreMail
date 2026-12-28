@@ -18,6 +18,7 @@ import { mfaSetupDe, mfaSetupEn } from './ux/mfaSetup.ts';
 import { backupsDe, backupsEn } from './ux/backups.ts';
 import { certificatesDe, certificatesEn } from './ux/certificates.ts';
 import { queuesDe, queuesEn } from './ux/queues.ts';
+import { protocolsDe, protocolsEn } from './ux/protocols.ts';
 import { webmailPoliciesDe, webmailPoliciesEn } from './ux/webmailPolicies.ts';
 import { rbacDe, rbacEn } from './ux/rbac.ts';
 
@@ -368,6 +369,7 @@ const de = {
   ...certificatesDe,
   ...queuesDe,
   ...webmailPoliciesDe,
+  ...protocolsDe,
   ...rbacDe,
   ...smtpProtectionDe,
   ...authPagesDe,
@@ -1833,6 +1835,7 @@ const en: { [K in keyof DE]: string } = {
   ...certificatesEn,
   ...queuesEn,
   ...webmailPoliciesEn,
+  ...protocolsEn,
   ...rbacEn,
   ...smtpProtectionEn,
   ...authPagesEn,

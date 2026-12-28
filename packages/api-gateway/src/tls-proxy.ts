@@ -244,7 +244,7 @@ async function replacementCerts(): Promise<LoadedCert[]> {
 }
 
 /**
- * BCP → Dienste → HTTPS: "Zusätzlich veraltete TLS-Versionen 1.0/1.1 zulassen (optional)"
+ * BCP → Dienste → HTTPS: "Auch TLS 1.0 und 1.1 zulassen"
  * (ServerSettings.httpsAllowLegacyTls). Read on every reload; an unreadable
  * setting keeps the secure default (TLS 1.2+).
  */

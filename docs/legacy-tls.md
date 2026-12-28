@@ -8,12 +8,12 @@ Some old mail programs and devices (for example old desktop mail programs on Win
 update, old multifunction printers, embedded Android builds) cannot negotiate TLS 1.2. For them a
 single listener can be opened for TLS 1.0 and 1.1:
 
-* **BCP → Dienste → \<Dienst\> → Listener bearbeiten → „Zusätzlich veraltete TLS-Versionen 1.0/1.1 zulassen (optional)"**
+* **BCP → Protokolle & Clients → \<protocol\> → port → Bearbeiten → Erweitert → „Auch TLS 1.0 und 1.1 zulassen"**
   (per listener, default off)
-* **BCP → Dienste → Übersicht → HTTPS → „Zusätzlich veraltete TLS-Versionen 1.0/1.1 zulassen (optional)"** (integrated
+* **BCP → Protokolle & Clients → HTTPS → „Auch TLS 1.0 und 1.1 zulassen"** (integrated
   HTTPS proxy: webmail, Autodiscover, ActiveSync, CalDAV/CardDAV)
 
-The BCP shows a warning while the switch is on and marks the listener with a `TLS 1.0/1.1` badge.
+The BCP marks the port with "TLS 1.0/1.1 erlaubt" while the switch is on.
 Every change is written to the audit log (`settings.legacy-tls.enabled` / `.disabled`, with the
 listener and the before/after value) — these entries are recorded even when the audit log toggle
 is off.

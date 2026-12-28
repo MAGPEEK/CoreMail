@@ -18,7 +18,7 @@ the server, per domain and per mailbox.
 
 Two different things decide whether a client can use a protocol, and the BCP shows both on one
 page (*Protokolle & Clients*, `/services`; the old sub-page links `/services/imap`, `/services/pop3`,
-`/services/smtp-receive` redirect to the matching protocol card, e.g. `/services#protocol-imap`):
+`/services/smtp-receive` redirect to the matching row, e.g. `/services#protocol-imap`):
 
 | | Port (listener) | Access (protocol switch) |
 |---|---|---|
@@ -28,21 +28,25 @@ page (*Protokolle & Clients*, `/services`; the old sub-page links `/services/ima
 | Stored in | `service_listeners` (`/api/v1/admin/services/listeners/*`) | `protocol_policies` (`/api/v1/admin/protocol-access/*`) |
 
 A port that listens while the protocol is off for everyone accepts connections and refuses every
-login after the password ("Port offen, Anmeldung für alle gesperrt"); a protocol that is allowed
-without an active port cannot be reached at all. The page warns about both, and about MAPI being on
-while HTTPS (Port 443) is off or has no trusted certificate (MAPI clients connect over HTTPS only,
-unless a reverse proxy in front provides it). A port that listens while the protocol is off on the
-server but on for some domains or mailboxes is consistent; the page says so in a softer notice
-("Port offen; Anmeldung nur für abweichende Domains/Benutzer") that is not counted as an
-inconsistency.
+login after the password; a protocol that is allowed without an active port cannot be reached at all.
+The page warns about the latter, and about MAPI being on while HTTPS (Port 443) is off or has no
+trusted certificate (MAPI clients connect over HTTPS only, unless a reverse proxy in front provides it).
 
-Per protocol the page shows the server-wide access switch, its ports (port on/off, TLS mode
-implicit TLS / STARTTLS, "Zusätzlich veraltete TLS-Versionen 1.0/1.1 zulassen (optional)", address and port — add, edit, delete), and a
-summary line such as "aktiv auf 993 · 2 Domains abweichend · 1 Benutzer abweichend". The counts
-open the list of those domains / mailboxes; each links to the domain or mailbox list filtered to it
-(`/domains?q=…`, `/mailboxes?q=…`), where the override is edited. "Abweichend" counts the explicit
-settings whose value differs from what that level would inherit; a setting equal to the inherited
-value is listed as "wie geerbt".
+Each protocol is one row with its ports and the server-wide access switch. An opened row shows the
+ports (on/off, TLS from the start or STARTTLS, add, edit, delete) and every domain and mailbox with a
+setting of its own; each links to the domain or mailbox list filtered to it (`/domains?q=…`,
+`/mailboxes?q=…`), where it is edited. "Abweichend" in the row counts the settings whose value
+differs from what that level would inherit. Switching off a protocol or a port, deleting an active
+port or changing its number asks first.
+
+A port number is used once on the server: `POST` / `PUT …/listeners` answer `409` when another mail
+service or one of the server's own HTTP services uses it.
+
+`GET /api/v1/admin/services/listening` answers `{ [listenerId]: 'ok' | 'closed' | 'fallback' }` for
+every active mail port, from a connection test inside the server: `closed` = nothing answers (for
+example the port could not be bound), `fallback` = this server does not have the configured IP
+address, so the port is open on all addresses. It cannot tell whether a firewall or the container's
+port mapping lets connections in from outside.
 
 The page reads `GET /api/v1/admin/protocol-access/overview` (area *servers*, read-only):
 
